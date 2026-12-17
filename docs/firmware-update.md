@@ -1,0 +1,115 @@
+# Firmware updates: format, cryptography and verification
+
+Applies to firmware `21.08.90.52_NAC-r0` for `NAC_EUR_WAVE2` units (media ID `001315031666020829`) and
+the TomTom map update `map-eur 28.0.0`. The platform is a Yocto-built Linux with opkg-style `.ipk`
+packages; "OVIP" is PSA's name for it (Open Vehicle Infotainment Platform).
+
+## Media layout
+
+An update is a tree `SWL/<media ID>/` on a USB stick:
+
+| File | Role |
+|---|---|
+| `UpdateInfo.xml` | Update type, version and ECU compatibility. Covered by no hash or signature, and read by nothing on the unit (it's for PC-side tools). |
+| `MediaHeader/MediaVersion.ini` | S/MIME **signed** (detached, RSA-2048/SHA-256 over CRLF-canonical text). Holds `HashListChecksum` (SHA-256 of `HashList.ini`) and where to find the license key. |
+| `HashList.ini` | SHA-256 of every payload and of `FirmwareList.ini`. |
+| `Firmware/FirmwareList.ini` | Hardware/project allow-lists and the install script (`INSTALL_FRAGMENT`, `INSTALL_LARGE_NBX`, `DELETE_IMAGE`, `PROCESS_PACKAGES_LIST`, …). |
+| `Certificates/PSA-OVIP-CS-G1.crt` + CRLs | Intermediate CA "PSA – OVIP – Code signing – G1", issued by "PSA Peugeot Citroen – Vehicle Certification Authority – G1". The root is not on the media. |
+| `*.FRG`, `*.fsn*`, `*.tar.gz`, `*.ipk` | S/MIME **EnvelopedData**: AES-256-CBC, content key RSA-wrapped to `CN=enc-key, O=PSA Peugeot Citroen`. Not individually signed. |
+
+Large images are split into ~142 MB parts (`rootfs.fsn`, `rootfs.fsn01`, …), each in its own
+envelope.
+
+Payload contents once decrypted:
+
+- `rootfs.fsn` (374 MB) and `tsw.fsn` (41 MB) are raw UBIFS images: the main system and a smaller
+  fast-boot system (audio, radio, Bluetooth) of the same build.
+- `.FRG` files are fragments in a `ZZZZ` container: bootloaders (two board revisions), kernels,
+  DSP/DAB/GPS firmware, and the vehicle microcontroller's firmware (`Vuc.s` in `4010214`).
+- `*-app-data*.tar.gz` are plain gzip tarballs: UI themes, radio and speech data.
+
+## Trust chain
+
+```
+PSA root "Vehicle CA G1"                 (on the unit, factory-provisioned)
+└─ "PSA – OVIP – Code signing – G1"      (on the media, valid until 2060)
+   └─ "Continental / NAC / 1"            (signing leaf, valid 2023-11-08 … 2026-11-08)
+      └─ signs MediaVersion.ini → HashListChecksum → HashList.ini → SHA-256 of each payload
+```
+
+Integrity comes from the signature chain, confidentiality from the envelopes. They are independent:
+a decryption key does not allow building media the unit accepts — that would need the code-signing
+private key.
+
+The chain can be checked with OpenSSL (`openssl smime -verify -CAfile <CS-G1 cert> -partial_chain
+-purpose any -no_check_time`); changing a single byte breaks it.
+
+### License key
+
+`license_<UIN>_<media ID>.key` is signed by "Continental / NAC / 1" and wraps an EnvelopedData
+encrypted to the individual unit's device certificate ("PSA – OVIP – Embedded component – G1").
+Only that unit can open it; inside is the `enc-key` material for the media version. The unit
+stores the decrypted key as `encryption_<…>_<n>.key` in its persistence partition.
+
+### Map updates
+
+The TomTom map media use the same signed `MediaVersion.ini` → `HashList.ini` chain but no
+encryption or license. Its `.ipk` is a plain package whose `preinst` script runs as root. The
+`.ttpkg` files are a TomTom "CS-V1.0" header followed by a plain tar of NDS (SQLite-based) map
+databases, loaded by `com.tomtom.swl.IMapModuleLoader`.
+
+## How the unit verifies an update
+
+The trust anchors come from `/usr/lib/ssl/openssl.cnf`, pointing into the factory-provisioned EFS
+partition (`/Data/mnt-wt/public/efs`): the PSA root (`SecurityFwkInstaller/ca/psaRootCACert.pem`),
+a CRL directory, the device certificate and its private key
+(`SecurityFwkInstaller/keys/ovip_rsa_2048.key`, a plain file on flash).
+
+Media validation, `SwlProdValidateMedia` in `libswlprodext.so`:
+
+1. `dlsGetCodeSigningCertAndCA` reads `MediaVersion.ini` (`SMIME_read_CMS`), requires the signer's
+   CN to contain `Continental / NAC /` (or `/ RCC /`), and tries each non-CRL file in
+   `Certificates/` as the intermediate until one chains to the on-device PSA root.
+2. CRLs are imported and `secVerifySignature` (`libsecuUtils.so`) checks the signature.
+3. `HashListChecksum` is compared with SHA-256(`HashList.ini`).
+4. If no decryption key is stored yet, the license is opened: from the media
+   (`LocalEncryptionKeyLocation`, with `$(MEDIAROOT)`, `$(mediaVersion)`, `$(uin)`) or from PSA's
+   server (`ServerEncryptionKeyURL`, client-certificate TLS). Media without license tags (maps) are
+   not encrypted.
+
+Per item, `swl-manager` looks up its hash, decrypts it if it's an envelope (re-joining split
+parts), and checks the SHA-256 — **of the decrypted plaintext**, so modified ciphertext or split
+parts are detected. Every software element needs a hash entry; a missing `HashList.ini` is an
+error. The check fails closed.
+
+Certificate checks use the unit's "secure time" and forgive only *not yet valid* errors (for
+certificates and CRLs), not *expired*. The signing leaf of this media expired on 2026-11-08, so a
+unit with a correct clock now refuses this update.
+
+## Security notes
+
+- **No logic flaw found in the verification path.** Signature → PSA root → `HashList.ini` →
+  SHA-256 of the plaintext of every item, enforced before installation. Public decryption keys
+  don't weaken integrity.
+- **Parsing before the signature check** is limited to the S/MIME container and the certificates
+  and CRLs from the media (OpenSSL 1.0.1u). Known later OpenSSL 1.0.x issues in that code are
+  denial-of-service or over-reads. `UpdateInfo.xml` is never parsed on the unit; USB sticks are
+  mounted read-only (vfat, `showexec`).
+- **Hash-then-use for plaintext items.** Encrypted items are decrypted to a local file that is
+  both hashed and installed. Plaintext items (the map `.ipk`, `Packages.gz`, `.ttpkg`) are hashed
+  on the stick and later re-read from it by `opkg` (a `file://` repository on the media, no opkg
+  signature checking), after `swl-manager` drops the page cache. A storage device that returns
+  different data on the second read could therefore substitute a package. Unverified on hardware.
+- **CRLs are downloaded without TLS verification** (`pkim_ctmDownloadFileFromURL` without a CA
+  file). CRLs are signed, so this only allows withholding or replaying them.
+- **Root access.** With the update path closed, root access relies on a kernel bug:
+  [open-my-nac](https://github.com/ludwig-v/open-my-nac) exploits an unpatched `usbserial` overflow
+  (kernel 3.10.17-rt12 ships `usbserial.ko`/`pl2303.ko`). The root filesystem is not signed, so
+  changes persist; bootloader and kernel are signed.
+
+## Related work
+
+- [ludwig-v/psa-nac-firmware-reverse-engineering](https://github.com/ludwig-v/psa-nac-firmware-reverse-engineering):
+  per-version decryption keys and scripts to decrypt the media and mount the root filesystem.
+- [ludwig-v/open-my-nac](https://github.com/ludwig-v/open-my-nac): root access over USB with an
+  ESP32-S3.

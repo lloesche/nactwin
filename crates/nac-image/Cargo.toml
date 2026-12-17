@@ -1,0 +1,15 @@
+[package]
+name = "nac-image"
+version = "0.1.0"
+description = "Disk-image building blocks for emulating the Continental NAC head unit"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+tar.workspace = true
+thiserror.workspace = true
+
+[[bin]]
+name = "nac-mkparts"
+path = "src/bin/nac-mkparts.rs"

@@ -1,0 +1,19 @@
+# Guest builds target the head unit's userland: ARMv7, soft-float EABI (armel), EGLIBC 2.11.
+#
+# Libraries are `no_std` and link with rust-lld directly against the firmware's own shared
+# libraries in data/guest-sysroot/ (extracted from the root filesystem, not tracked), so they
+# only reference symbols that EGLIBC 2.11 provides.
+[build]
+target = "armv7-unknown-linux-gnueabi"
+
+[target.armv7-unknown-linux-gnueabi]
+linker = "rust-lld"
+rustflags = [
+  "-C", "linker-flavor=ld.lld",
+  "-C", "link-arg=-L../data/guest-sysroot",
+  "-C", "link-arg=--hash-style=sysv",
+  # No unwinding: panic = "abort", no unwind tables, and no unwind index in the output (see
+  # link/eglibc-2.11.ld for why the old loader can't cope with one).
+  "-C", "force-unwind-tables=no",
+  "-C", "link-arg=-Tlink/eglibc-2.11.ld",
+]

@@ -1,0 +1,90 @@
+//! User and group databases of the target firmware.
+//!
+//! Layouts name owners symbolically (`persist`, `conbt`, …). The numeric ids are taken from the
+//! firmware's own `passwd`/`group` files, so generated images carry exactly the ids the
+//! services on the head unit run as.
+
+use std::collections::HashMap;
+use std::io;
+use std::path::Path;
+
+/// The account files inside an extracted root filesystem. `/etc/passwd` itself is a symlink
+/// that the unit flips between "access rights" variants; all variants agree on the ids, so the
+/// regular files are read directly (an absolute symlink can't be followed from the host).
+const PASSWD: &str = "etc/passwd-user-access-rights-inactive";
+const GROUP: &str = "etc/group-user-access-rights-inactive";
+
+/// Name → id lookup for the firmware's users and groups.
+#[derive(Debug, Clone, Default)]
+pub struct Accounts {
+    users: HashMap<String, u32>,
+    groups: HashMap<String, u32>,
+}
+
+/// A user or group name that the firmware doesn't define.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum UnknownAccount {
+    #[error("user {0:?} is not defined in the firmware's passwd file")]
+    User(String),
+    #[error("group {0:?} is not defined in the firmware's group file")]
+    Group(String),
+}
+
+impl Accounts {
+    /// Parses `passwd(5)` and `group(5)` text. Comments and malformed lines are ignored.
+    pub fn parse(passwd: &str, group: &str) -> Self {
+        Self { users: ids(passwd), groups: ids(group) }
+    }
+
+    /// Reads the account files of an extracted firmware root filesystem.
+    pub fn from_rootfs(rootfs: impl AsRef<Path>) -> io::Result<Self> {
+        let read = |file| std::fs::read_to_string(rootfs.as_ref().join(file));
+        Ok(Self::parse(&read(PASSWD)?, &read(GROUP)?))
+    }
+
+    pub fn uid(&self, user: &str) -> Result<u32, UnknownAccount> {
+        self.users.get(user).copied().ok_or_else(|| UnknownAccount::User(user.into()))
+    }
+
+    pub fn gid(&self, group: &str) -> Result<u32, UnknownAccount> {
+        self.groups.get(group).copied().ok_or_else(|| UnknownAccount::Group(group.into()))
+    }
+}
+
+/// Collects `name:password:ID:…` lines into a name → ID map.
+fn ids(text: &str) -> HashMap<String, u32> {
+    text.lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .filter_map(|line| {
+            let mut fields = line.split(':');
+            let name = fields.next()?.trim();
+            let id = fields.nth(1)?.trim().parse().ok()?;
+            (!name.is_empty()).then(|| (name.to_owned(), id))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PASSWD: &str = "root::0:0:root:/home/root:/bin/sh\n\
+                          persist:x:0:0:pas-daemon:/:/bin/false\n\
+                          conbt:x:1007:1007::/:/bin/false\n";
+    const GROUP: &str = "root:x:0:\npersistency:x:1050:pas,lcnhm\n# comment\nbroken line\n";
+
+    #[test]
+    fn resolves_names_from_firmware_files() {
+        let accounts = Accounts::parse(PASSWD, GROUP);
+        assert_eq!(accounts.uid("persist"), Ok(0));
+        assert_eq!(accounts.uid("conbt"), Ok(1007));
+        assert_eq!(accounts.gid("persistency"), Ok(1050));
+    }
+
+    #[test]
+    fn reports_unknown_names() {
+        let accounts = Accounts::parse(PASSWD, GROUP);
+        assert_eq!(accounts.uid("ghost"), Err(UnknownAccount::User("ghost".into())));
+        assert_eq!(accounts.gid("broken line"), Err(UnknownAccount::Group("broken line".into())));
+    }
+}

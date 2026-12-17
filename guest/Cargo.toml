@@ -1,0 +1,19 @@
+# Code that runs inside the emulated head unit (ARMv7, soft-float EABI, EGLIBC 2.11).
+# Built for armv7-unknown-linux-gnueabi, see .cargo/config.toml.
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+publish = false
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+
+[profile.dev]
+panic = "abort"

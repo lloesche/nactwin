@@ -1,0 +1,59 @@
+# nactwin
+
+A digital twin of the Continental NAC head unit (Wave 2, firmware 21.08.90.52): firmware
+analysis, an emulator that boots the original software, and — the goal — a portable "virtual
+dashboard" app for running and modifying it with a fast edit-and-test loop. Start with
+`README.md`; the topic documents are in `docs/`.
+
+Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked).
+
+## Repository map
+- `docs/` — findings and design: firmware updates, hardware, connectivity, emulator, winston
+  output ABI, dashboard.
+- `crates/` — host-side Rust (e.g. `nac-image`: the unit's writable partitions as tar archives).
+- `guest/` — Rust that runs inside the head unit: `no_std` shared libraries for ARMv7 soft-float
+  EABI, linked with rust-lld against the firmware's own EGLIBC 2.11 (`guest/.cargo/config.toml`,
+  `guest/link/eglibc-2.11.ld` explains a loader quirk). Firmware libraries to link against are
+  extracted into the git-ignored `data/guest-sysroot/`.
+- `emu/` — emulator scripts: kernel config fragment, image build, the emulation overlay
+  (`overlay.sh`: the single place for every change to firmware files), QEMU runner, guest shell
+  (`nacsh.py`), screenshots.
+- `atb-emulator/` — telematics-box protocol and prototype.
+
+## Build and checks
+- `make` builds host and guest code (release), `make test` runs all tests, `make check` is
+  formatting + lints (`clippy -D warnings`, both workspaces) + tests — the gate before a merge.
+  `make images` / `make run` build and boot the emulator. Machine settings go in an untracked
+  `local.mk` that the Makefile includes.
+- Release builds only. Checks scale with the change: small edits get their touched tests plus
+  fmt/clippy; the full suite for substantial work.
+- Emulator dev loop: the repository is shared live into the guest at `/mnt/host`; build guest
+  code on the host, restart the service in the guest (`emu/nacsh.py -- '…'`), check with
+  `emu/screenshot.py` and the firmware's DLT logs (`dlt-receive -a localhost` in the guest).
+
+## Code quality
+- Repository code must be presentable: clean, well-structured modules, carefully designed
+  interfaces, documented where the why isn't obvious. Throwaway experiments stay outside the
+  repository.
+- Unsafe Rust is confined to thin, documented FFI layers; pure logic lives in testable crates.
+
+## Content rules
+- Commit only our own work: code we wrote and our own descriptions. Never commit firmware files
+  or their contents (binaries, libraries, configuration files, images), decompiled code, keys or
+  licences. Docs may state the facts needed for interoperability (names, offsets, behaviour) in
+  our own words. `data/`, `tmp/` and `target/` are git-ignored for this reason.
+- Tracked files read as project documentation: no session-, machine- or person-specific wording
+  or paths.
+
+## Workflow
+- Larger pieces of work are done by subagents on their own feature branch in a separate git
+  worktree (own build directory, deleted when done).
+- The main session reviews each branch and merges it into `main` squashed (one commit per
+  branch, like an internal pull request).
+- Before every push: run the `thermo-nuclear-code-quality-review` skill on what's about to be
+  pushed and fix the valid findings. A push is a sign-off that the code meets the bar above.
+- Commits are signed; no attribution lines (Co-Authored-By etc.) in commits or pull requests.
+
+## Hardware note
+On real units the NAND holds the root filesystem and all persistent state, and it is ageing: keep
+write-heavy additions (logs, caches) on tmpfs or the eMMC's read-write partition.

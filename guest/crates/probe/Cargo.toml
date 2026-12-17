@@ -1,0 +1,10 @@
+[package]
+name = "probe"
+version = "0.1.0"
+description = "Smoke test for the guest toolchain: a no_std shared library the head unit can load"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]

@@ -1,0 +1,59 @@
+# nactwin
+
+A digital twin of the Continental NAC head unit.
+
+The NAC is the infotainment head unit of many Peugeot, Citroën, DS and Opel cars from the late
+2010s; this project starts from a Wave 2 unit in a 2017 Citroën C4 Grand Picasso. These units no
+longer receive updates. nactwin documents what's inside and builds the tooling to run and modify
+the original software on a desk.
+
+The goal is a virtual dashboard: load the original update packages, boot them in an emulator, and
+work with both screens, the steering-wheel and panel buttons and the vehicle signals — with a fast
+edit-and-test loop for custom changes.
+
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [Firmware updates](docs/firmware-update.md) | Media format, encryption and signing, how the unit verifies updates, security notes |
+| [Hardware](docs/hardware.md) | SoC, memory, storage, how buttons, touch, displays and vehicle signals reach Linux |
+| [Connectivity](docs/connectivity.md) | Telematics box, Wi-Fi, online services, TLS trust |
+| [Emulator](docs/emulator.md) | Design, how to run it, status and roadmap |
+| [Compositor output ABI](docs/winston-output-abi.md) | The interface between the Wayland compositor and its display output plugin |
+| [Virtual dashboard](docs/dashboard.md) | What the front end recreates and which unit owns each control |
+| [Telematics-box emulator](atb-emulator/README.md) | Protocol and a USB-gadget prototype |
+
+## Repository
+
+| Path | Contents |
+|---|---|
+| `crates/` | Host-side Rust, e.g. `nac-image`: the unit's writable partitions as reproducible tar archives |
+| `guest/` | Rust that runs inside the head unit: `no_std` libraries for its ARMv7 soft-float userland |
+| `emu/` | Emulator: kernel configuration, image build, emulation overlay, QEMU runner, guest tools |
+| `atb-emulator/` | Telematics-box emulator prototype |
+
+## Building
+
+```sh
+make          # build host and guest code (release)
+make test     # run all tests
+make check    # formatting, lints and tests
+make images   # emulator disk images (Linux; on Windows via WSL)
+make run      # boot the emulator
+```
+
+Machine-specific settings (toolchain, cache and temp paths) go in an untracked `local.mk`, which
+the Makefile includes. On Windows with MSYS2, `mingw32-make` runs the Makefile as is. Guest code
+needs the firmware's libraries in `data/guest-sysroot/`; see [docs/emulator.md](docs/emulator.md).
+
+Firmware, keys and anything derived from them are not part of this repository.
+
+## Related work
+
+- [psa-nac-firmware-reverse-engineering](https://github.com/ludwig-v/psa-nac-firmware-reverse-engineering):
+  decryption keys and scripts for the update media
+- [open-my-nac](https://github.com/ludwig-v/open-my-nac): root access over USB
+
+## License
+
+[MIT](LICENSE)

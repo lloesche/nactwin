@@ -1,0 +1,20 @@
+# build output, scratch and machine-specific settings
+/target/
+/tmp/
+/local.mk
+/CLAUDE.local.md
+
+# third-party firmware, keys and everything derived from them — never commit
+/firmware_and_maps/
+/data/
+*.key
+*.tar
+*.img
+*.FRG
+*.fsn*
+
+# python bytecode
+__pycache__/
+
+# Claude Code session state (agent worktrees)
+/.claude/
