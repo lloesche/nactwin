@@ -1,0 +1,140 @@
+//! Command line. Files dropped onto the executable arrive as plain arguments.
+
+use std::ffi::OsString;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+pub const USAGE: &str = "\
+nactwin — virtual cockpit for the emulated Continental NAC head unit
+
+usage: nactwin [options] [files...]
+
+Files are firmware update packages, map update packages and keys; they can also be dropped onto
+the executable or into the window.
+
+options:
+  --vnc <addr>         the emulator's display (default 127.0.0.1:5900); without files the
+                       dashboard attaches to it right away
+  --data-dir <dir>     where prepared firmware is kept (default: the platform's data directory)
+  --screenshot <png>   save a picture of the window and quit
+  --after <seconds>    wait this long before the screenshot (default 3)
+  --size <W>x<H>       window size in points
+  -h, --help           this text
+";
+
+pub const DEFAULT_VNC: &str = "127.0.0.1:5900";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Options {
+    pub files: Vec<PathBuf>,
+    /// Set when given explicitly.
+    pub vnc: Option<SocketAddr>,
+    pub data_dir: Option<PathBuf>,
+    pub screenshot: Option<Screenshot>,
+    pub size: Option<[f32; 2]>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Screenshot {
+    pub path: PathBuf,
+    pub after_secs: f32,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Command {
+    Run(Options),
+    Help,
+}
+
+pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
+    let mut options =
+        Options { files: Vec::new(), vnc: None, data_dir: None, screenshot: None, size: None };
+    let mut after_secs = 3.0;
+    let mut screenshot = None;
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        let Some(flag) = arg.to_str().filter(|a| a.starts_with('-')) else {
+            options.files.push(arg.into());
+            continue;
+        };
+        let mut value = || args.next().ok_or_else(|| format!("{flag} needs a value"));
+        match flag {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--vnc" => {
+                let addr = value()?;
+                let addr = addr.to_string_lossy();
+                options.vnc =
+                    Some(addr.parse().map_err(|_| format!("--vnc: not an address: {addr}"))?);
+            }
+            "--data-dir" => options.data_dir = Some(value()?.into()),
+            "--screenshot" => screenshot = Some(PathBuf::from(value()?)),
+            "--after" => {
+                let secs = value()?;
+                let secs = secs.to_string_lossy();
+                after_secs = secs
+                    .parse()
+                    .ok()
+                    .filter(|s: &f32| s.is_finite() && *s >= 0.0)
+                    .ok_or_else(|| format!("--after: not a number of seconds: {secs}"))?;
+            }
+            "--size" => {
+                let size = value()?;
+                let size = size.to_string_lossy();
+                options.size = Some(parse_size(&size).ok_or_else(|| format!("--size: {size}"))?);
+            }
+            _ => return Err(format!("unknown option {flag}")),
+        }
+    }
+    options.screenshot = screenshot.map(|path| Screenshot { path, after_secs });
+    Ok(Command::Run(options))
+}
+
+fn parse_size(s: &str) -> Option<[f32; 2]> {
+    let (w, h) = s.split_once('x')?;
+    let (w, h): (f32, f32) = (w.parse().ok()?, h.parse().ok()?);
+    (w >= 100.0 && h >= 100.0).then_some([w, h])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(args: &[&str]) -> Result<Command, String> {
+        parse(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn files_and_options() {
+        let Command::Run(o) = run(&[
+            "fw.tar",
+            "--vnc",
+            "127.0.0.1:5940",
+            "maps.tar",
+            "--screenshot",
+            "out.png",
+            "--after",
+            "1.5",
+            "--size",
+            "1280x720",
+        ])
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!(o.files, [PathBuf::from("fw.tar"), PathBuf::from("maps.tar")]);
+        assert_eq!(o.vnc, Some("127.0.0.1:5940".parse().unwrap()));
+        assert_eq!(o.screenshot, Some(Screenshot { path: "out.png".into(), after_secs: 1.5 }));
+        assert_eq!(o.size, Some([1280.0, 720.0]));
+    }
+
+    #[test]
+    fn defaults_and_errors() {
+        let Command::Run(o) = run(&["--screenshot", "a.png"]).unwrap() else { panic!() };
+        assert_eq!(o.screenshot.unwrap().after_secs, 3.0);
+        assert_eq!(run(&["--help"]).unwrap(), Command::Help);
+        assert!(run(&["--vnc"]).is_err());
+        assert!(run(&["--vnc", "localhost"]).is_err());
+        assert!(run(&["--after", "-1"]).is_err());
+        assert!(run(&["--size", "big"]).is_err());
+        assert!(run(&["--frobnicate"]).is_err());
+    }
+}

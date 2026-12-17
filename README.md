@@ -27,7 +27,7 @@ edit-and-test loop for custom changes.
 
 | Path | Contents |
 |---|---|
-| `crates/` | Host-side Rust: `nac-firmware` reads update packages and decrypts their payloads (CLI `nac-unpack`); `nac-image` writes the unit's writable partitions as reproducible tar archives |
+| `crates/` | Host-side Rust: `nac-firmware` reads update packages and decrypts their payloads (CLI `nac-unpack`); `nac-image` writes the unit's writable partitions as reproducible tar archives; `nactwin` is the virtual dashboard app |
 | `guest/` | Rust that runs inside the head unit: `no_std` libraries for its ARMv7 soft-float userland |
 | `emu/` | Emulator: kernel configuration, image build, emulation overlay, QEMU runner, guest tools |
 | `atb-emulator/` | Telematics-box emulator prototype |
@@ -41,6 +41,10 @@ make check    # formatting, lints and tests
 make images   # emulator disk images (Linux; on Windows via WSL)
 make run      # boot the emulator
 ```
+
+The dashboard app is `nactwin` (`cargo run --release -p nactwin -- --help`): drop the firmware
+and map update packages onto the executable or its window. Until the emulator crate is wired in,
+it decrypts the firmware and then shows the display of an emulator started with `make run`.
 
 Machine-specific settings (toolchain, cache and temp paths) go in an untracked `local.mk`, which
 the Makefile includes. On Windows with MSYS2, `mingw32-make` runs the Makefile as is. Guest code
