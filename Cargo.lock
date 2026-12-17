@@ -1646,6 +1646,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nac-vuc"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "nactwin"
 version = "0.1.0"
 dependencies = [
@@ -1657,6 +1664,8 @@ dependencies = [
  "log",
  "nac-emu",
  "nac-firmware",
+ "nac-image",
+ "nac-vuc",
  "png",
  "tar",
  "thiserror 2.0.21",

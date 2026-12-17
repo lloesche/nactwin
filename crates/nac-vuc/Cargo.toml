@@ -1,0 +1,10 @@
+[package]
+name = "nac-vuc"
+version = "0.1.0"
+description = "The emulated vehicle controller (VUC) of the Continental NAC head unit: link protocol, device frames, behaviour"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true

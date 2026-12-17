@@ -6,15 +6,15 @@
 //!   and the emulated NAND, created as erased flash;
 //! - the system console on the first serial port (ttyAMA0, which the guest also knows by the
 //!   unit's name for its debug UART, ttymxc0), served on a TCP port and logged to a file; a root
-//!   shell for tools on a virtio console (hvc0); the project folder as a 9p share where
-//!   available;
+//!   shell for tools on a virtio console (hvc0); the VUC link on a virtio serial port named
+//!   [`VUC_PORT_NAME`]; the project folder as a 9p share where available;
 //! - one virtio-gpu framebuffer of [`DISPLAY_SIZE`] holding both NAC outputs side by side.
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
 use std::path::PathBuf;
 
-use nac_image::boot::{NAND_DISK_SERIAL, ROOTFS_DISK_SERIAL, SHARE_TAG};
+use nac_image::boot::{NAND_DISK_SERIAL, ROOTFS_DISK_SERIAL, SHARE_TAG, VUC_PORT_NAME};
 
 use crate::initramfs::GuestFile;
 
@@ -40,20 +40,24 @@ pub struct Ports {
     /// The system console (the unit's debug UART), as a raw byte stream: what a serial cable
     /// to the unit would carry. One client at a time.
     pub serial: u16,
+    /// The VUC link: the vehicle's state for the emulated vehicle controller (the `nac-vuc`
+    /// crate's protocol). One client at a time.
+    pub vuc: u16,
 }
 
 impl Ports {
     /// Each port with what it serves, e.g. for error messages.
-    pub fn named(self) -> [(u16, &'static str); 4] {
+    pub fn named(self) -> [(u16, &'static str); 5] {
         [
             (self.shell, "shell"),
             (self.qmp, "QMP"),
             (self.vnc, "VNC"),
             (self.serial, "serial console"),
+            (self.vuc, "VUC link"),
         ]
     }
 
-    /// Four ports nothing listens on now, as the system hands them out (VNC's at
+    /// Ports nothing listens on now, as the system hands them out (VNC's at
     /// [`VNC_BASE_PORT`] or above). They are free when QEMU binds them moments later unless
     /// another program takes one in between, which makes QEMU fail to start with the reason in
     /// its log.
@@ -68,7 +72,13 @@ impl Ports {
                 return io::Result::Ok(port);
             }
         };
-        Ok(Self { shell: take(0)?, qmp: take(0)?, vnc: take(VNC_BASE_PORT)?, serial: take(0)? })
+        Ok(Self {
+            shell: take(0)?,
+            qmp: take(0)?,
+            vnc: take(VNC_BASE_PORT)?,
+            serial: take(0)?,
+            vuc: take(0)?,
+        })
     }
 }
 
@@ -142,6 +152,7 @@ impl MachineConfig {
             vnc: local(ports.vnc),
             serial: local(ports.serial),
             serial_log: self.run_dir.join("serial.log"),
+            vuc: local(ports.vuc),
         }
     }
 
@@ -165,6 +176,8 @@ pub struct Endpoints {
     /// Everything the system console printed since the start (kernel, nac-init, systemd, the
     /// console login), on the host, whether a client was attached or not.
     pub serial_log: PathBuf,
+    /// The VUC link (see [`Ports::vuc`]).
+    pub vuc: SocketAddr,
 }
 
 /// Host paths as the QEMU process sees them (see [`crate::QemuBackend::qemu_path`]).
@@ -241,6 +254,11 @@ pub(crate) fn qemu_args(
         "virtio-serial-pci",
         "-device",
         "virtconsole,chardev=shell",
+        // the VUC link: a named port for the emulated vehicle controller
+        "-chardev",
+        &format!("socket,id=vuc,host=127.0.0.1,port={},server=on,wait=off", ports.vuc),
+        "-device",
+        &format!("virtserialport,chardev=vuc,name={VUC_PORT_NAME}"),
         // disks
         "-drive",
         &format!("if=none,id=rootfs,format=raw,readonly=on,file={}", opt(&paths.rootfs)),
@@ -297,7 +315,7 @@ mod tests {
         }
     }
 
-    const PORTS: Ports = Ports { shell: 4544, qmp: 4545, vnc: 5910, serial: 4546 };
+    const PORTS: Ports = Ports { shell: 4544, qmp: 4545, vnc: 5910, serial: 4546, vuc: 4547 };
 
     fn config() -> MachineConfig {
         MachineConfig::new("k", "i", "r", "n", "run")
@@ -333,8 +351,14 @@ mod tests {
         assert_eq!(values(&args, "-vnc"), ["127.0.0.1:10"]);
         assert_eq!(values(&args, "-qmp"), ["tcp:127.0.0.1:4545,server=on,wait=off"]);
         assert!(values(&args, "-chardev").iter().any(|c| c.contains("port=4544")));
+        assert!(
+            values(&args, "-chardev")
+                .contains(&"socket,id=vuc,host=127.0.0.1,port=4547,server=on,wait=off")
+        );
+        assert!(values(&args, "-device").contains(&"virtserialport,chardev=vuc,name=nac-vuc"));
         assert_eq!(config.endpoints(PORTS).vnc.port(), 5910);
         assert_eq!(config.endpoints(PORTS).serial.port(), 4546);
+        assert_eq!(config.endpoints(PORTS).vuc.port(), 4547);
 
         let low_vnc = Ports { vnc: 5000, ..PORTS };
         assert!(qemu_args(&config, low_vnc, &paths()).is_err());

@@ -1,0 +1,16 @@
+[package]
+name = "nac-vucd"
+version = "0.1.0"
+description = "The emulated vehicle controller (VUC): serves /dev/vuc_sys with CUSE, linked to the host's vehicle"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# A static std binary for armv7-unknown-linux-musleabi, like nac-init: an emulator component that
+# shares nothing with the firmware's processes, so it needn't link against its libraries. Built with
+# `--target armv7-unknown-linux-musleabi` (see the Makefile's `guest` target).
+
+[dependencies]
+libc = "0.2"
+nac-image = { path = "../../../crates/nac-image" }
+nac-vuc = { path = "../../../crates/nac-vuc" }

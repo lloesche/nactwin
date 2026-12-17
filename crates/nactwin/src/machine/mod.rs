@@ -33,6 +33,8 @@ pub struct Endpoints {
     pub serial: Option<SocketAddr>,
     /// The guest's system console log.
     pub serial_log: Option<PathBuf>,
+    /// The VUC link: the vehicle's state for the emulated vehicle controller (`nac-vuc`).
+    pub vuc: Option<SocketAddr>,
 }
 
 /// The life of a machine.
@@ -93,4 +95,12 @@ pub trait Machine: Send {
     /// Starts stopping the emulator; must not block. Stopping may take seconds (the guest
     /// flushes its filesystems first): [`state`](Self::state) tells when it is done.
     fn stop(&mut self);
+
+    /// Starts switching the head unit off as the car does when the ignition goes off: the
+    /// firmware shuts down, and only then is the power cut. Must not block, and is bounded in
+    /// time; [`stop`](Self::stop) cuts it short. A machine that has no way to tell the firmware
+    /// just stops.
+    fn switch_off(&mut self) {
+        self.stop();
+    }
 }

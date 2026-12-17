@@ -96,9 +96,9 @@ impl NactwinApp {
 
     /// The display to show: the running machine's, or the one given to attach to.
     fn display_target(&self) -> Option<SocketAddr> {
-        match self.session.phase() {
-            Phase::Running { endpoints, .. } => Some(endpoints.vnc),
-            _ => self.attach,
+        match self.session.phase().endpoints() {
+            Some(endpoints) => Some(endpoints.vnc),
+            None => self.attach,
         }
     }
 
@@ -117,9 +117,9 @@ impl NactwinApp {
 
     /// The console to show: the running machine's, or the one given to attach to.
     fn console_target(&self) -> Option<SocketAddr> {
-        match self.session.phase() {
-            Phase::Running { endpoints, .. } => endpoints.serial,
-            _ => self.attach_console,
+        match self.session.phase().endpoints() {
+            Some(endpoints) => endpoints.serial,
+            None => self.attach_console,
         }
     }
 
@@ -204,6 +204,10 @@ impl NactwinApp {
                 status.busy = true;
             }
             Phase::Running { .. } => self.display_status(&mut status),
+            Phase::SwitchingOff { .. } => {
+                status.title = "Switching off: the head unit shuts down".into();
+                status.busy = true;
+            }
             Phase::Stopped { reason } => {
                 status.title = if powered { "Shut down" } else { "Off" }.into();
                 status.lines = vec![line(format!("Last run: {reason}"), Mark::Info)];
@@ -335,7 +339,9 @@ impl NactwinApp {
                 let text = RichText::new(&notice.text);
                 ui.label(if notice.is_error { text.color(ERROR_TEXT) } else { text });
             }
-            if let Phase::Running { endpoints, version } = self.session.phase() {
+            if let Phase::Running { endpoints, version }
+            | Phase::SwitchingOff { endpoints, version } = self.session.phase()
+            {
                 ui.separator();
                 ui.heading("Machine");
                 if let Some(version) = version {
@@ -356,6 +362,9 @@ impl NactwinApp {
                 }
                 if let Some(log) = &endpoints.serial_log {
                     ui.label(format!("console log {}", log.display()));
+                }
+                if let Some(vuc) = endpoints.vuc {
+                    ui.label(format!("VUC link {vuc}"));
                 }
             }
         });
@@ -555,6 +564,7 @@ fn phase_summary(phase: &Phase, attached: bool) -> (Color32, String) {
                 None => "running".into(),
             },
         ),
+        Phase::SwitchingOff { .. } => (Color32::from_rgb(244, 160, 40), "switching off".into()),
         Phase::Stopped { reason } => (MUTED, format!("stopped: {reason}")),
         Phase::Failed { error } => (Color32::from_rgb(232, 52, 44), format!("failed: {error}")),
     }

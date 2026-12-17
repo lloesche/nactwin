@@ -12,6 +12,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use nac_emu::{GuestFile, Machine, MachineConfig, Ports, QemuBackend};
+use nac_image::boot::VUC_DAEMON_PATH;
 
 const USAGE: &str = "\
 usage: nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand <nand.img> [options]
@@ -20,17 +21,21 @@ usage: nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand
                              (default: the NAND image's folder)
   --payload <guest>=<host>   install a host file in the guest at every boot, mode 0755
                              (repeatable), e.g. /usr/lib/libwlxs-sw-output.so=target/.../x.so
+  --vucd <file>              the emulated vehicle controller (nac-vucd) to install
   --share <dir>              share a folder live at /mnt/host (needs a QEMU with 9p)
   --qemu <path>              QEMU executable (default: qemu-system-arm)
   --wsl <distro>             run qemu-system-arm in WSL instead
   --nand-size <MiB>          size of a new NAND image (default 1024)
   --cpus <n>, --memory <MiB> (default 4, 2048)
-  --shell-port <port>, --qmp-port <port>, --vnc-port <port>, --serial-port <port>
+  --shell-port <port>, --qmp-port <port>, --vnc-port <port>, --serial-port <port>,
+  --vuc-port <port>
                              fixed ports (default: free ones, printed at the start;
                              the VNC port must be 5900 or above)
 
 The serial port carries the system console (the unit's debug UART): attach with any raw TCP
-client, e.g. `ncat 127.0.0.1 <port>`, one at a time. Everything it prints is also in serial.log.";
+client, e.g. `ncat 127.0.0.1 <port>`, one at a time. Everything it prints is also in serial.log.
+The VUC port carries the vehicle's state to the emulated vehicle controller (a line protocol,
+see the nac-vuc crate), e.g. `ignition off` to switch the unit off as the car does.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -63,6 +68,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
     println!("  QMP     {}", endpoints.qmp);
     println!("  VNC     {}", endpoints.vnc);
     println!("  console {}  (log {})", endpoints.serial, endpoints.serial_log.display());
+    println!("  VUC     {}", endpoints.vuc);
 
     let status = machine.wait()?;
     println!("nac-boot: QEMU exited ({status})");
@@ -76,8 +82,8 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
     let mut payload = Vec::new();
     let mut share = None;
     let (mut nand_size, mut cpus, mut memory) = (None, None, None);
-    // Ports given on the command line: shell, QMP, VNC, serial console.
-    let mut fixed_ports: [Option<u16>; 4] = [None; 4];
+    // Ports given on the command line: shell, QMP, VNC, serial console, VUC link.
+    let mut fixed_ports: [Option<u16>; 5] = [None; 5];
 
     while let Some(flag) = args.next() {
         let value = args.next().ok_or_else(|| format!("{flag} needs a value\n{USAGE}"))?;
@@ -97,6 +103,11 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
                     .map_err(|err| format!("--payload {value}: {err}"))?;
                 payload.push(file);
             }
+            "--vucd" => {
+                let file = GuestFile::from_host(VUC_DAEMON_PATH, &value, 0o755)
+                    .map_err(|err| format!("--vucd {value}: {err}"))?;
+                payload.push(file);
+            }
             "--nand-size" => nand_size = Some(number::<u64>(&flag, &value)? << 20),
             "--cpus" => cpus = Some(number(&flag, &value)?),
             "--memory" => memory = Some(number(&flag, &value)?),
@@ -104,6 +115,7 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
             "--qmp-port" => fixed_ports[1] = Some(number(&flag, &value)?),
             "--vnc-port" => fixed_ports[2] = Some(number(&flag, &value)?),
             "--serial-port" => fixed_ports[3] = Some(number(&flag, &value)?),
+            "--vuc-port" => fixed_ports[4] = Some(number(&flag, &value)?),
             _ => return Err(format!("unexpected argument {flag:?}\n{USAGE}").into()),
         }
     }
@@ -121,12 +133,13 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
     if fixed_ports.iter().any(Option::is_some) {
         // Ports not given are free ones, picked now.
         let free = Ports::free()?;
-        let [shell, qmp, vnc, serial] = fixed_ports;
+        let [shell, qmp, vnc, serial, vuc] = fixed_ports;
         config.ports = Some(Ports {
             shell: shell.unwrap_or(free.shell),
             qmp: qmp.unwrap_or(free.qmp),
             vnc: vnc.unwrap_or(free.vnc),
             serial: serial.unwrap_or(free.serial),
+            vuc: vuc.unwrap_or(free.vuc),
         });
     }
     if let Some(share) = share {

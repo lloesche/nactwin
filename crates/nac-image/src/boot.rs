@@ -17,3 +17,11 @@ pub const PAYLOAD_DIR: &str = "payload";
 
 /// The 9p mount tag of the folder the host may share live with the guest (at `/mnt/host`).
 pub const SHARE_TAG: &str = "host";
+
+/// The name of the virtio serial port carrying the VUC link (the vehicle's state, see the
+/// `nac-vuc` crate) to the emulated vehicle controller in the guest.
+pub const VUC_PORT_NAME: &str = "nac-vuc";
+
+/// Where the payload installs the emulated vehicle controller, `nac-vucd`, which the emulation
+/// overlay's `nac-emu-vuc.service` runs.
+pub const VUC_DAEMON_PATH: &str = "/usr/lib/nac-emu/vucd";

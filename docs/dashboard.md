@@ -44,10 +44,11 @@ control keeps its place relative to the driver. The German (left-hand-drive) lay
 
 START/STOP switches the ignition, and with it the head unit, as in the car: switched on, the unit
 boots the loaded firmware (or the one dropped next), once per switching on; switched off, it shuts
-down. On the unit the VUC reports the ignition going off and the firmware plays its shutdown
-animation before it powers down; until the VUC is emulated, the emulator flushes the guest's
-filesystems and powers off right away. While the unit is off or hasn't switched its outputs on, its
-screens are dark; the app's own messages are in its sidebar.
+down. As on the unit, the VUC reports the ignition going off: the firmware switches its screens
+off and shuts down, and then the power is cut — once the firmware acknowledges, or after a time
+limit ([vuc.md](vuc.md)); the app flushes the guest's filesystems before it stops the emulator.
+The cockpit shows the unit's screens until the power is cut. While the unit is off or hasn't
+switched its outputs on, its screens are dark; the app's own messages are in its sidebar.
 
 Panel keys and the knob reach the NAC via the VUC as "Continental Keys" events and rotary
 events (`AudioSystemAdapter::handleRotaryEvent`). Codes and routing **(verify on the unit)**.

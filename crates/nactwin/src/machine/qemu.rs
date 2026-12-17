@@ -6,13 +6,16 @@
 //! version's unit (settings, persistence) survives restarts and doesn't leak into another's.
 
 use std::fs::File;
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
 use nac_emu::{GuestFile, MachineConfig, QemuBackend};
+use nac_image::boot::VUC_DAEMON_PATH;
+use nac_vuc::controller::{SHUTDOWN_TIMEOUT, VISUAL_OFF_TIMEOUT};
+use nac_vuc::host::{Abort, SwitchOff};
 
 use super::{Endpoints, Launcher, Machine, MachineError, MachineState, embedded};
 use crate::error_chain;
@@ -24,8 +27,10 @@ pub const RUNTIME_ENV: &str = "NACTWIN_RUNTIME";
 /// Where QEMU, the guest kernel and the guest components are.
 ///
 /// The folder holds `zImage`, `nac-init`, `payload/` (files for the guest, by their guest
-/// path, e.g. `payload/usr/lib/libwlxs-sw-output.so`) and optionally `qemu/` with a QEMU build
-/// (`qemu-system-arm`, `.exe` on Windows). Without one, `qemu-system-arm` is taken from `PATH`.
+/// path, e.g. `payload/usr/lib/libwlxs-sw-output.so`), the emulated vehicle controller
+/// `nac-vucd` (installed where the emulation overlay runs it) and optionally `qemu/` with a QEMU
+/// build (`qemu-system-arm`, `.exe` on Windows). Without one, `qemu-system-arm` is taken from
+/// `PATH`.
 #[derive(Clone, Debug)]
 pub struct Runtime {
     pub dir: PathBuf,
@@ -76,12 +81,16 @@ impl Runtime {
         Self { qemu: QemuBackend::Wsl { distro: distro.into() }, ..self }
     }
 
-    /// The guest files below `payload/`, all installed with mode 0755.
+    /// The guest files: those below `payload/` and `nac-vucd`, all installed with mode 0755.
     fn payload(&self) -> std::io::Result<Vec<GuestFile>> {
         let mut files = Vec::new();
         let root = self.dir.join("payload");
         if root.is_dir() {
             collect(&root, &root, &mut files)?;
+        }
+        let vucd = self.dir.join("nac-vucd");
+        if vucd.is_file() {
+            files.push(GuestFile::from_host(VUC_DAEMON_PATH, vucd, 0o755)?);
         }
         Ok(files)
     }
@@ -155,8 +164,15 @@ impl Launcher for QemuLauncher {
             shell: Some(started.shell),
             serial: Some(started.serial),
             serial_log: Some(started.serial_log.clone()),
+            vuc: Some(started.vuc),
         };
-        Ok(Box::new(QemuMachine { run: Run::Running(Box::new(machine)), endpoints, console }))
+        Ok(Box::new(QemuMachine {
+            run: Run::Running(Box::new(machine)),
+            endpoints,
+            console,
+            stop_reason: "stopped",
+            abort_switch_off: Abort::default(),
+        }))
     }
 }
 
@@ -167,6 +183,10 @@ struct QemuMachine {
     run: Run,
     endpoints: Endpoints,
     console: Option<TcpStream>,
+    /// Why the machine ended, once it has been told to.
+    stop_reason: &'static str,
+    /// Cuts a switch-off short (see [`Machine::stop`]).
+    abort_switch_off: Abort,
 }
 
 /// Where a machine is in its life.
@@ -199,18 +219,41 @@ impl Machine for QemuMachine {
             Run::Stopping(stopper) if !stopper.is_finished() => MachineState::Running,
             Run::Stopping(_) | Run::Stopped => {
                 self.join_stopper();
-                MachineState::Exited { reason: "stopped".into() }
+                MachineState::Exited { reason: self.stop_reason.into() }
             }
         }
     }
 
+    /// Stops QEMU; a switch-off in progress is cut short.
     fn stop(&mut self) {
+        self.abort_switch_off.abort();
+        self.stop_after(None);
+    }
+
+    /// Switches the ignition off through the VUC link and waits for the firmware to shut down
+    /// before the power is cut (stopping QEMU), as the car does.
+    fn switch_off(&mut self) {
+        if matches!(self.run, Run::Running(_)) {
+            self.stop_reason = "switched off";
+        }
+        self.stop_after(self.endpoints.vuc);
+    }
+}
+
+impl QemuMachine {
+    /// Stops QEMU on a thread of its own, first switching off the ignition of the VUC at
+    /// `vuc`, if given, and waiting for the firmware to shut down.
+    fn stop_after(&mut self, vuc: Option<SocketAddr>) {
         let run = std::mem::replace(&mut self.run, Run::Stopped);
         let Run::Running(mut machine) = run else {
             self.run = run;
             return;
         };
+        let abort = self.abort_switch_off.clone();
         let stopper = thread::Builder::new().name("stop-qemu".into()).spawn(move || {
+            if let Some(vuc) = vuc {
+                switch_off(vuc, &abort);
+            }
             if let Err(err) = machine.stop() {
                 log::warn!("stopping QEMU: {err}");
             }
@@ -222,9 +265,7 @@ impl Machine for QemuMachine {
             Err(err) => log::warn!("stopping QEMU in the background: {err}"),
         }
     }
-}
 
-impl QemuMachine {
     fn join_stopper(&mut self) {
         if let Run::Stopping(stopper) = std::mem::replace(&mut self.run, Run::Stopped) {
             let _ = stopper.join();
@@ -233,9 +274,27 @@ impl QemuMachine {
 }
 
 impl Drop for QemuMachine {
-    /// Waits for a stop in progress; a running machine stops as it is dropped.
+    /// Waits for a stop in progress, cutting a switch-off short; a running machine stops as it
+    /// is dropped.
     fn drop(&mut self) {
+        self.abort_switch_off.abort();
         self.join_stopper();
+    }
+}
+
+/// How long the firmware may take to shut down once the ignition is off: as long as the VUC
+/// gives it (see `nac_vuc::controller`), and a margin.
+const SWITCH_OFF_TIMEOUT: Duration =
+    VISUAL_OFF_TIMEOUT.saturating_add(SHUTDOWN_TIMEOUT).saturating_add(Duration::from_secs(5));
+
+/// Switches off the ignition of the VUC at `vuc` and waits for the firmware to shut down, unless
+/// `abort` cuts it short. Whatever happens, the power is cut next.
+fn switch_off(vuc: SocketAddr, abort: &Abort) {
+    match nac_vuc::host::switch_off(vuc, SWITCH_OFF_TIMEOUT, abort) {
+        Ok(SwitchOff::PoweredOff) => log::info!("the head unit has shut down"),
+        Ok(SwitchOff::TimedOut) => log::warn!("the head unit didn't shut down in time"),
+        Ok(SwitchOff::Closed) => log::warn!("the VUC link closed before the shutdown ended"),
+        Err(err) => log::warn!("switching off through the VUC link: {err}"),
     }
 }
 

@@ -13,12 +13,14 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
 - `crates/` — host-side Rust: `nac-firmware` (update packages, payload decryption), `nac-image`
   (the emulated unit's filesystems: writable partitions and the emulation overlay — the single
   place for every change to firmware files), `nac-emu` (QEMU machine, initramfs, QMP; CLI
-  `nac-boot`) and `nactwin` (the dashboard app).
+  `nac-boot`), `nac-vuc` (the emulated vehicle controller: link protocol, device frames,
+  behaviour) and `nactwin` (the dashboard app).
 - `guest/` — Rust that runs inside the head unit: `no_std` shared libraries for ARMv7 soft-float
   EABI, linked with rust-lld against the firmware's own EGLIBC 2.11 (`guest/.cargo/config.toml`,
   `guest/link/eglibc-2.11.ld` explains a loader quirk). Firmware libraries to link against are
-  extracted into the git-ignored `data/guest-sysroot/`. Exception: `nac-init`, the emulator's
-  initramfs init, a static std binary for `armv7-unknown-linux-musleabi`.
+  extracted into the git-ignored `data/guest-sysroot/`. Exceptions: `nac-init`, the emulator's
+  initramfs init, and `nac-vucd`, the emulated vehicle controller, static std binaries for
+  `armv7-unknown-linux-musleabi`.
 - `emu/` — kernel config fragment and the two `block2mtd` patches (page size, write-through),
   guest shell (`nacsh.py`), screenshots.
 - `atb-emulator/` — telematics-box protocol and prototype.

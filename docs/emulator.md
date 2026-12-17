@@ -17,7 +17,8 @@ the full system with both screens and its inputs; the [virtual dashboard](dashbo
 | Writable state | UBI volumes `ubi0_17` (persistence) and `ubi0_60` (`/var`, `/opt`) | the same volumes, initial contents from [`nac-image`](../crates/nac-image) |
 | Display | Vivante GPU, two LVDS outputs | virtio-gpu framebuffer 1600×480 holding both 800×480 outputs; the compositor draws through our software output plugin `libwlxs-sw-output.so` ([`guest/crates/sw-output`](../guest/crates/sw-output), pixel work in [`guest/crates/blit`](../guest/crates/blit); ABI in [winston-output-abi.md](winston-output-abi.md)); no text console on it, so the screens stay dark until the compositor draws, as on the unit |
 | Client graphics | Vivante EGL/GLES (Qt Quick needs OpenGL ES 2) | software EGL/GLES (planned) |
-| Touch, keys, vehicle | LVDS back-channel, VUC over SPI | uinput devices with the original names, fake `/dev/vuc_*` (planned) |
+| Vehicle controller | the VUC, a microcontroller on SPI: `/dev/vuc_*` | `nac-vucd`, a guest daemon serving `/dev/vuc_sys` with CUSE, told the vehicle's state by the host over a virtio serial port ([vuc.md](vuc.md)); the other channels are planned |
+| Touch, keys | LVDS back-channel, VUC | uinput devices with the original names (planned) |
 | Debug console | UART1, `/dev/ttymxc0`: kernel console, and a login 20 s after boot (`ovip-sys-debug.timer` wants `serial-getty@ttymxc0.service`) | the board's PL011 `ttyAMA0`, also named `/dev/ttymxc0` by a udev rule, so the firmware's own getty runs on it, logging root in without a password; served on a TCP port (see below) |
 
 Every change to the firmware's files is described in
@@ -35,7 +36,7 @@ the `nac-boot` command) starts QEMU with:
 | Input | What it is |
 |---|---|
 | kernel | the zImage built below |
-| initramfs | generated at every start: `nac-init` as `/init`, plus a payload of guest files below `/payload` (e.g. the display output plugin as `/payload/usr/lib/libwlxs-sw-output.so`) |
+| initramfs | generated at every start: `nac-init` as `/init`, plus a payload of guest files below `/payload` (e.g. the display output plugin as `/payload/usr/lib/libwlxs-sw-output.so`, and the emulated vehicle controller `nac-vucd`) |
 | disk `nac-rootfs` (read-only) | the update's decrypted root filesystem image `rootfs.fsn`, a raw UBIFS image |
 | disk `nac-nand` | the emulated NAND, created as erased flash (1 GiB of 0xFF) if missing; all state lives here |
 | kernel command line | `console=ttyAMA0 loglevel=6 printk.devkmsg=on net.ifnames=0 systemd.show_status=0` |
@@ -121,20 +122,22 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
    scripts/kconfig/merge_config.sh -m .config <repo>/emu/kernel/nac-virt.config
    make ARCH=arm CROSS_COMPILE=arm-linux-gnu- olddefconfig zImage
    ```
-2. **Guest code.** `make guest` builds `nac-init` (static, `armv7-unknown-linux-musleabi`:
-   `rustup target add armv7-unknown-linux-musleabi`) and the display output plugin (needs the
+2. **Guest code.** `make guest` builds `nac-init` and `nac-vucd` (static,
+   `armv7-unknown-linux-musleabi`: `rustup target add armv7-unknown-linux-musleabi`) and the
+   display output plugin (needs the
    firmware's libraries in `data/guest-sysroot/`).
 3. **Boot.** Set `NAC_KERNEL`, `NAC_ROOTFS`, `NAC_NAND` and `NAC_QEMU` (`--qemu <exe>` or, on
    Windows, `--wsl <distro>`) in `local.mk`, then `make run`, which runs
    ```sh
    nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand <nand.img> \
-     --payload /usr/lib/libwlxs-sw-output.so=<plugin> --share . [--qemu <exe> | --wsl <distro>]
+     --payload /usr/lib/libwlxs-sw-output.so=<plugin> --vucd <nac-vucd> \
+     --share . [--qemu <exe> | --wsl <distro>]
    ```
    (`nac-boot --help` for ports, sizes and the run folder). Delete the NAND image to start
    from a factory-fresh unit. Interrupting `nac-boot` (Ctrl+C) is a power cut.
 4. **Virtual dashboard.** `make runtime` assembles the folder the `nactwin` app starts machines
-   from (`target/release/runtime`: `zImage`, `nac-init`, `payload/`, and with `NAC_QEMU_DIR` a
-   QEMU build in `qemu/`). It sits next to the release build's executable, where the app looks
+   from (`target/release/runtime`: `zImage`, `nac-init`, `nac-vucd`, `payload/`, and with
+   `NAC_QEMU_DIR` a QEMU build in `qemu/`). It sits next to the release build's executable, where the app looks
    first, so a plain `make` build of `nactwin` boots machines with it; elsewhere, point the app
    at it with `--runtime` or `NACTWIN_RUNTIME`, or put it next to the executable as `runtime/`.
    `make dist` embeds that folder into the executable (`target/dist/nactwin`): a single portable
@@ -145,7 +148,7 @@ Each start needs only QEMU; no root rights, image tools or Linux host. The share
 (`--share`, at `/mnt/host` in the guest) needs a QEMU with 9p support, which builds for Windows
 lack; nothing depends on it.
 
-While it runs, the machine serves four loopback ports, free ones picked at every start (or fixed
+While it runs, the machine serves five loopback ports, free ones picked at every start (or fixed
 with `nac-boot`'s port options); `nac-boot` prints them, and the `nactwin` app shows them in its
 details panel:
 
@@ -155,6 +158,7 @@ details panel:
 | `emu/nacsh.py --port <shell port> -- <command>` | run a command in the guest (root shell on a dedicated virtio console), with clean output and exit status |
 | `emu/screenshot.py --port <QMP port> <file.png>` | save the display (the path is resolved by QEMU) |
 | VNC | watch the display |
+| VUC link | the vehicle's side of the emulated vehicle controller, a line protocol (`ignition off`, …; see [vuc.md](vuc.md)); one client at a time, the `nactwin` app while it switches the unit off |
 | `/mnt/host` in the guest | the repository, shared live where QEMU has 9p: guest builds are usable without restarting (e.g. bind-mount a fresh plugin build over `/usr/lib/libwlxs-sw-output.so`, then `systemctl restart wayland`) |
 | `serial.log`, `qemu.log` (run folder) | everything the serial console printed since the start (kernel, nac-init, systemd, crash reports), whether a client was attached or not; QEMU's own messages |
 | `dlt-receive -a localhost` (guest) | the firmware's DLT logs |
@@ -179,6 +183,10 @@ first line; a client attaching later sees what follows (and `serial.log` has the
   Getting there required three emulation fixes: mounting `/run` and `/tmp` before `early-init`
   (it starts D-Bus before systemd would hide its socket), providing the second writable volume
   for `/var` and `/opt`, and pointing `/var/run` at `/run`.
+- **Lifecycle:** the emulated VUC asks for user-on at boot, so the lifecycle reaches user-on and
+  the application framework starts the HMI applications; switching the ignition off walks the
+  firmware through visual-off into its shutdown ([vuc.md](vuc.md)). Services that fail for lack
+  of hardware can't restart the whole unit.
 - **Compositor:** `winston` runs on the software output plugin with both outputs (touchscreen
   at x=0, cluster feed at x=800) and repaints them; its watchdog stays satisfied. Window drawing
   (`draw_view`, buffer upload, blending) is implemented and unit-tested but hasn't drawn a real

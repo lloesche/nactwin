@@ -47,7 +47,8 @@ devices such as `/dev/vuc_key`, `/dev/vuc_key2`, `/dev/vuc_aud`, `/dev/vuc_lvds`
 - **Vehicle signals** (speed, reverse, climate state, the cluster's display requests, …) reach the
   applications through the sensor framework from the same VUC link.
 
-The VUC's own firmware (`Vuc.s`) ships in the update's `4010214` fragment.
+The VUC's own firmware (`Vuc.s`) ships in the update's `4010214` fragment. Its channels, and how
+the emulator stands in for it: [vuc.md](vuc.md).
 
 ## Displays
 

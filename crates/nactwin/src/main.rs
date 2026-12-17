@@ -80,8 +80,14 @@ fn main() -> ExitCode {
 /// Without either, booting fails with the reason, which is also returned to show right away.
 fn launcher(options: &Options, data_dir: &std::path::Path) -> (Arc<dyn Launcher>, Option<String>) {
     if let Some(vnc) = options.vnc {
-        let endpoints =
-            Endpoints { vnc, qmp: None, shell: None, serial: options.serial, serial_log: None };
+        let endpoints = Endpoints {
+            vnc,
+            qmp: None,
+            shell: None,
+            serial: options.serial,
+            serial_log: None,
+            vuc: None,
+        };
         return (Arc::new(ExternalLauncher::new(endpoints)), None);
     }
     match Runtime::locate(options.runtime.as_deref(), data_dir) {

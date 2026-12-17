@@ -28,6 +28,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "nac-vuc"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
+name = "nac-vucd"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nac-image",
+ "nac-vuc",
+]
+
+[[package]]
 name = "probe"
 version = "0.1.0"
 

@@ -24,6 +24,12 @@ pub enum Phase {
         endpoints: Endpoints,
         version: Option<String>,
     },
+    /// The power was switched off: the head unit shuts down, as in the car, then the machine
+    /// stops.
+    SwitchingOff {
+        endpoints: Endpoints,
+        version: Option<String>,
+    },
     /// The machine ended; files stay loaded for another boot.
     Stopped {
         reason: String,
@@ -35,7 +41,23 @@ pub enum Phase {
 
 impl Phase {
     pub fn is_busy(&self) -> bool {
-        matches!(self, Phase::Preparing(_) | Phase::Launching | Phase::Running { .. })
+        matches!(
+            self,
+            Phase::Preparing(_)
+                | Phase::Launching
+                | Phase::Running { .. }
+                | Phase::SwitchingOff { .. }
+        )
+    }
+
+    /// Where to reach the machine, while there is one.
+    pub fn endpoints(&self) -> Option<&Endpoints> {
+        match self {
+            Phase::Running { endpoints, .. } | Phase::SwitchingOff { endpoints, .. } => {
+                Some(endpoints)
+            }
+            _ => None,
+        }
     }
 }
 
@@ -127,7 +149,8 @@ impl Session {
 
     /// Switches the head unit's power, as the car's ignition does: on, it boots the firmware
     /// (as soon as there is one and nothing else is in the way, once per switching on); off,
-    /// it shuts the unit down.
+    /// it shuts the unit down: a running firmware first shuts itself down (see
+    /// [`Machine::switch_off`]), anything earlier is cancelled.
     pub fn set_power(&mut self, on: bool) {
         if on == self.powered {
             return;
@@ -135,7 +158,7 @@ impl Session {
         self.powered = on;
         self.boot_due = on;
         if !on {
-            self.stop("switched off");
+            self.switch_off();
         }
     }
 
@@ -227,6 +250,18 @@ impl Session {
     /// [`Machine::take_console`]), once.
     pub fn take_console(&mut self) -> Option<std::net::TcpStream> {
         self.machine.as_mut()?.take_console()
+    }
+
+    /// Has a running machine's firmware shut down before it stops; stops anything else.
+    fn switch_off(&mut self) {
+        match (&mut self.machine, &self.phase) {
+            (Some(machine), Phase::Running { endpoints, version }) => {
+                machine.switch_off();
+                let (endpoints, version) = (endpoints.clone(), version.clone());
+                self.phase = Phase::SwitchingOff { endpoints, version };
+            }
+            _ => self.stop("switched off"),
+        }
     }
 
     /// Cancels preparation or starts stopping the machine; returns at once.
@@ -409,13 +444,15 @@ mod tests {
     struct FakeMachine {
         endpoints: Endpoints,
         stopping_polls: Option<u32>,
+        /// Why it stopped, once told to.
+        reason: &'static str,
         /// Set when told to stop.
         stopped: Arc<AtomicBool>,
     }
 
     impl FakeMachine {
         fn new(stopped: Arc<AtomicBool>) -> Self {
-            Self { endpoints: endpoints(), stopping_polls: None, stopped }
+            Self { endpoints: endpoints(), stopping_polls: None, reason: "stopped", stopped }
         }
     }
 
@@ -425,7 +462,7 @@ mod tests {
         }
         fn state(&mut self) -> MachineState {
             match &mut self.stopping_polls {
-                Some(0) => MachineState::Exited { reason: "stopped".into() },
+                Some(0) => MachineState::Exited { reason: self.reason.into() },
                 Some(left) => {
                     *left -= 1;
                     MachineState::Running
@@ -436,6 +473,10 @@ mod tests {
         fn stop(&mut self) {
             self.stopped.store(true, Ordering::SeqCst);
             self.stopping_polls.get_or_insert(3);
+        }
+        fn switch_off(&mut self) {
+            self.reason = "switched off";
+            self.stop();
         }
     }
 
@@ -486,6 +527,7 @@ mod tests {
             shell: None,
             serial: None,
             serial_log: None,
+            vuc: None,
         }
     }
 
@@ -519,10 +561,11 @@ mod tests {
         assert!(!s.can_boot());
 
         s.set_power(false);
-        assert_eq!(s.phase(), &Phase::Stopped { reason: "switched off".into() });
+        assert!(matches!(s.phase(), Phase::SwitchingOff { .. }), "the firmware shuts down");
+        assert!(s.phase().endpoints().is_some(), "its screens still show");
         assert!(!s.can_boot(), "the machine is still stopping");
         poll_until(&mut s, Session::can_boot);
-        assert!(matches!(s.phase(), Phase::Stopped { .. }), "off stays off");
+        assert_eq!(s.phase(), &Phase::Stopped { reason: "switched off".into() }, "off stays off");
     }
 
     #[test]
@@ -544,7 +587,7 @@ mod tests {
         poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
         s.set_power(false);
         s.set_power(true);
-        assert!(matches!(s.phase(), Phase::Stopped { .. }), "the old machine still stops");
+        assert!(matches!(s.phase(), Phase::SwitchingOff { .. }), "the old machine still stops");
         poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
     }
 

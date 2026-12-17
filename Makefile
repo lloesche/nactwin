@@ -19,9 +19,12 @@ CARGO ?= cargo
 TARGET_DIR := $(or $(CARGO_TARGET_DIR),target)
 
 # Guest code: no_std libraries for the firmware's userland (the guest workspace's default
-# target), and nac-init, the static init of the emulator's initramfs.
+# target), and the static binaries: nac-init, the init of the emulator's initramfs, and
+# nac-vucd, the emulated vehicle controller.
 GUEST_INIT_TARGET := armv7-unknown-linux-musleabi
+GUEST_STATIC := -p nac-init -p nac-vucd
 GUEST_INIT := $(TARGET_DIR)/$(GUEST_INIT_TARGET)/release/nac-init
+VUCD := $(TARGET_DIR)/$(GUEST_INIT_TARGET)/release/nac-vucd
 SW_OUTPUT := $(TARGET_DIR)/armv7-unknown-linux-gnueabi/release/libwlxs_sw_output.so
 
 # make run: the guest kernel (docs/emulator.md), the firmware's decrypted root filesystem image,
@@ -33,9 +36,9 @@ NAC_QEMU ?= --qemu qemu-system-arm
 NAC_BOOT_ARGS ?=
 
 # make runtime: the emulator's runtime for the nactwin app (its --runtime option): the guest
-# kernel, nac-init, the guest files (payload/, by guest path) and, if NAC_QEMU_DIR names one, a
-# QEMU build, copied as it is. It goes next to the release build's executable, which finds it
-# there by itself, so a plain build of nactwin boots machines too.
+# kernel, nac-init, nac-vucd, the guest files (payload/, by guest path) and, if NAC_QEMU_DIR
+# names one, a QEMU build, copied as it is. It goes next to the release build's executable,
+# which finds it there by itself, so a plain build of nactwin boots machines too.
 RUNTIME_DIR ?= $(TARGET_DIR)/release/runtime
 NAC_QEMU_DIR ?=
 
@@ -47,8 +50,8 @@ build:
 	$(CARGO) build --release --workspace
 
 guest:
-	cd guest && $(CARGO) build --release --workspace --exclude nac-init
-	cd guest && $(CARGO) build --release -p nac-init --target $(GUEST_INIT_TARGET)
+	cd guest && $(CARGO) build --release --workspace --exclude nac-init --exclude nac-vucd
+	cd guest && $(CARGO) build --release $(GUEST_STATIC) --target $(GUEST_INIT_TARGET)
 
 test:
 	$(CARGO) test --release --workspace
@@ -58,8 +61,8 @@ lint:
 	$(CARGO) fmt --all --check
 	$(CARGO) clippy --release --workspace --all-targets -- -D warnings
 	cd guest && $(CARGO) fmt --all --check
-	cd guest && $(CARGO) clippy --release --workspace --exclude nac-init -- -D warnings
-	cd guest && $(CARGO) clippy --release -p nac-init --target $(GUEST_INIT_TARGET) -- -D warnings
+	cd guest && $(CARGO) clippy --release --workspace --exclude nac-init --exclude nac-vucd -- -D warnings
+	cd guest && $(CARGO) clippy --release $(GUEST_STATIC) --target $(GUEST_INIT_TARGET) -- -D warnings
 	cd guest && $(CARGO) clippy --release -p blit --all-targets --target host-tuple -- -D warnings
 
 check: lint test
@@ -67,13 +70,15 @@ check: lint test
 run: build guest
 	$(TARGET_DIR)/release/nac-boot --kernel $(NAC_KERNEL) --init $(GUEST_INIT) \
 	  --rootfs $(NAC_ROOTFS) --nand $(NAC_NAND) \
-	  --payload /usr/lib/libwlxs-sw-output.so=$(SW_OUTPUT) --share . $(NAC_QEMU) $(NAC_BOOT_ARGS)
+	  --payload /usr/lib/libwlxs-sw-output.so=$(SW_OUTPUT) --vucd $(VUCD) \
+	  --share . $(NAC_QEMU) $(NAC_BOOT_ARGS)
 
 runtime: guest
 	mkdir -p $(RUNTIME_DIR)/payload/usr/lib
 	cp $(NAC_KERNEL) $(RUNTIME_DIR)/zImage
 	cp $(GUEST_INIT) $(RUNTIME_DIR)/nac-init
 	cp $(SW_OUTPUT) $(RUNTIME_DIR)/payload/usr/lib/libwlxs-sw-output.so
+	cp $(VUCD) $(RUNTIME_DIR)/nac-vucd
 ifneq ($(NAC_QEMU_DIR),)
 	rm -rf $(RUNTIME_DIR)/qemu
 	cp -r $(NAC_QEMU_DIR) $(RUNTIME_DIR)/qemu

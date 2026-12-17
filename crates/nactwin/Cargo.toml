@@ -16,6 +16,8 @@ flate2 = "1"
 tar.workspace = true
 nac-emu = { path = "../nac-emu" }
 nac-firmware = { path = "../nac-firmware" }
+nac-image = { path = "../nac-image" }
+nac-vuc = { path = "../nac-vuc" }
 png = "0.18"
 thiserror.workspace = true
 vt100 = "0.18.1"

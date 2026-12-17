@@ -12,6 +12,8 @@
 //! firmware's `early-init`, providing the NAND volumes, installing the host's payload such as
 //! the display output plugin) is `nac-init`'s job.
 
+mod lifecycle;
+
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -176,6 +178,8 @@ pub fn overlay(rootfs: &Path) -> Result<Layout, EmulationError> {
             format!("/{UNITS}/{wanted}"),
         );
     }
+    // The vehicle controller and the lifecycle manager.
+    layout = lifecycle::overlay(layout, pristine)?;
     if !rootfs.join(SERIAL_GETTY).is_file() {
         return Err(EmulationError::Unexpected {
             path: SERIAL_GETTY,
@@ -250,8 +254,12 @@ mod tests {
     const CONF: &str = "fb = /dev/fb0\n# comment\nplugin = ivi, viv-output, xkb\n";
 
     /// The firmware files the overlay starts from, in their expected shape.
-    const FIRMWARE: [(&str, &str); 3] =
-        [(WAYLAND_DROP_IN, DROP_IN), (COMPOSITOR_CONF, CONF), (SERIAL_GETTY, "[Unit]\n")];
+    const FIRMWARE: [(&str, &str); 4] = [
+        (WAYLAND_DROP_IN, DROP_IN),
+        (COMPOSITOR_CONF, CONF),
+        (lifecycle::NODE_HEALTH_CONF, "no_restart_apps =\n"),
+        (SERIAL_GETTY, "[Unit]\n"),
+    ];
 
     /// The overlay for a root filesystem holding `files`.
     fn overlay_of(files: &[(&str, &str)]) -> Result<Layout, EmulationError> {
@@ -337,7 +345,7 @@ mod tests {
 
     #[test]
     fn a_firmware_without_the_serial_getty_is_reported() {
-        let result = overlay_of(&FIRMWARE[..2]);
+        let result = overlay_of(&FIRMWARE[..3]);
         assert!(matches!(result, Err(EmulationError::Unexpected { path: SERIAL_GETTY, .. })));
     }
 

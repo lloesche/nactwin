@@ -19,6 +19,7 @@ edit-and-test loop for custom changes.
 | [Hardware](docs/hardware.md) | SoC, memory, storage, how buttons, touch, displays and vehicle signals reach Linux |
 | [Connectivity](docs/connectivity.md) | Telematics box, Wi-Fi, online services, TLS trust |
 | [Emulator](docs/emulator.md) | Design, how to run it, status and roadmap |
+| [Vehicle controller](docs/vuc.md) | The VUC's channels to the firmware, the lifecycle, and the emulated VUC with its link to the vehicle |
 | [Compositor output ABI](docs/winston-output-abi.md) | The interface between the Wayland compositor and its display output plugin |
 | [Virtual dashboard](docs/dashboard.md) | What the front end recreates and which unit owns each control |
 | [Telematics-box emulator](atb-emulator/README.md) | Protocol and a USB-gadget prototype |
