@@ -5,6 +5,7 @@
 //! QEMU natively (`qemu-system-arm`) or inside WSL, [`ExternalLauncher`] attaches to an
 //! emulator started separately (e.g. with `make run`).
 
+mod embedded;
 mod external;
 mod qemu;
 

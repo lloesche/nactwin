@@ -6,6 +6,7 @@
 #   make check    formatting, lints and tests — the gate before a merge
 #   make run      boot the emulator (settings below, see docs/emulator.md)
 #   make runtime  assemble the folder the nactwin app starts machines from
+#   make dist     the nactwin app as one portable executable, runtime embedded
 #   make clean    remove build output
 #
 # Machine-specific settings (toolchain, cache and temp paths, emulator files) go in an untracked
@@ -36,7 +37,7 @@ NAC_BOOT_ARGS ?=
 RUNTIME_DIR ?= $(TARGET_DIR)/runtime
 NAC_QEMU_DIR ?=
 
-.PHONY: all build guest test lint check run runtime clean
+.PHONY: all build guest test lint check run runtime dist clean
 
 all: build guest
 
@@ -75,6 +76,16 @@ ifneq ($(NAC_QEMU_DIR),)
 	rm -rf $(RUNTIME_DIR)/qemu
 	cp -r $(NAC_QEMU_DIR) $(RUNTIME_DIR)/qemu
 endif
+
+# make dist: nactwin with the runtime folder embedded (it unpacks itself into its data folder on
+# first start), copied to DIST_DIR.
+DIST_DIR ?= $(TARGET_DIR)/dist
+EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
+
+dist: runtime
+	NACTWIN_EMBED_RUNTIME=$(abspath $(RUNTIME_DIR)) $(CARGO) build --release -p nactwin
+	mkdir -p $(DIST_DIR)
+	cp $(TARGET_DIR)/release/nactwin$(EXE) $(DIST_DIR)/
 
 clean:
 	$(CARGO) clean

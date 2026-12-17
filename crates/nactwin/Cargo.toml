@@ -12,10 +12,16 @@ directories = "6"
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11"] }
 log = "0.4"
 env_logger = { version = "0.11", default-features = false, features = ["humantime"] }
+flate2 = "1"
+tar.workspace = true
 nac-emu = { path = "../nac-emu" }
 nac-firmware = { path = "../nac-firmware" }
 png = "0.18"
 thiserror.workspace = true
+
+[build-dependencies]
+flate2 = "1"
+tar.workspace = true
 
 # Linux: load the Wayland libraries at run time (no system packages needed to build) and draw
 # window decorations on compositors that leave them to the client.

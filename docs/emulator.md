@@ -106,7 +106,9 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
 4. **Virtual dashboard.** `make runtime` assembles the folder the `nactwin` app starts machines
    from (`target/runtime`: `zImage`, `nac-init`, `payload/`, and with `NAC_QEMU_DIR` a QEMU
    build in `qemu/`); point the app at it with `--runtime` or `NACTWIN_RUNTIME`, or put it
-   next to the executable as `runtime/`.
+   next to the executable as `runtime/`. `make dist` embeds that folder into the executable
+   (`target/dist/nactwin`): a single portable file that unpacks its runtime into its data
+   folder (`nactwin-data/runtime/<id>`) on first start.
 
 Each start needs only QEMU; no root rights, image tools or Linux host. The shared folder
 (`--share`, at `/mnt/host` in the guest) needs a QEMU with 9p support, which builds for Windows
@@ -152,6 +154,6 @@ While it runs:
 3. **Input:** touch on the gesture devices; steering-wheel and panel keys; vehicle signals.
 4. **Virtual dashboard:** one portable executable per platform (Windows, macOS, Linux). It takes
    the original update packages and boots the untouched root filesystem under an overlayfs
-   (done: `nactwin` with the runtime folder); left: embedding QEMU, the guest kernel and the
-   guest components into the executable, and the map data. QEMU (GPL-2) ships with its source
-   offer.
+   (done: `nactwin` as one executable with QEMU, the guest kernel and the guest components
+   embedded, verified on Windows); left: builds for macOS and Linux with their QEMU, and the map
+   data. QEMU (GPL-2) ships with its source offer.

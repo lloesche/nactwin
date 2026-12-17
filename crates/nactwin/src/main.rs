@@ -73,7 +73,7 @@ fn launcher(options: &Options, data_dir: &std::path::Path) -> Arc<dyn Launcher> 
     if let Some(vnc) = options.vnc {
         return external(vnc);
     }
-    match Runtime::locate(options.runtime.as_deref()) {
+    match Runtime::locate(options.runtime.as_deref(), data_dir) {
         Ok(runtime) => {
             let runtime = match &options.wsl {
                 Some(distro) => runtime.with_wsl(distro.clone()),

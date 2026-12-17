@@ -40,12 +40,16 @@ make test     # run all tests
 make check    # formatting, lints and tests
 make run      # boot the emulator (settings in local.mk, see docs/emulator.md)
 make runtime  # the emulator runtime for the dashboard app
+make dist     # the dashboard app as one portable executable, runtime embedded
 ```
 
-The dashboard app is `nactwin` (`cargo run --release -p nactwin -- --help`): drop the firmware
-and map update packages onto the executable or its window. It decrypts the firmware and boots it
-with the emulator runtime (`--runtime`, see [docs/emulator.md](docs/emulator.md)), or shows the
-display of an emulator started separately (`--vnc`).
+The dashboard app is `nactwin` (`nactwin --help`): drop the firmware and map update packages
+onto the executable or its window. It decrypts the firmware and boots it in the emulator, then
+shows the head unit's two outputs in the cockpit. Built with `make dist` it is a single portable
+file that carries the emulator runtime; it keeps its data in `nactwin-data` next to itself. The
+first boot of a firmware version prepares the emulated flash (a few minutes), later boots take
+seconds. See [docs/emulator.md](docs/emulator.md) for the runtime and `--vnc` to show an
+emulator started separately.
 
 Machine-specific settings (toolchain, cache and temp paths) go in an untracked `local.mk`, which
 the Makefile includes. On Windows with MSYS2, `mingw32-make` runs the Makefile as is. Guest code

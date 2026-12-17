@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use nac_emu::{GuestFile, MachineConfig, Ports, QemuBackend};
 
-use super::{Endpoints, Launcher, Machine, MachineError, MachineState};
+use super::{Endpoints, Launcher, Machine, MachineError, MachineState, embedded};
 use crate::firmware::BootImage;
 
 /// The environment variable naming the runtime folder, for development runs.
@@ -28,13 +28,24 @@ pub struct Runtime {
 
 impl Runtime {
     /// The runtime folder: `explicit` if given, else `$NACTWIN_RUNTIME`, else `runtime` next to
-    /// the executable.
-    pub fn locate(explicit: Option<&Path>) -> Result<Self, MachineError> {
-        let dir = explicit
+    /// the executable, else the runtime embedded in the executable, unpacked below `data_dir`.
+    pub fn locate(explicit: Option<&Path>, data_dir: &Path) -> Result<Self, MachineError> {
+        let beside_executable = || {
+            let dir = std::env::current_exe().ok()?.parent()?.join("runtime");
+            dir.is_dir().then_some(dir)
+        };
+        let dir = match explicit
             .map(Path::to_path_buf)
             .or_else(|| std::env::var_os(RUNTIME_ENV).map(PathBuf::from))
-            .or_else(|| Some(std::env::current_exe().ok()?.parent()?.join("runtime")))
-            .ok_or_else(|| MachineError::NotFound("no runtime folder".into()))?;
+            .or_else(beside_executable)
+        {
+            Some(dir) => dir,
+            None => embedded::unpack(data_dir)
+                .ok_or_else(|| MachineError::NotFound("no runtime folder".into()))?
+                .map_err(|err| {
+                    MachineError::Launch(format!("unpacking the embedded runtime: {err}"))
+                })?,
+        };
         for file in ["zImage", "nac-init"] {
             if !dir.join(file).is_file() {
                 return Err(MachineError::NotFound(format!(
@@ -190,14 +201,14 @@ mod tests {
     #[test]
     fn locates_a_runtime_and_collects_its_payload() {
         let dir = temp_dir("runtime");
-        assert!(matches!(Runtime::locate(Some(&dir)), Err(MachineError::NotFound(_))));
+        assert!(matches!(Runtime::locate(Some(&dir), &dir), Err(MachineError::NotFound(_))));
 
         std::fs::write(dir.join("zImage"), b"k").unwrap();
         std::fs::write(dir.join("nac-init"), b"i").unwrap();
         std::fs::create_dir_all(dir.join("payload/usr/lib")).unwrap();
         std::fs::write(dir.join("payload/usr/lib/plugin.so"), b"so").unwrap();
 
-        let runtime = Runtime::locate(Some(&dir)).unwrap();
+        let runtime = Runtime::locate(Some(&dir), &dir).unwrap();
         assert_eq!(runtime.qemu, QemuBackend::Native { qemu_path: "qemu-system-arm".into() });
         let payload = runtime.payload().unwrap();
         assert_eq!(payload, [GuestFile::new("/usr/lib/plugin.so", b"so".to_vec(), 0o755)]);
@@ -210,7 +221,7 @@ mod tests {
         std::fs::write(dir.join("zImage"), b"k").unwrap();
         std::fs::write(dir.join("nac-init"), b"i").unwrap();
         let launcher =
-            QemuLauncher::new(Runtime::locate(Some(&dir)).unwrap(), "data", Ports::default());
+            QemuLauncher::new(Runtime::locate(Some(&dir), &dir).unwrap(), "data", Ports::default());
         let image = |version: Option<&str>| BootImage {
             rootfs: "rootfs.fsn".into(),
             maps: None,
