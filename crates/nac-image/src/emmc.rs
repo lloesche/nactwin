@@ -10,7 +10,8 @@
 //!
 //! The emulated eMMC is a disk image that starts blank, as every byte of a new eMMC reads zero.
 //! [`Table::for_disk`] is the partition table `nac-init` gives it; the sizes are the emulator's
-//! (the unit's aren't known), with the read-write datastore taking whatever the disk has left.
+//! (the unit's aren't known), with the read-write datastore taking whatever the disk has left,
+//! up to [`MAX_FILESYSTEM`].
 //! [`Table::inspect`] tells a blank disk from one with this table and refuses anything else, so
 //! a disk is never repartitioned over data it holds.
 
@@ -21,6 +22,10 @@ pub const SECTOR: u64 = 512;
 
 /// Partitions start and end on MiB boundaries, as partitioning tools align them.
 const ALIGNMENT: u64 = 1 << 20;
+
+/// The largest filesystem partition: the firmware's only `mke2fs`, BusyBox's, is built without
+/// large file support and fails on a device of 2 GiB or more.
+pub const MAX_FILESYSTEM: u64 = (2 << 30) - ALIGNMENT;
 
 /// The unit's kernel name of the eMMC; its partitions are `mmcblk1p<n>`.
 pub const DEVICE: &str = "mmcblk1";
@@ -50,10 +55,10 @@ impl Partition {
         Partition { number: 1, size: Some(16 << 20), content: Content::Raw };
 
     /// The read-only datastore, filled by the update (see [`crate::datastore`]). Sized for the
-    /// datastore the emulator installs, about 330 MB, with room to spare.
+    /// datastore the emulator installs, 1.5 GiB (1.2 GB of it speech data), with room to spare.
     pub const DATASTORE: Partition = Partition {
         number: 2,
-        size: Some(640 << 20),
+        size: Some(1920 << 20),
         content: Content::Filesystem { mount_point: "/mnt/mmc_ovip", read_only: true },
     };
 
@@ -135,7 +140,8 @@ pub enum EmmcError {
 }
 
 /// The eMMC's partition table for a disk of a given size: [`Partition::ALL`] one after the
-/// other from the first MiB, the last one taking the rest of the disk (whole MiBs).
+/// other from the first MiB, the last one taking the rest of the disk (whole MiBs) up to
+/// [`MAX_FILESYSTEM`]; what lies beyond is left unused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Table {
     entries: Vec<(Partition, Extent)>,
@@ -156,7 +162,8 @@ impl Table {
         let entries = Partition::ALL
             .iter()
             .map(|&partition| {
-                let bytes = partition.size.unwrap_or(usable_end - fixed - ALIGNMENT);
+                let bytes =
+                    partition.size.unwrap_or((usable_end - fixed - ALIGNMENT).min(MAX_FILESYSTEM));
                 let extent = Extent { start: start / SECTOR, sectors: bytes / SECTOR };
                 start += bytes;
                 (partition, extent)
@@ -208,7 +215,7 @@ impl Table {
 }
 
 impl fmt::Display for Table {
-    /// One line per partition, e.g. `p2 640 MiB at 17 MiB`.
+    /// One line per partition, e.g. `p2 1920 MiB at 17 MiB`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (i, (partition, extent)) in self.entries.iter().enumerate() {
             let separator = if i == 0 { "" } else { ", " };
@@ -246,33 +253,42 @@ mod tests {
 
     #[test]
     fn partitions_follow_each_other_and_the_last_takes_the_rest() {
-        let table = Table::for_disk(GIB).unwrap();
+        let table = Table::for_disk(3 * GIB).unwrap();
         let extents: Vec<_> = table.partitions().map(|(p, e)| (p.number, e)).collect();
         let mib = |n: u64| n * (1 << 20) / SECTOR;
         assert_eq!(
             extents,
             [
                 (1, Extent { start: mib(1), sectors: mib(16) }),
-                (2, Extent { start: mib(17), sectors: mib(640) }),
-                (3, Extent { start: mib(657), sectors: mib(1024 - 657) }),
+                (2, Extent { start: mib(17), sectors: mib(1920) }),
+                (3, Extent { start: mib(1937), sectors: mib(3072 - 1937) }),
             ]
         );
         assert_eq!(table.extent(Partition::DATASTORE).offset(), 17 << 20);
         assert_eq!(
             table.to_string(),
-            "p1 16 MiB at 1 MiB, p2 640 MiB at 17 MiB, p3 367 MiB at 657 MiB"
+            "p1 16 MiB at 1 MiB, p2 1920 MiB at 17 MiB, p3 1135 MiB at 1937 MiB"
         );
     }
 
     #[test]
     fn a_partial_mib_at_the_end_is_left_unused() {
-        let table = Table::for_disk(GIB + 1000).unwrap();
-        assert_eq!(table, Table::for_disk(GIB).unwrap());
+        let table = Table::for_disk(3 * GIB + 1000).unwrap();
+        assert_eq!(table, Table::for_disk(3 * GIB).unwrap());
+    }
+
+    #[test]
+    fn filesystems_stay_below_2_gib() {
+        let table = Table::for_disk(16 * GIB).unwrap();
+        assert_eq!(table.extent(Partition::DATASTORE_RW).bytes(), MAX_FILESYSTEM);
+        for partition in Partition::ALL.iter().filter(|p| p.mount_point().is_some()) {
+            assert!(table.extent(*partition).bytes() < 2 * GIB, "{partition:?}");
+        }
     }
 
     #[test]
     fn a_small_disk_is_refused() {
-        let needed = (1 + 16 + 640 + 64) << 20;
+        let needed = (1 + 16 + 1920 + 64) << 20;
         assert_eq!(
             Table::for_disk(needed).unwrap().extent(Partition::DATASTORE_RW).bytes(),
             64 << 20
@@ -285,23 +301,23 @@ mod tests {
 
     #[test]
     fn the_mbr_lists_the_partitions_by_lba() {
-        let mbr = Table::for_disk(GIB).unwrap().mbr();
+        let mbr = Table::for_disk(3 * GIB).unwrap().mbr();
         assert_eq!(mbr[510..], [0x55, 0xAA]);
         let entry = |i: usize| &mbr[446 + 16 * i..446 + 16 * (i + 1)];
         let le32 = |bytes: &[u8]| u32::from_le_bytes(bytes.try_into().unwrap());
         assert_eq!(entry(0)[4], 0xDA, "raw data");
         assert_eq!(entry(1)[4], 0x83, "Linux");
-        assert_eq!((le32(&entry(1)[8..12]), le32(&entry(1)[12..16])), (17 * 2048, 640 * 2048));
+        assert_eq!((le32(&entry(1)[8..12]), le32(&entry(1)[12..16])), (17 * 2048, 1920 * 2048));
         assert_eq!(entry(3), [0; 16], "no fourth partition");
         assert!(mbr[..446].iter().all(|&byte| byte == 0), "no boot code");
     }
 
     #[test]
     fn tells_a_blank_disk_from_its_table_and_refuses_others() {
-        let table = Table::for_disk(GIB).unwrap();
+        let table = Table::for_disk(3 * GIB).unwrap();
         assert_eq!(table.inspect(&[0; 512]), Ok(Found::Blank));
         assert_eq!(table.inspect(&table.mbr()), Ok(Found::Partitioned));
-        let larger = Table::for_disk(2 * GIB).unwrap();
+        let larger = Table::for_disk(4 * GIB).unwrap();
         assert_eq!(table.inspect(&larger.mbr()), Err(EmmcError::OtherTable));
         assert_eq!(table.inspect(&[0; 16]), Err(EmmcError::OtherTable), "a short read");
     }

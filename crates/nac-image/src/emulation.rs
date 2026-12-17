@@ -2,7 +2,10 @@
 //!
 //! The pristine root filesystem stays untouched in its own UBI volume; the guest's init
 //! (`nac-init`) mounts it under an overlayfs and materialises [`overlay`] into the writable
-//! layer at every boot. Each change is documented here with the reason it is needed.
+//! layer at every boot. Each change is documented here with the reason it is needed. A change
+//! dropped from the overlay is taken back from the writable layer at the next boot, where it is
+//! still as installed (see [`crate::manifest`]): a unit it no longer needs, such as the system
+//! console login of early versions, is simply left out.
 //!
 //! Most changes are files of our own. Where a firmware file needs a small change, the edit is
 //! applied to the pristine file at every boot, so the result follows the firmware, and a file
@@ -24,13 +27,6 @@ use crate::layout::{Attr, Layout};
 
 /// systemd's directory for local units and enablement links.
 const UNITS: &str = "etc/systemd/system";
-
-/// Units earlier versions of the overlay added, masked: the writable layer of a NAND prepared by
-/// one still holds them (and the links enabling them), and nothing is removed from it.
-const RETIRED_UNITS: [&str; 1] = [
-    // A login on the system console, now the firmware's own getty on the debug console.
-    "nac-emu-console.service",
-];
 
 /// The unit's debug console is its first UART, `ttymxc0`: the firmware's debug target starts a
 /// getty there (`serial-getty@ttymxc0.service`, 20 s after boot) and some tools write to it. The
@@ -185,9 +181,6 @@ pub fn overlay(rootfs: &Path) -> Result<Layout, EmulationError> {
         .dir("mnt/host", Attr::root(0o755))
         // Lets scripts and services tell that they run emulated.
         .file("etc/nac-emu", "nac-emu\n", file);
-    for masked in RETIRED_UNITS {
-        layout = layout.symlink(format!("{UNITS}/{masked}"), "/dev/null");
-    }
     for wanted in ["nac-emu-shell.service", "mnt-host.mount"] {
         layout = layout.symlink(
             format!("{UNITS}/local-fs.target.wants/{wanted}"),
@@ -405,13 +398,22 @@ mod tests {
         ));
     }
 
+    /// The legacy record (what the overlay installed before records were kept) agrees with
+    /// today's overlay on every entry both have, but the edits of firmware files, whose content
+    /// follows the firmware (here a stand-in's): it describes the overlay exactly, so retracting
+    /// with it removes no more than that overlay installed.
     #[test]
-    fn retired_units_are_masked() {
-        let layout = overlay();
-        for unit in RETIRED_UNITS {
-            let link = node(&layout, format!("{UNITS}/{unit}"));
-            assert_eq!(link, Some(Node::Symlink(PathBuf::from("/dev/null"))));
-        }
+    fn the_legacy_record_agrees_with_the_overlay() {
+        let (current, unrecordable) = crate::manifest::Manifest::of([&overlay()]);
+        assert!(unrecordable.is_empty());
+        let legacy = crate::manifest::Manifest::legacy();
+        let edited: Vec<&Path> = FIRMWARE.iter().map(|(path, _)| Path::new(*path)).collect();
+        let disagreements: Vec<_> =
+            legacy.disagreements(&current).into_iter().filter(|p| !edited.contains(p)).collect();
+        assert!(disagreements.is_empty(), "{disagreements:?}");
+        // The console unit retired before records were kept is taken back, not masked.
+        let console = format!("{UNITS}/nac-emu-console.service");
+        assert_eq!(node(&overlay(), &console), None);
     }
 
     #[test]

@@ -29,7 +29,7 @@ usage: nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand
                              seed (`nac-unpack datastore`)
   --emmc <emmc.img>          the eMMC image (default: emmc.img next to the NAND image)
   --nand-size <MiB>          size of a new NAND image (default 1024)
-  --emmc-size <MiB>          size of a new eMMC image (default 1024)
+  --emmc-size <MiB>          size of a new eMMC image (default 3072)
   --cpus <n>                 CPU cores, 1 to 8 (default 4, as the unit)
   --memory <MiB>             (default 2048)
   --shell-port <port>, --qmp-port <port>, --vnc-port <port>, --serial-port <port>,

@@ -9,6 +9,7 @@
 //! - [`accounts`]: the firmware's users and groups, so generated entries carry the right ids.
 //! - [`layout`]: filesystem trees with symbolic ownership, resolved to numeric ids.
 //! - [`materialize`]: layouts applied idempotently onto a live directory tree.
+//! - [`manifest`]: what layouts installed into a tree, so what they stop declaring is taken back.
 //! - [`partitions`]: the head unit's writable partitions and their initial contents.
 //! - [`emulation`]: the emulator's changes to the firmware's root filesystem.
 //!
@@ -22,6 +23,7 @@ pub mod emmc;
 pub mod emulation;
 pub mod flash;
 pub mod layout;
+pub mod manifest;
 pub mod materialize;
 pub mod partitions;
 pub mod stamp;

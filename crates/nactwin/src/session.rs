@@ -335,7 +335,10 @@ impl Session {
         self.phase = match event {
             RunEvent::Progress(progress) => Phase::Preparing(progress),
             RunEvent::Prepared(Ok(_)) => Phase::Launching,
-            RunEvent::Launched(Ok((machine, version))) => {
+            RunEvent::Launched(Ok((mut machine, version))) => {
+                for text in machine.take_notices() {
+                    self.notice(text, false);
+                }
                 let endpoints = machine.endpoints().clone();
                 self.machine = Some(machine);
                 Phase::Running { endpoints, version }
@@ -449,17 +452,22 @@ mod tests {
         reason: &'static str,
         /// Set when told to stop.
         stopped: Arc<AtomicBool>,
+        notices: Vec<String>,
     }
 
     impl FakeMachine {
         fn new(stopped: Arc<AtomicBool>) -> Self {
-            Self { endpoints: endpoints(), stopping_polls: None, reason: "stopped", stopped }
+            let (endpoints, notices) = (endpoints(), Vec::new());
+            Self { endpoints, stopping_polls: None, reason: "stopped", stopped, notices }
         }
     }
 
     impl Machine for FakeMachine {
         fn endpoints(&self) -> &Endpoints {
             &self.endpoints
+        }
+        fn take_notices(&mut self) -> Vec<String> {
+            std::mem::take(&mut self.notices)
         }
         fn state(&mut self) -> MachineState {
             match &mut self.stopping_polls {
@@ -486,6 +494,17 @@ mod tests {
     impl Launcher for FakeLauncher {
         fn launch(&self, _image: &BootImage) -> Result<Box<dyn Machine>, MachineError> {
             Ok(Box::new(FakeMachine::new(Arc::default())))
+        }
+    }
+
+    /// Launches a machine with something to tell.
+    struct NoticingLauncher;
+
+    impl Launcher for NoticingLauncher {
+        fn launch(&self, _image: &BootImage) -> Result<Box<dyn Machine>, MachineError> {
+            let mut machine = FakeMachine::new(Arc::default());
+            machine.notices.push("The unit's eMMC was reset".into());
+            Ok(Box::new(machine))
         }
     }
 
@@ -567,6 +586,17 @@ mod tests {
         assert!(!s.can_boot(), "the machine is still stopping");
         poll_until(&mut s, Session::can_boot);
         assert_eq!(s.phase(), &Phase::Stopped { reason: "switched off".into() }, "off stays off");
+    }
+
+    #[test]
+    fn what_the_launch_reports_is_shown_once() {
+        let mut s =
+            Session::new(Arc::new(FakeFirmware), Arc::new(NoticingLauncher), "cache".into(), || {});
+        s.add_files(["fw.tar".into()]);
+        s.set_power(true);
+        poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
+        let reset = Notice { text: "The unit's eMMC was reset".into(), is_error: false };
+        assert_eq!(s.notices().iter().filter(|n| **n == reset).count(), 1);
     }
 
     #[test]

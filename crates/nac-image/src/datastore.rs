@@ -13,8 +13,7 @@
 //! seed is made anew whenever that changes.
 //!
 //! Left out: the other display universes (the brand coding that selects one isn't readable in
-//! the emulator, so the HMI uses the default, Essentiel), the speech data (1.1 GB of voice
-//! recognition and synthesis for five language groups), the maps (a separate update) and the
+//! the emulator, so the HMI uses the default, Essentiel), the maps (a separate update) and the
 //! EFS certificates (`efs-app-data-resource`, installed onto the NAND's persistence partition,
 //! not the eMMC).
 
@@ -30,11 +29,21 @@ pub struct Payload {
 }
 
 /// The payloads the emulator installs, in the order of the update's script.
-pub const PAYLOADS: [Payload; 5] = [
+pub const PAYLOADS: [Payload; 10] = [
     // An empty folder for points of interest.
     Payload { file_name: "nav-app-data-resource.tar.gz", partition: Partition::DATASTORE },
     // Radio station logos.
     Payload { file_name: "radio-app-data-resource.tar.gz", partition: Partition::DATASTORE },
+    // The speech data, 1.2 GB unpacked: Nuance's speech synthesis (Vocalizer) voices for every
+    // language in `media/datastore/speech/tts`, the recogniser's (VoCon) models in
+    // `media/datastore/speech/asr`, and the engines' own data in `opt/oip/speech`, which
+    // `opt-oip-speech.automount` binds over the root filesystem's `/opt/oip/speech` on first
+    // access. The update spreads it over five tarballs.
+    Payload { file_name: "speech1-app-data-resource.tar.gz", partition: Partition::DATASTORE },
+    Payload { file_name: "speech2-app-data-resource.tar.gz", partition: Partition::DATASTORE },
+    Payload { file_name: "speech3-app-data-resource.tar.gz", partition: Partition::DATASTORE },
+    Payload { file_name: "speech4-app-data-resource.tar.gz", partition: Partition::DATASTORE },
+    Payload { file_name: "speech5-app-data-resource.tar.gz", partition: Partition::DATASTORE },
     // The read-write datastore's folders and its links into the navigation's data.
     Payload {
         file_name: "datastore_rw-app-data-resource.tar.gz",
@@ -118,33 +127,42 @@ pub fn partition_of(path: &str) -> Option<(Partition, &str)> {
 mod tests {
     use super::*;
 
-    const UI: Payload = PAYLOADS[4];
-    const RW: Payload = PAYLOADS[2];
+    fn payload(file_name: &str) -> Payload {
+        *PAYLOADS.iter().find(|p| p.file_name == file_name).expect("a listed payload")
+    }
+
+    fn ui() -> Payload {
+        payload("ui2-app-data-resource.tar.gz")
+    }
+
+    fn rw() -> Payload {
+        payload("datastore_rw-app-data-resource.tar.gz")
+    }
 
     #[test]
     fn entries_go_below_the_partitions_mount_point() {
         assert_eq!(
-            UI.install_path("./media/datastore/ui/HMILanguages/default.qm").unwrap().as_deref(),
+            ui().install_path("./media/datastore/ui/HMILanguages/default.qm").unwrap().as_deref(),
             Some("mnt/mmc_ovip/media/datastore/ui/HMILanguages/default.qm")
         );
         assert_eq!(
-            RW.install_path("media/datastore_rw//nav/").unwrap().as_deref(),
+            rw().install_path("media/datastore_rw//nav/").unwrap().as_deref(),
             Some("mnt/mmc_ovip_rw/media/datastore_rw/nav")
         );
     }
 
     #[test]
     fn the_tarballs_root_is_the_partitions_root() {
-        assert_eq!(UI.install_path("./"), Ok(None));
-        assert_eq!(UI.install_path("."), Ok(None));
+        assert_eq!(ui().install_path("./"), Ok(None));
+        assert_eq!(ui().install_path("."), Ok(None));
     }
 
     #[test]
     fn entries_cannot_leave_the_partition() {
         for entry in ["../etc/passwd", "./media/../../x", "/etc/passwd"] {
             assert_eq!(
-                UI.install_path(entry),
-                Err(OutsidePartition { file_name: UI.file_name, entry: entry.into() })
+                ui().install_path(entry),
+                Err(OutsidePartition { file_name: ui().file_name, entry: entry.into() })
             );
         }
     }

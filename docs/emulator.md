@@ -38,9 +38,9 @@ USB, and the VUC channels `nac-vucd` doesn't serve yet. Left alone, their servic
 restarted for good: `Restart=` and the `OnFailure=` recovery start them again, and every abort
 runs the firmware's crash handler (`exceptionh.sh`, set as the kernel's `core_pattern`: an lz4
 core dump and a report of the whole system). On a booted machine that was about five crash
-reports a minute, a failing mount of the absent speech data hundreds of times a minute and the
-USB manager restarting every second; with the DLT logs this kept the emulated CPU saturated (load
-16–20), so the HMI was starved and the root shell stopped answering.
+reports a minute, a failing mount of the speech data (then not installed) hundreds of times a
+minute and the USB manager restarting every second; with the DLT logs this kept the emulated
+CPU saturated (load 16–20), so the HMI was starved and the root shell stopped answering.
 
 The emulation overlay ([`absent_hardware`](../crates/nac-image/src/emulation/absent_hardware.rs))
 presents that hardware as absent: it masks the services that drive it, grouped by the part that
@@ -57,13 +57,36 @@ is [`absent_hardware`](../crates/nac-image/src/emulation/absent_hardware.rs) its
 the i.MX CAAM that seals the EFS key, the sound card (`/proc/asound/imxesai`), the VUC channels
 `nac-vucd` doesn't serve yet (audio, diagnosis, software loading, error memory), the AM/FM radio
 front end, the Bluetooth/Wi-Fi chip, the displays' LVDS back-channel, the low-voltage detector,
-the USB host controller, and the speech data the emulator doesn't install (see [eMMC](#emmc)).
+and the USB host controller.
 
 An emulated component that provides a part (a VUC channel served by `nac-vucd`, a sound card)
 takes its services back by removing its part from that table. The HMI's own processes are never
 masked: the audio settings application, for one, starts without the audio services, as on a
 unit whose audio hardware failed. The firmware's crash handler is kept: once the loops are gone
 it runs for real crashes only, which is what it is for.
+
+### Overlay manifest
+
+The emulation overlay and the payload land in the overlayfs' writable layer, which a machine
+keeps from boot to boot. So that a part removed from the table (or anything else the overlay
+stops declaring, or a payload file the host no longer sends) really goes, `nac-init` keeps a
+record of what they install, `installed.manifest` beside the writable layer
+([`nac-image::manifest`](../crates/nac-image/src/manifest.rs)): each path with what was put
+there (a directory, a file's content hash, a symlink's target). At every boot, before the
+overlayfs is mounted, each recorded entry this boot's overlay and payload no longer declare is
+removed from the writable layer itself, so the firmware's own file reappears (removing it
+through the overlayfs would leave a whiteout hiding it). An entry is removed only where it is
+still as installed: a file whose content has the recorded hash, a symlink with the recorded
+target, a directory once it is empty. What the firmware or a user changed, and anything never
+recorded, stays. The record is rewritten (written beside it, synced and renamed, and only when
+it changes) before the new overlay is applied, so an interrupted boot loses nothing. Paths that
+can't be recorded (not UTF-8, or with a tab or line break) are logged and installed unrecorded.
+
+A writable layer from before the record has none; it gets the *legacy record*, a fixed table of
+what the overlay of that time installed (every mask of its absent-hardware table, the mask of
+the retired console unit and the link enabling it, the emulator's own units, rules and edited
+firmware files), so those machines lose a mask that's no longer needed like any other. Units
+the emulator retires are thus left out of the overlay rather than masked for good.
 
 ## Client graphics
 
@@ -110,7 +133,7 @@ the `nac-boot` command) starts QEMU with:
 | initramfs | generated at every start: `nac-init` as `/init`, plus a payload of guest files below `/payload` (e.g. the display output plugin as `/payload/usr/lib/libwlxs-sw-output.so`, and the emulated vehicle controller `nac-vucd`) |
 | disk `nac-rootfs` (read-only) | the update's decrypted root filesystem image `rootfs.fsn`, a raw UBIFS image |
 | disk `nac-nand` | the emulated NAND, created as erased flash (1 GiB of 0xFF) if missing; the system's state lives here |
-| disk `nac-emmc` | the emulated eMMC, created blank (1 GiB of zeros) if missing; the datastores live here (see [eMMC](#emmc)) |
+| disk `nac-emmc` | the emulated eMMC, created blank (3 GiB of zeros) if missing; the datastores live here (see [eMMC](#emmc)) |
 | disk `nac-datastore` (read-only) | the datastore seed, with the eMMC: what the update installs onto it, as one archive |
 | kernel command line | `console=ttyAMA0 loglevel=6 printk.devkmsg=on net.ifnames=0 systemd.show_status=0` |
 
@@ -141,7 +164,9 @@ about a second, the emulated machine minutes. `nac-init` then, at every boot:
    firmware has made of them stays;
 4. prepares the eMMC, where the machine has one: partitions and fills it at the first boot, and
    gives it the unit's device names (see [eMMC](#emmc));
-5. mounts the rootfs volume read-only under an overlayfs, applies the emulation overlay and the
+5. takes back from the writable layer what an earlier boot's emulation overlay and payload
+   installed and this boot's no longer declare (see [Overlay manifest](#overlay-manifest)),
+   mounts the rootfs volume read-only under an overlayfs, applies the emulation overlay and the
    payload (both idempotent: unchanged files aren't rewritten), mounts `/run` and `/tmp`
    (the firmware's `early-init` starts D-Bus before systemd would mount them and hide its
    socket), shortens the kernel's writeback delay so file changes reach the NAND within seconds,
@@ -200,16 +225,33 @@ The datastore's content comes from the update: tarballs its script unpacks into 
 [`nac-image::datastore`](../crates/nac-image/src/datastore.rs) lists those the emulator installs:
 the HMI's applications, languages and sounds, the default display universe (Essentiel: the
 brand coding that selects another isn't readable in the emulator), radio station logos, the
-navigation's folders, and the read-write datastore's initial folders. Left out are the other
-universes, the speech data (1.1 GB, so `opt-oip-speech.mount` finds nothing to mount) and the
-maps, a separate update.
+navigation's folders, the speech data, and the read-write datastore's initial folders. Left out
+are the other universes and the maps, a separate update.
+
+The speech data is the bulk of it: five tarballs (`speech1`…`speech5-app-data-resource`, 1.2 GB
+unpacked) that the update unpacks onto the read-only datastore like the others, after deleting
+the previous version. Nuance's speech synthesis voices and the recogniser's models land in
+`/mnt/mmc_ovip/media/datastore/speech` (`tts`, `asr`), read through `/media/datastore`; the
+engines' own data lands in `/mnt/mmc_ovip/opt/oip/speech`, which the firmware binds over the
+root filesystem's empty `/opt/oip/speech` on first access (`opt-oip-speech.automount` and
+`.mount`, required by the speech service `ovip-sys-speech-app`). So the emulator installs it
+onto the same partition at the same paths, and the firmware's own units mount it.
+
+The emulator's partition sizes follow from that: the read-only datastore gets 1920 MiB for its
+1.5 GiB, the read-write one the rest of the 3 GiB disk. No filesystem partition reaches 2 GiB:
+the firmware's only `mke2fs`, BusyBox's, has no large file support and fails on such a device
+(a larger `--emmc-size` leaves the space beyond unused). An eMMC image the guest would refuse,
+such as one of an earlier layout (1 GiB, a 640 MiB datastore), is found on the host before QEMU
+starts, by the guest's own check: `nac-boot` stops with an error naming the image, and the
+`nactwin` app makes it afresh and says so in its sidebar (the datastore comes back from the
+seed; what the unit stored on its eMMC is lost).
 
 How the pieces divide the work:
 
 - **Host, once per firmware version.** `nac-firmware` decrypts and verifies those payloads and
   writes the *datastore seed* (`nac-unpack datastore`): one plain tar archive of every entry,
   by its path on the unit (`mnt/mmc_ovip/media/datastore/…`), with owner, mode, date and links
-  as in the payloads. About 300 MB, streamed from the package in seconds; the guest unpacks it
+  as in the payloads. About 1.6 GB, streamed from the package in about 15 s; the guest unpacks it
   without decompressing anything. The `nactwin` app keeps it next to the root filesystem in the
   firmware's cache folder, as `datastore-<hash>.tar`: the name follows from the payload list and
   the seed's format, so a change to either makes a new seed (and the guest a new fill).
@@ -232,9 +274,11 @@ How the pieces divide the work:
   gives an eMMC (`/dev/emmc`, `/dev/emmcp<n>`) and tags them for systemd, whose eMMC patrol
   service waits for `dev-emmc.device`.
 
-Filling the datastore takes the emulated machine about a minute at the first boot; later
-boots only check the stamp. Stopping the machine without a sync can leave the read-write
-datastore unclean, which the firmware's `fsck.ext4 -y` repairs at the next boot, as on the unit.
+Filling the datastore takes the emulated machine about three and a half minutes at the first
+boot (QEMU on Windows: 13 s for the filesystems, three minutes unpacking 1.6 GB); later boots
+only check the stamp, and a new seed (another firmware, or another payload list) fills it
+anew. Stopping the machine without a sync can leave the read-write datastore unclean, which the
+firmware's `fsck.ext4 -y` repairs at the next boot, as on the unit.
 Without a seed (`nac-boot` without `--datastore`) the machine has no eMMC, and the firmware's
 eMMC script finds nothing to mount.
 
@@ -334,10 +378,11 @@ The emulated GPU barely shows: rendering in software matters once screens are dr
   in WSL or natively on Windows; root shell, live share (where available), display and
   screenshots work. A first boot formats the 1 GiB NAND with UBI and copies the root filesystem
   into it: `nac-init` takes about 105 s with QEMU on Windows, most of it UBI writing its header
-  to every eraseblock, and about a minute more to fill the eMMC's datastore. Later boots
-  reuse the NAND and eMMC and are in the firmware's init after about 3 s; the compositor runs
-  about 30 s after a first boot's preparation.
-- **Datastore:** the firmware mounts the eMMC's datastores itself, its eMMC units are satisfied,
+  to every eraseblock, and about three and a half minutes more to fill the eMMC's datastore.
+  Later boots reuse the NAND and eMMC and are in the firmware's init after about 3 s; the
+  compositor runs about 30 s after a first boot's preparation.
+- **Datastore:** the firmware mounts the eMMC's datastores itself (and binds the speech data
+  over `/opt/oip/speech` at its first access), its eMMC units are satisfied,
   and the HMI processes find the display universe and register their screens from
   `/media/datastore/ui`.
 - **Running:** D-Bus, persistence (`pas-daemon`), lifecycle management (`nodestatemanager-daemon`).
@@ -359,7 +404,9 @@ The emulated GPU barely shows: rendering in software matters once screens are dr
   answering within seconds), and not for lack of hardware: the navigation without its map data
   (`NavKitApp` crashes and is restarted at once), services missing data or keys (MirrorLink's
   configuration, the EFS security services) and the recovery handler itself, which aborts at the
-  end of each recovery.
+  end of each recovery. The speech service (`OVIPSpeechService`) finds its data but doesn't
+  report ready within its 120 s start timeout on a first boot's loaded machine: it gets a few
+  seconds of CPU in that time, and later needs the compositor.
 - The persistence stores start empty: no application has its resource table, so every key read
   fails. The settings application, the first screen the HMI shows after a first boot, crashes
   on it (a key's missing file path, `profilePicture1`, reaches its logger as a null string), and

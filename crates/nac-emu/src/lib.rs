@@ -72,6 +72,11 @@ pub enum Error {
     Qmp(#[from] QmpError),
     #[error("QEMU exited ({status}); see {log}")]
     Exited { status: ExitStatus, log: PathBuf },
+    #[error(
+        "the eMMC image {} can't be used ({reason}): delete it to give the unit a new eMMC",
+        image.display()
+    )]
+    UnusableEmmc { image: PathBuf, reason: nac_image::emmc::EmmcError },
 }
 
 /// Attaches context to I/O errors.
@@ -142,6 +147,11 @@ impl Machine {
         if let Some(emmc) = &config.emmc {
             emmc::create_image(&emmc.image, emmc.size)
                 .context(|| format!("creating the eMMC image {}", emmc.image.display()))?;
+            let unusable =
+                emmc.unusable().context(|| format!("reading {}", emmc.image.display()))?;
+            if let Some(reason) = unusable {
+                return Err(Error::UnusableEmmc { image: emmc.image.clone(), reason });
+            }
         }
 
         let endpoints = config.endpoints(ports);

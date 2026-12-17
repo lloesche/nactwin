@@ -149,6 +149,10 @@ impl Launcher for QemuLauncher {
     fn launch(&self, image: &BootImage) -> Result<Box<dyn Machine>, MachineError> {
         let mut config = self.config(image)?;
         config.paused = true;
+        let notices = match &config.emmc {
+            Some(emmc) => renew_unusable_emmc(emmc)?,
+            None => Vec::new(),
+        };
         log::info!("starting QEMU ({:?}) for {}", self.runtime.qemu, image.rootfs.display());
         let launch_error = |err: nac_emu::Error| MachineError::Launch(error_chain(&err));
         let mut machine =
@@ -171,10 +175,28 @@ impl Launcher for QemuLauncher {
             run: Run::Running(Box::new(machine)),
             endpoints,
             console,
+            notices,
             stop_reason: "stopped",
             abort_switch_off: Abort::default(),
         }))
     }
+}
+
+/// Replaces an eMMC image the guest would refuse (one of an earlier emulator's layout) by a
+/// blank one, and says so: the unit's eMMC state is lost, the read-only datastore is filled
+/// again from the firmware at this boot. Nothing for a usable image.
+fn renew_unusable_emmc(emmc: &Emmc) -> Result<Vec<String>, MachineError> {
+    let failed = |err: std::io::Error| {
+        MachineError::Launch(format!("checking the eMMC image {}: {err}", emmc.image.display()))
+    };
+    let Some(reason) = emmc.unusable().map_err(failed)? else { return Ok(Vec::new()) };
+    emmc.reset().map_err(failed)?;
+    log::warn!("eMMC image {} replaced: {reason}", emmc.image.display());
+    Ok(vec![format!(
+        "The unit's eMMC was reset: its image was made for an earlier version of the emulator \
+         ({reason}). The datastore is installed again from the firmware at this boot; what the \
+         unit had stored on its eMMC (navigation and phone data, crash reports) is gone."
+    )])
 }
 
 /// How long a starting QEMU may take to serve the console.
@@ -184,6 +206,8 @@ struct QemuMachine {
     run: Run,
     endpoints: Endpoints,
     console: Option<TcpStream>,
+    /// See [`Machine::take_notices`].
+    notices: Vec<String>,
     /// Why the machine ended, once it has been told to.
     stop_reason: &'static str,
     /// Cuts a switch-off short (see [`Machine::stop`]).
@@ -206,6 +230,10 @@ impl Machine for QemuMachine {
 
     fn take_console(&mut self) -> Option<TcpStream> {
         self.console.take()
+    }
+
+    fn take_notices(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notices)
     }
 
     fn state(&mut self) -> MachineState {

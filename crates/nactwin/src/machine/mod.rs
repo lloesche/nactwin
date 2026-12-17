@@ -88,6 +88,12 @@ pub trait Machine: Send {
         None
     }
 
+    /// What starting the machine did that the user should know about (e.g. a state image made
+    /// afresh), handed out once.
+    fn take_notices(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Polled by the app a few times a second; must not block. A machine that is stopping is
     /// still [`MachineState::Running`] until it has stopped.
     fn state(&mut self) -> MachineState;

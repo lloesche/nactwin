@@ -44,7 +44,7 @@ impl fmt::Display for Part {
 /// What the emulated unit lacks. The HMI's own processes (Qt applications, the audio settings
 /// among them) are not listed: they start without these services, as on a unit whose hardware
 /// failed.
-const ABSENT: [Part; 12] = [
+const ABSENT: [Part; 11] = [
     // The firmware's EFS is an eCryptfs mount whose key is sealed by the CAAM: the emulator
     // has no EFS, and `public/efs` on the persistence volume is a plain directory instead (see
     // [`crate::Partition::PERSIST`]).
@@ -114,14 +114,6 @@ const ABSENT: [Part; 12] = [
     },
     // Without a root hub the USB manager fails and restarts every second.
     Part { what: "USB host controller", devices: &["/dev/bus/usb"], units: &["usbmgr.service"] },
-    // Not hardware, but absent the same way: the emulator doesn't install the datastore's speech
-    // data (1.1 GB, see `crate::datastore`). Without it, every access to `/opt/oip/speech`
-    // triggers its automount and a failing bind mount, hundreds of times a minute.
-    Part {
-        what: "speech data",
-        devices: &["/mnt/mmc_ovip/opt/oip/speech"],
-        units: &["opt-oip-speech.automount", "opt-oip-speech.mount", "ovip-sys-speech-app.service"],
-    },
 ];
 
 /// Every unit masked.

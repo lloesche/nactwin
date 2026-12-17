@@ -41,6 +41,8 @@ pub trait Tree {
     fn inspect(&self, path: &Path) -> io::Result<Option<Existing>>;
     /// Removes a file, symlink or special file (never a directory).
     fn remove(&mut self, path: &Path) -> io::Result<()>;
+    /// Removes an empty directory; fails with [`io::ErrorKind::DirectoryNotEmpty`] otherwise.
+    fn remove_dir(&mut self, path: &Path) -> io::Result<()>;
     /// Creates `node` at `path`, whose parent exists.
     fn create(&mut self, path: &Path, node: &Node) -> io::Result<()>;
     /// Sets the owner of `path` itself (not a symlink's target).
@@ -216,6 +218,10 @@ impl Tree for Directory {
         std::fs::remove_file(self.full(path))
     }
 
+    fn remove_dir(&mut self, path: &Path) -> io::Result<()> {
+        std::fs::remove_dir(self.full(path))
+    }
+
     fn create(&mut self, path: &Path, node: &Node) -> io::Result<()> {
         let full = self.full(path);
         match node {
@@ -236,7 +242,7 @@ impl Tree for Directory {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
@@ -245,18 +251,18 @@ mod tests {
 
     /// An in-memory tree that records every operation.
     #[derive(Default)]
-    struct Fake {
-        entries: BTreeMap<PathBuf, Existing>,
-        log: Vec<String>,
+    pub(crate) struct Fake {
+        pub(crate) entries: BTreeMap<PathBuf, Existing>,
+        pub(crate) log: Vec<String>,
     }
 
     impl Fake {
-        fn with(mut self, path: &str, found: Found, mode: u32) -> Self {
+        pub(crate) fn with(mut self, path: &str, found: Found, mode: u32) -> Self {
             self.entries.insert(path.into(), Existing { found, uid: 0, gid: 0, mode });
             self
         }
 
-        fn get(&self, path: &str) -> &Existing {
+        pub(crate) fn get(&self, path: &str) -> &Existing {
             &self.entries[Path::new(path)]
         }
     }
@@ -268,6 +274,15 @@ mod tests {
 
         fn remove(&mut self, path: &Path) -> io::Result<()> {
             self.log.push(format!("remove {}", path.display()));
+            self.entries.remove(path);
+            Ok(())
+        }
+
+        fn remove_dir(&mut self, path: &Path) -> io::Result<()> {
+            if self.entries.keys().any(|other| other != path && other.starts_with(path)) {
+                return Err(io::ErrorKind::DirectoryNotEmpty.into());
+            }
+            self.log.push(format!("rmdir {}", path.display()));
             self.entries.remove(path);
             Ok(())
         }

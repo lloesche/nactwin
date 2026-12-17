@@ -13,8 +13,10 @@
 //!    missing;
 //! 3. partition the eMMC and fill its datastore where that hasn't been done, and give its
 //!    devices the unit's names (see [`emmc`]);
-//! 4. mount the rootfs read-only under an overlayfs, apply the emulation overlay and the host's
-//!    payload into it;
+//! 4. take back from the overlay's writable layer what an earlier boot's emulation overlay and
+//!    payload installed and this boot's no longer declare (see [`nac_image::manifest`]), mount
+//!    the rootfs read-only under an overlayfs, apply the emulation overlay and the host's payload
+//!    into it;
 //! 5. switch into it and run the firmware's init, as `/sbin/init` would on the unit.
 //!
 //! Progress goes to the console; a fatal error stops the boot with a message instead of
@@ -39,8 +41,9 @@ use std::time::{Duration, Instant};
 
 use nac_image::boot::{NAND_DISK_SERIAL, PAYLOAD_DIR, ROOTFS_DISK_SERIAL};
 use nac_image::flash::{Eraseblock, Geometry, UBIFS_SUPERBLOCK_SIZE};
+use nac_image::manifest::{Manifest, Origin, Record};
 use nac_image::materialize::{Directory, Policy, Report};
-use nac_image::{Accounts, Partition, emulation};
+use nac_image::{Accounts, Layout, Partition, emulation};
 
 use crate::nand::Mtd;
 use crate::ubi::{Ubi, Volume};
@@ -63,6 +66,10 @@ const PARTITIONS: [(Partition, u64); 2] =
 /// Mount points inside the initramfs.
 const LOWER: &str = "/lower";
 const STATE: &str = "/state";
+
+/// The record, beside the writable layer, of what the emulation overlay and the payload
+/// installed into it (a [`Manifest`]).
+const INSTALLED: &str = "installed.manifest";
 const NEW_ROOT: &str = "/newroot";
 const SCRATCH: &str = "/volume";
 
@@ -130,6 +137,12 @@ fn boot() -> Result<(), Box<dyn Error>> {
             .context(format!("preparing the {} partition", partition.name))?;
     }
     emmc::prepare(Path::new(LOWER)).context("preparing the eMMC")?;
+
+    let overlay = emulation::overlay(Path::new(LOWER))?;
+    let payload_dir = Path::new("/").join(PAYLOAD_DIR);
+    let payload = payload::layout(&payload_dir).context("reading the payload")?;
+    retract_stale(state, [&overlay, &payload])
+        .context("taking back what earlier boots installed into the writable layer")?;
     sys::sync();
 
     let root = Path::new(NEW_ROOT);
@@ -138,10 +151,7 @@ fn boot() -> Result<(), Box<dyn Error>> {
     sys::mount("overlay", root, Some("overlay"), 0, Some(&layers))
         .context("mounting the overlay root")?;
     let mut tree = Directory::new(root);
-    let overlay = emulation::overlay(Path::new(LOWER))?;
     report("emulation overlay", &overlay.materialize(&accounts, &mut tree, Policy::Enforce)?);
-    let payload_dir = Path::new("/").join(PAYLOAD_DIR);
-    let payload = payload::layout(&payload_dir).context("reading the payload")?;
     report("payload", &payload.materialize(&accounts, &mut tree, Policy::Enforce)?);
 
     // early-init starts D-Bus before systemd, which would then mount fresh tmpfs over /run and
@@ -259,6 +269,30 @@ fn provision(
         }
     };
     report(partition.name, &layout);
+    Ok(())
+}
+
+/// Takes back from the writable layer below `state` what the layouts applied at the last boot
+/// installed and `layouts` no longer declare, and records what they declare now in
+/// [`INSTALLED`], before they are applied (see [`nac_image::manifest`]). Works on the layer
+/// itself: the overlayfs isn't mounted yet.
+fn retract_stale<'a>(
+    state: &Path,
+    layouts: impl IntoIterator<Item = &'a Layout>,
+) -> Result<(), Box<dyn Error>> {
+    let (current, unrecordable) = Manifest::of(layouts);
+    for path in unrecordable {
+        log!("emulation: /{} can't be recorded, so it won't be taken back", path.display());
+    }
+    let record = Record::load(state.join(INSTALLED))?;
+    match record.origin() {
+        Origin::Recorded => {}
+        Origin::Legacy => log!("emulation: no record of what was installed, using the legacy one"),
+        Origin::Unreadable(err) => log!("{INSTALLED} unreadable ({err}), using the legacy record"),
+    }
+    for path in record.reconcile(&current, &mut Directory::new(state.join("upper")))? {
+        log!("emulation: /{} (Removed)", path.display());
+    }
     Ok(())
 }
 
