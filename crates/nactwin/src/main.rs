@@ -70,10 +70,27 @@ fn main() -> ExitCode {
     }
 }
 
-/// The platform's place for application data (e.g. `%LOCALAPPDATA%\nactwin\data` on Windows).
+/// Where prepared firmware and keys are kept. nactwin is portable: by default its data lives in
+/// `nactwin-data` next to the executable, so the program and everything it made move (or go)
+/// together. Where that folder can't be written (an installed or read-only location), the
+/// platform's place for application data is used instead.
 fn default_data_dir() -> PathBuf {
-    directories::ProjectDirs::from("", "", "nactwin")
-        .map_or_else(|| PathBuf::from("nactwin-data"), |dirs| dirs.data_local_dir().to_owned())
+    let portable = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join("nactwin-data")))
+        .filter(|dir| is_writable_dir(dir));
+    portable.unwrap_or_else(|| {
+        directories::ProjectDirs::from("", "", "nactwin")
+            .map_or_else(|| PathBuf::from("nactwin-data"), |dirs| dirs.data_local_dir().to_owned())
+    })
+}
+
+/// Creates `dir` if needed and checks that files can be written into it.
+fn is_writable_dir(dir: &std::path::Path) -> bool {
+    let probe = dir.join(".write-test");
+    let writable = std::fs::create_dir_all(dir).is_ok() && std::fs::write(&probe, b"").is_ok();
+    let _ = std::fs::remove_file(probe);
+    writable
 }
 
 /// A GUI-subsystem program has no console; started from a terminal, print into the terminal's

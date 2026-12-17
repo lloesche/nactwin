@@ -23,6 +23,9 @@ pub enum FileKind {
     Maps,
     /// A key for decrypting an update package.
     Key,
+    /// A unit's update license: the update key, encrypted for one particular head unit. Only
+    /// that unit can open it, so the app shows it but fetches the key for the version instead.
+    License,
 }
 
 impl fmt::Display for FileKind {
@@ -31,6 +34,7 @@ impl fmt::Display for FileKind {
             FileKind::Firmware => "firmware update",
             FileKind::Maps => "map update",
             FileKind::Key => "key",
+            FileKind::License => "unit license",
         })
     }
 }
@@ -61,6 +65,7 @@ pub struct MediaSet {
     pub firmware: Option<MediaFile>,
     pub maps: Option<MediaFile>,
     pub key: Option<MediaFile>,
+    pub license: Option<MediaFile>,
 }
 
 impl MediaSet {
@@ -70,6 +75,7 @@ impl MediaSet {
             FileKind::Firmware => &mut self.firmware,
             FileKind::Maps => &mut self.maps,
             FileKind::Key => &mut self.key,
+            FileKind::License => &mut self.license,
         };
         slot.replace(file)
     }
@@ -123,7 +129,7 @@ pub struct BootImage {
 pub enum FirmwareError {
     #[error("{}: {source}", path.display())]
     Io { path: PathBuf, source: std::io::Error },
-    #[error("{}: not a firmware update, map update or key", path.display())]
+    #[error("{}: not a firmware update, map update, key or license", path.display())]
     Unrecognised { path: PathBuf },
     #[error("no firmware update loaded")]
     NoFirmware,

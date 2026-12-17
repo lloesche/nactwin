@@ -9,13 +9,13 @@ nactwin — virtual cockpit for the emulated Continental NAC head unit
 
 usage: nactwin [options] [files...]
 
-Files are firmware update packages, map update packages and keys; they can also be dropped onto
-the executable or into the window.
+Files are firmware update packages, map update packages, keys and unit licenses; they can also be
+dropped onto the executable or into the window.
 
 options:
   --vnc <addr>         the emulator's display (default 127.0.0.1:5900); without files the
                        dashboard attaches to it right away
-  --data-dir <dir>     where prepared firmware is kept (default: the platform's data directory)
+  --data-dir <dir>     where prepared firmware is kept (default: nactwin-data next to the program)
   --screenshot <png>   save a picture of the window and quit
   --after <seconds>    wait this long before the screenshot (default 3)
   --size <W>x<H>       window size in points

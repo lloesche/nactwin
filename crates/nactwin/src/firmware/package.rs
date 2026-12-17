@@ -2,11 +2,11 @@
 //! filesystem decrypted into the firmware's cache directory.
 
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use nac_firmware::{DecryptionKey, KeySource, PackageKind, UpdatePackage};
+use nac_firmware::{DecryptionKey, KeySource, PackageKind, UpdatePackage, smime};
 
 use super::{BootImage, FileKind, Firmware, FirmwareError, MediaFile, MediaSet, Progress};
 
@@ -28,22 +28,21 @@ impl PackageFirmware {
 
 impl Firmware for PackageFirmware {
     fn inspect(&self, path: &Path) -> Result<MediaFile, FirmwareError> {
+        let io_error = |source| FirmwareError::Io { path: path.to_owned(), source };
         if has_key_extension(path) {
-            return match DecryptionKey::from_pem_file(path) {
-                Ok(_) => Ok(MediaFile {
-                    path: path.to_owned(),
-                    kind: FileKind::Key,
-                    media_id: None,
-                    version: None,
-                }),
-                Err(_) => Err(FirmwareError::Other(format!(
-                    "{}: not a decryption key (an RSA key in PEM form); the key for the \
-                     firmware's version is fetched instead",
-                    file_name(path)
-                ))),
-            };
+            let file =
+                |kind| MediaFile { path: path.to_owned(), kind, media_id: None, version: None };
+            if DecryptionKey::from_pem_file(path).is_ok() {
+                return Ok(file(FileKind::Key));
+            }
+            // A license is an S/MIME message (signed, with the key enveloped for one unit).
+            let mut reader = BufReader::new(File::open(path).map_err(io_error)?);
+            if smime::is_mime_message(&mut reader).map_err(io_error)? {
+                return Ok(file(FileKind::License));
+            }
+            return Err(FirmwareError::Unrecognised { path: path.to_owned() });
         }
-        if !is_tar(path).map_err(|source| FirmwareError::Io { path: path.to_owned(), source })? {
+        if !is_tar(path).map_err(io_error)? {
             return Err(FirmwareError::Unrecognised { path: path.to_owned() });
         }
         let package = UpdatePackage::open(path).map_err(|e| package_error(path, e))?;
@@ -175,7 +174,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_what_is_not_a_package_or_key() {
+    fn recognises_licenses_and_rejects_unknown_files() {
         let dir = TempDir::new("inspect");
         let fw = PackageFirmware::new(dir.0.join("keys"));
 
@@ -185,8 +184,11 @@ mod tests {
 
         let license = dir.0.join("license_0013.key");
         fs::write(&license, "MIME-Version: 1.0\n").unwrap();
-        let err = fw.inspect(&license).unwrap_err();
-        assert!(err.to_string().contains("not a decryption key"), "{err}");
+        assert_eq!(fw.inspect(&license).unwrap().kind, FileKind::License);
+
+        let garbage = dir.0.join("garbage.key");
+        fs::write(&garbage, "not a key").unwrap();
+        assert!(matches!(fw.inspect(&garbage), Err(FirmwareError::Unrecognised { .. })));
 
         let missing = dir.0.join("missing.tar");
         assert!(matches!(fw.inspect(&missing), Err(FirmwareError::Io { .. })));

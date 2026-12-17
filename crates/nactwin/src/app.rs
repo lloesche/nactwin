@@ -219,6 +219,9 @@ impl NactwinApp {
                     self.session.boot();
                 }
                 let media = self.session.media();
+                if let Some(license) = &media.license {
+                    media_chip(ui, FileKind::License, Some(license));
+                }
                 for (kind, file) in [
                     (FileKind::Key, &media.key),
                     (FileKind::Maps, &media.maps),
@@ -380,11 +383,18 @@ fn media_lines(media: &MediaSet) -> Vec<CardLine> {
         Some(_) => line(format!("{kind}"), Mark::Done),
         None => line(format!("{kind}: {missing}"), missing_mark),
     };
-    vec![
+    let mut lines = vec![
         entry(&media.firmware, FileKind::Firmware, "needed", Mark::Missing),
         entry(&media.maps, FileKind::Maps, "optional, for navigation", Mark::Missing),
         entry(&media.key, FileKind::Key, "fetched for the firmware's version", Mark::Info),
-    ]
+    ];
+    if media.license.is_some() {
+        lines.push(line(
+            "unit license: encrypted for the real head unit, not needed here".into(),
+            Mark::Info,
+        ));
+    }
+    lines
 }
 
 fn phase_summary(phase: &Phase, attached: bool) -> (Color32, String) {
