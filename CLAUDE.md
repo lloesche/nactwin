@@ -19,7 +19,8 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   `guest/link/eglibc-2.11.ld` explains a loader quirk). Firmware libraries to link against are
   extracted into the git-ignored `data/guest-sysroot/`. Exception: `nac-init`, the emulator's
   initramfs init, a static std binary for `armv7-unknown-linux-musleabi`.
-- `emu/` — kernel config fragment and patch, guest shell (`nacsh.py`), screenshots.
+- `emu/` — kernel config fragment and the two `block2mtd` patches (page size, write-through),
+  guest shell (`nacsh.py`), screenshots.
 - `atb-emulator/` — telematics-box protocol and prototype.
 
 ## Build and checks

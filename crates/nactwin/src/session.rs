@@ -2,12 +2,13 @@
 //! image, start the machine. Slow work runs on worker threads; the UI calls [`Session::poll`]
 //! every frame and renders [`Session::phase`].
 
-use std::error::Error;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
+use std::time::{Duration, Instant};
 
+use crate::error_chain;
 use crate::firmware::{BootImage, Firmware, FirmwareError, MediaFile, MediaSet, Progress};
 use crate::machine::{Endpoints, Launcher, Machine, MachineError, MachineState};
 
@@ -55,7 +56,13 @@ enum RunEvent {
     Progress(Progress),
     Prepared(Result<BootImage, FirmwareError>),
     Launched(Result<(Box<dyn Machine>, Option<String>), MachineError>),
+    /// The run's worker has ended, however it ended: always its last message.
+    Finished,
 }
+
+/// How long a dropped session waits for a boot run's worker to end, so that a machine it is
+/// still starting is stopped rather than left running.
+const WIND_DOWN_TIMEOUT: Duration = Duration::from_secs(30);
 
 type Notify = Arc<dyn Fn() + Send + Sync>;
 
@@ -74,9 +81,11 @@ pub struct Session {
     /// Number of the current boot run; news from earlier runs is ignored.
     run: u64,
     cancel: Arc<AtomicBool>,
-    /// A boot run's worker is still going, possibly cancelled and winding down. No new run
-    /// starts before it ends: both would work in the same cache directory.
-    run_in_flight: Arc<AtomicBool>,
+    /// A boot run's worker is still going, possibly cancelled and winding down: cleared when
+    /// its [`RunEvent::Finished`] is taken in, after everything it sent before. No new run
+    /// starts before then: both would work in the same cache directory, and a machine the old
+    /// run still launches would be missed.
+    run_in_flight: bool,
     machine: Option<Box<dyn Machine>>,
     /// Machines told to stop that haven't yet; dropping one waits for it.
     stopping: Vec<Box<dyn Machine>>,
@@ -105,7 +114,7 @@ impl Session {
             inspecting: 0,
             run: 0,
             cancel: Arc::new(AtomicBool::new(false)),
-            run_in_flight: Arc::new(AtomicBool::new(false)),
+            run_in_flight: false,
             machine: None,
             stopping: Vec::new(),
         }
@@ -137,7 +146,7 @@ impl Session {
         self.media.is_bootable()
             && !self.phase.is_busy()
             && !self.is_inspecting()
-            && !self.run_in_flight.load(Ordering::SeqCst)
+            && !self.run_in_flight
             // A stopping machine still holds its ports and NAND image.
             && self.stopping.is_empty()
     }
@@ -172,10 +181,10 @@ impl Session {
         let (firmware, launcher) = (Arc::clone(&self.firmware), Arc::clone(&self.launcher));
         let (media, cancel) = (self.media.clone(), Arc::clone(&self.cancel));
         let (tx, notify) = (self.tx.clone(), Arc::clone(&self.notify));
-        self.run_in_flight.store(true, Ordering::SeqCst);
-        let in_flight = InFlight { flag: Arc::clone(&self.run_in_flight), notify: notify.clone() };
+        self.run_in_flight = true;
+        let finished = Finished { tx: tx.clone(), notify: Arc::clone(&notify), run };
         spawn_worker("prepare", move || {
-            let _in_flight = in_flight;
+            let _finished = finished;
             let report = |event| {
                 let _ = tx.send(WorkerMessage::Run(run, event));
                 notify();
@@ -228,6 +237,7 @@ impl Session {
     fn handle(&mut self, message: WorkerMessage) {
         match message {
             WorkerMessage::Inspected(result) => self.inspected(result),
+            WorkerMessage::Run(_, RunEvent::Finished) => self.run_in_flight = false,
             WorkerMessage::Run(run, event) => {
                 let current = run == self.run && !self.cancel.load(Ordering::SeqCst);
                 match event {
@@ -252,7 +262,7 @@ impl Session {
                 }
                 self.media.add(file);
             }
-            Err(error) => self.notice(describe(&error), true),
+            Err(error) => self.notice(error_chain(&error), true),
         }
         let complete = self.media.firmware.is_some() && self.media.maps.is_some();
         if !self.is_inspecting() && complete && matches!(self.phase, Phase::Collecting) {
@@ -269,8 +279,9 @@ impl Session {
                 self.machine = Some(machine);
                 Phase::Running { endpoints, version }
             }
-            RunEvent::Prepared(Err(error)) => Phase::Failed { error: describe(&error) },
-            RunEvent::Launched(Err(error)) => Phase::Failed { error: describe(&error) },
+            RunEvent::Prepared(Err(error)) => Phase::Failed { error: error_chain(&error) },
+            RunEvent::Launched(Err(error)) => Phase::Failed { error: error_chain(&error) },
+            RunEvent::Finished => unreachable!("taken in by `handle`"),
         };
     }
 
@@ -281,36 +292,40 @@ impl Session {
 }
 
 impl Drop for Session {
-    /// Stops the machine and waits until every machine has stopped.
+    /// Stops the machine, waits (up to [`WIND_DOWN_TIMEOUT`]) for a boot run's worker to end,
+    /// stopping a machine it launched meanwhile, and waits until every machine has stopped.
+    ///
+    /// Should the worker take longer, a machine it launches after all can't reach the session:
+    /// it is dropped on the worker thread, which stops it, as long as the program still runs.
     fn drop(&mut self) {
         self.stop();
+        let deadline = Instant::now() + WIND_DOWN_TIMEOUT;
+        while self.run_in_flight {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.rx.recv_timeout(left) {
+                Ok(message) => self.handle(message),
+                Err(_) => {
+                    log::warn!("a boot run is still winding down; leaving it");
+                    break;
+                }
+            }
+        }
         self.stopping.clear();
     }
 }
 
-/// Clears a worker's in-flight flag when the worker ends, however it ends, and tells the UI.
-struct InFlight {
-    flag: Arc<AtomicBool>,
+/// Sends a run's [`RunEvent::Finished`] when its worker ends, however it ends, and tells the UI.
+struct Finished {
+    tx: mpsc::Sender<WorkerMessage>,
     notify: Notify,
+    run: u64,
 }
 
-impl Drop for InFlight {
+impl Drop for Finished {
     fn drop(&mut self) {
-        self.flag.store(false, Ordering::SeqCst);
+        let _ = self.tx.send(WorkerMessage::Run(self.run, RunEvent::Finished));
         (self.notify)();
     }
-}
-
-/// An error and its causes on one line, `error: cause: cause`, for the user.
-fn describe(error: &dyn Error) -> String {
-    let mut text = error.to_string();
-    let mut source = error.source();
-    while let Some(cause) = source {
-        text.push_str(": ");
-        text.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    text
 }
 
 fn spawn_worker(name: &str, work: impl FnOnce() + Send + 'static) {
@@ -369,6 +384,14 @@ mod tests {
     struct FakeMachine {
         endpoints: Endpoints,
         stopping_polls: Option<u32>,
+        /// Set when told to stop.
+        stopped: Arc<AtomicBool>,
+    }
+
+    impl FakeMachine {
+        fn new(stopped: Arc<AtomicBool>) -> Self {
+            Self { endpoints: endpoints(), stopping_polls: None, stopped }
+        }
     }
 
     impl Machine for FakeMachine {
@@ -386,6 +409,7 @@ mod tests {
             }
         }
         fn stop(&mut self) {
+            self.stopped.store(true, Ordering::SeqCst);
             self.stopping_polls.get_or_insert(3);
         }
     }
@@ -394,8 +418,40 @@ mod tests {
 
     impl Launcher for FakeLauncher {
         fn launch(&self, _image: &BootImage) -> Result<Box<dyn Machine>, MachineError> {
-            Ok(Box::new(FakeMachine { endpoints: endpoints(), stopping_polls: None }))
+            Ok(Box::new(FakeMachine::new(Arc::default())))
         }
+    }
+
+    /// Launches once its gate is opened; tells whether the machine was stopped.
+    struct GatedLauncher {
+        gate: std::sync::Mutex<mpsc::Receiver<()>>,
+        stopped: Arc<AtomicBool>,
+    }
+
+    impl Launcher for GatedLauncher {
+        fn launch(&self, _image: &BootImage) -> Result<Box<dyn Machine>, MachineError> {
+            self.gate.lock().unwrap().recv().unwrap();
+            Ok(Box::new(FakeMachine::new(Arc::clone(&self.stopped))))
+        }
+    }
+
+    /// A session whose launches wait for the returned gate; and the launched machine's stop flag.
+    fn gated_session() -> (Session, mpsc::Sender<()>, Arc<AtomicBool>) {
+        let (open, gate) = mpsc::channel();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let launcher =
+            GatedLauncher { gate: std::sync::Mutex::new(gate), stopped: Arc::clone(&stopped) };
+        let session =
+            Session::new(Arc::new(FakeFirmware), Arc::new(launcher), "cache".into(), || {});
+        (session, open, stopped)
+    }
+
+    /// Boots firmware alone and waits until the launch has begun.
+    fn boot_until_launching(s: &mut Session) {
+        s.add_files(["fw.tar".into()]);
+        poll_until(s, Session::can_boot);
+        s.boot();
+        poll_until(s, |s| s.phase() == &Phase::Launching);
     }
 
     fn endpoints() -> Endpoints {
@@ -456,12 +512,29 @@ mod tests {
     }
 
     #[test]
-    fn errors_are_described_with_their_causes() {
-        let error = FirmwareError::Io {
-            path: "fw.tar".into(),
-            source: std::io::Error::new(std::io::ErrorKind::NotFound, "no such file"),
-        };
-        assert_eq!(describe(&error), "fw.tar: no such file");
+    fn a_machine_launched_by_a_cancelled_run_holds_off_the_next_boot() {
+        let (mut s, open, stopped) = gated_session();
+        boot_until_launching(&mut s);
+        s.stop();
+        open.send(()).unwrap();
+        // Once the worker's end is taken in, so is the machine it launched before it ended.
+        poll_until(&mut s, |s| !s.run_in_flight);
+        assert!(stopped.load(Ordering::SeqCst), "the late machine is stopped");
+        assert!(!s.can_boot(), "the late machine is still stopping");
+        poll_until(&mut s, Session::can_boot);
+    }
+
+    #[test]
+    fn a_dropped_session_stops_the_machine_still_being_launched() {
+        let (mut s, open, stopped) = gated_session();
+        boot_until_launching(&mut s);
+        let opener = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            open.send(()).unwrap();
+        });
+        drop(s);
+        assert!(stopped.load(Ordering::SeqCst));
+        opener.join().unwrap();
     }
 
     #[test]

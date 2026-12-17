@@ -82,8 +82,10 @@ pub struct Machine {
     backend: QemuBackend,
     endpoints: Endpoints,
     qemu_log: PathBuf,
-    /// Where QEMU records its process id (as its backend numbers processes).
+    /// Where QEMU records its process id (as its backend numbers processes), and the path as
+    /// QEMU was given it.
     pid_file: PathBuf,
+    qemu_pid_file: String,
     exited: Option<ExitStatus>,
     _kill_on_exit: os::KillOnExit,
 }
@@ -98,7 +100,11 @@ impl Machine {
         let run_dir = &config.run_dir;
         fs::create_dir_all(run_dir).context(|| format!("creating {}", run_dir.display()))?;
         let pid_file = config.pid_file_path();
-        let ended_stale = end_stale_qemu(&pid_file, backend)?;
+        let qemu_path = |path: &Path| {
+            backend.qemu_path(path).context(|| format!("translating {}", path.display()))
+        };
+        let qemu_pid_file = qemu_path(&pid_file)?;
+        let ended_stale = end_stale_qemu(&pid_file, &qemu_pid_file, backend)?;
         // An ended QEMU's ports take a moment to be released.
         let settle = if ended_stale { Duration::from_secs(5) } else { Duration::ZERO };
         ensure_ports_free(config.ports, settle)?;
@@ -115,16 +121,13 @@ impl Machine {
             .context(|| format!("creating the NAND image {}", config.nand.display()))?;
 
         let endpoints = config.endpoints();
-        let qemu_path = |path: &Path| {
-            backend.qemu_path(path).context(|| format!("translating {}", path.display()))
-        };
         let paths = QemuPaths {
             kernel: qemu_path(&config.kernel)?,
             initramfs: qemu_path(&initramfs_path)?,
             rootfs: qemu_path(&config.rootfs)?,
             nand: qemu_path(&config.nand)?,
             serial_log: qemu_path(&endpoints.serial_log)?,
-            pid_file: qemu_path(&pid_file)?,
+            pid_file: qemu_pid_file.clone(),
             share: config.share.as_deref().map(qemu_path).transpose()?,
         };
         let args = machine::qemu_args(config, &paths).map_err(Error::Config)?;
@@ -149,6 +152,7 @@ impl Machine {
             endpoints,
             qemu_log,
             pid_file,
+            qemu_pid_file,
             exited: None,
             _kill_on_exit: kill_on_exit,
         })
@@ -218,7 +222,28 @@ impl Machine {
     ///
     /// The flush only saves the latest changes: the emulated flash is written through to the
     /// disk image, so even a hard stop leaves UBI and UBIFS consistent (see `docs/emulator.md`).
+    ///
+    /// The pid file goes once QEMU has exited, however it got there.
     pub fn stop(&mut self) -> io::Result<ExitStatus> {
+        let status = self.shut_down()?;
+        self.remove_pid_file();
+        Ok(status)
+    }
+
+    /// Removes the pid file of this machine's exited QEMU, unless the QEMU of a later start of
+    /// the machine (which ended this one) has written it since.
+    fn remove_pid_file(&self) {
+        let later_qemu = read_pid_file(&self.pid_file, &self.qemu_pid_file)
+            .ok()
+            .flatten()
+            .is_some_and(|recorded| self.backend.runs_qemu(&recorded).unwrap_or(true));
+        if !later_qemu {
+            let _ = fs::remove_file(&self.pid_file);
+        }
+    }
+
+    /// [`stop`](Self::stop) but for the pid file.
+    fn shut_down(&mut self) -> io::Result<ExitStatus> {
         if let Some(status) = self.try_wait()? {
             return Ok(status);
         }
@@ -229,19 +254,17 @@ impl Machine {
         let deadline = Instant::now() + QUIT_TIMEOUT;
         while Instant::now() < deadline {
             if let Some(status) = self.try_wait()? {
-                let _ = fs::remove_file(&self.pid_file);
                 return Ok(status);
             }
             std::thread::sleep(Duration::from_millis(100));
         }
         // Killing wsl.exe would leave the QEMU it runs behind.
         if let QemuBackend::Wsl { .. } = self.backend {
-            end_stale_qemu(&self.pid_file, &self.backend).map_err(io::Error::other)?;
+            end_stale_qemu(&self.pid_file, &self.qemu_pid_file, &self.backend)
+                .map_err(io::Error::other)?;
         }
         self.child.kill()?;
-        let status = self.wait()?;
-        let _ = fs::remove_file(&self.pid_file);
-        Ok(status)
+        self.wait()
     }
 }
 
@@ -251,26 +274,48 @@ impl Drop for Machine {
     }
 }
 
-/// Ends the QEMU that `pid_file` names, if it still runs, and removes the file. Returns whether
-/// there was one. The pid file is in the machine's run directory, so such a QEMU was started
-/// for this machine and outlived its host program.
-fn end_stale_qemu(pid_file: &Path, backend: &QemuBackend) -> Result<bool, Error> {
-    let recorded = match fs::read_to_string(pid_file) {
-        Ok(text) => text,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(err) => return Err(err).context(|| format!("reading {}", pid_file.display())),
+/// Ends the QEMU that wrote `pid_file` (given to it as `qemu_pid_file`), if it still runs, and
+/// removes the file. Returns whether there was one. The pid file is in the machine's run
+/// directory, so such a QEMU was started for this machine and outlived its host program. Only
+/// that very process is ended (see [`os::PidFile`]), never one that has since been given its
+/// number.
+fn end_stale_qemu(
+    pid_file: &Path,
+    qemu_pid_file: &str,
+    backend: &QemuBackend,
+) -> Result<bool, Error> {
+    let Some(recorded) = read_pid_file(pid_file, qemu_pid_file)? else {
+        // Missing, or naming no process.
+        return match fs::remove_file(pid_file) {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => {
+                Err(err).context(|| format!("removing {}", pid_file.display()))
+            }
+            _ => Ok(false),
+        };
     };
-    // QEMU on Windows overwrites the file without truncating it: only the first line counts.
-    let ended = match recorded.lines().next().and_then(|line| line.trim().parse().ok()) {
-        Some(pid) => backend.kill_qemu(pid).context(|| {
-            format!("ending the QEMU (pid {pid}) left running from {}", pid_file.display())
-        })?,
-        None => false,
-    };
+    let ended = backend.kill_qemu(&recorded).context(|| {
+        format!("ending the QEMU (pid {}) left running from {}", recorded.pid, pid_file.display())
+    })?;
     fs::remove_file(pid_file).context(|| format!("removing {}", pid_file.display()))?;
     Ok(ended)
 }
 
+/// The pid file at `pid_file` (given to QEMU as `qemu_pid_file`), unless it is missing or names
+/// no process.
+fn read_pid_file(pid_file: &Path, qemu_pid_file: &str) -> Result<Option<os::PidFile>, Error> {
+    let read = || Ok::<_, io::Error>((fs::read_to_string(pid_file)?, fs::metadata(pid_file)?));
+    let (text, metadata) = match read() {
+        Ok(read) => read,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err).context(|| format!("reading {}", pid_file.display())),
+    };
+    // QEMU on Windows overwrites the file without truncating it: only the first line counts.
+    let Some(pid) = text.lines().next().and_then(|line| line.trim().parse().ok()) else {
+        return Ok(None);
+    };
+    let written = metadata.modified().context(|| format!("dating {}", pid_file.display()))?;
+    Ok(Some(os::PidFile { pid, path: qemu_pid_file.to_owned(), written }))
+}
 /// Checks that the machine's ports can be listened on, waiting up to `settle` for them to be
 /// released. QEMU would otherwise fail to start, or the machine's clients reach another
 /// emulator.
@@ -310,11 +355,19 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let pid_file = dir.join("qemu.pid");
         let backend = QemuBackend::Native { qemu_path: "qemu-system-arm".into() };
-        assert!(!end_stale_qemu(&pid_file, &backend).unwrap(), "no file");
+        let qemu_pid_file = pid_file.to_string_lossy();
+        assert!(!end_stale_qemu(&pid_file, &qemu_pid_file, &backend).unwrap(), "no file");
 
         // This test process is no QEMU; the trailing line is what Windows QEMU leaves behind.
         fs::write(&pid_file, format!("{}\n99\n", std::process::id())).unwrap();
-        assert!(!end_stale_qemu(&pid_file, &backend).unwrap());
+        let recorded = read_pid_file(&pid_file, &qemu_pid_file).unwrap().unwrap();
+        assert_eq!(recorded.pid, std::process::id());
+        assert!(!end_stale_qemu(&pid_file, &qemu_pid_file, &backend).unwrap());
+        assert!(!pid_file.exists());
+
+        fs::write(&pid_file, "garbage").unwrap();
+        assert!(read_pid_file(&pid_file, &qemu_pid_file).unwrap().is_none());
+        assert!(!end_stale_qemu(&pid_file, &qemu_pid_file, &backend).unwrap());
         assert!(!pid_file.exists());
         fs::remove_dir_all(dir).unwrap();
     }

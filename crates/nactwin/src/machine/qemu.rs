@@ -5,12 +5,15 @@
 //! firmware version gets its own emulated NAND in the data folder, so the state of one
 //! version's unit (settings, persistence) survives restarts and doesn't leak into another's.
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::thread;
 
 use nac_emu::{GuestFile, MachineConfig, Ports, QemuBackend};
 
 use super::{Endpoints, Launcher, Machine, MachineError, MachineState, embedded};
+use crate::error_chain;
 use crate::firmware::BootImage;
 
 /// The environment variable naming the runtime folder, for development runs.
@@ -25,6 +28,8 @@ pub const RUNTIME_ENV: &str = "NACTWIN_RUNTIME";
 pub struct Runtime {
     pub dir: PathBuf,
     pub qemu: QemuBackend,
+    /// For the embedded runtime: keeps other programs from removing it while this one runs.
+    _in_use: Option<Arc<File>>,
 }
 
 impl Runtime {
@@ -35,17 +40,20 @@ impl Runtime {
             let dir = std::env::current_exe().ok()?.parent()?.join("runtime");
             dir.is_dir().then_some(dir)
         };
-        let dir = match explicit
+        let (dir, in_use) = match explicit
             .map(Path::to_path_buf)
             .or_else(|| std::env::var_os(RUNTIME_ENV).map(PathBuf::from))
             .or_else(beside_executable)
         {
-            Some(dir) => dir,
-            None => embedded::unpack(data_dir)
-                .ok_or_else(|| MachineError::NotFound("no runtime folder".into()))?
-                .map_err(|err| {
-                    MachineError::Launch(format!("unpacking the embedded runtime: {err}"))
-                })?,
+            Some(dir) => (dir, None),
+            None => {
+                let unpacked = embedded::unpack(data_dir)
+                    .ok_or_else(|| MachineError::NotFound("no runtime folder".into()))?
+                    .map_err(|err| {
+                        MachineError::Launch(format!("unpacking the embedded runtime: {err}"))
+                    })?;
+                (unpacked.dir, Some(Arc::new(unpacked.lock)))
+            }
         };
         for file in ["zImage", "nac-init"] {
             if !dir.join(file).is_file() {
@@ -58,7 +66,7 @@ impl Runtime {
         let bundled =
             dir.join("qemu").join(format!("qemu-system-arm{}", std::env::consts::EXE_SUFFIX));
         let qemu_path = if bundled.is_file() { bundled } else { "qemu-system-arm".into() };
-        Ok(Self { qemu: QemuBackend::Native { qemu_path }, dir })
+        Ok(Self { qemu: QemuBackend::Native { qemu_path }, dir, _in_use: in_use })
     }
 
     /// Runs QEMU in a WSL distribution instead of the bundled or installed one.
@@ -216,17 +224,6 @@ impl Drop for QemuMachine {
 /// A firmware version as a folder name.
 fn file_name_safe(version: &str) -> String {
     version.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' }).collect()
-}
-
-fn error_chain(err: &dyn std::error::Error) -> String {
-    let mut text = err.to_string();
-    let mut source = err.source();
-    while let Some(cause) = source {
-        text.push_str(": ");
-        text.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    text
 }
 
 #[cfg(test)]

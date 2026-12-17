@@ -87,7 +87,7 @@ impl Ubi {
     }
 
     pub fn volume(&self, id: u32) -> io::Result<Option<Volume>> {
-        let dir = self.volume_sysfs(id);
+        let dir = volume_sysfs(self.num, id);
         if !dir.exists() {
             return Ok(None);
         }
@@ -128,10 +128,11 @@ impl Ubi {
     fn sysfs(&self) -> PathBuf {
         PathBuf::from(format!("/sys/class/ubi/ubi{}", self.num))
     }
+}
 
-    fn volume_sysfs(&self, id: u32) -> PathBuf {
-        PathBuf::from(format!("/sys/class/ubi/ubi{}_{id}", self.num))
-    }
+/// The sysfs folder of volume `id` of UBI device `ubi`.
+fn volume_sysfs(ubi: u32, id: u32) -> PathBuf {
+    PathBuf::from(format!("/sys/class/ubi/ubi{ubi}_{id}"))
 }
 
 impl Volume {
@@ -164,7 +165,7 @@ impl Volume {
 
     /// Whether a volume update was interrupted.
     pub fn interrupted_update(&self) -> io::Result<bool> {
-        let dir = PathBuf::from(format!("/sys/class/ubi/ubi{}_{}", self.ubi, self.id));
+        let dir = volume_sysfs(self.ubi, self.id);
         Ok(read_number(&dir.join("upd_marker"))? != 0 || read_number(&dir.join("corrupted"))? != 0)
     }
 }

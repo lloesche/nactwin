@@ -34,8 +34,9 @@ NAC_BOOT_ARGS ?=
 
 # make runtime: the emulator's runtime for the nactwin app (its --runtime option): the guest
 # kernel, nac-init, the guest files (payload/, by guest path) and, if NAC_QEMU_DIR names one, a
-# QEMU build, copied as it is.
-RUNTIME_DIR ?= $(TARGET_DIR)/runtime
+# QEMU build, copied as it is. It goes next to the release build's executable, which finds it
+# there by itself, so a plain build of nactwin boots machines too.
+RUNTIME_DIR ?= $(TARGET_DIR)/release/runtime
 NAC_QEMU_DIR ?=
 
 .PHONY: all build guest test lint check run runtime dist clean

@@ -29,7 +29,7 @@ edit-and-test loop for custom changes.
 |---|---|
 | `crates/` | Host-side Rust: `nac-firmware` reads update packages and decrypts their payloads (CLI `nac-unpack`); `nac-image` describes the emulated unit's filesystems; `nac-emu` runs it in QEMU (CLI `nac-boot`); `nactwin` is the virtual dashboard app |
 | `guest/` | Rust that runs inside the head unit: `no_std` libraries for its ARMv7 soft-float userland, and the emulator's initramfs init |
-| `emu/` | Emulator: kernel configuration and patch, guest tools |
+| `emu/` | Emulator: kernel configuration and two `block2mtd` patches, guest tools |
 | `atb-emulator/` | Telematics-box emulator prototype |
 
 ## Building
@@ -39,7 +39,7 @@ make          # build host and guest code (release)
 make test     # run all tests
 make check    # formatting, lints and tests
 make run      # boot the emulator (settings in local.mk, see docs/emulator.md)
-make runtime  # the emulator runtime for the dashboard app
+make runtime  # the emulator runtime, next to the dashboard app's release build
 make dist     # the dashboard app as one portable executable, runtime embedded
 ```
 

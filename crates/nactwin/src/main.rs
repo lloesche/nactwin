@@ -17,7 +17,7 @@ use nactwin::session::Session;
 
 fn main() -> ExitCode {
     #[cfg(windows)]
-    attach_parent_console();
+    os::attach_parent_console();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     let options = match cli::parse(std::env::args_os().skip(1)) {
@@ -119,18 +119,16 @@ fn is_writable_dir(dir: &std::path::Path) -> bool {
     writable
 }
 
-/// A GUI-subsystem program has no console; started from a terminal, print into the terminal's
-/// (help, errors, log). Started from Explorer, there is none and nothing changes.
+/// The Windows API calls of the program itself: the only `unsafe` code of this crate.
 #[cfg(windows)]
-fn attach_parent_console() {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn AttachConsole(process_id: u32) -> i32;
-    }
-    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
-    // SAFETY: a Win32 call with a plain integer argument; it fails harmlessly without a parent
-    // console.
-    unsafe {
-        AttachConsole(ATTACH_PARENT_PROCESS);
+mod os {
+    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+
+    /// A GUI-subsystem program has no console; started from a terminal, print into the
+    /// terminal's (help, errors, log). Started from Explorer, there is none and nothing changes.
+    pub fn attach_parent_console() {
+        // SAFETY: a Win32 call with a plain integer argument; it fails harmlessly without a
+        // parent console.
+        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     }
 }

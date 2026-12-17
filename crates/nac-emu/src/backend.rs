@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use crate::os;
+
 /// How to run `qemu-system-arm`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QemuBackend {
@@ -55,31 +57,28 @@ impl QemuBackend {
         }
     }
 
-    /// Kills process `pid` (as this backend numbers processes: inside the distribution for
-    /// WSL) if it runs a QEMU, and returns whether it did. A process of another program that
-    /// has since been given the number is left alone.
-    pub(crate) fn kill_qemu(&self, pid: u32) -> io::Result<bool> {
-        let Self::Wsl { distro } = self else {
-            return crate::os::kill_qemu(pid);
-        };
-        let wsl = |args: &[&str]| {
-            Command::new("wsl")
-                .args(["-d", distro, "--exec"])
-                .args(args)
-                .stdin(Stdio::null())
-                .stderr(Stdio::null())
-                .output()
-        };
-        // `comm` holds the executable's name, cut to 15 characters: `qemu-system-arm`.
-        let comm = wsl(&["cat", &format!("/proc/{pid}/comm")])?;
-        if !comm.status.success()
-            || !String::from_utf8_lossy(&comm.stdout).starts_with("qemu-system")
-        {
-            return Ok(false);
+    /// Whether the QEMU that wrote `pid_file` still runs. Its process id is as this backend
+    /// numbers processes: inside the distribution for WSL.
+    pub(crate) fn runs_qemu(&self, pid_file: &os::PidFile) -> io::Result<bool> {
+        match self {
+            Self::Native { .. } => os::runs_qemu(pid_file),
+            Self::Wsl { distro } => {
+                let cmdline = wsl(distro, &["cat", &format!("/proc/{}/cmdline", pid_file.pid)])?;
+                Ok(cmdline.status.success() && os::writes_pid_file(&cmdline.stdout, &pid_file.path))
+            }
         }
-        Ok(wsl(&["kill", "-KILL", &pid.to_string()])?.status.success())
     }
 
+    /// Kills the QEMU that wrote `pid_file` if it still runs (see [`runs_qemu`](Self::runs_qemu)),
+    /// and returns whether it did. A process of another program that has since been given the
+    /// number is left alone.
+    pub(crate) fn kill_qemu(&self, pid_file: &os::PidFile) -> io::Result<bool> {
+        match self {
+            Self::Native { .. } => os::kill_qemu(pid_file),
+            Self::Wsl { distro } => Ok(self.runs_qemu(pid_file)?
+                && wsl(distro, &["kill", "-KILL", &pid_file.pid.to_string()])?.status.success()),
+        }
+    }
     /// Whether this QEMU has a device, e.g. `virtio-9p-pci` (not every build has 9p).
     pub fn has_device(&self, device: &str) -> io::Result<bool> {
         let mut child = self
@@ -109,4 +108,14 @@ impl QemuBackend {
         let listing = reader.join().expect("reader thread")?;
         Ok(listing.lines().any(|line| line.starts_with(&format!("name \"{device}\""))))
     }
+}
+
+/// Runs a command in WSL distribution `distro`, for its output.
+fn wsl(distro: &str, args: &[&str]) -> io::Result<std::process::Output> {
+    Command::new("wsl")
+        .args(["-d", distro, "--exec"])
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
 }

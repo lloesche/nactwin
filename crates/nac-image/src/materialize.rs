@@ -6,8 +6,8 @@
 //! owner and mode; under [`Policy::CreateMissing`] only missing ones are created. Implied parent
 //! directories are only created where missing; existing ones keep their owner and mode.
 //!
-//! The decisions live in [`Layout::materialize`], which works on any [`Tree`]; [`Directory`] is the real
-//! tree below a path on a Unix host (the guest).
+//! The decisions live in [`Layout::materialize`], which works on any [`Tree`]; [`Directory`] is
+//! the real tree below a path on a Unix host (the guest).
 
 use std::io;
 use std::path::{Path, PathBuf};

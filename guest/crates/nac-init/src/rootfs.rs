@@ -34,7 +34,12 @@ impl Image {
     /// `stamp_file` matches, and the volume is large enough and not half-updated.
     pub fn installed(&self, ubi: &Ubi, stamp_file: &Path) -> io::Result<Option<Volume>> {
         let Some(volume) = ubi.volume(VOLUME_ID)? else { return Ok(None) };
-        let recorded = fs::read_to_string(stamp_file).unwrap_or_default();
+        // No stamp means no complete install; any other error is reported, as treating it like
+        // another image would clear the writable layer.
+        let recorded = match fs::read_to_string(stamp_file) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => String::new(),
+            recorded => recorded?,
+        };
         let complete = self.stamp.matches(&recorded)
             && volume.bytes >= self.stamp.size
             && !volume.interrupted_update()?;

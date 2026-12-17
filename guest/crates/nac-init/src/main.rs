@@ -241,9 +241,23 @@ fn provision(
         &mut Directory::new(scratch),
         Policy::CreateMissing,
     );
-    sys::umount(scratch, false)?;
-    report(partition.name, &layout?);
-    Ok(())
+    let unmounted = sys::umount(scratch, false);
+    match (layout, unmounted) {
+        (Ok(layout), Ok(())) => {
+            report(partition.name, &layout);
+            Ok(())
+        }
+        (Ok(_), Err(err)) => {
+            Err(Failed { what: format!("unmounting {SCRATCH}"), source: err.into() }.into())
+        }
+        (Err(err), Ok(())) => Err(err.into()),
+        // Neither error is lost: the umount's, caused (in the report) by the first failure.
+        (Err(err), Err(umount)) => Err(Failed {
+            what: format!("unmounting {SCRATCH} failed too ({umount}), after"),
+            source: err.into(),
+        }
+        .into()),
+    }
 }
 
 fn mount_ubifs(volume: &Volume, target: &Path, flags: libc::c_ulong) -> io::Result<()> {

@@ -73,15 +73,20 @@ about a second, the emulated machine minutes. `nac-init` then, at every boot:
 Stopping the emulator is a power cut, and the NAND is built to survive one: the second kernel
 patch makes every erase and write of `block2mtd` reach the disk image before it completes, so
 the image always holds what real flash would, in the order it was written, and UBI and UBIFS
-recover as on the unit. Each step of a first boot is durable before the next starts (the
-rootfs stamp is written only after the copy, and removed before a new one), so an interrupted
-boot is completed by the next. To lose nothing recent, `nac-emu` stops a machine by first
-running `sync` in the guest's root shell (for up to five seconds), then quitting QEMU.
+recover as on the unit. That holds however QEMU ends (stopped, killed, crashed): what it wrote
+is in the host's page cache, which outlives it. A power loss of the host itself is not
+covered, as nothing flushes the image to the host's disk. Each step of a first boot is durable
+before the next starts (the rootfs stamp is written only after the copy, and removed before a
+new one), so an interrupted boot is completed by the next. To lose nothing recent, `nac-emu`
+stops a machine by first running `sync` in the guest's root shell (for up to five seconds),
+then quitting QEMU.
 
 QEMU records its process id in the run folder (`qemu.pid`). A QEMU that outlived the program
-that started it (after a crash) is ended at the next start of the same machine, and a start
-fails with a clear error when one of the machine's ports is taken. On Windows, QEMU is also
-tied to the starting program through a job object and ends with it.
+that started it (after a crash) is ended at the next start of the same machine. Only the process
+that wrote the file is ended, never one that has since been given its number: on Linux and in
+WSL its command line must name the pid file, on Windows it must have started before the file
+was written. A start fails with a clear error when one of the machine's ports is taken. On
+Windows, QEMU is also tied to the starting program through a job object and ends with it.
 
 On the console its log reads, for a first boot:
 
@@ -125,9 +130,10 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
    (`nac-boot --help` for ports, sizes and the run folder). Delete the NAND image to start
    from a factory-fresh unit. Interrupting `nac-boot` (Ctrl+C) is a power cut.
 4. **Virtual dashboard.** `make runtime` assembles the folder the `nactwin` app starts machines
-   from (`target/runtime`: `zImage`, `nac-init`, `payload/`, and with `NAC_QEMU_DIR` a QEMU
-   build in `qemu/`); point the app at it with `--runtime` or `NACTWIN_RUNTIME`, or put it
-   next to the executable as `runtime/`. `make dist` embeds that folder into the executable
+   from (`target/release/runtime`: `zImage`, `nac-init`, `payload/`, and with `NAC_QEMU_DIR` a
+   QEMU build in `qemu/`). It sits next to the release build's executable, where the app looks
+   first, so a plain `make` build of `nactwin` boots machines with it; elsewhere, point the app
+   at it with `--runtime` or `NACTWIN_RUNTIME`, or put it next to the executable as `runtime/`. `make dist` embeds that folder into the executable
    (`target/dist/nactwin`): a single portable file that unpacks its runtime into its data
    folder (`nactwin-data/runtime/<id>`) on first start.
 

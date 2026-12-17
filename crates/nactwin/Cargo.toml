@@ -19,6 +19,9 @@ nac-firmware = { path = "../nac-firmware" }
 png = "0.18"
 thiserror.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+
 [build-dependencies]
 flate2 = "1"
 tar.workspace = true

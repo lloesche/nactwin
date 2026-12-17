@@ -21,3 +21,27 @@ pub mod vnc;
 // Only enables features (see Cargo.toml).
 #[cfg(target_os = "linux")]
 use winit as _;
+
+/// An error and its causes on one line, `error: cause: cause`, for the user.
+pub(crate) fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn errors_are_described_with_their_causes() {
+        let error = crate::firmware::FirmwareError::Io {
+            path: "fw.tar".into(),
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, "no such file"),
+        };
+        assert_eq!(super::error_chain(&error), "fw.tar: no such file");
+    }
+}
