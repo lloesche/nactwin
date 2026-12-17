@@ -12,6 +12,7 @@
 //! firmware's `early-init`, providing the NAND volumes and the eMMC's datastore, installing the
 //! host's payload such as the display output plugin) is `nac-init`'s job.
 
+mod absent_hardware;
 mod lifecycle;
 
 use std::io;
@@ -23,15 +24,6 @@ use crate::layout::{Attr, Layout};
 
 /// systemd's directory for local units and enablement links.
 const UNITS: &str = "etc/systemd/system";
-
-/// The firmware's EFS is an eCryptfs mount whose key is sealed by the i.MX CAAM, which the
-/// emulator lacks: its units are masked and `public/efs` on the persistence volume is a plain
-/// directory instead (see [`crate::Partition::PERSIST`]).
-const MASKED_UNITS: [&str; 3] = [
-    r"Data-mnt\x2dwt-public-efs.mount",
-    r"Data-mnt\x2dwt-public-efs.service",
-    "keyprovider.service",
-];
 
 /// Units earlier versions of the overlay added, masked: the writable layer of a NAND prepared by
 /// one still holds them (and the links enabling them), and nothing is removed from it.
@@ -160,6 +152,8 @@ pub enum EmulationError {
     Read { path: PathBuf, source: io::Error },
     #[error("{path}: {problem}")]
     Unexpected { path: &'static str, problem: &'static str },
+    #[error("{unit}: no such unit to mask for the absent {part}")]
+    AbsentUnit { part: String, unit: &'static str },
 }
 
 /// The emulation's changes to the root filesystem at `rootfs` — the pristine tree, which edits
@@ -191,7 +185,7 @@ pub fn overlay(rootfs: &Path) -> Result<Layout, EmulationError> {
         .dir("mnt/host", Attr::root(0o755))
         // Lets scripts and services tell that they run emulated.
         .file("etc/nac-emu", "nac-emu\n", file);
-    for masked in MASKED_UNITS.into_iter().chain(RETIRED_UNITS) {
+    for masked in RETIRED_UNITS {
         layout = layout.symlink(format!("{UNITS}/{masked}"), "/dev/null");
     }
     for wanted in ["nac-emu-shell.service", "mnt-host.mount"] {
@@ -202,6 +196,9 @@ pub fn overlay(rootfs: &Path) -> Result<Layout, EmulationError> {
     }
     // The vehicle controller and the lifecycle manager.
     layout = lifecycle::overlay(layout, pristine)?;
+    // Services of hardware the emulator lacks (the EFS's key sealing among it) are masked
+    // instead of crash-looping.
+    layout = absent_hardware::overlay(layout, rootfs)?;
     if !rootfs.join(SERIAL_GETTY).is_file() {
         return Err(EmulationError::Unexpected {
             path: SERIAL_GETTY,
@@ -283,13 +280,19 @@ mod tests {
         (SERIAL_GETTY, "[Unit]\n"),
     ];
 
+    /// [`FIRMWARE`] and the units of the hardware the emulator lacks.
+    fn firmware() -> Vec<(String, &'static str)> {
+        let units = absent_hardware::units().map(|unit| (format!("{UNITS}/{unit}"), "[Unit]\n"));
+        FIRMWARE.iter().map(|&(path, text)| (path.to_owned(), text)).chain(units).collect()
+    }
+
     /// The overlay for a root filesystem holding `files`.
-    fn overlay_of(files: &[(&str, &str)]) -> Result<Layout, EmulationError> {
+    fn overlay_of(files: &[(impl AsRef<str>, &str)]) -> Result<Layout, EmulationError> {
         static CALLS: AtomicUsize = AtomicUsize::new(0);
         let call = CALLS.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("nac-emulation-{}-{call}", std::process::id()));
         for (path, text) in files {
-            let path = dir.join(path);
+            let path = dir.join(path.as_ref());
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         }
@@ -299,7 +302,7 @@ mod tests {
     }
 
     fn overlay() -> Layout {
-        overlay_of(&FIRMWARE).unwrap()
+        overlay_of(&firmware()).unwrap()
     }
 
     fn node(layout: &Layout, path: impl AsRef<Path>) -> Option<Node> {
@@ -381,14 +384,31 @@ mod tests {
 
     #[test]
     fn a_firmware_without_the_serial_getty_is_reported() {
-        let result = overlay_of(&FIRMWARE[..3]);
+        let files: Vec<_> =
+            firmware().into_iter().filter(|(path, _)| path != SERIAL_GETTY).collect();
+        let result = overlay_of(&files);
         assert!(matches!(result, Err(EmulationError::Unexpected { path: SERIAL_GETTY, .. })));
     }
 
     #[test]
-    fn efs_and_retired_units_are_masked() {
+    fn services_of_absent_hardware_are_masked() {
         let layout = overlay();
-        for unit in MASKED_UNITS.into_iter().chain(RETIRED_UNITS) {
+        for unit in absent_hardware::units() {
+            let link = node(&layout, format!("{UNITS}/{unit}"));
+            assert_eq!(link, Some(Node::Symlink(PathBuf::from("/dev/null"))), "{unit}");
+        }
+        // A unit the firmware no longer has is reported, not masked to no effect.
+        let result = overlay_of(&FIRMWARE);
+        assert!(matches!(
+            result,
+            Err(EmulationError::AbsentUnit { unit: r"Data-mnt\x2dwt-public-efs.mount", .. })
+        ));
+    }
+
+    #[test]
+    fn retired_units_are_masked() {
+        let layout = overlay();
+        for unit in RETIRED_UNITS {
             let link = node(&layout, format!("{UNITS}/{unit}"));
             assert_eq!(link, Some(Node::Symlink(PathBuf::from("/dev/null"))));
         }

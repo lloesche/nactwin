@@ -30,6 +30,41 @@ libraries linked against the firmware's own EGLIBC 2.11, see
 [`guest/.cargo/config.toml`](../guest/.cargo/config.toml) and
 [`guest/link/eglibc-2.11.ld`](../guest/link/eglibc-2.11.ld).
 
+## Absent hardware
+
+The emulated unit lacks hardware the firmware drives: the sound card and audio DSP, the radio
+front end, the Bluetooth/Wi-Fi chip, the displays' LVDS back-channel, the low-voltage detector,
+USB, and the VUC channels `nac-vucd` doesn't serve yet. Left alone, their services fail and are
+restarted for good: `Restart=` and the `OnFailure=` recovery start them again, and every abort
+runs the firmware's crash handler (`exceptionh.sh`, set as the kernel's `core_pattern`: an lz4
+core dump and a report of the whole system). On a booted machine that was about five crash
+reports a minute, a failing mount of the absent speech data hundreds of times a minute and the
+USB manager restarting every second; with the DLT logs this kept the emulated CPU saturated (load
+16–20), so the HMI was starved and the root shell stopped answering.
+
+The emulation overlay ([`absent_hardware`](../crates/nac-image/src/emulation/absent_hardware.rs))
+presents that hardware as absent: it masks the services that drive it, grouped by the part that
+is missing, so they never start. Masking rather than a `ConditionPathExists=` on the hardware's
+device, because most of them are started on demand by D-Bus: activating a masked unit fails at
+once with an error for the caller, while a unit skipped by its condition counts as started and
+leaves every caller waiting for the bus's activation timeout (25 s; measured on the emulator),
+long enough for an HMI process's watchdog to fire. The units that require a masked one fail to
+start, once, without a restart: only users of the sound card do (sound generation, phone
+projection).
+
+The table of parts, with the devices that show each on the unit and the units masked for it,
+is [`absent_hardware`](../crates/nac-image/src/emulation/absent_hardware.rs) itself. In short:
+the i.MX CAAM that seals the EFS key, the sound card (`/proc/asound/imxesai`), the VUC channels
+`nac-vucd` doesn't serve yet (audio, diagnosis, software loading, error memory), the AM/FM radio
+front end, the Bluetooth/Wi-Fi chip, the displays' LVDS back-channel, the low-voltage detector,
+the USB host controller, and the speech data the emulator doesn't install (see [eMMC](#emmc)).
+
+An emulated component that provides a part (a VUC channel served by `nac-vucd`, a sound card)
+takes its services back by removing its part from that table. The HMI's own processes are never
+masked: the audio settings application, for one, starts without the audio services, as on a
+unit whose audio hardware failed. The firmware's crash handler is kept: once the loops are gone
+it runs for real crashes only, which is what it is for.
+
 ## Client graphics
 
 The firmware's Wayland clients (Qt Quick, WebKit, the navigation renderer) draw with OpenGL ES
@@ -292,8 +327,13 @@ first line; a client attaching later sees what follows (and `serial.log` has the
   (`draw_view`, buffer upload, blending) is implemented and unit-tested but hasn't drawn a real
   client window yet: the firmware has no plain `wl_shm` client, and the HMI's clients need
   OpenGL ES (next step).
-- **Not running:** services that need hardware (Bluetooth/Wi-Fi chip, audio DSP, climate and
-  drive applications, the VUC loader).
+- **Not running:** services that need hardware the emulator lacks, masked (see
+  [Absent hardware](#absent-hardware)).
+- **Still failing,** with those masked (load about 9–10 instead of 16–20, the root shell
+  answering within seconds), and not for lack of hardware: the navigation without its map data
+  (`NavKitApp` crashes and is restarted at once), services missing data or keys (MirrorLink's
+  configuration, the EFS security services) and the recovery handler itself, which aborts at the
+  end of each recovery.
 - The persistence stores start empty; the firmware's default data hasn't been located yet.
 
 ## Roadmap
