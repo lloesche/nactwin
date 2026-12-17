@@ -18,7 +18,7 @@ options:
   --serial <addr>      with --vnc: the emulator's serial console is at <addr>
   --start              press START right away: the head unit boots once its firmware is
                        read (otherwise it waits for START/STOP in the cockpit)
-  --console            open the serial console's window at the start
+  --console            start with the laptop's serial console enlarged over the cockpit
   --runtime <dir>      the emulator's runtime: QEMU, guest kernel, nac-init, guest files
                        (default: $NACTWIN_RUNTIME, else runtime next to the program)
   --wsl <distro>       run QEMU in this WSL distribution (Windows)
@@ -36,7 +36,7 @@ pub struct Options {
     pub vnc: Option<SocketAddr>,
     /// The serial console of the emulator given by `vnc`.
     pub serial: Option<SocketAddr>,
-    pub open_console: bool,
+    pub enlarge_console: bool,
     /// Press START at the start.
     pub start: bool,
     pub data_dir: Option<PathBuf>,
@@ -63,7 +63,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         files: Vec::new(),
         vnc: None,
         serial: None,
-        open_console: false,
+        enlarge_console: false,
         start: false,
         data_dir: None,
         runtime: None,
@@ -88,7 +88,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
                 let addr = addr.parse().map_err(|_| format!("{flag}: not an address: {addr}"))?;
                 *if flag == "--vnc" { &mut options.vnc } else { &mut options.serial } = Some(addr);
             }
-            "--console" => options.open_console = true,
+            "--console" => options.enlarge_console = true,
             "--start" => options.start = true,
             "--data-dir" => options.data_dir = Some(value()?.into()),
             "--runtime" => options.runtime = Some(value()?.into()),
@@ -166,7 +166,7 @@ mod tests {
         assert_eq!(o.screenshot, Some(Screenshot { path: "out.png".into(), after_secs: 1.5 }));
         assert_eq!(o.size, Some([1280.0, 720.0]));
         assert_eq!((o.runtime, o.wsl), (Some("rt".into()), Some("Fedora".into())));
-        assert_eq!((o.serial, o.open_console), (Some("127.0.0.1:4646".parse().unwrap()), true));
+        assert_eq!((o.serial, o.enlarge_console), (Some("127.0.0.1:4646".parse().unwrap()), true));
     }
 
     #[test]

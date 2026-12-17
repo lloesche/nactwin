@@ -49,7 +49,7 @@ fn main() -> ExitCode {
         files: options.files,
         attach,
         attach_console: attach.and(options.serial),
-        open_console: options.open_console,
+        enlarge_console: options.enlarge_console,
         start: options.start,
         screenshot: options.screenshot,
     };

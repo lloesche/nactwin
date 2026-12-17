@@ -3,9 +3,9 @@
 
 use eframe::egui::{
     self, Event, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, RawInput, Rect,
-    TouchPhase, vec2,
+    TouchPhase, pos2, vec2,
 };
-use nactwin::dashboard::{Canvas, Dashboard, Displays};
+use nactwin::dashboard::{Dashboard, Displays, Fit};
 use nactwin::events::{self, InputEvent, Key, KeyAction, PanelKey, Rotary, WheelButton};
 
 const SCREEN: Rect = Rect { min: Pos2::ZERO, max: Pos2 { x: 1600.0, y: 900.0 } };
@@ -27,7 +27,7 @@ impl Harness {
         let (tx, rx) = events::channel();
         let raw = RawInput { screen_rect: Some(SCREEN), events, ..Default::default() };
         let (dashboard, displays) = (&mut self.dashboard, &self.displays);
-        let mut output = self.ctx.run_ui(raw, |ui| dashboard.show(ui, SCREEN, displays, &tx));
+        let mut output = self.ctx.run_ui(raw, |ui| dashboard.show(ui, SCREEN, displays, &tx, None));
         // Nothing renders here, so the frame's texture uploads are dropped on purpose.
         output.textures_delta.clear();
         rx.drain().collect()
@@ -59,9 +59,14 @@ fn button(pos: Pos2, pressed: bool) -> Event {
     }
 }
 
-/// A design-canvas point in the harness's 1600×900 screen (the canvas maps 1:1).
+/// A point of the artwork's scene in the harness's window.
 fn at(x: f32, y: f32) -> Pos2 {
-    Canvas::fit(SCREEN).pos(x, y)
+    Fit::cockpit(SCREEN, 1.0).pos(pos2(x, y))
+}
+
+/// A point of the steering-wheel kit, through the scene's wheel matrix.
+fn on_wheel(x: f32, y: f32) -> Pos2 {
+    at(0.98 * x - 40.0, 0.98 * y - 61.76)
 }
 
 fn press_release(key: Key) -> Vec<InputEvent> {
@@ -71,17 +76,19 @@ fn press_release(key: Key) -> Vec<InputEvent> {
     ]
 }
 
+const START: (f32, f32) = (1082.7, 1146.5);
+
 #[test]
 fn a_tap_within_one_frame_still_presses_the_key() {
     let mut h = Harness::new();
-    assert_eq!(h.tap(at(534.0, 672.0)), press_release(Key::Panel(PanelKey::StartStop)));
+    assert_eq!(h.tap(at(START.0, START.1)), press_release(Key::Panel(PanelKey::StartStop)));
 }
 
 #[test]
 fn start_stop_toggles_the_ignition() {
     let mut h = Harness::new();
     assert!(!h.dashboard.vehicle.ignition, "the car starts switched off");
-    let got = h.click(at(534.0, 672.0));
+    let got = h.click(at(START.0, START.1));
     assert_eq!(got, press_release(Key::Panel(PanelKey::StartStop)));
     for event in &got {
         h.dashboard.vehicle.apply(event);
@@ -92,31 +99,30 @@ fn start_stop_toggles_the_ignition() {
 #[test]
 fn mouse_wheel_turns_rotaries() {
     let mut h = Harness::new();
-    let over = at(352.0, 749.1); // right lower pod's roller
+    let over = on_wheel(852.0, 747.0); // the right lower roller
     h.frame(vec![Event::PointerMoved(over)]);
     let got = h.frame(vec![line_wheel(2.0)]);
     assert_eq!(got, [InputEvent::Rotate { rotary: Rotary::Scroll, steps: 2 }]);
-    let got = h.frame(vec![Event::PointerMoved(at(1490.0, 544.0)), line_wheel(-1.0)]);
+    let got = h.frame(vec![Event::PointerMoved(at(2555.0, 999.0)), line_wheel(-1.0)]);
     assert_eq!(got, [InputEvent::Rotate { rotary: Rotary::VolumeKnob, steps: -1 }]);
 }
 
 #[test]
 fn every_panel_key_reports_itself() {
     let mut h = Harness::new();
-    // Centres of the keys' hit areas on the design canvas (dashboard/console.rs, vents.rs,
-    // start_stop.rs, knob.rs).
+    // The centres of the keys' hit boxes in the artwork (`cockpit.json`, `controls`).
     let keys = [
-        (PanelKey::Hazard, (1045.0, 436.0)),
-        (PanelKey::DemistFront, (597.0, 581.0)),
-        (PanelKey::DemistRear, (664.0, 581.0)),
-        (PanelKey::Climate, (750.0, 582.0)),
-        (PanelKey::Navigation, (750.0, 646.0)),
-        (PanelKey::Media, (750.0, 711.0)),
-        (PanelKey::Phone, (1350.0, 582.0)),
-        (PanelKey::Apps, (1350.0, 646.0)),
-        (PanelKey::VehicleSettings, (1350.0, 711.0)),
-        (PanelKey::Power, (1490.0, 584.0)),
-        (PanelKey::StartStop, (534.0, 672.0)),
+        (PanelKey::Hazard, (1852.0, 785.0)),
+        (PanelKey::DemistFront, (1027.7, 978.2)),
+        (PanelKey::DemistRear, (1146.8, 978.2)),
+        (PanelKey::Climate, (1268.5, 978.2)),
+        (PanelKey::Navigation, (1265.2, 1095.7)),
+        (PanelKey::Media, (1263.5, 1214.0)),
+        (PanelKey::Phone, (2346.0, 979.8)),
+        (PanelKey::Apps, (2349.3, 1099.8)),
+        (PanelKey::VehicleSettings, (2351.0, 1214.0)),
+        (PanelKey::Power, (2555.2, 999.0)),
+        (PanelKey::StartStop, START),
     ];
     for (key, (x, y)) in keys {
         assert_eq!(h.click(at(x, y)), press_release(Key::Panel(key)), "{key:?}");
@@ -126,34 +132,32 @@ fn every_panel_key_reports_itself() {
 #[test]
 fn every_wheel_control_reports_itself() {
     let mut h = Harness::new();
-    // Centres of the controls' hit areas (dashboard/wheel.rs, `ROCKER_HITS`, `KEYS` and
-    // `ROLLERS`), from wheel units to the canvas: (240, 690) + 0.441 × (x, y); the right side
-    // mirrors x.
+    // Points inside the controls' hit outlines, in the wheel kit's units (`wheel.json`).
     let buttons = [
-        (WheelButton::CruisePlus, (103.3, 647.2)),
-        (WheelButton::CruiseMinus, (87.0, 682.9)),
-        (WheelButton::CruisePause, (128.9, 640.2)),
-        (WheelButton::CruiseMemory, (115.4, 690.4)),
-        (WheelButton::DriverAssist, (112.1, 723.1)),
-        (WheelButton::Display, (128.4, 776.4)),
-        (WheelButton::VolumeUp, (376.7, 647.2)),
-        (WheelButton::VolumeDown, (393.0, 682.9)),
-        (WheelButton::Voice, (351.1, 640.2)),
-        (WheelButton::List, (364.6, 690.4)),
-        (WheelButton::Source, (367.9, 723.1)),
-        (WheelButton::Call, (351.6, 776.4)),
+        (WheelButton::CruisePlus, (305.0, 520.0)),
+        (WheelButton::CruiseMinus, (250.0, 600.0)),
+        (WheelButton::CruisePause, (354.0, 498.0)),
+        (WheelButton::CruiseMemory, (321.0, 614.0)),
+        (WheelButton::DriverAssist, (309.0, 685.0)),
+        (WheelButton::Display, (350.0, 807.0)),
+        (WheelButton::VolumeUp, (895.0, 520.0)),
+        (WheelButton::VolumeDown, (950.0, 600.0)),
+        (WheelButton::Voice, (846.0, 498.0)),
+        (WheelButton::List, (879.0, 614.0)),
+        (WheelButton::Source, (891.0, 685.0)),
+        (WheelButton::Call, (850.0, 807.0)),
     ];
     for (button, (x, y)) in buttons {
-        assert_eq!(h.click(at(x, y)), press_release(Key::Wheel(button)), "{button:?}");
+        assert_eq!(h.click(on_wheel(x, y)), press_release(Key::Wheel(button)), "{button:?}");
     }
     let rollers = [
-        (Rotary::LimitCruise, (117.6, 668.2)),
-        (Rotary::Mode, (128.0, 749.1)),
-        (Rotary::Volume, (362.4, 668.2)),
-        (Rotary::Scroll, (352.0, 749.1)),
+        (Rotary::LimitCruise, (325.0, 562.0)),
+        (Rotary::Mode, (348.0, 747.0)),
+        (Rotary::Volume, (875.0, 562.0)),
+        (Rotary::Scroll, (852.0, 747.0)),
     ];
     for (rotary, (x, y)) in rollers {
-        let got = h.frame(vec![Event::PointerMoved(at(x, y)), line_wheel(1.0)]);
+        let got = h.frame(vec![Event::PointerMoved(on_wheel(x, y)), line_wheel(1.0)]);
         assert_eq!(got, [InputEvent::Rotate { rotary, steps: 1 }], "{rotary:?}");
     }
 }

@@ -3,9 +3,9 @@
 
 use eframe::egui::Color32;
 
-/// Default text and background.
+/// Default text and background: the laptop screen's dark blue-black.
 pub const FOREGROUND: Color32 = Color32::from_rgb(204, 204, 204);
-pub const BACKGROUND: Color32 = Color32::from_rgb(12, 12, 14);
+pub const BACKGROUND: Color32 = Color32::from_rgb(9, 14, 21);
 
 /// The 16 ANSI colours: normal, then bright.
 const ANSI: [Color32; 16] = [

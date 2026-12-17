@@ -1,6 +1,6 @@
 //! The window: the cockpit in the middle, a status bar below, a sidebar with everything the app
-//! has to say (the head unit's state, files, input), and the serial console in a window of its
-//! own. The cockpit shows only what the car would; START/STOP powers the head unit. Ties the
+//! has to say (the head unit's state, files, input). The cockpit shows only what the car would,
+//! plus a laptop on the head unit's serial console; START/STOP powers the head unit. Ties the
 //! session (files → boot image → machine), the display and console connections and the
 //! dashboard together.
 
@@ -12,7 +12,7 @@ use eframe::egui::{
     Stroke, TextureHandle, TextureOptions, Ui, vec2,
 };
 
-use crate::console::{ConsoleWindow, SerialLink};
+use crate::console::SerialLink;
 use crate::dashboard::{Dashboard, Displays, Video};
 use crate::events::{self, EventLog, InputEvent, InputReceiver, InputSender, Unit};
 use crate::firmware::{FileKind, MediaFile, MediaSet};
@@ -29,8 +29,8 @@ pub struct Config {
     pub attach: Option<SocketAddr>,
     /// Connect to this serial console right away (with `attach`).
     pub attach_console: Option<SocketAddr>,
-    /// Open the serial console's window at the start.
-    pub open_console: bool,
+    /// Start with the serial console enlarged over the cockpit.
+    pub enlarge_console: bool,
     /// Press START at the start: the head unit boots once its firmware is read.
     pub start: bool,
     pub screenshot: Option<crate::cli::Screenshot>,
@@ -44,7 +44,6 @@ pub struct NactwinApp {
     /// The serial line to the machine's console, kept after the machine stops so its last
     /// words stay readable.
     console: Option<SerialLink>,
-    console_window: ConsoleWindow,
     dashboard: Dashboard,
     input: InputSender,
     input_rx: InputReceiver,
@@ -74,16 +73,14 @@ impl NactwinApp {
         if config.attach.is_none() {
             session.set_power(config.start);
         }
+        dashboard.console_enlarged = config.enlarge_console;
         let (input, input_rx) = events::channel();
-        let mut console_window = ConsoleWindow::default();
-        console_window.set_open(config.open_console);
         NactwinApp {
             session,
             attach: config.attach,
             attach_console: config.attach_console,
             display: None,
             console: None,
-            console_window,
             dashboard,
             input,
             input_rx,
@@ -282,7 +279,7 @@ impl NactwinApp {
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.toggle_value(&mut self.show_sidebar, "Sidebar");
-                console_toggle(ui, &mut self.console_window, self.console.is_some());
+                console_toggle(ui, &mut self.dashboard.console_enlarged, self.console.is_some());
                 ui.checkbox(&mut self.forward_touch, "Forward touch")
                     .on_hover_text("Also send touches to the guest as VNC pointer events");
                 ui.separator();
@@ -357,7 +354,11 @@ impl NactwinApp {
                 if let Some(serial) = endpoints.serial {
                     ui.horizontal(|ui| {
                         ui.label(format!("serial console {serial}"));
-                        console_toggle(ui, &mut self.console_window, self.console.is_some());
+                        console_toggle(
+                            ui,
+                            &mut self.dashboard.console_enlarged,
+                            self.console.is_some(),
+                        );
                     });
                 }
                 if let Some(log) = &endpoints.serial_log {
@@ -399,19 +400,11 @@ impl eframe::App for NactwinApp {
         let displays = self.displays();
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let rect = ui.max_rect();
-            self.dashboard.show(ui, rect, &displays, &self.input);
+            self.dashboard.show(ui, rect, &displays, &self.input, self.console.as_ref());
             drop_overlay(ui);
         });
         self.handle_input();
 
-        if let Some(link) = &self.console {
-            let screenshot = &mut self.screenshot;
-            self.console_window.show(&ctx, link, |ctx| {
-                if let Some(screenshot) = screenshot.as_mut() {
-                    screenshot.update_window(ctx, "console");
-                }
-            });
-        }
         if let Some(screenshot) = &mut self.screenshot {
             screenshot.update(&ctx);
         }
@@ -456,7 +449,7 @@ fn upload(ctx: &Context, slot: &mut Option<TextureHandle>, name: &str, area: Are
     }
 }
 
-/// Colours of the app's own text (the cockpit has its theme).
+/// Colours of the app's own text (the cockpit's come from its artwork).
 const GOOD: Color32 = Color32::from_rgb(70, 200, 90);
 const ERROR_TEXT: Color32 = Color32::from_rgb(240, 120, 100);
 const MUTED: Color32 = Color32::from_gray(120);
@@ -570,15 +563,18 @@ fn phase_summary(phase: &Phase, attached: bool) -> (Color32, String) {
     }
 }
 
-/// Opens and closes the serial console's window; `available` while there is a console.
-fn console_toggle(ui: &mut Ui, window: &mut ConsoleWindow, available: bool) {
-    let open = window.is_open();
-    let toggle = ui.add_enabled(available, egui::Button::selectable(open, "Serial console"));
+/// Enlarges the laptop's serial console over the cockpit, and back; `available` while there is
+/// a console.
+fn console_toggle(ui: &mut Ui, enlarged: &mut bool, available: bool) {
+    let toggle = ui.add_enabled(available, egui::Button::selectable(*enlarged, "Serial console"));
     if toggle
-        .on_hover_text("The head unit's debug UART (ttymxc0), as over a serial cable")
+        .on_hover_text(
+            "The head unit's debug UART (ttymxc0), as over a serial cable: enlarge the laptop's \
+             terminal over the cockpit",
+        )
         .clicked()
     {
-        window.set_open(!open);
+        *enlarged = !*enlarged;
     }
 }
 

@@ -50,9 +50,9 @@ head unit powers on, the firmware is decrypted and booted in the emulator, and t
 two outputs; STOP switches it off. The cockpit shows only what the car would; the app's own messages
 are in its sidebar. Built with `make dist` it is a single portable file that carries the emulator
 runtime; it keeps its data in `nactwin-data` next to itself. The first boot of a firmware version
-prepares the emulated NAND and eMMC (about three minutes), later boots take seconds. Its serial
-console window is a terminal on the unit's debug UART, as if a laptop were plugged in with a
-serial cable: boot messages and a root shell. See [docs/emulator.md](docs/emulator.md) for the
+prepares the emulated NAND and eMMC (about three minutes), later boots take seconds. A laptop in
+the cockpit is a terminal on the unit's debug UART, as if it were plugged in with a serial
+cable: boot messages and a root shell. See [docs/emulator.md](docs/emulator.md) for the
 runtime and `--vnc` to show an emulator started separately.
 
 Machine-specific settings (toolchain, cache and temp paths) go in an untracked `local.mk`, which

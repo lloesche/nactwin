@@ -1,0 +1,632 @@
+//! The cockpit's artwork (`assets/cockpit`), typed: layers of painted paths in one coordinate
+//! system, the scene's 2688 × 1512 canvas, and the controls whose layers change with their
+//! state.
+//!
+//! Three files make it up. The scene draws the whole cockpit at rest. The head unit's poses
+//! replace its START/STOP and volume-knob layers, and the steering-wheel kit replaces its
+//! steering wheel: a base drawing plus one pose per control, drawn in the wheel's own
+//! coordinates and placed by the scene's wheel matrix. Loading maps the kit into scene
+//! coordinates, resolves every paint against its own file's gradients and folds opacities into
+//! the paints, so what is left to draw is plain shapes.
+
+mod format;
+pub mod geometry;
+
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
+use eframe::egui::{Pos2, Rect, Vec2, pos2, vec2};
+
+pub use self::format::{Cap, FillRule, Join};
+use self::format::{GradientDef, GradientKind, PaintDef, ShapeDef};
+use self::geometry::{Affine, Outline, Path, Segment};
+
+const SCENE: &str = include_str!("../../../assets/cockpit/cockpit.json");
+const HEAD_UNIT: &str = include_str!("../../../assets/cockpit/head-unit.json");
+const WHEEL: &str = include_str!("../../../assets/cockpit/wheel.json");
+
+/// The scene layer the steering-wheel kit replaces.
+const STEERING_WHEEL: &str = "steering-wheel";
+
+/// The embedded artwork, read on first use.
+pub fn artwork() -> &'static Artwork {
+    static ARTWORK: LazyLock<Artwork> = LazyLock::new(|| {
+        Artwork::parse(SCENE, HEAD_UNIT, WHEEL).expect("the embedded artwork is valid (tested)")
+    });
+    &ARTWORK
+}
+
+/// The artwork, ready to draw.
+#[derive(Debug)]
+pub struct Artwork {
+    /// The canvas, in scene units.
+    pub size: Vec2,
+    layers: HashMap<String, Layer>,
+    /// The drawing, back to front: the scene's layers with the controls in their places.
+    pub order: Vec<Item>,
+    /// The controls with poses, as `Item::Control` names them.
+    pub controls: Vec<Control>,
+    /// The scene's hit boxes, by control.
+    boxes: HashMap<String, Rect>,
+    /// The LVDS screens and the laptop's terminal.
+    pub navigation: Rect,
+    pub touchscreen: Rect,
+    pub console: Rect,
+}
+
+/// A step of the drawing.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Item {
+    Layer(String),
+    /// The control's current pose (an index into `Artwork::controls`).
+    Control(usize),
+}
+
+/// Shapes in paint order.
+pub type Layer = Vec<Shape>;
+
+/// A path and how it is painted: filled first, then stroked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shape {
+    pub path: Path,
+    pub rule: FillRule,
+    pub fill: Option<Paint>,
+    pub stroke: Option<Stroke>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stroke {
+    pub paint: Paint,
+    pub width: f32,
+    pub cap: Cap,
+    pub join: Join,
+    pub dash: Option<Vec<f32>>,
+}
+
+/// A colour, not premultiplied.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Color {
+    pub rgb: [u8; 3],
+    pub alpha: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Paint {
+    Solid(Color),
+    Gradient(Gradient),
+}
+
+/// A gradient in its own coordinates, which `transform` maps into the scene's. Outside its
+/// stops it keeps the end colours; between them it blends in sRGB.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gradient {
+    pub shape: GradientShape,
+    pub stops: Vec<(f32, Color)>,
+    pub transform: Affine,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GradientShape {
+    Linear { from: Pos2, to: Pos2 },
+    Radial { center: Pos2, radius: f32 },
+}
+
+/// A control whose look changes: a layer per state.
+#[derive(Clone, Debug)]
+pub struct Control {
+    pub id: String,
+    pub kind: ControlKind,
+    /// Where it takes the pointer.
+    pub area: Area,
+    /// The layer of each pose: all poses of its kind, checked when loading.
+    states: HashMap<Pose, String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ControlKind {
+    Button,
+    /// Pressed at either end: `plus` above `split_y`, `minus` below.
+    Rocker {
+        split_y: f32,
+    },
+    /// A scroll wheel: turns, and can be pushed.
+    Roller,
+    /// A rotary knob: turns, and can be pushed.
+    Knob,
+}
+
+impl ControlKind {
+    /// The poses a control of the kind has.
+    pub fn poses(self) -> Vec<Pose> {
+        match self {
+            ControlKind::Button => vec![Pose::Rest, Pose::Pressed],
+            ControlKind::Rocker { .. } => vec![Pose::Rest, Pose::Plus, Pose::Minus],
+            ControlKind::Roller | ControlKind::Knob => (0..PHASES)
+                .flat_map(|phase| [false, true].map(|pushed| Pose::Turned { pushed, phase }))
+                .collect(),
+        }
+    }
+}
+
+/// The part of the scene a control takes the pointer in.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Area {
+    Ellipse { center: Pos2, radii: Vec2 },
+    Outline(Outline),
+}
+
+impl Area {
+    /// Whether `p` is inside, or no farther than `tolerance` outside an outline.
+    pub fn contains(&self, p: Pos2, tolerance: f32) -> bool {
+        match self {
+            Area::Ellipse { center, radii } => ((p - *center) / *radii).length_sq() <= 1.0,
+            Area::Outline(outline) => outline.contains(p, tolerance),
+        }
+    }
+}
+
+/// How a control looks: the artwork's states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Pose {
+    Rest,
+    Pressed,
+    /// A rocker tilted to one end.
+    Plus,
+    Minus,
+    /// A roller or knob, released or pushed, in one of the phases of its grip's ridges.
+    Turned {
+        pushed: bool,
+        phase: u8,
+    },
+}
+
+/// How far outside a roller's outline the pointer still takes it, in scene units: rollers are
+/// narrow.
+const ROLLER_TOLERANCE: f32 = 3.5;
+/// The share of a knob's radius that is its cap, which pushes it; the rim outside turns it.
+const KNOB_CAP: f32 = 0.69;
+
+/// The phases of a roller's or knob's ridges: one step of the grip's pattern.
+pub const PHASES: u8 = 8;
+
+impl Pose {
+    /// A roller or knob turned to `position` steps from where it started: its ridges advance one
+    /// phase per step, round and round.
+    pub fn turned(pushed: bool, position: i32) -> Pose {
+        Pose::Turned { pushed, phase: position.rem_euclid(i32::from(PHASES)) as u8 }
+    }
+
+    /// The pose the artwork names `state`: `rest`, `pressed`, `plus`, `minus`, or `free-<phase>`
+    /// and `push-<phase>`.
+    fn parse(state: &str) -> Option<Pose> {
+        Some(match state {
+            "rest" => Pose::Rest,
+            "pressed" => Pose::Pressed,
+            "plus" => Pose::Plus,
+            "minus" => Pose::Minus,
+            _ => {
+                let (grip, phase) = state.split_once('-')?;
+                let pushed = match grip {
+                    "free" => false,
+                    "push" => true,
+                    _ => return None,
+                };
+                let phase = phase.parse().ok().filter(|&phase| phase < PHASES)?;
+                Pose::Turned { pushed, phase }
+            }
+        })
+    }
+}
+
+impl Control {
+    /// The layer that draws the control in `pose`, one of its kind's poses.
+    pub fn layer(&self, pose: Pose) -> &str {
+        &self.states[&pose]
+    }
+
+    /// Whether the control takes the pointer at `p`.
+    pub fn contains(&self, p: Pos2) -> bool {
+        self.area.contains(p, 0.0)
+    }
+
+    /// Whether the pointer at `p` is on the control or, for a narrow roller, just beside it.
+    pub fn is_near(&self, p: Pos2) -> bool {
+        let tolerance = if self.kind == ControlKind::Roller { ROLLER_TOLERANCE } else { 0.0 };
+        self.area.contains(p, tolerance)
+    }
+
+    /// Whether `p` presses a rocker's upper end (any other control counts as one end).
+    pub fn is_upper_end(&self, p: Pos2) -> bool {
+        match self.kind {
+            ControlKind::Rocker { split_y } => p.y < split_y,
+            _ => true,
+        }
+    }
+
+    /// Whether `p` is on a knob's cap, which pushes it, rather than on its rim.
+    pub fn is_cap(&self, p: Pos2) -> bool {
+        self.kind == ControlKind::Knob
+            && matches!(&self.area, Area::Ellipse { center, radii }
+                if ((p - *center) / *radii).length() <= KNOB_CAP)
+    }
+}
+
+impl Artwork {
+    pub fn layer(&self, id: &str) -> &[Shape] {
+        self.layers.get(id).map_or(&[], Vec::as_slice)
+    }
+
+    /// The scene's hit box of a control without poses (e.g. a panel key).
+    pub fn hit_box(&self, id: &str) -> Option<Rect> {
+        self.boxes.get(id).copied()
+    }
+
+    /// The bounds of a layer's paths, strokes included.
+    pub fn layer_bounds(&self, id: &str) -> Rect {
+        self.layer(id).iter().fold(Rect::NOTHING, |bounds, shape| bounds.union(shape.bounds()))
+    }
+
+    fn parse(scene: &str, head_unit: &str, wheel: &str) -> Result<Artwork, String> {
+        let scene: format::SceneFile = read("cockpit.json", scene)?;
+        let head_unit: format::PosesFile = read("head-unit.json", head_unit)?;
+        let wheel: format::WheelFile = read("wheel.json", wheel)?;
+        for (file, phases) in [("head-unit.json", head_unit.phases), ("wheel.json", wheel.phases)] {
+            if phases != PHASES {
+                return Err(format!("{file}: {phases} phases, expected {PHASES}"));
+            }
+        }
+
+        let mut layers = HashMap::new();
+        let in_scene = Affine::IDENTITY;
+        let wheel_matrix = Affine::from_array(scene.wheel_matrix);
+        for (file, defs, gradients, placement) in [
+            ("cockpit.json", scene.layers, &scene.gradients, &in_scene),
+            ("head-unit.json", head_unit.layers, &head_unit.gradients, &in_scene),
+            ("wheel.json", wheel.layers, &wheel.gradients, &wheel_matrix),
+        ] {
+            for (id, shapes) in defs {
+                let shapes = shapes
+                    .iter()
+                    .map(|def| shape(def, gradients, placement))
+                    .collect::<Result<Layer, _>>()
+                    .map_err(|e| format!("{file}: layer {id}: {e}"))?;
+                if layers.insert(id.clone(), shapes).is_some() {
+                    return Err(format!("{file}: layer {id} is defined twice"));
+                }
+            }
+        }
+
+        let mut controls = Vec::new();
+        let mut order = Vec::new();
+        for id in scene.draw_order {
+            if id == STEERING_WHEEL {
+                order.push(Item::Layer(wheel.base.clone()));
+                for def in &wheel.controls {
+                    order.push(Item::Control(controls.len()));
+                    controls.push(wheel_control(def, &wheel_matrix)?);
+                }
+            } else if let Some(def) = head_unit.controls.iter().find(|c| c.id == id) {
+                let kind = kind(def.kind, None)?;
+                order.push(Item::Control(controls.len()));
+                controls.push(Control {
+                    id: def.id.clone(),
+                    kind,
+                    area: Area::Ellipse {
+                        center: pos2(def.center[0], def.center[1]),
+                        radii: vec2(def.half_size[0], def.half_size[1]),
+                    },
+                    states: states(&def.id, kind, &def.states)
+                        .map_err(|e| format!("head-unit.json: {e}"))?,
+                });
+            } else {
+                order.push(Item::Layer(id));
+            }
+        }
+
+        let artwork = Artwork {
+            size: vec2(scene.view_box[2], scene.view_box[3]),
+            layers,
+            order,
+            controls,
+            boxes: scene
+                .controls
+                .iter()
+                .map(|(id, b)| {
+                    let center = pos2(b.center[0], b.center[1]);
+                    let size = vec2(b.half_size[0], b.half_size[1]) * 2.0;
+                    (id.clone(), Rect::from_center_size(center, size))
+                })
+                .collect(),
+            navigation: screen(&scene.screens, "lvds-navigation")?,
+            touchscreen: screen(&scene.screens, "lvds-touch")?,
+            console: rect(scene.uart.rect),
+        };
+        artwork.check()?;
+        Ok(artwork)
+    }
+
+    /// Every layer the drawing names exists.
+    fn check(&self) -> Result<(), String> {
+        let named = self.order.iter().filter_map(|item| match item {
+            Item::Layer(id) => Some(id.as_str()),
+            Item::Control(_) => None,
+        });
+        let posed = self.controls.iter().flat_map(|c| c.states.values().map(String::as_str));
+        match named.chain(posed).find(|id| !self.layers.contains_key(*id)) {
+            Some(id) => Err(format!("no layer {id}")),
+            None => Ok(()),
+        }
+    }
+}
+
+fn read<'a, T: serde::Deserialize<'a>>(file: &str, json: &'a str) -> Result<T, String> {
+    serde_json::from_str(json).map_err(|e| format!("{file}: {e}"))
+}
+
+fn rect([x, y, w, h]: [f32; 4]) -> Rect {
+    Rect::from_min_size(pos2(x, y), vec2(w, h))
+}
+
+fn screen(screens: &HashMap<String, [f32; 4]>, id: &str) -> Result<Rect, String> {
+    screens.get(id).copied().map(rect).ok_or_else(|| format!("no screen {id}"))
+}
+
+fn kind(kind: format::Kind, split_y: Option<f32>) -> Result<ControlKind, String> {
+    Ok(match kind {
+        format::Kind::Button => ControlKind::Button,
+        format::Kind::Roller => ControlKind::Roller,
+        format::Kind::Knob => ControlKind::Knob,
+        format::Kind::Rocker => {
+            ControlKind::Rocker { split_y: split_y.ok_or("a rocker without split_y")? }
+        }
+    })
+}
+
+/// A wheel control, mapped into the scene by `placement`.
+fn wheel_control(def: &format::WheelControlDef, placement: &Affine) -> Result<Control, String> {
+    let hit = path(&def.hit).map_err(|e| format!("wheel.json: control {}: {e}", def.id))?;
+    let hit = hit.transformed(placement);
+    let split_y = def.split_y.map(|y| placement.apply(pos2(hit.bounds().center().x, y)).y);
+    let kind = kind(def.kind, split_y)?;
+    Ok(Control {
+        id: def.id.clone(),
+        kind,
+        area: Area::Outline(Outline::new(&hit)),
+        states: states(&def.id, kind, &def.states).map_err(|e| format!("wheel.json: {e}"))?,
+    })
+}
+
+/// A control's layers by pose, from the artwork's state names: exactly the poses of its kind.
+fn states(
+    id: &str,
+    kind: ControlKind,
+    named: &HashMap<String, String>,
+) -> Result<HashMap<Pose, String>, String> {
+    let poses = kind.poses();
+    let states = named
+        .iter()
+        .map(|(state, layer)| match Pose::parse(state).filter(|pose| poses.contains(pose)) {
+            Some(pose) => Ok((pose, layer.clone())),
+            None => Err(format!("control {id}: no such state {state:?}")),
+        })
+        .collect::<Result<HashMap<_, _>, _>>()?;
+    match poses.iter().find(|pose| !states.contains_key(pose)) {
+        Some(pose) => Err(format!("control {id}: no layer for {pose:?}")),
+        None => Ok(states),
+    }
+}
+
+fn path(commands: &[format::Command]) -> Result<Path, String> {
+    let segments = commands
+        .iter()
+        .map(|command| {
+            let p = |k: usize| pos2(command.args[2 * k], command.args[2 * k + 1]);
+            Ok(match command.op {
+                'M' => Segment::MoveTo(p(0)),
+                'L' => Segment::LineTo(p(0)),
+                'Q' => Segment::QuadTo(p(0), p(1)),
+                'C' => Segment::CubicTo(p(0), p(1), p(2)),
+                'Z' => Segment::Close,
+                op => return Err(format!("unknown command {op}")),
+            })
+        })
+        .collect::<Result<_, String>>()?;
+    Ok(Path { segments })
+}
+
+/// A shape as written, in the scene by `placement`. Its `opacity` fades the fill and the stroke
+/// each, not the two as one group as in SVG: where a translucent shape's stroke overlaps its own
+/// fill, the two blend. The artwork's notes accept that as a subpixel difference.
+fn shape(
+    def: &ShapeDef,
+    gradients: &HashMap<String, GradientDef>,
+    placement: &Affine,
+) -> Result<Shape, String> {
+    let opacity = def.opacity.unwrap_or(1.0);
+    let paint = |def: &Option<PaintDef>, alpha: Option<f32>| -> Result<Option<Paint>, String> {
+        let Some(def) = def else { return Ok(None) };
+        Ok(Some(paint(def, gradients, placement)?.faded(opacity * alpha.unwrap_or(1.0))))
+    };
+    let scale = placement.length_scale();
+    let stroke = paint(&def.stroke, def.stroke_opacity)?.map(|paint| Stroke {
+        paint,
+        width: def.width.unwrap_or(1.0) * scale,
+        cap: def.cap.unwrap_or(Cap::Butt),
+        join: def.join.unwrap_or(Join::Miter),
+        dash: def.dash.as_ref().map(|dash| dash.iter().map(|d| d * scale).collect()),
+    });
+    Ok(Shape {
+        path: path(&def.commands)?.transformed(placement),
+        rule: def.rule.unwrap_or(FillRule::NonZero),
+        fill: paint(&def.fill, def.fill_opacity)?,
+        stroke,
+    })
+}
+
+fn paint(
+    def: &PaintDef,
+    gradients: &HashMap<String, GradientDef>,
+    placement: &Affine,
+) -> Result<Paint, String> {
+    let (name, matrix) = match def {
+        PaintDef::Color(hex) => return Ok(Paint::Solid(color(hex, 1.0)?)),
+        PaintDef::Gradient { gradient, matrix } => (gradient, matrix),
+    };
+    let def = gradients.get(name).ok_or_else(|| format!("no gradient {name}"))?;
+    let shape = match (def.kind, def.coords.as_slice()) {
+        (GradientKind::Linear, &[x1, y1, x2, y2]) => {
+            GradientShape::Linear { from: pos2(x1, y1), to: pos2(x2, y2) }
+        }
+        (GradientKind::Radial, &[cx, cy, r]) => {
+            GradientShape::Radial { center: pos2(cx, cy), radius: r }
+        }
+        _ => return Err(format!("gradient {name}: coordinates don't fit its type")),
+    };
+    let stops = def
+        .stops
+        .iter()
+        .map(|(offset, hex, alpha)| Ok((*offset, color(hex, *alpha)?)))
+        .collect::<Result<_, String>>()?;
+    let transform = Affine::from_array(*matrix).then(placement);
+    Ok(Paint::Gradient(Gradient { shape, stops, transform }))
+}
+
+/// `#rrggbb` with an opacity.
+fn color(hex: &str, alpha: f32) -> Result<Color, String> {
+    let bad = || format!("not a colour: {hex}");
+    let digits = hex.strip_prefix('#').filter(|d| d.len() == 6).ok_or_else(bad)?;
+    let value = u32::from_str_radix(digits, 16).map_err(|_| bad())?;
+    let [_, r, g, b] = value.to_be_bytes();
+    Ok(Color { rgb: [r, g, b], alpha })
+}
+
+impl Paint {
+    /// The paint at `opacity` of its strength.
+    fn faded(mut self, opacity: f32) -> Paint {
+        match &mut self {
+            Paint::Solid(color) => color.alpha *= opacity,
+            Paint::Gradient(gradient) => {
+                gradient.stops.iter_mut().for_each(|(_, color)| color.alpha *= opacity);
+            }
+        }
+        self
+    }
+}
+
+impl Shape {
+    /// A box the shape's pixels are sure to lie in: its path's bounds, grown by the stroke
+    /// (twice its width, for miter joins).
+    pub fn bounds(&self) -> Rect {
+        let grow = self.stroke.as_ref().map_or(0.0, |s| s.width * 2.0);
+        self.path.bounds().expand(grow)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn control(id: &str) -> &'static Control {
+        artwork().controls.iter().find(|c| c.id == id).unwrap()
+    }
+
+    #[test]
+    fn the_embedded_artwork_loads() {
+        let art = artwork();
+        assert_eq!(art.size, vec2(2688.0, 1512.0));
+        assert_eq!(art.touchscreen, Rect::from_min_size(pos2(1416.0, 924.0), vec2(800.0, 480.0)));
+        assert_eq!(art.navigation.min, pos2(1700.0, 132.0));
+        assert_eq!(art.console, Rect::from_min_size(pos2(38.0, 846.0), vec2(896.0, 560.0)));
+        assert!(art.hit_box("hu-nav").is_some());
+        // The steering wheel's 14 controls plus START/STOP and the volume knob.
+        assert_eq!(art.controls.len(), 16);
+        assert!(!art.order.contains(&Item::Layer(STEERING_WHEEL.into())));
+    }
+
+    #[test]
+    fn every_control_has_every_pose_of_its_kind() {
+        let art = artwork();
+        let wheel = art.controls.iter().filter(|c| matches!(c.area, Area::Outline(_)));
+        let count = |controls: &mut dyn Iterator<Item = &Control>| {
+            controls.map(|c| c.kind.poses().len()).sum::<usize>()
+        };
+        assert_eq!(count(&mut wheel.clone()), 86, "the steering wheel's 14 controls");
+        assert_eq!(count(&mut art.controls.iter()), 86 + 18, "and START/STOP and the knob");
+        for control in &art.controls {
+            for pose in control.kind.poses() {
+                assert!(!art.layer(control.layer(pose)).is_empty(), "{} {pose:?}", control.id);
+            }
+        }
+    }
+
+    #[test]
+    fn states_must_be_the_poses_of_the_kind() {
+        let named = |names: &[&str]| -> HashMap<String, String> {
+            names.iter().map(|n| (n.to_string(), format!("layer-{n}"))).collect()
+        };
+        let button = states("b", ControlKind::Button, &named(&["rest", "pressed"])).unwrap();
+        assert_eq!(button[&Pose::Pressed], "layer-pressed");
+        assert!(states("b", ControlKind::Button, &named(&["rest"])).is_err(), "missing");
+        let extra = named(&["rest", "pressed", "plus"]);
+        assert!(states("b", ControlKind::Button, &extra).is_err(), "not a button's");
+        let knob = (0..PHASES).flat_map(|k| [format!("free-{k}"), format!("push-{k}")]);
+        let knob: Vec<String> = knob.collect();
+        let names: Vec<&str> = knob.iter().map(String::as_str).collect();
+        let parsed = states("k", ControlKind::Knob, &named(&names)).unwrap();
+        assert_eq!(parsed[&Pose::turned(true, 11)], "layer-push-3");
+        assert!(
+            states("k", ControlKind::Knob, &named(&[&names[..], &["free-8"]].concat())).is_err()
+        );
+    }
+
+    #[test]
+    fn the_wheel_is_placed_in_the_scene() {
+        let pause = control("pause");
+        // The pause key's centre on the wheel, through the scene's wheel matrix.
+        assert!(pause.area.contains(pos2(354.0 * 0.98 - 40.0, 498.0 * 0.98 - 61.76), 0.0));
+        let speed = control("speed");
+        let ControlKind::Rocker { split_y } = speed.kind else { panic!("{:?}", speed.kind) };
+        assert!((split_y - (558.0 * 0.98 - 61.76)).abs() < 1e-3);
+        let knob = control("hu-volume");
+        assert!(knob.area.contains(pos2(2555.0, 999.0), 0.0));
+        assert!(!knob.area.contains(pos2(2555.0 + 90.0, 999.0), 0.0));
+    }
+
+    #[test]
+    fn poses_are_read_from_the_artworks_names() {
+        assert_eq!(Pose::parse("rest"), Some(Pose::Rest));
+        assert_eq!(Pose::parse("minus"), Some(Pose::Minus));
+        assert_eq!(Pose::parse("free-3"), Some(Pose::turned(false, 3)));
+        assert_eq!(Pose::parse("push-1"), Some(Pose::turned(true, 9)));
+        assert_eq!(Pose::turned(false, -1), Pose::Turned { pushed: false, phase: 7 }, "backwards");
+        for bad in ["free-8", "spin-1", "free-", "push-x", ""] {
+            assert_eq!(Pose::parse(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn paints_resolve_with_their_opacity() {
+        let gradients = HashMap::from([(
+            "g".to_string(),
+            serde_json::from_str::<GradientDef>(
+                r##"{"type": "radial", "coords": [1, 2, 3], "stops": [[0, "#ff0000", 0.5]]}"##,
+            )
+            .unwrap(),
+        )]);
+        let def: ShapeDef = serde_json::from_str(
+            r##"{"commands": [["M", 0, 0], ["L", 4, 0]], "opacity": 0.5, "width": 2,
+                "fill": {"gradient": "g"}, "stroke": "#00ff80"}"##,
+        )
+        .unwrap();
+        let double = Affine::from_array([2.0, 0.0, 0.0, 2.0, 0.0, 0.0]);
+        let shape = shape(&def, &gradients, &double).unwrap();
+        let Some(Paint::Gradient(fill)) = shape.fill else { panic!("{:?}", shape.fill) };
+        assert_eq!(fill.stops, [(0.0, Color { rgb: [255, 0, 0], alpha: 0.25 })]);
+        assert_eq!(fill.transform, double);
+        let stroke = shape.stroke.unwrap();
+        assert_eq!(stroke.paint, Paint::Solid(Color { rgb: [0, 255, 128], alpha: 0.5 }));
+        assert_eq!(stroke.width, 4.0);
+        assert_eq!(shape.path.bounds().max.x, 8.0);
+        assert!(color("#12345", 1.0).is_err());
+    }
+}

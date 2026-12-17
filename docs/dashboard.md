@@ -8,6 +8,29 @@ in the repository).
 Each control is wired to the unit that really owns it. Only the head unit runs emulated
 firmware; the cluster and the vehicle are simulated by the dashboard itself.
 
+## Artwork
+
+The cockpit is drawn from vector artwork commissioned for this project after photos of the
+car (`crates/nactwin/assets/cockpit`, which describes the files). One 16∶9 scene of
+2688 × 1512 units holds the whole cockpit; the head unit's START/STOP button and volume knob,
+and the steering wheel's fourteen controls, come with a pose per state (pressed, a rocker
+tilted either way, a roller or the knob released or pushed in eight phases of its ridges).
+
+The app reads the artwork once, renders runs of static layers into images at the window's
+pixel scale (anti-aliased, with the artwork's gradients) and draws, between them, the current
+pose of each control; a frame is a handful of textured rectangles. The scene is fitted into the
+window uniformly and centred, and the pointer is mapped back into the scene. A press captures
+its control until released (or the window loses focus); the hit areas are the artwork's own:
+outlines for the wheel's controls (a rocker's one outline split at its middle), an ellipse for
+START/STOP and the knob (its inner 69 % pushes, its rim turns), boxes for the panel keys.
+Rollers and the knob advance their ridges one phase per step turned. The capacitive keys glow
+faintly while touched.
+
+The artwork's cluster shows example readings from the photos (temperature, radio station,
+clock, speed, gear, fuel, trip and odometer, warning lamps). They are left out: only the
+cluster's own display (header bar, instrument panel and lower strip) lights up with the
+ignition, empty until the cluster is emulated.
+
 ## Displays
 
 ### Panoramic cluster (12", upper)
@@ -16,8 +39,8 @@ A separate ECU that composes its own picture:
 
 | Area | Content | Source in the emulator |
 |---|---|---|
-| left (driver side) | speed (digital; the analog dial belongs to the cluster's other view, not drawn), gear (P/R/N/D), warning and assistance icons | drawn by the dashboard from the simulated vehicle state |
-| top bar | outside temperature, audio source/station, phone, time | drawn by the dashboard from data the NAC sends (`CRadioClusterDisplayAdaptor`, guidance sync) **(verify the transport)** |
+| left (driver side) | speed (digital; the analog dial belongs to the cluster's other view), gear (P/R/N/D), warning and assistance icons | the cluster, from the vehicle state (not drawn yet) |
+| top bar | outside temperature, audio source/station, phone, time | the cluster, from data the NAC sends (`CRadioClusterDisplayAdaptor`, guidance sync) **(verify the transport; not drawn yet)** |
 | right | navigation map | the NAC's second LVDS output (800×480), rendered by `CClusterDisplayController` / GenKit `CMapViewer2AdapterCluster` |
 
 Whether and how large the map is shown is the cluster's decision: it requests display modes
@@ -64,15 +87,21 @@ Two control pods with buttons and four scroll wheels (positions from the referen
 | right, upper | voice control, volume `+`/`−` with wheel, LIST | NAC |
 | right, lower | SRC (source), wheel (skip/scroll), phone accept/hang up | NAC |
 
-The cockpit draws the wheel from outlines traced off a straight-on photo of it: rim, openings,
-spokes, satin trim, airbag cover, pod housings, every key and roller. The `+`/`−` on each upper
-pod are one rocker, pressed at either end; the keys of the lower pods run along the pod's
-slanted outer edge. The emblem is left neutral.
+The `+`/`−` on each upper pod are one rocker, pressed at either end; the keys of the lower pods
+run along the pod's slanted outer edge.
 
 The NAC-bound controls arrive like the panel keys: CAN → VUC → SPI → `/dev/vuc_key*` and the
 "Continental Keys" input device. Exact key codes, which wheel does what, and which pod
 controls the cluster menus still need confirming on the real unit (`evtest` on
 `/dev/input/keys0` and a capture of `/dev/vuc_key` after rooting).
+
+## Serial console
+
+A laptop in front of the steering wheel's lower half shows the head unit's debug UART, as if it were
+plugged in with a serial cable: boot messages and a root shell. A click on its screen gives it
+the keyboard (a frame marks it), a press elsewhere in the cockpit takes it away; the mouse
+wheel scrolls back, a drag selects for copying. The app's "Serial console" button (or
+`--console`) enlarges it over the cockpit.
 
 ## Vehicle state the dashboard simulates
 

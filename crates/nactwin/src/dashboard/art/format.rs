@@ -1,0 +1,266 @@
+//! The artwork's files as written (`assets/cockpit/README.md`): the scene, the head unit's
+//! control poses and the steering-wheel kit. Read with serde; `super` turns them into the typed
+//! artwork.
+
+use std::collections::HashMap;
+use std::fmt;
+
+use serde::Deserialize;
+use serde::de::{self, SeqAccess, Visitor};
+
+/// `cockpit.json`: the whole scene.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneFile {
+    pub view_box: [f32; 4],
+    pub gradients: HashMap<String, GradientDef>,
+    pub layers: HashMap<String, Vec<ShapeDef>>,
+    pub draw_order: Vec<String>,
+    /// The LVDS screens' areas, `[x, y, width, height]`.
+    pub screens: HashMap<String, [f32; 4]>,
+    /// Hit boxes of the scene's controls.
+    pub controls: HashMap<String, BoxDef>,
+    /// Places the steering-wheel kit's drawing in the scene.
+    pub wheel_matrix: [f32; 6],
+    pub uart: UartDef,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxDef {
+    pub center: [f32; 2],
+    pub half_size: [f32; 2],
+}
+
+/// The laptop's terminal area.
+#[derive(Debug, Deserialize)]
+pub struct UartDef {
+    pub rect: [f32; 4],
+}
+
+/// `head-unit.json`: poses of scene layers, in scene coordinates.
+#[derive(Debug, Deserialize)]
+pub struct PosesFile {
+    pub phases: u8,
+    pub gradients: HashMap<String, GradientDef>,
+    pub layers: HashMap<String, Vec<ShapeDef>>,
+    pub controls: Vec<PoseControlDef>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoseControlDef {
+    /// Also the scene layer the poses replace.
+    pub id: String,
+    pub kind: Kind,
+    /// State name → layer.
+    pub states: HashMap<String, String>,
+    pub center: [f32; 2],
+    pub half_size: [f32; 2],
+}
+
+/// `wheel.json`: the steering wheel in its own coordinates.
+#[derive(Debug, Deserialize)]
+pub struct WheelFile {
+    /// The layer under the controls' poses.
+    pub base: String,
+    pub phases: u8,
+    pub gradients: HashMap<String, GradientDef>,
+    pub layers: HashMap<String, Vec<ShapeDef>>,
+    /// In drawing order.
+    pub controls: Vec<WheelControlDef>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WheelControlDef {
+    pub id: String,
+    pub kind: Kind,
+    pub states: HashMap<String, String>,
+    /// For a rocker: its `plus` end is above this height, `minus` below.
+    #[serde(default)]
+    pub split_y: Option<f32>,
+    /// The outline that takes the pointer.
+    pub hit: Vec<Command>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Button,
+    Rocker,
+    Roller,
+    Knob,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GradientDef {
+    #[serde(rename = "type")]
+    pub kind: GradientKind,
+    /// Linear: `[x1, y1, x2, y2]`; radial: `[cx, cy, r]`.
+    pub coords: Vec<f32>,
+    /// `[offset, "#rrggbb", opacity]`.
+    pub stops: Vec<(f32, String, f32)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GradientKind {
+    Linear,
+    Radial,
+}
+
+/// One path and how it is painted.
+#[derive(Debug, Deserialize)]
+pub struct ShapeDef {
+    pub commands: Vec<Command>,
+    #[serde(default)]
+    pub fill: Option<PaintDef>,
+    #[serde(default)]
+    pub stroke: Option<PaintDef>,
+    #[serde(default)]
+    pub width: Option<f32>,
+    #[serde(default)]
+    pub rule: Option<FillRule>,
+    #[serde(default)]
+    pub opacity: Option<f32>,
+    #[serde(default)]
+    pub fill_opacity: Option<f32>,
+    #[serde(default)]
+    pub stroke_opacity: Option<f32>,
+    #[serde(default)]
+    pub cap: Option<Cap>,
+    #[serde(default)]
+    pub join: Option<Join>,
+    #[serde(default)]
+    pub dash: Option<Vec<f32>>,
+}
+
+/// A colour, `"#rrggbb"`, or a gradient from the file's table placed by a matrix.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum PaintDef {
+    Color(String),
+    Gradient {
+        gradient: String,
+        #[serde(default = "identity")]
+        matrix: [f32; 6],
+    },
+}
+
+fn identity() -> [f32; 6] {
+    [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FillRule {
+    #[serde(rename = "nonzero")]
+    NonZero,
+    #[serde(rename = "evenodd")]
+    EvenOdd,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Cap {
+    Butt,
+    Round,
+    Square,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Join {
+    Miter,
+    Round,
+    Bevel,
+}
+
+/// A drawing command: `["M", x, y]`, `["L", x, y]`, `["Q", cx, cy, x, y]`,
+/// `["C", c1x, c1y, c2x, c2y, x, y]` or `["Z"]`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Command {
+    pub op: char,
+    pub args: Vec<f32>,
+}
+
+impl Command {
+    /// How many numbers each command takes.
+    fn arity(op: char) -> Option<usize> {
+        match op {
+            'M' | 'L' => Some(2),
+            'Q' => Some(4),
+            'C' => Some(6),
+            'Z' => Some(0),
+            _ => None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Command {
+    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct CommandVisitor;
+
+        impl<'de> Visitor<'de> for CommandVisitor {
+            type Value = Command;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a drawing command such as [\"M\", x, y]")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Command, A::Error> {
+                let name: String =
+                    seq.next_element()?.ok_or_else(|| de::Error::invalid_length(0, &self))?;
+                let mut chars = name.chars();
+                let (Some(op), None) = (chars.next(), chars.next()) else {
+                    return Err(de::Error::custom(format!("unknown command {name:?}")));
+                };
+                let arity = Command::arity(op)
+                    .ok_or_else(|| de::Error::custom(format!("unknown command {name:?}")))?;
+                let mut args = Vec::with_capacity(arity);
+                while let Some(arg) = seq.next_element::<f32>()? {
+                    args.push(arg);
+                }
+                if args.len() != arity {
+                    return Err(de::Error::custom(format!(
+                        "{op} takes {arity} numbers, got {}",
+                        args.len()
+                    )));
+                }
+                Ok(Command { op, args })
+            }
+        }
+
+        deserializer.deserialize_seq(CommandVisitor)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_read_with_their_arguments() {
+        let commands: Vec<Command> =
+            serde_json::from_str(r#"[["M", 1, 2.5], ["C", 1, 2, 3, 4, 5, 6], ["Z"]]"#).unwrap();
+        assert_eq!(commands[0], Command { op: 'M', args: vec![1.0, 2.5] });
+        assert_eq!(commands[1].args.len(), 6);
+        assert_eq!(commands[2], Command { op: 'Z', args: vec![] });
+        assert!(serde_json::from_str::<Command>(r#"["Q", 1, 2]"#).is_err(), "too few");
+        assert!(serde_json::from_str::<Command>(r#"["A", 1, 2]"#).is_err(), "no arcs");
+    }
+
+    #[test]
+    fn paints_are_colours_gradients_or_nothing() {
+        let shape: ShapeDef = serde_json::from_str(
+            r##"{"commands": [], "fill": {"gradient": "g", "matrix": [1, 0, 0, 1, 5, 6]},
+                "stroke": "#102030", "cap": "round", "rule": "evenodd"}"##,
+        )
+        .unwrap();
+        assert!(matches!(shape.fill, Some(PaintDef::Gradient { matrix: [.., 5.0, 6.0], .. })));
+        assert!(matches!(shape.stroke, Some(PaintDef::Color(ref c)) if c == "#102030"));
+        assert_eq!((shape.cap, shape.rule), (Some(Cap::Round), Some(FillRule::EvenOdd)));
+        let bare: ShapeDef = serde_json::from_str(r#"{"commands": [], "fill": null}"#).unwrap();
+        assert!(bare.fill.is_none() && bare.stroke.is_none());
+    }
+}

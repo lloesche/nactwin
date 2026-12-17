@@ -1,99 +1,53 @@
-//! The cockpit, drawn: panoramic cluster, vents, centre console with the touchscreen and its
-//! keys, and the steering wheel (see `docs/dashboard.md`).
+//! The cockpit, drawn from its artwork (`assets/cockpit`, see `docs/dashboard.md`): the
+//! instrument cluster, the vents, the centre console with its touchscreen and keys, the
+//! steering wheel, and a laptop on the head unit's serial console.
 //!
-//! Everything is laid out on a fixed design canvas ([`Canvas`]) that is scaled to the window, so
-//! the cockpit keeps its proportions at any size. The proportions of the centre stack (cluster,
-//! vents, console) follow photos of the car taken square-on; the steering wheel sits to the left
-//! of it, as seen from the driver's seat.
+//! - `art`: the artwork, typed: layers of painted paths, and the controls' poses;
+//! - `raster`: the layers rendered into images once per window size;
+//! - `fit`: the scene in the window, and the pointer back in the scene;
+//! - `controls`: which part of the scene is which control, and the pointer as input events.
+//!
+//! The scene is drawn as a stack of images: runs of static layers, and between them the
+//! current pose of each control. On top come the head unit's two outputs, the laptop's
+//! terminal and the touch feedback of the capacitive keys.
 
-mod cluster;
-mod console;
+mod art;
 mod controls;
-mod dash;
-mod icons;
-mod knob;
-mod paint;
-mod start_stop;
-mod theme;
-mod touchscreen;
-mod vents;
-mod wheel;
+mod fit;
+mod raster;
 
-use eframe::egui::{Pos2, Rect, TextureId, Ui, Vec2, vec2};
+use eframe::egui::{
+    self, Color32, CornerRadius, CursorIcon, Event, MouseWheelUnit, PointerButton, Pos2, Rect,
+    TextureId, Ui, Vec2, pos2,
+};
 
+use self::art::{Artwork, Control, Item, artwork};
+use self::controls::{Binding, Controls, Layout, Pointer, Target};
+pub use self::fit::Fit;
+use self::raster::Sprites;
+use crate::console::{ConsoleView, SerialLink};
 use crate::events::{InputEvent, InputSender, Key, KeyAction, PanelKey};
 
-/// The design canvas: all cockpit coordinates are in these units.
-#[derive(Clone, Copy, Debug)]
-pub struct Canvas {
-    origin: Pos2,
-    scale: f32,
-}
+/// The cluster's own display (a separate ECU) around the head unit's map: lit while the
+/// ignition is on. Its other layers in the artwork are example readings from the photos, which
+/// the cockpit leaves out: the vehicle's values belong there.
+const CLUSTER_DISPLAY: [&str; 3] = ["cl-header-art", "cl-fixed-instruments", "cl-status-strip"];
+/// The prefix of the cluster's layers.
+const CLUSTER: &str = "cl-";
 
-impl Canvas {
-    pub const SIZE: Vec2 = vec2(1600.0, 900.0);
-
-    /// The largest canvas that fits `available`, centred.
-    pub fn fit(available: Rect) -> Self {
-        let scale = (available.width() / Self::SIZE.x).min(available.height() / Self::SIZE.y);
-        let origin = available.center() - Self::SIZE * scale / 2.0;
-        Canvas { origin, scale }
-    }
-
-    pub fn pos(&self, x: f32, y: f32) -> Pos2 {
-        self.origin + vec2(x, y) * self.scale
-    }
-
-    pub fn rect(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
-        Rect::from_min_size(self.pos(x, y), vec2(w, h) * self.scale)
-    }
-
-    pub fn len(&self, v: f32) -> f32 {
-        v * self.scale
-    }
-
-    pub fn bounds(&self) -> Rect {
-        self.rect(0.0, 0.0, Self::SIZE.x, Self::SIZE.y)
-    }
-}
-
-// The layout's anchors and the seams where neighbouring parts meet; each part lays itself out
-// from these.
-
-/// The car's centre line on the canvas: the cluster, the vents, the touchscreen and the console
-/// are centred on it.
-const AXIS: f32 = 1045.0;
-/// The vent band's top (the cluster's hood ends just above) and bottom (the upper dash below).
-const VENTS_TOP: f32 = 343.0;
-const VENTS_BOTTOM: f32 = 505.0;
-/// The console face's top edge (the chrome strip across the dash) and its lower trim, where
-/// the lower dash begins.
-const CONSOLE_TOP: f32 = 512.0;
-const CONSOLE_BOTTOM: f32 = 840.0;
-/// The console's slanted passenger-side edge: where it would meet the top edge, and its run per
-/// unit of height (it leans towards the driver going down).
-const PASSENGER_CORNER_X: f32 = AXIS + 530.0;
-const PASSENGER_RUN: f32 = -0.4167;
-
-/// The console's passenger-side edge at height `y`.
-fn passenger_edge_x(y: f32) -> f32 {
-    PASSENGER_CORNER_X + PASSENGER_RUN * (y - CONSOLE_TOP)
-}
-
-/// A box in design units, given by its centre and size.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct CentredBox {
-    cx: f32,
-    cy: f32,
-    w: f32,
-    h: f32,
-}
-
-impl CentredBox {
-    const fn new(cx: f32, cy: f32, w: f32, h: f32) -> Self {
-        CentredBox { cx, cy, w, h }
-    }
-}
+/// Mouse-wheel points per rotary step (wheels reporting in points, e.g. touchpads).
+const POINTS_PER_STEP: f32 = 40.0;
+/// The serial console's font size: in scene units in the laptop, in points when enlarged.
+const CONSOLE_FONT: f32 = 18.5;
+const CONSOLE_FONT_ENLARGED: f32 = 14.0;
+/// The glow over a capacitive key while touched, and while the pointer is over it.
+const TOUCH_GLOW: Color32 = Color32::from_rgba_premultiplied(30, 30, 30, 30);
+const HOVER_GLOW: Color32 = Color32::from_rgba_premultiplied(10, 10, 10, 10);
+const KEY_GLOW_RADIUS: f32 = 14.0;
+/// Round the scene where the window is wider or taller than it: the cabin's darkness.
+const SURROUNDINGS: Color32 = Color32::from_rgb(8, 10, 13);
+/// The tint of a picture that has gone stale (its display connection is down).
+const STALE_TINT: Color32 = Color32::from_gray(110);
 
 /// A picture from the head unit, already uploaded as a texture.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -116,33 +70,10 @@ pub struct Displays {
 }
 
 /// The vehicle as far as the dashboard simulates it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Vehicle {
     pub ignition: bool,
     pub hazard: bool,
-    pub speed_kmh: f32,
-    pub gear: Gear,
-    pub outside_temp_c: f32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Gear {
-    Park,
-    Reverse,
-    Neutral,
-    Drive,
-}
-
-impl Default for Vehicle {
-    fn default() -> Self {
-        Vehicle {
-            ignition: false,
-            hazard: false,
-            speed_kmh: 0.0,
-            gear: Gear::Park,
-            outside_temp_c: 18.0,
-        }
-    }
 }
 
 impl Vehicle {
@@ -158,130 +89,284 @@ impl Vehicle {
     }
 }
 
-/// The cockpit and its interaction state.
-#[derive(Debug, Default)]
-pub struct Dashboard {
-    pub vehicle: Vehicle,
-    controls: controls::ControlState,
-    touch: touchscreen::TouchState,
+/// A step of drawing the scene.
+#[derive(Debug)]
+enum Step {
+    /// Static layers, rendered together; `lit` ones only while the ignition is on.
+    Plate { index: usize, layers: Vec<&'static str>, lit: bool },
+    /// A control in its current pose.
+    Control(&'static Control, Binding),
 }
 
-impl Dashboard {
-    /// Draws the cockpit into `rect` and reports control input to `input`.
-    pub fn show(&mut self, ui: &mut Ui, rect: Rect, displays: &Displays, input: &InputSender) {
-        let canvas = Canvas::fit(rect);
-        let painter = ui.painter_at(rect);
-        let time = ui.input(|i| i.time);
-        let frame = Frame { ui, painter: &painter, canvas, time, input };
+/// What the sprites are made of: a plate, or one layer of a control's pose.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum SpriteKey {
+    Plate(usize),
+    Pose(&'static str),
+}
 
-        // Back to front: the wheel covers the console's far end, as it does from the driver's seat.
-        dash::draw(&frame, rect);
-        cluster::draw(&frame, &self.vehicle, displays.cluster_map.as_ref());
-        vents::draw(&frame, &mut self.controls, &self.vehicle);
-        console::draw(&frame, &mut self.controls);
-        start_stop::draw(&frame, &mut self.controls);
-        knob::draw(&frame, &mut self.controls);
-        touchscreen::draw(&frame, &mut self.touch, displays.touchscreen.as_ref());
-        wheel::draw(&frame, &mut self.controls);
+/// The cockpit and its interaction state.
+pub struct Dashboard {
+    pub vehicle: Vehicle,
+    art: &'static Artwork,
+    steps: Vec<Step>,
+    layout: Layout,
+    controls: Controls,
+    sprites: Sprites<SpriteKey>,
+    console: ConsoleView,
+    /// The serial console fills the cockpit's space instead of the laptop's screen.
+    pub console_enlarged: bool,
+}
 
-        if self.vehicle.hazard {
-            // Keep the blinking going.
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+impl Default for Dashboard {
+    fn default() -> Self {
+        let art = artwork();
+        let layout = Layout::new(art);
+        Dashboard {
+            vehicle: Vehicle::default(),
+            art,
+            steps: steps(art, &layout),
+            layout,
+            controls: Controls::default(),
+            sprites: Sprites::default(),
+            console: ConsoleView::default(),
+            console_enlarged: false,
         }
     }
 }
 
-/// What every part needs to draw itself.
-struct Frame<'a> {
-    ui: &'a Ui,
-    painter: &'a eframe::egui::Painter,
-    canvas: Canvas,
-    /// Seconds since start, for animation.
-    time: f64,
-    input: &'a InputSender,
+impl Dashboard {
+    /// Draws the cockpit into `rect` and reports control input to `input`. The serial
+    /// `console`, while there is one, is on the laptop.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        displays: &Displays,
+        input: &InputSender,
+        console: Option<&SerialLink>,
+    ) {
+        if self.console_enlarged
+            && let Some(link) = console
+        {
+            self.console.show(ui, rect, link, CONSOLE_FONT_ENLARGED);
+            return;
+        }
+        let fit = Fit::cockpit(rect, ui.ctx().pixels_per_point());
+        if !fit.scale().is_normal() {
+            // No room (a minimised window): nothing to draw or point at.
+            return;
+        }
+        let hover = self.pointer(ui, &fit, displays.touchscreen.map(|video| video.size), input);
+
+        ui.painter_at(rect).rect_filled(rect, 0.0, SURROUNDINGS);
+        let painter = ui.painter_at(fit.bounds());
+        self.sprites.begin(ui.ctx(), &fit);
+        let art = self.art;
+        for step in &self.steps {
+            match step {
+                Step::Plate { lit, .. } if *lit && !self.vehicle.ignition => {}
+                Step::Plate { index, layers, .. } => {
+                    self.sprites.draw(&painter, &fit, SpriteKey::Plate(*index), || {
+                        layers.iter().flat_map(|id| art.layer(id)).collect()
+                    });
+                }
+                Step::Control(control, binding) => {
+                    let layer = control.layer(self.controls.pose(*binding));
+                    let shapes = || art.layer(layer).iter().collect();
+                    self.sprites.draw(&painter, &fit, SpriteKey::Pose(layer), shapes);
+                }
+            }
+        }
+
+        self.key_glow(&painter, &fit, hover);
+        let map = displays.cluster_map.filter(|_| self.vehicle.ignition);
+        for (video, screen) in [(map, art.navigation), (displays.touchscreen, art.touchscreen)] {
+            if let Some(video) = video {
+                let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                let tint = if video.live { Color32::WHITE } else { STALE_TINT };
+                painter.image(video.texture, fit.rect(screen), uv, tint);
+            }
+        }
+        if let Some(link) = console {
+            let font_size = CONSOLE_FONT * fit.scale();
+            self.console.show(ui, fit.rect(art.console), link, font_size);
+        }
+    }
+
+    /// Takes in this frame's pointer input over the cockpit and shows what the pointer is over;
+    /// returns where it is in the scene, unless something lies over the cockpit there.
+    fn pointer(
+        &mut self,
+        ui: &Ui,
+        fit: &Fit,
+        touch: Option<Vec2>,
+        input: &InputSender,
+    ) -> Option<Pos2> {
+        let ctx = ui.ctx();
+        let (events, hover) = ui.input(|i| (i.events.clone(), i.pointer.hover_pos()));
+        let area = ui.clip_rect().intersect(fit.bounds());
+        // Only where nothing (a popup, the drop hint) lies over the cockpit.
+        let ours = |pos: Pos2| area.contains(pos) && ctx.layer_id_at(pos) == Some(ui.layer_id());
+        let mut out = Vec::new();
+        self.controls.set_touchscreen(touch, &mut out);
+        for event in events {
+            let pointer = match event {
+                Event::PointerButton {
+                    pos, button: PointerButton::Primary, pressed: true, ..
+                } if ours(pos) => Pointer::Press(fit.scene(pos)),
+                Event::PointerButton { button: PointerButton::Primary, pressed: false, .. } => {
+                    Pointer::Release
+                }
+                Event::PointerMoved(pos) => Pointer::Move(fit.scene(pos)),
+                Event::MouseWheel { unit, delta, .. } => match hover.filter(|&pos| ours(pos)) {
+                    Some(pos) => Pointer::Wheel {
+                        at: fit.scene(pos),
+                        steps: match unit {
+                            MouseWheelUnit::Point => delta.y / POINTS_PER_STEP,
+                            MouseWheelUnit::Line | MouseWheelUnit::Page => delta.y,
+                        },
+                    },
+                    None => continue,
+                },
+                Event::WindowFocused(false) => Pointer::Cancel,
+                _ => continue,
+            };
+            self.controls.handle(&self.layout, pointer, &mut out);
+        }
+        out.into_iter().for_each(|event| input.send(event));
+
+        let hover = hover.filter(|&pos| ours(pos)).map(|pos| fit.scene(pos));
+        let target = hover.and_then(|at| {
+            let rotary = self.layout.rotary_at(at).map(Target::Rotary);
+            self.layout.press_target(at).or(rotary)
+        });
+        let cursor = match target {
+            _ if self.controls.is_dragging() => Some(CursorIcon::ResizeVertical),
+            Some(Target::Key(_)) => Some(CursorIcon::PointingHand),
+            Some(Target::Rotary(_)) => Some(CursorIcon::ResizeVertical),
+            Some(Target::Touchscreen) if touch.is_some() => Some(CursorIcon::Crosshair),
+            _ => None,
+        };
+        if let Some(cursor) = cursor {
+            ctx.set_cursor_icon(cursor);
+        }
+        hover
+    }
+
+    /// A capacitive key's glow while it is touched or the pointer (`hover`, in the scene) is
+    /// over it.
+    fn key_glow(&self, painter: &egui::Painter, fit: &Fit, hover: Option<Pos2>) {
+        for key in self.layout.keys.iter().filter(|k| k.is_capacitive()) {
+            let glow = if self.controls.is_held(Key::Panel(key.key)) {
+                TOUCH_GLOW
+            } else if hover.is_some_and(|p| key.area.contains(p)) {
+                HOVER_GLOW
+            } else {
+                continue;
+            };
+            let radius = CornerRadius::same((KEY_GLOW_RADIUS * fit.scale()).round() as u8);
+            painter.rect_filled(fit.rect(key.area), radius, glow);
+        }
+    }
 }
 
-impl Frame<'_> {
-    fn pos(&self, x: f32, y: f32) -> Pos2 {
-        self.canvas.pos(x, y)
+/// How to draw the scene: its layers in order, the cluster's readings left out, static runs
+/// merged into plates, and the controls between them.
+fn steps(art: &'static Artwork, layout: &Layout) -> Vec<Step> {
+    let mut steps: Vec<Step> = Vec::new();
+    let mut plates = 0;
+    for item in &art.order {
+        match item {
+            Item::Control(index) => {
+                steps.push(Step::Control(&art.controls[*index], layout.binding(*index)));
+            }
+            Item::Layer(id) if is_reading(id) => {}
+            Item::Layer(id) => {
+                let lit = CLUSTER_DISPLAY.contains(&id.as_str());
+                match steps.last_mut() {
+                    Some(Step::Plate { layers, lit: last_lit, .. }) if *last_lit == lit => {
+                        layers.push(id);
+                    }
+                    _ => {
+                        steps.push(Step::Plate { index: plates, layers: vec![id], lit });
+                        plates += 1;
+                    }
+                }
+            }
+        }
     }
-
-    fn rect(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
-        self.canvas.rect(x, y, w, h)
-    }
-
-    fn len(&self, v: f32) -> f32 {
-        self.canvas.len(v)
-    }
-
-    /// A rect centred on a design point.
-    fn centered(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
-        Rect::from_center_size(self.pos(x, y), vec2(w, h) * self.canvas.scale)
-    }
-
-    fn boxed(&self, b: CentredBox) -> Rect {
-        self.centered(b.cx, b.cy, b.w, b.h)
-    }
-
-    /// Design points to screen points.
-    fn points(&self, points: &[(f32, f32)]) -> Vec<Pos2> {
-        points.iter().map(|&(x, y)| self.pos(x, y)).collect()
-    }
-
-    /// On for half of each blink period.
-    fn blink(&self) -> bool {
-        self.time.rem_euclid(0.8) < 0.4
-    }
+    steps
 }
 
-/// Converts a pointer position on a picture of `picture` (screen rect) to pixel coordinates of
-/// an output of `size` pixels, clamped to the output.
-pub fn to_output(picture: Rect, size: Vec2, pointer: Pos2) -> (u16, u16) {
-    let rel = (pointer - picture.min) / picture.size();
-    let x = (rel.x * size.x).clamp(0.0, size.x - 1.0);
-    let y = (rel.y * size.y).clamp(0.0, size.y - 1.0);
-    (x as u16, y as u16)
-}
-
-/// The largest rect of `aspect` (width / height) inside `rect`, centred.
-pub fn letterbox(rect: Rect, aspect: f32) -> Rect {
-    let size = if rect.width() / rect.height() > aspect {
-        vec2(rect.height() * aspect, rect.height())
-    } else {
-        vec2(rect.width(), rect.width() / aspect)
-    };
-    Rect::from_center_size(rect.center(), size)
+/// The cluster's example readings, baked into the artwork.
+fn is_reading(layer: &str) -> bool {
+    layer.starts_with(CLUSTER) && !CLUSTER_DISPLAY.contains(&layer)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::pos2;
 
     #[test]
-    fn canvas_fits_and_centres() {
-        let canvas = Canvas::fit(Rect::from_min_size(pos2(0.0, 0.0), vec2(3200.0, 1000.0)));
-        let bounds = canvas.bounds();
-        assert!((bounds.height() - 1000.0).abs() < 1e-3);
-        assert!((bounds.center().x - 1600.0).abs() < 1e-3);
-        assert!((canvas.len(900.0) - 1000.0).abs() < 1e-3);
-    }
-
-    #[test]
-    fn pointer_to_output_pixels() {
-        let picture = Rect::from_min_size(pos2(100.0, 50.0), vec2(400.0, 240.0));
-        let size = vec2(800.0, 480.0);
-        assert_eq!(to_output(picture, size, pos2(100.0, 50.0)), (0, 0));
-        assert_eq!(to_output(picture, size, pos2(300.0, 170.0)), (400, 240));
-        assert_eq!(to_output(picture, size, pos2(900.0, 900.0)), (799, 479));
-    }
-
-    #[test]
-    fn letterboxing() {
-        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 480.0));
-        assert_eq!(letterbox(rect, 800.0 / 480.0).width(), 800.0);
-        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 480.0));
-        assert_eq!(letterbox(rect, 2.0).height(), 200.0);
+    fn the_scene_draws_in_order_without_the_clusters_readings() {
+        let art = artwork();
+        let steps = steps(art, &Layout::new(art));
+        let plates: Vec<(&Vec<&str>, bool)> = steps
+            .iter()
+            .filter_map(|s| match s {
+                Step::Plate { layers, lit, .. } => Some((layers, *lit)),
+                Step::Control(..) => None,
+            })
+            .collect();
+        let lit: Vec<&str> =
+            plates.iter().filter(|(_, lit)| *lit).flat_map(|(l, _)| l.iter().copied()).collect();
+        assert_eq!(lit, CLUSTER_DISPLAY);
+        let drawn: Vec<&str> = plates.iter().flat_map(|(l, _)| l.iter().copied()).collect();
+        let dropped: Vec<&str> = art
+            .order
+            .iter()
+            .filter_map(|item| match item {
+                Item::Layer(id) if !drawn.contains(&id.as_str()) => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            dropped,
+            [
+                "cl-temperature",
+                "cl-passenger",
+                "cl-seatbelt",
+                "cl-seating",
+                "cl-radio",
+                "cl-clock",
+                "cl-graduations",
+                "cl-dipped-beam",
+                "cl-gear",
+                "cl-speed",
+                "cl-cruise",
+                "cl-speed-limit",
+                "cl-proximity",
+                "cl-doors",
+                "cl-brake",
+                "cl-fuel",
+                "cl-trip",
+                "cl-odometer",
+            ]
+        );
+        // START/STOP between the console's keys and the driver's side, which overlaps it.
+        let position = |wanted: &str| {
+            steps.iter().position(|s| match s {
+                Step::Plate { layers, .. } => layers.contains(&wanted),
+                Step::Control(control, _) => control.id == wanted,
+            })
+        };
+        assert!(position("hu-car") < position("hu-start"));
+        assert!(position("hu-start") < position("driver"));
+        assert!(position("pause") < position("volume-emboss"));
+        // The laptop and the screens last, the screens on top.
+        let Some(Step::Plate { layers, .. }) = steps.last() else { panic!("{steps:?}") };
+        assert!(layers.ends_with(&["laptop", "uart-console", "lvds-navigation", "lvds-touch"]));
     }
 
     #[test]

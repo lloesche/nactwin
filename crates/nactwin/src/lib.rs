@@ -5,8 +5,9 @@
 //! - [`session`]: the way from dropped files to a running head unit.
 //! - [`net`]: connections to the emulator's servers that keep themselves up.
 //! - [`vnc`]: the viewer for the emulator's display (both head-unit outputs).
-//! - [`console`]: the terminal on the head unit's serial console.
-//! - [`dashboard`]: the cockpit, drawn: cluster, console with touchscreen, steering wheel.
+//! - [`console`]: the terminal on the head unit's serial console, shown on the cockpit's laptop.
+//! - [`dashboard`]: the cockpit, drawn from its artwork: cluster, console with touchscreen,
+//!   steering wheel, and a laptop on the serial console.
 //! - [`events`]: typed input from every control.
 //! - [`app`]: the window that ties them together.
 

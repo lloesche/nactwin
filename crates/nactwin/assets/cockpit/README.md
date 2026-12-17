@@ -1,0 +1,18 @@
+# Cockpit artwork
+
+Vector drawings of the cockpit of a Citroën C4 Grand SpaceTourer, which the dashboard app draws
+(`src/dashboard/art`). The artwork was commissioned for this project and drawn from photos of the
+car; it is MIT licensed like the rest of the repository.
+
+| File | Content |
+|---|---|
+| `cockpit.json` | The whole 16∶9 scene on a 2688 × 1512 canvas: dashboard, instrument cluster, vents, centre console, steering wheel at rest, and a laptop on a serial cable. Layers in drawing order, the two LVDS screen areas, the laptop's console area, hit boxes of the panel keys, and the matrix that places the steering wheel. |
+| `head-unit.json` | The START/STOP button (rest, pressed) and the volume knob (released and pushed, eight phases of its ridged grip each) in scene coordinates, replacing the scene's layers of the same name. |
+| `wheel.json` | The steering wheel in its own coordinates: a base drawing and the poses of its fourteen controls (rockers at rest or tilted either way, keys at rest or pressed, rollers released or pushed in eight phases), with their hit outlines. |
+
+All three share one format: layers are lists of paths with absolute `M`/`L`/`Q`/`C`/`Z`
+commands, filled and stroked with colours or with linear and radial gradients from the file's
+own gradient table (each with a matrix into drawing coordinates), with opacity, dashes, caps,
+joins and fill rule. The cluster's layers include example readings (temperature, clock, radio
+station, speed, gear, fuel, trip and odometer, warning lamps); the app leaves them out and shows
+the simulated vehicle's own values instead.

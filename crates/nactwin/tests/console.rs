@@ -1,5 +1,5 @@
 //! The serial console end to end, without a window: a fake emulator serves a boot's console
-//! output, the terminal shows it, and typing in the console window reaches the guest.
+//! output, the terminal shows it, and typing on the cockpit's laptop reaches the guest.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -7,7 +7,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect};
-use nactwin::console::{ConsoleWindow, GridSize, SerialLink, Terminal};
+use nactwin::console::{GridSize, SerialLink, Terminal};
+use nactwin::dashboard::{Dashboard, Displays, Fit};
+use nactwin::events;
 
 /// What a console prints while the unit boots, in the shape of the real thing: kernel lines,
 /// coloured service status, a clear screen and the shell's prompt.
@@ -35,7 +37,7 @@ fn a_boot_stream_draws_the_prompt_with_history_above() {
 }
 
 #[test]
-fn typing_in_the_console_window_reaches_the_guest() {
+fn typing_on_the_laptop_reaches_the_guest() {
     let emulator = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = emulator.local_addr().unwrap();
     let (tx, rx) = mpsc::channel();
@@ -50,25 +52,26 @@ fn typing_in_the_console_window_reaches_the_guest() {
         let _ = rx.recv_timeout(Duration::from_millis(50));
     }
 
-    // Without native windows, the console is a window inside the main one.
+    // The console is on the laptop in the cockpit, which takes the keyboard once clicked.
     let ctx = egui::Context::default();
-    let mut window = ConsoleWindow::default();
-    window.set_open(true);
+    let mut dashboard = Dashboard::default();
+    let (input, _) = events::channel();
+    let displays = Displays { touchscreen: None, cluster_map: None };
     let screen = Rect::from_min_max(Pos2::ZERO, Pos2::new(1600.0, 900.0));
     let mut frame = |events: Vec<Event>| {
         let raw = RawInput { screen_rect: Some(screen), events, ..Default::default() };
-        let mut output = ctx.run_ui(raw, |ui| window.show(ui.ctx(), &link, |_| {}));
+        let mut output =
+            ctx.run_ui(raw, |ui| dashboard.show(ui, screen, &displays, &input, Some(&link)));
         // Nothing renders here, so the frame's texture uploads are dropped on purpose.
         output.textures_delta.clear();
     };
     frame(vec![]);
     frame(vec![]);
     let size = link.terminal().size();
-    assert!(size.cols > 40 && size.rows > 10, "the grid fills the window: {size:?}");
+    assert!(size.cols > 70 && size.rows > 20, "the grid fills the laptop's screen: {size:?}");
 
-    // A window inside the main one takes the keyboard once clicked.
-    let console = ctx.top_layer_id().and_then(|layer| ctx.memory(|m| m.area_rect(layer.id)));
-    let at = console.expect("the console window").center();
+    // The laptop's screen, from the artwork's scene into the window.
+    let at = Fit::cockpit(screen, 1.0).pos(Pos2::new(486.0, 1126.0));
     let click = |pressed| Event::PointerButton {
         pos: at,
         button: PointerButton::Primary,

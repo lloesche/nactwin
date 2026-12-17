@@ -1,9 +1,10 @@
 //! The terminal, drawn: the character grid in a monospace font, filling the space it is given,
-//! with the keyboard going to the guest while it has focus, mouse-wheel scrollback and
-//! selection for copying.
+//! with the keyboard going to the guest once clicked (until a press elsewhere), mouse-wheel
+//! scrollback and selection for copying.
 
 use eframe::egui::{
-    self, Align2, Color32, EventFilter, FontId, Id, Pos2, Rect, Sense, Stroke, Ui, Vec2, vec2,
+    self, Align2, Color32, EventFilter, FontId, Id, Pos2, Rect, Response, Sense, Stroke,
+    StrokeKind, Ui, Vec2, vec2,
 };
 
 use super::keys::{self, Action, Modes};
@@ -12,10 +13,13 @@ use super::palette::{self, Style};
 use super::terminal::{GridSize, Point, Selection, Terminal};
 use crate::net::Status;
 
-const FONT_SIZE: f32 = 14.0;
-const STATUS_HEIGHT: f32 = 22.0;
+/// The status line's height and font size, relative to the terminal's font size.
+const STATUS_HEIGHT: f32 = 1.6;
+const STATUS_FONT: f32 = 0.85;
 const SELECTION: Color32 = Color32::from_rgba_premultiplied(40, 80, 140, 110);
 const CURSOR: Color32 = Color32::from_rgb(220, 220, 220);
+/// The frame round the terminal while it has the keyboard.
+const FOCUS_FRAME: Color32 = Color32::from_rgb(64, 130, 190);
 
 /// The view's state between frames.
 #[derive(Default)]
@@ -28,21 +32,14 @@ pub struct ConsoleView {
 }
 
 impl ConsoleView {
-    /// The space a terminal of `size` needs, status line included.
-    pub fn size_for(ctx: &egui::Context, size: GridSize) -> Vec2 {
-        let cell = cell_size(ctx);
-        // A little to spare, so rounding never costs a column or row.
-        vec2(cell.x * f32::from(size.cols), cell.y * f32::from(size.rows) + STATUS_HEIGHT)
-            + Vec2::splat(1.0)
-    }
-
-    /// Draws the terminal into all of `ui`'s space and takes in its input. In a native window
-    /// of its own (`own_window`), the terminal takes the keyboard whenever nothing else has it;
-    /// shown inside another window, it waits to be clicked.
-    pub fn show(&mut self, ui: &mut Ui, link: &SerialLink, own_window: bool) {
-        let area = ui.available_rect_before_wrap();
-        let (screen_rect, status_rect) = area.split_top_bottom_at_y(area.max.y - STATUS_HEIGHT);
-        let cell = cell_size(ui.ctx());
+    /// Draws the terminal into `area` with its text at `font_size` points, and takes in its
+    /// input: a click gives it the keyboard, a press anywhere else takes it away.
+    pub fn show(&mut self, ui: &mut Ui, area: Rect, link: &SerialLink, font_size: f32) {
+        // Whole half points, so the font's glyphs are rendered for a few sizes only.
+        let font = FontId::monospace((font_size * 2.0).round().max(8.0) / 2.0);
+        let status_height = font.size * STATUS_HEIGHT;
+        let (screen_rect, status_rect) = area.split_top_bottom_at_y(area.max.y - status_height);
+        let cell = cell_size(ui.ctx(), &font);
         let size = GridSize::new(
             (screen_rect.height() / cell.y).floor() as u16,
             (screen_rect.width() / cell.x).floor() as u16,
@@ -50,19 +47,19 @@ impl ConsoleView {
 
         let id = Id::unique("serial-console-screen");
         let response = ui.interact(screen_rect, id, Sense::click_and_drag());
-        let keyboard_unclaimed = own_window
-            && ui.input(|i| i.viewport().focused.unwrap_or(true))
-            && ui.memory(|m| m.focused().is_none());
-        if response.clicked() || response.drag_started() || keyboard_unclaimed {
+        let pressed_elsewhere = ui.input(|i| {
+            i.pointer.primary_pressed()
+                && i.pointer.interact_pos().is_some_and(|p| !area.contains(p))
+        });
+        if response.clicked() || response.drag_started() {
             response.request_focus();
+        } else if pressed_elsewhere {
+            response.surrender_focus();
         }
         let filter =
             EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
         ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
         let has_focus = response.has_focus();
-        if has_focus {
-            response.on_hover_cursor(egui::CursorIcon::Text);
-        }
 
         let mut terminal = link.terminal();
         terminal.resize(size);
@@ -73,11 +70,14 @@ impl ConsoleView {
             self.alternate_screen = alternate_screen;
             self.selection = None;
         }
-        let grid = Grid { origin: screen_rect.min, cell, size };
+        let grid = Grid { origin: screen_rect.min, cell, size, font: font.clone() };
         if has_focus {
             self.keyboard(ui, link, &mut terminal, size);
         }
-        self.mouse(ui, screen_rect, &grid, &mut terminal);
+        self.mouse(ui, &response, &grid, &mut terminal);
+        if has_focus {
+            response.on_hover_cursor(egui::CursorIcon::Text);
+        }
 
         let painter = ui.painter_at(area);
         painter.rect_filled(area, 0.0, palette::BACKGROUND);
@@ -86,13 +86,16 @@ impl ConsoleView {
         drop(terminal);
         painter.rect_filled(status_rect, 0.0, Color32::from_rgb(22, 23, 27));
         painter.text(
-            status_rect.left_center() + vec2(8.0, 0.0),
+            status_rect.left_center() + vec2(font.size * 0.6, 0.0),
             Align2::LEFT_CENTER,
             status,
-            FontId::proportional(12.0),
+            FontId::proportional(font.size * STATUS_FONT),
             Color32::from_gray(150),
         );
-        ui.advance_cursor_after_rect(area);
+        if has_focus {
+            let frame = Stroke::new((font.size / 8.0).max(1.0), FOCUS_FRAME);
+            painter.rect_stroke(area, 0.0, frame, StrokeKind::Inside);
+        }
     }
 
     fn keyboard(&mut self, ui: &Ui, link: &SerialLink, terminal: &mut Terminal, size: GridSize) {
@@ -128,23 +131,21 @@ impl ConsoleView {
         }
     }
 
-    fn mouse(&mut self, ui: &Ui, screen_rect: Rect, grid: &Grid, terminal: &mut Terminal) {
-        let (pointer, pressed, down, wheel) = ui.input(|i| {
-            (
-                i.pointer.interact_pos(),
-                i.pointer.primary_pressed(),
-                i.pointer.primary_down(),
-                i.smooth_scroll_delta().y,
-            )
-        });
-        let Some(pointer) = pointer else { return };
-        if pressed && screen_rect.contains(pointer) {
+    /// Selection by a press and drag that start on the screen, scrollback by the mouse wheel
+    /// over it.
+    fn mouse(&mut self, ui: &Ui, response: &Response, grid: &Grid, terminal: &mut Terminal) {
+        let (pressed, wheel) =
+            ui.input(|i| (i.pointer.primary_pressed(), i.smooth_scroll_delta().y));
+        let held_here =
+            response.interact_pointer_pos().filter(|_| response.is_pointer_button_down_on());
+        if let Some(pointer) = held_here {
             let at = grid.point(terminal, pointer);
-            self.selection = Some(Selection { anchor: at, head: at });
-        } else if down && let Some(selection) = &mut self.selection {
-            selection.head = grid.point(terminal, pointer);
+            match &mut self.selection {
+                Some(selection) if !pressed => selection.head = at,
+                _ => self.selection = Some(Selection { anchor: at, head: at }),
+            }
         }
-        if screen_rect.contains(pointer) && wheel != 0.0 {
+        if response.contains_pointer() && wheel != 0.0 {
             self.scroll_remainder += wheel / grid.cell.y;
             let lines = self.scroll_remainder.trunc();
             self.scroll_remainder -= lines;
@@ -153,11 +154,12 @@ impl ConsoleView {
     }
 }
 
-/// Where the grid's cells are on the screen.
+/// Where the grid's cells are on the screen, and their font.
 struct Grid {
     origin: Pos2,
     cell: Vec2,
     size: GridSize,
+    font: FontId,
 }
 
 impl Grid {
@@ -176,9 +178,8 @@ impl Grid {
     }
 }
 
-fn cell_size(ctx: &egui::Context) -> Vec2 {
-    let font = FontId::monospace(FONT_SIZE);
-    ctx.fonts_mut(|fonts| vec2(fonts.glyph_width(&font, 'M'), fonts.row_height(&font)))
+fn cell_size(ctx: &egui::Context, font: &FontId) -> Vec2 {
+    ctx.fonts_mut(|fonts| vec2(fonts.glyph_width(font, 'M'), fonts.row_height(font)))
 }
 
 /// Draws the visible rows: backgrounds, text in runs of one style, selection and cursor.
@@ -189,7 +190,7 @@ fn draw_screen(
     selection: Option<&Selection>,
     focused: bool,
 ) {
-    let font = FontId::monospace(FONT_SIZE);
+    let font = &grid.font;
     let screen = terminal.screen();
     for row in 0..grid.size.rows {
         let mut run = String::new();
@@ -247,15 +248,16 @@ fn draw_screen(
     if focused {
         painter.rect_filled(rect, 0.0, CURSOR);
         if let Some(cell) = screen.cell(row as u16, col).filter(|c| c.has_contents()) {
-            painter.text(rect.min, Align2::LEFT_TOP, cell.contents(), font, palette::BACKGROUND);
+            painter.text(
+                rect.min,
+                Align2::LEFT_TOP,
+                cell.contents(),
+                font.clone(),
+                palette::BACKGROUND,
+            );
         }
     } else {
-        painter.rect_stroke(
-            rect.shrink(0.5),
-            0.0,
-            Stroke::new(1.0, CURSOR),
-            egui::StrokeKind::Inside,
-        );
+        painter.rect_stroke(rect.shrink(0.5), 0.0, Stroke::new(1.0, CURSOR), StrokeKind::Inside);
     }
 }
 
@@ -277,4 +279,48 @@ fn status_text(link: &SerialLink, terminal: &Terminal) -> String {
         text.push_str(&format!("  ·  {} lines back", terminal.scrollback()));
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+
+    use eframe::egui::{Event, Modifiers, PointerButton, RawInput, pos2};
+
+    use super::*;
+
+    #[test]
+    fn a_selection_is_made_on_the_screen_and_kept_by_drags_elsewhere() {
+        let guest = TcpListener::bind("127.0.0.1:0").unwrap();
+        let link = SerialLink::spawn(guest.local_addr().unwrap(), None, || {});
+        let ctx = egui::Context::default();
+        let mut view = ConsoleView::default();
+        let window = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 900.0));
+        let console = Rect::from_min_max(Pos2::ZERO, pos2(800.0, 400.0));
+        let mut frame = |events: Vec<Event>| {
+            let raw = RawInput { screen_rect: Some(window), events, ..Default::default() };
+            let mut output = ctx.run_ui(raw, |ui| view.show(ui, console, &link, 14.0));
+            output.textures_delta.clear();
+            view.selection
+        };
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut drag = |from, to| {
+            frame(vec![Event::PointerMoved(from)]);
+            frame(vec![button(from, true)]);
+            frame(vec![Event::PointerMoved(to)]);
+            frame(vec![button(to, false)])
+        };
+
+        let selection = drag(pos2(50.0, 20.0), pos2(300.0, 60.0)).expect("a selection");
+        assert_ne!(selection.anchor, selection.head);
+        let after = drag(pos2(1000.0, 500.0), pos2(1200.0, 700.0));
+        assert_eq!(after, Some(selection), "a drag elsewhere leaves it");
+        let new = drag(pos2(100.0, 100.0), pos2(120.0, 100.0)).unwrap();
+        assert_ne!(new, selection, "a drag on the screen makes a new one");
+    }
 }

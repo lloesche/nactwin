@@ -285,7 +285,7 @@ details panel:
 
 | Channel | Use |
 |---|---|
-| serial console | the unit's debug console, as a serial cable to it would carry it: kernel and systemd messages and a root shell. Any raw TCP client attaches, e.g. `ncat 127.0.0.1 <port>` or PuTTY (raw), one at a time; the `nactwin` app shows it in its serial console window |
+| serial console | the unit's debug console, as a serial cable to it would carry it: kernel and systemd messages and a root shell. Any raw TCP client attaches, e.g. `ncat 127.0.0.1 <port>` or PuTTY (raw), one at a time; the `nactwin` app shows it on the cockpit's laptop |
 | `emu/nacsh.py --port <shell port> -- <command>` | run a command in the guest (root shell on a dedicated virtio console), with clean output and exit status |
 | `emu/screenshot.py --port <QMP port> <file.png>` | save the display (the path is resolved by QEMU) |
 | VNC | watch the display |
@@ -299,7 +299,7 @@ root in right away where the unit asks for a login
 ([`nac-image::emulation`](../crates/nac-image/src/emulation.rs)). The console is a plain serial
 line: the guest isn't told the terminal's size, so full-screen programs assume 80×24 until
 `stty rows <r> cols <c>` says otherwise. The `nactwin` app starts QEMU paused, attaches to the
-console and only then lets the guest run, so its console window has everything from the kernel's
+console and only then lets the guest run, so its console has everything from the kernel's
 first line; a client attaching later sees what follows (and `serial.log` has the rest).
 
 ## Status
