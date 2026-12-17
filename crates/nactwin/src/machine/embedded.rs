@@ -90,7 +90,10 @@ fn install(archive: &[u8], dir: &Path) -> io::Result<()> {
         .and_then(|()| fs::write(staging.join(COMPLETE), b""))
         .and_then(|()| {
             if dir.exists() && !is_complete(dir) {
-                // Incomplete: set it aside (in use, it can't be renamed on Windows).
+                // Incomplete, so no program uses it. But a concurrent start of this program may
+                // put its complete copy here right after the check. Renamed aside rather than
+                // deleted in place, that copy is replaced whole by this identical one (or stays,
+                // where it can't be moved while in use), never left half-deleted.
                 let trash = sibling(dir, "trash");
                 fs::rename(dir, &trash)?;
                 let _ = fs::remove_dir_all(trash);

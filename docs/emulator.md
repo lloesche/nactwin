@@ -81,12 +81,14 @@ new one), so an interrupted boot is completed by the next. To lose nothing recen
 stops a machine by first running `sync` in the guest's root shell (for up to five seconds),
 then quitting QEMU.
 
-QEMU records its process id in the run folder (`qemu.pid`). A QEMU that outlived the program
-that started it (after a crash) is ended at the next start of the same machine. Only the process
-that wrote the file is ended, never one that has since been given its number: on Linux and in
-WSL its command line must name the pid file, on Windows it must have started before the file
-was written. A start fails with a clear error when one of the machine's ports is taken. On
-Windows, QEMU is also tied to the starting program through a job object and ends with it.
+A running machine holds an exclusive lock on its run folder (`.lock`): a second program starting
+the same machine fails with a clear error and leaves the first one alone. QEMU records its process
+id in the run folder (`qemu.pid`). A QEMU still named there once a start has the lock outlived
+the program that started it (after a crash), and is ended. Only the process that wrote the file
+is ended, never one that has since been given its number: on Linux and in WSL its command line
+must name the pid file, on Windows it must have started before the file was written. A start
+fails with a clear error when one of the machine's ports is taken. On Windows, QEMU is also tied
+to the starting program through a job object and ends with it.
 
 On the console its log reads, for a first boot:
 
@@ -133,9 +135,10 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
    from (`target/release/runtime`: `zImage`, `nac-init`, `payload/`, and with `NAC_QEMU_DIR` a
    QEMU build in `qemu/`). It sits next to the release build's executable, where the app looks
    first, so a plain `make` build of `nactwin` boots machines with it; elsewhere, point the app
-   at it with `--runtime` or `NACTWIN_RUNTIME`, or put it next to the executable as `runtime/`. `make dist` embeds that folder into the executable
-   (`target/dist/nactwin`): a single portable file that unpacks its runtime into its data
-   folder (`nactwin-data/runtime/<id>`) on first start.
+   at it with `--runtime` or `NACTWIN_RUNTIME`, or put it next to the executable as `runtime/`.
+   `make dist` embeds that folder into the executable (`target/dist/nactwin`): a single portable
+   file that unpacks its runtime into its data folder (`nactwin-data/runtime/<id>`) on first
+   start.
 
 Each start needs only QEMU; no root rights, image tools or Linux host. The shared folder
 (`--share`, at `/mnt/host` in the guest) needs a QEMU with 9p support, which builds for Windows

@@ -18,8 +18,9 @@
 //! ```
 //!
 //! - [`MachineConfig`], [`Ports`], [`Endpoints`]: what a machine is made of and serves;
-//! - [`Machine`]: a running machine and its lifecycle (QEMU is stopped when it is dropped, and
-//!   a QEMU left behind by a crashed host program is ended at the next start);
+//! - [`Machine`]: a running machine and its lifecycle (it has its run directory to itself, QEMU
+//!   is stopped when it is dropped, and a QEMU left behind by a crashed host program is ended at
+//!   the next start);
 //! - [`QemuBackend`]: QEMU on this host or in WSL;
 //! - [`qmp::Qmp`]: QEMU's control protocol (screenshots, shutdown);
 //! - [`initramfs`], [`cpio`]: the boot image, including the payload of guest files.
@@ -33,7 +34,7 @@ mod os;
 pub mod qmp;
 mod shell;
 
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::io;
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
@@ -50,6 +51,8 @@ use qmp::{Qmp, QmpError};
 const SYNC_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long [`Machine::stop`] waits for QEMU to quit before killing it.
 const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
+/// The file in the run directory that a running machine holds locked.
+const LOCK_FILE: &str = ".lock";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -57,6 +60,8 @@ pub enum Error {
     Io { what: String, source: io::Error },
     #[error("invalid machine configuration: {0}")]
     Config(String),
+    #[error("this machine is running in another program (it holds {})", run_dir.display())]
+    MachineInUse { run_dir: PathBuf },
     #[error("port {port} ({what}) is in use: another emulator may be running")]
     PortInUse { port: u16, what: &'static str },
     #[error(transparent)]
@@ -88,17 +93,22 @@ pub struct Machine {
     qemu_pid_file: String,
     exited: Option<ExitStatus>,
     _kill_on_exit: os::KillOnExit,
+    /// The run directory's lock, held for the machine's whole life (and released after QEMU
+    /// has stopped: fields drop after [`Drop::drop`]).
+    _lock: File,
 }
 
 impl Machine {
     /// Prepares the run directory (initramfs, NAND image if missing) and starts QEMU.
     ///
-    /// A QEMU still running from an earlier start with the same run directory (its host
-    /// program having crashed) is ended first. Fails without starting QEMU if one of the
-    /// machine's ports is in use.
+    /// Fails with [`Error::MachineInUse`] while another program runs a machine in the same run
+    /// directory. Otherwise a QEMU still running from an earlier start (its host program having
+    /// crashed) is ended first. Fails without starting QEMU if one of the machine's ports is in
+    /// use.
     pub fn start(config: &MachineConfig, backend: &QemuBackend) -> Result<Self, Error> {
         let run_dir = &config.run_dir;
         fs::create_dir_all(run_dir).context(|| format!("creating {}", run_dir.display()))?;
+        let lock = lock_run_dir(run_dir)?;
         let pid_file = config.pid_file_path();
         let qemu_path = |path: &Path| {
             backend.qemu_path(path).context(|| format!("translating {}", path.display()))
@@ -155,6 +165,7 @@ impl Machine {
             qemu_pid_file,
             exited: None,
             _kill_on_exit: kill_on_exit,
+            _lock: lock,
         })
     }
 
@@ -226,20 +237,9 @@ impl Machine {
     /// The pid file goes once QEMU has exited, however it got there.
     pub fn stop(&mut self) -> io::Result<ExitStatus> {
         let status = self.shut_down()?;
-        self.remove_pid_file();
+        // No other start can have written it since: this machine holds the run directory.
+        let _ = fs::remove_file(&self.pid_file);
         Ok(status)
-    }
-
-    /// Removes the pid file of this machine's exited QEMU, unless the QEMU of a later start of
-    /// the machine (which ended this one) has written it since.
-    fn remove_pid_file(&self) {
-        let later_qemu = read_pid_file(&self.pid_file, &self.qemu_pid_file)
-            .ok()
-            .flatten()
-            .is_some_and(|recorded| self.backend.runs_qemu(&recorded).unwrap_or(true));
-        if !later_qemu {
-            let _ = fs::remove_file(&self.pid_file);
-        }
     }
 
     /// [`stop`](Self::stop) but for the pid file.
@@ -258,12 +258,18 @@ impl Machine {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        // Killing wsl.exe would leave the QEMU it runs behind.
-        if let QemuBackend::Wsl { .. } = self.backend {
-            end_stale_qemu(&self.pid_file, &self.qemu_pid_file, &self.backend)
-                .map_err(io::Error::other)?;
-        }
-        self.child.kill()?;
+        // Killing wsl.exe would leave the QEMU it runs behind: that is ended through its pid
+        // file. The child is killed either way; the first error counts.
+        let ended = match self.backend {
+            QemuBackend::Wsl { .. } => {
+                end_stale_qemu(&self.pid_file, &self.qemu_pid_file, &self.backend)
+                    .map(drop)
+                    .map_err(io::Error::other)
+            }
+            QemuBackend::Native { .. } => Ok(()),
+        };
+        let killed = self.child.kill();
+        ended.and(killed)?;
         self.wait()
     }
 }
@@ -274,11 +280,30 @@ impl Drop for Machine {
     }
 }
 
+/// Takes the run directory `run_dir` for a machine: an exclusive lock on its lock file, held
+/// as long as the returned file is open. Fails with [`Error::MachineInUse`] while another
+/// program, or another machine of this one, holds it.
+fn lock_run_dir(run_dir: &Path) -> Result<File, Error> {
+    let path = run_dir.join(LOCK_FILE);
+    let lock = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .context(|| format!("opening {}", path.display()))?;
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(TryLockError::WouldBlock) => Err(Error::MachineInUse { run_dir: run_dir.to_owned() }),
+        Err(TryLockError::Error(err)) => Err(err).context(|| format!("locking {}", path.display())),
+    }
+}
+
 /// Ends the QEMU that wrote `pid_file` (given to it as `qemu_pid_file`), if it still runs, and
 /// removes the file. Returns whether there was one. The pid file is in the machine's run
-/// directory, so such a QEMU was started for this machine and outlived its host program. Only
-/// that very process is ended (see [`os::PidFile`]), never one that has since been given its
-/// number.
+/// directory, which the caller holds (see [`lock_run_dir`]), so such a QEMU was started for
+/// this machine and outlived its host program, or is the caller's own. Only that very process
+/// is ended (see [`os::PidFile`]), never one that has since been given its number.
 fn end_stale_qemu(
     pid_file: &Path,
     qemu_pid_file: &str,
@@ -316,6 +341,7 @@ fn read_pid_file(pid_file: &Path, qemu_pid_file: &str) -> Result<Option<os::PidF
     let written = metadata.modified().context(|| format!("dating {}", pid_file.display()))?;
     Ok(Some(os::PidFile { pid, path: qemu_pid_file.to_owned(), written }))
 }
+
 /// Checks that the machine's ports can be listened on, waiting up to `settle` for them to be
 /// released. QEMU would otherwise fail to start, or the machine's clients reach another
 /// emulator.
@@ -347,6 +373,18 @@ mod tests {
         assert!(matches!(err, Error::PortInUse { port, what: "QMP" } if port == busy), "{err}");
         drop(taken);
         ensure_ports_free(ports, Duration::from_secs(2)).unwrap();
+    }
+
+    #[test]
+    fn a_run_directory_is_held_by_one_machine_at_a_time() {
+        let dir = std::env::temp_dir().join(format!("nac-emu-lock-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let first = lock_run_dir(&dir).unwrap();
+        let err = lock_run_dir(&dir).unwrap_err();
+        assert!(matches!(&err, Error::MachineInUse { run_dir } if *run_dir == dir), "{err}");
+        drop(first);
+        drop(lock_run_dir(&dir).unwrap());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

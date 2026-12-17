@@ -1,8 +1,8 @@
 //! The host operating system's process control, for keeping QEMU processes in check: the thin
 //! platform layer, and the only place in the crate with `unsafe` (Windows API calls).
 //!
-//! - [`runs_qemu`], [`kill_qemu`]: finds and ends a QEMU left running by an earlier session: the
-//!   one that wrote a given pid file, never a process that has since been given its number;
+//! - [`kill_qemu`]: ends a QEMU left running by an earlier session: the one that wrote a given
+//!   pid file, never a process that has since been given its number;
 //! - [`KillOnExit`]: ties a child's life to this process, where the platform allows it.
 
 use std::io;
@@ -28,7 +28,8 @@ fn is_qemu(file_name: &str) -> bool {
 
 /// Whether `cmdline` (as in `/proc/<pid>/cmdline`: the arguments, each ended by a NUL) is a
 /// QEMU's that was started with `-pidfile <pid_file>`.
-pub fn writes_pid_file(cmdline: &[u8], pid_file: &str) -> bool {
+#[cfg(any(target_os = "linux", test))]
+fn writes_pid_file(cmdline: &[u8], pid_file: &str) -> bool {
     let args: Vec<&[u8]> = cmdline.split(|&byte| byte == 0).collect();
     let Some((program, args)) = args.split_first() else { return false };
     let program = String::from_utf8_lossy(program);
@@ -69,7 +70,8 @@ fn owns_pid_file(
         GetProcessTimes, PROCESS_NAME_WIN32, QueryFullProcessImageNameW,
     };
 
-    let mut path = [0u16; 1024];
+    // Room for the longest path Windows has (32767 units and the terminating NUL).
+    let mut path = vec![0u16; 32_768];
     let mut len = path.len() as u32;
     // SAFETY: `path` holds `len` UTF-16 units; the call writes at most that many and updates
     // `len`.
@@ -128,71 +130,46 @@ fn owns_pid_file(pid_file: &PidFile) -> io::Result<bool> {
     Ok(ps.status.success() && args_write_pid_file(args.trim_end(), &pid_file.path))
 }
 
-/// Opens the QEMU that wrote `pid_file` with `access` (beyond querying) and runs `act` on it, if
-/// that QEMU still runs; returns what `act` did, or `false` without such a QEMU.
-#[cfg(windows)]
-fn with_qemu(
-    pid_file: &PidFile,
-    access: u32,
-    act: impl FnOnce(windows_sys::Win32::Foundation::HANDLE) -> io::Result<bool>,
-) -> io::Result<bool> {
-    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
-    use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-
-    // SAFETY: plain integer arguments; a null handle means there is no such process (or no
-    // access to it, which then isn't one of ours).
-    let process =
-        unsafe { OpenProcess(access | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid_file.pid) };
-    if process.is_null() {
-        return Ok(false);
-    }
-    let acted = (|| {
-        let mut exit_code = 0;
-        // SAFETY: `process` is a valid handle and `exit_code` a valid out-pointer.
-        if unsafe { GetExitCodeProcess(process, &mut exit_code) } == 0
-            || exit_code != STILL_ACTIVE as u32
-            || !owns_pid_file(process, pid_file)?
-        {
-            return Ok(false);
-        }
-        act(process)
-    })();
-    // SAFETY: `process` is a valid handle, closed exactly once.
-    unsafe { CloseHandle(process) };
-    acted
-}
-
-/// Whether the QEMU that wrote `pid_file` still runs.
-#[cfg(windows)]
-pub fn runs_qemu(pid_file: &PidFile) -> io::Result<bool> {
-    with_qemu(pid_file, 0, |_| Ok(true))
-}
-
 /// Kills the QEMU that wrote `pid_file` if it still runs, and returns whether it did; a process
 /// of another program that has since been given the number is left alone.
 #[cfg(windows)]
 pub fn kill_qemu(pid_file: &PidFile) -> io::Result<bool> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::{STILL_ACTIVE, WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows_sys::Win32::System::Threading::{
-        PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
     };
 
-    with_qemu(pid_file, PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, |process| {
-        // SAFETY: `process` is a valid handle with terminate and synchronize access.
-        if unsafe { TerminateProcess(process, 1) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: as above; waits until the process is gone (its ports are free).
-        unsafe { WaitForSingleObject(process, 5000) };
-        Ok(true)
-    })
-}
-
-/// Whether the QEMU that wrote `pid_file` still runs.
-#[cfg(unix)]
-pub fn runs_qemu(pid_file: &PidFile) -> io::Result<bool> {
-    owns_pid_file(pid_file)
+    let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE;
+    // SAFETY: plain integer arguments; a null handle means there is no such process (or no
+    // access to it, which then isn't one of ours).
+    let process = unsafe { OpenProcess(access, 0, pid_file.pid) };
+    if process.is_null() {
+        return Ok(false);
+    }
+    // SAFETY: a valid handle, just opened and owned by nothing else.
+    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    let handle = process.as_raw_handle();
+    let mut exit_code = 0;
+    // SAFETY: `handle` is valid while `process` lives, `exit_code` a valid out-pointer.
+    if unsafe { GetExitCodeProcess(handle, &mut exit_code) } == 0
+        || exit_code != STILL_ACTIVE as u32
+        || !owns_pid_file(handle, pid_file)?
+    {
+        return Ok(false);
+    }
+    // SAFETY: `handle` is valid, with terminate access.
+    if unsafe { TerminateProcess(handle, 1) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // Waits until the process is gone (its ports are free).
+    // SAFETY: `handle` is valid, with synchronize access.
+    match unsafe { WaitForSingleObject(handle, 5000) } {
+        WAIT_OBJECT_0 => Ok(true),
+        WAIT_TIMEOUT => Err(io::Error::new(io::ErrorKind::TimedOut, "QEMU didn't end when killed")),
+        _ => Err(io::Error::last_os_error()),
+    }
 }
 
 /// Kills the QEMU that wrote `pid_file` if it still runs, and returns whether it did; a process
@@ -215,17 +192,13 @@ pub fn kill_qemu(pid_file: &PidFile) -> io::Result<bool> {
 /// is found through its pid file at the next start instead.
 pub struct KillOnExit {
     #[cfg(windows)]
-    job: windows_sys::Win32::Foundation::HANDLE,
+    _job: std::os::windows::io::OwnedHandle,
 }
-
-// SAFETY: a job handle is a kernel object reference, usable from any thread.
-#[cfg(windows)]
-unsafe impl Send for KillOnExit {}
 
 impl KillOnExit {
     #[cfg(windows)]
     pub fn new(child: &Child) -> io::Result<Self> {
-        use std::os::windows::io::AsRawHandle;
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
         use windows_sys::Win32::System::JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
@@ -237,36 +210,31 @@ impl KillOnExit {
         if job.is_null() {
             return Err(io::Error::last_os_error());
         }
-        let guard = Self { job };
+        // SAFETY: a valid handle, just created and owned by nothing else.
+        let job = unsafe { OwnedHandle::from_raw_handle(job) };
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         // SAFETY: `limits` is the structure the information class names, passed with its size.
         let set = unsafe {
             SetInformationJobObject(
-                job,
+                job.as_raw_handle(),
                 JobObjectExtendedLimitInformation,
                 (&raw const limits).cast(),
                 size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             )
         };
         // SAFETY: both handles are valid: the job above, the child's process handle.
-        if set == 0 || unsafe { AssignProcessToJobObject(job, child.as_raw_handle()) } == 0 {
+        if set == 0
+            || unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0
+        {
             return Err(io::Error::last_os_error());
         }
-        Ok(guard)
+        Ok(Self { _job: job })
     }
 
     #[cfg(not(windows))]
     pub fn new(_child: &Child) -> io::Result<Self> {
         Ok(Self {})
-    }
-}
-
-#[cfg(windows)]
-impl Drop for KillOnExit {
-    fn drop(&mut self) {
-        // SAFETY: the job handle is valid and closed exactly once.
-        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.job) };
     }
 }
 

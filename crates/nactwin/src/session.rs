@@ -48,8 +48,8 @@ pub struct Notice {
 
 enum WorkerMessage {
     Inspected(Result<MediaFile, FirmwareError>),
-    /// News from boot run number `.0`.
-    Run(u64, RunEvent),
+    /// News from the boot run (there is at most one: see [`Session::run_in_flight`]).
+    Run(RunEvent),
 }
 
 enum RunEvent {
@@ -78,8 +78,7 @@ pub struct Session {
     rx: mpsc::Receiver<WorkerMessage>,
     /// Files being inspected.
     inspecting: usize,
-    /// Number of the current boot run; news from earlier runs is ignored.
-    run: u64,
+    /// Set to cancel the boot run; its news is then ignored.
     cancel: Arc<AtomicBool>,
     /// A boot run's worker is still going, possibly cancelled and winding down: cleared when
     /// its [`RunEvent::Finished`] is taken in, after everything it sent before. No new run
@@ -112,7 +111,6 @@ impl Session {
             tx,
             rx,
             inspecting: 0,
-            run: 0,
             cancel: Arc::new(AtomicBool::new(false)),
             run_in_flight: false,
             machine: None,
@@ -173,8 +171,6 @@ impl Session {
         }
         let Some(cache_name) = self.media.cache_name() else { return };
         let cache_dir = self.cache_root.join("firmware").join(cache_name);
-        self.run += 1;
-        let run = self.run;
         self.cancel = Arc::new(AtomicBool::new(false));
         self.phase = Phase::Preparing(Progress { stage: "Starting".into(), fraction: 0.0 });
 
@@ -182,11 +178,11 @@ impl Session {
         let (media, cancel) = (self.media.clone(), Arc::clone(&self.cancel));
         let (tx, notify) = (self.tx.clone(), Arc::clone(&self.notify));
         self.run_in_flight = true;
-        let finished = Finished { tx: tx.clone(), notify: Arc::clone(&notify), run };
+        let finished = Finished { tx: tx.clone(), notify: Arc::clone(&notify) };
         spawn_worker("prepare", move || {
             let _finished = finished;
             let report = |event| {
-                let _ = tx.send(WorkerMessage::Run(run, event));
+                let _ = tx.send(WorkerMessage::Run(event));
                 notify();
             };
             let mut progress = |p| report(RunEvent::Progress(p));
@@ -237,11 +233,11 @@ impl Session {
     fn handle(&mut self, message: WorkerMessage) {
         match message {
             WorkerMessage::Inspected(result) => self.inspected(result),
-            WorkerMessage::Run(_, RunEvent::Finished) => self.run_in_flight = false,
-            WorkerMessage::Run(run, event) => {
-                let current = run == self.run && !self.cancel.load(Ordering::SeqCst);
+            WorkerMessage::Run(RunEvent::Finished) => self.run_in_flight = false,
+            WorkerMessage::Run(event) => {
+                let cancelled = self.cancel.load(Ordering::SeqCst);
                 match event {
-                    _ if current => self.advance(event),
+                    _ if !cancelled => self.advance(event),
                     // A machine from a cancelled run is stopped right away.
                     RunEvent::Launched(Ok((machine, _))) => self.retire(machine),
                     _ => {}
@@ -318,12 +314,11 @@ impl Drop for Session {
 struct Finished {
     tx: mpsc::Sender<WorkerMessage>,
     notify: Notify,
-    run: u64,
 }
 
 impl Drop for Finished {
     fn drop(&mut self) {
-        let _ = self.tx.send(WorkerMessage::Run(self.run, RunEvent::Finished));
+        let _ = self.tx.send(WorkerMessage::Run(RunEvent::Finished));
         (self.notify)();
     }
 }
