@@ -3,7 +3,7 @@
 
     screenshot.py [--port 4445] <file.png>
 
-Talks QMP to the QEMU started by `emu/run.sh` and asks it for a `screendump`. QEMU writes the
+Talks QMP to the QEMU started by `nac-boot` and asks it for a `screendump`. QEMU writes the
 file itself, so the path is resolved on the machine QEMU runs on.
 """
 import argparse

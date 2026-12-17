@@ -1,0 +1,15 @@
+[package]
+name = "nac-emu"
+version = "0.1.0"
+description = "Runs the emulated Continental NAC head unit in QEMU: boot image, machine, QMP"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+thiserror.workspace = true
+
+[[bin]]
+name = "nac-boot"
+path = "src/bin/nac-boot.rs"

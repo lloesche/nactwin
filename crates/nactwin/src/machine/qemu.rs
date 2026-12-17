@@ -1,0 +1,227 @@
+//! Machines run by QEMU through `nac-emu`.
+//!
+//! The emulator's runtime — QEMU, the guest kernel, the initramfs init (`nac-init`) and the
+//! guest components shipped into the firmware — lives in one folder, see [`Runtime`]. Each
+//! firmware version gets its own emulated NAND in the data folder, so the state of one
+//! version's unit (settings, persistence) survives restarts and doesn't leak into another's.
+
+use std::path::{Path, PathBuf};
+
+use nac_emu::{GuestFile, MachineConfig, Ports, QemuBackend};
+
+use super::{Endpoints, Launcher, Machine, MachineError, MachineState};
+use crate::firmware::BootImage;
+
+/// The environment variable naming the runtime folder, for development runs.
+pub const RUNTIME_ENV: &str = "NACTWIN_RUNTIME";
+
+/// Where QEMU, the guest kernel and the guest components are.
+///
+/// The folder holds `zImage`, `nac-init`, `payload/` (files for the guest, by their guest
+/// path, e.g. `payload/usr/lib/libwlxs-sw-output.so`) and optionally `qemu/` with a QEMU build
+/// (`qemu-system-arm`, `.exe` on Windows). Without one, `qemu-system-arm` is taken from `PATH`.
+#[derive(Clone, Debug)]
+pub struct Runtime {
+    pub dir: PathBuf,
+    pub qemu: QemuBackend,
+}
+
+impl Runtime {
+    /// The runtime folder: `explicit` if given, else `$NACTWIN_RUNTIME`, else `runtime` next to
+    /// the executable.
+    pub fn locate(explicit: Option<&Path>) -> Result<Self, MachineError> {
+        let dir = explicit
+            .map(Path::to_path_buf)
+            .or_else(|| std::env::var_os(RUNTIME_ENV).map(PathBuf::from))
+            .or_else(|| Some(std::env::current_exe().ok()?.parent()?.join("runtime")))
+            .ok_or_else(|| MachineError::NotFound("no runtime folder".into()))?;
+        for file in ["zImage", "nac-init"] {
+            if !dir.join(file).is_file() {
+                return Err(MachineError::NotFound(format!(
+                    "{} has no {file} (see --runtime)",
+                    dir.display()
+                )));
+            }
+        }
+        let bundled =
+            dir.join("qemu").join(format!("qemu-system-arm{}", std::env::consts::EXE_SUFFIX));
+        let qemu_path = if bundled.is_file() { bundled } else { "qemu-system-arm".into() };
+        Ok(Self { qemu: QemuBackend::Native { qemu_path }, dir })
+    }
+
+    /// Runs QEMU in a WSL distribution instead of the bundled or installed one.
+    pub fn with_wsl(self, distro: impl Into<String>) -> Self {
+        Self { qemu: QemuBackend::Wsl { distro: distro.into() }, ..self }
+    }
+
+    /// The guest files below `payload/`, all installed with mode 0755.
+    fn payload(&self) -> std::io::Result<Vec<GuestFile>> {
+        let mut files = Vec::new();
+        let root = self.dir.join("payload");
+        if root.is_dir() {
+            collect(&root, &root, &mut files)?;
+        }
+        Ok(files)
+    }
+}
+
+fn collect(root: &Path, dir: &Path, files: &mut Vec<GuestFile>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            collect(root, &path, files)?;
+        } else {
+            let relative = path.strip_prefix(root).expect("below the payload root");
+            let guest: Vec<_> =
+                relative.components().map(|c| c.as_os_str().to_string_lossy()).collect();
+            files.push(GuestFile::from_host(format!("/{}", guest.join("/")), &path, 0o755)?);
+        }
+    }
+    Ok(())
+}
+
+/// Starts machines with QEMU.
+#[derive(Clone, Debug)]
+pub struct QemuLauncher {
+    runtime: Runtime,
+    data_dir: PathBuf,
+    ports: Ports,
+}
+
+impl QemuLauncher {
+    /// Machines keep their NAND images and logs below `data_dir/machines/`.
+    pub fn new(runtime: Runtime, data_dir: impl Into<PathBuf>, ports: Ports) -> Self {
+        Self { runtime, data_dir: data_dir.into(), ports }
+    }
+
+    fn config(&self, image: &BootImage) -> Result<MachineConfig, MachineError> {
+        let name = image.version.as_deref().map_or_else(|| "default".to_owned(), file_name_safe);
+        let dir = self.data_dir.join("machines").join(name);
+        let mut config = MachineConfig::new(
+            self.runtime.dir.join("zImage"),
+            self.runtime.dir.join("nac-init"),
+            &image.rootfs,
+            dir.join("nand.img"),
+            dir.join("run"),
+        );
+        config.ports = self.ports;
+        config.payload = self
+            .runtime
+            .payload()
+            .map_err(|err| MachineError::Launch(format!("reading the runtime's payload: {err}")))?;
+        Ok(config)
+    }
+}
+
+impl Launcher for QemuLauncher {
+    fn launch(&self, image: &BootImage) -> Result<Box<dyn Machine>, MachineError> {
+        let config = self.config(image)?;
+        log::info!("starting QEMU ({:?}) for {}", self.runtime.qemu, image.rootfs.display());
+        let machine = nac_emu::Machine::start(&config, &self.runtime.qemu)
+            .map_err(|err| MachineError::Launch(error_chain(&err)))?;
+        let started = machine.endpoints();
+        let endpoints = Endpoints {
+            vnc: started.vnc,
+            qmp: Some(started.qmp),
+            shell: Some(started.shell),
+            serial_log: Some(started.serial_log.clone()),
+        };
+        Ok(Box::new(QemuMachine { machine, endpoints }))
+    }
+}
+
+struct QemuMachine {
+    machine: nac_emu::Machine,
+    endpoints: Endpoints,
+}
+
+impl Machine for QemuMachine {
+    fn endpoints(&self) -> &Endpoints {
+        &self.endpoints
+    }
+
+    fn state(&mut self) -> MachineState {
+        match self.machine.try_wait() {
+            Ok(None) => MachineState::Running,
+            Ok(Some(status)) => MachineState::Exited {
+                reason: format!(
+                    "QEMU exited ({status}); see {}",
+                    self.machine.qemu_log().display()
+                ),
+            },
+            Err(err) => MachineState::Exited { reason: format!("lost track of QEMU: {err}") },
+        }
+    }
+
+    fn stop(&mut self) {
+        if let Err(err) = self.machine.stop() {
+            log::warn!("stopping QEMU: {err}");
+        }
+    }
+}
+
+/// A firmware version as a folder name.
+fn file_name_safe(version: &str) -> String {
+    version.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' }).collect()
+}
+
+fn error_chain(err: &dyn std::error::Error) -> String {
+    let mut text = err.to_string();
+    let mut source = err.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("nactwin-qemu-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn locates_a_runtime_and_collects_its_payload() {
+        let dir = temp_dir("runtime");
+        assert!(matches!(Runtime::locate(Some(&dir)), Err(MachineError::NotFound(_))));
+
+        std::fs::write(dir.join("zImage"), b"k").unwrap();
+        std::fs::write(dir.join("nac-init"), b"i").unwrap();
+        std::fs::create_dir_all(dir.join("payload/usr/lib")).unwrap();
+        std::fs::write(dir.join("payload/usr/lib/plugin.so"), b"so").unwrap();
+
+        let runtime = Runtime::locate(Some(&dir)).unwrap();
+        assert_eq!(runtime.qemu, QemuBackend::Native { qemu_path: "qemu-system-arm".into() });
+        let payload = runtime.payload().unwrap();
+        assert_eq!(payload, [GuestFile::new("/usr/lib/plugin.so", b"so".to_vec(), 0o755)]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn each_firmware_version_gets_its_own_nand() {
+        let dir = temp_dir("versions");
+        std::fs::write(dir.join("zImage"), b"k").unwrap();
+        std::fs::write(dir.join("nac-init"), b"i").unwrap();
+        let launcher =
+            QemuLauncher::new(Runtime::locate(Some(&dir)).unwrap(), "data", Ports::default());
+        let image = |version: Option<&str>| BootImage {
+            rootfs: "rootfs.fsn".into(),
+            maps: None,
+            version: version.map(str::to_owned),
+        };
+        let nand = |version| launcher.config(&image(version)).unwrap().nand;
+        assert_eq!(
+            nand(Some("21.08.90.52 NAC")),
+            Path::new("data/machines/21.08.90.52_NAC/nand.img")
+        );
+        assert_eq!(nand(None), Path::new("data/machines/default/nand.img"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

@@ -4,7 +4,7 @@
     nacsh.py [--port 4444] [--timeout 60] -- <command...>
     echo '<command>' | nacsh.py
 
-`emu/run.sh` serves a root shell on the guest's virtio console (hvc0) at 127.0.0.1:4444, a
+`nac-boot` (crates/nac-emu) serves a root shell on the guest's virtio console (hvc0) at 127.0.0.1:4444, a
 channel nothing else in the guest writes to. The command runs between two unique markers; only
 its output is printed, and its exit status becomes this script's exit status.
 """

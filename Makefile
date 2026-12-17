@@ -4,23 +4,39 @@
 #   make guest    build the code that runs inside the head unit (needs data/guest-sysroot)
 #   make test     run all tests (guest libraries without FFI are tested on the host)
 #   make check    formatting, lints and tests — the gate before a merge
-#   make images   build the emulator disk images (Linux; on Windows via WSL, see docs/emulator.md);
-#                 FRESH_PERSIST=1 also resets the writable partitions
-#   make run      boot the emulator
+#   make run      boot the emulator (settings below, see docs/emulator.md)
+#   make runtime  assemble the folder the nactwin app starts machines from
 #   make clean    remove build output
 #
-# Machine-specific settings (toolchain, cache and temp paths) go in an untracked local.mk.
+# Machine-specific settings (toolchain, cache and temp paths, emulator files) go in an untracked
+# local.mk.
 
 -include local.mk
 
 CARGO ?= cargo
-# the emulator scripts need Linux: on Windows they run in WSL
-ifeq ($(OS),Windows_NT)
-WSL ?= wsl -d Fedora --
-endif
-FRESH_PERSIST ?= 0
+TARGET_DIR := $(or $(CARGO_TARGET_DIR),target)
 
-.PHONY: all build guest test lint check images run clean
+# Guest code: no_std libraries for the firmware's userland (the guest workspace's default
+# target), and nac-init, the static init of the emulator's initramfs.
+GUEST_INIT_TARGET := armv7-unknown-linux-musleabi
+GUEST_INIT := $(TARGET_DIR)/$(GUEST_INIT_TARGET)/release/nac-init
+SW_OUTPUT := $(TARGET_DIR)/armv7-unknown-linux-gnueabi/release/libwlxs_sw_output.so
+
+# make run: the guest kernel (docs/emulator.md), the firmware's decrypted root filesystem image,
+# the NAND image (created on first boot) and how to run QEMU (--qemu <exe> or --wsl <distro>).
+NAC_KERNEL ?= zImage
+NAC_ROOTFS ?= rootfs.fsn
+NAC_NAND ?= tmp/nand.img
+NAC_QEMU ?= --qemu qemu-system-arm
+NAC_BOOT_ARGS ?=
+
+# make runtime: the emulator's runtime for the nactwin app (its --runtime option): the guest
+# kernel, nac-init, the guest files (payload/, by guest path) and, if NAC_QEMU_DIR names one, a
+# QEMU build, copied as it is.
+RUNTIME_DIR ?= $(TARGET_DIR)/runtime
+NAC_QEMU_DIR ?=
+
+.PHONY: all build guest test lint check run runtime clean
 
 all: build guest
 
@@ -28,7 +44,8 @@ build:
 	$(CARGO) build --release --workspace
 
 guest:
-	cd guest && $(CARGO) build --release
+	cd guest && $(CARGO) build --release --workspace --exclude nac-init
+	cd guest && $(CARGO) build --release -p nac-init --target $(GUEST_INIT_TARGET)
 
 test:
 	$(CARGO) test --release --workspace
@@ -38,16 +55,26 @@ lint:
 	$(CARGO) fmt --all --check
 	$(CARGO) clippy --release --workspace --all-targets -- -D warnings
 	cd guest && $(CARGO) fmt --all --check
-	cd guest && $(CARGO) clippy --release --workspace -- -D warnings
+	cd guest && $(CARGO) clippy --release --workspace --exclude nac-init -- -D warnings
+	cd guest && $(CARGO) clippy --release -p nac-init --target $(GUEST_INIT_TARGET) -- -D warnings
 	cd guest && $(CARGO) clippy --release -p blit --all-targets --target host-tuple -- -D warnings
 
 check: lint test
 
-images: build
-	$(WSL) env FRESH_PERSIST=$(FRESH_PERSIST) bash emu/mkimage.sh
+run: build guest
+	$(TARGET_DIR)/release/nac-boot --kernel $(NAC_KERNEL) --init $(GUEST_INIT) \
+	  --rootfs $(NAC_ROOTFS) --nand $(NAC_NAND) \
+	  --payload /usr/lib/libwlxs-sw-output.so=$(SW_OUTPUT) --share . $(NAC_QEMU) $(NAC_BOOT_ARGS)
 
-run:
-	$(WSL) bash emu/run.sh
+runtime: guest
+	mkdir -p $(RUNTIME_DIR)/payload/usr/lib
+	cp $(NAC_KERNEL) $(RUNTIME_DIR)/zImage
+	cp $(GUEST_INIT) $(RUNTIME_DIR)/nac-init
+	cp $(SW_OUTPUT) $(RUNTIME_DIR)/payload/usr/lib/libwlxs-sw-output.so
+ifneq ($(NAC_QEMU_DIR),)
+	rm -rf $(RUNTIME_DIR)/qemu
+	cp -r $(NAC_QEMU_DIR) $(RUNTIME_DIR)/qemu
+endif
 
 clean:
 	$(CARGO) clean

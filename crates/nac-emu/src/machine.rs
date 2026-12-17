@@ -1,0 +1,296 @@
+//! The emulated machine: what it is made of, and its QEMU command line.
+//!
+//! The boot contract with the guest (`nac-init`):
+//! - the kernel boots the initramfs (`nac-init` as `/init`, the payload below `/payload`);
+//! - two virtio disks, told apart by serial: `nac-rootfs`, the firmware's root filesystem
+//!   image (read-only), and `nac-nand`, the emulated NAND;
+//! - the system console on the first serial port (ttyAMA0), a root shell for tools on a virtio
+//!   console (hvc0), the project folder as 9p tag `host` where available;
+//! - one virtio-gpu framebuffer of [`DISPLAY_SIZE`] holding both NAC outputs side by side.
+
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::path::PathBuf;
+
+use crate::initramfs::GuestFile;
+
+/// Both 800×480 NAC outputs side by side: the touchscreen at x = 0, the cluster feed at x = 800.
+pub const DISPLAY_SIZE: (u32, u32) = (1600, 480);
+
+/// The kernel command line; `nac-init` needs no parameters.
+pub const KERNEL_COMMAND_LINE: &str =
+    "console=ttyAMA0 loglevel=6 printk.devkmsg=on net.ifnames=0 systemd.show_status=0";
+
+/// Disk serials, matched by `nac-init`.
+pub const ROOTFS_SERIAL: &str = "nac-rootfs";
+pub const NAND_SERIAL: &str = "nac-nand";
+
+/// The 9p tag of the shared folder, mounted at `/mnt/host` by the emulation overlay.
+pub const SHARE_TAG: &str = "host";
+
+/// TCP ports on the loopback interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ports {
+    /// Root shell on the guest's virtio console (`emu/nacsh.py`).
+    pub shell: u16,
+    /// QMP, QEMU's control protocol (screenshots, input, shutdown).
+    pub qmp: u16,
+    /// VNC view of the display; must be 5900 or above.
+    pub vnc: u16,
+}
+
+impl Default for Ports {
+    fn default() -> Self {
+        Self { shell: 4444, qmp: 4445, vnc: 5900 }
+    }
+}
+
+/// Everything a machine is started from. Paths are on the host running `nac-emu`.
+#[derive(Debug, Clone)]
+pub struct MachineConfig {
+    /// The guest kernel (zImage).
+    pub kernel: PathBuf,
+    /// The `nac-init` binary.
+    pub init: PathBuf,
+    /// The firmware's decrypted root filesystem image (`rootfs.fsn`), used read-only.
+    pub rootfs: PathBuf,
+    /// The emulated NAND, created sparse with [`nand_size`](Self::nand_size) bytes if missing.
+    pub nand: PathBuf,
+    pub nand_size: u64,
+    /// Files installed into the guest's root filesystem at every boot.
+    pub payload: Vec<GuestFile>,
+    /// Folder shared live with the guest at `/mnt/host` (needs a QEMU with 9p support).
+    pub share: Option<PathBuf>,
+    /// Where the machine's working files go: the initramfs and the serial log.
+    pub run_dir: PathBuf,
+    pub cpus: u32,
+    pub memory_mib: u32,
+    pub ports: Ports,
+    /// Appended to [`KERNEL_COMMAND_LINE`].
+    pub kernel_args: Vec<String>,
+    /// Appended to the QEMU command line.
+    pub qemu_args: Vec<String>,
+}
+
+impl MachineConfig {
+    /// A configuration with the defaults: 1 GiB NAND, 4 CPUs, 2 GiB RAM, the default ports,
+    /// no payload and no share.
+    pub fn new(
+        kernel: impl Into<PathBuf>,
+        init: impl Into<PathBuf>,
+        rootfs: impl Into<PathBuf>,
+        nand: impl Into<PathBuf>,
+        run_dir: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            kernel: kernel.into(),
+            init: init.into(),
+            rootfs: rootfs.into(),
+            nand: nand.into(),
+            nand_size: 1 << 30,
+            payload: Vec::new(),
+            share: None,
+            run_dir: run_dir.into(),
+            cpus: 4,
+            memory_mib: 2048,
+            ports: Ports::default(),
+            kernel_args: Vec::new(),
+            qemu_args: Vec::new(),
+        }
+    }
+
+    /// The addresses the running machine serves.
+    pub fn endpoints(&self) -> Endpoints {
+        let local = |port| SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port));
+        Endpoints {
+            shell: local(self.ports.shell),
+            qmp: local(self.ports.qmp),
+            vnc: local(self.ports.vnc),
+            serial_log: self.run_dir.join("serial.log"),
+        }
+    }
+
+    pub(crate) fn initramfs_path(&self) -> PathBuf {
+        self.run_dir.join("initramfs.cpio")
+    }
+}
+
+/// Where to reach a running machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Endpoints {
+    pub shell: SocketAddr,
+    pub qmp: SocketAddr,
+    pub vnc: SocketAddr,
+    /// The system console's output (kernel, nac-init, systemd), on the host.
+    pub serial_log: PathBuf,
+}
+
+/// Host paths as the QEMU process sees them (see [`crate::QemuBackend::qemu_path`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct QemuPaths {
+    pub kernel: String,
+    pub initramfs: String,
+    pub rootfs: String,
+    pub nand: String,
+    pub serial_log: String,
+    pub share: Option<String>,
+}
+
+/// The QEMU command line (without the executable).
+pub(crate) fn qemu_args(config: &MachineConfig, paths: &QemuPaths) -> Result<Vec<String>, String> {
+    let ports = config.ports;
+    let vnc_display = ports
+        .vnc
+        .checked_sub(5900)
+        .ok_or_else(|| format!("VNC port {} is below 5900", ports.vnc))?;
+    let mut append = KERNEL_COMMAND_LINE.to_owned();
+    for arg in &config.kernel_args {
+        append.push(' ');
+        append.push_str(arg);
+    }
+    let (width, height) = DISPLAY_SIZE;
+    let opt = escape_option;
+
+    let mut args: Vec<String> = [
+        "-M",
+        "virt,highmem=off",
+        "-cpu",
+        "cortex-a15",
+        "-smp",
+        &config.cpus.to_string(),
+        "-m",
+        &config.memory_mib.to_string(),
+        "-kernel",
+        &paths.kernel,
+        "-initrd",
+        &paths.initramfs,
+        "-append",
+        &append,
+        // system console: ttyAMA0 to a log file
+        "-display",
+        "none",
+        "-monitor",
+        "none",
+        "-chardev",
+        &format!("file,id=console,path={}", opt(&paths.serial_log)),
+        "-serial",
+        "chardev:console",
+        // display, VNC and QMP
+        "-device",
+        &format!("virtio-gpu-pci,xres={width},yres={height}"),
+        "-vnc",
+        &format!("127.0.0.1:{vnc_display}"),
+        "-qmp",
+        &format!("tcp:127.0.0.1:{},server=on,wait=off", ports.qmp),
+        // tool channel: a root shell on hvc0
+        "-chardev",
+        &format!("socket,id=shell,host=127.0.0.1,port={},server=on,wait=off", ports.shell),
+        "-device",
+        "virtio-serial-pci",
+        "-device",
+        "virtconsole,chardev=shell",
+        // disks
+        "-drive",
+        &format!("if=none,id=rootfs,format=raw,readonly=on,file={}", opt(&paths.rootfs)),
+        "-device",
+        &format!("virtio-blk-pci,drive=rootfs,serial={ROOTFS_SERIAL}"),
+        "-drive",
+        &format!("if=none,id=nand,format=raw,file={}", opt(&paths.nand)),
+        "-device",
+        &format!("virtio-blk-pci,drive=nand,serial={NAND_SERIAL}"),
+        // network and entropy
+        "-netdev",
+        "user,id=net",
+        "-device",
+        "virtio-net-pci,netdev=net",
+        "-device",
+        "virtio-rng-pci",
+    ]
+    .map(str::to_owned)
+    .into();
+
+    if let Some(share) = &paths.share {
+        args.extend([
+            "-fsdev".into(),
+            format!("local,id=share,path={},security_model=none", opt(share)),
+            "-device".into(),
+            format!("virtio-9p-pci,fsdev=share,mount_tag={SHARE_TAG}"),
+        ]);
+    }
+    args.extend(config.qemu_args.iter().cloned());
+    Ok(args)
+}
+
+/// QEMU option values separate with commas; a literal comma is doubled.
+fn escape_option(value: &str) -> String {
+    value.replace(',', ",,")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths() -> QemuPaths {
+        QemuPaths {
+            kernel: "/k/zImage".into(),
+            initramfs: "/run/initramfs.cpio".into(),
+            rootfs: "/fw/rootfs,1.fsn".into(),
+            nand: "/nand.img".into(),
+            serial_log: "/run/serial.log".into(),
+            share: None,
+        }
+    }
+
+    fn config() -> MachineConfig {
+        MachineConfig::new("k", "i", "r", "n", "run")
+    }
+
+    /// The value following `flag`, for each occurrence.
+    fn values<'a>(args: &'a [String], flag: &str) -> Vec<&'a str> {
+        args.windows(2).filter(|w| w[0] == flag).map(|w| w[1].as_str()).collect()
+    }
+
+    #[test]
+    fn boots_the_kernel_with_the_initramfs() {
+        let args = qemu_args(&config(), &paths()).unwrap();
+        assert_eq!(values(&args, "-kernel"), ["/k/zImage"]);
+        assert_eq!(values(&args, "-initrd"), ["/run/initramfs.cpio"]);
+        assert_eq!(values(&args, "-append"), [KERNEL_COMMAND_LINE]);
+        assert_eq!(values(&args, "-smp"), ["4"]);
+    }
+
+    #[test]
+    fn disks_carry_the_serials_nac_init_looks_for_and_escaped_paths() {
+        let args = qemu_args(&config(), &paths()).unwrap();
+        let drives = values(&args, "-drive");
+        assert_eq!(drives[0], "if=none,id=rootfs,format=raw,readonly=on,file=/fw/rootfs,,1.fsn");
+        assert!(values(&args, "-device").contains(&"virtio-blk-pci,drive=nand,serial=nac-nand"));
+    }
+
+    #[test]
+    fn serves_the_configured_ports() {
+        let mut config = config();
+        config.ports = Ports { shell: 4544, qmp: 4545, vnc: 5910 };
+        let args = qemu_args(&config, &paths()).unwrap();
+        assert_eq!(values(&args, "-vnc"), ["127.0.0.1:10"]);
+        assert_eq!(values(&args, "-qmp"), ["tcp:127.0.0.1:4545,server=on,wait=off"]);
+        assert!(values(&args, "-chardev").iter().any(|c| c.contains("port=4544")));
+        assert_eq!(config.endpoints().vnc.port(), 5910);
+
+        config.ports.vnc = 5000;
+        assert!(qemu_args(&config, &paths()).is_err());
+    }
+
+    #[test]
+    fn shares_a_folder_and_passes_extra_arguments_only_when_asked() {
+        let mut config = config();
+        assert!(values(&qemu_args(&config, &paths()).unwrap(), "-fsdev").is_empty());
+
+        config.kernel_args.push("systemd.log_level=debug".into());
+        config.qemu_args.extend(["-S".to_owned()]);
+        let paths = QemuPaths { share: Some("/repo".into()), ..paths() };
+        let args = qemu_args(&config, &paths).unwrap();
+        assert_eq!(values(&args, "-fsdev"), ["local,id=share,path=/repo,security_model=none"]);
+        assert!(values(&args, "-append")[0].ends_with(" systemd.log_level=debug"));
+        assert_eq!(args.last().unwrap(), "-S");
+    }
+}

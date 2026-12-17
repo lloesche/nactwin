@@ -1,15 +1,16 @@
 [package]
 name = "nac-image"
 version = "0.1.0"
-description = "Disk-image building blocks for emulating the Continental NAC head unit"
+description = "The emulated Continental NAC head unit's filesystems: writable partitions and the emulation overlay"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
-[dependencies]
-tar.workspace = true
-thiserror.workspace = true
+[features]
+default = ["tar"]
+# Layout::write_tar
+tar = ["dep:tar"]
 
-[[bin]]
-name = "nac-mkparts"
-path = "src/bin/nac-mkparts.rs"
+[dependencies]
+tar = { workspace = true, optional = true }
+thiserror.workspace = true

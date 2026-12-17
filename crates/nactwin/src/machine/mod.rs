@@ -1,11 +1,12 @@
 //! What the app needs from the emulator: start a machine for a boot image, know where to reach
 //! it, watch it, stop it.
 //!
-//! [`Launcher`] and [`Machine`] are the seam to the `nac-emu` crate, whose backends run QEMU
-//! natively (`qemu-system-arm`) or inside WSL. Until it is wired in, [`ExternalLauncher`]
-//! attaches to an emulator started separately (e.g. with `make run`).
+//! [`Launcher`] and [`Machine`] are the seam to the `nac-emu` crate: [`QemuLauncher`] runs
+//! QEMU natively (`qemu-system-arm`) or inside WSL, [`ExternalLauncher`] attaches to an
+//! emulator started separately (e.g. with `make run`).
 
 mod external;
+mod qemu;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -15,6 +16,7 @@ use thiserror::Error;
 use crate::firmware::BootImage;
 
 pub use external::ExternalLauncher;
+pub use qemu::{QemuLauncher, RUNTIME_ENV, Runtime};
 
 /// Where a running machine can be reached.
 #[derive(Clone, Debug, PartialEq, Eq)]

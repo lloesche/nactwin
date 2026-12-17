@@ -2,7 +2,8 @@
 //!
 //! On the head unit the read-only root filesystem is accompanied by two writable UBI volumes on
 //! the raw NAND. Both are factory-initialised and grow state over the unit's life; for emulation
-//! they are generated here from what the firmware expects to find.
+//! their initial contents are generated here from what the firmware expects to find, and the
+//! emulator's NAND carries them under the same volume ids.
 //!
 //! Sources: `usr/bin/early-init.sh`, `usr/bin/early-init-sub1.sh`, `pers_admin_svc` and
 //! `usr/lib/tmpfiles.d/*` of firmware 21.08.90.52.
@@ -12,10 +13,10 @@ use crate::layout::{Attr, Layout};
 /// A writable partition of the head unit.
 #[derive(Debug, Clone, Copy)]
 pub struct Partition {
-    /// Short name, used for file names and filesystem labels.
+    /// Short name, used as the UBI volume name.
     pub name: &'static str,
-    /// The UBI volume holding it on the real unit.
-    pub unit_device: &'static str,
+    /// The UBI volume id: the firmware mounts `/dev/ubi0_<id>`.
+    pub volume_id: u32,
     /// Where the firmware mounts it.
     pub mount_point: &'static str,
     initial: fn() -> Layout,
@@ -29,7 +30,7 @@ impl Partition {
     /// key is sealed by the i.MX CAAM; emulation uses `public/efs` as a plain directory.
     pub const PERSIST: Partition = Partition {
         name: "persist",
-        unit_device: "/dev/ubi0_17",
+        volume_id: 17,
         mount_point: "/Data/mnt-wt",
         initial: || {
             Layout::new()
@@ -48,7 +49,7 @@ impl Partition {
     /// is recreated at every boot.
     pub const RW_DATA: Partition = Partition {
         name: "rwdata",
-        unit_device: "/dev/ubi0_60",
+        volume_id: 60,
         mount_point: "/mnt/oip_rw_data",
         initial: || {
             let var = Layout::new()
@@ -99,8 +100,10 @@ mod tests {
     }
 
     #[test]
-    fn names_are_unique() {
+    fn names_and_volume_ids_are_unique() {
         let names: HashSet<_> = Partition::ALL.iter().map(|p| p.name).collect();
+        let ids: HashSet<_> = Partition::ALL.iter().map(|p| p.volume_id).collect();
         assert_eq!(names.len(), Partition::ALL.len());
+        assert_eq!(ids.len(), Partition::ALL.len());
     }
 }

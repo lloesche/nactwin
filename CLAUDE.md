@@ -10,26 +10,28 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
 ## Repository map
 - `docs/` — findings and design: firmware updates, hardware, connectivity, emulator, winston
   output ABI, dashboard.
-- `crates/` — host-side Rust: `nac-firmware` (update packages, payload decryption) and `nac-image`
-  (the unit's writable partitions as tar archives).
+- `crates/` — host-side Rust: `nac-firmware` (update packages, payload decryption), `nac-image`
+  (the emulated unit's filesystems: writable partitions and the emulation overlay — the single
+  place for every change to firmware files), `nac-emu` (QEMU machine, initramfs, QMP; CLI
+  `nac-boot`) and `nactwin` (the dashboard app).
 - `guest/` — Rust that runs inside the head unit: `no_std` shared libraries for ARMv7 soft-float
   EABI, linked with rust-lld against the firmware's own EGLIBC 2.11 (`guest/.cargo/config.toml`,
   `guest/link/eglibc-2.11.ld` explains a loader quirk). Firmware libraries to link against are
-  extracted into the git-ignored `data/guest-sysroot/`.
-- `emu/` — emulator scripts: kernel config fragment, image build, the emulation overlay
-  (`overlay.sh`: the single place for every change to firmware files), QEMU runner, guest shell
-  (`nacsh.py`), screenshots.
+  extracted into the git-ignored `data/guest-sysroot/`. Exception: `nac-init`, the emulator's
+  initramfs init, a static std binary for `armv7-unknown-linux-musleabi`.
+- `emu/` — kernel config fragment and patch, guest shell (`nacsh.py`), screenshots.
 - `atb-emulator/` — telematics-box protocol and prototype.
 
 ## Build and checks
 - `make` builds host and guest code (release), `make test` runs all tests, `make check` is
   formatting + lints (`clippy -D warnings`, both workspaces) + tests — the gate before a merge.
-  `make images` / `make run` build and boot the emulator. Machine settings go in an untracked
+  `make run` boots the emulator, `make runtime` assembles the app's emulator runtime. Machine
+  settings (kernel, rootfs, NAND, QEMU) go in an untracked
   `local.mk` that the Makefile includes.
 - Release builds only. Checks scale with the change: small edits get their touched tests plus
   fmt/clippy; the full suite for substantial work.
-- Emulator dev loop: the repository is shared live into the guest at `/mnt/host`; build guest
-  code on the host, restart the service in the guest (`emu/nacsh.py -- '…'`), check with
+- Emulator dev loop: the repository is shared live into the guest at `/mnt/host` (QEMU with 9p);
+  build guest code on the host, restart the service in the guest (`emu/nacsh.py -- '…'`), check with
   `emu/screenshot.py` and the firmware's DLT logs (`dlt-receive -a localhost` in the guest).
 
 ## Code quality

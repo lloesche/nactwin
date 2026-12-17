@@ -13,8 +13,11 @@ Files are firmware update packages, map update packages, keys and unit licenses;
 dropped onto the executable or into the window.
 
 options:
-  --vnc <addr>         the emulator's display (default 127.0.0.1:5900); without files the
-                       dashboard attaches to it right away
+  --vnc <addr>         attach to an emulator already running with its display at <addr>
+                       instead of starting one; without files right away
+  --runtime <dir>      the emulator's runtime: QEMU, guest kernel, nac-init, guest files
+                       (default: $NACTWIN_RUNTIME, else runtime next to the program)
+  --wsl <distro>       run QEMU in this WSL distribution (Windows)
   --data-dir <dir>     where prepared firmware is kept (default: nactwin-data next to the program)
   --screenshot <png>   save a picture of the window and quit
   --after <seconds>    wait this long before the screenshot (default 3)
@@ -30,6 +33,8 @@ pub struct Options {
     /// Set when given explicitly.
     pub vnc: Option<SocketAddr>,
     pub data_dir: Option<PathBuf>,
+    pub runtime: Option<PathBuf>,
+    pub wsl: Option<String>,
     pub screenshot: Option<Screenshot>,
     pub size: Option<[f32; 2]>,
 }
@@ -47,8 +52,15 @@ pub enum Command {
 }
 
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
-    let mut options =
-        Options { files: Vec::new(), vnc: None, data_dir: None, screenshot: None, size: None };
+    let mut options = Options {
+        files: Vec::new(),
+        vnc: None,
+        data_dir: None,
+        runtime: None,
+        wsl: None,
+        screenshot: None,
+        size: None,
+    };
     let mut after_secs = 3.0;
     let mut screenshot = None;
     let mut args = args.into_iter();
@@ -67,6 +79,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
                     Some(addr.parse().map_err(|_| format!("--vnc: not an address: {addr}"))?);
             }
             "--data-dir" => options.data_dir = Some(value()?.into()),
+            "--runtime" => options.runtime = Some(value()?.into()),
+            "--wsl" => options.wsl = Some(value()?.to_string_lossy().into_owned()),
             "--screenshot" => screenshot = Some(PathBuf::from(value()?)),
             "--after" => {
                 let secs = value()?;
@@ -116,6 +130,10 @@ mod tests {
             "1.5",
             "--size",
             "1280x720",
+            "--runtime",
+            "rt",
+            "--wsl",
+            "Fedora",
         ])
         .unwrap() else {
             panic!()
@@ -124,6 +142,7 @@ mod tests {
         assert_eq!(o.vnc, Some("127.0.0.1:5940".parse().unwrap()));
         assert_eq!(o.screenshot, Some(Screenshot { path: "out.png".into(), after_secs: 1.5 }));
         assert_eq!(o.size, Some([1280.0, 720.0]));
+        assert_eq!((o.runtime, o.wsl), (Some("rt".into()), Some("Fedora".into())));
     }
 
     #[test]

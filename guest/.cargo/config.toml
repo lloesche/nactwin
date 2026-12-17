@@ -5,8 +5,7 @@
 # only reference symbols that EGLIBC 2.11 provides.
 [build]
 target = "armv7-unknown-linux-gnueabi"
-# The repository's target/, which the emulator sees at /mnt/host/target (emu/overlay.sh links the
-# plugin from there).
+# The repository's target/, next to the host builds; the emulator sees it at /mnt/host/target.
 target-dir = "../target"
 
 [target.armv7-unknown-linux-gnueabi]
@@ -20,3 +19,9 @@ rustflags = [
   "-C", "force-unwind-tables=no",
   "-C", "link-arg=-Tlink/eglibc-2.11.ld",
 ]
+
+# The emulator's initramfs init (crates/nac-init) is a static std binary instead, built with
+# `--target armv7-unknown-linux-musleabi`: Rust's self-contained musl, linked by rust-lld.
+[target.armv7-unknown-linux-musleabi]
+linker = "rust-lld"
+rustflags = ["-C", "linker-flavor=ld.lld", "-C", "link-self-contained=yes"]
