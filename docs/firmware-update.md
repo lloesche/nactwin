@@ -28,6 +28,45 @@ Payload contents once decrypted:
   DSP/DAB/GPS firmware, and the vehicle microcontroller's firmware (`Vuc.s` in `4010214`).
 - `*-app-data*.tar.gz` are plain gzip tarballs: UI themes, radio and speech data.
 
+### Encoding details
+
+What a reader of the media has to cope with (implemented in `crates/nac-firmware`):
+
+- The update tarball holds `UpdateInfo.xml` and the `SWL/<media ID>/` tree, with members in no
+  particular order: `UpdateInfo.xml` comes last, and split parts appear as e.g. `rootfs.fsn01`,
+  `rootfs.fsn03`, `rootfs.fsn02`, `rootfs.fsn`. Parts are numbered with two digits after the
+  first part's name.
+- Not every payload of encrypted media is encrypted: `FirmwareList.ini`, `Packages.gz` and
+  `installList.inst` are plain; the `.ipk` packages and all images are enveloped. Enveloped files
+  start with a MIME header (`Content-Type: application/x-pkcs7-mime; smime-type=enveloped-data`)
+  followed by base64 in 64-character lines.
+- The EnvelopedData has a single key-transport recipient (RSA PKCS #1 v1.5, identified by issuer
+  and serial number of the `enc-key` certificate) and AES-256-CBC content with PKCS #7 padding.
+  The large outer elements use fixed 4-byte length fields (`0x84 …`): valid BER but not DER, so
+  strict DER decoders reject the files. The content is one primitive `[0]` octet string.
+- `MediaVersion.ini` is CRLF text; its signed part is the bare INI text, without MIME part
+  headers. `HashList.ini` has one section per file, `[$(MEDIA_ROOT)/SWL/<media ID>/<path>]` with
+  `Hash = <SHA-256>`; a split payload has a single entry, under its first part's name. The map
+  media's list also has an entry for the directory `Data/data-pkg/NAV/MAP/`.
+
+### Decryption keys
+
+Each firmware version encrypts to its own `enc-key`. Off the unit, the keys of most published
+versions are collected in
+[psa-nac-firmware-reverse-engineering](https://github.com/ludwig-v/psa-nac-firmware-reverse-engineering)
+as `Firmware_Keys/<directory>/<version>.key` (PEM, PKCS #1). The directory is the ECU type from
+`UpdateInfo.xml` without a `NAC_EUR_` prefix (`NAC_EUR_WAVE2` → `WAVE2`; `NAC_CN_WAVE2` stays),
+and the version gets a dash before the build number and loses the `_NAC` infix
+(`21.08.90.52_NAC-r0` → `21.08.90-52-r0`).
+
+`nac-unpack` (`crates/nac-firmware`) lists a package's contents and extracts the verified root
+filesystem image, downloading the key if asked to:
+
+```sh
+nac-unpack info <update.tar>
+nac-unpack rootfs <update.tar> --fetch-key --out rootfs.ubifs   # or --key <key.pem>
+```
+
 ## Trust chain
 
 ```

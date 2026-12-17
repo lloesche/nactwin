@@ -1,0 +1,34 @@
+[package]
+name = "nac-firmware"
+version = "0.1.0"
+description = "Reads the Continental NAC's update packages and decrypts their payloads"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["fetch"]
+# download the per-version decryption keys published upstream (HTTPS through rustls, whose
+# default crypto backend aws-lc is C: build without this feature for a pure-Rust crate)
+fetch = ["dep:ureq"]
+
+[dependencies]
+aes = "0.8"
+base64 = "0.22"
+cbc = "0.1"
+cms = "0.2"
+der = { version = "0.7", features = ["oid"] }
+roxmltree = "0.21"
+rsa = "0.9"
+sha2 = "0.10"
+tar.workspace = true
+thiserror.workspace = true
+ureq = { version = "3", optional = true, default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+cbc = { version = "0.1", features = ["alloc"] }
+rand = "0.8"
+
+[[bin]]
+name = "nac-unpack"
+path = "src/bin/nac-unpack.rs"

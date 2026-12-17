@@ -27,7 +27,7 @@ edit-and-test loop for custom changes.
 
 | Path | Contents |
 |---|---|
-| `crates/` | Host-side Rust, e.g. `nac-image`: the unit's writable partitions as reproducible tar archives |
+| `crates/` | Host-side Rust: `nac-firmware` reads update packages and decrypts their payloads (CLI `nac-unpack`); `nac-image` writes the unit's writable partitions as reproducible tar archives |
 | `guest/` | Rust that runs inside the head unit: `no_std` libraries for its ARMv7 soft-float userland |
 | `emu/` | Emulator: kernel configuration, image build, emulation overlay, QEMU runner, guest tools |
 | `atb-emulator/` | Telematics-box emulator prototype |

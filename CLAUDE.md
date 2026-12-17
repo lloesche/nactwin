@@ -10,7 +10,8 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
 ## Repository map
 - `docs/` — findings and design: firmware updates, hardware, connectivity, emulator, winston
   output ABI, dashboard.
-- `crates/` — host-side Rust (e.g. `nac-image`: the unit's writable partitions as tar archives).
+- `crates/` — host-side Rust: `nac-firmware` (update packages, payload decryption) and `nac-image`
+  (the unit's writable partitions as tar archives).
 - `guest/` — Rust that runs inside the head unit: `no_std` shared libraries for ARMv7 soft-float
   EABI, linked with rust-lld against the firmware's own EGLIBC 2.11 (`guest/.cargo/config.toml`,
   `guest/link/eglibc-2.11.ld` explains a loader quirk). Firmware libraries to link against are
