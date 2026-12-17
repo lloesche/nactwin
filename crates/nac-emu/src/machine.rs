@@ -292,9 +292,11 @@ pub(crate) fn qemu_args(
         &format!("if=none,id=nand,format=raw,file={}", opt(&paths.nand)),
         "-device",
         &format!("virtio-blk-pci,drive=nand,serial={NAND_DISK_SERIAL}"),
-        // network and entropy
+        // network and entropy; the network is isolated (`restrict`): QEMU's user network would
+        // otherwise take the guest's connections to its gateway to the host's own loopback,
+        // where the machine's control ports listen
         "-netdev",
-        "user,id=net",
+        "user,id=net,restrict=on",
         "-device",
         "virtio-net-pci,netdev=net",
         "-device",
@@ -363,6 +365,7 @@ mod tests {
         assert_eq!(values(&args, "-smp"), ["4"]);
         assert_eq!(values(&args, "-accel"), ["tcg,thread=multi"]);
         assert_eq!(values(&args, "-pidfile"), ["/run/qemu.pid"]);
+        assert_eq!(values(&args, "-netdev"), ["user,id=net,restrict=on"]);
     }
 
     #[test]
