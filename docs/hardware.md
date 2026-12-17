@@ -72,8 +72,9 @@ requests display modes (for example full-screen navigation) as vehicle signals, 
 | NAND, UBI volumes | root filesystem and fast-boot system (read-only UBIFS) | `/` |
 | NAND, `ubi0_17` | persistence: GENIVI stores, EFS (eCryptfs, key sealed by the CAAM: certificates, device key) | `/Data/mnt-wt` |
 | NAND, `ubi0_60` | system state, bind-mounted over `/var` and `/opt` | `/mnt/oip_rw_data` |
-| eMMC, partition 2 | maps and speech data, read-only | `/mnt/mmc_ovip` |
-| eMMC, partition 3 | navigation user data, read-write | `datastore_rw` |
+| eMMC (`mmcblk1`), partition 1 | raw storage of the image I/O service | — |
+| eMMC, partition 2 | the datastore: HMI resources (applications, translations, display universes), radio logos, speech and map data; ext4, read-only | `/mnt/mmc_ovip` (`/media/datastore`) |
+| eMMC, partition 3 | the read-write datastore: navigation user data, contacts, crash reports; ext4 | `/mnt/mmc_ovip_rw` (`/media/datastore_rw`) |
 
 The NAND holds the root filesystem and all persistent state. On ageing units, write-heavy
 additions (logs, caches) belong on tmpfs or the eMMC's read-write partition instead.

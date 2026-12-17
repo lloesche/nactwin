@@ -6,31 +6,9 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::path::Path;
 
 use nac_image::flash::{EC_HEADER_SIZE, Eraseblock, Geometry};
-
-/// A virtio disk, identified by the serial the host gave it (`/sys/block/vd*/serial`).
-pub fn find_disk(serial: &str, timeout: Duration) -> io::Result<PathBuf> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        for entry in fs::read_dir("/sys/block")? {
-            let entry = entry?;
-            let found = fs::read_to_string(entry.path().join("serial")).unwrap_or_default();
-            if found.trim() == serial {
-                return Ok(Path::new("/dev").join(entry.file_name()));
-            }
-        }
-        if Instant::now() > deadline {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("no disk with serial {serial:?}"),
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-}
 
 /// What the NAND disk holds, judged by its first eraseblock that isn't erased (UBI writes its
 /// header to every eraseblock it uses): erased flash or UBI for `geometry`. Anything else is an

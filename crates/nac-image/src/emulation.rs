@@ -9,15 +9,16 @@
 //! that no longer looks as expected is reported instead of being edited blindly.
 //!
 //! What the emulator does outside the filesystem (mounting `/run` and `/tmp` before the
-//! firmware's `early-init`, providing the NAND volumes, installing the host's payload such as
-//! the display output plugin) is `nac-init`'s job.
+//! firmware's `early-init`, providing the NAND volumes and the eMMC's datastore, installing the
+//! host's payload such as the display output plugin) is `nac-init`'s job.
 
 mod lifecycle;
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::boot::SHARE_TAG;
+use crate::boot::{EMMC_DISK_SERIAL, SHARE_TAG};
+use crate::emmc;
 use crate::layout::{Attr, Layout};
 
 /// systemd's directory for local units and enablement links.
@@ -48,6 +49,26 @@ const CONSOLE_ALIAS: &str = "\
 # nac-emu: the emulated board's system console is the unit's debug UART
 SUBSYSTEM==\"tty\", KERNEL==\"ttyAMA0\", SYMLINK+=\"ttymxc0\"
 ";
+
+/// The emulated eMMC is a virtio disk. `nac-init` names it and its partitions as the unit's
+/// kernel does (`mmcblk1`, `mmcblk1p<n>`) before the firmware starts, as `early-init-emmc.sh`
+/// mounts them before udev runs. udev then keeps those names, adds the ones the firmware's own
+/// rule gives an eMMC (`30-imageio-emmc.rules`: `emmc`, `emmcp<n>`) and has systemd track the
+/// devices: the eMMC patrol service waits for `dev-emmc.device`.
+const EMMC_UDEV_RULE: &str = "etc/udev/rules.d/60-nac-emu-emmc.rules";
+
+fn emmc_names() -> String {
+    let (serial, device) = (EMMC_DISK_SERIAL, emmc::DEVICE);
+    format!(
+        "\
+# nac-emu: the emulated eMMC, named as the unit's
+SUBSYSTEM==\"block\", ENV{{DEVTYPE}}==\"disk\", ATTRS{{serial}}==\"{serial}\", \
+SYMLINK+=\"{device} emmc\", TAG+=\"systemd\"
+SUBSYSTEM==\"block\", ENV{{DEVTYPE}}==\"partition\", ATTRS{{serial}}==\"{serial}\", \
+SYMLINK+=\"{device}p%n emmcp%n\", TAG+=\"systemd\"
+"
+    )
+}
 
 /// The firmware's template for serial consoles; its `ttymxc0` instance is the debug console.
 const SERIAL_GETTY: &str = "lib/systemd/system/serial-getty@.service";
@@ -158,6 +179,7 @@ pub fn overlay(rootfs: &Path) -> Result<Layout, EmulationError> {
         // database, which the unit itself switches to for development access.
         .symlink("etc/passwd", "/etc/passwd-user-access-rights-inactive")
         .file(CONSOLE_UDEV_RULE, CONSOLE_ALIAS, file.clone())
+        .file(EMMC_UDEV_RULE, emmc_names(), file.clone())
         .file(
             format!("{UNITS}/{CONSOLE_GETTY}.d/nac-emu.conf"),
             CONSOLE_GETTY_DROP_IN,
@@ -341,6 +363,20 @@ mod tests {
         );
         let autologin = layout.iter().find(|(p, ..)| *p == Path::new("usr/lib/nac-emu/autologin"));
         assert_eq!(autologin.unwrap().2.mode, 0o755);
+    }
+
+    #[test]
+    fn the_emmc_gets_the_units_names_and_systemd_devices() {
+        let Some(Node::File(rule)) = node(&overlay(), EMMC_UDEV_RULE) else { panic!() };
+        let rule = String::from_utf8(rule).unwrap();
+        let lines: Vec<_> = rule.lines().filter(|line| !line.starts_with('#')).collect();
+        assert_eq!(lines.len(), 2, "{rule}");
+        for line in &lines {
+            assert!(line.contains(r#"ATTRS{serial}=="nac-emmc""#), "{line}");
+            assert!(line.ends_with(r#"TAG+="systemd""#), "{line}");
+        }
+        assert!(lines[0].contains(r#"SYMLINK+="mmcblk1 emmc""#));
+        assert!(lines[1].contains(r#"SYMLINK+="mmcblk1p%n emmcp%n""#));
     }
 
     #[test]

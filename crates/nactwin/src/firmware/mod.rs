@@ -122,6 +122,8 @@ pub struct Progress {
 pub struct BootImage {
     /// The firmware's root filesystem image.
     pub rootfs: PathBuf,
+    /// The firmware's datastore seed: what the update installs onto the unit's eMMC.
+    pub datastore: PathBuf,
     /// The map data, if a map update was given.
     pub maps: Option<PathBuf>,
     /// The firmware version, for display.

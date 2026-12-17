@@ -10,7 +10,10 @@ use std::io;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
-use nac_firmware::{KeySource, PackageKind, Sha256Digest, UpdatePackage, extract_rootfs};
+use nac_firmware::{
+    DecryptionKey, KeySource, PackageKind, Sha256Digest, UpdatePackage, extract_datastore,
+    extract_rootfs,
+};
 use sha2::{Digest, Sha256};
 
 #[test]
@@ -29,28 +32,60 @@ fn real_packages() {
     for path in packages {
         let package = UpdatePackage::open(&path).unwrap();
         match package.kind() {
-            PackageKind::Firmware => check_rootfs(&package),
+            PackageKind::Firmware => {
+                let key = key(&package);
+                check_rootfs(&package, &key);
+                check_datastore(&package, &key);
+            }
             PackageKind::Map => check_maps(&package),
             PackageKind::Other => {}
         }
     }
 }
 
-/// The rootfs decrypts, and its SHA-256 — computed here independently — is the listed one.
-fn check_rootfs(package: &UpdatePackage) {
-    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    let cache_dir =
-        std::env::var_os("NACTWIN_KEY_DIR").map_or_else(|| tmp.join("keys"), PathBuf::from);
-    let key = KeySource::Upstream { cache_dir }.load(package.info()).unwrap();
+fn tmp() -> &'static Path {
+    Path::new(env!("CARGO_TARGET_TMPDIR"))
+}
 
-    let out = tmp.join("rootfs.ubifs");
-    let len = extract_rootfs(package, &key, &out, |_| ControlFlow::Continue(())).unwrap();
+/// The package's decryption key.
+fn key(package: &UpdatePackage) -> DecryptionKey {
+    let cache_dir =
+        std::env::var_os("NACTWIN_KEY_DIR").map_or_else(|| tmp().join("keys"), PathBuf::from);
+    KeySource::Upstream { cache_dir }.load(package.info()).unwrap()
+}
+
+/// The rootfs decrypts, and its SHA-256 — computed here independently — is the listed one.
+fn check_rootfs(package: &UpdatePackage, key: &DecryptionKey) {
+    let out = tmp().join("rootfs.ubifs");
+    let len = extract_rootfs(package, key, &out, |_| ControlFlow::Continue(())).unwrap();
     let mut hasher = Sha256::new();
     let copied = io::copy(&mut File::open(&out).unwrap(), &mut hasher).unwrap();
     std::fs::remove_file(&out).unwrap();
 
     assert_eq!(copied, len);
     assert_eq!(Sha256Digest::from(hasher), package.rootfs().unwrap().digest());
+}
+
+/// The datastore seed lists as many entries as it was made of, among them the HMI's default
+/// language, a link to the English translation.
+fn check_datastore(package: &UpdatePackage, key: &DecryptionKey) {
+    const DEFAULT_LANGUAGE: &[u8] = b"mnt/mmc_ovip/media/datastore/ui/HMILanguages/default.qm";
+    let out = tmp().join("datastore.tar");
+    let count = extract_datastore(package, key, &out, |_| ControlFlow::Continue(())).unwrap();
+    let mut archive = tar::Archive::new(File::open(&out).unwrap());
+    let (mut listed, mut default_language) = (0, None);
+    for entry in archive.entries().unwrap() {
+        let entry = entry.unwrap();
+        listed += 1;
+        if entry.path_bytes().as_ref() == DEFAULT_LANGUAGE {
+            default_language = entry.link_name_bytes().map(|target| target.into_owned());
+        }
+    }
+    std::fs::remove_file(&out).unwrap();
+
+    assert_eq!(listed, count);
+    let target = default_language.expect("the datastore has the default language");
+    assert!(target.ends_with(b"/en-EN.qm"), "{}", String::from_utf8_lossy(&target));
 }
 
 /// Every map database is listed in the hash list.

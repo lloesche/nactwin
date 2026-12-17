@@ -18,6 +18,8 @@ base64 = "0.22"
 cbc = "0.1"
 cms = "0.2"
 der = { version = "0.7", features = ["oid"] }
+flate2 = "1"
+nac-image = { path = "../nac-image" }
 roxmltree = "0.21"
 rsa = "0.9"
 sha2 = "0.10"

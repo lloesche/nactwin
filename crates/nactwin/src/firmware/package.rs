@@ -1,12 +1,13 @@
 //! [`Firmware`] on top of the `nac-firmware` crate: real update packages, real keys, the root
-//! filesystem decrypted into the firmware's cache directory.
+//! filesystem and the datastore seed decrypted into the firmware's cache directory.
 
 use std::fs::File;
 use std::io::{self, BufReader, Read};
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use nac_firmware::datastore::seed_file_name;
 use nac_firmware::{DecryptionKey, KeySource, PackageKind, UpdatePackage, smime};
 
 use super::{BootImage, FileKind, Firmware, FirmwareError, MediaFile, MediaSet, Progress};
@@ -71,18 +72,17 @@ impl Firmware for PackageFirmware {
         cancel: &AtomicBool,
     ) -> Result<BootImage, FirmwareError> {
         let firmware = media.firmware.as_ref().ok_or(FirmwareError::NoFirmware)?;
-        let rootfs = cache_dir.join(ROOTFS);
         let image = BootImage {
-            rootfs: rootfs.clone(),
+            rootfs: cache_dir.join(ROOTFS),
+            datastore: cache_dir.join(seed_file_name()),
             maps: media.maps.as_ref().map(|maps| maps.path.clone()),
             version: firmware.version.clone(),
         };
-        if rootfs.is_file() {
-            // Written atomically: if it is there, it is complete and verified.
-            progress(Progress {
-                stage: "Using the prepared root filesystem".into(),
-                fraction: 1.0,
-            });
+        // Both are written atomically: what is there is complete and verified.
+        let (rootfs_missing, datastore_missing) =
+            (!image.rootfs.is_file(), !image.datastore.is_file());
+        if !rootfs_missing && !datastore_missing {
+            progress(Progress { stage: "Using the prepared firmware".into(), fraction: 1.0 });
             return Ok(image);
         }
 
@@ -104,26 +104,55 @@ impl Firmware for PackageFirmware {
 
         std::fs::create_dir_all(cache_dir)
             .map_err(|source| FirmwareError::Io { path: cache_dir.to_owned(), source })?;
-        // Reports at most every 0.2 % so the UI isn't flooded.
-        let mut reported = -1.0_f32;
-        nac_firmware::extract_rootfs(&package, &key, &rootfs, |p| {
-            let fraction = 0.05 + 0.95 * p.done as f32 / p.total.max(1) as f32;
-            if fraction - reported >= 0.002 {
-                reported = fraction;
-                progress(stage("Decrypting the root filesystem", fraction));
+        let extracting = |what: &'static str| {
+            move |error| match error {
+                nac_firmware::Error::Cancelled => FirmwareError::Cancelled,
+                error => package_error(what, &firmware.path)(error),
             }
-            if cancel.load(Ordering::SeqCst) {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        })
-        .map_err(|error| match error {
-            nac_firmware::Error::Cancelled => FirmwareError::Cancelled,
-            error => package_error("extracting the root filesystem from", &firmware.path)(error),
-        })?;
+        };
+        // The root filesystem is about 70 % of what there is to decrypt.
+        let split = match (rootfs_missing, datastore_missing) {
+            (true, true) => 0.05 + 0.95 * 0.7,
+            (true, false) => 1.0,
+            (false, _) => 0.05,
+        };
+        if rootfs_missing {
+            let report = reporter(progress, cancel, "Decrypting the root filesystem", 0.05..split);
+            nac_firmware::extract_rootfs(&package, &key, &image.rootfs, report)
+                .map_err(extracting("extracting the root filesystem from"))?;
+        }
+        if datastore_missing {
+            let report = reporter(progress, cancel, "Decrypting the datastore", split..1.0);
+            nac_firmware::extract_datastore(&package, &key, &image.datastore, report)
+                .map_err(extracting("extracting the datastore from"))?;
+        }
         progress(stage("Ready", 1.0));
         Ok(image)
+    }
+}
+
+/// An extraction's progress callback: reports `stage` with the extraction's progress mapped
+/// onto `span` of the whole, at most every 0.2 % so the UI isn't flooded, and stops the
+/// extraction once `cancel` is set.
+fn reporter<'a>(
+    progress: &'a mut dyn FnMut(Progress),
+    cancel: &'a AtomicBool,
+    stage: &'static str,
+    span: Range<f32>,
+) -> impl FnMut(nac_firmware::Progress) -> ControlFlow<()> + 'a {
+    let mut reported = f32::NEG_INFINITY;
+    move |p| {
+        let done = p.done as f32 / p.total.max(1) as f32;
+        let fraction = span.start + (span.end - span.start) * done;
+        if fraction - reported >= 0.002 {
+            reported = fraction;
+            progress(Progress { stage: stage.into(), fraction });
+        }
+        if cancel.load(Ordering::SeqCst) {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
     }
 }
 
@@ -215,23 +244,43 @@ mod tests {
         assert!(std::error::Error::source(&error).is_some());
     }
 
-    #[test]
-    fn a_prepared_root_filesystem_is_reused() {
-        let dir = TempDir::new("reuse");
-        fs::write(dir.0.join(ROOTFS), "image").unwrap();
+    /// Firmware for an update package that isn't there: only what is prepared can be used.
+    fn absent_firmware(dir: &Path) -> MediaSet {
         let mut media = MediaSet::default();
         media.add(MediaFile {
-            path: dir.0.join("absent.tar"),
+            path: dir.join("absent.tar"),
             kind: FileKind::Firmware,
             media_id: None,
             version: Some("21.08".into()),
         });
+        media
+    }
+
+    #[test]
+    fn a_prepared_firmware_is_reused() {
+        let dir = TempDir::new("reuse");
+        fs::write(dir.0.join(ROOTFS), "image").unwrap();
+        fs::write(dir.0.join(seed_file_name()), "seed").unwrap();
         let fw = PackageFirmware::new(dir.0.join("keys"));
         let mut last = None;
+        let media = absent_firmware(&dir.0);
         let image =
             fw.prepare(&media, &dir.0, &mut |p| last = Some(p), &AtomicBool::new(false)).unwrap();
         assert_eq!(image.rootfs, dir.0.join(ROOTFS));
+        assert_eq!(image.datastore, dir.0.join(seed_file_name()));
         assert_eq!(image.version.as_deref(), Some("21.08"));
         assert_eq!(last.unwrap().fraction, 1.0);
+    }
+
+    #[test]
+    fn a_missing_or_outdated_datastore_is_prepared_from_the_package() {
+        let dir = TempDir::new("no-datastore");
+        fs::write(dir.0.join(ROOTFS), "image").unwrap();
+        // A seed of another definition doesn't count.
+        fs::write(dir.0.join("datastore-00000000.tar"), "old seed").unwrap();
+        let fw = PackageFirmware::new(dir.0.join("keys"));
+        let media = absent_firmware(&dir.0);
+        let error = fw.prepare(&media, &dir.0, &mut |_| {}, &AtomicBool::new(false)).unwrap_err();
+        assert!(matches!(error, FirmwareError::Package { action: "reading", .. }), "{error:?}");
     }
 }

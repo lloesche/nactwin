@@ -1629,6 +1629,8 @@ dependencies = [
  "cbc",
  "cms",
  "der",
+ "flate2",
+ "nac-image",
  "rand",
  "roxmltree",
  "rsa",

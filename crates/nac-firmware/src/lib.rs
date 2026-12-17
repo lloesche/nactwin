@@ -10,6 +10,7 @@
 //! - [`smime`]: the S/MIME containers — signed metadata and encrypted payloads.
 //! - [`key`]: the per-version RSA decryption keys and where to get them.
 //! - [`extract`]: decrypting, re-joining and verifying payloads.
+//! - [`datastore`]: the payloads installed onto the eMMC, as one seed archive for the emulator.
 //!
 //! ```no_run
 //! use std::ops::ControlFlow;
@@ -26,6 +27,7 @@
 //! ```
 
 mod atomic;
+pub mod datastore;
 pub mod error;
 pub mod extract;
 mod ini;
@@ -34,6 +36,7 @@ pub mod media;
 pub mod package;
 pub mod smime;
 
+pub use datastore::extract_datastore;
 pub use error::{Error, Result};
 pub use extract::{Payload, Progress, extract_rootfs};
 pub use key::{DecryptionKey, KeySource, UpstreamKey};

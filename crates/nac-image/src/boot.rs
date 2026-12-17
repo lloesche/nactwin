@@ -2,14 +2,23 @@
 //! init (`nac-init`).
 //!
 //! The host boots the kernel with an initramfs holding `nac-init` as `/init` and the payload
-//! below [`PAYLOAD_DIR`], and attaches two virtio disks told apart by their serials. A new NAND
-//! disk is erased flash: every byte is [`ERASED`](crate::flash::ERASED).
+//! below [`PAYLOAD_DIR`], and attaches virtio disks told apart by their serials: the root
+//! filesystem image and the NAND always, the eMMC and its datastore seed together where the
+//! machine has an eMMC. A new NAND disk is erased flash: every byte is
+//! [`ERASED`](crate::flash::ERASED); a new eMMC disk is blank: every byte is zero.
 
 /// Serial of the read-only disk holding the firmware's root filesystem image (`rootfs.fsn`).
 pub const ROOTFS_DISK_SERIAL: &str = "nac-rootfs";
 
 /// Serial of the disk that is the emulated NAND.
 pub const NAND_DISK_SERIAL: &str = "nac-nand";
+
+/// Serial of the disk that is the emulated eMMC (see [`crate::emmc`]).
+pub const EMMC_DISK_SERIAL: &str = "nac-emmc";
+
+/// Serial of the read-only disk holding the datastore seed: a tar archive of the files the
+/// update installs onto the eMMC, by their path on the unit (see [`crate::datastore`]).
+pub const DATASTORE_DISK_SERIAL: &str = "nac-datastore";
 
 /// The initramfs folder whose tree is installed into the guest's root filesystem at every
 /// boot (`payload/usr/lib/x.so` → `/usr/lib/x.so`).

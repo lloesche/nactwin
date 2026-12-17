@@ -1,14 +1,15 @@
-//! A cheap identity of the root filesystem image, recorded next to its copy on the NAND so the
-//! copy is redone only when the image changes.
+//! A cheap identity of a disk image the guest copies from (the root filesystem image, the
+//! datastore seed), recorded next to the copy so the copy is redone only when the image changes.
 
 use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom};
 
 /// An image's size and a hash of its first and last MiB.
 ///
-/// The head holds the UBIFS superblock (with the filesystem's UUID) and master nodes, which
-/// differ between any two images; hashing all of it would cost seconds of emulated CPU at every
-/// boot. Displayed as the line that is recorded, e.g. `size=… fnv1a64=…`.
+/// For the root filesystem image the head holds the UBIFS superblock (with the filesystem's
+/// UUID) and master nodes, which differ between any two images; the datastore seed's head holds
+/// the first payloads' entries, with their dates. Hashing all of an image would cost seconds of
+/// emulated CPU at every boot. Displayed as the line that is recorded, e.g. `size=… fnv1a64=…`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stamp {
     pub size: u64,
@@ -46,7 +47,7 @@ impl fmt::Display for Stamp {
 }
 
 /// 64-bit FNV-1a: an identity check, not a security measure.
-struct Fnv1a(u64);
+pub(crate) struct Fnv1a(pub(crate) u64);
 
 impl Default for Fnv1a {
     fn default() -> Self {
@@ -55,7 +56,7 @@ impl Default for Fnv1a {
 }
 
 impl Fnv1a {
-    fn update(&mut self, bytes: &[u8]) {
+    pub(crate) fn update(&mut self, bytes: &[u8]) {
         for &byte in bytes {
             self.0 = (self.0 ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
         }

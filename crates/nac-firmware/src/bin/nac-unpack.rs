@@ -1,8 +1,9 @@
-//! Inspects NAC update packages and extracts their root filesystem image.
+//! Inspects NAC update packages and extracts what the emulator boots: the root filesystem image
+//! and the datastore seed (the payloads the update installs onto the eMMC, as one archive).
 //!
 //! ```text
 //! nac-unpack info <package.tar>
-//! nac-unpack rootfs <package.tar> (--key <key.pem> | --fetch-key [--key-cache <dir>]) --out <file>
+//! nac-unpack (rootfs | datastore) <package.tar> (--key <key.pem> | --fetch-key [--key-cache <dir>]) --out <file>
 //! ```
 //!
 //! `--fetch-key` takes the published key for the package's version from `--key-cache` (default:
@@ -16,14 +17,26 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use nac_firmware::{KeySource, PackageKind, Progress, UpdatePackage, UpstreamKey, extract_rootfs};
+use nac_firmware::{
+    KeySource, PackageKind, Progress, UpdatePackage, UpstreamKey, extract_datastore, extract_rootfs,
+};
 
-const USAGE: &str = "usage: nac-unpack info <package.tar>\n       \
-    nac-unpack rootfs <package.tar> (--key <key.pem> | --fetch-key [--key-cache <dir>]) --out <file>";
+const USAGE: &str = "usage: nac-unpack info <package.tar>
+       nac-unpack (rootfs | datastore) <package.tar> \
+       (--key <key.pem> | --fetch-key [--key-cache <dir>]) --out <file>";
 
 enum Command {
     Info { package: PathBuf },
-    Rootfs { package: PathBuf, key: KeySource, out: PathBuf },
+    Extract { what: Extract, package: PathBuf, key: KeySource, out: PathBuf },
+}
+
+/// What `nac-unpack` extracts.
+#[derive(Clone, Copy)]
+enum Extract {
+    /// The root filesystem image, `rootfs.fsn`.
+    Rootfs,
+    /// The datastore seed.
+    Datastore,
 }
 
 fn main() -> ExitCode {
@@ -44,25 +57,36 @@ fn main() -> ExitCode {
 fn run(command: Command) -> Result<(), Box<dyn Error>> {
     match command {
         Command::Info { package } => info(&open(&package)?),
-        Command::Rootfs { package, key, out } => {
+        Command::Extract { what, package, key, out } => {
             let package = open(&package)?;
             let key = key.load(package.info())?;
             let started = Instant::now();
+            let label = match what {
+                Extract::Rootfs => "rootfs",
+                Extract::Datastore => "datastore",
+            };
             let mut shown = None;
-            let len = extract_rootfs(&package, &key, &out, |Progress { done, total }| {
+            let progress = |Progress { done, total }| {
                 let percent = done * 100 / total.max(1);
                 if shown != Some(percent) {
                     shown = Some(percent);
-                    eprint!("\rextracting rootfs: {percent:3}%");
+                    eprint!("\rextracting {label}: {percent:3}%");
                     let _ = std::io::stderr().flush();
                 }
                 ControlFlow::Continue(())
-            })?;
+            };
+            let summary = match what {
+                Extract::Rootfs => {
+                    format!("{} bytes", extract_rootfs(&package, &key, &out, progress)?)
+                }
+                Extract::Datastore => {
+                    format!("{} entries", extract_datastore(&package, &key, &out, progress)?)
+                }
+            };
             eprintln!();
             println!(
-                "{} ({} bytes, verified) in {:.1} s",
+                "{} ({summary}, verified) in {:.1} s",
                 out.display(),
-                len,
                 started.elapsed().as_secs_f64()
             );
             Ok(())
@@ -123,33 +147,33 @@ fn parse_args(args: Vec<OsString>) -> Result<Command, Box<dyn Error>> {
     let mut args = args.into_iter();
     let command = args.next().ok_or(USAGE)?;
     let package = PathBuf::from(args.next().ok_or(USAGE)?);
-    match command.to_str() {
-        Some("info") if args.len() == 0 => Ok(Command::Info { package }),
-        Some("rootfs") => {
-            let (mut key, mut fetch, mut cache, mut out) = (None, false, None, None);
-            while let Some(flag) = args.next() {
-                let mut value = || args.next().map(PathBuf::from).ok_or(USAGE);
-                match flag.to_str() {
-                    Some("--key") => key = Some(value()?),
-                    Some("--fetch-key") => fetch = true,
-                    Some("--key-cache") => cache = Some(value()?),
-                    Some("--out") => out = Some(value()?),
-                    _ => return Err(format!("unexpected argument {flag:?}\n{USAGE}").into()),
-                }
-            }
-            let out = out.ok_or(USAGE)?;
-            let key = match (key, fetch) {
-                (Some(path), false) if cache.is_none() => KeySource::File(path),
-                (None, true) => {
-                    let cache_dir = cache.unwrap_or_else(|| directory_of(&out));
-                    KeySource::Upstream { cache_dir }
-                }
-                _ => return Err(USAGE.into()),
-            };
-            Ok(Command::Rootfs { package, key, out })
+    let what = match command.to_str() {
+        Some("info") if args.len() == 0 => return Ok(Command::Info { package }),
+        Some("rootfs") => Extract::Rootfs,
+        Some("datastore") => Extract::Datastore,
+        _ => return Err(USAGE.into()),
+    };
+    let (mut key, mut fetch, mut cache, mut out) = (None, false, None, None);
+    while let Some(flag) = args.next() {
+        let mut value = || args.next().map(PathBuf::from).ok_or(USAGE);
+        match flag.to_str() {
+            Some("--key") => key = Some(value()?),
+            Some("--fetch-key") => fetch = true,
+            Some("--key-cache") => cache = Some(value()?),
+            Some("--out") => out = Some(value()?),
+            _ => return Err(format!("unexpected argument {flag:?}\n{USAGE}").into()),
         }
-        _ => Err(USAGE.into()),
     }
+    let out = out.ok_or(USAGE)?;
+    let key = match (key, fetch) {
+        (Some(path), false) if cache.is_none() => KeySource::File(path),
+        (None, true) => {
+            let cache_dir = cache.unwrap_or_else(|| directory_of(&out));
+            KeySource::Upstream { cache_dir }
+        }
+        _ => return Err(USAGE.into()),
+    };
+    Ok(Command::Extract { what, package, key, out })
 }
 
 fn directory_of(file: &Path) -> PathBuf {

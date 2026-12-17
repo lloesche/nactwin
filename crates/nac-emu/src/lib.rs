@@ -1,8 +1,8 @@
 //! Running the emulated Continental NAC head unit in QEMU.
 //!
-//! The host provides only a kernel, `nac-init`, the firmware's root filesystem image and a
-//! NAND image; everything else happens in the guest (see `guest/crates/nac-init` and
-//! `docs/emulator.md`).
+//! The host provides only a kernel, `nac-init`, the firmware's root filesystem image, a NAND
+//! image and, with the firmware's datastore, an eMMC image; everything else happens in the
+//! guest (see `guest/crates/nac-init` and `docs/emulator.md`).
 //!
 //! ```no_run
 //! use std::time::Duration;
@@ -21,12 +21,15 @@
 //! - [`Machine`]: a running machine and its lifecycle (it has its run directory to itself, QEMU
 //!   is stopped when it is dropped, and a QEMU left behind by a crashed host program is ended at
 //!   the next start);
+//! - [`Emmc`]: the emulated eMMC and the datastore seed it is filled from;
 //! - [`QemuBackend`]: QEMU on this host or in WSL;
 //! - [`qmp::Qmp`]: QEMU's control protocol (screenshots, resuming, shutdown);
 //! - [`initramfs`], [`cpio`]: the boot image, including the payload of guest files.
 
 pub mod backend;
 pub mod cpio;
+mod emmc;
+mod image;
 pub mod initramfs;
 pub mod machine;
 mod nand;
@@ -42,6 +45,7 @@ use std::process::{Child, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 pub use backend::QemuBackend;
+pub use emmc::Emmc;
 pub use initramfs::GuestFile;
 use machine::QemuPaths;
 pub use machine::{Endpoints, MachineConfig, Ports};
@@ -135,6 +139,10 @@ impl Machine {
 
         nand::create(&config.nand, config.nand_size)
             .context(|| format!("creating the NAND image {}", config.nand.display()))?;
+        if let Some(emmc) = &config.emmc {
+            emmc::create_image(&emmc.image, emmc.size)
+                .context(|| format!("creating the eMMC image {}", emmc.image.display()))?;
+        }
 
         let endpoints = config.endpoints(ports);
         let paths = QemuPaths {
@@ -142,6 +150,7 @@ impl Machine {
             initramfs: qemu_path(&initramfs_path)?,
             rootfs: qemu_path(&config.rootfs)?,
             nand: qemu_path(&config.nand)?,
+            emmc: config.emmc.as_ref().map(|emmc| emmc.qemu_paths(qemu_path)).transpose()?,
             serial_log: qemu_path(&endpoints.serial_log)?,
             pid_file: qemu_pid_file.clone(),
             share: config.share.as_deref().map(qemu_path).transpose()?,

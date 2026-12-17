@@ -28,10 +28,13 @@ VUCD := $(TARGET_DIR)/$(GUEST_INIT_TARGET)/release/nac-vucd
 SW_OUTPUT := $(TARGET_DIR)/armv7-unknown-linux-gnueabi/release/libwlxs_sw_output.so
 
 # make run: the guest kernel (docs/emulator.md), the firmware's decrypted root filesystem image,
-# the NAND image (created on first boot) and how to run QEMU (--qemu <exe> or --wsl <distro>).
+# the NAND image (created on first boot), the firmware's datastore seed (nac-unpack datastore;
+# with it the unit has an eMMC, emmc.img next to the NAND image) and how to run QEMU
+# (--qemu <exe> or --wsl <distro>).
 NAC_KERNEL ?= zImage
 NAC_ROOTFS ?= rootfs.fsn
 NAC_NAND ?= tmp/nand.img
+NAC_DATASTORE ?=
 NAC_QEMU ?= --qemu qemu-system-arm
 NAC_BOOT_ARGS ?=
 
@@ -69,7 +72,7 @@ check: lint test
 
 run: build guest
 	$(TARGET_DIR)/release/nac-boot --kernel $(NAC_KERNEL) --init $(GUEST_INIT) \
-	  --rootfs $(NAC_ROOTFS) --nand $(NAC_NAND) \
+	  --rootfs $(NAC_ROOTFS) --nand $(NAC_NAND) $(if $(NAC_DATASTORE),--datastore $(NAC_DATASTORE)) \
 	  --payload /usr/lib/libwlxs-sw-output.so=$(SW_OUTPUT) --vucd $(VUCD) \
 	  --share . $(NAC_QEMU) $(NAC_BOOT_ARGS)
 

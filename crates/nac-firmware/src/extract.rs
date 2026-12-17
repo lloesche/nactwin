@@ -60,15 +60,28 @@ impl UpdatePackage {
             .map(|(path, _)| self.payload(path))
     }
 
+    /// The payload whose path ends in the file name `name`, e.g. `rootfs.fsn`. Fails with
+    /// [`Error::MissingMember`] if there is none, and with [`Error::Malformed`] if more than one
+    /// has that name.
+    pub fn payload_named(&self, name: &str) -> Result<Payload<'_>> {
+        let mut paths =
+            self.hash_list().iter().map(|(path, _)| path).filter(|path| file_name(path) == name);
+        let path = paths.next().ok_or_else(|| Error::MissingMember(name.to_owned()))?;
+        if paths.next().is_some() {
+            return Err(Error::malformed("HashList.ini", format!("{name} is listed twice")));
+        }
+        self.payload(path)
+    }
+
     /// The main root filesystem image, `rootfs.fsn` (a UBIFS image).
     pub fn rootfs(&self) -> Result<Payload<'_>> {
-        let path = self
-            .hash_list()
-            .iter()
-            .map(|(path, _)| path)
-            .find(|path| path.ends_with("/rootfs.fsn"));
-        self.payload(path.ok_or_else(|| Error::MissingMember("rootfs.fsn".into()))?)
+        self.payload_named("rootfs.fsn")
     }
+}
+
+/// The last component of a payload's path.
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
 }
 
 /// The number of a split part from the suffix after the first part's name (`01`, `02`, …).
@@ -100,18 +113,29 @@ impl Payload<'_> {
         self.parts.iter().map(|part| part.size()).sum()
     }
 
-    /// Decrypts (if encrypted) and joins the parts into `out`, verifying the SHA-256.
-    ///
-    /// `out` is written atomically: it is replaced only by a complete, verified payload.
-    /// `key` is needed for encrypted payloads. Returns the payload's size.
-    ///
-    /// `progress` is called after every read from the package (at most 64 KiB). Returning
-    /// [`ControlFlow::Break`] from it stops the extraction: the call then fails with
-    /// [`Error::Cancelled`] and leaves `out` as it was.
+    /// Decrypts (if encrypted) and joins the parts into the file `out`, verifying the SHA-256;
+    /// see [`decrypt_into`](Self::decrypt_into). `out` is written atomically: it is replaced
+    /// only by a complete, verified payload, and left as it was on any error.
     pub fn extract_to(
         &self,
         key: Option<&DecryptionKey>,
         out: &Path,
+        progress: impl FnMut(Progress) -> ControlFlow<()>,
+    ) -> Result<u64> {
+        write_atomically(out, |file| self.decrypt_into(key, file, progress))
+    }
+
+    /// Decrypts (if encrypted) and joins the parts into `out` as they are read, and verifies
+    /// the SHA-256 at the end: on an error, what was written is not the payload. `key` is
+    /// needed for encrypted payloads. Returns the payload's size.
+    ///
+    /// `progress` is called after every read from the package (at most 64 KiB). Returning
+    /// [`ControlFlow::Break`] from it stops the extraction: the call then fails with
+    /// [`Error::Cancelled`].
+    pub fn decrypt_into(
+        &self,
+        key: Option<&DecryptionKey>,
+        out: &mut impl Write,
         mut progress: impl FnMut(Progress) -> ControlFlow<()>,
     ) -> Result<u64> {
         let mut progress = ProgressTracker {
@@ -120,8 +144,8 @@ impl Payload<'_> {
             report: &mut progress,
             cancelled: false,
         };
-        let result = write_atomically(out, |file| {
-            let mut out = HashingWriter { inner: file, hasher: Sha256::new(), len: 0 };
+        let mut out = HashingWriter { inner: out, hasher: Sha256::new(), len: 0 };
+        let result = (|| -> Result<()> {
             for part in &self.parts {
                 let reader = ProgressReader {
                     inner: self.package.read_member(part)?,
@@ -135,19 +159,24 @@ impl Payload<'_> {
                     io::copy(&mut input, &mut out)?;
                 }
             }
-            let actual = Sha256Digest::from(out.hasher);
-            if actual != self.digest {
-                return Err(Error::HashMismatch {
-                    path: self.path.to_owned(),
-                    expected: self.digest,
-                    actual,
-                });
-            }
-            Ok(out.len)
-        });
+            out.flush()?;
+            Ok(())
+        })();
         // The reader fails once cancelled; whatever error that became on its way up, the
         // extraction was cancelled.
-        if progress.cancelled { Err(Error::Cancelled) } else { result }
+        if progress.cancelled {
+            return Err(Error::Cancelled);
+        }
+        result?;
+        let actual = Sha256Digest::from(out.hasher);
+        if actual != self.digest {
+            return Err(Error::HashMismatch {
+                path: self.path.to_owned(),
+                expected: self.digest,
+                actual,
+            });
+        }
+        Ok(out.len)
     }
 }
 
@@ -329,6 +358,28 @@ mod tests {
         assert!(matches!(package.payload("SWL/none"), Err(Error::NoHash(_))));
         let paths: Vec<_> = package.payloads().map(|p| p.unwrap().path().to_owned()).collect();
         assert_eq!(paths.len(), 2);
+    }
+
+    #[test]
+    fn payloads_by_file_name() {
+        let dir = TempDir::new("extract-named");
+        let mut test_package = TestPackage::firmware(b"fs", 1);
+        let named = named_payload_path(&test_package, dir.path(), "installList.inst").unwrap();
+        assert_eq!(named, TestPackage::PLAIN_PAYLOAD);
+        let missing = named_payload_path(&test_package, dir.path(), "List.inst");
+        assert!(matches!(missing, Err(Error::MissingMember(name)) if name == "List.inst"));
+
+        let twin = format!("{}/Firmware/AUTO/backup/installList.inst", TestPackage::MEDIA_ROOT);
+        test_package.files.push((twin.clone(), TestPackage::PLAIN_CONTENT.to_vec()));
+        test_package.hashes.push((twin, Sha256Digest::of(TestPackage::PLAIN_CONTENT)));
+        let twice = named_payload_path(&test_package, dir.path(), "installList.inst");
+        assert!(matches!(twice, Err(Error::Malformed { .. })), "{twice:?}");
+    }
+
+    /// The path of the payload named `name` in `package`, written to `dir`.
+    fn named_payload_path(package: &TestPackage, dir: &Path, name: &str) -> Result<String> {
+        let package = UpdatePackage::open(package.write(dir)).unwrap();
+        package.payload_named(name).map(|payload| payload.path().to_owned())
     }
 
     #[test]

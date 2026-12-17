@@ -2,8 +2,9 @@
 //!
 //! The boot contract with the guest (`nac-init`, constants in [`nac_image::boot`]):
 //! - the kernel boots the initramfs (`nac-init` as `/init`, the payload below `/payload`);
-//! - two virtio disks, told apart by serial: the firmware's root filesystem image (read-only)
-//!   and the emulated NAND, created as erased flash;
+//! - virtio disks, told apart by serial: the firmware's root filesystem image (read-only) and
+//!   the emulated NAND, created as erased flash; where the machine has an eMMC, its image,
+//!   created blank, and the datastore seed (read-only), see [`Emmc`];
 //! - the system console on the first serial port (ttyAMA0, which the guest also knows by the
 //!   unit's name for its debug UART, ttymxc0), served on a TCP port and logged to a file; a root
 //!   shell for tools on a virtio console (hvc0); the VUC link on a virtio serial port named
@@ -16,6 +17,7 @@ use std::path::PathBuf;
 
 use nac_image::boot::{NAND_DISK_SERIAL, ROOTFS_DISK_SERIAL, SHARE_TAG, VUC_PORT_NAME};
 
+use crate::emmc::{self, Emmc, EmmcPaths};
 use crate::initramfs::GuestFile;
 
 /// Both 800×480 NAC outputs side by side: the touchscreen at x = 0, the cluster feed at x = 800.
@@ -95,6 +97,8 @@ pub struct MachineConfig {
     /// missing.
     pub nand: PathBuf,
     pub nand_size: u64,
+    /// The emulated eMMC with the firmware's datastore, if the machine has one.
+    pub emmc: Option<Emmc>,
     /// Files installed into the guest's root filesystem at every boot.
     pub payload: Vec<GuestFile>,
     /// Folder shared live with the guest at `/mnt/host` (needs a QEMU with 9p support).
@@ -116,8 +120,8 @@ pub struct MachineConfig {
 }
 
 impl MachineConfig {
-    /// A configuration with the defaults: 1 GiB NAND, 4 CPUs, 2 GiB RAM, free ports, no payload
-    /// and no share.
+    /// A configuration with the defaults: 1 GiB NAND, no eMMC, 4 CPUs, 2 GiB RAM, free ports, no
+    /// payload and no share.
     pub fn new(
         kernel: impl Into<PathBuf>,
         init: impl Into<PathBuf>,
@@ -131,6 +135,7 @@ impl MachineConfig {
             rootfs: rootfs.into(),
             nand: nand.into(),
             nand_size: 1 << 30,
+            emmc: None,
             payload: Vec::new(),
             share: None,
             run_dir: run_dir.into(),
@@ -187,6 +192,7 @@ pub(crate) struct QemuPaths {
     pub initramfs: String,
     pub rootfs: String,
     pub nand: String,
+    pub emmc: Option<EmmcPaths>,
     pub serial_log: String,
     pub pid_file: String,
     pub share: Option<String>,
@@ -279,6 +285,9 @@ pub(crate) fn qemu_args(
     .map(str::to_owned)
     .into();
 
+    if let Some(emmc) = &paths.emmc {
+        args.extend(emmc::qemu_args(&opt(&emmc.image), &opt(&emmc.datastore)));
+    }
     if config.paused {
         args.push("-S".into());
     }
@@ -309,6 +318,7 @@ mod tests {
             initramfs: "/run/initramfs.cpio".into(),
             rootfs: "/fw/rootfs,1.fsn".into(),
             nand: "/nand.img".into(),
+            emmc: None,
             serial_log: "/run/serial.log".into(),
             pid_file: "/run/qemu.pid".into(),
             share: None,
@@ -342,6 +352,19 @@ mod tests {
         let drives = values(&args, "-drive");
         assert_eq!(drives[0], "if=none,id=rootfs,format=raw,readonly=on,file=/fw/rootfs,,1.fsn");
         assert!(values(&args, "-device").contains(&"virtio-blk-pci,drive=nand,serial=nac-nand"));
+    }
+
+    #[test]
+    fn attaches_an_emmc_only_where_the_machine_has_one() {
+        let has_emmc = |args: &[String]| values(args, "-device").iter().any(|d| d.contains("emmc"));
+        assert!(!has_emmc(&qemu_args(&config(), PORTS, &paths()).unwrap()));
+
+        let emmc = EmmcPaths { image: "/m/emmc,1.img".into(), datastore: "/fw/ds.tar".into() };
+        let args = qemu_args(&config(), PORTS, &QemuPaths { emmc: Some(emmc), ..paths() }).unwrap();
+        assert!(has_emmc(&args));
+        assert!(
+            values(&args, "-drive").contains(&"if=none,id=emmc,format=raw,file=/m/emmc,,1.img")
+        );
     }
 
     #[test]

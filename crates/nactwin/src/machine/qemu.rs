@@ -2,7 +2,7 @@
 //!
 //! The emulator's runtime — QEMU, the guest kernel, the initramfs init (`nac-init`) and the
 //! guest components shipped into the firmware — lives in one folder, see [`Runtime`]. Each
-//! firmware version gets its own emulated NAND in the data folder, so the state of one
+//! firmware version gets its own emulated NAND and eMMC in the data folder, so the state of one
 //! version's unit (settings, persistence) survives restarts and doesn't leak into another's.
 
 use std::fs::File;
@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use nac_emu::{GuestFile, MachineConfig, QemuBackend};
+use nac_emu::{Emmc, GuestFile, MachineConfig, QemuBackend};
 use nac_image::boot::VUC_DAEMON_PATH;
 use nac_vuc::controller::{SHUTDOWN_TIMEOUT, VISUAL_OFF_TIMEOUT};
 use nac_vuc::host::{Abort, SwitchOff};
@@ -119,7 +119,7 @@ pub struct QemuLauncher {
 }
 
 impl QemuLauncher {
-    /// Machines keep their NAND images and logs below `data_dir/machines/`.
+    /// Machines keep their NAND and eMMC images and logs below `data_dir/machines/`.
     pub fn new(runtime: Runtime, data_dir: impl Into<PathBuf>) -> Self {
         Self { runtime, data_dir: data_dir.into() }
     }
@@ -134,6 +134,7 @@ impl QemuLauncher {
             dir.join("nand.img"),
             dir.join("run"),
         );
+        config.emmc = Some(Emmc::new(dir.join("emmc.img"), &image.datastore));
         config.payload = self
             .runtime
             .payload()
@@ -332,13 +333,14 @@ mod tests {
     }
 
     #[test]
-    fn each_firmware_version_gets_its_own_nand() {
+    fn each_firmware_version_gets_its_own_nand_and_emmc() {
         let dir = temp_dir("versions");
         std::fs::write(dir.join("zImage"), b"k").unwrap();
         std::fs::write(dir.join("nac-init"), b"i").unwrap();
         let launcher = QemuLauncher::new(Runtime::locate(Some(&dir), &dir).unwrap(), "data");
         let image = |version: Option<&str>| BootImage {
             rootfs: "rootfs.fsn".into(),
+            datastore: "datastore.tar".into(),
             maps: None,
             version: version.map(str::to_owned),
         };
@@ -348,6 +350,9 @@ mod tests {
             Path::new("data/machines/21.08.90.52_NAC/nand.img")
         );
         assert_eq!(nand(None), Path::new("data/machines/default/nand.img"));
+        let emmc = launcher.config(&image(Some("21.08"))).unwrap().emmc.unwrap();
+        assert_eq!(emmc.image, Path::new("data/machines/21.08/emmc.img"));
+        assert_eq!(emmc.datastore, Path::new("datastore.tar"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -26,7 +26,10 @@ Payload contents once decrypted:
   fast-boot system (audio, radio, Bluetooth) of the same build.
 - `.FRG` files are fragments in a `ZZZZ` container: bootloaders (two board revisions), kernels,
   DSP/DAB/GPS firmware, and the vehicle microcontroller's firmware (`Vuc.s` in `4010214`).
-- `*-app-data*.tar.gz` are plain gzip tarballs: UI themes, radio and speech data.
+- `*-app-data*.tar.gz` are plain gzip tarballs: HMI resources and display universes, radio and
+  speech data. The update's script unpacks them onto the eMMC's datastore partitions
+  (`INSTALL_TAR_FROM_FILE /mnt/mmc_ovip …`), with paths relative to the mount point; one
+  (`efs-app-data-resource`) holds certificates for the NAND's persistence partition instead.
 
 ### Encoding details
 
@@ -60,11 +63,13 @@ and the version gets a dash before the build number and loses the `_NAC` infix
 (`21.08.90.52_NAC-r0` → `21.08.90-52-r0`).
 
 `nac-unpack` (`crates/nac-firmware`) lists a package's contents and extracts the verified root
-filesystem image, downloading the key if asked to:
+filesystem image, or the datastore seed for the emulated eMMC (see
+[emulator.md](emulator.md#emmc)), downloading the key if asked to:
 
 ```sh
 nac-unpack info <update.tar>
 nac-unpack rootfs <update.tar> --fetch-key --out rootfs.ubifs   # or --key <key.pem>
+nac-unpack datastore <update.tar> --fetch-key --out datastore.tar
 ```
 
 ## Trust chain

@@ -3,7 +3,9 @@
 //!
 //! - [`boot`]: what the host hands the guest at boot (disk serials, payload folder).
 //! - [`flash`]: the emulated NAND's flash geometry and the state UBI left it in.
-//! - [`stamp`]: a cheap identity of the root filesystem image.
+//! - [`emmc`]: the emulated eMMC's partition table and what each partition holds.
+//! - [`datastore`]: the update's tarballs installed onto the eMMC, and the seed that carries them.
+//! - [`stamp`]: a cheap identity of a disk image (the root filesystem, the datastore seed).
 //! - [`accounts`]: the firmware's users and groups, so generated entries carry the right ids.
 //! - [`layout`]: filesystem trees with symbolic ownership, resolved to numeric ids.
 //! - [`materialize`]: layouts applied idempotently onto a live directory tree.
@@ -15,6 +17,8 @@
 
 pub mod accounts;
 pub mod boot;
+pub mod datastore;
+pub mod emmc;
 pub mod emulation;
 pub mod flash;
 pub mod layout;

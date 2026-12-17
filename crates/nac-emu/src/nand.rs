@@ -1,6 +1,5 @@
 //! The emulated NAND's disk image.
 
-use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
@@ -10,35 +9,25 @@ use nac_image::flash::ERASED;
 /// unit's NAND is. The guest formats it with UBI at its first boot.
 ///
 /// Erased flash reads as 0xFF, so the image is written in full rather than created sparse; a
-/// host does that in about a second, the emulated machine would take minutes. It is written
-/// under a temporary name and renamed into place once complete, so an interrupted creation
-/// leaves nothing that looks like a NAND image.
+/// host does that in about a second, the emulated machine would take minutes.
 pub fn create(path: &Path, size: u64) -> io::Result<()> {
-    if path.exists() {
-        return Ok(());
-    }
-    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-        fs::create_dir_all(parent)?;
-    }
-    let mut partial = path.as_os_str().to_owned();
-    partial.push(".partial");
-    let partial = Path::new(&partial);
-
-    // Not `File::create_new`: Windows' share into WSL (`\\wsl.localhost\…`) rejects it.
-    let mut image = BufWriter::new(File::create(partial)?);
-    let chunk = [ERASED; 1 << 16];
-    let mut left = size;
-    while left > 0 {
-        let len = left.min(chunk.len() as u64) as usize;
-        image.write_all(&chunk[..len])?;
-        left -= len as u64;
-    }
-    image.into_inner().map_err(io::IntoInnerError::into_error)?.sync_all()?;
-    fs::rename(partial, path)
+    crate::image::create(path, |file| {
+        let mut image = BufWriter::new(file);
+        let chunk = [ERASED; 1 << 16];
+        let mut left = size;
+        while left > 0 {
+            let len = left.min(chunk.len() as u64) as usize;
+            image.write_all(&chunk[..len])?;
+            left -= len as u64;
+        }
+        image.flush()
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]

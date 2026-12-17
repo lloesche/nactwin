@@ -1,7 +1,9 @@
 //! nac-init: PID 1 of the emulator's initramfs.
 //!
-//! The host gives the machine the firmware's root filesystem image (a read-only disk) and a
-//! "NAND" disk, created as erased flash; everything else happens here, at every boot:
+//! The host gives the machine the firmware's root filesystem image (a read-only disk), a "NAND"
+//! disk, created as erased flash, and where the unit has its datastore, an "eMMC" disk, created
+//! blank, with the datastore's seed (a read-only disk); everything else happens here, at every
+//! boot:
 //!
 //! 1. expose the NAND disk as MTD (block2mtd, in the image's flash geometry), check that it
 //!    holds erased flash or UBI for that geometry, and attach UBI, which formats erased flash;
@@ -9,13 +11,17 @@
 //!    the image, refreshed when the image changes) and the firmware's writable partitions under
 //!    the ids it mounts them by (`ubi0_17`, `ubi0_60`), with their initial contents where
 //!    missing;
-//! 3. mount the rootfs read-only under an overlayfs, apply the emulation overlay and the host's
+//! 3. partition the eMMC and fill its datastore where that hasn't been done, and give its
+//!    devices the unit's names (see [`emmc`]);
+//! 4. mount the rootfs read-only under an overlayfs, apply the emulation overlay and the host's
 //!    payload into it;
-//! 4. switch into it and run the firmware's init, as `/sbin/init` would on the unit.
+//! 5. switch into it and run the firmware's init, as `/sbin/init` would on the unit.
 //!
 //! Progress goes to the console; a fatal error stops the boot with a message instead of
 //! letting the kernel panic and reboot.
 
+mod disk;
+mod emmc;
 mod nand;
 mod payload;
 mod rootfs;
@@ -77,8 +83,8 @@ fn main() {
 fn boot() -> Result<(), Box<dyn Error>> {
     mount_kernel_filesystems().context("mounting /proc, /sys and /dev")?;
 
-    let rootfs_disk = nand::find_disk(ROOTFS_DISK_SERIAL, Duration::from_secs(5))?;
-    let nand_disk = nand::find_disk(NAND_DISK_SERIAL, Duration::from_secs(5))?;
+    let rootfs_disk = disk::find_disk(ROOTFS_DISK_SERIAL, Duration::from_secs(5))?;
+    let nand_disk = disk::find_disk(NAND_DISK_SERIAL, Duration::from_secs(5))?;
     let geometry = read_geometry(&rootfs_disk)
         .context(format!("reading the rootfs image's geometry from {}", rootfs_disk.display()))?;
     log!(
@@ -123,6 +129,7 @@ fn boot() -> Result<(), Box<dyn Error>> {
         provision(&ubi, partition, bytes, &accounts)
             .context(format!("preparing the {} partition", partition.name))?;
     }
+    emmc::prepare(Path::new(LOWER)).context("preparing the eMMC")?;
     sys::sync();
 
     let root = Path::new(NEW_ROOT);

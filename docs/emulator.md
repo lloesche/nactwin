@@ -2,8 +2,9 @@
 
 The emulator boots the head unit's original root filesystem (firmware 21.08.90.52) in QEMU's
 generic ARM machine, with the hardware it expects replaced piece by piece: the GPU by a software
-display output, the vehicle microcontroller by fake devices, the NAND by a virtual disk. The goal is
-the full system with both screens and its inputs; the [virtual dashboard](dashboard.md) builds on it.
+display output, the vehicle microcontroller by fake devices, the NAND and the eMMC by virtual
+disks. The goal is the full system with both screens and its inputs; the
+[virtual dashboard](dashboard.md) builds on it.
 
 ## Design
 
@@ -15,6 +16,7 @@ the full system with both screens and its inputs; the [virtual dashboard](dashbo
 | NAND | raw NAND (4 KiB pages, 256 KiB eraseblocks) with UBI | a disk image, presented as MTD by `block2mtd` in the same geometry and written through like flash, with UBI |
 | Root filesystem | read-only UBIFS on NAND | the update's `rootfs.fsn` copied unchanged into a UBI volume, under an overlayfs whose writable layer holds the emulation overlay ([`nac-image::emulation`](../crates/nac-image/src/emulation.rs)) |
 | Writable state | UBI volumes `ubi0_17` (persistence) and `ubi0_60` (`/var`, `/opt`) | the same volumes, initial contents from [`nac-image`](../crates/nac-image) |
+| eMMC | `mmcblk1`: raw storage for the image I/O service (p1), the read-only datastore (p2: HMI resources, radio logos, speech, maps) and a read-write one (p3), ext4, mounted by the firmware's `early-init-emmc.sh` | a disk image with the same partitions and the update's datastore, ext2 (which the firmware's ext4 mounts read), under the unit's device names; see [eMMC](#emmc) |
 | Display | Vivante GPU, two LVDS outputs | virtio-gpu framebuffer 1600×480 holding both 800×480 outputs; the compositor draws through our software output plugin `libwlxs-sw-output.so` ([`guest/crates/sw-output`](../guest/crates/sw-output), pixel work in [`guest/crates/blit`](../guest/crates/blit); ABI in [winston-output-abi.md](winston-output-abi.md)); no text console on it, so the screens stay dark until the compositor draws, as on the unit |
 | Client graphics | Vivante EGL/GLES (Qt Quick needs OpenGL ES 2) | software EGL/GLES (planned) |
 | Vehicle controller | the VUC, a microcontroller on SPI: `/dev/vuc_*` | `nac-vucd`, a guest daemon serving `/dev/vuc_sys` with CUSE, told the vehicle's state by the host over a virtio serial port ([vuc.md](vuc.md)); the other channels are planned |
@@ -38,7 +40,9 @@ the `nac-boot` command) starts QEMU with:
 | kernel | the zImage built below |
 | initramfs | generated at every start: `nac-init` as `/init`, plus a payload of guest files below `/payload` (e.g. the display output plugin as `/payload/usr/lib/libwlxs-sw-output.so`, and the emulated vehicle controller `nac-vucd`) |
 | disk `nac-rootfs` (read-only) | the update's decrypted root filesystem image `rootfs.fsn`, a raw UBIFS image |
-| disk `nac-nand` | the emulated NAND, created as erased flash (1 GiB of 0xFF) if missing; all state lives here |
+| disk `nac-nand` | the emulated NAND, created as erased flash (1 GiB of 0xFF) if missing; the system's state lives here |
+| disk `nac-emmc` | the emulated eMMC, created blank (1 GiB of zeros) if missing; the datastores live here (see [eMMC](#emmc)) |
+| disk `nac-datastore` (read-only) | the datastore seed, with the eMMC: what the update installs onto it, as one archive |
 | kernel command line | `console=ttyAMA0 loglevel=6 printk.devkmsg=on net.ifnames=0 systemd.show_status=0` |
 
 Disks are told apart by their virtio serial ([`nac-image::boot`](../crates/nac-image/src/boot.rs)
@@ -66,7 +70,9 @@ about a second, the emulated machine minutes. `nac-init` then, at every boot:
    entries of their initial layout ([`nac-image::partitions`](../crates/nac-image/src/partitions.rs))
    that are missing, at every boot, so an interrupted first fill is completed while what the
    firmware has made of them stays;
-4. mounts the rootfs volume read-only under an overlayfs, applies the emulation overlay and the
+4. prepares the eMMC, where the machine has one: partitions and fills it at the first boot, and
+   gives it the unit's device names (see [eMMC](#emmc));
+5. mounts the rootfs volume read-only under an overlayfs, applies the emulation overlay and the
    payload (both idempotent: unchanged files aren't rewritten), mounts `/run` and `/tmp`
    (the firmware's `early-init` starts D-Bus before systemd would mount them and hide its
    socket), shortens the kernel's writeback delay so file changes reach the NAND within seconds,
@@ -107,10 +113,67 @@ nac-init: prepared in 2.5s, starting /usr/bin/early-init     (a later boot)
 
 A fatal problem stops the boot with its cause on the console instead of a kernel panic.
 
+### eMMC
+
+The unit keeps bulky data on an eMMC beside the NAND, `/dev/mmcblk1` with three partitions
+([`nac-image::emmc`](../crates/nac-image/src/emmc.rs)): raw storage that only the image I/O
+service reads (p1), the read-only datastore (p2) and the read-write one (p3). The firmware's
+`early-init-emmc.sh`, started by `early-init` before systemd and udev, mounts p2 read-only at
+`/mnt/mmc_ovip`, checks p3 with `fsck.ext4 -y` and mounts it at `/mnt/mmc_ovip_rw`, then touches
+`/run/emmc_mounted_ro` and `/run/emmc_mounted_rw`, which the units `emmc-mount` and
+`emmc-mount-rw` wait for; `media-datastore` and `media-datastore-rw` link `/media/datastore`
+and `/media/datastore_rw` into them. The HMI loads every screen from `/media/datastore/ui`
+(applications, translations with `default.qm` linking to the English one, the display universe's
+images and layouts).
+
+The datastore's content comes from the update: tarballs its script unpacks into the partitions
+(`INSTALL_TAR_FROM_FILE /mnt/mmc_ovip …` in `FirmwareList.ini`).
+[`nac-image::datastore`](../crates/nac-image/src/datastore.rs) lists those the emulator installs:
+the HMI's applications, languages and sounds, the default display universe (Essentiel: the
+brand coding that selects another isn't readable in the emulator), radio station logos, the
+navigation's folders, and the read-write datastore's initial folders. Left out are the other
+universes, the speech data (1.1 GB, so `opt-oip-speech.mount` finds nothing to mount) and the
+maps, a separate update.
+
+How the pieces divide the work:
+
+- **Host, once per firmware version.** `nac-firmware` decrypts and verifies those payloads and
+  writes the *datastore seed* (`nac-unpack datastore`): one plain tar archive of every entry,
+  by its path on the unit (`mnt/mmc_ovip/media/datastore/…`), with owner, mode, date and links
+  as in the payloads. About 300 MB, streamed from the package in seconds; the guest unpacks it
+  without decompressing anything. The `nactwin` app keeps it next to the root filesystem in the
+  firmware's cache folder, as `datastore-<hash>.tar`: the name follows from the payload list and
+  the seed's format, so a change to either makes a new seed (and the guest a new fill).
+- **Host, per machine.** `nac-emu` attaches the eMMC image, created blank next to the NAND image
+  and kept (the read-write datastore is the unit's state), and the seed read-only, told apart
+  by serial.
+- **Guest, every boot.** `nac-init` checks the eMMC's first sector: zeros get the partition
+  table, the table gets used, anything else stops the boot. The eMMC and its partitions get the
+  unit's names in `/dev` (`mmcblk1p2` → `vdc2`), so the firmware's own script mounts them. Each
+  datastore partition records the seed it was filled from (`nac-emu-datastore.stamp` at its
+  root: size and a hash of the seed's first and last MiB, written only once the partition's
+  entries are on the disk, so an interrupted fill is redone). One that doesn't record this
+  seed is brought up to it: the read-only datastore is made afresh (with the firmware's own
+  `mke2fs`, BusyBox's, which makes ext2) and filled; the read-write one gets a filesystem only
+  where it has none and then the seed's entries it lacks, each written under a temporary name
+  and renamed into place, so nothing the firmware wrote there is replaced and nothing
+  half-written is taken for complete. Each entry goes onto its own partition only: a link in
+  the seed that leads elsewhere fails the fill.
+- **Emulation overlay.** A udev rule keeps those names, adds the ones the firmware's own rule
+  gives an eMMC (`/dev/emmc`, `/dev/emmcp<n>`) and tags them for systemd, whose eMMC patrol
+  service waits for `dev-emmc.device`.
+
+Filling the datastore takes the emulated machine about a minute at the first boot; later
+boots only check the stamp. Stopping the machine without a sync can leave the read-write
+datastore unclean, which the firmware's `fsck.ext4 -y` repairs at the next boot, as on the unit.
+Without a seed (`nac-boot` without `--datastore`) the machine has no eMMC, and the firmware's
+eMMC script finds nothing to mount.
+
 ## Running it
 
 Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
-[firmware-update.md](firmware-update.md)) extracts `rootfs.fsn` from an update package.
+[firmware-update.md](firmware-update.md)) extracts `rootfs.fsn` from an update package,
+`nac-unpack datastore` its datastore seed.
 
 1. **Kernel.** Linux 6.6 for ARM, with the fragment and the patches (on Linux; on Windows in
    WSL; needs an ARM cross compiler such as `arm-linux-gnu-gcc`):
@@ -126,15 +189,17 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
    `armv7-unknown-linux-musleabi`: `rustup target add armv7-unknown-linux-musleabi`) and the
    display output plugin (needs the
    firmware's libraries in `data/guest-sysroot/`).
-3. **Boot.** Set `NAC_KERNEL`, `NAC_ROOTFS`, `NAC_NAND` and `NAC_QEMU` (`--qemu <exe>` or, on
-   Windows, `--wsl <distro>`) in `local.mk`, then `make run`, which runs
+3. **Boot.** Set `NAC_KERNEL`, `NAC_ROOTFS`, `NAC_NAND`, `NAC_QEMU` (`--qemu <exe>` or, on
+   Windows, `--wsl <distro>`) and, for the eMMC, `NAC_DATASTORE` (the seed) in `local.mk`, then
+   `make run`, which runs
    ```sh
    nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand <nand.img> \
-     --payload /usr/lib/libwlxs-sw-output.so=<plugin> --vucd <nac-vucd> \
-     --share . [--qemu <exe> | --wsl <distro>]
+     [--datastore <datastore.tar>] --payload /usr/lib/libwlxs-sw-output.so=<plugin> \
+     --vucd <nac-vucd> --share . [--qemu <exe> | --wsl <distro>]
    ```
-   (`nac-boot --help` for ports, sizes and the run folder). Delete the NAND image to start
-   from a factory-fresh unit. Interrupting `nac-boot` (Ctrl+C) is a power cut.
+   (`nac-boot --help` for ports, sizes, the eMMC image and the run folder). Delete the NAND and
+   eMMC images (`emmc.img` next to the NAND's) to start from a factory-fresh unit. Interrupting
+   `nac-boot` (Ctrl+C) is a power cut.
 4. **Virtual dashboard.** `make runtime` assembles the folder the `nactwin` app starts machines
    from (`target/release/runtime`: `zImage`, `nac-init`, `nac-vucd`, `payload/`, and with
    `NAC_QEMU_DIR` a QEMU build in `qemu/`). It sits next to the release build's executable, where the app looks
@@ -177,8 +242,12 @@ first line; a client attaching later sees what follows (and `serial.log` has the
   in WSL or natively on Windows; root shell, live share (where available), display and
   screenshots work. A first boot formats the 1 GiB NAND with UBI and copies the root filesystem
   into it: `nac-init` takes about 105 s with QEMU on Windows, most of it UBI writing its header
-  to every eraseblock. Later boots reuse the NAND and are in the firmware's init after about
-  3 s; the compositor runs about 30 s after a first boot's preparation.
+  to every eraseblock, and about a minute more to fill the eMMC's datastore. Later boots
+  reuse the NAND and eMMC and are in the firmware's init after about 3 s; the compositor runs
+  about 30 s after a first boot's preparation.
+- **Datastore:** the firmware mounts the eMMC's datastores itself, its eMMC units are satisfied,
+  and the HMI processes find the display universe and register their screens from
+  `/media/datastore/ui`.
 - **Running:** D-Bus, persistence (`pas-daemon`), lifecycle management (`nodestatemanager-daemon`).
   Getting there required three emulation fixes: mounting `/run` and `/tmp` before `early-init`
   (it starts D-Bus before systemd would hide its socket), providing the second writable volume

@@ -92,6 +92,23 @@ impl<T> IoW<T> {
     }
 }
 
+/// An `_IO(kind, nr)` ioctl request: no argument.
+pub struct Io {
+    number: u32,
+}
+
+impl Io {
+    pub const fn new(kind: u8, nr: u8) -> Self {
+        Self { number: ((kind as u32) << 8) | nr as u32 }
+    }
+}
+
+/// An ioctl without an argument.
+pub fn ioctl(file: &File, request: Io) -> io::Result<libc::c_int> {
+    // SAFETY: the request takes no argument, so the kernel reads and writes no memory of ours.
+    check(unsafe { libc::ioctl(file.as_raw_fd(), request.number as _) })
+}
+
 /// An ioctl that passes `arg` to the kernel by pointer.
 pub fn ioctl_write<T>(file: &File, request: IoW<T>, arg: &T) -> io::Result<libc::c_int> {
     // SAFETY: `arg` is a valid reference to a `T`, and the request's size field is

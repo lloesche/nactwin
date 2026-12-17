@@ -434,6 +434,7 @@ mod tests {
             }
             Ok(BootImage {
                 rootfs: cache_dir.join("rootfs.img"),
+                datastore: cache_dir.join("datastore.tar"),
                 maps: media.maps.as_ref().map(|m| m.path.clone()),
                 version: media.firmware.as_ref().and_then(|f| f.version.clone()),
             })

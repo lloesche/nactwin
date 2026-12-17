@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use nac_emu::{GuestFile, Machine, MachineConfig, Ports, QemuBackend};
+use nac_emu::{Emmc, GuestFile, Machine, MachineConfig, Ports, QemuBackend};
 use nac_image::boot::VUC_DAEMON_PATH;
 
 const USAGE: &str = "\
@@ -25,7 +25,11 @@ usage: nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand
   --share <dir>              share a folder live at /mnt/host (needs a QEMU with 9p)
   --qemu <path>              QEMU executable (default: qemu-system-arm)
   --wsl <distro>             run qemu-system-arm in WSL instead
+  --datastore <seed.tar>     give the unit an eMMC holding the firmware's datastore, from its
+                             seed (`nac-unpack datastore`)
+  --emmc <emmc.img>          the eMMC image (default: emmc.img next to the NAND image)
   --nand-size <MiB>          size of a new NAND image (default 1024)
+  --emmc-size <MiB>          size of a new eMMC image (default 1024)
   --cpus <n>, --memory <MiB> (default 4, 2048)
   --shell-port <port>, --qmp-port <port>, --vnc-port <port>, --serial-port <port>,
   --vuc-port <port>
@@ -81,7 +85,8 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
     let mut backend = QemuBackend::Native { qemu_path: "qemu-system-arm".into() };
     let mut payload = Vec::new();
     let mut share = None;
-    let (mut nand_size, mut cpus, mut memory) = (None, None, None);
+    let (mut datastore, mut emmc_image) = (None, None);
+    let (mut nand_size, mut emmc_size, mut cpus, mut memory) = (None, None, None, None);
     // Ports given on the command line: shell, QMP, VNC, serial console, VUC link.
     let mut fixed_ports: [Option<u16>; 5] = [None; 5];
 
@@ -94,6 +99,8 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
             "--nand" => nand = Some(PathBuf::from(value)),
             "--run-dir" => run_dir = Some(PathBuf::from(value)),
             "--share" => share = Some(PathBuf::from(value)),
+            "--datastore" => datastore = Some(PathBuf::from(value)),
+            "--emmc" => emmc_image = Some(PathBuf::from(value)),
             "--qemu" => backend = QemuBackend::Native { qemu_path: value.into() },
             "--wsl" => backend = QemuBackend::Wsl { distro: value },
             "--payload" => {
@@ -109,6 +116,7 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
                 payload.push(file);
             }
             "--nand-size" => nand_size = Some(number::<u64>(&flag, &value)? << 20),
+            "--emmc-size" => emmc_size = Some(number::<u64>(&flag, &value)? << 20),
             "--cpus" => cpus = Some(number(&flag, &value)?),
             "--memory" => memory = Some(number(&flag, &value)?),
             "--shell-port" => fixed_ports[0] = Some(number(&flag, &value)?),
@@ -128,6 +136,15 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
     let mut config = MachineConfig::new(kernel, init, rootfs, nand, run_dir);
     config.payload = payload;
     config.nand_size = nand_size.unwrap_or(config.nand_size);
+    config.emmc = match (datastore, emmc_image) {
+        (Some(datastore), image) => {
+            let image = image.unwrap_or_else(|| config.nand.with_file_name("emmc.img"));
+            let emmc = Emmc::new(image, datastore);
+            Some(Emmc { size: emmc_size.unwrap_or(emmc.size), ..emmc })
+        }
+        (None, Some(_)) => return Err(format!("--emmc needs --datastore\n{USAGE}").into()),
+        (None, None) => None,
+    };
     config.cpus = cpus.unwrap_or(config.cpus);
     config.memory_mib = memory.unwrap_or(config.memory_mib);
     if fixed_ports.iter().any(Option::is_some) {
