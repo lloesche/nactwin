@@ -1,7 +1,8 @@
 //! The runtime folder packed into the executable at build time (see `build.rs`).
 //!
 //! It is unpacked once into the data folder, under a name that identifies the embedded copy, and
-//! reused by every later start of the same program.
+//! reused by every later start of the same program. Runtimes of other versions of the program
+//! are removed then.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -25,6 +26,7 @@ pub fn unpack(_data_dir: &Path) -> Option<io::Result<PathBuf>> {
 #[cfg_attr(not(embedded_runtime), allow(dead_code))]
 fn unpack_archive(archive: &[u8], dir: &Path) -> io::Result<PathBuf> {
     if dir.is_dir() {
+        remove_siblings(dir);
         return Ok(dir.to_owned());
     }
     let parent = dir.parent().expect("below the data folder");
@@ -42,7 +44,25 @@ fn unpack_archive(archive: &[u8], dir: &Path) -> io::Result<PathBuf> {
             return Err(error);
         }
     }
+    remove_siblings(dir);
     Ok(dir.to_owned())
+}
+
+/// Removes what else is next to `dir`, best effort: the runtimes of other versions of the
+/// program, and unpacking folders left by interrupted starts. A folder still in use by another
+/// running nactwin (whose files Windows keeps open) stays until a later start.
+#[cfg_attr(not(embedded_runtime), allow(dead_code))]
+fn remove_siblings(dir: &Path) {
+    let Some(entries) = dir.parent().and_then(|parent| std::fs::read_dir(parent).ok()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path != dir {
+            log::info!("removing the old emulator runtime {}", path.display());
+            let _ = std::fs::remove_dir_all(&path).or_else(|_| std::fs::remove_file(&path));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -78,6 +98,16 @@ mod tests {
         // No staging folder is left behind.
         let names: Vec<_> = std::fs::read_dir(root.join("runtime")).unwrap().collect();
         assert_eq!(names.len(), 1);
+
+        // Another version's runtime and an interrupted start's folder are cleared away.
+        let newer = root.join("runtime").join("4567");
+        std::fs::create_dir_all(root.join("runtime/.unpacking-99/payload")).unwrap();
+        unpack_archive(&archive, &newer).unwrap();
+        let names: Vec<_> = std::fs::read_dir(root.join("runtime"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["4567"]);
 
         std::fs::remove_dir_all(root).unwrap();
     }

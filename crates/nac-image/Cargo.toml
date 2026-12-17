@@ -1,16 +1,10 @@
 [package]
 name = "nac-image"
 version = "0.1.0"
-description = "The emulated Continental NAC head unit's filesystems: writable partitions and the emulation overlay"
+description = "The emulated Continental NAC head unit's filesystems and boot contract: flash geometry, writable partitions, the emulation overlay"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
-[features]
-default = ["tar"]
-# Layout::write_tar
-tar = ["dep:tar"]
-
 [dependencies]
-tar = { workspace = true, optional = true }
 thiserror.workspace = true

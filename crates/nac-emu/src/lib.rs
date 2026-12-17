@@ -18,7 +18,8 @@
 //! ```
 //!
 //! - [`MachineConfig`], [`Ports`], [`Endpoints`]: what a machine is made of and serves;
-//! - [`Machine`]: a running machine and its lifecycle (QEMU is stopped when it is dropped);
+//! - [`Machine`]: a running machine and its lifecycle (QEMU is stopped when it is dropped, and
+//!   a QEMU left behind by a crashed host program is ended at the next start);
 //! - [`QemuBackend`]: QEMU on this host or in WSL;
 //! - [`qmp::Qmp`]: QEMU's control protocol (screenshots, shutdown);
 //! - [`initramfs`], [`cpio`]: the boot image, including the payload of guest files.
@@ -27,10 +28,14 @@ pub mod backend;
 pub mod cpio;
 pub mod initramfs;
 pub mod machine;
+mod nand;
+mod os;
 pub mod qmp;
+mod shell;
 
 use std::fs::{self, File};
 use std::io;
+use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -41,12 +46,19 @@ use machine::QemuPaths;
 pub use machine::{Endpoints, MachineConfig, Ports};
 use qmp::{Qmp, QmpError};
 
+/// How long [`Machine::stop`] waits for the guest to flush its filesystems.
+const SYNC_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long [`Machine::stop`] waits for QEMU to quit before killing it.
+const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("{what}")]
     Io { what: String, source: io::Error },
     #[error("invalid machine configuration: {0}")]
     Config(String),
+    #[error("port {port} ({what}) is in use: another emulator may be running")]
+    PortInUse { port: u16, what: &'static str },
     #[error(transparent)]
     Qmp(#[from] QmpError),
     #[error("QEMU exited ({status}); see {log}")]
@@ -70,14 +82,26 @@ pub struct Machine {
     backend: QemuBackend,
     endpoints: Endpoints,
     qemu_log: PathBuf,
+    /// Where QEMU records its process id (as its backend numbers processes).
+    pid_file: PathBuf,
     exited: Option<ExitStatus>,
+    _kill_on_exit: os::KillOnExit,
 }
 
 impl Machine {
     /// Prepares the run directory (initramfs, NAND image if missing) and starts QEMU.
+    ///
+    /// A QEMU still running from an earlier start with the same run directory (its host
+    /// program having crashed) is ended first. Fails without starting QEMU if one of the
+    /// machine's ports is in use.
     pub fn start(config: &MachineConfig, backend: &QemuBackend) -> Result<Self, Error> {
         let run_dir = &config.run_dir;
         fs::create_dir_all(run_dir).context(|| format!("creating {}", run_dir.display()))?;
+        let pid_file = config.pid_file_path();
+        let ended_stale = end_stale_qemu(&pid_file, backend)?;
+        // An ended QEMU's ports take a moment to be released.
+        let settle = if ended_stale { Duration::from_secs(5) } else { Duration::ZERO };
+        ensure_ports_free(config.ports, settle)?;
 
         let init =
             fs::read(&config.init).context(|| format!("reading {}", config.init.display()))?;
@@ -87,7 +111,8 @@ impl Machine {
         fs::write(&initramfs_path, initramfs)
             .context(|| format!("writing {}", initramfs_path.display()))?;
 
-        create_nand(&config.nand, config.nand_size)?;
+        nand::create(&config.nand, config.nand_size)
+            .context(|| format!("creating the NAND image {}", config.nand.display()))?;
 
         let endpoints = config.endpoints();
         let qemu_path = |path: &Path| {
@@ -99,20 +124,34 @@ impl Machine {
             rootfs: qemu_path(&config.rootfs)?,
             nand: qemu_path(&config.nand)?,
             serial_log: qemu_path(&endpoints.serial_log)?,
+            pid_file: qemu_path(&pid_file)?,
             share: config.share.as_deref().map(qemu_path).transpose()?,
         };
         let args = machine::qemu_args(config, &paths).map_err(Error::Config)?;
 
         let qemu_log = run_dir.join("qemu.log");
         let log = File::create(&qemu_log).context(|| format!("creating {}", qemu_log.display()))?;
-        let child = backend
+        let mut child = backend
             .command(&args)
             .stdin(Stdio::null())
             .stdout(log.try_clone().context(|| "duplicating the log handle".into())?)
             .stderr(log)
             .spawn()
             .context(|| format!("starting QEMU ({backend:?})"))?;
-        Ok(Self { child, backend: backend.clone(), endpoints, qemu_log, exited: None })
+        let kill_on_exit = os::KillOnExit::new(&child).or_else(|err| {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(err).context(|| "tying QEMU to this process".into())
+        })?;
+        Ok(Self {
+            child,
+            backend: backend.clone(),
+            endpoints,
+            qemu_log,
+            pid_file,
+            exited: None,
+            _kill_on_exit: kill_on_exit,
+        })
     }
 
     pub fn endpoints(&self) -> &Endpoints {
@@ -129,19 +168,20 @@ impl Machine {
         self.child.id()
     }
 
-    /// A QMP session, waiting up to `timeout` for QEMU to listen.
+    /// A QMP session, waiting up to `timeout` for QEMU to listen. Only this machine's QEMU
+    /// counts: a session is returned only while it runs.
     pub fn connect_qmp(&mut self, timeout: Duration) -> Result<Qmp, Error> {
         let deadline = Instant::now() + timeout;
         loop {
-            match Qmp::connect(self.endpoints.qmp, Duration::from_secs(5)) {
-                Ok(qmp) => return Ok(qmp),
-                Err(err) if Instant::now() > deadline => return Err(err.into()),
-                Err(_) => {}
-            }
+            let attempt = Qmp::connect(self.endpoints.qmp, Duration::from_secs(5));
             if let Some(status) = self.try_wait().context(|| "checking on QEMU".into())? {
                 return Err(Error::Exited { status, log: self.qemu_log.clone() });
             }
-            std::thread::sleep(Duration::from_millis(200));
+            match attempt {
+                Ok(qmp) => return Ok(qmp),
+                Err(err) if Instant::now() > deadline => return Err(err.into()),
+                Err(_) => std::thread::sleep(Duration::from_millis(200)),
+            }
         }
     }
 
@@ -171,24 +211,37 @@ impl Machine {
         Ok(status)
     }
 
-    /// Stops QEMU: asks it to quit over QMP (which also reaches a QEMU inside WSL), and kills
-    /// the process if that doesn't work.
+    /// Stops the machine the way one would switch off a computer with care: has the guest
+    /// flush its filesystems through its root shell (best effort; a guest that is still
+    /// booting doesn't answer), then asks QEMU to quit over QMP (which also reaches a QEMU
+    /// inside WSL), and kills it if that doesn't work. Takes up to about ten seconds.
+    ///
+    /// The flush only saves the latest changes: the emulated flash is written through to the
+    /// disk image, so even a hard stop leaves UBI and UBIFS consistent (see `docs/emulator.md`).
     pub fn stop(&mut self) -> io::Result<ExitStatus> {
         if let Some(status) = self.try_wait()? {
             return Ok(status);
         }
+        let _ = shell::sync_filesystems(self.endpoints.shell, SYNC_TIMEOUT);
         if let Ok(mut qmp) = Qmp::connect(self.endpoints.qmp, Duration::from_secs(2)) {
             let _ = qmp.quit();
         }
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + QUIT_TIMEOUT;
         while Instant::now() < deadline {
             if let Some(status) = self.try_wait()? {
+                let _ = fs::remove_file(&self.pid_file);
                 return Ok(status);
             }
             std::thread::sleep(Duration::from_millis(100));
         }
+        // Killing wsl.exe would leave the QEMU it runs behind.
+        if let QemuBackend::Wsl { .. } = self.backend {
+            end_stale_qemu(&self.pid_file, &self.backend).map_err(io::Error::other)?;
+        }
         self.child.kill()?;
-        self.wait()
+        let status = self.wait()?;
+        let _ = fs::remove_file(&self.pid_file);
+        Ok(status)
     }
 }
 
@@ -198,15 +251,71 @@ impl Drop for Machine {
     }
 }
 
-/// Creates a sparse NAND image of `size` bytes, unless one exists.
-fn create_nand(path: &Path, size: u64) -> Result<(), Error> {
-    if path.exists() {
-        return Ok(());
+/// Ends the QEMU that `pid_file` names, if it still runs, and removes the file. Returns whether
+/// there was one. The pid file is in the machine's run directory, so such a QEMU was started
+/// for this machine and outlived its host program.
+fn end_stale_qemu(pid_file: &Path, backend: &QemuBackend) -> Result<bool, Error> {
+    let recorded = match fs::read_to_string(pid_file) {
+        Ok(text) => text,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err).context(|| format!("reading {}", pid_file.display())),
+    };
+    // QEMU on Windows overwrites the file without truncating it: only the first line counts.
+    let ended = match recorded.lines().next().and_then(|line| line.trim().parse().ok()) {
+        Some(pid) => backend.kill_qemu(pid).context(|| {
+            format!("ending the QEMU (pid {pid}) left running from {}", pid_file.display())
+        })?,
+        None => false,
+    };
+    fs::remove_file(pid_file).context(|| format!("removing {}", pid_file.display()))?;
+    Ok(ended)
+}
+
+/// Checks that the machine's ports can be listened on, waiting up to `settle` for them to be
+/// released. QEMU would otherwise fail to start, or the machine's clients reach another
+/// emulator.
+fn ensure_ports_free(ports: Ports, settle: Duration) -> Result<(), Error> {
+    let deadline = Instant::now() + settle;
+    for (port, what) in [(ports.shell, "shell"), (ports.qmp, "QMP"), (ports.vnc, "VNC")] {
+        while TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err() {
+            if Instant::now() >= deadline {
+                return Err(Error::PortInUse { port, what });
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
     }
-    let what = || format!("creating the NAND image {}", path.display());
-    if let Some(parent) = path.parent().filter(|parent| !parent.exists()) {
-        fs::create_dir_all(parent).context(what)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_port_in_use_is_reported() {
+        let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let busy = taken.local_addr().unwrap().port();
+        let free =
+            TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
+        let ports = Ports { shell: free, qmp: busy, vnc: free };
+        let err = ensure_ports_free(ports, Duration::ZERO).unwrap_err();
+        assert!(matches!(err, Error::PortInUse { port, what: "QMP" } if port == busy), "{err}");
+        drop(taken);
+        ensure_ports_free(ports, Duration::from_secs(2)).unwrap();
     }
-    // Not `File::create_new`: Windows' share into WSL (`\\wsl.localhost\…`) rejects it.
-    File::create(path).and_then(|file| file.set_len(size)).context(what)
+
+    #[test]
+    fn a_stale_pid_file_of_another_program_is_just_removed() {
+        let dir = std::env::temp_dir().join(format!("nac-emu-pid-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("qemu.pid");
+        let backend = QemuBackend::Native { qemu_path: "qemu-system-arm".into() };
+        assert!(!end_stale_qemu(&pid_file, &backend).unwrap(), "no file");
+
+        // This test process is no QEMU; the trailing line is what Windows QEMU leaves behind.
+        fs::write(&pid_file, format!("{}\n99\n", std::process::id())).unwrap();
+        assert!(!end_stale_qemu(&pid_file, &backend).unwrap());
+        assert!(!pid_file.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

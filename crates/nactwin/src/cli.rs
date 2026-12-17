@@ -25,8 +25,6 @@ options:
   -h, --help           this text
 ";
 
-pub const DEFAULT_VNC: &str = "127.0.0.1:5900";
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct Options {
     pub files: Vec<PathBuf>,

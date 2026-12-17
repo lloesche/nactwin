@@ -6,6 +6,7 @@
 use std::ffi::CString;
 use std::fs::File;
 use std::io;
+use std::marker::PhantomData;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -66,17 +67,36 @@ pub fn chroot(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The request number of an `_IOW(kind, nr, T)` ioctl (asm-generic encoding, as on ARM).
-pub const fn iow<T>(kind: u8, nr: u8) -> u32 {
-    const WRITE: u32 = 1;
-    (WRITE << 30) | ((size_of::<T>() as u32) << 16) | ((kind as u32) << 8) | nr as u32
+/// An `_IOW(kind, nr, T)` ioctl request: the kernel reads a `T` from the caller.
+///
+/// The request number encodes `size_of::<T>()` (asm-generic encoding, as on ARM), so a request
+/// is tied to its argument type: a driver that answers to the number reads exactly that many
+/// bytes.
+pub struct IoW<T> {
+    number: u32,
+    argument: PhantomData<fn(&T)>,
+}
+
+impl<T> IoW<T> {
+    pub const fn new(kind: u8, nr: u8) -> Self {
+        const WRITE: u32 = 1;
+        let size = size_of::<T>();
+        assert!(size < 1 << 14, "the argument doesn't fit the request's size field");
+        let number = (WRITE << 30) | ((size as u32) << 16) | ((kind as u32) << 8) | nr as u32;
+        Self { number, argument: PhantomData }
+    }
+
+    /// The request number.
+    pub const fn number(&self) -> u32 {
+        self.number
+    }
 }
 
 /// An ioctl that passes `arg` to the kernel by pointer.
-pub fn ioctl_write<T>(file: &File, request: u32, arg: &T) -> io::Result<libc::c_int> {
-    // SAFETY: `request` is an _IOW request whose argument type is `T` (callers pair them via
-    // `iow::<T>`), so the kernel reads exactly `size_of::<T>()` bytes from a valid reference.
-    check(unsafe { libc::ioctl(file.as_raw_fd(), request as _, arg as *const T) })
+pub fn ioctl_write<T>(file: &File, request: IoW<T>, arg: &T) -> io::Result<libc::c_int> {
+    // SAFETY: `arg` is a valid reference to a `T`, and the request's size field is
+    // `size_of::<T>()` (see `IoW`), so the kernel reads at most that many bytes from it.
+    check(unsafe { libc::ioctl(file.as_raw_fd(), request.number() as _, arg as *const T) })
 }
 
 /// `sync(2)`: flushes every filesystem's dirty data to its device.

@@ -15,6 +15,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::boot::SHARE_TAG;
 use crate::layout::{Attr, Layout};
 
 /// systemd's directory for local units and enablement links.
@@ -63,19 +64,23 @@ WantedBy=local-fs.target
 
 /// The project folder, shared live over virtio-9p where the host's QEMU supports it. Nothing
 /// depends on it; without a share the mount is skipped.
-const HOST_SHARE_MOUNT: &str = "\
+fn host_share_mount() -> String {
+    format!(
+        "\
 [Unit]
 Description=nac-emu project folder from the host
 DefaultDependencies=no
 ConditionPathExistsGlob=/sys/bus/virtio/drivers/9pnet_virtio/virtio*
 [Mount]
-What=host
+What={SHARE_TAG}
 Where=/mnt/host
 Type=9p
 Options=trans=virtio,version=9p2000.L,msize=262144
 [Install]
 WantedBy=local-fs.target
-";
+"
+    )
+}
 
 /// The compositor's unit drop-in, which waits for the Vivante GPU (`/dev/galcore`).
 const WAYLAND_DROP_IN: &str = "etc/systemd/system/wayland.service.d/wayland-patch.conf";
@@ -122,7 +127,7 @@ pub fn overlay(rootfs: &Path) -> Result<Layout, EmulationError> {
         .symlink("etc/passwd", "/etc/passwd-user-access-rights-inactive")
         .file(format!("{UNITS}/nac-emu-console.service"), CONSOLE_SERVICE, file.clone())
         .file(format!("{UNITS}/nac-emu-shell.service"), SHELL_SERVICE, file.clone())
-        .file(format!("{UNITS}/mnt-host.mount"), HOST_SHARE_MOUNT, file.clone())
+        .file(format!("{UNITS}/mnt-host.mount"), host_share_mount(), file.clone())
         .dir("mnt/host", Attr::root(0o755))
         // Lets scripts and services tell that they run emulated.
         .file("etc/nac-emu", "nac-emu\n", file);

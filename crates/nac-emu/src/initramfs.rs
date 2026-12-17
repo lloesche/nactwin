@@ -5,10 +5,9 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 
-use crate::cpio;
+use nac_image::boot::PAYLOAD_DIR;
 
-/// Where the payload lives in the initramfs (the contract with `nac-init`).
-const PAYLOAD_DIR: &str = "payload";
+use crate::cpio;
 
 /// A file for the guest's root filesystem.
 #[derive(Debug, Clone, PartialEq, Eq)]

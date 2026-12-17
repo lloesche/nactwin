@@ -10,7 +10,8 @@
 #   make clean    remove build output
 #
 # Machine-specific settings (toolchain, cache and temp paths, emulator files) go in an untracked
-# local.mk.
+# local.mk. The emulator targets (run, runtime, dist) use POSIX shell commands (mkdir -p, cp, rm):
+# on Windows, run make from a POSIX shell such as MSYS2's.
 
 -include local.mk
 
@@ -82,8 +83,9 @@ endif
 DIST_DIR ?= $(TARGET_DIR)/dist
 EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
 
+dist: export NACTWIN_EMBED_RUNTIME := $(abspath $(RUNTIME_DIR))
 dist: runtime
-	NACTWIN_EMBED_RUNTIME=$(abspath $(RUNTIME_DIR)) $(CARGO) build --release -p nactwin
+	$(CARGO) build --release -p nactwin
 	mkdir -p $(DIST_DIR)
 	cp $(TARGET_DIR)/release/nactwin$(EXE) $(DIST_DIR)/
 

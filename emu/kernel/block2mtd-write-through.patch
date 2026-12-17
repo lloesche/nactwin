@@ -1,0 +1,55 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+block2mtd: write-through, so a virtual disk keeps flash's ordering
+
+block2mtd erases and writes through the page cache of the block device: an operation returns
+before its data is on the disk, and writeback later stores dirty pages in no particular order.
+Real flash completes each operation before the next one starts, and UBI and UBIFS rely on that
+order to survive a power cut (a volume's update marker is cleared only after its data is
+written; a journal commit only references nodes already on flash). For an emulator, stopping the
+machine is a power cut: every erase and write now waits for its range to reach the device
+before it returns.
+
+--- a/drivers/mtd/devices/block2mtd.c
++++ b/drivers/mtd/devices/block2mtd.c
+@@ -86,6 +86,22 @@
+ 	}
+ 	return 0;
+ }
++
++/*
++ * Flash is write-through: an erase or write is complete once it is on the device. Through the
++ * page cache alone, writes would reach the disk later and in any order, and a power cut (the
++ * emulator being stopped) could keep a newer write while losing an older one it depends on.
++ */
++static int block2mtd_write_through(struct block2mtd_dev *dev, loff_t from, size_t len)
++{
++	struct address_space *mapping =
++				dev->bdev_handle->bdev->bd_inode->i_mapping;
++
++	if (!len)
++		return 0;
++	return filemap_write_and_wait_range(mapping, from, from + len - 1);
++}
++
+ static int block2mtd_erase(struct mtd_info *mtd, struct erase_info *instr)
+ {
+ 	struct block2mtd_dev *dev = mtd->priv;
+@@ -95,6 +111,8 @@
+ 
+ 	mutex_lock(&dev->write_mutex);
+ 	err = _block2mtd_erase(dev, from, len);
++	if (!err)
++		err = block2mtd_write_through(dev, from, len);
+ 	mutex_unlock(&dev->write_mutex);
+ 	if (err)
+ 		pr_err("erase failed err = %d\n", err);
+@@ -188,6 +206,8 @@
+ 
+ 	mutex_lock(&dev->write_mutex);
+ 	err = _block2mtd_write(dev, buf, to, len, retlen);
++	if (!err)
++		err = block2mtd_write_through(dev, to, len);
+ 	mutex_unlock(&dev->write_mutex);
+ 	if (err > 0)
+ 		err = 0;

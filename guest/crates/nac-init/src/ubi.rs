@@ -6,7 +6,7 @@ use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
 use crate::nand::{Mtd, read_number};
-use crate::sys;
+use crate::sys::{self, IoW};
 
 const UBI_CTRL: &str = "/dev/ubi_ctrl";
 const MAX_VOLUME_NAME: usize = 127;
@@ -33,11 +33,17 @@ struct MkvolRequest {
     name: [u8; MAX_VOLUME_NAME + 1],
 }
 
-const UBI_IOCATT: u32 = sys::iow::<AttachRequest>(b'o', 64);
-const UBI_IOCMKVOL: u32 = sys::iow::<MkvolRequest>(b'o', 0);
-const UBI_IOCRMVOL: u32 = sys::iow::<i32>(b'o', 1);
-const UBI_IOCVOLUP: u32 = sys::iow::<i64>(b'O', 0);
+const UBI_IOCATT: IoW<AttachRequest> = IoW::new(b'o', 64);
+const UBI_IOCMKVOL: IoW<MkvolRequest> = IoW::new(b'o', 0);
+const UBI_IOCRMVOL: IoW<i32> = IoW::new(b'o', 1);
+const UBI_IOCVOLUP: IoW<i64> = IoW::new(b'O', 0);
 const UBI_DYNAMIC_VOLUME: i8 = 3;
+
+// The request numbers of `include/uapi/mtd/ubi-user.h`, which also prove the structures' sizes.
+const _: () = assert!(UBI_IOCATT.number() == 0x4018_6f40);
+const _: () = assert!(UBI_IOCMKVOL.number() == 0x4098_6f00);
+const _: () = assert!(UBI_IOCRMVOL.number() == 0x4004_6f01);
+const _: () = assert!(UBI_IOCVOLUP.number() == 0x4008_4f00);
 
 /// An attached UBI device.
 #[derive(Debug, Clone, Copy)]
@@ -58,9 +64,6 @@ impl Ubi {
     /// Attaches `mtd` as UBI device 0. UBI formats an erased (all 0xFF) device by itself.
     pub fn attach(mtd: &Mtd) -> io::Result<Self> {
         let ubi = Self { num: 0 };
-        if ubi.sysfs().exists() {
-            return Ok(ubi);
-        }
         let request = AttachRequest {
             ubi_num: ubi.num as i32,
             mtd_num: mtd.index as i32,
@@ -74,7 +77,7 @@ impl Ubi {
     }
 
     /// Size of a logical eraseblock, the unit volumes are allocated in.
-    pub fn leb_size(&self) -> io::Result<u64> {
+    fn leb_size(&self) -> io::Result<u64> {
         read_number(&self.sysfs().join("eraseblock_size"))
     }
 

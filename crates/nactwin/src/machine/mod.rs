@@ -55,13 +55,33 @@ pub trait Launcher: Send + Sync {
     fn launch(&self, image: &BootImage) -> Result<Box<dyn Machine>, MachineError>;
 }
 
-/// A started machine. Dropping it stops the emulator.
+/// Stands in when there is no emulator to start: every launch fails with the reason.
+#[derive(Clone, Debug)]
+pub struct UnavailableLauncher {
+    reason: String,
+}
+
+impl UnavailableLauncher {
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self { reason: reason.into() }
+    }
+}
+
+impl Launcher for UnavailableLauncher {
+    fn launch(&self, _image: &BootImage) -> Result<Box<dyn Machine>, MachineError> {
+        Err(MachineError::Launch(self.reason.clone()))
+    }
+}
+
+/// A started machine. Dropping it stops the emulator, and waits until it has stopped.
 pub trait Machine: Send {
     fn endpoints(&self) -> &Endpoints;
 
-    /// Polled by the app a few times a second; must not block.
+    /// Polled by the app a few times a second; must not block. A machine that is stopping is
+    /// still [`MachineState::Running`] until it has stopped.
     fn state(&mut self) -> MachineState;
 
-    /// Stops the emulator (also done on drop).
+    /// Starts stopping the emulator; must not block. Stopping may take seconds (the guest
+    /// flushes its filesystems first): [`state`](Self::state) tells when it is done.
     fn stop(&mut self);
 }

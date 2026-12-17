@@ -1,15 +1,17 @@
 //! The emulated machine: what it is made of, and its QEMU command line.
 //!
-//! The boot contract with the guest (`nac-init`):
+//! The boot contract with the guest (`nac-init`, constants in [`nac_image::boot`]):
 //! - the kernel boots the initramfs (`nac-init` as `/init`, the payload below `/payload`);
-//! - two virtio disks, told apart by serial: `nac-rootfs`, the firmware's root filesystem
-//!   image (read-only), and `nac-nand`, the emulated NAND;
+//! - two virtio disks, told apart by serial: the firmware's root filesystem image (read-only)
+//!   and the emulated NAND, created as erased flash;
 //! - the system console on the first serial port (ttyAMA0), a root shell for tools on a virtio
-//!   console (hvc0), the project folder as 9p tag `host` where available;
+//!   console (hvc0), the project folder as a 9p share where available;
 //! - one virtio-gpu framebuffer of [`DISPLAY_SIZE`] holding both NAC outputs side by side.
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
+
+use nac_image::boot::{NAND_DISK_SERIAL, ROOTFS_DISK_SERIAL, SHARE_TAG};
 
 use crate::initramfs::GuestFile;
 
@@ -19,13 +21,6 @@ pub const DISPLAY_SIZE: (u32, u32) = (1600, 480);
 /// The kernel command line; `nac-init` needs no parameters.
 pub const KERNEL_COMMAND_LINE: &str =
     "console=ttyAMA0 loglevel=6 printk.devkmsg=on net.ifnames=0 systemd.show_status=0";
-
-/// Disk serials, matched by `nac-init`.
-pub const ROOTFS_SERIAL: &str = "nac-rootfs";
-pub const NAND_SERIAL: &str = "nac-nand";
-
-/// The 9p tag of the shared folder, mounted at `/mnt/host` by the emulation overlay.
-pub const SHARE_TAG: &str = "host";
 
 /// TCP ports on the loopback interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,14 +48,15 @@ pub struct MachineConfig {
     pub init: PathBuf,
     /// The firmware's decrypted root filesystem image (`rootfs.fsn`), used read-only.
     pub rootfs: PathBuf,
-    /// The emulated NAND, created sparse with [`nand_size`](Self::nand_size) bytes if missing.
+    /// The emulated NAND, created as erased flash of [`nand_size`](Self::nand_size) bytes if
+    /// missing.
     pub nand: PathBuf,
     pub nand_size: u64,
     /// Files installed into the guest's root filesystem at every boot.
     pub payload: Vec<GuestFile>,
     /// Folder shared live with the guest at `/mnt/host` (needs a QEMU with 9p support).
     pub share: Option<PathBuf>,
-    /// Where the machine's working files go: the initramfs and the serial log.
+    /// Where the machine's working files go: the initramfs, the logs and QEMU's pid file.
     pub run_dir: PathBuf,
     pub cpus: u32,
     pub memory_mib: u32,
@@ -112,6 +108,10 @@ impl MachineConfig {
     pub(crate) fn initramfs_path(&self) -> PathBuf {
         self.run_dir.join("initramfs.cpio")
     }
+
+    pub(crate) fn pid_file_path(&self) -> PathBuf {
+        self.run_dir.join("qemu.pid")
+    }
 }
 
 /// Where to reach a running machine.
@@ -132,6 +132,7 @@ pub(crate) struct QemuPaths {
     pub rootfs: String,
     pub nand: String,
     pub serial_log: String,
+    pub pid_file: String,
     pub share: Option<String>,
 }
 
@@ -170,6 +171,8 @@ pub(crate) fn qemu_args(config: &MachineConfig, paths: &QemuPaths) -> Result<Vec
         "none",
         "-monitor",
         "none",
+        "-pidfile",
+        &paths.pid_file,
         "-chardev",
         &format!("file,id=console,path={}", opt(&paths.serial_log)),
         "-serial",
@@ -192,11 +195,11 @@ pub(crate) fn qemu_args(config: &MachineConfig, paths: &QemuPaths) -> Result<Vec
         "-drive",
         &format!("if=none,id=rootfs,format=raw,readonly=on,file={}", opt(&paths.rootfs)),
         "-device",
-        &format!("virtio-blk-pci,drive=rootfs,serial={ROOTFS_SERIAL}"),
+        &format!("virtio-blk-pci,drive=rootfs,serial={ROOTFS_DISK_SERIAL}"),
         "-drive",
         &format!("if=none,id=nand,format=raw,file={}", opt(&paths.nand)),
         "-device",
-        &format!("virtio-blk-pci,drive=nand,serial={NAND_SERIAL}"),
+        &format!("virtio-blk-pci,drive=nand,serial={NAND_DISK_SERIAL}"),
         // network and entropy
         "-netdev",
         "user,id=net",
@@ -236,6 +239,7 @@ mod tests {
             rootfs: "/fw/rootfs,1.fsn".into(),
             nand: "/nand.img".into(),
             serial_log: "/run/serial.log".into(),
+            pid_file: "/run/qemu.pid".into(),
             share: None,
         }
     }
@@ -256,6 +260,7 @@ mod tests {
         assert_eq!(values(&args, "-initrd"), ["/run/initramfs.cpio"]);
         assert_eq!(values(&args, "-append"), [KERNEL_COMMAND_LINE]);
         assert_eq!(values(&args, "-smp"), ["4"]);
+        assert_eq!(values(&args, "-pidfile"), ["/run/qemu.pid"]);
     }
 
     #[test]

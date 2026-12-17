@@ -1,87 +1,84 @@
 //! The firmware's root filesystem image, kept in a UBI volume.
 //!
-//! The host hands the image over as a read-only disk at every boot. Copying it into the NAND
-//! happens only when the volume is missing, incomplete or holds a different image; the check
-//! compares a [stamp](stamp) of the image with the one recorded after the last copy.
+//! The host hands the image over as a read-only disk at every boot. It is copied into the NAND
+//! only when the volume is missing, incomplete or holds a different image: a [`Stamp`] of the
+//! image is recorded after a complete copy and compared at every boot.
 
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Seek, SeekFrom};
 use std::path::Path;
 
+use nac_image::stamp::Stamp;
+
 use crate::log;
+use crate::sys;
 use crate::ubi::{Ubi, Volume};
 
 pub const VOLUME_ID: u32 = 0;
 pub const VOLUME_NAME: &str = "rootfs";
 
-/// Makes the rootfs volume hold the image on `disk`. `stamp_file` records which image it holds.
-pub fn sync(ubi: &Ubi, disk: &Path, stamp_file: &Path) -> io::Result<Volume> {
-    let mut image = File::open(disk)?;
-    let size = image.seek(SeekFrom::End(0))?;
-    let stamp = stamp(&mut image, size)?;
-
-    if let Some(volume) = ubi.volume(VOLUME_ID)? {
-        let recorded = fs::read_to_string(stamp_file).unwrap_or_default();
-        if recorded == stamp && volume.bytes >= size && !volume.interrupted_update()? {
-            log!("rootfs: up to date ({})", stamp.trim_end());
-            return Ok(volume);
-        }
-        log!("rootfs: image changed or copy incomplete, replacing the volume");
-        remove_stamp(stamp_file)?;
-        ubi.remove_volume(VOLUME_ID)?;
-    }
-
-    let volume = ubi.create_volume(VOLUME_ID, VOLUME_NAME, size)?;
-    log!("rootfs: copying {} MiB into ubi0_{VOLUME_ID}", size >> 20);
-    image.seek(SeekFrom::Start(0))?;
-    let mut reported = 0;
-    volume.write_image(&mut image, size, |done| {
-        let percent = done * 100 / size;
-        if percent >= reported + 10 {
-            reported = percent - percent % 10;
-            log!("rootfs: {reported}%");
-        }
-    })?;
-    fs::write(stamp_file, &stamp)?;
-    File::open(stamp_file)?.sync_all()?;
-    Ok(volume)
+/// The root filesystem image on its disk.
+pub struct Image {
+    file: File,
+    stamp: Stamp,
 }
 
-fn remove_stamp(stamp_file: &Path) -> io::Result<()> {
-    match fs::remove_file(stamp_file) {
+impl Image {
+    pub fn open(disk: &Path) -> io::Result<Self> {
+        let mut file = File::open(disk)?;
+        let stamp = Stamp::of(&mut file)?;
+        Ok(Self { file, stamp })
+    }
+
+    /// The rootfs volume, if it holds this image completely: the stamp recorded in
+    /// `stamp_file` matches, and the volume is large enough and not half-updated.
+    pub fn installed(&self, ubi: &Ubi, stamp_file: &Path) -> io::Result<Option<Volume>> {
+        let Some(volume) = ubi.volume(VOLUME_ID)? else { return Ok(None) };
+        let recorded = fs::read_to_string(stamp_file).unwrap_or_default();
+        let complete = self.stamp.matches(&recorded)
+            && volume.bytes >= self.stamp.size
+            && !volume.interrupted_update()?;
+        Ok(complete.then_some(volume))
+    }
+
+    /// Copies the image into a new rootfs volume, replacing any there, and records its stamp in
+    /// `stamp_file`. Each step is on the NAND before the next starts, so an interrupted
+    /// install leaves no stamp and is redone at the next boot.
+    pub fn install(&mut self, ubi: &Ubi, stamp_file: &Path) -> io::Result<Volume> {
+        remove_file(stamp_file)?;
+        sys::sync();
+        if ubi.volume(VOLUME_ID)?.is_some() {
+            ubi.remove_volume(VOLUME_ID)?;
+        }
+
+        let size = self.stamp.size;
+        let volume = ubi.create_volume(VOLUME_ID, VOLUME_NAME, size)?;
+        log!("rootfs: copying {} MiB into ubi0_{VOLUME_ID}", size >> 20);
+        self.file.seek(SeekFrom::Start(0))?;
+        let mut reported = 0;
+        volume.write_image(&mut self.file, size, |done| {
+            let percent = done * 100 / size;
+            if percent >= reported + 10 {
+                reported = percent - percent % 10;
+                log!("rootfs: {reported}%");
+            }
+        })?;
+        sys::sync();
+
+        fs::write(stamp_file, format!("{}\n", self.stamp))?;
+        sys::sync();
+        log!("rootfs: installed ({})", self.stamp);
+        Ok(volume)
+    }
+
+    pub fn stamp(&self) -> Stamp {
+        self.stamp
+    }
+}
+
+fn remove_file(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
         Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
         _ => Ok(()),
-    }
-}
-
-/// Identifies an image cheaply: its size and a hash of its first and last MiB. The head holds
-/// the UBIFS superblock (with the filesystem's UUID) and master nodes, which differ between any
-/// two images; hashing all of it would cost seconds of emulated CPU at every boot.
-fn stamp(image: &mut File, size: u64) -> io::Result<String> {
-    const SPAN: u64 = 1 << 20;
-    let mut hash = Fnv1a::default();
-    for start in [0, size.saturating_sub(SPAN)] {
-        let mut buffer = vec![0; SPAN.min(size) as usize];
-        image.seek(SeekFrom::Start(start))?;
-        image.read_exact(&mut buffer)?;
-        hash.update(&buffer);
-    }
-    Ok(format!("size={size} fnv1a64={:016x}\n", hash.0))
-}
-
-/// 64-bit FNV-1a: an identity check, not a security measure.
-struct Fnv1a(u64);
-
-impl Default for Fnv1a {
-    fn default() -> Self {
-        Self(0xcbf2_9ce4_8422_2325)
-    }
-}
-
-impl Fnv1a {
-    fn update(&mut self, bytes: &[u8]) {
-        for &byte in bytes {
-            self.0 = (self.0 ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
-        }
     }
 }

@@ -10,9 +10,9 @@ the full system with both screens and its inputs; the [virtual dashboard](dashbo
 | Area | On the unit | In the emulator |
 |---|---|---|
 | CPU and ABI | i.MX6 Quad; userland ARMv7, soft-float EABI (`/lib/ld-linux.so.3`) | QEMU `virt`, Cortex-A15, TCG |
-| Kernel | 3.10.17-rt12 i.MX BSP with Continental drivers | Linux 6.6 LTS, `multi_v7_defconfig` + [`emu/kernel/nac-virt.config`](../emu/kernel/nac-virt.config) (kuser helpers, SWP emulation, legacy cgroups, virtio, 9p, uinput/CUSE, MTD/UBI/UBIFS, overlayfs) and [one patch](../emu/kernel/block2mtd-writesize.patch) |
+| Kernel | 3.10.17-rt12 i.MX BSP with Continental drivers | Linux 6.6 LTS, `multi_v7_defconfig` + [`emu/kernel/nac-virt.config`](../emu/kernel/nac-virt.config) (kuser helpers, SWP emulation, legacy cgroups, virtio, 9p, uinput/CUSE, MTD/UBI/UBIFS, overlayfs) and two patches to `block2mtd` ([page size](../emu/kernel/block2mtd-writesize.patch), [write-through](../emu/kernel/block2mtd-write-through.patch)) |
 | Init | systemd 204 via `early-init` | unchanged, started by [`nac-init`](../guest/crates/nac-init) from an initramfs |
-| NAND | raw NAND (4 KiB pages, 256 KiB eraseblocks) with UBI | a disk image, presented as MTD by `block2mtd` in the same geometry, with UBI |
+| NAND | raw NAND (4 KiB pages, 256 KiB eraseblocks) with UBI | a disk image, presented as MTD by `block2mtd` in the same geometry and written through like flash, with UBI |
 | Root filesystem | read-only UBIFS on NAND | the update's `rootfs.fsn` copied unchanged into a UBI volume, under an overlayfs whose writable layer holds the emulation overlay ([`nac-image::emulation`](../crates/nac-image/src/emulation.rs)) |
 | Writable state | UBI volumes `ubi0_17` (persistence) and `ubi0_60` (`/var`, `/opt`) | the same volumes, initial contents from [`nac-image`](../crates/nac-image) |
 | Display | Vivante GPU, two LVDS outputs | virtio-gpu framebuffer 1600×480 holding both 800×480 outputs; the compositor draws through our software output plugin `libwlxs-sw-output.so` ([`guest/crates/sw-output`](../guest/crates/sw-output), pixel work in [`guest/crates/blit`](../guest/crates/blit); ABI in [winston-output-abi.md](winston-output-abi.md)) |
@@ -36,44 +36,64 @@ the `nac-boot` command) starts QEMU with:
 | kernel | the zImage built below |
 | initramfs | generated at every start: `nac-init` as `/init`, plus a payload of guest files below `/payload` (e.g. the display output plugin as `/payload/usr/lib/libwlxs-sw-output.so`) |
 | disk `nac-rootfs` (read-only) | the update's decrypted root filesystem image `rootfs.fsn`, a raw UBIFS image |
-| disk `nac-nand` | the emulated NAND, created sparse (1 GiB) if missing; all state lives here |
+| disk `nac-nand` | the emulated NAND, created as erased flash (1 GiB of 0xFF) if missing; all state lives here |
 | kernel command line | `console=ttyAMA0 loglevel=6 printk.devkmsg=on net.ifnames=0 systemd.show_status=0` |
 
-Disks are told apart by their virtio serial. `nac-init` then, at every boot:
+Disks are told apart by their virtio serial ([`nac-image::boot`](../crates/nac-image/src/boot.rs)
+holds this contract). The host creates a new NAND image in full, under a temporary name renamed
+into place when complete: erased flash can't be a sparse file, and writing 1 GiB takes the host
+about a second, the emulated machine minutes. `nac-init` then, at every boot:
 
 1. reads the flash geometry the image was made for from its UBIFS superblock and has
-   `block2mtd` present the NAND disk as MTD in that geometry (the kernel patch adds the page
+   `block2mtd` present the NAND disk as MTD in that geometry (the first kernel patch adds the page
    size: UBIFS refuses images made for another minimum I/O unit);
-2. on a new disk (still all zeros), erases it to 0xFF, last eraseblock first so an interrupted
-   erase is redone; attaches UBI, which formats an erased device itself;
+2. checks the NAND's first eraseblock that isn't erased: it must hold UBI's header for that
+   geometry, or the whole disk be erased flash; anything else (an image of another geometry,
+   an all-zero file) stops the boot before UBI could misread it. It attaches UBI, which formats
+   erased flash itself;
 3. creates the volumes that are missing:
 
    | Volume | Name | Size | Contents |
    |---|---|---|---|
-   | `ubi0_0` | `rootfs` | the image's | `rootfs.fsn`, copied in when missing, incomplete or changed (size and a hash of its first and last MiB, recorded after the copy) |
+   | `ubi0_0` | `rootfs` | the image's | `rootfs.fsn`, copied in when missing, incomplete or changed (size and a hash of its first and last MiB, recorded after the copy); a new copy starts with an empty writable layer |
    | `ubi0_1` | `overlay` | 256 MiB | the overlayfs' writable layer (`upper/`, `work/`) and the rootfs stamp |
    | `ubi0_17` | `persist` | 64 MiB | persistence, mounted by the firmware at `/Data/mnt-wt` |
    | `ubi0_60` | `rwdata` | 128 MiB | system state, mounted by the firmware at `/mnt/oip_rw_data` (`/var`, `/opt`) |
 
-   Empty volumes get a fresh UBIFS on their first mount; the firmware's partitions are given
-   their initial layout ([`nac-image::partitions`](../crates/nac-image/src/partitions.rs)) while
-   still empty;
+   Empty volumes get a fresh UBIFS on their first mount; the firmware's partitions get the
+   entries of their initial layout ([`nac-image::partitions`](../crates/nac-image/src/partitions.rs))
+   that are missing, at every boot, so an interrupted first fill is completed while what the
+   firmware has made of them stays;
 4. mounts the rootfs volume read-only under an overlayfs, applies the emulation overlay and the
    payload (both idempotent: unchanged files aren't rewritten), mounts `/run` and `/tmp`
    (the firmware's `early-init` starts D-Bus before systemd would mount them and hide its
-   socket), shortens the kernel's writeback delay so NAND writes reach the image within seconds,
+   socket), shortens the kernel's writeback delay so file changes reach the NAND within seconds,
    and switches into the new root to run `/usr/bin/early-init` as PID 1.
+
+Stopping the emulator is a power cut, and the NAND is built to survive one: the second kernel
+patch makes every erase and write of `block2mtd` reach the disk image before it completes, so
+the image always holds what real flash would, in the order it was written, and UBI and UBIFS
+recover as on the unit. Each step of a first boot is durable before the next starts (the
+rootfs stamp is written only after the copy, and removed before a new one), so an interrupted
+boot is completed by the next. To lose nothing recent, `nac-emu` stops a machine by first
+running `sync` in the guest's root shell (for up to five seconds), then quitting QEMU.
+
+QEMU records its process id in the run folder (`qemu.pid`). A QEMU that outlived the program
+that started it (after a crash) is ended at the next start of the same machine, and a start
+fails with a clear error when one of the machine's ports is taken. On Windows, QEMU is also
+tied to the starting program through a job object and ends with it.
 
 On the console its log reads, for a first boot:
 
 ```text
 nac-init: NAND /dev/vdb: 256 KiB eraseblocks, 4096 byte pages (from the rootfs image on /dev/vda)
-nac-init: NAND is new: erasing 1024 MiB
+nac-init: NAND is erased flash (1024 MiB): UBI formats it
 nac-init: UBI attached to mtd1, 991 MiB free
 nac-init: creating volume ubi0_1 "overlay" (256 MiB)
+nac-init: rootfs: not installed, incomplete or another image: installing
 nac-init: rootfs: copying 356 MiB into ubi0_0
 …
-nac-init: prepared in 3.4s, starting /usr/bin/early-init     (a later boot)
+nac-init: prepared in 2.5s, starting /usr/bin/early-init     (a later boot)
 ```
 
 A fatal problem stops the boot with its cause on the console instead of a kernel panic.
@@ -83,11 +103,12 @@ A fatal problem stops the boot with its cause on the console instead of a kernel
 Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
 [firmware-update.md](firmware-update.md)) extracts `rootfs.fsn` from an update package.
 
-1. **Kernel.** Linux 6.6 for ARM, with the fragment and the patch (on Linux; on Windows in WSL;
-   needs an ARM cross compiler such as `arm-linux-gnu-gcc`):
+1. **Kernel.** Linux 6.6 for ARM, with the fragment and the patches (on Linux; on Windows in
+   WSL; needs an ARM cross compiler such as `arm-linux-gnu-gcc`):
    ```sh
    cd linux-6.6.<n>
    patch -p1 < <repo>/emu/kernel/block2mtd-writesize.patch
+   patch -p1 < <repo>/emu/kernel/block2mtd-write-through.patch
    make ARCH=arm CROSS_COMPILE=arm-linux-gnu- multi_v7_defconfig
    scripts/kconfig/merge_config.sh -m .config <repo>/emu/kernel/nac-virt.config
    make ARCH=arm CROSS_COMPILE=arm-linux-gnu- olddefconfig zImage
@@ -102,7 +123,7 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
      --payload /usr/lib/libwlxs-sw-output.so=<plugin> --share . [--qemu <exe> | --wsl <distro>]
    ```
    (`nac-boot --help` for ports, sizes and the run folder). Delete the NAND image to start
-   from a factory-fresh unit.
+   from a factory-fresh unit. Interrupting `nac-boot` (Ctrl+C) is a power cut.
 4. **Virtual dashboard.** `make runtime` assembles the folder the `nactwin` app starts machines
    from (`target/runtime`: `zImage`, `nac-init`, `payload/`, and with `NAC_QEMU_DIR` a QEMU
    build in `qemu/`); point the app at it with `--runtime` or `NACTWIN_RUNTIME`, or put it
@@ -129,10 +150,10 @@ While it runs:
 
 - **Boots** the update's untouched `rootfs.fsn` to systemd's default target, with QEMU on Linux,
   in WSL or natively on Windows; root shell, live share (where available), display and
-  screenshots work. A first boot erases the 1 GiB NAND and copies the root filesystem into it:
-  `nac-init` takes about 165 s with QEMU on Windows, 225 s with QEMU in WSL and the images on a
-  Windows drive. Later boots reuse the NAND and are in the firmware's init after about 3 s;
-  systemd's services are up about 90 s later.
+  screenshots work. A first boot formats the 1 GiB NAND with UBI and copies the root filesystem
+  into it: `nac-init` takes about 105 s with QEMU on Windows, most of it UBI writing its header
+  to every eraseblock. Later boots reuse the NAND and are in the firmware's init after about
+  3 s; the compositor runs about 30 s after a first boot's preparation.
 - **Running:** D-Bus, persistence (`pas-daemon`), lifecycle management (`nodestatemanager-daemon`).
   Getting there required three emulation fixes: mounting `/run` and `/tmp` before `early-init`
   (it starts D-Bus before systemd would hide its socket), providing the second writable volume

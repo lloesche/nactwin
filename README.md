@@ -47,12 +47,13 @@ The dashboard app is `nactwin` (`nactwin --help`): drop the firmware and map upd
 onto the executable or its window. It decrypts the firmware and boots it in the emulator, then
 shows the head unit's two outputs in the cockpit. Built with `make dist` it is a single portable
 file that carries the emulator runtime; it keeps its data in `nactwin-data` next to itself. The
-first boot of a firmware version prepares the emulated flash (a few minutes), later boots take
-seconds. See [docs/emulator.md](docs/emulator.md) for the runtime and `--vnc` to show an
+first boot of a firmware version prepares the emulated flash (about two minutes), later boots
+take seconds. See [docs/emulator.md](docs/emulator.md) for the runtime and `--vnc` to show an
 emulator started separately.
 
 Machine-specific settings (toolchain, cache and temp paths) go in an untracked `local.mk`, which
-the Makefile includes. On Windows with MSYS2, `mingw32-make` runs the Makefile as is. Guest code
+the Makefile includes. The emulator targets (`run`, `runtime`, `dist`) need a POSIX shell; on
+Windows, MSYS2 provides one, and `mingw32-make` runs the Makefile as is. Guest code
 needs the firmware's libraries in `data/guest-sysroot/`; see [docs/emulator.md](docs/emulator.md).
 
 Firmware, keys and anything derived from them are not part of this repository.
@@ -65,4 +66,5 @@ Firmware, keys and anything derived from them are not part of this repository.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE), except the Linux kernel patches in `emu/kernel/*.patch`, which are
+GPL-2.0-only like the kernel they change.

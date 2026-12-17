@@ -6,6 +6,7 @@
 //! version's unit (settings, persistence) survives restarts and doesn't leak into another's.
 
 use std::path::{Path, PathBuf};
+use std::thread;
 
 use nac_emu::{GuestFile, MachineConfig, Ports, QemuBackend};
 
@@ -137,13 +138,22 @@ impl Launcher for QemuLauncher {
             shell: Some(started.shell),
             serial_log: Some(started.serial_log.clone()),
         };
-        Ok(Box::new(QemuMachine { machine, endpoints }))
+        Ok(Box::new(QemuMachine { run: Run::Running(Box::new(machine)), endpoints }))
     }
 }
 
 struct QemuMachine {
-    machine: nac_emu::Machine,
+    run: Run,
     endpoints: Endpoints,
+}
+
+/// Where a machine is in its life.
+enum Run {
+    Running(Box<nac_emu::Machine>),
+    /// Stopping on a thread of its own: it takes seconds, and the UI mustn't wait.
+    Stopping(thread::JoinHandle<()>),
+    /// Stopping is done (or the thread is gone).
+    Stopped,
 }
 
 impl Machine for QemuMachine {
@@ -152,22 +162,54 @@ impl Machine for QemuMachine {
     }
 
     fn state(&mut self) -> MachineState {
-        match self.machine.try_wait() {
-            Ok(None) => MachineState::Running,
-            Ok(Some(status)) => MachineState::Exited {
-                reason: format!(
-                    "QEMU exited ({status}); see {}",
-                    self.machine.qemu_log().display()
-                ),
+        match &mut self.run {
+            Run::Running(machine) => match machine.try_wait() {
+                Ok(None) => MachineState::Running,
+                Ok(Some(status)) => MachineState::Exited {
+                    reason: format!("QEMU exited ({status}); see {}", machine.qemu_log().display()),
+                },
+                Err(err) => MachineState::Exited { reason: format!("lost track of QEMU: {err}") },
             },
-            Err(err) => MachineState::Exited { reason: format!("lost track of QEMU: {err}") },
+            Run::Stopping(stopper) if !stopper.is_finished() => MachineState::Running,
+            Run::Stopping(_) | Run::Stopped => {
+                self.join_stopper();
+                MachineState::Exited { reason: "stopped".into() }
+            }
         }
     }
 
     fn stop(&mut self) {
-        if let Err(err) = self.machine.stop() {
-            log::warn!("stopping QEMU: {err}");
+        let run = std::mem::replace(&mut self.run, Run::Stopped);
+        let Run::Running(mut machine) = run else {
+            self.run = run;
+            return;
+        };
+        let stopper = thread::Builder::new().name("stop-qemu".into()).spawn(move || {
+            if let Err(err) = machine.stop() {
+                log::warn!("stopping QEMU: {err}");
+            }
+        });
+        match stopper {
+            Ok(stopper) => self.run = Run::Stopping(stopper),
+            // Without a thread, stop here (the machine was moved into the failed closure and
+            // stops as it is dropped).
+            Err(err) => log::warn!("stopping QEMU in the background: {err}"),
         }
+    }
+}
+
+impl QemuMachine {
+    fn join_stopper(&mut self) {
+        if let Run::Stopping(stopper) = std::mem::replace(&mut self.run, Run::Stopped) {
+            let _ = stopper.join();
+        }
+    }
+}
+
+impl Drop for QemuMachine {
+    /// Waits for a stop in progress; a running machine stops as it is dropped.
+    fn drop(&mut self) {
+        self.join_stopper();
     }
 }
 

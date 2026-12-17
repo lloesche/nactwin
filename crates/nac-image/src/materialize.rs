@@ -2,7 +2,8 @@
 //!
 //! Materialising is idempotent: an entry that is already as declared is left alone, so applying
 //! a layout at every boot changes nothing (and writes nothing to the emulated NAND) once it is in
-//! place. Declared entries are enforced — content, symlink target, owner and mode. Implied parent
+//! place. Under [`Policy::Enforce`] declared entries are enforced — content, symlink target,
+//! owner and mode; under [`Policy::CreateMissing`] only missing ones are created. Implied parent
 //! directories are only created where missing; existing ones keep their owner and mode.
 //!
 //! The decisions live in [`Layout::materialize`], which works on any [`Tree`]; [`Directory`] is the real
@@ -86,16 +87,29 @@ pub enum MaterializeError {
     DirectoryInTheWay(PathBuf),
 }
 
+/// What [`Layout::materialize`] does with entries that exist already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Policy {
+    /// Declared entries are brought in line: content, symlink target, owner and mode. For trees
+    /// the emulator owns, such as the emulation overlay.
+    Enforce,
+    /// Only missing entries are created; whatever exists stays as it is. For trees that are
+    /// only seeded, such as a partition's initial contents, which the firmware owns once they
+    /// are there: applied at every boot, it completes an interrupted first fill.
+    CreateMissing,
+}
+
 impl Layout {
-    /// Makes `tree` contain this layout, resolving names through `accounts`.
+    /// Makes `tree` contain this layout under `policy`, resolving names through `accounts`.
     pub fn materialize(
         &self,
         accounts: &Accounts,
         tree: &mut impl Tree,
+        policy: Policy,
     ) -> Result<Report, MaterializeError> {
         let mut report = Report::default();
         for entry in self.resolve(accounts)? {
-            let change = apply(&entry, tree)?;
+            let change = apply(&entry, tree, policy)?;
             report.changes.push((entry.path, change));
         }
         Ok(report)
@@ -103,15 +117,16 @@ impl Layout {
 }
 
 /// Brings one entry in line.
-fn apply(entry: &Entry, tree: &mut impl Tree) -> Result<Change, MaterializeError> {
+fn apply(entry: &Entry, tree: &mut impl Tree, policy: Policy) -> Result<Change, MaterializeError> {
     let io = |source| MaterializeError::Io { path: entry.path.clone(), source };
 
     let Some(existing) = tree.inspect(&entry.path).map_err(io)? else {
         create(entry, tree).map_err(io)?;
         return Ok(Change::Created);
     };
-    if !entry.declared {
-        // An implied parent: whatever is there (a directory, a symlink to one) stays.
+    if !entry.declared || policy == Policy::CreateMissing {
+        // An implied parent (a directory, a symlink to one), or a tree that is only seeded:
+        // whatever is there stays.
         return Ok(Change::Unchanged);
     }
     if !same_node(&existing.found, &entry.node) {
@@ -293,7 +308,7 @@ mod tests {
     #[test]
     fn creates_missing_entries_with_ownership() {
         let mut tree = Fake::default().with("", Found::Dir, 0o755);
-        let report = layout().materialize(&accounts(), &mut tree).unwrap();
+        let report = layout().materialize(&accounts(), &mut tree, Policy::Enforce).unwrap();
 
         let bluetooth = tree.get("var/lib/bluetooth");
         assert_eq!((bluetooth.uid, bluetooth.gid, bluetooth.mode), (1007, 1007, 0o770));
@@ -306,10 +321,10 @@ mod tests {
     #[test]
     fn a_second_run_changes_nothing() {
         let mut tree = Fake::default().with("", Found::Dir, 0o755);
-        layout().materialize(&accounts(), &mut tree).unwrap();
+        layout().materialize(&accounts(), &mut tree, Policy::Enforce).unwrap();
         tree.log.clear();
 
-        let report = layout().materialize(&accounts(), &mut tree).unwrap();
+        let report = layout().materialize(&accounts(), &mut tree, Policy::Enforce).unwrap();
         assert_eq!(report.modified().count(), 0);
         assert!(tree.log.is_empty(), "{:?}", tree.log);
     }
@@ -321,7 +336,7 @@ mod tests {
             .with("etc", Found::Dir, 0o700)
             .with("etc/passwd", Found::File(b"root::0:0".to_vec()), 0o644)
             .with("etc/marker", Found::File(b"emu\n".to_vec()), 0o600);
-        let report = layout().materialize(&accounts(), &mut tree).unwrap();
+        let report = layout().materialize(&accounts(), &mut tree, Policy::Enforce).unwrap();
 
         assert_eq!(tree.get("etc").mode, 0o700);
         assert_eq!(tree.get("").mode, 0o700);
@@ -333,12 +348,36 @@ mod tests {
     }
 
     #[test]
+    fn create_missing_completes_a_tree_and_leaves_what_exists() {
+        let mut tree = Fake::default()
+            .with("", Found::Dir, 0o755)
+            .with("etc", Found::Dir, 0o700)
+            .with("etc/passwd", Found::File(b"root::0:0".to_vec()), 0o600)
+            .with("etc/marker", Found::Dir, 0o755);
+        let report = layout().materialize(&accounts(), &mut tree, Policy::CreateMissing).unwrap();
+
+        assert_eq!(tree.get("etc/passwd").found, Found::File(b"root::0:0".to_vec()));
+        assert_eq!(tree.get("etc/passwd").mode, 0o600);
+        assert_eq!(tree.get("etc/marker").found, Found::Dir);
+        assert_eq!(tree.get("var/lib/bluetooth").mode, 0o770);
+        let created: Vec<_> = report.modified().collect();
+        assert_eq!(
+            created,
+            [
+                (Path::new("var"), Change::Created),
+                (Path::new("var/lib"), Change::Created),
+                (Path::new("var/lib/bluetooth"), Change::Created),
+            ]
+        );
+    }
+
+    #[test]
     fn never_replaces_a_directory() {
         let mut tree = Fake::default()
             .with("", Found::Dir, 0o755)
             .with("etc", Found::Dir, 0o755)
             .with("etc/marker", Found::Dir, 0o755);
-        let err = layout().materialize(&accounts(), &mut tree).unwrap_err();
+        let err = layout().materialize(&accounts(), &mut tree, Policy::Enforce).unwrap_err();
         assert!(
             matches!(err, MaterializeError::DirectoryInTheWay(p) if p == Path::new("etc/marker"))
         );

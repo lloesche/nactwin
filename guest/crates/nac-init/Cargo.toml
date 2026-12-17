@@ -11,4 +11,4 @@ publish.workspace = true
 
 [dependencies]
 libc = "0.2"
-nac-image = { path = "../../../crates/nac-image", default-features = false }
+nac-image = { path = "../../../crates/nac-image" }

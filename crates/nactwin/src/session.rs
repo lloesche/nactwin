@@ -78,6 +78,8 @@ pub struct Session {
     /// starts before it ends: both would work in the same cache directory.
     run_in_flight: Arc<AtomicBool>,
     machine: Option<Box<dyn Machine>>,
+    /// Machines told to stop that haven't yet; dropping one waits for it.
+    stopping: Vec<Box<dyn Machine>>,
 }
 
 impl Session {
@@ -105,6 +107,7 @@ impl Session {
             cancel: Arc::new(AtomicBool::new(false)),
             run_in_flight: Arc::new(AtomicBool::new(false)),
             machine: None,
+            stopping: Vec::new(),
         }
     }
 
@@ -120,6 +123,11 @@ impl Session {
         &self.notices
     }
 
+    /// Tells the user about a problem outside the session's own work, e.g. at start-up.
+    pub fn report_error(&mut self, text: impl Into<String>) {
+        self.notice(text.into(), true);
+    }
+
     /// Files are still being recognised.
     pub fn is_inspecting(&self) -> bool {
         self.inspecting > 0
@@ -130,6 +138,8 @@ impl Session {
             && !self.phase.is_busy()
             && !self.is_inspecting()
             && !self.run_in_flight.load(Ordering::SeqCst)
+            // A stopping machine still holds its ports and NAND image.
+            && self.stopping.is_empty()
     }
 
     /// Recognises dropped files in the background. Once the last one is known, the session
@@ -184,11 +194,11 @@ impl Session {
         });
     }
 
-    /// Cancels preparation or stops the machine.
+    /// Cancels preparation or starts stopping the machine; returns at once.
     pub fn stop(&mut self) {
         self.cancel.store(true, Ordering::SeqCst);
-        if let Some(mut machine) = self.machine.take() {
-            machine.stop();
+        if let Some(machine) = self.machine.take() {
+            self.retire(machine);
         }
         if self.phase.is_busy() {
             self.phase = Phase::Stopped { reason: "stopped".into() };
@@ -206,6 +216,13 @@ impl Session {
             self.machine = None;
             self.phase = Phase::Stopped { reason };
         }
+        self.stopping.retain_mut(|machine| machine.state() == MachineState::Running);
+    }
+
+    /// Starts stopping `machine` and keeps it until it has stopped.
+    fn retire(&mut self, mut machine: Box<dyn Machine>) {
+        machine.stop();
+        self.stopping.push(machine);
     }
 
     fn handle(&mut self, message: WorkerMessage) {
@@ -216,7 +233,7 @@ impl Session {
                 match event {
                     _ if current => self.advance(event),
                     // A machine from a cancelled run is stopped right away.
-                    RunEvent::Launched(Ok((mut machine, _))) => machine.stop(),
+                    RunEvent::Launched(Ok((machine, _))) => self.retire(machine),
                     _ => {}
                 }
             }
@@ -264,8 +281,10 @@ impl Session {
 }
 
 impl Drop for Session {
+    /// Stops the machine and waits until every machine has stopped.
     fn drop(&mut self) {
         self.stop();
+        self.stopping.clear();
     }
 }
 
@@ -346,23 +365,36 @@ mod tests {
         }
     }
 
-    struct FakeMachine(Endpoints);
+    /// Runs until stopped, and takes a few polls to stop.
+    struct FakeMachine {
+        endpoints: Endpoints,
+        stopping_polls: Option<u32>,
+    }
 
     impl Machine for FakeMachine {
         fn endpoints(&self) -> &Endpoints {
-            &self.0
+            &self.endpoints
         }
         fn state(&mut self) -> MachineState {
-            MachineState::Running
+            match &mut self.stopping_polls {
+                Some(0) => MachineState::Exited { reason: "stopped".into() },
+                Some(left) => {
+                    *left -= 1;
+                    MachineState::Running
+                }
+                None => MachineState::Running,
+            }
         }
-        fn stop(&mut self) {}
+        fn stop(&mut self) {
+            self.stopping_polls.get_or_insert(3);
+        }
     }
 
     struct FakeLauncher;
 
     impl Launcher for FakeLauncher {
         fn launch(&self, _image: &BootImage) -> Result<Box<dyn Machine>, MachineError> {
-            Ok(Box::new(FakeMachine(endpoints())))
+            Ok(Box::new(FakeMachine { endpoints: endpoints(), stopping_polls: None }))
         }
     }
 
@@ -403,6 +435,7 @@ mod tests {
 
         s.stop();
         assert!(matches!(s.phase(), Phase::Stopped { .. }));
+        assert!(!s.can_boot(), "the machine is still stopping");
         poll_until(&mut s, Session::can_boot);
     }
 

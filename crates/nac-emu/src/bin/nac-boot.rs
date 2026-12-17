@@ -16,7 +16,7 @@ use nac_emu::{GuestFile, Machine, MachineConfig, QemuBackend};
 const USAGE: &str = "\
 usage: nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand <nand.img> [options]
 
-  --run-dir <dir>            working files: initramfs, serial.log, qemu.log
+  --run-dir <dir>            working files: initramfs, serial.log, qemu.log, qemu.pid
                              (default: the NAND image's folder)
   --payload <guest>=<host>   install a host file in the guest at every boot, mode 0755
                              (repeatable), e.g. /usr/lib/libwlxs-sw-output.so=target/.../x.so
@@ -28,7 +28,12 @@ usage: nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand
   --shell-port <port>, --qmp-port <port>, --vnc-port <port>   (default 4444, 4445, 5900)";
 
 fn main() -> ExitCode {
-    match run() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| matches!(arg.as_str(), "-h" | "--help")) {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    match run(args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("nac-boot: {err}");
@@ -42,8 +47,8 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<(), Box<dyn Error>> {
-    let (config, backend) = parse_args()?;
+fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
+    let (config, backend) = parse_args(args)?;
     let mut machine = Machine::start(&config, &backend)?;
     machine.connect_qmp(Duration::from_secs(30))?;
 
@@ -59,8 +64,8 @@ fn run() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn parse_args() -> Result<(MachineConfig, QemuBackend), Box<dyn Error>> {
-    let mut args = std::env::args().skip(1);
+fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn Error>> {
+    let mut args = args.into_iter();
     let (mut kernel, mut init, mut rootfs, mut nand, mut run_dir) = (None, None, None, None, None);
     let mut backend = QemuBackend::Native { qemu_path: "qemu-system-arm".into() };
     let mut payload = Vec::new();
@@ -68,9 +73,6 @@ fn parse_args() -> Result<(MachineConfig, QemuBackend), Box<dyn Error>> {
     let mut numbers: Vec<(String, u64)> = Vec::new();
 
     while let Some(flag) = args.next() {
-        if matches!(flag.as_str(), "-h" | "--help") {
-            return Err(USAGE.into());
-        }
         let value = args.next().ok_or_else(|| format!("{flag} needs a value\n{USAGE}"))?;
         match flag.as_str() {
             "--kernel" => kernel = Some(PathBuf::from(value)),
@@ -98,7 +100,7 @@ fn parse_args() -> Result<(MachineConfig, QemuBackend), Box<dyn Error>> {
     }
 
     let (Some(kernel), Some(init), Some(rootfs), Some(nand)) = (kernel, init, rootfs, nand) else {
-        return Err(USAGE.into());
+        return Err(format!("--kernel, --init, --rootfs and --nand are required\n{USAGE}").into());
     };
     let run_dir =
         run_dir.or_else(|| nand.parent().map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."));

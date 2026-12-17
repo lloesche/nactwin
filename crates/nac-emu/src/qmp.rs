@@ -60,11 +60,6 @@ impl Qmp {
         Ok(())
     }
 
-    /// Whether the guest CPUs are running.
-    pub fn running(&mut self) -> Result<bool, QmpError> {
-        Ok(self.execute("query-status", None)?["running"].as_bool().unwrap_or(false))
-    }
-
     /// Stops QEMU at once.
     pub fn quit(&mut self) -> Result<(), QmpError> {
         self.execute("quit", None)?;
@@ -123,7 +118,7 @@ mod tests {
             r#"{"error": {"class": "GenericError", "desc": "no such file"}}"#,
         ]);
         let mut qmp = Qmp::connect(addr, Duration::from_secs(5)).unwrap();
-        assert!(qmp.running().unwrap());
+        assert_eq!(qmp.execute("query-status", None).unwrap()["running"], true);
         let err = qmp.screendump("/x.png").unwrap_err();
         assert_eq!(err.to_string(), "screendump: no such file");
 

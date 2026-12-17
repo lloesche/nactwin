@@ -1,3 +1,5 @@
+SPDX-License-Identifier: GPL-2.0-only
+
 block2mtd: optional write size, so a virtual disk can stand in for NAND
 
 block2mtd presents a block device as an MTD with a write size of one byte. UBI takes its

@@ -1,9 +1,8 @@
 //! Filesystem trees described in code.
 //!
 //! A [`Layout`] names owners symbolically; [`Layout::resolve`] turns it into concrete
-//! [`Entry`]s with the firmware's numeric ids. From there a tree is either materialised onto a
-//! directory ([`crate::materialize`]) or written as a tar archive (`Layout::write_tar`, with the
-//! `tar` feature).
+//! [`Entry`]s with the firmware's numeric ids, which [`crate::materialize`] applies onto a
+//! directory.
 //!
 //! ```
 //! use nac_image::layout::{Attr, Layout};

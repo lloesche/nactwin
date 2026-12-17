@@ -1614,8 +1614,10 @@ dependencies = [
 name = "nac-emu"
 version = "0.1.0"
 dependencies = [
+ "nac-image",
  "serde_json",
  "thiserror 2.0.21",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1640,7 +1642,6 @@ dependencies = [
 name = "nac-image"
 version = "0.1.0"
 dependencies = [
- "tar",
  "thiserror 2.0.21",
 ]
 

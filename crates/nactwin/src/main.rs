@@ -10,7 +10,9 @@ use nac_emu::Ports;
 use nactwin::app::{Config, NactwinApp};
 use nactwin::cli::{self, Command, Options};
 use nactwin::firmware::PackageFirmware;
-use nactwin::machine::{Endpoints, ExternalLauncher, Launcher, QemuLauncher, Runtime};
+use nactwin::machine::{
+    Endpoints, ExternalLauncher, Launcher, QemuLauncher, Runtime, UnavailableLauncher,
+};
 use nactwin::session::Session;
 
 fn main() -> ExitCode {
@@ -35,7 +37,7 @@ fn main() -> ExitCode {
     let attach = options.vnc.filter(|_| options.files.is_empty());
 
     let firmware = Arc::new(PackageFirmware::new(data_dir.join("keys")));
-    let launcher = launcher(&options, &data_dir);
+    let (launcher, launcher_error) = launcher(&options, &data_dir);
 
     let viewport = egui::ViewportBuilder::default()
         .with_title("nactwin")
@@ -51,7 +53,11 @@ fn main() -> ExitCode {
         native,
         Box::new(move |cc| {
             let ctx = cc.egui_ctx.clone();
-            let session = Session::new(firmware, launcher, data_dir, move || ctx.request_repaint());
+            let mut session =
+                Session::new(firmware, launcher, data_dir, move || ctx.request_repaint());
+            if let Some(error) = launcher_error {
+                session.report_error(error);
+            }
             Ok(Box::new(NactwinApp::new(&cc.egui_ctx, session, config)))
         }),
     );
@@ -64,14 +70,12 @@ fn main() -> ExitCode {
     }
 }
 
-/// Starts QEMU from the runtime folder, or attaches to a running emulator given by `--vnc` (or,
-/// without a runtime, at the default display).
-fn launcher(options: &Options, data_dir: &std::path::Path) -> Arc<dyn Launcher> {
-    let external = |vnc| -> Arc<dyn Launcher> {
-        Arc::new(ExternalLauncher::new(Endpoints { vnc, qmp: None, shell: None, serial_log: None }))
-    };
+/// Starts QEMU from the runtime folder, or attaches to a running emulator given by `--vnc`.
+/// Without either, booting fails with the reason, which is also returned to show right away.
+fn launcher(options: &Options, data_dir: &std::path::Path) -> (Arc<dyn Launcher>, Option<String>) {
     if let Some(vnc) = options.vnc {
-        return external(vnc);
+        let endpoints = Endpoints { vnc, qmp: None, shell: None, serial_log: None };
+        return (Arc::new(ExternalLauncher::new(endpoints)), None);
     }
     match Runtime::locate(options.runtime.as_deref(), data_dir) {
         Ok(runtime) => {
@@ -79,11 +83,15 @@ fn launcher(options: &Options, data_dir: &std::path::Path) -> Arc<dyn Launcher> 
                 Some(distro) => runtime.with_wsl(distro.clone()),
                 None => runtime,
             };
-            Arc::new(QemuLauncher::new(runtime, data_dir, Ports::default()))
+            (Arc::new(QemuLauncher::new(runtime, data_dir, Ports::default())), None)
         }
         Err(error) => {
-            log::warn!("{error}; attaching to an emulator at {} instead", cli::DEFAULT_VNC);
-            external(cli::DEFAULT_VNC.parse().expect("valid default"))
+            let reason = format!(
+                "{error}; booting needs the emulator's runtime (--runtime), or an emulator to \
+                 attach to (--vnc)"
+            );
+            log::error!("{reason}");
+            (Arc::new(UnavailableLauncher::new(reason.clone())), Some(reason))
         }
     }
 }

@@ -1,13 +1,14 @@
 //! nac-init: PID 1 of the emulator's initramfs.
 //!
 //! The host gives the machine the firmware's root filesystem image (a read-only disk) and a
-//! "NAND" disk; everything else happens here, at every boot:
+//! "NAND" disk, created as erased flash; everything else happens here, at every boot:
 //!
-//! 1. expose the NAND disk as MTD (block2mtd, in the image's flash geometry); on first boot
-//!    erase it, and attach UBI, which formats it;
+//! 1. expose the NAND disk as MTD (block2mtd, in the image's flash geometry), check that it
+//!    holds erased flash or UBI for that geometry, and attach UBI, which formats erased flash;
 //! 2. create the UBI volumes where missing: `overlay` (the writable layer), `rootfs` (a copy of
 //!    the image, refreshed when the image changes) and the firmware's writable partitions under
-//!    the ids it mounts them by (`ubi0_17`, `ubi0_60`), populated on first use;
+//!    the ids it mounts them by (`ubi0_17`, `ubi0_60`), with their initial contents where
+//!    missing;
 //! 3. mount the rootfs read-only under an overlayfs, apply the emulation overlay and the host's
 //!    payload into it;
 //! 4. switch into it and run the firmware's init, as `/sbin/init` would on the unit.
@@ -30,10 +31,12 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use nac_image::materialize::{Directory, Report};
+use nac_image::boot::{NAND_DISK_SERIAL, PAYLOAD_DIR, ROOTFS_DISK_SERIAL};
+use nac_image::flash::{Eraseblock, Geometry, UBIFS_SUPERBLOCK_SIZE};
+use nac_image::materialize::{Directory, Policy, Report};
 use nac_image::{Accounts, Partition, emulation};
 
-use crate::nand::{Geometry, Mtd};
+use crate::nand::Mtd;
 use crate::ubi::{Ubi, Volume};
 
 /// Logs a line to the console.
@@ -42,9 +45,6 @@ macro_rules! log {
     ($($arg:tt)*) => { eprintln!("nac-init: {}", format_args!($($arg)*)) };
 }
 
-/// Serials the host gives the virtio disks (see `nac-emu`).
-const ROOTFS_DISK: &str = "nac-rootfs";
-const NAND_DISK: &str = "nac-nand";
 const MTD_NAME: &str = "nac-nand";
 
 /// The writable layer of the root filesystem: `upper/` and `work/` of the overlayfs, and the
@@ -59,8 +59,6 @@ const LOWER: &str = "/lower";
 const STATE: &str = "/state";
 const NEW_ROOT: &str = "/newroot";
 const SCRATCH: &str = "/volume";
-/// Guest files from the host.
-const PAYLOAD: &str = "/payload";
 
 /// The firmware's own init, started the way the unit's boot does it.
 const FIRMWARE_INIT: &str = "/usr/bin/early-init";
@@ -79,8 +77,8 @@ fn main() {
 fn boot() -> Result<(), Box<dyn Error>> {
     mount_kernel_filesystems().context("mounting /proc, /sys and /dev")?;
 
-    let rootfs_disk = nand::find_disk(ROOTFS_DISK, Duration::from_secs(5))?;
-    let nand_disk = nand::find_disk(NAND_DISK, Duration::from_secs(5))?;
+    let rootfs_disk = nand::find_disk(ROOTFS_DISK_SERIAL, Duration::from_secs(5))?;
+    let nand_disk = nand::find_disk(NAND_DISK_SERIAL, Duration::from_secs(5))?;
     let geometry = read_geometry(&rootfs_disk)
         .context(format!("reading the rootfs image's geometry from {}", rootfs_disk.display()))?;
     log!(
@@ -91,18 +89,33 @@ fn boot() -> Result<(), Box<dyn Error>> {
         rootfs_disk.display()
     );
 
-    let ubi = attach_nand(&nand_disk, geometry).context("attaching the NAND")?;
+    let ubi = attach_nand(&nand_disk, geometry)?;
 
     let (id, name, bytes) = OVERLAY_VOLUME;
-    let (overlay, _) = ensure_volume(&ubi, id, name, bytes)?;
+    let overlay = ensure_volume(&ubi, id, name, bytes)?;
     let state = Path::new(STATE);
     mount_ubifs(&overlay, state, 0).context("mounting the overlay volume")?;
+
+    let mut image = rootfs::Image::open(&rootfs_disk)
+        .context(format!("reading the rootfs image on {}", rootfs_disk.display()))?;
+    let stamp_file = state.join("rootfs.stamp");
+    let rootfs = match image.installed(&ubi, &stamp_file)? {
+        Some(volume) => {
+            log!("rootfs: up to date ({})", image.stamp());
+            volume
+        }
+        None => {
+            log!("rootfs: not installed, incomplete or another image: installing");
+            // The writable layer's changes were made against the previous image.
+            clear_writable_layer(state).context("clearing the overlay's writable layer")?;
+            image
+                .install(&ubi, &stamp_file)
+                .context("copying the root filesystem image into the NAND")?
+        }
+    };
     for dir in ["upper", "work"] {
         fs::create_dir_all(state.join(dir)).context(format!("creating {STATE}/{dir}"))?;
     }
-
-    let rootfs = rootfs::sync(&ubi, &rootfs_disk, &state.join("rootfs.stamp"))
-        .context("copying the root filesystem image into the NAND")?;
     mount_ubifs(&rootfs, Path::new(LOWER), sys::MS_RDONLY).context("mounting the rootfs volume")?;
     let accounts = Accounts::from_rootfs(LOWER).context("reading the firmware's accounts")?;
 
@@ -110,16 +123,19 @@ fn boot() -> Result<(), Box<dyn Error>> {
         provision(&ubi, partition, bytes, &accounts)
             .context(format!("preparing the {} partition", partition.name))?;
     }
+    sys::sync();
 
     let root = Path::new(NEW_ROOT);
     fs::create_dir_all(root).context(format!("creating {NEW_ROOT}"))?;
     let layers = format!("lowerdir={LOWER},upperdir={STATE}/upper,workdir={STATE}/work");
     sys::mount("overlay", root, Some("overlay"), 0, Some(&layers))
         .context("mounting the overlay root")?;
+    let mut tree = Directory::new(root);
     let overlay = emulation::overlay(Path::new(LOWER))?;
-    report("emulation overlay", &overlay.materialize(&accounts, &mut Directory::new(root))?);
-    let payload = payload::layout(Path::new(PAYLOAD)).context("reading the payload")?;
-    report("payload", &payload.materialize(&accounts, &mut Directory::new(root))?);
+    report("emulation overlay", &overlay.materialize(&accounts, &mut tree, Policy::Enforce)?);
+    let payload_dir = Path::new("/").join(PAYLOAD_DIR);
+    let payload = payload::layout(&payload_dir).context("reading the payload")?;
+    report("payload", &payload.materialize(&accounts, &mut tree, Policy::Enforce)?);
 
     // early-init starts D-Bus before systemd, which would then mount fresh tmpfs over /run and
     // /tmp and hide the bus socket and pid file. systemd keeps existing mounts.
@@ -130,22 +146,23 @@ fn boot() -> Result<(), Box<dyn Error>> {
         })
         .context("mounting /run and /tmp")?;
 
-    // The NAND's writes pass through the guest's page cache of its disk: make this boot's
-    // preparation durable now, and have later writes reach the image within seconds rather
-    // than the kernel's default half minute, so stopping the machine loses little.
+    // The NAND itself is write-through (see emu/kernel/), but UBIFS keeps file data in the page
+    // cache until writeback. Make this boot's preparation durable now, and have later changes
+    // written back within seconds rather than the kernel's default half minute, so a machine
+    // stopped without a sync (a power cut) loses little.
     sys::sync();
     fs::write("/proc/sys/vm/dirty_expire_centisecs", "300")
         .and_then(|()| fs::write("/proc/sys/vm/dirty_writeback_centisecs", "100"))
         .context("shortening the writeback delay")?;
 
-    switch_root(root).context("switching to the new root")?;
+    switch_root(root, &payload_dir).context("switching to the new root")?;
     Ok(())
 }
 
 fn read_geometry(disk: &Path) -> io::Result<Geometry> {
-    let mut superblock = vec![0; 4096];
+    let mut superblock = vec![0; UBIFS_SUPERBLOCK_SIZE];
     io::Read::read_exact(&mut fs::File::open(disk)?, &mut superblock)?;
-    Geometry::of_ubifs_image(&superblock)
+    Geometry::of_ubifs_image(&superblock).map_err(nand::invalid)
 }
 
 fn mount_kernel_filesystems() -> io::Result<()> {
@@ -161,37 +178,25 @@ fn mount_kernel_filesystems() -> io::Result<()> {
     Ok(())
 }
 
-/// Exposes the NAND disk as MTD, erases it on first boot and attaches UBI.
+/// Checks what the NAND disk holds, exposes it as MTD and attaches UBI.
 fn attach_nand(disk: &Path, geometry: Geometry) -> Result<Ubi, Box<dyn Error>> {
-    let blank = nand::is_blank(disk).context(format!("reading {}", disk.display()))?;
+    let content = nand::survey(disk, geometry).context(format!(
+        "checking the NAND {} (delete the NAND image to start afresh)",
+        disk.display()
+    ))?;
     let mtd = Mtd::attach(disk, MTD_NAME, geometry).context("setting up block2mtd")?;
-    if blank {
-        log!("NAND is new: erasing {} MiB", mtd.size >> 20);
-        mtd.erase_all().context("erasing the NAND")?;
+    if content == Eraseblock::Erased {
+        log!("NAND is erased flash ({} MiB): UBI formats it", mtd.size >> 20);
     }
     let ubi = Ubi::attach(&mtd).context(format!("attaching UBI to mtd{}", mtd.index))?;
-    let leb = u64::from(geometry.eraseblock - 2 * geometry.page);
-    if ubi.leb_size()? != leb {
-        return Err(format!(
-            "the NAND image was formatted for another flash geometry ({} byte LEBs, the rootfs \
-             image needs {leb}): delete the NAND image to start afresh",
-            ubi.leb_size()?
-        )
-        .into());
-    }
     log!("UBI attached to mtd{}, {} MiB free", mtd.index, ubi.available()? >> 20);
     Ok(ubi)
 }
 
-/// The volume `id`, created when missing. Returns whether it was created.
-fn ensure_volume(
-    ubi: &Ubi,
-    id: u32,
-    name: &str,
-    bytes: u64,
-) -> Result<(Volume, bool), Box<dyn Error>> {
+/// The volume `id`, created when missing.
+fn ensure_volume(ubi: &Ubi, id: u32, name: &str, bytes: u64) -> Result<Volume, Box<dyn Error>> {
     if let Some(volume) = ubi.volume(id)? {
-        return Ok((volume, false));
+        return Ok(volume);
     }
     if ubi.available()? < bytes {
         return Err(
@@ -199,26 +204,45 @@ fn ensure_volume(
         );
     }
     log!("creating volume ubi0_{id} {name:?} ({} MiB)", bytes >> 20);
-    let volume = ubi.create_volume(id, name, bytes).context(format!("creating ubi0_{id}"))?;
-    Ok((volume, true))
+    Ok(ubi.create_volume(id, name, bytes).context(format!("creating ubi0_{id}"))?)
 }
 
-/// Gives a writable partition of the firmware its volume, with the initial layout on first use.
+/// Empties the overlay's `upper/` and `work/`.
+fn clear_writable_layer(state: &Path) -> io::Result<()> {
+    for dir in ["upper", "work"] {
+        let dir = state.join(dir);
+        if fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_some()) {
+            log!("rootfs: new image, clearing {}", dir.display());
+        }
+        match fs::remove_dir_all(&dir) {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
+            _ => {}
+        }
+    }
+    sys::sync();
+    Ok(())
+}
+
+/// Gives a writable partition of the firmware its volume, and the initial contents that are
+/// missing: at every boot, so an interrupted first fill is completed. What the firmware made of
+/// them stays as it is.
 fn provision(
     ubi: &Ubi,
     partition: Partition,
     bytes: u64,
     accounts: &Accounts,
 ) -> Result<(), Box<dyn Error>> {
-    let (volume, _) = ensure_volume(ubi, partition.volume_id, partition.name, bytes)?;
+    let volume = ensure_volume(ubi, partition.volume_id, partition.name, bytes)?;
     let scratch = Path::new(SCRATCH);
     // An empty volume gets a fresh UBIFS on its first mount.
     mount_ubifs(&volume, scratch, 0)?;
-    if fs::read_dir(scratch)?.next().is_none() {
-        let layout = partition.layout().materialize(accounts, &mut Directory::new(scratch))?;
-        report(partition.name, &layout);
-    }
+    let layout = partition.layout().materialize(
+        accounts,
+        &mut Directory::new(scratch),
+        Policy::CreateMissing,
+    );
     sys::umount(scratch, false)?;
+    report(partition.name, &layout?);
     Ok(())
 }
 
@@ -243,10 +267,10 @@ fn report(what: &str, report: &Report) {
 /// Makes `root` the root filesystem, like busybox's `switch_root`: the initramfs can't be
 /// unmounted, so the new root is moved over it. `/dev` moves along; `/proc` and `/sys` are
 /// left for the firmware to mount, as on the unit.
-fn switch_root(root: &Path) -> io::Result<()> {
+fn switch_root(root: &Path, payload_dir: &Path) -> io::Result<()> {
     // Free the initramfs' memory; the running binary stays mapped until the exec.
     let _ = fs::remove_file("/init");
-    let _ = fs::remove_dir_all(PAYLOAD);
+    let _ = fs::remove_dir_all(payload_dir);
     sys::umount(Path::new("/proc"), true)?;
     sys::umount(Path::new("/sys"), true)?;
     sys::mount("/dev", &root.join("dev"), None, sys::MS_MOVE, None)?;
