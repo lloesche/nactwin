@@ -57,13 +57,12 @@ const CONSOLE_GETTY: &str = "serial-getty@ttymxc0.service";
 /// would need it without default dependencies: a target is ordered after the units it wants, and
 /// those are ordered after `basic.target`, a cycle systemd breaks by dropping `local-fs.target`.)
 /// The line is local (`-L`, no carrier detect, as a three-wire UART has none), so other programs
-/// can open it too, such as the firmware's `ft3_dlt2uart.sh`. `TERM` matches the terminal of the
-/// virtual dashboard, which emulates an xterm.
+/// can open it too, such as the firmware's `ft3_dlt2uart.sh`. getty's last argument sets `TERM`
+/// for the login: the terminal of the virtual dashboard, which emulates an xterm.
 const CONSOLE_GETTY_DROP_IN: &str = "\
 [Unit]
 After=dev-ttymxc0.device
 [Service]
-Environment=TERM=xterm
 ExecStart=
 ExecStart=-/sbin/getty -L -n -l /usr/lib/nac-emu/autologin 115200 %I xterm
 ";

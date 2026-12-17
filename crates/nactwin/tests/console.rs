@@ -6,7 +6,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Event, Key, Modifiers, Pos2, RawInput, Rect};
+use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect};
 use nactwin::console::{ConsoleWindow, GridSize, SerialLink, Terminal};
 
 /// What a console prints while the unit boots, in the shape of the real thing: kernel lines,
@@ -65,6 +65,18 @@ fn typing_in_the_console_window_reaches_the_guest() {
     frame(vec![]);
     let size = link.terminal().size();
     assert!(size.cols > 40 && size.rows > 10, "the grid fills the window: {size:?}");
+
+    // A window inside the main one takes the keyboard once clicked.
+    let console = ctx.top_layer_id().and_then(|layer| ctx.memory(|m| m.area_rect(layer.id)));
+    let at = console.expect("the console window").center();
+    let click = |pressed| Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    frame(vec![Event::PointerMoved(at), click(true)]);
+    frame(vec![click(false)]);
 
     let key = |key| Event::Key {
         key,

@@ -7,7 +7,7 @@ pub mod client;
 pub mod framebuffer;
 pub mod protocol;
 
-pub use client::{Status, VncClient};
+pub use client::VncClient;
 pub use framebuffer::{Area, Framebuffer};
 
 /// Size of each of the head unit's outputs.

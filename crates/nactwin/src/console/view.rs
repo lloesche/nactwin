@@ -7,9 +7,10 @@ use eframe::egui::{
 };
 
 use super::keys::{self, Action, Modes};
-use super::link::{LinkStatus, SerialLink};
+use super::link::SerialLink;
 use super::palette::{self, Style};
 use super::terminal::{GridSize, Point, Selection, Terminal};
+use crate::net::Status;
 
 const FONT_SIZE: f32 = 14.0;
 const STATUS_HEIGHT: f32 = 22.0;
@@ -20,6 +21,8 @@ const CURSOR: Color32 = Color32::from_rgb(220, 220, 220);
 #[derive(Default)]
 pub struct ConsoleView {
     selection: Option<Selection>,
+    /// Whether the guest showed its alternate screen (full-screen programs) last frame.
+    alternate_screen: bool,
     /// Mouse-wheel scrolling not yet worth a whole line.
     scroll_remainder: f32,
 }
@@ -33,8 +36,10 @@ impl ConsoleView {
             + Vec2::splat(1.0)
     }
 
-    /// Draws the terminal into all of `ui`'s space and takes in its input.
-    pub fn show(&mut self, ui: &mut Ui, link: &SerialLink) {
+    /// Draws the terminal into all of `ui`'s space and takes in its input. In a native window
+    /// of its own (`own_window`), the terminal takes the keyboard whenever nothing else has it;
+    /// shown inside another window, it waits to be clicked.
+    pub fn show(&mut self, ui: &mut Ui, link: &SerialLink, own_window: bool) {
         let area = ui.available_rect_before_wrap();
         let (screen_rect, status_rect) = area.split_top_bottom_at_y(area.max.y - STATUS_HEIGHT);
         let cell = cell_size(ui.ctx());
@@ -45,11 +50,10 @@ impl ConsoleView {
 
         let id = Id::unique("serial-console-screen");
         let response = ui.interact(screen_rect, id, Sense::click_and_drag());
-        let focused_window = ui.input(|i| i.viewport().focused.unwrap_or(true));
-        if response.clicked()
-            || response.drag_started()
-            || (focused_window && ui.memory(|m| m.focused().is_none()))
-        {
+        let keyboard_unclaimed = own_window
+            && ui.input(|i| i.viewport().focused.unwrap_or(true))
+            && ui.memory(|m| m.focused().is_none());
+        if response.clicked() || response.drag_started() || keyboard_unclaimed {
             response.request_focus();
         }
         let filter =
@@ -62,6 +66,13 @@ impl ConsoleView {
 
         let mut terminal = link.terminal();
         terminal.resize(size);
+        // The alternate screen has no scrollback, so line numbers there don't name the text a
+        // selection was made on.
+        let alternate_screen = terminal.screen().alternate_screen();
+        if alternate_screen != self.alternate_screen {
+            self.alternate_screen = alternate_screen;
+            self.selection = None;
+        }
         let grid = Grid { origin: screen_rect.min, cell, size };
         if has_focus {
             self.keyboard(ui, link, &mut terminal, size);
@@ -87,16 +98,27 @@ impl ConsoleView {
     fn keyboard(&mut self, ui: &Ui, link: &SerialLink, terminal: &mut Terminal, size: GridSize) {
         let modes = Modes::of(terminal.screen());
         let events = ui.input(|i| i.events.clone());
-        for action in events.iter().filter_map(|event| keys::translate(event, modes)) {
+        for action in keys::translate(&events, modes) {
+            let selection = self.selection.filter(|s| !s.is_empty());
             match action {
                 Action::Send(bytes) => {
                     terminal.scroll_to_bottom();
                     link.send(&bytes);
                 }
                 Action::Copy => {
-                    if let Some(selection) = self.selection.filter(|s| !s.is_empty()) {
+                    if let Some(selection) = selection {
                         ui.ctx().copy_text(terminal.text(&selection));
                     }
+                }
+                // As in Windows Terminal, the selection goes once copied, so that the same keys
+                // then reach the guest.
+                Action::CopyOrSend(_) if let Some(selection) = selection => {
+                    ui.ctx().copy_text(terminal.text(&selection));
+                    self.selection = None;
+                }
+                Action::CopyOrSend(bytes) => {
+                    terminal.scroll_to_bottom();
+                    link.send(&bytes);
                 }
                 Action::ScrollPages(pages) => {
                     let page = size.rows.saturating_sub(1).max(1);
@@ -240,11 +262,11 @@ fn draw_screen(
 fn status_text(link: &SerialLink, terminal: &Terminal) -> String {
     let size = terminal.size();
     let connection = match link.status() {
-        LinkStatus::Connected => format!("connected to {}", link.addr()),
-        LinkStatus::Connecting { attempt, .. } => {
+        Status::Connected => format!("connected to {}", link.addr()),
+        Status::Connecting { attempt, .. } => {
             format!("connecting to {} (attempt {attempt})", link.addr())
         }
-        LinkStatus::Closed => "disconnected: the machine is off".to_owned(),
+        Status::Closed => "disconnected: the machine is off".to_owned(),
     };
     let mut text = format!(
         "{connection}  ·  {}×{} (the guest isn't told: stty rows {} cols {})  ·  \

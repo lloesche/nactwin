@@ -186,18 +186,10 @@ impl Machine {
     /// A QMP session, waiting up to `timeout` for QEMU to listen. Only this machine's QEMU
     /// counts: a session is returned only while it runs.
     pub fn connect_qmp(&mut self, timeout: Duration) -> Result<Qmp, Error> {
-        let deadline = Instant::now() + timeout;
-        loop {
-            let attempt = Qmp::connect(self.endpoints.qmp, Duration::from_secs(5));
-            if let Some(status) = self.try_wait().context(|| "checking on QEMU".into())? {
-                return Err(Error::Exited { status, log: self.qemu_log.clone() });
-            }
-            match attempt {
-                Ok(qmp) => return Ok(qmp),
-                Err(err) if Instant::now() > deadline => return Err(err.into()),
-                Err(_) => std::thread::sleep(Duration::from_millis(200)),
-            }
-        }
+        let addr = self.endpoints.qmp;
+        self.retry_until(timeout, Duration::from_millis(200), || {
+            Ok(Qmp::connect(addr, Duration::from_secs(5))?)
+        })
     }
 
     /// A connection to the system console (see [`Endpoints::serial`]), waiting up to `timeout`
@@ -206,18 +198,31 @@ impl Machine {
     /// a console connected in between receives the guest's output from its first byte.
     pub fn connect_console(&mut self, timeout: Duration) -> Result<TcpStream, Error> {
         let addr = self.endpoints.serial;
+        self.retry_until(timeout, Duration::from_millis(100), || {
+            TcpStream::connect_timeout(&addr, Duration::from_secs(2))
+                .context(|| format!("connecting to the console at {addr}"))
+        })
+    }
+
+    /// Repeats `connect`, `pause` apart, until it succeeds or `timeout` has passed (then its
+    /// last error counts). Fails as soon as QEMU has exited: a server answering then is not
+    /// this machine's.
+    fn retry_until<T>(
+        &mut self,
+        timeout: Duration,
+        pause: Duration,
+        mut connect: impl FnMut() -> Result<T, Error>,
+    ) -> Result<T, Error> {
         let deadline = Instant::now() + timeout;
         loop {
-            let attempt = TcpStream::connect_timeout(&addr, Duration::from_secs(2));
+            let attempt = connect();
             if let Some(status) = self.try_wait().context(|| "checking on QEMU".into())? {
                 return Err(Error::Exited { status, log: self.qemu_log.clone() });
             }
             match attempt {
-                Ok(stream) => return Ok(stream),
-                Err(err) if Instant::now() > deadline => {
-                    return Err(err).context(|| format!("connecting to the console at {addr}"));
-                }
-                Err(_) => std::thread::sleep(Duration::from_millis(100)),
+                Ok(connection) => return Ok(connection),
+                Err(err) if Instant::now() > deadline => return Err(err),
+                Err(_) => std::thread::sleep(pause),
             }
         }
     }

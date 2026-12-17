@@ -2,29 +2,30 @@
 //! plugged into the unit with a serial cable.
 //!
 //! The emulator serves the guest's console UART (`ttymxc0` on the unit) as a raw TCP stream.
-//! - [`link`]: the connection, kept up for the machine's whole life, so nothing printed since
-//!   the kernel's first line is missed, whether the window is open or not;
-//! - [`terminal`]: the screen the stream draws (`vt100`), with scrollback and selections;
-//! - [`keys`], [`palette`]: the keyboard as an xterm sends it, and the colours it shows;
-//! - [`view`], [`ConsoleWindow`]: the terminal drawn, in a native window of its own.
+//! - [`SerialLink`] (`link`): the connection, kept up for the machine's whole life, so nothing
+//!   printed since the kernel's first line is missed, whether the window is open or not;
+//! - [`Terminal`] (`terminal`): the screen the stream draws (`vt100`), with scrollback and
+//!   selections;
+//! - `keys`, `palette`: the keyboard as an xterm sends it, and the colours it shows;
+//! - [`ConsoleWindow`] (`view`): the terminal drawn, in a native window of its own.
 //!
 //! The terminal takes the size of its window. As on a real serial line, the guest isn't told:
 //! programs that need the size learn it from `stty rows <r> cols <c>`.
 
-pub mod keys;
-pub mod link;
-pub mod palette;
-pub mod terminal;
-pub mod view;
+mod keys;
+mod link;
+mod palette;
+mod terminal;
+mod view;
 
 use eframe::egui::{self, ViewportBuilder, ViewportClass, ViewportId};
 
-pub use link::{LinkStatus, SerialLink};
+pub use link::SerialLink;
 pub use terminal::{GridSize, Terminal};
-pub use view::ConsoleView;
+use view::ConsoleView;
 
 /// The window's title: the unit's name for the UART.
-pub const TITLE: &str = "nactwin — serial console (ttymxc0)";
+const TITLE: &str = "nactwin — serial console (ttymxc0)";
 
 /// The console window: open or not, and the view's state.
 #[derive(Default)]
@@ -62,10 +63,13 @@ impl ConsoleWindow {
         let id = ViewportId::from_hash_of("nactwin-serial-console");
         let view = &mut self.view;
         let close = ctx.show_viewport_immediate(id, builder, |ui, class| {
+            let own_window = class != ViewportClass::EmbeddedWindow;
             let frame = egui::Frame::new().fill(palette::BACKGROUND);
-            egui::CentralPanel::no_frame().frame(frame).show(ui, |ui| view.show(ui, link));
+            egui::CentralPanel::no_frame()
+                .frame(frame)
+                .show(ui, |ui| view.show(ui, link, own_window));
             extra(ui.ctx());
-            class != ViewportClass::EmbeddedWindow && ui.input(|i| i.viewport().close_requested())
+            own_window && ui.input(|i| i.viewport().close_requested())
         });
         if close {
             self.open = false;

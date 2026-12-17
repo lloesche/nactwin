@@ -13,10 +13,14 @@ use eframe::egui::{ColorImage, Context, ViewportCommand, ViewportId};
 
 type Slot = Arc<Mutex<Option<Arc<ColorImage>>>>;
 
+/// How long to wait for the pictures asked for: a window that isn't drawn (a minimised one)
+/// never delivers its picture.
+const PICTURE_TIMEOUT: f64 = 5.0;
+
 pub struct Screenshot {
     path: PathBuf,
     after_secs: f64,
-    /// Pictures asked for, by window, and whether each is saved.
+    /// Pictures asked for, by window, and whether each is done with (saved, or given up on).
     shots: BTreeMap<ViewportId, (Slot, bool)>,
 }
 
@@ -26,10 +30,16 @@ impl Screenshot {
     }
 
     /// Call every frame from the main window: asks for its picture once it is time, saves it
-    /// and closes the program once every window's picture is saved.
+    /// and closes the program once every window's picture is saved, or the rest have taken too
+    /// long.
     pub fn update(&mut self, ctx: &Context) {
         self.capture(ctx, None);
-        if !self.shots.is_empty() && self.shots.values().all(|(_, saved)| *saved) {
+        let timed_out = ctx.input(|i| i.time) >= self.after_secs + PICTURE_TIMEOUT;
+        if timed_out && self.shots.values().any(|(_, done)| !*done) {
+            log::warn!("a window didn't deliver its picture (minimised?); saving the others");
+            self.shots.values_mut().for_each(|(_, done)| *done = true);
+        }
+        if !self.shots.is_empty() && self.shots.values().all(|(_, done)| *done) {
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
         }
         ctx.request_repaint_after(Duration::from_millis(50));

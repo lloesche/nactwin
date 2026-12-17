@@ -1,138 +1,63 @@
-//! A VNC viewer connection on a background thread that keeps reconnecting: the emulator's VNC
-//! server appears only once QEMU runs, and goes away whenever the guest is restarted.
+//! A VNC viewer connection: a [`Line`] to the emulator's VNC server, keeping the framebuffer up
+//! to date and sending pointer events.
 
 use std::io::{BufReader, Write};
-use std::net::{Shutdown, SocketAddr, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::net::{SocketAddr, TcpStream};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::framebuffer::Framebuffer;
 use super::protocol::{self, ProtocolError, ServerMessage, client, encoding};
+use crate::net::{self, Context, Line, Status};
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long the server may take to answer during the handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
-const RETRY_DELAY: Duration = Duration::from_millis(750);
-
-/// Where the connection stands.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Status {
-    /// Trying to connect; `last_error` says why the previous attempt failed.
-    Connecting { attempt: u32, last_error: Option<String> },
-    /// Receiving the display. Width and height are those of the server's framebuffer.
-    Connected { name: String, width: u32, height: u32 },
-}
-
-struct Shared {
-    stop: AtomicBool,
-    status: Mutex<Status>,
-    framebuffer: Mutex<Framebuffer>,
-    /// The socket for client-to-server messages, while connected.
-    writer: Mutex<Option<TcpStream>>,
-    notify: Box<dyn Fn() + Send + Sync>,
-}
 
 /// A running viewer connection to one address. Dropping it disconnects.
 pub struct VncClient {
-    addr: SocketAddr,
-    shared: Arc<Shared>,
-    thread: Option<JoinHandle<()>>,
+    line: Line,
+    framebuffer: Arc<Mutex<Framebuffer>>,
 }
 
 impl VncClient {
     /// Starts connecting to `addr`. `notify` is called (from the connection thread) whenever the
     /// framebuffer or the status changed, e.g. to request a repaint.
     pub fn spawn(addr: SocketAddr, notify: impl Fn() + Send + Sync + 'static) -> Self {
-        let shared = Arc::new(Shared {
-            stop: AtomicBool::new(false),
-            status: Mutex::new(Status::Connecting { attempt: 1, last_error: None }),
-            framebuffer: Mutex::new(Framebuffer::default()),
-            writer: Mutex::new(None),
-            notify: Box::new(notify),
+        let framebuffer = Arc::new(Mutex::new(Framebuffer::default()));
+        let line = Line::spawn("vnc", addr, None, notify, {
+            let framebuffer = Arc::clone(&framebuffer);
+            move |context: &Context<'_>, stream| session(context, stream, &framebuffer)
         });
-        let thread = thread::Builder::new()
-            .name(format!("vnc {addr}"))
-            .spawn({
-                let shared = Arc::clone(&shared);
-                move || run(&shared, addr)
-            })
-            .expect("spawning the VNC thread");
-        VncClient { addr, shared, thread: Some(thread) }
+        VncClient { line, framebuffer }
     }
 
     pub fn addr(&self) -> SocketAddr {
-        self.addr
+        self.line.addr()
     }
 
+    /// The connection's status; once connected, the framebuffer has the server's size.
     pub fn status(&self) -> Status {
-        lock(&self.shared.status).clone()
+        self.line.status()
     }
 
     /// Gives access to the framebuffer, e.g. to take its damage and copy changed regions.
     pub fn framebuffer(&self) -> MutexGuard<'_, Framebuffer> {
-        lock(&self.shared.framebuffer)
+        net::lock(&self.framebuffer)
     }
 
     /// Sends a pointer event in framebuffer coordinates (`buttons`: bit 0 = left). Dropped
     /// silently while disconnected.
     pub fn send_pointer(&self, buttons: u8, x: u16, y: u16) {
-        if let Some(stream) = lock(&self.shared.writer).as_mut() {
-            // A failed write also fails the reader, which then reconnects.
-            let _ = stream.write_all(&client::pointer_event(buttons, x, y));
-        }
+        self.line.send(&client::pointer_event(buttons, x, y));
     }
 }
 
-impl Drop for VncClient {
-    fn drop(&mut self) {
-        self.shared.stop.store(true, Ordering::SeqCst);
-        if let Some(stream) = lock(&self.shared.writer).take() {
-            // Unblocks the reader.
-            let _ = stream.shutdown(Shutdown::Both);
-        }
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    // The connection thread never panics while holding a lock; recover anyway.
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-fn run(shared: &Shared, addr: SocketAddr) {
-    let mut attempt = 1;
-    while !shared.stop.load(Ordering::SeqCst) {
-        let started = Instant::now();
-        let error = match session(shared, addr) {
-            Ok(()) => break,
-            Err(error) => error,
-        };
-        *lock(&shared.writer) = None;
-        // A session that got going counts as a fresh start for the attempt counter.
-        attempt = if started.elapsed() > Duration::from_secs(5) { 1 } else { attempt + 1 };
-        log::debug!("vnc {addr}: {error}");
-        *lock(&shared.status) = Status::Connecting { attempt, last_error: Some(error.to_string()) };
-        (shared.notify)();
-        sleep_unless_stopped(shared, RETRY_DELAY);
-    }
-}
-
-fn sleep_unless_stopped(shared: &Shared, total: Duration) {
-    let step = Duration::from_millis(50);
-    let mut slept = Duration::ZERO;
-    while slept < total && !shared.stop.load(Ordering::SeqCst) {
-        thread::sleep(step);
-        slept += step;
-    }
-}
-
-/// One connection, from handshake to error. Returns `Ok` only when asked to stop.
-fn session(shared: &Shared, addr: SocketAddr) -> Result<(), ProtocolError> {
-    let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)?;
-    stream.set_nodelay(true)?;
+/// One connection, from handshake to error (or the end of the input once the client is gone).
+fn session(
+    context: &Context<'_>,
+    mut stream: TcpStream,
+    framebuffer: &Mutex<Framebuffer>,
+) -> Result<(), ProtocolError> {
     stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     let init = protocol::handshake(&mut stream)?;
 
@@ -144,48 +69,25 @@ fn session(shared: &Shared, addr: SocketAddr) -> Result<(), ProtocolError> {
         encoding::DESKTOP_SIZE,
     ]))?;
     stream.write_all(&client::update_request(false, 0, 0, init.width, init.height))?;
-    stream.set_read_timeout(None)?;
 
-    lock(&shared.framebuffer).resize(init.width, init.height);
-    *lock(&shared.writer) = Some(stream.try_clone()?);
-    if shared.stop.load(Ordering::SeqCst) {
-        return Ok(());
-    }
-    *lock(&shared.status) = Status::Connected {
-        name: init.name,
-        width: u32::from(init.width),
-        height: u32::from(init.height),
-    };
-    (shared.notify)();
-
-    let mut reader = BufReader::with_capacity(1 << 18, stream);
+    net::lock(framebuffer).resize(init.width, init.height);
+    context.connected(&stream)?;
+    let mut reader = BufReader::with_capacity(1 << 18, context.reader(stream)?);
     loop {
-        let message = match protocol::read_server_message(&mut reader, &pf) {
-            Ok(message) => message,
-            Err(_) if shared.stop.load(Ordering::SeqCst) => return Ok(()),
-            Err(error) => return Err(error),
+        let ServerMessage::FramebufferUpdate(rects) =
+            protocol::read_server_message(&mut reader, &pf)?
+        else {
+            continue;
         };
-        let ServerMessage::FramebufferUpdate(rects) = message else { continue };
-
         let (width, height) = {
-            let mut fb = lock(&shared.framebuffer);
+            let mut fb = net::lock(framebuffer);
             for rect in &rects {
                 fb.apply(rect, &pf);
             }
             (fb.width(), fb.height())
         };
-        let mut status = lock(&shared.status);
-        if let Status::Connected { width: w, height: h, .. } = &mut *status {
-            (*w, *h) = (width, height);
-        }
-        drop(status);
-        (shared.notify)();
-
-        let request = client::update_request(true, 0, 0, width as u16, height as u16);
-        match lock(&shared.writer).as_mut() {
-            Some(writer) => writer.write_all(&request)?,
-            None => return Ok(()),
-        }
+        context.notify();
+        context.send(&client::update_request(true, 0, 0, width as u16, height as u16))?;
     }
 }
 
@@ -195,6 +97,7 @@ mod tests {
     use std::io::Read;
     use std::net::TcpListener;
     use std::sync::mpsc;
+    use std::time::Instant;
 
     /// A tiny RFB server: handshake, then one 2×1 raw update.
     fn serve_once(listener: &TcpListener) {
@@ -231,7 +134,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
         let client = VncClient::spawn(addr, move || {
-            let _ = lock(&tx).send(());
+            let _ = net::lock(&tx).send(());
         });
 
         serve_once(&listener);

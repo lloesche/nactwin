@@ -3,6 +3,7 @@
 //! - [`firmware`]: recognising dropped files and preparing a boot image (seam to `nac-firmware`).
 //! - [`machine`]: starting and watching the emulator (seam to `nac-emu`).
 //! - [`session`]: the way from dropped files to a running head unit.
+//! - [`net`]: connections to the emulator's servers that keep themselves up.
 //! - [`vnc`]: the viewer for the emulator's display (both head-unit outputs).
 //! - [`console`]: the terminal on the head unit's serial console.
 //! - [`dashboard`]: the cockpit, drawn: cluster, console with touchscreen, steering wheel.
@@ -16,6 +17,7 @@ pub mod dashboard;
 pub mod events;
 pub mod firmware;
 pub mod machine;
+pub mod net;
 pub mod screenshot;
 pub mod session;
 pub mod vnc;

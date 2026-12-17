@@ -159,11 +159,11 @@ While it runs:
 
 The debug console works as on the unit, its login 20 s after boot included, except that it logs
 root in right away where the unit asks for a login
-([`nac-image::emulation`](../crates/nac-image/src/emulation.rs)). The console is a plain serial line: the guest isn't told the terminal's size, so full-screen programs
-assume 80×24 until `stty rows <r> cols <c>` says otherwise. The `nactwin` app starts QEMU paused,
-attaches to the console and only then lets the guest run, so its console window has everything
-from the kernel's first line; a client attaching later sees what follows (and `serial.log` has
-the rest).
+([`nac-image::emulation`](../crates/nac-image/src/emulation.rs)). The console is a plain serial
+line: the guest isn't told the terminal's size, so full-screen programs assume 80×24 until
+`stty rows <r> cols <c>` says otherwise. The `nactwin` app starts QEMU paused, attaches to the
+console and only then lets the guest run, so its console window has everything from the kernel's
+first line; a client attaching later sees what follows (and `serial.log` has the rest).
 
 ## Status
 

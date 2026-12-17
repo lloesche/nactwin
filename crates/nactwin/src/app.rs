@@ -10,13 +10,14 @@ use eframe::egui::{
     TextureHandle, TextureOptions, Ui, vec2,
 };
 
-use crate::console::{ConsoleWindow, LinkStatus, SerialLink};
+use crate::console::{ConsoleWindow, SerialLink};
 use crate::dashboard::{CardLine, Dashboard, Displays, Mark, ScreenContent, StatusCard, Video};
 use crate::events::{self, EventLog, InputEvent, InputReceiver, InputSender, Unit};
 use crate::firmware::{FileKind, MediaFile, MediaSet};
+use crate::net::Status;
 use crate::screenshot::Screenshot;
 use crate::session::{Phase, Session};
-use crate::vnc::{self, Area, OutputAreas, Status, VncClient};
+use crate::vnc::{self, Area, OutputAreas, VncClient};
 
 /// How the app was started.
 pub struct Config {
@@ -125,8 +126,7 @@ impl NactwinApp {
             (Some(addr), _) if fresh.is_some() => {
                 self.console = Some(SerialLink::spawn(addr, fresh, repaint()));
             }
-            (Some(addr), Some(link))
-                if link.addr() == addr && link.status() != LinkStatus::Closed => {}
+            (Some(addr), Some(link)) if link.addr() == addr && link.status() != Status::Closed => {}
             (Some(addr), _) => self.console = Some(SerialLink::spawn(addr, None, repaint())),
             (None, Some(link)) => link.close(),
             (None, None) => {}
@@ -149,10 +149,7 @@ impl NactwinApp {
     }
 
     fn displays(&self) -> Displays {
-        let live = self
-            .display
-            .as_ref()
-            .is_some_and(|d| matches!(d.client.status(), Status::Connected { .. }));
+        let live = self.display.as_ref().is_some_and(|d| d.client.status() == Status::Connected);
         let video = |texture: &TextureHandle, size| Video { texture: texture.id(), size, live };
         let touch =
             self.display.as_ref().and_then(|d| Some((d.touchscreen.as_ref()?, d.touchscreen_size)));
@@ -234,13 +231,16 @@ impl NactwinApp {
             ui.label(text);
             if let Some(display) = &self.display {
                 ui.separator();
+                let addr = display.client.addr();
                 ui.label(match display.client.status() {
-                    Status::Connected { width, height, .. } => {
-                        format!("display {} · {width}×{height}", display.client.addr())
+                    Status::Connected => {
+                        let fb = display.client.framebuffer();
+                        format!("display {addr} · {}×{}", fb.width(), fb.height())
                     }
                     Status::Connecting { attempt, .. } => {
-                        format!("display {} · connecting ({attempt})", display.client.addr())
+                        format!("display {addr} · connecting ({attempt})")
                     }
+                    Status::Closed => format!("display {addr} · closed"),
                 });
             }
             if let Phase::Preparing(progress) = self.session.phase() {
@@ -253,7 +253,7 @@ impl NactwinApp {
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.toggle_value(&mut self.show_log, "Input log");
-                self.console_toggle(ui);
+                console_toggle(ui, &mut self.console_window, self.console.is_some());
                 ui.checkbox(&mut self.forward_touch, "Forward touch")
                     .on_hover_text("Also send touches to the guest as VNC pointer events");
                 ui.separator();
@@ -276,20 +276,6 @@ impl NactwinApp {
                 }
             });
         });
-    }
-
-    /// Opens and closes the serial console's window, while there is a console.
-    fn console_toggle(&mut self, ui: &mut Ui) {
-        let mut open = self.console_window.is_open();
-        let toggle = ui
-            .add_enabled(self.console.is_some(), egui::Button::selectable(open, "Serial console"));
-        if toggle
-            .on_hover_text("The head unit's debug UART (ttymxc0), as over a serial cable")
-            .clicked()
-        {
-            open = !open;
-            self.console_window.set_open(open);
-        }
     }
 
     fn log_panel(&mut self, ui: &mut Ui) {
@@ -330,7 +316,7 @@ impl NactwinApp {
                     text
                 });
             }
-            if let Phase::Running { endpoints, version } = self.session.phase().clone() {
+            if let Phase::Running { endpoints, version } = self.session.phase() {
                 ui.separator();
                 ui.heading("Machine");
                 if let Some(version) = version {
@@ -346,7 +332,7 @@ impl NactwinApp {
                 if let Some(serial) = endpoints.serial {
                     ui.horizontal(|ui| {
                         ui.label(format!("serial console {serial}"));
-                        self.console_toggle(ui);
+                        console_toggle(ui, &mut self.console_window, self.console.is_some());
                     });
                 }
                 if let Some(log) = &endpoints.serial_log {
@@ -489,6 +475,18 @@ fn phase_summary(phase: &Phase, attached: bool) -> (Color32, String) {
         ),
         Phase::Stopped { reason } => (grey, format!("stopped: {reason}")),
         Phase::Failed { error } => (Color32::from_rgb(232, 52, 44), format!("failed: {error}")),
+    }
+}
+
+/// Opens and closes the serial console's window; `available` while there is a console.
+fn console_toggle(ui: &mut Ui, window: &mut ConsoleWindow, available: bool) {
+    let open = window.is_open();
+    let toggle = ui.add_enabled(available, egui::Button::selectable(open, "Serial console"));
+    if toggle
+        .on_hover_text("The head unit's debug UART (ttymxc0), as over a serial cable")
+        .clicked()
+    {
+        window.set_open(!open);
     }
 }
 

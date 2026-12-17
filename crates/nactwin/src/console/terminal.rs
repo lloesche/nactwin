@@ -1,8 +1,9 @@
 //! The terminal: what the console's byte stream draws, as a grid of cells with scrollback.
 //!
-//! The stream is parsed by the `vt100` crate (an xterm-compatible subset). This adds what a
-//! terminal window needs on top: a view that stays put while scrolled back and output arrives,
-//! and selections that stay on their text as it scrolls.
+//! The stream is parsed by the `vt100` crate (an xterm-compatible subset), whose view stays on
+//! the lines it shows while scrolled back and output arrives. This adds what a terminal window
+//! needs on top: points that name the same text as it scrolls, so selections stay on their text,
+//! and copying text from anywhere in the scrollback.
 
 use std::num::NonZeroU16;
 
@@ -89,15 +90,7 @@ impl Terminal {
 
     /// Takes in output from the guest. A view scrolled back stays on the lines it shows.
     pub fn feed(&mut self, bytes: &[u8]) {
-        let offset = self.scrollback();
-        let before = self.first_line_on_screen();
         self.parser.process(bytes);
-        if offset > 0 {
-            let scrolled = self.first_line_on_screen().saturating_sub(before);
-            self.set_scrollback(
-                offset.saturating_add(usize::try_from(scrolled).unwrap_or(usize::MAX)),
-            );
-        }
     }
 
     pub fn screen(&self) -> &vt100::Screen {
@@ -149,6 +142,9 @@ impl Terminal {
     }
 
     /// The selected text, lines ending in newlines unless they wrap into the next one.
+    ///
+    /// `vt100` reads rows only from the current view, so each line is scrolled into view to be
+    /// read (hence `&mut self`), and the view is put back where it was at the end.
     pub fn text(&mut self, selection: &Selection) -> String {
         let (start, end) = selection.ordered();
         let offset = self.scrollback();
