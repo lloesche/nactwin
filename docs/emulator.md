@@ -23,6 +23,9 @@ disks. The goal is the full system with both screens and its inputs; the
 | Vehicle controller | the VUC, a microcontroller on SPI: `/dev/vuc_*` | `nac-vucd`, a guest daemon serving `/dev/vuc_sys` with CUSE, told the vehicle's state by the host over a virtio serial port ([vuc.md](vuc.md)); the other channels are planned |
 | Touch, display control | the touchscreen's LVDS back-channel, `lvds_ts.ko`: `/dev/lvds_ts` and the input devices "Continental Local Gestures", "Global Gestures", "Handwriting" | `nac-lvdsd`, a guest daemon serving `/dev/lvds_ts` with CUSE and the input devices with uinput, as the driver of a healthy display does; the host's finger reaches it over a virtio serial port ([lvds.md](lvds.md)) |
 | Keys | VUC | (planned) |
+| Ethernet | the SoC's, unconnected in the car | none: a QEMU user-mode network would let the guest reach the host's loopback services |
+| USB host | the i.MX6's USB host ports behind Continental's hub driver | an xHCI controller (`qemu-xhci`) where emulated and passed-through USB devices attach, see [USB](#usb) |
+| Telematics box | a separate unit with its own SIM on USB (a network device), talking MQTT to the head unit | `nac-atb`, a host-side program that QEMU puts on the USB bus with `usb-redir`, its network side QEMU's user-mode network; present by default, see [atb.md](atb.md) |
 | Debug console | UART1, `/dev/ttymxc0`: kernel console, and a login 20 s after boot (`ovip-sys-debug.timer` wants `serial-getty@ttymxc0.service`) | the board's PL011 `ttyAMA0`, also named `/dev/ttymxc0` by a udev rule, so the firmware's own getty runs on it, logging root in without a password; served on a TCP port (see below) |
 
 Every change to the firmware's files is described in
@@ -35,7 +38,7 @@ libraries linked against the firmware's own EGLIBC 2.11, see
 ## Absent hardware
 
 The emulated unit lacks hardware the firmware drives: the sound card and audio DSP, the radio
-front end, the Bluetooth/Wi-Fi chip, the NAND's raw partition, USB, and the VUC channels
+front end, the Bluetooth/Wi-Fi chip, the NAND's raw partition, and the VUC channels
 `nac-vucd` doesn't serve yet. Left alone, their services fail and are
 restarted for good: `Restart=` and the `OnFailure=` recovery start them again, and every abort
 runs the firmware's crash handler (`exceptionh.sh`, set as the kernel's `core_pattern`: an lz4
@@ -59,8 +62,7 @@ is [`absent_hardware`](../crates/nac-image/src/emulation/absent_hardware.rs) its
 the i.MX CAAM that seals the EFS key, the sound card (`/proc/asound/imxesai`), the VUC channels
 `nac-vucd` doesn't serve yet (audio, diagnosis, software loading, error memory), the AM/FM radio
 front end, the Bluetooth/Wi-Fi chip, the NAND's raw partition with its block manager NBA (and
-with it the persistence's emergency data, kept through the [low-voltage detector](vlow.md)), and
-the USB host controller.
+with it the persistence's emergency data, kept through the [low-voltage detector](vlow.md)).
 
 An emulated component that provides a part (a VUC channel served by `nac-vucd`, the LVDS
 back-channel served by `nac-lvdsd`, a sound card) takes its services back by removing its part
@@ -91,6 +93,22 @@ what the overlay of that time installed (every mask of its absent-hardware table
 the retired console unit and the link enabling it, the emulator's own units, rules and edited
 firmware files), so those machines lose a mask that's no longer needed like any other. Units
 the emulator retires are thus left out of the overlay rather than masked for good.
+
+## USB
+
+The unit's USB host ports are run by the firmware's USB manager (`usbmgr`, through udev and
+libusb), and USB devices attach to them: the telematics box, a phone, a memory stick. The
+emulated machine has one xHCI controller on PCI (QEMU's `qemu-xhci`, which the guest kernel's
+`xhci-pci` drives) with its root hub, on bus `usb.0` ([`nac-emu`'s `usb`](../crates/nac-emu/src/usb.rs)):
+shared hardware, where every emulated or passed-through device is plugged in. With it the USB
+manager finds its root hub and runs; without it the manager failed and was restarted every
+second. The manager was masked as absent hardware before; a machine that has the
+mask loses it through the [overlay manifest](#overlay-manifest).
+
+On the unit, Continental's kernel also has a USB diagnosis driver (`usbdiag`, built in) with a
+character device `/dev/conti_usbdiag`, which reports USB faults (over-current, a link at full
+speed, a disabled link) to the box manager and the sensor framework's USB plug-in. The emulator's
+kernel has no such driver; both programs open the device, fail and try again.
 
 ## Client graphics
 

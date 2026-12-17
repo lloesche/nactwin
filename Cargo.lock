@@ -1576,6 +1576,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nac-atb"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "nac-cuse"
 version = "0.1.0"
 dependencies = [
@@ -1586,6 +1593,7 @@ dependencies = [
 name = "nac-emu"
 version = "0.1.0"
 dependencies = [
+ "nac-atb",
  "nac-image",
  "serde_json",
  "thiserror 2.0.21",
@@ -1650,6 +1658,7 @@ dependencies = [
  "env_logger",
  "flate2",
  "log",
+ "nac-atb",
  "nac-emu",
  "nac-firmware",
  "nac-image",

@@ -1,6 +1,7 @@
 //! The cockpit, drawn from its artwork (`assets/cockpit`, see `docs/dashboard.md`): the
 //! instrument cluster, the vents, the centre console with its touchscreen and keys, the
-//! steering wheel, and a laptop on the head unit's serial console.
+//! steering wheel, a laptop on the head unit's serial console and, where the car has a
+//! telematics box, its roof panel with the SOS and assistance buttons.
 //!
 //! - `art`: the artwork, typed: layers of painted paths, and the controls' poses;
 //! - `raster`: the layers rendered into images once per window size;
@@ -20,6 +21,7 @@ use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Event, MouseWheelUnit, PointerButton, Pos2, Rect,
     TextureId, Ui, Vec2, pos2,
 };
+use nac_atb::Button as RoofButton;
 
 use self::art::{Artwork, Control, Item, artwork};
 use self::controls::{Binding, Controls, Layout, Pointer, Target};
@@ -44,6 +46,10 @@ const CONSOLE_FONT_ENLARGED: f32 = 14.0;
 const TOUCH_GLOW: Color32 = Color32::from_rgba_premultiplied(30, 30, 30, 30);
 const HOVER_GLOW: Color32 = Color32::from_rgba_premultiplied(10, 10, 10, 10);
 const KEY_GLOW_RADIUS: f32 = 14.0;
+/// The light in a roof button during its call, and how far it reaches past the button's cap.
+const SOS_LIGHT: Color32 = Color32::from_rgba_premultiplied(120, 16, 12, 110);
+const ASSISTANCE_LIGHT: Color32 = Color32::from_rgba_premultiplied(110, 84, 20, 110);
+const ROOF_LIGHT_WIDTH: f32 = 5.0;
 /// Round the scene where the window is wider or taller than it: the cabin's darkness.
 const SURROUNDINGS: Color32 = Color32::from_rgb(8, 10, 13);
 /// The tint of a picture that has gone stale (its display connection is down).
@@ -108,6 +114,8 @@ enum SpriteKey {
 /// The cockpit and its interaction state.
 pub struct Dashboard {
     pub vehicle: Vehicle,
+    /// The telematics box's call in progress, which lights its roof button.
+    pub roof_call: Option<RoofButton>,
     art: &'static Artwork,
     steps: Vec<Step>,
     layout: Layout,
@@ -118,14 +126,17 @@ pub struct Dashboard {
     pub console_enlarged: bool,
 }
 
-impl Default for Dashboard {
-    fn default() -> Self {
+impl Dashboard {
+    /// The cockpit of a car with a telematics box (`roof_panel`: its panel in the roof, with
+    /// the SOS and assistance buttons), or without one.
+    pub fn new(roof_panel: bool) -> Self {
         let art = artwork();
-        let layout = Layout::new(art);
+        let layout = Layout::new(art, roof_panel);
         Dashboard {
             vehicle: Vehicle::default(),
+            roof_call: None,
             art,
-            steps: steps(art, &layout),
+            steps: steps(art, art.drawing(roof_panel), &layout),
             layout,
             controls: Controls::default(),
             sprites: Sprites::default(),
@@ -133,9 +144,7 @@ impl Default for Dashboard {
             console_enlarged: false,
         }
     }
-}
 
-impl Dashboard {
     /// Draws the cockpit into `rect` and reports control input to `input`. The serial
     /// `console`, while there is one, is on the laptop.
     pub fn show(
@@ -180,6 +189,7 @@ impl Dashboard {
         }
 
         self.key_glow(&painter, &fit, hover);
+        self.roof_light(&painter, &fit);
         let map = displays.cluster_map.filter(|_| self.vehicle.ignition);
         for (video, screen) in [(map, art.navigation), (displays.touchscreen, art.touchscreen)] {
             if let Some(video) = video {
@@ -254,6 +264,25 @@ impl Dashboard {
         hover
     }
 
+    /// The light in the roof button whose call is in progress: a ring round its cap.
+    fn roof_light(&self, painter: &egui::Painter, fit: &Fit) {
+        let Some(button) = self.roof_call else { return };
+        let light = match button {
+            RoofButton::Sos => SOS_LIGHT,
+            RoofButton::Assistance => ASSISTANCE_LIGHT,
+        };
+        let lit = Binding::Key(Key::Roof(button));
+        // The button among the drawing's controls: there is none in a car without the box.
+        let control = self.steps.iter().find_map(|step| match step {
+            Step::Control(control, binding) if *binding == lit => Some(*control),
+            _ => None,
+        });
+        let Some(control) = control else { return };
+        let cap = fit.rect(self.art.layer_bounds(control.layer(art::Pose::Rest)));
+        let stroke = egui::Stroke::new(ROOF_LIGHT_WIDTH * fit.scale(), light);
+        painter.circle_stroke(cap.center(), cap.width() / 2.0, stroke);
+    }
+
     /// A capacitive key's glow while it is touched or the pointer (`hover`, in the scene) is
     /// over it.
     fn key_glow(&self, painter: &egui::Painter, fit: &Fit, hover: Option<Pos2>) {
@@ -271,12 +300,16 @@ impl Dashboard {
     }
 }
 
-/// How to draw the scene: its layers in order, the cluster's readings left out, static runs
-/// merged into plates, and the controls between them.
-fn steps(art: &'static Artwork, layout: &Layout) -> Vec<Step> {
+/// How to draw `items` of the artwork: its layers in order, the cluster's readings left out,
+/// static runs merged into plates, and the controls between them.
+fn steps(
+    art: &'static Artwork,
+    items: impl Iterator<Item = &'static Item>,
+    layout: &Layout,
+) -> Vec<Step> {
     let mut steps: Vec<Step> = Vec::new();
     let mut plates = 0;
-    for item in &art.order {
+    for item in items {
         match item {
             Item::Control(index) => {
                 steps.push(Step::Control(&art.controls[*index], layout.binding(*index)));
@@ -311,7 +344,7 @@ mod tests {
     #[test]
     fn the_scene_draws_in_order_without_the_clusters_readings() {
         let art = artwork();
-        let steps = steps(art, &Layout::new(art));
+        let steps = steps(art, art.drawing(false), &Layout::new(art, false));
         let plates: Vec<(&Vec<&str>, bool)> = steps
             .iter()
             .filter_map(|s| match s {
@@ -367,6 +400,33 @@ mod tests {
         // The laptop and the screens last, the screens on top.
         let Some(Step::Plate { layers, .. }) = steps.last() else { panic!("{steps:?}") };
         assert!(layers.ends_with(&["laptop", "uart-console", "lvds-navigation", "lvds-touch"]));
+    }
+
+    #[test]
+    fn the_roof_panel_is_drawn_over_the_scene_only_in_a_car_with_the_box() {
+        let ids = |dashboard: &Dashboard| -> Vec<&str> {
+            dashboard
+                .steps
+                .iter()
+                .flat_map(|step| match step {
+                    Step::Plate { layers, .. } => layers.clone(),
+                    Step::Control(control, _) => vec![control.id.as_str()],
+                })
+                .collect()
+        };
+        let with = Dashboard::new(true);
+        assert!(ids(&with).ends_with(&["oh-panel", "oh-sos", "oh-assistance"]));
+        let plates: Vec<usize> = with
+            .steps
+            .iter()
+            .filter_map(|s| match s {
+                Step::Plate { index, .. } => Some(*index),
+                Step::Control(..) => None,
+            })
+            .collect();
+        assert!(plates.iter().enumerate().all(|(i, index)| i == *index), "{plates:?}");
+        let without = Dashboard::new(false);
+        assert!(!ids(&without).iter().any(|id| id.starts_with("oh-")));
     }
 
     #[test]

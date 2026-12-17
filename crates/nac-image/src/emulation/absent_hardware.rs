@@ -45,7 +45,7 @@ impl fmt::Display for Part {
 /// What the emulated unit lacks. The HMI's own processes (Qt applications, the audio settings
 /// among them) are not listed: they start without these services, as on a unit whose hardware
 /// failed.
-const ABSENT: [Part; 10] = [
+const ABSENT: [Part; 9] = [
     // The firmware's EFS is an eCryptfs mount whose key is sealed by the CAAM: the emulator
     // has no EFS, and `public/efs` on the persistence volume is a plain directory instead (see
     // [`crate::Partition::PERSIST`]).
@@ -115,8 +115,6 @@ const ABSENT: [Part; 10] = [
             "vlow-check-flush-issues.service",
         ],
     },
-    // Without a root hub the USB manager fails and restarts every second.
-    Part { what: "USB host controller", devices: &["/dev/bus/usb"], units: &["usbmgr.service"] },
 ];
 
 /// Every unit masked.
@@ -169,6 +167,13 @@ mod tests {
             ABSENT[5].to_string(),
             "VUC error memory channels (/dev/vuc_canspy, /dev/vuc_tra)"
         );
+    }
+
+    /// The machine has a USB host controller (see `nac-emu`): the USB manager runs. Machines
+    /// that had it masked lose the mask through the overlay's record (`crate::manifest`).
+    #[test]
+    fn the_usb_manager_runs() {
+        assert!(units().all(|unit| unit != "usbmgr.service"));
     }
 
     /// Guards against future additions: a service that looks like hardware support but is one

@@ -18,7 +18,7 @@ use eframe::egui::{
 use crate::console::SerialLink;
 use crate::dashboard::{Dashboard, Displays, Video};
 use crate::events::{
-    self, EventLog, InputEvent, InputReceiver, InputSender, Touch, TouchPhase, Unit,
+    self, EventLog, InputEvent, InputReceiver, InputSender, Key, KeyAction, Touch, TouchPhase, Unit,
 };
 use crate::firmware::{FileKind, MediaFile, MediaSet};
 use crate::net::Status;
@@ -38,6 +38,9 @@ pub struct Config {
     pub attach_touch: Option<SocketAddr>,
     /// Start with the serial console enlarged over the cockpit.
     pub enlarge_console: bool,
+    /// The car has a telematics box: its roof panel is shown (machines started here get the
+    /// box, see the launcher).
+    pub telematics_box: bool,
     /// Press START at the start: the head unit boots once its firmware is read.
     pub start: bool,
     pub screenshot: Option<crate::cli::Screenshot>,
@@ -74,7 +77,7 @@ impl NactwinApp {
     pub fn new(ctx: &Context, mut session: Session, config: Config) -> Self {
         style(ctx);
         session.add_files(config.files);
-        let mut dashboard = Dashboard::default();
+        let mut dashboard = Dashboard::new(config.telematics_box);
         // A unit attached to is running, so the car is on; the ignition powers only a unit
         // started here.
         dashboard.vehicle.ignition = config.start || config.attach.is_some();
@@ -174,6 +177,9 @@ impl NactwinApp {
                     self.session.set_power(self.dashboard.vehicle.ignition);
                 }
             }
+            if let InputEvent::Key { key: Key::Roof(button), action: KeyAction::Press } = event {
+                self.press_roof_button(button);
+            }
             if let (InputEvent::Touch(Touch { phase, x, y }), Some(link)) =
                 (event, &self.touchscreen)
             {
@@ -185,6 +191,21 @@ impl NactwinApp {
                 link.touch(fingers);
             }
         }
+    }
+
+    /// A roof button goes to the running machine's telematics box, which places the call.
+    fn press_roof_button(&self, button: nac_atb::Button) {
+        let Some(telematics_box) = self.session.telematics_box() else {
+            log::info!("{} pressed: no telematics box is running", button.label());
+            return;
+        };
+        telematics_box.press(button);
+    }
+
+    /// The telematics box's call, which lights its roof button.
+    fn update_telematics_box(&mut self) {
+        let call = self.session.telematics_box().and_then(|control| control.state().call);
+        self.dashboard.roof_call = call;
     }
 
     fn displays(&self) -> Displays {
@@ -414,6 +435,7 @@ impl eframe::App for NactwinApp {
         self.update_display(&ctx);
         self.update_console(&ctx);
         self.update_touchscreen();
+        self.update_telematics_box();
 
         let bar = egui::Frame::new()
             .fill(Color32::from_rgb(16, 17, 20))
@@ -631,6 +653,7 @@ fn unit_color(unit: Unit) -> Color32 {
         Unit::Cluster => Color32::from_rgb(160, 140, 230),
         Unit::Engine => Color32::from_rgb(244, 160, 40),
         Unit::Vehicle => Color32::from_rgb(150, 200, 110),
+        Unit::TelematicsBox => Color32::from_rgb(230, 90, 80),
     }
 }
 

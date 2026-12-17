@@ -19,7 +19,7 @@ struct Harness {
 impl Harness {
     fn new() -> Self {
         let displays = Displays { touchscreen: None, cluster_map: None };
-        Harness { ctx: egui::Context::default(), dashboard: Dashboard::default(), displays }
+        Harness { ctx: egui::Context::default(), dashboard: Dashboard::new(true), displays }
     }
 
     /// Runs one frame with the given events; returns what the controls reported.
@@ -126,6 +126,20 @@ fn every_panel_key_reports_itself() {
     ];
     for (key, (x, y)) in keys {
         assert_eq!(h.click(at(x, y)), press_release(Key::Panel(key)), "{key:?}");
+    }
+}
+
+#[test]
+fn the_roof_buttons_report_themselves_only_in_a_car_with_the_box() {
+    let mut h = Harness::new();
+    let buttons =
+        [(nac_atb::Button::Sos, (1772.0, 36.0)), (nac_atb::Button::Assistance, (1878.0, 36.0))];
+    for (button, (x, y)) in buttons {
+        assert_eq!(h.click(at(x, y)), press_release(Key::Roof(button)), "{button:?}");
+    }
+    h.dashboard = Dashboard::new(false);
+    for (_, (x, y)) in buttons {
+        assert!(h.click(at(x, y)).is_empty());
     }
 }
 

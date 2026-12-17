@@ -22,10 +22,13 @@
 //!   is stopped when it is dropped, and a QEMU left behind by a crashed host program is ended at
 //!   the next start);
 //! - [`Emmc`]: the emulated eMMC and the datastore seed it is filled from;
+//! - the USB host controller, and the telematics box on it ([`nac_atb`]), run by the machine
+//!   where the car has one ([`MachineConfig::atb`], [`Machine::atb`]);
 //! - [`QemuBackend`]: QEMU on this host or in WSL;
 //! - [`qmp::Qmp`]: QEMU's control protocol (screenshots, resuming, shutdown);
 //! - [`initramfs`], [`cpio`]: the boot image, including the payload of guest files.
 
+mod atb;
 pub mod backend;
 pub mod cpio;
 mod emmc;
@@ -36,6 +39,7 @@ mod nand;
 mod os;
 pub mod qmp;
 mod shell;
+mod usb;
 
 use std::fs::{self, File, TryLockError};
 use std::io;
@@ -44,6 +48,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+use atb::AtbPorts;
 pub use backend::QemuBackend;
 pub use emmc::Emmc;
 pub use initramfs::GuestFile;
@@ -51,6 +56,8 @@ use machine::QemuPaths;
 pub use machine::{Endpoints, MAX_CPUS, MachineConfig, Ports, UNIT_CPUS};
 use qmp::{Qmp, QmpError};
 
+/// How long QEMU may take to start serving QMP.
+const QEMU_START_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long [`Machine::stop`] waits for the guest to flush its filesystems.
 const SYNC_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long [`Machine::stop`] waits for QEMU to quit before killing it.
@@ -101,6 +108,9 @@ pub struct Machine {
     pid_file: PathBuf,
     qemu_pid_file: String,
     exited: Option<ExitStatus>,
+    /// The telematics box, where the car has one; stopped after QEMU (fields drop after
+    /// [`Drop::drop`]).
+    atb: Option<nac_atb::TelematicsBox>,
     _kill_on_exit: os::KillOnExit,
     /// The run directory's lock, held for the machine's whole life (and released after QEMU
     /// has stopped: fields drop after [`Drop::drop`]).
@@ -154,6 +164,8 @@ impl Machine {
             }
         }
 
+        let atb_ports =
+            config.atb.then(AtbPorts::free).transpose().context(|| "finding free ports".into())?;
         let endpoints = config.endpoints(ports);
         let paths = QemuPaths {
             kernel: qemu_path(&config.kernel)?,
@@ -165,8 +177,14 @@ impl Machine {
             pid_file: qemu_pid_file.clone(),
             share: config.share.as_deref().map(qemu_path).transpose()?,
         };
-        let args = machine::qemu_args(config, ports, &paths).map_err(Error::Config)?;
+        let args = machine::qemu_args(config, ports, atb_ports, &paths).map_err(Error::Config)?;
 
+        // The box's log before QEMU, so what can fail about it fails before QEMU runs.
+        let atb_log = config.atb_log_path();
+        let atb = atb_ports
+            .map(|ports| File::create(&atb_log).map(|log| (ports, log)))
+            .transpose()
+            .context(|| format!("creating {}", atb_log.display()))?;
         let qemu_log = run_dir.join("qemu.log");
         let log = File::create(&qemu_log).context(|| format!("creating {}", qemu_log.display()))?;
         let mut child = backend
@@ -181,7 +199,7 @@ impl Machine {
             let _ = child.wait();
             Err(err).context(|| "tying QEMU to this process".into())
         })?;
-        Ok(Self {
+        let mut machine = Self {
             child,
             backend: backend.clone(),
             endpoints,
@@ -189,13 +207,33 @@ impl Machine {
             pid_file,
             qemu_pid_file,
             exited: None,
+            atb: None,
             _kill_on_exit: kill_on_exit,
             _lock: lock,
-        })
+        };
+        if let Some((ports, log)) = atb {
+            machine.start_atb(ports, log)?;
+        }
+        Ok(machine)
+    }
+
+    /// Starts the telematics box once QEMU has finished starting: its links are served from the
+    /// start, but a client on its USB redirection before QEMU is up makes QEMU crash. QMP
+    /// answers once it is. (Failing, the machine is dropped: QEMU stops.)
+    fn start_atb(&mut self, ports: AtbPorts, log: File) -> Result<(), Error> {
+        drop(self.connect_qmp(QEMU_START_TIMEOUT)?);
+        let atb = atb::start(ports, log).context(|| "starting the telematics box".into())?;
+        self.atb = Some(atb);
+        Ok(())
     }
 
     pub fn endpoints(&self) -> &Endpoints {
         &self.endpoints
+    }
+
+    /// The telematics box's buttons and state, where the car has one.
+    pub fn atb(&self) -> Option<nac_atb::Control> {
+        self.atb.as_ref().map(nac_atb::TelematicsBox::control)
     }
 
     /// QEMU's own output (errors and warnings).
@@ -288,14 +326,20 @@ impl Machine {
     /// Stops the machine the way one would switch off a computer with care: has the guest
     /// flush its filesystems through its root shell (best effort; a guest that is still
     /// booting doesn't answer), then asks QEMU to quit over QMP (which also reaches a QEMU
-    /// inside WSL), and kills it if that doesn't work. Takes up to about ten seconds.
+    /// inside WSL), and kills it if that doesn't work. Takes up to about ten seconds. The
+    /// telematics box stops with it.
     ///
     /// The flush only saves the latest changes: the emulated flash is written through to the
     /// disk image, so even a hard stop leaves UBI and UBIFS consistent (see `docs/emulator.md`).
     ///
     /// The pid file goes once QEMU has exited, however it got there.
     pub fn stop(&mut self) -> io::Result<ExitStatus> {
-        let status = self.shut_down()?;
+        let status = self.shut_down();
+        // The box's links went with QEMU; it ends whether or not QEMU stopped cleanly.
+        if let Some(atb) = &mut self.atb {
+            atb.stop();
+        }
+        let status = status?;
         // No other start can have written it since: this machine holds the run directory.
         let _ = fs::remove_file(&self.pid_file);
         Ok(status)

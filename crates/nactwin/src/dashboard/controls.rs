@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 
 use eframe::egui::{Pos2, Rect, Vec2};
+use nac_atb::Button as RoofButton;
 
 use super::art::{Artwork, Control, Item, Pose};
 use super::fit::output_pixel;
@@ -32,7 +33,7 @@ pub enum Binding {
 
 /// The artwork's controls with poses, by id. The right-hand rollers' ids are the artist's
 /// placeholders; they are matched by position.
-const BINDINGS: [(&str, Binding); 16] = [
+const BINDINGS: [(&str, Binding); 18] = [
     ("speed", rocker(WheelButton::CruisePlus, WheelButton::CruiseMinus)),
     ("pause", wheel_key(WheelButton::CruisePause)),
     ("mem", wheel_key(WheelButton::CruiseMemory)),
@@ -49,6 +50,8 @@ const BINDINGS: [(&str, Binding); 16] = [
     ("menu", Binding::Rotary(Rotary::Scroll)),
     ("hu-start", Binding::Key(Key::Panel(PanelKey::StartStop))),
     ("hu-volume", Binding::Knob { push: Key::Panel(PanelKey::Power), turn: Rotary::VolumeKnob }),
+    ("oh-sos", Binding::Key(Key::Roof(RoofButton::Sos))),
+    ("oh-assistance", Binding::Key(Key::Roof(RoofButton::Assistance))),
 ];
 
 const fn wheel_key(button: WheelButton) -> Binding {
@@ -91,7 +94,7 @@ pub enum Target {
 pub struct Layout {
     /// What each control with poses is in the car, by index into `Artwork::controls`.
     bindings: Vec<Binding>,
-    /// Controls with poses, topmost first.
+    /// Controls with poses in the drawing, topmost first.
     posed: Vec<(&'static Control, Binding)>,
     pub keys: Vec<PanelKeyArea>,
     touchscreen: Rect,
@@ -114,11 +117,11 @@ impl PanelKeyArea {
 }
 
 impl Layout {
-    pub fn new(art: &'static Artwork) -> Self {
+    /// The controls of the drawing, with the roof panel's where the car has a telematics box.
+    pub fn new(art: &'static Artwork, roof_panel: bool) -> Self {
         let bindings: Vec<Binding> = art.controls.iter().map(|c| binding(&c.id)).collect();
         let posed = art
-            .order
-            .iter()
+            .drawing(roof_panel)
             .rev()
             .filter_map(|item| match item {
                 Item::Control(index) => Some((&art.controls[*index], bindings[*index])),
@@ -356,7 +359,7 @@ mod tests {
     const SCREEN: Option<Vec2> = Some(vec2(800.0, 480.0));
 
     fn run(controls: &mut Controls, pointers: &[Pointer], touch: Option<Vec2>) -> Vec<InputEvent> {
-        let layout = Layout::new(artwork());
+        let layout = Layout::new(artwork(), true);
         let mut out = Vec::new();
         controls.set_touchscreen(touch, &mut out);
         for &pointer in pointers {
@@ -371,7 +374,7 @@ mod tests {
 
     #[test]
     fn every_control_of_the_artwork_is_bound() {
-        let layout = Layout::new(artwork());
+        let layout = Layout::new(artwork(), true);
         assert_eq!(layout.posed.len(), artwork().controls.len());
         // Each binding fits its control's kind.
         for (control, binding) in &layout.posed {
@@ -388,7 +391,7 @@ mod tests {
 
     #[test]
     fn presses_find_their_controls() {
-        let layout = Layout::new(artwork());
+        let layout = Layout::new(artwork(), true);
         let at = |p| layout.press_target(p);
         let panel = |k| Some(Target::Key(Key::Panel(k)));
         let wheel_key = |b| Some(Target::Key(Key::Wheel(b)));
@@ -463,7 +466,7 @@ mod tests {
 
     #[test]
     fn rollers_take_presses_beside_them_only_where_nothing_else_does() {
-        let layout = Layout::new(artwork());
+        let layout = Layout::new(artwork(), true);
         let roller = |rotary| Some(Target::Rotary(rotary));
         let (mut beside_roller, mut on_others) = (0, 0);
         for (cx, cy) in [(325.0, 562.0), (348.0, 747.0), (875.0, 562.0), (852.0, 747.0)] {
@@ -512,6 +515,28 @@ mod tests {
         let got =
             run(&mut controls, &[Pointer::Wheel { at: pos2(2555.0, 999.0), steps: 1.0 }], None);
         assert_eq!(got, [InputEvent::Rotate { rotary: Rotary::VolumeKnob, steps: 1 }]);
+    }
+
+    #[test]
+    fn the_roof_buttons_press_while_the_panel_is_shown() {
+        let layout = Layout::new(artwork(), true);
+        let sos = pos2(1772.0, 36.0);
+        let assistance = pos2(1878.0, 36.0);
+        assert_eq!(layout.press_target(sos), Some(Target::Key(Key::Roof(RoofButton::Sos))));
+        let assist = Some(Target::Key(Key::Roof(RoofButton::Assistance)));
+        assert_eq!(layout.press_target(assistance), assist);
+        assert_eq!(layout.press_target(pos2(1825.0, 36.0)), None, "between the buttons");
+        let without = Layout::new(artwork(), false);
+        assert_eq!(without.press_target(sos), None);
+        assert_eq!(without.press_target(assistance), None);
+
+        let mut controls = Controls::default();
+        let roof = Key::Roof(RoofButton::Sos);
+        let got = run(&mut controls, &[Pointer::Press(sos)], None);
+        assert_eq!(got, [key(roof, KeyAction::Press)]);
+        assert_eq!(controls.pose(binding("oh-sos")), Pose::Pressed);
+        run(&mut controls, &[Pointer::Release], None);
+        assert_eq!(controls.pose(binding("oh-sos")), Pose::Rest);
     }
 
     #[test]

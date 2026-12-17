@@ -1,6 +1,6 @@
 //! The artwork's files as written (`assets/cockpit/README.md`): the scene, the head unit's
-//! control poses and the steering-wheel kit. Read with serde; `super` turns them into the typed
-//! artwork.
+//! control poses, the steering-wheel kit and the telematics box's roof panel. Read with serde;
+//! `super` turns them into the typed artwork.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -57,6 +57,17 @@ pub struct PoseControlDef {
     pub states: HashMap<String, String>,
     pub center: [f32; 2],
     pub half_size: [f32; 2],
+}
+
+/// `overhead.json`: the telematics box's roof panel in scene coordinates: a base drawing and
+/// its buttons' poses, drawn over the scene where the car has the box.
+#[derive(Debug, Deserialize)]
+pub struct OverheadFile {
+    /// The layer under the buttons' poses.
+    pub base: String,
+    pub gradients: HashMap<String, GradientDef>,
+    pub layers: HashMap<String, Vec<ShapeDef>>,
+    pub controls: Vec<PoseControlDef>,
 }
 
 /// `wheel.json`: the steering wheel in its own coordinates.

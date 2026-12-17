@@ -1,0 +1,535 @@
+//! The running box: its three links to the emulated machine, each served by a thread.
+//!
+//! - **USB** ([`Links::usb`]): QEMU's `usb-redir` device, served by QEMU on a TCP port. The box
+//!   is the device at the far end ([`crate::device`]).
+//! - **Network** ([`Links::network`]): a QEMU `stream` netdev joined by a hub to the box's
+//!   user-mode network (slirp, the box's IP side and its mobile network); frames between it and
+//!   the USB function pass the box's [gate](crate::network::Gate).
+//! - **MQTT** ([`Links::mqtt`]): the head unit's broker, reached through a port the user-mode
+//!   network forwards to it, so the box's connection comes from the box's own address, as in the
+//!   car ([`crate::telematics`]).
+//!
+//! The USB and network threads try to connect until QEMU serves their link, then serve it until
+//! QEMU closes it (the machine stops) or the box is stopped. The MQTT thread connects to the
+//! broker again whenever it goes away (the head unit boots, or restarts it). What the box does
+//! is logged to a file, if given one.
+
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use crate::device::{Identity, Output, UsbDevice};
+use crate::mqtt::{self, Incoming};
+use crate::network::{FrameBuffer, Gate, stream_frame};
+use crate::telematics::{Button, CLIENT_ID, Event, Network, Publication, SUBSCRIPTION, Telematics};
+use crate::usbredir::{Codec, GuestPacket, HostPacket};
+
+/// Where the box reaches the machine (all served by QEMU, on the loopback interface).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Links {
+    pub usb: SocketAddr,
+    pub network: SocketAddr,
+    pub mqtt: SocketAddr,
+}
+
+/// What the box is doing, for its owner (e.g. to light its buttons).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct State {
+    /// The head unit has enumerated the box (QEMU's USB link is up).
+    pub attached: bool,
+    /// The box is connected to the head unit's broker.
+    pub broker: bool,
+    /// The head unit has the data channel open.
+    pub data_channel: bool,
+    /// The call in progress.
+    pub call: Option<Button>,
+}
+
+/// Presses the box's buttons and reads its state; cheap to clone, usable from any thread.
+#[derive(Clone, Debug)]
+pub struct Control {
+    commands: Sender<Button>,
+    shared: Arc<Shared>,
+}
+
+impl Control {
+    /// Presses an overhead button: starts its call, or ends the call it started.
+    pub fn press(&self, button: Button) {
+        let _ = self.commands.send(button);
+    }
+
+    pub fn state(&self) -> State {
+        *self.shared.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A running telematics box. Dropping it stops it.
+pub struct TelematicsBox {
+    shared: Arc<Shared>,
+    control: Control,
+    threads: Vec<JoinHandle<()>>,
+}
+
+#[derive(Debug)]
+struct Shared {
+    stopped: AtomicBool,
+    state: Mutex<State>,
+    /// The USB side: the device, the protocol and QEMU's connection, together.
+    usb: Mutex<Option<UsbLink>>,
+    /// QEMU's netdev stream, once connected.
+    network: Mutex<Option<TcpStream>>,
+    log: Log,
+}
+
+#[derive(Debug)]
+struct UsbLink {
+    device: UsbDevice,
+    codec: Codec,
+    stream: TcpStream,
+}
+
+/// How often a link that isn't up is tried again.
+const RETRY: Duration = Duration::from_millis(500);
+/// How long a wait for data lasts before the thread checks whether it is to stop.
+const POLL: Duration = Duration::from_millis(250);
+/// The MQTT keep-alive the box asks for, and how often it pings.
+const KEEP_ALIVE: Duration = Duration::from_secs(60);
+const PING: Duration = Duration::from_secs(20);
+
+/// What a link's thread runs.
+type LinkThread = Box<dyn FnOnce(&Shared) + Send>;
+
+impl TelematicsBox {
+    /// Starts the box on QEMU's links, each served by a thread, logging to `log`. QEMU must be
+    /// up: it doesn't survive a client on a link before it has finished starting.
+    pub fn start(links: Links, identity: Identity, log: Option<File>) -> io::Result<Self> {
+        let shared = Arc::new(Shared {
+            stopped: AtomicBool::new(false),
+            state: Mutex::default(),
+            usb: Mutex::new(None),
+            network: Mutex::new(None),
+            log: Log(Mutex::new(log), Instant::now()),
+        });
+        let (commands, presses) = mpsc::channel();
+        let control = Control { commands, shared: shared.clone() };
+        let mut atb = Self { shared, control, threads: Vec::new() };
+        let runs: [(&str, LinkThread); 3] = [
+            ("usb", Box::new(move |shared| serve_usb(shared, links.usb, identity))),
+            ("network", Box::new(move |shared| serve_network(shared, links.network))),
+            ("mqtt", Box::new(move |shared| serve_mqtt(shared, links.mqtt, &presses))),
+        ];
+        for (name, run) in runs {
+            let shared = atb.shared.clone();
+            // A failed spawn drops `atb`, which stops and joins the threads already running.
+            let thread =
+                thread::Builder::new().name(format!("atb-{name}")).spawn(move || run(&shared))?;
+            atb.threads.push(thread);
+        }
+        Ok(atb)
+    }
+
+    pub fn control(&self) -> Control {
+        self.control.clone()
+    }
+
+    /// Stops the box and waits for its threads.
+    pub fn stop(&mut self) {
+        self.shared.stopped.store(true, Ordering::SeqCst);
+        if let Some(link) = lock(&self.shared.usb).as_ref() {
+            let _ = link.stream.shutdown(Shutdown::Both);
+        }
+        if let Some(stream) = lock(&self.shared.network).as_ref() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for TelematicsBox {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl Shared {
+    fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
+
+    fn update(&self, change: impl FnOnce(&mut State)) {
+        change(&mut lock(&self.state));
+    }
+
+    /// Connects to `addr`, retrying until it answers or the box is stopped.
+    fn connect(&self, addr: SocketAddr) -> Option<TcpStream> {
+        while !self.stopped() {
+            if let Ok(stream) = TcpStream::connect_timeout(&addr, POLL) {
+                let _ = stream.set_nodelay(true);
+                return Some(stream);
+            }
+            self.pause(RETRY);
+        }
+        None
+    }
+
+    /// Waits for `duration`, or until the box is stopped.
+    fn pause(&self, duration: Duration) {
+        let until = Instant::now() + duration;
+        while !self.stopped() && Instant::now() < until {
+            thread::sleep(POLL.min(until.saturating_duration_since(Instant::now())));
+        }
+    }
+
+    /// Sends what the USB device answered: packets to QEMU, frames through the gate to the
+    /// network.
+    fn dispatch(&self, link: &mut UsbLink, output: Output) -> io::Result<()> {
+        for packet in &output.packets {
+            link.stream.write_all(&link.codec.encode(packet))?;
+        }
+        let gate = Gate { data_channel: lock(&self.state).data_channel };
+        if let Some(stream) = lock(&self.network).as_mut() {
+            for frame in output.frames.iter().filter(|frame| gate.passes(frame)) {
+                stream.write_all(&stream_frame(frame))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The USB link: hellos, the device's announcement, then every packet from QEMU.
+fn serve_usb(shared: &Shared, addr: SocketAddr, identity: Identity) {
+    let Some(stream) = shared.connect(addr) else { return };
+    if let Err(err) = run_usb(shared, stream, identity) {
+        shared.log.line(&format!("USB: link failed: {err}"));
+    }
+    shared.log.line("USB: detached");
+    shared.update(|state| state.attached = false);
+    *lock(&shared.usb) = None;
+}
+
+fn run_usb(shared: &Shared, stream: TcpStream, identity: Identity) -> io::Result<()> {
+    let mut reader = stream.try_clone()?;
+    reader.set_read_timeout(Some(POLL))?;
+    let mut link = UsbLink { device: UsbDevice::new(identity), codec: Codec::default(), stream };
+    link.stream.write_all(&link.codec.encode(&HostPacket::Hello))?;
+    *lock(&shared.usb) = Some(link);
+
+    let mut buffer = Vec::new();
+    let mut chunk = vec![0; 64 * 1024];
+    while !shared.stopped() {
+        let Some(read) = read_some(&mut reader, &mut chunk)? else { continue };
+        if read == 0 {
+            return Ok(());
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+        let mut guard = lock(&shared.usb);
+        let link = guard.as_mut().expect("the link was set up above");
+        while let Some(packet) = link.codec.decode(&mut buffer).map_err(io::Error::other)? {
+            let output = match packet {
+                GuestPacket::Hello { version, .. } => {
+                    shared.log.line(&format!("USB: attached to {version}"));
+                    shared.update(|state| state.attached = true);
+                    Output { packets: link.device.connect(), frames: Vec::new() }
+                }
+                GuestPacket::Other { kind, id } => {
+                    shared.log.line(&format!("USB: ignored packet type {kind} (id {id})"));
+                    Output::default()
+                }
+                packet => link.device.handle(packet),
+            };
+            shared.dispatch(link, output)?;
+        }
+    }
+    Ok(())
+}
+
+/// The network link: frames from the box's network to the head unit.
+fn serve_network(shared: &Shared, addr: SocketAddr) {
+    let Some(stream) = shared.connect(addr) else { return };
+    if let Err(err) = run_network(shared, stream) {
+        shared.log.line(&format!("network: link failed: {err}"));
+    }
+    *lock(&shared.network) = None;
+}
+
+fn run_network(shared: &Shared, stream: TcpStream) -> io::Result<()> {
+    let mut reader = stream.try_clone()?;
+    reader.set_read_timeout(Some(POLL))?;
+    *lock(&shared.network) = Some(stream);
+    let mut frames = FrameBuffer::default();
+    let mut chunk = vec![0; 64 * 1024];
+    while !shared.stopped() {
+        let Some(read) = read_some(&mut reader, &mut chunk)? else { continue };
+        if read == 0 {
+            return Ok(());
+        }
+        frames.extend(&chunk[..read]);
+        while let Some(frame) = frames.next_frame().map_err(io::Error::other)? {
+            let mut guard = lock(&shared.usb);
+            if let Some(link) = guard.as_mut() {
+                let output = link.device.receive(frame);
+                shared.dispatch(link, output)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The MQTT link: connects to the head unit's broker, again whenever it goes away, and runs the
+/// box's behaviour.
+fn serve_mqtt(shared: &Shared, addr: SocketAddr, presses: &Receiver<Button>) {
+    let mut telematics = Telematics::new(Network::default());
+    // A failed handshake is logged once until one succeeds: while the head unit boots, the
+    // broker isn't there for minutes.
+    let mut reported_failure = false;
+    while !shared.stopped() {
+        match handshake(shared, addr) {
+            Ok(Some(broker)) => {
+                reported_failure = false;
+                shared.update(|state| state.broker = true);
+                shared.log.line("MQTT: connected to the head unit's broker");
+                let ended = broker.serve(shared, presses, &mut telematics);
+                shared.update(|state| state.broker = false);
+                if let Err(err) = ended {
+                    shared.log.line(&format!("MQTT: the session ended ({err})"));
+                }
+            }
+            Ok(None) => {}
+            Err(err) if !reported_failure => {
+                shared.log.line(&format!("MQTT: no broker session ({err}); retrying"));
+                reported_failure = true;
+            }
+            Err(_) => {}
+        }
+        // Presses while the broker is away still count: the box's calls don't need it, and
+        // the head unit hears of them when the box is back.
+        while let Ok(button) = presses.try_recv() {
+            let (_, event) = telematics.press(button, Instant::now());
+            record(shared, &telematics, event);
+        }
+        shared.pause(RETRY * 4);
+    }
+}
+
+/// How long the broker may take to accept the box.
+const CONNACK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A connection to the broker that has accepted the box.
+struct Broker {
+    stream: TcpStream,
+    /// What arrived after the acceptance, not yet decoded.
+    received: Vec<u8>,
+}
+
+/// Connects to the broker and has it accept the box; `None` if the box is stopped meanwhile.
+fn handshake(shared: &Shared, addr: SocketAddr) -> io::Result<Option<Broker>> {
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
+    stream.set_nodelay(true)?;
+    stream.set_read_timeout(Some(POLL))?;
+    stream.write_all(&mqtt::connect(CLIENT_ID, KEEP_ALIVE.as_secs() as u16))?;
+    let mut buffer = Vec::new();
+    let mut chunk = [0; 512];
+    let started = Instant::now();
+    while !shared.stopped() {
+        match read_some(&mut stream, &mut chunk)? {
+            Some(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Some(read) => buffer.extend_from_slice(&chunk[..read]),
+            None if started.elapsed() > CONNACK_TIMEOUT => {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "no CONNACK"));
+            }
+            None => {}
+        }
+        match mqtt::decode(&mut buffer).map_err(io::Error::other)? {
+            Some(Incoming::ConnAck { code: 0 }) => {
+                stream.write_all(&mqtt::subscribe(1, SUBSCRIPTION))?;
+                return Ok(Some(Broker { stream, received: buffer }));
+            }
+            Some(Incoming::ConnAck { code }) => {
+                return Err(io::Error::other(format!("the broker refused the box ({code})")));
+            }
+            Some(other) => {
+                return Err(io::Error::other(format!("{other:?} before CONNACK")));
+            }
+            None => {}
+        }
+    }
+    Ok(None)
+}
+
+impl Broker {
+    /// The box's session with the broker, until the connection ends (an error) or the box is
+    /// stopped.
+    fn serve(
+        self,
+        shared: &Shared,
+        presses: &Receiver<Button>,
+        telematics: &mut Telematics,
+    ) -> io::Result<()> {
+        let Broker { mut stream, received: mut buffer } = self;
+        let mut chunk = vec![0; 16 * 1024];
+        let mut publications = telematics.connected();
+        let mut last_ping = Instant::now();
+        while !shared.stopped() {
+            while let Some(packet) = mqtt::decode(&mut buffer).map_err(io::Error::other)? {
+                if let Incoming::Publish { topic, payload } = packet {
+                    let (answer, event) = telematics.message(&topic, &payload);
+                    publications.extend(answer);
+                    record(shared, telematics, event);
+                }
+            }
+            while let Ok(button) = presses.try_recv() {
+                let (answer, event) = telematics.press(button, Instant::now());
+                publications.extend(answer);
+                record(shared, telematics, event);
+            }
+            let (due, events) = telematics.tick(Instant::now());
+            publications.extend(due);
+            for event in events {
+                record(shared, telematics, Some(event));
+            }
+            for Publication { topic, payload } in publications.drain(..) {
+                stream.write_all(&mqtt::publish(topic, &payload))?;
+            }
+            if last_ping.elapsed() >= PING {
+                stream.write_all(&mqtt::ping())?;
+                last_ping = Instant::now();
+            }
+            match read_some(&mut stream, &mut chunk)? {
+                Some(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "the broker closed it",
+                    ));
+                }
+                Some(read) => buffer.extend_from_slice(&chunk[..read]),
+                None => {}
+            }
+        }
+        let _ = stream.write_all(&mqtt::disconnect());
+        Ok(())
+    }
+}
+
+/// Logs what the box did (the behaviour reports changes only) and brings its state, which the
+/// gate follows, up to date.
+fn record(shared: &Shared, telematics: &Telematics, event: Option<Event>) {
+    if let Some(event) = event {
+        shared.log.line(&format!("box: {event:?}"));
+    }
+    shared.update(|state| {
+        state.data_channel = telematics.data_channel();
+        state.call = telematics.call();
+    });
+}
+
+/// Reads what has arrived within the stream's read timeout: `None` if nothing did, 0 at its end.
+fn read_some(stream: &mut TcpStream, buffer: &mut [u8]) -> io::Result<Option<usize>> {
+    match stream.read(buffer) {
+        Ok(read) => Ok(Some(read)),
+        Err(err) if matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+            Ok(None)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// The box's log: lines with the seconds since its start.
+#[derive(Debug)]
+struct Log(Mutex<Option<File>>, Instant);
+
+impl Log {
+    fn line(&self, text: &str) {
+        if let Some(file) = lock(&self.0).as_mut() {
+            let _ = writeln!(file, "{:9.3} {text}", self.1.elapsed().as_secs_f64());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{Ipv4Addr, TcpListener};
+
+    use super::*;
+
+    /// A packet's type and body, read off QEMU's side of the USB link (`header` bytes of
+    /// header: 12 for a hello, 16 with 64-bit ids).
+    fn packet(stream: &mut TcpStream, header: usize) -> (u32, Vec<u8>) {
+        let mut head = vec![0; header];
+        stream.read_exact(&mut head).unwrap();
+        let kind = u32::from_le_bytes(head[0..4].try_into().unwrap());
+        let length = u32::from_le_bytes(head[4..8].try_into().unwrap());
+        let mut body = vec![0; length as usize];
+        stream.read_exact(&mut body).unwrap();
+        (kind, body)
+    }
+
+    /// The next connection to `listener`, within a deadline: a box that doesn't connect fails
+    /// the test rather than hanging it.
+    fn accept(listener: &TcpListener) -> TcpStream {
+        listener.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    stream.set_nonblocking(false).unwrap();
+                    return stream;
+                }
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline, "the box didn't connect");
+                    thread::sleep(Duration::from_millis(20));
+                }
+                Err(err) => panic!("{err}"),
+            }
+        }
+    }
+
+    /// The box attaches to QEMU's links as they appear, and stops at once with its threads.
+    #[test]
+    fn attaches_to_fake_qemu_links_and_stops_promptly() {
+        let listen = || TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let (usb, network, broker) = (listen(), listen(), listen());
+        let links = Links {
+            usb: usb.local_addr().unwrap(),
+            network: network.local_addr().unwrap(),
+            mqtt: broker.local_addr().unwrap(),
+        };
+        let mut atb = TelematicsBox::start(links, Identity::atb2_eu(), None).unwrap();
+
+        let mut qemu = accept(&usb);
+        qemu.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let (kind, _) = packet(&mut qemu, 12);
+        assert_eq!(kind, 0, "the box says hello first");
+        // QEMU's hello: version, then its capabilities (64-bit ids, 32-bit bulk lengths, …).
+        let mut hello = vec![0; 64];
+        hello[..4].copy_from_slice(b"qemu");
+        hello.extend(0b1111_0110u32.to_le_bytes());
+        let mut bytes = 0u32.to_le_bytes().to_vec();
+        bytes.extend((hello.len() as u32).to_le_bytes());
+        bytes.extend(0u32.to_le_bytes());
+        bytes.extend(hello);
+        qemu.write_all(&bytes).unwrap();
+        // ep_info, interface_info, device_connect, in the protocol's order.
+        let kinds: Vec<u32> = (0..3).map(|_| packet(&mut qemu, 16).0).collect();
+        assert_eq!(kinds, [5, 4, 1]);
+        let _frames = accept(&network);
+        let _mqtt = accept(&broker);
+        assert!(atb.control().state().attached);
+
+        let stopping = Instant::now();
+        atb.stop();
+        assert!(stopping.elapsed() < Duration::from_secs(3), "{:?}", stopping.elapsed());
+        assert!(atb.threads.is_empty(), "all joined");
+        assert!(!atb.control().state().attached);
+    }
+}

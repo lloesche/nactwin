@@ -2,12 +2,13 @@
 //! system, the scene's 2688 × 1512 canvas, and the controls whose layers change with their
 //! state.
 //!
-//! Three files make it up. The scene draws the whole cockpit at rest. The head unit's poses
+//! Four files make it up. The scene draws the whole cockpit at rest. The head unit's poses
 //! replace its START/STOP and volume-knob layers, and the steering-wheel kit replaces its
 //! steering wheel: a base drawing plus one pose per control, drawn in the wheel's own
-//! coordinates and placed by the scene's wheel matrix. Loading maps the kit into scene
-//! coordinates, resolves every paint against its own file's gradients and folds opacities into
-//! the paints, so what is left to draw is plain shapes.
+//! coordinates and placed by the scene's wheel matrix. The roof panel of the telematics box,
+//! with its buttons, is drawn over the scene, only where the car has the box. Loading maps the
+//! kit into scene coordinates, resolves every paint against its own file's gradients and folds
+//! opacities into the paints, so what is left to draw is plain shapes.
 
 mod format;
 pub mod geometry;
@@ -24,6 +25,7 @@ use self::geometry::{Affine, Outline, Path, Segment};
 const SCENE: &str = include_str!("../../../assets/cockpit/cockpit.json");
 const HEAD_UNIT: &str = include_str!("../../../assets/cockpit/head-unit.json");
 const WHEEL: &str = include_str!("../../../assets/cockpit/wheel.json");
+const OVERHEAD: &str = include_str!("../../../assets/cockpit/overhead.json");
 
 /// The scene layer the steering-wheel kit replaces.
 const STEERING_WHEEL: &str = "steering-wheel";
@@ -31,7 +33,8 @@ const STEERING_WHEEL: &str = "steering-wheel";
 /// The embedded artwork, read on first use.
 pub fn artwork() -> &'static Artwork {
     static ARTWORK: LazyLock<Artwork> = LazyLock::new(|| {
-        Artwork::parse(SCENE, HEAD_UNIT, WHEEL).expect("the embedded artwork is valid (tested)")
+        Artwork::parse(SCENE, HEAD_UNIT, WHEEL, OVERHEAD)
+            .expect("the embedded artwork is valid (tested)")
     });
     &ARTWORK
 }
@@ -44,6 +47,9 @@ pub struct Artwork {
     layers: HashMap<String, Layer>,
     /// The drawing, back to front: the scene's layers with the controls in their places.
     pub order: Vec<Item>,
+    /// The telematics box's roof panel, drawn over the scene where the car has the box: its
+    /// base, then its buttons.
+    pub overhead: Vec<Item>,
     /// The controls with poses, as `Item::Control` names them.
     pub controls: Vec<Control>,
     /// The scene's hit boxes, by control.
@@ -256,6 +262,13 @@ impl Artwork {
         self.layers.get(id).map_or(&[], Vec::as_slice)
     }
 
+    /// The whole drawing, back to front: the scene, and the roof panel over it where the car
+    /// has a telematics box (`roof_panel`).
+    pub fn drawing(&self, roof_panel: bool) -> impl DoubleEndedIterator<Item = &Item> {
+        let overhead: &[Item] = if roof_panel { &self.overhead } else { &[] };
+        self.order.iter().chain(overhead)
+    }
+
     /// The scene's hit box of a control without poses (e.g. a panel key).
     pub fn hit_box(&self, id: &str) -> Option<Rect> {
         self.boxes.get(id).copied()
@@ -266,10 +279,11 @@ impl Artwork {
         self.layer(id).iter().fold(Rect::NOTHING, |bounds, shape| bounds.union(shape.bounds()))
     }
 
-    fn parse(scene: &str, head_unit: &str, wheel: &str) -> Result<Artwork, String> {
+    fn parse(scene: &str, head_unit: &str, wheel: &str, overhead: &str) -> Result<Artwork, String> {
         let scene: format::SceneFile = read("cockpit.json", scene)?;
         let head_unit: format::PosesFile = read("head-unit.json", head_unit)?;
         let wheel: format::WheelFile = read("wheel.json", wheel)?;
+        let overhead: format::OverheadFile = read("overhead.json", overhead)?;
         for (file, phases) in [("head-unit.json", head_unit.phases), ("wheel.json", wheel.phases)] {
             if phases != PHASES {
                 return Err(format!("{file}: {phases} phases, expected {PHASES}"));
@@ -283,6 +297,7 @@ impl Artwork {
             ("cockpit.json", scene.layers, &scene.gradients, &in_scene),
             ("head-unit.json", head_unit.layers, &head_unit.gradients, &in_scene),
             ("wheel.json", wheel.layers, &wheel.gradients, &wheel_matrix),
+            ("overhead.json", overhead.layers, &overhead.gradients, &in_scene),
         ] {
             for (id, shapes) in defs {
                 let shapes = shapes
@@ -306,27 +321,23 @@ impl Artwork {
                     controls.push(wheel_control(def, &wheel_matrix)?);
                 }
             } else if let Some(def) = head_unit.controls.iter().find(|c| c.id == id) {
-                let kind = kind(def.kind, None)?;
                 order.push(Item::Control(controls.len()));
-                controls.push(Control {
-                    id: def.id.clone(),
-                    kind,
-                    area: Area::Ellipse {
-                        center: pos2(def.center[0], def.center[1]),
-                        radii: vec2(def.half_size[0], def.half_size[1]),
-                    },
-                    states: states(&def.id, kind, &def.states)
-                        .map_err(|e| format!("head-unit.json: {e}"))?,
-                });
+                controls.push(posed_control(def).map_err(|e| format!("head-unit.json: {e}"))?);
             } else {
                 order.push(Item::Layer(id));
             }
+        }
+        let mut overhead_order = vec![Item::Layer(overhead.base)];
+        for def in &overhead.controls {
+            overhead_order.push(Item::Control(controls.len()));
+            controls.push(posed_control(def).map_err(|e| format!("overhead.json: {e}"))?);
         }
 
         let artwork = Artwork {
             size: vec2(scene.view_box[2], scene.view_box[3]),
             layers,
             order,
+            overhead: overhead_order,
             controls,
             boxes: scene
                 .controls
@@ -347,7 +358,7 @@ impl Artwork {
 
     /// Every layer the drawing names exists.
     fn check(&self) -> Result<(), String> {
-        let named = self.order.iter().filter_map(|item| match item {
+        let named = self.order.iter().chain(&self.overhead).filter_map(|item| match item {
             Item::Layer(id) => Some(id.as_str()),
             Item::Control(_) => None,
         });
@@ -379,6 +390,20 @@ fn kind(kind: format::Kind, split_y: Option<f32>) -> Result<ControlKind, String>
         format::Kind::Rocker => {
             ControlKind::Rocker { split_y: split_y.ok_or("a rocker without split_y")? }
         }
+    })
+}
+
+/// A control drawn in scene coordinates, with an elliptic hit area.
+fn posed_control(def: &format::PoseControlDef) -> Result<Control, String> {
+    let kind = kind(def.kind, None)?;
+    Ok(Control {
+        id: def.id.clone(),
+        kind,
+        area: Area::Ellipse {
+            center: pos2(def.center[0], def.center[1]),
+            radii: vec2(def.half_size[0], def.half_size[1]),
+        },
+        states: states(&def.id, kind, &def.states)?,
     })
 }
 
@@ -538,8 +563,11 @@ mod tests {
         assert_eq!(art.navigation.min, pos2(1700.0, 132.0));
         assert_eq!(art.console, Rect::from_min_size(pos2(38.0, 846.0), vec2(896.0, 560.0)));
         assert!(art.hit_box("hu-nav").is_some());
-        // The steering wheel's 14 controls plus START/STOP and the volume knob.
-        assert_eq!(art.controls.len(), 16);
+        // The steering wheel's 14 controls, START/STOP and the volume knob, and the roof
+        // panel's two buttons.
+        assert_eq!(art.controls.len(), 18);
+        assert_eq!(art.overhead.len(), 3);
+        assert!(!art.order.iter().any(|item| art.overhead.contains(item)));
         assert!(!art.order.contains(&Item::Layer(STEERING_WHEEL.into())));
     }
 
@@ -551,7 +579,11 @@ mod tests {
             controls.map(|c| c.kind.poses().len()).sum::<usize>()
         };
         assert_eq!(count(&mut wheel.clone()), 86, "the steering wheel's 14 controls");
-        assert_eq!(count(&mut art.controls.iter()), 86 + 18, "and START/STOP and the knob");
+        assert_eq!(
+            count(&mut art.controls.iter()),
+            86 + 18 + 4,
+            "and START/STOP, the knob and the roof panel's buttons"
+        );
         for control in &art.controls {
             for pose in control.kind.poses() {
                 assert!(!art.layer(control.layer(pose)).is_empty(), "{} {pose:?}", control.id);
@@ -590,6 +622,25 @@ mod tests {
         let knob = control("hu-volume");
         assert!(knob.area.contains(pos2(2555.0, 999.0), 0.0));
         assert!(!knob.area.contains(pos2(2555.0 + 90.0, 999.0), 0.0));
+    }
+
+    #[test]
+    fn the_roof_panel_sits_above_the_cluster_clear_of_the_scenes_controls() {
+        let art = artwork();
+        let panel = art.layer_bounds("oh-panel");
+        let cluster = art.navigation.union(art.layer_bounds("cl-header-art"));
+        assert!(panel.max.y <= cluster.min.y + 1.0, "{panel:?} over the cluster {cluster:?}");
+        assert!(panel.min.x >= cluster.min.x && panel.max.x <= cluster.max.x);
+        for id in ["oh-sos", "oh-assistance"] {
+            let button = control(id);
+            assert_eq!(button.kind, ControlKind::Button);
+            let Area::Ellipse { center, .. } = button.area else { panic!("{id}") };
+            assert!(panel.contains(center), "{id} on the panel");
+            assert!(button.contains(center) && !button.contains(center + vec2(30.0, 0.0)));
+            for pose in [Pose::Rest, Pose::Pressed] {
+                assert!(panel.contains_rect(art.layer_bounds(button.layer(pose)).shrink(1.0)));
+            }
+        }
     }
 
     #[test]

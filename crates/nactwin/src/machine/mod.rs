@@ -97,6 +97,12 @@ pub trait Machine: Send {
         Vec::new()
     }
 
+    /// The car's telematics box, emulated with the head unit: its buttons and state. `None`
+    /// where the car has none, or the machine runs elsewhere.
+    fn telematics_box(&self) -> Option<nac_atb::Control> {
+        None
+    }
+
     /// Polled by the app a few times a second; must not block. A machine that is stopping is
     /// still [`MachineState::Running`] until it has stopped.
     fn state(&mut self) -> MachineState;

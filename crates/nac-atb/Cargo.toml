@@ -1,0 +1,10 @@
+[package]
+name = "nac-atb"
+version = "0.1.0"
+description = "The emulated telematics box (ATB) of the Continental NAC head unit: a USB network device, its network and its MQTT behaviour"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true

@@ -54,7 +54,7 @@ fn typing_on_the_laptop_reaches_the_guest() {
 
     // The console is on the laptop in the cockpit, which takes the keyboard once clicked.
     let ctx = egui::Context::default();
-    let mut dashboard = Dashboard::default();
+    let mut dashboard = Dashboard::new(true);
     let (input, _) = events::channel();
     let displays = Displays { touchscreen: None, cluster_map: None };
     let screen = Rect::from_min_max(Pos2::ZERO, Pos2::new(1600.0, 900.0));

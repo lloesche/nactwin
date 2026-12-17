@@ -18,21 +18,15 @@ list.
 
 ## Telematics box (ATB)
 
-The ATB is PSA's telematics unit with its own SIM (eCall, connected services). It attaches to the
-head unit as a **USB network gadget**:
+The ATB is PSA's telematics unit with its own SIM: it places the emergency (eCall) and
+assistance calls its roof buttons ask for, and is the head unit's mobile data connection. It
+attaches to the head unit as a **USB network device** (product string `PSA PEUGEOT CITROEN`,
+product id `0201` for the ATB2 EU; the vendor id isn't checked), the head unit `172.31.254.254`
+and the box `172.31.254.253`, its gateway, and the two talk **MQTT** over that link, the box
+connecting to the head unit's broker (`atb/state`, `atb/telco/status`, `atb/hmi_req` from the box;
+`btel/telco/con_req`, `btel/hmi_ack` from the head unit).
 
-- **Identity:** the USB product string `PSA PEUGEOT CITROEN` with product IDs `0201` (ATB2 EU),
-  `0102` or `0103`, or `ATB2 Composite Gadget` with `ffff`. The vendor ID is not checked
-  (`80-ATB-COND-START.rules`, `TelematicBoxManagerSvc`).
-- **Network:** the head unit `172.31.254.254`, the ATB `172.31.254.253`, which is the default
-  gateway.
-- **Control:** MQTT. The head unit runs the broker (mosquitto 1.2.2, anonymous, port 1883) and
-  the ATB connects to it. Topics:
-  - from the ATB: `atb/state`, `atb/telco/status` (registration, data-channel availability,
-    access type GPRS…HSPA+, speed, signal strength), `atb/btel_sms`, `atb/hmi_req`;
-  - from the head unit: `btel/hmi_ack`, `btel/telco/con_req`.
-
-A protocol description and a prototype emulator are in [`atb-emulator/`](../atb-emulator).
+The box's identity, link, topics and pop-ups, and the emulated box, are in [atb.md](atb.md).
 
 ## Wi-Fi
 

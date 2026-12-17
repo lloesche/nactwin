@@ -20,6 +20,8 @@ options:
   --start              press START right away: the head unit boots once its firmware is
                        read (otherwise it waits for START/STOP in the cockpit)
   --console            start with the laptop's serial console enlarged over the cockpit
+  --no-atb             the car has no telematics box (by default it has one: the SOS and
+                       assistance buttons in the roof, and the head unit's mobile data)
   --runtime <dir>      the emulator's runtime: QEMU, guest kernel, nac-init, guest files
                        (default: $NACTWIN_RUNTIME, else runtime next to the program)
   --wsl <distro>       run QEMU in this WSL distribution (Windows)
@@ -40,6 +42,8 @@ pub struct Options {
     /// The touch link of the emulator given by `vnc`.
     pub touch: Option<SocketAddr>,
     pub enlarge_console: bool,
+    /// The car has a telematics box.
+    pub telematics_box: bool,
     /// Press START at the start.
     pub start: bool,
     pub data_dir: Option<PathBuf>,
@@ -68,6 +72,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         serial: None,
         touch: None,
         enlarge_console: false,
+        telematics_box: true,
         start: false,
         data_dir: None,
         runtime: None,
@@ -97,6 +102,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
                 } = Some(addr);
             }
             "--console" => options.enlarge_console = true,
+            "--no-atb" => options.telematics_box = false,
             "--start" => options.start = true,
             "--data-dir" => options.data_dir = Some(value()?.into()),
             "--runtime" => options.runtime = Some(value()?.into()),

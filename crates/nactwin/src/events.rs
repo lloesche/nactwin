@@ -21,6 +21,8 @@ pub enum Unit {
     Engine,
     /// The rest of the vehicle (ignition, hazard lights), simulated by the dashboard.
     Vehicle,
+    /// The telematics box (emulated with the head unit), its roof buttons wired to it.
+    TelematicsBox,
 }
 
 impl Unit {
@@ -30,6 +32,7 @@ impl Unit {
             Unit::Cluster => "cluster",
             Unit::Engine => "engine",
             Unit::Vehicle => "vehicle",
+            Unit::TelematicsBox => "telematics box",
         }
     }
 }
@@ -132,6 +135,8 @@ impl WheelButton {
 pub enum Key {
     Panel(PanelKey),
     Wheel(WheelButton),
+    /// The telematics box's buttons in the roof panel.
+    Roof(nac_atb::Button),
 }
 
 impl Key {
@@ -139,6 +144,7 @@ impl Key {
         match self {
             Key::Panel(key) => key.label(),
             Key::Wheel(button) => button.label(),
+            Key::Roof(button) => button.label(),
         }
     }
 
@@ -146,6 +152,7 @@ impl Key {
         match self {
             Key::Panel(key) => key.owner(),
             Key::Wheel(button) => button.owner(),
+            Key::Roof(_) => Unit::TelematicsBox,
         }
     }
 }
@@ -340,6 +347,7 @@ mod tests {
         assert_eq!(Key::Wheel(WheelButton::Source).owner(), Unit::HeadUnit);
         assert_eq!(Rotary::Mode.owner(), Unit::Cluster);
         assert_eq!(Rotary::Scroll.owner(), Unit::HeadUnit);
+        assert_eq!(Key::Roof(nac_atb::Button::Sos).owner(), Unit::TelematicsBox);
     }
 
     #[test]

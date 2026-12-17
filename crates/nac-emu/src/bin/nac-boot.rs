@@ -31,6 +31,8 @@ usage: nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand
   --emmc <emmc.img>          the eMMC image (default: emmc.img next to the NAND image)
   --nand-size <MiB>          size of a new NAND image (default 1024)
   --emmc-size <MiB>          size of a new eMMC image (default 3072)
+  --atb present|absent       whether the car has a telematics box (default present); its log
+                             is atb.log in the run folder
   --cpus <n>                 CPU cores, 1 to 8 (default 4, as the unit)
   --memory <MiB>             (default 2048)
   --shell-port <port>, --qmp-port <port>, --vnc-port <port>, --serial-port <port>,
@@ -91,6 +93,7 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
     let mut backend = QemuBackend::Native { qemu_path: "qemu-system-arm".into() };
     let mut payload = Vec::new();
     let mut share = None;
+    let mut atb = true;
     let (mut datastore, mut emmc_image) = (None, None);
     let (mut nand_size, mut emmc_size, mut cpus, mut memory) = (None, None, None, None);
     // Ports given on the command line: shell, QMP, VNC, serial console, VUC link, touch link.
@@ -126,6 +129,13 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
                     .map_err(|err| format!("--lvdsd {value}: {err}"))?;
                 payload.push(file);
             }
+            "--atb" => {
+                atb = match value.as_str() {
+                    "present" => true,
+                    "absent" => false,
+                    _ => return Err(format!("--atb {value}: present or absent\n{USAGE}").into()),
+                }
+            }
             "--nand-size" => nand_size = Some(number::<u64>(&flag, &value)? << 20),
             "--emmc-size" => emmc_size = Some(number::<u64>(&flag, &value)? << 20),
             "--cpus" => cpus = Some(number(&flag, &value)?),
@@ -147,6 +157,7 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
         run_dir.or_else(|| nand.parent().map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."));
     let mut config = MachineConfig::new(kernel, init, rootfs, nand, run_dir);
     config.payload = payload;
+    config.atb = atb;
     config.nand_size = nand_size.unwrap_or(config.nand_size);
     config.emmc = match (datastore, emmc_image) {
         (Some(datastore), image) => {

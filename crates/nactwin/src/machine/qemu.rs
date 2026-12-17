@@ -119,12 +119,20 @@ fn collect(root: &Path, dir: &Path, files: &mut Vec<GuestFile>) -> std::io::Resu
 pub struct QemuLauncher {
     runtime: Runtime,
     data_dir: PathBuf,
+    telematics_box: bool,
 }
 
 impl QemuLauncher {
-    /// Machines keep their NAND and eMMC images and logs below `data_dir/machines/`.
+    /// Machines keep their NAND and eMMC images and logs below `data_dir/machines/`. They have
+    /// a telematics box, as most cars of the unit's time do (see
+    /// [`without_telematics_box`](Self::without_telematics_box)).
     pub fn new(runtime: Runtime, data_dir: impl Into<PathBuf>) -> Self {
-        Self { runtime, data_dir: data_dir.into() }
+        Self { runtime, data_dir: data_dir.into(), telematics_box: true }
+    }
+
+    /// Machines for a car without a telematics box.
+    pub fn without_telematics_box(self) -> Self {
+        Self { telematics_box: false, ..self }
     }
 
     fn config(&self, image: &BootImage) -> Result<MachineConfig, MachineError> {
@@ -138,6 +146,7 @@ impl QemuLauncher {
             dir.join("run"),
         );
         config.emmc = Some(Emmc::new(dir.join("emmc.img"), &image.datastore));
+        config.atb = self.telematics_box;
         config.payload = self
             .runtime
             .payload()
@@ -175,7 +184,9 @@ impl Launcher for QemuLauncher {
             vuc: Some(started.vuc),
             touch: Some(started.touch),
         };
+        let telematics_box = machine.atb();
         Ok(Box::new(QemuMachine {
+            telematics_box,
             run: Run::Running(Box::new(machine)),
             endpoints,
             console,
@@ -208,6 +219,7 @@ const CONSOLE_TIMEOUT: Duration = Duration::from_secs(20);
 
 struct QemuMachine {
     run: Run,
+    telematics_box: Option<nac_atb::Control>,
     endpoints: Endpoints,
     console: Option<TcpStream>,
     /// See [`Machine::take_notices`].
@@ -238,6 +250,10 @@ impl Machine for QemuMachine {
 
     fn take_notices(&mut self) -> Vec<String> {
         std::mem::take(&mut self.notices)
+    }
+
+    fn telematics_box(&self) -> Option<nac_atb::Control> {
+        self.telematics_box.clone()
     }
 
     fn state(&mut self) -> MachineState {

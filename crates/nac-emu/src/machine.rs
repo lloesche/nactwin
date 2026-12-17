@@ -10,7 +10,9 @@
 //!   shell for tools on a virtio console (hvc0); the VUC link and the touch link on virtio
 //!   serial ports named [`VUC_PORT_NAME`] and [`LVDS_PORT_NAME`]; the project folder as a 9p
 //!   share where available;
-//! - one virtio-gpu framebuffer of [`DISPLAY_SIZE`] holding both NAC outputs side by side.
+//! - one virtio-gpu framebuffer of [`DISPLAY_SIZE`] holding both NAC outputs side by side;
+//! - the USB host controller ([`crate::usb`]) and, where the car has one, the telematics box on
+//!   it ([`crate::atb`]).
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
@@ -20,8 +22,10 @@ use nac_image::boot::{
     LVDS_PORT_NAME, NAND_DISK_SERIAL, ROOTFS_DISK_SERIAL, SHARE_TAG, VUC_PORT_NAME,
 };
 
+use crate::atb::{self, AtbPorts};
 use crate::emmc::{self, Emmc, EmmcPaths};
 use crate::initramfs::GuestFile;
+use crate::usb;
 
 /// Both 800×480 NAC outputs side by side: the touchscreen at x = 0, the cluster feed at x = 800.
 pub const DISPLAY_SIZE: (u32, u32) = (1600, 480);
@@ -115,6 +119,9 @@ pub struct MachineConfig {
     pub nand_size: u64,
     /// The emulated eMMC with the firmware's datastore, if the machine has one.
     pub emmc: Option<Emmc>,
+    /// Whether the car has a telematics box (ATB): its own SIM for emergency and assistance
+    /// calls and the head unit's mobile data. Most cars of the unit's time have one.
+    pub atb: bool,
     /// Files installed into the guest's root filesystem at every boot.
     pub payload: Vec<GuestFile>,
     /// Folder shared live with the guest at `/mnt/host` (needs a QEMU with 9p support).
@@ -139,8 +146,8 @@ pub struct MachineConfig {
 }
 
 impl MachineConfig {
-    /// A configuration with the defaults: 1 GiB NAND, no eMMC, [`UNIT_CPUS`] CPUs, 2 GiB RAM, free
-    /// ports, no payload and no share.
+    /// A configuration with the defaults: 1 GiB NAND, no eMMC, a telematics box, [`UNIT_CPUS`]
+    /// CPUs, 2 GiB RAM, free ports, no payload and no share.
     pub fn new(
         kernel: impl Into<PathBuf>,
         init: impl Into<PathBuf>,
@@ -155,6 +162,7 @@ impl MachineConfig {
             nand: nand.into(),
             nand_size: 1 << 30,
             emmc: None,
+            atb: true,
             payload: Vec::new(),
             share: None,
             run_dir: run_dir.into(),
@@ -188,6 +196,11 @@ impl MachineConfig {
     pub(crate) fn pid_file_path(&self) -> PathBuf {
         self.run_dir.join("qemu.pid")
     }
+
+    /// The telematics box's log.
+    pub(crate) fn atb_log_path(&self) -> PathBuf {
+        self.run_dir.join("atb.log")
+    }
 }
 
 /// Where to reach a running machine.
@@ -220,10 +233,12 @@ pub(crate) struct QemuPaths {
     pub share: Option<String>,
 }
 
-/// The QEMU command line (without the executable).
+/// The QEMU command line (without the executable); `atb_ports` are the telematics box's links
+/// where the machine has one.
 pub(crate) fn qemu_args(
     config: &MachineConfig,
     ports: Ports,
+    atb_ports: Option<AtbPorts>,
     paths: &QemuPaths,
 ) -> Result<Vec<String>, String> {
     if !(1..=MAX_CPUS).contains(&config.cpus) {
@@ -308,13 +323,8 @@ pub(crate) fn qemu_args(
         &format!("if=none,id=nand,format=raw,file={}", opt(&paths.nand)),
         "-device",
         &format!("virtio-blk-pci,drive=nand,serial={NAND_DISK_SERIAL}"),
-        // network and entropy; the network is isolated (`restrict`): QEMU's user network would
-        // otherwise take the guest's connections to its gateway to the host's own loopback,
-        // where the machine's control ports listen
-        "-netdev",
-        "user,id=net,restrict=on",
-        "-device",
-        "virtio-net-pci,netdev=net",
+        // entropy. No Ethernet: the unit's isn't connected in the car, and a user-mode network
+        // would hand the guest's connections into its subnet to the host's loopback interface.
         "-device",
         "virtio-rng-pci",
     ]
@@ -323,6 +333,10 @@ pub(crate) fn qemu_args(
 
     if let Some(emmc) = &paths.emmc {
         args.extend(emmc::qemu_args(&opt(&emmc.image), &opt(&emmc.datastore)));
+    }
+    args.extend(usb::qemu_args());
+    if let Some(atb_ports) = atb_ports {
+        args.extend(atb::qemu_args(atb_ports));
     }
     if config.paused {
         args.push("-S".into());
@@ -375,14 +389,13 @@ mod tests {
 
     #[test]
     fn boots_the_kernel_with_the_initramfs() {
-        let args = qemu_args(&config(), PORTS, &paths()).unwrap();
+        let args = qemu_args(&config(), PORTS, None, &paths()).unwrap();
         assert_eq!(values(&args, "-kernel"), ["/k/zImage"]);
         assert_eq!(values(&args, "-initrd"), ["/run/initramfs.cpio"]);
         assert_eq!(values(&args, "-append"), [KERNEL_COMMAND_LINE]);
         assert_eq!(values(&args, "-smp"), ["4"]);
         assert_eq!(values(&args, "-accel"), ["tcg,thread=multi"]);
         assert_eq!(values(&args, "-pidfile"), ["/run/qemu.pid"]);
-        assert_eq!(values(&args, "-netdev"), ["user,id=net,restrict=on"]);
     }
 
     #[test]
@@ -391,19 +404,19 @@ mod tests {
         for cpus in [1, MAX_CPUS] {
             config.cpus = cpus;
             assert_eq!(
-                values(&qemu_args(&config, PORTS, &paths()).unwrap(), "-smp"),
+                values(&qemu_args(&config, PORTS, None, &paths()).unwrap(), "-smp"),
                 [cpus.to_string()]
             );
         }
         for cpus in [0, MAX_CPUS + 1] {
             config.cpus = cpus;
-            assert!(qemu_args(&config, PORTS, &paths()).is_err());
+            assert!(qemu_args(&config, PORTS, None, &paths()).is_err());
         }
     }
 
     #[test]
     fn disks_carry_the_serials_nac_init_looks_for_and_escaped_paths() {
-        let args = qemu_args(&config(), PORTS, &paths()).unwrap();
+        let args = qemu_args(&config(), PORTS, None, &paths()).unwrap();
         let drives = values(&args, "-drive");
         assert_eq!(drives[0], "if=none,id=rootfs,format=raw,readonly=on,file=/fw/rootfs,,1.fsn");
         assert!(values(&args, "-device").contains(&"virtio-blk-pci,drive=nand,serial=nac-nand"));
@@ -412,10 +425,11 @@ mod tests {
     #[test]
     fn attaches_an_emmc_only_where_the_machine_has_one() {
         let has_emmc = |args: &[String]| values(args, "-device").iter().any(|d| d.contains("emmc"));
-        assert!(!has_emmc(&qemu_args(&config(), PORTS, &paths()).unwrap()));
+        assert!(!has_emmc(&qemu_args(&config(), PORTS, None, &paths()).unwrap()));
 
         let emmc = EmmcPaths { image: "/m/emmc,1.img".into(), datastore: "/fw/ds.tar".into() };
-        let args = qemu_args(&config(), PORTS, &QemuPaths { emmc: Some(emmc), ..paths() }).unwrap();
+        let args =
+            qemu_args(&config(), PORTS, None, &QemuPaths { emmc: Some(emmc), ..paths() }).unwrap();
         assert!(has_emmc(&args));
         assert!(
             values(&args, "-drive").contains(&"if=none,id=emmc,format=raw,file=/m/emmc,,1.img")
@@ -425,7 +439,7 @@ mod tests {
     #[test]
     fn serves_its_ports() {
         let config = config();
-        let args = qemu_args(&config, PORTS, &paths()).unwrap();
+        let args = qemu_args(&config, PORTS, None, &paths()).unwrap();
         assert_eq!(values(&args, "-vnc"), ["127.0.0.1:10"]);
         assert_eq!(values(&args, "-qmp"), ["tcp:127.0.0.1:4545,server=on,wait=off"]);
         assert!(values(&args, "-chardev").iter().any(|c| c.contains("port=4544")));
@@ -445,7 +459,7 @@ mod tests {
         assert_eq!(config.endpoints(PORTS).touch.port(), 4548);
 
         let low_vnc = Ports { vnc: 5000, ..PORTS };
-        assert!(qemu_args(&config, low_vnc, &paths()).is_err());
+        assert!(qemu_args(&config, low_vnc, None, &paths()).is_err());
     }
 
     #[test]
@@ -460,7 +474,7 @@ mod tests {
 
     #[test]
     fn the_console_is_served_and_logged_without_waiting_for_a_client() {
-        let args = qemu_args(&config(), PORTS, &paths()).unwrap();
+        let args = qemu_args(&config(), PORTS, None, &paths()).unwrap();
         let console =
             values(&args, "-chardev").into_iter().find(|c| c.contains("id=console")).unwrap();
         assert_eq!(
@@ -472,22 +486,40 @@ mod tests {
     }
 
     #[test]
+    fn has_no_network_but_the_telematics_boxs() {
+        let without = qemu_args(&config(), PORTS, None, &paths()).unwrap();
+        assert!(values(&without, "-netdev").is_empty());
+        assert!(!values(&without, "-device").iter().any(|d| d.starts_with("virtio-net")));
+    }
+
+    #[test]
+    fn has_a_usb_controller_and_the_telematics_box_where_given_its_links() {
+        let devices = |atb| qemu_args(&config(), PORTS, atb, &paths()).unwrap();
+        let without = devices(None);
+        assert!(values(&without, "-device").contains(&"qemu-xhci,id=usb"));
+        assert!(!values(&without, "-device").iter().any(|d| d.starts_with("usb-redir")));
+        let ports = AtbPorts { usb: 4601, network: 4602, mqtt: 4603 };
+        let with = devices(Some(ports));
+        assert!(values(&with, "-device").iter().any(|d| d.starts_with("usb-redir")));
+    }
+
+    #[test]
     fn starts_paused_only_when_asked() {
         let mut config = config();
-        assert!(!qemu_args(&config, PORTS, &paths()).unwrap().contains(&"-S".to_owned()));
+        assert!(!qemu_args(&config, PORTS, None, &paths()).unwrap().contains(&"-S".to_owned()));
         config.paused = true;
-        assert!(qemu_args(&config, PORTS, &paths()).unwrap().contains(&"-S".to_owned()));
+        assert!(qemu_args(&config, PORTS, None, &paths()).unwrap().contains(&"-S".to_owned()));
     }
 
     #[test]
     fn shares_a_folder_and_passes_extra_arguments_only_when_asked() {
         let mut config = config();
-        assert!(values(&qemu_args(&config, PORTS, &paths()).unwrap(), "-fsdev").is_empty());
+        assert!(values(&qemu_args(&config, PORTS, None, &paths()).unwrap(), "-fsdev").is_empty());
 
         config.kernel_args.push("systemd.log_level=debug".into());
         config.qemu_args.extend(["-S".to_owned()]);
         let paths = QemuPaths { share: Some("/repo".into()), ..paths() };
-        let args = qemu_args(&config, PORTS, &paths).unwrap();
+        let args = qemu_args(&config, PORTS, None, &paths).unwrap();
         assert_eq!(values(&args, "-fsdev"), ["local,id=share,path=/repo,security_model=none"]);
         assert!(values(&args, "-append")[0].ends_with(" systemd.log_level=debug"));
         assert_eq!(args.last().unwrap(), "-S");

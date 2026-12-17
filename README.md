@@ -22,17 +22,16 @@ edit-and-test loop for custom changes.
 | [Vehicle controller](docs/vuc.md) | The VUC's channels to the firmware, the lifecycle, and the emulated VUC with its link to the vehicle |
 | [Low-voltage detector](docs/vlow.md) | `/dev/vlow`: undervoltage and the persistence's emergency page, on the unit and in the emulator |
 | [Compositor output ABI](docs/winston-output-abi.md) | The interface between the Wayland compositor and its display output plugin |
+| [Telematics box](docs/atb.md) | How the head unit sees the ATB (USB identity, link, MQTT topics, call pop-ups), and the emulated box |
 | [Virtual dashboard](docs/dashboard.md) | What the front end recreates and which unit owns each control |
-| [Telematics-box emulator](atb-emulator/README.md) | Protocol and a USB-gadget prototype |
 
 ## Repository
 
 | Path | Contents |
 |---|---|
-| `crates/` | Host-side Rust: `nac-firmware` reads update packages and decrypts their payloads (CLI `nac-unpack`); `nac-image` describes the emulated unit's filesystems; `nac-emu` runs it in QEMU (CLI `nac-boot`); `nac-vuc` and `nac-lvds` are emulated components (the vehicle controller, the touchscreen's LVDS back-channel); `nactwin` is the virtual dashboard app |
+| `crates/` | Host-side Rust: `nac-firmware` reads update packages and decrypts their payloads (CLI `nac-unpack`); `nac-image` describes the emulated unit's filesystems; `nac-emu` runs it in QEMU (CLI `nac-boot`); `nac-vuc`, `nac-lvds` and `nac-atb` are emulated components (the vehicle controller, the touchscreen's LVDS back-channel, the telematics box); `nactwin` is the virtual dashboard app |
 | `guest/` | Rust that runs inside the head unit: `no_std` libraries for its ARMv7 soft-float userland, and the emulator's initramfs init |
 | `emu/` | Emulator: kernel configuration, two `block2mtd` patches and the low-voltage detector's driver, guest tools |
-| `atb-emulator/` | Telematics-box emulator prototype |
 
 ## Building
 

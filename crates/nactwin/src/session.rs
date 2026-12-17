@@ -246,6 +246,11 @@ impl Session {
         });
     }
 
+    /// The running machine's telematics box, where the car has one.
+    pub fn telematics_box(&self) -> Option<nac_atb::Control> {
+        self.machine.as_ref()?.telematics_box()
+    }
+
     /// The running machine's console connection made before its guest started (see
     /// [`Machine::take_console`]), once.
     pub fn take_console(&mut self) -> Option<std::net::TcpStream> {

@@ -8,15 +8,16 @@ dashboard" app for running and modifying it with a fast edit-and-test loop. Star
 Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked).
 
 ## Repository map
-- `docs/` — findings and design: firmware updates, hardware, connectivity, emulator, winston
-  output ABI, dashboard.
+- `docs/` — findings and design: firmware updates, hardware, connectivity, telematics box,
+  emulator, winston output ABI, dashboard.
 - `crates/` — host-side Rust: `nac-firmware` (update packages, payload decryption), `nac-image`
   (the emulated unit's filesystems: writable partitions and the emulation overlay — the single
   place for every change to firmware files), `nac-emu` (QEMU machine, initramfs, QMP; CLI
   `nac-boot`), `nac-vuc` (the emulated vehicle controller: link protocol, device frames,
   behaviour), `nac-lvds` (the touchscreen's emulated LVDS back-channel: `/dev/lvds_ts`, the
   touch path, the touch link), `nac-cuse` and `nac-link` (what the emulated components share:
-  the CUSE protocol, the host links' line framing) and `nactwin` (the dashboard app).
+  the CUSE protocol, the host links' line framing), `nac-atb` (the emulated telematics box: USB
+  redirection, CDC Ethernet device, MQTT behaviour) and `nactwin` (the dashboard app).
 - `guest/` — Rust that runs inside the head unit: `no_std` shared libraries for ARMv7 soft-float
   EABI, linked with rust-lld against the firmware's own EGLIBC 2.11 (`guest/.cargo/config.toml`,
   `guest/link/eglibc-2.11.ld` explains a loader quirk). Firmware libraries to link against are
@@ -26,7 +27,6 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   `armv7-unknown-linux-musleabi`.
 - `emu/` — kernel config fragment, the two `block2mtd` patches (page size, write-through) and
   the low-voltage detector's driver (`nac-vlow.patch`), guest shell (`nacsh.py`), screenshots.
-- `atb-emulator/` — telematics-box protocol and prototype.
 
 ## Build and checks
 - `make` builds host and guest code (release), `make test` runs all tests, `make check` is

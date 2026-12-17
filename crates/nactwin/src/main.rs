@@ -51,6 +51,7 @@ fn main() -> ExitCode {
         attach_console: attach.and(options.serial),
         attach_touch: attach.and(options.touch),
         enlarge_console: options.enlarge_console,
+        telematics_box: options.telematics_box,
         start: options.start,
         screenshot: options.screenshot,
     };
@@ -98,7 +99,10 @@ fn launcher(options: &Options, data_dir: &std::path::Path) -> (Arc<dyn Launcher>
                 Some(distro) => runtime.with_wsl(distro.clone()),
                 None => runtime,
             };
-            (Arc::new(QemuLauncher::new(runtime, data_dir)), None)
+            let launcher = QemuLauncher::new(runtime, data_dir);
+            let launcher =
+                if options.telematics_box { launcher } else { launcher.without_telematics_box() };
+            (Arc::new(launcher), None)
         }
         Err(error) => {
             let reason = format!(
