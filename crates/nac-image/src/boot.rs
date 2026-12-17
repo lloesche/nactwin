@@ -34,3 +34,11 @@ pub const VUC_PORT_NAME: &str = "nac-vuc";
 /// Where the payload installs the emulated vehicle controller, `nac-vucd`, which the emulation
 /// overlay's `nac-emu-vuc.service` runs.
 pub const VUC_DAEMON_PATH: &str = "/usr/lib/nac-emu/vucd";
+
+/// The name of the virtio serial port carrying the touch link (the fingers on the touchscreen,
+/// see the `nac-lvds` crate) to the emulated LVDS back-channel in the guest.
+pub const LVDS_PORT_NAME: &str = "nac-lvds";
+
+/// Where the payload installs the emulated LVDS back-channel, `nac-lvdsd`, which the emulation
+/// overlay's `nac-emu-lvds.service` runs.
+pub const LVDS_DAEMON_PATH: &str = "/usr/lib/nac-emu/lvdsd";

@@ -35,6 +35,9 @@ pub struct Endpoints {
     pub serial_log: Option<PathBuf>,
     /// The VUC link: the vehicle's state for the emulated vehicle controller (`nac-vuc`).
     pub vuc: Option<SocketAddr>,
+    /// The touch link: the fingers on the touchscreen for the emulated LVDS back-channel
+    /// (`nac-lvds`).
+    pub touch: Option<SocketAddr>,
 }
 
 /// The life of a machine.

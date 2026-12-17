@@ -49,6 +49,7 @@ fn main() -> ExitCode {
         files: options.files,
         attach,
         attach_console: attach.and(options.serial),
+        attach_touch: attach.and(options.touch),
         enlarge_console: options.enlarge_console,
         start: options.start,
         screenshot: options.screenshot,
@@ -87,6 +88,7 @@ fn launcher(options: &Options, data_dir: &std::path::Path) -> (Arc<dyn Launcher>
             serial: options.serial,
             serial_log: None,
             vuc: None,
+            touch: options.touch,
         };
         return (Arc::new(ExternalLauncher::new(endpoints)), None);
     }

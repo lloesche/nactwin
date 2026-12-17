@@ -44,12 +44,6 @@ impl VncClient {
     pub fn framebuffer(&self) -> MutexGuard<'_, Framebuffer> {
         net::lock(&self.framebuffer)
     }
-
-    /// Sends a pointer event in framebuffer coordinates (`buttons`: bit 0 = left). Dropped
-    /// silently while disconnected.
-    pub fn send_pointer(&self, buttons: u8, x: u16, y: u16) {
-        self.line.send(&client::pointer_event(buttons, x, y));
-    }
 }
 
 /// One connection, from handshake to error (or the end of the input once the client is gone).

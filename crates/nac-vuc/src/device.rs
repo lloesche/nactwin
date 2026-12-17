@@ -1,14 +1,14 @@
 //! A VUC character device as the firmware sees it: each read returns one frame, each write is
 //! one frame, `poll` tells whether a frame is waiting.
 //!
-//! [`MessageDevice`] answers the kernel's CUSE requests (see [`crate::cuse`]) and keeps what
+//! [`MessageDevice`] answers the kernel's CUSE requests (see [`nac_cuse`]) and keeps what
 //! that needs: the open handles, the frames waiting for each, the reads and polls waiting for a
 //! frame. It does no I/O itself: every call returns the answers to write to `/dev/cuse`, and
 //! what the firmware did ([`DeviceEvent`]) for the VUC to act on.
 
 use std::collections::{BTreeMap, VecDeque};
 
-use crate::cuse::{self, Operation, Request, errno, events};
+use nac_cuse::{self as cuse, Device, Operation, Request, errno, events};
 
 /// Frames waiting for a handle beyond this are dropped, oldest first: a reader that stopped
 /// reading mustn't make the VUC hoard memory.
@@ -32,13 +32,8 @@ pub enum DeviceEvent {
     },
 }
 
-/// The outcome of a call: answers for the kernel and events for the VUC.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Outcome {
-    /// Messages to write to `/dev/cuse`, one write each, in order.
-    pub answers: Vec<Vec<u8>>,
-    pub events: Vec<DeviceEvent>,
-}
+/// The outcome of a request: answers for the kernel and events for the VUC.
+pub type Outcome = cuse::Outcome<DeviceEvent>;
 
 /// One message device, e.g. `/dev/vuc_sys`.
 #[derive(Debug)]
@@ -64,18 +59,33 @@ impl MessageDevice {
         Self { name: name.into(), max_frame, next_handle: 1, handles: BTreeMap::new() }
     }
 
-    pub fn name(&self) -> &str {
+    /// Sends `frame` to every open handle: a waiting read gets it right away, pollers are
+    /// woken, otherwise it waits for the next read.
+    pub fn send(&mut self, frame: &[u8]) -> Vec<Vec<u8>> {
+        self.handles.values_mut().flat_map(|open| open.deliver(frame)).collect()
+    }
+
+    /// Sends `frame` to the open handle `handle` alone, as [`send`](Self::send) does; a
+    /// handle closed meanwhile gets nothing.
+    pub fn send_to(&mut self, handle: u64, frame: &[u8]) -> Vec<Vec<u8>> {
+        self.handles.get_mut(&handle).map(|open| open.deliver(frame)).unwrap_or_default()
+    }
+}
+
+impl Device for MessageDevice {
+    type Event = DeviceEvent;
+
+    fn name(&self) -> &str {
         &self.name
     }
 
-    /// Answers a request from the kernel.
-    pub fn handle(&mut self, request: &Request) -> Outcome {
+    fn handle(&mut self, request: &Request) -> Outcome {
         let unique = request.unique;
         let mut outcome = Outcome::default();
         let answer = match request.operation {
             Operation::Init { minor, .. } => {
                 outcome.events.push(DeviceEvent::Created);
-                Some(cuse::init_reply(unique, minor, &self.name))
+                Some(cuse::init_reply(unique, minor, 0, &self.name))
             }
             Operation::Open => {
                 let handle = self.next_handle;
@@ -130,22 +140,13 @@ impl MessageDevice {
                     Some(cuse::error_reply(interrupted, errno::EINTR))
                 })
             }
-            Operation::Other { .. } => Some(cuse::error_reply(unique, errno::ENOSYS)),
+            // The driver's channels take no ioctls.
+            Operation::Ioctl { .. } | Operation::Other { .. } => {
+                Some(cuse::error_reply(unique, errno::ENOSYS))
+            }
         };
         outcome.answers.extend(answer);
         outcome
-    }
-
-    /// Sends `frame` to every open handle: a waiting read gets it right away, pollers are
-    /// woken, otherwise it waits for the next read.
-    pub fn send(&mut self, frame: &[u8]) -> Vec<Vec<u8>> {
-        self.handles.values_mut().flat_map(|open| open.deliver(frame)).collect()
-    }
-
-    /// Sends `frame` to the open handle `handle` alone, as [`send`](Self::send) does; a
-    /// handle closed meanwhile gets nothing.
-    pub fn send_to(&mut self, handle: u64, frame: &[u8]) -> Vec<Vec<u8>> {
-        self.handles.get_mut(&handle).map(|open| open.deliver(frame)).unwrap_or_default()
     }
 }
 
@@ -172,14 +173,8 @@ fn truncated(frame: &[u8], size: u32) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cuse::tests::{poll_in, read_in, request, write_in};
-
-    const OPEN: u32 = 14;
-    const READ: u32 = 15;
-    const WRITE: u32 = 16;
-    const RELEASE: u32 = 18;
-    const INTERRUPT: u32 = 36;
-    const POLL: u32 = 40;
+    use nac_cuse::opcode::{CUSE_INIT, INTERRUPT, IOCTL, OPEN, POLL, READ, RELEASE, WRITE};
+    use nac_cuse::testing::{ioctl_in, poll_in, read_in, request, write_in};
 
     fn call(device: &mut MessageDevice, opcode: u32, unique: u64, args: &[u8]) -> Outcome {
         device.handle(&Request::parse(&request(opcode, unique, args)).unwrap())
@@ -211,7 +206,7 @@ mod tests {
     fn init_creates_the_named_device() {
         let mut device = MessageDevice::new("vuc_sys", 251);
         let outcome =
-            call(&mut device, 4096, 1, &[7, 0, 0, 0, 39, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            call(&mut device, CUSE_INIT, 1, &[7, 0, 0, 0, 39, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(outcome.events, [DeviceEvent::Created]);
         assert!(outcome.answers[0].ends_with(b"DEVNAME=vuc_sys\0"));
     }
@@ -324,7 +319,9 @@ mod tests {
     #[test]
     fn unknown_operations_are_refused() {
         let mut device = MessageDevice::new("vuc_test", 8);
-        let outcome = call(&mut device, 39, 1, &[0; 32]);
+        let outcome = call(&mut device, 99, 1, &[0; 32]);
+        assert_eq!(error(&outcome.answers[0]), errno::ENOSYS);
+        let outcome = call(&mut device, IOCTL, 2, &ioctl_in(1, 0x5401, 0, &[], 0));
         assert_eq!(error(&outcome.answers[0]), errno::ENOSYS);
     }
 }

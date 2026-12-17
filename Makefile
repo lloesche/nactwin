@@ -19,14 +19,17 @@ CARGO ?= cargo
 TARGET_DIR := $(or $(CARGO_TARGET_DIR),target)
 
 # Guest code: no_std libraries for the firmware's userland (the guest workspace's default
-# target), and the static binaries: nac-init, the init of the emulator's initramfs, nac-vucd,
-# the emulated vehicle controller, and nac-vlow-test, the low-voltage detector's test.
+# target), and the static binaries: nac-init, the init of the emulator's initramfs, the
+# emulated components' daemons, nac-vucd (the vehicle controller) and nac-lvdsd (the
+# touchscreen's LVDS back-channel), with the library they share, and nac-vlow-test, the
+# low-voltage detector's test.
 GUEST_INIT_TARGET := armv7-unknown-linux-musleabi
-GUEST_STATIC_CRATES := nac-init nac-vucd nac-vlow-test
+GUEST_STATIC_CRATES := nac-init nac-vucd nac-lvdsd guest-daemon nac-vlow-test
 GUEST_STATIC := $(addprefix -p ,$(GUEST_STATIC_CRATES))
 GUEST_LIBRARIES := --workspace $(addprefix --exclude ,$(GUEST_STATIC_CRATES))
 GUEST_INIT := $(TARGET_DIR)/$(GUEST_INIT_TARGET)/release/nac-init
 VUCD := $(TARGET_DIR)/$(GUEST_INIT_TARGET)/release/nac-vucd
+LVDSD := $(TARGET_DIR)/$(GUEST_INIT_TARGET)/release/nac-lvdsd
 SW_OUTPUT := $(TARGET_DIR)/armv7-unknown-linux-gnueabi/release/libwlxs_sw_output.so
 
 # The emulated GPU (guest/crates/soft-gpu): its EGL library, and Mesa, built by
@@ -52,8 +55,8 @@ NAC_QEMU ?= --qemu qemu-system-arm
 NAC_BOOT_ARGS ?=
 
 # make runtime: the emulator's runtime for the nactwin app (its --runtime option): the guest
-# kernel, nac-init, nac-vucd, the guest files (payload/, by guest path) and, if NAC_QEMU_DIR
-# names one, a QEMU build, copied as it is. It goes next to the release build's executable,
+# kernel, nac-init, nac-vucd, nac-lvdsd, the guest files (payload/, by guest path) and, if
+# NAC_QEMU_DIR names one, a QEMU build, copied as it is. It goes next to the release build's executable,
 # which finds it there by itself, so a plain build of nactwin boots machines too.
 RUNTIME_DIR ?= $(TARGET_DIR)/release/runtime
 NAC_QEMU_DIR ?=
@@ -86,8 +89,8 @@ check: lint test
 run: build guest
 	$(TARGET_DIR)/release/nac-boot --kernel $(NAC_KERNEL) --init $(GUEST_INIT) \
 	  --rootfs $(NAC_ROOTFS) --nand $(NAC_NAND) $(if $(NAC_DATASTORE),--datastore $(NAC_DATASTORE)) \
-	  --payload /usr/lib/libwlxs-sw-output.so=$(SW_OUTPUT) --vucd $(VUCD) $(SOFT_GPU_ARGS) \
-	  --share . $(NAC_QEMU) $(NAC_BOOT_ARGS)
+	  --payload /usr/lib/libwlxs-sw-output.so=$(SW_OUTPUT) --vucd $(VUCD) --lvdsd $(LVDSD) \
+	  $(SOFT_GPU_ARGS) --share . $(NAC_QEMU) $(NAC_BOOT_ARGS)
 
 runtime: guest
 	mkdir -p $(RUNTIME_DIR)/payload/usr/lib
@@ -95,6 +98,7 @@ runtime: guest
 	cp $(GUEST_INIT) $(RUNTIME_DIR)/nac-init
 	cp $(SW_OUTPUT) $(RUNTIME_DIR)/payload/usr/lib/libwlxs-sw-output.so
 	cp $(VUCD) $(RUNTIME_DIR)/nac-vucd
+	cp $(LVDSD) $(RUNTIME_DIR)/nac-lvdsd
 ifneq ($(SOFT_GPU_MESA),)
 	cp -r $(SOFT_GPU_PAYLOAD)/usr $(RUNTIME_DIR)/payload/
 	cp $(SOFT_GPU) $(RUNTIME_DIR)/payload/usr/lib/libEGL.so.1

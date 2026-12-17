@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use nac_emu::{Emmc, GuestFile, Machine, MachineConfig, Ports, QemuBackend};
-use nac_image::boot::VUC_DAEMON_PATH;
+use nac_image::boot::{LVDS_DAEMON_PATH, VUC_DAEMON_PATH};
 
 const USAGE: &str = "\
 usage: nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand <nand.img> [options]
@@ -22,6 +22,7 @@ usage: nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand
   --payload <guest>=<host>   install a host file in the guest at every boot, mode 0755
                              (repeatable), e.g. /usr/lib/libwlxs-sw-output.so=target/.../x.so
   --vucd <file>              the emulated vehicle controller (nac-vucd) to install
+  --lvdsd <file>             the emulated LVDS back-channel (nac-lvdsd) to install
   --share <dir>              share a folder live at /mnt/host (needs a QEMU with 9p)
   --qemu <path>              QEMU executable (default: qemu-system-arm)
   --wsl <distro>             run qemu-system-arm in WSL instead
@@ -33,7 +34,7 @@ usage: nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand
   --cpus <n>                 CPU cores, 1 to 8 (default 4, as the unit)
   --memory <MiB>             (default 2048)
   --shell-port <port>, --qmp-port <port>, --vnc-port <port>, --serial-port <port>,
-  --vuc-port <port>
+  --vuc-port <port>, --touch-port <port>
                              fixed ports (default: free ones, printed at the start;
                              the VNC port must be 5900 or above)
 
@@ -41,7 +42,9 @@ The serial port carries the system console (the unit's debug UART): attach with 
 client, e.g. `ncat 127.0.0.1 <port>`, one at a time. Everything it prints is also in serial.log.
 The VUC port carries the vehicle's state to the emulated vehicle controller (a line protocol,
 see the nac-vuc crate), e.g. `ignition off` to switch the unit off as the car does, or
-`supply low` for a failing supply (the unit's low-voltage detector reports undervoltage).";
+`supply low` for a failing supply (the unit's low-voltage detector reports undervoltage). The
+touch port carries the fingers on the touchscreen to the emulated LVDS back-channel (a line
+protocol, see the nac-lvds crate), e.g. `touch 0:400,240` and then `touch` for a tap.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -75,6 +78,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
     println!("  VNC     {}", endpoints.vnc);
     println!("  console {}  (log {})", endpoints.serial, endpoints.serial_log.display());
     println!("  VUC     {}", endpoints.vuc);
+    println!("  touch   {}", endpoints.touch);
 
     let status = machine.wait()?;
     println!("nac-boot: QEMU exited ({status})");
@@ -89,8 +93,8 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
     let mut share = None;
     let (mut datastore, mut emmc_image) = (None, None);
     let (mut nand_size, mut emmc_size, mut cpus, mut memory) = (None, None, None, None);
-    // Ports given on the command line: shell, QMP, VNC, serial console, VUC link.
-    let mut fixed_ports: [Option<u16>; 5] = [None; 5];
+    // Ports given on the command line: shell, QMP, VNC, serial console, VUC link, touch link.
+    let mut fixed_ports: [Option<u16>; 6] = [None; 6];
 
     while let Some(flag) = args.next() {
         let value = args.next().ok_or_else(|| format!("{flag} needs a value\n{USAGE}"))?;
@@ -117,6 +121,11 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
                     .map_err(|err| format!("--vucd {value}: {err}"))?;
                 payload.push(file);
             }
+            "--lvdsd" => {
+                let file = GuestFile::from_host(LVDS_DAEMON_PATH, &value, 0o755)
+                    .map_err(|err| format!("--lvdsd {value}: {err}"))?;
+                payload.push(file);
+            }
             "--nand-size" => nand_size = Some(number::<u64>(&flag, &value)? << 20),
             "--emmc-size" => emmc_size = Some(number::<u64>(&flag, &value)? << 20),
             "--cpus" => cpus = Some(number(&flag, &value)?),
@@ -126,6 +135,7 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
             "--vnc-port" => fixed_ports[2] = Some(number(&flag, &value)?),
             "--serial-port" => fixed_ports[3] = Some(number(&flag, &value)?),
             "--vuc-port" => fixed_ports[4] = Some(number(&flag, &value)?),
+            "--touch-port" => fixed_ports[5] = Some(number(&flag, &value)?),
             _ => return Err(format!("unexpected argument {flag:?}\n{USAGE}").into()),
         }
     }
@@ -152,13 +162,14 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
     if fixed_ports.iter().any(Option::is_some) {
         // Ports not given are free ones, picked now.
         let free = Ports::free()?;
-        let [shell, qmp, vnc, serial, vuc] = fixed_ports;
+        let [shell, qmp, vnc, serial, vuc, touch] = fixed_ports;
         config.ports = Some(Ports {
             shell: shell.unwrap_or(free.shell),
             qmp: qmp.unwrap_or(free.qmp),
             vnc: vnc.unwrap_or(free.vnc),
             serial: serial.unwrap_or(free.serial),
             vuc: vuc.unwrap_or(free.vuc),
+            touch: touch.unwrap_or(free.touch),
         });
     }
     if let Some(share) = share {

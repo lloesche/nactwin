@@ -21,7 +21,8 @@ disks. The goal is the full system with both screens and its inputs; the
 | Client graphics | Vivante EGL/GLES (Qt Quick needs OpenGL ES 2) | the `soft-gpu` component: our `libEGL.so.1` over Mesa's software OpenGL ES (see [Client graphics](#client-graphics)) |
 | Low-voltage detector | a supply monitor on GPIOs, `vlow_handler.ko`: `/dev/vlow`, the persistence's emergency page on flash | the guest kernel's `nac-vlow` driver, its supply line set from the host's power supply ([vlow.md](vlow.md)) |
 | Vehicle controller | the VUC, a microcontroller on SPI: `/dev/vuc_*` | `nac-vucd`, a guest daemon serving `/dev/vuc_sys` with CUSE, told the vehicle's state by the host over a virtio serial port ([vuc.md](vuc.md)); the other channels are planned |
-| Touch, keys | LVDS back-channel, VUC | uinput devices with the original names (planned) |
+| Touch, display control | the touchscreen's LVDS back-channel, `lvds_ts.ko`: `/dev/lvds_ts` and the input devices "Continental Local Gestures", "Global Gestures", "Handwriting" | `nac-lvdsd`, a guest daemon serving `/dev/lvds_ts` with CUSE and the input devices with uinput, as the driver of a healthy display does; the host's finger reaches it over a virtio serial port ([lvds.md](lvds.md)) |
+| Keys | VUC | (planned) |
 | Debug console | UART1, `/dev/ttymxc0`: kernel console, and a login 20 s after boot (`ovip-sys-debug.timer` wants `serial-getty@ttymxc0.service`) | the board's PL011 `ttyAMA0`, also named `/dev/ttymxc0` by a udev rule, so the firmware's own getty runs on it, logging root in without a password; served on a TCP port (see below) |
 
 Every change to the firmware's files is described in
@@ -34,8 +35,8 @@ libraries linked against the firmware's own EGLIBC 2.11, see
 ## Absent hardware
 
 The emulated unit lacks hardware the firmware drives: the sound card and audio DSP, the radio
-front end, the Bluetooth/Wi-Fi chip, the displays' LVDS back-channel, the NAND's raw partition,
-USB, and the VUC channels `nac-vucd` doesn't serve yet. Left alone, their services fail and are
+front end, the Bluetooth/Wi-Fi chip, the NAND's raw partition, USB, and the VUC channels
+`nac-vucd` doesn't serve yet. Left alone, their services fail and are
 restarted for good: `Restart=` and the `OnFailure=` recovery start them again, and every abort
 runs the firmware's crash handler (`exceptionh.sh`, set as the kernel's `core_pattern`: an lz4
 core dump and a report of the whole system). On a booted machine that was about five crash
@@ -57,12 +58,13 @@ The table of parts, with the devices that show each on the unit and the units ma
 is [`absent_hardware`](../crates/nac-image/src/emulation/absent_hardware.rs) itself. In short:
 the i.MX CAAM that seals the EFS key, the sound card (`/proc/asound/imxesai`), the VUC channels
 `nac-vucd` doesn't serve yet (audio, diagnosis, software loading, error memory), the AM/FM radio
-front end, the Bluetooth/Wi-Fi chip, the displays' LVDS back-channel, the NAND's raw partition
-with its block manager NBA (and with it the persistence's emergency data, kept through the
-[low-voltage detector](vlow.md)), and the USB host controller.
+front end, the Bluetooth/Wi-Fi chip, the NAND's raw partition with its block manager NBA (and
+with it the persistence's emergency data, kept through the [low-voltage detector](vlow.md)), and
+the USB host controller.
 
-An emulated component that provides a part (a VUC channel served by `nac-vucd`, a sound card)
-takes its services back by removing its part from that table. The HMI's own processes are never
+An emulated component that provides a part (a VUC channel served by `nac-vucd`, the LVDS
+back-channel served by `nac-lvdsd`, a sound card) takes its services back by removing its part
+from that table. The HMI's own processes are never
 masked: the audio settings application, for one, starts without the audio services, as on a
 unit whose audio hardware failed. The firmware's crash handler is kept: once the loops are gone
 it runs for real crashes only, which is what it is for.
@@ -132,7 +134,7 @@ the `nac-boot` command) starts QEMU with:
 | Input | What it is |
 |---|---|
 | kernel | the zImage built below |
-| initramfs | generated at every start: `nac-init` as `/init`, plus a payload of guest files below `/payload` (e.g. the display output plugin as `/payload/usr/lib/libwlxs-sw-output.so`, and the emulated vehicle controller `nac-vucd`) |
+| initramfs | generated at every start: `nac-init` as `/init`, plus a payload of guest files below `/payload` (e.g. the display output plugin as `/payload/usr/lib/libwlxs-sw-output.so`, and the emulated components' daemons `nac-vucd` and `nac-lvdsd`) |
 | disk `nac-rootfs` (read-only) | the update's decrypted root filesystem image `rootfs.fsn`, a raw UBIFS image |
 | disk `nac-nand` | the emulated NAND, created as erased flash (1 GiB of 0xFF) if missing; the system's state lives here |
 | disk `nac-emmc` | the emulated eMMC, created blank (3 GiB of zeros) if missing; the datastores live here (see [eMMC](#emmc)) |
@@ -301,7 +303,7 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
    scripts/kconfig/merge_config.sh -m .config <repo>/emu/kernel/nac-virt.config
    make ARCH=arm CROSS_COMPILE=arm-linux-gnu- olddefconfig zImage
    ```
-2. **Guest code.** `make guest` builds `nac-init` and `nac-vucd` (static,
+2. **Guest code.** `make guest` builds `nac-init`, `nac-vucd` and `nac-lvdsd` (static,
    `armv7-unknown-linux-musleabi`: `rustup target add armv7-unknown-linux-musleabi`), the display
    output plugin and the EGL library (need the firmware's libraries in `data/guest-sysroot/`).
    Mesa, for client graphics (on Linux; on Windows in WSL; needs meson, ninja, Mako, bison, flex
@@ -315,13 +317,13 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
    ```sh
    nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand <nand.img> \
      [--datastore <datastore.tar>] --payload /usr/lib/libwlxs-sw-output.so=<plugin> \
-     --vucd <nac-vucd> --share . [--qemu <exe> | --wsl <distro>]
+     --vucd <nac-vucd> --lvdsd <nac-lvdsd> --share . [--qemu <exe> | --wsl <distro>]
    ```
    (`nac-boot --help` for ports, sizes, the eMMC image and the run folder). Delete the NAND and
    eMMC images (`emmc.img` next to the NAND's) to start from a factory-fresh unit. Interrupting
    `nac-boot` (Ctrl+C) is a power cut.
 4. **Virtual dashboard.** `make runtime` assembles the folder the `nactwin` app starts machines
-   from (`target/release/runtime`: `zImage`, `nac-init`, `nac-vucd`, `payload/`, and with
+   from (`target/release/runtime`: `zImage`, `nac-init`, `nac-vucd`, `nac-lvdsd`, `payload/`, and with
    `NAC_QEMU_DIR` a QEMU build in `qemu/`). It sits next to the release build's executable, where the app looks
    first, so a plain `make` build of `nactwin` boots machines with it; elsewhere, point the app
    at it with `--runtime` or `NACTWIN_RUNTIME`, or put it next to the executable as `runtime/`.
@@ -333,7 +335,7 @@ Each start needs only QEMU; no root rights, image tools or Linux host. The share
 (`--share`, at `/mnt/host` in the guest) needs a QEMU with 9p support, which builds for Windows
 lack; nothing depends on it.
 
-While it runs, the machine serves five loopback ports, free ones picked at every start (or fixed
+While it runs, the machine serves six loopback ports, free ones picked at every start (or fixed
 with `nac-boot`'s port options); `nac-boot` prints them, and the `nactwin` app shows them in its
 details panel:
 
@@ -344,6 +346,7 @@ details panel:
 | `emu/screenshot.py --port <QMP port> <file.png>` | save the display (the path is resolved by QEMU) |
 | VNC | watch the display |
 | VUC link | the vehicle's side of the emulated vehicle controller, a line protocol (`ignition off`, …; see [vuc.md](vuc.md)); one client at a time, the `nactwin` app while it switches the unit off |
+| touch link | the fingers on the touchscreen, a line protocol (`touch 0:400,240`, …; see [lvds.md](lvds.md)); one client at a time, the `nactwin` app while the machine runs |
 | `/mnt/host` in the guest | the repository, shared live where QEMU has 9p: guest builds are usable without restarting (e.g. bind-mount a fresh plugin build over `/usr/lib/libwlxs-sw-output.so`, then `systemctl restart wayland`) |
 | `serial.log`, `qemu.log` (run folder) | everything the serial console printed since the start (kernel, nac-init, systemd, crash reports), whether a client was attached or not; QEMU's own messages |
 | `dlt-receive -a localhost` (guest) | the firmware's DLT logs |
@@ -423,7 +426,8 @@ The emulated GPU barely shows: rendering in software matters once screens are dr
    component loads in the firmware's clients; shown on screen once the HMI runs).
 2. **HMI:** satisfy the lifecycle, persistence and vehicle-signal dependencies until the HMI and
    the cluster map render.
-3. **Input:** touch on the gesture devices; steering-wheel and panel keys; vehicle signals.
+3. **Input:** touch (done: the LVDS back-channel, [lvds.md](lvds.md)); steering-wheel and panel
+   keys; vehicle signals.
 4. **Virtual dashboard:** one portable executable per platform (Windows, macOS, Linux). It takes
    the original update packages and boots the untouched root filesystem under an overlayfs
    (done: `nactwin` as one executable with QEMU, the guest kernel and the guest components

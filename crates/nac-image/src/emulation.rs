@@ -17,6 +17,7 @@
 
 mod absent_hardware;
 mod lifecycle;
+mod lvds;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -141,6 +142,16 @@ output-1-geometry = 160, 90
 background = /usr/share/wayland/welcome_CI.png
 ";
 
+/// The compositor maps an input device's range onto the box of all its outputs, unless an
+/// `input-transform[<device>]` says otherwise (`X = a·fx + c·fy + e`, `Y = b·fx + d·fy + f` for
+/// the six values `a, b, c, d, e, f` and the position's fractions `fx`, `fy` of the range). The
+/// unit's compositor has the touchscreen's output alone, so its touch devices span that; with
+/// the cluster feed beside it here they would span both. Each input device gets the transform
+/// the unit's compositor computes for it: the touchscreen's output, 800×480 at the origin.
+fn touchscreen_transform(device: &str) -> String {
+    format!("input-transform[{device}] = 799, 0, 0, 479, 0, 0\n")
+}
+
 /// A firmware file the emulation can't apply its changes to.
 #[derive(Debug, thiserror::Error)]
 pub enum EmulationError {
@@ -189,6 +200,8 @@ pub fn overlay(rootfs: &Path) -> Result<Layout, EmulationError> {
     }
     // The vehicle controller and the lifecycle manager.
     layout = lifecycle::overlay(layout, pristine)?;
+    // The touchscreen's LVDS back-channel: /dev/lvds_ts and the touch input devices.
+    layout = lvds::overlay(layout);
     // Services of hardware the emulator lacks (the EFS's key sealing among it) are masked
     // instead of crash-looping.
     layout = absent_hardware::overlay(layout, rootfs)?;
@@ -226,13 +239,19 @@ fn without_gpu_wait(drop_in: &str) -> Result<String, EmulationError> {
 }
 
 /// Software compositing (`sw-output` instead of `viv-output`) on two outputs sharing the
-/// framebuffer, arranged by [`COMPOSITOR_OUTPUTS`].
+/// framebuffer, arranged by [`COMPOSITOR_OUTPUTS`], with the input devices kept on the
+/// touchscreen's output ([`touchscreen_transform`]).
 fn software_outputs(conf: &str) -> Result<String, EmulationError> {
     let unexpected = |problem| EmulationError::Unexpected { path: COMPOSITOR_CONF, problem };
     let (mut plugin, mut fb) = (false, false);
     let mut edited = String::new();
+    let mut transforms = String::new();
     for line in conf.lines() {
-        let key = line.split('=').next().unwrap_or_default().trim();
+        let (key, value) = line.split_once('=').unwrap_or((line, ""));
+        let key = key.trim();
+        if key.starts_with("input[") {
+            transforms.extend(value.split(',').map(|device| touchscreen_transform(device.trim())));
+        }
         if key == "plugin" && line.contains("viv-output") {
             edited.push_str(&line.replace("viv-output", "sw-output"));
             plugin = true;
@@ -247,7 +266,7 @@ fn software_outputs(conf: &str) -> Result<String, EmulationError> {
     match (plugin, fb) {
         (false, _) => Err(unexpected("no plugin line loading viv-output")),
         (_, false) => Err(unexpected("no fb line")),
-        _ => Ok(edited + COMPOSITOR_OUTPUTS),
+        _ => Ok(edited + COMPOSITOR_OUTPUTS + &transforms),
     }
 }
 
@@ -263,7 +282,8 @@ mod tests {
                            ExecStartPre=/bin/sh -c \"poll /dev/galcore; chown /dev/fb0\"\n\
                            ExecStartPost=/bin/ls -l /dev/galcore\n\
                            Nice=-5\n";
-    const CONF: &str = "fb = /dev/fb0\n# comment\nplugin = ivi, viv-output, xkb\n";
+    const CONF: &str = "fb = /dev/fb0\n# comment\ninput[1] = /dev/input/localgestures0\n\
+                        plugin = ivi, viv-output, xkb\n";
 
     /// The firmware files the overlay starts from, in their expected shape.
     const FIRMWARE: [(&str, &str); 4] = [
@@ -314,8 +334,13 @@ mod tests {
     #[test]
     fn the_compositor_drives_both_outputs_in_software() {
         let edited = software_outputs(CONF).unwrap();
-        assert!(edited.starts_with("fb = /dev/fb0, /dev/fb0\n# comment\nplugin = ivi, sw-output"));
-        assert!(edited.ends_with(COMPOSITOR_OUTPUTS));
+        assert!(edited.starts_with(
+            "fb = /dev/fb0, /dev/fb0\n# comment\ninput[1] = /dev/input/localgestures0\n\
+             plugin = ivi, sw-output"
+        ));
+        assert!(edited.ends_with(&format!(
+            "{COMPOSITOR_OUTPUTS}input-transform[/dev/input/localgestures0] = 799, 0, 0, 479, 0, 0\n"
+        )));
         assert!(software_outputs("fb = /dev/fb0\nplugin = ivi\n").is_err());
         assert!(software_outputs("plugin = viv-output\n").is_err());
     }

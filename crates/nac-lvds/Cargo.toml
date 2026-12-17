@@ -1,0 +1,15 @@
+[package]
+name = "nac-lvds"
+version = "0.1.0"
+description = "The emulated LVDS back-channel of the Continental NAC head unit's touchscreen: /dev/lvds_ts, the touch input devices, the host's touch link"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nac-cuse = { path = "../nac-cuse" }
+nac-link = { path = "../nac-link" }
+thiserror.workspace = true
+
+[dev-dependencies]
+nac-cuse = { path = "../nac-cuse", features = ["testing"] }

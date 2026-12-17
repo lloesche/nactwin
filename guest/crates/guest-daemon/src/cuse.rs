@@ -1,5 +1,5 @@
-//! A message device served with CUSE: `/dev/cuse` carries the kernel's requests in and the
-//! answers out; [`MessageDevice`] decides what they are.
+//! A character device served with CUSE: `/dev/cuse` carries the kernel's requests in and the
+//! answers out; the [`Device`] decides what they are.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -8,8 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use nac_vuc::cuse::{Operation, REQUEST_BUFFER, Request};
-use nac_vuc::device::{DeviceEvent, MessageDevice};
+use nac_cuse::{Device, Operation, REQUEST_BUFFER, Request};
 
 use crate::log;
 
@@ -20,20 +19,17 @@ const NODE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A device being served. Its requests are handled on a thread of its own, which reports what
 /// the firmware does through `report`.
-pub struct Server {
+pub struct CuseServer<D> {
     cuse: Arc<File>,
-    device: Arc<Mutex<MessageDevice>>,
+    device: Arc<Mutex<D>>,
 }
 
-impl Server {
+impl<D: Device + Send + 'static> CuseServer<D> {
     /// Creates `/dev/<name>` for `device` and serves it. Returns once the device node exists.
-    pub fn start(
-        device: MessageDevice,
-        report: impl Fn(DeviceEvent) + Send + 'static,
-    ) -> io::Result<Self> {
+    pub fn start(device: D, report: impl Fn(D::Event) + Send + 'static) -> io::Result<Self> {
         let name = device.name().to_owned();
         let cuse = Arc::new(OpenOptions::new().read(true).write(true).open(CUSE)?);
-        let server = Server { cuse, device: Arc::new(Mutex::new(device)) };
+        let server = CuseServer { cuse, device: Arc::new(Mutex::new(device)) };
         let mut buffer = vec![0; REQUEST_BUFFER];
         let request = server.next_request(&mut buffer)?;
         if !matches!(request.operation, Operation::Init { .. }) {
@@ -43,10 +39,10 @@ impl Server {
         wait_for_node(&Path::new("/dev").join(&name))?;
 
         let (cuse, device) = (Arc::clone(&server.cuse), Arc::clone(&server.device));
-        let worker = Server { cuse, device };
+        let worker = CuseServer { cuse, device };
         thread::Builder::new().name(name.clone()).spawn(move || {
             if let Err(err) = worker.serve(&mut buffer, &report) {
-                // The firmware can't reopen the device: without it there is no VUC.
+                // The firmware can't reopen the device: without it the component is gone.
                 log!("/dev/{name}: {err}");
                 std::process::exit(1);
             }
@@ -54,18 +50,14 @@ impl Server {
         Ok(server)
     }
 
-    /// Sends a frame to the device's readers.
-    pub fn send(&self, frame: &[u8]) -> io::Result<()> {
+    /// Acts on the device outside a request, e.g. to answer a waiting read: `act` returns the
+    /// answers for the kernel, which are written before the next request is handled.
+    pub fn with(&self, act: impl FnOnce(&mut D) -> Vec<Vec<u8>>) -> io::Result<()> {
         let mut device = self.device.lock().unwrap_or_else(PoisonError::into_inner);
-        self.answer(device.send(frame))
-    }
-    /// Sends a frame to the reader with the open handle `handle` alone.
-    pub fn send_to(&self, handle: u64, frame: &[u8]) -> io::Result<()> {
-        let mut device = self.device.lock().unwrap_or_else(PoisonError::into_inner);
-        self.answer(device.send_to(handle, frame))
+        self.answer(act(&mut device))
     }
 
-    fn serve(&self, buffer: &mut [u8], report: &impl Fn(DeviceEvent)) -> io::Result<()> {
+    fn serve(&self, buffer: &mut [u8], report: &impl Fn(D::Event)) -> io::Result<()> {
         loop {
             let request = self.next_request(buffer)?;
             self.handle(&request, report)?;
@@ -84,7 +76,7 @@ impl Server {
         Request::parse(&buffer[..read]).map_err(io::Error::other)
     }
 
-    fn handle(&self, request: &Request, report: &impl Fn(DeviceEvent)) -> io::Result<()> {
+    fn handle(&self, request: &Request, report: &impl Fn(D::Event)) -> io::Result<()> {
         let outcome = {
             let mut device = self.device.lock().unwrap_or_else(PoisonError::into_inner);
             let outcome = device.handle(request);

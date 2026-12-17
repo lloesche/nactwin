@@ -16,6 +16,7 @@ tar.workspace = true
 nac-emu = { path = "../nac-emu" }
 nac-firmware = { path = "../nac-firmware" }
 nac-image = { path = "../nac-image" }
+nac-lvds = { path = "../nac-lvds" }
 nac-vuc = { path = "../nac-vuc" }
 png = "0.18"
 serde = { version = "1", features = ["derive"] }

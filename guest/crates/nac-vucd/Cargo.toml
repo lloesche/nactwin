@@ -11,6 +11,6 @@ publish.workspace = true
 # `--target armv7-unknown-linux-musleabi` (see the Makefile's `guest` target).
 
 [dependencies]
-libc = "0.2"
+guest-daemon = { path = "../guest-daemon" }
 nac-image = { path = "../../../crates/nac-image" }
 nac-vuc = { path = "../../../crates/nac-vuc" }

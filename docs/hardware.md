@@ -43,7 +43,8 @@ devices such as `/dev/vuc_key`, `/dev/vuc_key2`, `/dev/vuc_aud`, `/dev/vuc_lvds`
   (which also handles rotary events).
 - **Touch** comes from the display unit over the LVDS link's UART back-channel (`lvds_ts.ko`) as
   input devices "Continental Local Gestures", "Continental Global Gestures" and "Continental
-  Handwriting".
+  Handwriting"; the same link carries the display's control (`/dev/lvds_ts`), see
+  [lvds.md](lvds.md).
 - **Vehicle signals** (speed, reverse, climate state, the cluster's display requests, …) reach the
   applications through the sensor framework from the same VUC link.
 

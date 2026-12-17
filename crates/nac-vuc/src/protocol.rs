@@ -1,9 +1,8 @@
 //! The VUC link: how the vehicle (the host) and the emulated VUC (in the guest) talk.
 //!
 //! The link is a byte stream (a virtio serial port in the guest, a TCP connection on the host)
-//! carrying text lines, one message each, ending in `\n`: easy to read in a log and to type
-//! into a raw TCP client. A line is a keyword and its arguments, separated by single spaces,
-//! at most [`MAX_LINE`] bytes.
+//! carrying text lines, one message each, framed by [`nac_link`]. A line is a keyword and its
+//! arguments, separated by single spaces.
 //!
 //! Each side starts with `hello <version>` (this is version [`VERSION`]) and ignores lines it
 //! doesn't know, so later versions can add messages; the version only changes when the meaning
@@ -33,9 +32,6 @@ use crate::sys::AppMode;
 
 /// The protocol version this crate speaks.
 pub const VERSION: u32 = 1;
-
-/// The longest line, newline included.
-pub const MAX_LINE: usize = 1024;
 
 /// A message from the host (the vehicle) to the VUC.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,53 +152,6 @@ impl GuestMessage {
     }
 }
 
-/// Splits a byte stream into lines.
-#[derive(Debug, Default)]
-pub struct LineBuffer {
-    pending: Vec<u8>,
-    /// The current line is too long: everything up to its end is dropped.
-    discarding: bool,
-}
-
-/// A complete line from a [`LineBuffer`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Line {
-    Text(String),
-    /// A line longer than [`MAX_LINE`] or not UTF-8, dropped.
-    Invalid,
-}
-
-impl LineBuffer {
-    /// Adds received bytes; returns the lines they complete.
-    pub fn push(&mut self, bytes: &[u8]) -> Vec<Line> {
-        let mut lines = Vec::new();
-        for &byte in bytes {
-            if byte == b'\n' {
-                let line = std::mem::take(&mut self.pending);
-                if std::mem::take(&mut self.discarding) {
-                    lines.push(Line::Invalid);
-                } else {
-                    let line = line.strip_suffix(b"\r").unwrap_or(&line);
-                    lines.push(String::from_utf8(line.to_vec()).map_or(Line::Invalid, Line::Text));
-                }
-            } else if !self.discarding {
-                if self.pending.len() + 1 >= MAX_LINE {
-                    self.pending.clear();
-                    self.discarding = true;
-                } else {
-                    self.pending.push(byte);
-                }
-            }
-        }
-        lines
-    }
-
-    /// Drops a partial line, e.g. when the other side has gone.
-    pub fn reset(&mut self) {
-        *self = Self::default();
-    }
-}
-
 /// `bytes` as hexadecimal digits, two per byte: `c10f01`.
 pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -266,31 +215,5 @@ mod tests {
         for line in ["mode fast", "power on", "wrote sys c1f", "wrote sys zz", "reached"] {
             assert!(GuestMessage::parse(line).is_err(), "{line}");
         }
-    }
-
-    #[test]
-    fn a_byte_stream_splits_into_lines() {
-        let mut buffer = LineBuffer::default();
-        assert_eq!(buffer.push(b"hello 1\r\nigni"), [Line::Text("hello 1".into())]);
-        assert_eq!(
-            buffer.push(b"tion on\n\n"),
-            [Line::Text("ignition on".into()), Line::Text("".into())]
-        );
-        buffer.push(b"half");
-        buffer.reset();
-        assert_eq!(buffer.push(b"power off\n"), [Line::Text("power off".into())]);
-        assert_eq!(buffer.push(b"\xff\n"), [Line::Invalid]);
-    }
-
-    #[test]
-    fn an_overlong_line_is_dropped_whole() {
-        let mut buffer = LineBuffer::default();
-        assert!(buffer.push(&[b'x'; MAX_LINE]).is_empty());
-        assert_eq!(buffer.push(b"tail\nok\n"), [Line::Invalid, Line::Text("ok".into())]);
-        let longest = vec![b'y'; MAX_LINE - 1];
-        assert_eq!(
-            buffer.push(&[&longest[..], b"\n"].concat()),
-            [Line::Text("y".repeat(MAX_LINE - 1))]
-        );
     }
 }

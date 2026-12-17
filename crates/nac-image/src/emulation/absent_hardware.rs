@@ -15,8 +15,9 @@
 //! restart: only users of the sound card do (sound generation, phone projection).
 //!
 //! This table is the one place the emulator masks firmware units for what it lacks: an emulated
-//! component that provides a part (a VUC channel served by `nac-vucd`, a sound card) takes its
-//! services back by removing its [`Part`] from [`ABSENT`].
+//! component that provides a part (a VUC channel served by `nac-vucd`, the LVDS back-channel
+//! served by `nac-lvdsd`, a sound card) takes its services back by removing its [`Part`] from
+//! [`ABSENT`].
 
 use std::fmt;
 use std::path::Path;
@@ -44,7 +45,7 @@ impl fmt::Display for Part {
 /// What the emulated unit lacks. The HMI's own processes (Qt applications, the audio settings
 /// among them) are not listed: they start without these services, as on a unit whose hardware
 /// failed.
-const ABSENT: [Part; 11] = [
+const ABSENT: [Part; 10] = [
     // The firmware's EFS is an eCryptfs mount whose key is sealed by the CAAM: the emulator
     // has no EFS, and `public/efs` on the persistence volume is a plain directory instead (see
     // [`crate::Partition::PERSIST`]).
@@ -98,12 +99,6 @@ const ABSENT: [Part; 11] = [
         what: "Bluetooth and Wi-Fi chip",
         devices: &["/dev/ttymxc1"],
         units: &["csr_powerup.service", "bluetooth.service", "wifi.service"],
-    },
-    // The display manager drives it (backlight and display state), its tracer reads it.
-    Part {
-        what: "LVDS back-channel",
-        devices: &["/dev/lvds_ts"],
-        units: &["ovip-core-ssw-display-manager.service", "ovip-core-ssw-lvds-tracer.service"],
     },
     // The NAND's raw partition 0 (`/dev/mtd0` on the unit), outside UBI. The firmware's block
     // manager for it (NBA) reads the partition's volumes from the device tree and keeps its

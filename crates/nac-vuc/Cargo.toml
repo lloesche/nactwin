@@ -7,4 +7,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+nac-cuse = { path = "../nac-cuse" }
+nac-link = { path = "../nac-link" }
 thiserror.workspace = true
+
+[dev-dependencies]
+nac-cuse = { path = "../nac-cuse", features = ["testing"] }

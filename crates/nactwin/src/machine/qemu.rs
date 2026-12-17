@@ -13,7 +13,7 @@ use std::thread;
 use std::time::Duration;
 
 use nac_emu::{Emmc, GuestFile, MachineConfig, QemuBackend};
-use nac_image::boot::VUC_DAEMON_PATH;
+use nac_image::boot::{LVDS_DAEMON_PATH, VUC_DAEMON_PATH};
 use nac_vuc::controller::{SHUTDOWN_TIMEOUT, VISUAL_OFF_TIMEOUT};
 use nac_vuc::host::{Abort, SwitchOff};
 
@@ -27,8 +27,9 @@ pub const RUNTIME_ENV: &str = "NACTWIN_RUNTIME";
 /// Where QEMU, the guest kernel and the guest components are.
 ///
 /// The folder holds `zImage`, `nac-init`, `payload/` (files for the guest, by their guest
-/// path, e.g. `payload/usr/lib/libwlxs-sw-output.so`), the emulated vehicle controller
-/// `nac-vucd` (installed where the emulation overlay runs it) and optionally `qemu/` with a QEMU
+/// path, e.g. `payload/usr/lib/libwlxs-sw-output.so`), the emulated components' daemons
+/// `nac-vucd` (the vehicle controller) and `nac-lvdsd` (the touchscreen's LVDS back-channel),
+/// installed where the emulation overlay runs them, and optionally `qemu/` with a QEMU
 /// build (`qemu-system-arm`, `.exe` on Windows). Without one, `qemu-system-arm` is taken from
 /// `PATH`.
 #[derive(Clone, Debug)]
@@ -81,16 +82,18 @@ impl Runtime {
         Self { qemu: QemuBackend::Wsl { distro: distro.into() }, ..self }
     }
 
-    /// The guest files: those below `payload/` and `nac-vucd`, all installed with mode 0755.
+    /// The guest files: those below `payload/` and the daemons, all installed with mode 0755.
     fn payload(&self) -> std::io::Result<Vec<GuestFile>> {
         let mut files = Vec::new();
         let root = self.dir.join("payload");
         if root.is_dir() {
             collect(&root, &root, &mut files)?;
         }
-        let vucd = self.dir.join("nac-vucd");
-        if vucd.is_file() {
-            files.push(GuestFile::from_host(VUC_DAEMON_PATH, vucd, 0o755)?);
+        for (daemon, guest) in [("nac-vucd", VUC_DAEMON_PATH), ("nac-lvdsd", LVDS_DAEMON_PATH)] {
+            let host = self.dir.join(daemon);
+            if host.is_file() {
+                files.push(GuestFile::from_host(guest, host, 0o755)?);
+            }
         }
         Ok(files)
     }
@@ -170,6 +173,7 @@ impl Launcher for QemuLauncher {
             serial: Some(started.serial),
             serial_log: Some(started.serial_log.clone()),
             vuc: Some(started.vuc),
+            touch: Some(started.touch),
         };
         Ok(Box::new(QemuMachine {
             run: Run::Running(Box::new(machine)),

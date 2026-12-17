@@ -5,7 +5,9 @@ use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::protocol::{GuestMessage, HostMessage, Line, LineBuffer, VERSION};
+use nac_link::{Line, LineBuffer};
+
+use crate::protocol::{GuestMessage, HostMessage, VERSION};
 
 /// A connection to the emulated VUC.
 #[derive(Debug)]

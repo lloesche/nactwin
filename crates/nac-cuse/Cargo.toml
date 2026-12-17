@@ -1,0 +1,14 @@
+[package]
+name = "nac-cuse"
+version = "0.1.0"
+description = "The CUSE wire protocol: character devices of the emulated head unit served from user space"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[features]
+# Builds requests as the kernel sends them, for the tests of devices.
+testing = []

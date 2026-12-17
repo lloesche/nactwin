@@ -7,15 +7,18 @@
 //!   created blank, and the datastore seed (read-only), see [`Emmc`];
 //! - the system console on the first serial port (ttyAMA0, which the guest also knows by the
 //!   unit's name for its debug UART, ttymxc0), served on a TCP port and logged to a file; a root
-//!   shell for tools on a virtio console (hvc0); the VUC link on a virtio serial port named
-//!   [`VUC_PORT_NAME`]; the project folder as a 9p share where available;
+//!   shell for tools on a virtio console (hvc0); the VUC link and the touch link on virtio
+//!   serial ports named [`VUC_PORT_NAME`] and [`LVDS_PORT_NAME`]; the project folder as a 9p
+//!   share where available;
 //! - one virtio-gpu framebuffer of [`DISPLAY_SIZE`] holding both NAC outputs side by side.
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
 use std::path::PathBuf;
 
-use nac_image::boot::{NAND_DISK_SERIAL, ROOTFS_DISK_SERIAL, SHARE_TAG, VUC_PORT_NAME};
+use nac_image::boot::{
+    LVDS_PORT_NAME, NAND_DISK_SERIAL, ROOTFS_DISK_SERIAL, SHARE_TAG, VUC_PORT_NAME,
+};
 
 use crate::emmc::{self, Emmc, EmmcPaths};
 use crate::initramfs::GuestFile;
@@ -53,17 +56,21 @@ pub struct Ports {
     /// The VUC link: the vehicle's state for the emulated vehicle controller (the `nac-vuc`
     /// crate's protocol). One client at a time.
     pub vuc: u16,
+    /// The touch link: the fingers on the touchscreen for the emulated LVDS back-channel (the
+    /// `nac-lvds` crate's protocol). One client at a time.
+    pub touch: u16,
 }
 
 impl Ports {
     /// Each port with what it serves, e.g. for error messages.
-    pub fn named(self) -> [(u16, &'static str); 5] {
+    pub fn named(self) -> [(u16, &'static str); 6] {
         [
             (self.shell, "shell"),
             (self.qmp, "QMP"),
             (self.vnc, "VNC"),
             (self.serial, "serial console"),
             (self.vuc, "VUC link"),
+            (self.touch, "touch link"),
         ]
     }
 
@@ -88,6 +95,7 @@ impl Ports {
             vnc: take(VNC_BASE_PORT)?,
             serial: take(0)?,
             vuc: take(0)?,
+            touch: take(0)?,
         })
     }
 }
@@ -169,6 +177,7 @@ impl MachineConfig {
             serial: local(ports.serial),
             serial_log: self.run_dir.join("serial.log"),
             vuc: local(ports.vuc),
+            touch: local(ports.touch),
         }
     }
 
@@ -194,6 +203,8 @@ pub struct Endpoints {
     pub serial_log: PathBuf,
     /// The VUC link (see [`Ports::vuc`]).
     pub vuc: SocketAddr,
+    /// The touch link (see [`Ports::touch`]).
+    pub touch: SocketAddr,
 }
 
 /// Host paths as the QEMU process sees them (see [`crate::QemuBackend::qemu_path`]).
@@ -283,6 +294,11 @@ pub(crate) fn qemu_args(
         &format!("socket,id=vuc,host=127.0.0.1,port={},server=on,wait=off", ports.vuc),
         "-device",
         &format!("virtserialport,chardev=vuc,name={VUC_PORT_NAME}"),
+        // the touch link: a named port for the emulated LVDS back-channel
+        "-chardev",
+        &format!("socket,id=touch,host=127.0.0.1,port={},server=on,wait=off", ports.touch),
+        "-device",
+        &format!("virtserialport,chardev=touch,name={LVDS_PORT_NAME}"),
         // disks
         "-drive",
         &format!("if=none,id=rootfs,format=raw,readonly=on,file={}", opt(&paths.rootfs)),
@@ -345,7 +361,8 @@ mod tests {
         }
     }
 
-    const PORTS: Ports = Ports { shell: 4544, qmp: 4545, vnc: 5910, serial: 4546, vuc: 4547 };
+    const PORTS: Ports =
+        Ports { shell: 4544, qmp: 4545, vnc: 5910, serial: 4546, vuc: 4547, touch: 4548 };
 
     fn config() -> MachineConfig {
         MachineConfig::new("k", "i", "r", "n", "run")
@@ -417,9 +434,15 @@ mod tests {
                 .contains(&"socket,id=vuc,host=127.0.0.1,port=4547,server=on,wait=off")
         );
         assert!(values(&args, "-device").contains(&"virtserialport,chardev=vuc,name=nac-vuc"));
+        assert!(
+            values(&args, "-chardev")
+                .contains(&"socket,id=touch,host=127.0.0.1,port=4548,server=on,wait=off")
+        );
+        assert!(values(&args, "-device").contains(&"virtserialport,chardev=touch,name=nac-lvds"));
         assert_eq!(config.endpoints(PORTS).vnc.port(), 5910);
         assert_eq!(config.endpoints(PORTS).serial.port(), 4546);
         assert_eq!(config.endpoints(PORTS).vuc.port(), 4547);
+        assert_eq!(config.endpoints(PORTS).touch.port(), 4548);
 
         let low_vnc = Ports { vnc: 5000, ..PORTS };
         assert!(qemu_args(&config, low_vnc, &paths()).is_err());

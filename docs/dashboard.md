@@ -49,8 +49,9 @@ VUC and `CClusterDisplay::onSensorUpdate`. The dashboard plays that role.
 
 ### Touchscreen (7", lower)
 
-The NAC's first LVDS output, 800×480, with touch fed back as the "Continental Local/Global
-Gestures" input devices.
+The NAC's first LVDS output, 800×480. Touching it with the mouse is a finger on the screen: the
+app sends it over the machine's touch link to the emulated LVDS back-channel, which reports it
+on the driver's input devices as the real screen does ([lvds.md](lvds.md)).
 
 ## Panel keys around the touchscreen
 

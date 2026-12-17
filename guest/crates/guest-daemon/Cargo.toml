@@ -1,0 +1,15 @@
+[package]
+name = "guest-daemon"
+version = "0.1.0"
+description = "What the emulator's guest daemons share: their host link on a virtio serial port, readiness for systemd, logging"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# For the static std daemons (armv7-unknown-linux-musleabi), like nac-vucd; not for the
+# workspace's no_std libraries.
+
+[dependencies]
+libc = "0.2"
+nac-cuse = { path = "../../../crates/nac-cuse" }
+nac-link = { path = "../../../crates/nac-link" }

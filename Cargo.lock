@@ -1576,6 +1576,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nac-cuse"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "nac-emu"
 version = "0.1.0"
 dependencies = [
@@ -1613,9 +1620,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "nac-link"
+version = "0.1.0"
+
+[[package]]
+name = "nac-lvds"
+version = "0.1.0"
+dependencies = [
+ "nac-cuse",
+ "nac-link",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "nac-vuc"
 version = "0.1.0"
 dependencies = [
+ "nac-cuse",
+ "nac-link",
  "thiserror 2.0.21",
 ]
 
@@ -1631,6 +1653,7 @@ dependencies = [
  "nac-emu",
  "nac-firmware",
  "nac-image",
+ "nac-lvds",
  "nac-vuc",
  "png",
  "serde",

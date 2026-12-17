@@ -1,0 +1,16 @@
+[package]
+name = "nac-lvdsd"
+version = "0.1.0"
+description = "The emulated LVDS back-channel: /dev/lvds_ts with CUSE and the touch input devices with uinput, fed by the host's touch link"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# A static std binary for armv7-unknown-linux-musleabi, like nac-vucd (see the Makefile's
+# `guest` target).
+
+[dependencies]
+guest-daemon = { path = "../guest-daemon" }
+libc = "0.2"
+nac-image = { path = "../../../crates/nac-image" }
+nac-lvds = { path = "../../../crates/nac-lvds" }

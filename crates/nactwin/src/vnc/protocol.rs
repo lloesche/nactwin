@@ -281,14 +281,6 @@ pub mod client {
         }
         m
     }
-
-    /// `buttons`: bit 0 left, bit 1 middle, bit 2 right.
-    pub fn pointer_event(buttons: u8, x: u16, y: u16) -> Vec<u8> {
-        let mut m = vec![5, buttons];
-        m.extend_from_slice(&x.to_be_bytes());
-        m.extend_from_slice(&y.to_be_bytes());
-        m
-    }
 }
 
 fn read_u8<R: Read>(r: &mut R) -> io::Result<u8> {
@@ -482,7 +474,6 @@ mod tests {
             client::update_request(true, 0, 0, 1600, 480),
             [3, 1, 0, 0, 0, 0, 6, 64, 1, 224]
         );
-        assert_eq!(client::pointer_event(1, 800, 2), [5, 1, 3, 32, 0, 2]);
         assert_eq!(client::set_encodings(&[0, -223]), [2, 0, 0, 2, 0, 0, 0, 0, 255, 255, 255, 33]);
         let m = client::set_pixel_format(PixelFormat::BGRX);
         assert_eq!(m.len(), 20);

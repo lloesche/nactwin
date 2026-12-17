@@ -11,13 +11,12 @@
 //! - [`host`]: the vehicle's end of the link (used by the dashboard app).
 //! - [`controller`]: what the VUC does with the vehicle's state and the firmware's answers.
 //! - [`sys`]: the frames of `/dev/vuc_sys`, the lifecycle channel.
-//! - [`device`], [`cuse`]: a message device as the kernel's CUSE presents it.
+//! - [`device`]: a message device as the kernel's CUSE presents it (see [`nac_cuse`]).
 //!
 //! Everything here is pure logic, tested on the host; `nac-vucd` does the guest's I/O. See
 //! `docs/vuc.md` for what is known of the VUC's devices.
 
 pub mod controller;
-pub mod cuse;
 pub mod device;
 pub mod host;
 pub mod protocol;

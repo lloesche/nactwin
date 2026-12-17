@@ -548,6 +548,7 @@ mod tests {
             serial: None,
             serial_log: None,
             vuc: None,
+            touch: None,
         }
     }
 

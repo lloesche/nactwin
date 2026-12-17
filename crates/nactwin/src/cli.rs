@@ -16,6 +16,7 @@ options:
   --vnc <addr>         attach to an emulator already running with its display at <addr>
                        instead of starting one; without files right away
   --serial <addr>      with --vnc: the emulator's serial console is at <addr>
+  --touch <addr>       with --vnc: the emulator's touch link is at <addr>
   --start              press START right away: the head unit boots once its firmware is
                        read (otherwise it waits for START/STOP in the cockpit)
   --console            start with the laptop's serial console enlarged over the cockpit
@@ -36,6 +37,8 @@ pub struct Options {
     pub vnc: Option<SocketAddr>,
     /// The serial console of the emulator given by `vnc`.
     pub serial: Option<SocketAddr>,
+    /// The touch link of the emulator given by `vnc`.
+    pub touch: Option<SocketAddr>,
     pub enlarge_console: bool,
     /// Press START at the start.
     pub start: bool,
@@ -63,6 +66,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         files: Vec::new(),
         vnc: None,
         serial: None,
+        touch: None,
         enlarge_console: false,
         start: false,
         data_dir: None,
@@ -82,11 +86,15 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         let mut value = || args.next().ok_or_else(|| format!("{flag} needs a value"));
         match flag {
             "-h" | "--help" => return Ok(Command::Help),
-            "--vnc" | "--serial" => {
+            "--vnc" | "--serial" | "--touch" => {
                 let addr = value()?;
                 let addr = addr.to_string_lossy();
                 let addr = addr.parse().map_err(|_| format!("{flag}: not an address: {addr}"))?;
-                *if flag == "--vnc" { &mut options.vnc } else { &mut options.serial } = Some(addr);
+                *match flag {
+                    "--vnc" => &mut options.vnc,
+                    "--serial" => &mut options.serial,
+                    _ => &mut options.touch,
+                } = Some(addr);
             }
             "--console" => options.enlarge_console = true,
             "--start" => options.start = true,
@@ -118,6 +126,11 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
     }
     if options.serial.is_some() && options.vnc.is_none() {
         return Err("--serial needs --vnc: it names the console of an emulator to attach to".into());
+    }
+    if options.touch.is_some() && options.vnc.is_none() {
+        return Err(
+            "--touch needs --vnc: it names the touch link of an emulator to attach to".into()
+        );
     }
     options.screenshot = screenshot.map(|path| Screenshot { path, after_secs });
     Ok(Command::Run(Box::new(options)))
@@ -156,6 +169,8 @@ mod tests {
             "Fedora",
             "--serial",
             "127.0.0.1:4646",
+            "--touch",
+            "127.0.0.1:4648",
             "--console",
         ])
         .unwrap() else {
@@ -167,6 +182,7 @@ mod tests {
         assert_eq!(o.size, Some([1280.0, 720.0]));
         assert_eq!((o.runtime, o.wsl), (Some("rt".into()), Some("Fedora".into())));
         assert_eq!((o.serial, o.enlarge_console), (Some("127.0.0.1:4646".parse().unwrap()), true));
+        assert_eq!(o.touch, Some("127.0.0.1:4648".parse().unwrap()));
     }
 
     #[test]
@@ -180,6 +196,7 @@ mod tests {
         assert!(run(&["--size", "big"]).is_err());
         assert!(run(&["--frobnicate"]).is_err());
         assert!(run(&["--serial", "127.0.0.1:4446"]).is_err(), "only with --vnc");
+        assert!(run(&["--touch", "127.0.0.1:4448"]).is_err(), "only with --vnc");
         assert!(!o.start, "the head unit waits for START");
         let Command::Run(o) = run(&["fw.tar", "--start"]).unwrap() else { panic!() };
         assert!(o.start);

@@ -7,6 +7,9 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+use nac_lvds::host::TouchLink;
+use nac_lvds::panel::Finger;
+
 use eframe::egui::{
     self, Align, Color32, ColorImage, Context, CornerRadius, Layout, Panel, RichText, Shape,
     Stroke, TextureHandle, TextureOptions, Ui, vec2,
@@ -14,7 +17,9 @@ use eframe::egui::{
 
 use crate::console::SerialLink;
 use crate::dashboard::{Dashboard, Displays, Video};
-use crate::events::{self, EventLog, InputEvent, InputReceiver, InputSender, Unit};
+use crate::events::{
+    self, EventLog, InputEvent, InputReceiver, InputSender, Touch, TouchPhase, Unit,
+};
 use crate::firmware::{FileKind, MediaFile, MediaSet};
 use crate::net::Status;
 use crate::screenshot::Screenshot;
@@ -29,6 +34,8 @@ pub struct Config {
     pub attach: Option<SocketAddr>,
     /// Connect to this serial console right away (with `attach`).
     pub attach_console: Option<SocketAddr>,
+    /// Send touches to this touch link (with `attach`).
+    pub attach_touch: Option<SocketAddr>,
     /// Start with the serial console enlarged over the cockpit.
     pub enlarge_console: bool,
     /// Press START at the start: the head unit boots once its firmware is read.
@@ -40,6 +47,7 @@ pub struct NactwinApp {
     session: Session,
     attach: Option<SocketAddr>,
     attach_console: Option<SocketAddr>,
+    attach_touch: Option<SocketAddr>,
     display: Option<Display>,
     /// The serial line to the machine's console, kept after the machine stops so its last
     /// words stay readable.
@@ -48,8 +56,8 @@ pub struct NactwinApp {
     input: InputSender,
     input_rx: InputReceiver,
     log: EventLog,
-    /// Also send touches to the guest as VNC pointer events.
-    forward_touch: bool,
+    /// The touchscreen's link to the machine: touches on the cockpit's screen go to the unit.
+    touchscreen: Option<TouchLink>,
     show_sidebar: bool,
     screenshot: Option<Screenshot>,
 }
@@ -79,13 +87,14 @@ impl NactwinApp {
             session,
             attach: config.attach,
             attach_console: config.attach_console,
+            attach_touch: config.attach_touch,
             display: None,
             console: None,
             dashboard,
             input,
             input_rx,
             log: EventLog::new(200),
-            forward_touch: false,
+            touchscreen: None,
             show_sidebar: true,
             screenshot: config.screenshot.map(|s| Screenshot::new(s.path, s.after_secs)),
         }
@@ -139,6 +148,22 @@ impl NactwinApp {
         }
     }
 
+    /// The touch link to feed: the running machine's, or the one given to attach to.
+    fn touch_target(&self) -> Option<SocketAddr> {
+        match self.session.phase().endpoints() {
+            Some(endpoints) => endpoints.touch,
+            None => self.attach_touch,
+        }
+    }
+
+    /// Keeps the touch link on the machine's: a new machine gets a new link.
+    fn update_touchscreen(&mut self) {
+        let target = self.touch_target();
+        if self.touchscreen.as_ref().map(TouchLink::addr) != target {
+            self.touchscreen = target.map(TouchLink::spawn);
+        }
+    }
+
     fn handle_input(&mut self) {
         for event in self.input_rx.drain() {
             self.log.push(event);
@@ -149,11 +174,15 @@ impl NactwinApp {
                     self.session.set_power(self.dashboard.vehicle.ignition);
                 }
             }
-            if let (true, InputEvent::Touch(touch), Some(display)) =
-                (self.forward_touch, event, &self.display)
+            if let (InputEvent::Touch(Touch { phase, x, y }), Some(link)) =
+                (event, &self.touchscreen)
             {
-                let buttons = u8::from(touch.phase != events::TouchPhase::Up);
-                display.client.send_pointer(buttons, touch.x, touch.y);
+                // The mouse is one finger.
+                let fingers = match phase {
+                    TouchPhase::Down | TouchPhase::Move => vec![Finger { slot: 0, x, y }],
+                    TouchPhase::Up => Vec::new(),
+                };
+                link.touch(fingers);
             }
         }
     }
@@ -280,8 +309,6 @@ impl NactwinApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.toggle_value(&mut self.show_sidebar, "Sidebar");
                 console_toggle(ui, &mut self.dashboard.console_enlarged, self.console.is_some());
-                ui.checkbox(&mut self.forward_touch, "Forward touch")
-                    .on_hover_text("Also send touches to the guest as VNC pointer events");
                 ui.separator();
                 let media = self.session.media();
                 if let Some(license) = &media.license {
@@ -367,6 +394,9 @@ impl NactwinApp {
                 if let Some(vuc) = endpoints.vuc {
                     ui.label(format!("VUC link {vuc}"));
                 }
+                if let Some(touch) = endpoints.touch {
+                    ui.label(format!("touch link {touch}"));
+                }
             }
         });
     }
@@ -383,6 +413,7 @@ impl eframe::App for NactwinApp {
         self.session.poll();
         self.update_display(&ctx);
         self.update_console(&ctx);
+        self.update_touchscreen();
 
         let bar = egui::Frame::new()
             .fill(Color32::from_rgb(16, 17, 20))

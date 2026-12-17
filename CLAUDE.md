@@ -14,12 +14,15 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   (the emulated unit's filesystems: writable partitions and the emulation overlay — the single
   place for every change to firmware files), `nac-emu` (QEMU machine, initramfs, QMP; CLI
   `nac-boot`), `nac-vuc` (the emulated vehicle controller: link protocol, device frames,
-  behaviour) and `nactwin` (the dashboard app).
+  behaviour), `nac-lvds` (the touchscreen's emulated LVDS back-channel: `/dev/lvds_ts`, the
+  touch path, the touch link), `nac-cuse` and `nac-link` (what the emulated components share:
+  the CUSE protocol, the host links' line framing) and `nactwin` (the dashboard app).
 - `guest/` — Rust that runs inside the head unit: `no_std` shared libraries for ARMv7 soft-float
   EABI, linked with rust-lld against the firmware's own EGLIBC 2.11 (`guest/.cargo/config.toml`,
   `guest/link/eglibc-2.11.ld` explains a loader quirk). Firmware libraries to link against are
   extracted into the git-ignored `data/guest-sysroot/`. Exceptions: `nac-init`, the emulator's
-  initramfs init, and `nac-vucd`, the emulated vehicle controller, static std binaries for
+  initramfs init, and the emulated components' daemons `nac-vucd` (vehicle controller) and
+  `nac-lvdsd` (LVDS back-channel) with their shared `guest-daemon`, static std binaries for
   `armv7-unknown-linux-musleabi`.
 - `emu/` — kernel config fragment, the two `block2mtd` patches (page size, write-through) and
   the low-voltage detector's driver (`nac-vlow.patch`), guest shell (`nacsh.py`), screenshots.
