@@ -4,8 +4,10 @@
 //! - the kernel boots the initramfs (`nac-init` as `/init`, the payload below `/payload`);
 //! - two virtio disks, told apart by serial: the firmware's root filesystem image (read-only)
 //!   and the emulated NAND, created as erased flash;
-//! - the system console on the first serial port (ttyAMA0), a root shell for tools on a virtio
-//!   console (hvc0), the project folder as a 9p share where available;
+//! - the system console on the first serial port (ttyAMA0, which the guest also knows by the
+//!   unit's name for its debug UART, ttymxc0), served on a TCP port and logged to a file; a root
+//!   shell for tools on a virtio console (hvc0); the project folder as a 9p share where
+//!   available;
 //! - one virtio-gpu framebuffer of [`DISPLAY_SIZE`] holding both NAC outputs side by side.
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
@@ -31,11 +33,26 @@ pub struct Ports {
     pub qmp: u16,
     /// VNC view of the display; must be 5900 or above.
     pub vnc: u16,
+    /// The system console (the unit's debug UART), as a raw byte stream: what a serial cable
+    /// to the unit would carry. One client at a time.
+    pub serial: u16,
+}
+
+impl Ports {
+    /// Each port with what it serves, e.g. for error messages.
+    pub fn named(self) -> [(u16, &'static str); 4] {
+        [
+            (self.shell, "shell"),
+            (self.qmp, "QMP"),
+            (self.vnc, "VNC"),
+            (self.serial, "serial console"),
+        ]
+    }
 }
 
 impl Default for Ports {
     fn default() -> Self {
-        Self { shell: 4444, qmp: 4445, vnc: 5900 }
+        Self { shell: 4444, qmp: 4445, vnc: 5900, serial: 4446 }
     }
 }
 
@@ -65,6 +82,9 @@ pub struct MachineConfig {
     pub kernel_args: Vec<String>,
     /// Appended to the QEMU command line.
     pub qemu_args: Vec<String>,
+    /// Start with the CPUs stopped, so clients can attach before the guest runs (e.g. to see
+    /// the console from its first byte); [`Machine::resume`](crate::Machine::resume) starts them.
+    pub paused: bool,
 }
 
 impl MachineConfig {
@@ -91,6 +111,7 @@ impl MachineConfig {
             ports: Ports::default(),
             kernel_args: Vec::new(),
             qemu_args: Vec::new(),
+            paused: false,
         }
     }
 
@@ -101,6 +122,7 @@ impl MachineConfig {
             shell: local(self.ports.shell),
             qmp: local(self.ports.qmp),
             vnc: local(self.ports.vnc),
+            serial: local(self.ports.serial),
             serial_log: self.run_dir.join("serial.log"),
         }
     }
@@ -120,7 +142,10 @@ pub struct Endpoints {
     pub shell: SocketAddr,
     pub qmp: SocketAddr,
     pub vnc: SocketAddr,
-    /// The system console's output (kernel, nac-init, systemd), on the host.
+    /// The system console: a raw TCP stream to and from the guest's serial port.
+    pub serial: SocketAddr,
+    /// Everything the system console printed since the start (kernel, nac-init, systemd, the
+    /// console login), on the host, whether a client was attached or not.
     pub serial_log: PathBuf,
 }
 
@@ -166,15 +191,19 @@ pub(crate) fn qemu_args(config: &MachineConfig, paths: &QemuPaths) -> Result<Vec
         &paths.initramfs,
         "-append",
         &append,
-        // system console: ttyAMA0 to a log file
         "-display",
         "none",
         "-monitor",
         "none",
         "-pidfile",
         &paths.pid_file,
+        // system console: ttyAMA0 served on a port and logged to a file
         "-chardev",
-        &format!("file,id=console,path={}", opt(&paths.serial_log)),
+        &format!(
+            "socket,id=console,host=127.0.0.1,port={},server=on,wait=off,logfile={}",
+            ports.serial,
+            opt(&paths.serial_log)
+        ),
         "-serial",
         "chardev:console",
         // display, VNC and QMP
@@ -211,6 +240,9 @@ pub(crate) fn qemu_args(config: &MachineConfig, paths: &QemuPaths) -> Result<Vec
     .map(str::to_owned)
     .into();
 
+    if config.paused {
+        args.push("-S".into());
+    }
     if let Some(share) = &paths.share {
         args.extend([
             "-fsdev".into(),
@@ -274,15 +306,37 @@ mod tests {
     #[test]
     fn serves_the_configured_ports() {
         let mut config = config();
-        config.ports = Ports { shell: 4544, qmp: 4545, vnc: 5910 };
+        config.ports = Ports { shell: 4544, qmp: 4545, vnc: 5910, serial: 4546 };
         let args = qemu_args(&config, &paths()).unwrap();
         assert_eq!(values(&args, "-vnc"), ["127.0.0.1:10"]);
         assert_eq!(values(&args, "-qmp"), ["tcp:127.0.0.1:4545,server=on,wait=off"]);
         assert!(values(&args, "-chardev").iter().any(|c| c.contains("port=4544")));
         assert_eq!(config.endpoints().vnc.port(), 5910);
+        assert_eq!(config.endpoints().serial.port(), 4546);
 
         config.ports.vnc = 5000;
         assert!(qemu_args(&config, &paths()).is_err());
+    }
+
+    #[test]
+    fn the_console_is_served_and_logged_without_waiting_for_a_client() {
+        let args = qemu_args(&config(), &paths()).unwrap();
+        let console =
+            values(&args, "-chardev").into_iter().find(|c| c.contains("id=console")).unwrap();
+        assert_eq!(
+            console,
+            "socket,id=console,host=127.0.0.1,port=4446,server=on,wait=off,\
+             logfile=/run/serial.log"
+        );
+        assert_eq!(values(&args, "-serial"), ["chardev:console"]);
+    }
+
+    #[test]
+    fn starts_paused_only_when_asked() {
+        let mut config = config();
+        assert!(!qemu_args(&config, &paths()).unwrap().contains(&"-S".to_owned()));
+        config.paused = true;
+        assert!(qemu_args(&config, &paths()).unwrap().contains(&"-S".to_owned()));
     }
 
     #[test]

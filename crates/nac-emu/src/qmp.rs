@@ -60,6 +60,12 @@ impl Qmp {
         Ok(())
     }
 
+    /// Starts the CPUs, e.g. of a QEMU started with `-S`. Nothing happens if they run.
+    pub fn resume(&mut self) -> Result<(), QmpError> {
+        self.execute("cont", None)?;
+        Ok(())
+    }
+
     /// Stops QEMU at once.
     pub fn quit(&mut self) -> Result<(), QmpError> {
         self.execute("quit", None)?;

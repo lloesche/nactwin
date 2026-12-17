@@ -10,7 +10,7 @@ mod embedded;
 mod external;
 mod qemu;
 
-use std::net::SocketAddr;
+use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 
 use thiserror::Error;
@@ -29,6 +29,8 @@ pub struct Endpoints {
     pub qmp: Option<SocketAddr>,
     /// A root shell in the guest.
     pub shell: Option<SocketAddr>,
+    /// The system console (the unit's debug UART), a raw byte stream.
+    pub serial: Option<SocketAddr>,
     /// The guest's system console log.
     pub serial_log: Option<PathBuf>,
 }
@@ -77,6 +79,12 @@ impl Launcher for UnavailableLauncher {
 /// A started machine. Dropping it stops the emulator, and waits until it has stopped.
 pub trait Machine: Send {
     fn endpoints(&self) -> &Endpoints;
+
+    /// The connection to the system console made before the guest started, holding all of its
+    /// output, if the machine has one; it is handed out once.
+    fn take_console(&mut self) -> Option<TcpStream> {
+        None
+    }
 
     /// Polled by the app a few times a second; must not block. A machine that is stopping is
     /// still [`MachineState::Running`] until it has stopped.

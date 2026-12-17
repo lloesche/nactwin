@@ -4,12 +4,14 @@
 //! - [`machine`]: starting and watching the emulator (seam to `nac-emu`).
 //! - [`session`]: the way from dropped files to a running head unit.
 //! - [`vnc`]: the viewer for the emulator's display (both head-unit outputs).
+//! - [`console`]: the terminal on the head unit's serial console.
 //! - [`dashboard`]: the cockpit, drawn: cluster, console with touchscreen, steering wheel.
 //! - [`events`]: typed input from every control.
 //! - [`app`]: the window that ties them together.
 
 pub mod app;
 pub mod cli;
+pub mod console;
 pub mod dashboard;
 pub mod events;
 pub mod firmware;

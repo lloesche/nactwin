@@ -6,9 +6,11 @@
 //! version's unit (settings, persistence) survives restarts and doesn't leak into another's.
 
 use std::fs::File;
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
 use nac_emu::{GuestFile, MachineConfig, Ports, QemuBackend};
 
@@ -134,25 +136,39 @@ impl QemuLauncher {
 }
 
 impl Launcher for QemuLauncher {
+    /// Starts QEMU paused, attaches to the system console and then lets the guest run, so the
+    /// console sees everything from the kernel's first line.
     fn launch(&self, image: &BootImage) -> Result<Box<dyn Machine>, MachineError> {
-        let config = self.config(image)?;
+        let mut config = self.config(image)?;
+        config.paused = true;
         log::info!("starting QEMU ({:?}) for {}", self.runtime.qemu, image.rootfs.display());
-        let machine = nac_emu::Machine::start(&config, &self.runtime.qemu)
-            .map_err(|err| MachineError::Launch(error_chain(&err)))?;
+        let launch_error = |err: nac_emu::Error| MachineError::Launch(error_chain(&err));
+        let mut machine =
+            nac_emu::Machine::start(&config, &self.runtime.qemu).map_err(launch_error)?;
+        let console = machine
+            .connect_console(CONSOLE_TIMEOUT)
+            .inspect_err(|err| log::warn!("the console misses the start: {}", error_chain(err)))
+            .ok();
+        machine.resume().map_err(launch_error)?;
         let started = machine.endpoints();
         let endpoints = Endpoints {
             vnc: started.vnc,
             qmp: Some(started.qmp),
             shell: Some(started.shell),
+            serial: Some(started.serial),
             serial_log: Some(started.serial_log.clone()),
         };
-        Ok(Box::new(QemuMachine { run: Run::Running(Box::new(machine)), endpoints }))
+        Ok(Box::new(QemuMachine { run: Run::Running(Box::new(machine)), endpoints, console }))
     }
 }
+
+/// How long a starting QEMU may take to serve the console.
+const CONSOLE_TIMEOUT: Duration = Duration::from_secs(20);
 
 struct QemuMachine {
     run: Run,
     endpoints: Endpoints,
+    console: Option<TcpStream>,
 }
 
 /// Where a machine is in its life.
@@ -167,6 +183,10 @@ enum Run {
 impl Machine for QemuMachine {
     fn endpoints(&self) -> &Endpoints {
         &self.endpoints
+    }
+
+    fn take_console(&mut self) -> Option<TcpStream> {
+        self.console.take()
     }
 
     fn state(&mut self) -> MachineState {

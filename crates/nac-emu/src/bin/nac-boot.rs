@@ -25,7 +25,11 @@ usage: nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand
   --wsl <distro>             run qemu-system-arm in WSL instead
   --nand-size <MiB>          size of a new NAND image (default 1024)
   --cpus <n>, --memory <MiB> (default 4, 2048)
-  --shell-port <port>, --qmp-port <port>, --vnc-port <port>   (default 4444, 4445, 5900)";
+  --shell-port <port>, --qmp-port <port>, --vnc-port <port>, --serial-port <port>
+                             (default 4444, 4445, 5900, 4446)
+
+The serial port carries the system console (the unit's debug UART): attach with any raw TCP
+client, e.g. `ncat 127.0.0.1 4446`, one at a time. Everything it prints is also in serial.log.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -57,7 +61,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
     println!("  shell   {}  (emu/nacsh.py --port {})", endpoints.shell, endpoints.shell.port());
     println!("  QMP     {}", endpoints.qmp);
     println!("  VNC     {}", endpoints.vnc);
-    println!("  console {}", endpoints.serial_log.display());
+    println!("  console {}  (log {})", endpoints.serial, endpoints.serial_log.display());
 
     let status = machine.wait()?;
     println!("nac-boot: QEMU exited ({status})");
@@ -91,7 +95,7 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
                 payload.push(file);
             }
             "--nand-size" | "--cpus" | "--memory" | "--shell-port" | "--qmp-port"
-            | "--vnc-port" => {
+            | "--vnc-port" | "--serial-port" => {
                 let number = value.parse().map_err(|_| format!("{flag} {value}: not a number"))?;
                 numbers.push((flag, number));
             }
@@ -114,7 +118,8 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
             "--memory" => config.memory_mib = number.try_into()?,
             "--shell-port" => config.ports.shell = port()?,
             "--qmp-port" => config.ports.qmp = port()?,
-            _ => config.ports.vnc = port()?,
+            "--vnc-port" => config.ports.vnc = port()?,
+            _ => config.ports.serial = port()?,
         }
     }
     if let Some(share) = share {

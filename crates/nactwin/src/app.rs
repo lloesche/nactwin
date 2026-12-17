@@ -1,5 +1,6 @@
-//! The window: the cockpit in the middle, a status bar below, the input log on the side. Ties
-//! the session (files → boot image → machine), the display connection and the dashboard together.
+//! The window: the cockpit in the middle, a status bar below, the input log on the side, and the
+//! serial console in a window of its own. Ties the session (files → boot image → machine), the
+//! display and console connections and the dashboard together.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -9,6 +10,7 @@ use eframe::egui::{
     TextureHandle, TextureOptions, Ui, vec2,
 };
 
+use crate::console::{ConsoleWindow, LinkStatus, SerialLink};
 use crate::dashboard::{CardLine, Dashboard, Displays, Mark, ScreenContent, StatusCard, Video};
 use crate::events::{self, EventLog, InputEvent, InputReceiver, InputSender, Unit};
 use crate::firmware::{FileKind, MediaFile, MediaSet};
@@ -22,13 +24,22 @@ pub struct Config {
     pub files: Vec<PathBuf>,
     /// Connect to this display right away, without booting anything.
     pub attach: Option<SocketAddr>,
+    /// Connect to this serial console right away (with `attach`).
+    pub attach_console: Option<SocketAddr>,
+    /// Open the serial console's window at the start.
+    pub open_console: bool,
     pub screenshot: Option<crate::cli::Screenshot>,
 }
 
 pub struct NactwinApp {
     session: Session,
     attach: Option<SocketAddr>,
+    attach_console: Option<SocketAddr>,
     display: Option<Display>,
+    /// The serial line to the machine's console, kept after the machine stops so its last
+    /// words stay readable.
+    console: Option<SerialLink>,
+    console_window: ConsoleWindow,
     dashboard: Dashboard,
     input: InputSender,
     input_rx: InputReceiver,
@@ -54,10 +65,15 @@ impl NactwinApp {
         style(ctx);
         session.add_files(config.files);
         let (input, input_rx) = events::channel();
+        let mut console_window = ConsoleWindow::default();
+        console_window.set_open(config.open_console);
         NactwinApp {
             session,
             attach: config.attach,
+            attach_console: config.attach_console,
             display: None,
+            console: None,
+            console_window,
             dashboard: Dashboard::default(),
             input,
             input_rx,
@@ -86,6 +102,34 @@ impl NactwinApp {
         }
         if let Some(display) = &mut self.display {
             display.refresh(ctx);
+        }
+    }
+
+    /// The console to show: the running machine's, or the one given to attach to.
+    fn console_target(&self) -> Option<SocketAddr> {
+        match self.session.phase() {
+            Phase::Running { endpoints, .. } => endpoints.serial,
+            _ => self.attach_console,
+        }
+    }
+
+    /// Keeps the serial line on the machine's console: a new machine gets a new line, starting
+    /// with the connection made before its guest ran; a stopped machine's line is closed.
+    fn update_console(&mut self, ctx: &Context) {
+        let repaint = || {
+            let ctx = ctx.clone();
+            move || ctx.request_repaint()
+        };
+        let fresh = self.session.take_console();
+        match (self.console_target(), &mut self.console) {
+            (Some(addr), _) if fresh.is_some() => {
+                self.console = Some(SerialLink::spawn(addr, fresh, repaint()));
+            }
+            (Some(addr), Some(link))
+                if link.addr() == addr && link.status() != LinkStatus::Closed => {}
+            (Some(addr), _) => self.console = Some(SerialLink::spawn(addr, None, repaint())),
+            (None, Some(link)) => link.close(),
+            (None, None) => {}
         }
     }
 
@@ -209,6 +253,7 @@ impl NactwinApp {
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.toggle_value(&mut self.show_log, "Input log");
+                self.console_toggle(ui);
                 ui.checkbox(&mut self.forward_touch, "Forward touch")
                     .on_hover_text("Also send touches to the guest as VNC pointer events");
                 ui.separator();
@@ -233,7 +278,21 @@ impl NactwinApp {
         });
     }
 
-    fn log_panel(&self, ui: &mut Ui) {
+    /// Opens and closes the serial console's window, while there is a console.
+    fn console_toggle(&mut self, ui: &mut Ui) {
+        let mut open = self.console_window.is_open();
+        let toggle = ui
+            .add_enabled(self.console.is_some(), egui::Button::selectable(open, "Serial console"));
+        if toggle
+            .on_hover_text("The head unit's debug UART (ttymxc0), as over a serial cable")
+            .clicked()
+        {
+            open = !open;
+            self.console_window.set_open(open);
+        }
+    }
+
+    fn log_panel(&mut self, ui: &mut Ui) {
         ui.add_space(6.0);
         ui.heading("Input");
         ui.label(RichText::new("Every control of the cockpit, with the unit that owns it.").weak());
@@ -271,7 +330,7 @@ impl NactwinApp {
                     text
                 });
             }
-            if let Phase::Running { endpoints, version } = self.session.phase() {
+            if let Phase::Running { endpoints, version } = self.session.phase().clone() {
                 ui.separator();
                 ui.heading("Machine");
                 if let Some(version) = version {
@@ -283,6 +342,12 @@ impl NactwinApp {
                 }
                 if let Some(shell) = endpoints.shell {
                     ui.label(format!("shell {shell}"));
+                }
+                if let Some(serial) = endpoints.serial {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("serial console {serial}"));
+                        self.console_toggle(ui);
+                    });
                 }
                 if let Some(log) = &endpoints.serial_log {
                     ui.label(format!("console log {}", log.display()));
@@ -302,6 +367,7 @@ impl eframe::App for NactwinApp {
         }
         self.session.poll();
         self.update_display(&ctx);
+        self.update_console(&ctx);
 
         let bar = egui::Frame::new()
             .fill(Color32::from_rgb(16, 17, 20))
@@ -324,6 +390,14 @@ impl eframe::App for NactwinApp {
         });
         self.handle_input();
 
+        if let Some(link) = &self.console {
+            let screenshot = &mut self.screenshot;
+            self.console_window.show(&ctx, link, |ctx| {
+                if let Some(screenshot) = screenshot.as_mut() {
+                    screenshot.update_window(ctx, "console");
+                }
+            });
+        }
         if let Some(screenshot) = &mut self.screenshot {
             screenshot.update(&ctx);
         }

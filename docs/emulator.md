@@ -18,6 +18,7 @@ the full system with both screens and its inputs; the [virtual dashboard](dashbo
 | Display | Vivante GPU, two LVDS outputs | virtio-gpu framebuffer 1600×480 holding both 800×480 outputs; the compositor draws through our software output plugin `libwlxs-sw-output.so` ([`guest/crates/sw-output`](../guest/crates/sw-output), pixel work in [`guest/crates/blit`](../guest/crates/blit); ABI in [winston-output-abi.md](winston-output-abi.md)) |
 | Client graphics | Vivante EGL/GLES (Qt Quick needs OpenGL ES 2) | software EGL/GLES (planned) |
 | Touch, keys, vehicle | LVDS back-channel, VUC over SPI | uinput devices with the original names, fake `/dev/vuc_*` (planned) |
+| Debug console | UART1, `/dev/ttymxc0`: kernel console, and a login 20 s after boot (`ovip-sys-debug.timer` wants `serial-getty@ttymxc0.service`) | the board's PL011 `ttyAMA0`, also named `/dev/ttymxc0` by a udev rule, so the firmware's own getty runs on it, logging root in without a password; served on a TCP port (see below) |
 
 Every change to the firmware's files is described in
 [`crates/nac-image/src/emulation.rs`](../crates/nac-image/src/emulation.rs), which documents why
@@ -148,12 +149,21 @@ While it runs:
 
 | Channel | Use |
 |---|---|
+| serial console, 127.0.0.1:4446 | the unit's debug console, as a serial cable to it would carry it: kernel and systemd messages and a root shell. Any raw TCP client attaches, e.g. `ncat 127.0.0.1 4446` or PuTTY (raw), one at a time; the `nactwin` app shows it in its serial console window |
 | `emu/nacsh.py -- <command>` | run a command in the guest (root shell on a dedicated virtio console, 127.0.0.1:4444), with clean output and exit status |
 | `emu/screenshot.py <file.png>` | save the display (QMP, 127.0.0.1:4445; the path is resolved by QEMU) |
 | VNC on 127.0.0.1:5900 | watch the display |
 | `/mnt/host` in the guest | the repository, shared live where QEMU has 9p: guest builds are usable without restarting (e.g. bind-mount a fresh plugin build over `/usr/lib/libwlxs-sw-output.so`, then `systemctl restart wayland`) |
-| `serial.log`, `qemu.log` (run folder) | system console (kernel, nac-init, systemd, crash reports); QEMU's own messages |
+| `serial.log`, `qemu.log` (run folder) | everything the serial console printed since the start (kernel, nac-init, systemd, crash reports), whether a client was attached or not; QEMU's own messages |
 | `dlt-receive -a localhost` (guest) | the firmware's DLT logs |
+
+The debug console works as on the unit, its login 20 s after boot included, except that it logs
+root in right away where the unit asks for a login
+([`nac-image::emulation`](../crates/nac-image/src/emulation.rs)). The console is a plain serial line: the guest isn't told the terminal's size, so full-screen programs
+assume 80×24 until `stty rows <r> cols <c>` says otherwise. The `nactwin` app starts QEMU paused,
+attaches to the console and only then lets the guest run, so its console window has everything
+from the kernel's first line; a client attaching later sees what follows (and `serial.log` has
+the rest).
 
 ## Status
 

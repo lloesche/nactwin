@@ -21,7 +21,7 @@ fn main() -> ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     let options = match cli::parse(std::env::args_os().skip(1)) {
-        Ok(Command::Run(options)) => options,
+        Ok(Command::Run(options)) => *options,
         Ok(Command::Help) => {
             print!("{}", cli::USAGE);
             return ExitCode::SUCCESS;
@@ -46,7 +46,13 @@ fn main() -> ExitCode {
         .with_min_inner_size([800.0, 480.0])
         .with_drag_and_drop(true);
     let native = eframe::NativeOptions { viewport, ..Default::default() };
-    let config = Config { files: options.files, attach, screenshot: options.screenshot };
+    let config = Config {
+        files: options.files,
+        attach,
+        attach_console: attach.and(options.serial),
+        open_console: options.open_console,
+        screenshot: options.screenshot,
+    };
 
     let result = eframe::run_native(
         "nactwin",
@@ -74,7 +80,8 @@ fn main() -> ExitCode {
 /// Without either, booting fails with the reason, which is also returned to show right away.
 fn launcher(options: &Options, data_dir: &std::path::Path) -> (Arc<dyn Launcher>, Option<String>) {
     if let Some(vnc) = options.vnc {
-        let endpoints = Endpoints { vnc, qmp: None, shell: None, serial_log: None };
+        let endpoints =
+            Endpoints { vnc, qmp: None, shell: None, serial: options.serial, serial_log: None };
         return (Arc::new(ExternalLauncher::new(endpoints)), None);
     }
     match Runtime::locate(options.runtime.as_deref(), data_dir) {

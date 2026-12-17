@@ -199,6 +199,12 @@ impl Session {
         });
     }
 
+    /// The running machine's console connection made before its guest started (see
+    /// [`Machine::take_console`]), once.
+    pub fn take_console(&mut self) -> Option<std::net::TcpStream> {
+        self.machine.as_mut()?.take_console()
+    }
+
     /// Cancels preparation or starts stopping the machine; returns at once.
     pub fn stop(&mut self) {
         self.cancel.store(true, Ordering::SeqCst);
@@ -454,6 +460,7 @@ mod tests {
             vnc: "127.0.0.1:5900".parse().unwrap(),
             qmp: None,
             shell: None,
+            serial: None,
             serial_log: None,
         }
     }

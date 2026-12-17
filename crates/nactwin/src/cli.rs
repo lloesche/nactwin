@@ -15,6 +15,8 @@ dropped onto the executable or into the window.
 options:
   --vnc <addr>         attach to an emulator already running with its display at <addr>
                        instead of starting one; without files right away
+  --serial <addr>      with --vnc: the emulator's serial console is at <addr>
+  --console            open the serial console's window at the start
   --runtime <dir>      the emulator's runtime: QEMU, guest kernel, nac-init, guest files
                        (default: $NACTWIN_RUNTIME, else runtime next to the program)
   --wsl <distro>       run QEMU in this WSL distribution (Windows)
@@ -30,6 +32,9 @@ pub struct Options {
     pub files: Vec<PathBuf>,
     /// Set when given explicitly.
     pub vnc: Option<SocketAddr>,
+    /// The serial console of the emulator given by `vnc`.
+    pub serial: Option<SocketAddr>,
+    pub open_console: bool,
     pub data_dir: Option<PathBuf>,
     pub runtime: Option<PathBuf>,
     pub wsl: Option<String>,
@@ -45,7 +50,7 @@ pub struct Screenshot {
 
 #[derive(Debug, PartialEq)]
 pub enum Command {
-    Run(Options),
+    Run(Box<Options>),
     Help,
 }
 
@@ -53,6 +58,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
     let mut options = Options {
         files: Vec::new(),
         vnc: None,
+        serial: None,
+        open_console: false,
         data_dir: None,
         runtime: None,
         wsl: None,
@@ -70,12 +77,13 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         let mut value = || args.next().ok_or_else(|| format!("{flag} needs a value"));
         match flag {
             "-h" | "--help" => return Ok(Command::Help),
-            "--vnc" => {
+            "--vnc" | "--serial" => {
                 let addr = value()?;
                 let addr = addr.to_string_lossy();
-                options.vnc =
-                    Some(addr.parse().map_err(|_| format!("--vnc: not an address: {addr}"))?);
+                let addr = addr.parse().map_err(|_| format!("{flag}: not an address: {addr}"))?;
+                *if flag == "--vnc" { &mut options.vnc } else { &mut options.serial } = Some(addr);
             }
+            "--console" => options.open_console = true,
             "--data-dir" => options.data_dir = Some(value()?.into()),
             "--runtime" => options.runtime = Some(value()?.into()),
             "--wsl" => options.wsl = Some(value()?.to_string_lossy().into_owned()),
@@ -97,8 +105,11 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
             _ => return Err(format!("unknown option {flag}")),
         }
     }
+    if options.serial.is_some() && options.vnc.is_none() {
+        return Err("--serial needs --vnc: it names the console of an emulator to attach to".into());
+    }
     options.screenshot = screenshot.map(|path| Screenshot { path, after_secs });
-    Ok(Command::Run(options))
+    Ok(Command::Run(Box::new(options)))
 }
 
 fn parse_size(s: &str) -> Option<[f32; 2]> {
@@ -132,6 +143,9 @@ mod tests {
             "rt",
             "--wsl",
             "Fedora",
+            "--serial",
+            "127.0.0.1:4646",
+            "--console",
         ])
         .unwrap() else {
             panic!()
@@ -141,6 +155,7 @@ mod tests {
         assert_eq!(o.screenshot, Some(Screenshot { path: "out.png".into(), after_secs: 1.5 }));
         assert_eq!(o.size, Some([1280.0, 720.0]));
         assert_eq!((o.runtime, o.wsl), (Some("rt".into()), Some("Fedora".into())));
+        assert_eq!((o.serial, o.open_console), (Some("127.0.0.1:4646".parse().unwrap()), true));
     }
 
     #[test]
@@ -153,5 +168,6 @@ mod tests {
         assert!(run(&["--after", "-1"]).is_err());
         assert!(run(&["--size", "big"]).is_err());
         assert!(run(&["--frobnicate"]).is_err());
+        assert!(run(&["--serial", "127.0.0.1:4446"]).is_err(), "only with --vnc");
     }
 }

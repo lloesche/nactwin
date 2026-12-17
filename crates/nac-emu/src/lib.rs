@@ -22,7 +22,7 @@
 //!   is stopped when it is dropped, and a QEMU left behind by a crashed host program is ended at
 //!   the next start);
 //! - [`QemuBackend`]: QEMU on this host or in WSL;
-//! - [`qmp::Qmp`]: QEMU's control protocol (screenshots, shutdown);
+//! - [`qmp::Qmp`]: QEMU's control protocol (screenshots, resuming, shutdown);
 //! - [`initramfs`], [`cpio`]: the boot image, including the payload of guest files.
 
 pub mod backend;
@@ -36,7 +36,7 @@ mod shell;
 
 use std::fs::{self, File, TryLockError};
 use std::io;
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -200,6 +200,35 @@ impl Machine {
         }
     }
 
+    /// A connection to the system console (see [`Endpoints::serial`]), waiting up to `timeout`
+    /// for QEMU to listen. QEMU serves one client at a time; a machine started
+    /// [paused](MachineConfig::paused) prints nothing before it is [resumed](Self::resume), so
+    /// a console connected in between receives the guest's output from its first byte.
+    pub fn connect_console(&mut self, timeout: Duration) -> Result<TcpStream, Error> {
+        let addr = self.endpoints.serial;
+        let deadline = Instant::now() + timeout;
+        loop {
+            let attempt = TcpStream::connect_timeout(&addr, Duration::from_secs(2));
+            if let Some(status) = self.try_wait().context(|| "checking on QEMU".into())? {
+                return Err(Error::Exited { status, log: self.qemu_log.clone() });
+            }
+            match attempt {
+                Ok(stream) => return Ok(stream),
+                Err(err) if Instant::now() > deadline => {
+                    return Err(err).context(|| format!("connecting to the console at {addr}"));
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(100)),
+            }
+        }
+    }
+
+    /// Starts the CPUs of a machine started [paused](MachineConfig::paused); a running machine
+    /// is left as it is.
+    pub fn resume(&mut self) -> Result<(), Error> {
+        self.connect_qmp(Duration::from_secs(10))?.resume()?;
+        Ok(())
+    }
+
     /// Saves the display as a PNG at `path` on the host.
     pub fn screenshot(&mut self, path: &Path) -> Result<(), Error> {
         let target =
@@ -347,7 +376,7 @@ fn read_pid_file(pid_file: &Path, qemu_pid_file: &str) -> Result<Option<os::PidF
 /// emulator.
 fn ensure_ports_free(ports: Ports, settle: Duration) -> Result<(), Error> {
     let deadline = Instant::now() + settle;
-    for (port, what) in [(ports.shell, "shell"), (ports.qmp, "QMP"), (ports.vnc, "VNC")] {
+    for (port, what) in ports.named() {
         while TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err() {
             if Instant::now() >= deadline {
                 return Err(Error::PortInUse { port, what });
@@ -368,7 +397,7 @@ mod tests {
         let busy = taken.local_addr().unwrap().port();
         let free =
             TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
-        let ports = Ports { shell: free, qmp: busy, vnc: free };
+        let ports = Ports { shell: free, qmp: busy, vnc: free, serial: free };
         let err = ensure_ports_free(ports, Duration::ZERO).unwrap_err();
         assert!(matches!(err, Error::PortInUse { port, what: "QMP" } if port == busy), "{err}");
         drop(taken);

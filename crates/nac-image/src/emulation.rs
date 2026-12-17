@@ -30,18 +30,49 @@ const MASKED_UNITS: [&str; 3] = [
     "keyprovider.service",
 ];
 
-/// A login on the system console for humans. The HMI targets never pull in `getty.target`, so
-/// this hangs off `local-fs.target`.
-const CONSOLE_SERVICE: &str = "\
+/// Units earlier versions of the overlay added, masked: the writable layer of a NAND prepared by
+/// one still holds them (and the links enabling them), and nothing is removed from it.
+const RETIRED_UNITS: [&str; 1] = [
+    // A login on the system console, now the firmware's own getty on the debug console.
+    "nac-emu-console.service",
+];
+
+/// The unit's debug console is its first UART, `ttymxc0`: the firmware's debug target starts a
+/// getty there (`serial-getty@ttymxc0.service`, 20 s after boot) and some tools write to it. The
+/// emulated board's first UART is `ttyAMA0`, the system console; udev gives it the unit's name
+/// as well, so the firmware's console services work unchanged.
+const CONSOLE_UDEV_RULE: &str = "etc/udev/rules.d/60-nac-emu-console.rules";
+const CONSOLE_ALIAS: &str = "\
+# nac-emu: the emulated board's system console is the unit's debug UART
+SUBSYSTEM==\"tty\", KERNEL==\"ttyAMA0\", SYMLINK+=\"ttymxc0\"
+";
+
+/// The firmware's template for serial consoles; its `ttymxc0` instance is the debug console.
+const SERIAL_GETTY: &str = "lib/systemd/system/serial-getty@.service";
+const CONSOLE_GETTY: &str = "serial-getty@ttymxc0.service";
+
+/// The debug console's getty logs root in right away, where the unit asks for a login. It
+/// starts as on the unit, from the firmware's debug timer; the kernel's and systemd's messages
+/// come before it anyway. (Starting it earlier from `local-fs.target`, like the units below,
+/// would need it without default dependencies: a target is ordered after the units it wants, and
+/// those are ordered after `basic.target`, a cycle systemd breaks by dropping `local-fs.target`.)
+/// The line is local (`-L`, no carrier detect, as a three-wire UART has none), so other programs
+/// can open it too, such as the firmware's `ft3_dlt2uart.sh`. `TERM` matches the terminal of the
+/// virtual dashboard, which emulates an xterm.
+const CONSOLE_GETTY_DROP_IN: &str = "\
 [Unit]
-Description=nac-emu login on the system console
-DefaultDependencies=no
-After=local-fs.target
+After=dev-ttymxc0.device
 [Service]
-ExecStart=/sbin/agetty -L 115200 ttyAMA0 vt102
-Restart=always
-[Install]
-WantedBy=local-fs.target
+Environment=TERM=xterm
+ExecStart=
+ExecStart=-/sbin/getty -L -n -l /usr/lib/nac-emu/autologin 115200 %I xterm
+";
+
+/// The console getty's login program: the firmware's `login`, told that root is authenticated.
+/// (BusyBox's getty passes no arguments a login program could use for this.)
+const AUTOLOGIN: &str = "\
+#!/bin/sh
+exec /bin/login -f root
 ";
 
 /// A root shell on the virtio console hvc0, a channel nothing else writes to, for tools
@@ -125,20 +156,32 @@ pub fn overlay(rootfs: &Path) -> Result<Layout, EmulationError> {
         // Root login without a password: the firmware's own "open" variant of the account
         // database, which the unit itself switches to for development access.
         .symlink("etc/passwd", "/etc/passwd-user-access-rights-inactive")
-        .file(format!("{UNITS}/nac-emu-console.service"), CONSOLE_SERVICE, file.clone())
+        .file(CONSOLE_UDEV_RULE, CONSOLE_ALIAS, file.clone())
+        .file(
+            format!("{UNITS}/{CONSOLE_GETTY}.d/nac-emu.conf"),
+            CONSOLE_GETTY_DROP_IN,
+            file.clone(),
+        )
+        .file("usr/lib/nac-emu/autologin", AUTOLOGIN, Attr::root(0o755))
         .file(format!("{UNITS}/nac-emu-shell.service"), SHELL_SERVICE, file.clone())
         .file(format!("{UNITS}/mnt-host.mount"), host_share_mount(), file.clone())
         .dir("mnt/host", Attr::root(0o755))
         // Lets scripts and services tell that they run emulated.
         .file("etc/nac-emu", "nac-emu\n", file);
-    for masked in MASKED_UNITS {
+    for masked in MASKED_UNITS.into_iter().chain(RETIRED_UNITS) {
         layout = layout.symlink(format!("{UNITS}/{masked}"), "/dev/null");
     }
-    for wanted in ["nac-emu-console.service", "nac-emu-shell.service", "mnt-host.mount"] {
+    for wanted in ["nac-emu-shell.service", "mnt-host.mount"] {
         layout = layout.symlink(
             format!("{UNITS}/local-fs.target.wants/{wanted}"),
             format!("/{UNITS}/{wanted}"),
         );
+    }
+    if !rootfs.join(SERIAL_GETTY).is_file() {
+        return Err(EmulationError::Unexpected {
+            path: SERIAL_GETTY,
+            problem: "missing: the debug console's getty comes from it",
+        });
     }
     Ok(layout)
 }
@@ -207,19 +250,27 @@ mod tests {
                            Nice=-5\n";
     const CONF: &str = "fb = /dev/fb0\n# comment\nplugin = ivi, viv-output, xkb\n";
 
-    /// A root filesystem holding the firmware files the overlay edits, in their expected shape.
-    fn overlay() -> Layout {
+    /// The firmware files the overlay starts from, in their expected shape.
+    const FIRMWARE: [(&str, &str); 3] =
+        [(WAYLAND_DROP_IN, DROP_IN), (COMPOSITOR_CONF, CONF), (SERIAL_GETTY, "[Unit]\n")];
+
+    /// The overlay for a root filesystem holding `files`.
+    fn overlay_of(files: &[(&str, &str)]) -> Result<Layout, EmulationError> {
         static CALLS: AtomicUsize = AtomicUsize::new(0);
         let call = CALLS.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("nac-emulation-{}-{call}", std::process::id()));
-        for (path, text) in [(WAYLAND_DROP_IN, DROP_IN), (COMPOSITOR_CONF, CONF)] {
+        for (path, text) in files {
             let path = dir.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         }
         let layout = super::overlay(&dir);
         std::fs::remove_dir_all(dir).unwrap();
-        layout.unwrap()
+        layout
+    }
+
+    fn overlay() -> Layout {
+        overlay_of(&FIRMWARE).unwrap()
     }
 
     fn node(layout: &Layout, path: impl AsRef<Path>) -> Option<Node> {
@@ -259,14 +310,42 @@ mod tests {
         for (path, link, _) in layout.iter().filter(|(p, ..)| p.parent() == Some(wants.as_path())) {
             let Node::Symlink(target) = link else { panic!("{path:?} is not a link") };
             let unit = target.strip_prefix("/").unwrap();
-            assert!(matches!(node(&layout, unit), Some(Node::File(_))), "{unit:?} missing");
+            let Some(Node::File(text)) = node(&layout, unit) else { panic!("{unit:?} missing") };
+            // `local-fs.target` is ordered after what it wants: anything with default
+            // dependencies (after `basic.target`) would make a cycle.
+            let text = String::from_utf8(text).unwrap();
+            assert!(text.contains("DefaultDependencies=no"), "{unit:?} would make a cycle");
         }
     }
 
     #[test]
-    fn efs_units_are_masked() {
+    fn the_debug_console_is_the_system_console_with_a_root_login() {
         let layout = overlay();
-        for unit in MASKED_UNITS {
+        let Some(Node::File(rule)) = node(&layout, CONSOLE_UDEV_RULE) else { panic!() };
+        assert!(
+            String::from_utf8(rule).unwrap().contains(r#"KERNEL=="ttyAMA0", SYMLINK+="ttymxc0""#)
+        );
+        let drop_in = Path::new(UNITS).join(format!("{CONSOLE_GETTY}.d/nac-emu.conf"));
+        let Some(Node::File(drop_in)) = node(&layout, drop_in) else { panic!() };
+        let drop_in = String::from_utf8(drop_in).unwrap();
+        assert!(
+            drop_in
+                .contains("ExecStart=\nExecStart=-/sbin/getty -L -n -l /usr/lib/nac-emu/autologin")
+        );
+        let autologin = layout.iter().find(|(p, ..)| *p == Path::new("usr/lib/nac-emu/autologin"));
+        assert_eq!(autologin.unwrap().2.mode, 0o755);
+    }
+
+    #[test]
+    fn a_firmware_without_the_serial_getty_is_reported() {
+        let result = overlay_of(&FIRMWARE[..2]);
+        assert!(matches!(result, Err(EmulationError::Unexpected { path: SERIAL_GETTY, .. })));
+    }
+
+    #[test]
+    fn efs_and_retired_units_are_masked() {
+        let layout = overlay();
+        for unit in MASKED_UNITS.into_iter().chain(RETIRED_UNITS) {
             let link = node(&layout, format!("{UNITS}/{unit}"));
             assert_eq!(link, Some(Node::Symlink(PathBuf::from("/dev/null"))));
         }
