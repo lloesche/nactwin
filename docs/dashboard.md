@@ -16,7 +16,7 @@ A separate ECU that composes its own picture:
 
 | Area | Content | Source in the emulator |
 |---|---|---|
-| left (driver side) | speed (digital and analog), gear (P/R/N/D), warning and assistance icons | drawn by the dashboard from the simulated vehicle state |
+| left (driver side) | speed (digital; the analog dial belongs to the cluster's other view, not drawn), gear (P/R/N/D), warning and assistance icons | drawn by the dashboard from the simulated vehicle state |
 | top bar | outside temperature, audio source/station, phone, time | drawn by the dashboard from data the NAC sends (`CRadioClusterDisplayAdaptor`, guidance sync) **(verify the transport)** |
 | right | navigation map | the NAC's second LVDS output (800×480), rendered by `CClusterDisplayController` / GenKit `CMapViewer2AdapterCluster` |
 

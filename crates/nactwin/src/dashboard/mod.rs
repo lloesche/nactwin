@@ -2,14 +2,21 @@
 //! keys, and the steering wheel (see `docs/dashboard.md`).
 //!
 //! Everything is laid out on a fixed design canvas ([`Canvas`]) that is scaled to the window, so
-//! the cockpit keeps its proportions at any size.
+//! the cockpit keeps its proportions at any size. The proportions of the centre stack (cluster,
+//! vents, console) follow photos of the car taken square-on; the steering wheel sits to the left
+//! of it, as seen from the driver's seat.
 
 mod cluster;
+mod console;
 mod controls;
+mod dash;
 mod icons;
-mod panel;
+mod knob;
+mod paint;
+mod start_stop;
 mod theme;
 mod touchscreen;
+mod vents;
 mod wheel;
 
 use eframe::egui::{Pos2, Rect, TextureId, Ui, Vec2, vec2};
@@ -47,6 +54,44 @@ impl Canvas {
 
     pub fn bounds(&self) -> Rect {
         self.rect(0.0, 0.0, Self::SIZE.x, Self::SIZE.y)
+    }
+}
+
+// The layout's anchors and the seams where neighbouring parts meet; each part lays itself out
+// from these.
+
+/// The car's centre line on the canvas: the cluster, the vents, the touchscreen and the console
+/// are centred on it.
+const AXIS: f32 = 1045.0;
+/// The vent band's top (the cluster's hood ends just above) and bottom (the upper dash below).
+const VENTS_TOP: f32 = 343.0;
+const VENTS_BOTTOM: f32 = 505.0;
+/// The console face's top edge (the chrome strip across the dash) and its lower trim, where
+/// the lower dash begins.
+const CONSOLE_TOP: f32 = 512.0;
+const CONSOLE_BOTTOM: f32 = 840.0;
+/// The console's slanted passenger-side edge: where it would meet the top edge, and its run per
+/// unit of height (it leans towards the driver going down).
+const PASSENGER_CORNER_X: f32 = AXIS + 530.0;
+const PASSENGER_RUN: f32 = -0.4167;
+
+/// The console's passenger-side edge at height `y`.
+fn passenger_edge_x(y: f32) -> f32 {
+    PASSENGER_CORNER_X + PASSENGER_RUN * (y - CONSOLE_TOP)
+}
+
+/// A box in design units, given by its centre and size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CentredBox {
+    cx: f32,
+    cy: f32,
+    w: f32,
+    h: f32,
+}
+
+impl CentredBox {
+    const fn new(cx: f32, cy: f32, w: f32, h: f32) -> Self {
+        CentredBox { cx, cy, w, h }
     }
 }
 
@@ -129,11 +174,13 @@ impl Dashboard {
         let time = ui.input(|i| i.time);
         let frame = Frame { ui, painter: &painter, canvas, time, input };
 
-        theme::vertical_gradient(&painter, rect, theme::DASH_TOP, theme::DASH_BOTTOM);
-        panel::draw_dash(&frame);
+        // Back to front: the wheel covers the console's far end, as it does from the driver's seat.
+        dash::draw(&frame, rect);
         cluster::draw(&frame, &self.vehicle, displays.cluster_map.as_ref());
-        panel::draw_vents(&frame, &mut self.controls, &self.vehicle);
-        panel::draw_console(&frame, &mut self.controls, &self.vehicle);
+        vents::draw(&frame, &mut self.controls, &self.vehicle);
+        console::draw(&frame, &mut self.controls);
+        start_stop::draw(&frame, &mut self.controls);
+        knob::draw(&frame, &mut self.controls);
         touchscreen::draw(&frame, &mut self.touch, displays.touchscreen.as_ref());
         wheel::draw(&frame, &mut self.controls);
 
@@ -170,6 +217,15 @@ impl Frame<'_> {
     /// A rect centred on a design point.
     fn centered(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
         Rect::from_center_size(self.pos(x, y), vec2(w, h) * self.canvas.scale)
+    }
+
+    fn boxed(&self, b: CentredBox) -> Rect {
+        self.centered(b.cx, b.cy, b.w, b.h)
+    }
+
+    /// Design points to screen points.
+    fn points(&self, points: &[(f32, f32)]) -> Vec<Pos2> {
+        points.iter().map(|&(x, y)| self.pos(x, y)).collect()
     }
 
     /// On for half of each blink period.

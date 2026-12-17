@@ -1,77 +1,154 @@
-//! The panoramic instrument cluster: a separate ECU, so the dashboard draws its instruments and
-//! status bar itself and places the head unit's second output in the map area.
+//! The 12" panoramic cluster in its hood. A separate ECU, so the dashboard draws its instruments
+//! and status bar itself and places the head unit's second output in the map area. The layout is
+//! the cluster's navigation view: status bar across the top, gear and digital speed on the
+//! driver's side, the map on the right.
 
-use eframe::egui::{Align2, Color32, Rect, Shape, Stroke, pos2, vec2};
+use eframe::egui::{Align2, Color32, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
 
 use super::icons::{self, Icon};
-use super::{Frame, Gear, Vehicle, Video, theme};
+use super::{AXIS, CentredBox, Frame, Gear, VENTS_TOP, Vehicle, Video, paint, theme};
 
-/// The cluster's display, in design units.
-const DISPLAY: (f32, f32, f32, f32) = (606.0, 64.0, 908.0, 268.0);
+/// The hood: half its width at the top, its top edge, the half width where it meets the vents.
+const HOOD_HALF_WIDTH: f32 = 493.0;
+const HOOD_TOP: f32 = 6.0;
+const HOOD_BOTTOM: f32 = VENTS_TOP - 2.0;
+const HOOD_FOOT_HALF_WIDTH: f32 = 452.0;
+const HOOD_CORNER: f32 = 70.0;
+/// How far the hood's dark inside (the cowl) is set in from its outer edge.
+const COWL_INSET: f32 = 26.0;
+
+/// The display's lit area: half width, top, height.
+const LCD_HALF_WIDTH: f32 = 405.0;
+const LCD_TOP: f32 = 86.0;
+const LCD_HEIGHT: f32 = 232.0;
+/// The display's dark glass wings beyond the lit area: how far they reach out, and where.
+const WING_REACH: f32 = 40.0;
+const WING_KNEE: f32 = 186.0;
+
 const BAR_HEIGHT: f32 = 30.0;
-const MAX_SPEED: f32 = 220.0;
+/// The head unit's second output, as drawn into the map area.
+const MAP_ASPECT: f32 = 800.0 / 480.0;
+
+/// The driver's-side instruments, in design units.
+const SPEED_BOX: CentredBox = CentredBox::new(AXIS - 162.0, 238.0, 68.0, 60.0);
+const GEAR: (f32, f32) = (AXIS - 142.0, 177.0);
+/// The engine-speed bar: from, to, height.
+const REV_BAR: (f32, f32, f32) = (AXIS - 391.0, AXIS - 331.0, 232.0);
+const TELLTALE_SIZE: f32 = 22.0;
+const LOW_BEAM: (f32, f32) = (AXIS - 95.0, 179.0);
+const PARKING_BRAKE: (f32, f32) = (AXIS - 207.0, 300.0);
+const SEATBELT: (f32, f32) = (AXIS - 357.0, 300.0);
 
 pub(super) fn draw(f: &Frame, vehicle: &Vehicle, map: Option<&Video>) {
-    let p = f.painter;
-    let (x, y, w, h) = DISPLAY;
-    let display = f.rect(x, y, w, h);
-    p.rect_filled(display.expand(f.len(6.0)), f.len(18.0), Color32::from_rgb(2, 2, 3));
-    p.rect_filled(display, f.len(14.0), theme::GLASS);
-
+    draw_hood(f);
+    draw_housing(f);
+    let lcd = lcd(f);
     if vehicle.ignition {
-        let map_width = (h - BAR_HEIGHT) * 800.0 / 480.0;
-        let map_rect = f.rect(x + w - map_width, y + BAR_HEIGHT, map_width, h - BAR_HEIGHT);
+        paint::vertical_gradient(f.painter, lcd, theme::CLUSTER_BACKGROUND, theme::GLASS);
+        let map_width = (LCD_HEIGHT - BAR_HEIGHT) * MAP_ASPECT;
+        let map_rect = Rect::from_min_max(
+            pos2(lcd.right() - f.len(map_width), lcd.top() + f.len(BAR_HEIGHT)),
+            lcd.right_bottom(),
+        );
         draw_map(f, map_rect, map);
-        draw_status_bar(f, f.rect(x, y, w, BAR_HEIGHT), vehicle);
+        draw_status_bar(f, lcd, vehicle);
         draw_instruments(f, vehicle);
     }
-
-    // A faint reflection across the glass.
-    let glare = [
-        f.pos(x + 40.0, y),
-        f.pos(x + 360.0, y),
-        f.pos(x + 200.0, y + h),
-        f.pos(x - 20.0 + 40.0, y + h),
-    ];
-    p.add(Shape::convex_polygon(glare.to_vec(), Color32::from_white_alpha(5), Stroke::NONE));
+    draw_glare(f, lcd);
 }
 
-fn draw_status_bar(f: &Frame, bar: Rect, vehicle: &Vehicle) {
+fn lcd(f: &Frame) -> Rect {
+    f.rect(AXIS - LCD_HALF_WIDTH, LCD_TOP, 2.0 * LCD_HALF_WIDTH, LCD_HEIGHT)
+}
+
+/// The binnacle: a broad visor whose sides taper down to the vents, dark inside.
+fn draw_hood(f: &Frame) {
     let p = f.painter;
-    let rounded =
-        eframe::egui::CornerRadius { nw: f.len(14.0) as u8, ne: f.len(14.0) as u8, sw: 0, se: 0 };
-    p.rect_filled(bar, rounded, theme::NAC_BAR_BOTTOM);
-    theme::vertical_gradient(
-        p,
-        Rect::from_min_max(
-            bar.min + vec2(f.len(14.0), 0.0),
-            bar.max - vec2(f.len(14.0), bar.height() * 0.5),
-        ),
-        theme::NAC_BAR_TOP.gamma_multiply(0.6),
-        theme::NAC_BAR_BOTTOM,
-    );
+    let outer = hood_outline(f, 0.0);
+    paint::gradient_polygon(p, &outer, theme::DASH_UPPER_LIT, theme::DASH_UPPER);
+    // Light catching the hood's rounded top edge (the outline without its feet).
+    let brow = outer[1..outer.len() - 1].to_vec();
+    p.add(Shape::line(brow, Stroke::new(f.len(1.5), paint::lighten(theme::DASH_UPPER_LIT, 0.12))));
+    paint::gradient_polygon(p, &hood_outline(f, COWL_INSET), theme::COWL_CEILING, theme::COWL);
+}
+
+/// The hood's outline, or the cowl's set `inset` inside it: from the left foot up and round the
+/// top corners to the right foot (open at the bottom, where it meets the vents).
+fn hood_outline(f: &Frame, inset: f32) -> Vec<Pos2> {
+    let (top, half, foot) =
+        (HOOD_TOP + inset, HOOD_HALF_WIDTH - inset, HOOD_FOOT_HALF_WIDTH - inset);
+    let r = f.len(HOOD_CORNER - inset * 0.6);
+    let [left_foot, left_top, right_top, right_foot] = [
+        (AXIS - foot, HOOD_BOTTOM),
+        (AXIS - half, top),
+        (AXIS + half, top),
+        (AXIS + foot, HOOD_BOTTOM),
+    ]
+    .map(|(x, y)| f.pos(x, y));
+    let mut points = vec![left_foot];
+    points.extend(paint::fillet(left_foot, left_top, right_top, r, paint::FILLET_STEPS));
+    points.extend(paint::fillet(left_top, right_top, right_foot, r, paint::FILLET_STEPS));
+    points.push(right_foot);
+    points
+}
+
+/// The display's glass: the lit area with a dark wing at each end.
+fn draw_housing(f: &Frame) {
+    let p = f.painter;
+    let bottom = LCD_TOP + LCD_HEIGHT;
+    let (left, right) = (AXIS - LCD_HALF_WIDTH, AXIS + LCD_HALF_WIDTH);
+    let glass = f.points(&[
+        (left, LCD_TOP - 4.0),
+        (right, LCD_TOP - 4.0),
+        (right + WING_REACH, WING_KNEE),
+        (right + WING_REACH - 4.0, bottom + 4.0),
+        (left - WING_REACH + 4.0, bottom + 4.0),
+        (left - WING_REACH, WING_KNEE),
+    ]);
+    p.add(Shape::convex_polygon(glass.clone(), theme::GLASS, Stroke::new(f.len(1.0), theme::SEAM)));
+    // The wings' outer edges catch a little light.
+    let edge = Stroke::new(f.len(1.5), theme::CLUSTER_WING_EDGE);
+    p.line_segment([glass[1], glass[2]], edge);
+    p.line_segment([glass[5], glass[0]], edge);
+    p.rect_filled(lcd(f), 0.0, Color32::BLACK);
+}
+
+fn draw_glare(f: &Frame, lcd: Rect) {
+    let glare = vec![
+        lcd.left_top() + vec2(f.len(60.0), 0.0),
+        lcd.left_top() + vec2(f.len(300.0), 0.0),
+        lcd.left_bottom() + vec2(f.len(170.0), 0.0),
+        lcd.left_bottom() + vec2(f.len(10.0), 0.0),
+    ];
+    f.painter.add(Shape::convex_polygon(glare, theme::GLARE, Stroke::NONE));
+}
+
+fn draw_status_bar(f: &Frame, lcd: Rect, vehicle: &Vehicle) {
+    let p = f.painter;
+    let bar = Rect::from_min_size(lcd.min, vec2(lcd.width(), f.len(BAR_HEIGHT)));
+    paint::vertical_gradient(p, bar, theme::CLUSTER_BAR_LIT, theme::CLUSTER_BAR);
     let size = f.len(17.0);
     let mid = bar.center().y;
-    theme::digits(
+    paint::digits(
         p,
-        pos2(bar.left() + f.len(18.0), mid),
+        pos2(bar.left() + f.len(14.0), mid),
         Align2::LEFT_CENTER,
-        &format!("{:.0} °C", vehicle.outside_temp_c),
+        &format!("{:.0}°C", vehicle.outside_temp_c),
         size,
-        Color32::WHITE,
+        theme::CLUSTER_TEXT,
     );
     let now = chrono::Local::now().format("%H:%M").to_string();
-    theme::digits(
+    paint::digits(
         p,
-        pos2(bar.right() - f.len(18.0), mid),
+        pos2(bar.right() - f.len(14.0), mid),
         Align2::RIGHT_CENTER,
         &now,
         size,
-        Color32::WHITE,
+        theme::CLUSTER_TEXT,
     );
 
     if vehicle.hazard && f.blink() {
-        for (cx, dir) in [(bar.left() + f.len(110.0), -1.0), (bar.right() - f.len(110.0), 1.0)] {
+        for (cx, dir) in [(bar.left() + f.len(120.0), -1.0), (bar.right() - f.len(120.0), 1.0)] {
             let tip = pos2(cx + dir * f.len(10.0), mid);
             let points = vec![
                 tip,
@@ -85,137 +162,90 @@ fn draw_status_bar(f: &Frame, bar: Rect, vehicle: &Vehicle) {
 
 fn draw_instruments(f: &Frame, vehicle: &Vehicle) {
     let p = f.painter;
+    draw_speed(f, vehicle.speed_kmh);
 
-    // Tell-tales, top to bottom.
-    let mut telltales = vec![(Icon::LowBeam, theme::INDICATOR_GREEN)];
-    if vehicle.gear == Gear::Park {
-        telltales.push((Icon::ParkingBrake, theme::WARNING_RED));
-    }
-    if vehicle.speed_kmh < 1.0 {
-        telltales.push((Icon::Seatbelt, theme::WARNING_RED));
-    }
-    for (k, (icon, color)) in telltales.into_iter().enumerate() {
-        icons::draw(p, icon, f.pos(646.0, 132.0 + k as f32 * 52.0), f.len(30.0), color);
-    }
-
-    // Speed: an arc gauge around the digital reading.
-    let center = f.pos(830.0, 214.0);
-    let radius = f.len(96.0);
-    let (start, sweep) = (135.0, 270.0);
-    theme::arc(
+    let gear = match vehicle.gear {
+        Gear::Park => "P",
+        Gear::Reverse => "R",
+        Gear::Neutral => "N",
+        Gear::Drive => "D",
+    };
+    paint::bold_text(
         p,
-        center,
-        radius,
-        start,
-        start + sweep,
-        Stroke::new(f.len(5.0), Color32::from_rgb(34, 40, 50)),
+        f.pos(GEAR.0, GEAR.1),
+        Align2::CENTER_CENTER,
+        gear,
+        f.len(30.0),
+        theme::CLUSTER_TEXT,
     );
-    let fraction = (vehicle.speed_kmh / MAX_SPEED).clamp(0.0, 1.0);
-    if fraction > 0.0 {
-        theme::arc(
-            p,
-            center,
-            radius,
-            start,
-            start + sweep * fraction,
-            Stroke::new(f.len(5.0), theme::ACCENT),
-        );
-    }
-    for k in 0..=11 {
-        let speed = k as f32 * 20.0;
-        let deg = start + sweep * speed / MAX_SPEED;
-        let major = k % 2 == 0;
-        let inner = radius - f.len(if major { 14.0 } else { 9.0 });
-        p.line_segment(
-            [
-                theme::point_on(center, inner, deg),
-                theme::point_on(center, radius - f.len(4.0), deg),
-            ],
-            Stroke::new(f.len(if major { 2.0 } else { 1.2 }), theme::TEXT_MUTED),
-        );
-        if major {
-            let label = theme::point_on(center, radius - f.len(28.0), deg);
-            theme::digits(
-                p,
-                label,
-                Align2::CENTER_CENTER,
-                &format!("{speed:.0}"),
-                f.len(11.0),
-                theme::TEXT_MUTED,
-            );
+
+    draw_rev_bar(f);
+
+    // Tell-tales, each in its own place.
+    let telltales = [
+        (Icon::LowBeam, LOW_BEAM, theme::INDICATOR_GREEN, true),
+        (Icon::ParkingBrake, PARKING_BRAKE, theme::WARNING_RED, vehicle.gear == Gear::Park),
+        (Icon::Seatbelt, SEATBELT, theme::WARNING_RED, vehicle.speed_kmh < 1.0),
+    ];
+    for (icon, (x, y), color, lit) in telltales {
+        if lit {
+            icons::draw(p, icon, f.pos(x, y), f.len(TELLTALE_SIZE), color);
         }
     }
-    let needle = theme::point_on(center, radius + f.len(3.0), start + sweep * fraction);
-    p.circle_filled(needle, f.len(5.0), Color32::WHITE);
+}
 
-    let square = Rect::from_center_size(center, vec2(f.len(70.0), f.len(70.0)));
+/// The digital speed in its rounded frame, the unit below.
+fn draw_speed(f: &Frame, speed_kmh: f32) {
+    let p = f.painter;
+    let frame = f.boxed(SPEED_BOX);
     p.rect_stroke(
-        square,
-        f.len(14.0),
-        Stroke::new(f.len(4.0), Color32::WHITE),
-        eframe::egui::StrokeKind::Middle,
+        frame,
+        f.len(13.0),
+        Stroke::new(f.len(4.5), theme::CLUSTER_TEXT),
+        StrokeKind::Middle,
     );
-    theme::digits(
+    paint::digits(
         p,
-        center,
+        frame.center(),
         Align2::CENTER_CENTER,
-        &format!("{:.0}", vehicle.speed_kmh),
-        f.len(40.0),
-        Color32::WHITE,
+        &format!("{speed_kmh:.0}"),
+        f.len(34.0),
+        theme::CLUSTER_TEXT,
     );
-    theme::text(
+    paint::text(
         p,
-        center + vec2(0.0, f.len(52.0)),
+        frame.center_bottom() + vec2(0.0, f.len(16.0)),
         Align2::CENTER_CENTER,
         "km/h",
-        f.len(12.0),
+        f.len(11.0),
         theme::TEXT_MUTED,
     );
+}
 
-    // Gear selector.
-    let gears = [(Gear::Park, "P"), (Gear::Reverse, "R"), (Gear::Neutral, "N"), (Gear::Drive, "D")];
-    let active = gears.iter().find(|(g, _)| *g == vehicle.gear).map_or("P", |(_, l)| l);
-    theme::text(
-        p,
-        f.pos(1010.0, 180.0),
-        Align2::CENTER_CENTER,
-        active,
-        f.len(46.0),
-        Color32::WHITE,
-    );
-    for (k, (gear, label)) in gears.iter().enumerate() {
-        let color = if *gear == vehicle.gear {
-            theme::ACCENT
-        } else {
-            theme::TEXT_MUTED.gamma_multiply(0.6)
-        };
-        theme::text(
-            p,
-            f.pos(980.0 + k as f32 * 20.0, 228.0),
-            Align2::CENTER_CENTER,
-            label,
-            f.len(14.0),
-            color,
-        );
-    }
+/// The small engine-speed bar beside the speed: a track, its red zone, and the idle marker.
+fn draw_rev_bar(f: &Frame) {
+    let p = f.painter;
+    let (from, to, y) = REV_BAR;
+    let track = Stroke::new(f.len(3.0), theme::REV_TRACK);
+    p.line_segment([f.pos(from, y), f.pos(to, y)], track);
+    let red_from = from + (to - from) * 0.7;
+    p.line_segment([f.pos(red_from, y), f.pos(to, y)], Stroke::new(f.len(3.0), theme::WARNING_RED));
+    let idle = f.pos(from + (to - from) * 0.15, y);
+    p.circle_filled(idle, f.len(5.0), theme::CLUSTER_TEXT);
+    p.circle_filled(idle, f.len(2.5), theme::WARNING_RED);
 }
 
 fn draw_map(f: &Frame, rect: Rect, map: Option<&Video>) {
     let p = f.painter;
     match map {
         Some(video) => {
-            let tint = if video.live { Color32::WHITE } else { Color32::from_gray(110) };
+            let tint = if video.live { Color32::WHITE } else { theme::STALE_TINT };
             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
             p.image(video.texture, rect, uv, tint);
         }
         None => {
-            theme::vertical_gradient(
-                p,
-                rect,
-                Color32::from_rgb(14, 20, 30),
-                Color32::from_rgb(6, 9, 14),
-            );
-            let grid = Stroke::new(f.len(1.0), Color32::from_rgb(22, 32, 46));
+            paint::vertical_gradient(p, rect, theme::NO_MAP.0, theme::NO_MAP.1);
+            let grid = Stroke::new(f.len(1.0), theme::NO_MAP_GRID);
             for k in 1..8 {
                 let x = rect.left() + rect.width() * k as f32 / 8.0;
                 p.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], grid);
@@ -224,7 +254,7 @@ fn draw_map(f: &Frame, rect: Rect, map: Option<&Video>) {
                 let y = rect.top() + rect.height() * k as f32 / 5.0;
                 p.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], grid);
             }
-            theme::text(
+            paint::text(
                 p,
                 rect.center(),
                 Align2::CENTER_CENTER,

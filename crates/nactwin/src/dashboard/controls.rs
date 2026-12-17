@@ -19,6 +19,27 @@ pub struct KeyLook {
     pub hovered: bool,
 }
 
+impl KeyLook {
+    /// One of three values by how the key looks: held, hovered, at rest.
+    pub fn pick<T>(self, held: T, hovered: T, rest: T) -> T {
+        if self.held {
+            held
+        } else if self.hovered {
+            hovered
+        } else {
+            rest
+        }
+    }
+}
+
+/// How a rotary looks this frame.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RotaryLook {
+    /// The total position in steps (e.g. for the ridges of a scroll wheel).
+    pub position: i32,
+    pub hovered: bool,
+}
+
 /// What the controls remember between frames.
 #[derive(Debug, Default)]
 pub struct ControlState {
@@ -54,7 +75,7 @@ impl ControlState {
 
     /// A rotary covering `rect`: the mouse wheel over it or a vertical drag turns it (up =
     /// positive). `drag_scale` is the size of one design unit in screen points, so dragging feels
-    /// the same at every window size. Returns the total position in steps.
+    /// the same at every window size.
     pub fn rotary(
         &mut self,
         ui: &Ui,
@@ -62,11 +83,12 @@ impl ControlState {
         rotary: Rotary,
         drag_scale: f32,
         input: &InputSender,
-    ) -> i32 {
+    ) -> RotaryLook {
         let response = ui.interact(rect, Id::unique(("rotary", rotary)), Sense::drag());
         let mut delta = 0.0;
         // Not `response.contains_pointer()`: a key on top (the knob's cap) must not block the wheel.
-        if ui.rect_contains_pointer(rect) {
+        let hovered = ui.rect_contains_pointer(rect);
+        if hovered {
             ui.ctx().set_cursor_icon(eframe::egui::CursorIcon::ResizeVertical);
             ui.input(|i| {
                 for event in &i.events {
@@ -86,7 +108,7 @@ impl ControlState {
         if steps != 0 {
             input.send(InputEvent::Rotate { rotary, steps });
         }
-        self.position.get(&rotary).copied().unwrap_or(0)
+        RotaryLook { position: self.position.get(&rotary).copied().unwrap_or(0), hovered }
     }
 
     /// Adds a (fractional) turn and returns the whole steps it completes.
@@ -103,6 +125,14 @@ impl ControlState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_look_picks_by_state() {
+        let pick = |held, hovered| KeyLook { held, hovered }.pick("held", "hovered", "rest");
+        assert_eq!(pick(true, true), "held");
+        assert_eq!(pick(false, true), "hovered");
+        assert_eq!(pick(false, false), "rest");
+    }
 
     #[test]
     fn rotary_turns_keep_fractions() {
