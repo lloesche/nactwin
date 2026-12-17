@@ -11,11 +11,7 @@ use super::keys::{self, Action, Modes};
 use super::link::SerialLink;
 use super::palette::{self, Style};
 use super::terminal::{GridSize, Point, Selection, Terminal};
-use crate::net::Status;
 
-/// The status line's height and font size, relative to the terminal's font size.
-const STATUS_HEIGHT: f32 = 1.6;
-const STATUS_FONT: f32 = 0.85;
 const SELECTION: Color32 = Color32::from_rgba_premultiplied(40, 80, 140, 110);
 const CURSOR: Color32 = Color32::from_rgb(220, 220, 220);
 /// The frame round the terminal while it has the keyboard.
@@ -37,8 +33,7 @@ impl ConsoleView {
     pub fn show(&mut self, ui: &mut Ui, area: Rect, link: &SerialLink, font_size: f32) {
         // Whole half points, so the font's glyphs are rendered for a few sizes only.
         let font = FontId::monospace((font_size * 2.0).round().max(8.0) / 2.0);
-        let status_height = font.size * STATUS_HEIGHT;
-        let (screen_rect, status_rect) = area.split_top_bottom_at_y(area.max.y - status_height);
+        let screen_rect = area;
         let cell = cell_size(ui.ctx(), &font);
         let size = GridSize::new(
             (screen_rect.height() / cell.y).floor() as u16,
@@ -82,16 +77,7 @@ impl ConsoleView {
         let painter = ui.painter_at(area);
         painter.rect_filled(area, 0.0, palette::BACKGROUND);
         draw_screen(&painter, &grid, &terminal, self.selection.as_ref(), has_focus);
-        let status = status_text(link, &terminal);
         drop(terminal);
-        painter.rect_filled(status_rect, 0.0, Color32::from_rgb(22, 23, 27));
-        painter.text(
-            status_rect.left_center() + vec2(font.size * 0.6, 0.0),
-            Align2::LEFT_CENTER,
-            status,
-            FontId::proportional(font.size * STATUS_FONT),
-            Color32::from_gray(150),
-        );
         if has_focus {
             let frame = Stroke::new((font.size / 8.0).max(1.0), FOCUS_FRAME);
             painter.rect_stroke(area, 0.0, frame, StrokeKind::Inside);
@@ -259,26 +245,6 @@ fn draw_screen(
     } else {
         painter.rect_stroke(rect.shrink(0.5), 0.0, Stroke::new(1.0, CURSOR), StrokeKind::Inside);
     }
-}
-
-fn status_text(link: &SerialLink, terminal: &Terminal) -> String {
-    let size = terminal.size();
-    let connection = match link.status() {
-        Status::Connected => format!("connected to {}", link.addr()),
-        Status::Connecting { attempt, .. } => {
-            format!("connecting to {} (attempt {attempt})", link.addr())
-        }
-        Status::Closed => "disconnected: the machine is off".to_owned(),
-    };
-    let mut text = format!(
-        "{connection}  ·  {}×{} (the guest isn't told: stty rows {} cols {})  ·  \
-         Ctrl+Shift+C copies, Ctrl+V pastes",
-        size.cols, size.rows, size.rows, size.cols
-    );
-    if terminal.scrollback() > 0 {
-        text.push_str(&format!("  ·  {} lines back", terminal.scrollback()));
-    }
-    text
 }
 
 #[cfg(test)]

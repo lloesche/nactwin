@@ -40,8 +40,8 @@ const CLUSTER: &str = "cl-";
 /// Mouse-wheel points per rotary step (wheels reporting in points, e.g. touchpads).
 const POINTS_PER_STEP: f32 = 40.0;
 /// The serial console's font size: in scene units in the laptop, in points when enlarged.
-const CONSOLE_FONT: f32 = 18.5;
-const CONSOLE_FONT_ENLARGED: f32 = 14.0;
+const CONSOLE_FONT: f32 = 15.0;
+const CONSOLE_FONT_ENLARGED: f32 = 12.0;
 /// The glow over a capacitive key while touched, and while the pointer is over it.
 const TOUCH_GLOW: Color32 = Color32::from_rgba_premultiplied(30, 30, 30, 30);
 const HOVER_GLOW: Color32 = Color32::from_rgba_premultiplied(10, 10, 10, 10);
