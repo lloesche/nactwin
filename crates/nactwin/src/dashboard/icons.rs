@@ -32,6 +32,8 @@ pub enum Icon {
 
 /// The stroke width of the console's printed symbols, as a fraction of the half size.
 const THIN: f32 = 0.085;
+/// The heavier stroke of the steering wheel's printed symbols.
+const BOLD: f32 = 0.12;
 
 /// Draws `icon` centred on `center`, `size` points across, with lines of the given colour.
 pub fn draw(painter: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {
@@ -160,21 +162,36 @@ fn power(pen: &Pen) {
     pen.line(&[(0.0, -0.78), (0.0, -0.08)], 0.12);
 }
 
-/// A microphone.
+/// A head in profile, facing left, speaking.
 fn voice(pen: &Pen) {
-    pen.rounded_rect(-0.22, -0.8, 0.22, 0.15, 0.22, THIN);
-    pen.arc((0.0, -0.1), 0.45, 0.0, 180.0, THIN);
-    pen.line(&[(0.0, 0.35), (0.0, 0.7)], THIN);
-    pen.line(&[(-0.3, 0.7), (0.3, 0.7)], THIN);
+    let head = [
+        (0.45, 0.75),
+        (0.5, 0.35),
+        (0.62, 0.05),
+        (0.62, -0.25),
+        (0.45, -0.55),
+        (0.15, -0.7),
+        (-0.15, -0.65),
+        (-0.35, -0.45),
+        (-0.4, -0.2),
+        (-0.5, 0.02),
+        (-0.38, 0.1),
+        (-0.38, 0.3),
+        (-0.2, 0.36),
+        (-0.15, 0.62),
+    ];
+    pen.line(&head, BOLD);
+    for radius in [0.2, 0.36] {
+        pen.arc((-0.48, 0.32), radius, 120.0, 240.0, BOLD);
+    }
 }
 
-/// A car between lane markings.
+/// A car ahead on a striped road: the driving aids.
 fn driver_assist(pen: &Pen) {
-    pen.closed(&[(-0.4, 0.4), (0.4, 0.4), (0.3, -0.1), (-0.3, -0.1)], THIN);
-    pen.line(&[(-0.45, 0.4), (-0.45, 0.6)], THIN);
-    pen.line(&[(0.45, 0.4), (0.45, 0.6)], THIN);
-    pen.line(&[(-0.95, 0.75), (-0.6, -0.75)], THIN);
-    pen.line(&[(0.95, 0.75), (0.6, -0.75)], THIN);
+    pen.rounded_rect(-0.3, -0.8, 0.3, -0.38, 0.16, BOLD);
+    pen.closed(&[(-0.42, -0.25), (0.42, -0.25), (0.8, 0.7), (-0.8, 0.7)], BOLD);
+    pen.line(&[(-0.53, 0.05), (0.53, 0.05)], BOLD);
+    pen.line(&[(-0.66, 0.38), (0.66, 0.38)], BOLD);
 }
 
 /// A half-filled sun: the display's brightness.

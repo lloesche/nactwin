@@ -130,15 +130,12 @@ pub const STITCH: Color32 = Color32::from_rgb(70, 70, 74);
 /// The side spokes behind the pods.
 pub const SPOKE: Color32 = Color32::from_rgb(40, 40, 43);
 pub const SPOKE_SHADE: Color32 = Color32::from_rgb(18, 18, 20);
-/// The rim's lower insert (smoother, a touch lighter) and the grey 12-o'clock marker, the joints
-/// between the rim's sections.
-pub const RIM_INSERT: Color32 = Color32::from_rgb(34, 34, 37);
-pub const RIM_MARKER: Color32 = Color32::from_rgb(92, 92, 96);
+/// The joints between the rim's sections.
 pub const RIM_JOINT: Color32 = Color32::from_gray(6);
 
-/// The airbag cover, its edge and its lettering.
+/// The airbag cover and its lettering; the dark gaps round it and round the keys.
 pub const HUB: (Color32, Color32) = (Color32::from_rgb(58, 58, 62), Color32::from_rgb(38, 38, 42));
-pub const HUB_EDGE: Color32 = Color32::from_rgb(72, 72, 77);
+pub const WHEEL_GAP: Color32 = Color32::from_gray(7);
 pub const HUB_LETTERING: Color32 = Color32::from_rgb(88, 88, 94);
 /// The control pods' raised surrounds and their edge.
 pub const BEZEL: (Color32, Color32) =
@@ -153,19 +150,19 @@ pub const WHEEL_KEY: ByLook<(Color32, Color32)> = ByLook {
 pub const WHEEL_SEAM: Color32 = Color32::from_rgb(112, 113, 118);
 /// The thumb rollers: their recess, the cylinder's dark top and bottom, its lit middle (hovered
 /// or not), the ridges.
-pub const ROLLER_RECESS: Color32 = Color32::from_gray(4);
-pub const ROLLER_TOP: Color32 = Color32::from_gray(16);
-pub const ROLLER_BOTTOM: Color32 = Color32::from_gray(12);
-pub const ROLLER_LIT: Color32 = Color32::from_rgb(70, 72, 78);
-pub const ROLLER_LIT_HOVERED: Color32 = Color32::from_rgb(92, 94, 100);
-pub const ROLLER_RIDGE: Color32 = Color32::from_gray(10);
+pub const ROLLER_RECESS: Color32 = Color32::from_gray(12);
+pub const ROLLER_TOP: Color32 = Color32::from_gray(30);
+pub const ROLLER_BOTTOM: Color32 = Color32::from_gray(20);
+pub const ROLLER_LIT: Color32 = Color32::from_rgb(84, 86, 92);
+pub const ROLLER_LIT_HOVERED: Color32 = Color32::from_rgb(108, 110, 116);
+pub const ROLLER_RIDGE: Color32 = Color32::from_gray(22);
 
 // Metal.
 pub const CHROME_LIGHT: Color32 = Color32::from_rgb(236, 238, 242);
 pub const CHROME_MID: Color32 = Color32::from_rgb(168, 172, 178);
 pub const CHROME_DARK: Color32 = Color32::from_rgb(88, 91, 97);
 /// Satin aluminium: the console's passenger-side and lower trim (`SATIN`, `SATIN_DARK`) and the
-/// wheel's side spokes (`SATIN_LIGHT` on their inside, `SATIN_DARK` on their outside).
+/// wheel's trim (`SATIN_LIGHT` to `SATIN` on its face, `SATIN_DARK` on its inside).
 pub const SATIN: Color32 = Color32::from_rgb(178, 181, 185);
 pub const SATIN_LIGHT: Color32 = Color32::from_rgb(198, 200, 204);
 pub const SATIN_DARK: Color32 = Color32::from_rgb(104, 107, 112);

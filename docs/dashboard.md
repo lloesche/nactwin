@@ -64,6 +64,11 @@ Two control pods with buttons and four scroll wheels (positions from the referen
 | right, upper | voice control, volume `+`/`−` with wheel, LIST | NAC |
 | right, lower | SRC (source), wheel (skip/scroll), phone accept/hang up | NAC |
 
+The cockpit draws the wheel from outlines traced off a straight-on photo of it: rim, openings,
+spokes, satin trim, airbag cover, pod housings, every key and roller. The `+`/`−` on each upper
+pod are one rocker, pressed at either end; the keys of the lower pods run along the pod's
+slanted outer edge. The emblem is left neutral.
+
 The NAC-bound controls arrive like the panel keys: CAN → VUC → SPI → `/dev/vuc_key*` and the
 "Continental Keys" input device. Exact key codes, which wheel does what, and which pod
 controls the cluster menus still need confirming on the real unit (`evtest` on

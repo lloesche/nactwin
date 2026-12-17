@@ -23,28 +23,18 @@ pub fn vertical_gradient(painter: &Painter, rect: Rect, top: Color32, bottom: Co
     painter.add(Shape::mesh(mesh));
 }
 
-/// A polygon whose colour fades from `top` to `bottom`. It is filled as a fan around its
-/// centroid, so it may be any shape every point of whose outline the centroid can see (convex
-/// shapes, and the gently notched keys of the steering wheel).
+/// A polygon whose colour fades from `top` to `bottom`: any simple polygon (its outline does not
+/// cross itself), convex or not, in either winding.
 pub fn gradient_polygon(painter: &Painter, points: &[Pos2], top: Color32, bottom: Color32) {
-    if points.len() < 3 {
-        return;
-    }
     let (min_y, max_y) =
         points.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.y), hi.max(p.y)));
     let span = (max_y - min_y).max(1.0);
-    let shade = |p: Pos2| top.lerp_to_gamma(bottom, (p.y - min_y) / span);
-    let centroid = (points.iter().fold(Vec2::ZERO, |sum, p| sum + p.to_vec2())
-        / points.len() as f32)
-        .to_pos2();
     let mut mesh = Mesh::default();
-    mesh.colored_vertex(centroid, shade(centroid));
     for p in points {
-        mesh.colored_vertex(*p, shade(*p));
+        mesh.colored_vertex(*p, top.lerp_to_gamma(bottom, (p.y - min_y) / span));
     }
-    let n = points.len() as u32;
-    for i in 0..n {
-        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+    for [a, b, c] in triangulate(points) {
+        mesh.add_triangle(a, b, c);
     }
     painter.add(Shape::mesh(mesh));
 }
@@ -52,6 +42,93 @@ pub fn gradient_polygon(painter: &Painter, points: &[Pos2], top: Color32, bottom
 /// A polygon in one colour (any shape [`gradient_polygon`] can fill).
 pub fn fill_polygon(painter: &Painter, points: &[Pos2], color: Color32) {
     gradient_polygon(painter, points, color, color);
+}
+
+/// Twice the signed area of a polygon: positive if it winds clockwise on screen (y down).
+fn signed_area2(points: &[Pos2]) -> f32 {
+    let n = points.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (points[i], points[(i + 1) % n]);
+            a.x * b.y - b.x * a.y
+        })
+        .sum()
+}
+
+/// Triangles that fill a simple polygon, as indices into `points`, by ear clipping: each step
+/// cuts off a corner that turns the polygon's way and holds no other corner.
+fn triangulate(points: &[Pos2]) -> Vec<[u32; 3]> {
+    let n = points.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    let winding = signed_area2(points).signum();
+    // Positive when a → b → c turns the polygon's way.
+    let turn = |a: Pos2, b: Pos2, c: Pos2| {
+        let (u, v) = (b - a, c - a);
+        (u.x * v.y - u.y * v.x) * winding
+    };
+    let mut corners: Vec<usize> = (0..n).collect();
+    let mut triangles = Vec::with_capacity(n - 2);
+    let (mut i, mut misses) = (0, 0);
+    while corners.len() > 3 {
+        let m = corners.len();
+        i %= m;
+        let (ia, ib, ic) = (corners[(i + m - 1) % m], corners[i], corners[(i + 1) % m]);
+        let (a, b, c) = (points[ia], points[ib], points[ic]);
+        let holds_another = || {
+            corners.iter().any(|&k| {
+                let p = points[k];
+                ![ia, ib, ic].contains(&k)
+                    && turn(a, b, p) > 0.0
+                    && turn(b, c, p) > 0.0
+                    && turn(c, a, p) > 0.0
+            })
+        };
+        // A flat corner (the outline runs straight on, or doubles back on itself, or repeats a
+        // point: no turn beyond rounding) encloses nothing and goes without a triangle.
+        let flat = turn(a, b, c).abs() <= f32::EPSILON * (b - a).length() * (c - b).length();
+        if flat || (turn(a, b, c) > 0.0 && !holds_another()) {
+            if !flat {
+                triangles.push([ia, ib, ic].map(|k| k as u32));
+            }
+            corners.remove(i);
+            misses = 0;
+        } else if misses > m {
+            // A full round without an ear: the outline crosses itself. Drop the corner without a
+            // triangle rather than paint outside the shape.
+            corners.remove(i);
+            misses = 0;
+        } else {
+            i += 1;
+            misses += 1;
+        }
+    }
+    triangles.push([corners[0], corners[1], corners[2]].map(|k| k as u32));
+    triangles
+}
+
+/// A band between two lines of matching points, `inner[k]` across from `outer[k]`, coloured
+/// point by point by `shade(k)` (inner side, outer side): a curved ring of any shape.
+pub fn band(
+    painter: &Painter,
+    inner: &[Pos2],
+    outer: &[Pos2],
+    shade: impl Fn(usize) -> (Color32, Color32),
+) {
+    assert_eq!(inner.len(), outer.len(), "matching points");
+    let mut mesh = Mesh::default();
+    for (k, (i, o)) in inner.iter().zip(outer).enumerate() {
+        let (ci, co) = shade(k);
+        mesh.colored_vertex(*i, ci);
+        mesh.colored_vertex(*o, co);
+    }
+    for k in 0..inner.len().saturating_sub(1) as u32 {
+        let i = 2 * k;
+        mesh.add_triangle(i, i + 1, i + 2);
+        mesh.add_triangle(i + 1, i + 2, i + 3);
+    }
+    painter.add(Shape::mesh(mesh));
 }
 
 /// A polygon with its corners rounded off by `radius` (at most half of each adjacent edge).
@@ -84,58 +161,6 @@ pub fn fillet(prev: Pos2, corner: Pos2, next: Pos2, radius: f32, steps: usize) -
 /// The points moved by `offset`: a shadow's outline.
 pub fn translated(points: &[Pos2], offset: Vec2) -> Vec<Pos2> {
     points.iter().map(|p| *p + offset).collect()
-}
-
-/// A smooth curve through `points` (a uniform Catmull-Rom spline), `steps` points per span, and
-/// `values` (one per point) interpolated along it alike.
-pub fn spline(points: &[Pos2], values: &[f32], steps: usize) -> (Vec<Pos2>, Vec<f32>) {
-    assert_eq!(points.len(), values.len(), "a value per point");
-    let n = points.len().min(values.len());
-    let (mut curve, mut along) = (Vec::new(), Vec::new());
-    for i in 0..n.saturating_sub(1) {
-        let [p0, p1, p2, p3] =
-            [i.saturating_sub(1), i, i + 1, (i + 2).min(n - 1)].map(|k| points[k].to_vec2());
-        for s in 0..steps {
-            let t = s as f32 / steps as f32;
-            let (t2, t3) = (t * t, t * t * t);
-            let v = (p1 * 2.0
-                + (p2 - p0) * t
-                + (p0 * 2.0 - p1 * 5.0 + p2 * 4.0 - p3) * t2
-                + (p1 * 3.0 - p0 - p2 * 3.0 + p3) * t3)
-                * 0.5;
-            curve.push(v.to_pos2());
-            along.push(values[i] + (values[i + 1] - values[i]) * t);
-        }
-    }
-    if n > 0 {
-        curve.push(points[n - 1]);
-        along.push(values[n - 1]);
-    }
-    (curve, along)
-}
-
-/// A band along `spine` whose width varies point by point, shaded across from `left` to
-/// `right` (as seen walking along the spine): a curved trim strip.
-pub fn ribbon(painter: &Painter, spine: &[Pos2], widths: &[f32], left: Color32, right: Color32) {
-    assert_eq!(spine.len(), widths.len(), "a width per spine point");
-    let n = spine.len().min(widths.len());
-    if n < 2 {
-        return;
-    }
-    let mut mesh = Mesh::default();
-    for i in 0..n {
-        let along = spine[(i + 1).min(n - 1)] - spine[i.saturating_sub(1)];
-        // Screen y points down: rotating the direction by +90° points to the walker's right.
-        let normal = vec2(-along.y, along.x).normalized() * widths[i] / 2.0;
-        mesh.colored_vertex(spine[i] - normal, left);
-        mesh.colored_vertex(spine[i] + normal, right);
-    }
-    for i in 0..n as u32 - 1 {
-        let k = 2 * i;
-        mesh.add_triangle(k, k + 1, k + 2);
-        mesh.add_triangle(k + 1, k + 2, k + 3);
-    }
-    painter.add(Shape::mesh(mesh));
 }
 
 /// The outline of a closed polygon.
@@ -210,19 +235,11 @@ pub fn elliptic_ring(
     shade: impl Fn(f32) -> Color32,
 ) {
     let steps = ((to - from).abs() / 360.0 * CIRCLE_SEGMENTS as f32).ceil().max(1.0) as usize;
-    let mut mesh = Mesh::default();
-    for k in 0..=steps {
-        let deg = from + (to - from) * k as f32 / steps as f32;
-        let color = shade(deg);
-        mesh.colored_vertex(ellipse_point(center, inner, deg), color);
-        mesh.colored_vertex(ellipse_point(center, outer, deg), color);
-    }
-    for k in 0..steps as u32 {
-        let i = 2 * k;
-        mesh.add_triangle(i, i + 1, i + 2);
-        mesh.add_triangle(i + 1, i + 2, i + 3);
-    }
-    painter.add(Shape::mesh(mesh));
+    let degrees: Vec<f32> =
+        (0..=steps).map(|k| from + (to - from) * k as f32 / steps as f32).collect();
+    let line = |radii| degrees.iter().map(|&deg| ellipse_point(center, radii, deg)).collect();
+    let (inner, outer): (Vec<Pos2>, Vec<Pos2>) = (line(inner), line(outer));
+    band(painter, &inner, &outer, |k| (shade(degrees[k]), shade(degrees[k])));
 }
 
 /// A disc fading from `middle` at its centre to `rim` at its edge, shifted by `offset` (a
@@ -325,16 +342,54 @@ mod tests {
         let (a, c, b) = (pos2(0.0, 10.0), pos2(0.0, 0.0), pos2(10.0, 0.0));
         let fillet = bezier(a, c, b, 8);
         assert_eq!((fillet[0], fillet[8]), (a, b));
-        let (curve, widths) =
-            spline(&[pos2(0.0, 0.0), pos2(10.0, 0.0), pos2(10.0, 10.0)], &[2.0, 4.0, 6.0], 4);
-        assert_eq!(curve.len(), 9);
-        assert_eq!((curve[4], widths[4]), (pos2(10.0, 0.0), 4.0));
-        assert_eq!((curve[8], widths[8]), (pos2(10.0, 10.0), 6.0));
         let square = [pos2(0.0, 0.0), pos2(10.0, 0.0), pos2(10.0, 10.0), pos2(0.0, 10.0)];
         let rounded = rounded_polygon(&square, 3.0);
         // Each corner is cut off, starting and ending 3 from it along its edges.
         assert!(rounded.contains(&pos2(3.0, 0.0)) && rounded.contains(&pos2(0.0, 3.0)));
         assert!(!rounded.contains(&pos2(0.0, 0.0)));
+    }
+
+    /// The triangles of a polygon cover exactly its area, also where its centroid cannot see
+    /// the whole outline.
+    #[test]
+    fn triangulation_covers_concave_shapes() {
+        let hook = [(0.0, 0.0), (30.0, 0.0), (30.0, 30.0), (0.0, 30.0), (0.0, 20.0)];
+        let hook: Vec<Pos2> = hook
+            .iter()
+            .chain(&[(20.0, 20.0), (20.0, 10.0), (0.0, 10.0)])
+            .map(|&(x, y)| pos2(x, y))
+            .collect();
+        for points in [hook.clone(), hook.iter().rev().copied().collect()] {
+            let triangles = triangulate(&points);
+            assert_eq!(triangles.len(), points.len() - 2);
+            let covered = covered(&points, &triangles);
+            assert!((covered - signed_area2(&points).abs()).abs() < 1e-3, "{covered}");
+        }
+    }
+
+    /// Corners that enclose nothing (straight on, a repeated point) go without a triangle, and
+    /// the rest still covers the shape.
+    #[test]
+    fn triangulation_skips_flat_corners() {
+        // A square with a point midway along its first edge and one corner given twice.
+        let square = [(5.0, 0.0), (10.0, 0.0), (10.0, 10.0), (10.0, 10.0), (0.0, 10.0), (0.0, 0.0)];
+        let points: Vec<Pos2> = square.iter().map(|&(x, y)| pos2(x, y)).collect();
+        let triangles = triangulate(&points);
+        assert_eq!(triangles.len(), 2, "{triangles:?}");
+        assert!((covered(&points, &triangles) - 200.0).abs() < 1e-3);
+    }
+
+    /// An outline that doubles back on itself (a spike along an edge) fills only the shape.
+    #[test]
+    fn triangulation_ignores_spikes() {
+        let spiked = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (4.0, 10.0), (8.0, 10.0), (0.0, 10.0)];
+        let points: Vec<Pos2> = spiked.iter().map(|&(x, y)| pos2(x, y)).collect();
+        assert!((covered(&points, &triangulate(&points)) - 200.0).abs() < 1e-3);
+    }
+
+    /// Twice the area the triangles cover.
+    fn covered(points: &[Pos2], triangles: &[[u32; 3]]) -> f32 {
+        triangles.iter().map(|t| signed_area2(&t.map(|k| points[k as usize])).abs()).sum()
     }
 
     #[test]

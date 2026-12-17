@@ -92,7 +92,7 @@ fn start_stop_toggles_the_ignition() {
 #[test]
 fn mouse_wheel_turns_rotaries() {
     let mut h = Harness::new();
-    let over = at(353.7, 758.5); // right lower pod's roller
+    let over = at(352.0, 749.1); // right lower pod's roller
     h.frame(vec![Event::PointerMoved(over)]);
     let got = h.frame(vec![line_wheel(2.0)]);
     assert_eq!(got, [InputEvent::Rotate { rotary: Rotary::Scroll, steps: 2 }]);
@@ -126,30 +126,31 @@ fn every_panel_key_reports_itself() {
 #[test]
 fn every_wheel_control_reports_itself() {
     let mut h = Harness::new();
-    // Centres of the controls' hit areas (dashboard/wheel.rs, `UPPER_SLOTS` and `LOWER_SLOTS`),
-    // from wheel units to the canvas: (240, 690) + 0.628 × (x, y); the right side mirrors x.
+    // Centres of the controls' hit areas (dashboard/wheel.rs, `ROCKER_HITS`, `KEYS` and
+    // `ROLLERS`), from wheel units to the canvas: (240, 690) + 0.441 × (x, y); the right side
+    // mirrors x.
     let buttons = [
-        (WheelButton::CruisePlus, (92.4, 659.9)),
-        (WheelButton::CruiseMinus, (91.2, 698.2)),
-        (WheelButton::CruisePause, (135.8, 648.6)),
-        (WheelButton::CruiseMemory, (121.3, 701.9)),
-        (WheelButton::DriverAssist, (118.8, 734.6)),
-        (WheelButton::Display, (135.8, 788.0)),
-        (WheelButton::VolumeUp, (387.6, 659.9)),
-        (WheelButton::VolumeDown, (388.8, 698.2)),
-        (WheelButton::Voice, (344.2, 648.6)),
-        (WheelButton::List, (358.7, 701.9)),
-        (WheelButton::Source, (361.2, 734.6)),
-        (WheelButton::Call, (344.2, 788.0)),
+        (WheelButton::CruisePlus, (103.3, 647.2)),
+        (WheelButton::CruiseMinus, (87.0, 682.9)),
+        (WheelButton::CruisePause, (128.9, 640.2)),
+        (WheelButton::CruiseMemory, (115.4, 690.4)),
+        (WheelButton::DriverAssist, (112.1, 723.1)),
+        (WheelButton::Display, (128.4, 776.4)),
+        (WheelButton::VolumeUp, (376.7, 647.2)),
+        (WheelButton::VolumeDown, (393.0, 682.9)),
+        (WheelButton::Voice, (351.1, 640.2)),
+        (WheelButton::List, (364.6, 690.4)),
+        (WheelButton::Source, (367.9, 723.1)),
+        (WheelButton::Call, (351.6, 776.4)),
     ];
     for (button, (x, y)) in buttons {
         assert_eq!(h.click(at(x, y)), press_release(Key::Wheel(button)), "{button:?}");
     }
     let rollers = [
-        (Rotary::LimitCruise, (121.3, 678.1)),
-        (Rotary::Mode, (126.3, 758.5)),
-        (Rotary::Volume, (358.7, 678.1)),
-        (Rotary::Scroll, (353.7, 758.5)),
+        (Rotary::LimitCruise, (117.6, 668.2)),
+        (Rotary::Mode, (128.0, 749.1)),
+        (Rotary::Volume, (362.4, 668.2)),
+        (Rotary::Scroll, (352.0, 749.1)),
     ];
     for (rotary, (x, y)) in rollers {
         let got = h.frame(vec![Event::PointerMoved(at(x, y)), line_wheel(1.0)]);
