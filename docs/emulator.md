@@ -10,7 +10,7 @@ disks. The goal is the full system with both screens and its inputs; the
 
 | Area | On the unit | In the emulator |
 |---|---|---|
-| CPU and ABI | i.MX6 Quad; userland ARMv7, soft-float EABI (`/lib/ld-linux.so.3`) | QEMU `virt`, Cortex-A15, TCG |
+| CPU and ABI | i.MX6 Quad; userland ARMv7, soft-float EABI (`/lib/ld-linux.so.3`) | QEMU `virt`, Cortex-A15, multi-threaded TCG (a host thread per core), 4 cores as the unit (see [Speed](#speed)) |
 | Kernel | 3.10.17-rt12 i.MX BSP with Continental drivers | Linux 6.6 LTS, `multi_v7_defconfig` + [`emu/kernel/nac-virt.config`](../emu/kernel/nac-virt.config) (kuser helpers, SWP emulation, legacy cgroups, virtio, 9p, uinput/CUSE, MTD/UBI/UBIFS, overlayfs) and two patches to `block2mtd` ([page size](../emu/kernel/block2mtd-writesize.patch), [write-through](../emu/kernel/block2mtd-write-through.patch)) |
 | Init | systemd 204 via `early-init` | unchanged, started by [`nac-init`](../guest/crates/nac-init) from an initramfs |
 | NAND | raw NAND (4 KiB pages, 256 KiB eraseblocks) with UBI | a disk image, presented as MTD by `block2mtd` in the same geometry and written through like flash, with UBI |
@@ -88,6 +88,13 @@ headers are newer than that C library; [`eglibc-2.11-compat.h`](../guest/crates/
 reconciles the two. The script fetches libdrm and Mesa (checked against pinned checksums of the
 signed releases) and writes the guest files as a payload tree; `make run` and `make runtime`
 install the component when that tree exists.
+
+The library logs to the system log under the client's name (`RadioApp: soft-gpu: …`), so its
+messages reach the journal and, through the firmware's journal adapter, DLT (`SYS`/`JOUR`) for
+every service, including the navigation's, whose units discard their output; a client started
+from a terminal prints them there as well. `SOFT_GPU_TRACE` set in a client's environment logs
+the calls that set up and show its windows; `systemctl set-environment SOFT_GPU_TRACE=1` turns it
+on for every service started afterwards.
 
 A later replacement can keep the EGL library and swap Mesa for a GLES library that streams the
 commands to the host, to render on its GPU.
@@ -302,7 +309,26 @@ line: the guest isn't told the terminal's size, so full-screen programs assume 8
 console and only then lets the guest run, so its console has everything from the kernel's
 first line; a client attaching later sees what follows (and `serial.log` has the rest).
 
-## Status
+## Speed
+
+QEMU emulates the unit's CPU in software (TCG), each emulated core on a host thread of its own.
+The machine has the unit's four cores by default; up to eight, the most the `virt` board's GICv2
+interrupt controller serves, can be given (`--cpus`,
+[`MachineConfig::cpus`](../crates/nac-emu/src/machine.rs)), and the firmware runs unchanged on
+them. Measured on a booted machine, eight cores didn't keep the emulated CPU any less busy: the
+extra time went into the same failure loops.
+
+More cores don't make up for work that only exists in the emulator. What kept the emulated CPU
+busy on a booted machine (measured from `/proc` every 15 s, DLT and the crash reports) was mostly
+failure handling: services failing for data or devices the emulator doesn't provide yet, each
+failure running the crash handler (an lz4 core dump of up to 140 MB and a system report) and a
+recovery that waits five minutes for a readiness message systemd rejects (firmware behaviour:
+`recovery@.service` accepts notifications from its main process only, and `recovery.exe` is its
+child). Next came processes polling for absent devices (the sensor framework's CAN plugin opening
+`/dev/vuc_can` a few times a second, the RTP router `/dev/rtp_*`, a dozen processes waiting for
+the error memory daemon's `/tmp/sem`), then the firmware's own logging (DLT, the `top` monitors).
+The emulated GPU barely shows: rendering in software matters once screens are drawn, not at boot.
+
 
 - **Boots** the update's untouched `rootfs.fsn` to systemd's default target, with QEMU on Linux,
   in WSL or natively on Windows; root shell, live share (where available), display and
@@ -334,7 +360,12 @@ first line; a client attaching later sees what follows (and `serial.log` has the
   (`NavKitApp` crashes and is restarted at once), services missing data or keys (MirrorLink's
   configuration, the EFS security services) and the recovery handler itself, which aborts at the
   end of each recovery.
-- The persistence stores start empty; the firmware's default data hasn't been located yet.
+- The persistence stores start empty: no application has its resource table, so every key read
+  fails. The settings application, the first screen the HMI shows after a first boot, crashes
+  on it (a key's missing file path, `profilePicture1`, reaches its logger as a null string), and
+  the UI framework's zone watchdog then removes the screen. The firmware's registry
+  (`/usr/share/ovip/Si/*_ERG_EmbRegistryIDs.csv`) lists each key with its application, size and
+  default.
 
 ## Roadmap
 

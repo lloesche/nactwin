@@ -48,7 +48,7 @@ pub use backend::QemuBackend;
 pub use emmc::Emmc;
 pub use initramfs::GuestFile;
 use machine::QemuPaths;
-pub use machine::{Endpoints, MachineConfig, Ports};
+pub use machine::{Endpoints, MAX_CPUS, MachineConfig, Ports, UNIT_CPUS};
 use qmp::{Qmp, QmpError};
 
 /// How long [`Machine::stop`] waits for the guest to flush its filesystems.

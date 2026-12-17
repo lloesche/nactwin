@@ -56,6 +56,8 @@ unsafe extern "C" {
     pub fn munmap(addr: *mut c_void, len: usize) -> c_int;
     pub fn poll(fds: *mut PollFd, count: c_uint, timeout_ms: c_int) -> c_int;
     fn __errno_location() -> *mut c_int;
+    fn isatty(fd: c_int) -> c_int;
+    fn syslog(priority: c_int, format: *const c_char, ...);
 }
 
 /// This thread's `errno`.
@@ -117,10 +119,23 @@ pub fn dl_error() -> &'static str {
     unsafe { CStr::from_ptr(message) }.to_str().unwrap_or("(not UTF-8)")
 }
 
-/// Writes `soft-gpu: <text>` and a line break to standard error.
+/// syslog's facility and level for this library's messages.
+const LOG_USER_NOTICE: c_int = (1 << 3) | 5;
+
+/// Logs `soft-gpu: <text>` to the system log, under the program's name: the firmware's journal
+/// takes it and passes it on to DLT, whatever the service did with its standard error (the
+/// navigation's units discard it). Written to standard error as well where that is a terminal,
+/// for a program started by hand.
 pub fn log_line(text: &str) {
-    for part in ["soft-gpu: ", text, "\n"] {
-        // SAFETY: writes `part.len()` bytes from a valid string; failures are not actionable.
-        unsafe { write(STDERR, part.as_ptr().cast(), part.len()) };
+    // The text goes with its length, so it needs no terminating NUL.
+    let length = c_int::try_from(text.len()).unwrap_or(c_int::MAX);
+    // SAFETY: the format takes one length and one pointer to at least that many bytes.
+    unsafe { syslog(LOG_USER_NOTICE, c"soft-gpu: %.*s".as_ptr(), length, text.as_ptr()) };
+    // SAFETY: plain call on a file descriptor.
+    if unsafe { isatty(STDERR) } == 1 {
+        for part in ["soft-gpu: ", text, "\n"] {
+            // SAFETY: writes `part.len()` bytes from a valid string; failures aren't actionable.
+            unsafe { write(STDERR, part.as_ptr().cast(), part.len()) };
+        }
     }
 }

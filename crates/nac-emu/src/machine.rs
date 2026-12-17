@@ -27,6 +27,14 @@ pub const DISPLAY_SIZE: (u32, u32) = (1600, 480);
 pub const KERNEL_COMMAND_LINE: &str =
     "console=ttyAMA0 loglevel=6 printk.devkmsg=on net.ifnames=0 systemd.show_status=0";
 
+/// The most CPUs the machine can have: the interrupt controller of QEMU's `virt` board, a GICv2,
+/// serves at most eight.
+pub const MAX_CPUS: u32 = 8;
+
+/// The unit's CPU cores (an i.MX6 Quad): the default, so the firmware sees the machine it was
+/// built for.
+pub const UNIT_CPUS: u32 = 4;
+
 /// QEMU serves VNC display `n` on this port plus `n`.
 pub const VNC_BASE_PORT: u16 = 5900;
 
@@ -105,6 +113,9 @@ pub struct MachineConfig {
     pub share: Option<PathBuf>,
     /// Where the machine's working files go: the initramfs, the logs and QEMU's pid file.
     pub run_dir: PathBuf,
+    /// CPU cores, 1 to [`MAX_CPUS`]; by default the unit's [`UNIT_CPUS`]. Each core is emulated
+    /// on a host thread of its own (QEMU's multi-threaded TCG); the firmware runs on more cores
+    /// as well.
     pub cpus: u32,
     pub memory_mib: u32,
     /// Fixed ports, or `None` (the default) for free ones chosen at every start; the started
@@ -120,8 +131,8 @@ pub struct MachineConfig {
 }
 
 impl MachineConfig {
-    /// A configuration with the defaults: 1 GiB NAND, no eMMC, 4 CPUs, 2 GiB RAM, free ports, no
-    /// payload and no share.
+    /// A configuration with the defaults: 1 GiB NAND, no eMMC, [`UNIT_CPUS`] CPUs, 2 GiB RAM, free
+    /// ports, no payload and no share.
     pub fn new(
         kernel: impl Into<PathBuf>,
         init: impl Into<PathBuf>,
@@ -139,7 +150,7 @@ impl MachineConfig {
             payload: Vec::new(),
             share: None,
             run_dir: run_dir.into(),
-            cpus: 4,
+            cpus: UNIT_CPUS,
             memory_mib: 2048,
             ports: None,
             kernel_args: Vec::new(),
@@ -204,6 +215,9 @@ pub(crate) fn qemu_args(
     ports: Ports,
     paths: &QemuPaths,
 ) -> Result<Vec<String>, String> {
+    if !(1..=MAX_CPUS).contains(&config.cpus) {
+        return Err(format!("{} CPUs: the machine has 1 to {MAX_CPUS}", config.cpus));
+    }
     let vnc_display = ports
         .vnc
         .checked_sub(VNC_BASE_PORT)
@@ -221,6 +235,10 @@ pub(crate) fn qemu_args(
         "virt,highmem=off",
         "-cpu",
         "cortex-a15",
+        // one host thread per emulated core (QEMU's default for this guest on common hosts;
+        // stated, so a host where it isn't says so instead of running the cores in turn)
+        "-accel",
+        "tcg,thread=multi",
         "-smp",
         &config.cpus.to_string(),
         "-m",
@@ -343,7 +361,24 @@ mod tests {
         assert_eq!(values(&args, "-initrd"), ["/run/initramfs.cpio"]);
         assert_eq!(values(&args, "-append"), [KERNEL_COMMAND_LINE]);
         assert_eq!(values(&args, "-smp"), ["4"]);
+        assert_eq!(values(&args, "-accel"), ["tcg,thread=multi"]);
         assert_eq!(values(&args, "-pidfile"), ["/run/qemu.pid"]);
+    }
+
+    #[test]
+    fn cpus_stay_within_what_the_interrupt_controller_serves() {
+        let mut config = config();
+        for cpus in [1, MAX_CPUS] {
+            config.cpus = cpus;
+            assert_eq!(
+                values(&qemu_args(&config, PORTS, &paths()).unwrap(), "-smp"),
+                [cpus.to_string()]
+            );
+        }
+        for cpus in [0, MAX_CPUS + 1] {
+            config.cpus = cpus;
+            assert!(qemu_args(&config, PORTS, &paths()).is_err());
+        }
     }
 
     #[test]

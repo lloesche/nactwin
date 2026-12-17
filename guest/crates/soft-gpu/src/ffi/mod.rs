@@ -5,8 +5,7 @@ pub mod egl;
 pub mod libc;
 pub mod wayland;
 
-/// Writes a line to the process's standard error, where the firmware's services log to the
-/// journal and the console.
+/// Logs a line to the system log (see [`libc::log_line`]).
 macro_rules! log {
     ($($arg:tt)*) => {
         $crate::ffi::libc::log_line(&alloc::format!($($arg)*))

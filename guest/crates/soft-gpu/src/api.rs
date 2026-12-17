@@ -20,8 +20,7 @@ use crate::window::WlEglWindow;
 static ERROR: ThreadValue = ThreadValue::new();
 
 /// Whether `SOFT_GPU_TRACE` is set in the environment: then the calls that set up and show
-/// windows log their arguments and results (to the client's standard error, which the
-/// firmware's services pass to DLT).
+/// windows log their arguments and results (to the system log: the journal and DLT).
 fn tracing() -> bool {
     static TRACING: Once<bool> = Once::new();
     // SAFETY: a NUL-terminated name; only the result's nullness is used.
