@@ -294,7 +294,7 @@ impl Session {
 }
 
 impl Drop for Session {
-    /// Stops the machine, waits (up to [`WIND_DOWN_TIMEOUT`]) for a boot run's worker to end,
+    /// Stops the machine, waits (up to 30 s) for a boot run's worker to end,
     /// stopping a machine it launched meanwhile, and waits until every machine has stopped.
     ///
     /// Should the worker take longer, a machine it launches after all can't reach the session:
