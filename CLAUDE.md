@@ -31,8 +31,10 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   screenshots.
 
 ## Build and checks
-- `make` builds host and guest code (release), `make test` runs all tests, `make check` is
-  formatting + lints (`clippy -D warnings`, both workspaces) + tests — the gate before a merge.
+- `make` builds the runnable app (`target/dist/nactwin`, the emulator runtime embedded: kernel,
+  guest code, client graphics, QEMU), `make code` only host and guest code (release),
+  `make test` runs all tests, `make check` is formatting + lints (`clippy -D warnings`, both
+  workspaces) + tests — the gate before a merge.
   `make kernel` builds the guest kernel (in WSL on Windows), `make run` boots the emulator,
   `make runtime` assembles the app's emulator runtime. Machine settings (rootfs, NAND, QEMU,
   overrides) go in an untracked `local.mk` that the Makefile includes.

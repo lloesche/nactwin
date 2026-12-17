@@ -36,19 +36,20 @@ edit-and-test loop for custom changes.
 ## Building
 
 ```sh
-make          # build host and guest code (release)
+make          # the dashboard app, ready to run: target/dist/nactwin, runtime embedded
+make code     # build host and guest code only (release)
 make test     # run all tests
 make check    # formatting, lints and tests
 make run      # boot the emulator (settings in local.mk, see docs/emulator.md)
 make runtime  # the emulator runtime, next to the dashboard app's release build
-make dist     # the dashboard app as one portable executable, runtime embedded
+make dist     # the same as make: the dashboard app as one portable executable
 ```
 
 The dashboard app is `nactwin` (`nactwin --help`): drop the firmware and map update packages onto
 the executable or its window, then press START/STOP as in the car (or start it with `--start`): the
 head unit powers on, the firmware is decrypted and booted in the emulator, and the cockpit shows its
 two outputs; STOP switches it off. The cockpit shows only what the car would; the app's own messages
-are in its sidebar. Built with `make dist` it is a single portable file that carries the emulator
+are in its sidebar. Built with `make` it is a single portable file that carries the emulator
 runtime; it keeps its data in `nactwin-data` next to itself. The first boot of a firmware version
 prepares the emulated NAND and eMMC (about three minutes), later boots take seconds. A laptop in
 the cockpit is a terminal on the unit's debug UART, as if it were plugged in with a serial

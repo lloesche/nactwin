@@ -347,10 +347,10 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
 4. **Virtual dashboard.** `make runtime` assembles the folder the `nactwin` app starts machines
    from (`target/release/runtime`: `zImage`, `nac-init`, `nac-vucd`, `nac-lvdsd`, `payload/`, and with
    `NAC_QEMU_DIR` a QEMU build in `qemu/`). It sits next to the release build's executable, where the app looks
-   first, so a plain `make` build of `nactwin` boots machines with it; elsewhere, point the app
+   first, so `target/release/nactwin` boots machines with it; elsewhere, point the app
    at it with `--runtime` or `NACTWIN_RUNTIME`, or put it next to the executable as `runtime/`.
-   `make dist` embeds that folder into the executable (`target/dist/nactwin`): a single portable
-   file that unpacks its runtime into its data folder (`nactwin-data/runtime/<id>`) on first
+   `make` (or `make dist`) embeds that folder into the executable (`target/dist/nactwin`),
+   building the kernel first unless `NAC_KERNEL` names another: a single portable file that unpacks its runtime into its data folder (`nactwin-data/runtime/<id>`) on first
    start.
 
 Each start needs only QEMU; no root rights, image tools or Linux host. The shared folder

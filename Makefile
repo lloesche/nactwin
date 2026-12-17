@@ -1,6 +1,8 @@
 # nactwin
 #
-#   make          build everything (release): host tools and guest code
+#   make          the nactwin app, ready to run: target/dist/nactwin.exe with the emulator's
+#                 runtime embedded (kernel, guest code, client graphics, QEMU)
+#   make code     build the host tools and guest code only (release)
 #   make guest    build the code that runs inside the head unit (needs data/guest-sysroot)
 #   make test     run all tests (guest libraries without FFI are tested on the host)
 #   make check    formatting, lints and tests — the gate before a merge
@@ -80,9 +82,11 @@ NAC_BOOT_ARGS ?=
 RUNTIME_DIR ?= $(TARGET_DIR)/release/runtime
 NAC_QEMU_DIR ?=
 
-.PHONY: all build guest test lint check kernel run runtime dist clean
+.PHONY: all code build guest test lint check kernel run runtime dist clean
 
-all: build guest
+all: dist
+
+code: build guest
 
 build:
 	$(CARGO) build --release --workspace
@@ -114,7 +118,8 @@ run: build guest
 	  --payload /usr/lib/libwlxs-sw-output.so=$(SW_OUTPUT) --vucd $(VUCD) --lvdsd $(LVDSD) \
 	  $(SOFT_GPU_ARGS) --share . $(NAC_QEMU) $(NAC_BOOT_ARGS)
 
-runtime: guest
+# The runtime's kernel is built here unless local.mk names another one.
+runtime: guest $(if $(filter $(KERNEL),$(NAC_KERNEL)),kernel)
 	mkdir -p $(RUNTIME_DIR)/payload/usr/lib
 	cp $(NAC_KERNEL) $(RUNTIME_DIR)/zImage
 	cp $(GUEST_INIT) $(RUNTIME_DIR)/nac-init
