@@ -50,6 +50,7 @@ fn main() -> ExitCode {
         attach,
         attach_console: attach.and(options.serial),
         open_console: options.open_console,
+        start: options.start,
         screenshot: options.screenshot,
     };
 

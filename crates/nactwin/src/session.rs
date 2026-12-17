@@ -88,6 +88,11 @@ pub struct Session {
     machine: Option<Box<dyn Machine>>,
     /// Machines told to stop that haven't yet; dropping one waits for it.
     stopping: Vec<Box<dyn Machine>>,
+    /// The ignition: whether the head unit has power.
+    powered: bool,
+    /// Power came on and no boot has started since: the next chance to boot takes it (a
+    /// machine switched off just before may still be stopping, the firmware still be read).
+    boot_due: bool,
 }
 
 impl Session {
@@ -115,7 +120,27 @@ impl Session {
             run_in_flight: false,
             machine: None,
             stopping: Vec::new(),
+            powered: false,
+            boot_due: false,
         }
+    }
+
+    /// Switches the head unit's power, as the car's ignition does: on, it boots the firmware
+    /// (as soon as there is one and nothing else is in the way, once per switching on); off,
+    /// it shuts the unit down.
+    pub fn set_power(&mut self, on: bool) {
+        if on == self.powered {
+            return;
+        }
+        self.powered = on;
+        self.boot_due = on;
+        if !on {
+            self.stop("switched off");
+        }
+    }
+
+    pub fn is_powered(&self) -> bool {
+        self.powered
     }
 
     pub fn phase(&self) -> &Phase {
@@ -149,8 +174,7 @@ impl Session {
             && self.stopping.is_empty()
     }
 
-    /// Recognises dropped files in the background. Once the last one is known, the session
-    /// boots by itself if it has both firmware and maps.
+    /// Recognises dropped files in the background. Nothing boots until [`boot`](Self::boot).
     pub fn add_files(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
         for path in paths {
             self.inspecting += 1;
@@ -165,7 +189,7 @@ impl Session {
     }
 
     /// Prepares the boot image and starts the machine.
-    pub fn boot(&mut self) {
+    fn boot(&mut self) {
         if !self.can_boot() {
             return;
         }
@@ -206,13 +230,13 @@ impl Session {
     }
 
     /// Cancels preparation or starts stopping the machine; returns at once.
-    pub fn stop(&mut self) {
+    fn stop(&mut self, reason: &str) {
         self.cancel.store(true, Ordering::SeqCst);
         if let Some(machine) = self.machine.take() {
             self.retire(machine);
         }
         if self.phase.is_busy() {
-            self.phase = Phase::Stopped { reason: "stopped".into() };
+            self.phase = Phase::Stopped { reason: reason.into() };
         }
     }
 
@@ -228,6 +252,10 @@ impl Session {
             self.phase = Phase::Stopped { reason };
         }
         self.stopping.retain_mut(|machine| machine.state() == MachineState::Running);
+        if self.boot_due && self.can_boot() {
+            self.boot_due = false;
+            self.boot();
+        }
     }
 
     /// Starts stopping `machine` and keeps it until it has stopped.
@@ -266,10 +294,6 @@ impl Session {
             }
             Err(error) => self.notice(error_chain(&error), true),
         }
-        let complete = self.media.firmware.is_some() && self.media.maps.is_some();
-        if !self.is_inspecting() && complete && matches!(self.phase, Phase::Collecting) {
-            self.boot();
-        }
     }
 
     fn advance(&mut self, event: RunEvent) {
@@ -300,7 +324,7 @@ impl Drop for Session {
     /// Should the worker take longer, a machine it launches after all can't reach the session:
     /// it is dropped on the worker thread, which stops it, as long as the program still runs.
     fn drop(&mut self) {
-        self.stop();
+        self.stop("closed");
         let deadline = Instant::now() + WIND_DOWN_TIMEOUT;
         while self.run_in_flight {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -479,11 +503,14 @@ mod tests {
     }
 
     #[test]
-    fn firmware_and_maps_boot_by_themselves() {
+    fn power_boots_the_loaded_firmware_and_switches_it_off() {
         let mut s = session();
         s.add_files(["fw.tar".into(), "map.tar".into(), "notes.txt".into()]);
-        poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
+        poll_until(&mut s, Session::can_boot);
+        assert_eq!(s.phase(), &Phase::Collecting, "files alone don't boot");
 
+        s.set_power(true);
+        poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
         assert_eq!(
             s.phase(),
             &Phase::Running { endpoints: endpoints(), version: Some("1.0".into()) }
@@ -491,10 +518,34 @@ mod tests {
         assert_eq!(s.notices().iter().filter(|n| n.is_error).count(), 1);
         assert!(!s.can_boot());
 
-        s.stop();
-        assert!(matches!(s.phase(), Phase::Stopped { .. }));
+        s.set_power(false);
+        assert_eq!(s.phase(), &Phase::Stopped { reason: "switched off".into() });
         assert!(!s.can_boot(), "the machine is still stopping");
         poll_until(&mut s, Session::can_boot);
+        assert!(matches!(s.phase(), Phase::Stopped { .. }), "off stays off");
+    }
+
+    #[test]
+    fn firmware_arriving_with_the_power_on_boots() {
+        let mut s = session();
+        s.set_power(true);
+        s.poll();
+        assert_eq!(s.phase(), &Phase::Collecting, "nothing to boot yet");
+        s.add_files(["fw.tar".into()]);
+        poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
+    }
+
+    #[test]
+    fn power_back_on_while_the_machine_stops_boots_once_it_has() {
+        let mut s = session();
+        s.add_files(["fw.tar".into()]);
+        poll_until(&mut s, Session::can_boot);
+        s.set_power(true);
+        poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
+        s.set_power(false);
+        s.set_power(true);
+        assert!(matches!(s.phase(), Phase::Stopped { .. }), "the old machine still stops");
+        poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
     }
 
     #[test]
@@ -505,7 +556,7 @@ mod tests {
         s.boot();
         poll_until(&mut s, |s| matches!(s.phase(), Phase::Preparing(p) if p.stage == "half"));
 
-        s.stop();
+        s.stop("stopped");
         assert!(matches!(s.phase(), Phase::Stopped { .. }));
         assert!(!s.can_boot(), "the cancelled run is still preparing");
         s.boot();
@@ -517,7 +568,7 @@ mod tests {
     fn a_machine_launched_by_a_cancelled_run_holds_off_the_next_boot() {
         let (mut s, open, stopped) = gated_session();
         boot_until_launching(&mut s);
-        s.stop();
+        s.stop("stopped");
         open.send(()).unwrap();
         // Once the worker's end is taken in, so is the machine it launched before it ended.
         poll_until(&mut s, |s| !s.run_in_flight);

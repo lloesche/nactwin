@@ -16,6 +16,8 @@ options:
   --vnc <addr>         attach to an emulator already running with its display at <addr>
                        instead of starting one; without files right away
   --serial <addr>      with --vnc: the emulator's serial console is at <addr>
+  --start              press START right away: the head unit boots once its firmware is
+                       read (otherwise it waits for START/STOP in the cockpit)
   --console            open the serial console's window at the start
   --runtime <dir>      the emulator's runtime: QEMU, guest kernel, nac-init, guest files
                        (default: $NACTWIN_RUNTIME, else runtime next to the program)
@@ -35,6 +37,8 @@ pub struct Options {
     /// The serial console of the emulator given by `vnc`.
     pub serial: Option<SocketAddr>,
     pub open_console: bool,
+    /// Press START at the start.
+    pub start: bool,
     pub data_dir: Option<PathBuf>,
     pub runtime: Option<PathBuf>,
     pub wsl: Option<String>,
@@ -60,6 +64,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         vnc: None,
         serial: None,
         open_console: false,
+        start: false,
         data_dir: None,
         runtime: None,
         wsl: None,
@@ -84,6 +89,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
                 *if flag == "--vnc" { &mut options.vnc } else { &mut options.serial } = Some(addr);
             }
             "--console" => options.open_console = true,
+            "--start" => options.start = true,
             "--data-dir" => options.data_dir = Some(value()?.into()),
             "--runtime" => options.runtime = Some(value()?.into()),
             "--wsl" => options.wsl = Some(value()?.to_string_lossy().into_owned()),
@@ -104,6 +110,11 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
             }
             _ => return Err(format!("unknown option {flag}")),
         }
+    }
+    if options.start && options.vnc.is_some() {
+        return Err(
+            "--start powers a head unit started here, not one attached to with --vnc".into()
+        );
     }
     if options.serial.is_some() && options.vnc.is_none() {
         return Err("--serial needs --vnc: it names the console of an emulator to attach to".into());
@@ -169,5 +180,9 @@ mod tests {
         assert!(run(&["--size", "big"]).is_err());
         assert!(run(&["--frobnicate"]).is_err());
         assert!(run(&["--serial", "127.0.0.1:4446"]).is_err(), "only with --vnc");
+        assert!(!o.start, "the head unit waits for START");
+        let Command::Run(o) = run(&["fw.tar", "--start"]).unwrap() else { panic!() };
+        assert!(o.start);
+        assert!(run(&["--start", "--vnc", "127.0.0.1:5940"]).is_err(), "nothing to power");
     }
 }

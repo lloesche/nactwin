@@ -1,17 +1,19 @@
-//! The window: the cockpit in the middle, a status bar below, the input log on the side, and the
-//! serial console in a window of its own. Ties the session (files → boot image → machine), the
-//! display and console connections and the dashboard together.
+//! The window: the cockpit in the middle, a status bar below, a sidebar with everything the app
+//! has to say (the head unit's state, files, input), and the serial console in a window of its
+//! own. The cockpit shows only what the car would; START/STOP powers the head unit. Ties the
+//! session (files → boot image → machine), the display and console connections and the
+//! dashboard together.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use eframe::egui::{
-    self, Align, Color32, ColorImage, Context, CornerRadius, Layout, Panel, RichText, Stroke,
-    TextureHandle, TextureOptions, Ui, vec2,
+    self, Align, Color32, ColorImage, Context, CornerRadius, Layout, Panel, RichText, Shape,
+    Stroke, TextureHandle, TextureOptions, Ui, vec2,
 };
 
 use crate::console::{ConsoleWindow, SerialLink};
-use crate::dashboard::{CardLine, Dashboard, Displays, Mark, ScreenContent, StatusCard, Video};
+use crate::dashboard::{Dashboard, Displays, Video};
 use crate::events::{self, EventLog, InputEvent, InputReceiver, InputSender, Unit};
 use crate::firmware::{FileKind, MediaFile, MediaSet};
 use crate::net::Status;
@@ -29,6 +31,8 @@ pub struct Config {
     pub attach_console: Option<SocketAddr>,
     /// Open the serial console's window at the start.
     pub open_console: bool,
+    /// Press START at the start: the head unit boots once its firmware is read.
+    pub start: bool,
     pub screenshot: Option<crate::cli::Screenshot>,
 }
 
@@ -47,7 +51,7 @@ pub struct NactwinApp {
     log: EventLog,
     /// Also send touches to the guest as VNC pointer events.
     forward_touch: bool,
-    show_log: bool,
+    show_sidebar: bool,
     screenshot: Option<Screenshot>,
 }
 
@@ -63,6 +67,13 @@ impl NactwinApp {
     pub fn new(ctx: &Context, mut session: Session, config: Config) -> Self {
         style(ctx);
         session.add_files(config.files);
+        let mut dashboard = Dashboard::default();
+        // A unit attached to is running, so the car is on; the ignition powers only a unit
+        // started here.
+        dashboard.vehicle.ignition = config.start || config.attach.is_some();
+        if config.attach.is_none() {
+            session.set_power(config.start);
+        }
         let (input, input_rx) = events::channel();
         let mut console_window = ConsoleWindow::default();
         console_window.set_open(config.open_console);
@@ -73,12 +84,12 @@ impl NactwinApp {
             display: None,
             console: None,
             console_window,
-            dashboard: Dashboard::default(),
+            dashboard,
             input,
             input_rx,
             log: EventLog::new(200),
             forward_touch: false,
-            show_log: true,
+            show_sidebar: true,
             screenshot: config.screenshot.map(|s| Screenshot::new(s.path, s.after_secs)),
         }
     }
@@ -136,6 +147,10 @@ impl NactwinApp {
             self.log.push(event);
             if event.owner() == Unit::Vehicle {
                 self.dashboard.vehicle.apply(&event);
+                // The ignition powers the head unit, unless it runs elsewhere (attached to).
+                if self.attach.is_none() {
+                    self.session.set_power(self.dashboard.vehicle.ignition);
+                }
             }
             if let (true, InputEvent::Touch(touch), Some(display)) =
                 (self.forward_touch, event, &self.display)
@@ -152,70 +167,84 @@ impl NactwinApp {
         let video =
             |texture: &TextureHandle| Video { texture: texture.id(), size: output_size, live };
         let outputs = self.display.as_ref();
-        let touchscreen = match outputs.and_then(|d| d.touchscreen.as_ref()) {
-            Some(texture) => ScreenContent::Video(video(texture)),
-            None if live => ScreenContent::Off,
-            None => ScreenContent::Card(self.status_card()),
-        };
-        let cluster_map = outputs.and_then(|d| d.cluster.as_ref()).map(video);
-        Displays { touchscreen, cluster_map }
+        Displays {
+            touchscreen: outputs.and_then(|d| d.touchscreen.as_ref()).map(video),
+            cluster_map: outputs.and_then(|d| d.cluster.as_ref()).map(video),
+        }
     }
 
-    /// What the touchscreen says while there is no picture.
-    fn status_card(&self) -> StatusCard {
+    /// The head unit's state in words, for the sidebar.
+    fn unit_status(&self) -> UnitStatus {
         let media = self.session.media();
-        let mut card = StatusCard::default();
+        let powered = self.session.is_powered();
+        let restart = || line("Press START/STOP twice to start it again".into(), Mark::Info);
+        let mut status = UnitStatus::default();
         match self.session.phase() {
             _ if self.session.is_inspecting() => {
-                card.title = "Reading files…".into();
-                card.busy = true;
+                status.title = "Reading files…".into();
+                status.busy = true;
             }
-            Phase::Collecting if self.attach.is_some() => self.waiting_for_display(&mut card),
+            Phase::Collecting if self.attach.is_some() => self.display_status(&mut status),
             Phase::Collecting => {
-                card.title = if media.is_bootable() {
-                    "Ready — press Boot, or drop the maps".into()
-                } else {
-                    "Drop your update packages here".into()
-                };
-                card.lines = media_lines(media);
+                status.title = match (powered, media.is_bootable()) {
+                    (true, _) => "On, waiting for a firmware update: drop it onto the window",
+                    (false, true) => "Off: press START to power it on",
+                    (false, false) => "Off: drop a firmware update onto the window",
+                }
+                .into();
+                status.lines = media_lines(media);
             }
             Phase::Preparing(progress) => {
-                card.title = progress.stage.clone();
-                card.progress = Some(progress.fraction);
-                card.lines = media_lines(media);
+                status.title = progress.stage.clone();
+                status.progress = Some(progress.fraction);
+                status.lines = media_lines(media);
             }
             Phase::Launching => {
-                card.title = "Starting the head unit".into();
-                card.busy = true;
+                status.title = "Starting the head unit".into();
+                status.busy = true;
             }
-            Phase::Running { .. } => self.waiting_for_display(&mut card),
+            Phase::Running { .. } => self.display_status(&mut status),
             Phase::Stopped { reason } => {
-                card.title = "Head unit off".into();
-                card.lines = vec![line(format!("Stopped: {reason}"), Mark::Info)];
-                card.lines.extend(media_lines(media));
+                status.title = if powered { "Shut down" } else { "Off" }.into();
+                status.lines = vec![line(format!("Last run: {reason}"), Mark::Info)];
+                status.lines.extend(powered.then(restart));
+                status.lines.extend(media_lines(media));
             }
             Phase::Failed { error } => {
-                card.title = "Could not start the head unit".into();
-                card.lines = vec![line(error.clone(), Mark::Error)];
-                card.lines.extend(media_lines(media));
+                status.title = "Could not start the head unit".into();
+                status.lines = vec![line(error.clone(), Mark::Error)];
+                status.lines.extend(powered.then(restart));
+                status.lines.extend(media_lines(media));
             }
         }
         if let Some(notice) = self.session.notices().last().filter(|n| n.is_error) {
-            card.lines.push(line(notice.text.clone(), Mark::Error));
+            status.lines.push(line(notice.text.clone(), Mark::Error));
         }
-        card
+        status
     }
 
-    fn waiting_for_display(&self, card: &mut StatusCard) {
-        card.title = "Waiting for the head unit's display".into();
-        card.busy = true;
-        if let Some(display) = &self.display {
-            let addr = display.client.addr();
-            card.lines.push(line(format!("Display at {addr}"), Mark::Info));
-            if let Status::Connecting { attempt, last_error: Some(error) } = display.client.status()
-            {
-                card.lines.push(line(format!("Attempt {attempt}: {error}"), Mark::Missing));
+    /// A running head unit, as its display connection shows it.
+    fn display_status(&self, status: &mut UnitStatus) {
+        let Some(display) = &self.display else {
+            status.title = "Waiting for the head unit's display".into();
+            status.busy = true;
+            return;
+        };
+        match display.client.status() {
+            Status::Connected if display.touchscreen.is_some() => status.title = "On".into(),
+            Status::Connected => {
+                status.title = "On; its screens stay dark until the firmware draws".into();
             }
+            Status::Connecting { attempt, last_error } => {
+                status.title = "Waiting for the head unit's display".into();
+                status.busy = true;
+                let addr = display.client.addr();
+                status.lines.push(line(format!("Display at {addr}"), Mark::Info));
+                if let Some(error) = last_error {
+                    status.lines.push(line(format!("Attempt {attempt}: {error}"), Mark::Missing));
+                }
+            }
+            Status::Closed => status.title = "The display connection closed".into(),
         }
     }
 
@@ -248,17 +277,11 @@ impl NactwinApp {
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.toggle_value(&mut self.show_log, "Input log");
+                ui.toggle_value(&mut self.show_sidebar, "Sidebar");
                 console_toggle(ui, &mut self.console_window, self.console.is_some());
                 ui.checkbox(&mut self.forward_touch, "Forward touch")
                     .on_hover_text("Also send touches to the guest as VNC pointer events");
                 ui.separator();
-                if self.session.phase().is_busy() && ui.button("Stop").clicked() {
-                    self.session.stop();
-                }
-                if self.session.can_boot() && ui.button("Boot").clicked() {
-                    self.session.boot();
-                }
                 let media = self.session.media();
                 if let Some(license) = &media.license {
                     media_chip(ui, FileKind::License, Some(license));
@@ -274,8 +297,12 @@ impl NactwinApp {
         });
     }
 
-    fn log_panel(&mut self, ui: &mut Ui) {
+    fn sidebar(&mut self, ui: &mut Ui) {
         ui.add_space(6.0);
+        ui.heading("Head unit");
+        self.unit_status().show(ui);
+
+        ui.separator();
         ui.heading("Input");
         ui.label(RichText::new("Every control of the cockpit, with the unit that owns it.").weak());
         ui.add_space(4.0);
@@ -306,11 +333,7 @@ impl NactwinApp {
             }
             for notice in self.session.notices().iter().rev() {
                 let text = RichText::new(&notice.text);
-                ui.label(if notice.is_error {
-                    text.color(Color32::from_rgb(240, 120, 100))
-                } else {
-                    text
-                });
+                ui.label(if notice.is_error { text.color(ERROR_TEXT) } else { text });
             }
             if let Phase::Running { endpoints, version } = self.session.phase() {
                 ui.separator();
@@ -356,13 +379,13 @@ impl eframe::App for NactwinApp {
             .inner_margin(egui::Margin::symmetric(10, 6))
             .stroke(Stroke::new(1.0, Color32::from_rgb(34, 36, 40)));
         Panel::bottom("status").frame(bar).show(ui, |ui| self.status_bar(ui));
-        if self.show_log {
+        if self.show_sidebar {
             let side = egui::Frame::new().fill(Color32::from_rgb(14, 15, 18)).inner_margin(10);
-            Panel::right("log")
+            Panel::right("sidebar")
                 .frame(side)
                 .resizable(true)
                 .default_size(300.0)
-                .show(ui, |ui| self.log_panel(ui));
+                .show(ui, |ui| self.sidebar(ui));
         }
         let displays = self.displays();
         egui::CentralPanel::no_frame().show(ui, |ui| {
@@ -424,11 +447,75 @@ fn upload(ctx: &Context, slot: &mut Option<TextureHandle>, name: &str, area: Are
     }
 }
 
-fn line(text: String, mark: Mark) -> CardLine {
-    CardLine { text, mark }
+/// Colours of the app's own text (the cockpit has its theme).
+const GOOD: Color32 = Color32::from_rgb(70, 200, 90);
+const ERROR_TEXT: Color32 = Color32::from_rgb(240, 120, 100);
+const MUTED: Color32 = Color32::from_gray(120);
+
+/// The head unit's state in words: a title, details, and progress.
+#[derive(Default)]
+struct UnitStatus {
+    title: String,
+    lines: Vec<StatusLine>,
+    progress: Option<f32>,
+    /// Work of unknown length is going on.
+    busy: bool,
 }
 
-fn media_lines(media: &MediaSet) -> Vec<CardLine> {
+struct StatusLine {
+    text: String,
+    mark: Mark,
+}
+
+#[derive(Clone, Copy)]
+enum Mark {
+    Done,
+    Missing,
+    Info,
+    Error,
+}
+
+impl UnitStatus {
+    fn show(&self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            if self.busy {
+                ui.spinner();
+            }
+            ui.label(RichText::new(&self.title).strong());
+        });
+        if let Some(fraction) = self.progress {
+            ui.add(egui::ProgressBar::new(fraction).show_percentage());
+        }
+        for StatusLine { text, mark } in &self.lines {
+            ui.horizontal_wrapped(|ui| {
+                mark.show(ui);
+                ui.label(text);
+            });
+        }
+    }
+}
+
+impl Mark {
+    /// A small disc: filled for done and errors, a ring for what is missing, a dot for notes.
+    fn show(self, ui: &mut Ui) {
+        let size = ui.text_style_height(&egui::TextStyle::Body);
+        let (rect, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
+        let (center, radius) = (rect.center(), size * 0.3);
+        let shape = match self {
+            Mark::Done => Shape::circle_filled(center, radius, GOOD),
+            Mark::Error => Shape::circle_filled(center, radius, ERROR_TEXT),
+            Mark::Missing => Shape::circle_stroke(center, radius, Stroke::new(1.5, MUTED)),
+            Mark::Info => Shape::circle_filled(center, radius * 0.45, Color32::from_gray(170)),
+        };
+        ui.painter().add(shape);
+    }
+}
+
+fn line(text: String, mark: Mark) -> StatusLine {
+    StatusLine { text, mark }
+}
+
+fn media_lines(media: &MediaSet) -> Vec<StatusLine> {
     let entry = |file: &Option<MediaFile>, kind: FileKind, missing: &str, missing_mark| match file {
         Some(MediaFile { version: Some(version), .. }) => {
             line(format!("{kind} {version}"), Mark::Done)
@@ -454,22 +541,21 @@ fn media_lines(media: &MediaSet) -> Vec<CardLine> {
 }
 
 fn phase_summary(phase: &Phase, attached: bool) -> (Color32, String) {
-    let grey = Color32::from_gray(120);
     match phase {
         Phase::Collecting if attached => {
             (Color32::from_rgb(64, 190, 210), "attached to a running emulator".into())
         }
-        Phase::Collecting => (grey, "waiting for files".into()),
+        Phase::Collecting => (MUTED, "off".into()),
         Phase::Preparing(p) => (Color32::from_rgb(244, 160, 40), format!("preparing: {}", p.stage)),
         Phase::Launching => (Color32::from_rgb(244, 160, 40), "starting the emulator".into()),
         Phase::Running { version, .. } => (
-            Color32::from_rgb(70, 200, 90),
+            GOOD,
             match version {
                 Some(v) => format!("running firmware {v}"),
                 None => "running".into(),
             },
         ),
-        Phase::Stopped { reason } => (grey, format!("stopped: {reason}")),
+        Phase::Stopped { reason } => (MUTED, format!("stopped: {reason}")),
         Phase::Failed { error } => (Color32::from_rgb(232, 52, 44), format!("failed: {error}")),
     }
 }

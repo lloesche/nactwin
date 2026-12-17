@@ -35,10 +35,16 @@ impl ControlState {
     pub fn key(&mut self, ui: &Ui, rect: Rect, key: Key, input: &InputSender) -> KeyLook {
         let response = ui.interact(rect, Id::unique(("key", key)), Sense::click_and_drag());
         let down = response.is_pointer_button_down_on();
+        let press = InputEvent::Key { key, action: KeyAction::Press };
+        let release = InputEvent::Key { key, action: KeyAction::Release };
         if down && self.held.insert(key) {
-            input.send(InputEvent::Key { key, action: KeyAction::Press });
+            input.send(press);
         } else if !down && self.held.remove(&key) {
-            input.send(InputEvent::Key { key, action: KeyAction::Release });
+            input.send(release);
+        } else if response.clicked() {
+            // Pressed and released within one frame (a quick tap): never seen held.
+            input.send(press);
+            input.send(release);
         }
         if response.hovered() {
             ui.ctx().set_cursor_icon(eframe::egui::CursorIcon::PointingHand);

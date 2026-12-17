@@ -1,11 +1,9 @@
-//! The 7" touchscreen: the head unit's first output, dark while the unit hasn't switched it on,
-//! or a status card in the NAC's style while there is no head unit to show. Pointer input on the
-//! picture becomes touch events in output pixels.
+//! The 7" touchscreen: the head unit's first output, dark while the unit is off or hasn't
+//! switched it on. Pointer input on the picture becomes touch events in output pixels.
 
-use eframe::egui::{Align2, Color32, Id, Rect, Sense, Shape, Stroke, pos2, vec2};
+use eframe::egui::{Color32, Id, Rect, Sense, Shape, Stroke, pos2, vec2};
 
-use super::icons::{self, Icon};
-use super::{CardLine, Frame, Mark, ScreenContent, StatusCard, Video, letterbox, theme, to_output};
+use super::{Frame, Video, letterbox, theme, to_output};
 use crate::events::{InputEvent, Touch, TouchPhase};
 
 /// The visible screen, in design units (800×480 at 0.675).
@@ -17,7 +15,7 @@ pub struct TouchState {
     down_at: Option<(u16, u16)>,
 }
 
-pub(super) fn draw(f: &Frame, touch: &mut TouchState, content: &ScreenContent) {
+pub(super) fn draw(f: &Frame, touch: &mut TouchState, video: Option<&Video>) {
     let p = f.painter;
     let (x, y, w, h) = SCREEN;
     let screen = f.rect(x, y, w, h);
@@ -29,13 +27,9 @@ pub(super) fn draw(f: &Frame, touch: &mut TouchState, content: &ScreenContent) {
         eframe::egui::StrokeKind::Outside,
     );
 
-    match content {
-        ScreenContent::Video(video) => draw_video(f, touch, screen, video),
-        ScreenContent::Off => touch.down_at = None,
-        ScreenContent::Card(card) => {
-            touch.down_at = None;
-            draw_card(f, screen, card);
-        }
+    match video {
+        Some(video) => draw_video(f, touch, screen, video),
+        None => touch.down_at = None,
     }
 
     let glare = vec![
@@ -77,116 +71,4 @@ fn draw_video(f: &Frame, touch: &mut TouchState, screen: Rect, video: &Video) {
     if response.hovered() {
         f.ui.ctx().set_cursor_icon(eframe::egui::CursorIcon::Crosshair);
     }
-}
-
-/// The dashboard's own screen, styled like the NAC: teal status bar, dark body.
-fn draw_card(f: &Frame, screen: Rect, card: &StatusCard) {
-    let clipped = f.painter.with_clip_rect(screen);
-    let p = &clipped;
-    let unit = screen.height() / 480.0; // one output pixel
-    let bar = Rect::from_min_size(screen.min, vec2(screen.width(), 44.0 * unit));
-    theme::vertical_gradient(p, screen, theme::NAC_SCREEN_TOP, theme::NAC_SCREEN_BOTTOM);
-    theme::vertical_gradient(p, bar, theme::NAC_BAR_TOP, theme::NAC_BAR_BOTTOM);
-    let now = chrono::Local::now().format("%H:%M").to_string();
-    theme::digits(
-        p,
-        pos2(bar.right() - 16.0 * unit, bar.center().y),
-        Align2::RIGHT_CENTER,
-        &now,
-        26.0 * unit,
-        Color32::WHITE,
-    );
-    theme::text(
-        p,
-        pos2(bar.left() + 16.0 * unit, bar.center().y),
-        Align2::LEFT_CENTER,
-        "nactwin",
-        24.0 * unit,
-        Color32::WHITE,
-    );
-
-    let mut y = bar.bottom() + 70.0 * unit;
-    theme::text(
-        p,
-        pos2(screen.center().x, y),
-        Align2::CENTER_CENTER,
-        &card.title,
-        34.0 * unit,
-        Color32::WHITE,
-    );
-    y += 58.0 * unit;
-
-    if card.busy {
-        draw_spinner(f, pos2(screen.center().x, y), 22.0 * unit);
-        y += 56.0 * unit;
-    }
-    if let Some(progress) = card.progress {
-        let track =
-            Rect::from_center_size(pos2(screen.center().x, y), vec2(520.0 * unit, 8.0 * unit));
-        p.rect_filled(track, 4.0 * unit, Color32::from_rgb(40, 46, 56));
-        let mut done = track;
-        done.set_width(track.width() * progress.clamp(0.0, 1.0));
-        p.rect_filled(done, 4.0 * unit, theme::ACCENT);
-        y += 40.0 * unit;
-    }
-
-    let left = screen.center().x - 260.0 * unit;
-    for CardLine { text, mark } in &card.lines {
-        let (icon_center, size) = (pos2(left + 12.0 * unit, y), 24.0 * unit);
-        draw_mark(p, *mark, icon_center, size);
-        let color = match mark {
-            Mark::Done | Mark::Info => Color32::from_gray(225),
-            Mark::Missing => theme::TEXT_MUTED,
-            Mark::Error => Color32::from_rgb(255, 140, 120),
-        };
-        theme::text(p, pos2(left + 36.0 * unit, y), Align2::LEFT_CENTER, text, 21.0 * unit, color);
-        y += 38.0 * unit;
-    }
-}
-
-fn draw_mark(p: &eframe::egui::Painter, mark: Mark, center: eframe::egui::Pos2, size: f32) {
-    let r = size / 2.0;
-    match mark {
-        Mark::Done => {
-            p.circle_filled(center, r, theme::ACCENT_DARK);
-            let points = vec![
-                center + vec2(-0.45, 0.0) * r,
-                center + vec2(-0.1, 0.35) * r,
-                center + vec2(0.5, -0.35) * r,
-            ];
-            p.add(eframe::egui::epaint::PathShape::line(
-                points,
-                Stroke::new(r * 0.25, Color32::WHITE),
-            ));
-        }
-        Mark::Missing => {
-            p.circle_stroke(center, r * 0.85, Stroke::new(r * 0.15, theme::TEXT_MUTED));
-        }
-        Mark::Info => icons::draw(p, Icon::Plus, center, size * 0.6, theme::ACCENT),
-        Mark::Error => {
-            p.circle_filled(center, r, Color32::from_rgb(170, 50, 40));
-            icons::draw(p, Icon::Minus, center, size * 0.7, Color32::WHITE);
-        }
-    }
-}
-
-fn draw_spinner(f: &Frame, center: eframe::egui::Pos2, radius: f32) {
-    let start = (f.time as f32 * 300.0) % 360.0;
-    theme::arc(
-        f.painter,
-        center,
-        radius,
-        0.0,
-        360.0,
-        Stroke::new(radius * 0.16, Color32::from_rgb(40, 46, 56)),
-    );
-    theme::arc(
-        f.painter,
-        center,
-        radius,
-        start,
-        start + 100.0,
-        Stroke::new(radius * 0.16, theme::ACCENT),
-    );
-    f.ui.ctx().request_repaint();
 }

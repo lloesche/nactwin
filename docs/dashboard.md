@@ -36,11 +36,18 @@ control keeps its place relative to the driver. The German (left-hand-drive) lay
 
 | Position | Keys |
 |---|---|
-| far left (driver side) | START/STOP: vehicle, not the NAC |
+| far left (driver side) | START/STOP: vehicle, not the NAC; the ignition powers the head unit (see below) |
 | left column | front demist and rear demist (top), climate (fan/temperature), navigation, media/audio |
 | right column | phone, applications, vehicle settings |
 | far right | power/volume knob (press = on/off/mute, turn = volume) |
 | above the screen | hazard switch: vehicle, not the NAC |
+
+START/STOP switches the ignition, and with it the head unit, as in the car: switched on, the unit
+boots the loaded firmware (or the one dropped next), once per switching on; switched off, it shuts
+down. On the unit the VUC reports the ignition going off and the firmware plays its shutdown
+animation before it powers down; until the VUC is emulated, the emulator flushes the guest's
+filesystems and powers off right away. While the unit is off or hasn't switched its outputs on, its
+screens are dark; the app's own messages are in its sidebar.
 
 Panel keys and the knob reach the NAC via the VUC as "Continental Keys" events and rotary
 events (`AudioSystemAdapter::handleRotaryEvent`). Codes and routing **(verify on the unit)**.

@@ -5,7 +5,7 @@ use eframe::egui::{
     self, Event, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, RawInput, Rect,
     TouchPhase, vec2,
 };
-use nactwin::dashboard::{Canvas, Dashboard, Displays, ScreenContent, StatusCard};
+use nactwin::dashboard::{Canvas, Dashboard, Displays};
 use nactwin::events::{self, InputEvent, Key, KeyAction, PanelKey, Rotary, WheelButton};
 
 const SCREEN: Rect = Rect { min: Pos2::ZERO, max: Pos2 { x: 1600.0, y: 900.0 } };
@@ -18,8 +18,7 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
-        let displays =
-            Displays { touchscreen: ScreenContent::Card(StatusCard::default()), cluster_map: None };
+        let displays = Displays { touchscreen: None, cluster_map: None };
         Harness { ctx: egui::Context::default(), dashboard: Dashboard::default(), displays }
     }
 
@@ -38,6 +37,14 @@ impl Harness {
         let mut got = self.frame(vec![Event::PointerMoved(at)]);
         got.extend(self.frame(vec![button(at, true)]));
         got.extend(self.frame(vec![button(at, false)]));
+        got.extend(self.frame(vec![]));
+        got
+    }
+
+    /// A tap so quick that the press and the release arrive in the same frame.
+    fn tap(&mut self, at: Pos2) -> Vec<InputEvent> {
+        let mut got = self.frame(vec![Event::PointerMoved(at)]);
+        got.extend(self.frame(vec![button(at, true), button(at, false)]));
         got.extend(self.frame(vec![]));
         got
     }
@@ -73,14 +80,21 @@ fn panel_keys_report_press_and_release() {
 }
 
 #[test]
+fn a_tap_within_one_frame_still_presses_the_key() {
+    let mut h = Harness::new();
+    assert_eq!(h.tap(at(652.0, 690.0)), press_release(Key::Panel(PanelKey::StartStop)));
+}
+
+#[test]
 fn start_stop_toggles_the_ignition() {
     let mut h = Harness::new();
+    assert!(!h.dashboard.vehicle.ignition, "the car starts switched off");
     let got = h.click(at(652.0, 690.0));
     assert_eq!(got, press_release(Key::Panel(PanelKey::StartStop)));
     for event in &got {
         h.dashboard.vehicle.apply(event);
     }
-    assert!(!h.dashboard.vehicle.ignition);
+    assert!(h.dashboard.vehicle.ignition);
 }
 
 #[test]

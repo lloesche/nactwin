@@ -24,16 +24,13 @@ pub const KEY_SYMBOL: Color32 = Color32::from_rgb(214, 218, 224);
 pub const KEY_SYMBOL_DIM: Color32 = Color32::from_rgb(150, 154, 160);
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(130, 136, 146);
 pub const ACCENT: Color32 = Color32::from_rgb(64, 190, 210);
-pub const ACCENT_DARK: Color32 = Color32::from_rgb(30, 128, 150);
 pub const WARNING_RED: Color32 = Color32::from_rgb(232, 52, 44);
 pub const INDICATOR_GREEN: Color32 = Color32::from_rgb(70, 200, 90);
 pub const AMBER: Color32 = Color32::from_rgb(244, 160, 40);
 
-// The NAC's own look (teal status bar over a dark screen).
+// The NAC's own look: its teal status bar.
 pub const NAC_BAR_TOP: Color32 = Color32::from_rgb(78, 196, 214);
 pub const NAC_BAR_BOTTOM: Color32 = Color32::from_rgb(40, 150, 172);
-pub const NAC_SCREEN_TOP: Color32 = Color32::from_rgb(20, 24, 30);
-pub const NAC_SCREEN_BOTTOM: Color32 = Color32::from_rgb(8, 10, 13);
 
 /// A rectangle with a vertical colour gradient.
 pub fn vertical_gradient(painter: &Painter, rect: Rect, top: Color32, bottom: Color32) {

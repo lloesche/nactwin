@@ -60,45 +60,12 @@ pub struct Video {
     pub live: bool,
 }
 
-/// What the touchscreen shows.
-#[derive(Clone, Debug, PartialEq)]
-pub enum ScreenContent {
-    /// The head unit's first output.
-    Video(Video),
-    /// The head unit runs but hasn't switched its first output on yet: a dark panel.
-    Off,
-    /// The dashboard's own status card, in the NAC's style, while there is no picture.
-    Card(StatusCard),
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct StatusCard {
-    pub title: String,
-    pub lines: Vec<CardLine>,
-    /// Shows a progress bar.
-    pub progress: Option<f32>,
-    /// Shows a spinner (work of unknown length).
-    pub busy: bool,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct CardLine {
-    pub text: String,
-    pub mark: Mark,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mark {
-    Done,
-    Missing,
-    Info,
-    Error,
-}
-
 /// What the cockpit's screens show this frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Displays {
-    pub touchscreen: ScreenContent,
+    /// The head unit's first output; `None` while the unit is off or hasn't switched the output
+    /// on, which leaves the panel dark.
+    pub touchscreen: Option<Video>,
     /// The head unit's second output, for the cluster's map area.
     pub cluster_map: Option<Video>,
 }
@@ -124,7 +91,7 @@ pub enum Gear {
 impl Default for Vehicle {
     fn default() -> Self {
         Vehicle {
-            ignition: true,
+            ignition: false,
             hazard: false,
             speed_kmh: 0.0,
             gear: Gear::Park,
@@ -167,7 +134,7 @@ impl Dashboard {
         cluster::draw(&frame, &self.vehicle, displays.cluster_map.as_ref());
         panel::draw_vents(&frame, &mut self.controls, &self.vehicle);
         panel::draw_console(&frame, &mut self.controls, &self.vehicle);
-        touchscreen::draw(&frame, &mut self.touch, &displays.touchscreen);
+        touchscreen::draw(&frame, &mut self.touch, displays.touchscreen.as_ref());
         wheel::draw(&frame, &mut self.controls);
 
         if self.vehicle.hazard {
@@ -265,8 +232,9 @@ mod tests {
     fn vehicle_keys() {
         let mut vehicle = Vehicle::default();
         let press = |key| InputEvent::Key { key: Key::Panel(key), action: KeyAction::Press };
+        assert!(!vehicle.ignition, "the car starts switched off");
         vehicle.apply(&press(PanelKey::StartStop));
-        assert!(!vehicle.ignition);
+        assert!(vehicle.ignition);
         vehicle.apply(&press(PanelKey::Hazard));
         assert!(vehicle.hazard);
         vehicle.apply(&press(PanelKey::Media));

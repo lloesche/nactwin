@@ -43,15 +43,16 @@ make runtime  # the emulator runtime, next to the dashboard app's release build
 make dist     # the dashboard app as one portable executable, runtime embedded
 ```
 
-The dashboard app is `nactwin` (`nactwin --help`): drop the firmware and map update packages
-onto the executable or its window. It decrypts the firmware and boots it in the emulator, then
-shows the head unit's two outputs in the cockpit. Built with `make dist` it is a single portable
-file that carries the emulator runtime; it keeps its data in `nactwin-data` next to itself. The
-first boot of a firmware version prepares the emulated flash (about two minutes), later boots
-take seconds. Its serial console window is a terminal on the unit's debug UART, as if a laptop
-were plugged in with a serial cable: boot messages and a root shell. See
-[docs/emulator.md](docs/emulator.md) for the runtime and `--vnc` to show an emulator started
-separately.
+The dashboard app is `nactwin` (`nactwin --help`): drop the firmware and map update packages onto
+the executable or its window, then press START/STOP as in the car (or start it with `--start`): the
+head unit powers on, the firmware is decrypted and booted in the emulator, and the cockpit shows its
+two outputs; STOP switches it off. The cockpit shows only what the car would; the app's own messages
+are in its sidebar. Built with `make dist` it is a single portable file that carries the emulator
+runtime; it keeps its data in `nactwin-data` next to itself. The first boot of a firmware version
+prepares the emulated flash (about two minutes), later boots take seconds. Its serial console window
+is a terminal on the unit's debug UART, as if a laptop were plugged in with a serial cable: boot
+messages and a root shell. See [docs/emulator.md](docs/emulator.md) for the runtime and `--vnc` to
+show an emulator started separately.
 
 Machine-specific settings (toolchain, cache and temp paths) go in an untracked `local.mk`, which
 the Makefile includes. The emulator targets (`run`, `runtime`, `dist`) need a POSIX shell; on
