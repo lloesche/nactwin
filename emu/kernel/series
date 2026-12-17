@@ -1,0 +1,6 @@
+# The emulator's kernel patches, applied in this order by build.sh to the release it pins.
+# A component that needs a kernel change appends its patch here (-p1, applying cleanly with git apply)
+# and puts the options it needs in nac-virt.config.
+block2mtd-writesize.patch
+block2mtd-write-through.patch
+nac-vlow.patch

@@ -11,7 +11,7 @@ disks. The goal is the full system with both screens and its inputs; the
 | Area | On the unit | In the emulator |
 |---|---|---|
 | CPU and ABI | i.MX6 Quad; userland ARMv7, soft-float EABI (`/lib/ld-linux.so.3`) | QEMU `virt`, Cortex-A15, multi-threaded TCG (a host thread per core), 4 cores as the unit (see [Speed](#speed)) |
-| Kernel | 3.10.17-rt12 i.MX BSP with Continental drivers | Linux 6.6 LTS, `multi_v7_defconfig` + [`emu/kernel/nac-virt.config`](../emu/kernel/nac-virt.config) (kuser helpers, SWP emulation, legacy cgroups, virtio, 9p, uinput/CUSE, MTD/UBI/UBIFS, overlayfs), two patches to `block2mtd` ([page size](../emu/kernel/block2mtd-writesize.patch), [write-through](../emu/kernel/block2mtd-write-through.patch)) and a driver of ours, the [low-voltage detector](../emu/kernel/nac-vlow.patch) |
+| Kernel | 3.10.17-rt12 i.MX BSP with Continental drivers | Linux 6.6 LTS (6.6.165, built by `make kernel`), `multi_v7_defconfig` + [`emu/kernel/nac-virt.config`](../emu/kernel/nac-virt.config) (kuser helpers, SWP emulation, legacy cgroups, virtio, 9p, uinput/CUSE, MTD/UBI/UBIFS, overlayfs), two patches to `block2mtd` ([page size](../emu/kernel/block2mtd-writesize.patch), [write-through](../emu/kernel/block2mtd-write-through.patch)) and a driver of ours, the [low-voltage detector](../emu/kernel/nac-vlow.patch), applied in the order of [`emu/kernel/series`](../emu/kernel/series) |
 | Init | systemd 204 via `early-init` | unchanged, started by [`nac-init`](../guest/crates/nac-init) from an initramfs |
 | NAND | raw NAND (4 KiB pages, 256 KiB eraseblocks) with UBI | a disk image, presented as MTD by `block2mtd` in the same geometry and written through like flash, with UBI |
 | Root filesystem | read-only UBIFS on NAND | the update's `rootfs.fsn` copied unchanged into a UBI volume, under an overlayfs whose writable layer holds the emulation overlay ([`nac-image::emulation`](../crates/nac-image/src/emulation.rs)) |
@@ -310,17 +310,21 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
 [firmware-update.md](firmware-update.md)) extracts `rootfs.fsn` from an update package,
 `nac-unpack datastore` its datastore seed.
 
-1. **Kernel.** Linux 6.6 for ARM, with the fragment and the patches (on Linux; on Windows in
-   WSL; needs an ARM cross compiler such as `arm-linux-gnu-gcc`):
-   ```sh
-   cd linux-6.6.<n>
-   patch -p1 < <repo>/emu/kernel/block2mtd-writesize.patch
-   patch -p1 < <repo>/emu/kernel/block2mtd-write-through.patch
-   patch -p1 < <repo>/emu/kernel/nac-vlow.patch
-   make ARCH=arm CROSS_COMPILE=arm-linux-gnu- multi_v7_defconfig
-   scripts/kconfig/merge_config.sh -m .config <repo>/emu/kernel/nac-virt.config
-   make ARCH=arm CROSS_COMPILE=arm-linux-gnu- olddefconfig zImage
-   ```
+1. **Kernel.** `make kernel` builds it into `data/kernel/zImage` (`KERNEL`), the default of
+   `NAC_KERNEL`. It runs [`emu/kernel/build.sh`](../emu/kernel/build.sh) (on Linux directly, on
+   Windows in WSL: `KERNEL_WSL` names the distribution; needs an ARM cross compiler,
+   `arm-linux-gnu-gcc` by default, `CROSS_COMPILE` for another), which downloads the pinned
+   Linux 6.6 release and checks it against kernel.org's signed checksum, applies the patches
+   [`emu/kernel/series`](../emu/kernel/series) lists, in that order, configures
+   `multi_v7_defconfig` with `nac-virt.config` merged on top (failing if Kconfig drops one of
+   its lines) and builds the zImage. Its tree lives in `KERNEL_WORK` (default
+   `data/kernel-build`; on Windows `nactwin/kernel-build` in the WSL home, as the kernel's
+   sources need a case-sensitive filesystem). Builds are incremental; a change to the series,
+   a patch, the fragment, the script or the compiler makes the tree anew from the release.
+
+   A component that needs the kernel changed appends its patch (`-p1`, applying cleanly with
+   `git apply` after the ones before it) to `series` and puts the options it needs in
+   `nac-virt.config`, so every component's change goes into the one kernel.
 2. **Guest code.** `make guest` builds `nac-init`, `nac-vucd` and `nac-lvdsd` (static,
    `armv7-unknown-linux-musleabi`: `rustup target add armv7-unknown-linux-musleabi`), the display
    output plugin and the EGL library (need the firmware's libraries in `data/guest-sysroot/`).
@@ -329,9 +333,9 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
    ```sh
    guest/crates/soft-gpu/mesa/build.sh <zig> data/soft-gpu data/soft-gpu/payload
    ```
-3. **Boot.** Set `NAC_KERNEL`, `NAC_ROOTFS`, `NAC_NAND`, `NAC_QEMU` (`--qemu <exe>` or, on
-   Windows, `--wsl <distro>`) and, for the eMMC, `NAC_DATASTORE` (the seed) in `local.mk`, then
-   `make run`, which runs
+3. **Boot.** Set `NAC_ROOTFS`, `NAC_NAND`, `NAC_QEMU` (`--qemu <exe>` or, on Windows,
+   `--wsl <distro>`), for the eMMC `NAC_DATASTORE` (the seed) and, for a kernel other than
+   `make kernel`'s, `NAC_KERNEL` in `local.mk`, then `make run`, which runs
    ```sh
    nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand <nand.img> \
      [--datastore <datastore.tar>] --payload /usr/lib/libwlxs-sw-output.so=<plugin> \

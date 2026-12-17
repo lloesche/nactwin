@@ -25,15 +25,17 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   initramfs init, and the emulated components' daemons `nac-vucd` (vehicle controller) and
   `nac-lvdsd` (LVDS back-channel) with their shared `guest-daemon`, static std binaries for
   `armv7-unknown-linux-musleabi`.
-- `emu/` — kernel config fragment, the two `block2mtd` patches (page size, write-through) and
-  the low-voltage detector's driver (`nac-vlow.patch`), guest shell (`nacsh.py`), screenshots.
+- `emu/` — the guest kernel (`emu/kernel/`: `build.sh`, run by `make kernel`; the config
+  fragment; the patches in the order of `series`, where every kernel change goes: the two
+  `block2mtd` patches and the low-voltage detector's driver), guest shell (`nacsh.py`),
+  screenshots.
 
 ## Build and checks
 - `make` builds host and guest code (release), `make test` runs all tests, `make check` is
   formatting + lints (`clippy -D warnings`, both workspaces) + tests — the gate before a merge.
-  `make run` boots the emulator, `make runtime` assembles the app's emulator runtime. Machine
-  settings (kernel, rootfs, NAND, QEMU) go in an untracked
-  `local.mk` that the Makefile includes.
+  `make kernel` builds the guest kernel (in WSL on Windows), `make run` boots the emulator,
+  `make runtime` assembles the app's emulator runtime. Machine settings (rootfs, NAND, QEMU,
+  overrides) go in an untracked `local.mk` that the Makefile includes.
 - Release builds only. Checks scale with the change: small edits get their touched tests plus
   fmt/clippy; the full suite for substantial work.
 - Emulator dev loop: the repository is shared live into the guest at `/mnt/host` (QEMU with 9p);

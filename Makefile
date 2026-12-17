@@ -4,6 +4,7 @@
 #   make guest    build the code that runs inside the head unit (needs data/guest-sysroot)
 #   make test     run all tests (guest libraries without FFI are tested on the host)
 #   make check    formatting, lints and tests — the gate before a merge
+#   make kernel   build the emulator's guest kernel (on Windows in WSL)
 #   make run      boot the emulator (settings below, see docs/emulator.md)
 #   make runtime  assemble the folder the nactwin app starts machines from
 #   make dist     the nactwin app as one portable executable, runtime embedded
@@ -43,11 +44,29 @@ SOFT_GPU_MESA := $(wildcard $(SOFT_GPU_PAYLOAD)/usr/lib/*.so* $(SOFT_GPU_PAYLOAD
 SOFT_GPU_ARGS := $(if $(SOFT_GPU_MESA),--payload /usr/lib/libEGL.so.1=$(SOFT_GPU) \
   $(foreach f,$(SOFT_GPU_MESA),--payload $(patsubst $(SOFT_GPU_PAYLOAD)%,%,$(f))=$(f)))
 
+# make kernel: the guest kernel, built by emu/kernel/build.sh (the pinned release, the patches of
+# emu/kernel/series, nac-virt.config) in KERNEL_WORK and copied to KERNEL. The build needs a
+# case-sensitive filesystem: on Windows it runs in WSL (distribution KERNEL_WSL, or the default
+# one), with KERNEL_WORK relative to the WSL home.
+KERNEL ?= data/kernel/zImage
+KERNEL_WSL ?=
+ifeq ($(OS),Windows_NT)
+KERNEL_WORK ?= nactwin/kernel-build
+# MSYS's shells would rewrite the WSL paths passed to wsl.exe as Windows ones.
+WSL := MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' wsl $(if $(KERNEL_WSL),-d $(KERNEL_WSL))
+wsl_path = $$($(WSL) --exec wslpath -u '$(abspath $(1))')
+KERNEL_BUILD = $(WSL) --cd '~' --exec sh $(call wsl_path,emu/kernel/build.sh) $(KERNEL_WORK) \
+  $(call wsl_path,$(KERNEL))
+else
+KERNEL_WORK ?= data/kernel-build
+KERNEL_BUILD = sh emu/kernel/build.sh $(KERNEL_WORK) $(KERNEL)
+endif
+
 # make run: the guest kernel (docs/emulator.md), the firmware's decrypted root filesystem image,
 # the NAND image (created on first boot), the firmware's datastore seed (nac-unpack datastore;
 # with it the unit has an eMMC, emmc.img next to the NAND image) and how to run QEMU
 # (--qemu <exe> or --wsl <distro>).
-NAC_KERNEL ?= zImage
+NAC_KERNEL ?= $(KERNEL)
 NAC_ROOTFS ?= rootfs.fsn
 NAC_NAND ?= tmp/nand.img
 NAC_DATASTORE ?=
@@ -61,7 +80,7 @@ NAC_BOOT_ARGS ?=
 RUNTIME_DIR ?= $(TARGET_DIR)/release/runtime
 NAC_QEMU_DIR ?=
 
-.PHONY: all build guest test lint check run runtime dist clean
+.PHONY: all build guest test lint check kernel run runtime dist clean
 
 all: build guest
 
@@ -85,6 +104,9 @@ lint:
 	cd guest && $(CARGO) clippy --release -p blit --all-targets --target host-tuple -- -D warnings
 
 check: lint test
+
+kernel:
+	$(KERNEL_BUILD)
 
 run: build guest
 	$(TARGET_DIR)/release/nac-boot --kernel $(NAC_KERNEL) --init $(GUEST_INIT) \

@@ -31,7 +31,7 @@ edit-and-test loop for custom changes.
 |---|---|
 | `crates/` | Host-side Rust: `nac-firmware` reads update packages and decrypts their payloads (CLI `nac-unpack`); `nac-image` describes the emulated unit's filesystems; `nac-emu` runs it in QEMU (CLI `nac-boot`); `nac-vuc`, `nac-lvds` and `nac-atb` are emulated components (the vehicle controller, the touchscreen's LVDS back-channel, the telematics box); `nactwin` is the virtual dashboard app |
 | `guest/` | Rust that runs inside the head unit: `no_std` libraries for its ARMv7 soft-float userland, and the emulator's initramfs init |
-| `emu/` | Emulator: kernel configuration, two `block2mtd` patches and the low-voltage detector's driver, guest tools |
+| `emu/` | Emulator: the guest kernel's build (`make kernel`), configuration, two `block2mtd` patches and the low-voltage detector's driver, guest tools |
 
 ## Building
 
