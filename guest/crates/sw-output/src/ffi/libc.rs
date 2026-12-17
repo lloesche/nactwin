@@ -1,6 +1,9 @@
 //! The C library (EGLIBC 2.11, ARM EABI) and the Linux fbdev ABI.
 
-use core::ffi::{c_char, c_int, c_ulong, c_void};
+use core::ffi::{CStr, c_char, c_int, c_ulong, c_void};
+use core::fmt;
+
+use super::text::Lossy;
 
 pub const O_RDWR: c_int = 0o2;
 pub const O_CLOEXEC: c_int = 0o2000000;
@@ -31,6 +34,35 @@ unsafe extern "C" {
         offset: i32,
     ) -> *mut c_void;
     pub fn munmap(addr: *mut c_void, len: usize) -> c_int;
+
+    fn __errno_location() -> *mut c_int;
+    fn strerror(errnum: c_int) -> *const c_char;
+}
+
+/// A C library error code; shows as its description, like `%m`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Errno(pub c_int);
+
+impl Errno {
+    /// The calling thread's `errno`, as left by the last failed C library call.
+    pub fn last() -> Self {
+        // SAFETY: glibc returns the thread's errno location, valid for the thread's lifetime.
+        Errno(unsafe { *__errno_location() })
+    }
+}
+
+impl fmt::Display for Errno {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // SAFETY: strerror returns a NUL-terminated string that stays valid until the next
+        // strerror call; it is copied out before anything else runs (the plugin is
+        // single-threaded, on winston's event loop).
+        let description = unsafe { strerror(self.0) };
+        if description.is_null() {
+            return write!(f, "error {}", self.0);
+        }
+        // SAFETY: as above.
+        Lossy(unsafe { CStr::from_ptr(description) }).fmt(f)
+    }
 }
 
 /// `<linux/fb.h>`.

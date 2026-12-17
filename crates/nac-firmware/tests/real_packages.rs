@@ -7,6 +7,7 @@
 
 use std::fs::File;
 use std::io;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 use nac_firmware::{KeySource, PackageKind, Sha256Digest, UpdatePackage, extract_rootfs};
@@ -43,7 +44,7 @@ fn check_rootfs(package: &UpdatePackage) {
     let key = KeySource::Upstream { cache_dir }.load(package.info()).unwrap();
 
     let out = tmp.join("rootfs.ubifs");
-    let len = extract_rootfs(package, &key, &out, |_| ()).unwrap();
+    let len = extract_rootfs(package, &key, &out, |_| ControlFlow::Continue(())).unwrap();
     let mut hasher = Sha256::new();
     let copied = io::copy(&mut File::open(&out).unwrap(), &mut hasher).unwrap();
     std::fs::remove_file(&out).unwrap();

@@ -52,11 +52,14 @@ pub struct MediaFile {
 
 impl MediaFile {
     pub fn file_name(&self) -> String {
-        self.path.file_name().map_or_else(
-            || self.path.display().to_string(),
-            |name| name.to_string_lossy().into_owned(),
-        )
+        file_name(&self.path)
     }
+}
+
+/// A path's file name for display, or the whole path if it has none.
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
 }
 
 /// The files the user has given the app so far.
@@ -125,18 +128,31 @@ pub struct BootImage {
     pub version: Option<String>,
 }
 
+/// What went wrong recognising or preparing files. Causes are kept as sources: show the whole
+/// chain to the user.
 #[derive(Debug, Error)]
 pub enum FirmwareError {
-    #[error("{}: {source}", path.display())]
-    Io { path: PathBuf, source: std::io::Error },
+    #[error("{}", path.display())]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("{}: not a firmware update, map update, key or license", path.display())]
     Unrecognised { path: PathBuf },
     #[error("no firmware update loaded")]
     NoFirmware,
     #[error("cancelled")]
     Cancelled,
-    #[error("{0}")]
-    Other(String),
+    /// Reading or extracting an update package failed; `action` says what was being done,
+    /// e.g. "reading".
+    #[error("{action} {}", file_name(path))]
+    Package {
+        action: &'static str,
+        path: PathBuf,
+        #[source]
+        source: Box<nac_firmware::Error>,
+    },
 }
 
 /// The firmware side of the app.

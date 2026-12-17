@@ -12,12 +12,15 @@
 //! - [`extract`]: decrypting, re-joining and verifying payloads.
 //!
 //! ```no_run
+//! use std::ops::ControlFlow;
+//!
 //! use nac_firmware::{KeySource, UpdatePackage, extract_rootfs};
 //!
 //! let package = UpdatePackage::open("update.tar")?;
 //! let key = KeySource::Upstream { cache_dir: "keys".into() }.load(package.info())?;
 //! extract_rootfs(&package, &key, "rootfs.ubifs".as_ref(), |p| {
 //!     eprint!("\r{}%", p.done * 100 / p.total);
+//!     ControlFlow::Continue(()) // or Break(()) to cancel
 //! })?;
 //! # Ok::<(), nac_firmware::Error>(())
 //! ```

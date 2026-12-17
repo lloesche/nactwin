@@ -11,6 +11,7 @@
 use std::error::Error;
 use std::ffi::OsString;
 use std::io::Write;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -55,6 +56,7 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
                     eprint!("\rextracting rootfs: {percent:3}%");
                     let _ = std::io::stderr().flush();
                 }
+                ControlFlow::Continue(())
             })?;
             eprintln!();
             println!(
@@ -95,6 +97,7 @@ fn info(package: &UpdatePackage) -> Result<(), Box<dyn Error>> {
 
     println!("\npayloads");
     for payload in package.payloads() {
+        let payload = payload?;
         let parts = match payload.parts().len() {
             1 => String::new(),
             n => format!(" ({n} parts)"),

@@ -17,11 +17,11 @@
 
 use alloc::vec::Vec;
 use core::ffi::{CStr, c_char, c_long};
-use core::fmt::{self, Write};
 
 use blit::Rect;
 
 use crate::ffi::log;
+use crate::ffi::text::CStrBuf;
 use crate::ffi::winston::{self, wlxs_config_get_int, wlxs_config_get_string};
 
 /// Maximum number of `fb.N` entries, as in the original plugin.
@@ -45,7 +45,7 @@ impl<'a> Config<'a> {
             return Vec::from([path]);
         }
         (0..MAX_FRAMEBUFFERS)
-            .map_while(|i| self.string(Key::new(format_args!("fb.{i}")).as_c_str()))
+            .map_while(|i| self.string(Key::format(format_args!("fb.{i}")).as_c_str()))
             .collect()
     }
 
@@ -56,7 +56,7 @@ impl<'a> Config<'a> {
 
     /// The `output-N-*` settings for output `id`.
     pub fn output(&self, id: u32) -> OutputConfig {
-        let key = |name| Key::new(format_args!("output-{id}-{name}"));
+        let key = |name| Key::format(format_args!("output-{id}-{name}"));
         let viewport = self.ints(&key("viewport")).map(|[x, y, w, h]| Rect::new(x, y, w, h));
         let vsync_interval = self.int(key("vsync").as_c_str());
         OutputConfig {
@@ -89,7 +89,7 @@ impl<'a> Config<'a> {
     /// A list that is present but malformed is logged and ignored.
     fn ints<const N: usize>(&self, key: &Key) -> Option<[i32; N]> {
         let items: Vec<Option<i32>> = (0..N)
-            .map(|i| self.int(Key::new(format_args!("{}.{i}", key.as_str())).as_c_str()))
+            .map(|i| self.int(Key::format(format_args!("{}.{i}", key.as_str())).as_c_str()))
             .collect();
         if items.iter().all(Option::is_none) {
             return None;
@@ -97,12 +97,7 @@ impl<'a> Config<'a> {
         let values: Option<Vec<i32>> = items.into_iter().collect();
         let values = values.and_then(|v| <[i32; N]>::try_from(v).ok());
         if values.is_none() {
-            log!(
-                Error,
-                "%s: expected %d integers, ignored",
-                key.as_c_str().as_ptr(),
-                N as core::ffi::c_int
-            );
+            log!(Error, "{}: expected {N} integers, ignored", key.as_str());
         }
         values
     }
@@ -116,38 +111,6 @@ pub struct OutputConfig {
     pub vsync_interval: u32,
 }
 
-/// A configuration key built on the stack.
-struct Key {
-    bytes: [u8; 40],
-    len: usize,
-}
-
-impl Key {
-    /// Formats a key; keys too long for the buffer are cut short (and won't be found).
-    fn new(args: fmt::Arguments) -> Self {
-        let mut key = Key { bytes: [0; 40], len: 0 };
-        let _ = key.write_fmt(args);
-        key
-    }
-
-    fn as_str(&self) -> &str {
-        core::str::from_utf8(&self.bytes[..self.len]).unwrap_or_default()
-    }
-
-    fn as_c_str(&self) -> &CStr {
-        CStr::from_bytes_until_nul(&self.bytes).expect("always NUL-terminated")
-    }
-}
-
-impl Write for Key {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-        // Keep the last byte for the terminating NUL.
-        let end = self.len + s.len();
-        if end >= self.bytes.len() {
-            return Err(fmt::Error);
-        }
-        self.bytes[self.len..end].copy_from_slice(s.as_bytes());
-        self.len = end;
-        Ok(())
-    }
-}
+/// A configuration key built on the stack; keys too long for it are cut short (and won't be
+/// found).
+type Key = CStrBuf<40>;

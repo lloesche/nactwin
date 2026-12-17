@@ -101,7 +101,8 @@ impl UpstreamKey {
     #[cfg(feature = "fetch")]
     pub fn download(&self) -> Result<String> {
         let url = self.url();
-        let failed = |source| Error::Download { url: url.clone(), source: Box::new(source) };
+        let failed =
+            |source: ureq::Error| Error::Download { url: url.clone(), source: source.into() };
         ureq::get(&url).call().map_err(failed)?.body_mut().read_to_string().map_err(failed)
     }
 }

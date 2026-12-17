@@ -5,6 +5,7 @@
 //! plaintext. Small text and package files are stored unencrypted.
 
 use std::io::{self, BufReader, Read, Write};
+use std::ops::ControlFlow;
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
@@ -47,9 +48,16 @@ impl UpdatePackage {
         Ok(Payload { package: self, path: first.path(), parts, digest })
     }
 
-    /// The payloads of all `HashList.ini` entries that are files of the package, sorted by path.
-    pub fn payloads(&self) -> impl Iterator<Item = Payload<'_>> {
-        self.hash_list().iter().filter_map(|(path, _)| self.payload(path).ok())
+    /// The payloads of all file entries of `HashList.ini`, sorted by path.
+    ///
+    /// Directory entries (paths ending in `/`, as the map media's list has one) are skipped. A
+    /// file entry without its archive member is an incomplete package and yields
+    /// [`Error::MissingMember`].
+    pub fn payloads(&self) -> impl Iterator<Item = Result<Payload<'_>>> {
+        self.hash_list()
+            .iter()
+            .filter(|(path, _)| !path.ends_with('/'))
+            .map(|(path, _)| self.payload(path))
     }
 
     /// The main root filesystem image, `rootfs.fsn` (a UBIFS image).
@@ -95,17 +103,24 @@ impl Payload<'_> {
     /// Decrypts (if encrypted) and joins the parts into `out`, verifying the SHA-256.
     ///
     /// `out` is written atomically: it is replaced only by a complete, verified payload.
-    /// `key` is needed for encrypted payloads. `progress` is called as the parts are read.
-    /// Returns the payload's size.
+    /// `key` is needed for encrypted payloads. Returns the payload's size.
+    ///
+    /// `progress` is called after every read from the package (at most 64 KiB). Returning
+    /// [`ControlFlow::Break`] from it stops the extraction: the call then fails with
+    /// [`Error::Cancelled`] and leaves `out` as it was.
     pub fn extract_to(
         &self,
         key: Option<&DecryptionKey>,
         out: &Path,
-        mut progress: impl FnMut(Progress),
+        mut progress: impl FnMut(Progress) -> ControlFlow<()>,
     ) -> Result<u64> {
-        let mut progress =
-            ProgressTracker { done: 0, total: self.stored_size(), report: &mut progress };
-        write_atomically(out, |file| {
+        let mut progress = ProgressTracker {
+            done: 0,
+            total: self.stored_size(),
+            report: &mut progress,
+            cancelled: false,
+        };
+        let result = write_atomically(out, |file| {
             let mut out = HashingWriter { inner: file, hasher: Sha256::new(), len: 0 };
             for part in &self.parts {
                 let reader = ProgressReader {
@@ -129,7 +144,10 @@ impl Payload<'_> {
                 });
             }
             Ok(out.len)
-        })
+        });
+        // The reader fails once cancelled; whatever error that became on its way up, the
+        // extraction was cancelled.
+        if progress.cancelled { Err(Error::Cancelled) } else { result }
     }
 }
 
@@ -139,7 +157,7 @@ pub fn extract_rootfs(
     package: &UpdatePackage,
     key: &DecryptionKey,
     out: &Path,
-    progress: impl FnMut(Progress),
+    progress: impl FnMut(Progress) -> ControlFlow<()>,
 ) -> Result<u64> {
     package.rootfs()?.extract_to(Some(key), out, progress)
 }
@@ -147,10 +165,13 @@ pub fn extract_rootfs(
 struct ProgressTracker<'a> {
     done: u64,
     total: u64,
-    report: &'a mut dyn FnMut(Progress),
+    report: &'a mut dyn FnMut(Progress) -> ControlFlow<()>,
+    /// The callback asked to stop.
+    cancelled: bool,
 }
 
-/// Reports the bytes read from the package.
+/// Reports the bytes read from the package, and fails every read once the callback asked to
+/// stop.
 struct ProgressReader<'a, 'b, R> {
     inner: R,
     tracker: &'a mut ProgressTracker<'b>,
@@ -158,10 +179,17 @@ struct ProgressReader<'a, 'b, R> {
 
 impl<R: Read> Read for ProgressReader<'_, '_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let len = self.inner.read(buf)?;
         let tracker = &mut *self.tracker;
+        if tracker.cancelled {
+            return Err(io::Error::other("extraction cancelled"));
+        }
+        let len = self.inner.read(buf)?;
         tracker.done += len as u64;
-        (tracker.report)(Progress { done: tracker.done, total: tracker.total });
+        let progress = Progress { done: tracker.done, total: tracker.total };
+        if (tracker.report)(progress).is_break() {
+            tracker.cancelled = true;
+            return Err(io::Error::other("extraction cancelled"));
+        }
         Ok(len)
     }
 }
@@ -214,7 +242,11 @@ mod tests {
 
         let out = dir.path().join("rootfs.ubifs");
         let mut last = None;
-        let len = extract_rootfs(&package, testutil::key(), &out, |p| last = Some(p)).unwrap();
+        let len = extract_rootfs(&package, testutil::key(), &out, |p| {
+            last = Some(p);
+            ControlFlow::Continue(())
+        })
+        .unwrap();
         assert_eq!(len, rootfs.len() as u64);
         assert_eq!(std::fs::read(&out).unwrap(), rootfs);
         let total = payload.stored_size();
@@ -230,7 +262,7 @@ mod tests {
         let len = package
             .payload(TestPackage::PLAIN_PAYLOAD)
             .unwrap()
-            .extract_to(None, &out, |_| ())
+            .extract_to(None, &out, |_| ControlFlow::Continue(()))
             .unwrap();
         assert_eq!(len, TestPackage::PLAIN_CONTENT.len() as u64);
         assert_eq!(std::fs::read(&out).unwrap(), TestPackage::PLAIN_CONTENT);
@@ -243,12 +275,37 @@ mod tests {
             UpdatePackage::open(TestPackage::firmware(b"fs", 1).write(dir.path())).unwrap();
         let out = dir.path().join("rootfs.ubifs");
         let rootfs = package.rootfs().unwrap();
-        assert!(matches!(rootfs.extract_to(None, &out, |_| ()), Err(Error::KeyRequired(_))));
         assert!(matches!(
-            rootfs.extract_to(Some(testutil::other_key()), &out, |_| ()),
+            rootfs.extract_to(None, &out, |_| ControlFlow::Continue(())),
+            Err(Error::KeyRequired(_))
+        ));
+        assert!(matches!(
+            rootfs.extract_to(Some(testutil::other_key()), &out, |_| ControlFlow::Continue(())),
             Err(Error::WrongKey)
         ));
         assert!(!out.exists());
+    }
+
+    #[test]
+    fn cancelling_leaves_no_output() {
+        let dir = TempDir::new("extract-cancel");
+        let rootfs: Vec<u8> = (0..250_000u32).map(|i| (i * 13 % 256) as u8).collect();
+        let package = TestPackage::firmware(&rootfs, 3).write(dir.path());
+        let package = UpdatePackage::open(package).unwrap();
+        let out = dir.path().join("rootfs.ubifs");
+        let total = package.rootfs().unwrap().stored_size();
+        let mut calls = 0;
+        let err = extract_rootfs(&package, testutil::key(), &out, |p| {
+            calls += 1;
+            if p.done > total / 2 { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
+        })
+        .unwrap_err();
+        assert!(matches!(err, Error::Cancelled), "{err:?}");
+        assert!(calls > 1, "cancelled mid-way, not at the start");
+        // Only the package itself: no output, no partial file.
+        let files: Vec<_> =
+            std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(files, [package.path()]);
     }
 
     #[test]
@@ -258,7 +315,8 @@ mod tests {
         test_package.hashes[0].1 = Sha256Digest::of(b"other content");
         let package = UpdatePackage::open(test_package.write(dir.path())).unwrap();
         let out = dir.path().join("rootfs.ubifs");
-        let err = extract_rootfs(&package, testutil::key(), &out, |_| ()).unwrap_err();
+        let err = extract_rootfs(&package, testutil::key(), &out, |_| ControlFlow::Continue(()))
+            .unwrap_err();
         assert!(matches!(err, Error::HashMismatch { .. }));
         assert!(!out.exists());
     }
@@ -269,7 +327,24 @@ mod tests {
         let package =
             UpdatePackage::open(TestPackage::firmware(b"fs", 1).write(dir.path())).unwrap();
         assert!(matches!(package.payload("SWL/none"), Err(Error::NoHash(_))));
-        let paths: Vec<_> = package.payloads().map(|p| p.path().to_owned()).collect();
+        let paths: Vec<_> = package.payloads().map(|p| p.unwrap().path().to_owned()).collect();
         assert_eq!(paths.len(), 2);
+    }
+
+    #[test]
+    fn payloads_skip_directories_and_report_missing_files() {
+        let dir = TempDir::new("extract-listed");
+        let mut test_package = TestPackage::map();
+        let listed =
+            |name: &str| (format!("{}/{name}", TestPackage::MEDIA_ROOT), Sha256Digest::of(b""));
+        test_package.hashes.push(listed("Data/data-pkg/NAV/MAP/"));
+        test_package.hashes.push(listed("Data/absent.ttpkg"));
+        let package = UpdatePackage::open(test_package.write(dir.path())).unwrap();
+        let payloads: Vec<_> = package.payloads().collect();
+        assert_eq!(payloads.len(), 3);
+        let missing: Vec<_> = payloads.iter().filter_map(|p| p.as_ref().err()).collect();
+        assert!(
+            matches!(missing[..], [Error::MissingMember(path)] if path.ends_with("absent.ttpkg"))
+        );
     }
 }

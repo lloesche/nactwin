@@ -3,6 +3,7 @@
 
 use std::fs::File;
 use std::io::{self, BufReader, Read};
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -45,7 +46,7 @@ impl Firmware for PackageFirmware {
         if !is_tar(path).map_err(io_error)? {
             return Err(FirmwareError::Unrecognised { path: path.to_owned() });
         }
-        let package = UpdatePackage::open(path).map_err(|e| package_error(path, e))?;
+        let package = UpdatePackage::open(path).map_err(package_error("reading", path))?;
         let info = package.info();
         let kind = match package.kind() {
             PackageKind::Firmware => FileKind::Firmware,
@@ -87,8 +88,8 @@ impl Firmware for PackageFirmware {
 
         let stage = |stage: &str, fraction| Progress { stage: stage.into(), fraction };
         progress(stage("Reading the update package", 0.0));
-        let package =
-            UpdatePackage::open(&firmware.path).map_err(|e| package_error(&firmware.path, e))?;
+        let package = UpdatePackage::open(&firmware.path)
+            .map_err(package_error("reading", &firmware.path))?;
         check(cancel)?;
 
         progress(stage("Loading the decryption key", 0.02));
@@ -96,7 +97,9 @@ impl Firmware for PackageFirmware {
             Some(key) => KeySource::File(key.path.clone()),
             None => KeySource::Upstream { cache_dir: self.key_cache.clone() },
         };
-        let key = source.load(package.info()).map_err(|e| FirmwareError::Other(e.to_string()))?;
+        let key = source
+            .load(package.info())
+            .map_err(package_error("loading the decryption key for", &firmware.path))?;
         check(cancel)?;
 
         std::fs::create_dir_all(cache_dir)
@@ -109,10 +112,16 @@ impl Firmware for PackageFirmware {
                 reported = fraction;
                 progress(stage("Decrypting the root filesystem", fraction));
             }
+            if cancel.load(Ordering::SeqCst) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
         })
-        .map_err(|e| FirmwareError::Other(e.to_string()))?;
-        // Extraction itself can't be interrupted; a cancel during it keeps the (complete) result.
-        check(cancel)?;
+        .map_err(|error| match error {
+            nac_firmware::Error::Cancelled => FirmwareError::Cancelled,
+            error => package_error("extracting the root filesystem from", &firmware.path)(error),
+        })?;
         progress(stage("Ready", 1.0));
         Ok(image)
     }
@@ -122,15 +131,12 @@ fn check(cancel: &AtomicBool) -> Result<(), FirmwareError> {
     if cancel.load(Ordering::SeqCst) { Err(FirmwareError::Cancelled) } else { Ok(()) }
 }
 
-fn package_error(path: &Path, error: nac_firmware::Error) -> FirmwareError {
-    match error {
-        nac_firmware::Error::Io(source) => FirmwareError::Io { path: path.to_owned(), source },
-        other => FirmwareError::Other(format!("{}: {other}", file_name(path))),
-    }
-}
-
-fn file_name(path: &Path) -> String {
-    path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
+/// Wraps an error of `nac-firmware` while doing `action` with the package at `path`.
+fn package_error(
+    action: &'static str,
+    path: &Path,
+) -> impl FnOnce(nac_firmware::Error) -> FirmwareError {
+    move |source| FirmwareError::Package { action, path: path.to_owned(), source: Box::new(source) }
 }
 
 fn has_key_extension(path: &Path) -> bool {
@@ -192,6 +198,21 @@ mod tests {
 
         let missing = dir.0.join("missing.tar");
         assert!(matches!(fw.inspect(&missing), Err(FirmwareError::Io { .. })));
+    }
+
+    #[test]
+    fn broken_packages_keep_the_cause() {
+        let dir = TempDir::new("broken");
+        let fw = PackageFirmware::new(dir.0.join("keys"));
+        // A tar header, but no update media inside.
+        let mut header = [0u8; 1024];
+        header[257..262].copy_from_slice(b"ustar");
+        let broken = dir.0.join("broken.tar");
+        fs::write(&broken, header).unwrap();
+        let error = fw.inspect(&broken).unwrap_err();
+        assert!(matches!(error, FirmwareError::Package { action: "reading", .. }), "{error:?}");
+        assert_eq!(error.to_string(), "reading broken.tar");
+        assert!(std::error::Error::source(&error).is_some());
     }
 
     #[test]

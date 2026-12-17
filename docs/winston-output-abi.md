@@ -829,12 +829,13 @@ internal view and surface layout.
    (`wl_compositor`, `wl_subcompositor`, `wl_shell`, `wl_shm`, `wl_seat`, `wl_ivi_shell`, `wl_ivi`, two
    `wl_output`, `screenshooter`) and stays connected without complaint; other clients connect and hang up
    (winston logs `client N disconnected: hangup`), and `conn_mirrorLink.out-platformwayland` crashes. No
-   client has put pixels on screen yet (they render with Vivante EGL, milestone 4).
+   client has put pixels on screen yet (they render with Vivante EGL; software EGL is the "client
+   graphics" item of the roadmap in [emulator.md](emulator.md#roadmap)).
 8. viv's fb-snapshot background assumes a 32-bpp fb. The behaviour on 16-bpp fbs is untested.
 9. Whether `wlxs_output_repaint`'s `cursor_views` are ever populated on the unit (cursor plane). Not with
    `pointer = ...` set and no pointer device: nothing was drawn.
 
-### Verified in the emulator (`libwlxs-sw-output.so`, milestone 3)
+### Verified in the emulator (`libwlxs-sw-output.so`)
 
 * §1.1: a plugin under its own name loads: `plugin = ..., sw-output, ...` opens `libwlxs-sw-output.so` and
   finds `wlxs_sw_output_plugin_info` / `wlxs_sw_output_plugin_init`; `--help` lists its info and help lines.

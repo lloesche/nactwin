@@ -5,8 +5,9 @@ use core::ptr::NonNull;
 
 use blit::{Pixels, PixelsMut, Rect, span};
 
-use crate::ffi::libc::{self, fb};
+use crate::ffi::libc::{self, Errno, fb};
 use crate::ffi::log;
+use crate::ffi::text::Lossy;
 
 /// Refresh rate assumed when the fbdev reports no timings (virtual framebuffers), in mHz.
 const DEFAULT_REFRESH_MHZ: i32 = 60_000;
@@ -23,11 +24,11 @@ pub struct Framebuffer {
 impl Framebuffer {
     /// Opens and maps `path`, and unblanks the display. Failures are logged.
     pub fn open(path: &CStr) -> Option<Self> {
-        let path_ptr = path.as_ptr();
+        let name = Lossy(path);
         // SAFETY: a NUL-terminated path.
-        let fd = unsafe { libc::open(path_ptr, libc::O_RDWR | libc::O_CLOEXEC) };
+        let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
         if fd < 0 {
-            log!(Error, "unable to open %s: %m", path_ptr);
+            log!(Error, "unable to open {name}: {}", Errno::last());
             return None;
         }
         let mut var = fb::VarScreeninfo::default();
@@ -38,14 +39,14 @@ impl Framebuffer {
                 && libc::ioctl(fd, fb::FBIOGET_FSCREENINFO, &mut fix) == 0
         };
         if !queried {
-            log!(Error, "%s: cannot query the screen info: %m", path_ptr);
+            log!(Error, "{name}: cannot query the screen info: {}", Errno::last());
             // SAFETY: `fd` is ours.
             unsafe { libc::close(fd) };
             return None;
         }
         // SAFETY: a plain ioctl without memory arguments.
         if unsafe { libc::ioctl(fd, fb::FBIOBLANK, fb::FB_BLANK_UNBLANK) } != 0 {
-            log!(Warning, "%s: cannot unblank: %m", path_ptr);
+            log!(Warning, "{name}: cannot unblank: {}", Errno::last());
         }
         let len = fix.smem_len as usize;
         let prot = libc::PROT_READ | libc::PROT_WRITE;
@@ -54,21 +55,21 @@ impl Framebuffer {
         let Some(mem) =
             NonNull::new(mem.cast::<u8>()).filter(|m| m.as_ptr().cast() != libc::MAP_FAILED)
         else {
-            log!(Error, "%s: cannot map the framebuffer: %m", path_ptr);
+            log!(Error, "{name}: cannot map the framebuffer: {}", Errno::last());
             // SAFETY: `fd` is ours.
             unsafe { libc::close(fd) };
             return None;
         };
         let framebuffer = Self { fd, mem, len, var, stride: fix.line_length as usize };
         if !framebuffer.is_xrgb8888() {
-            let bits = var.bits_per_pixel as c_int;
-            log!(Error, "%s: unsupported pixel format (%d bpp), need XRGB8888", path_ptr, bits);
+            let bits = var.bits_per_pixel;
+            log!(Error, "{name}: unsupported pixel format ({bits} bpp), need XRGB8888");
             return None;
         }
         if span(var.xres_virtual as usize, var.yres_virtual as usize, framebuffer.stride)
             .is_none_or(|n| n > len)
         {
-            log!(Error, "%s: inconsistent screen info", path_ptr);
+            log!(Error, "{name}: inconsistent screen info");
             return None;
         }
         Some(framebuffer)

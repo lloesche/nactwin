@@ -2,6 +2,7 @@
 //! image, start the machine. Slow work runs on worker threads; the UI calls [`Session::poll`]
 //! every frame and renders [`Session::phase`].
 
+use std::error::Error;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -73,6 +74,9 @@ pub struct Session {
     /// Number of the current boot run; news from earlier runs is ignored.
     run: u64,
     cancel: Arc<AtomicBool>,
+    /// A boot run's worker is still going, possibly cancelled and winding down. No new run
+    /// starts before it ends: both would work in the same cache directory.
+    run_in_flight: Arc<AtomicBool>,
     machine: Option<Box<dyn Machine>>,
 }
 
@@ -99,6 +103,7 @@ impl Session {
             inspecting: 0,
             run: 0,
             cancel: Arc::new(AtomicBool::new(false)),
+            run_in_flight: Arc::new(AtomicBool::new(false)),
             machine: None,
         }
     }
@@ -121,7 +126,10 @@ impl Session {
     }
 
     pub fn can_boot(&self) -> bool {
-        self.media.is_bootable() && !self.phase.is_busy() && !self.is_inspecting()
+        self.media.is_bootable()
+            && !self.phase.is_busy()
+            && !self.is_inspecting()
+            && !self.run_in_flight.load(Ordering::SeqCst)
     }
 
     /// Recognises dropped files in the background. Once the last one is known, the session
@@ -154,7 +162,10 @@ impl Session {
         let (firmware, launcher) = (Arc::clone(&self.firmware), Arc::clone(&self.launcher));
         let (media, cancel) = (self.media.clone(), Arc::clone(&self.cancel));
         let (tx, notify) = (self.tx.clone(), Arc::clone(&self.notify));
+        self.run_in_flight.store(true, Ordering::SeqCst);
+        let in_flight = InFlight { flag: Arc::clone(&self.run_in_flight), notify: notify.clone() };
         spawn_worker("prepare", move || {
+            let _in_flight = in_flight;
             let report = |event| {
                 let _ = tx.send(WorkerMessage::Run(run, event));
                 notify();
@@ -224,7 +235,7 @@ impl Session {
                 }
                 self.media.add(file);
             }
-            Err(error) => self.notice(error.to_string(), true),
+            Err(error) => self.notice(describe(&error), true),
         }
         let complete = self.media.firmware.is_some() && self.media.maps.is_some();
         if !self.is_inspecting() && complete && matches!(self.phase, Phase::Collecting) {
@@ -241,8 +252,8 @@ impl Session {
                 self.machine = Some(machine);
                 Phase::Running { endpoints, version }
             }
-            RunEvent::Prepared(Err(error)) => Phase::Failed { error: error.to_string() },
-            RunEvent::Launched(Err(error)) => Phase::Failed { error: error.to_string() },
+            RunEvent::Prepared(Err(error)) => Phase::Failed { error: describe(&error) },
+            RunEvent::Launched(Err(error)) => Phase::Failed { error: describe(&error) },
         };
     }
 
@@ -258,6 +269,31 @@ impl Drop for Session {
     }
 }
 
+/// Clears a worker's in-flight flag when the worker ends, however it ends, and tells the UI.
+struct InFlight {
+    flag: Arc<AtomicBool>,
+    notify: Notify,
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::SeqCst);
+        (self.notify)();
+    }
+}
+
+/// An error and its causes on one line, `error: cause: cause`, for the user.
+fn describe(error: &dyn Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
 fn spawn_worker(name: &str, work: impl FnOnce() + Send + 'static) {
     thread::Builder::new().name(name.into()).spawn(work).expect("spawning a worker thread");
 }
@@ -269,7 +305,8 @@ mod tests {
     use std::path::Path;
     use std::time::{Duration, Instant};
 
-    /// Recognises files by their names: `fw*`, `map*`, anything else is unknown.
+    /// Recognises files by their names: `fw*`, `map*`, anything else is unknown. Preparing
+    /// `fw-slow*` takes until it is cancelled, and a while longer to wind down.
     struct FakeFirmware;
 
     impl Firmware for FakeFirmware {
@@ -290,9 +327,17 @@ mod tests {
             media: &MediaSet,
             cache_dir: &Path,
             progress: &mut dyn FnMut(Progress),
-            _cancel: &AtomicBool,
+            cancel: &AtomicBool,
         ) -> Result<BootImage, FirmwareError> {
             progress(Progress { stage: "half".into(), fraction: 0.5 });
+            let firmware = media.firmware.as_ref().ok_or(FirmwareError::NoFirmware)?;
+            if firmware.path.to_string_lossy().starts_with("fw-slow") {
+                while !cancel.load(Ordering::SeqCst) {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                thread::sleep(Duration::from_millis(200));
+                return Err(FirmwareError::Cancelled);
+            }
             Ok(BootImage {
                 rootfs: cache_dir.join("rootfs.img"),
                 maps: media.maps.as_ref().map(|m| m.path.clone()),
@@ -358,7 +403,32 @@ mod tests {
 
         s.stop();
         assert!(matches!(s.phase(), Phase::Stopped { .. }));
-        assert!(s.can_boot());
+        poll_until(&mut s, Session::can_boot);
+    }
+
+    #[test]
+    fn no_new_boot_before_a_cancelled_one_has_wound_down() {
+        let mut s = session();
+        s.add_files(["fw-slow.tar".into()]);
+        poll_until(&mut s, Session::can_boot);
+        s.boot();
+        poll_until(&mut s, |s| matches!(s.phase(), Phase::Preparing(p) if p.stage == "half"));
+
+        s.stop();
+        assert!(matches!(s.phase(), Phase::Stopped { .. }));
+        assert!(!s.can_boot(), "the cancelled run is still preparing");
+        s.boot();
+        assert!(matches!(s.phase(), Phase::Stopped { .. }), "boot waits for the old run");
+        poll_until(&mut s, Session::can_boot);
+    }
+
+    #[test]
+    fn errors_are_described_with_their_causes() {
+        let error = FirmwareError::Io {
+            path: "fw.tar".into(),
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, "no such file"),
+        };
+        assert_eq!(describe(&error), "fw.tar: no such file");
     }
 
     #[test]

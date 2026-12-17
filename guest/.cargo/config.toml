@@ -5,6 +5,9 @@
 # only reference symbols that EGLIBC 2.11 provides.
 [build]
 target = "armv7-unknown-linux-gnueabi"
+# The repository's target/, which the emulator sees at /mnt/host/target (emu/overlay.sh links the
+# plugin from there).
+target-dir = "../target"
 
 [target.armv7-unknown-linux-gnueabi]
 linker = "rust-lld"

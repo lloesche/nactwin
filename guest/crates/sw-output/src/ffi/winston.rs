@@ -4,13 +4,20 @@
 //!
 //! Layouts only spell out the fields this plugin touches; the rest is padding. Offsets are
 //! checked against the document at compile time.
+//!
+//! Safe wrappers: [`log`], [`OutputBase`] (an output's registration and repaint calls) and
+//! [`ViewSurface`] (what drawing reads of a view).
 
+use core::cell::{Cell, UnsafeCell};
 use core::ffi::{c_char, c_int, c_long, c_void};
+use core::fmt;
 use core::mem::offset_of;
+use core::ptr::NonNull;
 
 use blit::Rect;
 use blit::fixed::Fixed;
 
+use super::text::CStrBuf;
 use super::wayland::{WlArray, WlDisplay, WlList, WlListener, WlResource};
 
 /// Severity for [`wlxs_log`].
@@ -175,22 +182,6 @@ pub struct View {
     pub visible_region: WlArray,
 }
 
-impl View {
-    /// # Safety
-    /// winston must not change the region while the slice is alive.
-    pub unsafe fn opaque_rects(&self) -> &[Rect] {
-        // SAFETY: a wlxs_region is a wl_array of wlxs_rects, which `Rect` mirrors.
-        unsafe { self.opaque_region.as_slice() }
-    }
-
-    /// # Safety
-    /// winston must not change the region while the slice is alive.
-    pub unsafe fn visible_rects(&self) -> &[Rect] {
-        // SAFETY: as above.
-        unsafe { self.visible_region.as_slice() }
-    }
-}
-
 /// The per-surface callback of [`wlxs_output_repaint`] (§3.2).
 pub type DrawViewFn = unsafe extern "C" fn(*mut Output, *mut View, c_int, c_int, *mut Surface);
 
@@ -243,7 +234,7 @@ pub struct OutputImplementation {
 
 unsafe extern "C" {
     /// printf-style logging; levels see [`LogLevel`]. Messages carry no trailing newline.
-    pub fn wlxs_log(level: c_int, format: *const c_char, ...);
+    fn wlxs_log(level: c_int, format: *const c_char, ...);
 
     /// Looks up `key`; returns 0 and sets `value` if present, -1 otherwise.
     pub fn wlxs_config_get_string(
@@ -269,23 +260,200 @@ unsafe extern "C" {
     /// Registers an output whose `x`, `y`, `implementation` and `id` are set; returns non-zero if its
     /// `wl_output` global could be created. Either way the output is in the compositor's list
     /// afterwards and must be taken out with [`wlxs_output_fini`].
-    pub fn wlxs_output_init(
-        output: *mut Output,
-        compositor: *mut Compositor,
-        bind: BindFn,
-    ) -> c_int;
-    pub fn wlxs_output_fini(output: *mut Output);
+    fn wlxs_output_init(output: *mut Output, compositor: *mut Compositor, bind: BindFn) -> c_int;
+    fn wlxs_output_fini(output: *mut Output);
     /// Calls `draw` for every visible surface on `output`, bottom-most first.
-    pub fn wlxs_output_repaint(output: *mut Output, draw: DrawViewFn);
+    fn wlxs_output_repaint(output: *mut Output, draw: DrawViewFn);
     /// Sends the frame callbacks of the surfaces that `output` presents.
-    pub fn wlxs_output_post_frames(output: *mut Output);
+    fn wlxs_output_post_frames(output: *mut Output);
     /// Starts a frame: emits the frame signal and recomputes view transforms and regions.
-    pub fn wlxs_compositor_frame_update(compositor: *mut Compositor, output: *mut Output);
+    fn wlxs_compositor_frame_update(compositor: *mut Compositor, output: *mut Output);
 
-    pub fn wlxs_view_get_src_width(view: *const View) -> Fixed;
-    pub fn wlxs_view_get_src_height(view: *const View) -> Fixed;
+    fn wlxs_view_get_src_width(view: *const View) -> Fixed;
+    fn wlxs_view_get_src_height(view: *const View) -> Fixed;
     /// Maps a point in view coordinates to global coordinates, in place.
-    pub fn wlxs_view_transform_to_global(view: *mut View, x: *mut Fixed, y: *mut Fixed);
+    fn wlxs_view_transform_to_global(view: *mut View, x: *mut Fixed, y: *mut Fixed);
+}
+
+/// Longest log message in bytes, prefix included; longer ones are cut short.
+const LOG_LEN: usize = 255;
+
+/// Logs `args` through winston with a `sw-output: ` prefix; use the [`log!`] macro.
+///
+/// [`log!`]: crate::ffi::log
+pub fn log(level: LogLevel, args: fmt::Arguments) {
+    use fmt::Write;
+
+    let mut message = CStrBuf::<{ LOG_LEN + 1 }>::new();
+    let _ = message.write_str("sw-output: ");
+    let _ = message.write_fmt(args);
+    // SAFETY: a `%s` format with one NUL-terminated string.
+    unsafe { wlxs_log(level as c_int, c"%s".as_ptr(), message.as_c_str().as_ptr()) };
+}
+
+/// winston's part of an output (`struct wlxs_output`) and its registration with the compositor.
+///
+/// It must be the first field of the plugin's `repr(C)` output object, so that the
+/// `wlxs_output` pointers winston hands back lead to that object. Once registered, winston
+/// links it into its lists and changes it at will (hence the cell), so it must not move until
+/// it is dropped, which takes it out again (`wlxs_output_fini`). The repaint calls do nothing
+/// on an output that isn't registered.
+#[repr(C)]
+pub struct OutputBase {
+    raw: UnsafeCell<Output>,
+    /// The compositor the output is registered with; null before [`OutputBase::register`].
+    compositor: Cell<*mut Compositor>,
+}
+
+impl OutputBase {
+    /// An unregistered output with the parts the plugin sets: position, implementation, id.
+    pub const fn new(
+        x: i32,
+        y: i32,
+        implementation: &'static OutputImplementation,
+        id: u32,
+    ) -> Self {
+        Self {
+            raw: UnsafeCell::new(Output::new(x, y, implementation, id)),
+            compositor: Cell::new(core::ptr::null_mut()),
+        }
+    }
+
+    /// The pointer winston knows the output by.
+    pub fn as_ptr(&self) -> *mut Output {
+        self.raw.get()
+    }
+
+    /// The id given in [`OutputBase::new`].
+    pub fn id(&self) -> u32 {
+        // SAFETY: winston never writes the id; nothing else runs during the read (winston and
+        // the plugin share one thread).
+        unsafe { (*self.as_ptr()).id }
+    }
+
+    /// Registers the output with `compositor` (`wlxs_output_init`). Returns whether its
+    /// `wl_output` global could be created; registered it is either way.
+    ///
+    /// # Safety
+    /// `compositor` must be winston's compositor and outlive `self`, `self` must not move
+    /// until it is dropped, and `bind` gets winston's `wl_output` resources (§4.2).
+    pub unsafe fn register(&self, compositor: *mut Compositor, bind: BindFn) -> bool {
+        debug_assert!(self.compositor.get().is_null(), "registered twice");
+        self.compositor.set(compositor);
+        // SAFETY: per the caller; position, implementation and id are set.
+        unsafe { wlxs_output_init(self.as_ptr(), compositor, bind) != 0 }
+    }
+
+    /// The live compositor, if registered.
+    fn compositor(&self) -> Option<*mut Compositor> {
+        Some(self.compositor.get()).filter(|compositor| !compositor.is_null())
+    }
+
+    /// Starts a frame (`wlxs_compositor_frame_update`): recomputes view transforms and regions.
+    pub fn frame_update(&self) {
+        if let Some(compositor) = self.compositor() {
+            // SAFETY: registered with this live compositor (`register` contract).
+            unsafe { wlxs_compositor_frame_update(compositor, self.as_ptr()) };
+        }
+    }
+
+    /// Calls `draw` for every visible surface, bottom-most first (`wlxs_output_repaint`).
+    pub fn repaint(&self, draw: DrawViewFn) {
+        if self.compositor().is_some() {
+            // SAFETY: a registered output; winston calls `draw` as its type documents.
+            unsafe { wlxs_output_repaint(self.as_ptr(), draw) };
+        }
+    }
+
+    /// Sends the frame callbacks of the presented surfaces (`wlxs_output_post_frames`).
+    pub fn post_frames(&self) {
+        if self.compositor().is_some() {
+            // SAFETY: a registered output.
+            unsafe { wlxs_output_post_frames(self.as_ptr()) };
+        }
+    }
+}
+
+impl Drop for OutputBase {
+    fn drop(&mut self) {
+        if self.compositor().is_some() {
+            // SAFETY: registered, and the compositor is still alive (`register` contract).
+            unsafe { wlxs_output_fini(self.as_ptr()) };
+        }
+    }
+}
+
+/// What drawing reads of a view and one of its surfaces (§4.5), copied out of winston's
+/// structs when the draw callback starts. Geometry is in 24.8 fixed point.
+pub struct ViewSurface<'a> {
+    view: NonNull<View>,
+    /// The view's opacity, 0 (invisible) to 255 (opaque).
+    pub alpha: u32,
+    /// A transform (scale) applies: map points with [`ViewSurface::transform_to_global`].
+    pub transformed: bool,
+    /// The surface is the view's main surface, not a subsurface.
+    pub is_main_surface: bool,
+    /// The view's source rect in surface coordinates, meaningful if `has_src_rect`.
+    pub has_src_rect: bool,
+    pub src_x: Fixed,
+    pub src_y: Fixed,
+    pub src_width: Fixed,
+    pub src_height: Fixed,
+    /// The size of the view's source (`wlxs_view_get_src_width`/`_height`).
+    pub src_size: (Fixed, Fixed),
+    /// The view's top-left corner in global coordinates.
+    pub position: [Fixed; 2],
+    /// Size of the surface's buffer.
+    pub surface_size: (i32, i32),
+    /// The surface's buffer, NULL if none.
+    pub buffer: *mut Buffer,
+    /// Visible part of the view, disjoint rects in global coordinates.
+    pub visible: &'a [Rect],
+    /// Opaque part of the view, disjoint rects in global coordinates.
+    pub opaque: &'a [Rect],
+}
+
+impl<'a> ViewSurface<'a> {
+    /// Reads the arguments of a [`DrawViewFn`] call.
+    ///
+    /// # Safety
+    /// `view` and `surface` must be the live view and surface winston passed to the draw
+    /// callback, and the returned value must not outlive that call. (winston doesn't change the
+    /// view's regions while drawing.)
+    pub unsafe fn read(view: *mut View, surface: *mut Surface) -> Self {
+        // SAFETY: live, per the caller; the references end with this block, before winston
+        // may touch the view again in `transform_to_global`.
+        unsafe {
+            let (v, s) = (&*view, &*surface);
+            Self {
+                view: NonNull::new_unchecked(view),
+                alpha: v.alpha,
+                transformed: v.transformed != 0,
+                is_main_surface: v.surface == surface,
+                has_src_rect: v.has_src_rect != 0,
+                src_x: v.src_x,
+                src_y: v.src_y,
+                src_width: v.src_width,
+                src_height: v.src_height,
+                src_size: (wlxs_view_get_src_width(view), wlxs_view_get_src_height(view)),
+                position: v.vertices[0],
+                surface_size: (s.width, s.height),
+                buffer: s.buffer,
+                // A wlxs_region is a wl_array of wlxs_rects, which `Rect` mirrors; the arrays'
+                // memory is not part of the view.
+                visible: v.visible_region.as_slice(),
+                opaque: v.opaque_region.as_slice(),
+            }
+        }
+    }
+
+    /// Maps a point in view coordinates to global coordinates (`wlxs_view_transform_to_global`).
+    pub fn transform_to_global(&self, (mut x, mut y): (Fixed, Fixed)) -> (Fixed, Fixed) {
+        // SAFETY: the view is live while `self` is (`read` contract), and no reference to it
+        // exists.
+        unsafe { wlxs_view_transform_to_global(self.view.as_ptr(), &mut x, &mut y) };
+        (x, y)
+    }
 }
 
 const _: () = {

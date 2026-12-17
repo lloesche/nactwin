@@ -14,8 +14,8 @@
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
-use core::cell::{Cell, Ref, RefCell, RefMut, UnsafeCell};
-use core::ffi::{CStr, c_int, c_uint, c_void};
+use core::cell::{Cell, Ref, RefCell, RefMut};
+use core::ffi::{CStr, c_int, c_void};
 use core::ptr::NonNull;
 
 use blit::{Image, PixelFormat, Rect, Region, tile};
@@ -24,8 +24,9 @@ use crate::config::OutputConfig;
 use crate::draw;
 use crate::fbdev::Framebuffer;
 use crate::ffi::log;
+use crate::ffi::text::Lossy;
 use crate::ffi::wayland::{self, EventLoop, Idle, Timer, WlResource, wl_output};
-use crate::ffi::winston;
+use crate::ffi::winston::{self, OutputBase};
 use crate::implementation::IMPLEMENTATION;
 
 /// An image tiled behind everything, with one copy's top-left corner at `anchor` (global).
@@ -49,9 +50,9 @@ enum RepaintState {
 /// The plugin's per-output object. winston knows it by its leading `wlxs_output`.
 #[repr(C)]
 pub struct Output {
-    /// winston's part. winston links it into lists and changes it at will, hence the cell.
-    base: UnsafeCell<winston::Output>,
-    compositor: *mut winston::Compositor,
+    /// winston's part; first, so that winston's pointers to it lead here. Dropped first, too:
+    /// winston forgets the output before the rest goes.
+    base: OutputBase,
     event_loop: EventLoop,
     framebuffer: RefCell<Framebuffer>,
     /// The part of the framebuffer this output shows.
@@ -69,8 +70,6 @@ pub struct Output {
     state: Cell<RepaintState>,
     repaint: Cell<Option<Idle>>,
     frame_timer: Option<Timer>,
-    /// Whether `wlxs_output_init` was called, so `wlxs_output_fini` is due.
-    registered: bool,
 }
 
 /// Owns an [`Output`] that winston also points to.
@@ -102,7 +101,7 @@ impl Output {
         let framebuffer = Framebuffer::open(path)?;
         let viewport = config.viewport.unwrap_or(framebuffer.visible());
         if viewport.is_empty() || !framebuffer.bounds().contains(&viewport) {
-            log!(Error, "output %u: viewport outside of %s", id as c_uint, path.as_ptr());
+            log!(Error, "output {id}: viewport outside of {}", Lossy(path));
             return None;
         }
         let origin = config.origin;
@@ -125,8 +124,7 @@ impl Output {
             config.vsync_interval.saturating_mul(1_000_000) / refresh_mhz.max(1) as u32;
 
         let mut output = Box::new(Output {
-            base: UnsafeCell::new(winston::Output::new(origin.0, origin.1, &IMPLEMENTATION, id)),
-            compositor,
+            base: OutputBase::new(origin.0, origin.1, &IMPLEMENTATION, id),
             event_loop,
             framebuffer: RefCell::new(framebuffer),
             viewport,
@@ -140,32 +138,30 @@ impl Output {
             state: Cell::new(RepaintState::Idle),
             repaint: Cell::new(None),
             frame_timer: None,
-            registered: false,
         });
         let data = (&raw mut *output).cast::<c_void>();
         // SAFETY: the timer is a field of the output it points to, so it goes first.
         output.frame_timer = Some(unsafe { Timer::add(event_loop, on_frame_timer, data) }?);
-        output.registered = true;
         let output = OutputHandle(NonNull::from(Box::leak(output)));
 
-        // SAFETY: the base is set up as `wlxs_output_init` requires; the output stays at this
-        // address until `wlxs_output_fini` in `drop`.
+        // SAFETY: the handle keeps the output alive and in place.
         let this = unsafe { output.0.as_ref() };
-        if unsafe { winston::wlxs_output_init(this.base(), compositor, bind) } == 0 {
-            log!(Error, "output %u: cannot create the wl_output global", id as c_uint);
+        // SAFETY: the compositor outlives the output (caller), which stays in place until it
+        // is dropped; `bind` describes outputs of this plugin.
+        if !unsafe { this.base.register(compositor, bind) } {
+            log!(Error, "output {id}: cannot create the wl_output global");
             return None;
         }
         log!(
             Info,
-            "output %u: %dx%d at (%d, %d), from (%d, %d) of %s",
-            id as c_uint,
+            "output {id}: {}x{} at ({}, {}), from ({}, {}) of {}",
             viewport.width(),
             viewport.height(),
             origin.0,
             origin.1,
             viewport.x1,
             viewport.y1,
-            path.as_ptr(),
+            Lossy(path),
         );
         this.damage(this.rect());
         this.trigger_update();
@@ -177,12 +173,8 @@ impl Output {
     /// # Safety
     /// `base` must belong to a live output of this plugin.
     pub unsafe fn from_base<'a>(base: *mut winston::Output) -> &'a Output {
-        // SAFETY: `base` is the first field of the repr(C) `Output`.
+        // SAFETY: `base` points into the first field of the repr(C) `Output`, at its start.
         unsafe { &*base.cast::<Output>() }
-    }
-
-    fn base(&self) -> *mut winston::Output {
-        self.base.get()
     }
 
     /// Global position of the top-left corner.
@@ -222,9 +214,7 @@ impl Output {
                         self.repaint.set(Some(idle));
                         self.state.set(RepaintState::Scheduled);
                     }
-                    None => {
-                        log!(Error, "output %u: cannot schedule a repaint", self.id() as c_uint)
-                    }
+                    None => log!(Error, "output {}: cannot schedule a repaint", self.base.id()),
                 }
             }
             RepaintState::WaitForFrame => self.state.set(RepaintState::Pending),
@@ -242,27 +232,19 @@ impl Output {
         self.shadow.borrow().store(rect, dst, (0, 0));
     }
 
-    fn id(&self) -> u32 {
-        // SAFETY: winston never changes the id the plugin assigned.
-        unsafe { (*self.base()).id }
-    }
-
     /// Draws one frame and presents it. winston calls back into this output from here
     /// (`draw_view`, and `damage` or `read_pixels` from frame listeners), so no borrow of the
     /// output's cells is held across the calls into winston.
     fn repaint(&self) {
         debug_assert_eq!(self.state.get(), RepaintState::Scheduled);
-        // SAFETY: the compositor and the registered output are live.
-        unsafe { winston::wlxs_compositor_frame_update(self.compositor, self.base()) };
+        self.base.frame_update();
         if !self.damage.borrow().is_empty() {
             self.paint_background();
-            // SAFETY: as above; `draw_view` matches the callback contract.
-            unsafe { winston::wlxs_output_repaint(self.base(), draw::draw_view) };
+            self.base.repaint(draw::draw_view);
             self.present();
             self.damage.borrow_mut().clear();
         }
-        // SAFETY: as above.
-        unsafe { winston::wlxs_output_post_frames(self.base()) };
+        self.base.post_frames();
         self.state.set(RepaintState::WaitForFrame);
         if let Some(timer) = &self.frame_timer {
             timer.arm(self.frame_interval_ms);
@@ -315,15 +297,6 @@ impl Output {
         let size = (self.viewport.width(), self.viewport.height());
         // SAFETY: winston passes the freshly created wl_output resource.
         unsafe { wl_output::send_description(resource, &geometry, size, self.refresh_mhz) };
-    }
-}
-
-impl Drop for Output {
-    fn drop(&mut self) {
-        if self.registered {
-            // SAFETY: the output was registered with `wlxs_output_init`.
-            unsafe { winston::wlxs_output_fini(self.base()) };
-        }
     }
 }
 

@@ -419,10 +419,11 @@ fn phase_summary(phase: &Phase, attached: bool) -> (Color32, String) {
 }
 
 fn media_chip(ui: &mut Ui, kind: FileKind, file: Option<&MediaFile>) {
-    let (text, color) = match file {
-        Some(_) => (kind.to_string(), Color32::from_rgb(64, 190, 210)),
-        None => (format!("{kind}"), Color32::from_gray(90)),
+    let color = match file {
+        Some(_) => Color32::from_rgb(64, 190, 210),
+        None => Color32::from_gray(90),
     };
+    let text = kind.to_string();
     let chip = egui::Frame::new()
         .stroke(Stroke::new(1.0, color))
         .corner_radius(CornerRadius::same(9))

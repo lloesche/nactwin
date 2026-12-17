@@ -72,19 +72,22 @@ pub enum Error {
     #[error("no upstream key is known for version {version} of {ecu_type}")]
     UnknownKeyName { version: String, ecu_type: String },
 
-    /// The upstream key is not in the cache, and this build can't download it.
-    #[cfg(not(feature = "fetch"))]
+    /// The upstream key is not in the cache, and this build can't download it (it was built
+    /// without the `fetch` feature).
     #[error("decryption key not cached at {}; it is published at {url}", path.display())]
     KeyNotCached { path: PathBuf, url: String },
 
     /// Downloading an upstream key failed.
-    #[cfg(feature = "fetch")]
     #[error("downloading {url} failed")]
     Download {
         url: String,
         #[source]
-        source: Box<ureq::Error>,
+        source: Box<dyn std::error::Error + Send + Sync>,
     },
+
+    /// The caller stopped the extraction through its progress callback.
+    #[error("cancelled")]
+    Cancelled,
 }
 
 impl Error {

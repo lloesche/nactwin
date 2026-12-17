@@ -90,4 +90,4 @@ jobs:
         run: cargo clippy --workspace --locked -- -D warnings
       - name: Test the pixel library on the host
         if: ${{ !cancelled() }}
-        run: cargo test -p blit --locked --target x86_64-unknown-linux-gnu
+        run: cargo test -p blit --locked --target host-tuple

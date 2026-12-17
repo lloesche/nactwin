@@ -65,7 +65,7 @@ for unit in nac-emu-console nac-emu-shell; do
 done
 
 # 5. The project folder, shared live by emu/run.sh over virtio-9p, at /mnt/host: guest builds
-#    (target/guest/...) are usable without rebuilding the image.
+#    (target/armv7-unknown-linux-gnueabi/...) are usable without rebuilding the image.
 mkdir -p "$R/mnt/host"
 cat > "$S/mnt-host.mount" <<'UNIT'
 [Unit]
