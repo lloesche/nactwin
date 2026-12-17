@@ -40,7 +40,8 @@ usage: nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand
 The serial port carries the system console (the unit's debug UART): attach with any raw TCP
 client, e.g. `ncat 127.0.0.1 <port>`, one at a time. Everything it prints is also in serial.log.
 The VUC port carries the vehicle's state to the emulated vehicle controller (a line protocol,
-see the nac-vuc crate), e.g. `ignition off` to switch the unit off as the car does.";
+see the nac-vuc crate), e.g. `ignition off` to switch the unit off as the car does, or
+`supply low` for a failing supply (the unit's low-voltage detector reports undervoltage).";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

@@ -11,7 +11,7 @@ disks. The goal is the full system with both screens and its inputs; the
 | Area | On the unit | In the emulator |
 |---|---|---|
 | CPU and ABI | i.MX6 Quad; userland ARMv7, soft-float EABI (`/lib/ld-linux.so.3`) | QEMU `virt`, Cortex-A15, multi-threaded TCG (a host thread per core), 4 cores as the unit (see [Speed](#speed)) |
-| Kernel | 3.10.17-rt12 i.MX BSP with Continental drivers | Linux 6.6 LTS, `multi_v7_defconfig` + [`emu/kernel/nac-virt.config`](../emu/kernel/nac-virt.config) (kuser helpers, SWP emulation, legacy cgroups, virtio, 9p, uinput/CUSE, MTD/UBI/UBIFS, overlayfs) and two patches to `block2mtd` ([page size](../emu/kernel/block2mtd-writesize.patch), [write-through](../emu/kernel/block2mtd-write-through.patch)) |
+| Kernel | 3.10.17-rt12 i.MX BSP with Continental drivers | Linux 6.6 LTS, `multi_v7_defconfig` + [`emu/kernel/nac-virt.config`](../emu/kernel/nac-virt.config) (kuser helpers, SWP emulation, legacy cgroups, virtio, 9p, uinput/CUSE, MTD/UBI/UBIFS, overlayfs), two patches to `block2mtd` ([page size](../emu/kernel/block2mtd-writesize.patch), [write-through](../emu/kernel/block2mtd-write-through.patch)) and a driver of ours, the [low-voltage detector](../emu/kernel/nac-vlow.patch) |
 | Init | systemd 204 via `early-init` | unchanged, started by [`nac-init`](../guest/crates/nac-init) from an initramfs |
 | NAND | raw NAND (4 KiB pages, 256 KiB eraseblocks) with UBI | a disk image, presented as MTD by `block2mtd` in the same geometry and written through like flash, with UBI |
 | Root filesystem | read-only UBIFS on NAND | the update's `rootfs.fsn` copied unchanged into a UBI volume, under an overlayfs whose writable layer holds the emulation overlay ([`nac-image::emulation`](../crates/nac-image/src/emulation.rs)) |
@@ -19,6 +19,7 @@ disks. The goal is the full system with both screens and its inputs; the
 | eMMC | `mmcblk1`: raw storage for the image I/O service (p1), the read-only datastore (p2: HMI resources, radio logos, speech, maps) and a read-write one (p3), ext4, mounted by the firmware's `early-init-emmc.sh` | a disk image with the same partitions and the update's datastore, ext2 (which the firmware's ext4 mounts read), under the unit's device names; see [eMMC](#emmc) |
 | Display | Vivante GPU, two LVDS outputs | virtio-gpu framebuffer 1600×480 holding both 800×480 outputs; the compositor draws through our software output plugin `libwlxs-sw-output.so` ([`guest/crates/sw-output`](../guest/crates/sw-output), pixel work in [`guest/crates/blit`](../guest/crates/blit); ABI in [winston-output-abi.md](winston-output-abi.md)); no text console on it, so the screens stay dark until the compositor draws, as on the unit |
 | Client graphics | Vivante EGL/GLES (Qt Quick needs OpenGL ES 2) | the `soft-gpu` component: our `libEGL.so.1` over Mesa's software OpenGL ES (see [Client graphics](#client-graphics)) |
+| Low-voltage detector | a supply monitor on GPIOs, `vlow_handler.ko`: `/dev/vlow`, the persistence's emergency page on flash | the guest kernel's `nac-vlow` driver, its supply line set from the host's power supply ([vlow.md](vlow.md)) |
 | Vehicle controller | the VUC, a microcontroller on SPI: `/dev/vuc_*` | `nac-vucd`, a guest daemon serving `/dev/vuc_sys` with CUSE, told the vehicle's state by the host over a virtio serial port ([vuc.md](vuc.md)); the other channels are planned |
 | Touch, keys | LVDS back-channel, VUC | uinput devices with the original names (planned) |
 | Debug console | UART1, `/dev/ttymxc0`: kernel console, and a login 20 s after boot (`ovip-sys-debug.timer` wants `serial-getty@ttymxc0.service`) | the board's PL011 `ttyAMA0`, also named `/dev/ttymxc0` by a udev rule, so the firmware's own getty runs on it, logging root in without a password; served on a TCP port (see below) |
@@ -33,7 +34,7 @@ libraries linked against the firmware's own EGLIBC 2.11, see
 ## Absent hardware
 
 The emulated unit lacks hardware the firmware drives: the sound card and audio DSP, the radio
-front end, the Bluetooth/Wi-Fi chip, the displays' LVDS back-channel, the low-voltage detector,
+front end, the Bluetooth/Wi-Fi chip, the displays' LVDS back-channel, the NAND's raw partition,
 USB, and the VUC channels `nac-vucd` doesn't serve yet. Left alone, their services fail and are
 restarted for good: `Restart=` and the `OnFailure=` recovery start them again, and every abort
 runs the firmware's crash handler (`exceptionh.sh`, set as the kernel's `core_pattern`: an lz4
@@ -56,8 +57,9 @@ The table of parts, with the devices that show each on the unit and the units ma
 is [`absent_hardware`](../crates/nac-image/src/emulation/absent_hardware.rs) itself. In short:
 the i.MX CAAM that seals the EFS key, the sound card (`/proc/asound/imxesai`), the VUC channels
 `nac-vucd` doesn't serve yet (audio, diagnosis, software loading, error memory), the AM/FM radio
-front end, the Bluetooth/Wi-Fi chip, the displays' LVDS back-channel, the low-voltage detector,
-and the USB host controller.
+front end, the Bluetooth/Wi-Fi chip, the displays' LVDS back-channel, the NAND's raw partition
+with its block manager NBA (and with it the persistence's emergency data, kept through the
+[low-voltage detector](vlow.md)), and the USB host controller.
 
 An emulated component that provides a part (a VUC channel served by `nac-vucd`, a sound card)
 takes its services back by removing its part from that table. The HMI's own processes are never
@@ -294,6 +296,7 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
    cd linux-6.6.<n>
    patch -p1 < <repo>/emu/kernel/block2mtd-writesize.patch
    patch -p1 < <repo>/emu/kernel/block2mtd-write-through.patch
+   patch -p1 < <repo>/emu/kernel/nac-vlow.patch
    make ARCH=arm CROSS_COMPILE=arm-linux-gnu- multi_v7_defconfig
    scripts/kconfig/merge_config.sh -m .config <repo>/emu/kernel/nac-virt.config
    make ARCH=arm CROSS_COMPILE=arm-linux-gnu- olddefconfig zImage

@@ -15,6 +15,7 @@
 //! |---|---|
 //! | `hello 1` | the vehicle is connected; the VUC answers with `hello` and the mode it asks for |
 //! | `ignition on`, `ignition off` | the ignition was switched |
+//! | `supply low`, `supply normal` | the vehicle's supply voltage fell below the head unit's low-voltage threshold, or is back: for the board's low-voltage detector, not the VUC |
 //!
 //! From the guest ([`GuestMessage`]):
 //!
@@ -39,8 +40,16 @@ pub const MAX_LINE: usize = 1024;
 /// A message from the host (the vehicle) to the VUC.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostMessage {
-    Hello { version: u32 },
-    Ignition { on: bool },
+    Hello {
+        version: u32,
+    },
+    Ignition {
+        on: bool,
+    },
+    /// The supply voltage is below the low-voltage detector's threshold (`low`), or back above.
+    Supply {
+        low: bool,
+    },
 }
 
 /// A message from the VUC to the host.
@@ -75,6 +84,8 @@ impl fmt::Display for HostMessage {
             HostMessage::Hello { version } => write!(f, "hello {version}"),
             HostMessage::Ignition { on: true } => write!(f, "ignition on"),
             HostMessage::Ignition { on: false } => write!(f, "ignition off"),
+            HostMessage::Supply { low: true } => write!(f, "supply low"),
+            HostMessage::Supply { low: false } => write!(f, "supply normal"),
         }
     }
 }
@@ -102,7 +113,9 @@ impl HostMessage {
             }
             ["ignition", "on"] => Some(HostMessage::Ignition { on: true }),
             ["ignition", "off"] => Some(HostMessage::Ignition { on: false }),
-            [keyword, ..] if ["hello", "ignition"].contains(&keyword) => None,
+            ["supply", "low"] => Some(HostMessage::Supply { low: true }),
+            ["supply", "normal"] => Some(HostMessage::Supply { low: false }),
+            [keyword, ..] if ["hello", "ignition", "supply"].contains(&keyword) => None,
             _ => return Ok(None),
         };
         message.map(Some).ok_or_else(|| MalformedMessage { line: line.to_owned() })
@@ -212,12 +225,15 @@ mod tests {
             HostMessage::Hello { version: VERSION },
             HostMessage::Ignition { on: true },
             HostMessage::Ignition { on: false },
+            HostMessage::Supply { low: true },
+            HostMessage::Supply { low: false },
         ] {
             let line = message.line();
             assert!(line.ends_with('\n'));
             assert_eq!(HostMessage::parse(line.trim_end()), Ok(Some(message)));
         }
         assert_eq!(HostMessage::Ignition { on: false }.to_string(), "ignition off");
+        assert_eq!(HostMessage::Supply { low: true }.to_string(), "supply low");
     }
 
     #[test]
@@ -244,7 +260,7 @@ mod tests {
         assert_eq!(HostMessage::parse("key volume-up press"), Ok(None));
         assert_eq!(HostMessage::parse(""), Ok(None));
         assert_eq!(GuestMessage::parse("signal speed 50"), Ok(None));
-        for line in ["ignition", "ignition maybe", "hello x", "hello 1 2"] {
+        for line in ["ignition", "ignition maybe", "hello x", "hello 1 2", "supply", "supply 9V"] {
             assert!(HostMessage::parse(line).is_err(), "{line}");
         }
         for line in ["mode fast", "power on", "wrote sys c1f", "wrote sys zz", "reached"] {

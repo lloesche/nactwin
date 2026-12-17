@@ -65,7 +65,9 @@ processes. It logs every frame and message (`journalctl -u nac-emu-vuc`).
 ### The VUC link
 
 Text lines, one message each; both sides start with `hello 1` and ignore what they don't know.
-The host sends `ignition on` and `ignition off`; the VUC reports the mode it asks for
+The host sends `ignition on` and `ignition off`, and the supply voltage, `supply low` and
+`supply normal`, which goes to the board's [low-voltage detector](vlow.md) rather than the VUC;
+the VUC reports the mode it asks for
 (`mode user-on`), the modes the firmware reaches (`reached visual-off`), other frames the firmware
 wrote (`wrote sys c10f01`) and, at the end of a shutdown, `power off`. Any raw TCP client can
 drive it (`nac-boot` prints the port):
@@ -98,7 +100,8 @@ vehicle signals will be further messages (`key …`, `signal …`) for the devic
 
 The dashboard's START/STOP is the ignition: STOP switches it off over the link and waits for the
 `power off` (at most 35 s) before it stops the machine; a machine without a running VUC is
-stopped at once.
+stopped at once. Without that shutdown the power just goes; the undervoltage a car's failing
+supply would report first is to come ([vlow.md](vlow.md#when-the-power-goes)).
 
 The firmware's node health monitor would restart the whole unit when a service fails for good,
 which happens in the emulator for every piece of missing hardware (Bluetooth, Wi-Fi, …): the

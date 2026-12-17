@@ -105,12 +105,20 @@ const ABSENT: [Part; 11] = [
         devices: &["/dev/lvds_ts"],
         units: &["ovip-core-ssw-display-manager.service", "ovip-core-ssw-lvds-tracer.service"],
     },
-    // It tells persistence to save before the power fails; its service waits for it, then
-    // aborts.
+    // The NAND's raw partition 0 (`/dev/mtd0` on the unit), outside UBI. The firmware's block
+    // manager for it (NBA) reads the partition's volumes from the device tree and keeps its
+    // blocks' states in out-of-band data; the emulated NAND (block2mtd) has neither. Its images
+    // hold the persistence's emergency data: the VLow container keeps it there through the
+    // low-voltage detector (`/dev/vlow`, which the emulator has: the kernel's nac-vlow driver),
+    // and stops its start without NBA, its recovery restarting it.
     Part {
-        what: "low-voltage detector",
-        devices: &["/dev/vlow"],
-        units: &["vlow-container-svc-daemon.service"],
+        what: "NAND raw partition (NBA)",
+        devices: &["/proc/device-tree/soc/gpmi-nand@00112000/partition@0"],
+        units: &[
+            "ssw-persistence-nba.service",
+            "vlow-container-svc-daemon.service",
+            "vlow-check-flush-issues.service",
+        ],
     },
     // Without a root hub the USB manager fails and restarts every second.
     Part { what: "USB host controller", devices: &["/dev/bus/usb"], units: &["usbmgr.service"] },

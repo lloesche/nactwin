@@ -49,6 +49,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nac-vlow-test"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "nac-vuc"
 version = "0.1.0"
 dependencies = [

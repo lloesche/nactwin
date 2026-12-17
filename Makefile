@@ -19,10 +19,12 @@ CARGO ?= cargo
 TARGET_DIR := $(or $(CARGO_TARGET_DIR),target)
 
 # Guest code: no_std libraries for the firmware's userland (the guest workspace's default
-# target), and the static binaries: nac-init, the init of the emulator's initramfs, and
-# nac-vucd, the emulated vehicle controller.
+# target), and the static binaries: nac-init, the init of the emulator's initramfs, nac-vucd,
+# the emulated vehicle controller, and nac-vlow-test, the low-voltage detector's test.
 GUEST_INIT_TARGET := armv7-unknown-linux-musleabi
-GUEST_STATIC := -p nac-init -p nac-vucd
+GUEST_STATIC_CRATES := nac-init nac-vucd nac-vlow-test
+GUEST_STATIC := $(addprefix -p ,$(GUEST_STATIC_CRATES))
+GUEST_LIBRARIES := --workspace $(addprefix --exclude ,$(GUEST_STATIC_CRATES))
 GUEST_INIT := $(TARGET_DIR)/$(GUEST_INIT_TARGET)/release/nac-init
 VUCD := $(TARGET_DIR)/$(GUEST_INIT_TARGET)/release/nac-vucd
 SW_OUTPUT := $(TARGET_DIR)/armv7-unknown-linux-gnueabi/release/libwlxs_sw_output.so
@@ -64,7 +66,7 @@ build:
 	$(CARGO) build --release --workspace
 
 guest:
-	cd guest && $(CARGO) build --release --workspace --exclude nac-init --exclude nac-vucd
+	cd guest && $(CARGO) build --release $(GUEST_LIBRARIES)
 	cd guest && $(CARGO) build --release $(GUEST_STATIC) --target $(GUEST_INIT_TARGET)
 
 test:
@@ -75,7 +77,7 @@ lint:
 	$(CARGO) fmt --all --check
 	$(CARGO) clippy --release --workspace --all-targets -- -D warnings
 	cd guest && $(CARGO) fmt --all --check
-	cd guest && $(CARGO) clippy --release --workspace --exclude nac-init --exclude nac-vucd -- -D warnings
+	cd guest && $(CARGO) clippy --release $(GUEST_LIBRARIES) -- -D warnings
 	cd guest && $(CARGO) clippy --release $(GUEST_STATIC) --target $(GUEST_INIT_TARGET) -- -D warnings
 	cd guest && $(CARGO) clippy --release -p blit --all-targets --target host-tuple -- -D warnings
 

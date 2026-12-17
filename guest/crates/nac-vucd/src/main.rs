@@ -8,13 +8,16 @@
 //!   manager starts (it is a `Type=notify` service and reports ready once the device exists);
 //! - it takes the vehicle's state from the host over the VUC link, a virtio serial port, if the
 //!   machine has one and a host is connected;
-//! - the behaviour in between is [`nac_vuc::controller::Vuc`].
+//! - the behaviour in between is [`nac_vuc::controller::Vuc`];
+//! - the vehicle's supply voltage, which the link carries as well, goes to the board's
+//!   low-voltage detector ([`vlow`]), not to the VUC.
 //!
 //! Every message from the firmware and the host is logged (`journalctl -u nac-emu-vuc`).
 
 mod link;
 mod server;
 mod sys;
+mod vlow;
 
 use std::io;
 use std::os::unix::net::UnixDatagram;
@@ -96,6 +99,11 @@ fn run() -> io::Result<()> {
         for action in actions {
             match action {
                 Action::Sys(frame) => sys.send(&frame)?,
+                Action::Supply { low } => {
+                    if let Err(err) = vlow::set_supply(low) {
+                        log!("setting the low-voltage detector's line: {err}");
+                    }
+                }
                 Action::SysTo { handle, frame } => sys.send_to(handle, &frame)?,
                 Action::Host(message) => {
                     // What the firmware wrote is logged as it arrives.

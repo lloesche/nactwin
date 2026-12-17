@@ -20,6 +20,7 @@ edit-and-test loop for custom changes.
 | [Connectivity](docs/connectivity.md) | Telematics box, Wi-Fi, online services, TLS trust |
 | [Emulator](docs/emulator.md) | Design, how to run it, status and roadmap |
 | [Vehicle controller](docs/vuc.md) | The VUC's channels to the firmware, the lifecycle, and the emulated VUC with its link to the vehicle |
+| [Low-voltage detector](docs/vlow.md) | `/dev/vlow`: undervoltage and the persistence's emergency page, on the unit and in the emulator |
 | [Compositor output ABI](docs/winston-output-abi.md) | The interface between the Wayland compositor and its display output plugin |
 | [Virtual dashboard](docs/dashboard.md) | What the front end recreates and which unit owns each control |
 | [Telematics-box emulator](atb-emulator/README.md) | Protocol and a USB-gadget prototype |
@@ -30,7 +31,7 @@ edit-and-test loop for custom changes.
 |---|---|
 | `crates/` | Host-side Rust: `nac-firmware` reads update packages and decrypts their payloads (CLI `nac-unpack`); `nac-image` describes the emulated unit's filesystems; `nac-emu` runs it in QEMU (CLI `nac-boot`); `nactwin` is the virtual dashboard app |
 | `guest/` | Rust that runs inside the head unit: `no_std` libraries for its ARMv7 soft-float userland, and the emulator's initramfs init |
-| `emu/` | Emulator: kernel configuration and two `block2mtd` patches, guest tools |
+| `emu/` | Emulator: kernel configuration, two `block2mtd` patches and the low-voltage detector's driver, guest tools |
 | `atb-emulator/` | Telematics-box emulator prototype |
 
 ## Building

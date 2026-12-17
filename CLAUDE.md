@@ -21,8 +21,8 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   extracted into the git-ignored `data/guest-sysroot/`. Exceptions: `nac-init`, the emulator's
   initramfs init, and `nac-vucd`, the emulated vehicle controller, static std binaries for
   `armv7-unknown-linux-musleabi`.
-- `emu/` — kernel config fragment and the two `block2mtd` patches (page size, write-through),
-  guest shell (`nacsh.py`), screenshots.
+- `emu/` — kernel config fragment, the two `block2mtd` patches (page size, write-through) and
+  the low-voltage detector's driver (`nac-vlow.patch`), guest shell (`nacsh.py`), screenshots.
 - `atb-emulator/` — telematics-box protocol and prototype.
 
 ## Build and checks

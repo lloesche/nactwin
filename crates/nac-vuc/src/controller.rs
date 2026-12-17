@@ -12,6 +12,9 @@
 //!   real VUC doesn't wait forever either: each step has a time limit.
 //! - **on again** before the power is cut: back to [`AppMode::UserOn`].
 //!
+//! The vehicle's supply voltage, which the link carries as well, isn't the VUC's: it is passed
+//! on to the board's low-voltage detector ([`Action::Supply`]).
+//!
 //! [`Vuc`] is a pure state machine: events in, [`Action`]s out, and a [`deadline`](Vuc::deadline)
 //! for the caller to wake it at.
 
@@ -38,6 +41,9 @@ pub enum Action {
     SysTo { handle: u64, frame: Vec<u8> },
     /// Tell the host.
     Host(GuestMessage),
+    /// Set the line of the board's low-voltage detector (`low`: undervoltage). The VUC link
+    /// carries the vehicle's supply, but the detector is no part of the VUC: it is passed on.
+    Supply { low: bool },
 }
 
 /// The VUC's state.
@@ -91,6 +97,7 @@ impl Vuc {
                 Action::Host(GuestMessage::Mode(self.mode)),
             ],
             HostMessage::Ignition { on } => self.switch_ignition(on, now),
+            HostMessage::Supply { low } => vec![Action::Supply { low }],
         }
     }
 
@@ -185,6 +192,14 @@ mod tests {
 
     const OFF: HostMessage = HostMessage::Ignition { on: false };
     const ON: HostMessage = HostMessage::Ignition { on: true };
+
+    #[test]
+    fn the_supply_is_passed_on_to_the_low_voltage_detector() {
+        let mut vuc = Vuc::default();
+        let low = HostMessage::Supply { low: true };
+        assert_eq!(vuc.host_message(&low, Instant::now()), [Action::Supply { low: true }]);
+        assert_eq!(vuc.mode(), AppMode::UserOn, "the VUC itself carries on");
+    }
 
     #[test]
     fn the_unit_boots_into_user_on() {
