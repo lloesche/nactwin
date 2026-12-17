@@ -1,0 +1,14 @@
+[package]
+name = "sw-output"
+version = "0.1.0"
+description = "winston output plugin libwlxs-sw-output.so: software compositing into Linux framebuffers"
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+# Installed as libwlxs-sw-output.so (cargo can't put dashes into library file names).
+name = "wlxs_sw_output"
+crate-type = ["cdylib"]
+
+[dependencies]
+blit = { path = "../blit" }

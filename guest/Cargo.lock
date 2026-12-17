@@ -3,5 +3,16 @@
 version = 4
 
 [[package]]
+name = "blit"
+version = "0.1.0"
+
+[[package]]
 name = "probe"
 version = "0.1.0"
+
+[[package]]
+name = "sw-output"
+version = "0.1.0"
+dependencies = [
+ "blit",
+]

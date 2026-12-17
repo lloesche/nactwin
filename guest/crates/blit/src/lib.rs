@@ -1,0 +1,32 @@
+//! Software pixel operations for a winston output plugin.
+//!
+//! Everything here is pure computation on memory the caller hands in, so it runs (and is
+//! tested) on any host. The semantics follow `docs/winston-output-abi.md`:
+//!
+//! * [`Rect`] and [`Region`]: integer rectangles and sets of disjoint rectangles, laid out like
+//!   winston's `wlxs_rect` / `wlxs_region` rects (§4.6);
+//! * [`fixed`]: the 24.8 fixed-point roundings the original plugin applies to view geometry
+//!   (§3.3);
+//! * [`Image`]: 32-bit ARGB/XRGB pixels in native-endian `u32` (`0xAARRGGBB`), with or without
+//!   alpha, premultiplied or straight (§2.2 `create_buffer`);
+//! * [`blit`], [`stretch_blit`], [`tile`]: compositing with the blend semantics of the Vivante
+//!   blitter (§2.3), selected by [`Op`];
+//! * [`Image::load`] and [`Image::store`]: transfers from and to foreign memory (client buffers,
+//!   the framebuffer), which may be unaligned.
+
+#![no_std]
+
+extern crate alloc;
+#[cfg(test)]
+extern crate std;
+
+mod compose;
+pub mod fixed;
+mod image;
+mod rect;
+mod region;
+
+pub use compose::{Op, blit, stretch_blit, tile};
+pub use image::{Image, PixelFormat, Pixels, PixelsMut, span};
+pub use rect::Rect;
+pub use region::Region;

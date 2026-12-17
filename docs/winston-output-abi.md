@@ -743,7 +743,8 @@ The smallest set that lets winston start and show shm clients on one or two fram
 1. **Exports**
    * `wlxs_viv_output_plugin_info`: `{"0.13.2 161130", "...", help}`. Optional, but recommended.
    * `wlxs_viv_output_plugin_init(compositor, config)`
-   * The file name must be `libwlxs-viv-output.so`.
+   * The file name must be `libwlxs-viv-output.so`, or the plugin goes by its own name in the config's
+     `plugin` list, with file and symbol names derived from that (§1.1; `libwlxs-sw-output.so` does).
    * Leave winston's `wlxs_*` and the `wl_*` symbols undefined. They resolve against winston, which is
      linked `-rdynamic`, and against `libwayland-server.so.0`. Do not link with `-z defs`.
 2. **Plugin object**
@@ -810,12 +811,38 @@ internal view and surface layout.
    not matter for a replacement, which should return the real pixel.
 2. Signatures of the hw-cursor slots (0x3c, 0x40, 0x44). The winston wrappers have no callers, so NULL is
    safe.
-3. Whether `wlxs_load_image` returns premultiplied pixels. viv treats them as straight alpha (`premul = 0`).
-4. How the config parser stores `key = a, b`: as `key.0` and `key.1` (assumed, consistent with the origin and
-   geometry code), and whether a single value is stored as `key` (assumed, because `fb` is tried first).
+3. ~~Whether `wlxs_load_image` returns premultiplied pixels.~~ **Resolved [C]:** it does not. It decodes with
+   libpng (strip 16 bit, palette and gray expansion, tRNS to alpha, filler 0xff after the color, BGR order)
+   and never premultiplies, so the result is straight-alpha ARGB8888, rows contiguous, `stride` = libpng's
+   row bytes (`width·4`). The pixels are one malloc'd block, to be `free`d. Note that the rootfs's
+   `/usr/share/wayland/wallpaper.png` is fully transparent (alpha 0 everywhere): as a background, copied
+   without blending, it shows black.
+4. ~~How the config parser stores `key = a, b`.~~ **Resolved [C], verified in the emulator:** the parser
+   (winston `FUN_000113a8`) splits each value at `,` and stores a single value under `key`, and a list as
+   `key.0`, `key.1`, ... (index digit `i % 10`). Leading and trailing whitespace is trimmed. Keys are global;
+   the file has no sections.
 5. Output struct +0x128 (viv): its purpose is unknown, and it is unused by the code that was examined.
 6. That plugins are destroyed in reverse load order (inferred from `wl_list_insert` semantics).
 7. Whether any NAC HMI client binds `xs_output_control` or uses `wl_viv` (EGL) buffers instead of `wl_shm`.
-   Under a software plugin, EGL clients receive `no_memory` on attach.
+   Under a software plugin, EGL clients receive `no_memory` on attach. Observed with `libwlxs-sw-output.so`
+   (no `xs_output_control` global): the HMI's surface manager (`UISM`) connects, enumerates the globals
+   (`wl_compositor`, `wl_subcompositor`, `wl_shell`, `wl_shm`, `wl_seat`, `wl_ivi_shell`, `wl_ivi`, two
+   `wl_output`, `screenshooter`) and stays connected without complaint; other clients connect and hang up
+   (winston logs `client N disconnected: hangup`), and `conn_mirrorLink.out-platformwayland` crashes. No
+   client has put pixels on screen yet (they render with Vivante EGL, milestone 4).
 8. viv's fb-snapshot background assumes a 32-bpp fb. The behaviour on 16-bpp fbs is untested.
-9. Whether `wlxs_output_repaint`'s `cursor_views` are ever populated on the unit (cursor plane).
+9. Whether `wlxs_output_repaint`'s `cursor_views` are ever populated on the unit (cursor plane). Not with
+   `pointer = ...` set and no pointer device: nothing was drawn.
+
+### Verified in the emulator (`libwlxs-sw-output.so`, milestone 3)
+
+* §1.1: a plugin under its own name loads: `plugin = ..., sw-output, ...` opens `libwlxs-sw-output.so` and
+  finds `wlxs_sw_output_plugin_info` / `wlxs_sw_output_plugin_init`; `--help` lists its info and help lines.
+  Only the version prefix `0.13.` matters.
+* §2.1: with `screenshot` (0x48) NULL, `weston-screenshooter` gets a correct image of both outputs through
+  the `read_pixels` (0x4c) fallback, called with `(0, 0, shm_width, shm_height, shm_stride, shm_data)`.
+* §4.2: two outputs from `wlxs_output_init` give two `wl_output` globals; ids 0 and 1, origins as configured.
+* §5: the timer-driven state machine without threads keeps winston responsive; `wayland.service` (systemd
+  `Type=notify`, `WatchdogSec=10`) stays active, so winston's watchdog pings are unaffected.
+* §6.1: unlike viv, the replacement never calls `FBIOPUT_VSCREENINFO`/`FBIOPAN_DISPLAY`; virtio-gpu's fbdev
+  emulation (32 bpp XRGB8888, `pixclock` 0) works single-buffered with plain writes to the mapping.

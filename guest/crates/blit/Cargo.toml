@@ -1,0 +1,6 @@
+[package]
+name = "blit"
+version = "0.1.0"
+description = "Software pixel operations for winston output plugins: rects, regions, images, blending"
+edition.workspace = true
+publish.workspace = true

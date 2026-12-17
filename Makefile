@@ -2,7 +2,7 @@
 #
 #   make          build everything (release): host tools and guest code
 #   make guest    build the code that runs inside the head unit (needs data/guest-sysroot)
-#   make test     run all tests
+#   make test     run all tests (guest libraries without FFI are tested on the host)
 #   make check    formatting, lints and tests — the gate before a merge
 #   make images   build the emulator disk images (Linux; on Windows via WSL, see docs/emulator.md);
 #                 FRESH_PERSIST=1 also resets the writable partitions
@@ -32,12 +32,14 @@ guest:
 
 test:
 	$(CARGO) test --release --workspace
+	cd guest && $(CARGO) test --release -p blit --target host-tuple
 
 lint:
 	$(CARGO) fmt --all --check
 	$(CARGO) clippy --release --workspace --all-targets -- -D warnings
 	cd guest && $(CARGO) fmt --all --check
 	cd guest && $(CARGO) clippy --release --workspace -- -D warnings
+	cd guest && $(CARGO) clippy --release -p blit --all-targets --target host-tuple -- -D warnings
 
 check: lint test
 

@@ -81,7 +81,42 @@ WantedBy=local-fs.target
 UNIT
 ln -sf /etc/systemd/system/mnt-host.mount "$S/local-fs.target.wants/mnt-host.mount"
 
-# 6. Marker so scripts and services can tell they run emulated.
+# 6. Display: winston composites in software (our libwlxs-sw-output.so) instead of with the
+#    Vivante GPU, into the one virtio-gpu framebuffer that emu/run.sh sets up at 1600x480:
+#    output 0 (touchscreen) shows its left half, output 1 (cluster map feed) its right half,
+#    side by side in the global compositor space as well.
+#    - The plugin is a symlink to the live build on the 9p share: rebuild on the host, then
+#      `systemctl restart wayland` in the guest.
+#    - The unit waits for /dev/galcore and fails without it; keep only its fbdev permissions.
+#    - The unit must start after the share is mounted.
+#    - compositor.conf is edited in place: plugin name, a second output on the same fbdev, and
+#      a background image from the rootfs (its wallpaper.png is fully transparent, so the
+#      welcome screen it is).
+ln -sf /mnt/host/target/armv7-unknown-linux-gnueabi/release/libwlxs_sw_output.so \
+  "$R/usr/lib/libwlxs-sw-output.so"
+WAYLAND_PATCH=$S/wayland.service.d/wayland-patch.conf
+sed -i -e '/^ExecStartPost=.*galcore/d' -e '/^#.*galcore/d' \
+  -e 's|^ExecStartPre=.*galcore.*|ExecStartPre=/bin/sh -c "/bin/chown root:video /dev/fb0 \&\& /bin/chmod g+rw /dev/fb0"|' \
+  "$WAYLAND_PATCH"
+grep -q '^Exec.*galcore' "$WAYLAND_PATCH" && { echo "[overlay] galcore still referenced in $WAYLAND_PATCH" >&2; exit 1; }
+cat > "$S/wayland.service.d/nac-emu-share.conf" <<'UNIT'
+[Unit]
+RequiresMountsFor=/mnt/host
+UNIT
+CONF=$R/etc/wayland/compositor.conf
+sed -i -e 's|^\(plugin *=.*\)\bviv-output\b|\1sw-output|' -e 's|^fb *=.*|fb = /dev/fb0, /dev/fb0|' "$CONF"
+grep -q '^plugin *=.*sw-output' "$CONF" || { echo "[overlay] no plugin line in $CONF" >&2; exit 1; }
+cat >> "$CONF" <<'CONF'
+
+# nac-emu (emu/overlay.sh): both outputs on one framebuffer, side by side
+output-0-viewport = 0, 0, 800, 480
+output-1-viewport = 800, 0, 800, 480
+output-1-origin = 800, 0
+output-1-geometry = 160, 90
+background = /usr/share/wayland/welcome_CI.png
+CONF
+
+# 7. Marker so scripts and services can tell they run emulated.
 echo "nac-emu" > "$R/etc/nac-emu"
 
 echo "[overlay] applied to $R"
