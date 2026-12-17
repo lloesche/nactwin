@@ -142,14 +142,22 @@ impl VucLink {
     }
 
     /// Switches the ignition off and waits, until `deadline`, for the head unit to shut down
-    /// and the VUC to cut its power.
-    pub fn switch_off(&mut self, deadline: Instant) -> io::Result<SwitchOff> {
+    /// and the VUC to cut its power, unless `abort` cuts it short.
+    fn switch_off(&mut self, deadline: Instant, abort: &Abort) -> io::Result<SwitchOff> {
         self.send(&HostMessage::Ignition { on: false })?;
         loop {
-            match self.receive_until(deadline) {
+            // The abort also closes the link, but a read already waiting isn't woken by that on
+            // every platform (Windows): the wait goes in slices, looking at the abort between.
+            if abort.is_aborted() {
+                return Ok(SwitchOff::Closed);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Ok(SwitchOff::TimedOut);
+            }
+            match self.receive_until(deadline.min(now + ABORT_SLICE)) {
                 Ok(Some(GuestMessage::PowerOff)) => return Ok(SwitchOff::PoweredOff),
-                Ok(Some(_)) => {}
-                Ok(None) => return Ok(SwitchOff::TimedOut),
+                Ok(Some(_) | None) => {}
                 Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => {
                     return Ok(SwitchOff::Closed);
                 }
@@ -158,6 +166,9 @@ impl VucLink {
         }
     }
 }
+
+/// How often a switch-off in progress looks whether it has been [aborted](Abort).
+const ABORT_SLICE: Duration = Duration::from_millis(200);
 
 /// How long a running VUC takes at most to answer a greeting; one that doesn't isn't running
 /// (yet).
@@ -173,7 +184,8 @@ pub fn switch_off(addr: SocketAddr, timeout: Duration, abort: &Abort) -> io::Res
     if !abort.watch(&link.stream)? {
         return Ok(SwitchOff::Closed);
     }
-    let outcome = link.greet(Instant::now() + greeting).and_then(|()| link.switch_off(deadline));
+    let outcome =
+        link.greet(Instant::now() + greeting).and_then(|()| link.switch_off(deadline, abort));
     match outcome {
         // However the closed link showed (an error, an end of stream), it was the abort.
         Err(_) if abort.is_aborted() => Ok(SwitchOff::Closed),
