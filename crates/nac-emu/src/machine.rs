@@ -10,7 +10,8 @@
 //!   available;
 //! - one virtio-gpu framebuffer of [`DISPLAY_SIZE`] holding both NAC outputs side by side.
 
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::io;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
 use std::path::PathBuf;
 
 use nac_image::boot::{NAND_DISK_SERIAL, ROOTFS_DISK_SERIAL, SHARE_TAG};
@@ -24,6 +25,9 @@ pub const DISPLAY_SIZE: (u32, u32) = (1600, 480);
 pub const KERNEL_COMMAND_LINE: &str =
     "console=ttyAMA0 loglevel=6 printk.devkmsg=on net.ifnames=0 systemd.show_status=0";
 
+/// QEMU serves VNC display `n` on this port plus `n`.
+pub const VNC_BASE_PORT: u16 = 5900;
+
 /// TCP ports on the loopback interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ports {
@@ -31,7 +35,7 @@ pub struct Ports {
     pub shell: u16,
     /// QMP, QEMU's control protocol (screenshots, input, shutdown).
     pub qmp: u16,
-    /// VNC view of the display; must be 5900 or above.
+    /// VNC view of the display; [`VNC_BASE_PORT`] or above.
     pub vnc: u16,
     /// The system console (the unit's debug UART), as a raw byte stream: what a serial cable
     /// to the unit would carry. One client at a time.
@@ -48,11 +52,23 @@ impl Ports {
             (self.serial, "serial console"),
         ]
     }
-}
 
-impl Default for Ports {
-    fn default() -> Self {
-        Self { shell: 4444, qmp: 4445, vnc: 5900, serial: 4446 }
+    /// Four ports nothing listens on now, as the system hands them out (VNC's at
+    /// [`VNC_BASE_PORT`] or above). They are free when QEMU binds them moments later unless
+    /// another program takes one in between, which makes QEMU fail to start with the reason in
+    /// its log.
+    pub fn free() -> io::Result<Self> {
+        // Every port handed out stays held until all are picked, so they differ.
+        let mut held = Vec::new();
+        let mut take = |min: u16| loop {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+            let port = listener.local_addr()?.port();
+            held.push(listener);
+            if port >= min {
+                return io::Result::Ok(port);
+            }
+        };
+        Ok(Self { shell: take(0)?, qmp: take(0)?, vnc: take(VNC_BASE_PORT)?, serial: take(0)? })
     }
 }
 
@@ -77,7 +93,9 @@ pub struct MachineConfig {
     pub run_dir: PathBuf,
     pub cpus: u32,
     pub memory_mib: u32,
-    pub ports: Ports,
+    /// Fixed ports, or `None` (the default) for free ones chosen at every start; the started
+    /// machine's [`Machine::endpoints`](crate::Machine::endpoints) gives the ports in use.
+    pub ports: Option<Ports>,
     /// Appended to [`KERNEL_COMMAND_LINE`].
     pub kernel_args: Vec<String>,
     /// Appended to the QEMU command line.
@@ -88,8 +106,8 @@ pub struct MachineConfig {
 }
 
 impl MachineConfig {
-    /// A configuration with the defaults: 1 GiB NAND, 4 CPUs, 2 GiB RAM, the default ports,
-    /// no payload and no share.
+    /// A configuration with the defaults: 1 GiB NAND, 4 CPUs, 2 GiB RAM, free ports, no payload
+    /// and no share.
     pub fn new(
         kernel: impl Into<PathBuf>,
         init: impl Into<PathBuf>,
@@ -108,21 +126,21 @@ impl MachineConfig {
             run_dir: run_dir.into(),
             cpus: 4,
             memory_mib: 2048,
-            ports: Ports::default(),
+            ports: None,
             kernel_args: Vec::new(),
             qemu_args: Vec::new(),
             paused: false,
         }
     }
 
-    /// The addresses the running machine serves.
-    pub fn endpoints(&self) -> Endpoints {
+    /// The addresses a machine started on `ports` serves.
+    pub(crate) fn endpoints(&self, ports: Ports) -> Endpoints {
         let local = |port| SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port));
         Endpoints {
-            shell: local(self.ports.shell),
-            qmp: local(self.ports.qmp),
-            vnc: local(self.ports.vnc),
-            serial: local(self.ports.serial),
+            shell: local(ports.shell),
+            qmp: local(ports.qmp),
+            vnc: local(ports.vnc),
+            serial: local(ports.serial),
             serial_log: self.run_dir.join("serial.log"),
         }
     }
@@ -162,12 +180,15 @@ pub(crate) struct QemuPaths {
 }
 
 /// The QEMU command line (without the executable).
-pub(crate) fn qemu_args(config: &MachineConfig, paths: &QemuPaths) -> Result<Vec<String>, String> {
-    let ports = config.ports;
+pub(crate) fn qemu_args(
+    config: &MachineConfig,
+    ports: Ports,
+    paths: &QemuPaths,
+) -> Result<Vec<String>, String> {
     let vnc_display = ports
         .vnc
-        .checked_sub(5900)
-        .ok_or_else(|| format!("VNC port {} is below 5900", ports.vnc))?;
+        .checked_sub(VNC_BASE_PORT)
+        .ok_or_else(|| format!("VNC port {} is below {VNC_BASE_PORT}", ports.vnc))?;
     let mut append = KERNEL_COMMAND_LINE.to_owned();
     for arg in &config.kernel_args {
         append.push(' ');
@@ -276,6 +297,8 @@ mod tests {
         }
     }
 
+    const PORTS: Ports = Ports { shell: 4544, qmp: 4545, vnc: 5910, serial: 4546 };
+
     fn config() -> MachineConfig {
         MachineConfig::new("k", "i", "r", "n", "run")
     }
@@ -287,7 +310,7 @@ mod tests {
 
     #[test]
     fn boots_the_kernel_with_the_initramfs() {
-        let args = qemu_args(&config(), &paths()).unwrap();
+        let args = qemu_args(&config(), PORTS, &paths()).unwrap();
         assert_eq!(values(&args, "-kernel"), ["/k/zImage"]);
         assert_eq!(values(&args, "-initrd"), ["/run/initramfs.cpio"]);
         assert_eq!(values(&args, "-append"), [KERNEL_COMMAND_LINE]);
@@ -297,35 +320,44 @@ mod tests {
 
     #[test]
     fn disks_carry_the_serials_nac_init_looks_for_and_escaped_paths() {
-        let args = qemu_args(&config(), &paths()).unwrap();
+        let args = qemu_args(&config(), PORTS, &paths()).unwrap();
         let drives = values(&args, "-drive");
         assert_eq!(drives[0], "if=none,id=rootfs,format=raw,readonly=on,file=/fw/rootfs,,1.fsn");
         assert!(values(&args, "-device").contains(&"virtio-blk-pci,drive=nand,serial=nac-nand"));
     }
 
     #[test]
-    fn serves_the_configured_ports() {
-        let mut config = config();
-        config.ports = Ports { shell: 4544, qmp: 4545, vnc: 5910, serial: 4546 };
-        let args = qemu_args(&config, &paths()).unwrap();
+    fn serves_its_ports() {
+        let config = config();
+        let args = qemu_args(&config, PORTS, &paths()).unwrap();
         assert_eq!(values(&args, "-vnc"), ["127.0.0.1:10"]);
         assert_eq!(values(&args, "-qmp"), ["tcp:127.0.0.1:4545,server=on,wait=off"]);
         assert!(values(&args, "-chardev").iter().any(|c| c.contains("port=4544")));
-        assert_eq!(config.endpoints().vnc.port(), 5910);
-        assert_eq!(config.endpoints().serial.port(), 4546);
+        assert_eq!(config.endpoints(PORTS).vnc.port(), 5910);
+        assert_eq!(config.endpoints(PORTS).serial.port(), 4546);
 
-        config.ports.vnc = 5000;
-        assert!(qemu_args(&config, &paths()).is_err());
+        let low_vnc = Ports { vnc: 5000, ..PORTS };
+        assert!(qemu_args(&config, low_vnc, &paths()).is_err());
+    }
+
+    #[test]
+    fn free_ports_differ_and_can_be_listened_on() {
+        let ports = Ports::free().unwrap();
+        let numbers = ports.named().map(|(port, _)| port);
+        for (i, port) in numbers.iter().enumerate() {
+            assert!(!numbers[i + 1..].contains(port), "{ports:?}");
+        }
+        assert!(ports.vnc >= VNC_BASE_PORT, "{ports:?}");
     }
 
     #[test]
     fn the_console_is_served_and_logged_without_waiting_for_a_client() {
-        let args = qemu_args(&config(), &paths()).unwrap();
+        let args = qemu_args(&config(), PORTS, &paths()).unwrap();
         let console =
             values(&args, "-chardev").into_iter().find(|c| c.contains("id=console")).unwrap();
         assert_eq!(
             console,
-            "socket,id=console,host=127.0.0.1,port=4446,server=on,wait=off,\
+            "socket,id=console,host=127.0.0.1,port=4546,server=on,wait=off,\
              logfile=/run/serial.log"
         );
         assert_eq!(values(&args, "-serial"), ["chardev:console"]);
@@ -334,20 +366,20 @@ mod tests {
     #[test]
     fn starts_paused_only_when_asked() {
         let mut config = config();
-        assert!(!qemu_args(&config, &paths()).unwrap().contains(&"-S".to_owned()));
+        assert!(!qemu_args(&config, PORTS, &paths()).unwrap().contains(&"-S".to_owned()));
         config.paused = true;
-        assert!(qemu_args(&config, &paths()).unwrap().contains(&"-S".to_owned()));
+        assert!(qemu_args(&config, PORTS, &paths()).unwrap().contains(&"-S".to_owned()));
     }
 
     #[test]
     fn shares_a_folder_and_passes_extra_arguments_only_when_asked() {
         let mut config = config();
-        assert!(values(&qemu_args(&config, &paths()).unwrap(), "-fsdev").is_empty());
+        assert!(values(&qemu_args(&config, PORTS, &paths()).unwrap(), "-fsdev").is_empty());
 
         config.kernel_args.push("systemd.log_level=debug".into());
         config.qemu_args.extend(["-S".to_owned()]);
         let paths = QemuPaths { share: Some("/repo".into()), ..paths() };
-        let args = qemu_args(&config, &paths).unwrap();
+        let args = qemu_args(&config, PORTS, &paths).unwrap();
         assert_eq!(values(&args, "-fsdev"), ["local,id=share,path=/repo,security_model=none"]);
         assert!(values(&args, "-append")[0].ends_with(" systemd.log_level=debug"));
         assert_eq!(args.last().unwrap(), "-S");

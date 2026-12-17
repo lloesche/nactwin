@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use nac_emu::{GuestFile, Machine, MachineConfig, QemuBackend};
+use nac_emu::{GuestFile, Machine, MachineConfig, Ports, QemuBackend};
 
 const USAGE: &str = "\
 usage: nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand <nand.img> [options]
@@ -26,10 +26,11 @@ usage: nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand
   --nand-size <MiB>          size of a new NAND image (default 1024)
   --cpus <n>, --memory <MiB> (default 4, 2048)
   --shell-port <port>, --qmp-port <port>, --vnc-port <port>, --serial-port <port>
-                             (default 4444, 4445, 5900, 4446)
+                             fixed ports (default: free ones, printed at the start;
+                             the VNC port must be 5900 or above)
 
 The serial port carries the system console (the unit's debug UART): attach with any raw TCP
-client, e.g. `ncat 127.0.0.1 4446`, one at a time. Everything it prints is also in serial.log.";
+client, e.g. `ncat 127.0.0.1 <port>`, one at a time. Everything it prints is also in serial.log.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -74,7 +75,9 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
     let mut backend = QemuBackend::Native { qemu_path: "qemu-system-arm".into() };
     let mut payload = Vec::new();
     let mut share = None;
-    let mut numbers: Vec<(String, u64)> = Vec::new();
+    let (mut nand_size, mut cpus, mut memory) = (None, None, None);
+    // Ports given on the command line: shell, QMP, VNC, serial console.
+    let mut fixed_ports: [Option<u16>; 4] = [None; 4];
 
     while let Some(flag) = args.next() {
         let value = args.next().ok_or_else(|| format!("{flag} needs a value\n{USAGE}"))?;
@@ -94,11 +97,13 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
                     .map_err(|err| format!("--payload {value}: {err}"))?;
                 payload.push(file);
             }
-            "--nand-size" | "--cpus" | "--memory" | "--shell-port" | "--qmp-port"
-            | "--vnc-port" | "--serial-port" => {
-                let number = value.parse().map_err(|_| format!("{flag} {value}: not a number"))?;
-                numbers.push((flag, number));
-            }
+            "--nand-size" => nand_size = Some(number::<u64>(&flag, &value)? << 20),
+            "--cpus" => cpus = Some(number(&flag, &value)?),
+            "--memory" => memory = Some(number(&flag, &value)?),
+            "--shell-port" => fixed_ports[0] = Some(number(&flag, &value)?),
+            "--qmp-port" => fixed_ports[1] = Some(number(&flag, &value)?),
+            "--vnc-port" => fixed_ports[2] = Some(number(&flag, &value)?),
+            "--serial-port" => fixed_ports[3] = Some(number(&flag, &value)?),
             _ => return Err(format!("unexpected argument {flag:?}\n{USAGE}").into()),
         }
     }
@@ -110,17 +115,19 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
         run_dir.or_else(|| nand.parent().map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."));
     let mut config = MachineConfig::new(kernel, init, rootfs, nand, run_dir);
     config.payload = payload;
-    for (flag, number) in numbers {
-        let port = || u16::try_from(number).map_err(|_| format!("{flag} {number}: not a port"));
-        match flag.as_str() {
-            "--nand-size" => config.nand_size = number << 20,
-            "--cpus" => config.cpus = number.try_into()?,
-            "--memory" => config.memory_mib = number.try_into()?,
-            "--shell-port" => config.ports.shell = port()?,
-            "--qmp-port" => config.ports.qmp = port()?,
-            "--vnc-port" => config.ports.vnc = port()?,
-            _ => config.ports.serial = port()?,
-        }
+    config.nand_size = nand_size.unwrap_or(config.nand_size);
+    config.cpus = cpus.unwrap_or(config.cpus);
+    config.memory_mib = memory.unwrap_or(config.memory_mib);
+    if fixed_ports.iter().any(Option::is_some) {
+        // Ports not given are free ones, picked now.
+        let free = Ports::free()?;
+        let [shell, qmp, vnc, serial] = fixed_ports;
+        config.ports = Some(Ports {
+            shell: shell.unwrap_or(free.shell),
+            qmp: qmp.unwrap_or(free.qmp),
+            vnc: vnc.unwrap_or(free.vnc),
+            serial: serial.unwrap_or(free.serial),
+        });
     }
     if let Some(share) = share {
         if backend.has_device("virtio-9p-pci")? {
@@ -130,4 +137,9 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
         }
     }
     Ok((config, backend))
+}
+
+/// A flag's numeric value.
+fn number<T: std::str::FromStr>(flag: &str, value: &str) -> Result<T, String> {
+    value.parse().map_err(|_| format!("{flag} {value}: not a valid number"))
 }

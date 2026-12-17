@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Save the emulated head unit's display as a PNG.
 
-    screenshot.py [--port 4445] <file.png>
+    screenshot.py --port <QMP port> <file.png>
 
-Talks QMP to the QEMU started by `nac-boot` and asks it for a `screendump`. QEMU writes the
-file itself, so the path is resolved on the machine QEMU runs on.
+Talks QMP to the QEMU started by `nac-boot` (on the QMP port it prints at the start) and asks it
+for a `screendump`. QEMU writes the file itself, so the path is resolved on the machine QEMU runs
+on.
 """
 import argparse
 import json
@@ -38,7 +39,7 @@ class Qmp:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=4445)
+    parser.add_argument("--port", type=int, required=True, help="the QMP port nac-boot printed")
     parser.add_argument("file")
     args = parser.parse_args()
     try:

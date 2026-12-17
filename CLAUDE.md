@@ -32,8 +32,9 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
 - Release builds only. Checks scale with the change: small edits get their touched tests plus
   fmt/clippy; the full suite for substantial work.
 - Emulator dev loop: the repository is shared live into the guest at `/mnt/host` (QEMU with 9p);
-  build guest code on the host, restart the service in the guest (`emu/nacsh.py -- '…'`), check with
-  `emu/screenshot.py` and the firmware's DLT logs (`dlt-receive -a localhost` in the guest).
+  build guest code on the host, restart the service in the guest (`emu/nacsh.py --port <shell port>
+  -- '…'`; `nac-boot` prints the machine's ports), check with `emu/screenshot.py` and the
+  firmware's DLT logs (`dlt-receive -a localhost` in the guest).
 
 ## Code quality
 - Repository code must be presentable: clean, well-structured modules, carefully designed

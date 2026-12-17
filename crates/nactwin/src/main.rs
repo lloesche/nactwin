@@ -6,7 +6,6 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use eframe::egui;
-use nac_emu::Ports;
 use nactwin::app::{Config, NactwinApp};
 use nactwin::cli::{self, Command, Options};
 use nactwin::firmware::PackageFirmware;
@@ -90,7 +89,7 @@ fn launcher(options: &Options, data_dir: &std::path::Path) -> (Arc<dyn Launcher>
                 Some(distro) => runtime.with_wsl(distro.clone()),
                 None => runtime,
             };
-            (Arc::new(QemuLauncher::new(runtime, data_dir, Ports::default())), None)
+            (Arc::new(QemuLauncher::new(runtime, data_dir)), None)
         }
         Err(error) => {
             let reason = format!(

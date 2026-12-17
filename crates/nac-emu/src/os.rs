@@ -3,7 +3,8 @@
 //!
 //! - [`kill_qemu`]: ends a QEMU left running by an earlier session: the one that wrote a given
 //!   pid file, never a process that has since been given its number;
-//! - [`KillOnExit`]: ties a child's life to this process, where the platform allows it.
+//! - [`KillOnExit`]: ties a child's life to this process, where the platform allows it;
+//! - [`background_command`]: starts a console program without a console window of its own.
 
 use std::io;
 use std::process::Child;
@@ -182,6 +183,27 @@ pub fn kill_qemu(pid_file: &PidFile) -> io::Result<bool> {
     let pid = pid_file.pid.to_string();
     Ok(std::process::Command::new("kill").args(["-KILL", &pid]).status()?.success())
 }
+
+/// A command for a console program run in the background (QEMU, `wsl.exe`).
+///
+/// On Windows a console program started by a windowed one, such as the `nactwin` app, would
+/// get a console window of its own: an empty terminal next to the app, and closing it would
+/// end the program. This one gets no window. Its standard streams are still the ones the
+/// command sets up, so output meant for a parent's terminal still arrives there.
+pub fn background_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    hide_console_window(&mut command);
+    command
+}
+
+#[cfg(windows)]
+fn hide_console_window(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn hide_console_window(_command: &mut std::process::Command) {}
 
 /// Ends a child process when this process ends, however it ends.
 ///

@@ -103,8 +103,8 @@ impl Machine {
     ///
     /// Fails with [`Error::MachineInUse`] while another program runs a machine in the same run
     /// directory. Otherwise a QEMU still running from an earlier start (its host program having
-    /// crashed) is ended first. Fails without starting QEMU if one of the machine's ports is in
-    /// use.
+    /// crashed) is ended first. The machine serves free ports unless the configuration fixes
+    /// them; it fails without starting QEMU if one of those is in use.
     pub fn start(config: &MachineConfig, backend: &QemuBackend) -> Result<Self, Error> {
         let run_dir = &config.run_dir;
         fs::create_dir_all(run_dir).context(|| format!("creating {}", run_dir.display()))?;
@@ -115,9 +115,15 @@ impl Machine {
         };
         let qemu_pid_file = qemu_path(&pid_file)?;
         let ended_stale = end_stale_qemu(&pid_file, &qemu_pid_file, backend)?;
-        // An ended QEMU's ports take a moment to be released.
-        let settle = if ended_stale { Duration::from_secs(5) } else { Duration::ZERO };
-        ensure_ports_free(config.ports, settle)?;
+        let ports = match config.ports {
+            Some(ports) => {
+                // An ended QEMU's ports take a moment to be released.
+                let settle = if ended_stale { Duration::from_secs(5) } else { Duration::ZERO };
+                ensure_ports_free(ports, settle)?;
+                ports
+            }
+            None => Ports::free().context(|| "finding free ports".into())?,
+        };
 
         let init =
             fs::read(&config.init).context(|| format!("reading {}", config.init.display()))?;
@@ -130,7 +136,7 @@ impl Machine {
         nand::create(&config.nand, config.nand_size)
             .context(|| format!("creating the NAND image {}", config.nand.display()))?;
 
-        let endpoints = config.endpoints();
+        let endpoints = config.endpoints(ports);
         let paths = QemuPaths {
             kernel: qemu_path(&config.kernel)?,
             initramfs: qemu_path(&initramfs_path)?,
@@ -140,7 +146,7 @@ impl Machine {
             pid_file: qemu_pid_file.clone(),
             share: config.share.as_deref().map(qemu_path).transpose()?,
         };
-        let args = machine::qemu_args(config, &paths).map_err(Error::Config)?;
+        let args = machine::qemu_args(config, ports, &paths).map_err(Error::Config)?;
 
         let qemu_log = run_dir.join("qemu.log");
         let log = File::create(&qemu_log).context(|| format!("creating {}", qemu_log.display()))?;
@@ -380,8 +386,14 @@ fn read_pid_file(pid_file: &Path, qemu_pid_file: &str) -> Result<Option<os::PidF
 /// released. QEMU would otherwise fail to start, or the machine's clients reach another
 /// emulator.
 fn ensure_ports_free(ports: Ports, settle: Duration) -> Result<(), Error> {
+    let named = ports.named();
+    for (i, (port, what)) in named.iter().enumerate() {
+        if let Some((_, other)) = named[i + 1..].iter().find(|(p, _)| p == port) {
+            return Err(Error::Config(format!("port {port} is given for both {what} and {other}")));
+        }
+    }
     let deadline = Instant::now() + settle;
-    for (port, what) in ports.named() {
+    for (port, what) in named {
         while TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err() {
             if Instant::now() >= deadline {
                 return Err(Error::PortInUse { port, what });
@@ -400,13 +412,20 @@ mod tests {
     fn a_port_in_use_is_reported() {
         let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let busy = taken.local_addr().unwrap().port();
-        let free =
-            TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
-        let ports = Ports { shell: free, qmp: busy, vnc: free, serial: free };
+        let ports = Ports { qmp: busy, ..Ports::free().unwrap() };
         let err = ensure_ports_free(ports, Duration::ZERO).unwrap_err();
         assert!(matches!(err, Error::PortInUse { port, what: "QMP" } if port == busy), "{err}");
         drop(taken);
         ensure_ports_free(ports, Duration::from_secs(2)).unwrap();
+    }
+
+    #[test]
+    fn a_port_given_twice_is_refused() {
+        let free = Ports::free().unwrap();
+        let ports = Ports { serial: free.shell, ..free };
+        let err = ensure_ports_free(ports, Duration::ZERO).unwrap_err();
+        assert!(matches!(err, Error::Config(_)), "{err}");
+        assert!(err.to_string().contains("shell and serial console"), "{err}");
     }
 
     #[test]

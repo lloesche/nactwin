@@ -22,12 +22,12 @@ impl QemuBackend {
     pub fn command(&self, args: &[String]) -> Command {
         match self {
             Self::Native { qemu_path } => {
-                let mut command = Command::new(qemu_path);
+                let mut command = os::background_command(qemu_path);
                 command.args(args);
                 command
             }
             Self::Wsl { distro } => {
-                let mut command = Command::new("wsl");
+                let mut command = os::background_command("wsl");
                 command.args(["-d", distro, "--exec", "qemu-system-arm"]).args(args);
                 command
             }
@@ -40,7 +40,7 @@ impl QemuBackend {
         match self {
             Self::Native { .. } => Ok(absolute.to_string_lossy().into_owned()),
             Self::Wsl { distro } => {
-                let output = Command::new("wsl")
+                let output = os::background_command("wsl")
                     .args(["-d", distro, "--exec", "wslpath", "-u"])
                     .arg(&absolute)
                     .stderr(Stdio::inherit())
@@ -129,7 +129,7 @@ const KILL_QEMU_SCRIPT: &str = "\
 
 /// Runs a command in WSL distribution `distro`, for its output.
 fn wsl(distro: &str, args: &[&str]) -> io::Result<std::process::Output> {
-    Command::new("wsl")
+    os::background_command("wsl")
         .args(["-d", distro, "--exec"])
         .args(args)
         .stdin(Stdio::null())

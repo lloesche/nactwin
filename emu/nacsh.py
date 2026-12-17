@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Run a shell command on the emulated NAC.
 
-    nacsh.py [--port 4444] [--timeout 60] -- <command...>
-    echo '<command>' | nacsh.py
+    nacsh.py --port <shell port> [--timeout 60] -- <command...>
+    echo '<command>' | nacsh.py --port <shell port>
 
-`nac-boot` (crates/nac-emu) serves a root shell on the guest's virtio console (hvc0) at
-127.0.0.1:4444, a channel nothing else in the guest writes to. The command runs between two
-unique markers; only its output is printed, and its exit status becomes this script's exit
-status.
+`nac-boot` (crates/nac-emu) serves a root shell on the guest's virtio console (hvc0) on a
+loopback port it prints at the start, a channel nothing else in the guest writes to. The command
+runs between two unique markers; only its output is printed, and its exit status becomes this
+script's exit status.
 """
 import argparse
 import re
@@ -74,7 +74,7 @@ def line(text: str) -> re.Pattern[bytes]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=4444)
+    parser.add_argument("--port", type=int, required=True, help="the shell port nac-boot printed")
     parser.add_argument("--timeout", type=float, default=60)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()

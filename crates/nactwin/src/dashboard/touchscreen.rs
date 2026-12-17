@@ -1,5 +1,6 @@
-//! The 7" touchscreen: the head unit's first output, or a status card in the NAC's style while
-//! there is no picture. Pointer input on the picture becomes touch events in output pixels.
+//! The 7" touchscreen: the head unit's first output, dark while the unit hasn't switched it on,
+//! or a status card in the NAC's style while there is no head unit to show. Pointer input on the
+//! picture becomes touch events in output pixels.
 
 use eframe::egui::{Align2, Color32, Id, Rect, Sense, Shape, Stroke, pos2, vec2};
 
@@ -30,6 +31,7 @@ pub(super) fn draw(f: &Frame, touch: &mut TouchState, content: &ScreenContent) {
 
     match content {
         ScreenContent::Video(video) => draw_video(f, touch, screen, video),
+        ScreenContent::Off => touch.down_at = None,
         ScreenContent::Card(card) => {
             touch.down_at = None;
             draw_card(f, screen, card);

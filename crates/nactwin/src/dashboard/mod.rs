@@ -65,6 +65,8 @@ pub struct Video {
 pub enum ScreenContent {
     /// The head unit's first output.
     Video(Video),
+    /// The head unit runs but hasn't switched its first output on yet: a dark panel.
+    Off,
     /// The dashboard's own status card, in the NAC's style, while there is no picture.
     Card(StatusCard),
 }

@@ -54,10 +54,8 @@ pub struct NactwinApp {
 /// The connection to the machine's display and the textures made from it.
 struct Display {
     client: VncClient,
+    /// The outputs' pictures, while the guest has them switched on.
     touchscreen: Option<TextureHandle>,
-    /// Size of the touchscreen picture in pixels (the whole framebuffer before the guest sets up
-    /// its two outputs).
-    touchscreen_size: egui::Vec2,
     cluster: Option<TextureHandle>,
 }
 
@@ -150,18 +148,16 @@ impl NactwinApp {
 
     fn displays(&self) -> Displays {
         let live = self.display.as_ref().is_some_and(|d| d.client.status() == Status::Connected);
-        let video = |texture: &TextureHandle, size| Video { texture: texture.id(), size, live };
-        let touch =
-            self.display.as_ref().and_then(|d| Some((d.touchscreen.as_ref()?, d.touchscreen_size)));
-        let touchscreen = match touch {
-            Some((texture, size)) => ScreenContent::Video(video(texture, size)),
+        let output_size = vec2(vnc::OUTPUT_WIDTH as f32, vnc::OUTPUT_HEIGHT as f32);
+        let video =
+            |texture: &TextureHandle| Video { texture: texture.id(), size: output_size, live };
+        let outputs = self.display.as_ref();
+        let touchscreen = match outputs.and_then(|d| d.touchscreen.as_ref()) {
+            Some(texture) => ScreenContent::Video(video(texture)),
+            None if live => ScreenContent::Off,
             None => ScreenContent::Card(self.status_card()),
         };
-        let cluster_map = self
-            .display
-            .as_ref()
-            .and_then(|d| d.cluster.as_ref())
-            .map(|t| video(t, vec2(vnc::OUTPUT_WIDTH as f32, vnc::OUTPUT_HEIGHT as f32)));
+        let cluster_map = outputs.and_then(|d| d.cluster.as_ref()).map(video);
         Displays { touchscreen, cluster_map }
     }
 
@@ -394,26 +390,26 @@ impl eframe::App for NactwinApp {
 
 impl Display {
     fn new(client: VncClient) -> Self {
-        Display { client, touchscreen: None, touchscreen_size: egui::Vec2::ZERO, cluster: None }
+        Display { client, touchscreen: None, cluster: None }
     }
 
     /// Uploads the outputs whose part of the framebuffer changed.
     fn refresh(&mut self, ctx: &Context) {
         let mut fb = self.client.framebuffer();
         let Some(damage) = fb.take_damage() else { return };
-        let areas = OutputAreas::for_size(fb.width(), fb.height());
-        if areas.touchscreen.intersects(&damage) {
-            let (area, rgba) = fb.region(areas.touchscreen);
-            self.touchscreen_size = vec2(area.width as f32, area.height as f32);
-            upload(ctx, &mut self.touchscreen, "touchscreen", area, &rgba);
-        }
-        match areas.cluster {
-            Some(cluster) if cluster.intersects(&damage) => {
-                let (area, rgba) = fb.region(cluster);
-                upload(ctx, &mut self.cluster, "cluster", area, &rgba);
+        let Some(areas) = OutputAreas::for_size(fb.width(), fb.height()) else {
+            self.touchscreen = None;
+            self.cluster = None;
+            return;
+        };
+        for (slot, name, area) in [
+            (&mut self.touchscreen, "touchscreen", areas.touchscreen),
+            (&mut self.cluster, "cluster", areas.cluster),
+        ] {
+            if area.intersects(&damage) {
+                let (area, rgba) = fb.region(area);
+                upload(ctx, slot, name, area, &rgba);
             }
-            Some(_) => {}
-            None => self.cluster = None,
         }
     }
 }

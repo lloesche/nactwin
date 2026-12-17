@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use nac_emu::{GuestFile, MachineConfig, Ports, QemuBackend};
+use nac_emu::{GuestFile, MachineConfig, QemuBackend};
 
 use super::{Endpoints, Launcher, Machine, MachineError, MachineState, embedded};
 use crate::error_chain;
@@ -102,18 +102,17 @@ fn collect(root: &Path, dir: &Path, files: &mut Vec<GuestFile>) -> std::io::Resu
     Ok(())
 }
 
-/// Starts machines with QEMU.
+/// Starts machines with QEMU, each serving free loopback ports.
 #[derive(Clone, Debug)]
 pub struct QemuLauncher {
     runtime: Runtime,
     data_dir: PathBuf,
-    ports: Ports,
 }
 
 impl QemuLauncher {
     /// Machines keep their NAND images and logs below `data_dir/machines/`.
-    pub fn new(runtime: Runtime, data_dir: impl Into<PathBuf>, ports: Ports) -> Self {
-        Self { runtime, data_dir: data_dir.into(), ports }
+    pub fn new(runtime: Runtime, data_dir: impl Into<PathBuf>) -> Self {
+        Self { runtime, data_dir: data_dir.into() }
     }
 
     fn config(&self, image: &BootImage) -> Result<MachineConfig, MachineError> {
@@ -126,7 +125,6 @@ impl QemuLauncher {
             dir.join("nand.img"),
             dir.join("run"),
         );
-        config.ports = self.ports;
         config.payload = self
             .runtime
             .payload()
@@ -279,8 +277,7 @@ mod tests {
         let dir = temp_dir("versions");
         std::fs::write(dir.join("zImage"), b"k").unwrap();
         std::fs::write(dir.join("nac-init"), b"i").unwrap();
-        let launcher =
-            QemuLauncher::new(Runtime::locate(Some(&dir), &dir).unwrap(), "data", Ports::default());
+        let launcher = QemuLauncher::new(Runtime::locate(Some(&dir), &dir).unwrap(), "data");
         let image = |version: Option<&str>| BootImage {
             rootfs: "rootfs.fsn".into(),
             maps: None,
