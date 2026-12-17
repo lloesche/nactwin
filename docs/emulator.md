@@ -18,7 +18,7 @@ disks. The goal is the full system with both screens and its inputs; the
 | Writable state | UBI volumes `ubi0_17` (persistence) and `ubi0_60` (`/var`, `/opt`) | the same volumes, initial contents from [`nac-image`](../crates/nac-image) |
 | eMMC | `mmcblk1`: raw storage for the image I/O service (p1), the read-only datastore (p2: HMI resources, radio logos, speech, maps) and a read-write one (p3), ext4, mounted by the firmware's `early-init-emmc.sh` | a disk image with the same partitions and the update's datastore, ext2 (which the firmware's ext4 mounts read), under the unit's device names; see [eMMC](#emmc) |
 | Display | Vivante GPU, two LVDS outputs | virtio-gpu framebuffer 1600×480 holding both 800×480 outputs; the compositor draws through our software output plugin `libwlxs-sw-output.so` ([`guest/crates/sw-output`](../guest/crates/sw-output), pixel work in [`guest/crates/blit`](../guest/crates/blit); ABI in [winston-output-abi.md](winston-output-abi.md)); no text console on it, so the screens stay dark until the compositor draws, as on the unit |
-| Client graphics | Vivante EGL/GLES (Qt Quick needs OpenGL ES 2) | software EGL/GLES (planned) |
+| Client graphics | Vivante EGL/GLES (Qt Quick needs OpenGL ES 2) | the `soft-gpu` component: our `libEGL.so.1` over Mesa's software OpenGL ES (see [Client graphics](#client-graphics)) |
 | Vehicle controller | the VUC, a microcontroller on SPI: `/dev/vuc_*` | `nac-vucd`, a guest daemon serving `/dev/vuc_sys` with CUSE, told the vehicle's state by the host over a virtio serial port ([vuc.md](vuc.md)); the other channels are planned |
 | Touch, keys | LVDS back-channel, VUC | uinput devices with the original names (planned) |
 | Debug console | UART1, `/dev/ttymxc0`: kernel console, and a login 20 s after boot (`ovip-sys-debug.timer` wants `serial-getty@ttymxc0.service`) | the board's PL011 `ttyAMA0`, also named `/dev/ttymxc0` by a udev rule, so the firmware's own getty runs on it, logging root in without a password; served on a TCP port (see below) |
@@ -29,6 +29,33 @@ each one is needed. Code that runs inside the guest is Rust ([`guest/`](../guest
 libraries linked against the firmware's own EGLIBC 2.11, see
 [`guest/.cargo/config.toml`](../guest/.cargo/config.toml) and
 [`guest/link/eglibc-2.11.ld`](../guest/link/eglibc-2.11.ld).
+
+## Client graphics
+
+The firmware's Wayland clients (Qt Quick, WebKit, the navigation renderer) draw with OpenGL ES
+through Vivante's EGL, which drives the unit's GPU. The [`soft-gpu`](../guest/crates/soft-gpu)
+component replaces it, as one unit:
+
+- **`libEGL.so.1`** (the Rust crate), installed over Vivante's. It exports the EGL calls and the
+  `wl_egl_window_*` functions the firmware's programs import (Vivante's EGL exports both, so
+  Qt's Wayland plugins link no separate `libwayland-egl`). A window surface renders into a Mesa
+  pbuffer of the window's size; `eglSwapBuffers` reads the frame back into a `wl_shm` buffer and
+  attaches it to the window's surface, which the compositor shows like any other.
+- **Mesa** (24.3, softpipe), loaded privately from `/usr/lib/soft-gpu` on its surfaceless
+  platform, so it never touches the firmware's old Wayland library; its `libGLESv2.so.2`
+  replaces Vivante's, so GL calls go straight to it. Vivante's `libGAL.so` and
+  `libwayland-viv.so.0` stay: Qt's libraries list them, without calling them.
+
+Mesa is built for the unit's ABI (ARMv7 soft-float, EGLIBC 2.11) by
+[`mesa/build.sh`](../guest/crates/soft-gpu/mesa/build.sh) with Zig as the cross compiler, which
+links against the C library of a chosen glibc version and brings its own C++ library. Zig's
+headers are newer than that C library; [`eglibc-2.11-compat.h`](../guest/crates/soft-gpu/mesa/eglibc-2.11-compat.h)
+reconciles the two. The script fetches libdrm and Mesa (checked against pinned checksums of the
+signed releases) and writes the guest files as a payload tree; `make run` and `make runtime`
+install the component when that tree exists.
+
+A later replacement can keep the EGL library and swap Mesa for a GLES library that streams the
+commands to the host, to render on its GPU.
 
 ## Boot
 
@@ -186,9 +213,13 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
    make ARCH=arm CROSS_COMPILE=arm-linux-gnu- olddefconfig zImage
    ```
 2. **Guest code.** `make guest` builds `nac-init` and `nac-vucd` (static,
-   `armv7-unknown-linux-musleabi`: `rustup target add armv7-unknown-linux-musleabi`) and the
-   display output plugin (needs the
-   firmware's libraries in `data/guest-sysroot/`).
+   `armv7-unknown-linux-musleabi`: `rustup target add armv7-unknown-linux-musleabi`), the display
+   output plugin and the EGL library (need the firmware's libraries in `data/guest-sysroot/`).
+   Mesa, for client graphics (on Linux; on Windows in WSL; needs meson, ninja, Mako, bison, flex
+   and the ARM cross binutils):
+   ```sh
+   guest/crates/soft-gpu/mesa/build.sh <zig> data/soft-gpu data/soft-gpu/payload
+   ```
 3. **Boot.** Set `NAC_KERNEL`, `NAC_ROOTFS`, `NAC_NAND`, `NAC_QEMU` (`--qemu <exe>` or, on
    Windows, `--wsl <distro>`) and, for the eMMC, `NAC_DATASTORE` (the seed) in `local.mk`, then
    `make run`, which runs
@@ -267,7 +298,8 @@ first line; a client attaching later sees what follows (and `serial.log` has the
 
 ## Roadmap
 
-1. **Client graphics:** software EGL/GLES for Qt's Wayland clients (Mesa, built for the guest ABI).
+1. **Client graphics:** software EGL/GLES for Qt's Wayland clients (done: the `soft-gpu`
+   component loads in the firmware's clients; shown on screen once the HMI runs).
 2. **HMI:** satisfy the lifecycle, persistence and vehicle-signal dependencies until the HMI and
    the cluster map render.
 3. **Input:** touch on the gesture devices; steering-wheel and panel keys; vehicle signals.

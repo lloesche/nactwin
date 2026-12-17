@@ -12,3 +12,4 @@ crate-type = ["cdylib"]
 
 [dependencies]
 blit = { path = "../blit" }
+guest-runtime = { path = "../guest-runtime" }

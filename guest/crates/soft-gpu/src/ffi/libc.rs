@@ -1,0 +1,126 @@
+//! The C library (EGLIBC 2.11, ARM EABI): dynamic loading, files, memory maps, threads.
+
+use core::ffi::{CStr, c_char, c_int, c_long, c_uint, c_void};
+
+pub const RTLD_NOW: c_int = 0x2;
+pub const RTLD_LOCAL: c_int = 0;
+/// Only find a library already loaded; don't load it.
+pub const RTLD_NOLOAD: c_int = 0x4;
+
+pub const PROT_READ: c_int = 1;
+pub const PROT_WRITE: c_int = 2;
+pub const MAP_SHARED: c_int = 1;
+pub const MAP_FAILED: *mut c_void = !0 as *mut c_void;
+
+pub const POLLIN: i16 = 0x1;
+pub const EINTR: c_int = 4;
+
+const STDERR: c_int = 2;
+
+/// `struct pollfd`.
+#[repr(C)]
+pub struct PollFd {
+    pub fd: c_int,
+    pub events: i16,
+    pub revents: i16,
+}
+
+/// `pthread_mutex_t` on 32-bit ARM glibc: 24 bytes, all zero when statically initialised.
+#[repr(C, align(4))]
+pub struct PthreadMutex([u8; 24]);
+
+impl PthreadMutex {
+    pub const INIT: PthreadMutex = PthreadMutex([0; 24]);
+}
+
+pub type PthreadKey = c_uint;
+
+#[link(name = "c")]
+unsafe extern "C" {
+    pub fn getenv(name: *const c_char) -> *mut c_char;
+    pub fn setenv(name: *const c_char, value: *const c_char, overwrite: c_int) -> c_int;
+
+    pub fn mkstemp(template: *mut c_char) -> c_int;
+    pub fn unlink(path: *const c_char) -> c_int;
+    pub fn ftruncate(fd: c_int, length: c_long) -> c_int;
+    pub fn close(fd: c_int) -> c_int;
+    pub fn write(fd: c_int, buf: *const c_void, count: usize) -> isize;
+    pub fn mmap(
+        addr: *mut c_void,
+        len: usize,
+        prot: c_int,
+        flags: c_int,
+        fd: c_int,
+        offset: c_long,
+    ) -> *mut c_void;
+    pub fn munmap(addr: *mut c_void, len: usize) -> c_int;
+    pub fn poll(fds: *mut PollFd, count: c_uint, timeout_ms: c_int) -> c_int;
+    fn __errno_location() -> *mut c_int;
+}
+
+/// This thread's `errno`.
+pub fn errno() -> c_int {
+    // SAFETY: glibc's errno location is valid for the calling thread.
+    unsafe { *__errno_location() }
+}
+
+/// `struct timespec` on 32-bit ARM.
+#[repr(C)]
+struct Timespec {
+    seconds: c_long,
+    nanoseconds: c_long,
+}
+
+const CLOCK_MONOTONIC: c_int = 1;
+
+// EGLIBC 2.11 has the clocks in librt.
+#[link(name = "rt")]
+unsafe extern "C" {
+    fn clock_gettime(clock: c_int, time: *mut Timespec) -> c_int;
+}
+
+/// Milliseconds on the monotonic clock, from an arbitrary start.
+pub fn monotonic_ms() -> i64 {
+    let mut time = Timespec { seconds: 0, nanoseconds: 0 };
+    // SAFETY: writes the time to `time`; CLOCK_MONOTONIC always exists on Linux.
+    unsafe { clock_gettime(CLOCK_MONOTONIC, &mut time) };
+    i64::from(time.seconds) * 1000 + i64::from(time.nanoseconds) / 1_000_000
+}
+
+#[link(name = "dl")]
+unsafe extern "C" {
+    pub fn dlopen(path: *const c_char, flags: c_int) -> *mut c_void;
+    pub fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+    pub fn dlerror() -> *mut c_char;
+}
+
+#[link(name = "pthread")]
+unsafe extern "C" {
+    pub fn pthread_mutex_lock(mutex: *mut PthreadMutex) -> c_int;
+    pub fn pthread_mutex_unlock(mutex: *mut PthreadMutex) -> c_int;
+    pub fn pthread_key_create(
+        key: *mut PthreadKey,
+        destructor: Option<unsafe extern "C" fn(*mut c_void)>,
+    ) -> c_int;
+    pub fn pthread_getspecific(key: PthreadKey) -> *mut c_void;
+    pub fn pthread_setspecific(key: PthreadKey, value: *const c_void) -> c_int;
+}
+
+/// The last `dlopen`/`dlsym` failure, for messages.
+pub fn dl_error() -> &'static str {
+    // SAFETY: dlerror returns NULL or a NUL-terminated message valid until the next dl call.
+    let message = unsafe { dlerror() };
+    if message.is_null() {
+        return "unknown error";
+    }
+    // SAFETY: see above.
+    unsafe { CStr::from_ptr(message) }.to_str().unwrap_or("(not UTF-8)")
+}
+
+/// Writes `soft-gpu: <text>` and a line break to standard error.
+pub fn log_line(text: &str) {
+    for part in ["soft-gpu: ", text, "\n"] {
+        // SAFETY: writes `part.len()` bytes from a valid string; failures are not actionable.
+        unsafe { write(STDERR, part.as_ptr().cast(), part.len()) };
+    }
+}

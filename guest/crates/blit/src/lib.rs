@@ -1,4 +1,5 @@
-//! Software pixel operations for a winston output plugin.
+//! Software pixel operations for the emulated head unit's graphics: a winston output plugin
+//! and the software GPU.
 //!
 //! Everything here is pure computation on memory the caller hands in, so it runs (and is
 //! tested) on any host. The semantics follow `docs/winston-output-abi.md`:
@@ -12,7 +13,8 @@
 //! * [`blit`], [`stretch_blit`], [`tile`]: compositing with the blend semantics of the Vivante
 //!   blitter (§2.3), selected by [`Op`];
 //! * [`Image::load`] and [`Image::store`]: transfers from and to foreign memory (client buffers,
-//!   the framebuffer), which may be unaligned.
+//!   the framebuffer), which may be unaligned;
+//! * [`gl_rgba_to_argb`]: OpenGL's read-back layout turned into `wl_shm`'s.
 
 #![no_std]
 
@@ -23,10 +25,12 @@ extern crate std;
 mod compose;
 pub mod fixed;
 mod image;
+mod readback;
 mod rect;
 mod region;
 
 pub use compose::{Op, blit, stretch_blit, tile};
 pub use image::{Image, PixelFormat, Pixels, PixelsMut, span};
+pub use readback::gl_rgba_to_argb;
 pub use rect::Rect;
 pub use region::Region;

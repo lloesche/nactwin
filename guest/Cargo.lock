@@ -23,6 +23,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "guest-runtime"
+version = "0.1.0"
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -83,10 +87,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "soft-gpu"
+version = "0.1.0"
+dependencies = [
+ "blit",
+ "guest-runtime",
+]
+
+[[package]]
 name = "sw-output"
 version = "0.1.0"
 dependencies = [
  "blit",
+ "guest-runtime",
 ]
 
 [[package]]

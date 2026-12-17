@@ -27,6 +27,17 @@ GUEST_INIT := $(TARGET_DIR)/$(GUEST_INIT_TARGET)/release/nac-init
 VUCD := $(TARGET_DIR)/$(GUEST_INIT_TARGET)/release/nac-vucd
 SW_OUTPUT := $(TARGET_DIR)/armv7-unknown-linux-gnueabi/release/libwlxs_sw_output.so
 
+# The emulated GPU (guest/crates/soft-gpu): its EGL library, and Mesa, built by
+# guest/crates/soft-gpu/mesa/build.sh into SOFT_GPU_PAYLOAD (a tree of guest files). Both are
+# installed only together: without Mesa, the firmware keeps Vivante's EGL.
+SOFT_GPU := $(TARGET_DIR)/armv7-unknown-linux-gnueabi/release/libegl.so
+SOFT_GPU_PAYLOAD ?= data/soft-gpu/payload
+# The EGL library links against Mesa's (see guest/crates/soft-gpu/build.rs).
+export SOFT_GPU_MESA_DIR := $(abspath $(SOFT_GPU_PAYLOAD))/usr/lib/soft-gpu
+SOFT_GPU_MESA := $(wildcard $(SOFT_GPU_PAYLOAD)/usr/lib/*.so* $(SOFT_GPU_PAYLOAD)/usr/lib/soft-gpu/*)
+SOFT_GPU_ARGS := $(if $(SOFT_GPU_MESA),--payload /usr/lib/libEGL.so.1=$(SOFT_GPU) \
+  $(foreach f,$(SOFT_GPU_MESA),--payload $(patsubst $(SOFT_GPU_PAYLOAD)%,%,$(f))=$(f)))
+
 # make run: the guest kernel (docs/emulator.md), the firmware's decrypted root filesystem image,
 # the NAND image (created on first boot), the firmware's datastore seed (nac-unpack datastore;
 # with it the unit has an eMMC, emmc.img next to the NAND image) and how to run QEMU
@@ -73,7 +84,7 @@ check: lint test
 run: build guest
 	$(TARGET_DIR)/release/nac-boot --kernel $(NAC_KERNEL) --init $(GUEST_INIT) \
 	  --rootfs $(NAC_ROOTFS) --nand $(NAC_NAND) $(if $(NAC_DATASTORE),--datastore $(NAC_DATASTORE)) \
-	  --payload /usr/lib/libwlxs-sw-output.so=$(SW_OUTPUT) --vucd $(VUCD) \
+	  --payload /usr/lib/libwlxs-sw-output.so=$(SW_OUTPUT) --vucd $(VUCD) $(SOFT_GPU_ARGS) \
 	  --share . $(NAC_QEMU) $(NAC_BOOT_ARGS)
 
 runtime: guest
@@ -82,6 +93,10 @@ runtime: guest
 	cp $(GUEST_INIT) $(RUNTIME_DIR)/nac-init
 	cp $(SW_OUTPUT) $(RUNTIME_DIR)/payload/usr/lib/libwlxs-sw-output.so
 	cp $(VUCD) $(RUNTIME_DIR)/nac-vucd
+ifneq ($(SOFT_GPU_MESA),)
+	cp -r $(SOFT_GPU_PAYLOAD)/usr $(RUNTIME_DIR)/payload/
+	cp $(SOFT_GPU) $(RUNTIME_DIR)/payload/usr/lib/libEGL.so.1
+endif
 ifneq ($(NAC_QEMU_DIR),)
 	rm -rf $(RUNTIME_DIR)/qemu
 	cp -r $(NAC_QEMU_DIR) $(RUNTIME_DIR)/qemu

@@ -23,4 +23,6 @@ mod ffi;
 mod implementation;
 mod output;
 mod plugin;
-mod runtime;
+
+// The C heap as the global allocator, and an aborting panic.
+use guest_runtime as _;

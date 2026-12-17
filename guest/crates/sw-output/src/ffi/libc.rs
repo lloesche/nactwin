@@ -15,12 +15,7 @@ pub const MAP_FAILED: *mut c_void = !0 as *mut c_void;
 
 #[link(name = "c")]
 unsafe extern "C" {
-    pub fn malloc(size: usize) -> *mut c_void;
-    pub fn calloc(count: usize, size: usize) -> *mut c_void;
-    pub fn realloc(ptr: *mut c_void, size: usize) -> *mut c_void;
-    pub fn memalign(alignment: usize, size: usize) -> *mut c_void;
     pub fn free(ptr: *mut c_void);
-    pub fn abort() -> !;
 
     pub fn open(path: *const c_char, flags: c_int, ...) -> c_int;
     pub fn close(fd: c_int) -> c_int;

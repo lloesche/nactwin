@@ -1,0 +1,6 @@
+[package]
+name = "guest-runtime"
+version = "0.1.0"
+description = "What a no_std library in the head unit's processes needs from its host: the C heap and an aborting panic"
+edition.workspace = true
+publish.workspace = true

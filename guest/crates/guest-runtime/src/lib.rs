@@ -1,9 +1,24 @@
-//! What a `no_std` library needs from its host process: heap memory and a panic handler.
+//! What a `no_std` library loaded into one of the head unit's processes needs from its host:
+//! heap memory and a panic handler. Linking this crate installs both.
+
+#![no_std]
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::ffi::c_void;
 
-use crate::ffi::libc;
+mod libc {
+    use core::ffi::c_void;
+
+    #[link(name = "c")]
+    unsafe extern "C" {
+        pub fn malloc(size: usize) -> *mut c_void;
+        pub fn calloc(count: usize, size: usize) -> *mut c_void;
+        pub fn realloc(ptr: *mut c_void, size: usize) -> *mut c_void;
+        pub fn memalign(alignment: usize, size: usize) -> *mut c_void;
+        pub fn free(ptr: *mut c_void);
+        pub fn abort() -> !;
+    }
+}
 
 /// The host process's `malloc`, so memory can travel between Rust and C freely.
 struct Malloc;
@@ -68,8 +83,8 @@ unsafe impl GlobalAlloc for Malloc {
 #[global_allocator]
 static ALLOCATOR: Malloc = Malloc;
 
-/// A panic is a bug in the plugin: stop the compositor the way a failed C assertion would, so
-/// the crash handler records it.
+/// A panic is a bug in the library: stop the process the way a failed C assertion would, so
+/// the firmware's crash handler records it.
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
     // SAFETY: plain C call.
