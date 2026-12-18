@@ -1,9 +1,10 @@
 //! Machines run by QEMU through `nac-emu`.
 //!
 //! The emulator's runtime — QEMU, the guest kernel, the initramfs init (`nac-init`) and the
-//! guest components shipped into the firmware — lives in one folder, see [`Runtime`]. Each
-//! firmware version gets its own emulated NAND and eMMC in the data folder, so the state of one
-//! version's unit (settings, persistence) survives restarts and doesn't leak into another's.
+//! guest components shipped into the firmware — lives in one folder, see [`Runtime`]. The
+//! machine keeps its emulated NAND and eMMC in a folder of its own, so the unit's state
+//! (installed firmware, settings, persistence) survives restarts, and a firmware update is
+//! installed onto the same unit.
 
 use std::fs::File;
 use std::net::{SocketAddr, TcpStream};
@@ -118,16 +119,16 @@ fn collect(root: &Path, dir: &Path, files: &mut Vec<GuestFile>) -> std::io::Resu
 #[derive(Clone, Debug)]
 pub struct QemuLauncher {
     runtime: Runtime,
-    data_dir: PathBuf,
+    machine_dir: PathBuf,
     telematics_box: bool,
 }
 
 impl QemuLauncher {
-    /// Machines keep their NAND and eMMC images and logs below `data_dir/machines/`. They have
-    /// a telematics box, as most cars of the unit's time do (see
+    /// The machine keeps its NAND and eMMC images and logs in `machine_dir`. It has a
+    /// telematics box, as most cars of the unit's time do (see
     /// [`without_telematics_box`](Self::without_telematics_box)).
-    pub fn new(runtime: Runtime, data_dir: impl Into<PathBuf>) -> Self {
-        Self { runtime, data_dir: data_dir.into(), telematics_box: true }
+    pub fn new(runtime: Runtime, machine_dir: impl Into<PathBuf>) -> Self {
+        Self { runtime, machine_dir: machine_dir.into(), telematics_box: true }
     }
 
     /// Machines for a car without a telematics box.
@@ -136,8 +137,7 @@ impl QemuLauncher {
     }
 
     fn config(&self, image: &BootImage) -> Result<MachineConfig, MachineError> {
-        let name = image.version.as_deref().map_or_else(|| "default".to_owned(), file_name_safe);
-        let dir = self.data_dir.join("machines").join(name);
+        let dir = &self.machine_dir;
         let mut config = MachineConfig::new(
             self.runtime.dir.join("zImage"),
             self.runtime.dir.join("nac-init"),
@@ -404,11 +404,6 @@ fn fail_supply(vuc: SocketAddr, abort: &Abort) {
     }
 }
 
-/// A firmware version as a folder name.
-fn file_name_safe(version: &str) -> String {
-    version.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' }).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -438,11 +433,11 @@ mod tests {
     }
 
     #[test]
-    fn each_firmware_version_gets_its_own_nand_and_emmc() {
+    fn the_machine_keeps_its_nand_and_emmc_in_its_folder_across_versions() {
         let dir = temp_dir("versions");
         std::fs::write(dir.join("zImage"), b"k").unwrap();
         std::fs::write(dir.join("nac-init"), b"i").unwrap();
-        let launcher = QemuLauncher::new(Runtime::locate(Some(&dir), &dir).unwrap(), "data");
+        let launcher = QemuLauncher::new(Runtime::locate(Some(&dir), &dir).unwrap(), "machine");
         let image = |version: Option<&str>| BootImage {
             rootfs: "rootfs.fsn".into(),
             datastore: "datastore.tar".into(),
@@ -450,13 +445,10 @@ mod tests {
             version: version.map(str::to_owned),
         };
         let nand = |version| launcher.config(&image(version)).unwrap().nand;
-        assert_eq!(
-            nand(Some("21.08.90.52 NAC")),
-            Path::new("data/machines/21.08.90.52_NAC/nand.img")
-        );
-        assert_eq!(nand(None), Path::new("data/machines/default/nand.img"));
-        let emmc = launcher.config(&image(Some("21.08"))).unwrap().emmc.unwrap();
-        assert_eq!(emmc.image, Path::new("data/machines/21.08/emmc.img"));
+        assert_eq!(nand(Some("21.08.90.52 NAC")), Path::new("machine/nand.img"));
+        assert_eq!(nand(Some("21.09")), Path::new("machine/nand.img"), "an update, same unit");
+        let emmc = launcher.config(&image(None)).unwrap().emmc.unwrap();
+        assert_eq!(emmc.image, Path::new("machine/emmc.img"));
         assert_eq!(emmc.datastore, Path::new("datastore.tar"));
         std::fs::remove_dir_all(dir).unwrap();
     }

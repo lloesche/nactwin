@@ -1,15 +1,19 @@
 //! The way from dropped files to a running head unit: recognise the files, prepare the boot
-//! image, start the machine. Slow work runs on worker threads; the UI calls [`Session::poll`]
-//! every frame and renders [`Session::phase`].
+//! image, start the machine, record what it installed. The machine boots what is installed on
+//! it (see [`crate::installed`]); dropped files are updates. Slow work runs on worker threads;
+//! the UI calls [`Session::poll`] every frame and renders [`Session::phase`].
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::error_chain;
-use crate::firmware::{BootImage, Firmware, FirmwareError, MediaFile, MediaSet, Progress};
+use crate::firmware::{
+    BootImage, FileKind, Firmware, FirmwareError, MediaFile, MediaSet, Progress,
+};
+use crate::installed::{self, Plan, Record};
 use crate::machine::{Endpoints, Launcher, Machine, MachineError, MachineState};
 
 /// Where the session stands.
@@ -77,9 +81,22 @@ enum WorkerMessage {
 enum RunEvent {
     Progress(Progress),
     Prepared(Result<BootImage, FirmwareError>),
-    Launched(Result<(Box<dyn Machine>, Option<String>), MachineError>),
+    Launched(Result<Box<Launch>, MachineError>),
     /// The run's worker has ended, however it ended: always its last message.
     Finished,
+}
+
+/// A started machine, with what it boots.
+struct Launch {
+    machine: Box<dyn Machine>,
+    version: Option<String>,
+    media: MediaSet,
+}
+
+/// The running machine, and what it installs until it has (see [`Machine::install_complete`]).
+struct Unit {
+    machine: Box<dyn Machine>,
+    installing: Option<MediaSet>,
 }
 
 /// How long a dropped session waits for a boot run's worker to end, so that a machine it is
@@ -93,7 +110,13 @@ pub struct Session {
     launcher: Arc<dyn Launcher>,
     cache_root: PathBuf,
     notify: Notify,
+    /// The machine's record of what is installed on it, and what it says.
+    record: Record,
+    installed: MediaSet,
+    /// The files dropped so far.
     media: MediaSet,
+    /// What the next boot does, as of the last [`poll`](Self::poll).
+    plan: Plan,
     phase: Phase,
     notices: Vec<Notice>,
     tx: mpsc::Sender<WorkerMessage>,
@@ -107,7 +130,7 @@ pub struct Session {
     /// starts before then: both would work in the same cache directory, and a machine the old
     /// run still launches would be missed.
     run_in_flight: bool,
-    machine: Option<Box<dyn Machine>>,
+    unit: Option<Unit>,
     /// Machines told to stop that haven't yet; dropping one waits for it.
     stopping: Vec<Box<dyn Machine>>,
     /// The ignition: whether the head unit has power.
@@ -118,33 +141,45 @@ pub struct Session {
 }
 
 impl Session {
-    /// `cache_root` holds one directory per firmware; `notify` is called from worker threads
-    /// when there is news (e.g. to request a repaint).
+    /// `cache_root` holds one directory per firmware; `record` is the launcher's machine's;
+    /// `notify` is called from worker threads when there is news (e.g. to request a repaint).
     pub fn new(
         firmware: Arc<dyn Firmware>,
         launcher: Arc<dyn Launcher>,
         cache_root: PathBuf,
+        record: Record,
         notify: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
-        Session {
+        let (installed, notices) = match record.load() {
+            Ok(installed) => (installed, Vec::new()),
+            Err(error) => {
+                (MediaSet::default(), vec![Notice { text: error_chain(&error), is_error: true }])
+            }
+        };
+        let mut session = Session {
             firmware,
             launcher,
             cache_root,
             notify: Arc::new(notify),
+            record,
+            installed,
             media: MediaSet::default(),
+            plan: Plan::NoFirmware,
             phase: Phase::Collecting,
-            notices: Vec::new(),
+            notices,
             tx,
             rx,
             inspecting: 0,
             cancel: Arc::new(AtomicBool::new(false)),
             run_in_flight: false,
-            machine: None,
+            unit: None,
             stopping: Vec::new(),
             powered: false,
             boot_due: false,
-        }
+        };
+        session.update_plan();
+        session
     }
 
     /// Switches the head unit's power, as the car's ignition does: on, it boots the firmware
@@ -170,8 +205,32 @@ impl Session {
         &self.phase
     }
 
+    /// The files dropped so far.
     pub fn media(&self) -> &MediaSet {
         &self.media
+    }
+
+    /// What is installed on the machine.
+    pub fn installed(&self) -> &MediaSet {
+        &self.installed
+    }
+
+    /// What the next boot does: what is installed, with the dropped files as updates.
+    pub fn plan(&self) -> &Plan {
+        &self.plan
+    }
+
+    fn update_plan(&mut self) {
+        let unprepared = |media: &MediaSet| match self.cache_dir(media) {
+            Some(dir) => self.firmware.unprepared(media, &dir),
+            None => Vec::new(),
+        };
+        self.plan = installed::plan(&self.installed, &self.media, unprepared, Path::exists);
+    }
+
+    /// The cache directory of the firmware of `media`.
+    fn cache_dir(&self, media: &MediaSet) -> Option<PathBuf> {
+        Some(self.cache_root.join("firmware").join(media.cache_name()?))
     }
 
     pub fn notices(&self) -> &[Notice] {
@@ -183,14 +242,23 @@ impl Session {
         self.notice(text.into(), true);
     }
 
+    /// Tells the user something outside the session's own work, e.g. at start-up.
+    pub fn report_info(&mut self, text: impl Into<String>) {
+        self.notice(text.into(), false);
+    }
+
     /// Files are still being recognised.
     pub fn is_inspecting(&self) -> bool {
         self.inspecting > 0
     }
 
     pub fn can_boot(&self) -> bool {
-        self.media.is_bootable()
-            && !self.phase.is_busy()
+        self.is_idle() && matches!(self.plan, Plan::Boot { .. })
+    }
+
+    /// Nothing is in the way of a boot.
+    fn is_idle(&self) -> bool {
+        !self.phase.is_busy()
             && !self.is_inspecting()
             && !self.run_in_flight
             // A stopping machine still holds its ports and NAND image.
@@ -211,18 +279,20 @@ impl Session {
         }
     }
 
-    /// Prepares the boot image and starts the machine.
+    /// Prepares the boot image of what is installed and what was dropped, and starts the
+    /// machine, which installs it.
     fn boot(&mut self) {
-        if !self.can_boot() {
+        if !self.is_idle() {
             return;
         }
-        let Some(cache_name) = self.media.cache_name() else { return };
-        let cache_dir = self.cache_root.join("firmware").join(cache_name);
+        let Plan::Boot { media } = &self.plan else { return };
+        let media = MediaSet::clone(media);
+        let Some(cache_dir) = self.cache_dir(&media) else { return };
         self.cancel = Arc::new(AtomicBool::new(false));
         self.phase = Phase::Preparing(Progress { stage: "Starting".into(), fraction: 0.0 });
 
         let (firmware, launcher) = (Arc::clone(&self.firmware), Arc::clone(&self.launcher));
-        let (media, cancel) = (self.media.clone(), Arc::clone(&self.cancel));
+        let cancel = Arc::clone(&self.cancel);
         let (tx, notify) = (self.tx.clone(), Arc::clone(&self.notify));
         self.run_in_flight = true;
         let finished = Finished { tx: tx.clone(), notify: Arc::clone(&notify) };
@@ -240,7 +310,9 @@ impl Session {
             };
             report(RunEvent::Prepared(Ok(image.clone())));
             if !cancel.load(Ordering::SeqCst) {
-                let launched = launcher.launch(&image).map(|machine| (machine, image.version));
+                let launched = launcher
+                    .launch(&image)
+                    .map(|machine| Box::new(Launch { machine, version: image.version, media }));
                 report(RunEvent::Launched(launched));
             }
         });
@@ -248,20 +320,20 @@ impl Session {
 
     /// The running machine's telematics box, where the car has one.
     pub fn telematics_box(&self) -> Option<nac_atb::Control> {
-        self.machine.as_ref()?.telematics_box()
+        self.unit.as_ref()?.machine.telematics_box()
     }
 
     /// The running machine's console connection made before its guest started (see
     /// [`Machine::take_console`]), once.
     pub fn take_console(&mut self) -> Option<std::net::TcpStream> {
-        self.machine.as_mut()?.take_console()
+        self.unit.as_mut()?.machine.take_console()
     }
 
     /// Has a running machine's firmware shut down before it stops; stops anything else.
     fn switch_off(&mut self) {
-        match (&mut self.machine, &self.phase) {
-            (Some(machine), Phase::Running { endpoints, version }) => {
-                machine.switch_off();
+        match (&mut self.unit, &self.phase) {
+            (Some(unit), Phase::Running { endpoints, version }) => {
+                unit.machine.switch_off();
                 let (endpoints, version) = (endpoints.clone(), version.clone());
                 self.phase = Phase::SwitchingOff { endpoints, version };
             }
@@ -272,8 +344,8 @@ impl Session {
     /// Cancels preparation or starts stopping the machine; returns at once.
     fn stop(&mut self, reason: &str) {
         self.cancel.store(true, Ordering::SeqCst);
-        if let Some(machine) = self.machine.take() {
-            self.retire(machine);
+        if let Some(unit) = self.unit.take() {
+            self.retire(unit.machine);
         }
         if self.phase.is_busy() {
             self.phase = Phase::Stopped { reason: reason.into() };
@@ -285,16 +357,55 @@ impl Session {
         while let Ok(message) = self.rx.try_recv() {
             self.handle(message);
         }
-        if let Some(machine) = &mut self.machine
-            && let MachineState::Exited { reason } = machine.state()
+        if let Some(unit) = &mut self.unit
+            && let MachineState::Exited { reason } = unit.machine.state()
         {
-            self.machine = None;
+            self.unit = None;
             self.phase = Phase::Stopped { reason };
         }
+        if let Some(unit) = &mut self.unit
+            && unit.installing.is_some()
+            && unit.machine.install_complete()
+            && let Some(media) = unit.installing.take()
+        {
+            self.record_installed(media);
+        }
         self.stopping.retain_mut(|machine| machine.state() == MachineState::Running);
+        self.update_plan();
         if self.boot_due && self.can_boot() {
             self.boot_due = false;
             self.boot();
+        }
+    }
+
+    /// Records `media` as installed, once the running machine has installed them. The dropped
+    /// files among them are no longer updates, and the cache of a firmware they replaced goes.
+    fn record_installed(&mut self, mut media: MediaSet) {
+        media.remove(FileKind::Key);
+        if media == self.installed {
+            return;
+        }
+        let installed = match self.record.store(&media) {
+            Ok(installed) => installed,
+            Err(error) => {
+                let text = format!("recording what is installed: {}", error_chain(&error));
+                return self.notice(text, true);
+            }
+        };
+        for kind in FileKind::ALL {
+            if self.media.get(kind).is_some_and(|file| !installed::is_update(&installed, file)) {
+                self.media.remove(kind);
+            }
+        }
+        let replaced = std::mem::replace(&mut self.installed, installed);
+        self.notice(format!("Installed {}", self.installed), false);
+        if let Some(old) = self.cache_dir(&replaced)
+            && Some(&old) != self.cache_dir(&self.installed).as_ref()
+        {
+            match std::fs::remove_dir_all(&old) {
+                Ok(()) => log::info!("removed the replaced firmware's cache {}", old.display()),
+                Err(error) => log::warn!("removing the cache {}: {error}", old.display()),
+            }
         }
     }
 
@@ -313,7 +424,7 @@ impl Session {
                 match event {
                     _ if !cancelled => self.advance(event),
                     // A machine from a cancelled run is stopped right away.
-                    RunEvent::Launched(Ok((machine, _))) => self.retire(machine),
+                    RunEvent::Launched(Ok(launch)) => self.retire(launch.machine),
                     _ => {}
                 }
             }
@@ -324,8 +435,13 @@ impl Session {
         self.inspecting -= 1;
         match result {
             Ok(file) => {
+                if let Err(refused) = installed::check_update(&self.installed, &file) {
+                    return self.notice(refused.to_string(), true);
+                }
                 let text = format!("{}: {}", file.kind, file.file_name());
-                if self.phase.is_busy() {
+                if !installed::is_update(&self.installed, &file) {
+                    self.notice(format!("{text} (already installed)"), false);
+                } else if self.phase.is_busy() {
                     self.notice(format!("{text} (used at the next boot)"), false);
                 } else {
                     self.notice(text, false);
@@ -340,12 +456,13 @@ impl Session {
         self.phase = match event {
             RunEvent::Progress(progress) => Phase::Preparing(progress),
             RunEvent::Prepared(Ok(_)) => Phase::Launching,
-            RunEvent::Launched(Ok((mut machine, version))) => {
+            RunEvent::Launched(Ok(launch)) => {
+                let Launch { mut machine, version, media } = *launch;
                 for text in machine.take_notices() {
                     self.notice(text, false);
                 }
                 let endpoints = machine.endpoints().clone();
-                self.machine = Some(machine);
+                self.unit = Some(Unit { machine, installing: Some(media) });
                 Phase::Running { endpoints, version }
             }
             RunEvent::Prepared(Err(error)) => Phase::Failed { error: error_chain(&error) },
@@ -407,13 +524,17 @@ mod tests {
     use std::path::Path;
     use std::time::{Duration, Instant};
 
-    /// Recognises files by their names: `fw*`, `map*`, anything else is unknown. Preparing
-    /// `fw-slow*` takes until it is cancelled, and a while longer to wind down.
-    struct FakeFirmware;
+    /// Recognises files by their names: `fw*`, `map*`, anything else is unknown; a file's
+    /// version is its name. Preparing `fw-slow*` takes until it is cancelled, and a while
+    /// longer to wind down. Its cache holds every firmware until `cache_gone` is set.
+    #[derive(Default)]
+    struct FakeFirmware {
+        cache_gone: AtomicBool,
+    }
 
     impl Firmware for FakeFirmware {
         fn inspect(&self, path: &Path) -> Result<MediaFile, FirmwareError> {
-            let name = path.to_string_lossy();
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
             let kind = if name.starts_with("fw") {
                 FileKind::Firmware
             } else if name.starts_with("map") {
@@ -421,7 +542,12 @@ mod tests {
             } else {
                 return Err(FirmwareError::Unrecognised { path: path.into() });
             };
-            Ok(MediaFile { path: path.into(), kind, media_id: None, version: Some("1.0".into()) })
+            let version = Some(name.into_owned());
+            Ok(MediaFile { version, ..MediaFile::new(path, kind) })
+        }
+
+        fn unprepared(&self, _media: &MediaSet, _cache_dir: &Path) -> Vec<FileKind> {
+            if self.cache_gone.load(Ordering::SeqCst) { vec![FileKind::Firmware] } else { vec![] }
         }
 
         fn prepare(
@@ -433,7 +559,7 @@ mod tests {
         ) -> Result<BootImage, FirmwareError> {
             progress(Progress { stage: "half".into(), fraction: 0.5 });
             let firmware = media.firmware.as_ref().ok_or(FirmwareError::NoFirmware)?;
-            if firmware.path.to_string_lossy().starts_with("fw-slow") {
+            if firmware.file_name().starts_with("fw-slow") {
                 while !cancel.load(Ordering::SeqCst) {
                     thread::sleep(Duration::from_millis(1));
                 }
@@ -527,14 +653,63 @@ mod tests {
     }
 
     /// A session whose launches wait for the returned gate; and the launched machine's stop flag.
-    fn gated_session() -> (Session, mpsc::Sender<()>, Arc<AtomicBool>) {
+    fn gated_session() -> (TestSession, mpsc::Sender<()>, Arc<AtomicBool>) {
         let (open, gate) = mpsc::channel();
         let stopped = Arc::new(AtomicBool::new(false));
         let launcher =
             GatedLauncher { gate: std::sync::Mutex::new(gate), stopped: Arc::clone(&stopped) };
-        let session =
-            Session::new(Arc::new(FakeFirmware), Arc::new(launcher), "cache".into(), || {});
-        (session, open, stopped)
+        (TestSession::new(launcher), open, stopped)
+    }
+
+    /// A session with a machine folder of its own, removed with it.
+    struct TestSession {
+        session: Session,
+        machine_dir: PathBuf,
+    }
+
+    impl TestSession {
+        fn new(launcher: impl Launcher + 'static) -> Self {
+            Self::with(Arc::default(), launcher)
+        }
+
+        fn with(firmware: Arc<FakeFirmware>, launcher: impl Launcher + 'static) -> Self {
+            static SESSIONS: std::sync::atomic::AtomicUsize =
+                std::sync::atomic::AtomicUsize::new(0);
+            let n = SESSIONS.fetch_add(1, Ordering::SeqCst);
+            let machine_dir =
+                std::env::temp_dir().join(format!("nactwin-session-{}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&machine_dir);
+            TestSession { session: Self::open(&firmware, launcher, &machine_dir), machine_dir }
+        }
+
+        /// A session for the machine at `machine_dir`, as the app starts it.
+        fn open(
+            firmware: &Arc<FakeFirmware>,
+            launcher: impl Launcher + 'static,
+            machine_dir: &Path,
+        ) -> Session {
+            let (record, cache) = (Record::new(machine_dir), machine_dir.join("cache"));
+            Session::new(firmware.clone(), Arc::new(launcher), cache, record, || {})
+        }
+    }
+
+    impl std::ops::Deref for TestSession {
+        type Target = Session;
+        fn deref(&self) -> &Session {
+            &self.session
+        }
+    }
+
+    impl std::ops::DerefMut for TestSession {
+        fn deref_mut(&mut self) -> &mut Session {
+            &mut self.session
+        }
+    }
+
+    impl Drop for TestSession {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.machine_dir);
+        }
     }
 
     /// Boots firmware alone and waits until the launch has begun.
@@ -557,8 +732,8 @@ mod tests {
         }
     }
 
-    fn session() -> Session {
-        Session::new(Arc::new(FakeFirmware), Arc::new(FakeLauncher), "cache".into(), || {})
+    fn session() -> TestSession {
+        TestSession::new(FakeLauncher)
     }
 
     fn poll_until(session: &mut Session, done: impl Fn(&Session) -> bool) {
@@ -581,7 +756,7 @@ mod tests {
         poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
         assert_eq!(
             s.phase(),
-            &Phase::Running { endpoints: endpoints(), version: Some("1.0".into()) }
+            &Phase::Running { endpoints: endpoints(), version: Some("fw.tar".into()) }
         );
         assert_eq!(s.notices().iter().filter(|n| n.is_error).count(), 1);
         assert!(!s.can_boot());
@@ -596,8 +771,7 @@ mod tests {
 
     #[test]
     fn what_the_launch_reports_is_shown_once() {
-        let mut s =
-            Session::new(Arc::new(FakeFirmware), Arc::new(NoticingLauncher), "cache".into(), || {});
+        let mut s = TestSession::new(NoticingLauncher);
         s.add_files(["fw.tar".into()]);
         s.set_power(true);
         poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
@@ -680,5 +854,94 @@ mod tests {
 
         s.boot();
         poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
+    }
+
+    /// Boots what the session has, until the machine has installed it, and switches it off.
+    fn install(s: &mut Session) {
+        s.set_power(true);
+        poll_until(s, |s| s.unit.as_ref().is_some_and(|unit| unit.installing.is_none()));
+        s.set_power(false);
+        poll_until(s, Session::can_boot);
+    }
+
+    #[test]
+    fn an_installed_firmware_boots_without_its_package() {
+        let mut s = session();
+        assert_eq!(s.plan(), &Plan::NoFirmware);
+        s.add_files(["fw.tar".into(), "map.tar".into()]);
+        poll_until(&mut s, |s| !s.is_inspecting());
+        install(&mut s);
+        let installed = s.installed().clone();
+        assert_eq!(installed.to_string(), "firmware update fw.tar, map update map.tar");
+        assert_eq!(s.media(), &MediaSet::default(), "the dropped files are installed now");
+
+        // The app starts again, nothing dropped: like the car, it boots what is installed.
+        let firmware = Arc::default();
+        let mut again = TestSession::open(&firmware, FakeLauncher, &s.machine_dir);
+        assert_eq!(again.installed(), &installed);
+        assert!(again.can_boot());
+        again.set_power(true);
+        poll_until(&mut again, |s| matches!(s.phase(), Phase::Running { .. }));
+        let Phase::Running { version, .. } = again.phase() else { unreachable!() };
+        assert_eq!(version.as_deref(), Some("fw.tar"));
+    }
+
+    #[test]
+    fn a_dropped_update_is_recorded_once_installed_the_same_again_changes_nothing() {
+        let mut s = session();
+        s.add_files(["fw.tar".into()]);
+        poll_until(&mut s, |s| !s.is_inspecting());
+        install(&mut s);
+
+        s.add_files(["fw2.tar".into()]);
+        poll_until(&mut s, |s| !s.is_inspecting());
+        let old_cache = s.machine_dir.join("cache/firmware/fw.tar");
+        std::fs::create_dir_all(&old_cache).unwrap();
+        let installed_firmware = |s: &Session| s.installed().firmware.as_ref().unwrap().file_name();
+        assert_eq!(installed_firmware(&s), "fw.tar", "not yet installed");
+        install(&mut s);
+        assert_eq!(installed_firmware(&s), "fw2.tar");
+        assert!(!old_cache.exists(), "the replaced firmware's cache is gone");
+
+        s.add_files(["fw2.tar".into()]);
+        poll_until(&mut s, |s| !s.is_inspecting());
+        let notice = &s.notices().last().unwrap().text;
+        assert!(notice.ends_with("(already installed)"), "{notice}");
+    }
+
+    #[test]
+    fn a_unit_that_hasnt_finished_installing_keeps_its_record() {
+        let mut s = TestSession::new(crate::machine::ExternalLauncher::new(endpoints()));
+        s.add_files(["fw.tar".into()]);
+        poll_until(&mut s, Session::can_boot);
+        s.set_power(true);
+        poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
+        s.poll();
+        assert_eq!(s.installed(), &MediaSet::default());
+        assert!(!s.machine_dir.join("installed.json").exists());
+    }
+
+    #[test]
+    fn a_firmware_whose_cache_is_gone_needs_its_package_again() {
+        let firmware = Arc::new(FakeFirmware::default());
+        let mut s = TestSession::with(Arc::clone(&firmware), FakeLauncher);
+        std::fs::create_dir_all(&s.machine_dir).unwrap();
+        let package = s.machine_dir.join("fw.tar");
+        std::fs::write(&package, "package").unwrap();
+        s.add_files([package.clone()]);
+        poll_until(&mut s, |s| !s.is_inspecting());
+        install(&mut s);
+        std::fs::remove_file(&package).unwrap();
+
+        firmware.cache_gone.store(true, Ordering::SeqCst);
+        s.poll();
+        let Plan::PackagesNeeded(needed) = s.plan() else { panic!("{:?}", s.plan()) };
+        assert_eq!(needed, &[s.installed().firmware.clone().unwrap()]);
+        assert!(!s.can_boot(), "never boots something half-prepared");
+
+        std::fs::write(&package, "package").unwrap();
+        s.add_files([package.clone()]);
+        poll_until(&mut s, Session::can_boot);
+        std::fs::remove_file(&package).unwrap();
     }
 }

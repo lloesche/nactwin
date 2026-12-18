@@ -73,8 +73,8 @@ control keeps its place relative to the driver. The German (left-hand-drive) lay
 | above the screen | hazard switch: vehicle, not the NAC |
 
 START/STOP switches the ignition, and with it the head unit, as in the car: switched on, the unit
-boots the loaded firmware (or the one dropped next), once per switching on; switched off, it shuts
-down. As on the unit, the VUC reports the ignition going off: the firmware switches its screens
+boots its installed firmware (or the one dropped next), once per switching on; switched off, it
+shuts down. As on the unit, the VUC reports the ignition going off: the firmware switches its screens
 off and shuts down, and then the power is cut — once the firmware acknowledges, or after a time
 limit ([vuc.md](vuc.md)); the app flushes the guest's filesystems before it stops the emulator.
 The cockpit shows the unit's screens until the power is cut. While the unit is off or hasn't
@@ -109,6 +109,37 @@ plugged in with a serial cable: boot messages and a root shell. A click on its s
 the keyboard (a frame marks it), a press elsewhere in the cockpit takes it away; the mouse
 wheel scrolls back, a drag selects for copying. The app's "Serial console" button (or
 `--console`) enlarges it over the cockpit.
+
+## What is installed
+
+Like the unit in the car, the emulated one keeps what is installed on it: the firmware, the
+maps and the unit license. The app's head unit has a folder of its own in the data folder
+(`nactwin-data/machines/default`): the NAND and eMMC images, and `installed.json`, the record of
+what is installed, with a copy of the unit license. The record names the update packages (media
+and version, and where they were installed from; a license by its content); what the app prepared
+of them (the decrypted root filesystem and the datastore seed) is in the firmware cache
+(`nactwin-data/firmware/<media>`). So START boots the installed firmware from the cache, without
+the packages.
+
+A firmware or map update dropped onto the window is an update: it is prepared and installed at the
+next start. The record names it once the machine has started with it: the unit installs the
+firmware as it boots, and an interrupted install is redone at the next start (once the emulator
+runs the update's own update system, it is recorded when that has finished). The cache of the
+firmware it replaced is removed then. A package of what is installed changes nothing. As on the
+unit, an older firmware than the installed one is refused unless its update allows downgrades
+(see [firmware-update.md](firmware-update.md#downgrades)); map updates aren't checked.
+
+Where the cache no longer holds what the boot needs prepared (deleted, or made by another version
+of the app) and the package isn't where it was installed from, the sidebar asks for the package:
+nothing half-prepared is booted. A package whose prepared form is in the cache is never asked
+for. The status bar's files show what is installed, and in amber an update waiting for the next
+start.
+
+Earlier versions of the app kept one machine folder per firmware version
+(`machines/21.08.90.52_NAC_r0`). Where `machines/default` doesn't exist yet, the most recently
+used of those becomes it, so the unit keeps its state; dropping its firmware update once records
+what is installed. The sidebar names the other old folders with their size: they are no longer
+used, and deleting them frees the space (the app doesn't delete them itself).
 
 ## Vehicle state the dashboard simulates
 

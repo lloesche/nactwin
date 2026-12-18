@@ -21,6 +21,7 @@ use crate::events::{
     self, EventLog, InputEvent, InputReceiver, InputSender, Key, KeyAction, Touch, TouchPhase, Unit,
 };
 use crate::firmware::{FileKind, MediaFile, MediaSet};
+use crate::installed::{self, Plan};
 use crate::net::Status;
 use crate::screenshot::Screenshot;
 use crate::session::{Phase, Session};
@@ -222,7 +223,6 @@ impl NactwinApp {
 
     /// The head unit's state in words, for the sidebar.
     fn unit_status(&self) -> UnitStatus {
-        let media = self.session.media();
         let powered = self.session.is_powered();
         let restart = || line("Press START/STOP twice to start it again".into(), Mark::Info);
         let mut status = UnitStatus::default();
@@ -233,18 +233,24 @@ impl NactwinApp {
             }
             Phase::Collecting if self.attach.is_some() => self.display_status(&mut status),
             Phase::Collecting => {
-                status.title = match (powered, media.is_bootable()) {
-                    (true, _) => "On, waiting for a firmware update: drop it onto the window",
-                    (false, true) => "Off: press START to power it on",
-                    (false, false) => "Off: drop a firmware update onto the window",
+                status.title = match (self.session.plan(), powered) {
+                    (Plan::NoFirmware, true) => {
+                        "On, waiting for a firmware update: drop it onto the window"
+                    }
+                    (Plan::NoFirmware, false) => "Off: drop a firmware update onto the window",
+                    (Plan::PackagesNeeded(_), _) => {
+                        "The prepared firmware is gone: drop its update package again"
+                    }
+                    (Plan::Boot { .. }, true) => "On",
+                    (Plan::Boot { .. }, false) => "Off: press START to power it on",
                 }
                 .into();
-                status.lines = media_lines(media);
+                status.lines = self.media_lines();
             }
             Phase::Preparing(progress) => {
                 status.title = progress.stage.clone();
                 status.progress = Some(progress.fraction);
-                status.lines = media_lines(media);
+                status.lines = self.media_lines();
             }
             Phase::Launching => {
                 status.title = "Starting the head unit".into();
@@ -259,19 +265,64 @@ impl NactwinApp {
                 status.title = if powered { "Shut down" } else { "Off" }.into();
                 status.lines = vec![line(format!("Last run: {reason}"), Mark::Info)];
                 status.lines.extend(powered.then(restart));
-                status.lines.extend(media_lines(media));
+                status.lines.extend(self.media_lines());
             }
             Phase::Failed { error } => {
                 status.title = "Could not start the head unit".into();
                 status.lines = vec![line(error.clone(), Mark::Error)];
                 status.lines.extend(powered.then(restart));
-                status.lines.extend(media_lines(media));
+                status.lines.extend(self.media_lines());
             }
         }
         if let Some(notice) = self.session.notices().last().filter(|n| n.is_error) {
             status.lines.push(line(notice.text.clone(), Mark::Error));
         }
         status
+    }
+
+    /// What is installed on the head unit and what was dropped onto it, and the packages the
+    /// next boot needs again.
+    fn media_lines(&self) -> Vec<StatusLine> {
+        let (installed, dropped) = (self.session.installed(), self.session.media());
+        let mut lines = Vec::new();
+        if let Plan::PackagesNeeded(needed) = self.session.plan() {
+            lines.extend(needed.iter().map(|file| {
+                let text = format!("{file}: drop it again (it was {})", file.path.display());
+                line(text, Mark::Missing)
+            }));
+        }
+        for (kind, absent) in
+            [(FileKind::Firmware, "needed"), (FileKind::Maps, "optional, for navigation")]
+        {
+            if let Some(current) = installed.get(kind) {
+                lines.push(line(format!("Installed: {current}"), Mark::Done));
+            }
+            match chip_state(installed, dropped, kind) {
+                ChipState::Pending(file) => {
+                    lines.push(line(format!("{file}: installed at the next start"), Mark::Info));
+                }
+                ChipState::Absent => lines.push(line(format!("{kind}: {absent}"), Mark::Missing)),
+                ChipState::Installed(_) | ChipState::Given(_) => {}
+            }
+        }
+        if installed.firmware.is_none() || dropped.key.is_some() {
+            lines.push(match &dropped.key {
+                Some(_) => line(FileKind::Key.to_string(), Mark::Done),
+                None => line("key: fetched for the firmware's version".into(), Mark::Info),
+            });
+        }
+        let license = "encrypted for the real head unit, not needed here";
+        match chip_state(installed, dropped, FileKind::License) {
+            ChipState::Installed(_) => {
+                lines.push(line(format!("Unit license kept: {license}"), Mark::Done));
+            }
+            ChipState::Pending(_) => lines.push(line(
+                format!("Unit license: kept at the next start ({license})"),
+                Mark::Info,
+            )),
+            ChipState::Absent | ChipState::Given(_) => {}
+        }
+        lines
     }
 
     /// A running head unit, as its display connection shows it.
@@ -331,16 +382,13 @@ impl NactwinApp {
                 ui.toggle_value(&mut self.show_sidebar, "Sidebar");
                 console_toggle(ui, &mut self.dashboard.console_enlarged, self.console.is_some());
                 ui.separator();
-                let media = self.session.media();
-                if let Some(license) = &media.license {
-                    media_chip(ui, FileKind::License, Some(license));
-                }
-                for (kind, file) in [
-                    (FileKind::Key, &media.key),
-                    (FileKind::Maps, &media.maps),
-                    (FileKind::Firmware, &media.firmware),
-                ] {
-                    media_chip(ui, kind, file.as_ref());
+                let (installed, dropped) = (self.session.installed(), self.session.media());
+                for kind in [FileKind::License, FileKind::Key, FileKind::Maps, FileKind::Firmware] {
+                    let state = chip_state(installed, dropped, kind);
+                    // The license is shown only where there is one.
+                    if kind != FileKind::License || !matches!(state, ChipState::Absent) {
+                        media_chip(ui, kind, state);
+                    }
                 }
             });
         });
@@ -570,29 +618,23 @@ fn line(text: String, mark: Mark) -> StatusLine {
     StatusLine { text, mark }
 }
 
-fn media_lines(media: &MediaSet) -> Vec<StatusLine> {
-    let entry = |file: &Option<MediaFile>, kind: FileKind, missing: &str, missing_mark| match file {
-        Some(MediaFile { version: Some(version), .. }) => {
-            line(format!("{kind} {version}"), Mark::Done)
-        }
-        Some(MediaFile { media_id: Some(id), .. }) => {
-            line(format!("{kind}, media {id}"), Mark::Done)
-        }
-        Some(_) => line(format!("{kind}"), Mark::Done),
-        None => line(format!("{kind}: {missing}"), missing_mark),
-    };
-    let mut lines = vec![
-        entry(&media.firmware, FileKind::Firmware, "needed", Mark::Missing),
-        entry(&media.maps, FileKind::Maps, "optional, for navigation", Mark::Missing),
-        entry(&media.key, FileKind::Key, "fetched for the firmware's version", Mark::Info),
-    ];
-    if media.license.is_some() {
-        lines.push(line(
-            "unit license: encrypted for the real head unit, not needed here".into(),
-            Mark::Info,
-        ));
+/// Where a file of one kind stands on the head unit.
+enum ChipState<'a> {
+    Absent,
+    Installed(&'a MediaFile),
+    /// Dropped, and not what is installed: installed at the next start.
+    Pending(&'a MediaFile),
+    /// A key: given for preparing packages, never installed.
+    Given(&'a MediaFile),
+}
+
+fn chip_state<'a>(installed: &'a MediaSet, dropped: &'a MediaSet, kind: FileKind) -> ChipState<'a> {
+    match (dropped.get(kind), installed.get(kind)) {
+        (Some(key), _) if kind == FileKind::Key => ChipState::Given(key),
+        (Some(file), _) if installed::is_update(installed, file) => ChipState::Pending(file),
+        (_, Some(file)) => ChipState::Installed(file),
+        _ => ChipState::Absent,
     }
-    lines
 }
 
 fn phase_summary(phase: &Phase, attached: bool) -> (Color32, String) {
@@ -631,10 +673,22 @@ fn console_toggle(ui: &mut Ui, enlarged: &mut bool, available: bool) {
     }
 }
 
-fn media_chip(ui: &mut Ui, kind: FileKind, file: Option<&MediaFile>) {
-    let color = match file {
-        Some(_) => Color32::from_rgb(64, 190, 210),
-        None => Color32::from_gray(90),
+/// A file kind in the status bar: lit while installed, amber while an update waits for the
+/// next start.
+fn media_chip(ui: &mut Ui, kind: FileKind, state: ChipState) {
+    let (color, hover) = match state {
+        ChipState::Installed(file) => {
+            let hover = format!("Installed: {file}\nfrom {}", file.path.display());
+            (Color32::from_rgb(64, 190, 210), Some(hover))
+        }
+        ChipState::Given(key) => {
+            (Color32::from_rgb(64, 190, 210), Some(key.path.display().to_string()))
+        }
+        ChipState::Pending(file) => {
+            let hover = format!("{file}: installed at the next start\n{}", file.path.display());
+            (Color32::from_rgb(244, 160, 40), Some(hover))
+        }
+        ChipState::Absent => (Color32::from_gray(90), None),
     };
     let text = kind.to_string();
     let chip = egui::Frame::new()
@@ -642,8 +696,8 @@ fn media_chip(ui: &mut Ui, kind: FileKind, file: Option<&MediaFile>) {
         .corner_radius(CornerRadius::same(9))
         .inner_margin(egui::Margin::symmetric(7, 1));
     let response = chip.show(ui, |ui| ui.label(RichText::new(text).small().color(color))).response;
-    if let Some(file) = file {
-        response.on_hover_text(file.path.display().to_string());
+    if let Some(hover) = hover {
+        response.on_hover_text(hover);
     }
 }
 

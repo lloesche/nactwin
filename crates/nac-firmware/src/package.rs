@@ -185,6 +185,20 @@ impl UpdatePackage {
         self.members.get(path)
     }
 
+    /// Whether the firmware update may replace a newer firmware: its install script
+    /// (`Firmware/FirmwareList.ini`) allows downgrades (`ALLOW_DOWNGRADES`). The unit's
+    /// `swl-manager` refuses an older firmware otherwise. False for packages without a script.
+    pub fn allows_downgrades(&self) -> Result<bool> {
+        let name = format!("SWL/{}/Firmware/FirmwareList.ini", self.info.media_id);
+        let Some(member) = self.members.get(&name) else { return Ok(false) };
+        if member.size > Self::MAX_METADATA_LEN {
+            return Err(Error::malformed("FirmwareList.ini", format!("{} bytes", member.size)));
+        }
+        let mut script = Vec::new();
+        self.read_member(member)?.read_to_end(&mut script)?;
+        Ok(ordering_commands(&String::from_utf8_lossy(&script)).any(|c| c == "ALLOW_DOWNGRADES"))
+    }
+
     /// The map databases of a map package (`*.ttpkg`), sorted by path.
     pub fn map_packages(&self) -> impl Iterator<Item = &Member> {
         self.members().filter(|member| member.path.ends_with(".ttpkg"))
@@ -194,6 +208,21 @@ impl UpdatePackage {
     pub fn read_member(&self, member: &Member) -> Result<io::Take<File>> {
         open_member(&self.path, member)
     }
+}
+
+/// The commands of an install script's `[OrderingScript]` section: its `Commands` value, a
+/// list continued over lines with backslashes.
+fn ordering_commands(script: &str) -> impl Iterator<Item = &str> {
+    let section = script
+        .split_once("[OrderingScript]")
+        .map_or("", |(_, rest)| rest.split_once("\n[").map_or(rest, |(section, _)| section));
+    let commands = section.split_once("Commands").map_or("", |(_, rest)| rest);
+    commands
+        .trim_start()
+        .strip_prefix('=')
+        .unwrap_or("")
+        .split(|c: char| c.is_whitespace() || c == '\\')
+        .filter(|command| !command.is_empty())
 }
 
 fn open_member(archive: &Path, member: &Member) -> Result<io::Take<File>> {
@@ -238,6 +267,16 @@ mod tests {
         assert_eq!(info.ecu_types, ["A", "B"]);
         assert_eq!(info.media_id, "0002");
         assert_eq!(info.kind(), PackageKind::Map);
+    }
+
+    #[test]
+    fn ordering_script_commands() {
+        let script = "[Common]\r\nFirmwareVersion = 1.2\r\n\r\n[OrderingScript]\r\nCommands =  \\\r\n\
+                      ALLOW_SAMEGRADES \\\r\nSET_SESSION_STATE 2 \\\r\n1010107\r\n\r\n[1010107]\r\n\
+                      Commands = ALLOW_DOWNGRADES\r\n";
+        let commands: Vec<_> = ordering_commands(script).collect();
+        assert_eq!(commands, ["ALLOW_SAMEGRADES", "SET_SESSION_STATE", "2", "1010107"]);
+        assert_eq!(ordering_commands("no script").count(), 0);
     }
 
     #[test]

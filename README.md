@@ -51,7 +51,9 @@ the executable or its window, then press START/STOP as in the car (or start it w
 head unit powers on, the firmware is decrypted and booted in the emulator, and the cockpit shows its
 two outputs; STOP switches it off. The cockpit shows only what the car would; the app's own messages
 are in its sidebar. Built with `make` it is a single portable file that carries the emulator
-runtime; it keeps its data in `nactwin-data` next to itself. The first boot of a firmware version
+runtime; it keeps its data in `nactwin-data` next to itself. Like the car, the emulated unit keeps
+what is installed on it: once the firmware (and maps) are installed, START boots them without the
+packages, and a package dropped later is an update, installed at the next start. Installing
 prepares the emulated NAND and eMMC (about three minutes), later boots take seconds. A laptop in
 the cockpit is a terminal on the unit's debug UART, as if it were plugged in with a serial
 cable: boot messages and a root shell. See [docs/emulator.md](docs/emulator.md) for the

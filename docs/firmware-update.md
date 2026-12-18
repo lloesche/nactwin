@@ -130,6 +130,15 @@ Certificate checks use the unit's "secure time" and forgive only *not yet valid*
 certificates and CRLs), not *expired*. The signing leaf of this media expired on 2026-11-08, so a
 unit with a correct clock now refuses this update.
 
+### Downgrades
+
+`swl-manager` compares the media's firmware version with the installed one (four release numbers,
+`21.08.90.52`) and refuses an older firmware ("Downgrade NOT allowed") unless the update's install
+script, the `[OrderingScript]` of `Firmware/FirmwareList.ini`, lists `ALLOW_DOWNGRADES`;
+the same version needs `ALLOW_SAMEGRADES`. 21.08.90.52's script allows samegrades only. The
+`nactwin` app refuses a dropped firmware update the same way (`UpdatePackage::allows_downgrades`
+reads the script).
+
 ## Security notes
 
 - **No logic flaw found in the verification path.** Signature → PSA root → `HashList.ini` →

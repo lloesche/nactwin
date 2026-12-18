@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use nac_firmware::datastore::seed_file_name;
-use nac_firmware::{DecryptionKey, KeySource, PackageKind, UpdatePackage, smime};
+use nac_firmware::{DecryptionKey, KeySource, PackageKind, Sha256Digest, UpdatePackage, smime};
 
 use super::{BootImage, FileKind, Firmware, FirmwareError, MediaFile, MediaSet, Progress};
 
@@ -32,15 +32,16 @@ impl Firmware for PackageFirmware {
     fn inspect(&self, path: &Path) -> Result<MediaFile, FirmwareError> {
         let io_error = |source| FirmwareError::Io { path: path.to_owned(), source };
         if has_key_extension(path) {
-            let file =
-                |kind| MediaFile { path: path.to_owned(), kind, media_id: None, version: None };
             if DecryptionKey::from_pem_file(path).is_ok() {
-                return Ok(file(FileKind::Key));
+                return Ok(MediaFile::new(path, FileKind::Key));
             }
-            // A license is an S/MIME message (signed, with the key enveloped for one unit).
+            // A license is an S/MIME message (signed, with the key enveloped for one unit). It
+            // is told apart by its content: its name is the unit's and the media's.
             let mut reader = BufReader::new(File::open(path).map_err(io_error)?);
             if smime::is_mime_message(&mut reader).map_err(io_error)? {
-                return Ok(file(FileKind::License));
+                let content = std::fs::read(path).map_err(io_error)?;
+                let digest = Some(Sha256Digest::of(&content).to_string());
+                return Ok(MediaFile { digest, ..MediaFile::new(path, FileKind::License) });
             }
             return Err(FirmwareError::Unrecognised { path: path.to_owned() });
         }
@@ -56,11 +57,13 @@ impl Firmware for PackageFirmware {
                 return Err(FirmwareError::Unrecognised { path: path.to_owned() });
             }
         };
+        let downgrades_allowed = kind == FileKind::Firmware
+            && package.allows_downgrades().map_err(package_error("reading", path))?;
         Ok(MediaFile {
-            path: path.to_owned(),
-            kind,
             media_id: Some(info.media_id.clone()),
             version: Some(info.version.clone()),
+            downgrades_allowed,
+            ..MediaFile::new(path, kind)
         })
     }
 
@@ -72,12 +75,7 @@ impl Firmware for PackageFirmware {
         cancel: &AtomicBool,
     ) -> Result<BootImage, FirmwareError> {
         let firmware = media.firmware.as_ref().ok_or(FirmwareError::NoFirmware)?;
-        let image = BootImage {
-            rootfs: cache_dir.join(ROOTFS),
-            datastore: cache_dir.join(seed_file_name()),
-            maps: media.maps.as_ref().map(|maps| maps.path.clone()),
-            version: firmware.version.clone(),
-        };
+        let image = boot_image(firmware, media.maps.as_ref(), cache_dir);
         // Both are written atomically: what is there is complete and verified.
         let (rootfs_missing, datastore_missing) =
             (!image.rootfs.is_file(), !image.datastore.is_file());
@@ -128,6 +126,25 @@ impl Firmware for PackageFirmware {
         }
         progress(stage("Ready", 1.0));
         Ok(image)
+    }
+
+    /// The firmware's root filesystem and datastore seed; the maps aren't prepared (the
+    /// machine doesn't boot with them yet).
+    fn unprepared(&self, media: &MediaSet, cache_dir: &Path) -> Vec<FileKind> {
+        let Some(firmware) = &media.firmware else { return Vec::new() };
+        let image = boot_image(firmware, media.maps.as_ref(), cache_dir);
+        let prepared = image.rootfs.is_file() && image.datastore.is_file();
+        if prepared { Vec::new() } else { vec![FileKind::Firmware] }
+    }
+}
+
+/// Where the boot image of `firmware` (and `maps`) is, once prepared into `cache_dir`.
+fn boot_image(firmware: &MediaFile, maps: Option<&MediaFile>, cache_dir: &Path) -> BootImage {
+    BootImage {
+        rootfs: cache_dir.join(ROOTFS),
+        datastore: cache_dir.join(seed_file_name()),
+        maps: maps.map(|maps| maps.path.clone()),
+        version: firmware.version.clone(),
     }
 }
 
@@ -219,7 +236,13 @@ mod tests {
 
         let license = dir.0.join("license_0013.key");
         fs::write(&license, "MIME-Version: 1.0\n").unwrap();
-        assert_eq!(fw.inspect(&license).unwrap().kind, FileKind::License);
+        let inspected = fw.inspect(&license).unwrap();
+        assert_eq!(inspected.kind, FileKind::License);
+        let renamed = dir.0.join("renamed.key");
+        fs::write(&renamed, "MIME-Version: 1.0\n").unwrap();
+        assert!(inspected.is_same_media(&fw.inspect(&renamed).unwrap()), "same content");
+        fs::write(&renamed, "MIME-Version: 1.0\nother\n").unwrap();
+        assert!(!inspected.is_same_media(&fw.inspect(&renamed).unwrap()), "other content");
 
         let garbage = dir.0.join("garbage.key");
         fs::write(&garbage, "not a key").unwrap();
@@ -247,12 +270,8 @@ mod tests {
     /// Firmware for an update package that isn't there: only what is prepared can be used.
     fn absent_firmware(dir: &Path) -> MediaSet {
         let mut media = MediaSet::default();
-        media.add(MediaFile {
-            path: dir.join("absent.tar"),
-            kind: FileKind::Firmware,
-            media_id: None,
-            version: Some("21.08".into()),
-        });
+        let firmware = MediaFile::new(dir.join("absent.tar"), FileKind::Firmware);
+        media.add(MediaFile { version: Some("21.08".into()), ..firmware });
         media
     }
 
@@ -270,6 +289,21 @@ mod tests {
         assert_eq!(image.datastore, dir.0.join(seed_file_name()));
         assert_eq!(image.version.as_deref(), Some("21.08"));
         assert_eq!(last.unwrap().fraction, 1.0);
+    }
+
+    #[test]
+    fn unprepared_names_the_firmware_while_its_files_are_missing() {
+        let dir = TempDir::new("unprepared");
+        let fw = PackageFirmware::new(dir.0.join("keys"));
+        let mut media = absent_firmware(&dir.0);
+        assert_eq!(fw.unprepared(&MediaSet::default(), &dir.0), []);
+        assert_eq!(fw.unprepared(&media, &dir.0), [FileKind::Firmware]);
+        fs::write(dir.0.join(ROOTFS), "image").unwrap();
+        fs::write(dir.0.join(seed_file_name()), "seed").unwrap();
+        assert_eq!(fw.unprepared(&media, &dir.0), []);
+        // Nothing is prepared of maps: a map package that is gone doesn't hold up the boot.
+        media.add(MediaFile::new(dir.0.join("absent-maps.tar"), FileKind::Maps));
+        assert_eq!(fw.unprepared(&media, &dir.0), []);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 // Release builds are GUI applications on Windows: no console window behind the cockpit.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -9,8 +9,9 @@ use eframe::egui;
 use nactwin::app::{Config, NactwinApp};
 use nactwin::cli::{self, Command, Options};
 use nactwin::firmware::PackageFirmware;
+use nactwin::installed::Record;
 use nactwin::machine::{
-    Endpoints, ExternalLauncher, Launcher, QemuLauncher, Runtime, UnavailableLauncher,
+    Endpoints, ExternalLauncher, Launcher, QemuLauncher, Runtime, UnavailableLauncher, folder,
 };
 use nactwin::session::Session;
 
@@ -36,7 +37,10 @@ fn main() -> ExitCode {
     let attach = options.vnc.filter(|_| options.files.is_empty());
 
     let firmware = Arc::new(PackageFirmware::new(data_dir.join("keys")));
-    let (launcher, launcher_error) = launcher(&options, &data_dir);
+    // The car's head unit: its NAND and eMMC, and the record of what is installed on it.
+    let machine = folder::open(&data_dir.join("machines"), MACHINE);
+    let (launcher, launcher_error) = launcher(&options, &data_dir, &machine.dir);
+    let record = Record::new(&machine.dir);
 
     let viewport = egui::ViewportBuilder::default()
         .with_title("nactwin")
@@ -62,7 +66,10 @@ fn main() -> ExitCode {
         Box::new(move |cc| {
             let ctx = cc.egui_ctx.clone();
             let mut session =
-                Session::new(firmware, launcher, data_dir, move || ctx.request_repaint());
+                Session::new(firmware, launcher, data_dir, record, move || ctx.request_repaint());
+            for notice in machine.notices {
+                session.report_info(notice);
+            }
             if let Some(error) = launcher_error {
                 session.report_error(error);
             }
@@ -78,9 +85,16 @@ fn main() -> ExitCode {
     }
 }
 
+/// The machine's folder name below `machines/` in the data folder.
+const MACHINE: &str = "default";
+
 /// Starts QEMU from the runtime folder, or attaches to a running emulator given by `--vnc`.
 /// Without either, booting fails with the reason, which is also returned to show right away.
-fn launcher(options: &Options, data_dir: &std::path::Path) -> (Arc<dyn Launcher>, Option<String>) {
+fn launcher(
+    options: &Options,
+    data_dir: &Path,
+    machine_dir: &Path,
+) -> (Arc<dyn Launcher>, Option<String>) {
     if let Some(vnc) = options.vnc {
         let endpoints = Endpoints {
             vnc,
@@ -99,7 +113,7 @@ fn launcher(options: &Options, data_dir: &std::path::Path) -> (Arc<dyn Launcher>
                 Some(distro) => runtime.with_wsl(distro.clone()),
                 None => runtime,
             };
-            let launcher = QemuLauncher::new(runtime, data_dir);
+            let launcher = QemuLauncher::new(runtime, machine_dir);
             let launcher =
                 if options.telematics_box { launcher } else { launcher.without_telematics_box() };
             (Arc::new(launcher), None)
@@ -131,7 +145,7 @@ fn default_data_dir() -> PathBuf {
 }
 
 /// Creates `dir` if needed and checks that files can be written into it.
-fn is_writable_dir(dir: &std::path::Path) -> bool {
+fn is_writable_dir(dir: &Path) -> bool {
     let probe = dir.join(".write-test");
     let writable = std::fs::create_dir_all(dir).is_ok() && std::fs::write(&probe, b"").is_ok();
     let _ = std::fs::remove_file(probe);

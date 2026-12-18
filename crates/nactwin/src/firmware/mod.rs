@@ -10,12 +10,14 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use package::PackageFirmware;
 
 /// What a dropped file is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum FileKind {
     /// A firmware update package (tarball with the update media).
     Firmware,
@@ -39,8 +41,13 @@ impl fmt::Display for FileKind {
     }
 }
 
+impl FileKind {
+    pub const ALL: [FileKind; 4] =
+        [FileKind::Firmware, FileKind::Maps, FileKind::Key, FileKind::License];
+}
+
 /// A recognised file.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MediaFile {
     pub path: PathBuf,
     pub kind: FileKind,
@@ -48,11 +55,59 @@ pub struct MediaFile {
     pub media_id: Option<String>,
     /// The package's version, if known.
     pub version: Option<String>,
+    /// The SHA-256 of a file small enough to be read whole (a license), which tells it apart
+    /// where it has no media and version.
+    #[serde(default)]
+    pub digest: Option<String>,
+    /// A firmware update that may replace a newer firmware (see
+    /// [`crate::installed::check_update`]).
+    #[serde(default)]
+    pub downgrades_allowed: bool,
 }
 
 impl MediaFile {
+    /// A file of `kind` at `path`, nothing else known about it.
+    pub fn new(path: impl Into<PathBuf>, kind: FileKind) -> Self {
+        MediaFile {
+            path: path.into(),
+            kind,
+            media_id: None,
+            version: None,
+            digest: None,
+            downgrades_allowed: false,
+        }
+    }
+
     pub fn file_name(&self) -> String {
         file_name(&self.path)
+    }
+
+    /// Whether `other` is the same media: the same update media and version where they are
+    /// known (a package copied elsewhere is still the same), else the same content where that
+    /// is known, else the same file name.
+    pub fn is_same_media(&self, other: &MediaFile) -> bool {
+        let identity = |file: &MediaFile| {
+            (file.media_id.is_some() || file.version.is_some())
+                .then(|| (file.media_id.clone(), file.version.clone()))
+        };
+        self.kind == other.kind
+            && match ((identity(self), &self.digest), (identity(other), &other.digest)) {
+                ((Some(this), _), (Some(that), _)) => this == that,
+                ((None, Some(this)), (None, Some(that))) => this == that,
+                ((None, None), (None, None)) => self.file_name() == other.file_name(),
+                _ => false,
+            }
+    }
+}
+
+/// What the file is, with its version (or media) where known: `firmware update 21.08.90.52`.
+impl fmt::Display for MediaFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (&self.version, &self.media_id) {
+            (Some(version), _) => write!(f, "{} {version}", self.kind),
+            (None, Some(id)) => write!(f, "{}, media {id}", self.kind),
+            (None, None) => write!(f, "{}", self.kind),
+        }
     }
 }
 
@@ -62,8 +117,9 @@ fn file_name(path: &Path) -> String {
         .map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
 }
 
-/// The files the user has given the app so far.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// A set of media, one file of each kind at most: the files given to the app, or what is
+/// installed on a machine.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MediaSet {
     pub firmware: Option<MediaFile>,
     pub maps: Option<MediaFile>,
@@ -74,19 +130,45 @@ pub struct MediaSet {
 impl MediaSet {
     /// Adds a file, replacing one of the same kind. Returns the replaced file.
     pub fn add(&mut self, file: MediaFile) -> Option<MediaFile> {
-        let slot = match file.kind {
+        self.slot(file.kind).replace(file)
+    }
+
+    /// Takes out the file of `kind`.
+    pub fn remove(&mut self, kind: FileKind) -> Option<MediaFile> {
+        self.slot(kind).take()
+    }
+
+    fn slot(&mut self, kind: FileKind) -> &mut Option<MediaFile> {
+        match kind {
             FileKind::Firmware => &mut self.firmware,
             FileKind::Maps => &mut self.maps,
             FileKind::Key => &mut self.key,
             FileKind::License => &mut self.license,
-        };
-        slot.replace(file)
+        }
     }
 
-    /// Booting needs a firmware update; maps and key are optional (the key can be fetched for
-    /// the firmware's version, navigation runs without maps).
-    pub fn is_bootable(&self) -> bool {
-        self.firmware.is_some()
+    /// The files, in the order of [`FileKind::ALL`].
+    pub fn files(&self) -> impl Iterator<Item = &MediaFile> {
+        FileKind::ALL.into_iter().filter_map(|kind| self.get(kind))
+    }
+
+    /// These media with `over`'s files in place of theirs.
+    pub fn overlaid(&self, over: &MediaSet) -> MediaSet {
+        let mut set = self.clone();
+        for file in over.files() {
+            set.add(file.clone());
+        }
+        set
+    }
+
+    /// The file of `kind`, if given.
+    pub fn get(&self, kind: FileKind) -> Option<&MediaFile> {
+        match kind {
+            FileKind::Firmware => self.firmware.as_ref(),
+            FileKind::Maps => self.maps.as_ref(),
+            FileKind::Key => self.key.as_ref(),
+            FileKind::License => self.license.as_ref(),
+        }
     }
 
     /// A stable name for the firmware's cache directory.
@@ -98,6 +180,16 @@ impl MediaSet {
             .or_else(|| firmware.version.clone())
             .unwrap_or_else(|| firmware.file_name());
         Some(sanitize(&name))
+    }
+}
+
+/// The files in a line: `firmware update 21.08.90.52, map update 28.0`.
+impl fmt::Display for MediaSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (n, file) in self.files().enumerate() {
+            write!(f, "{}{file}", if n == 0 { "" } else { ", " })?;
+        }
+        Ok(())
     }
 }
 
@@ -172,6 +264,12 @@ pub trait Firmware: Send + Sync {
         progress: &mut dyn FnMut(Progress),
         cancel: &AtomicBool,
     ) -> Result<BootImage, FirmwareError>;
+
+    /// The media the boot needs prepared whose prepared form isn't (all) in `cache_dir`:
+    /// [`prepare`](Self::prepare) would read their packages. Quick: looks at the cache only.
+    /// Media the boot doesn't need prepared are never listed. Empty when `media` boot from
+    /// the cache alone, without their packages.
+    fn unprepared(&self, media: &MediaSet, cache_dir: &Path) -> Vec<FileKind>;
 }
 
 #[cfg(test)]
@@ -179,25 +277,50 @@ mod tests {
     use super::*;
 
     fn file(kind: FileKind, name: &str, media_id: Option<&str>) -> MediaFile {
-        MediaFile {
-            path: PathBuf::from(name),
-            kind,
-            media_id: media_id.map(Into::into),
-            version: None,
-        }
+        MediaFile { media_id: media_id.map(Into::into), ..MediaFile::new(name, kind) }
     }
 
     #[test]
     fn media_set_slots() {
         let mut set = MediaSet::default();
-        assert!(!set.is_bootable());
         assert_eq!(set.add(file(FileKind::Maps, "maps.tar", None)), None);
-        assert!(!set.is_bootable());
+        assert_eq!(set.get(FileKind::Firmware), None);
         set.add(file(FileKind::Firmware, "a.tar", Some("0013")));
-        assert!(set.is_bootable());
+        assert_eq!(set.get(FileKind::Firmware).unwrap().file_name(), "a.tar");
         let old = set.add(file(FileKind::Firmware, "b.tar", Some("0014"))).unwrap();
         assert_eq!(old.file_name(), "a.tar");
         assert_eq!(set.cache_name().as_deref(), Some("0014"));
+    }
+
+    #[test]
+    fn media_are_the_same_by_identity_then_content_then_name() {
+        let firmware = |path: &str, version: &str| MediaFile {
+            version: Some(version.into()),
+            ..MediaFile::new(path, FileKind::Firmware)
+        };
+        assert!(firmware("a.tar", "21.08").is_same_media(&firmware("copy/b.tar", "21.08")));
+        assert!(!firmware("a.tar", "21.08").is_same_media(&firmware("a.tar", "21.09")));
+        let license = |path: &str, digest: &str| MediaFile {
+            digest: Some(digest.into()),
+            ..MediaFile::new(path, FileKind::License)
+        };
+        assert!(license("a.key", "11").is_same_media(&license("b.key", "11")));
+        assert!(!license("a.key", "11").is_same_media(&license("a.key", "22")));
+        let plain = |path: &str| MediaFile::new(path, FileKind::Key);
+        assert!(plain("dir/a.key").is_same_media(&plain("a.key")));
+        assert!(!plain("a.key").is_same_media(&license("a.key", "11")));
+    }
+
+    #[test]
+    fn overlaid_media_replace_theirs_kind_by_kind() {
+        let mut installed = MediaSet::default();
+        installed.add(file(FileKind::Firmware, "a.tar", Some("0013")));
+        installed.add(file(FileKind::Maps, "maps.tar", Some("0023")));
+        let mut dropped = MediaSet::default();
+        dropped.add(file(FileKind::Firmware, "b.tar", Some("0014")));
+        let set = installed.overlaid(&dropped);
+        assert_eq!(set.firmware.unwrap().file_name(), "b.tar");
+        assert_eq!(set.maps.unwrap().file_name(), "maps.tar");
     }
 
     #[test]

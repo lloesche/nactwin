@@ -33,6 +33,8 @@ fn real_packages() {
         let package = UpdatePackage::open(&path).unwrap();
         match package.kind() {
             PackageKind::Firmware => {
+                // Its install script reads.
+                package.allows_downgrades().unwrap();
                 let key = key(&package);
                 check_rootfs(&package, &key);
                 check_datastore(&package, &key);

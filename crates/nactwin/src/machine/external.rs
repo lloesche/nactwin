@@ -36,6 +36,11 @@ impl Machine for ExternalMachine {
         &self.endpoints
     }
 
+    /// What an emulator started elsewhere has installed isn't this app's to record.
+    fn install_complete(&mut self) -> bool {
+        false
+    }
+
     fn state(&mut self) -> MachineState {
         if self.stopped {
             MachineState::Exited { reason: "detached".into() }

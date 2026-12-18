@@ -1,6 +1,7 @@
 //! nactwin's desktop app: a virtual cockpit around the emulated Continental NAC head unit.
 //!
 //! - [`firmware`]: recognising dropped files and preparing a boot image (seam to `nac-firmware`).
+//! - [`installed`]: what a machine has installed, and what its next boot does.
 //! - [`machine`]: starting and watching the emulator (seam to `nac-emu`).
 //! - [`session`]: the way from dropped files to a running head unit.
 //! - [`net`]: connections to the emulator's servers that keep themselves up.
@@ -17,6 +18,7 @@ pub mod console;
 pub mod dashboard;
 pub mod events;
 pub mod firmware;
+pub mod installed;
 pub mod machine;
 pub mod net;
 pub mod screenshot;

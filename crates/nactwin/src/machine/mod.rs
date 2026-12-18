@@ -8,6 +8,7 @@
 
 mod embedded;
 mod external;
+pub mod folder;
 mod qemu;
 
 use std::net::{SocketAddr, TcpStream};
@@ -101,6 +102,15 @@ pub trait Machine: Send {
     /// where the car has none, or the machine runs elsewhere.
     fn telematics_box(&self) -> Option<nac_atb::Control> {
         None
+    }
+
+    /// Whether the unit has installed what it was started with; only then is it recorded as
+    /// installed. Polled while the machine runs; must not block. By default true at once: the
+    /// unit installs the firmware as it starts (`nac-init` writes the root filesystem into
+    /// the NAND, the datastore onto the eMMC), and an interrupted install is redone at the next
+    /// start, as `nac-init` checks what it wrote.
+    fn install_complete(&mut self) -> bool {
+        true
     }
 
     /// Polled by the app a few times a second; must not block. A machine that is stopping is
