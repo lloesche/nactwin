@@ -607,6 +607,32 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
    building the kernel first unless `NAC_KERNEL` names another: a single portable file that unpacks its runtime into its data folder (`nactwin-data/runtime/<id>`) on first
    start.
 
+5. **Automated lifecycle check.** `make check-lifecycle` runs [`nac-check`](../crates/nac-check)
+   with the same inputs as `make run` (`NAC_KERNEL`, `NAC_KERNEL_MODULES`, `NAC_ROOTFS`,
+   `NAC_TSW`, `NAC_UPDATE_SYSTEM`, `NAC_MEDIUM`, `NAC_RESOURCES`, optional `NAC_MAPS`,
+   `NAC_QEMU`). It creates a fresh temporary machine folder (deleted on exit and Ctrl-C), starts
+   QEMU headless on free ports with the faithful default `--watchdog reset` (override with
+   `NAC_CHECK_ARGS='--watchdog log'` on a heavily loaded host), and verifies the exact fresh-unit
+   sequence: factory loading (`FactoryComplete`), firmware update (`UpdateComplete`), and
+   production start until the HMI stays up continuously for `NAC_CHECK_HOLD` (default `15m`) or
+   `NAC_CHECK_BUDGET` (default `45m`) is spent. Any missing stage, extra start, or watchdog reset
+   under `--watchdog reset` fails the check; logged lifesign stops under `--watchdog log` are
+   recorded as a warning.
+
+   The HMI counts as **up** only while all of the following hold on fresh guest probes (every
+   30 s): the VUC link has reported `reached user-on` in this start; the four core HMI/compositor
+   units (`wayland.service`, `ovip-sys-hmi-uifwkmasterprocess.service`,
+   `ovip-sys-hmi-uifwksurfacemanager.service`, `ovip-core-ssw-application-framework.service`) are
+   `active` with unchanged `MainPID`, no new active recovery handlers (`recovery@` instances)
+   appeared since the previous probe, and `/proc/uptime` did not drop; and the
+   touchscreen output (left 800×480) has at least 25% non-black pixels (rejecting both dark
+   screens and sparse boot splashes, rechecked every 60 s and on the final screenshot). It writes
+   a report folder at `NAC_CHECK_OUT` (default `tmp/lifecycle-check`) containing `report.md`
+   (timeline table per start, verdict, VUC events, failed units, active recovery handlers, guest
+   and host load, linked screenshots), per-start raw logs under `logs/`, and split
+   touchscreen/cluster PNGs at fixed production checkpoints (`1m,3m,10m` by default) under
+   `screenshots/`.
+
 Each start needs only QEMU; no root rights, image tools or Linux host. The shared folder
 (`--share`, at `/mnt/host` in the guest) needs a QEMU with 9p support, which builds for Windows
 lack; nothing depends on it.

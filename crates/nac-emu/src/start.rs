@@ -279,7 +279,7 @@ fn create_log(path: &Path) -> Result<File, Error> {
 
 /// The log at `path` of the start `age` starts back: `serial.2.log` for `serial.log` and 2, the
 /// current one for 0.
-fn earlier_log(path: &Path, age: u32) -> PathBuf {
+pub(crate) fn earlier_log(path: &Path, age: u32) -> PathBuf {
     if age == 0 {
         return path.to_path_buf();
     }

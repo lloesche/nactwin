@@ -21,8 +21,9 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   `nac-atb` (the emulated telematics box: USB redirection, CDC Ethernet device, MQTT behaviour),
   `nac-gnss` (the emulated positioning: the SiRF receiver's behaviour and protocol, the inertial
   sensors' motion, the position link), `nac-usb` (physical host USB device passthrough behind a
-  cross-platform backend interface, with Windows `usbipd-win` + `usb-redir`) and `nactwin` (the
-  dashboard app).
+  cross-platform backend interface, with Windows `usbipd-win` + `usb-redir`), `nac-check` (the
+  automated headless end-to-end lifecycle check from a fresh unit through factory loading, update
+  and HMI hold) and `nactwin` (the dashboard app).
 - `guest/` — Rust that runs inside the head unit: `no_std` shared libraries for ARMv7 soft-float
   EABI, linked with rust-lld against the firmware's own EGLIBC 2.11 (`guest/.cargo/config.toml`,
   `guest/link/eglibc-2.11.ld` explains a loader quirk). Firmware libraries to link against are
@@ -41,8 +42,11 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   `make test` runs all tests, `make check` is formatting + lints (`clippy -D warnings`, both
   workspaces) + tests — the gate before a merge.
   `make kernel` builds the guest kernel (in WSL on Windows), `make run` boots the emulator,
-  `make runtime` assembles the app's emulator runtime. Machine settings (rootfs, NAND, QEMU,
-  overrides) go in an untracked `local.mk` that the Makefile includes.
+  `make check-lifecycle` runs the automated end-to-end lifecycle check from a fresh unit through
+  factory loading, update and production HMI hold (`NAC_CHECK_OUT`, `NAC_CHECK_BUDGET`,
+  `NAC_CHECK_HOLD`, `NAC_CHECK_ARGS`), `make runtime` assembles the app's emulator runtime.
+  Machine settings (rootfs, NAND, QEMU, overrides) go in an untracked `local.mk` that the
+  Makefile includes.
 - Release builds only. Checks scale with the change: small edits get their touched tests plus
   fmt/clippy; the full suite for substantial work.
 - Emulator dev loop: the repository is shared live into the guest at `/mnt/host` (QEMU with 9p);

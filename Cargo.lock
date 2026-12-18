@@ -1771,6 +1771,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "nac-check"
+version = "0.1.0"
+dependencies = [
+ "env_logger",
+ "libc",
+ "log",
+ "nac-emu",
+ "nac-image",
+ "nac-link",
+ "nac-vuc",
+ "png",
+ "thiserror 2.0.21",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "nac-cluster"
 version = "0.1.0"
 

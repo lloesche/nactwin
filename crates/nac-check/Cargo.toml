@@ -1,0 +1,43 @@
+[package]
+name = "nac-check"
+version = "0.1.0"
+description = "Headless end-to-end lifecycle check for the emulated Continental NAC head unit"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The `nac-check` CLI logs progress to the terminal and installs a Ctrl-C signal hook; the library
+# pulls in neither.
+[features]
+default = ["cli"]
+cli = ["dep:env_logger", "dep:libc"]
+
+[[bin]]
+name = "nac-check"
+required-features = ["cli"]
+
+[dependencies.env_logger]
+version = "0.11"
+default-features = false
+features = ["humantime"]
+optional = true
+
+[dependencies]
+log = "0.4"
+nac-emu = { path = "../nac-emu" }
+nac-image = { path = "../nac-image" }
+nac-link = { path = "../nac-link" }
+nac-vuc = { path = "../nac-vuc" }
+png = { version = "0.18", default-features = false }
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }

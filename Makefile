@@ -7,8 +7,9 @@
 #   make test     run all tests (guest libraries without FFI are tested on the host)
 #   make check    formatting, lints and tests — the gate before a merge
 #   make kernel   build the emulator's guest kernel (on Windows in WSL)
-#   make run      boot the emulator (settings below, see docs/emulator.md)
-#   make runtime  assemble the folder the nactwin app starts machines from
+#   make run             boot the emulator (settings below, see docs/emulator.md)
+#   make check-lifecycle headless end-to-end check from factory loading through HMI hold
+#   make runtime         assemble the folder the nactwin app starts machines from
 #   make dist     the nactwin app as one portable executable, runtime embedded
 #   make clean    remove build output
 #
@@ -97,6 +98,13 @@ NAC_RESOURCES ?= ResourceInstallation.tar.gz
 NAC_QEMU ?= --qemu qemu-system-arm
 NAC_BOOT_ARGS ?=
 
+# make check-lifecycle: headless end-to-end lifecycle check (factory loading, firmware update,
+# production starts until the HMI stays up for NAC_CHECK_HOLD or NAC_CHECK_BUDGET is spent).
+NAC_CHECK_OUT ?= tmp/lifecycle-check
+NAC_CHECK_BUDGET ?= 45m
+NAC_CHECK_HOLD ?= 15m
+NAC_CHECK_ARGS ?=
+
 # make runtime: the emulator's runtime for the nactwin app (its --runtime option): the guest
 # kernel, nac-init, nac-vucd, nac-lvdsd, nac-gnssd, nac-diranad, the guest files (payload/, by
 # guest path) and, if NAC_QEMU_DIR names one, a QEMU build, copied as it is. It goes next to the release build's executable,
@@ -110,7 +118,7 @@ NAC_QEMU_DIR ?=
 # any third-party notices shipped alongside it) into the runtime's qemu/ folder.
 NAC_ANGLE_DIR ?=
 
-.PHONY: all code build guest test lint check kernel run runtime dist clean
+.PHONY: all code build guest test lint check kernel run check-lifecycle runtime dist clean
 
 all: dist
 
@@ -142,15 +150,22 @@ check: lint test
 kernel:
 	$(KERNEL_BUILD)
 
+# Shared firmware, daemon, payload, kernel module and QEMU flags passed to nac-boot and nac-check.
+NAC_COMMON_ARGS = --kernel $(NAC_KERNEL) --init $(GUEST_INIT) --rootfs $(NAC_ROOTFS) \
+  $(if $(NAC_MAPS),--maps $(NAC_MAPS)) \
+  --tsw $(NAC_TSW) --update-system $(NAC_UPDATE_SYSTEM) --medium $(NAC_MEDIUM) \
+  --resources $(NAC_RESOURCES) \
+  --payload /usr/lib/libwlxs-sw-output.so=$(SW_OUTPUT) --vucd $(VUCD) --lvdsd $(LVDSD) \
+  --gnssd $(GNSSD) --diranad $(DIRANAD) --payload $(CSRD_GUEST)=$(CSRD) \
+  $(SOFT_GPU_ARGS) $(KERNEL_MODULE_ARGS) $(NAC_QEMU)
+
 run: build guest
-	$(TARGET_DIR)/release/nac-boot --kernel $(NAC_KERNEL) --init $(GUEST_INIT) \
-	  --rootfs $(NAC_ROOTFS) --nand $(NAC_NAND) \
-	  $(if $(NAC_MAPS),--maps $(NAC_MAPS)) \
-	  --tsw $(NAC_TSW) --update-system $(NAC_UPDATE_SYSTEM) --medium $(NAC_MEDIUM) \
-	  --resources $(NAC_RESOURCES) \
-	  --payload /usr/lib/libwlxs-sw-output.so=$(SW_OUTPUT) --vucd $(VUCD) --lvdsd $(LVDSD) \
-	  --gnssd $(GNSSD) --diranad $(DIRANAD) --payload $(CSRD_GUEST)=$(CSRD) \
-	  $(SOFT_GPU_ARGS) $(KERNEL_MODULE_ARGS) --share . $(NAC_QEMU) $(NAC_BOOT_ARGS)
+	$(TARGET_DIR)/release/nac-boot $(NAC_COMMON_ARGS) --nand $(NAC_NAND) --share . $(NAC_BOOT_ARGS)
+
+check-lifecycle: build guest
+	$(TARGET_DIR)/release/nac-check $(NAC_COMMON_ARGS) \
+	  --output $(NAC_CHECK_OUT) --budget $(NAC_CHECK_BUDGET) --hold $(NAC_CHECK_HOLD) \
+	  $(NAC_CHECK_ARGS)
 
 # The runtime's kernel is built here unless local.mk names another one.
 runtime: guest $(if $(filter $(KERNEL),$(NAC_KERNEL)),kernel)

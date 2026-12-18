@@ -45,6 +45,7 @@
 mod atb;
 pub mod backend;
 pub mod bootloader;
+pub mod cli;
 mod console;
 pub mod cpio;
 mod csr;
@@ -74,7 +75,7 @@ use std::time::{Duration, Instant};
 
 use atb::AtbPorts;
 pub use backend::QemuBackend;
-use console::Said;
+pub use console::{Ending, Said};
 pub use emmc::Emmc;
 pub use gpu::Gpu;
 use gpu::Renderer;
@@ -155,6 +156,18 @@ impl std::fmt::Display for End {
     }
 }
 
+/// Record of a start that has just ended (on transition to the next start, or when the machine
+/// ended or was stopped), together with the paths of its serial and QEMU logs after any rotation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndedStart {
+    /// What the start's console announced before it ended.
+    pub said: Said,
+    /// Path to this ended start's serial console log (accounting for log rotation).
+    pub serial_log: PathBuf,
+    /// Path to this ended start's QEMU stdout/stderr log (accounting for log rotation).
+    pub qemu_log: PathBuf,
+}
+
 /// Where a machine is: running a start, or ended.
 enum State {
     Running(Box<Start>),
@@ -170,6 +183,9 @@ pub struct Machine {
     state: State,
     /// What the current start's console said, as of the last [`poll`](Self::poll).
     said: Said,
+    /// The start that most recently ended, waiting for
+    /// [`take_ended_start`](Self::take_ended_start).
+    last_ended: Option<EndedStart>,
     /// Update or factory starts in a row that ended without completing.
     fruitless_starts: u32,
     /// Why the machine is silent though its sound was to go to the host.
@@ -318,6 +334,7 @@ impl Machine {
             endpoints,
             state: State::Running(Box::new(start)),
             said: Said::default(),
+            last_ended: None,
             fruitless_starts: 0,
             silenced: None,
             gpu_fallback: None,
@@ -337,6 +354,11 @@ impl Machine {
     /// [`poll`](Self::poll); none once the machine has ended.
     pub fn system(&self) -> Option<System> {
         self.said.system
+    }
+
+    /// Takes the [`EndedStart`] recorded when the most recent start transitioned or ended, if any.
+    pub fn take_ended_start(&mut self) -> Option<EndedStart> {
+        self.last_ended.take()
     }
 
     pub fn endpoints(&self) -> &Endpoints {
@@ -454,7 +476,11 @@ impl Machine {
         self.said = start.console.said()?;
         let end = match start.outcome(&self.said, exited) {
             Outcome::Running => return Ok(None),
-            Outcome::End(end) => end,
+            Outcome::End(end) => {
+                let said = self.said.clone();
+                self.record_ended(said, 0, 0);
+                end
+            }
             Outcome::Next => match self.next_start() {
                 Ok(start) => {
                     self.state = State::Running(Box::new(start));
@@ -479,18 +505,46 @@ impl Machine {
         let failed =
             |what: &str, err: &dyn std::fmt::Display| End::Failed(format!("{what}: {err}"));
         start.kill().map_err(|err| failed("ending the start", &err))?;
-        let progressed = start
-            .record(&self.setup.config, &self.said)
-            .map_err(|err| End::Failed(err.to_string()))?;
+        let ended_said = start.console.said().unwrap_or_else(|_| self.said.clone());
+        let progressed = match start.record(&self.setup.config, &ended_said) {
+            Ok(progressed) => progressed,
+            Err(err) => {
+                self.record_ended(ended_said, 0, 0);
+                return Err(End::Failed(err.to_string()));
+            }
+        };
         self.fruitless_starts = if progressed { 0 } else { self.fruitless_starts + 1 };
         if self.fruitless_starts >= MAX_FRUITLESS_STARTS {
+            self.record_ended(ended_said, 0, 0);
             return Err(End::Failed(format!(
                 "{} update or factory starts in a row didn't complete",
                 self.fruitless_starts
             )));
         }
         self.said = Said::default();
-        Start::spawn(&self.setup, false).map_err(|err| failed("restarting", &err))
+        let qemu_len_before = fs::metadata(&self.setup.qemu_log).map(|m| m.len()).unwrap_or(0);
+        match Start::spawn(&self.setup, false) {
+            Ok(next) => {
+                self.record_ended(ended_said, 1, 1);
+                Ok(next)
+            }
+            Err(err) => {
+                // `Start::spawn` rotates `serial.log` early and `qemu.log` later inside
+                // `spawn_qemu`; pick age 1 when rotated so callers get the ended start's logs.
+                let serial_age = u32::from(
+                    fs::metadata(&self.setup.serial_log).is_ok_and(|m| m.len() == 0)
+                        && start::earlier_log(&self.setup.serial_log, 1).is_file(),
+                );
+                let qemu_age = u32::from(
+                    qemu_len_before > 0
+                        && start::earlier_log(&self.setup.qemu_log, 1)
+                            .metadata()
+                            .is_ok_and(|m| m.len() == qemu_len_before),
+                );
+                self.record_ended(ended_said, serial_age, qemu_age);
+                Err(failed("restarting", &err))
+            }
+        }
     }
 
     /// How the machine ended, if it has.
@@ -561,13 +615,24 @@ impl Machine {
         Ok(self.end_with(end))
     }
 
+    /// Records the start that just finished for [`take_ended_start`](Self::take_ended_start).
+    fn record_ended(&mut self, said: Said, serial_age: u32, qemu_age: u32) {
+        self.last_ended = Some(EndedStart {
+            said,
+            serial_log: start::earlier_log(&self.setup.serial_log, serial_age),
+            qemu_log: start::earlier_log(&self.setup.qemu_log, qemu_age),
+        });
+    }
+
     /// Ends the machine with `end`, unless it has ended already; the end that counts.
     fn end_with(&mut self, end: End) -> End {
         if matches!(self.state, State::Running(_)) {
-            self.said = Said::default();
+            let prev_said = std::mem::take(&mut self.said);
             if let State::Running(mut start) = std::mem::replace(&mut self.state, State::Ended(end))
             {
                 let _ = start.kill();
+                let said = start.console.said().unwrap_or(prev_said);
+                self.record_ended(said, 0, 0);
             }
         }
         self.ended().expect("ended")
