@@ -1,0 +1,956 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+misc: nac-positioning, the positioning hardware of the emulated NAC head unit
+
+The firmware of the Continental NAC head unit positions the car with a GNSS receiver (CSR SiRF
+on UART3, /dev/ttymxc2, its time pulse on GPIO3_31 read through /dev/pps_timestamp, its power
+lines driven through /sys/class/gpio) and a gyroscope (/dev/gyro) on the first I2C bus, which
+also carries an accelerometer. These drivers give it that hardware: the gyroscope's and the
+time pulse's devices as the unit's drivers present them (the gyroscope through the I2C core on
+the emulated bus 0, nac-i2c.patch; the time pulse on the emulated GPIO controller,
+nac-gpio.patch), the receiver's UART with the receiver's end for an emulating program
+(/dev/nac-gnss), and the device tree node the firmware reads, added as an overlay. The sensors
+themselves are emulated in user space, on the bus's device host. See docs/positioning.md.
+
+--- a/drivers/misc/Kconfig
++++ b/drivers/misc/Kconfig
+@@ -580,6 +580,7 @@
+ 	  exchange data in a file.
+ 
+ source "drivers/misc/c2port/Kconfig"
++source "drivers/misc/nac-positioning/Kconfig"
+ source "drivers/misc/eeprom/Kconfig"
+ source "drivers/misc/cb710/Kconfig"
+ source "drivers/misc/ti-st/Kconfig"
+--- a/drivers/misc/Makefile
++++ b/drivers/misc/Makefile
+@@ -37,6 +37,7 @@
+ obj-$(CONFIG_C2PORT)		+= c2port/
+ obj-$(CONFIG_HMC6352)		+= hmc6352.o
+ obj-y				+= eeprom/
++obj-$(CONFIG_NAC_POSITIONING)	+= nac-positioning/
+ obj-y				+= cb710/
+ obj-$(CONFIG_VMWARE_BALLOON)	+= vmw_balloon.o
+ obj-$(CONFIG_PCH_PHUB)		+= pch_phub.o
+--- a/drivers/misc/nac-positioning/board.c
++++ b/drivers/misc/nac-positioning/board.c
+@@ -0,0 +1,57 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * The emulated NAC head unit's positioning hardware, added to the machine QEMU describes:
++ *
++ * - the device tree nodes the firmware reads (/positioning, positioning.dtso) and those of the
++ *   emulated receiver's UART, as an overlay;
++ * - the GNSS receiver's time pulse (pps.c) as a platform device whose line, GPIO3_31, a GPIO
++ *   lookup table names by its bank's label: the emulated GPIO controller (nac-gpio) has no
++ *   device tree nodes to refer to, and on the unit only that driver reads its node.
++ */
++
++#include <linux/err.h>
++#include <linux/gpio/machine.h>
++#include <linux/init.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/printk.h>
++
++#include "board.h"
++
++/* The overlay, linked in by kbuild (positioning.dtbo.o). */
++extern u8 __dtbo_positioning_begin[];
++extern u8 __dtbo_positioning_end[];
++
++/* GPIO3, as the unit's kernel (and nac-gpio) labels it, and the time pulse's line on it. */
++#define GPIO3_LABEL	"20a4000.gpio"
++#define PPS_LINE	31
++
++static struct gpiod_lookup_table pps_lookup = {
++	.dev_id = PPS_DEVICE,
++	.table = {
++		GPIO_LOOKUP(GPIO3_LABEL, PPS_LINE, NULL, GPIO_ACTIVE_HIGH),
++		{}
++	},
++};
++
++static int __init nac_positioning_board_init(void)
++{
++	struct platform_device *pps;
++	int id, err;
++
++	err = of_overlay_fdt_apply(__dtbo_positioning_begin,
++				   __dtbo_positioning_end - __dtbo_positioning_begin, &id, NULL);
++	if (err) {
++		pr_err("nac-positioning: can't add the positioning hardware: %d\n", err);
++		return err;
++	}
++	gpiod_add_lookup_table(&pps_lookup);
++	pps = platform_device_register_simple(PPS_DEVICE, PLATFORM_DEVID_NONE, NULL, 0);
++	if (IS_ERR(pps)) {
++		pr_err("nac-positioning: can't add the time pulse: %ld\n", PTR_ERR(pps));
++		return PTR_ERR(pps);
++	}
++	return 0;
++}
++/* Before the gyroscope's driver looks for its node (gyro.c, late_initcall_sync). */
++late_initcall(nac_positioning_board_init);
+--- a/drivers/misc/nac-positioning/board.h
++++ b/drivers/misc/nac-positioning/board.h
+@@ -0,0 +1,9 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* The emulated NAC head unit's positioning hardware, as the board code describes it. */
++#ifndef NAC_POSITIONING_BOARD_H
++#define NAC_POSITIONING_BOARD_H
++
++/* The time pulse's platform device (pps.c), named as the unit's driver. */
++#define PPS_DEVICE "pps_timestamp"
++
++#endif
+--- a/drivers/misc/nac-positioning/gnss.c
++++ b/drivers/misc/nac-positioning/gnss.c
+@@ -0,0 +1,318 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * The GNSS receiver's UART on the emulated NAC head unit.
++ *
++ * On the unit the receiver (CSR SiRF, SiRF binary protocol at 115200 baud) sits on the SoC's
++ * UART3, /dev/ttymxc2. Its other connections are GPIO lines (reset, ON_OFF, boot mode, WAKEUP,
++ * the time pulse), which the emulated SoC's GPIO controller carries (nac-gpio, /dev/nac-gpio).
++ *
++ * This driver is both ends of the serial line. The SoC's end is a tty named as the unit's (the
++ * node's "nac,uart-line": 2 for ttymxc2). The receiver's end is the misc device /dev/nac-gnss,
++ * for the program that emulates the receiver:
++ *
++ *   read    the bytes the SoC sends (none are kept while nobody reads)
++ *   write   bytes the receiver sends to the SoC
++ *   poll    readable with bytes from the SoC
++ *
++ * Only one program can be the receiver at a time. The UART's line settings are the SoC's
++ * concern: bytes pass at any speed.
++ */
++
++#include <linux/kfifo.h>
++#include <linux/miscdevice.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/poll.h>
++#include <linux/spinlock.h>
++#include <linux/tty.h>
++#include <linux/tty_driver.h>
++#include <linux/tty_flip.h>
++#include <linux/uaccess.h>
++#include <linux/wait.h>
++
++#define UART_NAME	"ttymxc"
++#define UART_BAUD	115200
++/* What the UART holds of the SoC's bytes until the receiver reads them. */
++#define TX_SIZE		4096
++/* The most bytes one read or write moves through the stack. */
++#define CHUNK		256
++
++struct nac_gnss {
++	struct tty_driver *driver;
++	struct tty_port port;
++	unsigned int line;
++	struct miscdevice misc;
++	/* Guarded by tx_lock, with the bytes. */
++	bool receiver_open;
++	wait_queue_head_t wait;
++	/* The SoC's bytes on the UART, for the receiver. */
++	DECLARE_KFIFO(tx, u8, TX_SIZE);
++	spinlock_t tx_lock;
++};
++
++/* The UART: the SoC's end of the receiver's serial line. */
++
++static int uart_install(struct tty_driver *driver, struct tty_struct *tty)
++{
++	struct nac_gnss *gnss = driver->driver_state;
++
++	return tty_port_install(&gnss->port, driver, tty);
++}
++
++static int uart_open(struct tty_struct *tty, struct file *filp)
++{
++	return tty_port_open(tty->port, tty, filp);
++}
++
++static void uart_close(struct tty_struct *tty, struct file *filp)
++{
++	tty_port_close(tty->port, tty, filp);
++}
++
++static ssize_t uart_write(struct tty_struct *tty, const u8 *buf, size_t count)
++{
++	struct nac_gnss *gnss = tty->driver->driver_state;
++	unsigned long flags;
++	size_t sent;
++
++	spin_lock_irqsave(&gnss->tx_lock, flags);
++	/* Without a receiver the bytes go nowhere, as on a line nobody listens to. */
++	sent = gnss->receiver_open ? kfifo_in(&gnss->tx, buf, count) : count;
++	spin_unlock_irqrestore(&gnss->tx_lock, flags);
++	wake_up_interruptible(&gnss->wait);
++	return sent;
++}
++
++static unsigned int uart_write_room(struct tty_struct *tty)
++{
++	struct nac_gnss *gnss = tty->driver->driver_state;
++
++	unsigned long flags;
++	unsigned int room;
++
++	spin_lock_irqsave(&gnss->tx_lock, flags);
++	room = gnss->receiver_open ? kfifo_avail(&gnss->tx) : TX_SIZE;
++	spin_unlock_irqrestore(&gnss->tx_lock, flags);
++	return room;
++}
++
++/* The bytes still to go out: those the receiver hasn't read yet. */
++static unsigned int uart_chars_in_buffer(struct tty_struct *tty)
++{
++	struct nac_gnss *gnss = tty->driver->driver_state;
++	unsigned long flags;
++	unsigned int len;
++
++	spin_lock_irqsave(&gnss->tx_lock, flags);
++	len = gnss->receiver_open ? kfifo_len(&gnss->tx) : 0;
++	spin_unlock_irqrestore(&gnss->tx_lock, flags);
++	return len;
++}
++
++/* Drops the bytes not yet sent. */
++static void uart_flush_buffer(struct tty_struct *tty)
++{
++	struct nac_gnss *gnss = tty->driver->driver_state;
++	unsigned long flags;
++
++	spin_lock_irqsave(&gnss->tx_lock, flags);
++	kfifo_reset(&gnss->tx);
++	spin_unlock_irqrestore(&gnss->tx_lock, flags);
++	tty_wakeup(tty);
++}
++
++static const struct tty_operations uart_ops = {
++	.install = uart_install,
++	.open = uart_open,
++	.close = uart_close,
++	.write = uart_write,
++	.write_room = uart_write_room,
++	.chars_in_buffer = uart_chars_in_buffer,
++	.flush_buffer = uart_flush_buffer,
++};
++
++static const struct tty_port_operations uart_port_ops = {};
++
++/* /dev/nac-gnss: the receiver's end. */
++
++static struct nac_gnss *to_gnss(struct file *file)
++{
++	return container_of(file->private_data, struct nac_gnss, misc);
++}
++
++static int receiver_open(struct inode *inode, struct file *file)
++{
++	struct nac_gnss *gnss = to_gnss(file);
++
++	unsigned long flags;
++	int err = 0;
++
++	spin_lock_irqsave(&gnss->tx_lock, flags);
++	if (gnss->receiver_open)
++		err = -EBUSY;
++	else
++		gnss->receiver_open = true;
++	spin_unlock_irqrestore(&gnss->tx_lock, flags);
++	return err;
++}
++
++/* The receiver goes: what it hadn't read is gone, and the SoC's writers needn't wait for it. */
++static int receiver_release(struct inode *inode, struct file *file)
++{
++	struct nac_gnss *gnss = to_gnss(file);
++	unsigned long flags;
++
++	spin_lock_irqsave(&gnss->tx_lock, flags);
++	kfifo_reset(&gnss->tx);
++	gnss->receiver_open = false;
++	spin_unlock_irqrestore(&gnss->tx_lock, flags);
++	tty_port_tty_wakeup(&gnss->port);
++	return 0;
++}
++
++static ssize_t receiver_read(struct file *file, char __user *buf, size_t count, loff_t *ppos)
++{
++	struct nac_gnss *gnss = to_gnss(file);
++	u8 chunk[CHUNK];
++	unsigned int len;
++	int err;
++
++	while (kfifo_is_empty(&gnss->tx)) {
++		if (file->f_flags & O_NONBLOCK)
++			return -EAGAIN;
++		err = wait_event_interruptible(gnss->wait, !kfifo_is_empty(&gnss->tx));
++		if (err)
++			return err;
++	}
++	len = kfifo_out_spinlocked(&gnss->tx, chunk, min_t(size_t, count, sizeof(chunk)),
++				   &gnss->tx_lock);
++	tty_port_tty_wakeup(&gnss->port);
++	if (copy_to_user(buf, chunk, len))
++		return -EFAULT;
++	return len;
++}
++
++static ssize_t receiver_write(struct file *file, const char __user *buf, size_t count,
++			      loff_t *ppos)
++{
++	struct nac_gnss *gnss = to_gnss(file);
++	u8 chunk[CHUNK];
++	size_t done = 0, len, taken;
++	bool fault = false;
++
++	while (done < count) {
++		len = min_t(size_t, count - done, sizeof(chunk));
++		if (copy_from_user(chunk, buf + done, len)) {
++			fault = true;
++			break;
++		}
++		/* The tty's buffer is full: the rest is lost, as on an overrun UART. */
++		taken = tty_insert_flip_string(&gnss->port, chunk, len);
++		done += taken;
++		if (taken < len)
++			break;
++	}
++	tty_flip_buffer_push(&gnss->port);
++	return fault && !done ? -EFAULT : done;
++}
++
++static __poll_t receiver_poll(struct file *file, poll_table *wait)
++{
++	struct nac_gnss *gnss = to_gnss(file);
++	__poll_t mask = EPOLLOUT | EPOLLWRNORM;
++
++	poll_wait(file, &gnss->wait, wait);
++	if (!kfifo_is_empty(&gnss->tx))
++		mask |= EPOLLIN | EPOLLRDNORM;
++	return mask;
++}
++
++static const struct file_operations receiver_fops = {
++	.owner = THIS_MODULE,
++	.open = receiver_open,
++	.release = receiver_release,
++	.read = receiver_read,
++	.write = receiver_write,
++	.poll = receiver_poll,
++	.llseek = noop_llseek,
++};
++
++static int nac_gnss_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct tty_driver *driver;
++	struct device *uart;
++	struct nac_gnss *gnss;
++	int err;
++
++	gnss = devm_kzalloc(dev, sizeof(*gnss), GFP_KERNEL);
++	if (!gnss)
++		return -ENOMEM;
++	INIT_KFIFO(gnss->tx);
++	spin_lock_init(&gnss->tx_lock);
++	init_waitqueue_head(&gnss->wait);
++	err = of_property_read_u32(dev->of_node, "nac,uart-line", &gnss->line);
++	if (err)
++		return dev_err_probe(dev, err, "no UART line\n");
++
++	driver = tty_alloc_driver(gnss->line + 1, TTY_DRIVER_REAL_RAW | TTY_DRIVER_DYNAMIC_DEV);
++	if (IS_ERR(driver))
++		return PTR_ERR(driver);
++	driver->driver_name = "nac-gnss-uart";
++	driver->name = UART_NAME;
++	driver->type = TTY_DRIVER_TYPE_SERIAL;
++	driver->subtype = SERIAL_TYPE_NORMAL;
++	driver->init_termios = tty_std_termios;
++	driver->init_termios.c_cflag = B115200 | CS8 | CREAD | HUPCL | CLOCAL;
++	driver->init_termios.c_ispeed = UART_BAUD;
++	driver->init_termios.c_ospeed = UART_BAUD;
++	driver->driver_state = gnss;
++	tty_set_operations(driver, &uart_ops);
++	err = tty_register_driver(driver);
++	if (err)
++		goto put_driver;
++	gnss->driver = driver;
++
++	tty_port_init(&gnss->port);
++	gnss->port.ops = &uart_port_ops;
++	uart = tty_port_register_device(&gnss->port, driver, gnss->line, dev);
++	if (IS_ERR(uart)) {
++		err = PTR_ERR(uart);
++		goto unregister_driver;
++	}
++
++	gnss->misc.minor = MISC_DYNAMIC_MINOR;
++	gnss->misc.name = "nac-gnss";
++	gnss->misc.fops = &receiver_fops;
++	gnss->misc.parent = dev;
++	err = misc_register(&gnss->misc);
++	if (err)
++		goto unregister_device;
++	dev_info(dev, "GNSS receiver on %s%u\n", UART_NAME, gnss->line);
++	return 0;
++
++unregister_device:
++	tty_unregister_device(driver, gnss->line);
++unregister_driver:
++	tty_port_destroy(&gnss->port);
++	tty_unregister_driver(driver);
++put_driver:
++	tty_driver_kref_put(driver);
++	return err;
++}
++
++static const struct of_device_id nac_gnss_ids[] = {
++	{ .compatible = "nac,gnss-uart" },
++	{}
++};
++
++static struct platform_driver nac_gnss_driver = {
++	.probe = nac_gnss_probe,
++	.driver = {
++		.name = "nac-gnss",
++		.of_match_table = nac_gnss_ids,
++		.suppress_bind_attrs = true,
++	},
++};
++builtin_platform_driver(nac_gnss_driver);
+--- a/drivers/misc/nac-positioning/gyro.c
++++ b/drivers/misc/nac-positioning/gyro.c
+@@ -0,0 +1,285 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * /dev/gyro: the gyroscope's device, as the unit's positioning driver (positioning.ko) gives it
++ * to the firmware's gyro library (libgyro3d).
++ *
++ * The driver takes the gyroscope's place from the device tree's /positioning/gyro node
++ * (compatible "gyro": "i2c-address", "i2c-bus" naming /dev/i2c-<n> by its last digit, and
++ * "pwr-gpio-user-space": the supply's bank and line), adds an I2C client "gyro" there and gives
++ * it a character device of class "gyro":
++ *
++ *   ioctl(fd, reg << 8 | len, buf)   reads len bytes (0..32) from register reg (reg with the
++ *                                    auto-increment bit for len > 1) into buf; returns len
++ *   write(fd, {reg, values...}, n)   writes n - 1 bytes (n = 2..33) from register reg; returns n
++ *
++ * and the client the attribute "whoami", the WHO_AM_I register's raw byte. At probe it powers
++ * the gyroscope: the supply's GPIO goes high and is exported to user space, which switches it
++ * to reset the part. Transfers go through the I2C core to the bus, emulated by nac-i2c.
++ *
++ * The device node is root's alone (mode 0600), as on the unit.
++ */
++
++#include <linux/cdev.h>
++#include <linux/ctype.h>
++#include <linux/delay.h>
++#include <linux/device.h>
++#include <linux/fs.h>
++#include <linux/gpio.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/slab.h>
++#include <linux/uaccess.h>
++
++#define NAME		"gyro"
++#define MAX_TRANSFER	I2C_SMBUS_BLOCK_MAX
++/* The supply needs this long before the part answers. */
++#define POWER_UP_MS	100
++#define BANK_LINES	32
++#define WHO_AM_I	0x0f
++
++/* What the board says about the gyroscope, from its device tree node. */
++struct gyro_board {
++	/* The supply's GPIO, by the unit's numbering. */
++	unsigned int power_gpio;
++};
++
++struct gyro {
++	struct i2c_client *client;
++	/* Serializes transfers. */
++	struct mutex lock;
++	struct cdev cdev;
++	struct device device;
++};
++
++static struct class *gyro_class;
++
++static int gyro_open(struct inode *inode, struct file *file)
++{
++	file->private_data = container_of(inode->i_cdev, struct gyro, cdev);
++	return 0;
++}
++
++static long gyro_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
++{
++	struct gyro *gyro = file->private_data;
++	u8 reg = (cmd >> 8) & 0xff, len = cmd & 0xff;
++	u8 buf[MAX_TRANSFER];
++	int ret;
++
++	/* The requests are a register and a length, nothing above. */
++	if (cmd >> 16)
++		return -ENOTTY;
++	if (len > MAX_TRANSFER)
++		return -EINVAL;
++	if (!len)
++		return 0;
++	mutex_lock(&gyro->lock);
++	if (len == 1) {
++		ret = i2c_smbus_read_byte_data(gyro->client, reg);
++		if (ret >= 0) {
++			buf[0] = ret;
++			ret = 1;
++		}
++	} else {
++		ret = i2c_smbus_read_i2c_block_data(gyro->client, reg, len, buf);
++	}
++	mutex_unlock(&gyro->lock);
++	if (ret != len)
++		return ret < 0 ? ret : -EIO;
++	if (copy_to_user((void __user *)arg, buf, len))
++		return -EFAULT;
++	return len;
++}
++
++static ssize_t gyro_write(struct file *file, const char __user *data, size_t count,
++			  loff_t *ppos)
++{
++	struct gyro *gyro = file->private_data;
++	u8 buf[MAX_TRANSFER + 1];
++	int ret;
++
++	if (count < 2 || count > sizeof(buf))
++		return -EINVAL;
++	if (copy_from_user(buf, data, count))
++		return -EFAULT;
++	mutex_lock(&gyro->lock);
++	ret = i2c_smbus_write_i2c_block_data(gyro->client, buf[0], count - 1, buf + 1);
++	mutex_unlock(&gyro->lock);
++	return ret ?: count;
++}
++
++static const struct file_operations gyro_fops = {
++	.owner = THIS_MODULE,
++	.open = gyro_open,
++	.unlocked_ioctl = gyro_ioctl,
++	.write = gyro_write,
++	.llseek = no_llseek,
++};
++
++/* The WHO_AM_I register's byte, raw, as the unit's driver gives it. */
++static ssize_t whoami_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct gyro *gyro = dev_get_drvdata(dev);
++	int ret;
++
++	mutex_lock(&gyro->lock);
++	ret = i2c_smbus_read_byte_data(gyro->client, WHO_AM_I);
++	mutex_unlock(&gyro->lock);
++	if (ret < 0)
++		return ret;
++	buf[0] = ret;
++	buf[1] = 0;
++	return 2;
++}
++static DEVICE_ATTR_RO(whoami);
++
++static struct attribute *gyro_attrs[] = {
++	&dev_attr_whoami.attr,
++	NULL,
++};
++ATTRIBUTE_GROUPS(gyro);
++
++/* Switches the gyroscope's supply on and leaves its GPIO to user space. */
++static int gyro_power_on(struct device *dev, const struct gyro_board *board)
++{
++	int err;
++
++	err = devm_gpio_request_one(dev, board->power_gpio, GPIOF_OUT_INIT_HIGH, "gyro-power");
++	if (err)
++		return err;
++	err = gpiod_export(gpio_to_desc(board->power_gpio), true);
++	if (err)
++		return err;
++	msleep(POWER_UP_MS);
++	return 0;
++}
++
++static void gyro_release(struct device *device)
++{
++	kfree(container_of(device, struct gyro, device));
++}
++
++static int gyro_probe(struct i2c_client *client)
++{
++	const struct gyro_board *board = dev_get_platdata(&client->dev);
++	struct gyro *gyro;
++	dev_t devt;
++	int err;
++
++	if (!board)
++		return -ENODEV;
++	err = gyro_power_on(&client->dev, board);
++	if (err)
++		return err;
++	err = alloc_chrdev_region(&devt, 0, 1, NAME);
++	if (err)
++		return err;
++
++	/* The device's lifetime is its last reference's: an open file holds one. */
++	gyro = kzalloc(sizeof(*gyro), GFP_KERNEL);
++	if (!gyro) {
++		unregister_chrdev_region(devt, 1);
++		return -ENOMEM;
++	}
++	gyro->client = client;
++	mutex_init(&gyro->lock);
++	i2c_set_clientdata(client, gyro);
++	device_initialize(&gyro->device);
++	gyro->device.class = gyro_class;
++	gyro->device.devt = devt;
++	gyro->device.release = gyro_release;
++	cdev_init(&gyro->cdev, &gyro_fops);
++	err = dev_set_name(&gyro->device, NAME);
++	if (!err)
++		err = cdev_device_add(&gyro->cdev, &gyro->device);
++	if (err) {
++		put_device(&gyro->device);
++		unregister_chrdev_region(devt, 1);
++	}
++	return err;
++}
++
++static const struct i2c_device_id gyro_ids[] = {
++	{ NAME, 0 },
++	{}
++};
++
++static struct i2c_driver gyro_driver = {
++	.driver = {
++		.name = NAME,
++		.dev_groups = gyro_groups,
++		/* Built in, with a client nobody removes. */
++		.suppress_bind_attrs = true,
++	},
++	.probe = gyro_probe,
++	.id_table = gyro_ids,
++};
++
++/* What the device tree's gyroscope node says: its address, bus and supply. */
++static int gyro_read_node(u32 *address, int *bus, struct gyro_board *board)
++{
++	struct device_node *node = of_find_compatible_node(NULL, NULL, NAME);
++	const char *bus_name;
++	u32 power[2];
++	size_t len;
++	int err;
++
++	if (!node)
++		return -ENODEV;
++	err = of_property_read_u32(node, "i2c-address", address);
++	if (!err)
++		err = of_property_read_string(node, "i2c-bus", &bus_name);
++	if (!err)
++		err = of_property_read_u32_array(node, "pwr-gpio-user-space", power,
++						 ARRAY_SIZE(power));
++	if (!err) {
++		len = strlen(bus_name);
++		if (!len || !isdigit(bus_name[len - 1]) || power[0] < 1)
++			err = -EINVAL;
++		else
++			*bus = bus_name[len - 1] - '0';
++	}
++	of_node_put(node);
++	if (!err)
++		board->power_gpio = (power[0] - 1) * BANK_LINES + power[1];
++	return err;
++}
++
++/* Adds the client the device tree's gyroscope node describes, as the unit's driver does. */
++static int __init gyro_init(void)
++{
++	static struct gyro_board board;
++	struct i2c_board_info info = { .type = NAME, .platform_data = &board };
++	struct i2c_adapter *adapter;
++	struct i2c_client *client;
++	u32 address;
++	int bus, err;
++
++	err = gyro_read_node(&address, &bus, &board);
++	if (err)
++		return err;
++	gyro_class = class_create(NAME);
++	if (IS_ERR(gyro_class))
++		return PTR_ERR(gyro_class);
++	err = i2c_add_driver(&gyro_driver);
++	if (err)
++		return err;
++	adapter = i2c_get_adapter(bus);
++	if (!adapter) {
++		pr_err(NAME ": no I2C bus %d\n", bus);
++		return -ENODEV;
++	}
++	info.addr = address;
++	client = i2c_new_client_device(adapter, &info);
++	i2c_put_adapter(adapter);
++	if (IS_ERR(client)) {
++		pr_err(NAME ": can't add the client at 0x%02x: %ld\n", address, PTR_ERR(client));
++		return PTR_ERR(client);
++	}
++	return 0;
++}
++/* After the overlay (board.c) describes the gyroscope, and the bus (nac-i2c) is there. */
++late_initcall_sync(gyro_init);
+--- a/drivers/misc/nac-positioning/Kconfig
++++ b/drivers/misc/nac-positioning/Kconfig
+@@ -0,0 +1,12 @@
++# SPDX-License-Identifier: GPL-2.0-only
++config NAC_POSITIONING
++	bool "Positioning hardware of the emulated NAC head unit"
++	depends on OF_OVERLAY && GPIOLIB && I2C && TTY
++	help
++	  The positioning hardware of the Continental NAC head unit, as its
++	  firmware finds it: the GNSS receiver's UART (/dev/ttymxc2) and time
++	  pulse (/dev/pps_timestamp, on the emulated SoC's GPIO3_31), the
++	  gyroscope's device (/dev/gyro, on I2C bus 0), and the device tree
++	  node describing them. The receiver and the sensors themselves are a
++	  program on /dev/nac-gnss, the SoC's GPIOs and the I2C bus's device
++	  host. See docs/positioning.md.
+--- a/drivers/misc/nac-positioning/Makefile
++++ b/drivers/misc/nac-positioning/Makefile
+@@ -0,0 +1,2 @@
++# SPDX-License-Identifier: GPL-2.0-only
++obj-$(CONFIG_NAC_POSITIONING) += gyro.o pps.o gnss.o board.o positioning.dtbo.o
+--- a/drivers/misc/nac-positioning/positioning.dtso
++++ b/drivers/misc/nac-positioning/positioning.dtso
+@@ -0,0 +1,54 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * The emulated NAC head unit's positioning hardware, added to the machine's device tree.
++ *
++ * The node the firmware reads is as on the unit (firmware 21.08.90.52, both board revisions):
++ * /positioning, whose children name the receiver's UART and the inertial sensors' bus,
++ * address, axes and mounting (libgnssAccessLib and libgyro3d read them from
++ * /proc/device-tree). The other is the emulated receiver's UART. The I2C bus and the GPIO
++ * lines are the emulated controllers' (nac-i2c, nac-gpio); the unit's /pps_timestamp node
++ * configures only its driver, and board.c describes the time pulse instead.
++ */
++
++/dts-v1/;
++/plugin/;
++
++/ {
++	fragment@0 {
++		target-path = "/";
++		__overlay__ {
++			/* The GNSS receiver's UART: UART3, ttymxc2. */
++			nac-gnss {
++				compatible = "nac,gnss-uart";
++				nac,uart-line = <2>;
++			};
++
++			positioning {
++				gps {
++					uart = "/dev/ttymxc2";
++				};
++
++				gyro {
++					compatible = "gyro";
++					i2c-address = <0x68>;
++					i2c-bus = "/dev/i2c-0";
++					no_of_axes = <3>;
++					type = <1>;
++					orientation = "0,+1,0;+1,0,0;0,0,-1";
++					/* Bank 2, line 21: GPIO 53, the gyroscope's supply. */
++					pwr-gpio-user-space = <2 21 0>;
++				};
++
++				acc {
++					compatible = "acc";
++					i2c-address = <0x18>;
++					i2c-bus = "/dev/i2c-0";
++					no_of_axes = <3>;
++					type = <1>;
++					orientation = "+1,0,0;0,-1,0;0,0,-1";
++				};
++			};
++
++		};
++	};
++};
+--- a/drivers/misc/nac-positioning/pps.c
++++ b/drivers/misc/nac-positioning/pps.c
+@@ -0,0 +1,161 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * /dev/pps_timestamp: the GNSS receiver's time pulse, as the unit's driver (pps_gpio_irq.ko)
++ * gives it to the firmware's GNSS library (libgnssAccessLib_engine).
++ *
++ * The receiver pulses a GPIO once a second, at the start of the second its navigation messages
++ * then report: GPIO3_31, whose falling edge the driver takes. On the unit a device tree node
++ * says so (/pps_timestamp: compatible "conti,pps-timestamp", "pps-gpio" GPIO3_31, "gpio_edge"
++ * 2, falling); nothing else reads that node, so here the board code (board.c) describes the
++ * device and its line with a GPIO lookup table instead, keyed by the bank's label as the
++ * emulated GPIO controller (nac-gpio) names it. At each pulse the driver takes the monotonic
++ * clock's time and counts the pulse:
++ *
++ *   read(fd, buf, n)    n >= 16: the last pulse's time in ms (u64) and the pulse count (u64);
++ *                       returns 16; less: -EPERM
++ *   poll                readable once after each pulse: one flag for the device, which the
++ *                       first poll after a pulse takes, as the unit's driver has it (its only
++ *                       user, the GNSS library, keeps one file open)
++ *   ioctl(fd, 1, &u32)  the value 8
++ *
++ * The device node is root's alone (mode 0600), as on the unit.
++ */
++
++#include <linux/gpio/consumer.h>
++#include <linux/interrupt.h>
++#include <linux/miscdevice.h>
++#include <linux/module.h>
++#include <linux/platform_device.h>
++#include <linux/poll.h>
++#include <linux/spinlock.h>
++#include <linux/timekeeping.h>
++#include <linux/uaccess.h>
++#include <linux/wait.h>
++
++#include "board.h"
++
++/* The value the unit's driver answers its only request with. */
++#define IOCTL_VALUE_REQUEST 1
++#define IOCTL_VALUE	8
++
++struct pps_timestamp {
++	struct miscdevice misc;
++	wait_queue_head_t wait;
++	/* Guards the last pulse. */
++	spinlock_t lock;
++	struct timespec64 time;
++	u64 count;
++	bool pending;
++};
++
++static struct pps_timestamp *to_pps(struct file *file)
++{
++	return container_of(file->private_data, struct pps_timestamp, misc);
++}
++
++static irqreturn_t pps_pulse(int irq, void *data)
++{
++	struct pps_timestamp *pps = data;
++	unsigned long flags;
++
++	spin_lock_irqsave(&pps->lock, flags);
++	ktime_get_ts64(&pps->time);
++	pps->count++;
++	pps->pending = true;
++	spin_unlock_irqrestore(&pps->lock, flags);
++	wake_up_interruptible(&pps->wait);
++	return IRQ_HANDLED;
++}
++
++static ssize_t pps_read(struct file *file, char __user *buf, size_t len, loff_t *ppos)
++{
++	struct pps_timestamp *pps = to_pps(file);
++	unsigned long flags;
++	u64 record[2];
++
++	spin_lock_irqsave(&pps->lock, flags);
++	record[0] = pps->time.tv_sec * MSEC_PER_SEC + pps->time.tv_nsec / NSEC_PER_MSEC;
++	record[1] = pps->count;
++	spin_unlock_irqrestore(&pps->lock, flags);
++	if (len < sizeof(record))
++		return -EPERM;
++	if (copy_to_user(buf, record, sizeof(record)))
++		return -EFAULT;
++	return sizeof(record);
++}
++
++static __poll_t pps_poll(struct file *file, poll_table *wait)
++{
++	struct pps_timestamp *pps = to_pps(file);
++	unsigned long flags;
++	__poll_t mask = 0;
++
++	poll_wait(file, &pps->wait, wait);
++	spin_lock_irqsave(&pps->lock, flags);
++	if (pps->pending) {
++		pps->pending = false;
++		mask = EPOLLIN | EPOLLRDNORM;
++	}
++	spin_unlock_irqrestore(&pps->lock, flags);
++	return mask;
++}
++
++static long pps_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
++{
++	u32 value = IOCTL_VALUE;
++
++	if (cmd != IOCTL_VALUE_REQUEST)
++		return -ENOTTY;
++	return copy_to_user((void __user *)arg, &value, sizeof(value)) ? -EFAULT : 0;
++}
++
++static const struct file_operations pps_fops = {
++	.owner = THIS_MODULE,
++	.read = pps_read,
++	.poll = pps_poll,
++	.unlocked_ioctl = pps_ioctl,
++	.llseek = noop_llseek,
++};
++
++static int pps_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct pps_timestamp *pps;
++	struct gpio_desc *line;
++	int irq, err;
++
++	pps = devm_kzalloc(dev, sizeof(*pps), GFP_KERNEL);
++	if (!pps)
++		return -ENOMEM;
++	init_waitqueue_head(&pps->wait);
++	spin_lock_init(&pps->lock);
++
++	line = devm_gpiod_get(dev, NULL, GPIOD_IN);
++	if (IS_ERR(line))
++		return dev_err_probe(dev, PTR_ERR(line), "no time pulse line\n");
++	gpiod_set_consumer_name(line, "gnss-pps");
++	err = gpiod_export(line, true);
++	if (err)
++		return dev_err_probe(dev, err, "can't export the time pulse line\n");
++	irq = gpiod_to_irq(line);
++	if (irq < 0)
++		return dev_err_probe(dev, irq, "no interrupt for the time pulse line\n");
++	err = devm_request_irq(dev, irq, pps_pulse, IRQF_TRIGGER_FALLING, "gnss-pps", pps);
++	if (err)
++		return dev_err_probe(dev, err, "can't request IRQ %d\n", irq);
++
++	pps->misc.minor = MISC_DYNAMIC_MINOR;
++	pps->misc.name = "pps_timestamp";
++	pps->misc.fops = &pps_fops;
++	pps->misc.parent = dev;
++	return misc_register(&pps->misc);
++}
++
++static struct platform_driver pps_driver = {
++	.probe = pps_probe,
++	.driver = {
++		.name = PPS_DEVICE,
++		.suppress_bind_attrs = true,
++	},
++};
++builtin_platform_driver(pps_driver);

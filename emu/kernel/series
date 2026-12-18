@@ -9,3 +9,4 @@ nac-gpio.patch
 nac-shm-access.patch
 nac-audio.patch
 nac-i2c.patch
+nac-positioning.patch

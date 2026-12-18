@@ -104,6 +104,7 @@ fn launcher(
             serial_log: None,
             vuc: None,
             touch: options.touch,
+            position: None,
         };
         return (Arc::new(ExternalLauncher::new(endpoints)), None);
     }

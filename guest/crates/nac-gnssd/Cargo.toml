@@ -1,0 +1,17 @@
+[package]
+name = "nac-gnssd"
+version = "0.1.0"
+description = "The emulated GNSS receiver: talks SiRF binary on the unit's UART3 (/dev/nac-gnss) and drives its GPIO lines (/dev/nac-gpio), emulates the inertial sensors on /dev/nac-i2c-0, takes the car's position from the host"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# A static std binary for armv7-unknown-linux-musleabi, like nac-vucd (see the Makefile's
+# `guest` target).
+
+[dependencies]
+guest-daemon = { path = "../guest-daemon" }
+nac-gnss = { path = "../../../crates/nac-gnss" }
+nac-gpio = { path = "../../../crates/nac-gpio" }
+nac-i2c = { path = "../../../crates/nac-i2c" }
+nac-image = { path = "../../../crates/nac-image" }

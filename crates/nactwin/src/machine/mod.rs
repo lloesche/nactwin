@@ -41,6 +41,8 @@ pub struct Endpoints {
     /// The touch link: the fingers on the touchscreen for the emulated LVDS back-channel
     /// (`nac-lvds`).
     pub touch: Option<SocketAddr>,
+    /// The position link: where the car is, for the emulated GNSS receiver (`nac-gnss`).
+    pub position: Option<SocketAddr>,
 }
 
 /// The life of a machine.

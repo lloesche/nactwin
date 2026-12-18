@@ -1,0 +1,11 @@
+[package]
+name = "nac-gnss"
+version = "0.1.0"
+description = "The emulated positioning hardware of the Continental NAC head unit: the GNSS receiver (SiRF binary protocol), the inertial sensors' motion, the host's position link"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nac-i2c = { path = "../nac-i2c" }
+thiserror.workspace = true

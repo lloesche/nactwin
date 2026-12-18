@@ -7,9 +7,9 @@
 //!   created blank, and the datastore seed (read-only), see [`Emmc`];
 //! - the system console on the first serial port (ttyAMA0, which the guest also knows by the
 //!   unit's name for its debug UART, ttymxc0), served on a TCP port and logged to a file; a root
-//!   shell for tools on a virtio console (hvc0); the VUC link and the touch link on virtio
-//!   serial ports named [`VUC_PORT_NAME`] and [`LVDS_PORT_NAME`]; the project folder as a 9p
-//!   share where available;
+//!   shell for tools on a virtio console (hvc0); the VUC link, the touch link and the position
+//!   link on virtio serial ports named [`VUC_PORT_NAME`], [`LVDS_PORT_NAME`] and
+//!   [`POSITION_PORT_NAME`]; the project folder as a 9p share where available;
 //! - one virtio-gpu framebuffer of [`DISPLAY_SIZE`] holding both NAC outputs side by side;
 //! - the USB host controller ([`crate::usb`]) and, where the car has one, the telematics box on
 //!   it ([`crate::atb`]);
@@ -20,7 +20,8 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
 use std::path::PathBuf;
 
 use nac_image::boot::{
-    LVDS_PORT_NAME, NAND_DISK_SERIAL, ROOTFS_DISK_SERIAL, SHARE_TAG, VUC_PORT_NAME,
+    LVDS_PORT_NAME, NAND_DISK_SERIAL, POSITION_PORT_NAME, ROOTFS_DISK_SERIAL, SHARE_TAG,
+    VUC_PORT_NAME,
 };
 use nac_image::bootloader::{Boot, BootMode};
 
@@ -71,11 +72,14 @@ pub struct Ports {
     /// The touch link: the fingers on the touchscreen for the emulated LVDS back-channel (the
     /// `nac-lvds` crate's protocol). One client at a time.
     pub touch: u16,
+    /// The position link: where the car is, for the emulated GNSS receiver (the `nac-gnss`
+    /// crate's protocol). One client at a time.
+    pub position: u16,
 }
 
 impl Ports {
     /// Each port with what it serves, e.g. for error messages.
-    pub fn named(self) -> [(u16, &'static str); 6] {
+    pub fn named(self) -> [(u16, &'static str); 7] {
         [
             (self.shell, "shell"),
             (self.qmp, "QMP"),
@@ -83,6 +87,7 @@ impl Ports {
             (self.serial, "serial console"),
             (self.vuc, "VUC link"),
             (self.touch, "touch link"),
+            (self.position, "position link"),
         ]
     }
 
@@ -108,6 +113,7 @@ impl Ports {
             serial: take(0)?,
             vuc: take(0)?,
             touch: take(0)?,
+            position: take(0)?,
         })
     }
 }
@@ -200,6 +206,7 @@ impl MachineConfig {
             serial_log: self.run_dir.join("serial.log"),
             vuc: local(ports.vuc),
             touch: local(ports.touch),
+            position: local(ports.position),
         }
     }
 
@@ -232,6 +239,8 @@ pub struct Endpoints {
     pub vuc: SocketAddr,
     /// The touch link (see [`Ports::touch`]).
     pub touch: SocketAddr,
+    /// The position link (see [`Ports::position`]).
+    pub position: SocketAddr,
 }
 
 /// Host paths as the QEMU process sees them (see [`crate::QemuBackend::qemu_path`]).
@@ -368,6 +377,14 @@ pub(crate) fn qemu_args(
             &format!("socket,id=touch,host=127.0.0.1,port={},server=on,wait=off", ports.touch),
             "-device",
             &format!("virtserialport,chardev=touch,name={LVDS_PORT_NAME}"),
+            // the position link: a named port for the emulated GNSS receiver
+            "-chardev",
+            &format!(
+                "socket,id=position,host=127.0.0.1,port={},server=on,wait=off",
+                ports.position
+            ),
+            "-device",
+            &format!("virtserialport,chardev=position,name={POSITION_PORT_NAME}"),
             // disks
             "-drive",
             &format!("if=none,id=rootfs,format=raw,readonly=on,file={}", opt(&paths.rootfs)),
@@ -431,8 +448,15 @@ mod tests {
         }
     }
 
-    const PORTS: Ports =
-        Ports { shell: 4544, qmp: 4545, vnc: 5910, serial: 4546, vuc: 4547, touch: 4548 };
+    const PORTS: Ports = Ports {
+        shell: 4544,
+        qmp: 4545,
+        vnc: 5910,
+        serial: 4546,
+        vuc: 4547,
+        touch: 4548,
+        position: 4549,
+    };
 
     fn config() -> MachineConfig {
         MachineConfig::new("k", "i", "r", "n", "run")
@@ -549,6 +573,10 @@ mod tests {
         assert_eq!(config.endpoints(PORTS).serial.port(), 4546);
         assert_eq!(config.endpoints(PORTS).vuc.port(), 4547);
         assert_eq!(config.endpoints(PORTS).touch.port(), 4548);
+        assert!(
+            values(&args, "-device").contains(&"virtserialport,chardev=position,name=nac-position")
+        );
+        assert_eq!(config.endpoints(PORTS).position.port(), 4549);
 
         let low_vnc = Ports { vnc: 5000, ..PORTS };
         assert!(qemu_args(&config, low_vnc, None, &paths(), AudioDriver::None).is_err());

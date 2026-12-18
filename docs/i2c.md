@@ -17,8 +17,8 @@ each `i2c-config-data@<n>` entry gives a device number the firmware uses (`devic
 | 0x18, 0x19 | `/dev/i2c-2` | `0x0b` | not identified |
 | 0x39, 0x3a | `/dev/i2c-2` | `0x17` | not identified |
 | 0x0c, 0x0d | `/dev/i2c-2` | `0x64` | not identified |
-| 0x29, 0x2a | `/dev/i2c-0` | `0x68` | not identified |
-| 0x2f, 0x30 | `/dev/i2c-0` | `0x18` | not identified |
+| 0x29, 0x2a | `/dev/i2c-0` | `0x68` | the gyroscope, ST A3G4250D (see [positioning.md](positioning.md)) |
+| 0x2f, 0x30 | `/dev/i2c-0` | `0x18` | the accelerometer (part unknown; see [positioning.md](positioning.md)) |
 | 0x14, 0x15 | `/dev/i2c-1` | `0x21` | the ADV7182 video decoder (rear camera) |
 | 0x31, 0x32 | `/dev/i2c-1` | `0x2d` | the USB hub (`ovipusbhub@2d`) |
 | 0x1b, 0x1c | `/dev/i2c-3` | `0x10` | not identified |
@@ -71,7 +71,9 @@ The contract a device model works to:
 transfer in order (a repeated start between them), then a stop for every device the transfer
 reached; a device that refuses a message ends the transfer with a NACK.
 
-No device is emulated yet; the Dirana3 on bus 2 (audio DSP and tuners) is the first to come.
+Emulated so far: the gyroscope (0x68) and the accelerometer (0x18) on bus 0, hosted by the GNSS
+receiver's daemon `nac-gnssd` ([positioning.md](positioning.md)); the Dirana3 on bus 2 (audio DSP
+and tuners) is to come.
 Checked in a booted guest: `/dev/i2c-0` … `3` and `/proc/device-tree/i2c-config` exist; a write and
 a read on `/dev/i2c-2` reach a host on `/dev/nac-i2c-2` as records and fail with `ENXIO` when it
 answers so; a transfer on a bus without a host fails with `ENXIO` at once.

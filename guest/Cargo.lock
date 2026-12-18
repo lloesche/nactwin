@@ -50,6 +50,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "nac-gnss"
+version = "0.1.0"
+dependencies = [
+ "nac-i2c",
+ "thiserror",
+]
+
+[[package]]
+name = "nac-gnssd"
+version = "0.1.0"
+dependencies = [
+ "guest-daemon",
+ "nac-gnss",
+ "nac-gpio",
+ "nac-i2c",
+ "nac-image",
+]
+
+[[package]]
 name = "nac-gpio"
 version = "0.1.0"
 
@@ -60,6 +79,13 @@ dependencies = [
  "guest-daemon",
  "libc",
  "nac-gpio",
+]
+
+[[package]]
+name = "nac-i2c"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
 ]
 
 [[package]]

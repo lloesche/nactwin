@@ -17,17 +17,20 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   behaviour), `nac-lvds` (the touchscreen's emulated LVDS back-channel: `/dev/lvds_ts`, the
   touch path, the touch link), `nac-cuse` and `nac-link` (what the emulated components share:
   the CUSE protocol, the host links' line framing), `nac-atb` (the emulated telematics box: USB
-  redirection, CDC Ethernet device, MQTT behaviour) and `nactwin` (the dashboard app).
+  redirection, CDC Ethernet device, MQTT behaviour), `nac-gnss` (the emulated positioning: the
+  SiRF receiver's behaviour and protocol, the inertial sensors' motion, the position link) and
+  `nactwin` (the dashboard app).
 - `guest/` — Rust that runs inside the head unit: `no_std` shared libraries for ARMv7 soft-float
   EABI, linked with rust-lld against the firmware's own EGLIBC 2.11 (`guest/.cargo/config.toml`,
   `guest/link/eglibc-2.11.ld` explains a loader quirk). Firmware libraries to link against are
   extracted into the git-ignored `data/guest-sysroot/`. Exceptions: `nac-init`, the emulator's
-  initramfs init, and the emulated components' daemons `nac-vucd` (vehicle controller) and
-  `nac-lvdsd` (LVDS back-channel) with their shared `guest-daemon`, static std binaries for
+  initramfs init, and the emulated components' daemons `nac-vucd` (vehicle controller),
+  `nac-lvdsd` (LVDS back-channel) and `nac-gnssd` (GNSS receiver) with their shared
+  `guest-daemon`, static std binaries for
   `armv7-unknown-linux-musleabi`.
 - `emu/` — the guest kernel (`emu/kernel/`: `build.sh`, run by `make kernel`; the config
   fragment; the patches in the order of `series`, where every kernel change goes: the
-  low-voltage detector's driver and the NAND's), guest shell (`nacsh.py`), screenshots.
+  low-voltage detector's driver, the NAND's and the positioning hardware's), guest shell (`nacsh.py`), screenshots.
 
 ## Build and checks
 - `make` builds the runnable app (`target/dist/nactwin`, the emulator runtime embedded: kernel,

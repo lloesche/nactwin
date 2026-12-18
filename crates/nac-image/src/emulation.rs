@@ -19,6 +19,7 @@ mod absent_hardware;
 mod imageio;
 mod lifecycle;
 mod lvds;
+mod positioning;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -205,6 +206,8 @@ pub fn overlay(rootfs: &Path) -> Result<Layout, EmulationError> {
     layout = lvds::overlay(layout);
     // The images the factory and the bootloader provide.
     layout = imageio::overlay(layout);
+    // The GNSS receiver at the far end of its wires, and the inertial sensors' motion.
+    layout = positioning::overlay(layout);
     // Services of hardware the emulator lacks (the EFS's key sealing among it) are masked
     // instead of crash-looping.
     layout = absent_hardware::overlay(layout, rootfs)?;

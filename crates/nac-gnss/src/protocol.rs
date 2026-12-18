@@ -1,0 +1,172 @@
+//! The position link: where the host puts the emulated car.
+//!
+//! Text lines framed by [`nac_link`], a keyword and its arguments separated by single spaces.
+//! Each side says `hello <version>` (this is version [`VERSION`]): the host when it connects,
+//! the guest when it starts and in answer to the host's. Lines a side doesn't know are ignored.
+//!
+//! | From | Line | Meaning |
+//! |---|---|---|
+//! | both | `hello 1` | the link is up |
+//! | host | `fix <lat> <lon> <alt> <speed> <course>` | the car is here: degrees north and east, metres above sea level, m/s over ground, degrees from north |
+//! | host | `nofix` | the sky is hidden (a tunnel, a car park): the receiver tracks nothing, the car moves on as it last did |
+//! | guest | `receiver <state>` | the receiver module is in `reset`, in its `boot-loader`, `hibernating` or `running` |
+//!
+//! The receiver reports the last fix every second, until the next. Without a host it reports
+//! a car parked in Germany ([`Fix::PARKED`]). A host feeds a route by sending fixes as the car
+//! moves along it; the inertial sensors follow the motion between them, and keep it while the
+//! sky is hidden (the dead reckoning's case).
+
+use std::fmt;
+
+use crate::fix::Fix;
+use crate::receiver::Power;
+
+/// The protocol version this crate speaks.
+pub const VERSION: u32 = 1;
+
+/// A message from the host.
+#[derive(Clone, Debug, PartialEq)]
+pub enum HostMessage {
+    Hello {
+        version: u32,
+    },
+    /// Where the car is, under an open sky.
+    Fix(Fix),
+    /// The sky is hidden.
+    NoFix,
+}
+
+/// A message from the guest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GuestMessage {
+    Hello { version: u32 },
+    Receiver(Power),
+}
+
+/// A line that names a known message but doesn't fit it.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("malformed message {line:?}")]
+pub struct MalformedMessage {
+    pub line: String,
+}
+
+impl fmt::Display for HostMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            HostMessage::Hello { version } => write!(f, "hello {version}"),
+            HostMessage::Fix(Fix { latitude, longitude, altitude, speed, course }) => {
+                write!(f, "fix {latitude:.7} {longitude:.7} {altitude:.2} {speed:.2} {course:.2}")
+            }
+            HostMessage::NoFix => f.write_str("nofix"),
+        }
+    }
+}
+
+impl fmt::Display for GuestMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            GuestMessage::Hello { version } => write!(f, "hello {version}"),
+            GuestMessage::Receiver(power) => write!(f, "receiver {power}"),
+        }
+    }
+}
+
+impl HostMessage {
+    /// The message on `line` (without its newline), or `None` for one this version doesn't
+    /// know.
+    pub fn parse(line: &str) -> Result<Option<Self>, MalformedMessage> {
+        let malformed = || MalformedMessage { line: line.to_owned() };
+        let words: Vec<&str> = line.split(' ').collect();
+        match words[..] {
+            ["hello", version] => {
+                Ok(Some(HostMessage::Hello { version: version.parse().map_err(|_| malformed())? }))
+            }
+            ["fix", latitude, longitude, altitude, speed, course] => {
+                let number = |word: &str| word.parse::<f64>().map_err(|_| malformed());
+                let fix = Fix {
+                    latitude: number(latitude)?,
+                    longitude: number(longitude)?,
+                    altitude: number(altitude)?,
+                    speed: number(speed)?,
+                    course: number(course)?,
+                };
+                if fix.is_valid() { Ok(Some(HostMessage::Fix(fix))) } else { Err(malformed()) }
+            }
+            ["nofix"] => Ok(Some(HostMessage::NoFix)),
+            ["hello" | "fix" | "nofix", ..] => Err(malformed()),
+            _ => Ok(None),
+        }
+    }
+
+    /// The message as a line, newline included.
+    pub fn line(&self) -> String {
+        format!("{self}\n")
+    }
+}
+
+impl GuestMessage {
+    /// The message on `line` (without its newline), or `None` for one this version doesn't
+    /// know.
+    pub fn parse(line: &str) -> Result<Option<Self>, MalformedMessage> {
+        let malformed = || MalformedMessage { line: line.to_owned() };
+        match line.split(' ').collect::<Vec<_>>()[..] {
+            ["hello", version] => version
+                .parse()
+                .map(|version| Some(GuestMessage::Hello { version }))
+                .map_err(|_| malformed()),
+            ["receiver", state] => {
+                Ok(Some(GuestMessage::Receiver(state.parse().map_err(|()| malformed())?)))
+            }
+            ["hello" | "receiver", ..] => Err(malformed()),
+            _ => Ok(None),
+        }
+    }
+
+    /// The message as a line, newline included.
+    pub fn line(&self) -> String {
+        format!("{self}\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_round_trip() {
+        let moving = Fix { speed: 13.89, course: 271.5, ..Fix::PARKED };
+        for message in
+            [HostMessage::Hello { version: VERSION }, HostMessage::Fix(moving), HostMessage::NoFix]
+        {
+            assert_eq!(HostMessage::parse(message.line().trim_end()), Ok(Some(message)));
+        }
+        assert_eq!(
+            HostMessage::Fix(Fix::PARKED).to_string(),
+            "fix 50.1109000 8.6821000 112.00 0.00 0.00"
+        );
+        for message in
+            [GuestMessage::Hello { version: VERSION }, GuestMessage::Receiver(Power::BootLoader)]
+        {
+            assert_eq!(GuestMessage::parse(message.line().trim_end()), Ok(Some(message)));
+        }
+        assert_eq!(GuestMessage::Receiver(Power::Running).to_string(), "receiver running");
+    }
+
+    #[test]
+    fn unknown_lines_are_ignored_and_malformed_ones_reported() {
+        assert_eq!(HostMessage::parse("touch 0:1,1"), Ok(None));
+        assert_eq!(GuestMessage::parse("mode user-on"), Ok(None));
+        for line in [
+            "fix 50 8 100 0",
+            "fix 91 8 100 0 0",
+            "fix 50 8 100 0 360",
+            "fix 50 8 100 -1 0",
+            "fix north 8 100 0 0",
+            "nofix now",
+            "hello",
+        ] {
+            assert!(HostMessage::parse(line).is_err(), "{line}");
+        }
+        assert!(GuestMessage::parse("receiver sleeping").is_err());
+    }
+}

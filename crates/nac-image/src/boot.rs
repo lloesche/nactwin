@@ -43,6 +43,14 @@ pub const LVDS_PORT_NAME: &str = "nac-lvds";
 /// overlay's `nac-emu-lvds.service` runs.
 pub const LVDS_DAEMON_PATH: &str = "/usr/lib/nac-emu/lvdsd";
 
+/// The name of the virtio serial port carrying the position link (where the car is, see the
+/// `nac-gnss` crate) to the emulated GNSS receiver in the guest.
+pub const POSITION_PORT_NAME: &str = "nac-position";
+
+/// Where the payload installs the emulated GNSS receiver, `nac-gnssd`, which the emulation
+/// overlay's `nac-emu-gnss.service` runs.
+pub const GNSS_DAEMON_PATH: &str = "/usr/lib/nac-emu/gnssd";
+
 /// Where the payload installs the emulated hardware's power-on programs: the state the unit's
 /// peripherals are in when its first program runs. `nac-init` runs each (in name order, in the
 /// firmware's root filesystem with `/dev`, `/proc`, `/sys`, `/run` and `/tmp` mounted) before

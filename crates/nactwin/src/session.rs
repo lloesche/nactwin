@@ -753,6 +753,7 @@ mod tests {
             serial_log: None,
             vuc: None,
             touch: None,
+            position: None,
         }
     }
 

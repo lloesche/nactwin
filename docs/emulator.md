@@ -25,8 +25,9 @@ disks. The goal is the full system with both screens and its inputs; the
 | Low-voltage detector | a supply monitor on GPIOs, `vlow_handler.ko`: `/dev/vlow`, the persistence's emergency page on flash | the guest kernel's `nac-vlow` driver, its supply line set from the host's power supply ([vlow.md](vlow.md)) |
 | Vehicle controller | the VUC, a microcontroller on SPI: `/dev/vuc_*` | `nac-vucd`, a guest daemon serving every `/dev/vuc_*` device the firmware opens with CUSE (lifecycle, keys, CAN, audio, diagnosis, software loading, trace), told the vehicle's state by the host over a virtio serial port; the driver's bus with the link's state (`sync_state`) from a kernel patch ([vuc.md](vuc.md)) |
 | Sound | the ESAI and three SSI cards, all into the Dirana3 audio DSP on I²C, which drives the amplifier | the same ALSA cards from our guest driver [`nac-audio`](../emu/kernel/nac-audio.patch), played through a virtio sound device by QEMU on the host's speakers (or silently); the DSP is absent ([sound.md](sound.md)) |
-| I2C | four i.MX I2C controllers, reached from user space through i2c-dev as the device tree's `i2c-config` node lists them | the same buses from our guest driver [`nac-i2c`](../emu/kernel/nac-i2c.patch), with that node; their devices emulated in user space ([i2c.md](i2c.md)), none yet |
+| I2C | four i.MX I2C controllers, reached from user space through i2c-dev as the device tree's `i2c-config` node lists them | the same buses from our guest driver [`nac-i2c`](../emu/kernel/nac-i2c.patch), with that node; their devices emulated in user space ([i2c.md](i2c.md)): so far the gyroscope and the accelerometer on bus 0 ([positioning.md](positioning.md)) |
 | Touch, display control | the touchscreen's LVDS back-channel, `lvds_ts.ko`: `/dev/lvds_ts` and the input devices "Continental Local Gestures", "Global Gestures", "Handwriting" | `nac-lvdsd`, a guest daemon serving `/dev/lvds_ts` with CUSE and the input devices with uinput, as the driver of a healthy display does; the host's finger reaches it over a virtio serial port ([lvds.md](lvds.md)) |
+| Positioning | a SiRF GNSS receiver on UART3 (`/dev/ttymxc2`) with its time pulse (`pps_gpio_irq.ko`: `/dev/pps_timestamp`) and power lines on GPIOs; a gyroscope (`positioning.ko`: `/dev/gyro`) and an accelerometer on I2C1 | the guest kernel's `nac-positioning` drivers (the unit's devices, the UART) on the emulated GPIO controller and I2C buses, and `nac-gnssd`, the receiver at the wires' far end and the sensors on the bus; the host says where the car is over a virtio serial port ([positioning.md](positioning.md)) |
 | Keys | VUC | the VUC's key channel, from the host's `key` and `turn` messages ([vuc.md](vuc.md)) |
 | Ethernet | the SoC's, unconnected in the car | none: a QEMU user-mode network would let the guest reach the host's loopback services |
 | USB host | the i.MX6's USB host ports behind Continental's hub driver | an xHCI controller (`qemu-xhci`) where emulated and passed-through USB devices attach, see [USB](#usb) |
@@ -165,7 +166,7 @@ the `nac-boot` command) starts QEMU with:
 | Input | What it is |
 |---|---|
 | kernel | the zImage built below |
-| initramfs | generated at every start: `nac-init` as `/init`, plus a payload of guest files below `/payload` (e.g. the display output plugin as `/payload/usr/lib/libwlxs-sw-output.so`, and the emulated components' daemons `nac-vucd` and `nac-lvdsd`) |
+| initramfs | generated at every start: `nac-init` as `/init`, plus a payload of guest files below `/payload` (e.g. the display output plugin as `/payload/usr/lib/libwlxs-sw-output.so`, and the emulated components' daemons `nac-vucd`, `nac-lvdsd` and `nac-gnssd`) |
 | device tree | the `virt` board's, as QEMU makes it for the machine, with the unit's bootloader's `/chosen` properties added (`device-tree.dtb` in the run folder; see [boot.md](boot.md#in-the-emulator)) |
 | disk `nac-rootfs` (read-only) | the update's decrypted root filesystem image `rootfs.fsn`, a raw UBIFS image |
 | disk `nac-nand` | the emulated NAND, an image of the unit's chip (data, OOB and a descriptor of the format, [nand.md](nand.md#the-image)), created as erased flash if missing; the system's state lives here |
@@ -347,7 +348,7 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
    A component that needs the kernel changed appends its patch (`-p1`, applying cleanly with
    `git apply` after the ones before it) to `series` and puts the options it needs in
    `nac-virt.config`, so every component's change goes into the one kernel.
-2. **Guest code.** `make guest` builds `nac-init`, `nac-vucd` and `nac-lvdsd` (static,
+2. **Guest code.** `make guest` builds `nac-init`, `nac-vucd`, `nac-lvdsd` and `nac-gnssd` (static,
    `armv7-unknown-linux-musleabi`: `rustup target add armv7-unknown-linux-musleabi`), the display
    output plugin, the EGL library and `nac-imageio` (need the firmware's libraries in
    `data/guest-sysroot/`; `nac-imageio` links `libssw-imageio.so`, a copy of the firmware's
@@ -363,13 +364,14 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
    ```sh
    nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand <nand.img> \
      [--datastore <datastore.tar>] --payload /usr/lib/libwlxs-sw-output.so=<plugin> \
-     --vucd <nac-vucd> --lvdsd <nac-lvdsd> --share . [--qemu <exe> | --wsl <distro>]
+     --vucd <nac-vucd> --lvdsd <nac-lvdsd> --gnssd <nac-gnssd> --share . \
+     [--qemu <exe> | --wsl <distro>]
    ```
    (`nac-boot --help` for ports, sizes, the eMMC image and the run folder). Delete the NAND and
    eMMC images (`emmc.img` next to the NAND's) to start from a factory-fresh unit. Interrupting
    `nac-boot` (Ctrl+C) is a power cut.
 4. **Virtual dashboard.** `make runtime` assembles the folder the `nactwin` app starts machines
-   from (`target/release/runtime`: `zImage`, `nac-init`, `nac-vucd`, `nac-lvdsd`, `payload/`, and with
+   from (`target/release/runtime`: `zImage`, `nac-init`, `nac-vucd`, `nac-lvdsd`, `nac-gnssd`, `payload/`, and with
    `NAC_QEMU_DIR` a QEMU build in `qemu/`). It sits next to the release build's executable, where the app looks
    first, so `target/release/nactwin` boots machines with it; elsewhere, point the app
    at it with `--runtime` or `NACTWIN_RUNTIME`, or put it next to the executable as `runtime/`.
@@ -381,7 +383,7 @@ Each start needs only QEMU; no root rights, image tools or Linux host. The share
 (`--share`, at `/mnt/host` in the guest) needs a QEMU with 9p support, which builds for Windows
 lack; nothing depends on it.
 
-While it runs, the machine serves six loopback ports, free ones picked at every start (or fixed
+While it runs, the machine serves seven loopback ports, free ones picked at every start (or fixed
 with `nac-boot`'s port options); `nac-boot` prints them, and the `nactwin` app shows them in its
 details panel:
 
@@ -393,6 +395,7 @@ details panel:
 | VNC | watch the display |
 | VUC link | the vehicle's side of the emulated vehicle controller, a line protocol (`ignition off`, …; see [vuc.md](vuc.md)); one client at a time: the `nactwin` app's controls while the ignition is on, then its switch-off |
 | touch link | the fingers on the touchscreen, a line protocol (`touch 0:400,240`, …; see [lvds.md](lvds.md)); one client at a time, the `nactwin` app while the machine runs |
+| position link | where the car is, for the emulated GNSS receiver, a line protocol (`fix 48.1374 11.5755 519 13.9 90`, …; see [positioning.md](positioning.md)); one client at a time; without one the car is parked in Frankfurt |
 | `/mnt/host` in the guest | the repository, shared live where QEMU has 9p: guest builds are usable without restarting (e.g. bind-mount a fresh plugin build over `/usr/lib/libwlxs-sw-output.so`, then `systemctl restart wayland`) |
 | `serial.log`, `qemu.log` (run folder) | everything the serial console printed since the start (kernel, nac-init, systemd, crash reports), whether a client was attached or not; QEMU's own messages |
 | `dlt-receive -a localhost` (guest) | the firmware's DLT logs |
