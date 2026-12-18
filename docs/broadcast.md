@@ -66,9 +66,15 @@ directions a transmitter radiates 10 dB less. Terrain and buildings are not know
 their average. (AM, where a catalogue has it: the ground wave over average land by Norton's
 approximation of the Sommerfeld attenuation; no sky wave.)
 
-**At the antenna.** The level at the tuner's input is the field strength minus 10 dB (a car's
-antenna with its amplifier), minus 3 dB for a horizontally polarised wave on the car's vertical
-rod. Stations below 0 dBµV are left out: well under the tuner's noise, they change nothing.
+**At the antenna.** The model assumes an active FM aerial like the
+[ATBB 4570.02](https://cdn-reichelt.de/documents/datenblatt/E910/ATBB_4570.02_db-de.pdf)
+(0 dBi, 14 dB amplifier, 2.5 m of RG174). The cable loses about 0.7 dB near 100 MHz
+([Fairview Microwave](https://www.fairviewmicrowave.com/content/dam/infinite-electronics/product-assets/fairview-microwave/olcc-datasheets/FMC0808174-0004.pdf#page=7)).
+Subtract the [50 Ω antenna factor](https://interferencetechnology.com/wp-content/uploads/2024/03/IT-2024-EMC-Fundamentals-Guide.pdf#page=30)
+of `20 log10(f in MHz) − 29.79` from the field strength in dBµV/m, then add the amplifier
+gain less the cable loss. At 87.6 MHz this gives a tuner input in dBµV about 4.2 dB above
+the field strength figure. On AM the model subtracts 10 dB. A horizontally polarised wave
+loses another 3 dB on the vertical rod. Stations below 0 dBµV are left out.
 Multipath (echoes off hills and buildings) is a stand-in: it grows with the distance and varies
 from place to place, every 100 m or so.
 
@@ -176,8 +182,15 @@ frequency, with the name of the station it decodes.
 ## Status
 
 - The [FM station list and seek](dirana.md#fm-station-list-and-seek) work through the HMI.
-- Early audio tunes the first tuner to 97.7 MHz on a fresh unit. In Frankfurt it receives
-  DASDING from the Rimberg, weak and in mono. In Hamburg it receives nothing there.
+- Phase diversity can reserve the second tuner for the station playing. On a clean signal
+  above the shipped calibration's threshold of 90 dBµV the radio releases it to scan in the
+  background. Unresolved: after a cold start on empty 87.5 MHz in Hamburg the neighbouring
+  channel puts about 60 dBµV there, short of the threshold, so the second tuner stays
+  occupied and the list incomplete; it needs a measured empty channel or the car's real
+  antenna.
+- Early audio tunes the first tuner to 97.7 MHz on a fresh unit. With the local catalogue
+  the model receives DASDING in Frankfurt and Deutschlandfunk in Hamburg, both weak,
+  in mono and below the RDS threshold.
 - Early audio connects the first tuner to the primary channel. On a fresh unit the sound
   starts about 25 dB below full scale after amplification. Volume 0 silences the output.
 - Whether the AM/FM core follows a programme to an alternative frequency as the car drives

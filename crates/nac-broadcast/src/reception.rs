@@ -2,11 +2,10 @@
 //! them to the emulated tuners ([`nac_dirana::stations::Station`]).
 //!
 //! Each transmitter's field strength ([`crate::propagation`]) becomes a level at the tuner's
-//! input through the car's antenna ([`ANTENNA_FACTOR_DB`]); a horizontally polarised wave
-//! reaches the car's vertical rod antenna [`HORIZONTAL_LOSS_DB`] weaker. Transmitters that
-//! arrive below [`LEVEL_FLOOR`] are left out: well below the tuner's noise, they change nothing.
-//! The tuners work out the rest (which station wins a channel, what interferes) from the
-//! levels.
+//! input through the car's antenna. A horizontally polarised wave reaches the car's vertical
+//! rod antenna [`HORIZONTAL_LOSS_DB`] weaker. Transmitters that arrive below [`LEVEL_FLOOR`]
+//! are left out: well below the tuner's noise, they change nothing. The tuners work out the
+//! rest (which station wins a channel, what interferes) from the levels.
 //!
 //! Multipath depends on the hills and buildings around the car, which the model doesn't know:
 //! it is a stand-in that grows with the distance to the transmitter and varies from place to
@@ -24,14 +23,34 @@ use crate::geo::Position;
 use crate::propagation::field_strength;
 use crate::transmitter::{Catalogue, Polarisation};
 
-/// From the field strength (dBµV/m) to the level at the tuner's input (dBµV): a car's antenna
-/// with its amplifier and cable.
-pub const ANTENNA_FACTOR_DB: f64 = -10.0;
+/// AM: field strength to tuner input (dB), an emulator choice.
+const AM_ANTENNA_GAIN_DB: f64 = -10.0;
+/// The reference FM aerial's own gain before its amplifier (ATBB 4570.02 datasheet), in dBi.
+const FM_AERIAL_GAIN_DBI: f64 = 0.0;
+/// The FM amplifier on the reference aerial (ATBB 4570.02), in dB.
+const FM_AMPLIFIER_DB: f64 = 14.0;
+/// The aerial's 2.5 m of RG174 at about 100 MHz (Fairview Microwave, 8.4 dB/100 ft).
+const FM_CABLE_LOSS_DB: f64 = 0.7;
+/// AF = 20·log10(f in MHz) − G (dBi) − 29.79 dB/m for a 50 Ω receiver (EMC Fundamentals Guide,
+/// 2024).
+const FACTOR_50_OHM_DB: f64 = 29.79;
 /// What a horizontally polarised wave loses on the car's vertical antenna (dB); a mixed one
 /// loses nothing.
 pub const HORIZONTAL_LOSS_DB: f64 = 3.0;
 /// Stations weaker than this at the tuner's input are left out (dBµV).
 pub const LEVEL_FLOOR: f32 = 0.0;
+
+/// What to add to the field strength (dBµV/m) to get the tuner's input level (dBµV).
+fn antenna_gain(khz: u32) -> f64 {
+    match Band::of(khz) {
+        Band::Am => AM_ANTENNA_GAIN_DB,
+        Band::Fm => {
+            let mhz = f64::from(khz) / 1000.0;
+            let factor = 20.0 * mhz.log10() - FM_AERIAL_GAIN_DBI - FACTOR_50_OHM_DB;
+            FM_AMPLIFIER_DB - FM_CABLE_LOSS_DB - factor
+        }
+    }
+}
 
 /// A station on air at the car, and the transmitter it comes from.
 #[derive(Clone, Debug, PartialEq)]
@@ -52,8 +71,9 @@ pub fn on_air(catalogue: &Catalogue, place: &Position) -> Vec<Received> {
                 Polarisation::Horizontal => -HORIZONTAL_LOSS_DB,
                 Polarisation::Vertical | Polarisation::Mixed => 0.0,
             };
-            let level =
-                (field_strength(transmitter, place) + ANTENNA_FACTOR_DB + polarisation) as f32;
+            let level = (field_strength(transmitter, place)
+                + antenna_gain(transmitter.khz)
+                + polarisation) as f32;
             if level < LEVEL_FLOOR {
                 return None;
             }
@@ -153,6 +173,21 @@ mod tests {
     use crate::transmitter::tests::catalogue;
 
     #[test]
+    fn the_active_fm_aerial_adds_about_four_db_at_87_6_mhz() {
+        assert!((antenna_gain(87_600) - 4.24).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_active_fm_aerial_adds_less_at_108_mhz() {
+        assert!((antenna_gain(108_000) - 2.42).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_am_aerial_loses_ten_db() {
+        assert!((antenna_gain(1440) + 10.0).abs() < 0.01);
+    }
+
+    #[test]
     fn near_the_towers_everything_is_received_far_away_nothing() {
         let catalogue = catalogue();
         let tower = catalogue.transmitters()[0].position;
@@ -160,7 +195,7 @@ mod tests {
         let frequencies: Vec<u32> = near.iter().map(|r| r.station.khz).collect();
         assert_eq!(frequencies, [1440, 89_500, 90_300, 92_300, 92_300, 93_000]);
         let ndr = &near[2].station;
-        assert!(ndr.level > 60.0, "{}", ndr.level);
+        assert!((ndr.level - 96.7).abs() < 0.1, "{}", ndr.level);
         let programme = ndr.programme.as_ref().unwrap();
         assert_eq!(
             (programme.pi, &programme.ps, programme.text.as_slice()),
@@ -214,7 +249,7 @@ mod tests {
                 .map(|r| r.station.level)
         };
         assert!(level(10.0) > level(50.0) && level(50.0) > level(100.0));
-        assert_eq!(level(600.0), None);
+        assert_eq!(level(800.0), None);
         let multipaths: Vec<u8> = (0..20)
             .map(|step| multipath(0, 30.0, &tower.moved(0.0, 30.0 + f64::from(step) * 0.2)))
             .collect();
