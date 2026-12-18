@@ -114,6 +114,12 @@ pub const TEST_SOFTWARE_ROOT: &str = "ubi0_50";
 pub const BOARD_PARAMETERS: &str = "ip=off rootfstype=ubifs ro ubi.fm_autoconvert ubi.mtd=2 caam \
      systemd.setenv=DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/dbus/system_bus_socket use_calibration";
 
+/// The unit's device tree root `model` property (both board revisions').
+pub const BOARD_MODEL: &str = "Continental NAC CN/EU Quad Variant";
+
+/// The unit's device tree root `compatible` list (both board revisions'), most specific first.
+pub const BOARD_COMPATIBLE: &[&str] = &["fsl,imx6q-wave2", "fsl,imx6q-ovip", "fsl,imx6q"];
+
 /// Image ids of the unit's image I/O, as the bootloader and `img_inf_raw=` name them.
 pub mod image {
     /// The bootloader.

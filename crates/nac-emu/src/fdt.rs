@@ -1,9 +1,9 @@
 //! A flattened device tree (FDT, "DTB"): read, change properties, write back.
 //!
 //! Just what the bootloader stand-in needs: QEMU builds the `virt` board's device tree, and the
-//! unit's bootloader adds properties to `/chosen` before the kernel starts (see
-//! [`nac_image::bootloader::Boot::chosen`]). The tree is read into nodes and written anew, with
-//! the memory reservations kept and the strings block rebuilt.
+//! host sets the unit's root `model` and `compatible` properties and the bootloader's `/chosen`
+//! properties before the kernel starts (see [`nac_image::bootloader`]). The tree is read into
+//! nodes and written anew, with the memory reservations kept and the strings block rebuilt.
 
 use std::fmt;
 
@@ -52,6 +52,14 @@ impl Node {
             Some((_, old)) => *old = value,
             None => self.properties.push((name.to_owned(), value)),
         }
+    }
+
+    /// Sets property `name` to a NUL-separated string list (a single NUL-terminated string for
+    /// one element), replacing one of that name.
+    pub fn set_strings(&mut self, name: &str, values: &[&str]) {
+        let bytes =
+            values.iter().flat_map(|value| value.as_bytes().iter().copied().chain([0])).collect();
+        self.set_property(name, bytes);
     }
 
     #[cfg(test)]
@@ -310,6 +318,16 @@ mod tests {
         assert_eq!(chosen.property("bootargs"), Some(&b"root=ubi0_51\0"[..]));
         assert_eq!(chosen.properties.len(), 2);
         assert_eq!(tree.reservations, [(0x4000_0000, 0x1000)]);
+    }
+
+    #[test]
+    fn string_properties_encode_as_nul_separated_lists() {
+        let mut tree = tree();
+        tree.root.set_strings("model", &["example board"]);
+        tree.root.set_strings("compatible", &["vendor,board", "vendor,soc"]);
+        let parsed = DeviceTree::parse(&tree.to_bytes()).unwrap();
+        assert_eq!(parsed.root.property("model"), Some(&b"example board\0"[..]));
+        assert_eq!(parsed.root.property("compatible"), Some(&b"vendor,board\0vendor,soc\0"[..]));
     }
 
     #[test]

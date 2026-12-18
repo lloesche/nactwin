@@ -317,13 +317,13 @@ fn spawn_qemu(
     args.extend(factory_port.into_iter().flat_map(factory::qemu_args));
     args.extend(csr::qemu_args(csr_port));
 
-    // The bootloader's part of the device tree, which depends on the start.
+    // The unit's board identity and the bootloader's `/chosen` properties on the board's tree.
     let dump_args =
         machine::device_tree_dump_args(config, boot, paths, &paths.board_tree, setup.renderer)
             .map_err(Error::Config)?;
     let board = device_tree::dump(backend.command(&dump_args), &config.board_tree_path())
         .context(|| format!("making the board's device tree ({backend:?})"))?;
-    let tree = device_tree::add_chosen(&board, boot).map_err(Error::Config)?;
+    let tree = device_tree::prepare(&board, boot).map_err(Error::Config)?;
     let device_tree = config.device_tree_path();
     fs::write(&device_tree, tree).context(|| format!("writing {}", device_tree.display()))?;
 

@@ -72,6 +72,7 @@ Readers in the firmware:
 | `run_rsn=` | `libgph` (GPS) | looks for `run_rsn=<n> boot_inf` with the reasons 1, 7, 9 and 11 when it wakes the GNSS receiver |
 | `img_inf_raw=` | `swl-manager`, `DiagSvcTsw` | `<id>,<state>` pairs separated by `;` |
 | `/chosen/secure-boot_info` | `HABInfo` (`ovip-core-ssw-security-habi.service`), `DiagSvcTsw` | logged for diagnosis |
+| `/model` (`/proc/device-tree/model`) | `printOIPBuildInfo.sh`, `exceptionh.sh` | logged as the hardware variant in build info and crash reports |
 
 ### The kernel's initramfs and the early audio
 
@@ -115,11 +116,14 @@ The host plays the bootloader, `nac-init` the main kernel's initramfs:
   bits 28–31 isn't known; that they carry something there follows from where the library reads
   the sample.
 - The device tree: QEMU makes the `virt` board's tree. `nac-emu` has QEMU write it for the
-  machine's configuration (`-machine dumpdtb`, a run that only makes the board), adds the
-  bootloader's `/chosen` properties ([`Boot::chosen`]: `secure-boot_info` of a closed, trusted
-  unit) with a small device tree editor ([`fdt`](../crates/nac-emu/src/fdt.rs)), and boots with
-  the result (`-dtb`, `device-tree.dtb` in the run folder). `exchg-data-toc` is left for the
-  exchange data, which needs memory set aside for it.
+  machine's configuration (`-machine dumpdtb`, a run that only makes the board), replaces the
+  root `model` and `compatible` properties with the unit's ([`BOARD_MODEL`] and
+  [`BOARD_COMPATIBLE`], see [hardware.md](hardware.md), so build-info and crash scripts see the
+  unit instead of `linux,dummy-virt`) and adds the bootloader's `/chosen` properties
+  ([`Boot::chosen`]: `secure-boot_info` of a closed, trusted unit) with a small device tree editor
+  ([`fdt`](../crates/nac-emu/src/fdt.rs)), and boots with the result (`-dtb`, `device-tree.dtb` in
+  the run folder). `exchg-data-toc` is left for the exchange data, which needs memory set aside
+  for it.
 - `nac-init` mounts what the initramfs mounts, with the same marker files and the script's plain
   mount options, and takes the system the command line asks for ([`Handover::of`]): the vehicle
   system (`root=ubi0_51` and its boot information), or the update system, for an update or the
@@ -147,3 +151,5 @@ Not emulated: the exchange data with the bootloader (`/chosen/exchg-data-toc`).
 [`Handover::of`]: ../guest/crates/nac-init/src/handover.rs
 [`nac_emu::bootloader`]: ../crates/nac-emu/src/bootloader.rs
 [`Boot::chosen`]: ../crates/nac-image/src/bootloader.rs
+[`BOARD_MODEL`]: ../crates/nac-image/src/bootloader.rs
+[`BOARD_COMPATIBLE`]: ../crates/nac-image/src/bootloader.rs

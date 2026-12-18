@@ -1,25 +1,30 @@
 //! The machine's device tree, as the unit's bootloader hands it to the kernel.
 //!
-//! QEMU makes the `virt` board's device tree itself. The unit's bootloader adds properties to
-//! the kernel's `/chosen` that the firmware reads ([`Boot::chosen`]); the host, which plays the
-//! bootloader, does the same: it has QEMU write the board's tree for this configuration
-//! (`-machine dumpdtb`, a run that makes the board and exits), adds the properties, and boots
-//! with the result (`-dtb`). QEMU sets `/chosen`'s boot arguments and initramfs again when it
-//! loads a given tree, so the two runs agree on everything the board args decide.
+//! QEMU makes the `virt` board's device tree itself. The host, which plays the unit's bootloader,
+//! has QEMU write the board's tree for this configuration (`-machine dumpdtb`, a run that makes
+//! the board and exits), sets the unit's root `model` and `compatible` properties
+//! ([`bootloader::BOARD_MODEL`], [`bootloader::BOARD_COMPATIBLE`]) and the bootloader's `/chosen`
+//! properties ([`Boot::chosen`]), and boots with the result (`-dtb`). QEMU sets `/chosen`'s boot
+//! arguments and initramfs again when it loads a given tree, so the two runs agree on everything
+//! the board args decide.
 
 use std::fs;
 use std::io;
 use std::path::Path;
 use std::process::Stdio;
 
-use nac_image::bootloader::Boot;
+use nac_image::bootloader::{self, Boot};
 
 use crate::fdt::DeviceTree;
 
-/// The board's tree with the bootloader's `/chosen` properties: the tree the machine boots
-/// with.
-pub(crate) fn add_chosen(board: &[u8], boot: Boot) -> Result<Vec<u8>, String> {
+/// The board's tree with the unit's root identity (`model` and `compatible`) and the bootloader's
+/// `/chosen` properties: the tree the machine boots with.
+pub(crate) fn prepare(board: &[u8], boot: Boot) -> Result<Vec<u8>, String> {
     let mut tree = DeviceTree::parse(board).map_err(|err| err.to_string())?;
+    // Nothing in our kernel (one generic device-tree machine) or in QEMU's `virt` bindings looks
+    // at the root's `linux,dummy-virt`: the devices bind on their own nodes.
+    tree.root.set_strings("model", &[bootloader::BOARD_MODEL]);
+    tree.root.set_strings("compatible", bootloader::BOARD_COMPATIBLE);
     let chosen = tree.root.find_mut("/chosen").ok_or("the board's device tree has no /chosen")?;
     for (name, value) in boot.chosen() {
         chosen.set_property(name, value);
@@ -48,22 +53,54 @@ mod tests {
     use crate::fdt::Node;
 
     #[test]
-    fn the_bootloaders_properties_join_the_boards_chosen() {
+    fn the_prepared_tree_carries_the_units_identity_and_chosen_properties() {
         let board = DeviceTree {
             reservations: vec![],
             boot_cpu: 0,
             root: Node {
-                children: vec![Node { name: "chosen".into(), ..Node::default() }],
-                ..Node::default()
+                name: String::new(),
+                properties: vec![
+                    ("#address-cells".into(), vec![0, 0, 0, 2]),
+                    ("model".into(), b"linux,dummy-virt\0".to_vec()),
+                    ("compatible".into(), b"linux,dummy-virt\0".to_vec()),
+                ],
+                children: vec![
+                    Node {
+                        name: "chosen".into(),
+                        properties: vec![("bootargs".into(), b"console=ttyAMA0\0".to_vec())],
+                        children: vec![],
+                    },
+                    Node {
+                        name: "psci".into(),
+                        properties: vec![("compatible".into(), b"arm,psci-1.0\0".to_vec())],
+                        children: vec![],
+                    },
+                ],
             },
         };
-        let tree = add_chosen(&board.to_bytes(), Boot::default()).unwrap();
+        let tree = prepare(&board.to_bytes(), Boot::default()).unwrap();
         let mut tree = DeviceTree::parse(&tree).unwrap();
+        assert_eq!(tree.root.property("model"), Some(&b"Continental NAC CN/EU Quad Variant\0"[..]));
+        assert_eq!(
+            tree.root.property("compatible"),
+            Some(&b"fsl,imx6q-wave2\0fsl,imx6q-ovip\0fsl,imx6q\0"[..])
+        );
+        assert_eq!(tree.root.property("#address-cells"), Some(&[0, 0, 0, 2][..]));
+        assert_eq!(tree.root.properties.len(), 3, "model and compatible replaced in place");
+        assert_eq!(
+            tree.root.find_mut("/psci").unwrap().property("compatible"),
+            Some(&b"arm,psci-1.0\0"[..])
+        );
         let chosen = tree.root.find_mut("/chosen").unwrap();
+        assert_eq!(chosen.property("bootargs"), Some(&b"console=ttyAMA0\0"[..]));
         let info = chosen.property("secure-boot_info").unwrap();
         assert!(info.starts_with(b"HAB_EVT_CFGSTS:cc99\n"));
+    }
 
-        let bare = DeviceTree { root: Node::default(), ..board };
-        assert!(add_chosen(&bare.to_bytes(), Boot::default()).is_err());
+    #[test]
+    fn a_board_tree_without_chosen_or_with_malformed_bytes_is_refused() {
+        let bare = DeviceTree { reservations: vec![], boot_cpu: 0, root: Node::default() };
+        assert!(prepare(&bare.to_bytes(), Boot::default()).is_err());
+        assert!(prepare(b"not a device tree", Boot::default()).is_err());
     }
 }
