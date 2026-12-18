@@ -34,6 +34,10 @@ jobs:
           - { name: macos-arm64, runner: macos-15 }
     steps:
       - uses: actions/checkout@v6
+      - name: Install the system libraries
+        # The radio's sound output (cpal) plays through ALSA on Linux.
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev
       - name: Install Rust
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
       - name: Check formatting
