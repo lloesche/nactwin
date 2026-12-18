@@ -4,8 +4,8 @@
 //! The host boots the kernel with an initramfs holding `nac-init` as `/init` and the payload
 //! below [`PAYLOAD_DIR`], and attaches virtio disks told apart by their serials: the root
 //! filesystem image and the NAND always, the eMMC and its datastore seed together where the
-//! machine has an eMMC. A new NAND disk is erased flash: every byte is
-//! [`ERASED`](crate::flash::ERASED); a new eMMC disk is blank: every byte is zero.
+//! machine has an eMMC. A new NAND disk is an image of erased flash (see [`crate::nand`]); a new
+//! eMMC disk is blank: every byte is zero.
 
 /// Serial of the read-only disk holding the firmware's root filesystem image (`rootfs.fsn`).
 pub const ROOTFS_DISK_SERIAL: &str = "nac-rootfs";

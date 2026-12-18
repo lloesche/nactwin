@@ -161,10 +161,10 @@ impl Launcher for QemuLauncher {
     fn launch(&self, image: &BootImage) -> Result<Box<dyn Machine>, MachineError> {
         let mut config = self.config(image)?;
         config.paused = true;
-        let notices = match &config.emmc {
-            Some(emmc) => renew_unusable_emmc(emmc)?,
-            None => Vec::new(),
-        };
+        let mut notices = renew_unusable_nand(&config.nand)?;
+        if let Some(emmc) = &config.emmc {
+            notices.extend(renew_unusable_emmc(emmc)?);
+        }
         log::info!("starting QEMU ({:?}) for {}", self.runtime.qemu, image.rootfs.display());
         let launch_error = |err: nac_emu::Error| MachineError::Launch(error_chain(&err));
         let mut machine =
@@ -193,8 +193,28 @@ impl Launcher for QemuLauncher {
             notices,
             stop_reason: "stopped",
             abort_switch_off: Abort::default(),
+            abort_holdup: Abort::default(),
         }))
     }
+}
+
+/// Replaces a NAND image the machine can't use (one of an earlier emulator's format) by a
+/// factory-fresh one, and says so: the unit's state on its NAND is lost, the root filesystem
+/// is installed again at this boot. Nothing for a usable image.
+fn renew_unusable_nand(nand: &Path) -> Result<Vec<String>, MachineError> {
+    let failed = |err: std::io::Error| {
+        MachineError::Launch(format!("checking the NAND image {}: {err}", nand.display()))
+    };
+    let Some(reason) = nac_emu::nand::unusable(nand).map_err(failed)? else {
+        return Ok(Vec::new());
+    };
+    nac_emu::nand::reset(nand).map_err(failed)?;
+    log::warn!("NAND image {} replaced: {reason}", nand.display());
+    Ok(vec![format!(
+        "The unit's NAND was reset: its image can't be used by this version of the emulator \
+         ({reason}). The root filesystem is installed again at this boot; what the unit had \
+         stored on its NAND (settings, persistence) is gone."
+    )])
 }
 
 /// Replaces an eMMC image the guest would refuse (one of an earlier emulator's layout) by a
@@ -228,6 +248,8 @@ struct QemuMachine {
     stop_reason: &'static str,
     /// Cuts a switch-off short (see [`Machine::stop`]).
     abort_switch_off: Abort,
+    /// Cuts the hold-up of a failing supply short: the app is closing.
+    abort_holdup: Abort,
 }
 
 /// Where a machine is in its life.
@@ -273,10 +295,11 @@ impl Machine for QemuMachine {
         }
     }
 
-    /// Stops QEMU; a switch-off in progress is cut short.
+    /// Stops QEMU without a shutdown, as a supply that fails does; a switch-off in progress is
+    /// cut short, and the supply fails then.
     fn stop(&mut self) {
         self.abort_switch_off.abort();
-        self.stop_after(None);
+        self.stop_after(PowerDown::SupplyFails);
     }
 
     /// Switches the ignition off through the VUC link and waits for the firmware to shut down
@@ -285,23 +308,38 @@ impl Machine for QemuMachine {
         if matches!(self.run, Run::Running(_)) {
             self.stop_reason = "switched off";
         }
-        self.stop_after(self.endpoints.vuc);
+        self.stop_after(PowerDown::SwitchOff);
     }
 }
 
+/// How a machine's power goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PowerDown {
+    /// The ignition goes off, and the power once the firmware has shut down.
+    SwitchOff,
+    /// The supply fails, without a shutdown.
+    SupplyFails,
+}
+
 impl QemuMachine {
-    /// Stops QEMU on a thread of its own, first switching off the ignition of the VUC at
-    /// `vuc`, if given, and waiting for the firmware to shut down.
-    fn stop_after(&mut self, vuc: Option<SocketAddr>) {
+    /// Stops QEMU on a thread of its own, the power going as `power_down` says. Wherever the
+    /// firmware hasn't shut down, its supply fails first (see [`fail_supply`]).
+    fn stop_after(&mut self, power_down: PowerDown) {
         let run = std::mem::replace(&mut self.run, Run::Stopped);
         let Run::Running(mut machine) = run else {
             self.run = run;
             return;
         };
-        let abort = self.abort_switch_off.clone();
+        let vuc = self.endpoints.vuc;
+        let (abort_switch_off, abort_holdup) =
+            (self.abort_switch_off.clone(), self.abort_holdup.clone());
         let stopper = thread::Builder::new().name("stop-qemu".into()).spawn(move || {
             if let Some(vuc) = vuc {
-                switch_off(vuc, &abort);
+                let shut_down =
+                    power_down == PowerDown::SwitchOff && switch_off(vuc, &abort_switch_off);
+                if !shut_down {
+                    fail_supply(vuc, &abort_holdup);
+                }
             }
             if let Err(err) = machine.stop() {
                 log::warn!("stopping QEMU: {err}");
@@ -323,10 +361,11 @@ impl QemuMachine {
 }
 
 impl Drop for QemuMachine {
-    /// Waits for a stop in progress, cutting a switch-off short; a running machine stops as it
-    /// is dropped.
+    /// Waits for a stop in progress, cutting a switch-off and a hold-up short: the app is
+    /// closing. A running machine stops as it is dropped.
     fn drop(&mut self) {
         self.abort_switch_off.abort();
+        self.abort_holdup.abort();
         self.join_stopper();
     }
 }
@@ -336,14 +375,32 @@ impl Drop for QemuMachine {
 const SWITCH_OFF_TIMEOUT: Duration =
     VISUAL_OFF_TIMEOUT.saturating_add(SHUTDOWN_TIMEOUT).saturating_add(Duration::from_secs(5));
 
+/// How long the supply holds up below the head unit's low-voltage threshold before the power is
+/// gone. On the unit that is milliseconds; the emulated firmware needs longer to tell its
+/// lifecycle manager.
+const SUPPLY_HOLDUP: Duration = Duration::from_secs(2);
+
 /// Switches off the ignition of the VUC at `vuc` and waits for the firmware to shut down, unless
-/// `abort` cuts it short. Whatever happens, the power is cut next.
-fn switch_off(vuc: SocketAddr, abort: &Abort) {
-    match nac_vuc::host::switch_off(vuc, SWITCH_OFF_TIMEOUT, abort) {
+/// `abort` cuts it short: whether it did. Whatever happens, the power is cut next.
+fn switch_off(vuc: SocketAddr, abort: &Abort) -> bool {
+    let outcome = nac_vuc::host::switch_off(vuc, SWITCH_OFF_TIMEOUT, abort);
+    match &outcome {
         Ok(SwitchOff::PoweredOff) => log::info!("the head unit has shut down"),
         Ok(SwitchOff::TimedOut) => log::warn!("the head unit didn't shut down in time"),
         Ok(SwitchOff::Closed) => log::warn!("the VUC link closed before the shutdown ended"),
         Err(err) => log::warn!("switching off through the VUC link: {err}"),
+    }
+    matches!(outcome, Ok(SwitchOff::PoweredOff))
+}
+
+/// Lets the supply of the machine whose VUC is at `vuc` fail: its low-voltage detector reports
+/// undervoltage, and the firmware has [`SUPPLY_HOLDUP`] before the power is cut, unless `abort`
+/// cuts it short. A VUC that doesn't answer (not running yet, or the machine gone) gets no
+/// hold-up.
+fn fail_supply(vuc: SocketAddr, abort: &Abort) {
+    match nac_vuc::host::supply_fails(vuc, SUPPLY_HOLDUP, abort) {
+        Ok(()) => log::info!("the supply failed: the head unit lost its power"),
+        Err(err) => log::warn!("reporting undervoltage through the VUC link: {err}"),
     }
 }
 

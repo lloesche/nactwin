@@ -2,7 +2,8 @@
 //! between the host that starts the emulator and the guest's init.
 //!
 //! - [`boot`]: what the host hands the guest at boot (disk serials, payload folder).
-//! - [`flash`]: the emulated NAND's flash geometry and the state UBI left it in.
+//! - [`flash`]: the flash geometry UBI and UBIFS see, and the state UBI left the NAND in.
+//! - [`nand`]: the emulated NAND chip and the disk image that holds it.
 //! - [`emmc`]: the emulated eMMC's partition table and what each partition holds.
 //! - [`datastore`]: the update's tarballs installed onto the eMMC, and the seed that carries them.
 //! - [`stamp`]: a cheap identity of a disk image (the root filesystem, the datastore seed).
@@ -25,6 +26,7 @@ pub mod flash;
 pub mod layout;
 pub mod manifest;
 pub mod materialize;
+pub mod nand;
 pub mod partitions;
 pub mod stamp;
 

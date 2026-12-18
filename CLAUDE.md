@@ -26,9 +26,8 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   `nac-lvdsd` (LVDS back-channel) with their shared `guest-daemon`, static std binaries for
   `armv7-unknown-linux-musleabi`.
 - `emu/` — the guest kernel (`emu/kernel/`: `build.sh`, run by `make kernel`; the config
-  fragment; the patches in the order of `series`, where every kernel change goes: the two
-  `block2mtd` patches and the low-voltage detector's driver), guest shell (`nacsh.py`),
-  screenshots.
+  fragment; the patches in the order of `series`, where every kernel change goes: the
+  low-voltage detector's driver and the NAND's), guest shell (`nacsh.py`), screenshots.
 
 ## Build and checks
 - `make` builds the runnable app (`target/dist/nactwin`, the emulator runtime embedded: kernel,

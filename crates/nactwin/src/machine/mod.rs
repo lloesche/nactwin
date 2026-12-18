@@ -107,8 +107,10 @@ pub trait Machine: Send {
     /// still [`MachineState::Running`] until it has stopped.
     fn state(&mut self) -> MachineState;
 
-    /// Starts stopping the emulator; must not block. Stopping may take seconds (the guest
-    /// flushes its filesystems first): [`state`](Self::state) tells when it is done.
+    /// Starts stopping the emulator; must not block. The power goes without a shutdown, as when
+    /// the car's supply fails: a machine that can tells its firmware first. Stopping may take
+    /// seconds (the guest flushes its filesystems first): [`state`](Self::state) tells when it
+    /// is done.
     fn stop(&mut self);
 
     /// Starts switching the head unit off as the car does when the ignition goes off: the

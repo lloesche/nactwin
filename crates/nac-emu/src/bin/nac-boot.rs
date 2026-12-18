@@ -29,7 +29,6 @@ usage: nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand
   --datastore <seed.tar>     give the unit an eMMC holding the firmware's datastore, from its
                              seed (`nac-unpack datastore`)
   --emmc <emmc.img>          the eMMC image (default: emmc.img next to the NAND image)
-  --nand-size <MiB>          size of a new NAND image (default 1024)
   --emmc-size <MiB>          size of a new eMMC image (default 3072)
   --atb present|absent       whether the car has a telematics box (default present); its log
                              is atb.log in the run folder
@@ -95,7 +94,7 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
     let mut share = None;
     let mut atb = true;
     let (mut datastore, mut emmc_image) = (None, None);
-    let (mut nand_size, mut emmc_size, mut cpus, mut memory) = (None, None, None, None);
+    let (mut emmc_size, mut cpus, mut memory) = (None, None, None);
     // Ports given on the command line: shell, QMP, VNC, serial console, VUC link, touch link.
     let mut fixed_ports: [Option<u16>; 6] = [None; 6];
 
@@ -136,7 +135,6 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
                     _ => return Err(format!("--atb {value}: present or absent\n{USAGE}").into()),
                 }
             }
-            "--nand-size" => nand_size = Some(number::<u64>(&flag, &value)? << 20),
             "--emmc-size" => emmc_size = Some(number::<u64>(&flag, &value)? << 20),
             "--cpus" => cpus = Some(number(&flag, &value)?),
             "--memory" => memory = Some(number(&flag, &value)?),
@@ -158,7 +156,6 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
     let mut config = MachineConfig::new(kernel, init, rootfs, nand, run_dir);
     config.payload = payload;
     config.atb = atb;
-    config.nand_size = nand_size.unwrap_or(config.nand_size);
     config.emmc = match (datastore, emmc_image) {
         (Some(datastore), image) => {
             let image = image.unwrap_or_else(|| config.nand.with_file_name("emmc.img"));

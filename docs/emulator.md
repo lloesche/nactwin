@@ -11,9 +11,9 @@ disks. The goal is the full system with both screens and its inputs; the
 | Area | On the unit | In the emulator |
 |---|---|---|
 | CPU and ABI | i.MX6 Quad; userland ARMv7, soft-float EABI (`/lib/ld-linux.so.3`) | QEMU `virt`, Cortex-A15, multi-threaded TCG (a host thread per core), 4 cores as the unit (see [Speed](#speed)) |
-| Kernel | 3.10.17-rt12 i.MX BSP with Continental drivers | Linux 6.6 LTS (6.6.165, built by `make kernel`), `multi_v7_defconfig` + [`emu/kernel/nac-virt.config`](../emu/kernel/nac-virt.config) (kuser helpers, SWP emulation, legacy cgroups, virtio, 9p, uinput/CUSE, MTD/UBI/UBIFS, overlayfs), two patches to `block2mtd` ([page size](../emu/kernel/block2mtd-writesize.patch), [write-through](../emu/kernel/block2mtd-write-through.patch)) and a driver of ours, the [low-voltage detector](../emu/kernel/nac-vlow.patch), applied in the order of [`emu/kernel/series`](../emu/kernel/series) |
+| Kernel | 3.10.17-rt12 i.MX BSP with Continental drivers | Linux 6.6 LTS (6.6.165, built by `make kernel`), `multi_v7_defconfig` + [`emu/kernel/nac-virt.config`](../emu/kernel/nac-virt.config) (kuser helpers, SWP emulation, legacy cgroups, virtio, 9p, uinput/CUSE, MTD/UBI/UBIFS, overlayfs), drivers of ours, the [low-voltage detector](../emu/kernel/nac-vlow.patch) and the [NAND](../emu/kernel/nac-nand.patch), applied in the order of [`emu/kernel/series`](../emu/kernel/series) |
 | Init | systemd 204 via `early-init` | unchanged, started by [`nac-init`](../guest/crates/nac-init) from an initramfs |
-| NAND | raw NAND (4 KiB pages, 256 KiB eraseblocks) with UBI | a disk image, presented as MTD by `block2mtd` in the same geometry and written through like flash, with UBI |
+| NAND | raw NAND, 1 GiB (4 KiB pages with 224 bytes OOB, 256 KiB eraseblocks): `mtd0` the raw partition of the firmware's block manager NBA, `mtd1` oops records, `mtd2` UBI | a disk image of the same chip, data and OOB, presented by the guest kernel's `nac-nand` driver with the unit's partitions and device tree node, written through like flash ([nand.md](nand.md)) |
 | Root filesystem | read-only UBIFS on NAND | the update's `rootfs.fsn` copied unchanged into a UBI volume, under an overlayfs whose writable layer holds the emulation overlay ([`nac-image::emulation`](../crates/nac-image/src/emulation.rs)) |
 | Writable state | UBI volumes `ubi0_17` (persistence) and `ubi0_60` (`/var`, `/opt`) | the same volumes, initial contents from [`nac-image`](../crates/nac-image) |
 | eMMC | `mmcblk1`: raw storage for the image I/O service (p1), the read-only datastore (p2: HMI resources, radio logos, speech, maps) and a read-write one (p3), ext4, mounted by the firmware's `early-init-emmc.sh` | a disk image with the same partitions and the update's datastore, ext2 (which the firmware's ext4 mounts read), under the unit's device names; see [eMMC](#emmc) |
@@ -38,7 +38,7 @@ libraries linked against the firmware's own EGLIBC 2.11, see
 ## Absent hardware
 
 The emulated unit lacks hardware the firmware drives: the sound card and audio DSP, the radio
-front end, the Bluetooth/Wi-Fi chip, the NAND's raw partition, and the VUC channels
+front end, the Bluetooth/Wi-Fi chip, and the VUC channels
 `nac-vucd` doesn't serve yet. Left alone, their services fail and are
 restarted for good: `Restart=` and the `OnFailure=` recovery start them again, and every abort
 runs the firmware's crash handler (`exceptionh.sh`, set as the kernel's `core_pattern`: an lz4
@@ -61,8 +61,7 @@ The table of parts, with the devices that show each on the unit and the units ma
 is [`absent_hardware`](../crates/nac-image/src/emulation/absent_hardware.rs) itself. In short:
 the i.MX CAAM that seals the EFS key, the sound card (`/proc/asound/imxesai`), the VUC channels
 `nac-vucd` doesn't serve yet (audio, diagnosis, software loading, error memory), the AM/FM radio
-front end, the Bluetooth/Wi-Fi chip, the NAND's raw partition with its block manager NBA (and
-with it the persistence's emergency data, kept through the [low-voltage detector](vlow.md)).
+front end and the Bluetooth/Wi-Fi chip.
 
 An emulated component that provides a part (a VUC channel served by `nac-vucd`, the LVDS
 back-channel served by `nac-lvdsd`, a sound card) takes its services back by removing its part
@@ -154,23 +153,25 @@ the `nac-boot` command) starts QEMU with:
 | kernel | the zImage built below |
 | initramfs | generated at every start: `nac-init` as `/init`, plus a payload of guest files below `/payload` (e.g. the display output plugin as `/payload/usr/lib/libwlxs-sw-output.so`, and the emulated components' daemons `nac-vucd` and `nac-lvdsd`) |
 | disk `nac-rootfs` (read-only) | the update's decrypted root filesystem image `rootfs.fsn`, a raw UBIFS image |
-| disk `nac-nand` | the emulated NAND, created as erased flash (1 GiB of 0xFF) if missing; the system's state lives here |
+| disk `nac-nand` | the emulated NAND, an image of the unit's chip (data, OOB and a descriptor of the format, [nand.md](nand.md#the-image)), created as erased flash if missing; the system's state lives here |
 | disk `nac-emmc` | the emulated eMMC, created blank (3 GiB of zeros) if missing; the datastores live here (see [eMMC](#emmc)) |
 | disk `nac-datastore` (read-only) | the datastore seed, with the eMMC: what the update installs onto it, as one archive |
-| kernel command line | `console=ttyAMA0 loglevel=6 printk.devkmsg=on net.ifnames=0 systemd.show_status=0` |
+| kernel command line | `console=ttyAMA0 loglevel=6 printk.devkmsg=on net.ifnames=0 systemd.show_status=0 mtdoops.mtddev=1 ubi.fm_autoconvert=1` (the last two as on the unit: oops records on the NAND's `oops` partition, UBI with a fastmap) |
 
 Disks are told apart by their virtio serial ([`nac-image::boot`](../crates/nac-image/src/boot.rs)
 holds this contract). The host creates a new NAND image in full, under a temporary name renamed
 into place when complete: erased flash can't be a sparse file, and writing 1 GiB takes the host
-about a second, the emulated machine minutes. `nac-init` then, at every boot:
+about a second, the emulated machine minutes. An existing image of another format is refused
+before QEMU starts (the `nactwin` app replaces it by a fresh one and says so). `nac-init` then,
+at every boot:
 
-1. reads the flash geometry the image was made for from its UBIFS superblock and has
-   `block2mtd` present the NAND disk as MTD in that geometry (the first kernel patch adds the page
-   size: UBIFS refuses images made for another minimum I/O unit);
-2. checks the NAND's first eraseblock that isn't erased: it must hold UBI's header for that
-   geometry, or the whole disk be erased flash; anything else (an image of another geometry,
-   an all-zero file) stops the boot before UBI could misread it. It attaches UBI, which formats
-   erased flash itself;
+1. reads the chip's geometry from the NAND image's descriptor, checks that the root filesystem
+   image was made for it (UBIFS records its page and eraseblock size and refuses others), and has
+   the `nac-nand` driver present the disk as the unit's NAND: `mtd0` `nba`, `mtd1` `oops`,
+   `mtd2` `ubi` (see [nand.md](nand.md));
+2. checks the UBI partition's first eraseblock that isn't erased: it must hold UBI's header for
+   that geometry, or the whole partition be erased flash; anything else stops the boot before UBI
+   could misread it. It attaches UBI to `mtd2`, which formats erased flash itself;
 3. creates the volumes that are missing:
 
    | Volume | Name | Size | Contents |
@@ -194,8 +195,8 @@ about a second, the emulated machine minutes. `nac-init` then, at every boot:
    socket), shortens the kernel's writeback delay so file changes reach the NAND within seconds,
    and switches into the new root to run `/usr/bin/early-init` as PID 1.
 
-Stopping the emulator is a power cut, and the NAND is built to survive one: the second kernel
-patch makes every erase and write of `block2mtd` reach the disk image before it completes, so
+Stopping the emulator is a power cut, and the NAND is built to survive one: the `nac-nand`
+driver makes every erase and program reach the disk image before it completes, so
 the image always holds what real flash would, in the order it was written, and UBI and UBIFS
 recover as on the unit. That holds however QEMU ends (stopped, killed, crashed): what it wrote
 is in the host's page cache, which outlives it. A power loss of the host itself is not
@@ -217,9 +218,10 @@ to the starting program through a job object and ends with it.
 On the console its log reads, for a first boot:
 
 ```text
-nac-init: NAND /dev/vdb: 256 KiB eraseblocks, 4096 byte pages (from the rootfs image on /dev/vda)
-nac-init: NAND is erased flash (1024 MiB): UBI formats it
-nac-init: UBI attached to mtd1, 991 MiB free
+nac-init: NAND /dev/vdb: 1024 MiB, 4096+224 byte pages, 256 KiB eraseblocks
+nac-init: NAND partitions: mtd0 "nba", mtd1 "oops", mtd2 "ubi"
+nac-init: UBI partition is erased flash (992 MiB): UBI formats it
+nac-init: UBI attached to mtd2, 940 MiB free
 nac-init: creating volume ubi0_1 "overlay" (256 MiB)
 nac-init: rootfs: not installed, incomplete or another image: installing
 nac-init: rootfs: copying 356 MiB into ubi0_0
@@ -404,9 +406,9 @@ The emulated GPU barely shows: rendering in software matters once screens are dr
 
 - **Boots** the update's untouched `rootfs.fsn` to systemd's default target, with QEMU on Linux,
   in WSL or natively on Windows; root shell, live share (where available), display and
-  screenshots work. A first boot formats the 1 GiB NAND with UBI and copies the root filesystem
-  into it: `nac-init` takes about 105 s with QEMU on Windows, most of it UBI writing its header
-  to every eraseblock, and about three and a half minutes more to fill the eMMC's datastore.
+  screenshots work. A first boot formats the NAND's UBI partition and copies the root filesystem
+  into it: `nac-init` takes about 105 s with QEMU on Windows, and about three and a half
+  minutes more to fill the eMMC's datastore.
   Later boots reuse the NAND and eMMC and are in the firmware's init after about 3 s; the
   compositor runs about 30 s after a first boot's preparation.
 - **Datastore:** the firmware mounts the eMMC's datastores itself (and binds the speech data
@@ -417,6 +419,9 @@ The emulated GPU barely shows: rendering in software matters once screens are dr
   Getting there required three emulation fixes: mounting `/run` and `/tmp` before `early-init`
   (it starts D-Bus before systemd would hide its socket), providing the second writable volume
   for `/var` and `/opt`, and pointing `/var/run` at `/run`.
+- **NAND:** the unit's chip and partitions; the firmware's block manager NBA runs on its raw
+  partition, and the persistence's VLow container keeps its emergency images there
+  ([nand.md](nand.md)).
 - **Lifecycle:** the emulated VUC asks for user-on at boot, so the lifecycle reaches user-on and
   the application framework starts the HMI applications; switching the ignition off walks the
   firmware through visual-off into its shutdown ([vuc.md](vuc.md)). Services that fail for lack

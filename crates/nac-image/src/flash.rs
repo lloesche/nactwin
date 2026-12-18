@@ -1,10 +1,10 @@
-//! The emulated NAND's flash geometry, and what UBI left on it.
+//! Flash geometry as UBI and UBIFS see it, and what UBI left on the NAND.
 //!
 //! The firmware's UBIFS images are made for a particular flash geometry (page and eraseblock
-//! size), which UBI and UBIFS check at mount time. [`Geometry`] is read from the root filesystem
-//! image itself, and the emulated NAND is presented in exactly that geometry. Before UBI is
-//! attached, the NAND's first written eraseblock tells whether it is erased flash, UBI made for
-//! this geometry, or something else ([`Geometry::inspect`]).
+//! size), which UBI and UBIFS check at mount time: the root filesystem image's must be the
+//! emulated NAND's ([`crate::nand::Chip`]), which is the unit's. Before UBI is attached, the
+//! UBI partition's first written eraseblock tells whether it is erased flash, UBI made for this
+//! geometry, or something else ([`Geometry::inspect`]).
 
 /// What erased flash reads as.
 pub const ERASED: u8 = 0xFF;
@@ -68,7 +68,7 @@ impl Geometry {
     }
 
     /// Where UBI keeps an eraseblock's volume identifier header: the second page (UBI's
-    /// default for flash without sub-pages, as block2mtd presents it).
+    /// default for flash without sub-pages, as the emulated NAND is).
     pub fn vid_header_offset(&self) -> u32 {
         self.page
     }

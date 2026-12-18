@@ -30,9 +30,11 @@ use crate::usb;
 /// Both 800×480 NAC outputs side by side: the touchscreen at x = 0, the cluster feed at x = 800.
 pub const DISPLAY_SIZE: (u32, u32) = (1600, 480);
 
-/// The kernel command line; `nac-init` needs no parameters.
-pub const KERNEL_COMMAND_LINE: &str =
-    "console=ttyAMA0 loglevel=6 printk.devkmsg=on net.ifnames=0 systemd.show_status=0";
+/// The kernel command line; `nac-init` needs no parameters. As on the unit, the kernel keeps its
+/// oops records on the NAND's second partition (`mtdoops.mtddev=1`), and UBI writes a fastmap
+/// to the NAND, attaching from it at the next boot (`ubi.fm_autoconvert=1`).
+pub const KERNEL_COMMAND_LINE: &str = "console=ttyAMA0 loglevel=6 printk.devkmsg=on net.ifnames=0 \
+                                        systemd.show_status=0 mtdoops.mtddev=1 ubi.fm_autoconvert=1";
 
 /// The most CPUs the machine can have: the interrupt controller of QEMU's `virt` board, a GICv2,
 /// serves at most eight.
@@ -113,10 +115,9 @@ pub struct MachineConfig {
     pub init: PathBuf,
     /// The firmware's decrypted root filesystem image (`rootfs.fsn`), used read-only.
     pub rootfs: PathBuf,
-    /// The emulated NAND, created as erased flash of [`nand_size`](Self::nand_size) bytes if
-    /// missing.
+    /// The emulated NAND's image: the unit's chip, created as erased flash if missing (see
+    /// [`nac_image::nand`]).
     pub nand: PathBuf,
-    pub nand_size: u64,
     /// The emulated eMMC with the firmware's datastore, if the machine has one.
     pub emmc: Option<Emmc>,
     /// Whether the car has a telematics box (ATB): its own SIM for emergency and assistance
@@ -146,8 +147,8 @@ pub struct MachineConfig {
 }
 
 impl MachineConfig {
-    /// A configuration with the defaults: 1 GiB NAND, no eMMC, a telematics box, [`UNIT_CPUS`]
-    /// CPUs, 2 GiB RAM, free ports, no payload and no share.
+    /// A configuration with the defaults: the unit's NAND, no eMMC, a telematics box,
+    /// [`UNIT_CPUS`] CPUs, 2 GiB RAM, free ports, no payload and no share.
     pub fn new(
         kernel: impl Into<PathBuf>,
         init: impl Into<PathBuf>,
@@ -160,7 +161,6 @@ impl MachineConfig {
             init: init.into(),
             rootfs: rootfs.into(),
             nand: nand.into(),
-            nand_size: 1 << 30,
             emmc: None,
             atb: true,
             payload: Vec::new(),

@@ -1,12 +1,14 @@
 //! nac-init: PID 1 of the emulator's initramfs.
 //!
 //! The host gives the machine the firmware's root filesystem image (a read-only disk), a "NAND"
-//! disk, created as erased flash, and where the unit has its datastore, an "eMMC" disk, created
-//! blank, with the datastore's seed (a read-only disk); everything else happens here, at every
-//! boot:
+//! disk, an image of the unit's chip created as erased flash, and where the unit has its
+//! datastore, an "eMMC" disk, created blank, with the datastore's seed (a read-only disk);
+//! everything else happens here, at every boot:
 //!
-//! 1. expose the NAND disk as MTD (block2mtd, in the image's flash geometry), check that it
-//!    holds erased flash or UBI for that geometry, and attach UBI, which formats erased flash;
+//! 1. have the kernel's `nac-nand` driver present the NAND disk as the unit's NAND, with its
+//!    partitions (the firmware's raw partition first), check that the UBI partition holds erased
+//!    flash or UBI for the root filesystem image's geometry, and attach UBI, which formats erased
+//!    flash;
 //! 2. create the UBI volumes where missing: `overlay` (the writable layer), `rootfs` (a copy of
 //!    the image, refreshed when the image changes) and the firmware's writable partitions under
 //!    the ids it mounts them by (`ubi0_17`, `ubi0_60`), with their initial contents where
@@ -43,9 +45,10 @@ use nac_image::boot::{NAND_DISK_SERIAL, PAYLOAD_DIR, ROOTFS_DISK_SERIAL};
 use nac_image::flash::{Eraseblock, Geometry, UBIFS_SUPERBLOCK_SIZE};
 use nac_image::manifest::{Manifest, Origin, Record};
 use nac_image::materialize::{Directory, Policy, Report};
+use nac_image::nand::Chip;
 use nac_image::{Accounts, Layout, Partition, emulation};
 
-use crate::nand::Mtd;
+use crate::nand::Partitions;
 use crate::ubi::{Ubi, Volume};
 
 /// Logs a line to the console.
@@ -53,8 +56,6 @@ use crate::ubi::{Ubi, Volume};
 macro_rules! log {
     ($($arg:tt)*) => { eprintln!("nac-init: {}", format_args!($($arg)*)) };
 }
-
-const MTD_NAME: &str = "nac-nand";
 
 /// The writable layer of the root filesystem: `upper/` and `work/` of the overlayfs, and the
 /// stamp of the image in the rootfs volume.
@@ -92,17 +93,29 @@ fn boot() -> Result<(), Box<dyn Error>> {
 
     let rootfs_disk = disk::find_disk(ROOTFS_DISK_SERIAL, Duration::from_secs(5))?;
     let nand_disk = disk::find_disk(NAND_DISK_SERIAL, Duration::from_secs(5))?;
+    let chip = nand::chip(&nand_disk)
+        .context(format!("reading the NAND image on {}", nand_disk.display()))?;
+    log!(
+        "NAND {}: {} MiB, {}+{} byte pages, {} KiB eraseblocks",
+        nand_disk.display(),
+        chip.size() >> 20,
+        chip.page,
+        chip.oob,
+        chip.eraseblock() >> 10
+    );
     let geometry = read_geometry(&rootfs_disk)
         .context(format!("reading the rootfs image's geometry from {}", rootfs_disk.display()))?;
-    log!(
-        "NAND {}: {} KiB eraseblocks, {} byte pages (from the rootfs image on {})",
-        nand_disk.display(),
-        geometry.eraseblock >> 10,
-        geometry.page,
-        rootfs_disk.display()
-    );
+    if geometry != chip.geometry() {
+        return Err(format!(
+            "the rootfs image on {} was made for {} byte pages and {} KiB eraseblocks, not the NAND's",
+            rootfs_disk.display(),
+            geometry.page,
+            geometry.eraseblock >> 10
+        )
+        .into());
+    }
 
-    let ubi = attach_nand(&nand_disk, geometry)?;
+    let ubi = attach_nand(&nand_disk, chip)?;
 
     let (id, name, bytes) = OVERLAY_VOLUME;
     let overlay = ensure_volume(&ubi, id, name, bytes)?;
@@ -195,17 +208,20 @@ fn mount_kernel_filesystems() -> io::Result<()> {
     Ok(())
 }
 
-/// Checks what the NAND disk holds, exposes it as MTD and attaches UBI.
-fn attach_nand(disk: &Path, geometry: Geometry) -> Result<Ubi, Box<dyn Error>> {
-    let content = nand::survey(disk, geometry).context(format!(
-        "checking the NAND {} (delete the NAND image to start afresh)",
-        disk.display()
+/// Presents the NAND disk as the unit's NAND, checks what its UBI partition holds and attaches
+/// UBI to it.
+fn attach_nand(disk: &Path, chip: Chip) -> Result<Ubi, Box<dyn Error>> {
+    let partitions = Partitions::attach(disk, chip).context("presenting the NAND (nac-nand)")?;
+    log!("NAND partitions: {partitions}");
+    let mtd = partitions.ubi()?;
+    let content = mtd.survey(chip.geometry()).context(format!(
+        "checking the NAND's UBI partition mtd{} (delete the NAND image to start afresh)",
+        mtd.index
     ))?;
-    let mtd = Mtd::attach(disk, MTD_NAME, geometry).context("setting up block2mtd")?;
     if content == Eraseblock::Erased {
-        log!("NAND is erased flash ({} MiB): UBI formats it", mtd.size >> 20);
+        log!("UBI partition is erased flash ({} MiB): UBI formats it", mtd.size >> 20);
     }
-    let ubi = Ubi::attach(&mtd).context(format!("attaching UBI to mtd{}", mtd.index))?;
+    let ubi = Ubi::attach(mtd).context(format!("attaching UBI to mtd{}", mtd.index))?;
     log!("UBI attached to mtd{}, {} MiB free", mtd.index, ubi.available()? >> 20);
     Ok(ubi)
 }
@@ -216,9 +232,7 @@ fn ensure_volume(ubi: &Ubi, id: u32, name: &str, bytes: u64) -> Result<Volume, B
         return Ok(volume);
     }
     if ubi.available()? < bytes {
-        return Err(
-            format!("no room on the NAND for the {name} volume: use a larger NAND image").into()
-        );
+        return Err(format!("no room on the NAND for the {name} volume").into());
     }
     log!("creating volume ubi0_{id} {name:?} ({} MiB)", bytes >> 20);
     Ok(ubi.create_volume(id, name, bytes).context(format!("creating ubi0_{id}"))?)

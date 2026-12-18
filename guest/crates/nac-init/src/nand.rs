@@ -1,54 +1,84 @@
-//! The emulated NAND: a virtual disk, exposed as an MTD device by block2mtd.
-//!
-//! The host creates the disk as erased flash (all 0xFF). block2mtd, with the kernel patches in
-//! `emu/kernel/`, presents it in the root filesystem image's flash geometry and makes every
-//! erase and write reach the disk before it completes, as on real flash.
+//! The emulated NAND: a virtual disk holding an image of the unit's chip (see
+//! [`nac_image::nand`]), presented by the guest kernel's `nac-nand` driver with the unit's
+//! partitions, in the unit's order: `nba` (`mtd0`, the firmware's raw partition), `oops` and
+//! `ubi`. The driver writes every erase and program through to the disk before it completes,
+//! as on real flash.
 
+use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use nac_image::flash::{EC_HEADER_SIZE, Eraseblock, Geometry};
+use nac_image::nand::Chip;
 
-/// What the NAND disk holds, judged by its first eraseblock that isn't erased (UBI writes its
-/// header to every eraseblock it uses): erased flash or UBI for `geometry`. Anything else is an
-/// error, so UBI is never attached to a disk it would misread or reformat.
-pub fn survey(disk: &Path, geometry: Geometry) -> io::Result<Eraseblock> {
-    let mut device = File::open(disk)?;
-    let size = device.seek(SeekFrom::End(0))?;
-    let mut head = [0; EC_HEADER_SIZE];
-    for start in (0..size).step_by(geometry.eraseblock as usize) {
-        device.seek(SeekFrom::Start(start))?;
-        device.read_exact(&mut head)?;
-        match geometry.inspect(&head).map_err(invalid)? {
-            Eraseblock::Erased => continue,
-            ubi => return Ok(ubi),
-        }
-    }
-    Ok(Eraseblock::Erased)
+/// The driver's parameter naming its disk and geometry.
+const MEDIUM_PARAMETER: &str = "/sys/module/nac_nand/parameters/medium";
+
+/// The partition the firmware's block manager (NBA) runs on, which it opens as `/dev/mtd0`.
+const RAW_PARTITION: &str = "nba";
+/// The partition holding UBI.
+const UBI_PARTITION: &str = "ubi";
+
+/// The chip the image on `disk` holds, from its descriptor.
+pub fn chip(disk: &Path) -> io::Result<Chip> {
+    Chip::read_image(&mut File::open(disk)?)?.map_err(invalid)
 }
 
-/// An MTD device backed by a disk.
+/// An MTD device: the NAND's partitions.
 #[derive(Debug, Clone)]
 pub struct Mtd {
     pub index: u32,
+    pub name: String,
     pub size: u64,
 }
 
-impl Mtd {
-    /// Presents `disk` as an MTD device named `label` with the given geometry.
-    pub fn attach(disk: &Path, label: &str, geometry: Geometry) -> io::Result<Self> {
-        let param = format!("{},{},{label},{}", disk.display(), geometry.eraseblock, geometry.page);
-        fs::write("/sys/module/block2mtd/parameters/block2mtd", param)?;
-        Self::find(label)?.ok_or_else(|| {
-            io::Error::other(format!(
-                "block2mtd didn't take {} (see the kernel log)",
-                disk.display()
-            ))
-        })
+/// The NAND's partitions, as the unit has them: the raw partition first.
+#[derive(Debug)]
+pub struct Partitions(Vec<Mtd>);
+
+impl Partitions {
+    /// Has the driver present `disk`, an image of `chip`, and checks its partitions: `mtd0`
+    /// must be the raw partition, and one must hold UBI.
+    pub fn attach(disk: &Path, chip: Chip) -> io::Result<Self> {
+        let disk = disk.to_str().ok_or_else(|| invalid("the NAND disk's path isn't UTF-8"))?;
+        fs::write(MEDIUM_PARAMETER, chip.medium_parameter(disk))?;
+        let mut partitions = Mtd::all()?;
+        partitions.sort_by_key(|mtd| mtd.index);
+        let partitions = Self(partitions);
+        if partitions.0.first().is_none_or(|mtd| mtd.index != 0 || mtd.name != RAW_PARTITION) {
+            return Err(invalid(format!(
+                "mtd0 isn't the NAND's {RAW_PARTITION:?} partition ({partitions})"
+            )));
+        }
+        partitions.ubi()?;
+        Ok(partitions)
     }
 
-    fn find(label: &str) -> io::Result<Option<Self>> {
+    /// The partition holding UBI.
+    pub fn ubi(&self) -> io::Result<&Mtd> {
+        self.0
+            .iter()
+            .find(|mtd| mtd.name == UBI_PARTITION)
+            .ok_or_else(|| invalid(format!("the NAND has no {UBI_PARTITION:?} partition ({self})")))
+    }
+}
+
+/// `mtd0 "nba", mtd1 "oops", …`
+impl fmt::Display for Partitions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, mtd) in self.0.iter().enumerate() {
+            let separator = if i == 0 { "" } else { ", " };
+            write!(f, "{separator}mtd{} {:?}", mtd.index, mtd.name)?;
+        }
+        Ok(())
+    }
+}
+
+impl Mtd {
+    /// Every MTD device.
+    fn all() -> io::Result<Vec<Self>> {
+        let mut found = Vec::new();
         for entry in fs::read_dir("/sys/class/mtd")? {
             let dir = entry?.path();
             let Some(index) = dir
@@ -59,11 +89,27 @@ impl Mtd {
             else {
                 continue; // mtdNro, the read-only twins
             };
-            if read_trimmed(&dir.join("name"))? == label {
-                return Ok(Some(Self { index, size: read_number(&dir.join("size"))? }));
+            let name = read_trimmed(&dir.join("name"))?;
+            found.push(Self { index, name, size: read_number(&dir.join("size"))? });
+        }
+        Ok(found)
+    }
+
+    /// What the partition holds, judged by its first eraseblock that isn't erased (UBI writes
+    /// its header to every eraseblock it uses): erased flash or UBI for `geometry`. Anything
+    /// else is an error, so UBI is never attached to flash it would misread or reformat.
+    pub fn survey(&self, geometry: Geometry) -> io::Result<Eraseblock> {
+        let mut device = File::open(format!("/dev/mtd{}", self.index))?;
+        let mut head = [0; EC_HEADER_SIZE];
+        for start in (0..self.size).step_by(geometry.eraseblock as usize) {
+            device.seek(SeekFrom::Start(start))?;
+            device.read_exact(&mut head)?;
+            match geometry.inspect(&head).map_err(invalid)? {
+                Eraseblock::Erased => continue,
+                ubi => return Ok(ubi),
             }
         }
-        Ok(None)
+        Ok(Eraseblock::Erased)
     }
 }
 

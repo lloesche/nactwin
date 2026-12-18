@@ -1,0 +1,787 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+mtd: nac-nand, the NAND of the emulated NAC head unit
+
+The Continental NAC head unit keeps its root filesystem and its state on a raw NAND (4 KiB pages
+with 224 bytes of out-of-band data, 256 KiB eraseblocks, 1 GiB) that its device tree divides into
+the raw partition of the firmware's block manager (NBA), an oops partition and UBI. NBA keeps its
+blocks' states in the OOB bytes the controller's ECC leaves free, and reads the description of
+its volume from the device tree. This driver presents a virtual disk holding the pages' data and
+OOB as such a NAND, written through to the disk like flash, and adds the unit's device tree node
+for it at boot, so the partitions and the volume are the unit's. Apply after nac-vlow.patch.
+See docs/nand.md.
+
+--- a/drivers/mtd/devices/Kconfig
++++ b/drivers/mtd/devices/Kconfig
+@@ -175,6 +175,16 @@
+ 	  Testing MTD users (eg JFFS2) on large media and media that might
+ 	  be removed during a write (using the floppy drive).
+ 
++config MTD_NAC_NAND
++	bool "NAND of the emulated NAC head unit"
++	depends on BLOCK && OF
++	select OF_OVERLAY
++	help
++	  The raw NAND of the Continental NAC head unit, with its out-of-band
++	  data, on a virtual disk, and the unit's device tree node for it, so
++	  the NAND has the unit's partitions. The emulator names the disk at
++	  boot, through the parameter nac_nand.medium.
++
+ config MTD_POWERNV_FLASH
+ 	tristate "powernv flash MTD driver"
+ 	depends on PPC_POWERNV
+--- a/drivers/mtd/devices/Makefile
++++ b/drivers/mtd/devices/Makefile
+@@ -19,6 +19,9 @@
+ obj-$(CONFIG_MTD_BCM47XXSFLASH)	+= bcm47xxsflash.o
+ obj-$(CONFIG_MTD_ST_SPI_FSM)    += st_spi_fsm.o
+ obj-$(CONFIG_MTD_POWERNV_FLASH)	+= powernv_flash.o
++obj-$(CONFIG_MTD_NAC_NAND)	+= nac-nand.o nac-nand.dtbo.o
+ 
++# The unit's node name, with its leading zeros, has no reg of its own here.
++DTC_FLAGS_nac-nand		+= -Wno-unit_address_format -Wno-unit_address_vs_reg
+ 
+ CFLAGS_docg3.o			+= -I$(src)
+--- /dev/null
++++ b/drivers/mtd/devices/nac-nand.c
+@@ -0,0 +1,691 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * The NAND of the emulated NAC head unit.
++ *
++ * The unit keeps its root filesystem and all its persistent state on a raw SLC NAND behind the
++ * i.MX6's GPMI controller: 4 KiB pages, each with 224 bytes of out-of-band data (OOB), 64 pages
++ * to an eraseblock, 1 GiB in all. Its device tree splits it into three partitions: "nba", which
++ * the firmware's own block manager (NBA) runs on, "oops" for the kernel's oops records, and
++ * "ubi". The controller's BCH engine corrects 16 bits per 512 bytes and keeps one metadata
++ * byte; its parity fills the OOB but for the last 15 bytes, which NBA uses for the states of
++ * its blocks, written and read in raw mode.
++ *
++ * This driver presents a virtual disk as such a NAND, and adds the unit's device tree node for
++ * it (see nac-nand.dtso) at boot, so its partitions are the unit's, in the same order, and NBA
++ * finds the description of its volume where it reads it. The disk holds the pages' data, then
++ * their OOB:
++ *
++ *	[ page 0 | page 1 | ... | page n-1 ][ oob 0 | oob 1 | ... | oob n-1 ]
++ *
++ * It behaves as flash does: erasing sets an eraseblock's data and OOB to 0xff, programming
++ * clears bits and never sets them, data is written in whole pages, and a block whose first OOB
++ * byte isn't 0xff in either of its first two pages is bad (marking one does that). The medium
++ * keeps what was written, so reads never need correction and the ECC statistics only count
++ * bad blocks. Every erase and program reaches the disk before it completes, as on flash, where
++ * an operation is done once it returns: UBI and UBIFS rely on that order to survive a power
++ * cut, which stopping the emulator is. The ECC parity has no place on the disk: writing data
++ * programs no OOB but the metadata byte, the first, if given, as the unit's controller does,
++ * which leaves the free bytes alone. Reading data with its OOB gives that byte and 0xff.
++ *
++ * The emulator's init names the disk and its geometry at boot:
++ *
++ *	echo /dev/vdb,4096,224,64,4096 > /sys/module/nac_nand/parameters/medium
++ *
++ * (device, page size, OOB size, pages per eraseblock, eraseblocks). That first NAND is the
++ * unit's; more can be attached the same way, as plain chips without partitions, for tests.
++ */
++
++#define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
++
++#include <linux/blkdev.h>
++#include <linux/kernel.h>
++#include <linux/log2.h>
++#include <linux/module.h>
++#include <linux/mtd/mtd.h>
++#include <linux/mtd/partitions.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/pagemap.h>
++#include <linux/slab.h>
++#include <linux/sort.h>
++#include <linux/string.h>
++#include <linux/writeback.h>
++
++/* The compatible string of the NAND's device tree node, which the overlay adds. */
++#define NAC_NAND_COMPATIBLE	"nactwin,nand"
++
++/* The GPMI controller's BCH layout: chunk size, Galois field bits, metadata bytes. */
++#define BCH_CHUNK_SIZE		512
++#define BCH_GF_BITS		13
++#define BCH_METADATA_SIZE	1
++
++/* The pages whose first OOB byte marks a block bad (the unit's driver checks the second, too). */
++#define BAD_BLOCK_MARKER_PAGES	2
++
++/* The device tree overlay, built from nac-nand.dtso. */
++extern const u8 __dtbo_nac_nand_begin[];
++extern const u8 __dtbo_nac_nand_end[];
++
++struct nac_nand {
++	struct mtd_info mtd;
++	struct bdev_handle *bdev_handle;
++	/* Serialises every access: an operation is complete, on the disk, before the next. */
++	struct mutex lock;
++	u32 pages_per_block;
++	/* Where the OOB area starts on the disk. */
++	loff_t oob_area;
++};
++
++/*
++ * The NANDs attached: the first is the unit's, with its partitions; any others (for tests) are
++ * unpartitioned chips, nac-nand.1 on.
++ */
++static unsigned int nac_nand_count;
++static DEFINE_MUTEX(nac_nand_attach_lock);
++
++enum nac_nand_access { NAND_READ, NAND_PROGRAM, NAND_ERASE };
++
++static struct address_space *nand_mapping(struct nac_nand *nand)
++{
++	return nand->bdev_handle->bdev->bd_inode->i_mapping;
++}
++
++/* Programs flash cells: bits are cleared, never set. Returns whether any changed. */
++static bool nand_program_cells(u8 *cells, const u8 *data, size_t len)
++{
++	bool changed = false;
++	size_t i;
++
++	for (i = 0; i < len; i++) {
++		u8 programmed = cells[i] & data[i];
++
++		if (programmed != cells[i]) {
++			cells[i] = programmed;
++			changed = true;
++		}
++	}
++	return changed;
++}
++
++/*
++ * Reads, programs or erases len bytes of the disk at pos through its page cache. buf is the
++ * destination of a read and the data of a program; an erase takes none.
++ */
++static int nand_access(struct nac_nand *nand, loff_t pos, u8 *buf, size_t len,
++		       enum nac_nand_access access)
++{
++	struct address_space *mapping = nand_mapping(nand);
++
++	while (len) {
++		size_t offset = offset_in_page(pos);
++		size_t chunk = min_t(size_t, len, PAGE_SIZE - offset);
++		struct page *page = read_mapping_page(mapping, pos >> PAGE_SHIFT, NULL);
++		u8 *cells;
++		bool changed = false;
++
++		if (IS_ERR(page))
++			return PTR_ERR(page);
++		cells = page_address(page) + offset;
++		if (access == NAND_READ) {
++			memcpy(buf, cells, chunk);
++		} else {
++			lock_page(page);
++			if (access == NAND_PROGRAM) {
++				changed = nand_program_cells(cells, buf, chunk);
++			} else if (memchr_inv(cells, 0xff, chunk)) {
++				memset(cells, 0xff, chunk);
++				changed = true;
++			}
++			if (changed)
++				set_page_dirty(page);
++			unlock_page(page);
++		}
++		put_page(page);
++		if (changed)
++			balance_dirty_pages_ratelimited(mapping);
++		pos += chunk;
++		len -= chunk;
++		if (buf)
++			buf += chunk;
++	}
++	return 0;
++}
++
++/* Waits until what was programmed or erased in len bytes at pos is on the disk. */
++static int nand_write_through(struct nac_nand *nand, loff_t pos, size_t len)
++{
++	if (!len)
++		return 0;
++	return filemap_write_and_wait_range(nand_mapping(nand), pos, pos + len - 1);
++}
++
++static loff_t nand_data_pos(struct nac_nand *nand, u64 page)
++{
++	return page << nand->mtd.writesize_shift;
++}
++
++static loff_t nand_oob_pos(struct nac_nand *nand, u64 page)
++{
++	return nand->oob_area + page * nand->mtd.oobsize;
++}
++
++static u64 nand_first_page(struct nac_nand *nand, u64 block)
++{
++	return block * nand->pages_per_block;
++}
++
++static int nand_block_is_bad(struct nac_nand *nand, u64 block)
++{
++	u64 page = nand_first_page(nand, block);
++	int i, err;
++
++	for (i = 0; i < BAD_BLOCK_MARKER_PAGES; i++) {
++		u8 marker;
++
++		err = nand_access(nand, nand_oob_pos(nand, page + i), &marker, 1, NAND_READ);
++		if (err)
++			return err;
++		if (marker != 0xff)
++			return 1;
++	}
++	return 0;
++}
++
++static int nand_erase_block(struct nac_nand *nand, u64 block)
++{
++	u64 page = nand_first_page(nand, block);
++	loff_t data = nand_data_pos(nand, page), oob = nand_oob_pos(nand, page);
++	size_t data_len = nand->mtd.erasesize;
++	size_t oob_len = nand->pages_per_block * nand->mtd.oobsize;
++	int err;
++
++	err = nand_access(nand, data, NULL, data_len, NAND_ERASE);
++	if (!err)
++		err = nand_access(nand, oob, NULL, oob_len, NAND_ERASE);
++	if (!err)
++		err = nand_write_through(nand, data, data_len);
++	if (!err)
++		err = nand_write_through(nand, oob, oob_len);
++	return err;
++}
++
++static int nac_nand_erase(struct mtd_info *mtd, struct erase_info *instr)
++{
++	struct nac_nand *nand = mtd->priv;
++	u64 block = instr->addr >> mtd->erasesize_shift;
++	u64 end = (instr->addr + instr->len) >> mtd->erasesize_shift;
++	int err = 0;
++
++	if ((instr->addr | instr->len) & mtd->erasesize_mask)
++		return -EINVAL;
++
++	mutex_lock(&nand->lock);
++	for (; block < end; block++) {
++		err = nand_block_is_bad(nand, block);
++		if (err > 0) {
++			pr_warn("not erasing bad block %llu\n", block);
++			err = -EIO;
++		}
++		if (!err)
++			err = nand_erase_block(nand, block);
++		if (err) {
++			instr->fail_addr = block << mtd->erasesize_shift;
++			break;
++		}
++	}
++	mutex_unlock(&nand->lock);
++	return err;
++}
++
++/*
++ * The OOB bytes the controller transfers in an operation, as a window [start, end) of a page's
++ * OOB: all of it in raw mode; with page data in ECC mode only the metadata byte, as the unit's
++ * controller reads (0xff for the rest) and programs it; and in ECC mode without data the OOB
++ * as it is when reading, the free bytes when programming.
++ */
++struct oob_window {
++	size_t start;
++	size_t end;
++};
++
++static struct oob_window nand_oob_window(struct mtd_info *mtd, struct mtd_oob_ops *ops,
++					 enum nac_nand_access access)
++{
++	if (ops->mode == MTD_OPS_RAW)
++		return (struct oob_window){ 0, mtd->oobsize };
++	if (ops->datbuf)
++		return (struct oob_window){ 0, BCH_METADATA_SIZE };
++	if (access == NAND_PROGRAM)
++		return (struct oob_window){ mtd->oobsize - mtd->oobavail, mtd->oobsize };
++	return (struct oob_window){ 0, mtd->oobsize };
++}
++
++/*
++ * Reads or programs the OOB part of an operation, page by page from page on, within the
++ * controller's window (see nand_oob_window()). In raw and placed mode the buffer is the OOB as
++ * it is; in automatic mode it is the free bytes only. A read gives 0xff for what lies outside
++ * the window.
++ */
++static int nand_oob_access(struct nac_nand *nand, u64 page, struct mtd_oob_ops *ops,
++			   enum nac_nand_access access)
++{
++	struct mtd_info *mtd = &nand->mtd;
++	struct oob_window window = nand_oob_window(mtd, ops, access);
++	bool automatic = ops->mode == MTD_OPS_AUTO_OOB;
++	size_t per_page = automatic ? mtd->oobavail : mtd->oobsize;
++	size_t base = automatic ? mtd->oobsize - mtd->oobavail : 0;
++	size_t offset = ops->ooboffs, done = 0;
++	int err;
++
++	while (done < ops->ooblen) {
++		size_t chunk = min_t(size_t, ops->ooblen - done, per_page - offset);
++		u8 *buf = ops->oobbuf + done;
++		/* The chunk's bytes in the page's OOB, and the part of them in the window. */
++		size_t first = base + offset;
++		size_t start = clamp(first, window.start, window.end);
++		size_t end = clamp(first + chunk, window.start, window.end);
++
++		if (access == NAND_READ)
++			memset(buf, 0xff, chunk);
++		if (start < end) {
++			err = nand_access(nand, nand_oob_pos(nand, page) + start,
++					  buf + (start - first), end - start, access);
++			if (err)
++				return err;
++		}
++		done += chunk;
++		offset = 0;
++		page++;
++	}
++	ops->oobretlen = done;
++	return 0;
++}
++
++/* The OOB bytes of the pages an operation starting at page touches. */
++static size_t nand_oob_span(struct nac_nand *nand, struct mtd_oob_ops *ops)
++{
++	size_t per_page = mtd_oobavail(&nand->mtd, ops);
++	size_t pages = DIV_ROUND_UP(ops->ooboffs + ops->ooblen, per_page);
++
++	return pages * nand->mtd.oobsize;
++}
++
++static int nac_nand_read_oob(struct mtd_info *mtd, loff_t from, struct mtd_oob_ops *ops)
++{
++	struct nac_nand *nand = mtd->priv;
++	int err = 0;
++
++	mutex_lock(&nand->lock);
++	if (ops->datbuf) {
++		err = nand_access(nand, from, ops->datbuf, ops->len, NAND_READ);
++		if (!err)
++			ops->retlen = ops->len;
++	}
++	if (!err && ops->oobbuf)
++		err = nand_oob_access(nand, from >> mtd->writesize_shift, ops, NAND_READ);
++	mutex_unlock(&nand->lock);
++	/* No bit flips: the medium keeps what was written. */
++	return err;
++}
++
++static int nac_nand_write_oob(struct mtd_info *mtd, loff_t to, struct mtd_oob_ops *ops)
++{
++	struct nac_nand *nand = mtd->priv;
++	u64 page = to >> mtd->writesize_shift;
++	int err = 0;
++
++	/* NAND is programmed in whole pages. */
++	if (ops->datbuf && ((to | ops->len) & mtd->writesize_mask))
++		return -EINVAL;
++
++	mutex_lock(&nand->lock);
++	if (ops->datbuf) {
++		err = nand_access(nand, to, ops->datbuf, ops->len, NAND_PROGRAM);
++		if (!err)
++			err = nand_write_through(nand, to, ops->len);
++		if (!err)
++			ops->retlen = ops->len;
++	}
++	if (!err && ops->oobbuf) {
++		err = nand_oob_access(nand, page, ops, NAND_PROGRAM);
++		if (!err)
++			err = nand_write_through(nand, nand_oob_pos(nand, page),
++						 nand_oob_span(nand, ops));
++	}
++	mutex_unlock(&nand->lock);
++	return err;
++}
++
++static int nac_nand_block_isbad(struct mtd_info *mtd, loff_t ofs)
++{
++	struct nac_nand *nand = mtd->priv;
++	int bad;
++
++	mutex_lock(&nand->lock);
++	bad = nand_block_is_bad(nand, ofs >> mtd->erasesize_shift);
++	mutex_unlock(&nand->lock);
++	return bad;
++}
++
++/* Marks a block bad as the NAND core does: erased, then the markers cleared. */
++static int nac_nand_block_markbad(struct mtd_info *mtd, loff_t ofs)
++{
++	struct nac_nand *nand = mtd->priv;
++	u64 block = ofs >> mtd->erasesize_shift;
++	u64 page = nand_first_page(nand, block);
++	u8 marker = 0;
++	int i, err;
++
++	mutex_lock(&nand->lock);
++	err = nand_block_is_bad(nand, block);
++	if (err)
++		goto out;
++	nand_erase_block(nand, block);	/* a block failing to erase is marked all the same */
++	for (i = 0; i < BAD_BLOCK_MARKER_PAGES && !err; i++)
++		err = nand_access(nand, nand_oob_pos(nand, page + i), &marker, 1, NAND_PROGRAM);
++	if (!err)
++		err = nand_write_through(nand, nand_oob_pos(nand, page),
++					 BAD_BLOCK_MARKER_PAGES * mtd->oobsize);
++	if (!err)
++		mtd->ecc_stats.badblocks++;
++out:
++	mutex_unlock(&nand->lock);
++	return err < 0 ? err : 0;
++}
++
++static void nac_nand_sync(struct mtd_info *mtd)
++{
++	struct nac_nand *nand = mtd->priv;
++
++	sync_blockdev(nand->bdev_handle->bdev);
++}
++
++/* The controller's ECC parity in the OOB, and the bytes it leaves free. */
++static int nac_nand_ooblayout_ecc(struct mtd_info *mtd, int section, struct mtd_oob_region *region)
++{
++	if (section)
++		return -ERANGE;
++	region->offset = 0;
++	region->length = mtd->oobsize - mtd->oobavail;
++	return 0;
++}
++
++static int nac_nand_ooblayout_free(struct mtd_info *mtd, int section,
++				   struct mtd_oob_region *region)
++{
++	if (section)
++		return -ERANGE;
++	region->offset = mtd->oobsize - mtd->oobavail;
++	region->length = mtd->oobavail;
++	return 0;
++}
++
++static const struct mtd_ooblayout_ops nac_nand_ooblayout = {
++	.ecc = nac_nand_ooblayout_ecc,
++	.free = nac_nand_ooblayout_free,
++};
++
++/*
++ * The ECC strength the GPMI controller chooses for a page (bits per chunk: the most that fit
++ * in the OOB besides the metadata, an even number), and the OOB bytes it leaves free.
++ */
++static u32 bch_strength(u32 page_size, u32 oob_size)
++{
++	u32 chunks = page_size / BCH_CHUNK_SIZE;
++
++	return round_down((oob_size - BCH_METADATA_SIZE) * 8 / (BCH_GF_BITS * chunks), 2);
++}
++
++static u32 bch_free_oob(u32 page_size, u32 oob_size)
++{
++	u32 chunks = page_size / BCH_CHUNK_SIZE;
++	u32 parity = DIV_ROUND_UP(bch_strength(page_size, oob_size) * BCH_GF_BITS * chunks, 8);
++
++	return oob_size - BCH_METADATA_SIZE - parity;
++}
++
++/* The partitions are the driver's to create (see nand_partitions()), not a parser's. */
++static const char * const no_partition_parsers[] = { NULL };
++
++static int partition_cmp(const void *a, const void *b)
++{
++	const struct mtd_partition *x = a, *y = b;
++
++	return x->offset < y->offset ? -1 : x->offset > y->offset;
++}
++
++/*
++ * The partitions of the device tree node np, in the order of their offsets: the order the
++ * unit's kernel creates them in from its flattened tree. A node added by an overlay lists its
++ * children in reverse, so the kernel's ofpart parser would number them backwards: mtd0 must be
++ * the raw partition.
++ */
++static int nand_partitions(struct device_node *np, struct mtd_partition **parts)
++{
++	struct mtd_partition *found;
++	struct device_node *child;
++	int n = 0;
++
++	found = kcalloc(of_get_child_count(np), sizeof(*found), GFP_KERNEL);
++	if (!found)
++		return -ENOMEM;
++	for_each_child_of_node(np, child) {
++		u32 reg[2];
++
++		if (of_property_read_u32_array(child, "reg", reg, ARRAY_SIZE(reg)) ||
++		    of_property_read_string(child, "label", &found[n].name)) {
++			pr_warn("%pOF: not a partition\n", child);
++			continue;
++		}
++		found[n].offset = reg[0];
++		found[n].size = reg[1];
++		found[n].of_node = child;
++		n++;
++	}
++	sort(found, n, sizeof(*found), partition_cmp, NULL);
++	*parts = found;
++	return n;
++}
++
++/* Counts the chip's bad blocks into its ECC statistics, as the partitions' are counted. */
++static int nand_count_bad_blocks(struct nac_nand *nand, u32 blocks)
++{
++	u32 block;
++	int bad;
++
++	for (block = 0; block < blocks; block++) {
++		bad = nand_block_is_bad(nand, block);
++		if (bad < 0)
++			return bad;
++		nand->mtd.ecc_stats.badblocks += bad;
++	}
++	return 0;
++}
++
++struct nac_nand_geometry {
++	u32 page_size;
++	u32 oob_size;
++	u32 pages_per_block;
++	u32 blocks;
++};
++
++static int nand_check_geometry(const struct nac_nand_geometry *g)
++{
++	if (!is_power_of_2(g->page_size) || g->page_size < BCH_CHUNK_SIZE ||
++	    !is_power_of_2(g->pages_per_block) || !g->blocks) {
++		pr_err("implausible geometry: %u byte pages, %u pages per block, %u blocks\n",
++		       g->page_size, g->pages_per_block, g->blocks);
++		return -EINVAL;
++	}
++	if (g->oob_size <= BCH_METADATA_SIZE || !bch_strength(g->page_size, g->oob_size) ||
++	    !bch_free_oob(g->page_size, g->oob_size)) {
++		pr_err("%u byte OOB leaves no room for ECC and free bytes\n", g->oob_size);
++		return -EINVAL;
++	}
++	return 0;
++}
++
++static int nand_attach(const char *path, const struct nac_nand_geometry *g, unsigned int index)
++{
++	const blk_mode_t mode = BLK_OPEN_READ | BLK_OPEN_WRITE;
++	u64 pages = (u64)g->blocks * g->pages_per_block;
++	struct mtd_partition *parts = NULL;
++	struct device_node *np = NULL;
++	struct nac_nand *nand;
++	int nr_parts = 0;
++	struct mtd_info *mtd;
++	int err;
++
++	err = nand_check_geometry(g);
++	if (err)
++		return err;
++	nand = kzalloc(sizeof(*nand), GFP_KERNEL);
++	if (!nand)
++		return -ENOMEM;
++	nand->bdev_handle = bdev_open_by_path(path, mode, nand, NULL);
++	if (IS_ERR(nand->bdev_handle)) {
++		err = PTR_ERR(nand->bdev_handle);
++		pr_err("cannot open %s: %d\n", path, err);
++		goto err_free;
++	}
++	if (bdev_nr_bytes(nand->bdev_handle->bdev) < pages * (g->page_size + g->oob_size)) {
++		pr_err("%s is too small for %llu pages of %u+%u bytes\n", path, pages,
++		       g->page_size, g->oob_size);
++		err = -ENOSPC;
++		goto err_release;
++	}
++	mutex_init(&nand->lock);
++	nand->pages_per_block = g->pages_per_block;
++	nand->oob_area = pages * g->page_size;
++
++	mtd = &nand->mtd;
++	mtd->name = index ? kasprintf(GFP_KERNEL, "nac-nand.%u", index) :
++			    kstrdup("nac-nand", GFP_KERNEL);
++	if (!mtd->name) {
++		err = -ENOMEM;
++		goto err_destroy;
++	}
++	mtd->type = MTD_NANDFLASH;
++	mtd->flags = MTD_CAP_NANDFLASH;
++	mtd->size = pages * g->page_size;
++	mtd->erasesize = g->page_size * g->pages_per_block;
++	mtd->writesize = g->page_size;
++	mtd->writebufsize = g->page_size;
++	/* The MTD core computes these only for devices it registers, not for a partitioned master. */
++	mtd->erasesize_shift = ilog2(mtd->erasesize);
++	mtd->erasesize_mask = mtd->erasesize - 1;
++	mtd->writesize_shift = ilog2(mtd->writesize);
++	mtd->writesize_mask = mtd->writesize - 1;
++	mtd->oobsize = g->oob_size;
++	mtd->oobavail = bch_free_oob(g->page_size, g->oob_size);
++	mtd->ecc_strength = bch_strength(g->page_size, g->oob_size);
++	mtd->ecc_step_size = BCH_CHUNK_SIZE;
++	mtd_set_ooblayout(mtd, &nac_nand_ooblayout);
++	mtd->_erase = nac_nand_erase;
++	mtd->_read_oob = nac_nand_read_oob;
++	mtd->_write_oob = nac_nand_write_oob;
++	mtd->_block_isbad = nac_nand_block_isbad;
++	mtd->_block_markbad = nac_nand_block_markbad;
++	mtd->_sync = nac_nand_sync;
++	mtd->owner = THIS_MODULE;
++	mtd->priv = nand;
++
++	/* The unit's NAND has the device tree node's partitions, as on the unit. */
++	if (!index) {
++		np = of_find_compatible_node(NULL, NULL, NAC_NAND_COMPATIBLE);
++		if (np) {
++			mtd_set_of_node(mtd, np);
++			nr_parts = nand_partitions(np, &parts);
++		} else {
++			pr_warn("no device tree node: the NAND has no partitions\n");
++		}
++	}
++	if (nr_parts < 0)
++		err = nr_parts;
++	else if (!nr_parts)	/* a chip without partitions is an MTD device itself */
++		err = nand_count_bad_blocks(nand, g->blocks);
++	if (!err)
++		err = mtd_device_parse_register(mtd, no_partition_parsers, NULL, parts, nr_parts);
++	kfree(parts);
++	if (err) {
++		pr_err("cannot register the NAND: %d\n", err);
++		goto err_put_node;
++	}
++	pr_info("%s: %s, %llu MiB, %u+%u byte pages, %u KiB eraseblocks, %u free OOB bytes\n",
++		mtd->name, path, mtd->size >> 20, mtd->writesize, mtd->oobsize, mtd->erasesize >> 10,
++		mtd->oobavail);
++	return 0;
++
++err_put_node:
++	of_node_put(np);
++	kfree(mtd->name);
++err_destroy:
++	mutex_destroy(&nand->lock);
++err_release:
++	bdev_release(nand->bdev_handle);
++err_free:
++	kfree(nand);
++	return err;
++}
++
++/* "<device>,<page size>,<OOB size>,<pages per eraseblock>,<eraseblocks>" */
++static int nac_nand_set_medium(const char *val, const struct kernel_param *kp)
++{
++	struct nac_nand_geometry g;
++	char *buf, *str, *path;
++	u32 *fields[] = { &g.page_size, &g.oob_size, &g.pages_per_block, &g.blocks };
++	int i, err = 0;
++
++	buf = kstrdup(val, GFP_KERNEL);
++	if (!buf)
++		return -ENOMEM;
++	str = strim(buf);
++	path = strsep(&str, ",");
++	for (i = 0; i < ARRAY_SIZE(fields) && !err; i++) {
++		char *field = strsep(&str, ",");
++
++		err = field ? kstrtou32(field, 0, fields[i]) : -EINVAL;
++	}
++	if (!err && (str || !*path))
++		err = -EINVAL;
++	if (err) {
++		pr_err("expected <device>,<page size>,<OOB size>,<pages per eraseblock>,<eraseblocks>\n");
++		goto out;
++	}
++
++	mutex_lock(&nac_nand_attach_lock);
++	err = nand_attach(path, &g, nac_nand_count);
++	if (!err)
++		nac_nand_count++;
++	mutex_unlock(&nac_nand_attach_lock);
++out:
++	kfree(buf);
++	return err;
++}
++
++static const struct kernel_param_ops nac_nand_medium_ops = {
++	.set = nac_nand_set_medium,
++};
++module_param_cb(medium, &nac_nand_medium_ops, NULL, 0200);
++MODULE_PARM_DESC(medium,
++		 "the disk and its geometry: <device>,<page size>,<OOB size>,<pages per eraseblock>,<eraseblocks>");
++
++/*
++ * The unit's bootloader hands its kernel a device tree describing the NAND; this one comes
++ * from the overlay, added at boot, before user space reads /proc/device-tree.
++ */
++static int __init nac_nand_init(void)
++{
++	int ovcs_id = 0;
++	int err;
++
++	err = of_overlay_fdt_apply(__dtbo_nac_nand_begin,
++				   __dtbo_nac_nand_end - __dtbo_nac_nand_begin, &ovcs_id, NULL);
++	if (err)
++		pr_err("cannot add the NAND's device tree node: %d\n", err);
++	return 0;
++}
++module_init(nac_nand_init);
++
++MODULE_LICENSE("GPL");
++MODULE_DESCRIPTION("NAND of the emulated NAC head unit");
+--- /dev/null
++++ b/drivers/mtd/devices/nac-nand.dtso
+@@ -0,0 +1,46 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * The NAND of the emulated NAC head unit, as the unit's device tree describes it: the node's
++ * path, its partitions in order and their names, and the volume of the raw partition the
++ * firmware's block manager (NBA) reads from /proc/device-tree. Only the compatible string is
++ * the emulator's own: the unit's node is for its GPMI controller.
++ */
++
++/dts-v1/;
++/plugin/;
++
++&{/} {
++	soc {
++		#address-cells = <1>;
++		#size-cells = <1>;
++
++		gpmi-nand@00112000 {
++			compatible = "nactwin,nand";
++			#address-cells = <1>;
++			#size-cells = <1>;
++
++			/* 96 eraseblocks: the boot ROM's structures and bootloaders, then NBA's volume */
++			partition@0 {
++				label = "nba";
++				reg = <0x0 0x1800000>;
++				/*
++				 * Read by NBA as words in the CPU's (little-endian) order: the version
++				 * 0x01000000, one volume: eraseblocks 8 to 95 (88), 60 logical ones.
++				 */
++				volume = <0x01 0x01000000 0x08000000 0x58000000 0x00 0x3c000000
++					  0x00 0x00 0x00 0x00>;
++			};
++
++			/* the kernel's oops records (mtdoops) */
++			partition@1 {
++				label = "oops";
++				reg = <0x1800000 0x800000>;
++			};
++
++			partition@2 {
++				label = "ubi";
++				reg = <0x2000000 0x3e000000>;
++			};
++		};
++	};
++};

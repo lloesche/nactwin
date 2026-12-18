@@ -24,6 +24,8 @@
 //! - [`Emmc`]: the emulated eMMC and the datastore seed it is filled from;
 //! - the USB host controller, and the telematics box on it ([`nac_atb`]), run by the machine
 //!   where the car has one ([`MachineConfig::atb`], [`Machine::atb`]);
+//! - [`nand`]: the emulated NAND's image (created when missing; [`nand::unusable`] tells why
+//!   an existing one can't be used);
 //! - [`QemuBackend`]: QEMU on this host or in WSL;
 //! - [`qmp::Qmp`]: QEMU's control protocol (screenshots, resuming, shutdown);
 //! - [`initramfs`], [`cpio`]: the boot image, including the payload of guest files.
@@ -35,7 +37,7 @@ mod emmc;
 mod image;
 pub mod initramfs;
 pub mod machine;
-mod nand;
+pub mod nand;
 mod os;
 pub mod qmp;
 mod shell;
@@ -118,7 +120,8 @@ pub struct Machine {
 }
 
 impl Machine {
-    /// Prepares the run directory (initramfs, NAND image if missing) and starts QEMU.
+    /// Prepares the run directory (initramfs, NAND image if missing, checked otherwise) and starts
+    /// QEMU.
     ///
     /// Fails with [`Error::MachineInUse`] while another program runs a machine in the same run
     /// directory. Otherwise a QEMU still running from an earlier start (its host program having
@@ -152,8 +155,8 @@ impl Machine {
         fs::write(&initramfs_path, initramfs)
             .context(|| format!("writing {}", initramfs_path.display()))?;
 
-        nand::create(&config.nand, config.nand_size)
-            .context(|| format!("creating the NAND image {}", config.nand.display()))?;
+        nand::prepare(&config.nand)
+            .context(|| format!("preparing the NAND image {}", config.nand.display()))?;
         if let Some(emmc) = &config.emmc {
             emmc::create_image(&emmc.image, emmc.size)
                 .context(|| format!("creating the eMMC image {}", emmc.image.display()))?;

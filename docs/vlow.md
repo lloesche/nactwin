@@ -78,7 +78,7 @@ command line must set it.
 |---|---|---|
 | device | the guest kernel's `nac-vlow` driver ([`emu/kernel/nac-vlow.patch`](../emu/kernel/nac-vlow.patch), `CONFIG_MTD_NAC_VLOW`) | `/dev/vlow` as above: the same minor, requests, structures, mapping, events and flash layout, on any MTD device. Its supply line is the device's attribute `supply` (`/sys/class/misc/vlow/supply`: `normal` or `low`); a change wakes the readers once the device is set up, as the unit's interrupt does, committing the page first at undervoltage: its `vlowcommit` parameter (`nac_vlow.vlowcommit`) is on by default, as the units run it |
 | line | `nac-vucd` ([`vlow`](../guest/crates/nac-vucd/src/vlow.rs)) | sets the line from the vehicle's supply, which the host reports over the VUC link: `supply low`, `supply normal` ([vuc.md](vuc.md)). The detector is no part of the VUC: the link carries the vehicle's state, and the supply is part of it |
-| supply | the host | any client of the VUC link, e.g. `supply low` typed into `nac-boot`'s VUC port; the `nactwin` app doesn't send it yet (see below) |
+| supply | the host | the `nactwin` app when the power goes without a shutdown (see below); any client of the VUC link, e.g. `supply low` typed into `nac-boot`'s VUC port |
 
 The device is a kernel driver, not a CUSE device like the VUC's: CUSE has no `mmap`, which the
 library needs. Unlike the unit's driver it checks what user space passes, failing with `EINVAL`:
@@ -87,31 +87,24 @@ use, the reserved pages fewer than an eraseblock's, the mapping shared. It copie
 rather than reading user memory directly, delivers each event to one read, and an unknown
 request fails with `ENOTTY` instead of succeeding.
 
-What the device can't do yet is serve the firmware: the library needs NBA, and NBA needs the
-NAND's raw partition, which the emulator doesn't have (see
-[Absent hardware](emulator.md#absent-hardware)). NBA reads the partition's volumes from the
-device tree (`/proc/device-tree/soc/gpmi-nand@00112000/partition@0/volume`) and keeps its blocks'
-states in out-of-band data, and the emulated NAND (`block2mtd`) has neither; NBA's service
-fails at once. Without NBA the VLow container fails its start, and its recovery restarts it for
-good: the container and the flush check stay masked, with NBA, until an emulated raw partition
-provides it. With it, nothing changes on this side: the library sends `INIT` for MTD device 0,
-which would then be the raw partition (today it is QEMU's flash, which the driver refuses: its
-pages are single bytes).
+The firmware's library finds what it needs: NBA runs on the emulated NAND's raw partition,
+`/dev/mtd0` ([nand.md](nand.md)), so the VLow container creates its images (`0x061b`, `0x061c`)
+there at its first start, and the library sends `INIT` for MTD device 0 with their eraseblocks.
 
 ### When the power goes
 
 In the car, a shutdown (the ignition off) ends with the VUC switching the unit off: the supply
 input stays, and the detector reports nothing. A power loss without one (the battery
 disconnected, a collapsing supply) is undervoltage first, the power gone milliseconds later.
-The `nactwin` app will report it once the container runs: today nothing in the guest listens,
-and the hold-up would only delay every stop. Then, in `nac_vuc::host` and the app's machine:
+The `nactwin` app reports it ([`nac_vuc::host::supply_fails`](../crates/nac-vuc/src/host.rs),
+the app's [machine](../crates/nactwin/src/machine/qemu.rs)):
 
 - a STOP whose shutdown doesn't end in the VUC's `power off`, or a stop at once, sends
-  `supply low` and waits a hold-up (about 2 s, for the emulated firmware to tell its lifecycle
+  `supply low` and waits a hold-up (2 s, for the emulated firmware to tell its lifecycle
   manager) before the power is cut;
 - only on a link the VUC has greeted: one that doesn't answer gets no hold-up either;
-- the wait is cut short like a switch-off, through `Abort::watch` instead of a plain sleep, and
-  an app that closes (`Drop`) doesn't wait at all.
+- the wait is cut short like a switch-off, through `Abort` (it closes the link) instead of a
+  plain sleep, and an app that closes (`Drop`) doesn't wait at all.
 
 ### Testing the device
 
@@ -124,8 +117,8 @@ built with the guest code (`make guest`); give it to a machine with
 and in the guest:
 
 ```sh
-tr '\000' '\377' < /dev/zero | dd of=/tmp/vlow.img bs=4096 count=1024   # 4 MiB of erased flash
+tr '\000' '\377' < /dev/zero | head -c 4423680 > /tmp/vlow.img   # 16 erased eraseblocks, with OOB
 losetup /dev/loop0 /tmp/vlow.img
-echo /dev/loop0,262144,vlow-test,4096 > /sys/module/block2mtd/parameters/block2mtd
-nac-vlow-test $(sed -n 's/^mtd\([0-9]*\):.*"vlow-test"/\1/p' /proc/mtd)
+echo /dev/loop0,4096,224,64,16 > /sys/module/nac_nand/parameters/medium   # a second NAND chip
+nac-vlow-test $(sed -n 's/^mtd\([0-9]*\):.*"nac-nand.1"/\1/p' /proc/mtd)
 ```

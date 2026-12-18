@@ -29,8 +29,9 @@ pub enum SwitchOff {
     Closed,
 }
 
-/// Cuts a [`switch_off`] short from another thread, e.g. when the machine is to stop at once:
-/// the link is closed, and the switch-off ends as [`SwitchOff::Closed`].
+/// Cuts a [`switch_off`] or the hold-up of a failing supply ([`supply_fails`]) short from another
+/// thread, e.g. when the machine is to stop at once: the link is closed, and the switch-off ends as
+/// [`SwitchOff::Closed`].
 #[derive(Clone, Debug, Default)]
 pub struct Abort(Arc<Mutex<AbortState>>);
 
@@ -141,33 +142,62 @@ impl VucLink {
         }
     }
 
-    /// Switches the ignition off and waits, until `deadline`, for the head unit to shut down
-    /// and the VUC to cut its power, unless `abort` cuts it short.
-    fn switch_off(&mut self, deadline: Instant, abort: &Abort) -> io::Result<SwitchOff> {
-        self.send(&HostMessage::Ignition { on: false })?;
+    /// Waits until `deadline` for a message `until` accepts, unless the VUC closes the link
+    /// or `abort` cuts the wait short.
+    fn wait(
+        &mut self,
+        deadline: Instant,
+        abort: &Abort,
+        mut until: impl FnMut(&GuestMessage) -> bool,
+    ) -> io::Result<Waited> {
         loop {
             // The abort also closes the link, but a read already waiting isn't woken by that on
             // every platform (Windows): the wait goes in slices, looking at the abort between.
             if abort.is_aborted() {
-                return Ok(SwitchOff::Closed);
+                return Ok(Waited::Aborted);
             }
             let now = Instant::now();
             if now >= deadline {
-                return Ok(SwitchOff::TimedOut);
+                return Ok(Waited::Deadline);
             }
             match self.receive_until(deadline.min(now + ABORT_SLICE)) {
-                Ok(Some(GuestMessage::PowerOff)) => return Ok(SwitchOff::PoweredOff),
-                Ok(Some(_) | None) => {}
+                Ok(Some(message)) if until(&message) => return Ok(Waited::Matched),
+                Ok(_) => {}
                 Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => {
-                    return Ok(SwitchOff::Closed);
+                    return Ok(Waited::Closed);
                 }
                 Err(err) => return Err(err),
             }
         }
     }
+
+    /// Switches the ignition off and waits, until `deadline`, for the head unit to shut down
+    /// and the VUC to cut its power, unless `abort` cuts it short.
+    fn switch_off(&mut self, deadline: Instant, abort: &Abort) -> io::Result<SwitchOff> {
+        self.send(&HostMessage::Ignition { on: false })?;
+        let powered_off = |message: &GuestMessage| matches!(message, GuestMessage::PowerOff);
+        Ok(match self.wait(deadline, abort, powered_off)? {
+            Waited::Matched => SwitchOff::PoweredOff,
+            Waited::Deadline => SwitchOff::TimedOut,
+            Waited::Aborted | Waited::Closed => SwitchOff::Closed,
+        })
+    }
 }
 
-/// How often a switch-off in progress looks whether it has been [aborted](Abort).
+/// How [`VucLink::wait`] ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Waited {
+    /// The message waited for came.
+    Matched,
+    Deadline,
+    /// [`Abort::abort`] was called.
+    Aborted,
+    /// The VUC closed the link.
+    Closed,
+}
+
+/// How often a wait on the link (a switch-off, a hold-up) looks whether it has been
+/// [aborted](Abort).
 const ABORT_SLICE: Duration = Duration::from_millis(200);
 
 /// How long a running VUC takes at most to answer a greeting; one that doesn't isn't running
@@ -180,15 +210,42 @@ pub const GREETING_TIMEOUT: Duration = Duration::from_secs(5);
 pub fn switch_off(addr: SocketAddr, timeout: Duration, abort: &Abort) -> io::Result<SwitchOff> {
     let deadline = Instant::now() + timeout;
     let greeting = timeout.min(GREETING_TIMEOUT);
+    greeted(addr, greeting, abort, SwitchOff::Closed, |link| link.switch_off(deadline, abort))
+}
+
+/// How long a VUC told of a failing supply has to answer the greeting. A machine whose VUC
+/// daemon isn't up yet still accepts the link (QEMU's port is there), but nobody answers: then
+/// there is no firmware to warn, and the power goes without a hold-up after this short wait.
+pub const SUPPLY_GREETING_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Lets the supply of the machine whose VUC is at `addr` fail without a shutdown, as when the
+/// battery is disconnected: tells the VUC that the supply is low, then holds the power up for
+/// `holdup`, the time the head unit has before it is gone, unless `abort` cuts it short or the
+/// link closes. Returns once the power may be cut. Fails, without sending anything, if the VUC
+/// doesn't answer within [`SUPPLY_GREETING_TIMEOUT`].
+pub fn supply_fails(addr: SocketAddr, holdup: Duration, abort: &Abort) -> io::Result<()> {
+    greeted(addr, SUPPLY_GREETING_TIMEOUT, abort, (), |link| {
+        link.send(&HostMessage::Supply { low: true })?;
+        link.wait(Instant::now() + holdup, abort, |_| false).map(drop)
+    })
+}
+
+/// Connects to the VUC at `addr` on a link `abort` can close, greets it within `greeting` and
+/// runs `talk` on the link. A link closed by `abort`, before or during it, ends as `aborted`.
+fn greeted<T>(
+    addr: SocketAddr,
+    greeting: Duration,
+    abort: &Abort,
+    aborted: T,
+    talk: impl FnOnce(&mut VucLink) -> io::Result<T>,
+) -> io::Result<T> {
     let mut link = VucLink::open(addr, greeting)?;
     if !abort.watch(&link.stream)? {
-        return Ok(SwitchOff::Closed);
+        return Ok(aborted);
     }
-    let outcome =
-        link.greet(Instant::now() + greeting).and_then(|()| link.switch_off(deadline, abort));
-    match outcome {
+    match link.greet(Instant::now() + greeting).and_then(|()| talk(&mut link)) {
         // However the closed link showed (an error, an end of stream), it was the abort.
-        Err(_) if abort.is_aborted() => Ok(SwitchOff::Closed),
+        Err(_) if abort.is_aborted() => Ok(aborted),
         outcome => outcome,
     }
 }
@@ -273,6 +330,62 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let outcome = switch_off(listener.local_addr().unwrap(), Duration::from_secs(30), &aborter);
         assert_eq!(outcome.unwrap(), SwitchOff::Closed);
+    }
+
+    /// A fake VUC that greets, then records what it receives until the link closes.
+    fn listening_vuc() -> (SocketAddr, thread::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let guest = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut hello = [0; 8];
+            stream.read_exact(&mut hello).unwrap();
+            stream.write_all(b"hello 1\nmode user-on\n").unwrap();
+            let mut rest = Vec::new();
+            let _ = stream.read_to_end(&mut rest);
+            String::from_utf8(rest).unwrap()
+        });
+        (addr, guest)
+    }
+
+    #[test]
+    fn a_failing_supply_is_announced_and_held_up() {
+        let (addr, guest) = listening_vuc();
+        let start = Instant::now();
+        supply_fails(addr, Duration::from_millis(300), &Abort::default()).unwrap();
+        assert!(start.elapsed() >= Duration::from_millis(300));
+        assert_eq!(guest.join().unwrap(), "supply low\n");
+    }
+
+    #[test]
+    fn a_hold_up_can_be_cut_short() {
+        let (addr, guest) = listening_vuc();
+        let abort = Abort::default();
+        let aborter = abort.clone();
+        let start = Instant::now();
+        let failing = thread::spawn(move || supply_fails(addr, Duration::from_secs(30), &abort));
+        thread::sleep(Duration::from_millis(300));
+        aborter.abort();
+        failing.join().unwrap().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+        assert_eq!(guest.join().unwrap(), "supply low\n");
+
+        // Aborted before it began: nothing is sent, nothing waits.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        supply_fails(listener.local_addr().unwrap(), Duration::from_secs(30), &aborter).unwrap();
+    }
+
+    #[test]
+    fn a_silent_vuc_gets_no_hold_up() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let start = Instant::now();
+        let err = supply_fails(
+            listener.local_addr().unwrap(),
+            Duration::from_secs(30),
+            &Abort::default(),
+        );
+        assert_eq!(err.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
     }
 
     #[test]
