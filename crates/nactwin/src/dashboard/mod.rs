@@ -17,6 +17,8 @@ mod controls;
 mod fit;
 mod raster;
 
+use std::time::{Duration, Instant};
+
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Event, MouseWheelUnit, PointerButton, Pos2, Rect,
     TextureId, Ui, Vec2, pos2,
@@ -75,23 +77,50 @@ pub struct Displays {
     pub cluster_map: Option<Video>,
 }
 
+/// How long START/STOP is held, once its press has switched the ignition off, before the
+/// power is cut as if the battery were disconnected.
+pub const POWER_CUT_HOLD: Duration = Duration::from_secs(3);
+
 /// The vehicle as far as the dashboard simulates it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Vehicle {
     pub ignition: bool,
     pub hazard: bool,
+    /// When the power is to be cut: START/STOP is held since its press switched the ignition
+    /// off.
+    power_cut_at: Option<Instant>,
 }
 
 impl Vehicle {
-    /// Reacts to the controls the vehicle owns.
-    pub fn apply(&mut self, event: &InputEvent) {
-        if let InputEvent::Key { key: Key::Panel(key), action: KeyAction::Press } = event {
-            match key {
-                PanelKey::StartStop => self.ignition = !self.ignition,
-                PanelKey::Hazard => self.hazard = !self.hazard,
-                _ => {}
+    /// Reacts to the controls the vehicle owns, at `now`.
+    pub fn apply(&mut self, event: &InputEvent, now: Instant) {
+        let InputEvent::Key { key: Key::Panel(key), action } = event else {
+            return;
+        };
+        match (key, action) {
+            (PanelKey::StartStop, KeyAction::Press) => {
+                self.ignition = !self.ignition;
+                self.power_cut_at = (!self.ignition).then(|| now + POWER_CUT_HOLD);
             }
+            (PanelKey::StartStop, KeyAction::Release) => self.power_cut_at = None,
+            (PanelKey::Hazard, KeyAction::Press) => self.hazard = !self.hazard,
+            _ => {}
         }
+    }
+
+    /// Whether the power is to be cut at `now`: START/STOP has been held for [`POWER_CUT_HOLD`]
+    /// since it switched the ignition off. True once per such hold.
+    pub fn take_power_cut(&mut self, now: Instant) -> bool {
+        let due = self.power_cut_at.is_some_and(|at| now >= at);
+        if due {
+            self.power_cut_at = None;
+        }
+        due
+    }
+
+    /// When [`take_power_cut`](Self::take_power_cut) is next due, while START/STOP is held.
+    pub fn power_cut_at(&self) -> Option<Instant> {
+        self.power_cut_at
     }
 }
 
@@ -429,20 +458,48 @@ mod tests {
         assert!(!ids(&without).iter().any(|id| id.starts_with("oh-")));
     }
 
+    fn panel(key: PanelKey, action: KeyAction) -> InputEvent {
+        InputEvent::Key { key: Key::Panel(key), action }
+    }
+
     #[test]
     fn vehicle_keys() {
-        let mut vehicle = Vehicle::default();
-        let press = |key| InputEvent::Key { key: Key::Panel(key), action: KeyAction::Press };
+        let (mut vehicle, now) = (Vehicle::default(), Instant::now());
         assert!(!vehicle.ignition, "the car starts switched off");
-        vehicle.apply(&press(PanelKey::StartStop));
+        vehicle.apply(&panel(PanelKey::StartStop, KeyAction::Press), now);
         assert!(vehicle.ignition);
-        vehicle.apply(&press(PanelKey::Hazard));
+        vehicle.apply(&panel(PanelKey::Hazard, KeyAction::Press), now);
         assert!(vehicle.hazard);
-        vehicle.apply(&press(PanelKey::Media));
-        vehicle.apply(&InputEvent::Key {
-            key: Key::Panel(PanelKey::Hazard),
-            action: KeyAction::Release,
-        });
+        vehicle.apply(&panel(PanelKey::Media, KeyAction::Press), now);
+        vehicle.apply(&panel(PanelKey::Hazard, KeyAction::Release), now);
         assert!(vehicle.hazard);
+    }
+
+    #[test]
+    fn holding_start_stop_after_switching_off_cuts_the_power_once() {
+        let (mut vehicle, now) = (Vehicle::default(), Instant::now());
+        let later = |secs| now + Duration::from_secs(secs);
+        let start_stop = |action| panel(PanelKey::StartStop, action);
+
+        // Switching on, however long the press, cuts nothing.
+        vehicle.apply(&start_stop(KeyAction::Press), now);
+        assert!(!vehicle.take_power_cut(later(10)));
+        vehicle.apply(&start_stop(KeyAction::Release), later(10));
+
+        // A short press switches off.
+        vehicle.apply(&start_stop(KeyAction::Press), later(20));
+        assert!(!vehicle.ignition);
+        vehicle.apply(&start_stop(KeyAction::Release), later(21));
+        assert!(!vehicle.take_power_cut(later(30)));
+
+        // A held one cuts the power once the hold is long enough, and only once.
+        vehicle.apply(&start_stop(KeyAction::Press), later(40));
+        vehicle.apply(&start_stop(KeyAction::Release), later(41));
+        assert!(vehicle.ignition, "switched on again");
+        vehicle.apply(&start_stop(KeyAction::Press), later(50));
+        assert!(!vehicle.take_power_cut(later(52)));
+        assert_eq!(vehicle.power_cut_at(), Some(later(50) + POWER_CUT_HOLD));
+        assert!(vehicle.take_power_cut(later(53)));
+        assert!(!vehicle.take_power_cut(later(54)));
     }
 }

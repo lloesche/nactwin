@@ -238,8 +238,9 @@ signals (speed, reverse gear, lights) will be further messages for the CAN chann
 
 The dashboard's START/STOP is the ignition: STOP switches it off over the link and waits for the
 `power off` (at most 35 s) before it stops the machine; a machine without a running VUC is
-stopped at once. Without that shutdown the power just goes; the undervoltage a car's failing
-supply would report first is to come ([vlow.md](vlow.md#when-the-power-goes)).
+stopped at once. Without that shutdown (it timed out, or START/STOP was held to cut the power:
+[dashboard.md](dashboard.md)) the supply fails: the firmware sees the undervoltage first
+([vlow.md](vlow.md#when-the-power-goes)), then the power goes.
 
 The firmware's node health monitor would restart the whole unit when a service fails for good,
 which happens in the emulator for every piece of missing hardware (Bluetooth, Wi-Fi, …): the

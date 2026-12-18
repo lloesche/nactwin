@@ -220,6 +220,15 @@ impl Session {
         }
     }
 
+    /// Cuts the power as a disconnected battery does: a switch-off in progress is cut short,
+    /// and a running firmware gets only the supply's hold-up (it sees the voltage drop) before
+    /// the machine stops.
+    pub fn cut_power(&mut self) {
+        self.powered = false;
+        self.boot_due = false;
+        self.stop("the power was cut");
+    }
+
     pub fn is_powered(&self) -> bool {
         self.powered
     }

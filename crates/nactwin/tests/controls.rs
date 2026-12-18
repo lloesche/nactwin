@@ -91,7 +91,7 @@ fn start_stop_toggles_the_ignition() {
     let got = h.click(at(START.0, START.1));
     assert_eq!(got, press_release(Key::Panel(PanelKey::StartStop)));
     for event in &got {
-        h.dashboard.vehicle.apply(event);
+        h.dashboard.vehicle.apply(event, std::time::Instant::now());
     }
     assert!(h.dashboard.vehicle.ignition);
 }

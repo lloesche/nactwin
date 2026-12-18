@@ -80,6 +80,12 @@ limit ([vuc.md](vuc.md)); the app flushes the guest's filesystems before it stop
 The cockpit shows the unit's screens until the power is cut. While the unit is off or hasn't
 switched its outputs on, its screens are dark; the app's own messages are in its sidebar.
 
+Holding START/STOP for three seconds after its press has switched the ignition off cuts the
+power, as disconnecting the battery would: a switch-off in progress ends there, and the firmware
+only sees its supply's voltage drop ([vlow.md](vlow.md#when-the-power-goes)) before the emulator
+stops. This is the emulator's way out of a unit that doesn't shut down; the car's button does
+nothing like it.
+
 Panel keys and the knob reach the NAC through the VUC's key channel, `/dev/vuc_key` (the HMI)
 and `/dev/vuc_key2` (the audio system adapter: volume, mute, standby): key events with the key's
 HNet code and the kind of press, and rotary steps. The app sends its head-unit controls to the

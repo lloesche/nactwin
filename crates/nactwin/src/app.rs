@@ -213,12 +213,28 @@ impl NactwinApp {
         }
     }
 
+    /// Cuts the power once START/STOP has been held long enough after switching the ignition
+    /// off (a unit attached to runs elsewhere and keeps its power), and wakes the frame loop
+    /// when that is due.
+    fn watch_power_cut(&mut self, ctx: &Context) {
+        let vehicle = &mut self.dashboard.vehicle;
+        let now = Instant::now();
+        if vehicle.take_power_cut(now) {
+            if self.attach.is_none() {
+                self.session.cut_power();
+            }
+        } else if let Some(at) = vehicle.power_cut_at() {
+            ctx.request_repaint_after(at.saturating_duration_since(now));
+        }
+    }
+
     fn handle_input(&mut self) {
+        let now = Instant::now();
         let events: Vec<_> = self.input_rx.drain().collect();
         for event in events {
             self.log.push(event);
             if event.owner() == Unit::Vehicle {
-                self.dashboard.vehicle.apply(&event);
+                self.dashboard.vehicle.apply(&event, now);
                 // The ignition switched off frees the VUC link before the switch-off needs it.
                 self.update_controls();
                 // The ignition powers the head unit, unless it runs elsewhere (attached to).
@@ -591,6 +607,7 @@ impl eframe::App for NactwinApp {
             drop_overlay(ui);
         });
         self.handle_input();
+        self.watch_power_cut(&ctx);
 
         if let Some(screenshot) = &mut self.screenshot {
             screenshot.update(&ctx);
