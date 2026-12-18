@@ -14,7 +14,8 @@
 //!   blitter (§2.3), selected by [`Op`];
 //! * [`Image::load`] and [`Image::store`]: transfers from and to foreign memory (client buffers,
 //!   the framebuffer), which may be unaligned;
-//! * [`gl_rgba_to_argb`]: OpenGL's read-back layout turned into `wl_shm`'s.
+//! * [`gl_rgba_to_argb`]: OpenGL's read-back layout turned into `wl_shm`'s;
+//! * [`uyvy_to_rgba`]: video frames (packed 4:2:2 YUV) turned into texture pixels.
 
 #![no_std]
 
@@ -28,9 +29,11 @@ mod image;
 mod readback;
 mod rect;
 mod region;
+mod yuv;
 
 pub use compose::{Op, blit, stretch_blit, tile};
 pub use image::{Image, PixelFormat, Pixels, PixelsMut, span};
 pub use readback::gl_rgba_to_argb;
 pub use rect::Rect;
 pub use region::Region;
+pub use yuv::{uyvy_len, uyvy_to_rgba};

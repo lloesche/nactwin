@@ -1,6 +1,6 @@
 //! Mesa, the renderer: its EGL, whose entry points (the same names as this library's) are
 //! looked up in it by handle, and the few GL calls this library makes itself to read frames
-//! back.
+//! back and fill direct textures.
 //!
 //! Mesa's EGL is a dependency of this library (see build.rs), so it is loaded with the process;
 //! looking it up here only takes its handle. It binds its own references to itself
@@ -15,8 +15,8 @@ use crate::sync::Once;
 
 /// Where Mesa is installed in the guest: its EGL library, its gallium driver and its GL
 /// dispatch library (set by build.rs, which also makes it this library's run path). Mesa's
-/// `libGLESv2.so.2` is installed in `/usr/lib`, in place of Vivante's, and finds the dispatch
-/// library here.
+/// `libGLESv2.so.2` and `libGLESv1_CM.so.1` are installed in `/usr/lib`, in place of Vivante's,
+/// and find the dispatch library here.
 pub const DIR: &str = env!("SOFT_GPU_DIR");
 
 /// Mesa's EGL library, installed under its own name so it can't be mistaken for this one.
@@ -67,7 +67,7 @@ pub struct Mesa {
     pub gl: Gl,
 }
 
-/// The GL calls used to read a frame back.
+/// The GL calls this library makes itself: to read frames back and to fill direct textures.
 pub struct Gl {
     pub get_string: unsafe extern "C" fn(GLenum) -> *const u8,
     pub get_integerv: unsafe extern "C" fn(GLenum, *mut GLint),
@@ -76,6 +76,28 @@ pub struct Gl {
     pub pixel_storei: unsafe extern "C" fn(GLenum, GLint),
     pub read_pixels:
         unsafe extern "C" fn(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, *mut c_void),
+    pub tex_image_2d: unsafe extern "C" fn(
+        GLenum,
+        GLint,
+        GLint,
+        GLsizei,
+        GLsizei,
+        GLint,
+        GLenum,
+        GLenum,
+        *const c_void,
+    ),
+    pub tex_sub_image_2d: unsafe extern "C" fn(
+        GLenum,
+        GLint,
+        GLint,
+        GLint,
+        GLsizei,
+        GLsizei,
+        GLenum,
+        GLenum,
+        *const c_void,
+    ),
 }
 
 static MESA: Once<Mesa> = Once::new();
@@ -158,6 +180,8 @@ fn load() -> Result<Mesa, alloc::string::String> {
             bind_buffer: gl!(c"glBindBuffer"),
             pixel_storei: gl!(c"glPixelStorei"),
             read_pixels: gl!(c"glReadPixels"),
+            tex_image_2d: gl!(c"glTexImage2D"),
+            tex_sub_image_2d: gl!(c"glTexSubImage2D"),
         },
     })
 }
@@ -177,56 +201,121 @@ impl Mesa {
     /// the bottom row up, into `pixels`, leaving the context's pack state and bindings as they
     /// were.
     ///
-    /// Mesa gives a client asking for OpenGL ES 2 an ES 3 context, where a client may also have
-    /// a pixel-pack buffer bound, pack row length and skips set, and its own read framebuffer;
-    /// all of them are set aside for the read.
+    /// Mesa gives a client asking for OpenGL ES 2 an ES 3 context, which may also have its own
+    /// read framebuffer bound; it is set aside for the read, like the pack state (see
+    /// [`Transfer`]). An OpenGL ES 1 context is read like an ES 2 one: Mesa's has framebuffer
+    /// objects (`GL_OES_framebuffer_object`, whose calls and names are ES 2's).
     ///
     /// # Safety
     /// A context must be current on this thread, its read surface at least that large, and
     /// `pixels` at least `width × height × 4` bytes.
     pub unsafe fn read_frame(&self, width: i32, height: i32, pixels: *mut u8) {
         let gl = &self.gl;
-        // SAFETY: per the caller, a current context: every call below is valid in it (the ES 3
-        // state only where the context is ES 3), and the outputs are valid integers.
+        // SAFETY: per the caller, a current context: every call below is valid in it, and the
+        // output is a valid integer.
         unsafe {
             let es3 = self.is_es3();
-            let (framebuffer, binding, store): (GLenum, GLenum, &[GLenum]) = if es3 {
-                (GL_READ_FRAMEBUFFER, GL_READ_FRAMEBUFFER_BINDING, &PACK_STATE_ES3)
+            let (framebuffer, binding) = if es3 {
+                (GL_READ_FRAMEBUFFER, GL_READ_FRAMEBUFFER_BINDING)
             } else {
-                (GL_FRAMEBUFFER, GL_FRAMEBUFFER_BINDING, &PACK_STATE_ES2)
+                (GL_FRAMEBUFFER, GL_FRAMEBUFFER_BINDING)
             };
-            let get = |name| {
-                let mut value = 0;
-                (gl.get_integerv)(name, &mut value);
-                value
-            };
-            let bound_framebuffer = get(binding);
-            let saved: alloc::vec::Vec<(GLenum, GLint)> =
-                store.iter().map(|&n| (n, get(n))).collect();
-            let bound_pack_buffer = es3.then(|| get(GL_PIXEL_PACK_BUFFER_BINDING));
-
+            let mut bound = 0;
+            (gl.get_integerv)(binding, &mut bound);
             (gl.bind_framebuffer)(framebuffer, 0);
-            if bound_pack_buffer.is_some() {
-                (gl.bind_buffer)(GL_PIXEL_PACK_BUFFER, 0);
-            }
-            for &(name, _) in &saved {
-                (gl.pixel_storei)(name, if name == GL_PACK_ALIGNMENT { 4 } else { 0 });
-            }
-            (gl.read_pixels)(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.cast());
-            for &(name, value) in &saved {
-                (gl.pixel_storei)(name, value);
-            }
-            if let Some(buffer) = bound_pack_buffer {
-                (gl.bind_buffer)(GL_PIXEL_PACK_BUFFER, buffer as GLuint);
-            }
-            (gl.bind_framebuffer)(framebuffer, bound_framebuffer as GLuint);
+            self.with_client_memory(Transfer::Pack, es3, || {
+                (gl.read_pixels)(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.cast())
+            });
+            (gl.bind_framebuffer)(framebuffer, bound as GLuint);
         }
     }
 
-    /// Whether the current context is OpenGL ES 3 or later.
+    /// Fills the texture bound to `target` in the current context with `width × height`
+    /// pixels of `format` and `kind` (`glTexImage2D`'s format and type) from `pixels`, rows
+    /// packed, leaving the context's unpack state as it was: by `upload`, a new image, or new
+    /// contents for an image of that size and format it has.
+    ///
+    /// # Safety
+    /// A context must be current on this thread, and `pixels` must hold such an image.
+    pub unsafe fn upload_texture(
+        &self,
+        target: GLenum,
+        upload: Upload,
+        (width, height): (i32, i32),
+        (format, kind): (GLenum, GLenum),
+        pixels: *const u8,
+    ) {
+        let (gl, pixels) = (&self.gl, pixels.cast());
+        // SAFETY: per the caller.
+        unsafe {
+            self.with_client_memory(Transfer::Unpack, self.is_es3(), || match upload {
+                Upload::Define => {
+                    let internal_format = format as GLint;
+                    (gl.tex_image_2d)(
+                        target,
+                        0,
+                        internal_format,
+                        width,
+                        height,
+                        0,
+                        format,
+                        kind,
+                        pixels,
+                    )
+                }
+                Upload::Replace => {
+                    (gl.tex_sub_image_2d)(target, 0, 0, 0, width, height, format, kind, pixels)
+                }
+            });
+        }
+    }
+
+    /// Runs `transfer_pixels`, a transfer between the current context and client memory, with
+    /// that memory taken as tightly packed rows: the pixel store state of `transfer` and a
+    /// pixel buffer the client may have bound for it are set aside for the call.
+    ///
+    /// # Safety
+    /// A context must be current on this thread, OpenGL ES 3 or later if `es3`.
+    unsafe fn with_client_memory(
+        &self,
+        transfer: Transfer,
+        es3: bool,
+        transfer_pixels: impl FnOnce(),
+    ) {
+        let gl = &self.gl;
+        let get = |name| {
+            let mut value = 0;
+            // SAFETY: a current context per the caller; a valid output.
+            unsafe { (gl.get_integerv)(name, &mut value) };
+            value
+        };
+        let state = transfer.state();
+        let store = if es3 { state.store } else { &state.store[..1] };
+        let saved: alloc::vec::Vec<GLint> = store.iter().map(|&(name, _)| get(name)).collect();
+        let bound_buffer = es3.then(|| get(state.buffer_binding));
+        // SAFETY: a current context per the caller, with the state named for its version.
+        unsafe {
+            if bound_buffer.is_some() {
+                (gl.bind_buffer)(state.buffer, 0);
+            }
+            for &(name, tight) in store {
+                (gl.pixel_storei)(name, tight);
+            }
+            transfer_pixels();
+            for (&(name, _), &value) in store.iter().zip(&saved) {
+                (gl.pixel_storei)(name, value);
+            }
+            if let Some(bound) = bound_buffer {
+                (gl.bind_buffer)(state.buffer, bound as GLuint);
+            }
+        }
+    }
+
+    /// Whether the current context is OpenGL ES 3 or later. ES 1 contexts have a version of
+    /// their own form, `OpenGL ES-CM 1.1`.
     fn is_es3(&self) -> bool {
-        // SAFETY: a current context per read_frame's caller; the version is a NUL-terminated
-        // string owned by the context.
+        // SAFETY: a current context per the callers; the version is a NUL-terminated string
+        // owned by the context.
         let version = unsafe { (self.gl.get_string)(GL_VERSION) };
         if version.is_null() {
             return false;
@@ -240,7 +329,59 @@ impl Mesa {
     }
 }
 
-/// Pack state the read sets aside: what an OpenGL ES 2 context has, and what ES 3 adds.
-const PACK_STATE_ES2: [GLenum; 1] = [GL_PACK_ALIGNMENT];
-const PACK_STATE_ES3: [GLenum; 4] =
-    [GL_PACK_ALIGNMENT, GL_PACK_ROW_LENGTH, GL_PACK_SKIP_ROWS, GL_PACK_SKIP_PIXELS];
+/// How a texture upload treats the texture's image.
+#[derive(Clone, Copy)]
+pub enum Upload {
+    /// Makes a new one (`glTexImage2D`).
+    Define,
+    /// Replaces the contents of one of the same size and format (`glTexSubImage2D`).
+    Replace,
+}
+
+/// A direction of pixel transfers between a context and client memory.
+#[derive(Clone, Copy)]
+enum Transfer {
+    /// Reads into client memory (`glReadPixels`).
+    Pack,
+    /// Writes from client memory (`glTexImage2D`).
+    Unpack,
+}
+
+/// The client state that shapes a transfer.
+struct TransferState {
+    /// Pixel store parameters with the values for tightly packed rows. The first, the row
+    /// alignment, is the only one OpenGL ES 1 and 2 have; ES 3 has all.
+    store: &'static [(GLenum, GLint)],
+    /// The pixel buffer target that redirects the transfer in ES 3, and its binding.
+    buffer: GLenum,
+    buffer_binding: GLenum,
+}
+
+impl Transfer {
+    fn state(self) -> TransferState {
+        match self {
+            Transfer::Pack => TransferState {
+                store: &[
+                    (GL_PACK_ALIGNMENT, 1),
+                    (GL_PACK_ROW_LENGTH, 0),
+                    (GL_PACK_SKIP_ROWS, 0),
+                    (GL_PACK_SKIP_PIXELS, 0),
+                ],
+                buffer: GL_PIXEL_PACK_BUFFER,
+                buffer_binding: GL_PIXEL_PACK_BUFFER_BINDING,
+            },
+            Transfer::Unpack => TransferState {
+                store: &[
+                    (GL_UNPACK_ALIGNMENT, 1),
+                    (GL_UNPACK_ROW_LENGTH, 0),
+                    (GL_UNPACK_SKIP_ROWS, 0),
+                    (GL_UNPACK_SKIP_PIXELS, 0),
+                    (GL_UNPACK_IMAGE_HEIGHT, 0),
+                    (GL_UNPACK_SKIP_IMAGES, 0),
+                ],
+                buffer: GL_PIXEL_UNPACK_BUFFER,
+                buffer_binding: GL_PIXEL_UNPACK_BUFFER_BINDING,
+            },
+        }
+    }
+}

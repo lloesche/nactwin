@@ -18,7 +18,7 @@ disks. The goal is the full system with both screens and its inputs; the
 | Writable state | UBI volumes `ubi0_17` (persistence) and `ubi0_60` (`/var`, `/opt`) | the same volumes, initial contents from [`nac-image`](../crates/nac-image) |
 | eMMC | `mmcblk1`: raw storage for the image I/O service (p1), the read-only datastore (p2: HMI resources, radio logos, speech, maps) and a read-write one (p3), ext4, mounted by the firmware's `early-init-emmc.sh` | a disk image with the same partitions and the update's datastore, ext2 (which the firmware's ext4 mounts read), under the unit's device names; see [eMMC](#emmc) |
 | Display | Vivante GPU, two LVDS outputs | virtio-gpu framebuffer 1600×480 holding both 800×480 outputs; the compositor draws through our software output plugin `libwlxs-sw-output.so` ([`guest/crates/sw-output`](../guest/crates/sw-output), pixel work in [`guest/crates/blit`](../guest/crates/blit); ABI in [winston-output-abi.md](winston-output-abi.md)); no text console on it, so the screens stay dark until the compositor draws, as on the unit |
-| Client graphics | Vivante EGL/GLES (Qt Quick needs OpenGL ES 2) | the `soft-gpu` component: our `libEGL.so.1` over Mesa's software OpenGL ES (see [Client graphics](#client-graphics)) |
+| Client graphics | Vivante's EGL and OpenGL ES 1 and 2 on the GPU (Qt Quick needs ES 2), with its direct textures for video | the `soft-gpu` component: our `libEGL.so.1` (EGL and the direct textures) over Mesa's OpenGL ES 1 and 2 in software (see [Client graphics](#client-graphics)) |
 | Low-voltage detector | a supply monitor on GPIOs, `vlow_handler.ko`: `/dev/vlow`, the persistence's emergency page on flash | the guest kernel's `nac-vlow` driver, its supply line set from the host's power supply ([vlow.md](vlow.md)) |
 | Vehicle controller | the VUC, a microcontroller on SPI: `/dev/vuc_*` | `nac-vucd`, a guest daemon serving `/dev/vuc_sys` with CUSE, told the vehicle's state by the host over a virtio serial port ([vuc.md](vuc.md)); the other channels are planned |
 | Touch, display control | the touchscreen's LVDS back-channel, `lvds_ts.ko`: `/dev/lvds_ts` and the input devices "Continental Local Gestures", "Global Gestures", "Handwriting" | `nac-lvdsd`, a guest daemon serving `/dev/lvds_ts` with CUSE and the input devices with uinput, as the driver of a healthy display does; the host's finger reaches it over a virtio serial port ([lvds.md](lvds.md)) |
@@ -121,9 +121,20 @@ component replaces it, as one unit:
   pbuffer of the window's size; `eglSwapBuffers` reads the frame back into a `wl_shm` buffer and
   attaches it to the window's surface, which the compositor shows like any other.
 - **Mesa** (24.3, softpipe), loaded privately from `/usr/lib/soft-gpu` on its surfaceless
-  platform, so it never touches the firmware's old Wayland library; its `libGLESv2.so.2`
-  replaces Vivante's, so GL calls go straight to it. Vivante's `libGAL.so` and
-  `libwayland-viv.so.0` stay: Qt's libraries list them, without calling them.
+  platform, so it never touches the firmware's old Wayland library; its `libGLESv2.so.2` and
+  `libGLESv1_CM.so.1` replace Vivante's, so GL calls go straight to it (Vivante's GLES
+  libraries call into Vivante's EGL and can't be loaded without it: the phone projections,
+  MirrorLink and Android Auto, link both). Vivante's `libGAL.so` and `libwayland-viv.so.0`
+  stay: Qt's libraries list them, without calling them.
+
+The library also exports Vivante's direct textures (`GL_VIV_direct_texture`), which Mesa
+lacks, both by name and through `eglGetProcAddress`: a texture whose pixels live in memory
+the client writes, from `glTexDirectVIV` (MirrorLink draws the phone's screen into it,
+RGB565) or the client's own with `glTexDirectVIVMap` (the video framework and `v4lcapture`
+map each camera frame, UYVY). `glTexDirectInvalidateVIV` uploads that memory into Mesa's
+texture, converting YUV to RGB (BT.601, video range), where the unit's GPU samples it
+directly. The Cinemo media engine's video device (`libNmeVideoDevice.so`) looks the calls up
+at run time; the planar formats its code names (YV12, NV12, I420) aren't served yet.
 
 Mesa is built for the unit's ABI (ARMv7 soft-float, EGLIBC 2.11) by
 [`mesa/build.sh`](../guest/crates/soft-gpu/mesa/build.sh) with Zig as the cross compiler, which

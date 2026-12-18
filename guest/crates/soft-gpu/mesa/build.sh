@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds the soft-gpu component's renderer: Mesa (EGL on the surfaceless platform, OpenGL ES 2,
-# the softpipe software driver) for the head unit's userland (ARMv7, soft-float EABI,
+# Builds the soft-gpu component's renderer: Mesa (EGL on the surfaceless platform, OpenGL ES 1
+# and 2, the softpipe software driver) for the head unit's userland (ARMv7, soft-float EABI,
 # EGLIBC 2.11), with Zig as the cross compiler: it links against the C library of a chosen glibc
 # version and brings its own C++ library, linked statically.
 #
@@ -12,7 +12,9 @@
 # Sources are fetched into <work dir>/src and checked against the checksums below (of the
 # releases as signed by their maintainers). The result is a payload tree for the guest:
 #   <payload dir>/usr/lib/soft-gpu/   Mesa's EGL (libEGL_mesa.so.1), GL dispatch and driver
-#   <payload dir>/usr/lib/libGLESv2.so.2   Mesa's GLES library, in place of Vivante's
+#   <payload dir>/usr/lib/libGLESv2.so.2, libGLESv1_CM.so.1
+#                                     Mesa's GLES libraries, in place of Vivante's (which call
+#                                     into Vivante's EGL)
 # The component's own libEGL.so.1 (the Rust crate) loads Mesa's EGL from /usr/lib/soft-gpu.
 set -eu
 
@@ -36,7 +38,7 @@ LIBDRM_SHA256=ac36293f61ca4aafaf4b16a2a7afff312aa4f5c37c9fbd797de9e3c0863ca379
 # The head unit: ARMv7 (Cortex-A9), soft-float EABI, EGLIBC 2.11.
 TARGET=arm-linux-gnueabi.2.11
 CPU=cortex_a9
-# Where Mesa lives in the guest; Mesa's GLES library finds its dispatch library there.
+# Where Mesa lives in the guest; Mesa's GLES libraries find their dispatch library there.
 GUEST_DIR=/usr/lib/soft-gpu
 
 # The source tree of release <name>, unpacked from its tarball once that checks out. A tree is
@@ -154,7 +156,7 @@ if [ ! -f "$WORK/build-mesa/build.ninja" ]; then
     meson setup "$WORK/build-mesa" "$WORK/src/$MESA" \
     --cross-file "$WORK/cross.ini" --prefix=/usr --libdir="lib/soft-gpu" \
     --buildtype=release -Db_ndebug=true -Dcpp_eh=none \
-    -Dplatforms=[] -Degl=enabled -Dgles1=disabled -Dgles2=enabled -Dopengl=false \
+    -Dplatforms=[] -Degl=enabled -Dgles1=enabled -Dgles2=enabled -Dopengl=false \
     -Dglx=disabled -Dgbm=disabled -Dglvnd=disabled -Dosmesa=false -Dshared-glapi=enabled \
     -Degl-lib-suffix=_mesa -Dgallium-drivers=softpipe -Dvulkan-drivers=[] \
     -Dllvm=disabled -Ddraw-use-llvm=false -Dshader-cache=disabled -Dzlib=disabled \
@@ -177,5 +179,7 @@ for library in "$WORK/stage$GUEST_DIR"/*.so*; do
     soname=$(readelf -d "$library" | sed -n 's/.*(SONAME).*\[\(.*\)\]/\1/p')
     "$OBJCOPY" --strip-debug "$library" "$PAYLOAD$GUEST_DIR/${soname:-$(basename "$library")}"
 done
-mv "$PAYLOAD$GUEST_DIR/libGLESv2.so.2" "$PAYLOAD/usr/lib/libGLESv2.so.2"
+for library in libGLESv1_CM.so.1 libGLESv2.so.2; do
+    mv "$PAYLOAD$GUEST_DIR/$library" "$PAYLOAD/usr/lib/$library"
+done
 find "$PAYLOAD" -type f | sort

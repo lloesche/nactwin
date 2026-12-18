@@ -7,6 +7,7 @@
 use core::ffi::{CStr, c_char, c_void};
 
 use crate::attribs::{self, EGL_NONE, EGL_SURFACE_TYPE};
+use crate::direct::{self, glTexDirectInvalidateVIV, glTexDirectVIV, glTexDirectVIVMap};
 use crate::ffi::egl::*;
 use crate::ffi::libc;
 use crate::ffi::log;
@@ -350,8 +351,14 @@ pub unsafe extern "C" fn eglCreateContext(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn eglDestroyContext(display: EGLDisplay, context: EGLContext) -> EGLBoolean {
-    // SAFETY: Mesa's display and context.
-    with_display(display, |mesa, display| unsafe { (mesa.destroy_context)(display.mesa, context) })
+    with_display(display, |mesa, display| {
+        // SAFETY: Mesa's display and context.
+        let ok = unsafe { (mesa.destroy_context)(display.mesa, context) };
+        if ok == EGL_TRUE {
+            direct::forget_context(context);
+        }
+        ok
+    })
 }
 
 /// # Safety
@@ -436,13 +443,14 @@ pub extern "C" fn eglSwapInterval(display: EGLDisplay, _interval: EGLint) -> EGL
 pub unsafe extern "C" fn eglGetProcAddress(name: *const c_char) -> Proc {
     // SAFETY: NUL-terminated per the caller.
     let wanted = unsafe { CStr::from_ptr(name) }.to_bytes();
-    if let Some(own) = own_function(wanted) {
+    if let Some(own) = exported_function(wanted) {
         // SAFETY: a function's address; callers cast it back to its real signature.
         return Some(unsafe { core::mem::transmute::<*const (), unsafe extern "C" fn()>(own) });
     }
     // Mesa's other EGL entry points would make displays and surfaces this library doesn't
     // know (platform displays, platform windows) or take its surface handles: only those that
-    // work at the display and context level are passed on. GL functions are all Mesa's.
+    // work at the display and context level are passed on. GL functions are Mesa's, but for
+    // the direct textures this library adds.
     if wanted.starts_with(b"egl") && !MESA_EGL_EXTENSIONS.contains(&wanted) {
         return None;
     }
@@ -462,11 +470,12 @@ const MESA_EGL_EXTENSIONS: &[&[u8]] = &[
     b"eglWaitSyncKHR",
 ];
 
-/// Expands to a lookup of this library's EGL functions by name, which `eglGetProcAddress`
-/// returns instead of Mesa's.
-macro_rules! own_functions {
+/// Expands to a lookup of the functions this library exports, by name, which
+/// `eglGetProcAddress` returns instead of Mesa's: clients may look up any of them, the
+/// direct textures too (the firmware's Cinemo video device does).
+macro_rules! exported_functions {
     ($($name:ident),* $(,)?) => {
-        fn own_function(name: &[u8]) -> Option<*const ()> {
+        fn exported_function(name: &[u8]) -> Option<*const ()> {
             match name {
                 $(n if n == stringify!($name).as_bytes() => Some($name as *const ()),)*
                 _ => None,
@@ -475,7 +484,7 @@ macro_rules! own_functions {
     };
 }
 
-own_functions![
+exported_functions![
     eglGetError,
     eglGetDisplay,
     eglInitialize,
@@ -500,4 +509,7 @@ own_functions![
     eglSwapBuffers,
     eglSwapInterval,
     eglGetProcAddress,
+    glTexDirectVIV,
+    glTexDirectVIVMap,
+    glTexDirectInvalidateVIV,
 ];
