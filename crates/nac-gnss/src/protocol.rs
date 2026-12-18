@@ -142,7 +142,7 @@ mod tests {
         }
         assert_eq!(
             HostMessage::Fix(Fix::PARKED).to_string(),
-            "fix 50.1109000 8.6821000 112.00 0.00 0.00"
+            "fix 53.5531000 9.9925000 8.00 0.00 0.00"
         );
         for message in
             [GuestMessage::Hello { version: VERSION }, GuestMessage::Receiver(Power::BootLoader)]

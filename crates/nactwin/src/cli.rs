@@ -31,7 +31,7 @@ options:
   --cluster-guidance   show CAN turn-by-turn navigation guidance in the cluster's map pane
                        when no LVDS2 picture is shown (off by default)
   --place <lat>,<lon>  where the car is parked, for this run (default: the place in
-                       settings.json in the data folder, else Frankfurt am Main)
+                       settings.json in the data folder, else Hamburg's Jungfernstieg)
   --radio-sound <to>   where the radio's station plays, for this run: speakers (the PC's
                        default output), off, or a WAV file (default: as settings.json says,
                        else speakers)

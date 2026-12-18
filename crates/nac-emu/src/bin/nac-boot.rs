@@ -54,7 +54,7 @@ see the nac-vuc crate), e.g. `ignition off` to switch the unit off as the car do
 touch port carries the fingers on the touchscreen to the emulated LVDS back-channel (a line
 protocol, see the nac-lvds crate), e.g. `touch 0:400,240` and then `touch` for a tap. The
 position port tells the emulated GNSS receiver where the car is (a line protocol, see the
-nac-gnss crate), e.g. `fix 48.1374 11.5755 519 0 0`; without it the car is parked in Frankfurt.
+nac-gnss crate), e.g. `fix 48.1374 11.5755 519 0 0`; without it the car is parked in Hamburg.
 The radio port tells the emulated Dirana3 what is on air (a line protocol, see the nac-dirana
 crate); `nac-broadcast serve` feeds it and the position port from a place, and plays the
 station the radio is on."

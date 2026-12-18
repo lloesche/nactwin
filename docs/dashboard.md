@@ -179,7 +179,7 @@ as an error so typos aren't silently ignored.
 
 | Key | Default | Meaning | One-run override |
 |---|---|---|---|
-| `place` | Frankfurt am Main (`50.1109`, `8.6821`, `112` m; omitted when default) | Where the car is parked: the emulated GNSS receiver reports it, and the radio receives what is on air there from `nactwin-data/broadcast/transmitters.tsv` (`nac-broadcast import` makes it) | `--place <lat>,<lon>` |
+| `place` | Hamburg, Jungfernstieg (`53.5531`, `9.9925`, `8` m; omitted when default) | Where the car is parked: the emulated GNSS receiver reports it, and the radio receives what is on air there from `nactwin-data/broadcast/transmitters.tsv` (`nac-broadcast import` makes it) | `--place <lat>,<lon>` |
 | `radio_sound` | `true` | Play the tuned station's live stream on the PC's default output device at the unit's volume ([broadcast.md](broadcast.md)) | `--radio-sound speakers\|off\|<file.wav>` |
 | `watchdog` | `"reset"` | What the emulated VUC does when the unit's lifesign stops: `"reset"` resets the unit as in the car, `"log"` only reports it | `--watchdog reset\|log` |
 

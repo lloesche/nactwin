@@ -175,7 +175,7 @@ module's power states, the SoC's levels on the module's lines and the SoC's comm
 Text lines; both sides start with `hello 1`. The host sends `fix <lat> <lon> <alt> <speed>
 <course>` (degrees, metres above sea level, m/s, degrees from north) whenever the car moves, or
 `nofix` under a hidden sky (the car moving on as it last did); the guest reports the module's state (`receiver running`). Without
-a host the car is parked in Frankfurt am Main (`Fix::PARKED`); a host that goes away leaves the
+a host the car is parked at Hamburg's Jungfernstieg (`Fix::PARKED`); a host that goes away leaves the
 car where it was. Any raw TCP client can drive it (`nac-boot` prints the port):
 
 ```text

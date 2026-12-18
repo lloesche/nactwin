@@ -4,7 +4,7 @@
 //! ([`nac_link::LinkClient`]) and tells the receiver the car's current fix whenever it greets
 //! (it started, or the link came back) and when the car moves; and again every
 //! [`REPEAT`], for a receiver that missed it. Without the link the receiver reports its default,
-//! a car parked in Frankfurt ([`Fix::PARKED`]).
+//! a car parked in Hamburg ([`Fix::PARKED`]).
 
 use std::net::SocketAddr;
 use std::sync::Arc;

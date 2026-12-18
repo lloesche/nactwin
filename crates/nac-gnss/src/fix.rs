@@ -18,9 +18,9 @@ pub struct Fix {
 }
 
 impl Fix {
-    /// A car parked in Germany: a car park in Frankfurt am Main.
+    /// A car parked in Germany: at Hamburg's Jungfernstieg, by the Inner Alster.
     pub const PARKED: Fix =
-        Fix { latitude: 50.110_9, longitude: 8.682_1, altitude: 112.0, speed: 0.0, course: 0.0 };
+        Fix { latitude: 53.553_1, longitude: 9.992_5, altitude: 8.0, speed: 0.0, course: 0.0 };
 
     /// Whether the fix is a position on Earth with a plausible motion.
     pub fn is_valid(&self) -> bool {

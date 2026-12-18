@@ -144,10 +144,10 @@ is parked at the place in `nactwin-data/settings.json`, for both the GNSS receiv
 radio:
 
 ```json
-{ "place": { "latitude": 50.1109, "longitude": 8.6821, "altitude": 112 }, "radio_sound": true }
+{ "place": { "latitude": 53.5531, "longitude": 9.9925, "altitude": 8 }, "radio_sound": true }
 ```
 
-(the example is the default: a car park in Frankfurt am Main), or for one run
+(the example is the default: Hamburg's Jungfernstieg), or for one run
 `nactwin --place <lat>,<lon>`. The sound plays on the PC's default output device;
 `"radio_sound": false`, or `--radio-sound off` for a run, turns it off (the radio still
 receives); `--radio-sound <file.wav>` records it instead, and `--quiet` keeps the unit's own

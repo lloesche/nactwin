@@ -4,9 +4,9 @@
 //! ```json
 //! {
 //!   "place": {
-//!     "latitude": 50.1109,
-//!     "longitude": 8.6821,
-//!     "altitude": 112
+//!     "latitude": 53.5531,
+//!     "longitude": 9.9925,
+//!     "altitude": 8
 //!   },
 //!   "radio_sound": true,
 //!   "watchdog": "reset"
