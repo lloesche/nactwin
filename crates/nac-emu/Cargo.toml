@@ -11,6 +11,7 @@ getrandom = "0.4"
 nac-atb = { path = "../nac-atb" }
 nac-factory = { path = "../nac-factory" }
 nac-image = { path = "../nac-image" }
+nac-vuc = { path = "../nac-vuc" }
 serde_json.workspace = true
 thiserror.workspace = true
 

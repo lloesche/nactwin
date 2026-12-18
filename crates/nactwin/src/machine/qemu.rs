@@ -16,6 +16,7 @@ use std::time::Duration;
 use nac_emu::{GuestFile, MachineConfig, QemuBackend, Sound, Update};
 use nac_image::boot::{DIRANA_DAEMON_PATH, GNSS_DAEMON_PATH, LVDS_DAEMON_PATH, VUC_DAEMON_PATH};
 use nac_link::Traffic;
+use nac_vuc::config::VucConfig;
 use nac_vuc::controller::{SHUTDOWN_TIMEOUT, VISUAL_OFF_TIMEOUT};
 use nac_vuc::host::{Abort, SwitchOff};
 
@@ -178,9 +179,11 @@ impl Launcher for QemuLauncher {
     fn launch(
         &self,
         image: &BootImage,
+        vuc: VucConfig,
         vuc_traffic: Arc<Traffic>,
     ) -> Result<Box<dyn Machine>, MachineError> {
         let mut config = self.config(image)?;
+        config.vuc = vuc;
         config.paused = true;
         let mut notices = renew_unusable_nand(&config.nand)?;
         notices.extend(renew_unusable_emmc(&config.emmc)?);

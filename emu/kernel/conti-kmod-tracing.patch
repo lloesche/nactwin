@@ -1,0 +1,683 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+char: conti_kmod_tracing, the kernel trace buffer of the emulated NAC head unit
+
+The Continental NAC head unit's kernel keeps a buffer of kernel trace lines, written with
+kmod_printk() and friends, which the firmware's trace router reads from /dev/conti_kmod_tracing
+and forwards to its logs. This driver presents the same device: the same line format, filters
+and commands, the same 1 MiB byte stream. See docs/conti-devices.md.
+
+--- a/drivers/char/Kconfig
++++ b/drivers/char/Kconfig
+@@ -7,6 +7,15 @@ menu "Character devices"
+ 
+ source "drivers/tty/Kconfig"
+ 
++config CONTI_DLT_TRACING
++	bool "Kernel trace buffer of the Continental NAC head unit"
++	help
++	  The device /dev/conti_kmod_tracing of the Continental NAC head
++	  unit: a buffer of kernel trace lines (kmod_printk() and friends)
++	  that the unit's firmware reads and forwards to its logs.
++
++	  Say N unless you run the NAC firmware.
++
+ config TTY_PRINTK
+ 	tristate "TTY driver to output user messages via printk"
+ 	depends on EXPERT && TTY
+--- a/drivers/char/Makefile
++++ b/drivers/char/Makefile
+@@ -5,6 +5,7 @@
+ 
+ obj-y				+= mem.o random.o
+ obj-$(CONFIG_TTY_PRINTK)	+= ttyprintk.o
++obj-$(CONFIG_CONTI_DLT_TRACING)	+= conti_kmod_tracing.o
+ obj-y				+= misc.o
+ obj-$(CONFIG_ATARI_DSP56K)	+= dsp56k.o
+ obj-$(CONFIG_VIRTIO_CONSOLE)	+= virtio_console.o
+--- /dev/null
++++ b/drivers/char/conti_kmod_tracing.c
+@@ -0,0 +1,590 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * The kernel trace buffer of the Continental NAC head unit: /dev/conti_kmod_tracing.
++ *
++ * On the unit, Continental's kernel code (the VUC link driver, the USB supervision) writes
++ * printk-like lines with kmod_printk() and friends into a buffer of its own, and the firmware's
++ * trace router (a thread of rtprouter) reads the device and forwards the
++ * lines to the firmware's logs. This driver is that buffer, as the unit's kernel has it:
++ *
++ * - A line reads "[<sec>.<fraction>:cp <cpu>:th <pid><func>:<line>:]<message>\n": the seconds
++ *   since boot ("%5lu"), the fraction to "timeprecision" digits, the CPU and the process, each
++ *   while switched on, then the caller when it named itself; the message keeps its printk level
++ *   ("\0016...") as the unit's does. A message is passed on only if its level is at most
++ *   "debuglevel" and, while a filter is set, if it starts with one of the filter's (up to five)
++ *   prefixes and is longer.
++ * - The buffer holds 1 MiB; when it is full, the oldest bytes make room. A read returns what
++ *   there is, up to the size asked for, as a byte stream; it blocks while the buffer is empty,
++ *   unless the file is non-blocking, which then reads 0 bytes. There is no poll.
++ * - A write of up to 100 bytes is a list of commands, "key=value" separated by ';':
++ *   debuglevel=1..7, timestamp=on|off, processorid=on|off, processpid=on|off,
++ *   debugfilter=a|b|...|off, flushbuffer, and timeprecision. The answers are lines in the
++ *   buffer ("trc: ..."). A failing command ends the list: the write returns the offset of that
++ *   command, or -EINVAL for the first. As on the unit, timeprecision takes no value: with one
++ *   it fails and changes nothing; alone it resets the precision to 6 digits and fails.
++ * - The boot parameters kmod_tracelevel=<1..7> and kmod_tracefilter=<a|b|...> set the level
++ *   and the filter. (The unit's kernel registers them without the '=', so there the value never
++ *   arrives and the level is always 6.)
++ */
++
++#include <linux/cdev.h>
++#include <linux/conti_kmod_tracing.h>
++#include <linux/ctype.h>
++#include <linux/device.h>
++#include <linux/fs.h>
++#include <linux/init.h>
++#include <linux/kernel.h>
++#include <linux/kstrtox.h>
++#include <linux/mutex.h>
++#include <linux/printk.h>
++#include <linux/sched.h>
++#include <linux/sched/clock.h>
++#include <linux/sizes.h>
++#include <linux/slab.h>
++#include <linux/spinlock.h>
++#include <linux/string.h>
++#include <linux/uaccess.h>
++#include <linux/vmalloc.h>
++#include <linux/wait.h>
++
++/* The unit's device and class name: the firmware opens it, its udev rule matches it. */
++#define KTRACE_NAME "conti_kmod_tracing"
++
++#define KTRACE_BUFFER_SIZE SZ_1M
++/* The longest message, newline included. */
++#define KTRACE_LINE_MAX 1024
++/* What a read takes out of the buffer at a time. */
++#define KTRACE_READ_CHUNK 4096
++/* The longest command list a write takes. */
++#define KTRACE_COMMANDS_MAX 100
++
++#define KTRACE_FILTERS 5
++/* A filter prefix keeps at most this many characters. */
++#define KTRACE_FILTER_LEN 9
++
++#define KTRACE_DEFAULT_LEVEL 6
++#define KTRACE_DEFAULT_PRECISION 6
++
++/*
++ * The buffer: a ring of bytes whose size is a power of two. in and out count the bytes
++ * written and read; they wrap around unsigned.
++ */
++struct ktrace_ring {
++	char *data;
++	unsigned int in, out;
++};
++
++static struct {
++	/* Everything below; held while a line is written, so it serves interrupts too. */
++	spinlock_t lock;
++	bool ready;
++
++	struct ktrace_ring ring;
++	char line[KTRACE_LINE_MAX];
++
++	unsigned int debuglevel;
++	bool timestamp, processorid, processpid;
++	unsigned int timeprecision;
++	unsigned int filters;
++	char filter[KTRACE_FILTERS][KTRACE_FILTER_LEN + 1];
++
++	wait_queue_head_t readers;
++	/* One reader copies out at a time, a chunk at a time through the bounce buffer. */
++	struct mutex read_lock;
++	char bounce[KTRACE_READ_CHUNK];
++
++	dev_t devt;
++	struct cdev cdev;
++	struct class *class;
++} ktrace = {
++	.lock = __SPIN_LOCK_UNLOCKED(ktrace.lock),
++	.debuglevel = KTRACE_DEFAULT_LEVEL,
++	.timestamp = true,
++	.processorid = true,
++	.processpid = true,
++	.timeprecision = KTRACE_DEFAULT_PRECISION,
++	.readers = __WAIT_QUEUE_HEAD_INITIALIZER(ktrace.readers),
++	.read_lock = __MUTEX_INITIALIZER(ktrace.read_lock),
++};
++
++static_assert((KTRACE_BUFFER_SIZE & (KTRACE_BUFFER_SIZE - 1)) == 0);
++
++static unsigned int ring_used(const struct ktrace_ring *ring)
++{
++	return ring->in - ring->out;
++}
++
++/* Appends len bytes, dropping the oldest ones to make room. */
++static void ring_put(struct ktrace_ring *ring, const char *bytes, unsigned int len)
++{
++	unsigned int at, first;
++
++	if (len > KTRACE_BUFFER_SIZE) {
++		bytes += len - KTRACE_BUFFER_SIZE;
++		len = KTRACE_BUFFER_SIZE;
++	}
++	if (KTRACE_BUFFER_SIZE - ring_used(ring) < len)
++		ring->out = ring->in + len - KTRACE_BUFFER_SIZE;
++
++	at = ring->in & (KTRACE_BUFFER_SIZE - 1);
++	first = min(len, KTRACE_BUFFER_SIZE - at);
++	memcpy(ring->data + at, bytes, first);
++	memcpy(ring->data, bytes + first, len - first);
++	ring->in += len;
++}
++
++/* Takes up to len bytes out into to; returns how many. */
++static unsigned int ring_get(struct ktrace_ring *ring, char *to, unsigned int len)
++{
++	unsigned int at, first;
++
++	len = min(len, ring_used(ring));
++	at = ring->out & (KTRACE_BUFFER_SIZE - 1);
++	first = min(len, KTRACE_BUFFER_SIZE - at);
++	memcpy(to, ring->data + at, first);
++	memcpy(to + first, ring->data, len - first);
++	ring->out += len;
++	return len;
++}
++
++static void ktrace_put(const char *text, unsigned int len)
++{
++	ring_put(&ktrace.ring, text, len);
++}
++
++static __printf(1, 2) void ktrace_putf(const char *fmt, ...)
++{
++	char field[50];
++	va_list args;
++	int len;
++
++	va_start(args, fmt);
++	len = vscnprintf(field, sizeof(field), fmt, args);
++	va_end(args);
++	ktrace_put(field, len);
++}
++
++/*
++ * Whether a message of this text (its level stripped) passes the filter: it starts with one of
++ * the prefixes and is longer than it.
++ */
++static bool ktrace_filter_passes(const char *text)
++{
++	size_t len = strlen(text);
++	unsigned int i;
++
++	if (!ktrace.filters)
++		return true;
++	for (i = 0; i < ktrace.filters; i++) {
++		size_t prefix = strlen(ktrace.filter[i]);
++
++		if (len > prefix && !memcmp(text, ktrace.filter[i], prefix))
++			return true;
++	}
++	return false;
++}
++
++/* The line's head, in the unit's format, which the firmware forwards to its logs. */
++static void ktrace_put_head(const char *func, int line)
++{
++	ktrace_put("[", 1);
++	if (ktrace.timestamp) {
++		u64 ns = local_clock();
++		unsigned long nsec = do_div(ns, NSEC_PER_SEC);
++
++		ktrace_putf("%5lu", (unsigned long)ns);
++		if (ktrace.timeprecision) {
++			char fraction[12];
++
++			snprintf(fraction, sizeof(fraction), ".%09lu", nsec);
++			ktrace_put(fraction, ktrace.timeprecision + 1);
++		}
++	}
++	if (ktrace.processorid)
++		ktrace_putf(":cp %d", raw_smp_processor_id());
++	if (ktrace.processpid)
++		ktrace_putf(":th %d", task_pid_nr(current));
++	if (func)
++		ktrace_putf("%s:%i:", func, line);
++	ktrace_put("]", 1);
++}
++
++int kmod_vprintk(const char *fmt, const char *func, int line, va_list args)
++{
++	const char *text = fmt;
++	bool level_passes = true;
++	unsigned long flags;
++	int len = 0;
++
++	spin_lock_irqsave(&ktrace.lock, flags);
++	if (!ktrace.ready)
++		goto out;
++
++	if (strlen(fmt) > 1 && fmt[0] == KERN_SOH_ASCII) {
++		if (isdigit(fmt[1]))
++			level_passes = fmt[1] - '0' <= ktrace.debuglevel;
++		text = fmt + 2;
++	}
++	if (!level_passes || !ktrace_filter_passes(text))
++		goto out;
++
++	/* The message keeps its level, as on the unit. */
++	len = vscnprintf(ktrace.line, KTRACE_LINE_MAX - 1, fmt, args);
++	if (!len || ktrace.line[len - 1] != '\n') {
++		ktrace.line[len++] = '\n';
++		ktrace.line[len] = '\0';
++	}
++
++	ktrace_put_head(func, line);
++	ktrace_put(ktrace.line, len);
++	wake_up_interruptible(&ktrace.readers);
++out:
++	spin_unlock_irqrestore(&ktrace.lock, flags);
++	return len;
++}
++EXPORT_SYMBOL(kmod_vprintk);
++
++int kmod_printk(const char *fmt, ...)
++{
++	va_list args;
++	int len;
++
++	va_start(args, fmt);
++	len = kmod_vprintk(fmt, NULL, 0, args);
++	va_end(args);
++	return len;
++}
++EXPORT_SYMBOL(kmod_printk);
++
++int kmod_trace_internal_l(const char *fmt, const char *func, int line, ...)
++{
++	va_list args;
++	int len;
++
++	va_start(args, line);
++	len = kmod_vprintk(fmt, func, line, args);
++	va_end(args);
++	return len;
++}
++EXPORT_SYMBOL(kmod_trace_internal_l);
++
++/*
++ * Sets the filter from "a|b|..." (empty prefixes skipped, at most five, each cut to nine
++ * characters); "off" clears it. Fails if there is no prefix, leaving none.
++ */
++static int ktrace_set_filter(char *list)
++{
++	char *prefix;
++
++	lockdep_assert_held(&ktrace.lock);
++	ktrace.filters = 0;
++	while (ktrace.filters < KTRACE_FILTERS && (prefix = strsep(&list, "|"))) {
++		if (*prefix)
++			strscpy(ktrace.filter[ktrace.filters++], prefix, KTRACE_FILTER_LEN + 1);
++	}
++	if (!ktrace.filters)
++		return -EINVAL;
++	if (!strcmp(ktrace.filter[0], "off"))
++		ktrace.filters = 0;
++	return 0;
++}
++
++/* An option's "on" or "off"; no value leaves it as it is. */
++static int ktrace_switch(bool *option, const char *value)
++{
++	if (!strcmp(value, "on"))
++		*option = true;
++	else if (!strcmp(value, "off"))
++		*option = false;
++	else if (*value)
++		return -EINVAL;
++	return 0;
++}
++
++/* The debug level from text: 1 to 7, or else 6 and an error. */
++static int ktrace_set_level(const char *text)
++{
++	unsigned int level;
++
++	if (kstrtouint(text, 10, &level) || level < 1 || level > 7) {
++		ktrace.debuglevel = KTRACE_DEFAULT_LEVEL;
++		return -EINVAL;
++	}
++	ktrace.debuglevel = level;
++	return 0;
++}
++
++enum ktrace_command {
++	KTRACE_DEBUGLEVEL,
++	KTRACE_TIMEPRECISION,
++	KTRACE_FLUSHBUFFER,
++	KTRACE_TIMESTAMP,
++	KTRACE_PROCESSORID,
++	KTRACE_PROCESSPID,
++	KTRACE_DEBUGFILTER,
++	KTRACE_COMMANDS,
++};
++
++static const char *const ktrace_commands[KTRACE_COMMANDS] = {
++	[KTRACE_DEBUGLEVEL] = "debuglevel",
++	[KTRACE_TIMEPRECISION] = "timeprecision",
++	[KTRACE_FLUSHBUFFER] = "flushbuffer",
++	[KTRACE_TIMESTAMP] = "timestamp",
++	[KTRACE_PROCESSORID] = "processorid",
++	[KTRACE_PROCESSPID] = "processpid",
++	[KTRACE_DEBUGFILTER] = "debugfilter",
++};
++
++/* Carries out one command; returns -EINVAL on failure. */
++static int ktrace_command(enum ktrace_command command, char *value)
++{
++	unsigned long flags;
++	int err = 0;
++
++	spin_lock_irqsave(&ktrace.lock, flags);
++	switch (command) {
++	case KTRACE_DEBUGLEVEL:
++		if (*value)
++			err = ktrace_set_level(value);
++		break;
++	case KTRACE_TIMEPRECISION:
++		/* The unit's driver parses only an empty value, which fails: see the top. */
++		if (!*value)
++			ktrace.timeprecision = KTRACE_DEFAULT_PRECISION;
++		err = -EINVAL;
++		break;
++	case KTRACE_FLUSHBUFFER:
++		ktrace.ring.out = ktrace.ring.in;
++		break;
++	case KTRACE_TIMESTAMP:
++		err = ktrace_switch(&ktrace.timestamp, value);
++		break;
++	case KTRACE_PROCESSORID:
++		err = ktrace_switch(&ktrace.processorid, value);
++		break;
++	case KTRACE_PROCESSPID:
++		err = ktrace_switch(&ktrace.processpid, value);
++		break;
++	case KTRACE_DEBUGFILTER:
++		if (*value)
++			err = ktrace_set_filter(value);
++		break;
++	case KTRACE_COMMANDS:
++		break;
++	}
++	spin_unlock_irqrestore(&ktrace.lock, flags);
++	return err;
++}
++
++/* Describes the setting a command changed, the way the unit answers it. */
++static void ktrace_describe(enum ktrace_command command, char *text, size_t size)
++{
++	unsigned int i, len;
++
++	lockdep_assert_held(&ktrace.lock);
++	switch (command) {
++	case KTRACE_DEBUGLEVEL:
++		scnprintf(text, size, "level %d", ktrace.debuglevel);
++		break;
++	case KTRACE_TIMEPRECISION:
++		scnprintf(text, size, "time digits %d", ktrace.timeprecision);
++		break;
++	case KTRACE_FLUSHBUFFER:
++		strscpy(text, "buffer emptied", size);
++		break;
++	case KTRACE_TIMESTAMP:
++		scnprintf(text, size, "times %d", ktrace.timestamp);
++		break;
++	case KTRACE_PROCESSORID:
++		scnprintf(text, size, "processors %d", ktrace.processorid);
++		break;
++	case KTRACE_PROCESSPID:
++		scnprintf(text, size, "processes %d", ktrace.processpid);
++		break;
++	case KTRACE_DEBUGFILTER:
++		strscpy(text, "off", size);
++		for (i = 0, len = 0; i < ktrace.filters; i++)
++			len += scnprintf(text + len, size - len, i ? " or %s" : "%s",
++					 ktrace.filter[i]);
++		break;
++	case KTRACE_COMMANDS:
++		break;
++	}
++}
++
++/* Answers a command in the buffer, as the unit does: with the setting it changed. */
++static void ktrace_answer(enum ktrace_command command)
++{
++	char answer[100] = "";
++	unsigned long flags;
++
++	spin_lock_irqsave(&ktrace.lock, flags);
++	ktrace_describe(command, answer, sizeof(answer));
++	spin_unlock_irqrestore(&ktrace.lock, flags);
++	kmod_printk(KERN_INFO "trc: %s%s", command == KTRACE_DEBUGFILTER ? "filter " : "", answer);
++}
++
++/* Carries out "key=value" (or "key"); returns -EINVAL on failure. */
++static int ktrace_process(char *token)
++{
++	char *value = strchr(token, '=');
++	int command;
++	int err;
++
++	if (value)
++		*value++ = '\0';
++	else
++		value = token + strlen(token);
++
++	command = match_string(ktrace_commands, KTRACE_COMMANDS, token);
++	if (command < 0) {
++		kmod_printk(KERN_INFO "trc: unknown command %s=%s", token, value);
++		return -EINVAL;
++	}
++	err = ktrace_command(command, value);
++	ktrace_answer(command);
++	return err;
++}
++
++/* Takes up to count bytes out to buf; returns how many, or -EFAULT. */
++static ssize_t ktrace_take(char __user *buf, size_t count)
++{
++	unsigned long flags;
++	size_t copied = 0;
++	unsigned int len;
++
++	lockdep_assert_held(&ktrace.read_lock);
++	while (copied < count) {
++		spin_lock_irqsave(&ktrace.lock, flags);
++		len = ring_get(&ktrace.ring, ktrace.bounce,
++			       min_t(size_t, count - copied, KTRACE_READ_CHUNK));
++		spin_unlock_irqrestore(&ktrace.lock, flags);
++		if (!len)
++			break;
++		if (copy_to_user(buf + copied, ktrace.bounce, len))
++			return -EFAULT;
++		copied += len;
++	}
++	return copied;
++}
++
++static ssize_t ktrace_read(struct file *file, char __user *buf, size_t count, loff_t *ppos)
++{
++	ssize_t ret;
++
++	if (!buf || !count)
++		return -EINVAL;
++	for (;;) {
++		if (mutex_lock_interruptible(&ktrace.read_lock))
++			return -ERESTARTSYS;
++		ret = ktrace_take(buf, count);
++		mutex_unlock(&ktrace.read_lock);
++		/* Another reader may have emptied the buffer since it woke this one. */
++		if (ret || (file->f_flags & O_NONBLOCK))
++			return ret;
++		if (wait_event_interruptible(ktrace.readers, ring_used(&ktrace.ring)))
++			return -ERESTARTSYS;
++	}
++}
++
++static ssize_t ktrace_write(struct file *file, const char __user *buf, size_t count,
++			    loff_t *ppos)
++{
++	char commands[KTRACE_COMMANDS_MAX + 1];
++	size_t len = min_t(size_t, count, KTRACE_COMMANDS_MAX);
++	char *end, *rest = commands, *token;
++
++	kmod_printk(KERN_INFO "trc: commands");
++	if (copy_from_user(commands, buf, len))
++		return -EFAULT;
++	commands[len] = '\0';
++	for (end = commands + strlen(commands); end > commands && isspace(end[-1]); end--)
++		end[-1] = '\0';
++
++	while ((token = strsep(&rest, ";"))) {
++		if (ktrace_process(token))
++			return token > commands ? token - commands : -EINVAL;
++	}
++	return len;
++}
++
++static const struct file_operations ktrace_fops = {
++	.owner = THIS_MODULE,
++	.read = ktrace_read,
++	.write = ktrace_write,
++	.llseek = no_llseek,
++};
++
++static int __init ktrace_tracelevel_setup(char *text)
++{
++	unsigned long flags;
++	int err;
++
++	spin_lock_irqsave(&ktrace.lock, flags);
++	err = ktrace_set_level(text);
++	spin_unlock_irqrestore(&ktrace.lock, flags);
++	return !err;
++}
++__setup("kmod_tracelevel=", ktrace_tracelevel_setup);
++
++static int __init ktrace_tracefilter_setup(char *list)
++{
++	unsigned long flags;
++	int err;
++
++	spin_lock_irqsave(&ktrace.lock, flags);
++	err = ktrace_set_filter(list);
++	spin_unlock_irqrestore(&ktrace.lock, flags);
++	return !err;
++}
++__setup("kmod_tracefilter=", ktrace_tracefilter_setup);
++
++static int __init ktrace_init(void)
++{
++	struct device *device;
++	unsigned long flags;
++	int err;
++
++	ktrace.ring.data = vzalloc(KTRACE_BUFFER_SIZE);
++	if (!ktrace.ring.data) {
++		err = -ENOMEM;
++		goto free_buffer;
++	}
++
++	ktrace.class = class_create(KTRACE_NAME);
++	if (IS_ERR(ktrace.class)) {
++		err = PTR_ERR(ktrace.class);
++		goto free_buffer;
++	}
++	err = alloc_chrdev_region(&ktrace.devt, 0, 1, KTRACE_NAME);
++	if (err)
++		goto destroy_class;
++	cdev_init(&ktrace.cdev, &ktrace_fops);
++	err = cdev_add(&ktrace.cdev, ktrace.devt, 1);
++	if (err)
++		goto unregister_region;
++	device = device_create(ktrace.class, NULL, ktrace.devt, NULL, KTRACE_NAME);
++	if (IS_ERR(device)) {
++		err = PTR_ERR(device);
++		goto del_cdev;
++	}
++
++	spin_lock_irqsave(&ktrace.lock, flags);
++	ktrace.ready = true;
++	spin_unlock_irqrestore(&ktrace.lock, flags);
++	pr_info("trc: ready\n");
++	return 0;
++
++del_cdev:
++	cdev_del(&ktrace.cdev);
++unregister_region:
++	unregister_chrdev_region(ktrace.devt, 1);
++destroy_class:
++	class_destroy(ktrace.class);
++free_buffer:
++	vfree(ktrace.ring.data);
++	pr_err("trc: no device: %d\n", err);
++	return err;
++}
++/* Before the drivers that trace. */
++subsys_initcall(ktrace_init);
+--- /dev/null
++++ b/include/linux/conti_kmod_tracing.h
+@@ -0,0 +1,50 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * The kernel trace buffer of the Continental NAC head unit, /dev/conti_kmod_tracing: kernel
++ * code writes printk-like lines, which the firmware's trace router reads and forwards to its
++ * logs. See drivers/char/conti_kmod_tracing.c.
++ */
++#ifndef _LINUX_CONTI_KMOD_TRACING_H
++#define _LINUX_CONTI_KMOD_TRACING_H
++
++#include <linux/compiler.h>
++#include <linux/stdarg.h>
++
++#ifdef CONFIG_CONTI_DLT_TRACING
++
++/*
++ * Adds a line to the buffer: fmt may start with a printk level (KERN_INFO, ...), which the
++ * buffer's debug level filters on. func and line, when func is set, name the caller. Returns
++ * the length of the message, 0 if it was filtered out.
++ */
++__printf(1, 0) int kmod_vprintk(const char *fmt, const char *func, int line, va_list args);
++__printf(1, 2) int kmod_printk(const char *fmt, ...);
++__printf(1, 4) int kmod_trace_internal_l(const char *fmt, const char *func, int line, ...);
++
++/* A line naming its caller. */
++#define kmod_trace(fmt, ...) kmod_trace_internal_l(fmt, __func__, __LINE__, ##__VA_ARGS__)
++
++#else
++
++static inline __printf(1, 0) int kmod_vprintk(const char *fmt, const char *func, int line,
++					       va_list args)
++{
++	return 0;
++}
++
++static inline __printf(1, 2) int kmod_printk(const char *fmt, ...)
++{
++	return 0;
++}
++
++static inline __printf(1, 4) int kmod_trace_internal_l(const char *fmt, const char *func,
++							int line, ...)
++{
++	return 0;
++}
++
++#define kmod_trace(fmt, ...) kmod_trace_internal_l(fmt, __func__, __LINE__, ##__VA_ARGS__)
++
++#endif /* CONFIG_CONTI_DLT_TRACING */
++
++#endif /* _LINUX_CONTI_KMOD_TRACING_H */

@@ -12,6 +12,7 @@
 //! - [`I2cHost`]: the devices' end of one of the SoC's I2C buses (answer its transfers);
 //! - [`notify_ready`]: telling systemd that what it provides exists (`Type=notify` units, which
 //!   the firmware's services that need the component are ordered after);
+//! - [`reset_machine`]: the machine's reset line, and [`monotonic_clock`], the kernel's clock;
 //! - [`log!`]: logging to the journal.
 
 mod cuse;
@@ -19,6 +20,7 @@ mod gpio;
 mod i2c;
 mod poll;
 mod port;
+mod power;
 
 use std::fmt::Display;
 use std::io;
@@ -28,6 +30,7 @@ pub use cuse::CuseServer;
 pub use gpio::GpioWire;
 pub use i2c::I2cHost;
 pub use port::{HostEvent, HostPort};
+pub use power::{log_to_console, monotonic_clock, reset_machine};
 
 /// Logs a line (to the journal, through the service's standard error).
 #[macro_export]

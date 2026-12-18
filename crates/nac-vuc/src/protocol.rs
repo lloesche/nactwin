@@ -26,6 +26,7 @@
 //! | `mode <mode>` | the application mode the VUC asks of the head unit: `user-on`, `visual-off`, `shutdown` or `software-loading` |
 //! | `reached <mode>` | the head unit reports that it has reached that mode |
 //! | `power off` | the head unit has shut down: the vehicle cuts its power |
+//! | `watchdog reset`, `watchdog logged` | the head unit's lifesign stopped: the VUC resets its SoC now (the link drops), or, with the reset switched off ([`crate::config`]), only logged it |
 //! | `wrote <device> <hex>` | a frame the firmware wrote that the VUC doesn't handle, by the device it was written to, e.g. `wrote sys c10f01` |
 
 use std::fmt;
@@ -71,6 +72,10 @@ pub enum GuestMessage {
     Reached(AppMode),
     /// The head unit has shut down and is to lose power.
     PowerOff,
+    /// The head unit's lifesign stopped: the VUC resets its SoC (`reset`), or only logged it.
+    Watchdog {
+        reset: bool,
+    },
     /// A frame the firmware wrote to `/dev/vuc_<device>` that the VUC doesn't handle.
     Wrote {
         device: String,
@@ -108,6 +113,8 @@ impl fmt::Display for GuestMessage {
             GuestMessage::Mode(mode) => write!(f, "mode {}", mode.name()),
             GuestMessage::Reached(mode) => write!(f, "reached {}", mode.name()),
             GuestMessage::PowerOff => write!(f, "power off"),
+            GuestMessage::Watchdog { reset: true } => write!(f, "watchdog reset"),
+            GuestMessage::Watchdog { reset: false } => write!(f, "watchdog logged"),
             GuestMessage::Wrote { device, frame } => write!(f, "wrote {device} {}", hex(frame)),
         }
     }
@@ -160,10 +167,15 @@ impl GuestMessage {
             ["mode", mode] => AppMode::from_name(mode).map(GuestMessage::Mode),
             ["reached", mode] => AppMode::from_name(mode).map(GuestMessage::Reached),
             ["power", "off"] => Some(GuestMessage::PowerOff),
+            ["watchdog", "reset"] => Some(GuestMessage::Watchdog { reset: true }),
+            ["watchdog", "logged"] => Some(GuestMessage::Watchdog { reset: false }),
             ["wrote", device, frame] if !device.is_empty() => {
                 unhex(frame).map(|frame| GuestMessage::Wrote { device: device.to_owned(), frame })
             }
-            [keyword, ..] if ["hello", "mode", "reached", "power", "wrote"].contains(&keyword) => {
+            [keyword, ..]
+                if ["hello", "mode", "reached", "power", "watchdog", "wrote"]
+                    .contains(&keyword) =>
+            {
                 None
             }
             _ => return Ok(None),
@@ -220,6 +232,8 @@ mod tests {
             GuestMessage::Mode(AppMode::UserOn),
             GuestMessage::Reached(AppMode::VisualOff),
             GuestMessage::PowerOff,
+            GuestMessage::Watchdog { reset: true },
+            GuestMessage::Watchdog { reset: false },
             GuestMessage::Wrote { device: "sys".into(), frame: vec![0xc1, 0x0f, 0x01] },
         ] {
             let line = message.line();

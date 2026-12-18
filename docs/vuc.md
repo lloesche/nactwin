@@ -245,3 +245,23 @@ The firmware's node health monitor would restart the whole unit when a service f
 which happens in the emulator for every piece of missing hardware (Bluetooth, Wi-Fi, …): the
 emulation overlay rejects node restarts requested by the recovery handler
 (`no_restart_apps = recovery.exe`).
+
+### The watchdog
+
+The VUC is the head unit's watchdog: the kernel's watchdog proxy toggles a lifesign line for it
+every second while user space keeps `/dev/watchdog` alive, and the VUC resets the SoC when the
+lifesign stops (the firmware's recovery stops it on purpose to have the unit reset).
+`nac-vucd` watches the lifesign on the SoC's GPIOs (driven by the guest kernel's driver), and
+when it stays still for 5 s, unless the VUC has asked the unit to shut down, it resets the
+machine ([`nac_vuc::lifesign`](../crates/nac-vuc/src/lifesign.rs),
+[conti-devices.md](conti-devices.md#the-watchdog-proxy)) and tells the host `watchdog reset`.
+
+The reset can be switched off: the host gives the VUC its settings
+([`nac_vuc::config`](../crates/nac-vuc/src/config.rs)) as a file it writes into the guest before
+the machine starts (`/usr/lib/nac-emu/vucd.conf`, read by `nac-vucd` at its start), `watchdog
+reset` (the default) or `watchdog log`. With `log` the VUC logs what it would have done, with the
+state lines (`the lifesign stopped (base running): the VUC would reset the SoC now`, in the
+journal and on the console), tells the host `watchdog logged` and carries on, watching anew from
+the next edge. `nac-boot --watchdog <reset|log>` sets it; in the app it is the sidebar's
+"Watchdog resets the unit" (on by default), which applies from the next start, and the app shows
+a notice when the watchdog fires or would have.

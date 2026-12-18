@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use nac_image::update::System;
 use nac_link::Traffic;
+use nac_vuc::config::VucConfig;
 use thiserror::Error;
 
 use crate::firmware::BootImage;
@@ -65,12 +66,14 @@ pub enum MachineError {
 
 /// Starts machines.
 pub trait Launcher: Send + Sync {
-    /// Starts the emulator for `image`. Returns once the process runs; the guest boots on. The
+    /// Starts the emulator for `image`, its vehicle controller set up by `vuc`. Returns once the
+    /// process runs; the guest boots on. The
     /// machine counts its own connections to the VUC link (to switch the unit off) into
     /// `vuc_traffic`, which the app's controls on the link count into too.
     fn launch(
         &self,
         image: &BootImage,
+        vuc: VucConfig,
         vuc_traffic: Arc<Traffic>,
     ) -> Result<Box<dyn Machine>, MachineError>;
 }
@@ -91,6 +94,7 @@ impl Launcher for UnavailableLauncher {
     fn launch(
         &self,
         _image: &BootImage,
+        _vuc: VucConfig,
         _vuc_traffic: Arc<Traffic>,
     ) -> Result<Box<dyn Machine>, MachineError> {
         Err(MachineError::Launch(self.reason.clone()))

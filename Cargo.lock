@@ -1670,6 +1670,7 @@ dependencies = [
  "nac-factory",
  "nac-iio",
  "nac-image",
+ "nac-vuc",
  "serde_json",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",

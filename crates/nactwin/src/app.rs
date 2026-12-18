@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use nac_lvds::host::TouchLink;
 use nac_lvds::panel::Finger;
+use nac_vuc::config::Watchdog;
 use nac_vuc::controls::ControlLink;
 
 use eframe::egui::{
@@ -197,6 +198,18 @@ impl NactwinApp {
             self.controls = target
                 .zip(self.session.vuc_traffic())
                 .map(|(addr, traffic)| ControlLink::spawn(addr, Arc::clone(traffic)));
+        }
+        let reports = self.controls.as_ref().map(ControlLink::watchdog_reports);
+        for reset in reports.into_iter().flatten() {
+            if reset {
+                self.session.report_error(
+                    "The unit's watchdog fired: its lifesign stopped, and the VUC reset it.",
+                );
+            } else {
+                self.session.report_info(
+                    "The unit's lifesign stopped: its watchdog would have reset it (reset is off).",
+                );
+            }
         }
     }
 
@@ -461,6 +474,14 @@ impl NactwinApp {
         ui.add_space(6.0);
         ui.heading("Head unit");
         self.unit_status().show(ui);
+        let mut resets = self.session.watchdog() == Watchdog::Reset;
+        let toggle = ui.checkbox(&mut resets, "Watchdog resets the unit").on_hover_text(
+            "On, as in the car: when the unit's lifesign stops, its vehicle controller resets it. \
+             Off, it only reports it. Applies from the next start.",
+        );
+        if toggle.changed() {
+            self.session.set_watchdog(if resets { Watchdog::Reset } else { Watchdog::Log });
+        }
 
         ui.separator();
         ui.heading("Input");

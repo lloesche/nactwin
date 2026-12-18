@@ -11,7 +11,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use nac_emu::{Emmc, End, GuestFile, Machine, MachineConfig, Ports, QemuBackend, Sound, Update};
+use nac_emu::{
+    Emmc, End, GuestFile, Machine, MachineConfig, Ports, QemuBackend, Sound, Update, VucConfig,
+    Watchdog,
+};
 use nac_image::boot::{DIRANA_DAEMON_PATH, GNSS_DAEMON_PATH, LVDS_DAEMON_PATH, VUC_DAEMON_PATH};
 
 const USAGE: &str = "\
@@ -51,6 +54,10 @@ update or the production system as the unit needs.
                              chooses as the unit's bootloader would
   --run-reason <reason>      why the unit starts, by the bootloader's name (default
                              wakeup-can: woken by the car), e.g. restart-user
+  --watchdog <reset|log>     what the emulated VUC does when the unit's lifesign stops: reset
+                             the unit, as the real one does (the default), or only log it
+                             (for test boots on a loaded host, where a starved guest may miss
+                             its watchdog)
   --sound <none|host>        where the unit's sound goes: nowhere (default) or the host's
                              default output device
   --cpus <n>                 CPU cores, 1 to 8 (default 4, as the unit)
@@ -128,6 +135,7 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
     let (mut tsw, mut update_system, mut medium, mut resources) = (None, None, None, None);
     let (mut cpus, mut memory) = (None, None);
     let mut device_key = None;
+    let mut vuc = VucConfig::default();
     let mut sound = Sound::Silent;
     // Ports given on the command line: shell, QMP, VNC, serial console, VUC link, touch link,
     // position link.
@@ -185,6 +193,10 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
                     _ => return Err(format!("--atb {value}: present or absent\n{USAGE}").into()),
                 }
             }
+            "--watchdog" => {
+                vuc.watchdog = Watchdog::from_name(&value)
+                    .ok_or_else(|| format!("--watchdog {value}: reset or log\n{USAGE}"))?;
+            }
             "--boot-mode" => {
                 boot_mode = Some(value.parse().map_err(|err| format!("--boot-mode {err}"))?)
             }
@@ -229,6 +241,7 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
     config.boot_mode = boot_mode;
     config.run_reason = run_reason;
     config.device_key = device_key.unwrap_or(config.device_key);
+    config.vuc = vuc;
     config.sound = sound;
     if let Some(image) = emmc_image {
         config.emmc = Emmc::new(image);

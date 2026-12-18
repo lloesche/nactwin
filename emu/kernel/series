@@ -12,3 +12,6 @@ nac-i2c.patch
 nac-positioning.patch
 caam-blob.patch
 ecryptfs-blob-key.patch
+conti-kmod-tracing.patch
+conti-usbdiag.patch
+conti-watchdog.patch

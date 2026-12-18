@@ -28,6 +28,7 @@ use nac_image::boot::{
     TSW_DISK_SERIAL, UPDATE_MEDIUM_DISK_SERIAL, UPDATE_SYSTEM_DISK_SERIAL, VUC_PORT_NAME,
 };
 use nac_image::bootloader::{Boot, BootMode, RunReason};
+use nac_vuc::config::VucConfig;
 
 use crate::atb::{self, AtbPorts};
 use crate::device_key;
@@ -147,6 +148,8 @@ pub struct MachineConfig {
     /// The rest of the firmware update: what the unit installs and runs besides the production
     /// system. The host as the unit's bootloader starts the update when the unit needs one.
     pub update: Update,
+    /// The emulated vehicle controller's settings, e.g. whether its watchdog resets the unit.
+    pub vuc: VucConfig,
     /// Files installed into the guest's root filesystem at every boot.
     pub payload: Vec<GuestFile>,
     /// Folder shared live with the guest at `/mnt/host` (needs a QEMU with 9p support).
@@ -200,6 +203,7 @@ impl MachineConfig {
             nand,
             atb: true,
             update,
+            vuc: VucConfig::default(),
             payload: Vec::new(),
             share: None,
             run_dir: run_dir.into(),

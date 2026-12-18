@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use nac_link::Traffic;
+use nac_vuc::config::VucConfig;
 
 use super::{Endpoints, Launcher, Machine, MachineError, MachineState};
 use crate::firmware::BootImage;
@@ -24,6 +25,7 @@ impl Launcher for ExternalLauncher {
     fn launch(
         &self,
         image: &BootImage,
+        _vuc: VucConfig,
         _vuc_traffic: Arc<Traffic>,
     ) -> Result<Box<dyn Machine>, MachineError> {
         log::info!(

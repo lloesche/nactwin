@@ -1,5 +1,5 @@
 //! The cockpit's controls on the VUC link: keys and rotary encoders, passed to the VUC as the
-//! driver works them.
+//! driver works them, and the VUC's reports the cockpit shows (its watchdog firing).
 //!
 //! The VUC link takes one host at a time, and the switch-off ([`crate::host::switch_off`]) needs
 //! it too: the host drops its [`ControlLink`], which closes the connection, before it switches
@@ -26,7 +26,20 @@ impl ControlLink {
         let greeted = |line: &str| {
             matches!(GuestMessage::parse(line), Ok(Some(GuestMessage::Hello { version: VERSION })))
         };
-        Self(LinkClient::spawn(addr, hello, greeted, traffic))
+        let watchdog = |line: &str| {
+            matches!(GuestMessage::parse(line), Ok(Some(GuestMessage::Watchdog { .. })))
+        };
+        Self(LinkClient::spawn_keeping(addr, hello, greeted, watchdog, traffic))
+    }
+
+    /// What the VUC reported of the unit's lifesign since the last call: for each stop, whether
+    /// it reset the unit (or only logged it).
+    pub fn watchdog_reports(&self) -> Vec<bool> {
+        let report = |line: String| match GuestMessage::parse(&line) {
+            Ok(Some(GuestMessage::Watchdog { reset })) => Some(reset),
+            _ => None,
+        };
+        self.0.heard().into_iter().filter_map(report).collect()
     }
 
     pub fn addr(&self) -> SocketAddr {

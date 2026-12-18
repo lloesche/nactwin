@@ -1,0 +1,419 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+watchdog: conti_wdog, the watchdog proxy of the emulated NAC head unit
+
+The Continental NAC head unit's watchdog is its vehicle controller: the kernel toggles a
+lifesign line for it while user space keeps /dev/watchdog alive. This driver presents the same
+device and attributes, and drives the lifesign and state lines on the SoC's GPIOs at the unit's
+numbers, where the emulated vehicle controller watches them. See docs/conti-devices.md.
+
+--- a/drivers/watchdog/Kconfig
++++ b/drivers/watchdog/Kconfig
+@@ -149,6 +149,24 @@ comment "Watchdog Device Drivers"
+ 
+ # Architecture Independent
+ 
++config CONTI_WATCHDOG_PROXY
++	bool "Watchdog proxy of the Continental NAC head unit"
++	depends on GPIOLIB
++	help
++	  The device /dev/watchdog of the Continental NAC head unit, whose
++	  watchdog is its vehicle controller: a kernel timer toggles a
++	  lifesign line (GPIO5_4) for the controller while user space keeps
++	  the device alive, and two state lines (GPIO5_0, GPIO5_5) tell it
++	  how far the SoC got.
++
++	  Say N unless you run the NAC firmware.
++
++config CONTI_HEARTBEAT_PULSE
++	int "Lifesign period in milliseconds"
++	depends on CONTI_WATCHDOG_PROXY
++	range 100 10000
++	default 1000
++
+ config SOFT_WATCHDOG
+ 	tristate "Software watchdog"
+ 	select WATCHDOG_CORE
+--- a/drivers/watchdog/Makefile
++++ b/drivers/watchdog/Makefile
+@@ -230,6 +230,7 @@ obj-$(CONFIG_MAX63XX_WATCHDOG) += max63xx_wdt.o
+ obj-$(CONFIG_MAX77620_WATCHDOG) += max77620_wdt.o
+ obj-$(CONFIG_ZIIRAVE_WATCHDOG) += ziirave_wdt.o
+ obj-$(CONFIG_SOFT_WATCHDOG) += softdog.o
++obj-$(CONFIG_CONTI_WATCHDOG_PROXY) += conti_wdog.o
+ obj-$(CONFIG_MENF21BMC_WATCHDOG) += menf21bmc_wdt.o
+ obj-$(CONFIG_MENZ069_WATCHDOG) += menz69_wdt.o
+ obj-$(CONFIG_RAVE_SP_WATCHDOG) += rave-sp-wdt.o
+--- /dev/null
++++ b/drivers/watchdog/conti_wdog.c
+@@ -0,0 +1,370 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * The watchdog proxy of the Continental NAC head unit: /dev/watchdog.
++ *
++ * The unit's watchdog is its vehicle controller (VUC). The SoC shows it that it is alive by
++ * toggling a lifesign line, every second, from a kernel timer, and tells it how far it got on
++ * two state lines: both low once the kernel runs, State1 high once user space has opened
++ * /dev/watchdog. This driver is the user space side of it, a watchdog device (misc minor 130)
++ * as systemd uses one, with no hardware of its own: once opened, the device must be kept alive
++ * (WDIOC_KEEPALIVE, WDIOC_SETTIMEOUT) within its timeout, or the kernel stops toggling the
++ * lifesign, and the VUC, missing it, resets the unit. Closing the device doesn't stop that
++ * observation, and there is no magic close: a device once opened has to be kept alive for good.
++ *
++ * - ioctls: WDIOC_GETSUPPORT ("conti watchdog proxy", KEEPALIVEPING and SETTIMEOUT),
++ *   WDIOC_GETSTATUS and WDIOC_GETBOOTSTATUS (0), WDIOC_KEEPALIVE, WDIOC_SETTIMEOUT (1 to 60 s,
++ *   a keepalive too) and WDIOC_GETTIMEOUT; anything else, WDIOC_SETOPTIONS included, -ENOTTY.
++ *   The timeout starts as the parameter conti_wdog.timeout, 3 s.
++ * - The attributes of the platform device "conti-wdog-proxy" (/sys/class/misc/watchdog/device):
++ *   "disable", writable, "1" stops the lifesign (the firmware's lifecycle manager and its
++ *   recovery use it to have the VUC reset the unit), anything else lets it run; "timestamp",
++ *   the time (CLOCK_MONOTONIC, "<sec>sec+<nsec>nsec") of the last rising edge of the lifesign,
++ *   which the firmware relates to the VUC's own clock.
++ *
++ * The lines are the unit's GPIOs, outputs to the VUC: lifesign GPIO5_4, State1 GPIO5_0, State2
++ * GPIO5_5 (in the unit's device tree; State3 and State4 are unused). The emulator's GPIOs are at
++ * the same numbers, where the emulated VUC watches them. The machine has no such device in its
++ * device tree: the driver brings its own, and the lines with it.
++ */
++
++#include <linux/bitops.h>
++#include <linux/fs.h>
++#include <linux/gpio/consumer.h>
++#include <linux/gpio/machine.h>
++#include <linux/init.h>
++#include <linux/jiffies.h>
++#include <linux/kernel.h>
++#include <linux/miscdevice.h>
++#include <linux/moduleparam.h>
++#include <linux/platform_device.h>
++#include <linux/spinlock.h>
++#include <linux/sysfs.h>
++#include <linux/timekeeping.h>
++#include <linux/timer.h>
++#include <linux/uaccess.h>
++#include <linux/watchdog.h>
++
++/* The unit's driver name: the firmware's udev rule matches it. */
++#define CONTI_WDOG_NAME "conti-wdog-proxy"
++
++#define CONTI_WDOG_MIN_TIMEOUT 1
++#define CONTI_WDOG_MAX_TIMEOUT 60
++
++static unsigned int timeout = 3;
++module_param(timeout, uint, 0444);
++MODULE_PARM_DESC(timeout, "Initial observation time in seconds (1-60, default 3)");
++
++/* What the SoC tells the VUC on its state lines. */
++enum conti_wdog_state {
++	CONTI_WDOG_KERNEL_STARTED,
++	CONTI_WDOG_BASE_RUNNING,
++};
++
++static const char *const conti_wdog_state_names[] = {
++	[CONTI_WDOG_KERNEL_STARTED] = "kernel started",
++	[CONTI_WDOG_BASE_RUNNING] = "base running",
++};
++
++/* The levels of the lines State1 (bit 0) and State2 in each state, as in the unit's device tree. */
++static const u8 conti_wdog_state_lines[] = {
++	[CONTI_WDOG_KERNEL_STARTED] = 0x00,
++	[CONTI_WDOG_BASE_RUNNING] = 0x01,
++};
++
++/* The unit's lines: GPIO5 is the bank with its registers at 0x20ac000. */
++#define CONTI_WDOG_GPIO_BANK "20ac000.gpio"
++
++static struct gpiod_lookup_table conti_wdog_gpios = {
++	.dev_id = CONTI_WDOG_NAME,
++	.table = {
++		GPIO_LOOKUP(CONTI_WDOG_GPIO_BANK, 4, "lifesign", GPIO_ACTIVE_HIGH),
++		GPIO_LOOKUP_IDX(CONTI_WDOG_GPIO_BANK, 0, "state", 0, GPIO_ACTIVE_HIGH),
++		GPIO_LOOKUP_IDX(CONTI_WDOG_GPIO_BANK, 5, "state", 1, GPIO_ACTIVE_HIGH),
++		{}
++	},
++};
++
++static struct conti_wdog {
++	struct device *dev;
++	/* The lines and the settings below; the timers and the device's users share them. */
++	spinlock_t lock;
++
++	struct timer_list heartbeat;
++	/* Runs out when user space misses its keepalive: then the heartbeat stops. */
++	struct timer_list observation;
++	unsigned long opened;
++	unsigned int timeout;
++	bool disabled;
++	/* The disable setting the heartbeat last saw: -1 before the first. */
++	int heartbeat_disabled;
++
++	struct gpio_desc *lifesign_line;
++	struct gpio_descs *state_lines;
++	bool lifesign;
++	enum conti_wdog_state state;
++	/* The state shown on the lines: -1 before the first heartbeat. */
++	int lines_state;
++	struct timespec64 timestamp;
++	/* A keepalive since the last heartbeat is logged (once per heartbeat). */
++	bool log_keepalive;
++	/* The keepalive was missed: no more heartbeats. */
++	bool expired;
++} wdog = {
++	.lock = __SPIN_LOCK_UNLOCKED(wdog.lock),
++	.heartbeat_disabled = -1,
++	.lines_state = -1,
++	.log_keepalive = true,
++};
++
++static const struct watchdog_info conti_wdog_info = {
++	.options = WDIOF_KEEPALIVEPING | WDIOF_SETTIMEOUT,
++	/* The unit's identity: user space reads it (systemd logs it). */
++	.identity = "conti watchdog proxy",
++};
++
++/* Restarts the observation; a keepalive is logged once per heartbeat. */
++static void conti_wdog_keepalive(bool log)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&wdog.lock, flags);
++	if (log && wdog.log_keepalive) {
++		dev_info(wdog.dev, "kept alive\n");
++		wdog.log_keepalive = false;
++	}
++	mod_timer(&wdog.observation, jiffies + msecs_to_jiffies(wdog.timeout * MSEC_PER_SEC));
++	spin_unlock_irqrestore(&wdog.lock, flags);
++}
++
++/*
++ * The keepalive was missed: the lifesign stops for good, and the VUC will reset the unit. The
++ * heartbeat sees the flag, so one already running doesn't toggle or re-arm.
++ */
++static void conti_wdog_observation_expired(struct timer_list *timer)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&wdog.lock, flags);
++	wdog.expired = true;
++	spin_unlock_irqrestore(&wdog.lock, flags);
++	del_timer(&wdog.heartbeat);
++	dev_alert(wdog.dev, "keepalive missed: the lifesign stops\n");
++}
++
++/* Toggles the lifesign, unless disabled, and shows the state; every heartbeat pulse. */
++static void conti_wdog_heartbeat(struct timer_list *timer)
++{
++	unsigned long next = jiffies + msecs_to_jiffies(CONFIG_CONTI_HEARTBEAT_PULSE);
++	unsigned long flags;
++
++	spin_lock_irqsave(&wdog.lock, flags);
++	if (wdog.expired) {
++		spin_unlock_irqrestore(&wdog.lock, flags);
++		return;
++	}
++	if (wdog.disabled) {
++		if (wdog.heartbeat_disabled != 1)
++			dev_alert(wdog.dev, "lifesign disabled\n");
++	} else {
++		if (wdog.heartbeat_disabled)
++			dev_alert(wdog.dev, "lifesign running\n");
++		wdog.lifesign = !wdog.lifesign;
++		if (wdog.lines_state != wdog.state) {
++			unsigned long lines = conti_wdog_state_lines[wdog.state];
++
++			dev_alert(wdog.dev, "%s\n", conti_wdog_state_names[wdog.state]);
++			gpiod_set_array_value(wdog.state_lines->ndescs, wdog.state_lines->desc,
++					      wdog.state_lines->info, &lines);
++			wdog.lines_state = wdog.state;
++		}
++		if (wdog.lifesign)
++			ktime_get_ts64(&wdog.timestamp);
++		gpiod_set_value(wdog.lifesign_line, wdog.lifesign);
++		wdog.log_keepalive = true;
++	}
++	wdog.heartbeat_disabled = wdog.disabled;
++	mod_timer(&wdog.heartbeat, next);
++	spin_unlock_irqrestore(&wdog.lock, flags);
++}
++
++static int conti_wdog_open(struct inode *inode, struct file *file)
++{
++	unsigned long flags;
++
++	if (test_and_set_bit(0, &wdog.opened))
++		return -EBUSY;
++	spin_lock_irqsave(&wdog.lock, flags);
++	wdog.state = CONTI_WDOG_BASE_RUNNING;
++	spin_unlock_irqrestore(&wdog.lock, flags);
++	conti_wdog_keepalive(false);
++	return nonseekable_open(inode, file);
++}
++
++/* The observation goes on. */
++static int conti_wdog_release(struct inode *inode, struct file *file)
++{
++	clear_bit(0, &wdog.opened);
++	return 0;
++}
++
++static unsigned int conti_wdog_timeout(void)
++{
++	unsigned long flags;
++	unsigned int seconds;
++
++	spin_lock_irqsave(&wdog.lock, flags);
++	seconds = wdog.timeout;
++	spin_unlock_irqrestore(&wdog.lock, flags);
++	return seconds;
++}
++
++static long conti_wdog_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
++{
++	int __user *value = (int __user *)arg;
++	unsigned long flags;
++	int seconds;
++
++	switch (cmd) {
++	case WDIOC_GETSUPPORT:
++		return copy_to_user((void __user *)arg, &conti_wdog_info,
++				    sizeof(conti_wdog_info)) ? -EFAULT : 0;
++	case WDIOC_GETSTATUS:
++	case WDIOC_GETBOOTSTATUS:
++		return put_user(0, value);
++	case WDIOC_KEEPALIVE:
++		conti_wdog_keepalive(true);
++		return 0;
++	case WDIOC_SETTIMEOUT:
++		if (get_user(seconds, value))
++			return -EFAULT;
++		if (seconds < CONTI_WDOG_MIN_TIMEOUT || seconds > CONTI_WDOG_MAX_TIMEOUT)
++			return -EINVAL;
++		spin_lock_irqsave(&wdog.lock, flags);
++		wdog.timeout = seconds;
++		spin_unlock_irqrestore(&wdog.lock, flags);
++		conti_wdog_keepalive(true);
++		fallthrough;
++	case WDIOC_GETTIMEOUT:
++		return put_user(conti_wdog_timeout(), value);
++	default:
++		return -ENOTTY;
++	}
++}
++
++static const struct file_operations conti_wdog_fops = {
++	.owner = THIS_MODULE,
++	.llseek = no_llseek,
++	.unlocked_ioctl = conti_wdog_ioctl,
++	.compat_ioctl = compat_ptr_ioctl,
++	.open = conti_wdog_open,
++	.release = conti_wdog_release,
++};
++
++static struct miscdevice conti_wdog_misc = {
++	.minor = WATCHDOG_MINOR,
++	.name = "watchdog",
++	.fops = &conti_wdog_fops,
++};
++
++static ssize_t disable_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	return sysfs_emit(buf, "%d\n", READ_ONCE(wdog.disabled));
++}
++
++static ssize_t disable_store(struct device *dev, struct device_attribute *attr, const char *buf,
++			     size_t count)
++{
++	WRITE_ONCE(wdog.disabled, buf[0] == '1');
++	return count;
++}
++/*
++ * The unit's attribute is writable by everyone, and udev gives it to the lifecycle manager's
++ * user (0660); here it starts as root's, for the same rule.
++ */
++static DEVICE_ATTR_RW(disable);
++
++static ssize_t timestamp_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct timespec64 timestamp;
++	unsigned long flags;
++
++	spin_lock_irqsave(&wdog.lock, flags);
++	timestamp = wdog.timestamp;
++	spin_unlock_irqrestore(&wdog.lock, flags);
++	/* The unit's format: the firmware's watchdog library parses it. */
++	return sysfs_emit(buf, "%lldsec+%ldnsec\n", (long long)timestamp.tv_sec,
++			  timestamp.tv_nsec);
++}
++static DEVICE_ATTR_RO(timestamp);
++
++static struct attribute *conti_wdog_attrs[] = {
++	&dev_attr_disable.attr,
++	&dev_attr_timestamp.attr,
++	NULL,
++};
++ATTRIBUTE_GROUPS(conti_wdog);
++
++static int conti_wdog_probe(struct platform_device *pdev)
++{
++	int err;
++
++	wdog.dev = &pdev->dev;
++	wdog.lifesign_line = devm_gpiod_get(wdog.dev, "lifesign", GPIOD_OUT_LOW);
++	if (IS_ERR(wdog.lifesign_line))
++		return dev_err_probe(wdog.dev, PTR_ERR(wdog.lifesign_line), "no lifesign line\n");
++	wdog.state_lines = devm_gpiod_get_array(wdog.dev, "state", GPIOD_OUT_LOW);
++	if (IS_ERR(wdog.state_lines))
++		return dev_err_probe(wdog.dev, PTR_ERR(wdog.state_lines), "no state lines\n");
++
++	wdog.timeout = clamp(timeout, CONTI_WDOG_MIN_TIMEOUT, CONTI_WDOG_MAX_TIMEOUT);
++	if (wdog.timeout != timeout)
++		dev_warn(wdog.dev, "timeout %u s out of range, using %u s\n",
++			 timeout, wdog.timeout);
++
++	conti_wdog_misc.parent = wdog.dev;
++	err = misc_register(&conti_wdog_misc);
++	if (err) {
++		dev_err(wdog.dev, "no misc device: %d\n", err);
++		return err;
++	}
++
++	timer_setup(&wdog.heartbeat, conti_wdog_heartbeat, 0);
++	timer_setup(&wdog.observation, conti_wdog_observation_expired, 0);
++	conti_wdog_heartbeat(&wdog.heartbeat);
++	dev_info(wdog.dev, "lifesign every %u ms, keepalive within %u s\n",
++		 CONFIG_CONTI_HEARTBEAT_PULSE, wdog.timeout);
++	return 0;
++}
++
++static struct platform_driver conti_wdog_driver = {
++	.probe = conti_wdog_probe,
++	.driver = {
++		.name = CONTI_WDOG_NAME,
++		.dev_groups = conti_wdog_groups,
++		.suppress_bind_attrs = true,
++	},
++};
++
++static int __init conti_wdog_init(void)
++{
++	struct platform_device *pdev;
++	int err;
++
++	gpiod_add_lookup_table(&conti_wdog_gpios);
++	err = platform_driver_register(&conti_wdog_driver);
++	if (err)
++		goto remove_lookup;
++	pdev = platform_device_register_simple(CONTI_WDOG_NAME, PLATFORM_DEVID_NONE, NULL, 0);
++	if (IS_ERR(pdev)) {
++		err = PTR_ERR(pdev);
++		goto unregister_driver;
++	}
++	return 0;
++
++unregister_driver:
++	platform_driver_unregister(&conti_wdog_driver);
++remove_lookup:
++	gpiod_remove_lookup_table(&conti_wdog_gpios);
++	return err;
++}
++device_initcall(conti_wdog_init);

@@ -11,7 +11,7 @@ disks. The goal is the full system with both screens and its inputs; the
 | Area | On the unit | In the emulator |
 |---|---|---|
 | CPU and ABI | i.MX6 Quad; userland ARMv7, soft-float EABI (`/lib/ld-linux.so.3`) | QEMU `virt`, Cortex-A15, multi-threaded TCG (a host thread per core), 4 cores as the unit (see [Speed](#speed)) |
-| Kernel | 3.10.17-rt12 i.MX BSP with Continental drivers | Linux 6.6 LTS (6.6.165, built by `make kernel`), `multi_v7_defconfig` + [`emu/kernel/nac-virt.config`](../emu/kernel/nac-virt.config) (kuser helpers, SWP emulation, legacy cgroups, virtio, 9p, uinput/CUSE, MTD/UBI/UBIFS, overlayfs, sound, I2C, eCryptfs), drivers of ours: the [low-voltage detector](../emu/kernel/nac-vlow.patch), the [NAND](../emu/kernel/nac-nand.patch), the [VUC bus](../emu/kernel/vuc-bus.patch) (see [vuc.md](vuc.md)), the [SoC temperature](../emu/kernel/soc-thermal.patch) (see [thermal.md](thermal.md)), the [SoC's GPIOs](../emu/kernel/nac-gpio.patch) (see [gpio.md](gpio.md)), the [bootloader exchange data](../emu/kernel/nac-shm-access.patch) (see [imageio.md](imageio.md)), the [sound cards](../emu/kernel/nac-audio.patch) (see [sound.md](sound.md)), the [I2C buses](../emu/kernel/nac-i2c.patch) (see [i2c.md](i2c.md)) and the [CAAM](../emu/kernel/caam-blob.patch) with the unit's eCryptfs extension for it ([`blob_key`](../emu/kernel/ecryptfs-blob-key.patch)) (see [caam.md](caam.md)), applied in the order of [`emu/kernel/series`](../emu/kernel/series) |
+| Kernel | 3.10.17-rt12 i.MX BSP with Continental drivers | Linux 6.6 LTS (6.6.165, built by `make kernel`), `multi_v7_defconfig` + [`emu/kernel/nac-virt.config`](../emu/kernel/nac-virt.config) (kuser helpers, SWP emulation, legacy cgroups, virtio, 9p, uinput/CUSE, MTD/UBI/UBIFS, overlayfs, sound, I2C, eCryptfs), drivers of ours: the [low-voltage detector](../emu/kernel/nac-vlow.patch), the [NAND](../emu/kernel/nac-nand.patch), the [VUC bus](../emu/kernel/vuc-bus.patch) (see [vuc.md](vuc.md)), the [SoC temperature](../emu/kernel/soc-thermal.patch) (see [thermal.md](thermal.md)), the [SoC's GPIOs](../emu/kernel/nac-gpio.patch) (see [gpio.md](gpio.md)), the [bootloader exchange data](../emu/kernel/nac-shm-access.patch) (see [imageio.md](imageio.md)), the [sound cards](../emu/kernel/nac-audio.patch) (see [sound.md](sound.md)), the [I2C buses](../emu/kernel/nac-i2c.patch) (see [i2c.md](i2c.md)), the [CAAM](../emu/kernel/caam-blob.patch) with the unit's eCryptfs extension for it ([`blob_key`](../emu/kernel/ecryptfs-blob-key.patch)) (see [caam.md](caam.md)) and [Continental's devices](conti-devices.md) (the kernel trace buffer, the telematics box's USB supervision, the watchdog proxy), applied in the order of [`emu/kernel/series`](../emu/kernel/series) |
 | Boot | the bootloader's parameters (`root=`, `run_rsn=`, `boot_inf=`, `img_inf_raw=`), the kernel's initramfs starting the DSP's boot (`avDiranaBoot`) and switching to the root filesystem | the host appends the bootloader's parameters ([`nac-image::bootloader`](../crates/nac-image/src/bootloader.rs)); [`nac-init`](../guest/crates/nac-init) does what the initramfs does ([boot.md](boot.md)) |
 | Init | systemd 204 via `early-init` | unchanged, started by `nac-init` |
 | GPIOs | the i.MX6's seven banks, used by kernel drivers and through sysfs | the same lines at the same numbers, their other end for the emulated peripherals at `/dev/nac-gpio` ([gpio.md](gpio.md)) |
@@ -24,6 +24,8 @@ disks. The goal is the full system with both screens and its inputs; the
 | Client graphics | Vivante's EGL and OpenGL ES 1 and 2 on the GPU (Qt Quick needs ES 2), with its direct textures for video | the `soft-gpu` component: our `libEGL.so.1` (EGL and the direct textures) over Mesa's OpenGL ES 1 and 2 in software (see [Client graphics](#client-graphics)) |
 | Image I/O | factory-written hardware info on raw flash; the bootloader's exchange data in RAM, `/proc/oip/ssw/shm_access` | the hardware info written into NBA's volume when the host makes a new NAND image, as the factory does; `nac-init` reading the exchange data's images from it as the bootloader does, for the guest kernel's `nac-shm-access` driver ([imageio.md](imageio.md)) |
 | Low-voltage detector | a supply monitor on GPIOs, `vlow_handler.ko`: `/dev/vlow`, the persistence's emergency page on flash | the guest kernel's `nac-vlow` driver, its supply line set from the host's power supply ([vlow.md](vlow.md)) |
+| Kernel trace buffer | Continental's `kmod_printk()` lines in `/dev/conti_kmod_tracing`, read by the trace router | the guest kernel's `conti_kmod_tracing` driver, fed by the USB supervision ([conti-devices.md](conti-devices.md)) |
+| Watchdog | `/dev/watchdog`, a proxy: the kernel toggles a lifesign for the VUC, which resets the SoC when it stops | the guest kernel's `conti_wdog` driver, the lifesign an attribute that `nac-vucd` watches ([conti-devices.md](conti-devices.md#the-watchdog-proxy)) |
 | Vehicle controller | the VUC, a microcontroller on SPI: `/dev/vuc_*` | `nac-vucd`, a guest daemon serving every `/dev/vuc_*` device the firmware opens with CUSE (lifecycle, keys, CAN, audio, diagnosis, software loading, trace), told the vehicle's state by the host over a virtio serial port; the driver's bus with the link's state (`sync_state`) from a kernel patch ([vuc.md](vuc.md)) |
 | Sound | the ESAI and three SSI cards, all into the Dirana3 audio DSP on I²C, which drives the amplifier | the same ALSA cards from our guest driver [`nac-audio`](../emu/kernel/nac-audio.patch), played through a virtio sound device by QEMU on the host's speakers (or silently); the DSP is the emulated Dirana3, configured but not processing sound ([sound.md](sound.md), [dirana.md](dirana.md)) |
 | I2C | four i.MX I2C controllers, reached from user space through i2c-dev as the device tree's `i2c-config` node lists them | the same buses from our guest driver [`nac-i2c`](../emu/kernel/nac-i2c.patch), with that node; their devices emulated in user space ([i2c.md](i2c.md)): the gyroscope and the accelerometer on bus 0 ([positioning.md](positioning.md)), the Dirana3 on bus 2 ([dirana.md](dirana.md)) |
@@ -113,10 +115,10 @@ manager finds its root hub and runs; without it the manager failed and was resta
 second. The manager was masked as absent hardware before; a machine that has the
 mask loses it through the [overlay manifest](#overlay-manifest).
 
-On the unit, Continental's kernel also has a USB diagnosis driver (`usbdiag`, built in) with a
-character device `/dev/conti_usbdiag`, which reports USB faults (over-current, a link at full
-speed, a disabled link) to the box manager and the sensor framework's USB plug-in. The emulator's
-kernel has no such driver; both programs open the device, fail and try again.
+Continental's kernel also supervises the telematics box on USB and reports its faults (a link
+at full speed, a disabled link, the error rate) to the box manager through `/dev/conti_usbdiag`;
+the sensor framework's USB plug-in passes the vehicle's state the other way. The guest kernel's
+`conti_usbdiag` driver does the same, see [conti-devices.md](conti-devices.md#the-usb-supervision).
 
 ## Client graphics
 
@@ -608,6 +610,12 @@ child). Next came processes polling for absent devices (the sensor framework's C
 `/dev/vuc_can` a few times a second, the RTP router `/dev/rtp_*`, a dozen processes waiting for
 the error memory daemon's `/tmp/sem`), then the firmware's own logging (DLT, the `top` monitors).
 The emulated GPU barely shows: rendering in software matters once screens are drawn, not at boot.
+
+A guest starved of CPU (a heavily loaded host, e.g. several emulators at once) can miss its
+watchdog: systemd doesn't ping `/dev/watchdog` in time, the lifesign stops, and the emulated VUC
+resets the unit, as the real one would. Test boots on such a host may switch the reset off with
+`nac-boot --watchdog log` (the app's "Watchdog resets the unit"): the VUC then only logs and
+reports it ([conti-devices.md](conti-devices.md#the-watchdog-proxy)).
 
 
 - **Boots** the update's untouched `rootfs.fsn` to systemd's default target, with QEMU on Linux,

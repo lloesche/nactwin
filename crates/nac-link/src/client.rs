@@ -25,12 +25,14 @@ const RETRY_INTERVAL: Duration = Duration::from_millis(500);
 /// one client at a time).
 ///
 /// What passes is counted into the client's [`Traffic`], over all its connections: lines sent
-/// (the greeting included) once written, and what the guest sends as it arrives.
+/// (the greeting included) once written, and what the guest sends as it arrives. The guest's
+/// lines that the client was told to keep wait for [`heard`](LinkClient::heard).
 pub struct LinkClient {
     addr: SocketAddr,
     commands: Sender<Command>,
     ready: Arc<AtomicBool>,
     traffic: Arc<Traffic>,
+    kept: Receiver<String>,
 }
 
 enum Command {
@@ -52,19 +54,34 @@ impl LinkClient {
         greeted: fn(&str) -> bool,
         traffic: Arc<Traffic>,
     ) -> Self {
+        Self::spawn_keeping(addr, hello, greeted, |_| false, traffic)
+    }
+
+    /// As [`spawn`](Self::spawn), keeping the guest's lines that `keep` accepts for
+    /// [`heard`](Self::heard).
+    pub fn spawn_keeping(
+        addr: SocketAddr,
+        hello: String,
+        greeted: fn(&str) -> bool,
+        keep: fn(&str) -> bool,
+        traffic: Arc<Traffic>,
+    ) -> Self {
         let (commands, inbox) = mpsc::channel();
+        let (keeper, kept) = mpsc::channel();
         let ready = Arc::new(AtomicBool::new(false));
         let link = Link {
             addr,
             hello,
             greeted,
+            keep,
+            keeper,
             inbox,
             reader: commands.clone(),
             ready: Arc::clone(&ready),
             traffic: Arc::clone(&traffic),
         };
         thread::spawn(move || link.run());
-        Self { addr, commands, ready, traffic }
+        Self { addr, commands, ready, traffic, kept }
     }
 
     pub fn addr(&self) -> SocketAddr {
@@ -79,6 +96,11 @@ impl LinkClient {
     /// What the link has carried each way.
     pub fn traffic(&self) -> &Arc<Traffic> {
         &self.traffic
+    }
+
+    /// The kept lines the guest has sent since the last call, in order.
+    pub fn heard(&self) -> Vec<String> {
+        self.kept.try_iter().collect()
     }
 
     /// Sends `line` (newline included) if the guest is listening.
@@ -98,6 +120,8 @@ struct Link {
     addr: SocketAddr,
     hello: String,
     greeted: fn(&str) -> bool,
+    keep: fn(&str) -> bool,
+    keeper: Sender<String>,
     inbox: Receiver<Command>,
     /// For the connections' readers.
     reader: Sender<Command>,
@@ -162,9 +186,9 @@ impl Link {
         stream.set_nodelay(true)?;
         self.write(&mut stream, &self.hello)?;
         let reader = stream.try_clone()?;
-        let (news, greeted, traffic) =
-            (self.reader.clone(), self.greeted, Arc::clone(&self.traffic));
-        thread::spawn(move || listen(reader, connection, greeted, &news, &traffic));
+        let (news, traffic) = (self.reader.clone(), Arc::clone(&self.traffic));
+        let wanted = Wanted { greeted: self.greeted, keep: self.keep, keeper: self.keeper.clone() };
+        thread::spawn(move || listen(reader, connection, &wanted, &news, &traffic));
         Ok(stream)
     }
 
@@ -174,11 +198,19 @@ impl Link {
     }
 }
 
-/// Reads the guest's lines until the connection ends: reports its greeting, then the end.
+/// What a connection's reader looks out for: the greeting, and the lines to keep.
+struct Wanted {
+    greeted: fn(&str) -> bool,
+    keep: fn(&str) -> bool,
+    keeper: Sender<String>,
+}
+
+/// Reads the guest's lines until the connection ends: reports its greeting and keeps the lines
+/// wanted, then reports the end.
 fn listen(
     mut stream: TcpStream,
     connection: u64,
-    greeted: fn(&str) -> bool,
+    wanted: &Wanted,
     news: &Sender<Command>,
     traffic: &Traffic,
 ) {
@@ -188,10 +220,11 @@ fn listen(
         let complete = lines.push(&buffer[..read]);
         traffic.received.arrived(read, complete.len());
         for line in complete {
-            if let Line::Text(text) = line
-                && greeted(&text)
-            {
+            let Line::Text(text) = line else { continue };
+            if (wanted.greeted)(&text) {
                 let _ = news.send(Command::Greeted(connection));
+            } else if (wanted.keep)(&text) {
+                let _ = wanted.keeper.send(text);
             }
         }
     }
@@ -234,5 +267,18 @@ mod tests {
         assert_eq!(lines.next().unwrap().unwrap(), "hi");
         drop(link);
         assert!(lines.next().is_none(), "closed when dropped");
+    }
+
+    #[test]
+    fn the_guests_lines_asked_for_are_kept() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (greeted, keep) = (|line: &str| line == "hi", |line: &str| line.starts_with("news"));
+        let link = LinkClient::spawn_keeping(addr, "hi\n".into(), greeted, keep, Arc::default());
+        let (mut guest, _) = listener.accept().unwrap();
+        guest.write_all(b"hi\nnews 1\nnoise\nnews 2\n").unwrap();
+        wait_for(|| link.traffic().received.total().messages == 4);
+        assert_eq!(link.heard(), ["news 1", "news 2"]);
+        assert!(link.heard().is_empty(), "heard once");
     }
 }

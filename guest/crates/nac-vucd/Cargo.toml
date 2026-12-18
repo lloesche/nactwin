@@ -12,5 +12,6 @@ publish.workspace = true
 
 [dependencies]
 guest-daemon = { path = "../guest-daemon" }
+nac-gpio = { path = "../../../crates/nac-gpio" }
 nac-image = { path = "../../../crates/nac-image" }
 nac-vuc = { path = "../../../crates/nac-vuc" }

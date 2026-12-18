@@ -17,12 +17,15 @@
 //!   and error memory).
 //! - [`cuse_device`]: a message device as the kernel's CUSE presents it (see [`nac_cuse`]).
 //! - [`describe`]: the firmware's doings, in words for logs.
+//! - [`lifesign`]: the VUC as the head unit's watchdog, watching the SoC's lifesign;
+//!   [`config`]: the settings the host gives it, among them what a stopped lifesign does.
 //!
 //! Everything here is pure logic, tested on the host; `nac-vucd` does the guest's I/O. See
 //! `docs/vuc.md` for what is known of the VUC's devices.
 
 pub mod audio;
 pub mod can;
+pub mod config;
 pub mod controller;
 pub mod controls;
 pub mod cuse_device;
@@ -31,6 +34,7 @@ pub mod devices;
 pub mod dia;
 pub mod host;
 pub mod keys;
+pub mod lifesign;
 pub mod protocol;
 pub mod swl;
 pub mod sys;

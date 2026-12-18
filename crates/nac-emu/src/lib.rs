@@ -76,8 +76,10 @@ pub use emmc::Emmc;
 pub use initramfs::GuestFile;
 use machine::QemuPaths;
 pub use machine::{Endpoints, MAX_CPUS, MachineConfig, Ports, UNIT_CPUS, Update};
+use nac_image::boot::VUC_CONFIG_PATH;
 use nac_image::bootloader::BootMode;
 use nac_image::update::System;
+pub use nac_vuc::config::{VucConfig, Watchdog};
 use qmp::{Qmp, QmpError};
 pub use sound::{AudioDriver, Sound};
 use start::{Outcome, Setup, Start};
@@ -226,8 +228,10 @@ impl Machine {
 
         let init =
             fs::read(&config.init).context(|| format!("reading {}", config.init.display()))?;
-        let initramfs = initramfs::build(&init, &config.payload)
-            .map_err(|err| Error::Config(err.to_string()))?;
+        let mut payload = config.payload.clone();
+        payload.push(GuestFile::new(VUC_CONFIG_PATH, config.vuc.text().into_bytes(), 0o644));
+        let initramfs =
+            initramfs::build(&init, &payload).map_err(|err| Error::Config(err.to_string()))?;
         let initramfs_path = config.initramfs_path();
         fs::write(&initramfs_path, initramfs)
             .context(|| format!("writing {}", initramfs_path.display()))?;

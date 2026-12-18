@@ -1,0 +1,1469 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+usb: conti_usbdiag, the telematics box's USB supervision of the emulated NAC head unit
+
+The Continental NAC head unit's kernel supervises its telematics box on USB, through the USB
+monitor's hooks and the box's vendor interface, and reports to the firmware through
+/dev/conti_usbdiag: diagnostic trouble codes and warnings out, the vehicle's state for the box
+in. This driver presents the same device and the same supervision. See docs/conti-devices.md.
+
+--- a/drivers/usb/misc/Kconfig
++++ b/drivers/usb/misc/Kconfig
+@@ -222,6 +222,19 @@ config USB_EHSET_TEST_FIXTURE
+ 	  See <http://www.usb.org/developers/onthego/EHSET_v1.01.pdf> for more
+ 	  information.
+ 
++config USB_CONTIDIAG
++	bool "USB supervision of the Continental NAC head unit"
++	depends on USB_MON
++	help
++	  The device /dev/conti_usbdiag of the Continental NAC head unit:
++	  the supervision of its telematics box on USB (enumeration,
++	  communication, error rate, port power), reported to the firmware
++	  as diagnostic trouble codes, and the vehicle's state passed to the
++	  box. It watches USB through the USB monitor's hooks, which it
++	  takes for itself: the usbmon driver can't be loaded with it.
++
++	  Say N unless you run the NAC firmware.
++
+ config USB_ISIGHTFW
+ 	tristate "iSight firmware loading support"
+ 	select FW_LOADER
+--- a/drivers/usb/misc/Makefile
++++ b/drivers/usb/misc/Makefile
+@@ -14,6 +14,7 @@ obj-$(CONFIG_APPLE_MFI_FASTCHARGE)	+= apple-mfi-fastcharge.o
+ obj-$(CONFIG_USB_IDMOUSE)		+= idmouse.o
+ obj-$(CONFIG_USB_IOWARRIOR)		+= iowarrior.o
+ obj-$(CONFIG_USB_ISIGHTFW)		+= isight_firmware.o
++obj-$(CONFIG_USB_CONTIDIAG)		+= conti_usbdiag.o
+ obj-$(CONFIG_USB_LCD)			+= usblcd.o
+ obj-$(CONFIG_USB_LD)			+= ldusb.o
+ obj-$(CONFIG_USB_LEGOTOWER)		+= legousbtower.o
+--- /dev/null
++++ b/drivers/usb/misc/conti_usbdiag.c
+@@ -0,0 +1,1425 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * The USB supervision of the Continental NAC head unit: /dev/conti_usbdiag.
++ *
++ * The unit's telematics box (ATB) hangs off its USB host, behind a hub whose port power the
++ * unit switches. Continental's kernel watches the box and reports to the firmware, which
++ * raises diagnostic trouble codes (DTCs) from it, and the firmware tells the kernel the
++ * vehicle's state for the box. This driver is that supervision, as the unit's kernel has it:
++ *
++ * - Discovery. Through the USB monitor hooks, a GET_DESCRIPTOR completed for an ATB (a product
++ *   id 01xx or 02xx, or ffff) adds the box to the supervised devices and starts its
++ *   enumeration watch: 2 s later it must be configured with every interface bound. If it is,
++ *   the DTCs are cleared (at high speed: FULL_SPEED and LINK_DISABLED; a high-speed box at full
++ *   speed sets FULL_SPEED and clears LINK_DISABLED); if not, its port's power is cycled. A box
++ *   enumerated too often (more than 3 times at full speed, 6 at high speed) is switched off for
++ *   good: LINK_DISABLED. No box within 15 s of the start: LINK_DISABLED too.
++ * - Monitoring. The box's vendor interface (class, subclass and protocol 0xff) with a bulk OUT
++ *   and an interrupt IN endpoint binds to this driver. The box reports on the interrupt
++ *   endpoint at least once a second, at least 6 bytes, bit 0 of the first set while it is
++ *   connected; a report missed is a communication loss, and its port's power is cycled. The
++ *   vehicle's CAN state goes to the box on the bulk endpoint, 2 bytes: 0xff, then 0 (CAN on)
++ *   or 1 (off).
++ * - Errors. Every failed transfer of a supervised box counts; an error rate of 100 a second or
++ *   more raises the ERROR_RATE warning (cleared again below 50), 1000 a second cycles the
++ *   power.
++ * - The port power is the hub's: an SMSC USB2530 (0424:2530) with a vendor interface of its
++ *   own, through which this driver sets up and switches the power of the box's port.
++ *
++ * The device /dev/conti_usbdiag (class conti_usbdiag) carries it to the firmware:
++ *
++ * - read: a byte stream of messages from a 1 KiB buffer, blocking while empty unless the file
++ *   is non-blocking, which then reads 0 bytes. A DTC is 7 bytes, 02 id state vid pid (16-bit
++ *   little endian), state 0 absent or 1 present; a warning 10 bytes, 01 id vid pid port (port
++ *   32-bit). The ids: 0 DEV_STATE, 1 ERROR_RATE, 2 FULL_SPEED, 3 LINK_DISABLED (the unit's
++ *   kernel never sends DEV_STATE).
++ * - write: a command of up to 10 bytes, 00 command value (shorter than 3 bytes fails):
++ *   0 CAN state (1 on, 0 off), 1 force full speed, 4 engine crank (0 or 1), 5 overcurrent (0
++ *   power off, 1 power on), 6 port power (0 off, 1 on, 2 off and on), 8 enumeration count (0
++ *   to 7). The result is the length written for a command that succeeded (CAN state, engine
++ *   crank, overcurrent), 0xf00 for an overcurrent action while the power is being cycled, and
++ *   -EFAULT otherwise: as on the unit, for every invalid command, and for commands 1, 6 and 8
++ *   even when carried out.
++ *
++ * The debugfs file usb/conti_usbdiag/conf takes "m 1\n" and "m 0\n" (supervision on and off)
++ * and "t 1\n" and "t 0\n" (its traces on and off). The traces go to the kernel trace buffer,
++ * /dev/conti_kmod_tracing.
++ *
++ * The emulator has no hub between the host and the box, and its host controller can't be held
++ * at full speed: port power and full speed are traced, not switched.
++ */
++
++#include <linux/cdev.h>
++#include <linux/conti_kmod_tracing.h>
++#include <linux/debugfs.h>
++#include <linux/delay.h>
++#include <linux/device.h>
++#include <linux/fs.h>
++#include <linux/idr.h>
++#include <linux/init.h>
++#include <linux/jiffies.h>
++#include <linux/kernel.h>
++#include <linux/kfifo.h>
++#include <linux/list.h>
++#include <linux/mutex.h>
++#include <linux/notifier.h>
++#include <linux/printk.h>
++#include <linux/slab.h>
++#include <linux/spinlock.h>
++#include <linux/uaccess.h>
++#include <linux/usb.h>
++#include <linux/usb/hcd.h>
++#include <linux/wait.h>
++#include <linux/workqueue.h>
++
++#include <asm/unaligned.h>
++
++/* The unit's device and class name: the firmware opens it, its udev rule matches it. */
++#define USBDIAG_NAME "conti_usbdiag"
++
++/* How long a box has to get configured, and how long before a missing box is reported. */
++#define USBDIAG_ENUMERATION_MS 2000
++#define USBDIAG_ATTACH_TIMEOUT_MS 15000
++/* The box's reports: at most this far apart, at least this long. */
++#define USBDIAG_REPORT_MS 1000
++#define USBDIAG_REPORT_MIN_LEN 6
++#define USBDIAG_ERROR_RATE_MS 1000
++
++/* Errors a second: a warning from, the warning cleared below, the power cycled from. */
++#define USBDIAG_ERROR_RATE_WARN 100
++#define USBDIAG_ERROR_RATE_CLEAR 50
++#define USBDIAG_ERROR_RATE_RESET 1000
++
++/* Enumerations of a box before it is switched off. */
++#define USBDIAG_MAX_ENUMERATIONS_FS 3
++#define USBDIAG_MAX_ENUMERATIONS_HS 6
++/* Enumerations after which a high-speed box is to be held at full speed. */
++#define USBDIAG_FULL_SPEED_AFTER 3
++
++#define USBDIAG_EVENTS_SIZE 1024
++#define USBDIAG_COMMAND_MAX 10
++
++/* The hub: its ids, its register requests and the registers of the box's port (3). */
++#define USBDIAG_HUB_VID 0x0424
++#define USBDIAG_HUB_PID 0x2530
++#define USBDIAG_HUB_WRITE 3
++#define USBDIAG_HUB_READ 4
++#define USBDIAG_HUB_OCS_CONFIG 0x3c28
++#define USBDIAG_HUB_PIO_DIRECTION_LOW 0x0831
++#define USBDIAG_HUB_PWR_CONFIG 0x3c08
++#define USBDIAG_HUB_PIO_DIRECTION_HIGH 0x0932
++#define USBDIAG_HUB_PIO_OUTPUT_HIGH 0x0936
++#define USBDIAG_HUB_PORT_POWER BIT(3)
++
++/* What the supervision knows of a box. */
++enum usbdiag_state {
++	USBDIAG_NOT_ENUMERATED,
++	USBDIAG_ENUMERATION_STARTED,
++	USBDIAG_CONFIGURED,
++	USBDIAG_COMM_DISABLED,
++	/* Its power was cut: until USB reports it gone or it is enumerated again. */
++	USBDIAG_POWER_CUT,
++};
++
++/* What the firmware is told about. */
++enum usbdiag_id {
++	USBDIAG_ID_DEV_STATE,
++	USBDIAG_ID_ERROR_RATE,
++	USBDIAG_ID_FULL_SPEED,
++	USBDIAG_ID_LINK_DISABLED,
++};
++
++enum usbdiag_dtc_state {
++	USBDIAG_ABSENT,
++	USBDIAG_PRESENT,
++};
++
++#define USBDIAG_MESSAGE_WARNING 1
++#define USBDIAG_MESSAGE_DTC 2
++
++/* The firmware's commands: 00 command value. */
++#define USBDIAG_ATB_COMMAND 0
++enum usbdiag_command {
++	USBDIAG_CMD_CAN_STATE = 0,
++	USBDIAG_CMD_FULL_SPEED = 1,
++	USBDIAG_CMD_ENGINE_CRANK = 4,
++	USBDIAG_CMD_OVERCURRENT = 5,
++	USBDIAG_CMD_VBUS = 6,
++	USBDIAG_CMD_ENUMERATION_COUNT = 8,
++};
++
++/* A command's outcome, before it becomes the write's result. */
++#define USBDIAG_DONE 0
++#define USBDIAG_FAILED (-1)
++#define USBDIAG_IN_PROGRESS 0xf00
++
++/* The CAN state as the supervision keeps it: none yet, off, on. */
++enum usbdiag_can {
++	USBDIAG_CAN_UNKNOWN,
++	USBDIAG_CAN_OFF,
++	USBDIAG_CAN_ON,
++};
++
++/* The port power's cycle: before the hub is set up, idle, cycling, off for good. */
++enum usbdiag_vbus {
++	USBDIAG_VBUS_UNKNOWN = -1,
++	USBDIAG_VBUS_IDLE,
++	USBDIAG_VBUS_CYCLING,
++	USBDIAG_VBUS_DISABLED,
++};
++
++/* Where the traces go: nowhere, or the kernel trace buffer. */
++enum usbdiag_trace {
++	USBDIAG_TRACE_OFF,
++	USBDIAG_TRACE_KMOD,
++};
++
++/* A supervised box. Kept, once seen, until the supervision stops. */
++struct usbdiag_device {
++	struct list_head node;
++	/* The box while it is there (a reference is held). */
++	struct usb_device *udev;
++	u16 vid, pid;
++	u8 port;
++	/* Built for high speed (or else full speed), by its product id. */
++	bool high_speed;
++	enum usbdiag_state state;
++	unsigned int enumerations;
++	unsigned int errors;
++	unsigned long errors_since;
++	bool error_warning;
++	bool overcurrent;
++
++	/* Its vendor interface, while bound to this driver: */
++	struct usb_interface *intf;
++	struct urb *report_urb;
++	u8 *report;
++	dma_addr_t report_dma;
++	size_t report_len;
++	struct urb *command_urb;
++	u8 *command;
++	dma_addr_t command_dma;
++	size_t command_len;
++	bool sending;
++
++	struct delayed_work enumeration;
++	struct delayed_work com_loss;
++};
++
++/* Work for a box the USB monitor saw: discovered, or a failed transfer. */
++struct usbdiag_seen {
++	struct work_struct work;
++	struct usb_device *udev;
++};
++
++static struct {
++	/* The boxes, the hub and the settings below. */
++	struct mutex lock;
++	struct list_head devices;
++	struct usb_device *hub;
++	enum usbdiag_vbus vbus;
++	enum usbdiag_can can;
++	bool engine_crank;
++	bool monitoring;
++
++	/* Work is queued while allowed, until the supervision stops. */
++	spinlock_t queue_lock;
++	bool queue_allowed;
++	struct workqueue_struct *wq;
++	struct delayed_work error_rate;
++	struct delayed_work attach_timeout;
++
++	/* The messages to the firmware. */
++	struct mutex events_lock;
++	DECLARE_KFIFO(events, u8, USBDIAG_EVENTS_SIZE);
++	wait_queue_head_t readers;
++
++	enum usbdiag_trace trace;
++	dev_t devt;
++	struct cdev cdev;
++	struct class *class;
++	struct dentry *debugfs;
++} usbdiag = {
++	.lock = __MUTEX_INITIALIZER(usbdiag.lock),
++	.devices = LIST_HEAD_INIT(usbdiag.devices),
++	.vbus = USBDIAG_VBUS_UNKNOWN,
++	.monitoring = true,
++	.queue_lock = __SPIN_LOCK_UNLOCKED(usbdiag.queue_lock),
++	.events_lock = __MUTEX_INITIALIZER(usbdiag.events_lock),
++	.readers = __WAIT_QUEUE_HEAD_INITIALIZER(usbdiag.readers),
++	.trace = USBDIAG_TRACE_KMOD,
++};
++
++static const char *const usbdiag_id_names[] = {
++	[USBDIAG_ID_DEV_STATE] = "DEV_STATE",
++	[USBDIAG_ID_ERROR_RATE] = "ERROR_RATE",
++	[USBDIAG_ID_FULL_SPEED] = "FULL_SPEED",
++	[USBDIAG_ID_LINK_DISABLED] = "LINK_DISABLED",
++};
++
++static __printf(1, 4) void usbdiag_trace_internal(const char *fmt, const char *func, int line,
++						   ...)
++{
++	va_list args;
++
++	if (READ_ONCE(usbdiag.trace) != USBDIAG_TRACE_KMOD)
++		return;
++	va_start(args, line);
++	kmod_vprintk(fmt, func, line, args);
++	va_end(args);
++}
++
++#define usbdiag_trace(level, fmt, ...) \
++	usbdiag_trace_internal(level "usbdiag:" fmt, __func__, __LINE__, ##__VA_ARGS__)
++
++/* Queues work on the supervision's queue, unless it is stopping. */
++static void usbdiag_queue(struct delayed_work *work, unsigned int ms)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&usbdiag.queue_lock, flags);
++	if (usbdiag.queue_allowed)
++		mod_delayed_work(usbdiag.wq, work, msecs_to_jiffies(ms));
++	else
++		usbdiag_trace(KERN_WARNING, "no work queued, supervision stopping");
++	spin_unlock_irqrestore(&usbdiag.queue_lock, flags);
++}
++
++/* --- messages to the firmware --- */
++
++static void usbdiag_send_message(const u8 *message, unsigned int len)
++{
++	mutex_lock(&usbdiag.events_lock);
++	if (kfifo_avail(&usbdiag.events) < len) {
++		usbdiag_trace(KERN_ERR, "message dropped, only %u bytes free",
++			      kfifo_avail(&usbdiag.events));
++	} else {
++		kfifo_in(&usbdiag.events, message, len);
++		wake_up_interruptible(&usbdiag.readers);
++	}
++	mutex_unlock(&usbdiag.events_lock);
++}
++
++static void usbdiag_send_dtc(enum usbdiag_id id, enum usbdiag_dtc_state state, u16 vid, u16 pid)
++{
++	u8 dtc[7] = { USBDIAG_MESSAGE_DTC, id, state };
++
++	put_unaligned_le16(vid, &dtc[3]);
++	put_unaligned_le16(pid, &dtc[5]);
++	usbdiag_trace(KERN_INFO, "DTC %s %s, %04x:%04x", usbdiag_id_names[id],
++		      state ? "PRESENT" : "ABSENT", vid, pid);
++	usbdiag_send_message(dtc, sizeof(dtc));
++}
++
++static void usbdiag_send_warning(enum usbdiag_id id, u16 vid, u16 pid, u32 port)
++{
++	u8 warning[10] = { USBDIAG_MESSAGE_WARNING, id };
++
++	put_unaligned_le16(vid, &warning[2]);
++	put_unaligned_le16(pid, &warning[4]);
++	put_unaligned_le32(port, &warning[6]);
++	usbdiag_trace(KERN_INFO, "warning %s, %04x:%04x port %u", usbdiag_id_names[id], vid, pid,
++		      port);
++	usbdiag_send_message(warning, sizeof(warning));
++}
++
++/* --- the hub and the port power --- */
++
++static int usbdiag_hub_write(u16 reg, u8 value)
++{
++	int err = usb_control_msg_send(usbdiag.hub, 0, USBDIAG_HUB_WRITE,
++				       USB_DIR_OUT | USB_TYPE_VENDOR | USB_RECIP_INTERFACE, reg, 0,
++				       &value, 1, USB_CTRL_SET_TIMEOUT, GFP_KERNEL);
++
++	if (err)
++		usbdiag_trace(KERN_ERR, "hub register %#x not written: %d", reg, err);
++	return err;
++}
++
++static int usbdiag_hub_read(u16 reg, u8 *value)
++{
++	int err = usb_control_msg_recv(usbdiag.hub, 0, USBDIAG_HUB_READ,
++				       USB_DIR_IN | USB_TYPE_VENDOR | USB_RECIP_INTERFACE, reg, 0,
++				       value, 1, USB_CTRL_GET_TIMEOUT, GFP_KERNEL);
++
++	if (err)
++		usbdiag_trace(KERN_ERR, "hub register %#x not read: %d", reg, err);
++	return err;
++}
++
++/* Sets a hub register to set_bits | (value & keep_bits), and reads it back. */
++static int usbdiag_hub_update(u16 reg, u8 keep_bits, u8 set_bits)
++{
++	u8 value = 0, written;
++	int err;
++
++	if (keep_bits) {
++		err = usbdiag_hub_read(reg, &value);
++		if (err)
++			return err;
++	}
++	written = (value & keep_bits) | set_bits;
++	err = usbdiag_hub_write(reg, written) ?: usbdiag_hub_read(reg, &value);
++	if (!err && value != written) {
++		usbdiag_trace(KERN_ERR, "hub register %#x reads %#x, not %#x", reg, value, written);
++		err = -EIO;
++	}
++	return err;
++}
++
++/*
++ * Takes over the box's port: over-current detection and port power off, both pins as general
++ * purpose I/O (over-current an input, power an output), and the power on.
++ */
++static int usbdiag_hub_setup(void)
++{
++	int err;
++
++	err = usbdiag_hub_update(USBDIAG_HUB_OCS_CONFIG, 0, 0) ?:
++	      usbdiag_hub_update(USBDIAG_HUB_PIO_DIRECTION_LOW, 0xf7, 0) ?:
++	      usbdiag_hub_update(USBDIAG_HUB_PWR_CONFIG, 0, 0x24) ?:
++	      usbdiag_hub_update(USBDIAG_HUB_PIO_DIRECTION_HIGH, 0xff, USBDIAG_HUB_PORT_POWER) ?:
++	      usbdiag_hub_update(USBDIAG_HUB_PIO_OUTPUT_HIGH, 0xff, USBDIAG_HUB_PORT_POWER);
++	if (err)
++		return err;
++	usbdiag.vbus = USBDIAG_VBUS_IDLE;
++	return 0;
++}
++
++/* Switches the box's port power, and gives it 100 ms. False without a hub. */
++static bool usbdiag_hub_power(bool on)
++{
++	lockdep_assert_held(&usbdiag.lock);
++	if (!usbdiag.hub) {
++		usbdiag_trace(KERN_ERR, "no hub to switch the port power %s", on ? "on" : "off");
++		return false;
++	}
++	usbdiag_trace(KERN_INFO, "port power %s", on ? "on" : "off");
++	usbdiag_hub_write(USBDIAG_HUB_PIO_OUTPUT_HIGH, on ? USBDIAG_HUB_PORT_POWER :
++						     (u8)~USBDIAG_HUB_PORT_POWER);
++	msleep(100);
++	return true;
++}
++
++/*
++ * Switches a box's power. Switched off, it counts an enumeration more and waits for USB to
++ * report it gone, unless it is switched off for good. Without a hub nothing changes.
++ */
++static void usbdiag_set_power(struct usbdiag_device *dev, bool on)
++{
++	if (!usbdiag_hub_power(on) || on)
++		return;
++	if (dev->state == USBDIAG_COMM_DISABLED)
++		return;
++	if (!dev->overcurrent)
++		dev->enumerations++;
++	dev->state = USBDIAG_POWER_CUT;
++}
++
++/* Cycles a box's power after a fault: it is to be enumerated anew. Not without a hub. */
++static void usbdiag_cycle_power(struct usbdiag_device *dev)
++{
++	if (!usbdiag.hub) {
++		usbdiag_trace(KERN_ERR, "no hub: the power isn't cycled");
++		return;
++	}
++	usbdiag.vbus = USBDIAG_VBUS_CYCLING;
++	usbdiag_set_power(dev, false);
++	usbdiag_set_power(dev, true);
++	usbdiag.vbus = USBDIAG_VBUS_IDLE;
++	dev->state = USBDIAG_NOT_ENUMERATED;
++}
++
++/* Switches a box off for good. */
++static void usbdiag_disable(struct usbdiag_device *dev)
++{
++	if (usbdiag.hub)
++		usbdiag.vbus = USBDIAG_VBUS_DISABLED;
++	usbdiag_set_power(dev, false);
++	dev->state = USBDIAG_COMM_DISABLED;
++}
++
++/* Watched for its reports: bound to its vendor interface, being enumerated or configured. */
++static bool usbdiag_is_watched(const struct usbdiag_device *dev)
++{
++	return dev->intf && (dev->state == USBDIAG_ENUMERATION_STARTED ||
++			     dev->state == USBDIAG_CONFIGURED);
++}
++
++/* Holds the box at full speed, or lets it go: the emulated host controller can't. */
++static void usbdiag_force_full_speed(bool on)
++{
++	usbdiag_trace(KERN_INFO, "full speed %s: not available on this host controller",
++		      on ? "forced" : "released");
++}
++
++/* --- the supervised boxes --- */
++
++/* A box built for high speed, by its product id (01xx or ffff; 02xx is full speed). */
++static bool usbdiag_is_high_speed(u16 pid)
++{
++	return pid >> 8 == 0x01 || pid == 0xffff;
++}
++
++/* An ATB, by its product id. */
++static bool usbdiag_is_atb(struct usb_device *udev)
++{
++	u16 pid = le16_to_cpu(udev->descriptor.idProduct);
++
++	return usbdiag_is_high_speed(pid) || pid >> 8 == 0x02;
++}
++
++/* A box the USB monitor looks at: an ATB with its descriptor read, while supervising. */
++static bool usbdiag_is_monitored(struct usb_device *udev)
++{
++	return READ_ONCE(usbdiag.monitoring) && udev->descriptor.idVendor && usbdiag_is_atb(udev);
++}
++
++static struct usbdiag_device *usbdiag_lookup(struct usb_device *udev)
++{
++	struct usbdiag_device *dev;
++
++	lockdep_assert_held(&usbdiag.lock);
++	list_for_each_entry(dev, &usbdiag.devices, node) {
++		if (dev->vid == le16_to_cpu(udev->descriptor.idVendor) &&
++		    dev->pid == le16_to_cpu(udev->descriptor.idProduct) &&
++		    dev->port == udev->portnum)
++			return dev;
++	}
++	return NULL;
++}
++
++static void usbdiag_hold(struct usbdiag_device *dev, struct usb_device *udev)
++{
++	if (dev->udev != udev) {
++		usb_put_dev(dev->udev);
++		dev->udev = usb_get_dev(udev);
++	}
++}
++
++static void usbdiag_release(struct usbdiag_device *dev)
++{
++	usb_put_dev(dev->udev);
++	dev->udev = NULL;
++}
++
++/* (Re)starts the supervision of a box being enumerated. */
++static void usbdiag_restart(struct usbdiag_device *dev, struct usb_device *udev)
++{
++	u16 pid = le16_to_cpu(udev->descriptor.idProduct);
++
++	usbdiag_hold(dev, udev);
++	dev->vid = le16_to_cpu(udev->descriptor.idVendor);
++	dev->pid = pid;
++	dev->port = udev->portnum;
++	dev->state = USBDIAG_ENUMERATION_STARTED;
++	dev->errors = 0;
++	dev->errors_since = jiffies;
++	dev->error_warning = false;
++	dev->overcurrent = false;
++	dev->sending = false;
++	dev->high_speed = usbdiag_is_high_speed(pid);
++}
++
++static void usbdiag_enumeration_expired(struct work_struct *work);
++static void usbdiag_com_loss(struct work_struct *work);
++
++static struct usbdiag_device *usbdiag_add(struct usb_device *udev)
++{
++	struct usbdiag_device *dev = kzalloc(sizeof(*dev), GFP_KERNEL);
++
++	if (!dev)
++		return NULL;
++	INIT_DELAYED_WORK(&dev->enumeration, usbdiag_enumeration_expired);
++	INIT_DELAYED_WORK(&dev->com_loss, usbdiag_com_loss);
++	usbdiag_restart(dev, udev);
++	dev->enumerations = 1;
++	list_add_tail(&dev->node, &usbdiag.devices);
++	return dev;
++}
++
++/* Too many enumerations for the box's speed: it is switched off. */
++static bool usbdiag_enumerated_too_often(struct usbdiag_device *dev)
++{
++	return dev->enumerations > (dev->high_speed ? USBDIAG_MAX_ENUMERATIONS_HS :
++						     USBDIAG_MAX_ENUMERATIONS_FS);
++}
++
++/* The USB monitor saw a box's descriptors being read: it is being enumerated. */
++static void usbdiag_discovered(struct work_struct *work)
++{
++	struct usbdiag_seen *seen = container_of(work, struct usbdiag_seen, work);
++	struct usb_device *udev = seen->udev;
++	struct usbdiag_device *dev;
++
++	mutex_lock(&usbdiag.lock);
++	dev = usbdiag_lookup(udev);
++	if (!dev) {
++		if (!usbdiag_is_atb(udev))
++			goto out;
++		dev = usbdiag_add(udev);
++		if (!dev)
++			goto out;
++		usbdiag_trace(KERN_INFO, "ATB %04x:%04x on port %u of bus %d", dev->vid, dev->pid,
++			      dev->port, udev->bus->busnum);
++		usbdiag_queue(&dev->enumeration, USBDIAG_ENUMERATION_MS);
++		cancel_delayed_work(&usbdiag.attach_timeout);
++	} else if (dev->state == USBDIAG_NOT_ENUMERATED || dev->state == USBDIAG_CONFIGURED ||
++		   dev->state == USBDIAG_POWER_CUT) {
++		usbdiag_restart(dev, udev);
++		cancel_delayed_work(&dev->enumeration);
++		usbdiag_trace(KERN_INFO, "ATB %04x:%04x enumerated again (%u)", dev->vid, dev->pid,
++			      dev->enumerations);
++		if (usbdiag_enumerated_too_often(dev)) {
++			usbdiag_trace(KERN_ERR, "too many enumerations, switching the ATB off");
++			usbdiag_disable(dev);
++			usbdiag_send_dtc(USBDIAG_ID_LINK_DISABLED, USBDIAG_PRESENT, dev->vid,
++					 dev->pid);
++			usbdiag_send_warning(USBDIAG_ID_LINK_DISABLED, dev->vid, dev->pid,
++					     dev->port);
++		} else {
++			usbdiag_queue(&dev->enumeration, USBDIAG_ENUMERATION_MS);
++		}
++	}
++out:
++	mutex_unlock(&usbdiag.lock);
++	usb_put_dev(udev);
++	kfree(seen);
++}
++
++/*
++ * Whether a box is configured, all its interfaces bound. The box's lock is taken without
++ * waiting on it (a driver being bound to the box may be waiting for the supervision): the box
++ * has a second, and is gone if it detaches or suspends meanwhile.
++ */
++static bool usbdiag_is_configured(struct usb_device *udev)
++{
++	unsigned long deadline = jiffies + msecs_to_jiffies(1000);
++	struct usb_host_config *config;
++	bool configured;
++	int i;
++
++	while (!usb_trylock_device(udev)) {
++		if (time_after(jiffies, deadline))
++			return false;
++		msleep(15);
++		if (udev->state == USB_STATE_NOTATTACHED || udev->state == USB_STATE_SUSPENDED)
++			return false;
++	}
++	config = udev->actconfig;
++	configured = config;
++	for (i = 0; configured && i < config->desc.bNumInterfaces; i++) {
++		struct usb_interface *intf = config->interface[i];
++
++		configured = intf && intf->condition == USB_INTERFACE_BOUND;
++	}
++	usb_unlock_device(udev);
++	return configured;
++}
++
++/* The enumeration's outcome at high speed: the DTCs are cleared, early enough. */
++static void usbdiag_enumerated_high_speed(struct usbdiag_device *dev)
++{
++	if (dev->enumerations > USBDIAG_FULL_SPEED_AFTER) {
++		usbdiag_trace(KERN_WARNING, "still at high speed after %u enumerations",
++			      dev->enumerations);
++		if (dev->high_speed)
++			usbdiag_force_full_speed(true);
++		return;
++	}
++	dev->enumerations = 0;
++	usbdiag_send_dtc(USBDIAG_ID_FULL_SPEED, USBDIAG_ABSENT, dev->vid, dev->pid);
++	usbdiag_send_dtc(USBDIAG_ID_LINK_DISABLED, USBDIAG_ABSENT, dev->vid, dev->pid);
++}
++
++/* At full speed: a high-speed box is reported, the link cleared. */
++static void usbdiag_enumerated_full_speed(struct usbdiag_device *dev)
++{
++	if (dev->enumerations == USBDIAG_FULL_SPEED_AFTER &&
++	    dev->high_speed)
++		usbdiag_force_full_speed(true);
++	if (usbdiag_enumerated_too_often(dev))
++		return;
++	dev->enumerations = 0;
++	if (dev->high_speed) {
++		usbdiag_send_dtc(USBDIAG_ID_FULL_SPEED, USBDIAG_PRESENT, dev->vid, dev->pid);
++		usbdiag_send_warning(USBDIAG_ID_FULL_SPEED, dev->vid, dev->pid, dev->port);
++	}
++	usbdiag_send_dtc(USBDIAG_ID_LINK_DISABLED, USBDIAG_ABSENT, dev->vid, dev->pid);
++}
++
++static void usbdiag_start_reports(struct usbdiag_device *dev);
++static void usbdiag_send_can_state(enum usbdiag_can can);
++
++/* 2 s after its discovery: is the box configured? */
++static void usbdiag_enumeration_expired(struct work_struct *work)
++{
++	struct usbdiag_device *dev = container_of(to_delayed_work(work), struct usbdiag_device,
++						  enumeration);
++	bool configured = false;
++	enum usbdiag_can can;
++
++	mutex_lock(&usbdiag.lock);
++	if (!dev->udev) {
++		usbdiag_trace(KERN_WARNING, "ATB gone");
++	} else if (dev->state == USBDIAG_ENUMERATION_STARTED) {
++		configured = usbdiag_is_configured(dev->udev);
++		if (!configured) {
++			if (dev->enumerations == USBDIAG_FULL_SPEED_AFTER &&
++			    dev->high_speed)
++				usbdiag_force_full_speed(true);
++			usbdiag_trace(KERN_WARNING, "ATB not configured in time, cycling its power");
++			usbdiag_cycle_power(dev);
++		} else {
++			usbdiag_trace(KERN_INFO, "ATB configured");
++			dev->state = USBDIAG_CONFIGURED;
++			if (dev->udev->speed == USB_SPEED_HIGH)
++				usbdiag_enumerated_high_speed(dev);
++			else if (dev->udev->speed == USB_SPEED_FULL)
++				usbdiag_enumerated_full_speed(dev);
++			usbdiag_start_reports(dev);
++		}
++	}
++	mutex_unlock(&usbdiag.lock);
++
++	if (!configured)
++		return;
++	can = READ_ONCE(usbdiag.can);
++	if (can == USBDIAG_CAN_OFF || can == USBDIAG_CAN_ON)
++		usbdiag_send_can_state(can);
++	else
++		usbdiag_trace(KERN_INFO, "no CAN state for the ATB yet");
++}
++
++/* No report from the box in time. */
++static void usbdiag_com_loss(struct work_struct *work)
++{
++	struct usbdiag_device *dev = container_of(to_delayed_work(work), struct usbdiag_device,
++						  com_loss);
++
++	mutex_lock(&usbdiag.lock);
++	if (usbdiag_is_watched(dev)) {
++		usbdiag_trace(KERN_WARNING, "ATB %04x:%04x not reporting, cycling its power",
++			      dev->vid, dev->pid);
++		usbdiag_cycle_power(dev);
++	} else {
++		usbdiag_trace(KERN_INFO, "ATB %04x:%04x not monitored", dev->vid, dev->pid);
++	}
++	mutex_unlock(&usbdiag.lock);
++}
++
++/* No ATB in time after the start. */
++static void usbdiag_attach_timeout(struct work_struct *work)
++{
++	usbdiag_trace(KERN_WARNING, "no ATB attached");
++	usbdiag_send_dtc(USBDIAG_ID_LINK_DISABLED, USBDIAG_PRESENT, 0, 0);
++	usbdiag_send_warning(USBDIAG_ID_LINK_DISABLED, 0, 0, 0);
++}
++
++/* A failed transfer of a supervised box. */
++static void usbdiag_failed(struct work_struct *work)
++{
++	struct usbdiag_seen *seen = container_of(work, struct usbdiag_seen, work);
++	struct usbdiag_device *dev;
++
++	mutex_lock(&usbdiag.lock);
++	dev = usbdiag_lookup(seen->udev);
++	if (dev && (dev->state == USBDIAG_ENUMERATION_STARTED ||
++		    dev->state == USBDIAG_CONFIGURED) && !dev->overcurrent)
++		dev->errors++;
++	mutex_unlock(&usbdiag.lock);
++	usb_put_dev(seen->udev);
++	kfree(seen);
++}
++
++/* Every second: the boxes' error rates. */
++static void usbdiag_check_error_rates(struct work_struct *work)
++{
++	struct usbdiag_device *dev;
++	bool reset = false;
++
++	mutex_lock(&usbdiag.lock);
++	list_for_each_entry(dev, &usbdiag.devices, node) {
++		unsigned int ms, rate;
++
++		if (!dev->udev || (dev->state != USBDIAG_ENUMERATION_STARTED &&
++				   dev->state != USBDIAG_CONFIGURED))
++			continue;
++		ms = jiffies_to_msecs(jiffies - dev->errors_since) ?: 1;
++		rate = dev->errors * 1000 / ms;
++		if (rate >= USBDIAG_ERROR_RATE_RESET) {
++			usbdiag_trace(KERN_WARNING, "error rate %u a second", rate);
++			reset = true;
++		} else if (rate >= USBDIAG_ERROR_RATE_WARN && !dev->error_warning) {
++			dev->error_warning = true;
++			usbdiag_send_warning(USBDIAG_ID_ERROR_RATE, dev->vid, dev->pid, dev->port);
++		} else if (rate < USBDIAG_ERROR_RATE_CLEAR && dev->error_warning) {
++			dev->error_warning = false;
++		}
++		dev->errors = 0;
++		dev->errors_since = jiffies;
++	}
++	if (reset) {
++		list_for_each_entry(dev, &usbdiag.devices, node) {
++			if (dev->state != USBDIAG_ENUMERATION_STARTED &&
++			    dev->state != USBDIAG_CONFIGURED)
++				continue;
++			usbdiag_trace(KERN_WARNING, "too many errors, cycling the power");
++			usbdiag_cycle_power(dev);
++		}
++	}
++	usbdiag_queue(&usbdiag.error_rate, USBDIAG_ERROR_RATE_MS);
++	mutex_unlock(&usbdiag.lock);
++}
++
++/* --- the USB monitor --- */
++
++static void usbdiag_see(struct usb_device *udev, work_func_t func)
++{
++	struct usbdiag_seen *seen;
++	unsigned long flags;
++
++	spin_lock_irqsave(&usbdiag.queue_lock, flags);
++	if (usbdiag.queue_allowed) {
++		seen = kzalloc(sizeof(*seen), GFP_ATOMIC);
++		if (seen) {
++			INIT_WORK(&seen->work, func);
++			seen->udev = usb_get_dev(udev);
++			queue_work(usbdiag.wq, &seen->work);
++		}
++	}
++	spin_unlock_irqrestore(&usbdiag.queue_lock, flags);
++}
++
++static void usbdiag_urb_submit(struct usb_bus *bus, struct urb *urb)
++{
++}
++
++static void usbdiag_urb_submit_error(struct usb_bus *bus, struct urb *urb, int err)
++{
++	if (urb->dev && usbdiag_is_monitored(urb->dev))
++		usbdiag_see(urb->dev, usbdiag_failed);
++}
++
++static void usbdiag_urb_complete(struct usb_bus *bus, struct urb *urb, int status)
++{
++	const u8 *setup = urb->setup_packet;
++
++	if (!urb->dev || !usbdiag_is_monitored(urb->dev))
++		return;
++	if (urb->ep && usb_endpoint_xfer_control(&urb->ep->desc) && usb_urb_dir_in(urb) && setup &&
++	    setup[0] == USB_DIR_IN && setup[1] == USB_REQ_GET_DESCRIPTOR)
++		usbdiag_see(urb->dev, usbdiag_discovered);
++	if (status)
++		usbdiag_see(urb->dev, usbdiag_failed);
++}
++
++static const struct usb_mon_operations usbdiag_mon_ops = {
++	.urb_submit = usbdiag_urb_submit,
++	.urb_submit_error = usbdiag_urb_submit_error,
++	.urb_complete = usbdiag_urb_complete,
++};
++
++/* A bus is watched while it is marked monitored. */
++static void usbdiag_watch_bus(struct usb_bus *bus, bool watch)
++{
++	bus->monitored = watch;
++	usbdiag_trace(KERN_INFO, "bus %d %s", bus->busnum, watch ? "watched" : "left");
++}
++
++static int usbdiag_notify(struct notifier_block *nb, unsigned long action, void *data)
++{
++	struct usbdiag_device *dev;
++
++	switch (action) {
++	case USB_BUS_ADD:
++		usbdiag_watch_bus(data, true);
++		break;
++	case USB_BUS_REMOVE:
++		usbdiag_watch_bus(data, false);
++		break;
++	case USB_DEVICE_REMOVE:
++		mutex_lock(&usbdiag.lock);
++		list_for_each_entry(dev, &usbdiag.devices, node) {
++			if (dev->udev == data)
++				usbdiag_release(dev);
++		}
++		mutex_unlock(&usbdiag.lock);
++		break;
++	}
++	return NOTIFY_OK;
++}
++
++static struct notifier_block usbdiag_nb = {
++	.notifier_call = usbdiag_notify,
++};
++
++/* --- the box's vendor interface --- */
++
++static void usbdiag_report_complete(struct urb *urb)
++{
++	struct usbdiag_device *dev = urb->context;
++	bool connected = false;
++	int err;
++
++	if (urb->status)
++		usbdiag_trace(KERN_WARNING, "report failed: %d", urb->status);
++	else if (urb->actual_length < USBDIAG_REPORT_MIN_LEN)
++		usbdiag_trace(KERN_ERR, "report of %u bytes", urb->actual_length);
++	else if (!(dev->report[0] & 1))
++		usbdiag_trace(KERN_ERR, "ATB not connected: %#04x", dev->report[0]);
++	else
++		connected = true;
++
++	err = usb_submit_urb(urb, GFP_ATOMIC);
++	if (err && err != -EPERM) {
++		usbdiag_trace(KERN_WARNING, "report not resubmitted: %d", err);
++		usbdiag_queue(&dev->com_loss, 0);
++	} else if (!err && connected) {
++		usbdiag_queue(&dev->com_loss, USBDIAG_REPORT_MS);
++	}
++}
++
++/* Starts reading a bound box's reports, and the clock for the next one. */
++static void usbdiag_start_reports(struct usbdiag_device *dev)
++{
++	int err = -ENODEV;
++
++	if (usbdiag_is_watched(dev))
++		err = usb_submit_urb(dev->report_urb, GFP_KERNEL);
++	if (err) {
++		usbdiag_trace(KERN_WARNING, "no reports from the ATB: %d", err);
++		usbdiag_queue(&dev->com_loss, 0);
++	} else {
++		usbdiag_queue(&dev->com_loss, USBDIAG_REPORT_MS);
++	}
++}
++
++static void usbdiag_command_complete(struct urb *urb)
++{
++	struct usbdiag_device *dev = urb->context;
++
++	WRITE_ONCE(dev->sending, false);
++}
++
++/* Sends the CAN state to the configured boxes. */
++static void usbdiag_send_can_state(enum usbdiag_can can)
++{
++	struct usbdiag_device *dev;
++	int err;
++
++	mutex_lock(&usbdiag.lock);
++	if (list_empty(&usbdiag.devices))
++		usbdiag_trace(KERN_INFO, "no ATB for the CAN state");
++	list_for_each_entry(dev, &usbdiag.devices, node) {
++		if (dev->state != USBDIAG_CONFIGURED) {
++			usbdiag_trace(KERN_WARNING, "ATB %04x:%04x not configured (%d)", dev->vid,
++				      dev->pid, dev->state);
++		} else if (READ_ONCE(dev->sending)) {
++			usbdiag_trace(KERN_WARNING, "ATB %04x:%04x still sending", dev->vid,
++				      dev->pid);
++		} else if (!usbdiag_is_watched(dev)) {
++			usbdiag_trace(KERN_WARNING, "ATB %04x:%04x not monitored", dev->vid,
++				      dev->pid);
++		} else {
++			dev->command[0] = 0xff;
++			dev->command[1] = can == USBDIAG_CAN_ON ? 0 : 1;
++			dev->command_urb->transfer_buffer_length = 2;
++			dev->sending = true;
++			err = usb_submit_urb(dev->command_urb, GFP_KERNEL);
++			if (err) {
++				usbdiag_trace(KERN_WARNING, "CAN state not sent: %d", err);
++				dev->sending = false;
++			} else {
++				usbdiag_trace(KERN_INFO, "CAN state sent: %02x %02x",
++					      dev->command[0], dev->command[1]);
++			}
++		}
++	}
++	mutex_unlock(&usbdiag.lock);
++}
++
++static void usbdiag_free_urbs(struct usbdiag_device *dev, struct usb_device *udev)
++{
++	usb_kill_urb(dev->report_urb);
++	usb_kill_urb(dev->command_urb);
++	usb_free_urb(dev->report_urb);
++	usb_free_urb(dev->command_urb);
++	usb_free_coherent(udev, dev->report_len, dev->report, dev->report_dma);
++	usb_free_coherent(udev, dev->command_len, dev->command, dev->command_dma);
++	dev->report_urb = dev->command_urb = NULL;
++	dev->report = dev->command = NULL;
++}
++
++static int usbdiag_alloc_urbs(struct usbdiag_device *dev, struct usb_device *udev,
++			      const struct usb_endpoint_descriptor *report_ep,
++			      const struct usb_endpoint_descriptor *command_ep)
++{
++	dev->report_len = usb_endpoint_maxp(report_ep);
++	dev->command_len = usb_endpoint_maxp(command_ep);
++	dev->report = usb_alloc_coherent(udev, dev->report_len, GFP_KERNEL, &dev->report_dma);
++	dev->command = usb_alloc_coherent(udev, dev->command_len, GFP_KERNEL, &dev->command_dma);
++	dev->report_urb = usb_alloc_urb(0, GFP_KERNEL);
++	dev->command_urb = usb_alloc_urb(0, GFP_KERNEL);
++	if (!dev->report || !dev->command || !dev->report_urb || !dev->command_urb ||
++	    dev->command_len < 2) {
++		usbdiag_free_urbs(dev, udev);
++		return -ENOMEM;
++	}
++
++	usb_fill_int_urb(dev->report_urb, udev, usb_rcvintpipe(udev, report_ep->bEndpointAddress),
++			 dev->report, dev->report_len, usbdiag_report_complete, dev,
++			 report_ep->bInterval);
++	dev->report_urb->transfer_dma = dev->report_dma;
++	dev->report_urb->transfer_flags |= URB_NO_TRANSFER_DMA_MAP;
++	usb_fill_bulk_urb(dev->command_urb, udev,
++			  usb_sndbulkpipe(udev, command_ep->bEndpointAddress), dev->command,
++			  dev->command_len, usbdiag_command_complete, dev);
++	dev->command_urb->transfer_dma = dev->command_dma;
++	dev->command_urb->transfer_flags |= URB_NO_TRANSFER_DMA_MAP;
++	return 0;
++}
++
++/* The hub's vendor interface: the box's port is set up. */
++static int usbdiag_probe_hub(struct usb_device *udev)
++{
++	int err;
++
++	mutex_lock(&usbdiag.lock);
++	usbdiag.hub = udev;
++	err = usbdiag_hub_setup();
++	if (err)
++		usbdiag.hub = NULL;
++	mutex_unlock(&usbdiag.lock);
++	usbdiag_trace(err ? KERN_ERR : KERN_INFO, "hub set up: %d", err);
++	return err ? -ENODEV : 0;
++}
++
++static int usbdiag_probe(struct usb_interface *intf, const struct usb_device_id *id)
++{
++	struct usb_device *udev = interface_to_usbdev(intf);
++	struct usb_endpoint_descriptor *report_ep, *command_ep;
++	struct usbdiag_device *dev;
++	int err;
++
++	if (!usbdiag_is_atb(udev)) {
++		if (le16_to_cpu(udev->descriptor.idVendor) == USBDIAG_HUB_VID &&
++		    le16_to_cpu(udev->descriptor.idProduct) == USBDIAG_HUB_PID)
++			return usbdiag_probe_hub(udev);
++		return -ENODEV;
++	}
++	if (!READ_ONCE(usbdiag.monitoring))
++		return -ENODEV;
++	if (usb_find_int_in_endpoint(intf->cur_altsetting, &report_ep) ||
++	    usb_find_bulk_out_endpoint(intf->cur_altsetting, &command_ep)) {
++		usbdiag_trace(KERN_ERR, "ATB interface without its endpoints");
++		return -ENODEV;
++	}
++
++	/* The box's discovery comes first. */
++	flush_workqueue(usbdiag.wq);
++	mutex_lock(&usbdiag.lock);
++	dev = usbdiag_lookup(udev);
++	if (!dev || (dev->state != USBDIAG_ENUMERATION_STARTED &&
++		     dev->state != USBDIAG_CONFIGURED)) {
++		usbdiag_trace(KERN_ERR, "ATB not supervised (%d)", dev ? (int)dev->state : -1);
++		err = -ENODEV;
++		goto out;
++	}
++	err = usbdiag_alloc_urbs(dev, udev, report_ep, command_ep);
++	if (err)
++		goto out;
++	usbdiag_hold(dev, udev);
++	dev->intf = intf;
++	usb_set_intfdata(intf, dev);
++	usbdiag_trace(KERN_INFO, "ATB %04x:%04x monitored", dev->vid, dev->pid);
++out:
++	mutex_unlock(&usbdiag.lock);
++	return err;
++}
++
++static void usbdiag_disconnect(struct usb_interface *intf)
++{
++	struct usbdiag_device *dev = usb_get_intfdata(intf);
++
++	mutex_lock(&usbdiag.lock);
++	if (!dev) {
++		/* The hub's interface. */
++		if (usbdiag.hub == interface_to_usbdev(intf))
++			usbdiag.hub = NULL;
++		goto out;
++	}
++	usb_set_intfdata(intf, NULL);
++	usbdiag_free_urbs(dev, interface_to_usbdev(intf));
++	dev->intf = NULL;
++	dev->state = USBDIAG_NOT_ENUMERATED;
++	usbdiag_release(dev);
++	usbdiag_trace(KERN_INFO, "ATB %04x:%04x disconnected", dev->vid, dev->pid);
++out:
++	mutex_unlock(&usbdiag.lock);
++}
++
++static int usbdiag_suspend(struct usb_interface *intf, pm_message_t message)
++{
++	usbdiag_trace(KERN_WARNING, "no suspending the ATB");
++	return -EPERM;
++}
++
++static int usbdiag_resume(struct usb_interface *intf)
++{
++	usbdiag_trace(KERN_WARNING, "no resuming the ATB");
++	return -EPERM;
++}
++
++static const struct usb_device_id usbdiag_ids[] = {
++	{ USB_INTERFACE_INFO(USB_CLASS_VENDOR_SPEC, 0xff, 0xff) },
++	{}
++};
++
++static struct usb_driver usbdiag_driver = {
++	/* The unit's driver name. */
++	.name = "usbdiag_conti",
++	.probe = usbdiag_probe,
++	.disconnect = usbdiag_disconnect,
++	.suspend = usbdiag_suspend,
++	.resume = usbdiag_resume,
++	.reset_resume = usbdiag_resume,
++	.id_table = usbdiag_ids,
++};
++
++/* --- the supervision, started and stopped --- */
++
++static void usbdiag_stop(void)
++{
++	struct usbdiag_device *dev, *next;
++	struct usb_bus *bus;
++	unsigned long flags;
++	int id;
++
++	usb_deregister(&usbdiag_driver);
++	mutex_lock(&usb_bus_idr_lock);
++	idr_for_each_entry(&usb_bus_idr, bus, id)
++		usbdiag_watch_bus(bus, false);
++	usb_unregister_notify(&usbdiag_nb);
++	mutex_unlock(&usb_bus_idr_lock);
++	/*
++	 * Completions run with preemption off, so after this none still sees a bus watched. A
++	 * submission already past its check in process context could still find the hooks gone,
++	 * the same window the usbmon driver leaves when it goes.
++	 */
++	synchronize_rcu();
++	usb_mon_deregister();
++
++	spin_lock_irqsave(&usbdiag.queue_lock, flags);
++	usbdiag.queue_allowed = false;
++	spin_unlock_irqrestore(&usbdiag.queue_lock, flags);
++	flush_workqueue(usbdiag.wq);
++	cancel_delayed_work_sync(&usbdiag.error_rate);
++	cancel_delayed_work_sync(&usbdiag.attach_timeout);
++	list_for_each_entry_safe(dev, next, &usbdiag.devices, node) {
++		cancel_delayed_work_sync(&dev->enumeration);
++		cancel_delayed_work_sync(&dev->com_loss);
++		mutex_lock(&usbdiag.lock);
++		list_del(&dev->node);
++		usbdiag_release(dev);
++		mutex_unlock(&usbdiag.lock);
++		kfree(dev);
++	}
++	destroy_workqueue(usbdiag.wq);
++	usbdiag.wq = NULL;
++	usbdiag_trace(KERN_INFO, "supervision stopped");
++}
++
++static int usbdiag_start(void)
++{
++	struct usb_bus *bus;
++	int err, id;
++
++	usbdiag.wq = alloc_ordered_workqueue("usbdiag_queue", WQ_MEM_RECLAIM);
++	if (!usbdiag.wq)
++		return -ENOMEM;
++	usbdiag.queue_allowed = true;
++	err = usb_mon_register(&usbdiag_mon_ops);
++	if (err) {
++		pr_err("usbdiag: the USB monitor is taken: %d\n", err);
++		goto destroy_wq;
++	}
++	mutex_lock(&usb_bus_idr_lock);
++	idr_for_each_entry(&usb_bus_idr, bus, id)
++		usbdiag_watch_bus(bus, true);
++	usb_register_notify(&usbdiag_nb);
++	mutex_unlock(&usb_bus_idr_lock);
++
++	err = usb_register(&usbdiag_driver);
++	if (err)
++		goto unwatch;
++	usbdiag_queue(&usbdiag.error_rate, USBDIAG_ERROR_RATE_MS);
++	usbdiag_queue(&usbdiag.attach_timeout, USBDIAG_ATTACH_TIMEOUT_MS);
++	usbdiag_trace(KERN_INFO, "supervision started");
++	return 0;
++
++unwatch:
++	mutex_lock(&usb_bus_idr_lock);
++	idr_for_each_entry(&usb_bus_idr, bus, id)
++		usbdiag_watch_bus(bus, false);
++	usb_unregister_notify(&usbdiag_nb);
++	mutex_unlock(&usb_bus_idr_lock);
++	synchronize_rcu();
++	usb_mon_deregister();
++destroy_wq:
++	usbdiag.queue_allowed = false;
++	destroy_workqueue(usbdiag.wq);
++	usbdiag.wq = NULL;
++	return err;
++}
++
++/* Switches the supervision on or off (the debugfs file's "m"), one switch at a time. */
++static void usbdiag_monitor(bool on)
++{
++	static DEFINE_MUTEX(switching);
++
++	guard(mutex)(&switching);
++	if (on == READ_ONCE(usbdiag.monitoring))
++		return;
++	if (on) {
++		WRITE_ONCE(usbdiag.monitoring, true);
++		if (usbdiag_start())
++			WRITE_ONCE(usbdiag.monitoring, false);
++	} else {
++		usbdiag_stop();
++		WRITE_ONCE(usbdiag.monitoring, false);
++	}
++}
++
++/* --- the firmware's commands --- */
++
++/* Whether an overcurrent action (0 power off, 1 on) can be carried out now. */
++static int usbdiag_overcurrent_allowed(u8 action)
++{
++	if (action > 1)
++		return USBDIAG_FAILED;
++	switch (usbdiag.vbus) {
++	case USBDIAG_VBUS_IDLE:
++		return USBDIAG_DONE;
++	case USBDIAG_VBUS_CYCLING:
++	case USBDIAG_VBUS_DISABLED:
++		return USBDIAG_IN_PROGRESS;
++	case USBDIAG_VBUS_UNKNOWN:
++		break;
++	}
++	return USBDIAG_FAILED;
++}
++
++/* An overcurrent: the boxes' power (or, with no box seen yet, the port's) off or on. */
++static int usbdiag_overcurrent(u8 action)
++{
++	struct usbdiag_device *dev;
++	int result;
++
++	mutex_lock(&usbdiag.lock);
++	result = usbdiag_overcurrent_allowed(action);
++	if (result == USBDIAG_DONE) {
++		if (list_empty(&usbdiag.devices))
++			usbdiag_hub_power(action);
++		list_for_each_entry(dev, &usbdiag.devices, node) {
++			dev->overcurrent = !action;
++			usbdiag_set_power(dev, action);
++			if (action)
++				dev->state = USBDIAG_NOT_ENUMERATED;
++		}
++	}
++	mutex_unlock(&usbdiag.lock);
++	usbdiag_trace(KERN_INFO, "overcurrent action %u: %d", action, result);
++	return result;
++}
++
++/* The boxes' power: 0 off, 1 on, 2 off and on. */
++static void usbdiag_vbus(u8 value)
++{
++	struct usbdiag_device *dev;
++
++	mutex_lock(&usbdiag.lock);
++	list_for_each_entry(dev, &usbdiag.devices, node) {
++		if (value == 0) {
++			usbdiag_set_power(dev, false);
++		} else if (value == 1) {
++			usbdiag_set_power(dev, true);
++		} else if (value == 2 && usbdiag.hub) {
++			usbdiag_set_power(dev, false);
++			usbdiag_set_power(dev, true);
++			dev->state = USBDIAG_NOT_ENUMERATED;
++		} else if (value == 2) {
++			usbdiag_trace(KERN_ERR, "no hub: the power isn't cycled");
++		}
++	}
++	mutex_unlock(&usbdiag.lock);
++}
++
++static void usbdiag_set_enumerations(u8 count)
++{
++	struct usbdiag_device *dev;
++
++	if (count > 7) {
++		usbdiag_trace(KERN_WARNING, "invalid enumeration count %u", count);
++		return;
++	}
++	mutex_lock(&usbdiag.lock);
++	list_for_each_entry(dev, &usbdiag.devices, node)
++		dev->enumerations = count;
++	mutex_unlock(&usbdiag.lock);
++}
++
++static int usbdiag_command(const u8 *command, size_t len)
++{
++	u8 value;
++
++	if (len < 3 || command[0] != USBDIAG_ATB_COMMAND) {
++		usbdiag_trace(KERN_WARNING, "invalid command of %zu bytes", len);
++		return USBDIAG_FAILED;
++	}
++	value = command[2];
++	usbdiag_trace(KERN_INFO, "command %u, value %u", command[1], value);
++	switch (command[1]) {
++	case USBDIAG_CMD_CAN_STATE:
++		if (value > 1)
++			return USBDIAG_FAILED;
++		WRITE_ONCE(usbdiag.can, value ? USBDIAG_CAN_ON : USBDIAG_CAN_OFF);
++		usbdiag_send_can_state(value ? USBDIAG_CAN_ON : USBDIAG_CAN_OFF);
++		return USBDIAG_DONE;
++	case USBDIAG_CMD_FULL_SPEED:
++		if (value <= 1)
++			usbdiag_force_full_speed(value);
++		return USBDIAG_FAILED;
++	case USBDIAG_CMD_ENGINE_CRANK:
++		if (value > 1)
++			return USBDIAG_FAILED;
++		WRITE_ONCE(usbdiag.engine_crank, value);
++		return USBDIAG_DONE;
++	case USBDIAG_CMD_OVERCURRENT:
++		return usbdiag_overcurrent(value);
++	case USBDIAG_CMD_VBUS:
++		usbdiag_vbus(value);
++		return USBDIAG_FAILED;
++	case USBDIAG_CMD_ENUMERATION_COUNT:
++		usbdiag_set_enumerations(value);
++		return USBDIAG_FAILED;
++	default:
++		return USBDIAG_FAILED;
++	}
++}
++
++/* --- /dev/conti_usbdiag --- */
++
++static ssize_t usbdiag_read(struct file *file, char __user *buf, size_t count, loff_t *ppos)
++{
++	unsigned int copied;
++	int err;
++
++	if (!buf || !count)
++		return -EINVAL;
++	if (!(file->f_flags & O_NONBLOCK) &&
++	    wait_event_interruptible(usbdiag.readers, !kfifo_is_empty(&usbdiag.events)))
++		return -ERESTARTSYS;
++	mutex_lock(&usbdiag.events_lock);
++	err = kfifo_to_user(&usbdiag.events, buf, count, &copied);
++	mutex_unlock(&usbdiag.events_lock);
++	return err ?: copied;
++}
++
++static ssize_t usbdiag_write(struct file *file, const char __user *buf, size_t count,
++			     loff_t *ppos)
++{
++	u8 command[USBDIAG_COMMAND_MAX];
++	int result;
++
++	if (!buf || !count || count > USBDIAG_COMMAND_MAX)
++		return -EINVAL;
++	if (copy_from_user(command, buf, count))
++		return -EFAULT;
++	result = usbdiag_command(command, count);
++	if (result == USBDIAG_DONE)
++		return count;
++	return result == USBDIAG_FAILED ? -EFAULT : result;
++}
++
++static const struct file_operations usbdiag_fops = {
++	.owner = THIS_MODULE,
++	.read = usbdiag_read,
++	.write = usbdiag_write,
++	.llseek = no_llseek,
++};
++
++static ssize_t usbdiag_conf_write(struct file *file, const char __user *buf, size_t count,
++				  loff_t *ppos)
++{
++	char conf[4];
++
++	if (count != sizeof(conf) || copy_from_user(conf, buf, sizeof(conf)))
++		return -EINVAL;
++	if (!memcmp(conf, "m 1\n", 4))
++		usbdiag_monitor(true);
++	else if (!memcmp(conf, "m 0\n", 4))
++		usbdiag_monitor(false);
++	else if (!memcmp(conf, "t 1\n", 4))
++		WRITE_ONCE(usbdiag.trace, USBDIAG_TRACE_KMOD);
++	else if (!memcmp(conf, "t 0\n", 4))
++		WRITE_ONCE(usbdiag.trace, USBDIAG_TRACE_OFF);
++	else
++		usbdiag_trace(KERN_INFO, "unknown configuration");
++	return count;
++}
++
++static const struct file_operations usbdiag_conf_fops = {
++	.owner = THIS_MODULE,
++	.write = usbdiag_conf_write,
++	.llseek = no_llseek,
++};
++
++static int __init usbdiag_init(void)
++{
++	struct device *device;
++	int err;
++
++	INIT_KFIFO(usbdiag.events);
++	INIT_DELAYED_WORK(&usbdiag.error_rate, usbdiag_check_error_rates);
++	INIT_DELAYED_WORK(&usbdiag.attach_timeout, usbdiag_attach_timeout);
++
++	usbdiag.debugfs = debugfs_create_dir(USBDIAG_NAME, usb_debug_root);
++	debugfs_create_file("conf", 0600, usbdiag.debugfs, NULL, &usbdiag_conf_fops);
++
++	usbdiag.class = class_create(USBDIAG_NAME);
++	if (IS_ERR(usbdiag.class)) {
++		err = PTR_ERR(usbdiag.class);
++		goto remove_debugfs;
++	}
++	err = alloc_chrdev_region(&usbdiag.devt, 0, 1, USBDIAG_NAME);
++	if (err)
++		goto destroy_class;
++	cdev_init(&usbdiag.cdev, &usbdiag_fops);
++	err = cdev_add(&usbdiag.cdev, usbdiag.devt, 1);
++	if (err)
++		goto unregister_region;
++	device = device_create(usbdiag.class, NULL, usbdiag.devt, NULL, USBDIAG_NAME);
++	if (IS_ERR(device)) {
++		err = PTR_ERR(device);
++		goto del_cdev;
++	}
++	err = usbdiag_start();
++	if (err)
++		goto destroy_device;
++	return 0;
++
++destroy_device:
++	device_destroy(usbdiag.class, usbdiag.devt);
++del_cdev:
++	cdev_del(&usbdiag.cdev);
++unregister_region:
++	unregister_chrdev_region(usbdiag.devt, 1);
++destroy_class:
++	class_destroy(usbdiag.class);
++remove_debugfs:
++	debugfs_remove(usbdiag.debugfs);
++	pr_err("usbdiag: not started: %d\n", err);
++	return err;
++}
++device_initcall(usbdiag_init);

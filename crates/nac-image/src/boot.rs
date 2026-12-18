@@ -55,6 +55,10 @@ pub const VUC_PORT_NAME: &str = "nac-vuc";
 /// overlay's `nac-emu-vuc.service` runs.
 pub const VUC_DAEMON_PATH: &str = "/usr/lib/nac-emu/vucd";
 
+/// Where the host puts the emulated vehicle controller's settings (see `nac_vuc::config`), which
+/// `nac-vucd` reads at its start.
+pub const VUC_CONFIG_PATH: &str = "/usr/lib/nac-emu/vucd.conf";
+
 /// The name of the virtio serial port carrying the touch link (the fingers on the touchscreen,
 /// see the `nac-lvds` crate) to the emulated LVDS back-channel in the guest.
 pub const LVDS_PORT_NAME: &str = "nac-lvds";

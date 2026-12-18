@@ -12,10 +12,14 @@
 //!   machine has one and a host is connected;
 //! - the behaviour in between is [`nac_vuc::controller::Vuc`];
 //! - the vehicle's supply voltage, which the link carries as well, goes to the board's
-//!   low-voltage detector ([`vlow`]), not to the VUC.
+//!   low-voltage detector ([`vlow`]), not to the VUC;
+//! - it is the head unit's watchdog: it watches the SoC's lifesign on its GPIOs ([`lifesign`])
+//!   and resets the machine when the lifesign stops ([`nac_vuc::lifesign`]), or only logs it
+//!   when the host's settings say so ([`nac_vuc::config`]).
 //!
 //! Every message from the firmware and the host is logged (`journalctl -u nac-emu-vuc`).
 
+mod lifesign;
 mod vlow;
 
 use std::io;
@@ -23,13 +27,20 @@ use std::process::ExitCode;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Instant;
 
-use guest_daemon::{CuseServer, HostEvent, HostPort, log, notify_ready};
-use nac_image::boot::VUC_PORT_NAME;
+use guest_daemon::{
+    CuseServer, HostEvent, HostPort, log, log_to_console, notify_ready, reset_machine,
+};
+use nac_image::boot::{VUC_CONFIG_PATH, VUC_PORT_NAME};
+use nac_vuc::config::{VucConfig, Watchdog};
 use nac_vuc::controller::{Action, Vuc};
 use nac_vuc::cuse_device::{DeviceEvent, MessageDevice};
 use nac_vuc::describe;
 use nac_vuc::devices::VucDevice;
+use nac_vuc::lifesign::{Lifesign, SocState};
 use nac_vuc::protocol::{GuestMessage, HostMessage};
+use nac_vuc::sys::AppMode;
+
+use crate::lifesign::LineEvent;
 
 /// What the VUC reacts to.
 enum Event {
@@ -37,6 +48,8 @@ enum Event {
     Host(HostMessage),
     /// The host has gone.
     HostGone,
+    /// The SoC's lifesign or state lines changed.
+    Lines(LineEvent),
 }
 
 fn main() -> ExitCode {
@@ -61,6 +74,12 @@ fn run() -> io::Result<()> {
             })
         })
         .collect::<io::Result<Vec<_>>>()?;
+    let to_vuc = events.clone();
+    if let Err(err) = lifesign::watch(move |event| {
+        let _ = to_vuc.send(Event::Lines(event));
+    }) {
+        log!("no lifesign to watch: {err}");
+    }
     // The vehicle's state outlasts its link: a host that goes away leaves the ignition as it was,
     // but lets go of the keys it held.
     let link = HostPort::open(VUC_PORT_NAME, move |event| match event {
@@ -81,10 +100,15 @@ fn run() -> io::Result<()> {
     report_synchronised();
     notify_ready();
 
+    let config = read_config();
     let mut vuc = Vuc::new(Instant::now());
+    let mut lifesign = Lifesign::new();
+    let mut soc: Option<SocState> = None;
+    log!("watchdog: {}", config.watchdog);
     log!("{} devices ready, asking for {}", servers.len(), vuc.mode().name());
     loop {
-        let event = match vuc.deadline() {
+        let deadline = [vuc.deadline(), lifesign.deadline()].into_iter().flatten().min();
+        let event = match deadline {
             Some(deadline) => {
                 match inbox.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                     Ok(event) => Some(event),
@@ -110,8 +134,22 @@ fn run() -> io::Result<()> {
                 log!("the host has gone");
                 vuc.host_gone()
             }
+            Some(Event::Lines(LineEvent::Lifesign(level))) => {
+                lifesign.level(level, now);
+                Vec::new()
+            }
+            Some(Event::Lines(LineEvent::State(state))) => {
+                log!("SoC: {state}");
+                soc = Some(state);
+                Vec::new()
+            }
             None => vuc.timer(now),
         };
+        // A unit asked to shut down has closed its watchdog: the VUC leaves it alone.
+        lifesign.supervise(vuc.mode() != AppMode::Shutdown, now);
+        if lifesign.check(now, lifesign::last_rise) {
+            lifesign_stopped(config.watchdog, soc, link.as_ref())?;
+        }
         for action in actions {
             match action {
                 Action::Send { device, frame } => {
@@ -139,6 +177,37 @@ fn run() -> io::Result<()> {
             }
         }
     }
+}
+
+/// The lifesign stopped: the VUC resets the SoC, or, with the reset switched off, logs that it
+/// would, telling the host either way. Returns only when it carries on.
+fn lifesign_stopped(
+    watchdog: Watchdog,
+    soc: Option<SocState>,
+    link: Option<&HostPort>,
+) -> io::Result<()> {
+    let state = soc.map_or_else(|| "unknown".to_owned(), |soc| soc.to_string());
+    let reset = watchdog == Watchdog::Reset;
+    if let Some(link) = link {
+        link.send(&GuestMessage::Watchdog { reset }.line());
+    }
+    if reset {
+        let why = format!("nac-vucd: the lifesign stopped ({state}): resetting the SoC");
+        return reset_machine(&why).map(|never| match never {});
+    }
+    log_to_console(&format!(
+        "nac-vucd: the lifesign stopped ({state}): the VUC would reset the SoC now"
+    ));
+    Ok(())
+}
+
+/// The host's settings; the defaults without them.
+fn read_config() -> VucConfig {
+    let text = std::fs::read_to_string(VUC_CONFIG_PATH).unwrap_or_default();
+    VucConfig::parse(&text).unwrap_or_else(|err| {
+        log!("{VUC_CONFIG_PATH}: {err}: the defaults apply");
+        VucConfig::default()
+    })
 }
 
 /// Where the kernel's VUC bus (`emu/kernel/vuc-bus.patch`) holds the link's state, which the

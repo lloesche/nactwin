@@ -10,6 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use nac_link::Traffic;
+use nac_vuc::config::{VucConfig, Watchdog};
 
 use crate::error_chain;
 use crate::firmware::{
@@ -143,6 +144,8 @@ pub struct Session {
     stopping: Vec<Box<dyn Machine>>,
     /// The ignition: whether the head unit has power.
     powered: bool,
+    /// The vehicle controller's settings for the machines started from now on.
+    vuc: VucConfig,
     /// Power came on and no boot has started since: the next chance to boot takes it (a
     /// machine switched off just before may still be stopping, the firmware still be read).
     boot_due: bool,
@@ -186,9 +189,20 @@ impl Session {
             stopping: Vec::new(),
             powered: false,
             boot_due: false,
+            vuc: VucConfig::default(),
         };
         session.update_plan();
         session
+    }
+
+    /// What the vehicle controller does when the unit's lifesign stops, in the machines started
+    /// from now on: a running one keeps what it was started with.
+    pub fn set_watchdog(&mut self, watchdog: Watchdog) {
+        self.vuc.watchdog = watchdog;
+    }
+
+    pub fn watchdog(&self) -> Watchdog {
+        self.vuc.watchdog
     }
 
     /// Switches the head unit's power, as the car's ignition does: on, it boots the firmware
@@ -307,6 +321,7 @@ impl Session {
         self.phase = Phase::Preparing(Progress { stage: "Starting".into(), fraction: 0.0 });
 
         let (firmware, launcher) = (Arc::clone(&self.firmware), Arc::clone(&self.launcher));
+        let vuc = self.vuc;
         let cancel = Arc::clone(&self.cancel);
         let (tx, notify) = (self.tx.clone(), Arc::clone(&self.notify));
         self.run_in_flight = true;
@@ -326,9 +341,10 @@ impl Session {
             report(RunEvent::Prepared(Ok(image.clone())));
             if !cancel.load(Ordering::SeqCst) {
                 let vuc_traffic = Arc::new(Traffic::default());
-                let launched = launcher.launch(&image, Arc::clone(&vuc_traffic)).map(|machine| {
-                    Box::new(Launch { machine, vuc_traffic, version: image.version, media })
-                });
+                let launched =
+                    launcher.launch(&image, vuc, Arc::clone(&vuc_traffic)).map(|machine| {
+                        Box::new(Launch { machine, vuc_traffic, version: image.version, media })
+                    });
                 report(RunEvent::Launched(launched));
             }
         });
@@ -652,6 +668,7 @@ mod tests {
         fn launch(
             &self,
             _image: &BootImage,
+            _vuc: VucConfig,
             _vuc_traffic: Arc<Traffic>,
         ) -> Result<Box<dyn Machine>, MachineError> {
             Ok(Box::new(FakeMachine::new(Arc::default())))
@@ -665,6 +682,7 @@ mod tests {
         fn launch(
             &self,
             _image: &BootImage,
+            _vuc: VucConfig,
             _vuc_traffic: Arc<Traffic>,
         ) -> Result<Box<dyn Machine>, MachineError> {
             let mut machine = FakeMachine::new(Arc::default());
@@ -683,6 +701,7 @@ mod tests {
         fn launch(
             &self,
             _image: &BootImage,
+            _vuc: VucConfig,
             _vuc_traffic: Arc<Traffic>,
         ) -> Result<Box<dyn Machine>, MachineError> {
             self.gate.lock().unwrap().recv().unwrap();
