@@ -14,6 +14,7 @@ use nac_image::bootloader::{Boot, BootMode};
 use crate::atb::{self, AtbPorts};
 use crate::bootloader::{Choice, Installed};
 use crate::console::{ConsoleWatch, Ending, Said};
+use crate::csr::{self, CsrPort};
 use crate::machine::{self, MachineConfig, Ports, QemuPaths};
 use crate::qmp::Qmp;
 use crate::sound::AudioDriver;
@@ -69,7 +70,7 @@ pub(crate) enum Outcome {
 impl Start {
     /// Chooses the start's system, starts QEMU for it (`paused`, where asked) and the
     /// programs on its links: the factory station in a factory loading start, the telematics
-    /// box where the car has one.
+    /// box where the car has one, and the Bluetooth and Wi-Fi chip.
     pub fn spawn(setup: &Setup, paused: bool) -> Result<Self, Error> {
         let config = &setup.config;
         let Choice { mode, firmware } =
@@ -81,10 +82,12 @@ impl Start {
             .then(factory::free_port)
             .transpose()
             .context(|| "finding a free port".into())?;
+        let csr_port = CsrPort::free().context(|| "finding a free port".into())?;
 
         // Whatever can fail before QEMU runs does so first. The station connects to the link
         // once QEMU serves it.
         let atb_log = atb_ports.map(|_| create(&config.atb_log_path())).transpose()?;
+        let csr_log = create_log(&config.csr_log_path())?;
         let factory = factory_port
             .map(|port| {
                 let log = create(&config.factory_log_path())?;
@@ -95,7 +98,8 @@ impl Start {
         // QEMU writes the console log afresh; begun before it starts, an earlier start's words
         // can't be taken for this one's.
         create_log(&setup.serial_log)?;
-        let (child, kill_on_exit) = spawn_qemu(setup, boot, paused, atb_ports, factory_port)?;
+        let (child, kill_on_exit) =
+            spawn_qemu(setup, boot, paused, atb_ports, factory_port, csr_port)?;
         // From here on, a failure drops `start`, which ends its QEMU.
         let mut start = Self {
             boot,
@@ -119,6 +123,8 @@ impl Start {
             let atb = atb::start(ports, log).context(|| "starting the telematics box".into())?;
             start.atb = Some(atb);
         }
+        // The chip serves its link until this start's QEMU ends it.
+        csr::start(csr_port, csr_log).context(|| "starting the Bluetooth and Wi-Fi chip".into())?;
         Ok(start)
     }
 
@@ -280,13 +286,15 @@ fn earlier_log(path: &Path, age: u32) -> PathBuf {
 }
 
 /// Starts QEMU for a start that boots `boot`, with the telematics box's links at `atb_ports`
-/// and the factory link at `factory_port` where it has them, tied to this process.
+/// and the factory link at `factory_port` where it has them, and the chip's link at `csr_port`,
+/// tied to this process.
 fn spawn_qemu(
     setup: &Setup,
     boot: Boot,
     paused: bool,
     atb_ports: Option<AtbPorts>,
     factory_port: Option<u16>,
+    csr_port: CsrPort,
 ) -> Result<(Child, os::KillOnExit), Error> {
     let config = &MachineConfig { paused, ..setup.config.clone() };
     let Setup { backend, paths, .. } = setup;
@@ -294,6 +302,7 @@ fn spawn_qemu(
         machine::qemu_args(config, boot, setup.ports, atb_ports, paths, setup.audio_driver)
             .map_err(Error::Config)?;
     args.extend(factory_port.into_iter().flat_map(factory::qemu_args));
+    args.extend(csr::qemu_args(csr_port));
 
     // The bootloader's part of the device tree, which depends on the start.
     let dump_args = machine::device_tree_dump_args(config, boot, paths, &paths.board_tree)

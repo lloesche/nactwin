@@ -30,7 +30,8 @@ The box's identity, link, topics and pop-ups, and the emulated box, are in [atb.
 
 ## Wi-Fi
 
-The CSR UniFi chip (SDIO) is managed by `wifimgr`:
+The Wi-Fi of the CSR9300 Bluetooth and Wi-Fi chip ([bluetooth-wifi-chip.md](bluetooth-wifi-chip.md))
+is managed by `wifimgr`:
 
 - **Access point:** `hostapd` on 2.4 GHz with WPS for up to 8 clients, `dnsmasq` leases in
   `172.31.254.0/27`, and NAT to whichever gateway is active, so passengers share the car's uplink.

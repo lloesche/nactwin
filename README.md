@@ -24,6 +24,7 @@ edit-and-test loop for custom changes.
 | [I2C buses](docs/i2c.md) | The unit's I2C devices as the firmware reaches them, and the emulator's buses for emulated devices |
 | [Sound](docs/sound.md) | The unit's sound cards and audio DSP, and the emulated sound cards playing on the PC |
 | [Broadcast](docs/broadcast.md) | What the radio receives where the car is: real transmitters, their reception, RDS, the stations' live streams |
+| [Bluetooth and Wi-Fi chip](docs/bluetooth-wifi-chip.md) | The CSR9300, its driver and bring-up, the firmware's Bluetooth stack, and the emulated chip |
 | [Vehicle controller](docs/vuc.md) | The VUC's channels to the firmware, the lifecycle, and the emulated VUC with its link to the vehicle |
 | [NAND](docs/nand.md) | The raw NAND: geometry, partitions, the firmware's block manager NBA, and the emulated chip |
 | [Image I/O](docs/imageio.md) | The firmware's images on raw flash: the hardware info, the bootloader's exchange data, `/proc/oip/ssw/shm_access` |

@@ -1,0 +1,13 @@
+# Where the firmware's scripts load each module from (insmod by path: load_hydra.sh,
+# load_hydra_extra.sh), in the firmware's own module tree; and the chip link, which the emulator's
+# nac-emu-csr.service loads. Module, then its path in the guest.
+FIRMWARE=/lib/modules/3.10.17.e02e8700ebdf3c9a23baf2eca46c8be3a5e36ed7-rt12
+oska.ko         $FIRMWARE/extra/oska.ko
+csr_sdio_mmc.ko $FIRMWARE/extra/csr_sdio_mmc.ko
+hydra_core.ko   $FIRMWARE/extra/hydra_core.ko
+hydra_sdio.ko   $FIRMWARE/extra/hydra_sdio.ko
+uart.ko         $FIRMWARE/extra/uart.ko
+hydra_proxy.ko  $FIRMWARE/extra/hydra_proxy.ko
+unifi_sdio.ko   $FIRMWARE/extra/unifi_sdio.ko
+btrecovery.ko   $FIRMWARE/kernel/drivers/btrecovery/btrecovery.ko
+nac_csr_link.ko /usr/lib/nac-emu/nac_csr_link.ko

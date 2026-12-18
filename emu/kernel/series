@@ -15,3 +15,4 @@ ecryptfs-blob-key.patch
 conti-kmod-tracing.patch
 conti-usbdiag.patch
 conti-watchdog.patch
+nac-wext.patch

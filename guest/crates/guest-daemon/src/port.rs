@@ -71,8 +71,9 @@ impl HostPort {
     }
 }
 
-/// The device of the virtio port named `name`.
-fn find_port(name: &str) -> io::Result<Option<PathBuf>> {
+/// The device of the virtio serial port named `name` (`/dev/vport<n>p<m>`), if the machine has
+/// one.
+pub fn find_port(name: &str) -> io::Result<Option<PathBuf>> {
     if !Path::new(PORTS).exists() {
         return Ok(None);
     }
@@ -109,7 +110,7 @@ fn listen(port: &File, receive: impl Fn(HostEvent)) -> io::Result<()> {
             // A host is connected and has nothing to say yet.
             Err(_) => match wait_readable(port, Duration::from_secs(60))? {
                 Readiness::HungUp => hung_up(&mut connected, &mut lines, &receive),
-                Readiness::Readable | Readiness::TimedOut => {}
+                Readiness::Ready | Readiness::TimedOut => {}
             },
         }
     }

@@ -232,7 +232,7 @@ The emulated unit's hardware info ([`factory::hwinfo`](../crates/nac-image/src/f
 |---|---|
 | `CONN_CONFIG` | byte 0 1 (as the other keys' format versions), board type 3 (Wave 2), sub-variant 0 (CSR 9300), crystal trim 0 (the board's default, 70) |
 | `SERIAL_NUMBER_DEVICE` | `NACTWIN000000001`: the machine id `4e41435457494e303030303030303031` |
-| `BT_MACADDR`, `WIFI_MACADDR` | `02:4E:41:43:01:02`, `02:4E:41:43:02:02`: locally administered, in either byte order |
+| `BT_MACADDR`, `WIFI_MACADDR` | `02:4E:41:43:01:02`, locally administered, and `00:00:5E:00:53:10`, universal, from the block for documentation (RFC 7042; CSR's Wi-Fi SME refuses a locally administered address), each unicast in either byte order |
 | `DIRANA_HERO_CONFIG` | version 2 (33 bytes): two antennas (phase diversity), `agc1`, `agc2`, `ab`, `co` 0, the GPIOs unused (`0xFF`: the tuner is polled) |
 | `DAB` | version 1, no DAB module (the emulator has none) |
 

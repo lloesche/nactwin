@@ -42,17 +42,11 @@ impl fmt::Display for Part {
     }
 }
 
-/// What the emulated unit lacks. The HMI's own processes (Qt applications, the audio settings
-/// among them) are not listed: they start without these services, as on a unit whose hardware
-/// failed.
-const ABSENT: [Part; 1] = [
-    // A CSR chip, on the unit's second UART.
-    Part {
-        what: "Bluetooth and Wi-Fi chip",
-        devices: &["/dev/ttymxc1"],
-        units: &["csr_powerup.service", "bluetooth.service", "wifi.service"],
-    },
-];
+/// What the emulated unit lacks: nothing now, every part the firmware drives is emulated; the
+/// table stays the one place for a part the emulator lacks. The HMI's own processes (Qt
+/// applications, the audio settings among them) are never listed: they start without these
+/// services, as on a unit whose hardware failed.
+const ABSENT: [Part; 0] = [];
 
 /// Every unit masked.
 #[cfg(test)]
@@ -62,8 +56,13 @@ pub(super) fn units() -> impl Iterator<Item = &'static str> {
 
 /// Masks every unit that drives absent hardware; `rootfs` is the pristine tree, which must hold
 /// each unit (masking a unit that no longer exists would go unnoticed).
-pub(super) fn overlay(mut layout: Layout, rootfs: &Path) -> Result<Layout, EmulationError> {
-    for part in &ABSENT {
+pub(super) fn overlay(layout: Layout, rootfs: &Path) -> Result<Layout, EmulationError> {
+    mask(layout, rootfs, &ABSENT)
+}
+
+/// Masks the units of `parts`.
+fn mask(mut layout: Layout, rootfs: &Path, parts: &[Part]) -> Result<Layout, EmulationError> {
+    for part in parts {
         for &unit in part.units {
             let provided = ["etc/systemd/system", "lib/systemd/system"]
                 .iter()
@@ -97,9 +96,27 @@ mod tests {
         }
     }
 
+    /// A unit the firmware has is masked; one it no longer has is reported, not masked to no
+    /// effect.
+    #[test]
+    fn the_firmwares_units_are_masked_and_missing_ones_reported() {
+        let rootfs = std::env::temp_dir().join(format!("nac-absent-{}", std::process::id()));
+        let units = rootfs.join("lib/systemd/system");
+        std::fs::create_dir_all(&units).unwrap();
+        std::fs::write(units.join("radio.service"), "[Unit]\n").unwrap();
+        let part = |unit| Part { what: "radio", devices: &["/dev/radio"], units: unit };
+        let masked = mask(Layout::new(), &rootfs, &[part(&["radio.service"])]);
+        let missing = mask(Layout::new(), &rootfs, &[part(&["tuner.service"])]);
+        std::fs::remove_dir_all(&rootfs).unwrap();
+        let link = format!("{UNITS}/radio.service");
+        assert!(masked.unwrap().iter().any(|(path, ..)| path == std::path::Path::new(&link)));
+        assert!(matches!(missing, Err(EmulationError::AbsentUnit { unit: "tuner.service", .. })));
+    }
+
     #[test]
     fn parts_are_named_with_their_devices() {
-        assert_eq!(ABSENT[0].to_string(), "Bluetooth and Wi-Fi chip (/dev/ttymxc1)");
+        let part = Part { what: "sound card", devices: &["/proc/asound/imxesai"], units: &[] };
+        assert_eq!(part.to_string(), "sound card (/proc/asound/imxesai)");
     }
 
     /// The machine has a USB host controller (see `nac-emu`): the USB manager runs. Machines

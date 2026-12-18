@@ -1,0 +1,24 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+wireless: wireless extensions selectable, for the emulated NAC head unit's Wi-Fi driver
+
+The Wi-Fi driver of the Continental NAC head unit's firmware gives its network interfaces wireless
+extensions, which the firmware's tools and daemons use (iwconfig, iwlist, wpa_supplicant and
+hostapd). The emulator's driver under its name (emu/kernel/modules/csr/unifi_sdio.c) is built
+outside the kernel tree, which can't select the option the in-tree drivers select; this gives it
+a prompt. See docs/bluetooth-wifi-chip.md.
+
+--- a/net/wireless/Kconfig
++++ b/net/wireless/Kconfig
+@@ -1,6 +1,10 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ config WIRELESS_EXT
+-	bool
++	bool "Wireless extensions for drivers outside the kernel tree"
++	help
++	  The wireless extensions (WEXT) for network drivers that are not
++	  cfg80211 drivers and are built outside the kernel tree, such as
++	  the emulated NAC head unit's Wi-Fi driver.
+ 
+ config WEXT_CORE
+ 	def_bool y

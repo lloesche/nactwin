@@ -27,10 +27,12 @@ pub fn hwinfo() -> HwInfo {
     HwInfo::new()
         // The machine id is the serial's ASCII in hex, so it is the unit's for good.
         .with(key::SERIAL_NUMBER_DEVICE, b"NACTWIN000000001")
-        // Locally administered unicast addresses (0x02 in the first octet), with 0x02 at both
-        // ends: so in either byte order the firmware may read them.
+        // Unicast addresses, valid in either byte order the firmware may read them in: the
+        // Bluetooth address locally administered (0x02 at both ends); the Wi-Fi address a
+        // universal one, as CSR's Wi-Fi SME refuses a locally administered one: from the block
+        // for documentation (RFC 7042, 00:00:5E:00:53:xx), least significant byte first.
         .with(key::BT_MACADDR, &[0x02, 0x4e, 0x41, 0x43, 0x01, 0x02])
-        .with(key::WIFI_MACADDR, &[0x02, 0x4e, 0x41, 0x43, 0x02, 0x02])
+        .with(key::WIFI_MACADDR, &[0x10, 0x53, 0x00, 0x5e, 0x00, 0x00])
         .with(key::CONN_CONFIG, &conn_config)
         .with(key::DIRANA_HERO_CONFIG, &dirana_hero_config())
         // Format version 1, no DAB module: the emulator has none.
@@ -97,9 +99,12 @@ mod tests {
         // csr_chip_power: board type 3 (byte 1) is Wave 2, sub-variant (byte 2) 1 would be a
         // board without the 9300.
         assert_eq!((conn.len(), conn[1], conn[2]), (32, 3, 0));
-        for mac in [key::BT_MACADDR, key::WIFI_MACADDR].map(|k| info.get(k).unwrap()) {
+        let local: fn(&[u8]) -> bool = |mac| mac[0] & 0x02 != 0 && mac[5] & 0x02 != 0;
+        let universal: fn(&[u8]) -> bool = |mac| mac[0] & 0x02 == 0 && mac[5] & 0x02 == 0;
+        for (key, administered) in [(key::BT_MACADDR, local), (key::WIFI_MACADDR, universal)] {
+            let mac = info.get(key).unwrap();
             assert_eq!(mac.len(), 6);
-            assert!(mac[0] & 0x02 != 0 && mac[5] & 0x02 != 0, "locally administered");
+            assert!(administered(mac), "{key:#06x}");
             assert!(mac[0] & 0x01 == 0 && mac[5] & 0x01 == 0, "unicast");
         }
         let serial = info.get(key::SERIAL_NUMBER_DEVICE).unwrap();

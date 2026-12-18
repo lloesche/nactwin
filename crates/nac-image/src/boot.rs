@@ -63,6 +63,11 @@ pub const VUC_CONFIG_PATH: &str = "/usr/lib/nac-emu/vucd.conf";
 /// see the `nac-lvds` crate) to the emulated LVDS back-channel in the guest.
 pub const LVDS_PORT_NAME: &str = "nac-lvds";
 
+/// The name of the virtio serial port carrying the chip link between the emulated Bluetooth and
+/// Wi-Fi chip's driver in the guest (`hydra_core`, joined to the port by `nac-csrd`) and the
+/// chip on the host (the `nac-csr` crate).
+pub const CSR_PORT_NAME: &str = "nac-csr";
+
 /// Where the payload installs the emulated LVDS back-channel, `nac-lvdsd`, which the emulation
 /// overlay's `nac-emu-lvds.service` runs.
 pub const LVDS_DAEMON_PATH: &str = "/usr/lib/nac-emu/lvdsd";
@@ -74,6 +79,14 @@ pub const POSITION_PORT_NAME: &str = "nac-position";
 /// Where the payload installs the emulated GNSS receiver, `nac-gnssd`, which the emulation
 /// overlay's `nac-emu-gnss.service` runs.
 pub const GNSS_DAEMON_PATH: &str = "/usr/lib/nac-emu/gnssd";
+
+/// Where the payload installs the Bluetooth and Wi-Fi chip's link daemon, `nac-csrd`, which the
+/// emulation overlay's `nac-emu-csr.service` runs.
+pub const CSR_DAEMON_PATH: &str = "/usr/lib/nac-emu/csrd";
+
+/// Where the payload installs the Bluetooth and Wi-Fi chip's link, a kernel module that
+/// `nac-emu-csr.service` loads before it runs `nac-csrd` (see `emu/kernel/modules/csr`).
+pub const CSR_LINK_MODULE_PATH: &str = "/usr/lib/nac-emu/nac_csr_link.ko";
 
 /// Where the payload installs the emulated hardware's power-on programs: the state the unit's
 /// peripherals are in when its first program runs. `nac-init` runs each (in name order, in the

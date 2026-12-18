@@ -38,6 +38,7 @@ disks. The goal is the full system with both screens and its inputs; the
 | USB host | the i.MX6's USB host ports behind Continental's hub driver | an xHCI controller (`qemu-xhci`) where emulated and passed-through USB devices attach, see [USB](#usb) |
 | Telematics box | a separate unit with its own SIM on USB (a network device), talking MQTT to the head unit | `nac-atb`, a host-side program that QEMU puts on the USB bus with `usb-redir`, its network side QEMU's user-mode network; present by default, see [atb.md](atb.md) |
 | SoC temperature | the i.MX6's sensor, thermal zone 0 (`imx_thermal_zone`), read by the lifecycle manager and passed on to the VUC | a thermal zone of that type from a small kernel driver, reporting a steady 45 °C ([thermal.md](thermal.md)) |
+| Bluetooth and Wi-Fi | a CSR9300 (Hydra) on SDIO and UART2, Qualcomm's Hydra driver modules, CSR's Synergy stacks in user space | the chip on the host (`nac-csr`, run by `nac-emu`) behind our modules under the Hydra driver's names (`emu/kernel/modules/csr`), which the firmware's scripts load: `hydra_core` gives `/dev/ptap` and relays it to the chip, carried over a virtio serial port by `nac-csrd`, and `unifi_sdio` gives `/dev/unifi0`, the Wi-Fi interfaces and `/proc/driver/unifi0` and relays them the same way; an idle chip: nobody in range, a hotspot nobody joins ([bluetooth-wifi-chip.md](bluetooth-wifi-chip.md)) |
 | Debug console | UART1, `/dev/ttymxc0`: kernel console, and a login 20 s after boot (`ovip-sys-debug.timer` wants `serial-getty@ttymxc0.service`) | the board's PL011 `ttyAMA0`, also named `/dev/ttymxc0` by a udev rule, so the firmware's own getty runs on it, logging root in without a password; served on a TCP port (see below) |
 
 The emulated parts' guest daemons (`nac-vucd`, `nac-lvdsd`, `nac-gnssd`, `nac-diranad`) are
@@ -53,13 +54,14 @@ libraries linked against the firmware's own EGLIBC 2.11, see
 
 ## Absent hardware
 
-The emulated unit lacks hardware the firmware drives: the Bluetooth/Wi-Fi chip. Left alone, their services fail and are restarted
-for good: `Restart=` and the `OnFailure=` recovery start them again, and every abort runs the
-firmware's crash handler (`exceptionh.sh`, set as the kernel's `core_pattern`: an lz4 core dump
-and a report of the whole system). On a booted machine that was about five crash reports a
-minute, a failing mount of the speech data (then not installed) hundreds of times a minute and
-the USB manager restarting every second; with the DLT logs this kept the emulated CPU saturated
-(load 16–20), so the HMI was starved and the root shell stopped answering.
+A unit's hardware can be missing from the emulator, and the firmware still drives it. Left alone,
+its services fail and are restarted for good: `Restart=` and the `OnFailure=` recovery start them
+again, and every abort runs the firmware's crash handler (`exceptionh.sh`, set as the kernel's
+`core_pattern`: an lz4 core dump and a report of the whole system). On a booted machine that was
+about five crash reports a minute, a failing mount of the speech data (then not installed)
+hundreds of times a minute and the USB manager restarting every second; with the DLT logs this
+kept the emulated CPU saturated (load 16–20), so the HMI was starved and the root shell stopped
+answering.
 
 The emulation overlay ([`absent_hardware`](../crates/nac-image/src/emulation/absent_hardware.rs))
 presents that hardware as absent: it masks the services that drive it, grouped by the part that
@@ -72,10 +74,10 @@ start, once, without a restart.
 
 The table of parts, with the devices that show each on the unit and the units masked for it,
 is [`absent_hardware`](../crates/nac-image/src/emulation/absent_hardware.rs) itself. In short:
-the Bluetooth/Wi-Fi chip.
+nothing now: every part the firmware drives is emulated.
 
 An emulated component that provides a part (the VUC's channels served by `nac-vucd`, the LVDS
-back-channel served by `nac-lvdsd`, the sound cards, the Dirana3 hosted by `nac-diranad`) takes its services back by removing its part
+back-channel served by `nac-lvdsd`, the sound cards, the Dirana3 hosted by `nac-diranad`, the Bluetooth and Wi-Fi chip on the host) takes its services back by removing its part
 from that table. The HMI's own processes are never masked: the audio settings application, for
 one, starts without the audio services, as on a unit whose audio hardware failed. The firmware's
 crash handler is kept: once the loops are gone it runs for real crashes only, which is what it is
@@ -563,7 +565,17 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
    `git apply` after the ones before it) to `series` and puts the options it needs in
    `nac-virt.config`, with what it needs from the kernel besides (allnoconfig leaves out
    everything not listed), so every component's change goes into the one kernel.
-2. **Guest code.** `make guest` builds `nac-init`, `nac-vucd`, `nac-lvdsd` and `nac-gnssd` (static,
+
+   With the kernel, `make kernel` writes the guest's module files as a tree of guest files to
+   `data/kernel/modules` (`KERNEL_MODULES`), which `make run` and `make runtime` install: the
+   kernel's module index (depmod's files for its release, so the firmware's `modprobe` finds
+   the modules built into it) and the module sets of
+   [`emu/kernel/modules`](../emu/kernel/modules). A component whose firmware loads drivers of
+   its own by path, built for the firmware's kernel, puts ours under their names there: a
+   `Kbuild` built against the kernel as external modules, and an `install` file naming each
+   module's path in the guest (the Bluetooth and Wi-Fi chip's, see
+   [bluetooth-wifi-chip.md](bluetooth-wifi-chip.md)).
+2. **Guest code.** `make guest` builds `nac-init`, `nac-vucd`, `nac-lvdsd`, `nac-gnssd` and `nac-csrd` (static,
    `armv7-unknown-linux-musleabi`: `rustup target add armv7-unknown-linux-musleabi`), the display
    output plugin and the EGL library (need the firmware's libraries in `data/guest-sysroot/`).
    Mesa, for client graphics (on Linux; on Windows in WSL; needs meson, ninja, Mako, bison, flex

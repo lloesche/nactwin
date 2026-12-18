@@ -1771,6 +1771,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nac-csr"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.4",
+]
+
+[[package]]
 name = "nac-cuse"
 version = "0.1.0"
 dependencies = [
@@ -1792,6 +1799,7 @@ version = "0.1.0"
 dependencies = [
  "getrandom 0.4.4",
  "nac-atb",
+ "nac-csr",
  "nac-factory",
  "nac-iio",
  "nac-image",

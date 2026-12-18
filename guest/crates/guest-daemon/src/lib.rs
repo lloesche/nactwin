@@ -5,7 +5,8 @@
 //! overlay. Such a daemon needs the same few things:
 //!
 //! - [`HostPort`]: its link to the host, a named virtio serial port carrying text lines (framed
-//!   by [`nac_link`]);
+//!   by [`nac_link`]), or found by name ([`find_port`]) for a link of another kind, waited on
+//!   with [`wait_readable`] and [`wait_writable`];
 //! - [`CuseServer`]: a character device of the firmware's served from user space (the device
 //!   itself is a [`nac_cuse::Device`]);
 //! - [`GpioWire`]: the peripherals' end of the SoC's GPIO lines (drive and observe them);
@@ -29,7 +30,8 @@ use std::os::unix::net::UnixDatagram;
 pub use cuse::CuseServer;
 pub use gpio::GpioWire;
 pub use i2c::I2cHost;
-pub use port::{HostEvent, HostPort};
+pub use poll::{Readiness, wait_readable, wait_writable};
+pub use port::{HostEvent, HostPort, find_port};
 pub use power::{log_to_console, monotonic_clock, reset_machine};
 
 /// Logs a line (to the journal, through the service's standard error).

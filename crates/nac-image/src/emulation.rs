@@ -19,6 +19,7 @@
 //! host's payload such as the display output plugin) is `nac-init`'s job.
 
 mod absent_hardware;
+mod connectivity;
 mod dirana;
 mod lifecycle;
 mod lvds;
@@ -212,6 +213,8 @@ pub fn overlay(rootfs: &Path) -> Result<Layout, EmulationError> {
     layout = positioning::overlay(layout);
     // The Dirana3 (AM/FM tuners, audio DSP) on its I2C bus.
     layout = dirana::overlay(layout);
+    // The Bluetooth and Wi-Fi chip's link to the host.
+    layout = connectivity::overlay(layout);
     // Services of hardware the emulator lacks are masked instead of crash-looping.
     layout = absent_hardware::overlay(layout, rootfs)?;
     // The map image, where the machine has one.
@@ -423,12 +426,6 @@ mod tests {
             let link = node(&layout, format!("{UNITS}/{unit}"));
             assert_eq!(link, Some(Node::Symlink(PathBuf::from("/dev/null"))), "{unit}");
         }
-        // A unit the firmware no longer has is reported, not masked to no effect.
-        let result = overlay_of(&FIRMWARE);
-        assert!(matches!(
-            result,
-            Err(EmulationError::AbsentUnit { unit: "csr_powerup.service", .. })
-        ));
     }
 
     /// The legacy record (what the overlay installed before records were kept) is well-formed,

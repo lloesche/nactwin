@@ -18,7 +18,9 @@
 //! - one virtio-gpu framebuffer of [`DISPLAY_SIZE`] holding both NAC outputs side by side;
 //! - the USB host controller ([`crate::usb`]) and, where the car has one, the telematics box on
 //!   it ([`crate::atb`]);
-//! - a virtio sound device carrying the unit's sound output, see [`crate::sound`].
+//! - a virtio sound device carrying the unit's sound output, see [`crate::sound`];
+//! - the Bluetooth and Wi-Fi chip's link, a virtio serial port to the chip on the host
+//!   ([`crate::csr`], added by each start).
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
@@ -253,6 +255,11 @@ impl MachineConfig {
     /// The telematics box's log.
     pub(crate) fn atb_log_path(&self) -> PathBuf {
         self.run_dir.join("atb.log")
+    }
+
+    /// The Bluetooth and Wi-Fi chip's log: what the firmware does with the chip.
+    pub(crate) fn csr_log_path(&self) -> PathBuf {
+        self.run_dir.join("csr.log")
     }
 
     /// The factory station's log.

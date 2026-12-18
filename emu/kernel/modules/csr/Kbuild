@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# The driver of the emulated Bluetooth and Wi-Fi chip (a CSR9300): its link to the chip on the host
+# (nac_csr_link, loaded with the emulator's link daemon), and our modules under the names of
+# Qualcomm's Hydra driver modules, which the firmware's scripts load by path (see
+# docs/bluetooth-wifi-chip.md). Built outside the kernel tree by emu/kernel/build.sh.
+obj-m := nac_csr_link.o oska.o csr_sdio_mmc.o hydra_core.o hydra_sdio.o uart.o hydra_proxy.o \
+	unifi_sdio.o btrecovery.o

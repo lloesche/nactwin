@@ -24,11 +24,12 @@ TARGET_DIR := $(or $(CARGO_TARGET_DIR),target)
 # Guest code: no_std libraries for the firmware's userland (the guest workspace's default
 # target), and the static binaries: nac-init, the init of the emulator's initramfs, the emulated
 # components' daemons, nac-vucd (the vehicle controller), nac-lvdsd (the touchscreen's LVDS
-# back-channel), nac-gnssd (the GNSS receiver) and nac-diranad (the Dirana3: AM/FM tuners and
-# audio DSP), with the library they share, nac-vlow-test, the low-voltage detector's test, and
-# nac-gpio-test, the GPIOs' smoke test.
+# back-channel), nac-gnssd (the GNSS receiver), nac-diranad (the Dirana3: AM/FM tuners and audio
+# DSP) and nac-csrd (the Bluetooth and Wi-Fi chip's link and lines), with the library they share,
+# nac-vlow-test, the low-voltage detector's test, and nac-gpio-test, the GPIOs' smoke test.
 GUEST_INIT_TARGET := armv7-unknown-linux-musleabi
-GUEST_STATIC_CRATES := nac-init nac-vucd nac-lvdsd nac-gnssd nac-diranad guest-daemon nac-vlow-test nac-gpio-test
+GUEST_STATIC_CRATES := nac-init nac-vucd nac-lvdsd nac-gnssd nac-diranad nac-csrd guest-daemon \
+  nac-vlow-test nac-gpio-test
 GUEST_STATIC := $(addprefix -p ,$(GUEST_STATIC_CRATES))
 GUEST_LIBRARIES := --workspace $(addprefix --exclude ,$(GUEST_STATIC_CRATES))
 GUEST_INIT := $(TARGET_DIR)/$(GUEST_INIT_TARGET)/release/nac-init
@@ -36,6 +37,9 @@ VUCD := $(TARGET_DIR)/$(GUEST_INIT_TARGET)/release/nac-vucd
 LVDSD := $(TARGET_DIR)/$(GUEST_INIT_TARGET)/release/nac-lvdsd
 GNSSD := $(TARGET_DIR)/$(GUEST_INIT_TARGET)/release/nac-gnssd
 DIRANAD := $(TARGET_DIR)/$(GUEST_INIT_TARGET)/release/nac-diranad
+CSRD := $(TARGET_DIR)/$(GUEST_INIT_TARGET)/release/nac-csrd
+# Where the emulation overlay runs it (nac-image's boot::CSR_DAEMON_PATH).
+CSRD_GUEST := /usr/lib/nac-emu/csrd
 SW_OUTPUT := $(TARGET_DIR)/armv7-unknown-linux-gnueabi/release/libwlxs_sw_output.so
 
 # The emulated GPU (guest/crates/soft-gpu): its EGL library, and Mesa, built by
@@ -50,10 +54,13 @@ SOFT_GPU_ARGS := $(if $(SOFT_GPU_MESA),--payload /usr/lib/libEGL.so.1=$(SOFT_GPU
   $(foreach f,$(SOFT_GPU_MESA),--payload $(patsubst $(SOFT_GPU_PAYLOAD)%,%,$(f))=$(f)))
 
 # make kernel: the guest kernel, built by emu/kernel/build.sh (the pinned release, the patches of
-# emu/kernel/series, nac-virt.config) in KERNEL_WORK and copied to KERNEL. The build needs a
+# emu/kernel/series, nac-virt.config) in KERNEL_WORK and copied to KERNEL, and the guest's module
+# files (the kernel's module index, the module sets of emu/kernel/modules) as a tree of guest
+# files in KERNEL_MODULES, which make run and make runtime install. The build needs a
 # case-sensitive filesystem: on Windows it runs in WSL (distribution KERNEL_WSL, or the default
 # one), with KERNEL_WORK relative to the WSL home.
 KERNEL ?= data/kernel/zImage
+KERNEL_MODULES ?= data/kernel/modules
 KERNEL_WSL ?=
 ifeq ($(OS),Windows_NT)
 KERNEL_WORK ?= nactwin/kernel-build
@@ -61,21 +68,25 @@ KERNEL_WORK ?= nactwin/kernel-build
 WSL := MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' wsl $(if $(KERNEL_WSL),-d $(KERNEL_WSL))
 wsl_path = $$($(WSL) --exec wslpath -u '$(abspath $(1))')
 KERNEL_BUILD = $(WSL) --cd '~' --exec sh $(call wsl_path,emu/kernel/build.sh) $(KERNEL_WORK) \
-  $(call wsl_path,$(KERNEL))
+  $(call wsl_path,$(KERNEL)) $(call wsl_path,$(KERNEL_MODULES))
 else
 KERNEL_WORK ?= data/kernel-build
-KERNEL_BUILD = sh emu/kernel/build.sh $(KERNEL_WORK) $(KERNEL)
+KERNEL_BUILD = sh emu/kernel/build.sh $(KERNEL_WORK) $(KERNEL) $(KERNEL_MODULES)
 endif
 
-# make run: the guest kernel (docs/emulator.md), the firmware's decrypted root filesystem image,
-# the NAND image (created on first boot, the eMMC image emmc.img next to it), a map image
-# (nac-unpack maps; with it the unit has maps), the rest of the firmware update: the test
-# software's image (nac-unpack tsw), the update system seed (nac-unpack update-system), the
-# update medium (nac-unpack medium; the update system installs the datastore and the packages
-# from it when the unit doesn't have this firmware yet) and the persistence's resource package
-# (nac-unpack resources; the factory installs it on a new unit), and how to run QEMU
+# make run: the guest kernel and its module tree (docs/emulator.md), the firmware's decrypted
+# root filesystem image, the NAND image (created on first boot, the eMMC image emmc.img next to
+# it), a map image (nac-unpack maps; with it the unit has maps), the rest of the firmware update:
+# the test software's image (nac-unpack tsw), the update system seed (nac-unpack update-system),
+# the update medium (nac-unpack medium; the update system installs the datastore and the
+# packages from it when the unit doesn't have this firmware yet) and the persistence's resource
+# package (nac-unpack resources; the factory installs it on a new unit), and how to run QEMU
 # (--qemu <exe> or --wsl <distro>).
 NAC_KERNEL ?= $(KERNEL)
+NAC_KERNEL_MODULES ?= $(KERNEL_MODULES)
+KERNEL_MODULE_FILES := $(shell find $(NAC_KERNEL_MODULES) -type f 2>/dev/null)
+KERNEL_MODULE_ARGS := $(foreach f,$(KERNEL_MODULE_FILES),\
+  --payload $(patsubst $(NAC_KERNEL_MODULES)%,%,$(f))=$(f))
 NAC_ROOTFS ?= rootfs.fsn
 NAC_NAND ?= tmp/nand.img
 NAC_MAPS ?=
@@ -132,7 +143,8 @@ run: build guest
 	  --tsw $(NAC_TSW) --update-system $(NAC_UPDATE_SYSTEM) --medium $(NAC_MEDIUM) \
 	  --resources $(NAC_RESOURCES) \
 	  --payload /usr/lib/libwlxs-sw-output.so=$(SW_OUTPUT) --vucd $(VUCD) --lvdsd $(LVDSD) \
-	  --gnssd $(GNSSD) --diranad $(DIRANAD) $(SOFT_GPU_ARGS) --share . $(NAC_QEMU) $(NAC_BOOT_ARGS)
+	  --gnssd $(GNSSD) --diranad $(DIRANAD) --payload $(CSRD_GUEST)=$(CSRD) \
+	  $(SOFT_GPU_ARGS) $(KERNEL_MODULE_ARGS) --share . $(NAC_QEMU) $(NAC_BOOT_ARGS)
 
 # The runtime's kernel is built here unless local.mk names another one.
 runtime: guest $(if $(filter $(KERNEL),$(NAC_KERNEL)),kernel)
@@ -144,6 +156,11 @@ runtime: guest $(if $(filter $(KERNEL),$(NAC_KERNEL)),kernel)
 	cp $(LVDSD) $(RUNTIME_DIR)/nac-lvdsd
 	cp $(GNSSD) $(RUNTIME_DIR)/nac-gnssd
 	cp $(DIRANAD) $(RUNTIME_DIR)/nac-diranad
+	mkdir -p $(RUNTIME_DIR)/payload$(dir $(CSRD_GUEST))
+	cp $(CSRD) $(RUNTIME_DIR)/payload$(CSRD_GUEST)
+ifneq ($(KERNEL_MODULE_FILES),)
+	cp -r $(NAC_KERNEL_MODULES)/lib $(RUNTIME_DIR)/payload/
+endif
 ifneq ($(SOFT_GPU_MESA),)
 	cp -r $(SOFT_GPU_PAYLOAD)/usr $(RUNTIME_DIR)/payload/
 	cp $(SOFT_GPU) $(RUNTIME_DIR)/payload/usr/lib/libEGL.so.1

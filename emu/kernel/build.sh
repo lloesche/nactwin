@@ -1,14 +1,23 @@
 #!/bin/sh
 # Builds the emulator's guest kernel: Linux for ARM (QEMU "virt"), configured with exactly what
 # nac-virt.config lists (on top of allnoconfig), and every patch the series file lists, applied
-# in its order.
+# in its order; and the guest's module files: the kernel's module index, and the module sets in
+# modules/.
 #
-#   build.sh <work dir> <output zImage>
+#   build.sh <work dir> <output zImage> <output module tree>
+#
+# The module tree holds guest files by their path (lib/modules/...), installed into the guest
+# with the kernel:
+# - the module index of the kernel's release (depmod's files), so the firmware's modprobe finds
+#   the modules built into the kernel (the Bluetooth service loads tun);
+# - each module set modules/<set>: a Kbuild built against the kernel as external modules, and an
+#   install file naming each module's path in the guest (NAME=value lines name what the paths
+#   after them use as $NAME), for components whose firmware loads drivers of its own by path.
 #
 # Needs an ARM cross compiler ($CROSS_COMPILE, default arm-linux-gnu-), make, flex, bison, bc,
-# perl, git (to apply the patches) and curl. The work dir must be on a case-sensitive filesystem
-# (the kernel's sources have names that differ only in case): on Windows, WSL's own disk, not a
-# Windows drive.
+# perl, git (to apply the patches), curl and depmod. The work dir must be on a case-sensitive
+# filesystem (the kernel's sources have names that differ only in case): on Windows, WSL's own
+# disk, not a Windows drive.
 #
 # The release is fetched into <work dir> and checked against the checksum below (from
 # kernel.org's signed sha256sums, the tarball itself signed by its maintainer). The patched,
@@ -17,13 +26,16 @@
 # compiler.
 set -eu
 
-[ $# -eq 2 ] || { echo "usage: build.sh <work dir> <output zImage>" >&2; exit 2; }
+[ $# -eq 3 ] || { echo "usage: build.sh <work dir> <output zImage> <output module tree>" >&2; exit 2; }
 WORK=$(mkdir -p "$1" && realpath "$1")
 OUT=$(realpath -m "$2")
+MODULES_OUT=$(realpath -m "$3")
 HERE=$(cd "$(dirname "$0")" && pwd)
 case "$WORK" in /|"${HOME:-/}"|"$HERE"|"$HERE"/*) echo "build.sh: unsafe work dir $WORK" >&2; exit 2 ;; esac
 case "$OUT" in "$WORK"/*) echo "build.sh: output $OUT inside the work dir" >&2; exit 2 ;; esac
 [ -d "$OUT" ] && { echo "build.sh: output $OUT is a directory" >&2; exit 2; }
+case "$MODULES_OUT" in "$WORK"|"$WORK"/*|/|"${HOME:-/}"|"$HERE"|"$HERE"/*)
+    echo "build.sh: unsafe module tree $MODULES_OUT" >&2; exit 2 ;; esac
 
 LINUX=linux-6.6.165
 LINUX_URL=https://cdn.kernel.org/pub/linux/kernel/v6.x/$LINUX.tar.xz
@@ -107,3 +119,36 @@ mkdir -p "$(dirname "$OUT")"
 cp "$TREE/arch/arm/boot/zImage" "$OUT.part"
 mv "$OUT.part" "$OUT"
 echo "build.sh: $OUT ($LINUX)"
+
+# The module tree, made aside and moved into place whole.
+release=$(cat "$TREE/include/config/kernel.release")
+tree=$WORK/module-tree
+rm -rf "$tree" "$WORK/module-sets"
+index=$tree/lib/modules/$release
+mkdir -p "$index"
+cp "$TREE/modules.builtin" "$TREE/modules.builtin.modinfo" "$index/"
+: >"$index/modules.order"
+depmod -b "$tree" "$release"
+# External modules need the tree prepared for them, and the kernel's exports: the tree builds no
+# modules of its own (only the zImage), so its symbol list is the kernel's.
+make -C "$TREE" -s modules_prepare
+cp "$TREE/vmlinux.symvers" "$TREE/Module.symvers"
+for set in "$HERE"/modules/*/; do
+    name=$(basename "$set")
+    build=$WORK/module-sets/$name
+    mkdir -p "$build"
+    cp "$set"/* "$build/"
+    make -C "$TREE" -s M="$build" modules
+    # Lines are a module and its path, or a NAME=value the paths after it use as $NAME.
+    sed -e 's/[[:space:]]*$//' -e '/^#/d' -e '/^$/d' "$set/install" | while read -r module path; do
+        case $module in *=*) eval "$module"; continue ;; esac
+        path=$(eval "printf %s \"$path\"")
+        mkdir -p "$tree$(dirname "$path")"
+        "${CROSS_COMPILE}strip" --strip-debug -o "$tree$path" "$build/$module"
+    done
+    echo "build.sh: modules of $name"
+done
+rm -rf "$MODULES_OUT"
+mkdir -p "$(dirname "$MODULES_OUT")"
+mv "$tree" "$MODULES_OUT"
+echo "build.sh: $MODULES_OUT"

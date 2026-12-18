@@ -216,6 +216,13 @@ pub const UNIT_LINES: &[NamedLine] = &[
         false,
         "avDiranaBoot (sysfs): high while the DSP takes a message",
     ),
+    named(
+        "csr-reset",
+        line(2, 19),
+        false,
+        "csr_chip_power (sysfs): low holds the Bluetooth and Wi-Fi chip in reset",
+    ),
+    named("csr-ready", line(1, 21), false, "csr_chip_power (sysfs): high once the chip is up"),
 ];
 
 /// The board's line called `name`.

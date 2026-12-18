@@ -46,6 +46,7 @@ pub mod backend;
 pub mod bootloader;
 mod console;
 pub mod cpio;
+mod csr;
 mod device_key;
 mod device_tree;
 mod emmc;
