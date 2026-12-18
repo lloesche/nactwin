@@ -1,15 +1,16 @@
 #!/bin/sh
 # Builds the emulator's guest kernel: Linux for ARM (QEMU "virt"), configured with exactly what
 # nac-virt.config lists (on top of allnoconfig), and every patch the series file lists, applied
-# in its order; and the guest's module files: the kernel's module index, and the module sets in
-# modules/.
+# in its order; and the guest's module files: the kernel's own modules with their index, and the
+# module sets in modules/.
 #
 #   build.sh <work dir> <output zImage> <output module tree>
 #
 # The module tree holds guest files by their path (lib/modules/...), installed into the guest
 # with the kernel:
-# - the module index of the kernel's release (depmod's files), so the firmware's modprobe finds
-#   the modules built into the kernel (the Bluetooth service loads tun);
+# - the kernel's own modules (the options set to m, which the firmware loads by name, such as
+#   the loopback sound card) and its module index (depmod's files), so the firmware's modprobe
+#   finds them and the modules built into the kernel (the Bluetooth service loads tun);
 # - each module set modules/<set>: a Kbuild built against the kernel as external modules, and an
 #   install file naming each module's path in the guest (NAME=value lines name what the paths
 #   after them use as $NAME), for components whose firmware loads drivers of its own by path.
@@ -114,7 +115,7 @@ fi
 
 KBUILD_BUILD_TIMESTAMP=$(date -u -r "$TREE/Makefile")
 export KBUILD_BUILD_TIMESTAMP
-make -C "$TREE" -s -j"$(nproc)" zImage
+make -C "$TREE" -s -j"$(nproc)" zImage modules
 mkdir -p "$(dirname "$OUT")"
 cp "$TREE/arch/arm/boot/zImage" "$OUT.part"
 mv "$OUT.part" "$OUT"
@@ -124,15 +125,10 @@ echo "build.sh: $OUT ($LINUX)"
 release=$(cat "$TREE/include/config/kernel.release")
 tree=$WORK/module-tree
 rm -rf "$tree" "$WORK/module-sets"
-index=$tree/lib/modules/$release
-mkdir -p "$index"
-cp "$TREE/modules.builtin" "$TREE/modules.builtin.modinfo" "$index/"
-: >"$index/modules.order"
-depmod -b "$tree" "$release"
-# External modules need the tree prepared for them, and the kernel's exports: the tree builds no
-# modules of its own (only the zImage), so its symbol list is the kernel's.
-make -C "$TREE" -s modules_prepare
-cp "$TREE/vmlinux.symvers" "$TREE/Module.symvers"
+# The kernel's modules, stripped, with modules.builtin and the index depmod makes of both; not
+# the link to the build tree, which means nothing in the guest.
+make -C "$TREE" -s modules_install INSTALL_MOD_PATH="$tree" INSTALL_MOD_STRIP=1
+rm -f "$tree/lib/modules/$release/build"
 for set in "$HERE"/modules/*/; do
     name=$(basename "$set")
     build=$WORK/module-sets/$name

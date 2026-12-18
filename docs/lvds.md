@@ -144,7 +144,7 @@ The component has three parts, each replaceable on its own:
 | the finger | the host, over the **touch link** | a virtio serial port (`nac-lvds`) served by QEMU on a loopback TCP port, carrying a line protocol ([`nac_lvds::protocol`](../crates/nac-lvds/src/protocol.rs)) |
 
 With the back-channel present, the display manager and the LVDS tracer run; they are no longer
-in the table of [absent hardware](emulator.md#absent-hardware).
+masked (see [Failures](emulator.md#failures)).
 
 ### Touch
 

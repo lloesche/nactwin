@@ -173,10 +173,6 @@ pub fn overlay(root: &Path) -> Result<Layout, EmulationError> {
             problem: "missing: the package stage's local repositories are configured through it",
         });
     }
-    let pristine = |path: &'static str| {
-        std::fs::read_to_string(root.join(path))
-            .map_err(|source| EmulationError::Read { path: path.into(), source })
-    };
     let file = Attr::root(0o644);
     let unit = Path::new(UNITS).join(SERVICE);
     let wants = Path::new(UNITS).join(format!("{SWL_TARGET}.wants")).join(SERVICE);
@@ -198,8 +194,7 @@ pub fn overlay(root: &Path) -> Result<Layout, EmulationError> {
             file.clone(),
         )
         .file("etc/nac-emu", "nac-emu\n", file);
-    let layout = lifecycle::overlay(layout, pristine)?;
-    Ok(maps::overlay(layout, Placement::UpdateSystem))
+    Ok(maps::overlay(lifecycle::overlay(layout), Placement::UpdateSystem))
 }
 
 #[cfg(test)]
@@ -249,7 +244,6 @@ mod tests {
     fn needs_the_link_to_swl_managers_opkg_configuration() {
         let dir = std::env::temp_dir().join(format!("nac-update-system-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("etc/opkg")).unwrap();
-        std::fs::write(dir.join(lifecycle::NODE_HEALTH_CONF), "no_restart_apps =\n").unwrap();
         assert!(overlay(&dir).is_err());
         std::fs::write(dir.join(SWL_OPKG_LINK), "").unwrap();
         let layout = overlay(&dir).unwrap();

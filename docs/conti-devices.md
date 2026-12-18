@@ -175,11 +175,10 @@ with the kernel's monotonic clock, and a lifesign that rose within the 10 s keep
 running.
 
 With it the emulated unit does what the real one does when its recovery gives up: the recovery
-processes of services that keep failing (in the emulator, those of absent hardware, e.g.
-`navkit`, the radio, the display manager, the software loading manager) escalate until the
-lifecycle's recovery stops the lifesign, and the VUC resets the unit. The emulation overlay's
-`no_restart_apps = recovery.exe` (see [vuc.md](vuc.md#ignition)) doesn't cover this path. On a
-loaded host this happened about six minutes after each boot. On a starved guest systemd also
+processes of services that keep failing escalate until the lifecycle's recovery stops the
+lifesign, and the VUC resets the unit. While parts were missing (`navkit`, the radio, the
+display manager, the software loading manager failed for them), on a loaded host this happened
+about six minutes after each boot. On a starved guest systemd also
 missed its keepalive (10 s without a ping, while services were timing out and dumping core),
 and the unit reset 30 s to 150 s after boot.
 

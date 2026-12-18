@@ -242,10 +242,9 @@ stopped at once. Without that shutdown (it timed out, or START/STOP was held to 
 [dashboard.md](dashboard.md)) the supply fails: the firmware sees the undervoltage first
 ([vlow.md](vlow.md#when-the-power-goes)), then the power goes.
 
-The firmware's node health monitor would restart the whole unit when a service fails for good,
-which happens in the emulator for every piece of missing hardware (Bluetooth, Wi-Fi, …): the
-emulation overlay rejects node restarts requested by the recovery handler
-(`no_restart_apps = recovery.exe`).
+The firmware's node health monitor restarts the whole unit when a service fails for good, as
+the recovery handler asks it to; the emulation leaves its configuration as shipped (see
+[Failures](emulator.md#failures)).
 
 ### The watchdog
 

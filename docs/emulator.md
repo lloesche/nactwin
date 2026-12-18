@@ -52,42 +52,30 @@ libraries linked against the firmware's own EGLIBC 2.11, see
 [`guest/.cargo/config.toml`](../guest/.cargo/config.toml) and
 [`guest/link/eglibc-2.11.ld`](../guest/link/eglibc-2.11.ld).
 
-## Absent hardware
+## Failures
 
-A unit's hardware can be missing from the emulator, and the firmware still drives it. Left alone,
-its services fail and are restarted for good: `Restart=` and the `OnFailure=` recovery start them
-again, and every abort runs the firmware's crash handler (`exceptionh.sh`, set as the kernel's
-`core_pattern`: an lz4 core dump and a report of the whole system). On a booted machine that was
-about five crash reports a minute, a failing mount of the speech data (then not installed)
-hundreds of times a minute and the USB manager restarting every second; with the DLT logs this
-kept the emulated CPU saturated (load 16–20), so the HMI was starved and the root shell stopped
-answering.
+Every part of the unit the firmware drives is emulated, so the firmware's own handling of
+failures runs as shipped: `Restart=` restarts a failed service, its `OnFailure=` recovery
+(`recovery.exe`) restarts it again and, when it keeps failing, asks the node health monitor to
+restart the whole unit; the lifecycle's recovery stops the lifesign, and the VUC resets the unit
+([vuc.md](vuc.md#the-watchdog)); every abort runs the firmware's crash handler (`exceptionh.sh`,
+the kernel's `core_pattern`: an lz4 core dump and a report of the whole system). The emulation
+overlay masks no firmware unit and changes none of its timeouts, restart settings or the node
+health monitor's configuration. A failure in the emulator is a gap in the emulation (a device
+that behaves differently, factory content the unit has, a kernel feature it offers) and is
+closed there.
 
-The emulation overlay ([`absent_hardware`](../crates/nac-image/src/emulation/absent_hardware.rs))
-presents that hardware as absent: it masks the services that drive it, grouped by the part that
-is missing, so they never start. Masking rather than a `ConditionPathExists=` on the hardware's
-device, because most of them are started on demand by D-Bus: activating a masked unit fails at
-once with an error for the caller, while a unit skipped by its condition counts as started and
-leaves every caller waiting for the bus's activation timeout (25 s; measured on the emulator),
-long enough for an HMI process's watchdog to fire. The units that require a masked one fail to
-start, once, without a restart.
-
-The table of parts, with the devices that show each on the unit and the units masked for it,
-is [`absent_hardware`](../crates/nac-image/src/emulation/absent_hardware.rs) itself. In short:
-nothing now: every part the firmware drives is emulated.
-
-An emulated component that provides a part (the VUC's channels served by `nac-vucd`, the LVDS
-back-channel served by `nac-lvdsd`, the sound cards, the Dirana3 hosted by `nac-diranad`, the Bluetooth and Wi-Fi chip on the host) takes its services back by removing its part
-from that table. The HMI's own processes are never masked: the audio settings application, for
-one, starts without the audio services, as on a unit whose audio hardware failed. The firmware's
-crash handler is kept: once the loops are gone it runs for real crashes only, which is what it is
-for.
+While parts were still missing, their services failed for good, and the churn of restarts and
+crash reports saturated the emulated CPU. The overlay masked them then, part by part, and
+rejected the node restarts the recovery asked for (`no_restart_apps = recovery.exe`); both went
+with the last missing part. A machine that still has them loses them through the overlay
+manifest.
 
 ### Overlay manifest
 
 The emulation overlay and the payload land in the overlayfs' writable layer, which a machine
-keeps from boot to boot. So that a part removed from the table (or anything else the overlay
-stops declaring, or a payload file the host no longer sends) really goes, `nac-init` keeps a
+keeps from boot to boot. So that whatever the overlay stops declaring (a mask, an edited
+firmware file, or a payload file the host no longer sends) really goes, `nac-init` keeps a
 record of what they install, `installed.manifest` beside the writable layer
 ([`nac-image::manifest`](../crates/nac-image/src/manifest.rs)): each path with what was put
 there (a directory, a file's content hash, a symlink's target). At every boot, before the
@@ -101,7 +89,7 @@ it changes) before the new overlay is applied, so an interrupted boot loses noth
 can't be recorded (not UTF-8, or with a tab or line break) are logged and installed unrecorded.
 
 A writable layer from before the record has none; it gets the *legacy record*, a fixed table of
-what the overlay of that time installed (every mask of its absent-hardware table, the mask of
+what the overlay of that time installed (every mask of the parts it lacked, the mask of
 the retired console unit and the link enabling it, the emulator's own units, rules and edited
 firmware files), so those machines lose a mask that's no longer needed like any other. Units
 the emulator retires are thus left out of the overlay rather than masked for good.
@@ -114,7 +102,7 @@ emulated machine has one xHCI controller on PCI (QEMU's `qemu-xhci`, which the g
 `xhci-pci` drives) with its root hub, on bus `usb.0` ([`nac-emu`'s `usb`](../crates/nac-emu/src/usb.rs)):
 shared hardware, where every emulated or passed-through device is plugged in. With it the USB
 manager finds its root hub and runs; without it the manager failed and was restarted every
-second. The manager was masked as absent hardware before; a machine that has the
+second. The manager was masked before; a machine that has the
 mask loses it through the [overlay manifest](#overlay-manifest).
 
 Continental's kernel also supervises the telematics box on USB and reports its faults (a link
@@ -568,8 +556,10 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
 
    With the kernel, `make kernel` writes the guest's module files as a tree of guest files to
    `data/kernel/modules` (`KERNEL_MODULES`), which `make run` and `make runtime` install: the
-   kernel's module index (depmod's files for its release, so the firmware's `modprobe` finds
-   the modules built into it) and the module sets of
+   kernel's own modules (the options `nac-virt.config` sets to `m`, as the unit's kernel has
+   them, such as the loopback sound card the firmware loads by name) and its module index
+   (depmod's files for its release, so the firmware's `modprobe` finds those and the modules
+   built into it) and the module sets of
    [`emu/kernel/modules`](../emu/kernel/modules). A component whose firmware loads drivers of
    its own by path, built for the firmware's kernel, puts ours under their names there: a
    `Kbuild` built against the kernel as external modules, and an `install` file naming each
@@ -685,21 +675,27 @@ reports it ([conti-devices.md](conti-devices.md#the-watchdog-proxy)).
   ([nand.md](nand.md)).
 - **Lifecycle:** the emulated VUC asks for user-on at boot, so the lifecycle reaches user-on and
   the application framework starts the HMI applications; switching the ignition off walks the
-  firmware through visual-off into its shutdown ([vuc.md](vuc.md)). Services that fail for lack
-  of hardware can't restart the whole unit.
+  firmware through visual-off into its shutdown ([vuc.md](vuc.md)). A failing service is
+  recovered as the firmware ships it, up to a restart of the unit ([Failures](#failures)).
+- **A fresh unit with the firmware's own recovery** (factory start, update start, production
+  starts; watchdog resetting): the factory and update starts complete and the update system
+  restarts the unit; from the first production start on the HMI shows the radio, without node
+  restarts or watchdog resets in two of three fresh units (on a lightly loaded host). Every start
+  still loses one AudioManager start to its 10 s timeout (it waits on PulseAudio, ready about
+  11 s after its own start here) and the first production start one `keyProvider` start; both
+  are restarted at once. In the third, `ssw_efsck` found an EFS file whose
+  key id wasn't the store's in the first production start; as on the unit, its recovery
+  restarted the unit, and the next start ran cleanly. The check repairs what it finds, so the
+  file's history is lost; it hasn't recurred.
 - **Firewall:** `iptables.service` loads the factory's static rules (see
   [Factory content of `/var`](#factory-content-of-var)) from the first production start of a
-  fresh unit on. Without them it failed at every start, and its recovery asked for a restart of
-  the unit, which the emulation overlay rejects (as it does every node restart the recovery asks
-  for), so it cost only a failed unit and a recovery run per start.
+  fresh unit on. Without them it failed at every start, and its recovery restarts the unit.
 - **Compositor:** `winston` runs on the software output plugin with both outputs (touchscreen
   at x=0, cluster feed at x=800) and repaints them; its watchdog stays satisfied. Window drawing
   (`draw_view`, buffer upload, blending) is implemented and unit-tested but hasn't drawn a real
   client window yet: the firmware has no plain `wl_shm` client, and the HMI's clients need
   OpenGL ES (next step).
-- **Not running:** services that need hardware the emulator lacks, masked (see
-  [Absent hardware](#absent-hardware)).
-- **Still failing,** with those masked, and not for lack of hardware: services missing data or
+- **Still failing:** services missing data or
   keys (MirrorLink's configuration) and the recovery handler itself, which aborts at the end of
   each recovery. The speech service (`OVIPSpeechService`) finds its
   data but doesn't report ready within its 120 s start timeout on a first boot's loaded machine:

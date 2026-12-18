@@ -18,7 +18,6 @@
 //! firmware's `early-init`, providing the NAND volumes and the eMMC's datastore, installing the
 //! host's payload such as the display output plugin) is `nac-init`'s job.
 
-mod absent_hardware;
 mod connectivity;
 mod dirana;
 mod lifecycle;
@@ -166,8 +165,6 @@ pub enum EmulationError {
     Read { path: PathBuf, source: io::Error },
     #[error("{path}: {problem}")]
     Unexpected { path: &'static str, problem: &'static str },
-    #[error("{unit}: no such unit to mask for the absent {part}")]
-    AbsentUnit { part: String, unit: &'static str },
 }
 
 /// The emulation's changes to the root filesystem at `rootfs` — the pristine tree, which edits
@@ -205,7 +202,7 @@ pub fn overlay(rootfs: &Path) -> Result<Layout, EmulationError> {
         );
     }
     // The vehicle controller and the lifecycle manager.
-    layout = lifecycle::overlay(layout, pristine)?;
+    layout = lifecycle::overlay(layout);
     // The touchscreen's LVDS back-channel: /dev/lvds_ts and the touch input devices.
     layout = lvds::overlay(layout);
     // The images the factory and the bootloader provide.
@@ -215,8 +212,6 @@ pub fn overlay(rootfs: &Path) -> Result<Layout, EmulationError> {
     layout = dirana::overlay(layout);
     // The Bluetooth and Wi-Fi chip's link to the host.
     layout = connectivity::overlay(layout);
-    // Services of hardware the emulator lacks are masked instead of crash-looping.
-    layout = absent_hardware::overlay(layout, rootfs)?;
     // The map image, where the machine has one.
     layout = maps::overlay(layout, maps::Placement::Production);
     if !rootfs.join(SERIAL_GETTY).is_file() {
@@ -311,26 +306,16 @@ mod tests {
                         plugin = ivi, viv-output, xkb\n";
 
     /// The firmware files the overlay starts from, in their expected shape.
-    const FIRMWARE: [(&str, &str); 4] = [
-        (WAYLAND_DROP_IN, DROP_IN),
-        (COMPOSITOR_CONF, CONF),
-        (lifecycle::NODE_HEALTH_CONF, "no_restart_apps =\n"),
-        (SERIAL_GETTY, "[Unit]\n"),
-    ];
-
-    /// [`FIRMWARE`] and the units of the hardware the emulator lacks.
-    fn firmware() -> Vec<(String, &'static str)> {
-        let units = absent_hardware::units().map(|unit| (format!("{UNITS}/{unit}"), "[Unit]\n"));
-        FIRMWARE.iter().map(|&(path, text)| (path.to_owned(), text)).chain(units).collect()
-    }
+    const FIRMWARE: [(&str, &str); 3] =
+        [(WAYLAND_DROP_IN, DROP_IN), (COMPOSITOR_CONF, CONF), (SERIAL_GETTY, "[Unit]\n")];
 
     /// The overlay for a root filesystem holding `files`.
-    fn overlay_of(files: &[(impl AsRef<str>, &str)]) -> Result<Layout, EmulationError> {
+    fn overlay_of(files: &[(&str, &str)]) -> Result<Layout, EmulationError> {
         static CALLS: AtomicUsize = AtomicUsize::new(0);
         let call = CALLS.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("nac-emulation-{}-{call}", std::process::id()));
         for (path, text) in files {
-            let path = dir.join(path.as_ref());
+            let path = dir.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         }
@@ -340,7 +325,7 @@ mod tests {
     }
 
     fn overlay() -> Layout {
-        overlay_of(&firmware()).unwrap()
+        overlay_of(&FIRMWARE).unwrap()
     }
 
     fn node(layout: &Layout, path: impl AsRef<Path>) -> Option<Node> {
@@ -414,18 +399,19 @@ mod tests {
     #[test]
     fn a_firmware_without_the_serial_getty_is_reported() {
         let files: Vec<_> =
-            firmware().into_iter().filter(|(path, _)| path != SERIAL_GETTY).collect();
+            FIRMWARE.into_iter().filter(|&(path, _)| path != SERIAL_GETTY).collect();
         let result = overlay_of(&files);
         assert!(matches!(result, Err(EmulationError::Unexpected { path: SERIAL_GETTY, .. })));
     }
 
+    /// The firmware handles failures as shipped: no unit masked, the node health monitor's
+    /// settings (which node restarts it grants) untouched.
     #[test]
-    fn services_of_absent_hardware_are_masked() {
+    fn failures_are_handled_by_the_firmware_as_shipped() {
         let layout = overlay();
-        for unit in absent_hardware::units() {
-            let link = node(&layout, format!("{UNITS}/{unit}"));
-            assert_eq!(link, Some(Node::Symlink(PathBuf::from("/dev/null"))), "{unit}");
-        }
+        let null = Node::Symlink(PathBuf::from("/dev/null"));
+        assert!(layout.iter().all(|(_, node, _)| *node != null));
+        assert_eq!(node(&layout, "etc/node-health-monitor.conf"), None);
     }
 
     /// The legacy record (what the overlay installed before records were kept) is well-formed,

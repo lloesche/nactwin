@@ -20,6 +20,10 @@ card:
 | `soundsoundgener` | SSI3, with the ASRC | the same, plus an ASRC front end | 0: playback and capture; 1: the ASRC front end |
 | `imxspdif` | S/PDIF transmitter | ASoC (`imx-spdif`) | 0: playback |
 
+Besides these, udev's settle step (`systemd-udev-settle.service`, its `ovip-sys-udev-settle.sh`)
+loads the kernel's loopback card, `snd-aloop` (`Loopback`, a module), so it comes after the
+interfaces' cards. Nothing in the firmware's ALSA or PulseAudio configuration names it.
+
 The **ESAI card** is configured by the device tree (`esaisdmamux@02024000`): one transmit pin with
 two 32-bit slots, two receive pins with four slots, 48 kHz frames, 16-bit samples, 48 samples
 per period, buffers of up to 256 KiB. Its four ALSA interfaces:
@@ -68,6 +72,9 @@ kernel` builds it, see [emulator.md](emulator.md)). It presents the `imxesai`, `
 and `soundsoundgener` cards with the names, devices and stream capabilities listed above, so
 the firmware's configuration finds them unchanged. The S/PDIF card, which nothing in the
 firmware opens (its alias `cpalt` is used nowhere), is left out.
+The loopback card is the guest kernel's own `snd-aloop`, a module as on the unit, which the
+firmware loads the same way; it comes after the emulated cards, as card 4 (the firmware's
+configuration names cards by their ids, never by number).
 
 What the firmware plays leaves the machine through a **virtio sound device** (QEMU's
 `virtio-sound-pci`), which the driver uses like the unit's audio DMA:
