@@ -1,6 +1,7 @@
 #!/bin/sh
-# Builds the emulator's guest kernel: Linux for ARM (QEMU "virt"), multi_v7_defconfig with the
-# fragment nac-virt.config on top, and every patch the series file lists, applied in its order.
+# Builds the emulator's guest kernel: Linux for ARM (QEMU "virt"), configured with exactly what
+# nac-virt.config lists (on top of allnoconfig), and every patch the series file lists, applied
+# in its order.
 #
 #   build.sh <work dir> <output zImage>
 #
@@ -12,7 +13,7 @@
 # The release is fetched into <work dir> and checked against the checksum below (from
 # kernel.org's signed sha256sums, the tarball itself signed by its maintainer). The patched,
 # configured tree is <work dir>/linux; it is built incrementally, and made anew from the tarball
-# whenever the configuration changes: the series, a patch, the fragment, this script or the
+# whenever the configuration changes: the series, a patch, the options, this script or the
 # compiler.
 set -eu
 
@@ -33,7 +34,7 @@ export CROSS_COMPILE=${CROSS_COMPILE:-arm-linux-gnu-}
 # The same sources and configuration give the same image, wherever and whenever it is built
 # (the build time is the release's, below).
 export KBUILD_BUILD_USER=nactwin KBUILD_BUILD_HOST=nactwin KBUILD_BUILD_VERSION=1
-FRAGMENT=$HERE/nac-virt.config
+OPTIONS=$HERE/nac-virt.config
 SERIES=$HERE/series
 TREE=$WORK/linux
 
@@ -50,7 +51,7 @@ done
 # anew and built from scratch.
 configuration() {
     {
-        cat "$0" "$SERIES" "$FRAGMENT"
+        cat "$0" "$SERIES" "$OPTIONS"
         patches | while read -r patch; do cat "$HERE/$patch"; done
         "${CROSS_COMPILE}gcc" --version
     } | sha256sum
@@ -85,12 +86,10 @@ if [ "$config" != "$(cat "$WORK/configuration" 2>/dev/null)" ]; then
         echo "build.sh: applying $patch"
         (cd "$new" && GIT_CEILING_DIRECTORIES="$WORK/unpacking" git apply "$HERE/$patch")
     done
-    make -C "$new" -s multi_v7_defconfig
-    (cd "$new" && scripts/kconfig/merge_config.sh -m .config "$FRAGMENT" >/dev/null)
-    make -C "$new" -s olddefconfig
-    # Every line of the fragment has to survive: an option whose dependencies aren't met is
+    make -C "$new" -s allnoconfig KCONFIG_ALLCONFIG="$OPTIONS"
+    # Every line of the configuration has to survive: an option whose dependencies aren't met is
     # dropped by Kconfig without an error.
-    missing=$(grep -E '^(CONFIG_|# CONFIG_.* is not set$)' "$FRAGMENT" |
+    missing=$(grep -E '^(CONFIG_|# CONFIG_.* is not set$)' "$OPTIONS" |
         grep -vxF -f "$new/.config" || true)
     if [ -n "$missing" ]; then
         printf 'build.sh: not in the configuration (dependencies unmet?):\n%s\n' "$missing" >&2

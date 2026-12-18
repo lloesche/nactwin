@@ -11,7 +11,7 @@ disks. The goal is the full system with both screens and its inputs; the
 | Area | On the unit | In the emulator |
 |---|---|---|
 | CPU and ABI | i.MX6 Quad; userland ARMv7, soft-float EABI (`/lib/ld-linux.so.3`) | QEMU `virt`, Cortex-A15, multi-threaded TCG (a host thread per core), 4 cores as the unit (see [Speed](#speed)) |
-| Kernel | 3.10.17-rt12 i.MX BSP with Continental drivers | Linux 6.6 LTS (6.6.165, built by `make kernel`), `multi_v7_defconfig` + [`emu/kernel/nac-virt.config`](../emu/kernel/nac-virt.config) (kuser helpers, SWP emulation, legacy cgroups, virtio, 9p, uinput/CUSE, MTD/UBI/UBIFS, overlayfs, sound, I2C, eCryptfs), drivers of ours: the [low-voltage detector](../emu/kernel/nac-vlow.patch), the [NAND](../emu/kernel/nac-nand.patch), the [VUC bus](../emu/kernel/vuc-bus.patch) (see [vuc.md](vuc.md)), the [SoC temperature](../emu/kernel/soc-thermal.patch) (see [thermal.md](thermal.md)), the [SoC's GPIOs](../emu/kernel/nac-gpio.patch) (see [gpio.md](gpio.md)), the [bootloader exchange data](../emu/kernel/nac-shm-access.patch) (see [imageio.md](imageio.md)), the [sound cards](../emu/kernel/nac-audio.patch) (see [sound.md](sound.md)), the [I2C buses](../emu/kernel/nac-i2c.patch) (see [i2c.md](i2c.md)), the [CAAM](../emu/kernel/caam-blob.patch) with the unit's eCryptfs extension for it ([`blob_key`](../emu/kernel/ecryptfs-blob-key.patch)) (see [caam.md](caam.md)) and [Continental's devices](conti-devices.md) (the kernel trace buffer, the telematics box's USB supervision, the watchdog proxy), applied in the order of [`emu/kernel/series`](../emu/kernel/series) |
+| Kernel | 3.10.17-rt12 i.MX BSP with Continental drivers | Linux 6.6 LTS (6.6.165, built by `make kernel`), the board's own configuration, [`emu/kernel/nac-virt.config`](../emu/kernel/nac-virt.config) (QEMU's `virt` board, kuser helpers, SWP emulation, 32-bit time, legacy cgroups, virtio, 9p, uinput/CUSE, MTD/UBI/UBIFS, overlayfs, sound, I2C, eCryptfs, netfilter, USB device classes), drivers of ours: the [low-voltage detector](../emu/kernel/nac-vlow.patch), the [NAND](../emu/kernel/nac-nand.patch), the [VUC bus](../emu/kernel/vuc-bus.patch) (see [vuc.md](vuc.md)), the [SoC temperature](../emu/kernel/soc-thermal.patch) (see [thermal.md](thermal.md)), the [SoC's GPIOs](../emu/kernel/nac-gpio.patch) (see [gpio.md](gpio.md)), the [bootloader exchange data](../emu/kernel/nac-shm-access.patch) (see [imageio.md](imageio.md)), the [sound cards](../emu/kernel/nac-audio.patch) (see [sound.md](sound.md)), the [I2C buses](../emu/kernel/nac-i2c.patch) (see [i2c.md](i2c.md)), the [CAAM](../emu/kernel/caam-blob.patch) with the unit's eCryptfs extension for it ([`blob_key`](../emu/kernel/ecryptfs-blob-key.patch)) (see [caam.md](caam.md)) and [Continental's devices](conti-devices.md) (the kernel trace buffer, the telematics box's USB supervision, the watchdog proxy), applied in the order of [`emu/kernel/series`](../emu/kernel/series) |
 | Boot | the bootloader's parameters (`root=`, `run_rsn=`, `boot_inf=`, `img_inf_raw=`), the kernel's initramfs starting the DSP's boot (`avDiranaBoot`) and switching to the root filesystem | the host appends the bootloader's parameters ([`nac-image::bootloader`](../crates/nac-image/src/bootloader.rs)); [`nac-init`](../guest/crates/nac-init) does what the initramfs does ([boot.md](boot.md)) |
 | Init | systemd 204 via `early-init` | unchanged, started by `nac-init` |
 | GPIOs | the i.MX6's seven banks, used by kernel drivers and through sysfs | the same lines at the same numbers, their other end for the emulated peripherals at `/dev/nac-gpio` ([gpio.md](gpio.md)) |
@@ -543,16 +543,26 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
    Windows in WSL: `KERNEL_WSL` names the distribution; needs an ARM cross compiler,
    `arm-linux-gnu-gcc` by default, `CROSS_COMPILE` for another), which downloads the pinned
    Linux 6.6 release and checks it against kernel.org's signed checksum, applies the patches
-   [`emu/kernel/series`](../emu/kernel/series) lists, in that order, configures
-   `multi_v7_defconfig` with `nac-virt.config` merged on top (failing if Kconfig drops one of
-   its lines) and builds the zImage. Its tree lives in `KERNEL_WORK` (default
+   [`emu/kernel/series`](../emu/kernel/series) lists, in that order, configures exactly what
+   `nac-virt.config` lists, on top of `allnoconfig` (failing if Kconfig drops one of its lines),
+   and builds the zImage. Its tree lives in `KERNEL_WORK` (default
    `data/kernel-build`; on Windows `nactwin/kernel-build` in the WSL home, as the kernel's
    sources need a case-sensitive filesystem). Builds are incremental; a change to the series,
-   a patch, the fragment, the script or the compiler makes the tree anew from the release.
+   a patch, the configuration, the script or the compiler makes the tree anew from the release.
+
+   The configuration is the emulated board's and the firmware's needs and nothing else, grouped
+   by purpose. A kernel registers every driver it is built with, and udev's coldplug
+   (`udevadm trigger --type=subsystems`, then the devices) handles each of them at every boot.
+   With a generic multi-platform base (`multi_v7_defconfig`: about 1100 drivers, 150 modules)
+   that coldplug sent 1462 events, and the persistence's device link (`/dev/persist`), which the
+   firmware gives udev 10 s for (`dev-persist.device`), was ready 5.2 s after udev started in a
+   factory start; with the board's own configuration (60 drivers, 69 modules) it is 405 events
+   and 1.8 s.
 
    A component that needs the kernel changed appends its patch (`-p1`, applying cleanly with
    `git apply` after the ones before it) to `series` and puts the options it needs in
-   `nac-virt.config`, so every component's change goes into the one kernel.
+   `nac-virt.config`, with what it needs from the kernel besides (allnoconfig leaves out
+   everything not listed), so every component's change goes into the one kernel.
 2. **Guest code.** `make guest` builds `nac-init`, `nac-vucd`, `nac-lvdsd` and `nac-gnssd` (static,
    `armv7-unknown-linux-musleabi`: `rustup target add armv7-unknown-linux-musleabi`), the display
    output plugin and the EGL library (need the firmware's libraries in `data/guest-sysroot/`).
