@@ -141,13 +141,12 @@ decodes for that PI.
   under a guest load of 25–35). (Before the bus host, on a CUSE i2c-dev with several round trips
   per transfer, its tuner thread's request queue overflowed after a few minutes under load and it
   crashed.)
-- The AM/FM core doesn't identify the chip yet: it reads the radio's hardware description
-  (`ERG_OIP_HWI_DIRANA_HERO_CONFIG`) and its codings through the persistence client library,
-  whose key reads all fail for it in the emulator (error -6). Without the chip type its low-level
-  register accesses (mute, tuner configuration) go to address 0.
+- The [factory image](imageio.md) supplies the radio's hardware description
+  (`DIRANA_HERO_CONFIG`). On a provisioned unit the AM/FM core writes the tuner's mute
+  in the DSP's memory on a seek.
 - Audio: the chip has no audio path of its own; what plays of the sound cards goes to QEMU
   ([sound.md](sound.md)), the first tuner's station from its live stream on the host, as the
-  primary channel's mute and volume say ([broadcast.md](broadcast.md)).
+  tuner's mute and the primary channel's source, mute and volume say ([broadcast.md](broadcast.md)).
 - Under the emulator's load (25–35) the bus host sometimes answers a transfer after the
   kernel's timeout; with a long station list the AM/FM core's station learner then times out
   and the core crashes on that path (a null pointer in `CRecLearner::__hndDataUpdateTimeout`),

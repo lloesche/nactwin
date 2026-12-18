@@ -7,6 +7,7 @@
 //! | Y word | What | Values |
 //! |---|---|---|
 //! | `f4409b` | the channel's mute | `0000` muted, `07ff` open (the driver ramps between them over a time set in X `f40056`/`f40057`) |
+//! | `f440e2` | the first tuner's mute | `0000` muted, `07ff` open |
 //! | `f44084`, `f44085` | the main volume, two gain stages | each a linear factor, 12-bit fraction: `07ff` is 1; the volume in dB is split over both (`CVolumeMain::getCoef`) |
 //!
 //! The DSP's words are 12-bit two's complement fractions in 16-bit cells: 0x800 would be 1.
@@ -23,6 +24,8 @@ pub const SOURCE: u8 = 0x20;
 pub const TUNER: u8 = 0;
 /// The channel's mute.
 pub const MUTE: u32 = 0x00f4_409b;
+/// The radio mutes its own path during a seek, leaving the primary channel open.
+const TUNER_MUTE: u32 = 0x00f4_40e2;
 /// The main volume's two gain stages.
 pub const VOLUME: [u32; 2] = [0x00f4_4084, 0x00f4_4085];
 
@@ -31,6 +34,7 @@ pub const VOLUME: [u32; 2] = [0x00f4_4084, 0x00f4_4085];
 pub struct Primary {
     /// The input feeding it, if the firmware has connected one.
     pub source: Option<u8>,
+    /// The channel is muted or its selected input is muted.
     pub muted: bool,
     /// The volume, as a linear factor (1: full).
     pub gain: f32,
@@ -44,9 +48,10 @@ impl Primary {
     /// reads (`None` for what was never written, which counts as the chip's reset state: no
     /// source, open, at full volume).
     pub fn read(register: impl Fn(u8) -> Option<u8>, word: impl Fn(u32) -> Option<i16>) -> Self {
-        let muted = word(MUTE).is_some_and(|mute| mute == 0);
+        let source = register(SOURCE);
+        let muted = word(MUTE) == Some(0) || (source == Some(TUNER) && word(TUNER_MUTE) == Some(0));
         let gain = VOLUME.iter().map(|&at| word(at).map_or(1.0, fraction)).product::<f32>();
-        Primary { source: register(SOURCE), muted, gain: gain.clamp(0.0, 1.0) }
+        Primary { source, muted, gain: gain.clamp(0.0, 1.0) }
     }
 
     /// The factor the channel's sound is played at: 0 when muted.
@@ -74,6 +79,24 @@ fn fraction(word: i16) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tuner_can_mute_a_seek_with_the_channel_open() {
+        let radio = Primary::read(|_| Some(TUNER), |at| (at == TUNER_MUTE).then_some(0));
+        assert_eq!(radio.radio_level(), 0.0);
+    }
+
+    #[test]
+    fn opening_the_tuner_restores_the_radio() {
+        let radio = Primary::read(|_| Some(TUNER), |at| (at == TUNER_MUTE).then_some(0x07ff));
+        assert_eq!(radio.radio_level(), 1.0);
+    }
+
+    #[test]
+    fn the_tuner_cannot_mute_another_input() {
+        let other = Primary::read(|_| Some(2), |at| (at == TUNER_MUTE).then_some(0));
+        assert_eq!(other.level(), 1.0);
+    }
 
     #[test]
     fn mute_and_volume_are_read_from_the_memories() {

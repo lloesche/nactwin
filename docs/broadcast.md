@@ -106,18 +106,25 @@ amplifier as the firmware set it; none of it passes through the i.MX or its soun
 emulated DSP is a register model, so the host stands in for that path:
 
 - **What plays.** The station the first tuner receives (the strongest within its capture range,
-  as the chip hears it): its live stream. Noise, or no station, plays nothing (the tuner's soft
-  mute).
+  as the chip hears it): its live stream. Between FM stations the tuner generates hiss locally.
+  An unselected or switched-off tuner is silent.
 - **The unit's say.** The audio driver sets the DSP's primary channel in its registers and
   memories; the chip keeps them as written and reports them over the radio link
   ([`nac_dirana::dsp`](../crates/nac-dirana/src/dsp.rs)): its source (audio register `20`, the
   input's ID that `CConnection::connectInput` writes; the first tuner is input 0), its mute
   (Y `f4409b`: `0000` muted, `07ff` open) and its main volume (Y `f44084` and `f44085`, two
-  linear gain stages, `07ff` for 1). The stream plays at their product while the tuner is the
-  channel's source and the channel is open, not at all otherwise.
-- **The reception.** Below 30 dB SNR the sound blends to mono (fully by 20 dB), hiss rises with
-  falling SNR, and below 12 dB the soft mute fades it out (silent at 3 dB). AM would play mono at
-  4.5 kHz.
+  linear gain stages, `07ff` for 1). During a seek the tuner mutes its own path (Y `f440e2`,
+  same values) while the channel stays open. When the tuner feeds the channel, either mute
+  silences it.
+- **The amplifier.** On FM the product of the two gains is 0.0036 at the default volume (15)
+  and 0.0630 at maximum (30). The host models the car's amplifier with a fixed gain of about
+  24 dB so that maximum volume reaches full scale. At 15 the result is about 25 dB below
+  full scale. The DSP registers and radio link carry the unamplified values.
+- **The reception.** Below 30 dB SNR the sound blends to mono (fully by 20 dB) and hiss rises.
+  From 12 to 3 dB SNR the soft mute fades the programme to silence. The hiss remains
+  audible on FM. The emulator uses 20 dB maximum attenuation for the hiss, the default of the
+  related NXP TEF668X (user manual, FM soft mute maximum attenuation). The corresponding
+  Dirana3 setting is unknown. AM plays in mono with a 4.5 kHz bandwidth.
 - **Where it plays.** On the PC's default output device, beside what QEMU plays of the sound
   cards; or into a WAV file (`nac-broadcast serve --sound <file.wav>`), to listen to a test run
   afterwards. (On Linux, building it needs ALSA's development files, e.g. `alsa-lib-devel` or
@@ -171,8 +178,8 @@ frequency, with the name of the station it decodes.
 - The [FM station list and seek](dirana.md#fm-station-list-and-seek) work through the HMI.
 - Early audio tunes the first tuner to 97.7 MHz on a fresh unit. In Frankfurt it receives
   DASDING from the Rimberg, weak and in mono. In Hamburg it receives nothing there.
-- The DSP's primary channel follows the firmware's source, mute and volume (a fresh unit
-  starts the channel at −25 dB, the tuner connected by the early audio).
+- Early audio connects the first tuner to the primary channel. On a fresh unit the sound
+  starts about 25 dB below full scale after amplification. Volume 0 silences the output.
 - Whether the AM/FM core follows a programme to an alternative frequency as the car drives
   (with the first tuner, which it uses for the station playing) depends on its station being
   set through the HMI; driving changes the levels, SNR, stereo and RDS of what the tuners

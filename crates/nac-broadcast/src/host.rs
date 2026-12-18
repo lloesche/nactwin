@@ -2,8 +2,8 @@
 //!
 //! [`Broadcast`] serves a running emulator's radio link: it tells the emulated tuners the
 //! stations at the car's place ([`crate::reception`]) whenever they connect or the car moves,
-//! and plays the station the first tuner receives ([`crate::audio`]) when the unit's audio DSP
-//! has the tuner on its primary channel, muted and at the volume the DSP gives it. The titles
+//! and plays the station the first tuner receives or the hiss between FM stations
+//! ([`crate::audio`]) when the DSP selects the tuner, at the volume and mute it sets. The titles
 //! the station's stream announces become its radio text, as the broadcasters' own RDS encoders
 //! do. Where the car is belongs to its owner (the app, the `nac-broadcast` tool), which also
 //! tells the GNSS receiver.
@@ -18,7 +18,7 @@ use std::thread;
 use nac_dirana::dsp::Primary;
 use nac_dirana::link::{GuestMessage, HostMessage, TunerState, VERSION};
 use nac_dirana::radio::Reception as TunerReception;
-use nac_dirana::stations::Station;
+use nac_dirana::stations::{Band, Station};
 use nac_link::{LinkClient, Traffic};
 
 use crate::audio::{Output, Player, Reception, Tuning};
@@ -26,6 +26,15 @@ use crate::geo::Position;
 use crate::reception::{self, Received};
 use crate::streams::Directory;
 use crate::transmitter::Catalogue;
+
+/// Emulator choice: the car's amplifier, calibrated so the unit's maximum volume (30,
+/// a DSP gain of 0.0630 on FM) reaches full scale on the PC.
+const AMPLIFIER_GAIN: f32 = 1.0 / 0.0630;
+
+/// The gain at the amplifier's output, before the player limits it to full scale.
+fn output_gain(primary: Primary) -> f32 {
+    primary.radio_level() * AMPLIFIER_GAIN
+}
 
 /// What the service works with.
 #[derive(Clone, Debug)]
@@ -173,7 +182,7 @@ impl Service {
                 log::debug!("radio: the DSP's primary channel is {line:?}");
                 self.primary = primary;
                 if let Some(player) = &self.player {
-                    player.set_gain(primary.radio_level());
+                    player.set_gain(output_gain(primary));
                 }
                 self.play();
             }
@@ -210,19 +219,41 @@ impl Service {
         self.told = air;
     }
 
-    /// Plays what the first tuner receives while the DSP has it on the primary channel: the
-    /// station it takes, of those it was told of, as the chip works it out. (Muted or turned
-    /// down, the stream goes on, as the tuner does.)
+    /// Plays the first tuner's station or the hiss between FM stations while the DSP
+    /// selects it. Muting the sound leaves the stream running.
     fn play(&self) {
         let Some(player) = &self.player else { return };
-        let radio = self.tuner.channel.zip(self.tuner.snr).filter(|_| self.primary.plays_radio());
-        let tuning = radio.and_then(|(channel, snr)| {
-            let stations: Vec<Station> = self.told.iter().map(|r| r.station.clone()).collect();
-            let (index, _) = TunerReception::at(channel, &stations).station?;
-            let transmitter = self.told[index].transmitter;
-            let programme = self.catalogue.transmitters()[transmitter].programme.clone();
-            Some(Tuning { programme, reception: Reception { band: channel.band, snr } })
-        });
+        let radio = self.tuner.channel.filter(|_| self.primary.plays_radio());
+        let tuning = match (radio, self.tuner.snr) {
+            (Some(channel), Some(snr)) => {
+                let stations: Vec<Station> = self.told.iter().map(|r| r.station.clone()).collect();
+                TunerReception::at(channel, &stations).station.map(|(index, _)| {
+                    let transmitter = self.told[index].transmitter;
+                    let programme = self.catalogue.transmitters()[transmitter].programme.clone();
+                    Tuning::Station { programme, reception: Reception { band: channel.band, snr } }
+                })
+            }
+            (Some(channel), None) if channel.band == Band::Fm => Some(Tuning::Noise),
+            _ => None,
+        };
         player.tune(tuning);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nac_dirana::dsp::TUNER;
+
+    #[test]
+    fn maximum_radio_volume_reaches_full_scale() {
+        let radio = Primary { source: Some(TUNER), muted: false, gain: 0.0630 };
+        assert!((output_gain(radio) - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn the_default_radio_volume_is_about_25_db_below_full_scale() {
+        let radio = Primary { source: Some(TUNER), muted: false, gain: 0.0036 };
+        assert!((output_gain(radio) - 0.057).abs() < 0.001);
     }
 }
