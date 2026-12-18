@@ -106,6 +106,28 @@ station a line, in the form the radio link carries them too (level and multipath
 `journalctl -u nac-emu-dirana` shows resets, where the stations come from and each tuner's
 frequency as it changes, with the name of the station it decodes.
 
+### FM station list and seek
+
+The radio's **List** shows what the firmware has found so far. To start a full scan, open
+**Options → Radio stations**, select FM and tap the circular arrow. The scan uses both tuners.
+At Hamburg's centre (53.5503, 9.9920) their combined trace covers the band in 100 kHz steps,
+with one tuner moving on while the other stays on a station. The first tuner returns to the
+programme playing after the sweep. The second also tries alternative frequencies from RDS,
+so its trace alone need not look like a sweep.
+
+The firmware decides what to list. Compare the screen with the transmitter levels from
+[`nac-broadcast at`](broadcast.md#using-it) and the two tuners in the journal. Several transmitters
+can share a frequency or a programme. A high level alone can come from an adjacent channel, and
+the name in the journal says what the tuner can decode. The firmware still has to collect the
+four name segments from RDS groups of type 0A. A list entry can show just a frequency at first.
+
+In Hamburg, seeking up from 87.5 MHz stops at NDR 2 (87.6), then Bremen 2 (88.3). Selecting
+NDR 2 from the list tunes it again. Seeking down wraps to the top of the band and stops at
+DKULTUR (107.7). The full scan lists, among others, Dlf (88.7), N-JOY (94.2), ENERGY (97.1)
+and ByteFM (104.0). At 89.1 the list shows DKULTUR even though the transmitter sends Dlf Kult.
+Both 89.1 and 107.7 carry PI `D220`, suggesting that the firmware keeps the name it first
+decodes for that PI.
+
 ### Status
 
 - `avDiranaBoot` boots the emulated chip completely (reset, boot commands and patches, firmware

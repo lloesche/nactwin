@@ -168,14 +168,9 @@ frequency, with the name of the station it decodes.
 
 ## Status
 
-- The firmware's AM/FM core scans with the second tuner through the stations on air at the
-  car's place and decodes their RDS (in Hamburg: NDR 2, Radio Hamburg, N-JOY, ENERGY, R.SH and
-  the rest of the city's, Bremen 4 and MDR from the Brocken further off), then checks the ones it
-  found in turn. Its station list itself is not visible without the HMI.
-- The first tuner stays on the station the early audio tuned (the unit's last station, 97.7 MHz
-  on a fresh unit), which plays where a station is received there: in Frankfurt DASDING from the
-  Rimberg, weak and in mono, its titles becoming the radio text; in Hamburg nothing is received
-  on 97.7. Tuning through the HMI waits for its screens.
+- The [FM station list and seek](dirana.md#fm-station-list-and-seek) work through the HMI.
+- Early audio tunes the first tuner to 97.7 MHz on a fresh unit. In Frankfurt it receives
+  DASDING from the Rimberg, weak and in mono. In Hamburg it receives nothing there.
 - The DSP's primary channel follows the firmware's source, mute and volume (a fresh unit
   starts the channel at −25 dB, the tuner connected by the early audio).
 - Whether the AM/FM core follows a programme to an alternative frequency as the car drives

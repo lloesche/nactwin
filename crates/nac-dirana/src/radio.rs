@@ -463,6 +463,33 @@ mod tests {
     }
 
     #[test]
+    fn a_strong_neighbour_raises_the_level_but_not_the_quality() {
+        let now = Instant::now();
+        let mut tuner = Tuner::default();
+        let stations = [fm(90_300, 75.0), fm(90_400, 30.0)];
+        tune_in(&mut tuner, 0, 9040, &stations, now);
+        let status = tuner.read(0..7, now);
+        assert!(status[1] > 50, "the neighbour's level");
+        assert!(status[2] > 50, "noise");
+        assert!(status[3] > 50, "multipath");
+    }
+
+    #[test]
+    fn moving_to_another_station_on_the_same_frequency_discards_the_waiting_group() {
+        let now = Instant::now();
+        let mut tuner = Tuner::default();
+        let north = stations::parse("90.3 | F101 | 0 | NORTH").unwrap();
+        let south = stations::parse("90.3 | F102 | 0 | SOUTH FM").unwrap();
+        tune_in(&mut tuner, 0, 9030, &north, now);
+        let moved = now + GROUP_INTERVAL;
+        assert_ne!(tuner.read(0..1, moved)[0] & 0x10, 0);
+        tuner.receive(&south);
+        assert_eq!(tuner.read(0..STATUS_SIZE, moved)[0] & 0x10, 0);
+        let next = tuner.read(0..STATUS_SIZE, moved + GROUP_INTERVAL);
+        assert_eq!(&next[8..10], &[0xf1, 0x02], "the new PI");
+    }
+
+    #[test]
     fn quality_follows_the_signal() {
         let now = Instant::now();
         let read = |level: f32| {
@@ -527,6 +554,7 @@ mod tests {
         let full = tuner.read(0..STATUS_SIZE, later);
         assert_eq!(full[7], 0x90);
         assert_eq!(u16::from_be_bytes([full[8], full[9]]), 0xf201, "block A is the PI");
+        assert_eq!(&full[14..16], b"TW", "the first name segment");
         assert_eq!(full[16], 0, "no errors");
         assert_eq!(tuner.read(0..1, later)[0] & 0x10, 0, "taken");
         // a slow reader gets the latest group only
