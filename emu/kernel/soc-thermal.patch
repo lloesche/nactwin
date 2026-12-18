@@ -1,0 +1,91 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+thermal: nac-soc-thermal, the SoC temperature of the emulated NAC head unit
+
+The firmware's lifecycle manager reads the i.MX6's die temperature from thermal zone 0 and
+reports it to the vehicle controller. This driver registers a zone of the i.MX type with the
+unit's trip points, reporting a steady temperature set by a parameter. See docs/thermal.md.
+
+diff --git a/drivers/thermal/Kconfig b/drivers/thermal/Kconfig
+index c81a00f..e9ce39e 100644
+--- a/drivers/thermal/Kconfig
++++ b/drivers/thermal/Kconfig
+@@ -522,4 +522,12 @@ config LOONGSON2_THERMAL
+ 	  is higher than the high temperature threshold or lower than the low
+ 	  temperature threshold, the interrupt will occur.
+ 
++config NAC_SOC_THERMAL
++	bool "SoC temperature of the NAC emulator"
++	help
++	  A thermal zone of type "imx_thermal_zone" reporting a steady
++	  temperature, set with the parameter nac_soc_thermal.temperature, for
++	  the Continental NAC head unit's firmware, which reads the i.MX6's
++	  die temperature. Say N unless you run the NAC emulator.
++
+ endif
+diff --git a/drivers/thermal/Makefile b/drivers/thermal/Makefile
+index c934cab..9bb09bf 100644
+--- a/drivers/thermal/Makefile
++++ b/drivers/thermal/Makefile
+@@ -64,3 +64,4 @@ obj-$(CONFIG_AMLOGIC_THERMAL)     += amlogic_thermal.o
+ obj-$(CONFIG_SPRD_THERMAL)	+= sprd_thermal.o
+ obj-$(CONFIG_KHADAS_MCU_FAN_THERMAL)	+= khadas_mcu_fan.o
+ obj-$(CONFIG_LOONGSON2_THERMAL)	+= loongson2_thermal.o
++obj-$(CONFIG_NAC_SOC_THERMAL)	+= nac-soc-thermal.o
+diff --git a/drivers/thermal/nac-soc-thermal.c b/drivers/thermal/nac-soc-thermal.c
+new file mode 100644
+index 0000000..9ab4bec
+--- /dev/null
++++ b/drivers/thermal/nac-soc-thermal.c
+@@ -0,0 +1,51 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * The SoC temperature of the NAC emulator.
++ *
++ * The Continental NAC head unit's i.MX6 reports its die temperature through the i.MX thermal
++ * driver, as thermal zone 0 of type "imx_thermal_zone". The firmware's lifecycle manager reads
++ * the zone's temperature once a second and passes it on to the vehicle controller. The
++ * emulated board has no such sensor: this zone reports a steady temperature instead, a healthy
++ * unit's by default, set with the parameter "temperature" (millidegrees Celsius; on the kernel
++ * command line nac_soc_thermal.temperature=, at run time in /sys/module/nac_soc_thermal).
++ */
++
++#include <linux/array_size.h>
++#include <linux/err.h>
++#include <linux/init.h>
++#include <linux/moduleparam.h>
++#include <linux/thermal.h>
++
++/* A healthy unit: below the 50 °C from which the firmware reports more often. */
++static int temperature = 45000;
++module_param(temperature, int, 0644);
++MODULE_PARM_DESC(temperature, "The SoC's temperature in millidegrees Celsius");
++
++static int nac_soc_get_temp(struct thermal_zone_device *zone, int *temp)
++{
++	*temp = READ_ONCE(temperature);
++	return 0;
++}
++
++static struct thermal_zone_device_ops nac_soc_ops = {
++	.get_temp = nac_soc_get_temp,
++};
++
++/* The unit's trip points: passive at 85 °C, critical at an automotive grade's 125 °C. */
++static struct thermal_trip nac_soc_trips[] = {
++	{ .temperature = 85000, .type = THERMAL_TRIP_PASSIVE },
++	{ .temperature = 125000, .type = THERMAL_TRIP_CRITICAL },
++};
++
++static int __init nac_soc_thermal_init(void)
++{
++	struct thermal_zone_device *zone;
++
++	zone = thermal_zone_device_register_with_trips("imx_thermal_zone", nac_soc_trips,
++						       ARRAY_SIZE(nac_soc_trips), 0, NULL,
++						       &nac_soc_ops, NULL, 0, 0);
++	if (IS_ERR(zone))
++		return PTR_ERR(zone);
++	return thermal_zone_device_enable(zone);
++}
++device_initcall(nac_soc_thermal_init);

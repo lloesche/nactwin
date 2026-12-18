@@ -1,7 +1,7 @@
 //! `/dev/vuc_sys`: the VUC's system channel, read and written by the firmware's lifecycle
 //! manager (NodeStateManager, `libNodeStateMachine.so`).
 //!
-//! Every read returns one frame of up to [`MAX_FRAME`] bytes, every write is one frame:
+//! NodeStateManager reads frames of up to 251 bytes; every write is one frame:
 //!
 //! | Byte | Meaning |
 //! |---|---|
@@ -27,30 +27,20 @@
 //! | `c1 03 <mode>` | it has reached an [`AppMode`]; `c1 03 01` acknowledges the shutdown: the power may go |
 //! | `c1 0f 01` | the HMI is ready to show pop-ups |
 //! | `c1 05 02`, `c1 05 01` | phone on, phone off |
-//! | `c1 08 00`, `c1 12 00`, `c1 0c 00` | in the same table of messages, meaning unknown |
+//! | `c1 0c <°C>` | the SoC's temperature, read from its thermal zone once a second, reported every 30 s (from 50 °C every 5 s, from 70 °C every second) |
+//! | `c1 08 00`, `c1 12 00` | in the same table of messages, meaning unknown |
 
-use std::fmt;
+use crate::devices;
 
-use crate::protocol::hex;
-
-/// The largest frame the firmware reads or writes.
-pub const MAX_FRAME: usize = 251;
-
-/// The character device's name below `/dev`.
-pub const DEVICE: &str = "vuc_sys";
-
-/// The device's name in the link protocol (`wrote sys …`, see [`crate::protocol`]).
-pub const LINK_NAME: &str = "sys";
-
-/// Byte 0 of frames from the VUC.
-const FROM_VUC: u8 = 0x01;
-/// Byte 0 of frames from the firmware.
-const FROM_FIRMWARE: u8 = 0xc1;
+/// The lifecycle channel.
+pub const CHANNEL: u8 = 0x01;
 
 /// Message type: the application mode.
 const TYPE_APP_MODE: u8 = 2;
 /// Message type of the firmware's acknowledgements of an application mode.
 const TYPE_MODE_ACK: u8 = 3;
+/// Message type of the firmware's temperature reports.
+const TYPE_TEMPERATURE: u8 = 0x0c;
 
 /// The application mode the VUC asks the head unit to be in, as the vehicle's state implies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -98,40 +88,24 @@ impl AppMode {
     }
 
     /// The frame announcing the mode to the firmware.
-    pub const fn frame(self) -> [u8; 3] {
-        [FROM_VUC, TYPE_APP_MODE, self.code()]
+    pub fn frame(self) -> Vec<u8> {
+        devices::to_head_unit(CHANNEL, TYPE_APP_MODE, &[self.code()])
     }
 }
 
-/// A frame the firmware wrote, as far as it is understood.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum FirmwareFrame {
-    /// The firmware has reached an application mode the VUC asked for.
-    ModeReached(AppMode),
-    /// Anything else: kept for logs and the host.
-    Other(Vec<u8>),
-}
-
-impl FirmwareFrame {
-    pub fn parse(frame: &[u8]) -> Self {
-        match *frame {
-            [FROM_FIRMWARE, TYPE_MODE_ACK, code, ..] => match AppMode::from_code(code) {
-                Some(mode) => FirmwareFrame::ModeReached(mode),
-                None => FirmwareFrame::Other(frame.to_vec()),
-            },
-
-            _ => FirmwareFrame::Other(frame.to_vec()),
-        }
+/// The SoC temperature in °C the firmware reports, if `frame` is such a report.
+pub fn temperature(frame: &[u8]) -> Option<u8> {
+    match devices::from_head_unit(frame, CHANNEL)? {
+        (TYPE_TEMPERATURE, [celsius, ..]) => Some(*celsius),
+        _ => None,
     }
 }
 
-impl fmt::Display for FirmwareFrame {
-    /// For logs: `reached user-on`, `wrote c10f01`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            FirmwareFrame::ModeReached(mode) => write!(f, "reached {}", mode.name()),
-            FirmwareFrame::Other(frame) => write!(f, "wrote {}", hex(frame)),
-        }
+/// The application mode the firmware reports it has reached, if `frame` is such a report.
+pub fn reached(frame: &[u8]) -> Option<AppMode> {
+    match devices::from_head_unit(frame, CHANNEL)? {
+        (TYPE_MODE_ACK, [code, ..]) => AppMode::from_code(*code),
+        _ => None,
     }
 }
 
@@ -152,21 +126,13 @@ mod tests {
     }
 
     #[test]
-    fn firmware_frames_are_recognised() {
-        assert_eq!(
-            FirmwareFrame::parse(&[0xc1, 0x03, 0x02]),
-            FirmwareFrame::ModeReached(AppMode::UserOn)
-        );
-        assert_eq!(
-            FirmwareFrame::parse(&[0xc1, 0x0f, 0x01]),
-            FirmwareFrame::Other(vec![0xc1, 0x0f, 0x01])
-        );
-        assert_eq!(
-            FirmwareFrame::parse(&[0xc1, 0x03, 0x99]),
-            FirmwareFrame::Other(vec![0xc1, 3, 0x99])
-        );
-        assert_eq!(FirmwareFrame::parse(&[0xc1]), FirmwareFrame::Other(vec![0xc1]));
-        assert_eq!(FirmwareFrame::parse(&[0xc1, 0x03, 0x01]).to_string(), "reached shutdown");
-        assert_eq!(FirmwareFrame::parse(&[0xc1, 0x0f, 0x01]).to_string(), "wrote c10f01");
+    fn reached_modes_are_recognised() {
+        assert_eq!(reached(&[0xc1, 0x03, 0x02]), Some(AppMode::UserOn));
+        assert_eq!(reached(&[0xc1, 0x03, 0x01]), Some(AppMode::Shutdown));
+        assert_eq!(reached(&[0xc1, 0x0f, 0x01]), None);
+        assert_eq!(reached(&[0xc1, 0x03, 0x99]), None);
+        assert_eq!(reached(&[0xc1]), None);
+        assert_eq!(temperature(&[0xc1, 0x0c, 45]), Some(45));
+        assert_eq!(temperature(&[0xc1, 0x03, 45]), None);
     }
 }

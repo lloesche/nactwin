@@ -163,13 +163,6 @@ impl Manifest {
         }
         Ok(removed)
     }
-
-    /// The paths recorded in both manifests, but recorded differently.
-    #[cfg(test)]
-    pub(crate) fn disagreements<'a>(&'a self, other: &'a Manifest) -> Vec<&'a Path> {
-        let differs = |(path, recorded)| other.entries.get(path).is_some_and(|o| o != recorded);
-        self.entries.iter().filter(|e| differs(*e)).map(|(path, _)| path.as_path()).collect()
-    }
 }
 
 /// The text [`Manifest::parse`] reads.

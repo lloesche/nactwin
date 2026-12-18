@@ -1,0 +1,70 @@
+//! The cockpit's controls on the VUC link: keys and rotary encoders, passed to the VUC as the
+//! driver works them.
+//!
+//! The VUC link takes one host at a time, and the switch-off ([`crate::host::switch_off`]) needs
+//! it too: the host drops its [`ControlLink`], which closes the connection, before it switches
+//! the ignition off; the controls are dead without the ignition anyway.
+
+use std::net::SocketAddr;
+
+use nac_link::LinkClient;
+
+use crate::keys::{Key, Rotary};
+use crate::protocol::{GuestMessage, HostMessage, VERSION};
+
+/// The controls of a machine, fed from the host on a thread of their own (a [`LinkClient`]):
+/// what the driver does before the VUC has greeted is dropped, as a unit that is still starting
+/// misses it.
+pub struct ControlLink(LinkClient);
+
+impl ControlLink {
+    pub fn spawn(addr: SocketAddr) -> Self {
+        let hello = HostMessage::Hello { version: VERSION }.line();
+        Self(LinkClient::spawn(addr, hello, |line| {
+            matches!(GuestMessage::parse(line), Ok(Some(GuestMessage::Hello { version: VERSION })))
+        }))
+    }
+
+    pub fn addr(&self) -> SocketAddr {
+        self.0.addr()
+    }
+
+    /// `key` went down (`down`) or up.
+    pub fn key(&self, key: Key, down: bool) {
+        self.0.send(HostMessage::Key { key, down }.line());
+    }
+
+    /// `rotary` turned by `steps`, positive clockwise.
+    pub fn turn(&self, rotary: Rotary, steps: i32) {
+        self.0.send(HostMessage::Turn { rotary, steps }.line());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nac_link::testing::wait_for;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    use super::*;
+
+    #[test]
+    fn controls_pass_once_the_vuc_has_greeted_and_the_link_is_freed_when_dropped() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let link = ControlLink::spawn(listener.local_addr().unwrap());
+        let (mut vuc, _) = listener.accept().unwrap();
+        let mut lines = BufReader::new(vuc.try_clone().unwrap()).lines();
+        assert_eq!(lines.next().unwrap().unwrap(), "hello 1");
+
+        link.key(Key::Menu, true);
+        vuc.write_all(b"hello 1\nmode user-on\n").unwrap();
+        wait_for(|| link.0.is_ready());
+        link.key(Key::WheelVolumeUp, true);
+        link.turn(Rotary::Volume, -2);
+        assert_eq!(lines.next().unwrap().unwrap(), "key wheel-volume-up down", "early key dropped");
+        assert_eq!(lines.next().unwrap().unwrap(), "turn volume -2");
+
+        drop(link);
+        assert!(lines.next().is_none(), "the link is closed");
+    }
+}

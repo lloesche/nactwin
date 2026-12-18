@@ -1,0 +1,265 @@
+//! The CAN channel (2): the vehicle's CAN frames for the sensor framework.
+//!
+//! The VUC sits on the car's comfort CAN bus and passes the frames the head unit needs to
+//! `libCanPlugIn.so`, the sensor framework's plug-in, which decodes them into signals (speed,
+//! ignition, reverse gear, lights, …) for the HMI and the navigation.
+//!
+//! | Frame | Direction | Meaning |
+//! |---|---|---|
+//! | `42 00 00 00 00 01` | firmware | the plug-in is ready to receive |
+//! | `42 0d` | firmware | the plug-in shuts down |
+//! | `42 <op> <id> <len> <data>` | firmware | a frame for the bus (`op` 1, or 2 for diagnosis), 11-bit id big-endian |
+//! | `02 01 <id> <len> <data>` | VUC | a frame from the bus |
+//!
+//! The plug-in only starts once the driver reports the link synchronised
+//! (`/sys/bus/vuc/drivers/vuc_rtp/sync_state` reads `1`), and then announces itself. The
+//! sensor framework keeps every signal's last value and expects no repetition, so the emulated
+//! VUC sends the vehicle's frames when the plug-in announces itself and whenever the vehicle
+//! changes, not at the bus's own rates.
+//!
+//! The frames' layouts are the sensor framework's (it decodes each frame as a big-endian 64-bit
+//! value); value encodings marked "PSA" follow the manufacturer's common practice, which the
+//! firmware doesn't show.
+
+use crate::devices;
+
+/// The CAN channel.
+pub const CHANNEL: u8 = 0x02;
+
+/// Message type of the plug-in's announcement.
+const TYPE_READY: u8 = 0x00;
+/// Message type of a frame from the bus.
+const TYPE_FRAME: u8 = 0x01;
+/// Message type of the plug-in's farewell.
+const TYPE_SHUTDOWN: u8 = 0x0d;
+
+/// What the firmware wrote on the CAN channel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FirmwareFrame {
+    Ready,
+    Shutdown,
+    /// A frame for the bus.
+    Transmit {
+        id: u16,
+        data: Vec<u8>,
+    },
+}
+
+impl FirmwareFrame {
+    /// The frame, if it is one the plug-in writes.
+    pub fn parse(frame: &[u8]) -> Option<Self> {
+        match devices::from_head_unit(frame, CHANNEL)? {
+            (TYPE_READY, _) => Some(FirmwareFrame::Ready),
+            (TYPE_SHUTDOWN, _) => Some(FirmwareFrame::Shutdown),
+            (1 | 2, [high, low, len, data @ ..]) if data.len() == usize::from(*len) => {
+                Some(FirmwareFrame::Transmit {
+                    id: u16::from_be_bytes([*high, *low]),
+                    data: data.to_vec(),
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The vehicle as the head unit's CAN frames describe it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Vehicle {
+    pub ignition: bool,
+    /// Speed in 0.01 km/h.
+    pub speed: u16,
+    pub reverse: bool,
+    pub handbrake: bool,
+    /// Odometer in 0.1 km.
+    pub odometer: u32,
+    /// Outside temperature in °C.
+    pub outside_temperature: i8,
+}
+
+impl Default for Vehicle {
+    /// Parked with the ignition on: the state that powers the head unit.
+    fn default() -> Self {
+        Vehicle {
+            ignition: true,
+            speed: 0,
+            reverse: false,
+            handbrake: true,
+            odometer: 100_000,
+            outside_temperature: 20,
+        }
+    }
+}
+
+/// Coolant temperature in °C: the engine is off and cold.
+const COOLANT_TEMPERATURE: i16 = 20;
+
+/// A signal's place in a frame, as the sensor framework decodes it: the frame's 8 bytes are one
+/// big-endian 64-bit number whose bit 0 is the top bit of byte 0, and a signal is the unsigned
+/// big-endian value of bits `start..start + len`.
+#[derive(Clone, Copy, Debug)]
+struct Signal {
+    start: u32,
+    len: u32,
+}
+
+impl Signal {
+    const fn new(start: u32, len: u32) -> Self {
+        Self { start, len }
+    }
+
+    /// Writes `value` into the signal's bits of `frame`.
+    fn set(self, frame: &mut [u8; 8], value: u64) {
+        let shift = 64 - self.start - self.len;
+        let mask = (u64::MAX >> (64 - self.len)) << shift;
+        let bits = u64::from_be_bytes(*frame);
+        *frame = ((bits & !mask) | ((value << shift) & mask)).to_be_bytes();
+    }
+
+    /// The signal's value in `frame`.
+    #[cfg(test)]
+    fn get(self, frame: &[u8; 8]) -> u64 {
+        let shift = 64 - self.start - self.len;
+        (u64::from_be_bytes(*frame) >> shift) & (u64::MAX >> (64 - self.len))
+    }
+}
+
+/// 0x036, the body controller.
+const BSI: u16 = 0x036;
+/// Day (0) or night (ETAT_JN).
+const NIGHT: Signal = Signal::new(26, 1);
+/// The dashboard's brightness, 0–15 (LUMINOSITE).
+const BRIGHTNESS: Signal = Signal::new(28, 4);
+/// The vehicle's life phase (PHASE_VIE; PSA: 1 is normal use).
+const LIFE_PHASE: Signal = Signal::new(37, 3);
+
+/// 0x0F6, the engine's status.
+const ENGINE_STATUS: u16 = 0x0f6;
+/// The ignition (ETAT_PRINCIP_SEV; PSA: 1 is on).
+const IGNITION: Signal = Signal::new(3, 2);
+/// Coolant temperature (TEAU; PSA: °C + 39).
+const COOLANT: Signal = Signal::new(8, 8);
+/// Odometer in 0.1 km (KM_TOTAL).
+const ODOMETER: Signal = Signal::new(16, 24);
+/// Outside temperature (T_EXT_FILT; PSA: (°C + 40) × 2).
+const OUTSIDE: Signal = Signal::new(48, 8);
+/// Reverse gear engaged (ETAT_MA).
+const REVERSE: Signal = Signal::new(56, 1);
+
+/// 0x0B6: the vehicle's speed.
+const SPEED_FRAME: u16 = 0x0b6;
+/// Speed in 0.01 km/h (VITV).
+const SPEED: Signal = Signal::new(16, 16);
+
+/// 0x128, the instrument cluster's lamps.
+const CLUSTER: u16 = 0x128;
+/// The parking brake (FRPK).
+const PARKING_BRAKE: Signal = Signal::new(30, 1);
+
+/// 0x0E6, the rear wheels' tick counters, and 0x3F0, the engine's speed and torque: all zero
+/// for a standing car with the engine off.
+const WHEEL_TICKS: u16 = 0x0e6;
+const ENGINE: u16 = 0x3f0;
+
+/// A frame with `signals` set and every other bit clear.
+fn frame(signals: &[(Signal, u64)]) -> [u8; 8] {
+    let mut frame = [0; 8];
+    for &(signal, value) in signals {
+        signal.set(&mut frame, value);
+    }
+    frame
+}
+
+impl Vehicle {
+    /// The vehicle's frames from the bus, as the VUC sends them: what the sensor framework
+    /// decodes is set, every other bit clear.
+    pub fn frames(&self) -> Vec<Vec<u8>> {
+        let outside = ((i64::from(self.outside_temperature) + 40) * 2).clamp(0, 255) as u64;
+        [
+            (BSI, frame(&[(NIGHT, 0), (BRIGHTNESS, 15), (LIFE_PHASE, 1)])),
+            (
+                ENGINE_STATUS,
+                frame(&[
+                    (IGNITION, u64::from(self.ignition)),
+                    (COOLANT, (COOLANT_TEMPERATURE + 39) as u64),
+                    (ODOMETER, u64::from(self.odometer)),
+                    (OUTSIDE, outside),
+                    (REVERSE, u64::from(self.reverse)),
+                ]),
+            ),
+            (SPEED_FRAME, frame(&[(SPEED, u64::from(self.speed))])),
+            (CLUSTER, frame(&[(PARKING_BRAKE, u64::from(self.handbrake))])),
+            (WHEEL_TICKS, [0; 8]),
+            (ENGINE, [0; 8]),
+        ]
+        .into_iter()
+        .map(|(id, data)| bus_frame(id, &data))
+        .collect()
+    }
+}
+
+/// A frame from the bus with the 11-bit `id`, on the CAN channel.
+pub fn bus_frame(id: u16, data: &[u8]) -> Vec<u8> {
+    let mut parameters = id.to_be_bytes().to_vec();
+    parameters.push(data.len() as u8);
+    parameters.extend(data);
+    devices::to_head_unit(CHANNEL, TYPE_FRAME, &parameters)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_plug_ins_frames_are_recognised() {
+        assert_eq!(FirmwareFrame::parse(&[0x42, 0, 0, 0, 0, 1]), Some(FirmwareFrame::Ready));
+        assert_eq!(FirmwareFrame::parse(&[0x42, 0x0d]), Some(FirmwareFrame::Shutdown));
+        assert_eq!(
+            FirmwareFrame::parse(&[0x42, 0x01, 0x01, 0xe5, 2, 0xaa, 0xbb]),
+            Some(FirmwareFrame::Transmit { id: 0x1e5, data: vec![0xaa, 0xbb] })
+        );
+        assert_eq!(FirmwareFrame::parse(&[0x42, 0x01, 0x01, 0xe5, 3, 0xaa]), None);
+        assert_eq!(FirmwareFrame::parse(&[0x02, 0x00]), None, "the VUC's own");
+    }
+
+    /// The data of the frame with `id` among `frames`.
+    fn data(frames: &[Vec<u8>], id: u16) -> [u8; 8] {
+        let frame = frames.iter().find(|frame| frame[2..4] == id.to_be_bytes()).unwrap();
+        frame[5..].try_into().unwrap()
+    }
+
+    #[test]
+    fn signals_are_numbered_from_the_top_bit_of_byte_0() {
+        let mut frame = [0; 8];
+        Signal::new(0, 1).set(&mut frame, 1);
+        Signal::new(16, 16).set(&mut frame, 0x1234);
+        Signal::new(30, 1).set(&mut frame, 1);
+        Signal::new(56, 8).set(&mut frame, 0xab);
+        assert_eq!(frame, [0x80, 0, 0x12, 0x34 | 0x02, 0, 0, 0, 0xab]);
+        assert_eq!(Signal::new(28, 4).get(&[0, 0, 0, 0x0f, 0, 0, 0, 0]), 15);
+        Signal::new(0, 1).set(&mut frame, 0);
+        assert_eq!(frame[0], 0, "cleared");
+    }
+
+    #[test]
+    fn a_parked_vehicle_reports_ignition_on_and_no_speed() {
+        let frames = Vehicle::default().frames();
+        assert_eq!(frames.len(), 6);
+        assert!(frames.iter().all(|frame| frame[..2] == [0x02, 0x01] && frame[4] == 8));
+
+        let engine = data(&frames, ENGINE_STATUS);
+        assert_eq!(IGNITION.get(&engine), 1, "ignition on");
+        assert_eq!(ODOMETER.get(&engine), 100_000, "10 000.0 km");
+        assert_eq!(OUTSIDE.get(&engine), 120, "20 °C outside");
+        assert_eq!(COOLANT.get(&engine), 59, "20 °C coolant");
+        assert_eq!(REVERSE.get(&engine), 0);
+        assert_eq!(SPEED.get(&data(&frames, SPEED_FRAME)), 0, "standing");
+        assert_eq!(PARKING_BRAKE.get(&data(&frames, CLUSTER)), 1);
+        let bsi = data(&frames, BSI);
+        assert_eq!((NIGHT.get(&bsi), BRIGHTNESS.get(&bsi), LIFE_PHASE.get(&bsi)), (0, 15, 1));
+        assert_eq!(bsi, [0, 0, 0, 0x0f, 0x01, 0, 0, 0], "nothing but the signals");
+
+        let off = Vehicle { ignition: false, reverse: true, ..Vehicle::default() }.frames();
+        let engine = data(&off, ENGINE_STATUS);
+        assert_eq!((IGNITION.get(&engine), REVERSE.get(&engine)), (0, 1));
+    }
+}

@@ -71,10 +71,28 @@ impl PanelKey {
         }
     }
 
+    /// The head unit's keys are those its vehicle controller reports; the rest (START/STOP,
+    /// hazard lights, the demisters of the climate control) are the vehicle's.
     pub fn owner(self) -> Unit {
+        if self.vuc_key().is_some() { Unit::HeadUnit } else { Unit::Vehicle }
+    }
+
+    /// The key as the head unit's vehicle controller reports it (its HNet code), if it is one
+    /// of the head unit's.
+    pub fn vuc_key(self) -> Option<nac_vuc::keys::Key> {
+        use nac_vuc::keys::Key as Vuc;
         match self {
-            PanelKey::StartStop | PanelKey::Hazard => Unit::Vehicle,
-            _ => Unit::HeadUnit,
+            PanelKey::Climate => Some(Vuc::Climate),
+            PanelKey::Navigation => Some(Vuc::Navigation),
+            PanelKey::Media => Some(Vuc::Media),
+            PanelKey::Phone => Some(Vuc::Phone),
+            PanelKey::Apps => Some(Vuc::Web),
+            PanelKey::VehicleSettings => Some(Vuc::Drive),
+            PanelKey::Power => Some(Vuc::Standby),
+            PanelKey::StartStop
+            | PanelKey::Hazard
+            | PanelKey::DemistFront
+            | PanelKey::DemistRear => None,
         }
     }
 }
@@ -125,7 +143,32 @@ impl WheelButton {
             | WheelButton::CruisePause
             | WheelButton::CruiseMemory => Unit::Engine,
             WheelButton::DriverAssist | WheelButton::Display => Unit::Cluster,
-            _ => Unit::HeadUnit,
+            WheelButton::Voice
+            | WheelButton::VolumeUp
+            | WheelButton::VolumeDown
+            | WheelButton::List
+            | WheelButton::Source
+            | WheelButton::Call => Unit::HeadUnit,
+        }
+    }
+
+    /// The button as the head unit's vehicle controller reports it (its HNet code), for the
+    /// right pod's, the head unit's.
+    pub fn vuc_key(self) -> Option<nac_vuc::keys::Key> {
+        use nac_vuc::keys::Key as Vuc;
+        match self {
+            WheelButton::Voice => Some(Vuc::WheelVoice),
+            WheelButton::VolumeUp => Some(Vuc::WheelVolumeUp),
+            WheelButton::VolumeDown => Some(Vuc::WheelVolumeDown),
+            WheelButton::List => Some(Vuc::WheelList),
+            WheelButton::Source => Some(Vuc::WheelSource),
+            WheelButton::Call => Some(Vuc::WheelPhone),
+            WheelButton::CruisePlus
+            | WheelButton::CruiseMinus
+            | WheelButton::CruisePause
+            | WheelButton::CruiseMemory
+            | WheelButton::DriverAssist
+            | WheelButton::Display => None,
         }
     }
 }
@@ -153,6 +196,15 @@ impl Key {
             Key::Panel(key) => key.owner(),
             Key::Wheel(button) => button.owner(),
             Key::Roof(_) => Unit::TelematicsBox,
+        }
+    }
+
+    /// The key as the head unit's vehicle controller reports it, for the head unit's keys.
+    pub fn vuc_key(self) -> Option<nac_vuc::keys::Key> {
+        match self {
+            Key::Panel(key) => key.vuc_key(),
+            Key::Wheel(button) => button.vuc_key(),
+            Key::Roof(_) => None,
         }
     }
 }
@@ -188,6 +240,17 @@ impl Rotary {
             Rotary::LimitCruise => Unit::Engine,
             Rotary::Mode => Unit::Cluster,
             Rotary::VolumeKnob | Rotary::Volume | Rotary::Scroll => Unit::HeadUnit,
+        }
+    }
+
+    /// The encoder as the head unit's vehicle controller reports it, for the head unit's.
+    pub fn vuc_rotary(self) -> Option<nac_vuc::keys::Rotary> {
+        use nac_vuc::keys::Rotary as Vuc;
+        match self {
+            Rotary::VolumeKnob => Some(Vuc::Volume),
+            Rotary::Volume => Some(Vuc::WheelVolume),
+            Rotary::Scroll => Some(Vuc::WheelAudio),
+            Rotary::LimitCruise | Rotary::Mode => None,
         }
     }
 }
@@ -348,6 +411,50 @@ mod tests {
         assert_eq!(Rotary::Mode.owner(), Unit::Cluster);
         assert_eq!(Rotary::Scroll.owner(), Unit::HeadUnit);
         assert_eq!(Key::Roof(nac_atb::Button::Sos).owner(), Unit::TelematicsBox);
+    }
+
+    #[test]
+    fn the_head_units_controls_reach_its_vehicle_controller() {
+        use PanelKey as P;
+        use WheelButton as W;
+        use nac_vuc::keys;
+        let panel = [
+            P::StartStop,
+            P::Hazard,
+            P::DemistFront,
+            P::DemistRear,
+            P::Climate,
+            P::Navigation,
+            P::Media,
+            P::Phone,
+            P::Apps,
+            P::VehicleSettings,
+            P::Power,
+        ];
+        let wheel = [
+            W::CruisePlus,
+            W::CruiseMinus,
+            W::CruisePause,
+            W::CruiseMemory,
+            W::DriverAssist,
+            W::Display,
+            W::Voice,
+            W::VolumeUp,
+            W::VolumeDown,
+            W::List,
+            W::Source,
+            W::Call,
+        ];
+        for key in panel.map(Key::Panel).into_iter().chain(wheel.map(Key::Wheel)) {
+            let head_unit = key.owner() == Unit::HeadUnit;
+            assert_eq!(key.vuc_key().is_some(), head_unit, "{key:?}: reported iff the head unit's");
+        }
+        assert_eq!(Key::Panel(P::DemistFront).owner(), Unit::Vehicle, "the climate control's");
+        assert_eq!(Key::Wheel(WheelButton::VolumeUp).vuc_key(), Some(keys::Key::WheelVolumeUp));
+        assert_eq!(Key::Wheel(WheelButton::CruisePlus).vuc_key(), None, "the engine's");
+        assert_eq!(Key::Panel(PanelKey::Hazard).vuc_key(), None, "the vehicle's");
+        assert_eq!(Rotary::VolumeKnob.vuc_rotary(), Some(keys::Rotary::Volume));
+        assert_eq!(Rotary::Mode.vuc_rotary(), None, "the cluster's");
     }
 
     #[test]

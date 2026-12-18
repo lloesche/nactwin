@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use nac_lvds::host::TouchLink;
 use nac_lvds::panel::Finger;
+use nac_vuc::controls::ControlLink;
 
 use eframe::egui::{
     self, Align, Color32, ColorImage, Context, CornerRadius, Layout, Panel, RichText, Shape,
@@ -62,6 +63,9 @@ pub struct NactwinApp {
     log: EventLog,
     /// The touchscreen's link to the machine: touches on the cockpit's screen go to the unit.
     touchscreen: Option<TouchLink>,
+    /// The link of the cockpit's keys to the machine's vehicle controller, while the ignition
+    /// is on: the switch-off needs the VUC link to itself.
+    controls: Option<ControlLink>,
     show_sidebar: bool,
     screenshot: Option<Screenshot>,
 }
@@ -99,6 +103,7 @@ impl NactwinApp {
             input_rx,
             log: EventLog::new(200),
             touchscreen: None,
+            controls: None,
             show_sidebar: true,
             screenshot: config.screenshot.map(|s| Screenshot::new(s.path, s.after_secs)),
         }
@@ -168,11 +173,26 @@ impl NactwinApp {
         }
     }
 
+    /// Keeps the controls' link on the machine's VUC while it runs with the ignition on (not
+    /// while it switches off: the switch-off needs the link).
+    fn update_controls(&mut self) {
+        let target = match self.session.phase() {
+            Phase::Running { endpoints, .. } if self.dashboard.vehicle.ignition => endpoints.vuc,
+            _ => None,
+        };
+        if self.controls.as_ref().map(ControlLink::addr) != target {
+            self.controls = target.map(ControlLink::spawn);
+        }
+    }
+
     fn handle_input(&mut self) {
-        for event in self.input_rx.drain() {
+        let events: Vec<_> = self.input_rx.drain().collect();
+        for event in events {
             self.log.push(event);
             if event.owner() == Unit::Vehicle {
                 self.dashboard.vehicle.apply(&event);
+                // The ignition switched off frees the VUC link before the switch-off needs it.
+                self.update_controls();
                 // The ignition powers the head unit, unless it runs elsewhere (attached to).
                 if self.attach.is_none() {
                     self.session.set_power(self.dashboard.vehicle.ignition);
@@ -190,6 +210,21 @@ impl NactwinApp {
                     TouchPhase::Up => Vec::new(),
                 };
                 link.touch(fingers);
+            }
+            if let Some(link) = &self.controls {
+                match event {
+                    InputEvent::Key { key, action } => {
+                        if let Some(key) = key.vuc_key() {
+                            link.key(key, action == KeyAction::Press);
+                        }
+                    }
+                    InputEvent::Rotate { rotary, steps } => {
+                        if let Some(rotary) = rotary.vuc_rotary() {
+                            link.turn(rotary, steps);
+                        }
+                    }
+                    InputEvent::Touch(_) => {}
+                }
             }
         }
     }
@@ -484,6 +519,7 @@ impl eframe::App for NactwinApp {
         self.update_console(&ctx);
         self.update_touchscreen();
         self.update_telematics_box();
+        self.update_controls();
 
         let bar = egui::Frame::new()
             .fill(Color32::from_rgb(16, 17, 20))

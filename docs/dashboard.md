@@ -80,8 +80,11 @@ limit ([vuc.md](vuc.md)); the app flushes the guest's filesystems before it stop
 The cockpit shows the unit's screens until the power is cut. While the unit is off or hasn't
 switched its outputs on, its screens are dark; the app's own messages are in its sidebar.
 
-Panel keys and the knob reach the NAC via the VUC as "Continental Keys" events and rotary
-events (`AudioSystemAdapter::handleRotaryEvent`). Codes and routing **(verify on the unit)**.
+Panel keys and the knob reach the NAC through the VUC's key channel, `/dev/vuc_key` (the HMI)
+and `/dev/vuc_key2` (the audio system adapter: volume, mute, standby): key events with the key's
+HNet code and the kind of press, and rotary steps. The app sends its head-unit controls to the
+emulated VUC ([vuc.md](vuc.md)); the key a control maps to is our reading of the panel, and the
+VUC's long-press timing an assumption **(verify on the unit)**.
 
 ## Steering wheel
 
@@ -97,10 +100,9 @@ Two control pods with buttons and four scroll wheels (positions from the referen
 The `+`/`−` on each upper pod are one rocker, pressed at either end; the keys of the lower pods
 run along the pod's slanted outer edge.
 
-The NAC-bound controls arrive like the panel keys: CAN → VUC → SPI → `/dev/vuc_key*` and the
-"Continental Keys" input device. Exact key codes, which wheel does what, and which pod
-controls the cluster menus still need confirming on the real unit (`evtest` on
-`/dev/input/keys0` and a capture of `/dev/vuc_key` after rooting).
+The NAC-bound controls arrive like the panel keys: CAN → VUC → SPI → `/dev/vuc_key*`. Which
+wheel does what and which pod controls the cluster menus still need confirming on the real unit
+(a capture of `/dev/vuc_key` after rooting).
 
 ## Serial console
 

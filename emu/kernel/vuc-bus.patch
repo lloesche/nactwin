@@ -1,0 +1,108 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+misc: nac-vuc-bus, the VUC bus of the emulated NAC head unit
+
+The firmware's CAN sensor plug-in waits for the vehicle controller link's driver to report
+the link synchronised, in /sys/bus/vuc/drivers/vuc_rtp/sync_state. The emulator serves the
+link's channels from user space (nac-vucd); this driver is the rest: the bus, its driver and
+the state, which nac-vucd sets. See docs/vuc.md.
+
+diff --git a/drivers/misc/Kconfig b/drivers/misc/Kconfig
+index cadd4a8..aaf7f86 100644
+--- a/drivers/misc/Kconfig
++++ b/drivers/misc/Kconfig
+@@ -562,6 +562,14 @@ config TPS6594_PFSM
+ 	  This driver can also be built as a module.  If so, the module
+ 	  will be called tps6594-pfsm.
+ 
++config NAC_VUC_BUS
++	bool "VUC bus of the NAC emulator"
++	help
++	  The bus "vuc" and its driver "vuc_rtp" of the Continental NAC head
++	  unit's vehicle controller link, whose sync_state attribute the
++	  firmware reads. The NAC emulator serves the link's channels from
++	  user space and sets the state. Say N unless you run the emulator.
++
+ source "drivers/misc/c2port/Kconfig"
+ source "drivers/misc/eeprom/Kconfig"
+ source "drivers/misc/cb710/Kconfig"
+diff --git a/drivers/misc/Makefile b/drivers/misc/Makefile
+index f2a4d1f..60f71b3 100644
+--- a/drivers/misc/Makefile
++++ b/drivers/misc/Makefile
+@@ -67,3 +67,4 @@ obj-$(CONFIG_TMR_MANAGER)      += xilinx_tmr_manager.o
+ obj-$(CONFIG_TMR_INJECT)	+= xilinx_tmr_inject.o
+ obj-$(CONFIG_TPS6594_ESM)	+= tps6594-esm.o
+ obj-$(CONFIG_TPS6594_PFSM)	+= tps6594-pfsm.o
++obj-$(CONFIG_NAC_VUC_BUS)	+= nac-vuc-bus.o
+diff --git a/drivers/misc/nac-vuc-bus.c b/drivers/misc/nac-vuc-bus.c
+new file mode 100644
+index 0000000..0561b64
+--- /dev/null
++++ b/drivers/misc/nac-vuc-bus.c
+@@ -0,0 +1,65 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * The VUC bus of the NAC emulator.
++ *
++ * On the Continental NAC head unit, the driver of the vehicle controller's (VUC) SPI link
++ * registers a bus "vuc" with a driver "vuc_rtp", whose attribute sync_state reads 1 once the
++ * link to the VUC is synchronised; the firmware's CAN sensor plug-in waits for it before it
++ * reads the vehicle's CAN frames. The emulator serves the VUC's channels from user space
++ * (nac-vucd, with CUSE); this is the rest of that driver: the bus, its driver and the link's
++ * state, which nac-vucd sets once it serves the channels.
++ */
++
++#include <linux/device.h>
++#include <linux/init.h>
++#include <linux/kstrtox.h>
++#include <linux/sysfs.h>
++
++static bool synchronised;
++
++static ssize_t sync_state_show(struct device_driver *driver, char *buf)
++{
++	return sysfs_emit(buf, "%d\n", READ_ONCE(synchronised));
++}
++
++static ssize_t sync_state_store(struct device_driver *driver, const char *buf,
++				size_t count)
++{
++	bool value;
++	int err = kstrtobool(buf, &value);
++
++	if (err)
++		return err;
++	WRITE_ONCE(synchronised, value);
++	return count;
++}
++static DRIVER_ATTR_RW(sync_state);
++
++static struct attribute *vuc_rtp_attrs[] = {
++	&driver_attr_sync_state.attr,
++	NULL,
++};
++ATTRIBUTE_GROUPS(vuc_rtp);
++
++static struct bus_type vuc_bus = {
++	.name = "vuc",
++};
++
++static struct device_driver vuc_rtp = {
++	.name = "vuc_rtp",
++	.bus = &vuc_bus,
++	.groups = vuc_rtp_groups,
++};
++
++static int __init vuc_bus_init(void)
++{
++	int err = bus_register(&vuc_bus);
++
++	if (err)
++		return err;
++	err = driver_register(&vuc_rtp);
++	if (err)
++		bus_unregister(&vuc_bus);
++	return err;
++}
++device_initcall(vuc_bus_init);

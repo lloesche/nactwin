@@ -7,17 +7,31 @@
 //! link*, a virtio serial port. The host end could be the virtual dashboard, or anything else
 //! that speaks the link's protocol, such as a bridge to a real car.
 //!
+//! - [`devices`]: the devices and their channels.
 //! - [`protocol`]: the VUC link's messages (shared by both ends).
-//! - [`host`]: the vehicle's end of the link (used by the dashboard app).
-//! - [`controller`]: what the VUC does with the vehicle's state and the firmware's answers.
-//! - [`sys`]: the frames of `/dev/vuc_sys`, the lifecycle channel.
-//! - [`device`]: a message device as the kernel's CUSE presents it (see [`nac_cuse`]).
+//! - [`host`], [`controls`]: the vehicle's end of the link (used by the dashboard app): the
+//!   switch-off, and the cockpit's keys.
+//! - [`controller`]: what the VUC does with the vehicle's state and the firmware's frames.
+//! - The channels' frames: [`sys`] (the lifecycle), [`keys`], [`can`], [`audio`] (with the
+//!   radio and engine sound), [`dia`] (diagnosis), [`swl`] (software loading), [`tra`] (trace
+//!   and error memory).
+//! - [`cuse_device`]: a message device as the kernel's CUSE presents it (see [`nac_cuse`]).
+//! - [`describe`]: the firmware's doings, in words for logs.
 //!
 //! Everything here is pure logic, tested on the host; `nac-vucd` does the guest's I/O. See
 //! `docs/vuc.md` for what is known of the VUC's devices.
 
+pub mod audio;
+pub mod can;
 pub mod controller;
-pub mod device;
+pub mod controls;
+pub mod cuse_device;
+pub mod describe;
+pub mod devices;
+pub mod dia;
 pub mod host;
+pub mod keys;
 pub mod protocol;
+pub mod swl;
 pub mod sys;
+pub mod tra;

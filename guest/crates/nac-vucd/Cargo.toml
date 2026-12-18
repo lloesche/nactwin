@@ -1,7 +1,7 @@
 [package]
 name = "nac-vucd"
 version = "0.1.0"
-description = "The emulated vehicle controller (VUC): serves /dev/vuc_sys with CUSE, linked to the host's vehicle"
+description = "The emulated vehicle controller (VUC): serves the /dev/vuc_* devices with CUSE, linked to the host's vehicle"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true

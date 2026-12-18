@@ -11,7 +11,7 @@ disks. The goal is the full system with both screens and its inputs; the
 | Area | On the unit | In the emulator |
 |---|---|---|
 | CPU and ABI | i.MX6 Quad; userland ARMv7, soft-float EABI (`/lib/ld-linux.so.3`) | QEMU `virt`, Cortex-A15, multi-threaded TCG (a host thread per core), 4 cores as the unit (see [Speed](#speed)) |
-| Kernel | 3.10.17-rt12 i.MX BSP with Continental drivers | Linux 6.6 LTS (6.6.165, built by `make kernel`), `multi_v7_defconfig` + [`emu/kernel/nac-virt.config`](../emu/kernel/nac-virt.config) (kuser helpers, SWP emulation, legacy cgroups, virtio, 9p, uinput/CUSE, MTD/UBI/UBIFS, overlayfs), drivers of ours, the [low-voltage detector](../emu/kernel/nac-vlow.patch) and the [NAND](../emu/kernel/nac-nand.patch), applied in the order of [`emu/kernel/series`](../emu/kernel/series) |
+| Kernel | 3.10.17-rt12 i.MX BSP with Continental drivers | Linux 6.6 LTS (6.6.165, built by `make kernel`), `multi_v7_defconfig` + [`emu/kernel/nac-virt.config`](../emu/kernel/nac-virt.config) (kuser helpers, SWP emulation, legacy cgroups, virtio, 9p, uinput/CUSE, MTD/UBI/UBIFS, overlayfs), drivers of ours: the [low-voltage detector](../emu/kernel/nac-vlow.patch), the [NAND](../emu/kernel/nac-nand.patch), the [VUC bus](../emu/kernel/vuc-bus.patch) (see [vuc.md](vuc.md)) and the [SoC temperature](../emu/kernel/soc-thermal.patch) (see [thermal.md](thermal.md)), applied in the order of [`emu/kernel/series`](../emu/kernel/series) |
 | Init | systemd 204 via `early-init` | unchanged, started by [`nac-init`](../guest/crates/nac-init) from an initramfs |
 | NAND | raw NAND, 1 GiB (4 KiB pages with 224 bytes OOB, 256 KiB eraseblocks): `mtd0` the raw partition of the firmware's block manager NBA, `mtd1` oops records, `mtd2` UBI | a disk image of the same chip, data and OOB, presented by the guest kernel's `nac-nand` driver with the unit's partitions and device tree node, written through like flash ([nand.md](nand.md)) |
 | Root filesystem | read-only UBIFS on NAND | the update's `rootfs.fsn` copied unchanged into a UBI volume, under an overlayfs whose writable layer holds the emulation overlay ([`nac-image::emulation`](../crates/nac-image/src/emulation.rs)) |
@@ -20,12 +20,13 @@ disks. The goal is the full system with both screens and its inputs; the
 | Display | Vivante GPU, two LVDS outputs | virtio-gpu framebuffer 1600×480 holding both 800×480 outputs; the compositor draws through our software output plugin `libwlxs-sw-output.so` ([`guest/crates/sw-output`](../guest/crates/sw-output), pixel work in [`guest/crates/blit`](../guest/crates/blit); ABI in [winston-output-abi.md](winston-output-abi.md)); no text console on it, so the screens stay dark until the compositor draws, as on the unit |
 | Client graphics | Vivante's EGL and OpenGL ES 1 and 2 on the GPU (Qt Quick needs ES 2), with its direct textures for video | the `soft-gpu` component: our `libEGL.so.1` (EGL and the direct textures) over Mesa's OpenGL ES 1 and 2 in software (see [Client graphics](#client-graphics)) |
 | Low-voltage detector | a supply monitor on GPIOs, `vlow_handler.ko`: `/dev/vlow`, the persistence's emergency page on flash | the guest kernel's `nac-vlow` driver, its supply line set from the host's power supply ([vlow.md](vlow.md)) |
-| Vehicle controller | the VUC, a microcontroller on SPI: `/dev/vuc_*` | `nac-vucd`, a guest daemon serving `/dev/vuc_sys` with CUSE, told the vehicle's state by the host over a virtio serial port ([vuc.md](vuc.md)); the other channels are planned |
+| Vehicle controller | the VUC, a microcontroller on SPI: `/dev/vuc_*` | `nac-vucd`, a guest daemon serving every `/dev/vuc_*` device the firmware opens with CUSE (lifecycle, keys, CAN, audio, diagnosis, software loading, trace), told the vehicle's state by the host over a virtio serial port; the driver's bus with the link's state (`sync_state`) from a kernel patch ([vuc.md](vuc.md)) |
 | Touch, display control | the touchscreen's LVDS back-channel, `lvds_ts.ko`: `/dev/lvds_ts` and the input devices "Continental Local Gestures", "Global Gestures", "Handwriting" | `nac-lvdsd`, a guest daemon serving `/dev/lvds_ts` with CUSE and the input devices with uinput, as the driver of a healthy display does; the host's finger reaches it over a virtio serial port ([lvds.md](lvds.md)) |
-| Keys | VUC | (planned) |
+| Keys | VUC | the VUC's key channel, from the host's `key` and `turn` messages ([vuc.md](vuc.md)) |
 | Ethernet | the SoC's, unconnected in the car | none: a QEMU user-mode network would let the guest reach the host's loopback services |
 | USB host | the i.MX6's USB host ports behind Continental's hub driver | an xHCI controller (`qemu-xhci`) where emulated and passed-through USB devices attach, see [USB](#usb) |
 | Telematics box | a separate unit with its own SIM on USB (a network device), talking MQTT to the head unit | `nac-atb`, a host-side program that QEMU puts on the USB bus with `usb-redir`, its network side QEMU's user-mode network; present by default, see [atb.md](atb.md) |
+| SoC temperature | the i.MX6's sensor, thermal zone 0 (`imx_thermal_zone`), read by the lifecycle manager and passed on to the VUC | a thermal zone of that type from a small kernel driver, reporting a steady 45 °C ([thermal.md](thermal.md)) |
 | Debug console | UART1, `/dev/ttymxc0`: kernel console, and a login 20 s after boot (`ovip-sys-debug.timer` wants `serial-getty@ttymxc0.service`) | the board's PL011 `ttyAMA0`, also named `/dev/ttymxc0` by a udev rule, so the firmware's own getty runs on it, logging root in without a password; served on a TCP port (see below) |
 
 Every change to the firmware's files is described in
@@ -38,14 +39,13 @@ libraries linked against the firmware's own EGLIBC 2.11, see
 ## Absent hardware
 
 The emulated unit lacks hardware the firmware drives: the sound card and audio DSP, the radio
-front end, the Bluetooth/Wi-Fi chip, and the VUC channels
-`nac-vucd` doesn't serve yet. Left alone, their services fail and are
-restarted for good: `Restart=` and the `OnFailure=` recovery start them again, and every abort
-runs the firmware's crash handler (`exceptionh.sh`, set as the kernel's `core_pattern`: an lz4
-core dump and a report of the whole system). On a booted machine that was about five crash
-reports a minute, a failing mount of the speech data (then not installed) hundreds of times a
-minute and the USB manager restarting every second; with the DLT logs this kept the emulated
-CPU saturated (load 16–20), so the HMI was starved and the root shell stopped answering.
+front end and the Bluetooth/Wi-Fi chip. Left alone, their services fail and are restarted
+for good: `Restart=` and the `OnFailure=` recovery start them again, and every abort runs the
+firmware's crash handler (`exceptionh.sh`, set as the kernel's `core_pattern`: an lz4 core dump
+and a report of the whole system). On a booted machine that was about five crash reports a
+minute, a failing mount of the speech data (then not installed) hundreds of times a minute and
+the USB manager restarting every second; with the DLT logs this kept the emulated CPU saturated
+(load 16–20), so the HMI was starved and the root shell stopped answering.
 
 The emulation overlay ([`absent_hardware`](../crates/nac-image/src/emulation/absent_hardware.rs))
 presents that hardware as absent: it masks the services that drive it, grouped by the part that
@@ -59,16 +59,15 @@ projection).
 
 The table of parts, with the devices that show each on the unit and the units masked for it,
 is [`absent_hardware`](../crates/nac-image/src/emulation/absent_hardware.rs) itself. In short:
-the i.MX CAAM that seals the EFS key, the sound card (`/proc/asound/imxesai`), the VUC channels
-`nac-vucd` doesn't serve yet (audio, diagnosis, software loading, error memory), the AM/FM radio
+the i.MX CAAM that seals the EFS key, the sound card (`/proc/asound/imxesai`), the AM/FM radio
 front end and the Bluetooth/Wi-Fi chip.
 
-An emulated component that provides a part (a VUC channel served by `nac-vucd`, the LVDS
+An emulated component that provides a part (the VUC's channels served by `nac-vucd`, the LVDS
 back-channel served by `nac-lvdsd`, a sound card) takes its services back by removing its part
-from that table. The HMI's own processes are never
-masked: the audio settings application, for one, starts without the audio services, as on a
-unit whose audio hardware failed. The firmware's crash handler is kept: once the loops are gone
-it runs for real crashes only, which is what it is for.
+from that table. The HMI's own processes are never masked: the audio settings application, for
+one, starts without the audio services, as on a unit whose audio hardware failed. The firmware's
+crash handler is kept: once the loops are gone it runs for real crashes only, which is what it is
+for.
 
 ### Overlay manifest
 

@@ -45,7 +45,7 @@ impl fmt::Display for Part {
 /// What the emulated unit lacks. The HMI's own processes (Qt applications, the audio settings
 /// among them) are not listed: they start without these services, as on a unit whose hardware
 /// failed.
-const ABSENT: [Part; 8] = [
+const ABSENT: [Part; 4] = [
     // The firmware's EFS is an eCryptfs mount whose key is sealed by the CAAM: the emulator
     // has no EFS, and `public/efs` on the persistence volume is a plain directory instead (see
     // [`crate::Partition::PERSIST`]).
@@ -64,29 +64,6 @@ const ABSENT: [Part; 8] = [
         what: "sound card",
         devices: &["/proc/asound/imxesai"],
         units: &["pulseaudio.service", "media-audiomanager.service"],
-    },
-    // Audio keys and amplifier control; the emulated VUC doesn't serve these channels yet, nor
-    // the ones below.
-    Part {
-        what: "VUC audio channels",
-        devices: &["/dev/vuc_aud", "/dev/vuc_key2"],
-        units: &["ovip-core-audio-system-adapter.service"],
-    },
-    Part {
-        what: "VUC diagnosis channel",
-        devices: &["/dev/vuc_dia"],
-        units: &["ovip-core-ssw-diagnosis.service"],
-    },
-    Part {
-        what: "VUC software loading channel",
-        devices: &["/dev/vuc_swl"],
-        units: &["ovip-core-ssw-swloading.service"],
-    },
-    // CAN trace and transport.
-    Part {
-        what: "VUC error memory channels",
-        devices: &["/dev/vuc_canspy", "/dev/vuc_tra"],
-        units: &["ovip-core-ssw-semdaemon.service"],
     },
     // On SPI, with a pipe to the audio DSP.
     Part {
@@ -148,10 +125,7 @@ mod tests {
     #[test]
     fn parts_are_named_with_their_devices() {
         assert_eq!(ABSENT[1].to_string(), "sound card (/proc/asound/imxesai)");
-        assert_eq!(
-            ABSENT[5].to_string(),
-            "VUC error memory channels (/dev/vuc_canspy, /dev/vuc_tra)"
-        );
+        assert_eq!(ABSENT[3].to_string(), "Bluetooth and Wi-Fi chip (/dev/ttymxc1)");
     }
 
     /// The machine has a USB host controller (see `nac-emu`): the USB manager runs. Machines

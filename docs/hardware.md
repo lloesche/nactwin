@@ -38,9 +38,10 @@ The kernel has no CAN drivers. The car's CAN bus terminates in the **VUC**, whic
 i.MX6 over SPI through Continental's `ntw.ko` (user side: `rtprouter`). It exposes character
 devices such as `/dev/vuc_key`, `/dev/vuc_key2`, `/dev/vuc_aud`, `/dev/vuc_lvds`, `/dev/vuc_dia`.
 
-- **Steering-wheel and panel keys** arrive as CAN → VUC → SPI → `/dev/vuc_key*` and an input device
-  named "Continental Keys" (`/dev/input/keys0`), read by the HMI library and `AudioSystemAdapter`
-  (which also handles rotary events).
+- **Steering-wheel and panel keys** arrive as CAN → VUC → SPI → `/dev/vuc_key` (read by the HMI
+  library) and `/dev/vuc_key2` (read by `AudioSystemAdapter`, which also handles rotary events).
+  Both would take an input device "Continental Keys" (`/dev/input/keys0`) instead, but nothing in
+  this firmware creates one.
 - **Touch** comes from the display unit over the LVDS link's UART back-channel (`lvds_ts.ko`) as
   input devices "Continental Local Gestures", "Continental Global Gestures" and "Continental
   Handwriting"; the same link carries the display's control (`/dev/lvds_ts`), see

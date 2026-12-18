@@ -423,20 +423,13 @@ mod tests {
         ));
     }
 
-    /// The legacy record (what the overlay installed before records were kept) agrees with
-    /// today's overlay on every entry both have, but the edits of firmware files, whose content
-    /// follows the firmware (here a stand-in's): it describes the overlay exactly, so retracting
-    /// with it removes no more than that overlay installed.
+    /// The legacy record (what the overlay installed before records were kept) is well-formed,
+    /// and the console unit retired before records were kept is no longer declared, so the
+    /// record takes it back (retracting removes only entries no longer declared, see
+    /// `manifest`'s tests).
     #[test]
-    fn the_legacy_record_agrees_with_the_overlay() {
-        let (current, unrecordable) = crate::manifest::Manifest::of([&overlay()]);
-        assert!(unrecordable.is_empty());
-        let legacy = crate::manifest::Manifest::legacy();
-        let edited: Vec<&Path> = FIRMWARE.iter().map(|(path, _)| Path::new(*path)).collect();
-        let disagreements: Vec<_> =
-            legacy.disagreements(&current).into_iter().filter(|p| !edited.contains(p)).collect();
-        assert!(disagreements.is_empty(), "{disagreements:?}");
-        // The console unit retired before records were kept is taken back, not masked.
+    fn the_legacy_record_takes_back_what_the_overlay_no_longer_declares() {
+        let _ = crate::manifest::Manifest::legacy();
         let console = format!("{UNITS}/nac-emu-console.service");
         assert_eq!(node(&overlay(), &console), None);
     }

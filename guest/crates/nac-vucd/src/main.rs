@@ -3,9 +3,11 @@
 //! On the unit, the VUC is a microcontroller that passes the vehicle's state to the firmware
 //! through character devices `/dev/vuc_*`. This daemon is its stand-in:
 //!
-//! - it creates `/dev/vuc_sys` with CUSE, a real character device with the driver's frame
-//!   semantics (a read returns one frame, a write is one frame), before the firmware's lifecycle
-//!   manager starts (it is a `Type=notify` service and reports ready once the device exists);
+//! - it creates every VUC device the firmware opens ([`VucDevice`]) with CUSE, real character
+//!   devices with the driver's frame semantics (a read returns one frame, a write is one frame),
+//!   before the firmware's services start (it is a `Type=notify` service and reports ready once
+//!   the devices exist); a udev rule of the emulation overlay gives them the driver's access
+//!   rights;
 //! - it takes the vehicle's state from the host over the VUC link, a virtio serial port, if the
 //!   machine has one and a host is connected;
 //! - the behaviour in between is [`nac_vuc::controller::Vuc`];
@@ -24,14 +26,17 @@ use std::time::Instant;
 use guest_daemon::{CuseServer, HostEvent, HostPort, log, notify_ready};
 use nac_image::boot::VUC_PORT_NAME;
 use nac_vuc::controller::{Action, Vuc};
-use nac_vuc::device::{DeviceEvent, MessageDevice};
+use nac_vuc::cuse_device::{DeviceEvent, MessageDevice};
+use nac_vuc::describe;
+use nac_vuc::devices::VucDevice;
 use nac_vuc::protocol::{GuestMessage, HostMessage};
-use nac_vuc::sys::{self as vuc_sys, FirmwareFrame};
 
 /// What the VUC reacts to.
 enum Event {
-    Sys(DeviceEvent),
+    Device(VucDevice, DeviceEvent),
     Host(HostMessage),
+    /// The host has gone.
+    HostGone,
 }
 
 fn main() -> ExitCode {
@@ -46,29 +51,38 @@ fn main() -> ExitCode {
 
 fn run() -> io::Result<()> {
     let (events, inbox) = mpsc::channel();
-    let to_vuc = events.clone();
-    let sys =
-        CuseServer::start(MessageDevice::new(vuc_sys::DEVICE, vuc_sys::MAX_FRAME), move |event| {
-            let _ = to_vuc.send(Event::Sys(event));
-        })?;
-    // The vehicle's state outlasts its link: a host that goes away leaves the ignition as it was.
-    let link = HostPort::open(VUC_PORT_NAME, move |event| {
-        let HostEvent::Line(line) = event else { return };
-        match HostMessage::parse(line) {
+    // One server per device, in the order of `VucDevice::ALL`, which `VucDevice::index` gives.
+    let servers = VucDevice::ALL
+        .into_iter()
+        .map(|device| {
+            let to_vuc = events.clone();
+            CuseServer::start(MessageDevice::new(device.name(), device.max_frame()), move |event| {
+                let _ = to_vuc.send(Event::Device(device, event));
+            })
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    // The vehicle's state outlasts its link: a host that goes away leaves the ignition as it was,
+    // but lets go of the keys it held.
+    let link = HostPort::open(VUC_PORT_NAME, move |event| match event {
+        HostEvent::Line(line) => match HostMessage::parse(line) {
             Ok(Some(message)) => {
                 let _ = events.send(Event::Host(message));
             }
             Ok(None) => log!("ignoring {line:?} from the host"),
             Err(err) => log!("from the host: {err}"),
+        },
+        HostEvent::HungUp => {
+            let _ = events.send(Event::HostGone);
         }
     })?;
     if link.is_none() {
         log!("no virtio port {VUC_PORT_NAME:?}: the ignition stays on");
     }
+    report_synchronised();
     notify_ready();
 
-    let mut vuc = Vuc::default();
-    log!("/dev/{} ready, asking for {}", vuc_sys::DEVICE, vuc.mode().name());
+    let mut vuc = Vuc::new(Instant::now());
+    log!("{} devices ready, asking for {}", servers.len(), vuc.mode().name());
     loop {
         let event = match vuc.deadline() {
             Some(deadline) => {
@@ -82,26 +96,36 @@ fn run() -> io::Result<()> {
         };
         let now = Instant::now();
         let actions = match event {
-            Some(Event::Sys(event)) => {
-                describe(&event);
-                vuc.sys_event(&event, now)
+            Some(Event::Device(device, event)) => {
+                if let Some(line) = describe::device_event(device, &event) {
+                    log!("{line}");
+                }
+                vuc.device_event(device, &event, now)
             }
             Some(Event::Host(message)) => {
                 log!("host: {message}");
                 vuc.host_message(&message, now)
             }
+            Some(Event::HostGone) => {
+                log!("the host has gone");
+                vuc.host_gone()
+            }
             None => vuc.timer(now),
         };
         for action in actions {
             match action {
-                Action::Sys(frame) => sys.with(|device| device.send(&frame))?,
+                Action::Send { device, frame } => {
+                    log!("{}", describe::sent(device, &frame, None));
+                    servers[device.index()].with(|server| server.send(&frame))?;
+                }
+                Action::SendTo { device, handle, frame } => {
+                    log!("{}", describe::sent(device, &frame, Some(handle)));
+                    servers[device.index()].with(|server| server.send_to(handle, &frame))?;
+                }
                 Action::Supply { low } => {
                     if let Err(err) = vlow::set_supply(low) {
                         log!("setting the low-voltage detector's line: {err}");
                     }
-                }
-                Action::SysTo { handle, frame } => {
-                    sys.with(|device| device.send_to(handle, &frame))?
                 }
                 Action::Host(message) => {
                     // What the firmware wrote is logged as it arrives.
@@ -117,15 +141,15 @@ fn run() -> io::Result<()> {
     }
 }
 
-/// Logs what the firmware did with `/dev/vuc_sys`.
-fn describe(event: &DeviceEvent) {
-    match event {
-        DeviceEvent::Wrote { frame, .. } => log!("firmware {}", FirmwareFrame::parse(frame)),
-        DeviceEvent::Opened { handle } => log!("/dev/{} opened (handle {handle})", vuc_sys::DEVICE),
-        DeviceEvent::Released { handle } => {
-            log!("/dev/{} closed (handle {handle})", vuc_sys::DEVICE)
-        }
-        DeviceEvent::Created => {}
+/// Where the kernel's VUC bus (`emu/kernel/vuc-bus.patch`) holds the link's state, which the
+/// firmware's CAN plug-in waits for.
+const SYNC_STATE: &str = "/sys/bus/vuc/drivers/vuc_rtp/sync_state";
+
+/// Tells the kernel the link to the VUC is synchronised: the VUC is this daemon, and it serves
+/// the channels now.
+fn report_synchronised() {
+    if let Err(err) = std::fs::write(SYNC_STATE, "1") {
+        log!("{SYNC_STATE}: {err}: the CAN plug-in won't start");
     }
 }
 

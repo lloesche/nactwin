@@ -3,3 +3,5 @@
 # and puts the options it needs in nac-virt.config.
 nac-vlow.patch
 nac-nand.patch
+vuc-bus.patch
+soc-thermal.patch
