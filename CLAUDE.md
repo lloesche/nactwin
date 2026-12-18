@@ -28,9 +28,10 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   EABI, linked with rust-lld against the firmware's own EGLIBC 2.11 (`guest/.cargo/config.toml`,
   `guest/link/eglibc-2.11.ld` explains a loader quirk). Firmware libraries to link against are
   extracted into the git-ignored `data/guest-sysroot/`. Exceptions: `nac-init`, the emulator's
-  initramfs init, and the emulated components' daemons `nac-vucd` (vehicle controller),
-  `nac-lvdsd` (LVDS back-channel) and `nac-gnssd` (GNSS receiver) with their shared
-  `guest-daemon`, static std binaries for
+  initramfs init, the emulated components' daemons `nac-vucd` (vehicle controller),
+  `nac-lvdsd` (LVDS back-channel), `nac-gnssd` (GNSS receiver), `nac-diranad` (Dirana3) and
+  `nac-csrd` (Bluetooth/Wi-Fi) with their shared `guest-daemon`, plus the guest test and benchmark
+  binaries (`nac-vlow-test`, `nac-gpio-test`, `nac-bench`), static std binaries for
   `armv7-unknown-linux-musleabi`.
 - `emu/` — the guest kernel (`emu/kernel/`: `build.sh`, run by `make kernel`; the config
   fragment; the patches in the order of `series`, where every kernel change goes: the

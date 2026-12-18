@@ -4,6 +4,7 @@
 #                 runtime embedded (kernel, guest code, client graphics, QEMU)
 #   make code     build the host tools and guest code only (release)
 #   make guest    build the code that runs inside the head unit (needs data/guest-sysroot)
+#   make bench    fetch/build CoreMark v1.02 and build nac-bench for the guest, printing its path
 #   make test     run all tests (guest libraries without FFI are tested on the host)
 #   make check    formatting, lints and tests — the gate before a merge
 #   make kernel   build the emulator's guest kernel (on Windows in WSL)
@@ -27,10 +28,11 @@ TARGET_DIR := $(or $(CARGO_TARGET_DIR),target)
 # components' daemons, nac-vucd (the vehicle controller), nac-lvdsd (the touchscreen's LVDS
 # back-channel), nac-gnssd (the GNSS receiver), nac-diranad (the Dirana3: AM/FM tuners and audio
 # DSP) and nac-csrd (the Bluetooth and Wi-Fi chip's link and lines), with the library they share,
-# nac-vlow-test, the low-voltage detector's test, and nac-gpio-test, the GPIOs' smoke test.
+# nac-vlow-test, the low-voltage detector's test, nac-gpio-test, the GPIOs' smoke test, and
+# nac-bench, the self-contained CPU/memory/system benchmark.
 GUEST_INIT_TARGET := armv7-unknown-linux-musleabi
 GUEST_STATIC_CRATES := nac-init nac-vucd nac-lvdsd nac-gnssd nac-diranad nac-csrd guest-daemon \
-  nac-vlow-test nac-gpio-test
+  nac-vlow-test nac-gpio-test nac-bench
 GUEST_STATIC := $(addprefix -p ,$(GUEST_STATIC_CRATES))
 GUEST_LIBRARIES := --workspace $(addprefix --exclude ,$(GUEST_STATIC_CRATES))
 GUEST_INIT := $(TARGET_DIR)/$(GUEST_INIT_TARGET)/release/nac-init
@@ -41,6 +43,11 @@ DIRANAD := $(TARGET_DIR)/$(GUEST_INIT_TARGET)/release/nac-diranad
 CSRD := $(TARGET_DIR)/$(GUEST_INIT_TARGET)/release/nac-csrd
 # Where the emulation overlay runs it (nac-image's boot::CSR_DAEMON_PATH).
 CSRD_GUEST := /usr/lib/nac-emu/csrd
+BENCH_COREMARK_DIR ?= data/bench/coremark
+BENCH_BIN := $(TARGET_DIR)/$(GUEST_INIT_TARGET)/release/nac-bench
+ifneq ($(wildcard $(BENCH_COREMARK_DIR)/libcoremark.a),)
+export NAC_BENCH_COREMARK_DIR := $(abspath $(BENCH_COREMARK_DIR))
+endif
 SW_OUTPUT := $(TARGET_DIR)/armv7-unknown-linux-gnueabi/release/libwlxs_sw_output.so
 
 # The emulated GPU (guest/crates/soft-gpu): its EGL library, and Mesa, built by
@@ -122,7 +129,7 @@ NAC_QEMU_DIR ?=
 # any third-party notices shipped alongside it) into the runtime's qemu/ folder.
 NAC_ANGLE_DIR ?=
 
-.PHONY: all code build guest test lint check kernel run check-lifecycle runtime dist clean
+.PHONY: all code build guest bench test lint check kernel run check-lifecycle runtime dist clean
 
 all: dist
 
@@ -135,9 +142,15 @@ guest:
 	cd guest && $(CARGO) build --release $(GUEST_LIBRARIES)
 	cd guest && $(CARGO) build --release $(GUEST_STATIC) --target $(GUEST_INIT_TARGET)
 
+bench: export NAC_BENCH_COREMARK_DIR := $(abspath $(BENCH_COREMARK_DIR))
+bench:
+	sh guest/crates/nac-bench/coremark/build.sh $(BENCH_COREMARK_DIR)
+	cd guest && $(CARGO) build --release -p nac-bench --target $(GUEST_INIT_TARGET)
+	@echo $(BENCH_BIN)
+
 test:
 	$(CARGO) test --release --workspace
-	cd guest && $(CARGO) test --release -p blit --target host-tuple
+	cd guest && $(CARGO) test --release -p blit -p nac-bench --target host-tuple
 
 lint:
 	$(CARGO) fmt --all --check
@@ -147,7 +160,7 @@ lint:
 	cd guest && $(CARGO) fmt --all --check
 	cd guest && $(CARGO) clippy --release $(GUEST_LIBRARIES) -- -D warnings
 	cd guest && $(CARGO) clippy --release $(GUEST_STATIC) --target $(GUEST_INIT_TARGET) -- -D warnings
-	cd guest && $(CARGO) clippy --release -p blit --all-targets --target host-tuple -- -D warnings
+	cd guest && $(CARGO) clippy --release -p blit -p nac-bench --all-targets --target host-tuple -- -D warnings
 
 check: lint test
 

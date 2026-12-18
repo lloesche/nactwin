@@ -42,7 +42,7 @@ edit-and-test loop for custom changes.
 | Path | Contents |
 |---|---|
 | `crates/` | Host-side Rust: `nac-firmware` reads update packages and decrypts their payloads (CLI `nac-unpack`); `nac-image` describes the emulated unit's filesystems; `nac-emu` runs it in QEMU (CLI `nac-boot`); `nac-check` runs an automated end-to-end lifecycle check from a fresh unit through factory loading, update and HMI hold; `nac-vuc`, `nac-cluster`, `nac-lvds`, `nac-atb`, `nac-gnss`, `nac-dirana` and `nac-usb` are emulated and host-bridged components (the vehicle controller, the instrument cluster, the touchscreen's LVDS back-channel, the telematics box, the positioning hardware, the tuners and audio DSP, physical USB passthrough); `nac-broadcast` is what is on air around the car (CLI `nac-broadcast`); `nactwin` is the virtual dashboard app |
-| `guest/` | Rust that runs inside the head unit: `no_std` libraries for its ARMv7 soft-float userland, and the emulator's initramfs init |
+| `guest/` | Rust that runs inside the head unit: `no_std` libraries for its ARMv7 soft-float userland, the emulator's initramfs init, guest daemons, and standalone test/benchmark tools (`nac-bench`) |
 | `emu/` | Emulator: the guest kernel's build (`make kernel`), configuration, the drivers of the low-voltage detector and the NAND, guest tools |
 
 ## Building
@@ -90,4 +90,6 @@ Firmware, keys and anything derived from them are not part of this repository.
 GPL-2.0-only like the kernel they change, and the bundled cluster fonts in
 `crates/nactwin/assets/fonts/` (`Cluster260-Regular.ttf` from Science Gothic and
 `Questrial-Regular.ttf`), which are licensed under the SIL Open Font License 1.1 (see their
-`OFL.txt` files).
+`OFL.txt` files). `guest/crates/nac-bench/coremark/build.sh` optionally fetches unmodified EEMBC
+CoreMark v1.02 at build time (Apache-2.0 plus the CoreMark Acceptable Use Agreement; CoreMark® is
+a registered trademark of EEMBC), which is not committed to this repository.

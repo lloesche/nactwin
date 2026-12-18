@@ -697,6 +697,51 @@ resets the unit, as the real one would. Test boots on such a host may switch the
 `nac-boot --watchdog log` (the app's "Watchdog resets the unit"): the VUC then only logs and
 reports it ([conti-devices.md](conti-devices.md#the-watchdog-proxy)).
 
+## Performance
+
+[`nac-bench`](../guest/crates/nac-bench) is a self-contained static `armv7-unknown-linux-musleabi`
+benchmark (EEMBC CoreMark v1.02, memory bandwidth/latency, and Linux syscall primitives; Apache-2.0
+plus the CoreMark Acceptable Use Agreement — CoreMark® is a registered trademark of EEMBC): build it
+with `make bench` and run the printed binary from `/mnt/host/...` inside the guest.
+
+*Measured on a 16-core Intel Core i9-12900K Windows 11 host (idle guest, CoreMark v1.02 `clang
+23.1.4 -O3 -mcpu=cortex-a9 -mfloat-abi=soft -ffreestanding -fno-unwind-tables
+-fno-asynchronous-unwind-tables`, `Heap`, 2K run, >= 10 s): System TCG is `qemu-system-arm` 11.1.94
+(`-M virt,highmem=off -cpu cortex-a15 -accel tcg,thread=multi -smp 4 -m 2048`, NAC Linux 6.6.165);
+User mode is Fedora `qemu-arm` 9.2.4 (`-cpu cortex-a15`) under WSL2 (Linux 5.15.167.4).*
+
+| Test | Unit | System TCG | User mode | User / TCG | Cortex-A9 / i.MX6Q ref | TCG / A9 |
+|---|---|---:|---:|---:|---:|---:|
+| `coremark_1t` | iter/s | 8,030 | 12,101 | 1.51× | 2,342–2,952 @ 996 MHz *(inf.)* / 2,822–3,556 @ 1.2 GHz *(inf.)* | 2.7×–3.4× (996) / 2.3×–2.8× (1.2G) |
+| `coremark_4t` | iter/s | 31,451 | 46,431 | 1.48× | **10,371** *(pub.)*–11,807 *(inf.)* @ 996 MHz / 12,495–14,225 @ 1.2 GHz *(inf.)* | 2.7×–3.0× (996) / 2.2×–2.5× (1.2G) |
+| `mem_bw_read` | MB/s | 5,334 | 9,536 | 1.79× | ~1,200–2,500 DDR3 *(inf.)* | ~2.1×–4.4× *(inf.)* |
+| `mem_bw_copy` | MB/s | 6,614 | 11,978 | 1.81× | ~1,200–2,500 STREAM Copy *(inf.)* | ~2.6×–5.5× *(inf.)* |
+| `mem_lat_l1` | ns/op | 3.49 | 1.73 | 2.02× | ~1–4 *(inf.)* | ~0.3×–1.1× *(inf.)* |
+| `mem_lat_dram` | ns/op | 195.4 | 85.1 | 2.30× | ~100–150 DDR3 *(inf.)* | ~0.5×–0.8× *(inf.)* |
+| `sys_getpid` | ns/op | 966 | 190 | 5.07× | — | — |
+| `sys_ctx_switch` | µs/op | 122.8 | 1.52 | 80.9× | — | — |
+| `sys_fork_exec` | ms/op | 14.14 | 9.67 | 1.46× | — | — |
+| `sys_mmap_fault` | µs/op | 135.4 | 0.374 | 362× | — | — |
+| `sys_tmpfs_write` | MB/s | 65.5 | 11,450 | 175× | — | — |
+| `sys_tmpfs_read` | MB/s | 102.4 | 10,528 | 103× | — | — |
+
+Ratios show speedup (`> 1×` = faster, `< 1×` = slower). Published EEMBC CoreMark baselines:
+Freescale i.MX6Quad @ 996 MHz 4T Linux GCC 4.6.2 `-O2` = 10,370.75 (2.60/MHz/core,
+[EEMBC seq 1488](https://www.eembc.org/viewer/?benchmark_seq=1488)); Freescale i.MX6Quad @ 1,024 MHz
+1T Linux GCC 4.6.1 `-O2` = 2,407.70 (2.35/MHz,
+[EEMBC seq 1477](https://www.eembc.org/viewer/?benchmark_seq=1477)); Xilinx XC7Z7045 Cortex-A9
+@ 1,000 MHz 2T Linux GCC 4.7.2 `-O3` = 2.96/MHz/core
+([EEMBC seq 1474](https://www.eembc.org/viewer/?benchmark_seq=1474)). Values marked *(inf.)* are
+linearly scaled to 996 MHz / 1.2 GHz or estimated from typical i.MX6 DDR3 performance.
+
+Raw CPU throughput is not the emulator's bottleneck: four system-TCG vCPUs already outpace a real
+i.MX6 Quad by ~2.2×–3.0× on CoreMark and user-space memory copies. The slow-down comes from
+full-system TCG's emulated MMU and SoftTLB (DRAM pointer chasing at 195 ns), page faults
+(135 µs/op), context switches (123 µs/op), and kernel-boundary copies (tmpfs at 65–102 MB/s). Moving
+ARM userland onto a native Linux kernel with `qemu-arm` raises raw CoreMark by only ~1.5×, yet
+accelerates context switches by 81×, `mmap`+page faults by 362×, and tmpfs I/O by > 100× (with
+`fork`+`exec` tempered to 1.46× by dynamically linked interpreter startup).
+
 ## Status
 
 - **Kernel modules:** the firmware's names `vlow_handler`, `positioning`, `pps_gpio_irq`,
