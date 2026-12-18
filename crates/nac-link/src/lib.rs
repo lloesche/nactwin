@@ -4,12 +4,14 @@
 //! link of its own: a byte stream between the host (a TCP connection) and the component's guest
 //! daemon (a virtio serial port). Every link carries text lines, one message each, ending in
 //! `\n`: easy to read in a log and to type into a raw TCP client. What the lines mean is each
-//! component's protocol; this crate cuts the stream into lines ([`LineBuffer`]) and keeps the
-//! host's end connected ([`LinkClient`]).
+//! component's protocol; this crate cuts the stream into lines ([`LineBuffer`]), keeps the
+//! host's end connected ([`LinkClient`]) and counts what passes ([`traffic`]).
 
 mod client;
+pub mod traffic;
 
 pub use client::LinkClient;
+pub use traffic::Traffic;
 
 /// The longest line, newline included.
 pub const MAX_LINE: usize = 1024;

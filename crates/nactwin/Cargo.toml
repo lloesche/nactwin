@@ -17,6 +17,7 @@ nac-emu = { path = "../nac-emu" }
 nac-atb = { path = "../nac-atb" }
 nac-firmware = { path = "../nac-firmware" }
 nac-image = { path = "../nac-image" }
+nac-link = { path = "../nac-link" }
 nac-lvds = { path = "../nac-lvds" }
 nac-vuc = { path = "../nac-vuc" }
 png = "0.18"

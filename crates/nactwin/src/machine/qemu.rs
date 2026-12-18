@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use nac_emu::{Emmc, GuestFile, MachineConfig, QemuBackend};
 use nac_image::boot::{LVDS_DAEMON_PATH, VUC_DAEMON_PATH};
+use nac_link::Traffic;
 use nac_vuc::controller::{SHUTDOWN_TIMEOUT, VISUAL_OFF_TIMEOUT};
 use nac_vuc::host::{Abort, SwitchOff};
 
@@ -158,7 +159,11 @@ impl QemuLauncher {
 impl Launcher for QemuLauncher {
     /// Starts QEMU paused, attaches to the system console and then lets the guest run, so the
     /// console sees everything from the kernel's first line.
-    fn launch(&self, image: &BootImage) -> Result<Box<dyn Machine>, MachineError> {
+    fn launch(
+        &self,
+        image: &BootImage,
+        vuc_traffic: Arc<Traffic>,
+    ) -> Result<Box<dyn Machine>, MachineError> {
         let mut config = self.config(image)?;
         config.paused = true;
         let mut notices = renew_unusable_nand(&config.nand)?;
@@ -187,6 +192,7 @@ impl Launcher for QemuLauncher {
         let telematics_box = machine.atb();
         Ok(Box::new(QemuMachine {
             telematics_box,
+            vuc_traffic,
             run: Run::Running(Box::new(machine)),
             endpoints,
             console,
@@ -240,6 +246,8 @@ const CONSOLE_TIMEOUT: Duration = Duration::from_secs(20);
 struct QemuMachine {
     run: Run,
     telematics_box: Option<nac_atb::Control>,
+    /// What the host's connections to the VUC link carry (see [`Launcher::launch`]).
+    vuc_traffic: Arc<Traffic>,
     endpoints: Endpoints,
     console: Option<TcpStream>,
     /// See [`Machine::take_notices`].
@@ -330,15 +338,15 @@ impl QemuMachine {
             self.run = run;
             return;
         };
-        let vuc = self.endpoints.vuc;
+        let vuc = self.endpoints.vuc.map(|addr| (addr, Arc::clone(&self.vuc_traffic)));
         let (abort_switch_off, abort_holdup) =
             (self.abort_switch_off.clone(), self.abort_holdup.clone());
         let stopper = thread::Builder::new().name("stop-qemu".into()).spawn(move || {
-            if let Some(vuc) = vuc {
-                let shut_down =
-                    power_down == PowerDown::SwitchOff && switch_off(vuc, &abort_switch_off);
+            if let Some((vuc, traffic)) = vuc {
+                let shut_down = power_down == PowerDown::SwitchOff
+                    && switch_off(vuc, &abort_switch_off, Arc::clone(&traffic));
                 if !shut_down {
-                    fail_supply(vuc, &abort_holdup);
+                    fail_supply(vuc, &abort_holdup, traffic);
                 }
             }
             if let Err(err) = machine.stop() {
@@ -382,8 +390,8 @@ const SUPPLY_HOLDUP: Duration = Duration::from_secs(2);
 
 /// Switches off the ignition of the VUC at `vuc` and waits for the firmware to shut down, unless
 /// `abort` cuts it short: whether it did. Whatever happens, the power is cut next.
-fn switch_off(vuc: SocketAddr, abort: &Abort) -> bool {
-    let outcome = nac_vuc::host::switch_off(vuc, SWITCH_OFF_TIMEOUT, abort);
+fn switch_off(vuc: SocketAddr, abort: &Abort, traffic: Arc<Traffic>) -> bool {
+    let outcome = nac_vuc::host::switch_off(vuc, SWITCH_OFF_TIMEOUT, abort, traffic);
     match &outcome {
         Ok(SwitchOff::PoweredOff) => log::info!("the head unit has shut down"),
         Ok(SwitchOff::TimedOut) => log::warn!("the head unit didn't shut down in time"),
@@ -397,8 +405,8 @@ fn switch_off(vuc: SocketAddr, abort: &Abort) -> bool {
 /// undervoltage, and the firmware has [`SUPPLY_HOLDUP`] before the power is cut, unless `abort`
 /// cuts it short. A VUC that doesn't answer (not running yet, or the machine gone) gets no
 /// hold-up.
-fn fail_supply(vuc: SocketAddr, abort: &Abort) {
-    match nac_vuc::host::supply_fails(vuc, SUPPLY_HOLDUP, abort) {
+fn fail_supply(vuc: SocketAddr, abort: &Abort, traffic: Arc<Traffic>) {
+    match nac_vuc::host::supply_fails(vuc, SUPPLY_HOLDUP, abort, traffic) {
         Ok(()) => log::info!("the supply failed: the head unit lost its power"),
         Err(err) => log::warn!("reporting undervoltage through the VUC link: {err}"),
     }

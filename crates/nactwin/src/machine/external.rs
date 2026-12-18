@@ -1,5 +1,9 @@
 //! A "launcher" for an emulator that is already running: it only reports the endpoints.
 
+use std::sync::Arc;
+
+use nac_link::Traffic;
+
 use super::{Endpoints, Launcher, Machine, MachineError, MachineState};
 use crate::firmware::BootImage;
 
@@ -16,7 +20,12 @@ impl ExternalLauncher {
 }
 
 impl Launcher for ExternalLauncher {
-    fn launch(&self, image: &BootImage) -> Result<Box<dyn Machine>, MachineError> {
+    /// The machine runs elsewhere: nothing here connects to its VUC but the app's controls.
+    fn launch(
+        &self,
+        image: &BootImage,
+        _vuc_traffic: Arc<Traffic>,
+    ) -> Result<Box<dyn Machine>, MachineError> {
         log::info!(
             "attaching to the emulator at {} (boot image {} is not started by this launcher)",
             self.endpoints.vnc,

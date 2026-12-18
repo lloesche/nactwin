@@ -12,7 +12,7 @@
 //! The USB and network threads try to connect until QEMU serves their link, then serve it until
 //! QEMU closes it (the machine stops) or the box is stopped. The MQTT thread connects to the
 //! broker again whenever it goes away (the head unit boots, or restarts it). What the box does
-//! is logged to a file, if given one.
+//! is logged to a file, if given one, and what its links carry is counted ([`BoxTraffic`]).
 
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -22,6 +22,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+use nac_link::Traffic;
 
 use crate::device::{Identity, Output, UsbDevice};
 use crate::mqtt::{self, Incoming};
@@ -50,6 +52,18 @@ pub struct State {
     pub call: Option<Button>,
 }
 
+/// What the box's links carry, counted as it goes (see [`nac_link::traffic`]): `received` is
+/// what comes from the head unit, `sent` what goes to it.
+#[derive(Debug, Default)]
+pub struct BoxTraffic {
+    /// USB redirection packets.
+    pub usb: Traffic,
+    /// Ethernet frames between the head unit and the box's network, through the gate.
+    pub network: Traffic,
+    /// MQTT packets with the head unit's broker.
+    pub mqtt: Traffic,
+}
+
 /// Presses the box's buttons and reads its state; cheap to clone, usable from any thread.
 #[derive(Clone, Debug)]
 pub struct Control {
@@ -65,6 +79,11 @@ impl Control {
 
     pub fn state(&self) -> State {
         *self.shared.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the box's links have carried since it started.
+    pub fn traffic(&self) -> &BoxTraffic {
+        &self.shared.traffic
     }
 }
 
@@ -83,6 +102,7 @@ struct Shared {
     usb: Mutex<Option<UsbLink>>,
     /// QEMU's netdev stream, once connected.
     network: Mutex<Option<TcpStream>>,
+    traffic: BoxTraffic,
     log: Log,
 }
 
@@ -113,6 +133,7 @@ impl TelematicsBox {
             state: Mutex::default(),
             usb: Mutex::new(None),
             network: Mutex::new(None),
+            traffic: BoxTraffic::default(),
             log: Log(Mutex::new(log), Instant::now()),
         });
         let (commands, presses) = mpsc::channel();
@@ -191,12 +212,12 @@ impl Shared {
     /// network.
     fn dispatch(&self, link: &mut UsbLink, output: Output) -> io::Result<()> {
         for packet in &output.packets {
-            link.stream.write_all(&link.codec.encode(packet))?;
+            self.traffic.usb.sent.write_all(&mut link.stream, &link.codec.encode(packet))?;
         }
         let gate = Gate { data_channel: lock(&self.state).data_channel };
         if let Some(stream) = lock(&self.network).as_mut() {
             for frame in output.frames.iter().filter(|frame| gate.passes(frame)) {
-                stream.write_all(&stream_frame(frame))?;
+                self.traffic.network.received.write_all(stream, &stream_frame(frame))?;
             }
         }
         Ok(())
@@ -222,7 +243,8 @@ fn run_usb(shared: &Shared, stream: TcpStream, identity: Identity) -> io::Result
     let mut reader = stream.try_clone()?;
     reader.set_read_timeout(Some(POLL))?;
     let mut link = UsbLink { device: UsbDevice::new(identity), codec: Codec::default(), stream };
-    link.stream.write_all(&link.codec.encode(&HostPacket::Hello))?;
+    let hello = link.codec.encode(&HostPacket::Hello);
+    shared.traffic.usb.sent.write_all(&mut link.stream, &hello)?;
     *lock(&shared.usb) = Some(link);
 
     let mut buffer = Vec::new();
@@ -233,9 +255,11 @@ fn run_usb(shared: &Shared, stream: TcpStream, identity: Identity) -> io::Result
             return Ok(());
         }
         buffer.extend_from_slice(&chunk[..read]);
+        shared.traffic.usb.received.arrived(read, 0);
         let mut guard = lock(&shared.usb);
         let link = guard.as_mut().expect("the link was set up above");
         while let Some(packet) = link.codec.decode(&mut buffer).map_err(io::Error::other)? {
+            shared.traffic.usb.received.arrived(0, 1);
             let output = match packet {
                 GuestPacket::Hello { version, .. } => {
                     shared.log.line(&format!("USB: attached to {version}"));
@@ -276,6 +300,8 @@ fn run_network(shared: &Shared, stream: TcpStream) -> io::Result<()> {
         }
         frames.extend(&chunk[..read]);
         while let Some(frame) = frames.next_frame().map_err(io::Error::other)? {
+            // On its way to the head unit, through the USB device.
+            shared.traffic.network.sent.arrived(frame.len(), 1);
             let mut guard = lock(&shared.usb);
             if let Some(link) = guard.as_mut() {
                 let output = link.device.receive(frame);
@@ -337,22 +363,30 @@ fn handshake(shared: &Shared, addr: SocketAddr) -> io::Result<Option<Broker>> {
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(POLL))?;
-    stream.write_all(&mqtt::connect(CLIENT_ID, KEEP_ALIVE.as_secs() as u16))?;
+    let counted = &shared.traffic.mqtt;
+    counted.sent.write_all(&mut stream, &mqtt::connect(CLIENT_ID, KEEP_ALIVE.as_secs() as u16))?;
     let mut buffer = Vec::new();
     let mut chunk = [0; 512];
     let started = Instant::now();
     while !shared.stopped() {
         match read_some(&mut stream, &mut chunk)? {
             Some(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
-            Some(read) => buffer.extend_from_slice(&chunk[..read]),
+            Some(read) => {
+                buffer.extend_from_slice(&chunk[..read]);
+                counted.received.arrived(read, 0);
+            }
             None if started.elapsed() > CONNACK_TIMEOUT => {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "no CONNACK"));
             }
             None => {}
         }
-        match mqtt::decode(&mut buffer).map_err(io::Error::other)? {
+        let packet = mqtt::decode(&mut buffer).map_err(io::Error::other)?;
+        if packet.is_some() {
+            counted.received.arrived(0, 1);
+        }
+        match packet {
             Some(Incoming::ConnAck { code: 0 }) => {
-                stream.write_all(&mqtt::subscribe(1, SUBSCRIPTION))?;
+                counted.sent.write_all(&mut stream, &mqtt::subscribe(1, SUBSCRIPTION))?;
                 return Ok(Some(Broker { stream, received: buffer }));
             }
             Some(Incoming::ConnAck { code }) => {
@@ -380,8 +414,10 @@ impl Broker {
         let mut chunk = vec![0; 16 * 1024];
         let mut publications = telematics.connected();
         let mut last_ping = Instant::now();
+        let counted = &shared.traffic.mqtt;
         while !shared.stopped() {
             while let Some(packet) = mqtt::decode(&mut buffer).map_err(io::Error::other)? {
+                counted.received.arrived(0, 1);
                 if let Incoming::Publish { topic, payload } = packet {
                     let (answer, event) = telematics.message(&topic, &payload);
                     publications.extend(answer);
@@ -399,10 +435,10 @@ impl Broker {
                 record(shared, telematics, Some(event));
             }
             for Publication { topic, payload } in publications.drain(..) {
-                stream.write_all(&mqtt::publish(topic, &payload))?;
+                counted.sent.write_all(&mut stream, &mqtt::publish(topic, &payload))?;
             }
             if last_ping.elapsed() >= PING {
-                stream.write_all(&mqtt::ping())?;
+                counted.sent.write_all(&mut stream, &mqtt::ping())?;
                 last_ping = Instant::now();
             }
             match read_some(&mut stream, &mut chunk)? {
@@ -412,11 +448,14 @@ impl Broker {
                         "the broker closed it",
                     ));
                 }
-                Some(read) => buffer.extend_from_slice(&chunk[..read]),
+                Some(read) => {
+                    buffer.extend_from_slice(&chunk[..read]);
+                    counted.received.arrived(read, 0);
+                }
                 None => {}
             }
         }
-        let _ = stream.write_all(&mqtt::disconnect());
+        let _ = counted.sent.write_all(&mut stream, &mqtt::disconnect());
         Ok(())
     }
 }
@@ -525,6 +564,15 @@ mod tests {
         let _frames = accept(&network);
         let _mqtt = accept(&broker);
         assert!(atb.control().state().attached);
+        // Counted once written: the box's hello and announcement, and QEMU's hello.
+        let control = atb.control();
+        let usb = &control.traffic().usb;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while usb.sent.total().messages < 4 {
+            assert!(Instant::now() < deadline, "{:?}", usb.sent.total());
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(usb.received.total().messages, 1);
 
         let stopping = Instant::now();
         atb.stop();

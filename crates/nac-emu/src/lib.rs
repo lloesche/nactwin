@@ -27,7 +27,7 @@
 //! - [`nand`]: the emulated NAND's image (created when missing; [`nand::unusable`] tells why
 //!   an existing one can't be used);
 //! - [`QemuBackend`]: QEMU on this host or in WSL;
-//! - [`qmp::Qmp`]: QEMU's control protocol (screenshots, resuming, shutdown);
+//! - [`qmp::Qmp`]: QEMU's control protocol (screenshots, resuming, shutdown, block statistics);
 //! - [`initramfs`], [`cpio`]: the boot image, including the payload of guest files.
 
 mod atb;

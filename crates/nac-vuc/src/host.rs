@@ -1,11 +1,11 @@
 //! The vehicle's end of the VUC link: a TCP connection to the machine's VUC port.
 
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use nac_link::{Line, LineBuffer};
+use nac_link::{Line, LineBuffer, Traffic};
 
 use crate::protocol::{GuestMessage, HostMessage, VERSION};
 
@@ -16,6 +16,7 @@ pub struct VucLink {
     lines: LineBuffer,
     /// Messages received but not yet taken.
     received: std::collections::VecDeque<GuestMessage>,
+    traffic: Arc<Traffic>,
 }
 
 /// How a switch-off ended.
@@ -70,16 +71,16 @@ impl VucLink {
     /// answers in that time with this protocol version.
     pub fn connect(addr: SocketAddr, timeout: Duration) -> io::Result<Self> {
         let deadline = Instant::now() + timeout;
-        let mut link = Self::open(addr, timeout)?;
+        let mut link = Self::open(addr, timeout, Arc::default())?;
         link.greet(deadline)?;
         Ok(link)
     }
 
-    /// The TCP connection, not yet greeted.
-    fn open(addr: SocketAddr, timeout: Duration) -> io::Result<Self> {
+    /// The TCP connection, not yet greeted, counting into `traffic`.
+    fn open(addr: SocketAddr, timeout: Duration, traffic: Arc<Traffic>) -> io::Result<Self> {
         let stream = TcpStream::connect_timeout(&addr, timeout)?;
         stream.set_nodelay(true)?;
-        Ok(Self { stream, lines: LineBuffer::default(), received: Default::default() })
+        Ok(Self { stream, lines: LineBuffer::default(), received: Default::default(), traffic })
     }
 
     /// Says `hello` and waits until `deadline` for the VUC's.
@@ -102,7 +103,7 @@ impl VucLink {
     }
 
     pub fn send(&mut self, message: &HostMessage) -> io::Result<()> {
-        self.stream.write_all(message.line().as_bytes())
+        self.traffic.sent.write_all(&mut self.stream, message.line().as_bytes())
     }
 
     /// The next message, waiting until `deadline`; `None` once it has passed. A closed link is
@@ -131,7 +132,9 @@ impl VucLink {
                 }
                 Err(err) => return Err(err),
             };
-            for line in self.lines.push(&buffer[..read]) {
+            let lines = self.lines.push(&buffer[..read]);
+            self.traffic.received.arrived(read, lines.len());
+            for line in lines {
                 // Unknown and malformed lines are skipped: the VUC may be newer.
                 if let Line::Text(text) = line
                     && let Ok(Some(message)) = GuestMessage::parse(&text)
@@ -206,11 +209,18 @@ pub const GREETING_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Switches off the ignition of the machine whose VUC is at `addr`, as the driver does, and
 /// waits up to `timeout` in all for the head unit to shut down, unless `abort` cuts it short.
-/// Fails if the VUC doesn't answer within [`GREETING_TIMEOUT`].
-pub fn switch_off(addr: SocketAddr, timeout: Duration, abort: &Abort) -> io::Result<SwitchOff> {
+/// Fails if the VUC doesn't answer within [`GREETING_TIMEOUT`]. Counts into `traffic`.
+pub fn switch_off(
+    addr: SocketAddr,
+    timeout: Duration,
+    abort: &Abort,
+    traffic: Arc<Traffic>,
+) -> io::Result<SwitchOff> {
     let deadline = Instant::now() + timeout;
     let greeting = timeout.min(GREETING_TIMEOUT);
-    greeted(addr, greeting, abort, SwitchOff::Closed, |link| link.switch_off(deadline, abort))
+    greeted(addr, greeting, traffic, abort, SwitchOff::Closed, |link| {
+        link.switch_off(deadline, abort)
+    })
 }
 
 /// How long a VUC told of a failing supply has to answer the greeting. A machine whose VUC
@@ -222,24 +232,31 @@ pub const SUPPLY_GREETING_TIMEOUT: Duration = Duration::from_millis(500);
 /// battery is disconnected: tells the VUC that the supply is low, then holds the power up for
 /// `holdup`, the time the head unit has before it is gone, unless `abort` cuts it short or the
 /// link closes. Returns once the power may be cut. Fails, without sending anything, if the VUC
-/// doesn't answer within [`SUPPLY_GREETING_TIMEOUT`].
-pub fn supply_fails(addr: SocketAddr, holdup: Duration, abort: &Abort) -> io::Result<()> {
-    greeted(addr, SUPPLY_GREETING_TIMEOUT, abort, (), |link| {
+/// doesn't answer within [`SUPPLY_GREETING_TIMEOUT`]. Counts into `traffic`.
+pub fn supply_fails(
+    addr: SocketAddr,
+    holdup: Duration,
+    abort: &Abort,
+    traffic: Arc<Traffic>,
+) -> io::Result<()> {
+    greeted(addr, SUPPLY_GREETING_TIMEOUT, traffic, abort, (), |link| {
         link.send(&HostMessage::Supply { low: true })?;
         link.wait(Instant::now() + holdup, abort, |_| false).map(drop)
     })
 }
 
-/// Connects to the VUC at `addr` on a link `abort` can close, greets it within `greeting` and
-/// runs `talk` on the link. A link closed by `abort`, before or during it, ends as `aborted`.
+/// Connects to the VUC at `addr` on a link `abort` can close, counting into `traffic`, greets it
+/// within `greeting` and runs `talk` on the link. A link closed by `abort`, before or during it,
+/// ends as `aborted`.
 fn greeted<T>(
     addr: SocketAddr,
     greeting: Duration,
+    traffic: Arc<Traffic>,
     abort: &Abort,
     aborted: T,
     talk: impl FnOnce(&mut VucLink) -> io::Result<T>,
 ) -> io::Result<T> {
-    let mut link = VucLink::open(addr, greeting)?;
+    let mut link = VucLink::open(addr, greeting, traffic)?;
     if !abort.watch(&link.stream)? {
         return Ok(aborted);
     }
@@ -252,6 +269,7 @@ fn greeted<T>(
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
     use std::net::TcpListener;
     use std::thread;
 
@@ -290,17 +308,23 @@ mod tests {
         let script =
             "mode visual-off\nreached visual-off\nsomething new\nmode shutdown\npower off\n";
         let (addr, guest) = vuc(VERSION, script);
+        let traffic = Arc::new(Traffic::default());
         assert_eq!(
-            switch_off(addr, Duration::from_secs(5), &Abort::default()).unwrap(),
+            switch_off(addr, Duration::from_secs(5), &Abort::default(), traffic.clone()).unwrap(),
             SwitchOff::PoweredOff
         );
         assert_eq!(guest.join().unwrap(), "hello 1\nignition off\n");
+        // Counted: both lines sent; the greeting, its mode and the script's five lines.
+        assert_eq!(traffic.sent.total().messages, 2);
+        assert_eq!(traffic.received.total().messages, 7);
     }
 
     #[test]
     fn a_vuc_that_never_cuts_the_power_times_out_or_closes() {
         let (addr, guest) = vuc(VERSION, "mode visual-off\n");
-        let outcome = switch_off(addr, Duration::from_millis(300), &Abort::default()).unwrap();
+        // The time limit covers the greeting too: long enough for it on a loaded machine.
+        let outcome =
+            switch_off(addr, Duration::from_secs(2), &Abort::default(), Arc::default()).unwrap();
         assert!(matches!(outcome, SwitchOff::TimedOut | SwitchOff::Closed), "{outcome:?}");
         guest.join().unwrap();
     }
@@ -319,7 +343,9 @@ mod tests {
         let abort = Abort::default();
         let aborter = abort.clone();
         let start = Instant::now();
-        let switching = thread::spawn(move || switch_off(addr, Duration::from_secs(30), &abort));
+        let switching = thread::spawn(move || {
+            switch_off(addr, Duration::from_secs(30), &abort, Arc::default())
+        });
         thread::sleep(Duration::from_millis(300));
         aborter.abort();
         assert_eq!(switching.join().unwrap().unwrap(), SwitchOff::Closed);
@@ -328,7 +354,12 @@ mod tests {
 
         // Aborted before it began: nothing waits.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let outcome = switch_off(listener.local_addr().unwrap(), Duration::from_secs(30), &aborter);
+        let outcome = switch_off(
+            listener.local_addr().unwrap(),
+            Duration::from_secs(30),
+            &aborter,
+            Arc::default(),
+        );
         assert_eq!(outcome.unwrap(), SwitchOff::Closed);
     }
 
@@ -352,7 +383,7 @@ mod tests {
     fn a_failing_supply_is_announced_and_held_up() {
         let (addr, guest) = listening_vuc();
         let start = Instant::now();
-        supply_fails(addr, Duration::from_millis(300), &Abort::default()).unwrap();
+        supply_fails(addr, Duration::from_millis(300), &Abort::default(), Arc::default()).unwrap();
         assert!(start.elapsed() >= Duration::from_millis(300));
         assert_eq!(guest.join().unwrap(), "supply low\n");
     }
@@ -363,7 +394,9 @@ mod tests {
         let abort = Abort::default();
         let aborter = abort.clone();
         let start = Instant::now();
-        let failing = thread::spawn(move || supply_fails(addr, Duration::from_secs(30), &abort));
+        let failing = thread::spawn(move || {
+            supply_fails(addr, Duration::from_secs(30), &abort, Arc::default())
+        });
         thread::sleep(Duration::from_millis(300));
         aborter.abort();
         failing.join().unwrap().unwrap();
@@ -372,7 +405,13 @@ mod tests {
 
         // Aborted before it began: nothing is sent, nothing waits.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        supply_fails(listener.local_addr().unwrap(), Duration::from_secs(30), &aborter).unwrap();
+        supply_fails(
+            listener.local_addr().unwrap(),
+            Duration::from_secs(30),
+            &aborter,
+            Arc::default(),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -383,6 +422,7 @@ mod tests {
             listener.local_addr().unwrap(),
             Duration::from_secs(30),
             &Abort::default(),
+            Arc::default(),
         );
         assert_eq!(err.unwrap_err().kind(), io::ErrorKind::TimedOut);
         assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());

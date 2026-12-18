@@ -387,7 +387,7 @@ details panel:
 | `emu/nacsh.py --port <shell port> -- <command>` | run a command in the guest (root shell on a dedicated virtio console), with clean output and exit status |
 | `emu/screenshot.py --port <QMP port> <file.png>` | save the display (the path is resolved by QEMU) |
 | VNC | watch the display |
-| VUC link | the vehicle's side of the emulated vehicle controller, a line protocol (`ignition off`, …; see [vuc.md](vuc.md)); one client at a time, the `nactwin` app while it switches the unit off |
+| VUC link | the vehicle's side of the emulated vehicle controller, a line protocol (`ignition off`, …; see [vuc.md](vuc.md)); one client at a time: the `nactwin` app's controls while the ignition is on, then its switch-off |
 | touch link | the fingers on the touchscreen, a line protocol (`touch 0:400,240`, …; see [lvds.md](lvds.md)); one client at a time, the `nactwin` app while the machine runs |
 | `/mnt/host` in the guest | the repository, shared live where QEMU has 9p: guest builds are usable without restarting (e.g. bind-mount a fresh plugin build over `/usr/lib/libwlxs-sw-output.so`, then `systemctl restart wayland`) |
 | `serial.log`, `qemu.log` (run folder) | everything the serial console printed since the start (kernel, nac-init, systemd, crash reports), whether a client was attached or not; QEMU's own messages |

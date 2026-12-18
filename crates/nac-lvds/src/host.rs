@@ -1,8 +1,9 @@
 //! The host's end of the touch link: a TCP connection to the machine's touch port.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 
-use nac_link::LinkClient;
+use nac_link::{LinkClient, Traffic};
 
 use crate::panel::Finger;
 use crate::protocol::{GuestMessage, HostMessage, VERSION};
@@ -14,13 +15,19 @@ pub struct TouchLink(LinkClient);
 impl TouchLink {
     pub fn spawn(addr: SocketAddr) -> Self {
         let hello = HostMessage::Hello { version: VERSION }.line();
-        Self(LinkClient::spawn(addr, hello, |line| {
+        let greeted = |line: &str| {
             matches!(GuestMessage::parse(line), Ok(Some(GuestMessage::Hello { version: VERSION })))
-        }))
+        };
+        Self(LinkClient::spawn(addr, hello, greeted, Arc::default()))
     }
 
     pub fn addr(&self) -> SocketAddr {
         self.0.addr()
+    }
+
+    /// What the link has carried each way.
+    pub fn traffic(&self) -> &Arc<Traffic> {
+        self.0.traffic()
     }
 
     /// The fingers touching the screen now.

@@ -9,6 +9,8 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use nac_link::Traffic;
+
 use crate::error_chain;
 use crate::firmware::{
     BootImage, FileKind, Firmware, FirmwareError, MediaFile, MediaSet, Progress,
@@ -89,6 +91,7 @@ enum RunEvent {
 /// A started machine, with what it boots.
 struct Launch {
     machine: Box<dyn Machine>,
+    vuc_traffic: Arc<Traffic>,
     version: Option<String>,
     media: MediaSet,
 }
@@ -96,6 +99,8 @@ struct Launch {
 /// The running machine, and what it installs until it has (see [`Machine::install_complete`]).
 struct Unit {
     machine: Box<dyn Machine>,
+    /// What every host connection to its VUC link carries (see [`Launcher::launch`]).
+    vuc_traffic: Arc<Traffic>,
     installing: Option<MediaSet>,
 }
 
@@ -310,9 +315,10 @@ impl Session {
             };
             report(RunEvent::Prepared(Ok(image.clone())));
             if !cancel.load(Ordering::SeqCst) {
-                let launched = launcher
-                    .launch(&image)
-                    .map(|machine| Box::new(Launch { machine, version: image.version, media }));
+                let vuc_traffic = Arc::new(Traffic::default());
+                let launched = launcher.launch(&image, Arc::clone(&vuc_traffic)).map(|machine| {
+                    Box::new(Launch { machine, vuc_traffic, version: image.version, media })
+                });
                 report(RunEvent::Launched(launched));
             }
         });
@@ -321,6 +327,12 @@ impl Session {
     /// The running machine's telematics box, where the car has one.
     pub fn telematics_box(&self) -> Option<nac_atb::Control> {
         self.unit.as_ref()?.machine.telematics_box()
+    }
+
+    /// What the running machine's VUC link carries: the app's controls count into it, and the
+    /// machine its switch-off.
+    pub fn vuc_traffic(&self) -> Option<&Arc<Traffic>> {
+        self.unit.as_ref().map(|unit| &unit.vuc_traffic)
     }
 
     /// The running machine's console connection made before its guest started (see
@@ -457,12 +469,12 @@ impl Session {
             RunEvent::Progress(progress) => Phase::Preparing(progress),
             RunEvent::Prepared(Ok(_)) => Phase::Launching,
             RunEvent::Launched(Ok(launch)) => {
-                let Launch { mut machine, version, media } = *launch;
+                let Launch { mut machine, vuc_traffic, version, media } = *launch;
                 for text in machine.take_notices() {
                     self.notice(text, false);
                 }
                 let endpoints = machine.endpoints().clone();
-                self.unit = Some(Unit { machine, installing: Some(media) });
+                self.unit = Some(Unit { machine, vuc_traffic, installing: Some(media) });
                 Phase::Running { endpoints, version }
             }
             RunEvent::Prepared(Err(error)) => Phase::Failed { error: error_chain(&error) },
@@ -623,7 +635,11 @@ mod tests {
     struct FakeLauncher;
 
     impl Launcher for FakeLauncher {
-        fn launch(&self, _image: &BootImage) -> Result<Box<dyn Machine>, MachineError> {
+        fn launch(
+            &self,
+            _image: &BootImage,
+            _vuc_traffic: Arc<Traffic>,
+        ) -> Result<Box<dyn Machine>, MachineError> {
             Ok(Box::new(FakeMachine::new(Arc::default())))
         }
     }
@@ -632,7 +648,11 @@ mod tests {
     struct NoticingLauncher;
 
     impl Launcher for NoticingLauncher {
-        fn launch(&self, _image: &BootImage) -> Result<Box<dyn Machine>, MachineError> {
+        fn launch(
+            &self,
+            _image: &BootImage,
+            _vuc_traffic: Arc<Traffic>,
+        ) -> Result<Box<dyn Machine>, MachineError> {
             let mut machine = FakeMachine::new(Arc::default());
             machine.notices.push("The unit's eMMC was reset".into());
             Ok(Box::new(machine))
@@ -646,7 +666,11 @@ mod tests {
     }
 
     impl Launcher for GatedLauncher {
-        fn launch(&self, _image: &BootImage) -> Result<Box<dyn Machine>, MachineError> {
+        fn launch(
+            &self,
+            _image: &BootImage,
+            _vuc_traffic: Arc<Traffic>,
+        ) -> Result<Box<dyn Machine>, MachineError> {
             self.gate.lock().unwrap().recv().unwrap();
             Ok(Box::new(FakeMachine::new(Arc::clone(&self.stopped))))
         }

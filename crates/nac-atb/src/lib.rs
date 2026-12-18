@@ -26,5 +26,5 @@ pub mod telematics;
 pub mod usbredir;
 
 pub use device::Identity;
-pub use runner::{Control, Links, State, TelematicsBox};
+pub use runner::{BoxTraffic, Control, Links, State, TelematicsBox};
 pub use telematics::Button;

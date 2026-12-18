@@ -3,11 +3,13 @@
 //!
 //! The VUC link takes one host at a time, and the switch-off ([`crate::host::switch_off`]) needs
 //! it too: the host drops its [`ControlLink`], which closes the connection, before it switches
-//! the ignition off; the controls are dead without the ignition anyway.
+//! the ignition off; the controls are dead without the ignition anyway. Both can count into one
+//! [`Traffic`], the machine's VUC link's.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 
-use nac_link::LinkClient;
+use nac_link::{LinkClient, Traffic};
 
 use crate::keys::{Key, Rotary};
 use crate::protocol::{GuestMessage, HostMessage, VERSION};
@@ -18,11 +20,13 @@ use crate::protocol::{GuestMessage, HostMessage, VERSION};
 pub struct ControlLink(LinkClient);
 
 impl ControlLink {
-    pub fn spawn(addr: SocketAddr) -> Self {
+    /// Connects to the VUC at `addr`, counting into `traffic`.
+    pub fn spawn(addr: SocketAddr, traffic: Arc<Traffic>) -> Self {
         let hello = HostMessage::Hello { version: VERSION }.line();
-        Self(LinkClient::spawn(addr, hello, |line| {
+        let greeted = |line: &str| {
             matches!(GuestMessage::parse(line), Ok(Some(GuestMessage::Hello { version: VERSION })))
-        }))
+        };
+        Self(LinkClient::spawn(addr, hello, greeted, traffic))
     }
 
     pub fn addr(&self) -> SocketAddr {
@@ -51,7 +55,7 @@ mod tests {
     #[test]
     fn controls_pass_once_the_vuc_has_greeted_and_the_link_is_freed_when_dropped() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let link = ControlLink::spawn(listener.local_addr().unwrap());
+        let link = ControlLink::spawn(listener.local_addr().unwrap(), Arc::default());
         let (mut vuc, _) = listener.accept().unwrap();
         let mut lines = BufReader::new(vuc.try_clone().unwrap()).lines();
         assert_eq!(lines.next().unwrap().unwrap(), "hello 1");

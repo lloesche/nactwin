@@ -10,6 +10,8 @@ use std::io::{self, Read};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use nac_link::Traffic;
+
 use super::terminal::Terminal;
 use crate::net::{self, Context, Line, Status};
 
@@ -17,6 +19,8 @@ use crate::net::{self, Context, Line, Status};
 pub struct SerialLink {
     line: Line,
     terminal: Arc<Mutex<Terminal>>,
+    /// Bytes each way (a byte stream: no messages).
+    traffic: Arc<Traffic>,
 }
 
 impl SerialLink {
@@ -29,11 +33,12 @@ impl SerialLink {
         notify: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let terminal = Arc::new(Mutex::new(Terminal::default()));
+        let traffic = Arc::new(Traffic::default());
         let line = Line::spawn("console", addr, connected, notify, {
-            let terminal = Arc::clone(&terminal);
-            move |context: &Context<'_>, stream| receive(context, stream, &terminal)
+            let (terminal, traffic) = (Arc::clone(&terminal), Arc::clone(&traffic));
+            move |context: &Context<'_>, stream| receive(context, stream, &terminal, &traffic)
         });
-        Self { line, terminal }
+        Self { line, terminal, traffic }
     }
 
     pub fn addr(&self) -> SocketAddr {
@@ -49,9 +54,14 @@ impl SerialLink {
         net::lock(&self.terminal)
     }
 
+    /// The bytes the line has carried each way, over all its connections.
+    pub fn traffic(&self) -> &Arc<Traffic> {
+        &self.traffic
+    }
+
     /// Sends bytes to the guest, as typed. Dropped while disconnected, as on a serial line.
     pub fn send(&self, bytes: &[u8]) {
-        self.line.send(bytes);
+        self.line.send(bytes, &self.traffic.sent);
     }
 
     /// Disconnects for good; the terminal stays readable.
@@ -61,7 +71,12 @@ impl SerialLink {
 }
 
 /// Feeds the terminal until the connection ends or the link is closed.
-fn receive(context: &Context<'_>, stream: TcpStream, terminal: &Mutex<Terminal>) -> io::Result<()> {
+fn receive(
+    context: &Context<'_>,
+    stream: TcpStream,
+    terminal: &Mutex<Terminal>,
+    traffic: &Traffic,
+) -> io::Result<()> {
     context.connected(&stream)?;
     let mut reader = context.reader(stream)?;
     let mut buffer = vec![0; 1 << 16];
@@ -69,6 +84,7 @@ fn receive(context: &Context<'_>, stream: TcpStream, terminal: &Mutex<Terminal>)
         match reader.read(&mut buffer)? {
             0 => return Ok(()),
             read => {
+                traffic.received.arrived(read, 0);
                 net::lock(terminal).feed(&buffer[..read]);
                 context.notify();
             }
@@ -117,6 +133,8 @@ mod tests {
         let mut typed = [0; 6];
         guest.read_exact(&mut typed).unwrap();
         assert_eq!(&typed, b"uname\r");
+        assert_eq!(link.traffic().sent.total().bytes, 6);
+        assert_eq!(link.traffic().received.total().bytes, 15);
 
         // The emulator drops the connection: the link comes back, keeping what it had.
         drop(guest);

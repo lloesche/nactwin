@@ -13,7 +13,9 @@ mod qemu;
 
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use nac_link::Traffic;
 use thiserror::Error;
 
 use crate::firmware::BootImage;
@@ -60,8 +62,14 @@ pub enum MachineError {
 
 /// Starts machines.
 pub trait Launcher: Send + Sync {
-    /// Starts the emulator for `image`. Returns once the process runs; the guest boots on.
-    fn launch(&self, image: &BootImage) -> Result<Box<dyn Machine>, MachineError>;
+    /// Starts the emulator for `image`. Returns once the process runs; the guest boots on. The
+    /// machine counts its own connections to the VUC link (to switch the unit off) into
+    /// `vuc_traffic`, which the app's controls on the link count into too.
+    fn launch(
+        &self,
+        image: &BootImage,
+        vuc_traffic: Arc<Traffic>,
+    ) -> Result<Box<dyn Machine>, MachineError>;
 }
 
 /// Stands in when there is no emulator to start: every launch fails with the reason.
@@ -77,7 +85,11 @@ impl UnavailableLauncher {
 }
 
 impl Launcher for UnavailableLauncher {
-    fn launch(&self, _image: &BootImage) -> Result<Box<dyn Machine>, MachineError> {
+    fn launch(
+        &self,
+        _image: &BootImage,
+        _vuc_traffic: Arc<Traffic>,
+    ) -> Result<Box<dyn Machine>, MachineError> {
         Err(MachineError::Launch(self.reason.clone()))
     }
 }

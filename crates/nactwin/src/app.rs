@@ -6,6 +6,8 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
 
 use nac_lvds::host::TouchLink;
 use nac_lvds::panel::Finger;
@@ -16,6 +18,7 @@ use eframe::egui::{
     Stroke, TextureHandle, TextureOptions, Ui, vec2,
 };
 
+use crate::activity::{self, Board, Monitor, Sources};
 use crate::console::SerialLink;
 use crate::dashboard::{Dashboard, Displays, Video};
 use crate::events::{
@@ -66,6 +69,9 @@ pub struct NactwinApp {
     /// The link of the cockpit's keys to the machine's vehicle controller, while the ignition
     /// is on: the switch-off needs the VUC link to itself.
     controls: Option<ControlLink>,
+    /// The devices' activity: what reads it, and the lights it makes.
+    activity: Monitor,
+    lights: Board,
     show_sidebar: bool,
     screenshot: Option<Screenshot>,
 }
@@ -104,6 +110,11 @@ impl NactwinApp {
             log: EventLog::new(200),
             touchscreen: None,
             controls: None,
+            activity: {
+                let ctx = ctx.clone();
+                Monitor::spawn(move || ctx.request_repaint())
+            },
+            lights: Board::default(),
             show_sidebar: true,
             screenshot: config.screenshot.map(|s| Screenshot::new(s.path, s.after_secs)),
         }
@@ -181,7 +192,10 @@ impl NactwinApp {
             _ => None,
         };
         if self.controls.as_ref().map(ControlLink::addr) != target {
-            self.controls = target.map(ControlLink::spawn);
+            // Counting into the unit's VUC traffic, which its switch-off adds to.
+            self.controls = target
+                .zip(self.session.vuc_traffic())
+                .map(|(addr, traffic)| ControlLink::spawn(addr, Arc::clone(traffic)));
         }
     }
 
@@ -242,6 +256,28 @@ impl NactwinApp {
     fn update_telematics_box(&mut self) {
         let call = self.session.telematics_box().and_then(|control| control.state().call);
         self.dashboard.roof_call = call;
+    }
+
+    /// Keeps the activity monitor on what the machine and the app's links have, and brings
+    /// the lights up to date; frames keep coming while they change without new readings (a dot
+    /// fading, a rate falling).
+    fn update_activity(&mut self, ctx: &Context) {
+        let sources = Sources {
+            drives: self.session.phase().endpoints().and_then(|endpoints| endpoints.qmp),
+            vuc: self.session.vuc_traffic().cloned(),
+            telematics_box: self.session.telematics_box(),
+            touch: self.touchscreen.as_ref().map(|link| Arc::clone(link.traffic())),
+            // A closed console stays readable, but is no longer the machine's.
+            console: (self.console.as_ref())
+                .filter(|link| link.status() != Status::Closed)
+                .map(|link| Arc::clone(link.traffic())),
+        };
+        self.activity.set_sources(sources);
+        let now = Instant::now();
+        self.activity.with_readings(|readings| self.lights.update(readings, now));
+        if let Some(change) = self.lights.next_change(now) {
+            ctx.request_repaint_after(change);
+        }
     }
 
     fn displays(&self) -> Displays {
@@ -412,6 +448,10 @@ impl NactwinApp {
                         .show_percentage(),
                 );
             }
+            if !self.lights.lights().is_empty() {
+                ui.separator();
+                activity::lights::show(ui, &self.lights, Instant::now());
+            }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.toggle_value(&mut self.show_sidebar, "Sidebar");
@@ -520,6 +560,7 @@ impl eframe::App for NactwinApp {
         self.update_touchscreen();
         self.update_telematics_box();
         self.update_controls();
+        self.update_activity(&ctx);
 
         let bar = egui::Frame::new()
             .fill(Color32::from_rgb(16, 17, 20))
@@ -587,7 +628,7 @@ fn upload(ctx: &Context, slot: &mut Option<TextureHandle>, name: &str, area: Are
 }
 
 /// Colours of the app's own text (the cockpit's come from its artwork).
-const GOOD: Color32 = Color32::from_rgb(70, 200, 90);
+pub(crate) const GOOD: Color32 = Color32::from_rgb(70, 200, 90);
 const ERROR_TEXT: Color32 = Color32::from_rgb(240, 120, 100);
 const MUTED: Color32 = Color32::from_gray(120);
 

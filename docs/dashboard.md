@@ -143,6 +143,28 @@ used of those becomes it, so the unit keeps its state; dropping its firmware upd
 what is installed. The sidebar names the other old folders with their size: they are no longer
 used, and deleting them frees the space (the app doesn't delete them itself).
 
+## Activity lights
+
+The status bar has a light for each emulated device the running machine has, like a disk's LEDs:
+two dots and a label. The green dot glows when data comes from the unit (read from storage, or
+sent by the unit over a link), the amber one when data goes to it (written, or sent to the unit),
+and both fade within 0.4 s. A tooltip shows each way's rate and total.
+
+| Light | Device | Counted by |
+|---|---|---|
+| NAND | the NAND drive (UBI: the root filesystem and the unit's state) | QEMU's block statistics (`query-blockstats` over QMP, every 250 ms): requests and bytes |
+| eMMC | the eMMC drive, where the machine has one | the same |
+| VUC | the VUC link ([vuc.md](vuc.md)) | the app's connections to it, counted together: the controls' while the ignition is on, then the switch-off's: messages and bytes |
+| Touch | the touch link ([lvds.md](lvds.md)) | the app's touch link (the same link client as the controls'): messages and bytes |
+| ATB | the telematics box ([atb.md](atb.md)): USB, its network, MQTT | the box's links: packets, frames and bytes each |
+| UART | the serial console | the app's console link: bytes |
+
+The links count as they go (an atomic add, nothing else); a monitor thread reads the counts every
+100 ms and wakes the window only when one changed, so an idle machine costs no frames. Another
+thread asks QEMU for the drives' statistics, so a slow answer doesn't hold up the links. Frames
+come quickly only while a light fades; once the counts stand still, one more frame at the end
+of the rate window shows the rates falling to nothing.
+
 ## Vehicle state the dashboard simulates
 
 Ignition/wake, speed, gear, reverse (rear camera and park assist), outside temperature,

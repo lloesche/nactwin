@@ -1579,6 +1579,7 @@ dependencies = [
 name = "nac-atb"
 version = "0.1.0"
 dependencies = [
+ "nac-link",
  "thiserror 2.0.21",
 ]
 
@@ -1666,6 +1667,7 @@ dependencies = [
  "nac-emu",
  "nac-firmware",
  "nac-image",
+ "nac-link",
  "nac-lvds",
  "nac-vuc",
  "png",

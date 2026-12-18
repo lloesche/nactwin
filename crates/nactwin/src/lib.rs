@@ -10,8 +10,10 @@
 //! - [`dashboard`]: the cockpit, drawn from its artwork: cluster, console with touchscreen,
 //!   steering wheel, and a laptop on the serial console.
 //! - [`events`]: typed input from every control.
+//! - [`activity`]: the emulated devices' activity, as lights in the status bar.
 //! - [`app`]: the window that ties them together.
 
+pub mod activity;
 pub mod app;
 pub mod cli;
 pub mod console;

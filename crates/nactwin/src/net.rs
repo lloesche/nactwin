@@ -16,6 +16,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use nac_link::traffic::Counter;
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// How often a waiting reader checks whether its line was closed. (Shutting a socket down
 /// doesn't end a pending read on every platform, so readers don't wait for that.)
@@ -75,10 +77,11 @@ impl Line {
         lock(&self.shared.status).clone()
     }
 
-    /// Sends bytes to the other end. Dropped while disconnected, as on a serial line.
-    pub fn send(&self, bytes: &[u8]) {
+    /// Sends bytes to the other end, counting them into `counter` once written. Dropped while
+    /// disconnected, as on a serial line.
+    pub fn send(&self, bytes: &[u8], counter: &Counter) {
         // A failed write also fails the session's reads, and the line reconnects.
-        let _ = self.shared.send(bytes);
+        let _ = self.shared.send(bytes, Some(counter));
     }
 
     /// Closes the line for good, right away.
@@ -126,7 +129,7 @@ impl Context<'_> {
 
     /// Sends bytes through the line's writer, in turn with [`Line::send`].
     pub fn send(&self, bytes: &[u8]) -> io::Result<()> {
-        self.shared.send(bytes)
+        self.shared.send(bytes, None)
     }
 
     /// Passes news on to whoever started the line.
@@ -180,10 +183,12 @@ impl Shared {
         }
     }
 
-    fn send(&self, bytes: &[u8]) -> io::Result<()> {
-        match lock(&self.writer).as_mut() {
-            Some(stream) => stream.write_all(bytes),
-            None => Err(ErrorKind::NotConnected.into()),
+    /// Writes through the writer, counting into `counter` if given.
+    fn send(&self, bytes: &[u8], counter: Option<&Counter>) -> io::Result<()> {
+        match (lock(&self.writer).as_mut(), counter) {
+            (Some(stream), Some(counter)) => counter.write_all(stream, bytes),
+            (Some(stream), None) => stream.write_all(bytes),
+            (None, _) => Err(ErrorKind::NotConnected.into()),
         }
     }
 }
@@ -336,9 +341,11 @@ mod tests {
         drop(peer);
         let (mut peer, _) = listener.accept().unwrap();
         wait_for(&line, &rx, &Status::Connected);
-        line.send(b"typed");
+        let sent = Counter::default();
+        line.send(b"typed", &sent);
         peer.read_exact(&mut echo).unwrap();
         assert_eq!(&echo, b"typed");
+        assert_eq!(sent.total().bytes, 5);
     }
 
     #[test]
