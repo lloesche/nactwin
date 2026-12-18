@@ -20,7 +20,9 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   cluster: pure CAN decoders for audio, media, phone, navigation guidance, speed limit and clock),
   `nac-atb` (the emulated telematics box: USB redirection, CDC Ethernet device, MQTT behaviour),
   `nac-gnss` (the emulated positioning: the SiRF receiver's behaviour and protocol, the inertial
-  sensors' motion, the position link) and `nactwin` (the dashboard app).
+  sensors' motion, the position link), `nac-usb` (physical host USB device passthrough behind a
+  cross-platform backend interface, with Windows `usbipd-win` + `usb-redir`) and `nactwin` (the
+  dashboard app).
 - `guest/` — Rust that runs inside the head unit: `no_std` shared libraries for ARMv7 soft-float
   EABI, linked with rust-lld against the firmware's own EGLIBC 2.11 (`guest/.cargo/config.toml`,
   `guest/link/eglibc-2.11.ld` explains a loader quirk). Firmware libraries to link against are

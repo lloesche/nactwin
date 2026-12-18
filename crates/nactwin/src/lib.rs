@@ -16,6 +16,7 @@
 //! - [`settings`]: the user's settings file (`settings.json`), edited by the sidebar and saved
 //!   atomically.
 //! - [`activity`]: the emulated devices' activity, as lights in the status bar.
+//! - [`usb`]: passing physical host USB devices through to the running machine.
 //! - [`app`]: the window that ties them together.
 
 pub mod activity;
@@ -36,6 +37,7 @@ pub mod session;
 pub mod settings;
 pub(crate) mod sidebar;
 pub(crate) mod ui;
+pub mod usb;
 pub mod vnc;
 pub mod vuc;
 

@@ -7,7 +7,7 @@
 //! hardware, where every emulated or passed-through USB device is plugged in, on [`BUS`].
 
 /// The controller's bus, for a device's `bus=` property.
-pub(crate) const BUS: &str = "usb.0";
+pub const BUS: &str = "usb.0";
 
 /// The QEMU arguments adding the controller.
 pub(crate) fn qemu_args() -> [String; 2] {

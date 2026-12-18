@@ -1,7 +1,7 @@
 //! Shared UI palette and small status widgets used by both the window status bar (`app`) and
 //! the `sidebar`.
 
-use eframe::egui::{self, Color32, Ui};
+use eframe::egui::{self, Color32, Shape, Stroke, Ui, vec2};
 
 use crate::firmware::{FileKind, MediaFile, MediaSet};
 use crate::installed;
@@ -10,6 +10,31 @@ use crate::installed;
 pub(crate) const GOOD: Color32 = Color32::from_rgb(70, 200, 90);
 pub(crate) const ERROR_TEXT: Color32 = Color32::from_rgb(240, 120, 100);
 pub(crate) const MUTED: Color32 = Color32::from_gray(120);
+
+/// Small status disc used in sidebar status lines and attached USB entries.
+#[derive(Clone, Copy)]
+pub(crate) enum Mark {
+    Done,
+    Missing,
+    Info,
+    Error,
+}
+
+impl Mark {
+    /// A small disc: filled for done and errors, a ring for what is missing, a dot for notes.
+    pub(crate) fn show(self, ui: &mut Ui) {
+        let size = ui.text_style_height(&egui::TextStyle::Body);
+        let (rect, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
+        let (center, radius) = (rect.center(), size * 0.3);
+        let shape = match self {
+            Mark::Done => Shape::circle_filled(center, radius, GOOD),
+            Mark::Error => Shape::circle_filled(center, radius, ERROR_TEXT),
+            Mark::Missing => Shape::circle_stroke(center, radius, Stroke::new(1.5, MUTED)),
+            Mark::Info => Shape::circle_filled(center, radius * 0.45, Color32::from_gray(170)),
+        };
+        ui.painter().add(shape);
+    }
+}
 
 /// Where a file of one kind stands on the head unit.
 pub(crate) enum ChipState<'a> {

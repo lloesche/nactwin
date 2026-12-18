@@ -36,7 +36,7 @@ disks. The goal is the full system with both screens and its inputs; the
 | Positioning | a SiRF GNSS receiver on UART3 (`/dev/ttymxc2`) with its time pulse (`pps_gpio_irq.ko`: `/dev/pps_timestamp`) and power lines on GPIOs; a gyroscope (`positioning.ko`: `/dev/gyro`) and an accelerometer on I2C1 | the guest kernel's `nac-positioning` drivers (the unit's devices, the UART) on the emulated GPIO controller and I2C buses, and `nac-gnssd`, the receiver at the wires' far end and the sensors on the bus; the host says where the car is over a virtio serial port ([positioning.md](positioning.md)) |
 | Keys | VUC | the VUC's key channel, from the host's `key` and `turn` messages ([vuc.md](vuc.md)) |
 | Ethernet | the SoC's, unconnected in the car | none: a QEMU user-mode network would let the guest reach the host's loopback services |
-| USB host | the i.MX6's USB host ports behind Continental's hub driver | an xHCI controller (`qemu-xhci`) where emulated and passed-through USB devices attach, see [USB](#usb) |
+| USB host | the i.MX6's USB host ports behind Continental's hub driver | an xHCI controller (`qemu-xhci`) where emulated and passed-through USB devices attach, see [USB](#usb) and [usb.md](usb.md) |
 | Telematics box | a separate unit with its own SIM on USB (a network device), talking MQTT to the head unit | `nac-atb`, a host-side program that QEMU puts on the USB bus with `usb-redir`, its network side QEMU's user-mode network; present by default, see [atb.md](atb.md) |
 | SoC temperature | the i.MX6's sensor, thermal zone 0 (`imx_thermal_zone`), read by the lifecycle manager and passed on to the VUC | a thermal zone of that type from a small kernel driver, reporting a steady 45 °C ([thermal.md](thermal.md)) |
 | Bluetooth and Wi-Fi | a CSR9300 (Hydra) on SDIO and UART2, Qualcomm's Hydra driver modules, CSR's Synergy stacks in user space | the chip on the host (`nac-csr`, run by `nac-emu`) behind our modules under the Hydra driver's names (`emu/kernel/modules/csr`), which the firmware's scripts load: `hydra_core` gives `/dev/ptap` and relays it to the chip, carried over a virtio serial port by `nac-csrd`, and `unifi_sdio` gives `/dev/unifi0`, the Wi-Fi interfaces and `/proc/driver/unifi0` and relays them the same way; an idle chip: nobody in range, a hotspot nobody joins ([bluetooth-wifi-chip.md](bluetooth-wifi-chip.md)) |
@@ -110,6 +110,10 @@ Continental's kernel also supervises the telematics box on USB and reports its f
 at full speed, a disabled link, the error rate) to the box manager through `/dev/conti_usbdiag`;
 the sensor framework's USB plug-in passes the vehicle's state the other way. The guest kernel's
 `conti_usbdiag` driver does the same, see [conti-devices.md](conti-devices.md#the-usb-supervision).
+
+Physical host USB devices on Windows are bridged onto `usb.0` through [`nac-usb`](../crates/nac-usb)
+using `usbipd-win` and QMP hot-plug (`usb-redir`), selectable from the `nactwin` sidebar without
+replacing Windows device drivers; see [usb.md](usb.md).
 
 ## Client graphics
 

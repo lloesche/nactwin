@@ -13,7 +13,7 @@
 
 use std::collections::VecDeque;
 
-use crate::usbredir::{
+use nac_link::usbredir::{
     DeviceConnect, Endpoint, EndpointInfo, EndpointType, GuestPacket, HostPacket, InterfaceInfo,
     Setup, Speed, Status,
 };
@@ -211,7 +211,14 @@ impl UsbDevice {
             }
             GuestPacket::Control { id, endpoint, setup, .. } => {
                 let (status, data) = self.control(&setup);
-                out.packets.push(HostPacket::Control { id, endpoint, setup, status, data });
+                let length = if status != Status::Success {
+                    0
+                } else if setup.is_in() {
+                    data.len() as u16
+                } else {
+                    setup.length
+                };
+                out.packets.push(HostPacket::Control { id, endpoint, setup, status, length, data });
             }
             GuestPacket::Bulk { id, endpoint: DATA_OUT_EP, data, .. } if self.data_alt == 1 => {
                 let length = data.len() as u32;
@@ -232,6 +239,23 @@ impl UsbDevice {
             }
             GuestPacket::Bulk { id, endpoint, .. } => {
                 out.packets.push(bulk_reply(id, endpoint, Status::Stall, Vec::new()));
+            }
+            GuestPacket::StartIsoStream { id, endpoint }
+            | GuestPacket::StopIsoStream { id, endpoint } => {
+                out.packets.push(HostPacket::IsoStreamStatus {
+                    id,
+                    status: Status::Invalid,
+                    endpoint,
+                });
+            }
+            GuestPacket::Interrupt { id, endpoint, .. } => {
+                out.packets.push(HostPacket::Interrupt {
+                    id,
+                    endpoint,
+                    status: Status::Stall,
+                    length: 0,
+                    data: Vec::new(),
+                });
             }
             GuestPacket::Other { .. } => {}
         }
@@ -336,7 +360,14 @@ impl UsbDevice {
             bytes.extend(u16::from(COMM_INTERFACE).to_le_bytes());
             bytes.extend((data.len() as u16).to_le_bytes());
             bytes.extend(data);
-            HostPacket::Interrupt { endpoint: NOTIFY_EP, status: Status::Success, data: bytes }
+            let length = bytes.len() as u16;
+            HostPacket::Interrupt {
+                id: 0,
+                endpoint: NOTIFY_EP,
+                status: Status::Success,
+                length,
+                data: bytes,
+            }
         };
         let bit_rate = 480_000_000u32.to_le_bytes();
         vec![notification(0x00, 1, &[]), notification(0x2a, 0, &[bit_rate, bit_rate].concat())]
@@ -617,5 +648,67 @@ mod tests {
             HostPacket::InterruptReceivingStatus { status: Status::Success, .. }
         ));
         assert_eq!(out.packets.len(), 3);
+    }
+
+    #[test]
+    fn control_out_reports_transferred_length_on_success_and_zero_on_stall() {
+        let mut device = device();
+        let ok_setup = Setup {
+            request_type: 0x21,
+            request: SET_ETHERNET_PACKET_FILTER,
+            value: 0x0e,
+            index: 0,
+            length: 4,
+        };
+        let out = device.handle(GuestPacket::Control {
+            id: 1,
+            endpoint: 0,
+            setup: ok_setup,
+            data: vec![0; 4],
+        });
+        assert!(matches!(
+            &out.packets[0],
+            HostPacket::Control { id: 1, status: Status::Success, length: 4, data, .. }
+            if data.is_empty()
+        ));
+
+        let bad_setup = Setup { request_type: 0x40, request: 0x99, value: 0, index: 0, length: 4 };
+        let out = device.handle(GuestPacket::Control {
+            id: 2,
+            endpoint: 0,
+            setup: bad_setup,
+            data: vec![0; 4],
+        });
+        assert!(matches!(
+            &out.packets[0],
+            HostPacket::Control { id: 2, status: Status::Stall, length: 0, data, .. }
+            if data.is_empty()
+        ));
+    }
+
+    #[test]
+    fn refuses_isochronous_streams_and_stalls_direct_interrupt_transfers() {
+        let mut device = device();
+        let iso = device.handle(GuestPacket::StartIsoStream { id: 10, endpoint: 0x83 });
+        assert_eq!(
+            iso.packets,
+            [HostPacket::IsoStreamStatus { id: 10, status: Status::Invalid, endpoint: 0x83 }]
+        );
+        let intr = device.handle(GuestPacket::Interrupt {
+            id: 11,
+            endpoint: NOTIFY_EP,
+            length: 16,
+            data: Vec::new(),
+        });
+        assert_eq!(
+            intr.packets,
+            [HostPacket::Interrupt {
+                id: 11,
+                endpoint: NOTIFY_EP,
+                status: Status::Stall,
+                length: 0,
+                data: Vec::new(),
+            }]
+        );
     }
 }

@@ -30,6 +30,7 @@ use crate::session::{Phase, Session};
 use crate::settings::UserSettings;
 use crate::sidebar::{DisplayInfo, Sidebar, SidebarView};
 use crate::ui::{ChipState, GOOD, MUTED, chip_state, console_toggle};
+use crate::usb::UsbPassthrough;
 use crate::vnc::{self, Area, OutputAreas, VncClient};
 use crate::vuc::VucSession;
 use nac_image::update::System;
@@ -89,6 +90,8 @@ pub struct NactwinApp {
     /// The devices' activity: what reads it, and the lights it makes.
     activity: Monitor,
     lights: Board,
+    /// Physical host USB devices bridged to the running machine.
+    usb: UsbPassthrough,
     show_sidebar: bool,
     screenshot: Option<Screenshot>,
 }
@@ -137,6 +140,10 @@ impl NactwinApp {
                 Monitor::spawn(move || ctx.request_repaint())
             },
             lights: Board::default(),
+            usb: {
+                let ctx = ctx.clone();
+                UsbPassthrough::spawn(move || ctx.request_repaint())
+            },
             show_sidebar: true,
             screenshot: config.screenshot.map(|s| Screenshot::new(s.path, s.after_secs)),
         }
@@ -331,6 +338,20 @@ impl NactwinApp {
         self.dashboard.roof_call = call;
     }
 
+    /// The running machine's QMP endpoint for physical USB passthrough; cleared as soon as the
+    /// unit switches off or stops so attached devices return to the host at once.
+    fn usb_target(&self) -> Option<SocketAddr> {
+        match self.session.phase() {
+            Phase::Running { endpoints, .. } => endpoints.qmp,
+            _ => None,
+        }
+    }
+
+    fn update_usb(&mut self) {
+        self.usb.set_sidebar_visible(self.show_sidebar);
+        self.usb.set_target(self.usb_target());
+    }
+
     /// Keeps the activity monitor on what the machine and the app's links have, and brings
     /// the lights up to date; frames keep coming while they change without new readings (a dot
     /// fading, a rate falling).
@@ -426,6 +447,7 @@ impl NactwinApp {
         self.update_touchscreen();
         self.update_telematics_box();
         self.update_controls(&ctx);
+        self.update_usb();
         self.update_activity(&ctx);
 
         let bar = egui::Frame::new()
@@ -438,6 +460,7 @@ impl NactwinApp {
             let display = self.display_info();
             let attached = self.attach.is_some();
             let console_available = self.console.is_some();
+            let machine_running = self.usb_target().is_some();
             Panel::right("sidebar").frame(side).resizable(true).default_size(300.0).show(
                 ui,
                 |ui| {
@@ -450,6 +473,8 @@ impl NactwinApp {
                             console_enlarged: &mut self.dashboard.console_enlarged,
                             console_available,
                             input_log: &self.log,
+                            usb: &self.usb,
+                            machine_running,
                         },
                     );
                 },

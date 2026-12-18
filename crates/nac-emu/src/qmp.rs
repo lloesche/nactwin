@@ -60,10 +60,19 @@ impl Qmp {
     pub fn connect(addr: SocketAddr, timeout: Duration) -> Result<Self, QmpError> {
         let stream = TcpStream::connect_timeout(&addr, timeout)?;
         stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
         let mut qmp = Self { reader: BufReader::new(stream.try_clone()?), writer: stream };
         qmp.receive()?; // greeting
         qmp.execute("qmp_capabilities", None)?;
         Ok(qmp)
+    }
+
+    /// Changes the read and write timeouts on an established QMP session (useful when callers
+    /// want a short connect timeout for shutdown responsiveness but a longer command timeout).
+    pub fn set_timeout(&self, timeout: Duration) -> Result<(), QmpError> {
+        self.reader.get_ref().set_read_timeout(Some(timeout))?;
+        self.writer.set_write_timeout(Some(timeout))?;
+        Ok(())
     }
 
     /// Runs `command` with optional arguments and returns its `return` value.
@@ -109,6 +118,61 @@ impl Qmp {
     /// Stops QEMU at once.
     pub fn quit(&mut self) -> Result<(), QmpError> {
         self.execute("quit", None)?;
+        Ok(())
+    }
+
+    /// Hot-plugs a `usb-redir` device named `id` onto the machine's USB controller
+    /// ([`crate::usb::BUS`]), backed by a TCP socket chardev connected to `addr`.
+    ///
+    /// If adding the USB device fails after creating the chardev, the chardev is removed before
+    /// returning the error so no orphaned backend remains in QEMU.
+    pub fn attach_usb_redir(&mut self, id: &str, addr: SocketAddr) -> Result<(), QmpError> {
+        self.execute(
+            "chardev-add",
+            Some(json!({
+                "id": id,
+                "backend": {
+                    "type": "socket",
+                    "data": {
+                        "addr": {
+                            "type": "inet",
+                            "data": {
+                                "host": addr.ip().to_string(),
+                                "port": addr.port().to_string(),
+                            }
+                        },
+                        "server": false
+                    }
+                }
+            })),
+        )?;
+        let added = self.execute(
+            "device_add",
+            Some(json!({
+                "driver": "usb-redir",
+                "id": id,
+                "bus": crate::usb::BUS,
+                "chardev": id,
+            })),
+        );
+        if let Err(err) = added {
+            // Only remove the chardev when QEMU returned a clean QMP command error; on transport
+            // or JSON errors the stream may already be desynced or closed.
+            if matches!(err, QmpError::Command { .. }) {
+                let _ = self.execute("chardev-remove", Some(json!({ "id": id })));
+            }
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    /// Hot-unplugs a `usb-redir` device previously added with
+    /// [`attach_usb_redir`](Self::attach_usb_redir).
+    ///
+    /// QEMU's `usb-redir` unrealize calls `qemu_chr_fe_deinit(&cs, true)`, which removes the
+    /// backing socket chardev automatically once `device_del` completes.
+    pub fn detach_usb_redir(&mut self, id: &str) -> Result<(), QmpError> {
+        self.execute("device_del", Some(json!({ "id": id })))?;
         Ok(())
     }
 
@@ -207,5 +271,54 @@ mod tests {
             ]
         );
         assert_eq!(server.join().unwrap()[1], r#"{"execute":"query-blockstats"}"#);
+    }
+
+    #[test]
+    fn attaches_and_detaches_usb_redir_devices() {
+        let (addr, server) = serve(&[
+            r#"{"return": {}}"#, // qmp_capabilities
+            r#"{"return": {}}"#, // chardev-add
+            r#"{"return": {}}"#, // device_add
+            r#"{"return": {}}"#, // device_del
+        ]);
+        let mut qmp = Qmp::connect(addr, Duration::from_secs(5)).unwrap();
+        let target: SocketAddr = "127.0.0.1:41234".parse().unwrap();
+        qmp.attach_usb_redir("nac-usb-1", target).unwrap();
+        qmp.detach_usb_redir("nac-usb-1").unwrap();
+
+        let requests = server.join().unwrap();
+        let chardev: Value = serde_json::from_str(&requests[1]).unwrap();
+        assert_eq!(chardev["execute"], "chardev-add");
+        assert_eq!(chardev["arguments"]["id"], "nac-usb-1");
+        assert_eq!(chardev["arguments"]["backend"]["data"]["addr"]["data"]["port"], "41234");
+        assert_eq!(chardev["arguments"]["backend"]["data"]["server"], false);
+
+        let device: Value = serde_json::from_str(&requests[2]).unwrap();
+        assert_eq!(device["execute"], "device_add");
+        assert_eq!(device["arguments"]["driver"], "usb-redir");
+        assert_eq!(device["arguments"]["bus"], crate::usb::BUS);
+        assert_eq!(device["arguments"]["chardev"], "nac-usb-1");
+
+        let del: Value = serde_json::from_str(&requests[3]).unwrap();
+        assert_eq!(del["execute"], "device_del");
+        assert_eq!(del["arguments"]["id"], "nac-usb-1");
+    }
+
+    #[test]
+    fn rolls_back_chardev_when_usb_device_add_fails() {
+        let (addr, server) = serve(&[
+            r#"{"return": {}}"#,
+            r#"{"return": {}}"#,
+            r#"{"error": {"class": "GenericError", "desc": "bus usb.0 full"}}"#,
+            r#"{"return": {}}"#,
+        ]);
+        let mut qmp = Qmp::connect(addr, Duration::from_secs(5)).unwrap();
+        let target: SocketAddr = "127.0.0.1:41235".parse().unwrap();
+        let err = qmp.attach_usb_redir("nac-usb-2", target).unwrap_err();
+        assert_eq!(err.to_string(), "device_add: bus usb.0 full");
+        let requests = server.join().unwrap();
+        let rm: Value = serde_json::from_str(&requests[3]).unwrap();
+        assert_eq!(rm["execute"], "chardev-remove");
+        assert_eq!(rm["arguments"]["id"], "nac-usb-2");
     }
 }

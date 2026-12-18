@@ -9,10 +9,14 @@
 //!
 //! An emulated network link (the telematics box's, the factory's) carries Ethernet frames
 //! instead, over a QEMU `stream` netdev: [`netdev`] frames them.
+//!
+//! Emulated or passed-through USB devices (`nac-atb`, `nac-usb`) attach to QEMU's `usb-redir`
+//! device over a loopback TCP stream: [`usbredir`] implements that wire protocol.
 
 mod client;
 pub mod netdev;
 pub mod traffic;
+pub mod usbredir;
 
 pub use client::LinkClient;
 pub use traffic::Traffic;

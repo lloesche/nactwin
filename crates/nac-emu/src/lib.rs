@@ -63,7 +63,7 @@ pub mod qmp;
 mod shell;
 pub mod sound;
 mod start;
-mod usb;
+pub mod usb;
 
 use std::fs::{self, File, TryLockError};
 use std::io;

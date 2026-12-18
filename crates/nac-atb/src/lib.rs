@@ -8,9 +8,8 @@
 //!
 //! Here the box is a host-side program the emulated machine reaches through QEMU:
 //!
-//! - [`usbredir`]: the USB redirection protocol, by which QEMU's `usb-redir` device puts the box
-//!   on the emulated unit's USB bus;
-//! - [`device`]: the box as a USB device, a CDC Ethernet function with its identity;
+//! - [`device`]: the box as a USB device, a CDC Ethernet function with its identity (speaking
+//!   `nac_link::usbredir` to QEMU's `usb-redir` device);
 //! - [`network`]: its IP side (QEMU's user-mode network) and what it lets through;
 //! - [`mqtt`]: the MQTT 3.1 client it needs;
 //! - [`telematics`]: its behaviour: state, mobile network, data channel, calls;
@@ -23,7 +22,6 @@ pub mod mqtt;
 pub mod network;
 pub mod runner;
 pub mod telematics;
-pub mod usbredir;
 
 pub use device::Identity;
 pub use runner::{BoxTraffic, Control, Links, State, TelematicsBox};

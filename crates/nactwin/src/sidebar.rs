@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use eframe::egui::{self, Color32, RichText, Shape, Stroke, Ui, vec2};
+use eframe::egui::{self, Color32, RichText, Ui};
 use nac_vuc::config::Watchdog;
 
 use crate::error_chain;
@@ -18,7 +18,8 @@ use crate::machine;
 use crate::net::Status;
 use crate::session::{Phase, Session};
 use crate::settings::{Place, RadioSound, SettingsError, UserSettings};
-use crate::ui::{ChipState, ERROR_TEXT, GOOD, MUTED, chip_state, console_toggle};
+use crate::ui::{ChipState, ERROR_TEXT, Mark, chip_state, console_toggle};
+use crate::usb::UsbPassthrough;
 
 /// Callback that opens a folder in the platform's file manager.
 pub type FolderOpener = Arc<dyn Fn(&Path) -> io::Result<()> + Send + Sync>;
@@ -38,6 +39,8 @@ pub(crate) struct SidebarView<'a> {
     pub console_enlarged: &'a mut bool,
     pub console_available: bool,
     pub input_log: &'a EventLog,
+    pub usb: &'a UsbPassthrough,
+    pub machine_running: bool,
 }
 
 /// Sidebar state: user settings editor, place input buffer, and log folder opener.
@@ -82,10 +85,15 @@ impl Sidebar {
             console_enlarged,
             console_available,
             input_log,
+            usb,
+            machine_running,
         } = view;
         ui.add_space(6.0);
         ui.heading("Head unit");
         unit_status(session, attached, display).show(ui);
+
+        ui.separator();
+        usb.show_sidebar(ui, machine_running);
 
         ui.separator();
         ui.heading("Settings");
@@ -509,14 +517,6 @@ struct StatusLine {
     mark: Mark,
 }
 
-#[derive(Clone, Copy)]
-enum Mark {
-    Done,
-    Missing,
-    Info,
-    Error,
-}
-
 impl UnitStatus {
     fn show(&self, ui: &mut Ui) {
         ui.horizontal(|ui| {
@@ -534,22 +534,6 @@ impl UnitStatus {
                 ui.label(text);
             });
         }
-    }
-}
-
-impl Mark {
-    /// A small disc: filled for done and errors, a ring for what is missing, a dot for notes.
-    fn show(self, ui: &mut Ui) {
-        let size = ui.text_style_height(&egui::TextStyle::Body);
-        let (rect, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
-        let (center, radius) = (rect.center(), size * 0.3);
-        let shape = match self {
-            Mark::Done => Shape::circle_filled(center, radius, GOOD),
-            Mark::Error => Shape::circle_filled(center, radius, ERROR_TEXT),
-            Mark::Missing => Shape::circle_stroke(center, radius, Stroke::new(1.5, MUTED)),
-            Mark::Info => Shape::circle_filled(center, radius * 0.45, Color32::from_gray(170)),
-        };
-        ui.painter().add(shape);
     }
 }
 

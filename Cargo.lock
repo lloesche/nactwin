@@ -1891,6 +1891,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nac-usb"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "nac-link",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "nac-vuc"
 version = "0.1.0"
 dependencies = [
@@ -1918,6 +1930,7 @@ dependencies = [
  "nac-image",
  "nac-link",
  "nac-lvds",
+ "nac-usb",
  "nac-vuc",
  "png",
  "serde",

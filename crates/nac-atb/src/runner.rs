@@ -31,7 +31,7 @@ use nac_link::netdev::{FrameBuffer, stream_frame};
 
 use crate::network::Gate;
 use crate::telematics::{Button, CLIENT_ID, Event, Network, Publication, SUBSCRIPTION, Telematics};
-use crate::usbredir::{Codec, GuestPacket, HostPacket};
+use nac_link::usbredir::{Codec, GuestPacket, HostPacket};
 
 /// Where the box reaches the machine (all served by QEMU, on the loopback interface).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -245,7 +245,7 @@ fn run_usb(shared: &Shared, stream: TcpStream, identity: Identity) -> io::Result
     let mut reader = stream.try_clone()?;
     reader.set_read_timeout(Some(POLL))?;
     let mut link = UsbLink { device: UsbDevice::new(identity), codec: Codec::default(), stream };
-    let hello = link.codec.encode(&HostPacket::Hello);
+    let hello = link.codec.encode(&HostPacket::Hello { version: "nactwin-atb 1" });
     shared.traffic.usb.sent.write_all(&mut link.stream, &hello)?;
     *lock(&shared.usb) = Some(link);
 

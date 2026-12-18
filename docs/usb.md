@@ -1,0 +1,168 @@
+# USB passthrough
+
+Physical USB devices plugged into the host computer (a USB flash drive, a phone) can be passed
+through to the emulated head unit's USB host controller (`qemu-xhci`, bus `usb.0`), where the guest
+Linux USB stack and firmware USB manager (`usbmgr`) see them on the emulated USB bus.
+
+## Architecture and platform backends
+
+The host crate [`nac-usb`](../crates/nac-usb) exposes a small platform-neutral interface —
+`UsbBackend` and `AttachedEndpoint` — for listing host USB devices (not shared / shared /
+attached), sharing or unsharing a device, running optional setup or firewall actions, and opening
+an attached device as a loopback `usb-redir` TCP endpoint for QEMU. The `usb-redir` wire codec in
+`nac-link`, the QMP hot-plug calls in `nac-emu`, and `nactwin`'s sidebar worker and view talk only
+to this interface. Today Windows is the only implemented backend (bridging `usbipd-win` into
+`usb-redir`); other platforms compile and run with `UnsupportedBackend`, displaying `"No USB
+backend on this platform yet."` in the sidebar. Planned backends behind the same interface are
+Linux — QEMU's `usb-host` with a polkit-installed udev rule, which is the simpler and more faithful
+choice on Linux because QEMU drives libusb natively without a separate USB/IP bridge while the udev
+rule grants device access without running the app as root — and macOS (a small setuid-root
+`usb-redir` server set up once).
+
+On Windows, the backend bridges physical devices served by
+[`usbipd-win`](https://github.com/dorssel/usbipd-win) into QEMU's `usb-redir` device:
+
+```text
+Physical USB device (Windows)
+  ↕  VBoxUSBMon / VBoxUSB (usbipd-win service, captures only while attached)
+127.0.0.1:3240  (USB/IP v1.1.1 TCP server)
+  ↕  nac-usb Windows backend (pure Rust protocol bridge, host side)
+127.0.0.1:<ephemeral>  (usb-redir v0.7 TCP socket)
+  ↕  QEMU usb-redir device (hot-plugged via QMP onto qemu-xhci bus usb.0)
+Guest Linux xhci-pci → udev / libusb → firmware usbmgr
+```
+
+- **Enumeration:** runs `usbipd state` (JSON, no administrator privileges) to list connected
+  physical USB devices with their bus id, vendor and product ids, description, and sharing state.
+- **One-shot elevation:** sharing, stopping sharing, and the opt-in firewall restriction run single
+  commands elevated through a thin Win32 `ShellExecuteExW` (`"runas"`) FFI layer inside the Windows
+  backend so `nactwin` itself never runs as administrator.
+- **Protocol bridge:** imports the chosen bus id via USB/IP `OP_REQ_IMPORT`, fetches the device's
+  USB configuration descriptors, binds an ephemeral loopback TCP listener, and translates
+  `usb-redir` packets (`Control`, `Bulk`, `Interrupt`, `Reset`, `SetConfiguration`,
+  `SetAltSetting`, `StartInterruptReceiving`, `CancelDataPacket`) into asynchronous USB/IP URBs
+  (`USBIP_CMD_SUBMIT`, `USBIP_CMD_UNLINK`).
+- **Hot-plug (`nac_emu::qmp`):** `nactwin` attaches and detaches devices on a running machine
+  through QMP `chardev-add` + `device_add` (`driver=usb-redir`, `bus=usb.0`) and `device_del`
+  (QEMU's `usb-redir` unrealize removes the backing chardev itself). Stopping or switching off the
+  head unit, or closing the app, closes the endpoint immediately and returns every device to the
+  host.
+- **No guest changes:** the guest kernel needs neither `vhci-hcd` nor any network access to the
+  host, preserving the emulator's network isolation.
+
+## Why `usbipd-win` + `usb-redir` on Windows
+
+Three Windows USB passthrough routes were evaluated:
+
+| Route | Host driver | Reversible without manual driver restore? | Status on Windows 11 |
+|---|---|---|---|
+| QEMU `usb-host` (WinUSB / Zadig) | Replaces each device's driver with WinUSB/libusbK | No: breaks native Windows drivers (Explorer, iTunes / Apple Devices) until restored in Device Manager | Works, but breaks normal host use |
+| `usb-redir` + Daynix `UsbDk` | `UsbDk.sys` hub filter driver | Yes (dynamic redirect) | Last upstream release is [v1.0.22 (2020)](https://github.com/daynix/UsbDk/releases); Windows 11 24H2 boot hangs / USB lockouts reported in [daynix/UsbDk#134](https://github.com/daynix/UsbDk/issues/134) |
+| **`usbipd-win` + `nac-usb` (`usb-redir`)** | VirtualBox `VBoxUSBMon` / `VBoxUSB` drivers shipped by `usbipd-win` | **Yes:** normal `bind` leaves the Windows driver active while detached; closing the socket returns the device at once | Actively maintained ([dorssel/usbipd-win](https://github.com/dorssel/usbipd-win)) |
+
+In upstream QEMU (`hw/usb/host-libusb.c`), `usb_host_init` only calls
+`libusb_set_option(ctx, LIBUSB_OPTION_LOG_LEVEL, loglevel)` and never selects
+`LIBUSB_OPTION_USE_USBDK`. QEMU's `usb-host` device therefore uses libusb's WinUSB backend on
+Windows rather than `UsbDk`.
+
+## Using USB passthrough in `nactwin`
+
+All setup and day-to-day actions happen in the **USB** section of the sidebar — no terminal
+commands are required, and `nactwin` itself never runs as administrator. Only the single privileged
+step displays a Windows UAC prompt.
+
+1. **Install `usbipd-win` (one-time):** if `usbipd-win` is not installed, the USB section explains
+   that it is required and shows **Install usbipd-win**. Clicking it runs:
+
+   ```powershell
+   winget install --id dorssel.usbipd-win --exact --accept-package-agreements --accept-source-agreements
+   ```
+
+   This accepts the winget package and source agreements automatically (the MSI installer prompts
+   for elevation) and refreshes the device list when finished.
+2. **Local-network exposure notice:** `usbipd-win` listens on all interfaces (`[::]:3240`) and its
+   installer creates an inbound Windows Defender Firewall rule named `usbipd` allowing TCP port
+   `3240` from `LocalSubnet` on **Any** firewall profile. Because USB/IP has no authentication, any
+   shared device can be attached by another machine on the same local network. `nactwin` checks
+   this rule read-only; if it allows connections beyond loopback, the USB section explains the
+   exposure and offers **Restrict to this PC**. Clicking it runs elevated
+   `Set-NetFirewallRule -DisplayName usbipd -RemoteAddress 127.0.0.1,::1` (never changed unasked;
+   note that restricting to loopback prevents WSL 2 from reaching `usbipd-win` over the virtual
+   switch).
+3. **Share a device (one-time per device):** click **Share** next to an unshared device. That
+   prompts once for UAC and runs `usbipd bind --busid <id>` (never `--force`), leaving the device's
+   Windows driver active while detached. Declining the UAC prompt shows a quiet `"Not shared"` note
+   rather than an error. Sharing persists across replugs and reboots, so you only confirm once per
+   device. (Devices previously bound externally with `--force` are flagged with a `driver replaced`
+   warning in the sidebar.)
+4. **Attach and detach (no elevation):** with the head unit running, click **Attach** next to any
+   shared device. Click **Detach** — or switch off the head unit / close `nactwin` — to return the
+   device to Windows immediately.
+5. **Stop sharing:** click **Stop sharing** next to any shared device to unbind it via elevated
+   `usbipd unbind --busid <id>`.
+
+## Manual fallback and uninstall
+
+If you prefer the command line, or want to remove `usbipd-win` completely (all commands below
+except `usbipd list` require an elevated Administrator PowerShell):
+
+```powershell
+# Install or check devices (accepts the winget package and source agreements)
+winget install --id dorssel.usbipd-win --exact --accept-package-agreements --accept-source-agreements
+usbipd list
+
+# Share / stop sharing one device (without --force)
+usbipd bind --busid <BUSID>
+usbipd unbind --busid <BUSID>
+
+# Restrict inbound firewall rule to loopback only
+Set-NetFirewallRule -DisplayName usbipd -RemoteAddress 127.0.0.1,::1
+
+# Unbind every device (required before uninstall, especially any force-bound device) and uninstall
+usbipd unbind --all
+winget uninstall dorssel.usbipd-win
+```
+
+You can also uninstall **usbipd-win** from Windows Settings → Installed apps after running
+`usbipd unbind --all`. The uninstaller removes the `usbipd` firewall rule; verify with
+`Get-NetFirewallRule -DisplayName usbipd`.
+
+## Supported transfers and limits
+
+- **Supported:** Control, Bulk, and Interrupt transfers (including continuous Interrupt IN streams,
+  URB cancellation, and USB device reset), configuration and alternate setting changes, and
+  hot-plug / hot-unplug (clicking Detach or stopping the head unit is verified live; physical
+  unplug cleanup is currently covered by the loopback bridge test).
+- **Isochronous transfers (not implemented):** `nac-usb` does not bridge isochronous endpoints;
+  `StartIsoStream` and `StopIsoStream` requests are answered with `Invalid` cleanly so the guest
+  does not wedge.
+
+## Open questions
+
+- **iPhone wired CarPlay USB role switch:** During wired CarPlay negotiation, an iPhone switches
+  its USB role/configuration and disconnects/re-enumerates on the bus. How `usbipd-win` and the
+  guest handle that disconnect and re-enumeration is untested and may break or prevent wired
+  CarPlay passthrough over USB/IP. Live testing with an iPhone is still open.
+
+## Status
+
+- **Verified:**
+  - Unit and loopback tests for the platform-neutral `UsbBackend` interface and
+    `UnsupportedBackend` fallback, `usbipd state` JSON parsing, elevated argument validation and
+    `SHELLEXECUTEINFOW` ABI layout, read-only Windows Firewall exposure parsing, USB configuration
+    descriptor parsing, USB/IP v1.1.1 and `usb-redir` v0.7 wire codecs, the byte-bounded pure
+    bridge state machine, QMP `chardev-add`/`device_add`/`device_del` hot-plug, and the `nactwin`
+    worker's share/unshare/install/notice/attach/detach lifecycle.
+  - End-to-end live verification on Windows with `usbipd-win` v5.3.0 and a physical SuperSpeed
+    USB 3.0 flash drive hot-plugged onto a full production NAC firmware boot (`qemu-xhci`, bus
+    `usb.0`): read-only Windows Firewall inspection detected the default LAN-open rule without
+    modifying it, the one-shot `ShellExecuteExW` (`"runas"`) elevation path shared and unshared
+    the drive without replacing its Windows driver, `nac-usb` imported the device, QEMU attached it
+    over `usb-redir`, the guest kernel enumerated it at SuperSpeed (`xhci_hcd` + `usb-storage` /
+    `sda1`), the firmware's udev and media stack detected and mounted the FAT partition under
+    `/media` while `usbmgr` stayed active, files were read directly from the mounted drive,
+    detaching cleanly disconnected and unmounted it inside the guest, and unsharing returned the
+    drive to `Not shared` on Windows with its native `USBSTOR` / `disk` drivers intact.
+- **Open:** live testing with an iPhone (wired CarPlay USB role switch) and other USB device
+  classes (e.g. Android Auto / MTP phones, HID input devices across unplug/replug), and Linux /
+  macOS backends.
