@@ -1,10 +1,12 @@
-//! The host operating system's process control, for keeping QEMU processes in check: the thin
-//! platform layer, and the only place in the crate with `unsafe` (Windows API calls).
+//! The host operating system's process and file control, for keeping QEMU processes in check
+//! and its disk images small: the thin platform layer, and the only place in the crate with
+//! `unsafe` (Windows API calls).
 //!
 //! - [`kill_qemu`]: ends a QEMU left running by an earlier session: the one that wrote a given
 //!   pid file, never a process that has since been given its number;
 //! - [`KillOnExit`]: ties a child's life to this process, where the platform allows it;
-//! - [`background_command`]: starts a console program without a console window of its own.
+//! - [`background_command`]: starts a console program without a console window of its own;
+//! - [`make_sparse`]: has a new file take disk space only for what is written into it.
 
 use std::io;
 use std::process::Child;
@@ -258,6 +260,37 @@ impl KillOnExit {
     pub fn new(_child: &Child) -> io::Result<Self> {
         Ok(Self {})
     }
+}
+
+/// Makes the empty file `file` sparse, so that extending it takes no disk space until its
+/// blocks are written. Unix filesystems make every file so; NTFS only a file marked sparse.
+#[cfg(windows)]
+pub fn make_sparse(file: &std::fs::File) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
+
+    let mut returned = 0;
+    // SAFETY: the handle is the open file's; the request takes no input or output buffers.
+    let done = unsafe {
+        DeviceIoControl(
+            file.as_raw_handle(),
+            FSCTL_SET_SPARSE,
+            std::ptr::null(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    if done == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+
+/// Makes the empty file `file` sparse: Unix filesystems make every file so.
+#[cfg(not(windows))]
+pub fn make_sparse(_file: &std::fs::File) -> io::Result<()> {
+    Ok(())
 }
 
 #[cfg(test)]

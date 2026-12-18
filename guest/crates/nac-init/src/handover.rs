@@ -24,8 +24,12 @@ use std::time::{Duration, Instant};
 
 use nac_image::boot::POWER_ON_DIR;
 use nac_image::bootloader::{BootMode, CommandLine};
+use nac_image::update::System;
 
 use crate::{log, sys};
+
+/// The update system's init, which the update kernel starts from its initramfs.
+const UPDATE_SYSTEM_INIT: &str = "/init";
 
 /// The DSP's boot, as the unit's initramfs starts it.
 const EARLY_AUDIO: &str = "/usr/bin/avDiranaBoot.exe";
@@ -45,21 +49,32 @@ const TMPFS: [(&str, Option<&str>); 3] =
 /// this machine holds.
 #[derive(Debug)]
 pub struct Handover {
-    /// The program that replaces `nac-init`: `init=`, by default `/sbin/init`.
+    /// The system the start boots.
+    pub system: System,
+    /// The program that replaces `nac-init`: for the vehicle system `init=`, by default
+    /// `/sbin/init`; for the update system its initramfs' `/init`, which the update kernel
+    /// starts.
     init: String,
 }
 
 impl Handover {
-    /// The handover the kernel command line asks for. The machine holds the vehicle system
-    /// only: a start of another system is refused, as is a `root=` other than the vehicle
-    /// system's (`nac-init` doesn't mount by it: its root filesystem volume is the vehicle
-    /// system's).
+    /// The handover the kernel command line asks for. The machine holds the vehicle system and
+    /// the update system (for an update and for the factory's initial loading); the test
+    /// software's start is refused.
     pub fn of(line: &CommandLine) -> Result<Self, String> {
         match line.boot_mode() {
-            Some(BootMode::Normal) => Ok(Self { init: line.init().to_owned() }),
-            Some(mode) => Err(format!("{mode} start: this machine holds only the vehicle system")),
-            None => Err("the command line names no start of the vehicle system (root=, boot_inf=)"
-                .to_owned()),
+            Some(BootMode::Normal) => {
+                Ok(Self { system: System::Production, init: line.init().to_owned() })
+            }
+            Some(BootMode::Update) => {
+                Ok(Self { system: System::Update, init: UPDATE_SYSTEM_INIT.to_owned() })
+            }
+            // The update system too, which the bootloader starts into another target.
+            Some(BootMode::FactoryLoad) => {
+                Ok(Self { system: System::FactoryLoading, init: UPDATE_SYSTEM_INIT.to_owned() })
+            }
+            Some(mode) => Err(format!("{mode} start: the emulator doesn't start that system")),
+            None => Err("the command line names no start (root=, boot_inf=)".to_owned()),
         }
     }
 }
@@ -105,7 +120,10 @@ pub fn switch_root(root: &Path, init: &Path, payload_dir: &Path) -> io::Result<(
 /// firmware's init. Returns only if that fails.
 pub fn start_firmware(handover: &Handover) -> io::Error {
     power_on();
-    start_early_audio();
+    // The update kernel's initramfs is the update system itself, without the early audio.
+    if handover.system == System::Production {
+        start_early_audio();
+    }
     let init = &handover.init;
     log!("starting {init}");
     // As switch_root starts it: no arguments; the kernel's environment is inherited.

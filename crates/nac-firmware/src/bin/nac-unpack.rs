@@ -1,9 +1,14 @@
-//! Inspects NAC update packages and extracts what the emulator boots: the root filesystem image
-//! and the datastore seed (the payloads the update installs onto the eMMC, as one archive).
+//! Inspects NAC update packages and extracts what the emulator boots: the root filesystem images
+//! (the production system's and the test software's), the update system seed (the update
+//! kernel's initramfs), the update medium (the update's steps for the update system, with the
+//! datastore and the packages they install), the persistence's resource package (which the
+//! factory installs on a new unit) and, from a map update, the map image (the navigation folder
+//! with the maps installed).
 //!
 //! ```text
 //! nac-unpack info <package.tar>
-//! nac-unpack (rootfs | datastore) <package.tar> (--key <key.pem> | --fetch-key [--key-cache <dir>]) --out <file>
+//! nac-unpack (rootfs | tsw | update-system | medium | resources) <package.tar> (--key <key.pem> | --fetch-key [--key-cache <dir>]) --out <file>
+//! nac-unpack maps <map-package.tar> --out <file>
 //! ```
 //!
 //! `--fetch-key` takes the published key for the package's version from `--key-cache` (default:
@@ -18,25 +23,37 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use nac_firmware::{
-    KeySource, PackageKind, Progress, UpdatePackage, UpstreamKey, extract_datastore, extract_rootfs,
+    Artifact, DecryptionKey, KeySource, PackageKind, Progress, UpdatePackage, UpstreamKey,
+    extract_maps,
 };
 
 const USAGE: &str = "usage: nac-unpack info <package.tar>
-       nac-unpack (rootfs | datastore) <package.tar> \
-       (--key <key.pem> | --fetch-key [--key-cache <dir>]) --out <file>";
+       nac-unpack (rootfs | tsw | update-system | medium | resources) <package.tar> \
+       (--key <key.pem> | --fetch-key [--key-cache <dir>]) --out <file>
+       nac-unpack maps <map-package.tar> --out <file>";
 
 enum Command {
     Info { package: PathBuf },
-    Extract { what: Extract, package: PathBuf, key: KeySource, out: PathBuf },
+    Extract { what: Extract<KeySource>, package: PathBuf, out: PathBuf },
 }
 
-/// What `nac-unpack` extracts.
-#[derive(Clone, Copy)]
-enum Extract {
-    /// The root filesystem image, `rootfs.fsn`.
-    Rootfs,
-    /// The datastore seed.
-    Datastore,
+/// What `nac-unpack` extracts: an artifact of a firmware update, with the key `K` to it, or the
+/// map image of a map update, whose payloads aren't encrypted.
+enum Extract<K> {
+    Firmware(Artifact, K),
+    Maps,
+}
+
+impl Extract<KeySource> {
+    /// Loads the key, where one is needed, for `package`.
+    fn load_key(self, package: &UpdatePackage) -> nac_firmware::Result<Extract<DecryptionKey>> {
+        Ok(match self {
+            Extract::Firmware(artifact, source) => {
+                Extract::Firmware(artifact, source.load(package.info())?)
+            }
+            Extract::Maps => Extract::Maps,
+        })
+    }
 }
 
 fn main() -> ExitCode {
@@ -57,13 +74,13 @@ fn main() -> ExitCode {
 fn run(command: Command) -> Result<(), Box<dyn Error>> {
     match command {
         Command::Info { package } => info(&open(&package)?),
-        Command::Extract { what, package, key, out } => {
+        Command::Extract { what, package, out } => {
             let package = open(&package)?;
-            let key = key.load(package.info())?;
+            let what = what.load_key(&package)?;
             let started = Instant::now();
-            let label = match what {
-                Extract::Rootfs => "rootfs",
-                Extract::Datastore => "datastore",
+            let label = match &what {
+                Extract::Firmware(artifact, _) => artifact.name(),
+                Extract::Maps => "maps",
             };
             let mut shown = None;
             let progress = |Progress { done, total }| {
@@ -76,11 +93,12 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
                 ControlFlow::Continue(())
             };
             let summary = match what {
-                Extract::Rootfs => {
-                    format!("{} bytes", extract_rootfs(&package, &key, &out, progress)?)
+                Extract::Firmware(artifact, key) => {
+                    artifact.extract(&package, &key, &out, progress)?
                 }
-                Extract::Datastore => {
-                    format!("{} entries", extract_datastore(&package, &key, &out, progress)?)
+                Extract::Maps => {
+                    let image = extract_maps(&package, &out, progress)?;
+                    format!("{} files, map {}", image.files, image.map_path)
                 }
             };
             eprintln!();
@@ -147,11 +165,15 @@ fn parse_args(args: Vec<OsString>) -> Result<Command, Box<dyn Error>> {
     let mut args = args.into_iter();
     let command = args.next().ok_or(USAGE)?;
     let package = PathBuf::from(args.next().ok_or(USAGE)?);
-    let what = match command.to_str() {
+    // The artifact of a firmware update; `None` for the map image, which needs no key.
+    let artifact = match command.to_str() {
         Some("info") if args.len() == 0 => return Ok(Command::Info { package }),
-        Some("rootfs") => Extract::Rootfs,
-        Some("datastore") => Extract::Datastore,
-        _ => return Err(USAGE.into()),
+        Some("maps") => None,
+        Some(name) => {
+            let found = Artifact::ALL.into_iter().find(|artifact| artifact.name() == name);
+            Some(found.ok_or(USAGE)?)
+        }
+        None => return Err(USAGE.into()),
     };
     let (mut key, mut fetch, mut cache, mut out) = (None, false, None, None);
     while let Some(flag) = args.next() {
@@ -165,15 +187,18 @@ fn parse_args(args: Vec<OsString>) -> Result<Command, Box<dyn Error>> {
         }
     }
     let out = out.ok_or(USAGE)?;
-    let key = match (key, fetch) {
-        (Some(path), false) if cache.is_none() => KeySource::File(path),
-        (None, true) => {
+    let what = match (artifact, key, fetch, cache) {
+        (None, None, false, None) => Extract::Maps,
+        (Some(artifact), Some(path), false, None) => {
+            Extract::Firmware(artifact, KeySource::File(path))
+        }
+        (Some(artifact), None, true, cache) => {
             let cache_dir = cache.unwrap_or_else(|| directory_of(&out));
-            KeySource::Upstream { cache_dir }
+            Extract::Firmware(artifact, KeySource::Upstream { cache_dir })
         }
         _ => return Err(USAGE.into()),
     };
-    Ok(Command::Extract { what, package, key, out })
+    Ok(Command::Extract { what, package, out })
 }
 
 fn directory_of(file: &Path) -> PathBuf {

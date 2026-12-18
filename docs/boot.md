@@ -121,24 +121,29 @@ The host plays the bootloader, `nac-init` the main kernel's initramfs:
   the result (`-dtb`, `device-tree.dtb` in the run folder). `exchg-data-toc` is left for the
   exchange data, which needs memory set aside for it.
 - `nac-init` mounts what the initramfs mounts, with the same marker files and the script's plain
-  mount options, and checks that the command line asks for the vehicle system
-  (`root=ubi0_51` and its boot information), the only system the machine holds; its root
-  filesystem volume is that system's (it doesn't mount by `root=` until the NAND has the unit's
-  volumes). It prepares the emulated NAND and eMMC, mounts the root filesystem under the
-  emulation's overlay, moves its mounts into it and switches to it. There it runs the emulated
-  hardware's power-on programs (the payload's `/usr/lib/nac-emu/power-on/`, see
+  mount options, and takes the system the command line asks for ([`Handover::of`]): the vehicle
+  system (`root=ubi0_51` and its boot information), or the update system, for an update or the
+  factory's initial loading; the test software's start is refused. Its root filesystem volume is
+  the system's (it doesn't mount by `root=`). It prepares the emulated NAND and eMMC; for the
+  vehicle system it mounts the root filesystem under the emulation's overlay, moves its mounts
+  into it and switches to it. There it runs the emulated hardware's power-on programs (the
+  payload's `/usr/lib/nac-emu/power-on/`, see
   [`nac_image::boot::POWER_ON_DIR`](../crates/nac-image/src/boot.rs)): each sets its
   peripheral's initial state, as the unit's peripherals are up before its first program, and
   exits, within ten seconds; what keeps emulating the peripheral is a systemd service. Then it
   starts `avDiranaBoot.exe` as the initramfs does (from the root filesystem: the same file) and
   replaces itself with `init=`.
 
-The update and test software modes are the mechanism's other two branches: their command line
-is complete, and both `nac-boot` (before QEMU starts) and `nac-init` refuse them until the
-emulated NAND holds their systems (the update system's initramfs and the test software's volume
-`ubi0_50`).
+The update and factory loading modes start the update kernel, whose initramfs is the update
+system: `nac-init` installs the firmware's images into the NAND and starts the update system's
+own `/init` instead (see [emulator.md](emulator.md#the-firmware-update)); the host chooses
+between the modes at every start as the bootloader would ([`nac_emu::bootloader`]). The test
+software mode's command line is complete, and `nac-init` refuses it until the emulator boots
+that system.
 
 Not emulated: the exchange data with the bootloader (`/chosen/exchg-data-toc`).
 
 [`BootMode`]: ../crates/nac-image/src/bootloader.rs
+[`Handover::of`]: ../guest/crates/nac-init/src/handover.rs
+[`nac_emu::bootloader`]: ../crates/nac-emu/src/bootloader.rs
 [`Boot::chosen`]: ../crates/nac-image/src/bootloader.rs

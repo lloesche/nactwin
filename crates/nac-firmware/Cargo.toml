@@ -22,12 +22,14 @@ flate2 = "1"
 nac-image = { path = "../nac-image" }
 roxmltree = "0.21"
 rsa = "0.9"
+rust-lzo1x = { version = "0.5", default-features = false }
 sha2 = "0.10"
 tar.workspace = true
 thiserror.workspace = true
 ureq = { version = "3", optional = true, default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
+nac-image = { path = "../nac-image", features = ["reader"] }
 cbc = { version = "0.1", features = ["alloc"] }
 rand = "0.8"
 

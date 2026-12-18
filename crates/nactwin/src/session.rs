@@ -13,10 +13,11 @@ use nac_link::Traffic;
 
 use crate::error_chain;
 use crate::firmware::{
-    BootImage, FileKind, Firmware, FirmwareError, MediaFile, MediaSet, Progress,
+    BootImage, CacheDirs, FileKind, Firmware, FirmwareError, MediaFile, MediaSet, Progress,
 };
 use crate::installed::{self, Plan, Record};
 use crate::machine::{Endpoints, Launcher, Machine, MachineError, MachineState};
+use nac_image::update::System;
 
 /// Where the session stands.
 #[derive(Clone, Debug, PartialEq)]
@@ -136,6 +137,8 @@ pub struct Session {
     /// run still launches would be missed.
     run_in_flight: bool,
     unit: Option<Unit>,
+    /// The system the running machine boots, as of the last [`poll`](Self::poll).
+    system: Option<System>,
     /// Machines told to stop that haven't yet; dropping one waits for it.
     stopping: Vec<Box<dyn Machine>>,
     /// The ignition: whether the head unit has power.
@@ -179,6 +182,7 @@ impl Session {
             cancel: Arc::new(AtomicBool::new(false)),
             run_in_flight: false,
             unit: None,
+            system: None,
             stopping: Vec::new(),
             powered: false,
             boot_due: false,
@@ -233,9 +237,15 @@ impl Session {
         self.plan = installed::plan(&self.installed, &self.media, unprepared, Path::exists);
     }
 
-    /// The cache directory of the firmware of `media`.
-    fn cache_dir(&self, media: &MediaSet) -> Option<PathBuf> {
-        Some(self.cache_root.join("firmware").join(media.cache_name()?))
+    /// The cache directories of `media`: its firmware's own, and the maps' shared one.
+    fn cache_dir(&self, media: &MediaSet) -> Option<CacheDirs> {
+        let firmware = self.cache_root.join("firmware").join(media.cache_name()?);
+        Some(CacheDirs { firmware, maps: self.cache_root.join("maps") })
+    }
+
+    /// The system the running machine boots, once it has said (see [`Machine::system`]).
+    pub fn system(&self) -> Option<System> {
+        self.system
     }
 
     pub fn notices(&self) -> &[Notice] {
@@ -375,6 +385,7 @@ impl Session {
             self.unit = None;
             self.phase = Phase::Stopped { reason };
         }
+        self.system = self.unit.as_mut().and_then(|unit| unit.machine.system());
         if let Some(unit) = &mut self.unit
             && unit.installing.is_some()
             && unit.machine.install_complete()
@@ -411,8 +422,8 @@ impl Session {
         }
         let replaced = std::mem::replace(&mut self.installed, installed);
         self.notice(format!("Installed {}", self.installed), false);
-        if let Some(old) = self.cache_dir(&replaced)
-            && Some(&old) != self.cache_dir(&self.installed).as_ref()
+        if let Some(old) = self.cache_dir(&replaced).map(|dirs| dirs.firmware)
+            && Some(&old) != self.cache_dir(&self.installed).map(|dirs| dirs.firmware).as_ref()
         {
             match std::fs::remove_dir_all(&old) {
                 Ok(()) => log::info!("removed the replaced firmware's cache {}", old.display()),
@@ -558,14 +569,14 @@ mod tests {
             Ok(MediaFile { version, ..MediaFile::new(path, kind) })
         }
 
-        fn unprepared(&self, _media: &MediaSet, _cache_dir: &Path) -> Vec<FileKind> {
+        fn unprepared(&self, _media: &MediaSet, _cache: &CacheDirs) -> Vec<FileKind> {
             if self.cache_gone.load(Ordering::SeqCst) { vec![FileKind::Firmware] } else { vec![] }
         }
 
         fn prepare(
             &self,
             media: &MediaSet,
-            cache_dir: &Path,
+            cache: &CacheDirs,
             progress: &mut dyn FnMut(Progress),
             cancel: &AtomicBool,
         ) -> Result<BootImage, FirmwareError> {
@@ -579,9 +590,12 @@ mod tests {
                 return Err(FirmwareError::Cancelled);
             }
             Ok(BootImage {
-                rootfs: cache_dir.join("rootfs.img"),
-                datastore: cache_dir.join("datastore.tar"),
-                maps: media.maps.as_ref().map(|m| m.path.clone()),
+                rootfs: cache.firmware.join("rootfs.img"),
+                test_software: cache.firmware.join("tsw.img"),
+                update_system: cache.firmware.join("update-system.tar"),
+                medium: cache.firmware.join("medium.img"),
+                resources: cache.firmware.join("resources.tar.gz"),
+                maps: media.maps.as_ref().map(|_| cache.maps.join("maps.img")),
                 version: media.firmware.as_ref().and_then(|f| f.version.clone()),
             })
         }

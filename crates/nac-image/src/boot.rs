@@ -2,23 +2,42 @@
 //! init (`nac-init`).
 //!
 //! The host boots the kernel with an initramfs holding `nac-init` as `/init` and the payload
-//! below [`PAYLOAD_DIR`], and attaches virtio disks told apart by their serials: the root
-//! filesystem image and the NAND always, the eMMC and its datastore seed together where the
-//! machine has an eMMC. A new NAND disk is an image of erased flash (see [`crate::nand`]); a new
-//! eMMC disk is blank: every byte is zero.
+//! below [`PAYLOAD_DIR`], and attaches virtio disks told apart by their serials: the production
+//! root filesystem image and the NAND always, the rest of the firmware update where the machine
+//! has it (the test software's root filesystem image, the update system seed and the update
+//! medium), and the map image where it has maps. A new NAND disk is an image of erased flash
+//! (see [`crate::nand`]).
+//!
+//! The eMMC is no virtio disk but an MMC device, as on the unit (see [`crate::emmc`]): the
+//! kernel names it `mmcblk1` and its partitions `mmcblk1p<n>` itself. A new one is blank: every
+//! byte is zero.
 
-/// Serial of the read-only disk holding the firmware's root filesystem image (`rootfs.fsn`).
+/// Serial of the read-only disk holding the production system's root filesystem image
+/// (`rootfs.fsn`).
 pub const ROOTFS_DISK_SERIAL: &str = "nac-rootfs";
+
+/// Serial of the read-only disk holding the test software's root filesystem image (`tsw.fsn`).
+pub const TSW_DISK_SERIAL: &str = "nac-tsw";
+
+/// Serial of the read-only disk holding the update system seed: the update system's
+/// initramfs, as a tar archive (see [`crate::update`]).
+pub const UPDATE_SYSTEM_DISK_SERIAL: &str = "nac-update";
 
 /// Serial of the disk that is the emulated NAND.
 pub const NAND_DISK_SERIAL: &str = "nac-nand";
 
-/// Serial of the disk that is the emulated eMMC (see [`crate::emmc`]).
-pub const EMMC_DISK_SERIAL: &str = "nac-emmc";
+/// Serial of the read-only disk holding the map image: the navigation folder with a map
+/// update installed, as an ext2 filesystem (see [`crate::maps`]).
+pub const MAPS_DISK_SERIAL: &str = "nac-maps";
 
-/// Serial of the read-only disk holding the datastore seed: a tar archive of the files the
-/// update installs onto the eMMC, by their path on the unit (see [`crate::datastore`]).
-pub const DATASTORE_DISK_SERIAL: &str = "nac-datastore";
+/// Serial of the read-only disk holding the update medium: the update's steps for the update
+/// system and their files, an ext2 image (see [`crate::medium`]).
+pub const UPDATE_MEDIUM_DISK_SERIAL: &str = "nac-medium";
+
+/// The Ethernet address of the factory link's network device (a virtio NIC the host attaches
+/// in a factory loading start), by which the update system names it as the unit names its
+/// USB gadget link, `usb0`.
+pub const FACTORY_LINK_MAC: &str = "52:54:00:fa:c7:04";
 
 /// The initramfs folder whose tree is installed into the guest's root filesystem at every
 /// boot (`payload/usr/lib/x.so` → `/usr/lib/x.so`).

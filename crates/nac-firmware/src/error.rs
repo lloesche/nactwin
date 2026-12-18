@@ -85,6 +85,10 @@ pub enum Error {
         source: Box<dyn std::error::Error + Send + Sync>,
     },
 
+    /// Writing a filesystem image (the map image) failed.
+    #[error("writing the filesystem image")]
+    Image(#[from] nac_image::ext2::Ext2Error),
+
     /// The caller stopped the extraction through its progress callback.
     #[error("cancelled")]
     Cancelled,

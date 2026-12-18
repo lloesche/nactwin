@@ -1,0 +1,11 @@
+[package]
+name = "nac-factory"
+version = "0.1.0"
+description = "The factory station of the Continental NAC head unit: the initial loading's server, which the unit's ups-loader fetches its script and files from"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nac-link = { path = "../nac-link" }
+smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ethernet", "proto-ipv4", "socket-tcp"] }

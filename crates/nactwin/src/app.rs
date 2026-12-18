@@ -30,6 +30,7 @@ use crate::net::Status;
 use crate::screenshot::Screenshot;
 use crate::session::{Phase, Session};
 use crate::vnc::{self, Area, OutputAreas, VncClient};
+use nac_image::update::System;
 
 /// How the app was started.
 pub struct Config {
@@ -423,7 +424,8 @@ impl NactwinApp {
 
     fn status_bar(&mut self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
-            let (dot, text) = phase_summary(self.session.phase(), self.attach.is_some());
+            let (dot, text) =
+                phase_summary(self.session.phase(), self.session.system(), self.attach.is_some());
             let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
             ui.painter().circle_filled(rect.center(), 4.5, dot);
             ui.label(text);
@@ -700,8 +702,17 @@ fn chip_state<'a>(installed: &'a MediaSet, dropped: &'a MediaSet, kind: FileKind
     }
 }
 
-fn phase_summary(phase: &Phase, attached: bool) -> (Color32, String) {
+/// The sidebar's status line. While the unit runs its update system (see `nac_image::update`),
+/// for an update or the factory's initial loading, its screen is the update's, so the line says
+/// so.
+fn phase_summary(phase: &Phase, system: Option<System>, attached: bool) -> (Color32, String) {
     match phase {
+        Phase::Running { .. } if system == Some(System::Update) => {
+            (Color32::from_rgb(244, 160, 40), "installing the firmware update".into())
+        }
+        Phase::Running { .. } if system == Some(System::FactoryLoading) => {
+            (Color32::from_rgb(244, 160, 40), "loading the new unit in the factory".into())
+        }
         Phase::Collecting if attached => {
             (Color32::from_rgb(64, 190, 210), "attached to a running emulator".into())
         }

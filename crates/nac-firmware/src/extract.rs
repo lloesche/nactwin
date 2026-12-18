@@ -4,7 +4,7 @@
 //! `rootfs.fsn01`, … — each encrypted on its own; the listed SHA-256 is that of the joined
 //! plaintext. Small text and package files are stored unencrypted.
 
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, BufReader, PipeReader, Read, Write};
 use std::ops::ControlFlow;
 use std::path::Path;
 
@@ -73,9 +73,28 @@ impl UpdatePackage {
         self.payload(path)
     }
 
-    /// The main root filesystem image, `rootfs.fsn` (a UBIFS image).
+    /// The one payload whose path ends in `extension`, e.g. `.ipk`. Fails with
+    /// [`Error::MissingMember`] if there is none, and with [`Error::Malformed`] if there are
+    /// several.
+    pub fn payload_with_extension(&self, extension: &str) -> Result<Payload<'_>> {
+        let mut paths =
+            self.hash_list().iter().map(|(path, _)| path).filter(|path| path.ends_with(extension));
+        let path = paths.next().ok_or_else(|| Error::MissingMember(format!("*{extension}")))?;
+        if paths.next().is_some() {
+            let reason = format!("more than one {extension} is listed");
+            return Err(Error::malformed("HashList.ini", reason));
+        }
+        self.payload(path)
+    }
+
+    /// The production system's root filesystem image, `rootfs.fsn` (a UBIFS image).
     pub fn rootfs(&self) -> Result<Payload<'_>> {
         self.payload_named("rootfs.fsn")
+    }
+
+    /// The test software's root filesystem image, `tsw.fsn` (a UBIFS image).
+    pub fn test_software(&self) -> Result<Payload<'_>> {
+        self.payload_named("tsw.fsn")
     }
 }
 
@@ -123,6 +142,15 @@ impl Payload<'_> {
         progress: impl FnMut(Progress) -> ControlFlow<()>,
     ) -> Result<u64> {
         write_atomically(out, |file| self.decrypt_into(key, file, progress))
+    }
+
+    /// Decrypts (if encrypted) and joins the parts into memory, verifying the SHA-256: for the
+    /// small payloads (scripts, package indexes, packages), see
+    /// [`decrypt_into`](Self::decrypt_into).
+    pub fn decrypt_to_vec(&self, key: Option<&DecryptionKey>) -> Result<Vec<u8>> {
+        let mut data = Vec::new();
+        self.decrypt_into(key, &mut data, |_| ControlFlow::Continue(()))?;
+        Ok(data)
     }
 
     /// Decrypts (if encrypted) and joins the parts into `out` as they are read, and verifies
@@ -178,6 +206,34 @@ impl Payload<'_> {
         }
         Ok(out.len)
     }
+
+    /// Streams the payload, decrypted on this thread as in [`decrypt_into`](Self::decrypt_into),
+    /// through `consume` on another, which reads it from a pipe and must read it to its end.
+    /// The payload's SHA-256 is verified only once `consume` has seen all of it: on a mismatch
+    /// the call fails, and whatever `consume` made of the payload is to be discarded.
+    pub(crate) fn stream_into<T: Send>(
+        &self,
+        key: Option<&DecryptionKey>,
+        consume: impl FnOnce(BufReader<PipeReader>) -> Result<T> + Send,
+        progress: impl FnMut(Progress) -> ControlFlow<()>,
+    ) -> Result<T> {
+        let (reader, mut writer) = io::pipe()?;
+        std::thread::scope(|scope| {
+            let consuming = scope.spawn(move || consume(BufReader::with_capacity(1 << 16, reader)));
+            let decrypted = self.decrypt_into(key, &mut writer, progress);
+            drop(writer);
+            let consumed =
+                consuming.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            match (decrypted, consumed) {
+                // The consumer stopped reading: its error is the cause.
+                (Err(Error::Io(err)), Err(consumer)) if err.kind() == io::ErrorKind::BrokenPipe => {
+                    Err(consumer)
+                }
+                (Err(err), _) => Err(err),
+                (Ok(_), consumed) => consumed,
+            }
+        })
+    }
 }
 
 /// Extracts the root filesystem image of a firmware package to `out`; see
@@ -189,6 +245,17 @@ pub fn extract_rootfs(
     progress: impl FnMut(Progress) -> ControlFlow<()>,
 ) -> Result<u64> {
     package.rootfs()?.extract_to(Some(key), out, progress)
+}
+
+/// Extracts the test software's root filesystem image of a firmware package to `out`; see
+/// [`Payload::extract_to`].
+pub fn extract_test_software(
+    package: &UpdatePackage,
+    key: &DecryptionKey,
+    out: &Path,
+    progress: impl FnMut(Progress) -> ControlFlow<()>,
+) -> Result<u64> {
+    package.test_software()?.extract_to(Some(key), out, progress)
 }
 
 struct ProgressTracker<'a> {

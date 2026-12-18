@@ -27,7 +27,9 @@ use nac_link::Traffic;
 
 use crate::device::{Identity, Output, UsbDevice};
 use crate::mqtt::{self, Incoming};
-use crate::network::{FrameBuffer, Gate, stream_frame};
+use nac_link::netdev::{FrameBuffer, stream_frame};
+
+use crate::network::Gate;
 use crate::telematics::{Button, CLIENT_ID, Event, Network, Publication, SUBSCRIPTION, Telematics};
 use crate::usbredir::{Codec, GuestPacket, HostPacket};
 

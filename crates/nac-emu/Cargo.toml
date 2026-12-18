@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 nac-atb = { path = "../nac-atb" }
+nac-factory = { path = "../nac-factory" }
 nac-image = { path = "../nac-image" }
 serde_json.workspace = true
 thiserror.workspace = true
@@ -16,7 +17,7 @@ thiserror.workspace = true
 nac-iio = { path = "../nac-iio" }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [[bin]]
 name = "nac-boot"

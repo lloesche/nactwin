@@ -68,13 +68,21 @@ KERNEL_BUILD = sh emu/kernel/build.sh $(KERNEL_WORK) $(KERNEL)
 endif
 
 # make run: the guest kernel (docs/emulator.md), the firmware's decrypted root filesystem image,
-# the NAND image (created on first boot), the firmware's datastore seed (nac-unpack datastore;
-# with it the unit has an eMMC, emmc.img next to the NAND image) and how to run QEMU
+# the NAND image (created on first boot, the eMMC image emmc.img next to it), a map image
+# (nac-unpack maps; with it the unit has maps), the rest of the firmware update: the test
+# software's image (nac-unpack tsw), the update system seed (nac-unpack update-system), the
+# update medium (nac-unpack medium; the update system installs the datastore and the packages
+# from it when the unit doesn't have this firmware yet) and the persistence's resource package
+# (nac-unpack resources; the factory installs it on a new unit), and how to run QEMU
 # (--qemu <exe> or --wsl <distro>).
 NAC_KERNEL ?= $(KERNEL)
 NAC_ROOTFS ?= rootfs.fsn
 NAC_NAND ?= tmp/nand.img
-NAC_DATASTORE ?=
+NAC_MAPS ?=
+NAC_TSW ?= tsw.fsn
+NAC_UPDATE_SYSTEM ?= update-system.tar
+NAC_MEDIUM ?= medium.img
+NAC_RESOURCES ?= ResourceInstallation.tar.gz
 NAC_QEMU ?= --qemu qemu-system-arm
 NAC_BOOT_ARGS ?=
 
@@ -117,7 +125,10 @@ kernel:
 
 run: build guest
 	$(TARGET_DIR)/release/nac-boot --kernel $(NAC_KERNEL) --init $(GUEST_INIT) \
-	  --rootfs $(NAC_ROOTFS) --nand $(NAC_NAND) $(if $(NAC_DATASTORE),--datastore $(NAC_DATASTORE)) \
+	  --rootfs $(NAC_ROOTFS) --nand $(NAC_NAND) \
+	  $(if $(NAC_MAPS),--maps $(NAC_MAPS)) \
+	  --tsw $(NAC_TSW) --update-system $(NAC_UPDATE_SYSTEM) --medium $(NAC_MEDIUM) \
+	  --resources $(NAC_RESOURCES) \
 	  --payload /usr/lib/libwlxs-sw-output.so=$(SW_OUTPUT) --vucd $(VUCD) --lvdsd $(LVDSD) \
 	  --gnssd $(GNSSD) --diranad $(DIRANAD) $(SOFT_GPU_ARGS) --share . $(NAC_QEMU) $(NAC_BOOT_ARGS)
 

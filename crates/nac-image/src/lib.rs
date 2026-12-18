@@ -7,8 +7,12 @@
 //! - [`flash`]: the flash geometry UBI and UBIFS see, and the state UBI left the NAND in.
 //! - [`nand`]: the emulated NAND chip and the disk image that holds it.
 //! - [`emmc`]: the emulated eMMC's partition table and what each partition holds.
-//! - [`datastore`]: the update's tarballs installed onto the eMMC, and the seed that carries them.
-//! - [`stamp`]: a cheap identity of a disk image (the root filesystem, the datastore seed).
+//! - [`update`]: the firmware update: the update system and when the emulated unit boots it.
+//! - [`medium`]: the update medium: the update's steps the update system runs, with their files.
+//! - [`volumes`]: the UBI volumes on the emulated NAND: the root filesystems and the rest.
+//! - [`maps`]: the navigation's map data, an image of its folder mounted over the datastore's.
+//! - [`ext2`]: ext2 filesystem images, built in one pass on any host.
+//! - [`stamp`]: a cheap identity of a disk image, and the versioned names of derived files.
 //! - [`accounts`]: the firmware's users and groups, so generated entries carry the right ids.
 //! - [`layout`]: filesystem trees with symbolic ownership, resolved to numeric ids.
 //! - [`materialize`]: layouts applied idempotently onto a live directory tree.
@@ -23,17 +27,21 @@
 pub mod accounts;
 pub mod boot;
 pub mod bootloader;
-pub mod datastore;
 pub mod emmc;
 pub mod emulation;
+pub mod ext2;
 pub mod factory;
 pub mod flash;
 pub mod layout;
 pub mod manifest;
+pub mod maps;
 pub mod materialize;
+pub mod medium;
 pub mod nand;
 pub mod partitions;
 pub mod stamp;
+pub mod update;
+pub mod volumes;
 
 pub use accounts::Accounts;
 pub use layout::{Attr, Layout};

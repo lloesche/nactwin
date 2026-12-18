@@ -11,11 +11,20 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use nac_emu::{Emmc, GuestFile, Machine, MachineConfig, Ports, QemuBackend, Sound};
+use nac_emu::{Emmc, End, GuestFile, Machine, MachineConfig, Ports, QemuBackend, Sound, Update};
 use nac_image::boot::{DIRANA_DAEMON_PATH, GNSS_DAEMON_PATH, LVDS_DAEMON_PATH, VUC_DAEMON_PATH};
 
 const USAGE: &str = "\
-usage: nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand <nand.img> [options]
+usage: nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand <nand.img>
+         --tsw <tsw.fsn> --update-system <seed.tar> --medium <medium.img>
+         --resources <rct.tar.gz> [options]
+
+The firmware update, besides the production root filesystem image: the test software's root
+filesystem image (`nac-unpack tsw`), the update system (`nac-unpack update-system`), the update
+medium (`nac-unpack medium`), from which the update system installs the datastore and the
+packages, and the persistence's resource package (`nac-unpack resources`), which the factory
+installs on a new unit. The host, as the unit's bootloader, starts the factory loading, the
+update or the production system as the unit needs.
 
   --run-dir <dir>            working files: initramfs, serial.log, qemu.log, qemu.pid
                              (default: the NAND image's folder)
@@ -29,16 +38,15 @@ usage: nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand
   --share <dir>              share a folder live at /mnt/host (needs a QEMU with 9p)
   --qemu <path>              QEMU executable (default: qemu-system-arm)
   --wsl <distro>             run qemu-system-arm in WSL instead
-  --datastore <seed.tar>     give the unit an eMMC holding the firmware's datastore, from its
-                             seed (`nac-unpack datastore`)
   --emmc <emmc.img>          the eMMC image (default: emmc.img next to the NAND image)
-  --emmc-size <MiB>          size of a new eMMC image (default 3072)
+  --maps <maps.img>          give the unit maps: the map image of a map update
+                             (`nac-unpack maps`)
   --atb present|absent       whether the car has a telematics box (default present); its log
                              is atb.log in the run folder
-  --boot-mode <mode>         the system the bootloader starts: normal (the default and, until
-                             the NAND holds the others, the only one), update (the update
-                             system), test-software (the factory test software) or
-                             factory-load (the update system for the factory's initial loading)
+  --boot-mode <mode>         force the system every start boots: normal, update (the update
+                             system), factory-load (the factory's initial loading) or
+                             test-software (the factory test software); by default the host
+                             chooses as the unit's bootloader would
   --run-reason <reason>      why the unit starts, by the bootloader's name (default
                              wakeup-can: woken by the car), e.g. restart-user
   --sound <none|host>        where the unit's sound goes: nowhere (default) or the host's
@@ -86,7 +94,9 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
     machine.connect_qmp(Duration::from_secs(30))?;
 
     let endpoints = machine.endpoints();
-    println!("nac-boot: QEMU running (pid {})", machine.pid());
+    if let Some(pid) = machine.pid() {
+        println!("nac-boot: QEMU running (pid {pid})");
+    }
     println!("  shell   {}  (emu/nacsh.py --port {})", endpoints.shell, endpoints.shell.port());
     println!("  QMP     {}", endpoints.qmp);
     println!("  VNC     {}", endpoints.vnc);
@@ -95,9 +105,13 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
     println!("  touch   {}", endpoints.touch);
     println!("  position {}", endpoints.position);
 
-    let status = machine.wait()?;
-    println!("nac-boot: QEMU exited ({status})");
-    Ok(())
+    match machine.wait()? {
+        End::Exited(status) => {
+            println!("nac-boot: QEMU exited ({status})");
+            Ok(())
+        }
+        End::Failed(reason) => Err(reason.into()),
+    }
 }
 
 fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn Error>> {
@@ -107,9 +121,10 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
     let mut payload = Vec::new();
     let mut share = None;
     let mut atb = true;
-    let mut boot = nac_image::bootloader::Boot::default();
-    let (mut datastore, mut emmc_image) = (None, None);
-    let (mut emmc_size, mut cpus, mut memory) = (None, None, None);
+    let (mut boot_mode, mut run_reason) = (None, Default::default());
+    let (mut emmc_image, mut maps) = (None, None);
+    let (mut tsw, mut update_system, mut medium, mut resources) = (None, None, None, None);
+    let (mut cpus, mut memory) = (None, None);
     let mut sound = Sound::Silent;
     // Ports given on the command line: shell, QMP, VNC, serial console, VUC link, touch link,
     // position link.
@@ -124,8 +139,12 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
             "--nand" => nand = Some(PathBuf::from(value)),
             "--run-dir" => run_dir = Some(PathBuf::from(value)),
             "--share" => share = Some(PathBuf::from(value)),
-            "--datastore" => datastore = Some(PathBuf::from(value)),
             "--emmc" => emmc_image = Some(PathBuf::from(value)),
+            "--maps" => maps = Some(PathBuf::from(value)),
+            "--tsw" => tsw = Some(PathBuf::from(value)),
+            "--update-system" => update_system = Some(PathBuf::from(value)),
+            "--medium" => medium = Some(PathBuf::from(value)),
+            "--resources" => resources = Some(PathBuf::from(value)),
             "--qemu" => backend = QemuBackend::Native { qemu_path: value.into() },
             "--wsl" => backend = QemuBackend::Wsl { distro: value },
             "--payload" => {
@@ -163,12 +182,11 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
                 }
             }
             "--boot-mode" => {
-                boot.mode = value.parse().map_err(|err| format!("--boot-mode {err}"))?
+                boot_mode = Some(value.parse().map_err(|err| format!("--boot-mode {err}"))?)
             }
             "--run-reason" => {
-                boot.reason = value.parse().map_err(|err| format!("--run-reason {err}"))?;
+                run_reason = value.parse().map_err(|err| format!("--run-reason {err}"))?;
             }
-            "--emmc-size" => emmc_size = Some(number::<u64>(&flag, &value)? << 20),
             "--sound" => {
                 sound = match value.as_str() {
                     "none" => Sound::Silent,
@@ -192,22 +210,25 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
     let (Some(kernel), Some(init), Some(rootfs), Some(nand)) = (kernel, init, rootfs, nand) else {
         return Err(format!("--kernel, --init, --rootfs and --nand are required\n{USAGE}").into());
     };
+    let (Some(test_software), Some(system), Some(medium), Some(resources)) =
+        (tsw, update_system, medium, resources)
+    else {
+        let flags = "--tsw, --update-system, --medium and --resources";
+        return Err(format!("{flags} are required\n{USAGE}").into());
+    };
+    let update = Update { test_software, system, medium, resources };
     let run_dir =
         run_dir.or_else(|| nand.parent().map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."));
-    let mut config = MachineConfig::new(kernel, init, rootfs, nand, run_dir);
+    let mut config = MachineConfig::new(kernel, init, rootfs, nand, update, run_dir);
     config.payload = payload;
     config.atb = atb;
-    config.boot = boot;
-    config.emmc = match (datastore, emmc_image) {
-        (Some(datastore), image) => {
-            let image = image.unwrap_or_else(|| config.nand.with_file_name("emmc.img"));
-            let emmc = Emmc::new(image, datastore);
-            Some(Emmc { size: emmc_size.unwrap_or(emmc.size), ..emmc })
-        }
-        (None, Some(_)) => return Err(format!("--emmc needs --datastore\n{USAGE}").into()),
-        (None, None) => None,
-    };
+    config.boot_mode = boot_mode;
+    config.run_reason = run_reason;
     config.sound = sound;
+    if let Some(image) = emmc_image {
+        config.emmc = Emmc::new(image);
+    }
+    config.emmc.maps = maps;
     config.cpus = cpus.unwrap_or(config.cpus);
     config.memory_mib = memory.unwrap_or(config.memory_mib);
     if fixed_ports.iter().any(Option::is_some) {

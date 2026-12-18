@@ -11,8 +11,8 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 use nac_firmware::{
-    DecryptionKey, KeySource, PackageKind, Sha256Digest, UpdatePackage, extract_datastore,
-    extract_rootfs,
+    DecryptionKey, KeySource, PackageKind, Sha256Digest, UpdatePackage, extract_medium,
+    extract_resources, extract_rootfs,
 };
 use sha2::{Digest, Sha256};
 
@@ -37,7 +37,8 @@ fn real_packages() {
                 package.allows_downgrades().unwrap();
                 let key = key(&package);
                 check_rootfs(&package, &key);
-                check_datastore(&package, &key);
+                check_medium(&package, &key);
+                check_resources(&package, &key);
             }
             PackageKind::Map => check_maps(&package),
             PackageKind::Other => {}
@@ -68,26 +69,29 @@ fn check_rootfs(package: &UpdatePackage, key: &DecryptionKey) {
     assert_eq!(Sha256Digest::from(hasher), package.rootfs().unwrap().digest());
 }
 
-/// The datastore seed lists as many entries as it was made of, among them the HMI's default
-/// language, a link to the English translation.
-fn check_datastore(package: &UpdatePackage, key: &DecryptionKey) {
-    const DEFAULT_LANGUAGE: &[u8] = b"mnt/mmc_ovip/media/datastore/ui/HMILanguages/default.qm";
-    let out = tmp().join("datastore.tar");
-    let count = extract_datastore(package, key, &out, |_| ControlFlow::Continue(())).unwrap();
-    let mut archive = tar::Archive::new(File::open(&out).unwrap());
-    let (mut listed, mut default_language) = (0, None);
-    for entry in archive.entries().unwrap() {
-        let entry = entry.unwrap();
-        listed += 1;
-        if entry.path_bytes().as_ref() == DEFAULT_LANGUAGE {
-            default_language = entry.link_name_bytes().map(|target| target.into_owned());
-        }
-    }
+/// The update medium's steps unpack the HMI's resources onto the read-only datastore and end
+/// with the package stage.
+fn check_medium(package: &UpdatePackage, key: &DecryptionKey) {
+    let out = tmp().join("medium.img");
+    let count = extract_medium(package, key, &out, |_| ControlFlow::Continue(())).unwrap();
+    let mut image = nac_image::ext2::Ext2Reader::open(File::open(&out).unwrap()).unwrap();
+    let steps = String::from_utf8(image.read_file(nac_image::medium::STEPS).unwrap()).unwrap();
+    drop(image);
     std::fs::remove_file(&out).unwrap();
 
-    assert_eq!(listed, count);
-    let target = default_language.expect("the datastore has the default language");
-    assert!(target.ends_with(b"/en-EN.qm"), "{}", String::from_utf8_lossy(&target));
+    assert_eq!(steps.lines().count() as u64, count);
+    assert!(steps.contains("unpack /mnt/mmc_ovip ui2-app-data-resource.tar.gz\n"), "{steps}");
+    assert!(steps.trim_end().ends_with("remove ovip-patch-*"), "{steps}");
+}
+
+/// The persistence's resource package is in one of the update's packages, and a gzip file.
+fn check_resources(package: &UpdatePackage, key: &DecryptionKey) {
+    let out = tmp().join("resources.tar.gz");
+    let name = extract_resources(package, key, &out, |_| ControlFlow::Continue(())).unwrap();
+    let content = std::fs::read(&out).unwrap();
+    std::fs::remove_file(&out).unwrap();
+    assert!(name.ends_with("_ResourceInstallation.tar.gz"), "{name}");
+    assert_eq!(content[..2], [0x1f, 0x8b], "gzip");
 }
 
 /// Every map database is listed in the hash list.

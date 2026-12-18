@@ -280,6 +280,16 @@ impl TestPackage {
         members
     }
 
+    /// Adds the payload `path` (below the media root) of `content`, listed in `HashList.ini` and
+    /// stored as on the media: enveloped if `encrypted`, else plain.
+    pub fn add(&mut self, path: &str, content: &[u8], encrypted: bool) {
+        let path = format!("{}/{path}", Self::MEDIA_ROOT);
+        self.hashes.push((path.clone(), Sha256Digest::of(content)));
+        let stored =
+            if encrypted { envelope(content, LengthForm::FourBytes) } else { content.to_vec() };
+        self.files.push((path, stored));
+    }
+
     /// Writes the package to `<dir>/update.tar`.
     pub fn write(&self, dir: &Path) -> PathBuf {
         write_tar(&dir.join("update.tar"), &self.members())

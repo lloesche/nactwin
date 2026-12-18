@@ -8,11 +8,14 @@ use std::collections::HashMap;
 use std::io;
 use std::path::Path;
 
-/// The account files inside an extracted root filesystem. `/etc/passwd` itself is a symlink
-/// that the unit flips between "access rights" variants; all variants agree on the ids, so the
-/// regular files are read directly (an absolute symlink can't be followed from the host).
+/// The account files inside an extracted production root filesystem. `/etc/passwd` itself is a
+/// symlink that the unit flips between "access rights" variants; all variants agree on the ids,
+/// so the regular files are read directly (an absolute symlink can't be followed from the host).
 const PASSWD: &str = "etc/passwd-user-access-rights-inactive";
 const GROUP: &str = "etc/group-user-access-rights-inactive";
+/// The plain account files of a system without variants, such as the update system.
+const PLAIN_PASSWD: &str = "etc/passwd";
+const PLAIN_GROUP: &str = "etc/group";
 
 /// Name → id lookup for the firmware's users and groups.
 #[derive(Debug, Clone, Default)]
@@ -36,10 +39,17 @@ impl Accounts {
         Self { users: ids(passwd), groups: ids(group) }
     }
 
-    /// Reads the account files of an extracted firmware root filesystem.
+    /// Reads the account files of an extracted firmware root filesystem: its "access rights"
+    /// variants where it has them, its plain files otherwise.
     pub fn from_rootfs(rootfs: impl AsRef<Path>) -> io::Result<Self> {
-        let read = |file| std::fs::read_to_string(rootfs.as_ref().join(file));
-        Ok(Self::parse(&read(PASSWD)?, &read(GROUP)?))
+        let rootfs = rootfs.as_ref();
+        let (passwd, group) = if rootfs.join(PASSWD).is_file() {
+            (PASSWD, GROUP)
+        } else {
+            (PLAIN_PASSWD, PLAIN_GROUP)
+        };
+        let read = |file| std::fs::read_to_string(rootfs.join(file));
+        Ok(Self::parse(&read(passwd)?, &read(group)?))
     }
 
     pub fn uid(&self, user: &str) -> Result<u32, UnknownAccount> {
@@ -86,5 +96,18 @@ mod tests {
         let accounts = Accounts::parse(PASSWD, GROUP);
         assert_eq!(accounts.uid("ghost"), Err(UnknownAccount::User("ghost".into())));
         assert_eq!(accounts.gid("broken line"), Err(UnknownAccount::Group("broken line".into())));
+    }
+
+    #[test]
+    fn reads_the_variants_or_else_the_plain_files() {
+        let dir = std::env::temp_dir().join(format!("nac-accounts-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("etc")).unwrap();
+        std::fs::write(dir.join(super::PLAIN_PASSWD), "root::0:0::/:/bin/sh\n").unwrap();
+        std::fs::write(dir.join(super::PLAIN_GROUP), "swlman:x:1200:\n").unwrap();
+        assert_eq!(Accounts::from_rootfs(&dir).unwrap().gid("swlman"), Ok(1200));
+        std::fs::write(dir.join(super::PASSWD), PASSWD).unwrap();
+        std::fs::write(dir.join(super::GROUP), GROUP).unwrap();
+        assert_eq!(Accounts::from_rootfs(&dir).unwrap().gid("persistency"), Ok(1050));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

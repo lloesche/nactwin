@@ -6,6 +6,7 @@
 
 mod package;
 
+use std::borrow::Cow;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -209,17 +210,40 @@ pub struct Progress {
     pub fraction: f32,
 }
 
+/// Where prepared images are kept between runs, so a later boot can reuse earlier work.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CacheDirs {
+    /// The firmware's own folder: its root filesystem images and seeds.
+    pub firmware: PathBuf,
+    /// Map images, by map update: shared by every firmware.
+    pub maps: PathBuf,
+}
+
 /// The result of preparing: what the machine boots.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BootImage {
-    /// The firmware's root filesystem image.
+    /// The firmware's production root filesystem image.
     pub rootfs: PathBuf,
-    /// The firmware's datastore seed: what the update installs onto the unit's eMMC.
-    pub datastore: PathBuf,
-    /// The map data, if a map update was given.
+    /// The test software's root filesystem image.
+    pub test_software: PathBuf,
+    /// The update system seed: what the machine boots to install the update.
+    pub update_system: PathBuf,
+    /// The update medium: the update's steps for the update system, with the datastore and
+    /// the packages they install.
+    pub medium: PathBuf,
+    /// The persistence's resource package, which the factory installs on a new unit.
+    pub resources: PathBuf,
+    /// The map image, if a map update was given.
     pub maps: Option<PathBuf>,
     /// The firmware version, for display.
     pub version: Option<String>,
+}
+
+impl BootImage {
+    /// The files made from the firmware update.
+    pub fn firmware_files(&self) -> [&PathBuf; 5] {
+        [&self.rootfs, &self.test_software, &self.update_system, &self.medium, &self.resources]
+    }
 }
 
 /// What went wrong recognising or preparing files. Causes are kept as sources: show the whole
@@ -242,7 +266,7 @@ pub enum FirmwareError {
     /// e.g. "reading".
     #[error("{action} {}", file_name(path))]
     Package {
-        action: &'static str,
+        action: Cow<'static, str>,
         path: PathBuf,
         #[source]
         source: Box<nac_firmware::Error>,
@@ -254,22 +278,22 @@ pub trait Firmware: Send + Sync {
     /// Recognises a dropped file. Must be quick (reads headers, not whole packages).
     fn inspect(&self, path: &Path) -> Result<MediaFile, FirmwareError>;
 
-    /// Turns the media into a bootable image inside `cache_dir`, which belongs to this firmware
-    /// and persists between runs (so a second boot can reuse earlier work). Runs on a worker
-    /// thread; reports through `progress` and stops early once `cancel` is set.
+    /// Turns the media into a bootable image inside `cache` (the firmware's folder belongs to
+    /// this firmware), which persists between runs (so a second boot can reuse earlier work).
+    /// Runs on a worker thread; reports through `progress` and stops early once `cancel` is set.
     fn prepare(
         &self,
         media: &MediaSet,
-        cache_dir: &Path,
+        cache: &CacheDirs,
         progress: &mut dyn FnMut(Progress),
         cancel: &AtomicBool,
     ) -> Result<BootImage, FirmwareError>;
 
-    /// The media the boot needs prepared whose prepared form isn't (all) in `cache_dir`:
+    /// The media the boot needs prepared whose prepared form isn't (all) in `cache`:
     /// [`prepare`](Self::prepare) would read their packages. Quick: looks at the cache only.
     /// Media the boot doesn't need prepared are never listed. Empty when `media` boot from
     /// the cache alone, without their packages.
-    fn unprepared(&self, media: &MediaSet, cache_dir: &Path) -> Vec<FileKind>;
+    fn unprepared(&self, media: &MediaSet, cache: &CacheDirs) -> Vec<FileKind>;
 }
 
 #[cfg(test)]

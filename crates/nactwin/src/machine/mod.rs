@@ -15,6 +15,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use nac_image::update::System;
 use nac_link::Traffic;
 use thiserror::Error;
 
@@ -119,12 +120,16 @@ pub trait Machine: Send {
     }
 
     /// Whether the unit has installed what it was started with; only then is it recorded as
-    /// installed. Polled while the machine runs; must not block. By default true at once: the
-    /// unit installs the firmware as it starts (`nac-init` writes the root filesystem into
-    /// the NAND, the datastore onto the eMMC), and an interrupted install is redone at the next
-    /// start, as `nac-init` checks what it wrote.
+    /// installed. Polled while the machine runs; must not block. By default true at once; a
+    /// machine that runs the firmware's update first says so once the update system has
+    /// finished and the production system starts.
     fn install_complete(&mut self) -> bool {
         true
+    }
+
+    /// The system the machine boots, once it has said; polled while it runs, must not block.
+    fn system(&mut self) -> Option<System> {
+        None
     }
 
     /// Polled by the app a few times a second; must not block. A machine that is stopping is

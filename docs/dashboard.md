@@ -119,7 +119,8 @@ maps and the unit license. The app's head unit has a folder of its own in the da
 (`nactwin-data/machines/default`): the NAND and eMMC images, and `installed.json`, the record of
 what is installed, with a copy of the unit license. The record names the update packages (media
 and version, and where they were installed from; a license by its content); what the app prepared
-of them (the decrypted root filesystem and the datastore seed) is in the firmware cache
+of them (the decrypted root filesystem images, the update system seed, the update medium and the
+persistence's resource package) is in the firmware cache
 (`nactwin-data/firmware/<media>`). So START boots the installed firmware from the cache, without
 the packages.
 

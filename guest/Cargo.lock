@@ -132,6 +132,9 @@ dependencies = [
 [[package]]
 name = "nac-link"
 version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
 
 [[package]]
 name = "nac-lvds"

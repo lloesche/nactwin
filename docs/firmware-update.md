@@ -63,14 +63,57 @@ and the version gets a dash before the build number and loses the `_NAC` infix
 (`21.08.90.52_NAC-r0` → `21.08.90-52-r0`).
 
 `nac-unpack` (`crates/nac-firmware`) lists a package's contents and extracts the verified root
-filesystem image, or the datastore seed for the emulated eMMC (see
-[emulator.md](emulator.md#emmc)), downloading the key if asked to:
+filesystem images (the production system's and the test software's), the update system seed or
+the update medium (see [emulator.md](emulator.md#the-firmware-update)), downloading the key if
+asked to; from a map update it builds the emulator's map image (see
+[emulator.md](emulator.md#maps)):
 
 ```sh
 nac-unpack info <update.tar>
 nac-unpack rootfs <update.tar> --fetch-key --out rootfs.ubifs   # or --key <key.pem>
-nac-unpack datastore <update.tar> --fetch-key --out datastore.tar
+nac-unpack tsw <update.tar> --fetch-key --out tsw.ubifs
+nac-unpack update-system <update.tar> --fetch-key --out update-system.tar
+nac-unpack medium <update.tar> --fetch-key --out medium.img
+nac-unpack maps <map-update.tar> --out maps.img
 ```
+
+`update-system` extracts the update system: the initramfs of the update's kernel image
+`swl-kernel.nbx` (see below), as a tar archive of its root. `medium` makes the update medium,
+an ext2 image: the steps of `FirmwareList.ini`'s update scripts that work with files
+(`INSTALL_TAR_FROM_FILE`, `DELETE_FILE`, `DELETE_FOLDER`, `CREATE_LOCAL_REPO`, `INSTALL_PACKAGE`,
+`DROP_LOCAL_REPO`, `REMOVE_PACKAGE`), each fragment's script chosen by the emulated unit's
+codes, with the tarballs they unpack and the repositories' indexes (`Packages.gz`) and the
+packages they install. One of the packages carries the persistence's resources,
+`PSA_NAC_WAVE2_ALL_ResourceInstallation.tar.gz`, a GENIVI persistence administrator package
+(`resource/{public,groups,apps}/…/resourceconfiguration.json` and the default data as JSON)
+that its `postinst` installs with `persadmin_tool` (see
+[emulator.md](emulator.md#the-firmware-update)).
+
+### Kernel images
+
+The fragments `1010101` and `1010102` carry the kernels (`SECURE_INSTALL_KERNELS /kernel.nbx
+/swl-kernel.nbx`), `101010a` the test software's (`tsw-kernel.nbx`). A decrypted fragment is a
+preamble (its install commands and a table of its files) followed by NBX images, the format the
+unit's raw NAND block manager (NBA) stores. Each image is a whole number of 4 KiB pages and ends
+with a 64-byte trailer:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | magic `0x55AA55AA` (little-endian) |
+| 6 | 2 | image id, as the bootloader knows it: `0x630` `kernel.nbx`, `0x60B` `swl-kernel.nbx`, `0x60A` `tsw-kernel.nbx` |
+| 8 | 4 | the image's size, trailer included |
+
+so the images are found from the fragment's end, trailer by trailer. A kernel image combines
+the kernel with its initramfs: a 64-byte header (the magic `0x87147AB9` at 0x18, the number of
+sections at 0x1C), then a 64-byte descriptor per section:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0x00 | 8 | where the bootloader loads it: start |
+| 0x08 | 8 | end |
+| 0x10 | 8 | where it is in the image |
+| 0x18 | 24 | name, e.g. `kernel (compressed)`, `earlyaudio-dynamic`, `core-image-swl` |
+| 0x30 | 4 | kind: `0x10` kernel (a zImage), `0x20` initramfs (an lzop-compressed cpio archive in the kernel's "new ASCII" format; one per image) |
 
 ## Trust chain
 
@@ -98,9 +141,41 @@ stores the decrypted key as `encryption_<…>_<n>.key` in its persistence partit
 ### Map updates
 
 The TomTom map media use the same signed `MediaVersion.ini` → `HashList.ini` chain but no
-encryption or license. Its `.ipk` is a plain package whose `preinst` script runs as root. The
-`.ttpkg` files are a TomTom "CS-V1.0" header followed by a plain tar of NDS (SQLite-based) map
-databases, loaded by `com.tomtom.swl.IMapModuleLoader`.
+encryption or license. Their script (`DataList.ini`) has the navigation install the map
+packages itself: `LOAD_ECU_BLOCK com.tomtom.swl.IMapModuleLoader /com/tomtom/swl 3 …/NAV/MAP/`
+hands the folder to GenKit over D-Bus, after `REMOVE_PACKAGE 0x0 map-*`; then
+`PROCESS_PACKAGES_LIST` installs the media's `.ipk` with opkg (a `file://` repository on the
+media). That `.ipk` is a plain package whose `preinst` script runs as root; its files are the
+map's version markers in the navigation folder (`/media/datastore/nav/eur-28.0.0`,
+`map_date_2024-10-28_eur`), which the HMI's application installer reads.
+
+A `.ttpkg` (TomTom content package) is:
+
+| Part | Content |
+|---|---|
+| `_unprot_` | magic |
+| parameter block | the unprotected parameters: `version=CS-V1.0` |
+| 8 bytes | a field the emulator doesn't need |
+| frames | the rest: each frame a 32-byte digest and up to 100 KiB of content |
+
+A parameter block is a count and a length (32-bit little-endian) and that many NUL-terminated
+`key=value` strings. The frames' content starts with the protected parameters
+(`package=<id>_<version>_<arch>`, e.g. `01580a3f-…_1_arm`), followed by a plain GNU tar archive:
+the map's databases below `<package>_data/<region>/` (NDS SQLite databases, TomTom's `.dat`
+and `.ttd` files, points of interest, speech grammars, the map's `.meta` and its encrypted
+content key `.meta.dct`), and at the archive's root `package.id` (the id), `files.sha256sum` (the
+SHA-256 of every other file but its signature), `files.sha256sum.p7s` and an `.ipk` listing the
+files. A large map is split into several packages of the same id (`…_0.ttpkg`, `…_1.ttpkg`,
+…), each a complete archive of a part of the files.
+
+GenKit (`CMapUpgradeController`, `CTomTomPackage`) verifies a package's certificate and the
+signed file list, then unpacks the archives into its map folder (`map_base_path`,
+`/media/datastore/nav/map`, on the eMMC's read-only datastore, which it remounts writable for
+this) as `<id with only letters and digits>/`, writes `package.id` there and links
+`map/current` to the folder holding the map's `.meta` file
+(`…/<package>_data/Europe`); `poi_base_path` is `map/current/POIs`. At its start it leases the
+installed map from NavKit's content provisioning, creating an initial lease where there is none.
+The map's `.dct` content key is checked against the unit's identity (`libDRM`).
 
 ## How the unit verifies an update
 
@@ -148,10 +223,10 @@ reads the script).
   and CRLs from the media (OpenSSL 1.0.1u). Known later OpenSSL 1.0.x issues in that code are
   denial-of-service or over-reads. `UpdateInfo.xml` is never parsed on the unit; USB sticks are
   mounted read-only (vfat, `showexec`).
-- **Hash-then-use for plaintext items.** Encrypted items are decrypted to a local file that is
-  both hashed and installed. Plaintext items (the map `.ipk`, `Packages.gz`, `.ttpkg`) are hashed
-  on the stick and later re-read from it by `opkg` (a `file://` repository on the media, no opkg
-  signature checking), after `swl-manager` drops the page cache. A storage device that returns
+- **Hash-then-use for plaintext items.** Encrypted items are decrypted to a local file that is both
+  hashed and installed. Plaintext items (the map `.ipk`, `Packages.gz`, `.ttpkg`) are hashed on the
+  stick and later re-read from it by `opkg` (a `file://` repository on the media, no opkg signature
+  checking) and GenKit, after `swl-manager` drops the page cache. A storage device that returns
   different data on the second read could therefore substitute a package. Unverified on hardware.
 - **CRLs are downloaded without TLS verification** (`pkim_ctmDownloadFileFromURL` without a CA
   file). CRLs are signed, so this only allows withholding or replaying them.

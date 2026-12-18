@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use nac_emu::{Emmc, GuestFile, MachineConfig, QemuBackend, Sound};
+use nac_emu::{GuestFile, MachineConfig, QemuBackend, Sound, Update};
 use nac_image::boot::{DIRANA_DAEMON_PATH, GNSS_DAEMON_PATH, LVDS_DAEMON_PATH, VUC_DAEMON_PATH};
 use nac_link::Traffic;
 use nac_vuc::controller::{SHUTDOWN_TIMEOUT, VISUAL_OFF_TIMEOUT};
@@ -22,6 +22,7 @@ use nac_vuc::host::{Abort, SwitchOff};
 use super::{Endpoints, Launcher, Machine, MachineError, MachineState, embedded};
 use crate::error_chain;
 use crate::firmware::BootImage;
+use nac_image::update::System;
 
 /// The environment variable naming the runtime folder, for development runs.
 pub const RUNTIME_ENV: &str = "NACTWIN_RUNTIME";
@@ -145,14 +146,21 @@ impl QemuLauncher {
 
     fn config(&self, image: &BootImage) -> Result<MachineConfig, MachineError> {
         let dir = &self.machine_dir;
+        let update = Update {
+            test_software: image.test_software.clone(),
+            system: image.update_system.clone(),
+            medium: image.medium.clone(),
+            resources: image.resources.clone(),
+        };
         let mut config = MachineConfig::new(
             self.runtime.dir.join("zImage"),
             self.runtime.dir.join("nac-init"),
             &image.rootfs,
             dir.join("nand.img"),
+            update,
             dir.join("run"),
         );
-        config.emmc = Some(Emmc::new(dir.join("emmc.img"), &image.datastore));
+        config.emmc.maps = image.maps.clone();
         config.atb = self.telematics_box;
         // The unit's sound plays on the PC's default output device.
         config.sound = Sound::Host;
@@ -175,9 +183,7 @@ impl Launcher for QemuLauncher {
         let mut config = self.config(image)?;
         config.paused = true;
         let mut notices = renew_unusable_nand(&config.nand)?;
-        if let Some(emmc) = &config.emmc {
-            notices.extend(renew_unusable_emmc(emmc)?);
-        }
+        notices.extend(renew_unusable_emmc(&config.emmc)?);
         log::info!("starting QEMU ({:?}) for {}", self.runtime.qemu, image.rootfs.display());
         let launch_error = |err: nac_emu::Error| MachineError::Launch(error_chain(&err));
         let mut machine =
@@ -230,15 +236,15 @@ fn renew_unusable_nand(nand: &Path) -> Result<Vec<String>, MachineError> {
     log::warn!("NAND image {} replaced: {reason}", nand.display());
     Ok(vec![format!(
         "The unit's NAND was reset: its image can't be used by this version of the emulator \
-         ({reason}). The root filesystem is installed again at this boot; what the unit had \
-         stored on its NAND (settings, persistence) is gone."
+         ({reason}). The firmware is installed again at this boot; what the unit had stored on \
+         its NAND (settings, persistence) is gone."
     )])
 }
 
-/// Replaces an eMMC image the guest would refuse (one of an earlier emulator's layout) by a
-/// blank one, and says so: the unit's eMMC state is lost, the read-only datastore is filled
-/// again from the firmware at this boot. Nothing for a usable image.
-fn renew_unusable_emmc(emmc: &Emmc) -> Result<Vec<String>, MachineError> {
+/// Replaces an eMMC image of an earlier emulator's layout by a blank one, and says so: the
+/// unit's eMMC state is lost, the update sets it up and installs the datastore again at this
+/// boot. Nothing for a usable image.
+fn renew_unusable_emmc(emmc: &nac_emu::Emmc) -> Result<Vec<String>, MachineError> {
     let failed = |err: std::io::Error| {
         MachineError::Launch(format!("checking the eMMC image {}: {err}", emmc.image.display()))
     };
@@ -247,8 +253,8 @@ fn renew_unusable_emmc(emmc: &Emmc) -> Result<Vec<String>, MachineError> {
     log::warn!("eMMC image {} replaced: {reason}", emmc.image.display());
     Ok(vec![format!(
         "The unit's eMMC was reset: its image was made for an earlier version of the emulator \
-         ({reason}). The datastore is installed again from the firmware at this boot; what the \
-         unit had stored on its eMMC (navigation and phone data, crash reports) is gone."
+         ({reason}). The update sets it up and installs the datastore again at this boot; what \
+         the unit had stored on its eMMC (navigation and phone data, crash reports) is gone."
     )])
 }
 
@@ -298,13 +304,29 @@ impl Machine for QemuMachine {
         self.telematics_box.clone()
     }
 
+    /// The production system has started: what the machine was started with is installed.
+    /// The machine's own record is the authoritative one (`nac_emu::bootloader`, written when
+    /// the update completes); the host starts the production system only once that record
+    /// matches the firmware, so the app's record follows from it.
+    fn install_complete(&mut self) -> bool {
+        self.system() == Some(System::Production)
+    }
+
+    fn system(&mut self) -> Option<System> {
+        match &mut self.run {
+            Run::Running(machine) => machine.system(),
+            Run::Stopping(_) | Run::Stopped => None,
+        }
+    }
+
     fn state(&mut self) -> MachineState {
         match &mut self.run {
-            Run::Running(machine) => match machine.try_wait() {
+            Run::Running(machine) => match machine.poll() {
                 Ok(None) => MachineState::Running,
-                Ok(Some(status)) => MachineState::Exited {
+                Ok(Some(nac_emu::End::Exited(status))) => MachineState::Exited {
                     reason: format!("QEMU exited ({status}); see {}", machine.qemu_log().display()),
                 },
+                Ok(Some(nac_emu::End::Failed(reason))) => MachineState::Exited { reason },
                 Err(err) => MachineState::Exited { reason: format!("lost track of QEMU: {err}") },
             },
             Run::Stopping(stopper) if !stopper.is_finished() => MachineState::Running,
@@ -460,16 +482,18 @@ mod tests {
         let launcher = QemuLauncher::new(Runtime::locate(Some(&dir), &dir).unwrap(), "machine");
         let image = |version: Option<&str>| BootImage {
             rootfs: "rootfs.fsn".into(),
-            datastore: "datastore.tar".into(),
+            test_software: "tsw.fsn".into(),
+            update_system: "update-system.tar".into(),
+            medium: "medium.img".into(),
+            resources: "resources.tar.gz".into(),
             maps: None,
             version: version.map(str::to_owned),
         };
         let nand = |version| launcher.config(&image(version)).unwrap().nand;
         assert_eq!(nand(Some("21.08.90.52 NAC")), Path::new("machine/nand.img"));
         assert_eq!(nand(Some("21.09")), Path::new("machine/nand.img"), "an update, same unit");
-        let emmc = launcher.config(&image(None)).unwrap().emmc.unwrap();
+        let emmc = launcher.config(&image(None)).unwrap().emmc;
         assert_eq!(emmc.image, Path::new("machine/emmc.img"));
-        assert_eq!(emmc.datastore, Path::new("datastore.tar"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

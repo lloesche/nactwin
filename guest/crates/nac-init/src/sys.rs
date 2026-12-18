@@ -123,12 +123,6 @@ impl Io {
     }
 }
 
-/// An ioctl without an argument.
-pub fn ioctl(file: &File, request: Io) -> io::Result<libc::c_int> {
-    // SAFETY: the request takes no argument, so the kernel reads and writes no memory of ours.
-    check(unsafe { libc::ioctl(file.as_raw_fd(), request.number as _) })
-}
-
 /// An ioctl that takes `value` itself as its argument.
 pub fn ioctl_value(file: &File, request: Io, value: libc::c_ulong) -> io::Result<libc::c_int> {
     // SAFETY: the argument is a value, not a pointer: the kernel reads and writes no memory of

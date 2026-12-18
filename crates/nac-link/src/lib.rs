@@ -6,8 +6,12 @@
 //! `\n`: easy to read in a log and to type into a raw TCP client. What the lines mean is each
 //! component's protocol; this crate cuts the stream into lines ([`LineBuffer`]), keeps the
 //! host's end connected ([`LinkClient`]) and counts what passes ([`traffic`]).
+//!
+//! An emulated network link (the telematics box's, the factory's) carries Ethernet frames
+//! instead, over a QEMU `stream` netdev: [`netdev`] frames them.
 
 mod client;
+pub mod netdev;
 pub mod traffic;
 
 pub use client::LinkClient;

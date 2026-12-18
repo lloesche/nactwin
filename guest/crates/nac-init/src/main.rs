@@ -1,43 +1,47 @@
 //! nac-init: PID 1 of the emulator's initramfs.
 //!
-//! The host gives the machine the firmware's root filesystem image (a read-only disk), a "NAND"
-//! disk, an image of the unit's chip created as erased flash, and where the unit has its
-//! datastore, an "eMMC" disk, created blank, with the datastore's seed (a read-only disk);
-//! everything else happens here, at every boot:
+//! The host gives the machine the firmware's production root filesystem image (a read-only
+//! disk), a "NAND" disk, created as erased flash, an eMMC, created blank, and where the machine
+//! has the rest of the firmware update, the test software's root filesystem image, the update
+//! system seed and the update medium (read-only disks). The host plays the bootloader (see
+//! [`nac_image::bootloader`]): it chooses the system a start boots, and its kernel parameters say
+//! which. Here, at every boot:
 //!
 //! 1. have the kernel's `nac-nand` driver present the NAND disk as the unit's NAND, with its
 //!    partitions (the firmware's raw partition first), check that the UBI partition holds erased
 //!    flash or UBI for the root filesystem image's geometry, and attach UBI, which formats erased
-//!    flash; read the images the bootloader leaves the kernel from the raw partition (see
-//!    [`preload`]);
-//! 2. create the UBI volumes where missing: `overlay` (the writable layer), `rootfs` (a copy of
-//!    the image, refreshed when the image changes) and the firmware's writable partitions under
-//!    the ids it mounts them by (`ubi0_17`, `ubi0_60`), with their initial contents where
-//!    missing;
-//! 3. partition the eMMC and fill its datastore where that hasn't been done, and give its
-//!    devices the unit's names (see [`emmc`]);
-//! 4. take back from the overlay's writable layer what an earlier boot's emulation overlay and
-//!    payload installed and this boot's no longer declare (see [`nac_image::manifest`]), mount
-//!    the rootfs read-only under an overlayfs, apply the emulation overlay and the host's payload
-//!    into it;
-//! 5. switch into it, power on the emulated hardware, start the DSP's boot and run the
-//!    firmware's init, as the unit's kernel initramfs does (see [`handover`]).
+//!    flash; read the images the bootloader leaves the kernel from the raw partition, for
+//!    every start (see [`preload`]);
+//! 2. lay out the UBI volumes (see [`nac_image::volumes`]): remove those the layout doesn't
+//!    define and create the overlay volume (the writable layer) where missing;
+//! 3. in an update start, install each root filesystem image into its volume where the volume
+//!    doesn't hold it, as the update does (see [`nac_image::update`]), create the firmware's
+//!    writable partitions where missing (`ubi0_17`, `ubi0_60`) with their initial contents where
+//!    missing, unpack the update system into a tmpfs, apply its emulation overlay and the
+//!    payload, and start its own init, as the update kernel starts its initramfs;
+//! 4. in a normal start, give the writable partitions what they miss of their initial
+//!    contents, name the map image's disk where the machine has maps (see [`maps`]), take back
+//!    from the overlay's writable layer what an earlier boot's emulation overlay and payload
+//!    installed and this boot's no longer declare (see [`nac_image::manifest`]), mount the
+//!    production root filesystem read-only under an overlayfs, apply the emulation overlay and
+//!    the host's payload into it, switch into it, power on the emulated hardware, start the
+//!    DSP's boot and run the firmware's init, as the unit's kernel initramfs does (see
+//!    [`handover`]).
 //!
-//! The host plays the bootloader (see [`nac_image::bootloader`]); `nac-init` checks that the start
-//! it asks for is the vehicle system's (`root=ubi0_51`), the only system this machine holds.
-//!
-//! Progress goes to the console; a fatal error stops the boot with a message instead of
-//! letting the kernel panic and reboot.
+//! Progress goes to the console, where the system each start boots is announced; a fatal error
+//! stops the boot with a message instead of letting the kernel panic and reboot.
 
 mod disk;
 mod emmc;
 mod handover;
+mod maps;
 mod nand;
 mod payload;
 mod preload;
 mod rootfs;
 mod sys;
 mod ubi;
+mod update;
 
 use std::error::Error;
 use std::fs;
@@ -45,12 +49,14 @@ use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use nac_image::boot::{NAND_DISK_SERIAL, PAYLOAD_DIR, ROOTFS_DISK_SERIAL};
+use nac_image::boot::{NAND_DISK_SERIAL, PAYLOAD_DIR, ROOTFS_DISK_SERIAL, TSW_DISK_SERIAL};
 use nac_image::bootloader::CommandLine;
 use nac_image::flash::{Eraseblock, Geometry, UBIFS_SUPERBLOCK_SIZE};
 use nac_image::manifest::{Manifest, Origin, Record};
 use nac_image::materialize::{Directory, Policy, Report};
 use nac_image::nand::Chip;
+use nac_image::update::ANNOUNCEMENT;
+use nac_image::volumes::{self, Size};
 use nac_image::{Accounts, Layout, Partition, emulation};
 
 use crate::handover::Handover;
@@ -62,13 +68,6 @@ use crate::ubi::{Ubi, Volume};
 macro_rules! log {
     ($($arg:tt)*) => { eprintln!("nac-init: {}", format_args!($($arg)*)) };
 }
-
-/// The writable layer of the root filesystem: `upper/` and `work/` of the overlayfs, and the
-/// stamp of the image in the rootfs volume.
-const OVERLAY_VOLUME: (u32, &str, u64) = (1, "overlay", 256 << 20);
-/// Sizes of the firmware's writable partitions.
-const PARTITIONS: [(Partition, u64); 2] =
-    [(Partition::PERSIST, 64 << 20), (Partition::RW_DATA, 128 << 20)];
 
 /// Mount points inside the initramfs.
 const LOWER: &str = "/lower";
@@ -92,12 +91,13 @@ fn main() {
     halt(&handover::start_firmware(&handover));
 }
 
-/// Checks the start the kernel command line asks for, prepares the machine and switches to the
-/// firmware's root filesystem.
+/// Checks the start the kernel command line asks for, prepares the machine for its system and
+/// switches to that system's root.
 fn boot() -> Result<Handover, Box<dyn Error>> {
     handover::mount_filesystems().context("mounting the initramfs' filesystems")?;
     let line = fs::read_to_string("/proc/cmdline").context("reading /proc/cmdline")?;
     let handover = Handover::of(&CommandLine::new(line))?;
+    let system = handover.system;
 
     let rootfs_disk = disk::find_disk(ROOTFS_DISK_SERIAL, Duration::from_secs(5))?;
     let nand_disk = disk::find_disk(NAND_DISK_SERIAL, Duration::from_secs(5))?;
@@ -130,40 +130,104 @@ fn boot() -> Result<Handover, Box<dyn Error>> {
         log!("exchange data: reading the NAND's images failed: {err}");
     }
 
-    let (id, name, bytes) = OVERLAY_VOLUME;
-    let overlay = ensure_volume(&ubi, id, name, bytes)?;
+    remove_undefined_volumes(&ubi).context("removing volumes of an earlier layout")?;
+    let overlay = ensure_volume(&ubi, volumes::OVERLAY)?;
     let state = Path::new(STATE);
     mount_ubifs(&overlay, state, 0).context("mounting the overlay volume")?;
 
-    let mut image = rootfs::Image::open(&rootfs_disk)
+    let mut image = rootfs::Image::open(&rootfs_disk, volumes::PRODUCTION_ROOT)
         .context(format!("reading the rootfs image on {}", rootfs_disk.display()))?;
-    let stamp_file = state.join("rootfs.stamp");
-    let rootfs = match image.installed(&ubi, &stamp_file)? {
-        Some(volume) => {
-            log!("rootfs: up to date ({})", image.stamp());
-            volume
-        }
-        None => {
-            log!("rootfs: not installed, incomplete or another image: installing");
-            // The writable layer's changes were made against the previous image.
-            clear_writable_layer(state).context("clearing the overlay's writable layer")?;
-            image
-                .install(&ubi, &stamp_file)
-                .context("copying the root filesystem image into the NAND")?
-        }
+    let production = if system.is_update_system() {
+        // The update system's start installs the firmware's images, as the update does.
+        let production = install_production(&ubi, &mut image, state)?;
+        install_test_software(&ubi, state)?;
+        production
+    } else {
+        image.installed(&ubi, state)?.ok_or(
+            "the production root filesystem isn't installed: an update installs it, which the \
+             bootloader starts",
+        )?
     };
+
+    // The production system's accounts give the writable partitions their owners.
+    mount_ubifs(&production, Path::new(LOWER), sys::MS_RDONLY)
+        .context("mounting the production root filesystem")?;
+    let accounts = Accounts::from_rootfs(LOWER).context("reading the firmware's accounts")?;
+    for partition in Partition::ALL {
+        provision(&ubi, partition, &accounts)
+            .context(format!("preparing the {} partition", partition.name))?;
+    }
+    maps::prepare().context("preparing the map image")?;
+
+    if system.is_update_system() {
+        sys::umount(state, false).context("unmounting the overlay volume")?;
+        prepare_update_system().context("preparing the update system")?
+    } else {
+        prepare_production(state, &accounts).context("preparing the production system")?
+    }
+    eprintln!("{ANNOUNCEMENT}{}", system.name());
+    let payload_dir = Path::new("/").join(PAYLOAD_DIR);
+    handover::switch_root(Path::new(NEW_ROOT), Path::new("/init"), &payload_dir)
+        .context("switching to the new root")?;
+    Ok(handover)
+}
+
+/// Installs the production root filesystem image into its volume where the volume doesn't hold
+/// it. A new image starts with an empty writable layer: its changes were made against the
+/// previous one.
+fn install_production(
+    ubi: &Ubi,
+    image: &mut rootfs::Image,
+    state: &Path,
+) -> Result<Volume, Box<dyn Error>> {
+    if let Some(volume) = image.installed(ubi, state)? {
+        log!("rootfs: installed ({})", image.stamp());
+        return Ok(volume);
+    }
+    log!("rootfs: not installed, incomplete or another image: installing");
+    clear_writable_layer(state).context("clearing the overlay's writable layer")?;
+    Ok(image.install(ubi, state).context("copying the root filesystem image into the NAND")?)
+}
+
+/// Installs the test software's root filesystem image, where the machine has one, where its
+/// volume doesn't hold it.
+fn install_test_software(ubi: &Ubi, state: &Path) -> Result<(), Box<dyn Error>> {
+    let Some(disk) = disk::find_optional(TSW_DISK_SERIAL)? else { return Ok(()) };
+    let mut image = rootfs::Image::open(&disk, volumes::TEST_SOFTWARE_ROOT)
+        .context(format!("reading the test software's image on {}", disk.display()))?;
+    if image.installed(ubi, state)?.is_none() {
+        image.install(ubi, state).context("copying the test software's image into the NAND")?;
+    }
+    Ok(())
+}
+
+/// Prepares the update system in [`NEW_ROOT`]: the production root filesystem unmounted, as
+/// the update's steps expect it, the update system unpacked into a tmpfs, its emulation overlay
+/// and the payload (the emulated components among it) applied.
+fn prepare_update_system() -> Result<(), Box<dyn Error>> {
+    sys::umount(Path::new(LOWER), false).context("unmounting the production root filesystem")?;
+    let root = Path::new(NEW_ROOT);
+    fs::create_dir_all(root)?;
+    sys::mount("tmpfs", root, Some("tmpfs"), 0, Some("mode=0755")).context("mounting its tmpfs")?;
+    update::unpack_system(root).context("unpacking it")?;
+    let accounts = Accounts::from_rootfs(root).context("reading its accounts")?;
+    let overlay = emulation::update_system::overlay(root)?;
+    let payload =
+        payload::layout(&Path::new("/").join(PAYLOAD_DIR)).context("reading the payload")?;
+    let mut tree = Directory::new(root);
+    report("update system overlay", &overlay.materialize(&accounts, &mut tree, Policy::Enforce)?);
+    report("payload", &payload.materialize(&accounts, &mut tree, Policy::Enforce)?);
+    sys::sync();
+    Ok(())
+}
+
+/// Prepares the production system in [`NEW_ROOT`]: the overlayfs of the production root
+/// filesystem (mounted at [`LOWER`]) and the writable layer in `state`, with the emulation
+/// overlay and the payload applied.
+fn prepare_production(state: &Path, accounts: &Accounts) -> Result<(), Box<dyn Error>> {
     for dir in ["upper", "work"] {
         fs::create_dir_all(state.join(dir)).context(format!("creating {STATE}/{dir}"))?;
     }
-    mount_ubifs(&rootfs, Path::new(LOWER), sys::MS_RDONLY).context("mounting the rootfs volume")?;
-    let accounts = Accounts::from_rootfs(LOWER).context("reading the firmware's accounts")?;
-
-    for (partition, bytes) in PARTITIONS {
-        provision(&ubi, partition, bytes, &accounts)
-            .context(format!("preparing the {} partition", partition.name))?;
-    }
-    emmc::prepare(Path::new(LOWER)).context("preparing the eMMC")?;
-
     let overlay = emulation::overlay(Path::new(LOWER))?;
     let payload_dir = Path::new("/").join(PAYLOAD_DIR);
     let payload = payload::layout(&payload_dir).context("reading the payload")?;
@@ -177,8 +241,8 @@ fn boot() -> Result<Handover, Box<dyn Error>> {
     sys::mount("overlay", root, Some("overlay"), 0, Some(&layers))
         .context("mounting the overlay root")?;
     let mut tree = Directory::new(root);
-    report("emulation overlay", &overlay.materialize(&accounts, &mut tree, Policy::Enforce)?);
-    report("payload", &payload.materialize(&accounts, &mut tree, Policy::Enforce)?);
+    report("emulation overlay", &overlay.materialize(accounts, &mut tree, Policy::Enforce)?);
+    report("payload", &payload.materialize(accounts, &mut tree, Policy::Enforce)?);
 
     // The NAND itself is write-through (see emu/kernel/), but UBIFS keeps file data in the page
     // cache until writeback. Make this boot's preparation durable now, and have later changes
@@ -188,10 +252,7 @@ fn boot() -> Result<Handover, Box<dyn Error>> {
     fs::write("/proc/sys/vm/dirty_expire_centisecs", "300")
         .and_then(|()| fs::write("/proc/sys/vm/dirty_writeback_centisecs", "100"))
         .context("shortening the writeback delay")?;
-
-    handover::switch_root(root, Path::new("/init"), &payload_dir)
-        .context("switching to the new root")?;
-    Ok(handover)
+    Ok(())
 }
 
 fn read_geometry(disk: &Path) -> io::Result<Geometry> {
@@ -225,16 +286,33 @@ fn attach_nand(disk: &Path, chip: Chip) -> Result<Ubi, Box<dyn Error>> {
     Ok(ubi)
 }
 
-/// The volume `id`, created when missing.
-fn ensure_volume(ubi: &Ubi, id: u32, name: &str, bytes: u64) -> Result<Volume, Box<dyn Error>> {
+/// The volume of the layout, created when missing.
+fn ensure_volume(ubi: &Ubi, volume: volumes::Volume) -> Result<Volume, Box<dyn Error>> {
+    let (id, name) = (volume.id, volume.name);
     if let Some(volume) = ubi.volume(id)? {
         return Ok(volume);
     }
+    let Size::Bytes(bytes) = volume.size else {
+        return Err(format!("the {name} volume is made by installing its image").into());
+    };
     if ubi.available()? < bytes {
-        return Err(format!("no room on the NAND for the {name} volume").into());
+        return Err(
+            format!("no room on the NAND for the {name} volume: use a larger NAND image").into()
+        );
     }
     log!("creating volume ubi0_{id} {name:?} ({} MiB)", bytes >> 20);
     Ok(ubi.create_volume(id, name, bytes).context(format!("creating ubi0_{id}"))?)
+}
+
+/// Removes the volumes the layout doesn't define, left by an earlier one.
+fn remove_undefined_volumes(ubi: &Ubi) -> io::Result<()> {
+    for id in ubi.volume_ids()? {
+        if !volumes::is_defined(id) {
+            log!("removing volume ubi0_{id}, which the layout no longer has");
+            ubi.remove_volume(id)?;
+        }
+    }
+    Ok(())
 }
 
 /// Empties the overlay's `upper/` and `work/`.
@@ -256,13 +334,12 @@ fn clear_writable_layer(state: &Path) -> io::Result<()> {
 /// Gives a writable partition of the firmware its volume, and the initial contents that are
 /// missing: at every boot, so an interrupted first fill is completed. What the firmware made of
 /// them stays as it is.
-fn provision(
-    ubi: &Ubi,
-    partition: Partition,
-    bytes: u64,
-    accounts: &Accounts,
-) -> Result<(), Box<dyn Error>> {
-    let volume = ensure_volume(ubi, partition.volume_id, partition.name, bytes)?;
+fn provision(ubi: &Ubi, partition: Partition, accounts: &Accounts) -> Result<(), Box<dyn Error>> {
+    let volume = volumes::ALL
+        .into_iter()
+        .find(|volume| volume.id == partition.volume_id)
+        .ok_or_else(|| format!("the layout has no volume for the {} partition", partition.name))?;
+    let volume = ensure_volume(ubi, volume)?;
     let scratch = Path::new(SCRATCH);
     // An empty volume gets a fresh UBIFS on its first mount.
     mount_ubifs(&volume, scratch, 0)?;

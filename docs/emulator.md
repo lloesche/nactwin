@@ -19,6 +19,7 @@ disks. The goal is the full system with both screens and its inputs; the
 | Root filesystem | read-only UBIFS on NAND | the update's `rootfs.fsn` copied unchanged into a UBI volume, under an overlayfs whose writable layer holds the emulation overlay ([`nac-image::emulation`](../crates/nac-image/src/emulation.rs)) |
 | Writable state | UBI volumes `ubi0_17` (persistence) and `ubi0_60` (`/var`, `/opt`) | the same volumes, initial contents from [`nac-image`](../crates/nac-image) |
 | eMMC | `mmcblk1`: raw storage for the image I/O service (p1), the read-only datastore (p2: HMI resources, radio logos, speech, maps) and a read-write one (p3), ext4, mounted by the firmware's `early-init-emmc.sh` | a disk image with the same partitions and the update's datastore, ext2 (which the firmware's ext4 mounts read), under the unit's device names; see [eMMC](#emmc) |
+| Maps | installed by the navigation from a map update into the datastore's navigation folder (`/media/datastore/nav`) | an ext2 image of that folder with the map update installed, built on the host and mounted over it read-only; see [Maps](#maps) |
 | Display | Vivante GPU, two LVDS outputs | virtio-gpu framebuffer 1600×480 holding both 800×480 outputs; the compositor draws through our software output plugin `libwlxs-sw-output.so` ([`guest/crates/sw-output`](../guest/crates/sw-output), pixel work in [`guest/crates/blit`](../guest/crates/blit); ABI in [winston-output-abi.md](winston-output-abi.md)); no text console on it, so the screens stay dark until the compositor draws, as on the unit |
 | Client graphics | Vivante's EGL and OpenGL ES 1 and 2 on the GPU (Qt Quick needs ES 2), with its direct textures for video | the `soft-gpu` component: our `libEGL.so.1` (EGL and the direct textures) over Mesa's OpenGL ES 1 and 2 in software (see [Client graphics](#client-graphics)) |
 | Image I/O | factory-written hardware info on raw flash; the bootloader's exchange data in RAM, `/proc/oip/ssw/shm_access` | the hardware info written into NBA's volume when the host makes a new NAND image, as the factory does; `nac-init` reading the exchange data's images from it as the bootloader does, for the guest kernel's `nac-shm-access` driver ([imageio.md](imageio.md)) |
@@ -171,10 +172,13 @@ the `nac-boot` command) starts QEMU with:
 | kernel | the zImage built below |
 | initramfs | generated at every start: `nac-init` as `/init`, plus a payload of guest files below `/payload` (e.g. the display output plugin as `/payload/usr/lib/libwlxs-sw-output.so`, and the emulated components' daemons `nac-vucd`, `nac-lvdsd`, `nac-gnssd` and `nac-diranad`) |
 | device tree | the `virt` board's, as QEMU makes it for the machine, with the unit's bootloader's `/chosen` properties added (`device-tree.dtb` in the run folder; see [boot.md](boot.md#in-the-emulator)) |
-| disk `nac-rootfs` (read-only) | the update's decrypted root filesystem image `rootfs.fsn`, a raw UBIFS image |
+| disk `nac-rootfs` (read-only) | the update's decrypted production root filesystem image `rootfs.fsn`, a raw UBIFS image |
 | disk `nac-nand` | the emulated NAND, an image of the unit's chip (data, OOB and a descriptor of the format, [nand.md](nand.md#the-image)), created as erased flash if missing; the system's state lives here |
-| disk `nac-emmc` | the emulated eMMC, created blank (3 GiB of zeros) if missing; the datastores live here (see [eMMC](#emmc)) |
-| disk `nac-datastore` (read-only) | the datastore seed, with the eMMC: what the update installs onto it, as one archive |
+| eMMC | an MMC device on the second of two SD host controllers (`sdhci-pci`, QEMU's `emmc`), as on the unit `mmcblk1`; its image created blank (the unit's 16 GB, sparse) if missing; the datastores live here (see [eMMC](#emmc)) |
+| disk `nac-maps` (read-only) | the map image, where the machine has maps: the navigation folder with a map update installed (see [Maps](#maps)) |
+| disk `nac-tsw` (read-only) | the test software's root filesystem image `tsw.fsn`, from the firmware update |
+| disk `nac-update` (read-only) | the update system seed: the update kernel's initramfs, which completes an update (see [The firmware update](#the-firmware-update)) |
+| disk `nac-medium` (read-only) | the update medium: the update's steps for the update system, with the datastore and the packages they install |
 | kernel command line | `console=ttyAMA0 loglevel=6 printk.devkmsg=on net.ifnames=0 systemd.show_status=0 mtdoops.mtddev=1` (the last as on the unit: oops records on the NAND's `oops` partition), then the unit's bootloader's parameters for the start (`nac-boot --boot-mode`, `--run-reason`; see [boot.md](boot.md)), among them `ubi.fm_autoconvert` (UBI with a fastmap) |
 
 Disks are told apart by their virtio serial ([`nac-image::boot`](../crates/nac-image/src/boot.rs)
@@ -192,12 +196,15 @@ at every boot:
    that geometry, or the whole partition be erased flash; anything else stops the boot before UBI
    could misread it. It attaches UBI to `mtd2` (unless the kernel has, by `ubi.mtd=2`), which
    formats erased flash itself;
-3. creates the volumes that are missing:
+3. lays out the volumes ([`nac-image::volumes`](../crates/nac-image/src/volumes.rs), under
+   the unit's ids): removes those the layout doesn't define (left by an earlier one), creates
+   those that are missing and installs the root filesystem images:
 
    | Volume | Name | Size | Contents |
    |---|---|---|---|
-   | `ubi0_0` | `rootfs` | the image's | `rootfs.fsn`, copied in when missing, incomplete or changed (size and a hash of its first and last MiB, recorded after the copy); a new copy starts with an empty writable layer |
-   | `ubi0_1` | `overlay` | 256 MiB | the overlayfs' writable layer (`upper/`, `work/`) and the rootfs stamp |
+   | `ubi0_51` | `rootfs` | the image's | the production root filesystem, `rootfs.fsn`, copied in when missing, incomplete or changed (size and a hash of its first and last MiB, recorded after the copy), as the update writes it (image `0x633`), in an update start; a new copy starts with an empty writable layer (see [The firmware update](#the-firmware-update)) |
+   | `ubi0_50` | `tsw` | the image's | the factory test software's root filesystem, `tsw.fsn` (image `0x632`), the same way, where the machine has it; the bootloader starts it only in the forced test software mode |
+   | `ubi0_1` | `overlay` | 256 MiB | the emulator's: the overlayfs' writable layer (`upper/`, `work/`) and the images' stamps |
    | `ubi0_17` | `persist` | 64 MiB | persistence, mounted by the firmware at `/Data/mnt-wt` |
    | `ubi0_60` | `rwdata` | 128 MiB | system state, mounted by the firmware at `/mnt/oip_rw_data` (`/var`, `/opt`) |
 
@@ -205,17 +212,23 @@ at every boot:
    entries of their initial layout ([`nac-image::partitions`](../crates/nac-image/src/partitions.rs))
    that are missing, at every boot, so an interrupted first fill is completed while what the
    firmware has made of them stays;
-4. prepares the eMMC, where the machine has one: partitions and fills it at the first boot, and
-   gives it the unit's device names (see [eMMC](#emmc));
-5. takes back from the writable layer what an earlier boot's emulation overlay and payload
-   installed and this boot's no longer declare (see [Overlay manifest](#overlay-manifest)),
-   mounts the rootfs volume read-only under an overlayfs, applies the emulation overlay and the
-   payload (both idempotent: unchanged files aren't rewritten), shortens the kernel's writeback
-   delay so file changes reach the NAND within seconds, and switches into the new root as the
-   unit's kernel initramfs does: its tmpfs on `/tmp`, `/run` and `/dev/shm` move along (the
-   firmware's `early-init` starts D-Bus in them before systemd), the emulated hardware powers on,
-   the DSP's boot `avDiranaBoot` starts, and `init=` (`/sbin/init`, the firmware's `early-init`)
-   replaces `nac-init` as PID 1 (see [boot.md](boot.md#in-the-emulator)).
+4. checks and names the map image, where the machine has maps (see [Maps](#maps));
+5. in an update start (the host plays the bootloader and starts the update system where the
+   unit would, see [The firmware update](#the-firmware-update)), installs the root filesystem
+   images and boots the update system;
+6. in a normal start, takes back from the writable layer what an earlier boot's emulation
+   overlay and payload installed and this boot's no longer declare (see
+   [Overlay manifest](#overlay-manifest)), mounts the production root filesystem read-only under
+   an overlayfs, applies the emulation overlay and the payload (both idempotent: unchanged files
+   aren't rewritten), shortens the kernel's writeback delay so file changes reach the NAND
+   within seconds, and switches into the new root as the unit's kernel initramfs does: its
+   tmpfs on `/tmp`, `/run` and `/dev/shm` move along (the firmware's `early-init` starts D-Bus in
+   them before systemd), the emulated hardware powers on, the DSP's boot `avDiranaBoot` starts,
+   and `init=` (`/sbin/init`, the firmware's `early-init`) replaces `nac-init` as PID 1 (see
+   [boot.md](boot.md#in-the-emulator)).
+
+It announces the system it starts on the console (`nac-init: booting the production system`,
+`… the update system`), where the `nactwin` app reads it.
 
 Stopping the emulator is a power cut, and the NAND is built to survive one: the `nac-nand`
 driver makes every erase and program reach the disk image before it completes, so
@@ -246,7 +259,7 @@ nac-init: UBI partition is erased flash (992 MiB): UBI formats it
 nac-init: UBI attached to mtd2, 940 MiB free
 nac-init: creating volume ubi0_1 "overlay" (256 MiB)
 nac-init: rootfs: not installed, incomplete or another image: installing
-nac-init: rootfs: copying 356 MiB into ubi0_0
+nac-init: rootfs: copying 356 MiB into ubi0_51
 …
 nac-init: prepared in 2.5s                                   (a later boot)
 nac-init: early audio: /usr/bin/avDiranaBoot.exe started (pid 97)
@@ -257,84 +270,246 @@ A fatal problem stops the boot with its cause on the console instead of a kernel
 
 ### eMMC
 
-The unit keeps bulky data on an eMMC beside the NAND, `/dev/mmcblk1` with three partitions
-([`nac-image::emmc`](../crates/nac-image/src/emmc.rs)): raw storage that only the image I/O
-service reads (p1), the read-only datastore (p2) and the read-write one (p3). The firmware's
-`early-init-emmc.sh`, started by `early-init` before systemd and udev, mounts p2 read-only at
-`/mnt/mmc_ovip`, checks p3 with `fsck.ext4 -y` and mounts it at `/mnt/mmc_ovip_rw`, then touches
-`/run/emmc_mounted_ro` and `/run/emmc_mounted_rw`, which the units `emmc-mount` and
-`emmc-mount-rw` wait for; `media-datastore` and `media-datastore-rw` link `/media/datastore`
-and `/media/datastore_rw` into them. The HMI loads every screen from `/media/datastore/ui`
-(applications, translations with `default.qm` linking to the English one, the display universe's
-images and layouts).
+The unit keeps bulky data on an eMMC beside the NAND, `/dev/mmcblk1`
+([`nac-image::emmc`](../crates/nac-image/src/emmc.rs)). A new one is blank: the update system
+partitions it. Its `oip-ssw-pers-mmc-part.sh` (with `sgdisk`) lays out a GPT by the eMMC's
+size, for an 8, 16 or 32 GB part, and `oip-ssw-pers-mmc-part-fs.sh` formats it:
 
-The datastore's content comes from the update: tarballs its script unpacks into the partitions
-(`INSTALL_TAR_FROM_FILE /mnt/mmc_ovip …` in `FirmwareList.ini`).
-[`nac-image::datastore`](../crates/nac-image/src/datastore.rs) lists those the emulator installs:
-the HMI's applications, languages and sounds, the default display universe (Essentiel: the
-brand coding that selects another isn't readable in the emulator), radio station logos, the
-navigation's folders, the speech data, and the read-write datastore's initial folders. Left out
-are the other universes and the maps, a separate update.
+| Partition | Name | Holds | 16 GB layout (sectors) |
+|---|---|---|---|
+| 1 | `ImageIO` | raw storage that only the image I/O service reads | 2048–264191 |
+| 2 | `ReadOnly` | ext4, the read-only datastore | 264192–28817407 (13.6 GiB) |
+| 3 | `ReadWrite` | ext4, the read-write datastore | 28817408–30539741 (0.8 GiB) |
 
-The speech data is the bulk of it: five tarballs (`speech1`…`speech5-app-data-resource`, 1.2 GB
-unpacked) that the update unpacks onto the read-only datastore like the others, after deleting
-the previous version. Nuance's speech synthesis voices and the recogniser's models land in
-`/mnt/mmc_ovip/media/datastore/speech` (`tts`, `asr`), read through `/media/datastore`; the
-engines' own data lands in `/mnt/mmc_ovip/opt/oip/speech`, which the firmware binds over the
-root filesystem's empty `/opt/oip/speech` on first access (`opt-oip-speech.automount` and
-`.mount`, required by the speech service `ovip-sys-speech-app`). So the emulator installs it
-onto the same partition at the same paths, and the firmware's own units mount it.
+The update then installs the datastore onto it (see [The firmware update](#the-firmware-update)).
+The production system's `early-init-emmc.sh`, started by `early-init` before systemd and udev,
+mounts p2 read-only at `/mnt/mmc_ovip`, checks p3 with `fsck.ext4 -y` and mounts it at
+`/mnt/mmc_ovip_rw`, then touches `/run/emmc_mounted_ro` and `/run/emmc_mounted_rw`, which the
+units `emmc-mount` and `emmc-mount-rw` wait for; `media-datastore` and `media-datastore-rw` link
+`/media/datastore` and `/media/datastore_rw` into them. The HMI loads every screen from
+`/media/datastore/ui` (applications, translations with `default.qm` linking to the English one,
+the display universe's images and layouts).
 
-The emulator's partition sizes follow from that: the read-only datastore gets 1920 MiB for its
-1.5 GiB, the read-write one the rest of the 3 GiB disk. No filesystem partition reaches 2 GiB:
-the firmware's only `mke2fs`, BusyBox's, has no large file support and fails on such a device
-(a larger `--emmc-size` leaves the space beyond unused). An eMMC image the guest would refuse,
-such as one of an earlier layout (1 GiB, a 640 MiB datastore), is found on the host before QEMU
-starts, by the guest's own check: `nac-boot` stops with an error naming the image, and the
-`nactwin` app makes it afresh and says so in its sidebar (the datastore comes back from the
-seed; what the unit stored on its eMMC is lost).
+The emulated eMMC is an MMC device, as the unit's: QEMU's eMMC model on the second of two SD
+host controllers (the unit's first serves its SD card slot; here it is empty), so the kernel
+names it `mmcblk1` and its partitions `mmcblk1p<n>` itself, and the firmware's own udev rule
+(`30-imageio-emmc.rules`, which takes an MMC device for the eMMC) gives it `/dev/emmc` and
+`/dev/emmcp<n>` and has systemd track it. It is the 16 GB part: the unit's
+read-only datastore holds a map update's 10.5 GB of maps (on the unit, a map update installs
+them into its navigation folder) next to the datastore's 1.6 GB, which the 8 GB layout's
+4.4 GiB can't. The image is a sparse file, created blank next to the NAND image and kept (the
+read-write datastore is the unit's state); it takes host disk space only for what the unit
+wrote. An eMMC image of the emulator's earlier layout (3 GiB, partitioned by the emulator
+itself), which the update system would partition anew over its contents, is found on the host
+before QEMU starts: `nac-boot` stops with an error naming the image, and the `nactwin` app makes
+it afresh and says so in its sidebar (the next update installs the datastore again; what the unit
+stored on its eMMC is lost).
 
-How the pieces divide the work:
+A blank eMMC (no GPT) makes the host start the update, as only the update sets it up. The guest kernel needs the MMC host driver for it
+(`CONFIG_MMC_SDHCI_PCI`, in [`emu/kernel/nac-virt.config`](../emu/kernel/nac-virt.config)).
 
-- **Host, once per firmware version.** `nac-firmware` decrypts and verifies those payloads and
-  writes the *datastore seed* (`nac-unpack datastore`): one plain tar archive of every entry,
-  by its path on the unit (`mnt/mmc_ovip/media/datastore/…`), with owner, mode, date and links
-  as in the payloads. About 1.6 GB, streamed from the package in about 15 s; the guest unpacks it
-  without decompressing anything. The `nactwin` app keeps it next to the root filesystem in the
-  firmware's cache folder, as `datastore-<hash>.tar`: the name follows from the payload list and
-  the seed's format, so a change to either makes a new seed (and the guest a new fill).
-- **Host, per machine.** `nac-emu` attaches the eMMC image, created blank next to the NAND image
-  and kept (the read-write datastore is the unit's state), and the seed read-only, told apart
-  by serial.
-- **Guest, every boot.** `nac-init` checks the eMMC's first sector: zeros get the partition
-  table, the table gets used, anything else stops the boot. The eMMC and its partitions get the
-  unit's names in `/dev` (`mmcblk1p2` → `vdc2`), so the firmware's own script mounts them. Each
-  datastore partition records the seed it was filled from (`nac-emu-datastore.stamp` at its
-  root: size and a hash of the seed's first and last MiB, written only once the partition's
-  entries are on the disk, so an interrupted fill is redone). One that doesn't record this
-  seed is brought up to it: the read-only datastore is made afresh (with the firmware's own
-  `mke2fs`, BusyBox's, which makes ext2) and filled; the read-write one gets a filesystem only
-  where it has none and then the seed's entries it lacks, each written under a temporary name
-  and renamed into place, so nothing the firmware wrote there is replaced and nothing
-  half-written is taken for complete. Each entry goes onto its own partition only: a link in
-  the seed that leads elsewhere fails the fill.
-- **Emulation overlay.** A udev rule keeps those names, adds the ones the firmware's own rule
-  gives an eMMC (`/dev/emmc`, `/dev/emmcp<n>`) and tags them for systemd, whose eMMC patrol
-  service waits for `dev-emmc.device`.
-
-Filling the datastore takes the emulated machine about three and a half minutes at the first
-boot (QEMU on Windows: 13 s for the filesystems, three minutes unpacking 1.6 GB); later boots
-only check the stamp, and a new seed (another firmware, or another payload list) fills it
-anew. Stopping the machine without a sync can leave the read-write datastore unclean, which the
+Stopping the machine without a sync can leave the read-write datastore unclean, which the
 firmware's `fsck.ext4 -y` repairs at the next boot, as on the unit.
-Without a seed (`nac-boot` without `--datastore`) the machine has no eMMC, and the firmware's
-eMMC script finds nothing to mount.
+
+### Maps
+
+Maps come in an update of their own (`map-eur`, about 10.5 GB; see
+[firmware-update.md](firmware-update.md#map-updates)). On the unit the navigation installs it:
+GenKit unpacks the map packages into its map folder on the read-only datastore
+(`/media/datastore/nav/map/<package id>/`), which it remounts writable for that, and links
+`map/current` to the installed map; opkg adds the update's version markers to the navigation
+folder (`/media/datastore/nav/eur-28.0.0`, `map_date_…`).
+
+Copying 10 GB through the emulated machine would take a quarter of an hour (ext4 writes run at
+about 12 MB/s in the guest) and grow the eMMC image tenfold. The emulator instead gives the unit
+the navigation folder as a filesystem of its own, as it is after the update:
+
+- **Host, once per map update.** `nac-firmware` builds the *map image* (`nac-unpack maps`): an
+  ext2 filesystem ([`nac-image::ext2`](../crates/nac-image/src/ext2/mod.rs), written in one pass on
+  any host, no `mke2fs`) holding the packages unpacked as GenKit unpacks them, `map/current`, and
+  the `.ipk`'s markers ([`nac-image::maps`](../crates/nac-image/src/maps.rs) has the layout).
+  Each package is verified against `HashList.ini` and each of its files against the packages'
+  own list (`files.sha256sum`) while it streams into the image; nothing is unpacked anywhere
+  first. For the European map that takes about 25 s and makes a 10.7 GB image. The `nactwin`
+  app keeps it in its cache's `maps/` folder as `maps-<media id>-<hash>.img`, shared by every
+  firmware and machine.
+- **Host, per machine.** `nac-emu` attaches the image read-only, with the eMMC (`--maps`).
+- **Guest, every boot.** `nac-init` checks that the image holds a filesystem and names its disk
+  `/dev/nac-maps` (a udev rule keeps the name). A service of the emulation overlay mounts it
+  over the datastore's own navigation folder (empty in the firmware's datastore) at
+  `/mnt/mmc_ovip/media/datastore/nav`, once the firmware's `early-init-emmc.sh` has mounted the
+  datastore and before `media-datastore.service`, which everything of the navigation starts
+  after. Nothing is copied: a first boot with maps is as quick as one without, and the eMMC
+  keeps its size. Without a map disk the service is skipped by its condition: the navigation
+  finds the datastore's own, empty folder, as on a unit without maps, and its services run as
+  they do there.
+
+The image is read-only, as the unit's datastore is outside of updates: map updates from within
+the emulated unit, which GenKit writes into the map folder, are not supported. What GenKit does
+beyond unpacking (checking the file list's signature, leasing the map from NavKit's content
+provisioning, the map licence's check against the unit's identity in `libDRM`) is left to the
+navigation.
+
+### The factory's initial loading
+
+A new unit doesn't start with an update: the factory loads it first. Its bootloader is left in
+factory loading (the early persistence's operating mode `FACTORY`), which starts the update
+system with `systemd.unit=oip-cpi-usbboot.target` (see [boot.md](boot.md)). That target runs
+`ups-loader` (`ups-loader.service`): it brings up the factory link, `usb0` at `192.168.2.4`,
+fetches the factory's script `install.txt` from the factory server `ftp://192.168.2.1` and runs
+it line by line. Its commands install images through the image I/O service
+(`WRITE_IIO_IMAGE`), the persistence's resource tables (`INSTALL_RCT_FILE`: a file fetched to
+`/tmp/rct.tar.gz` and installed with `persadmin_tool -c install -p`), packages
+(`INSTALL_PACKAGE` and the local repository commands), files (`GET_FILE_FTP`) and shell
+commands, set the operating mode (`SET_APPMODE`, in the early persistence) and flush (`SYNC`);
+at the end it reports `+++ SUCCESS +++` on its UART. Only after that does the unit see its first
+update, which needs the persistence the factory provisioned: the update system's lifecycle
+reads its application mode from it.
+
+The emulated unit is loaded the same way, by the host's factory station
+([`nac-factory`](../crates/nac-factory)):
+
+- **The script.** The real factory's isn't part of the firmware. The emulated factory's
+  installs what a unit needs before an update can run on it and the firmware update carries:
+  the persistence's resource tables and default data, the update's own package of them
+  (`<…>_ResourceInstallation.tar.gz`, from its registry package; `nac-firmware`'s
+  `extract_resources`), then flushes. The images are the host's to install, as in an update.
+- **The server.** The factory station is the other end of the factory link, an Ethernet link
+  carried by a QEMU `stream` netdev to the host. It has a TCP/IP stack of its own (smoltcp)
+  answering at `192.168.2.1` and nothing else, and on it an FTP server with what `ups-loader`'s
+  libcurl uses: anonymous login, binary transfers, `SIZE`, and downloads over a passive data
+  connection (`EPSV`, `PASV`).
+- **No car.** The factory loads the unit on its own: a factory start has no telematics box on
+  its USB port (whose network device would take the name `usb0`).
+- **The sequence.** The host starts factory loading where the machine has no record of it,
+  as on a new unit; when `ups-loader` reports its success, the host records it and switches the
+  machine off and on again, as the factory does, into the update.
+
+#### The factory link: the one deviation
+
+The unit's factory link is its USB port in device mode with Linux's Ethernet gadget:
+`ups-loader.service` loads `g_ether` and switches the i.MX6's OTG port to device mode
+(`…/2184000.usb/ci_hdrc.*/inputs/usbmode`) before it brings `usb0` up. QEMU has no USB device
+controller for the emulated board, so the emulated unit can't be a USB device. Its factory link
+is a virtio network device instead, which udev names `usb0` by its address, and one drop-in for
+`ups-loader.service` leaves out the two gadget steps; it brings `usb0` up and runs `ups-loader`
+as the unit does. (The kernel's software device controller, `dummy_hcd`, would let the unit's own
+`modprobe g_ether` run, but its host side is in the same guest kernel, so the link would still
+need a bridge of the emulator's own to reach the host: no closer to the unit past the first
+step.) The unit's `ExecStart` ends with unloading `g_ether`, which fails here after the script
+has run; the host acts on the reported success.
+
+### The firmware update
+
+On the unit, an update runs in a system of its own. The production system's `swl-manager` finds
+the update medium, sets the boot mode to software loading and restarts; the bootloader then
+boots the update kernel, `swl-kernel.nbx` (image `0x60B`), whose initramfs (`core-image-swl`)
+is a complete system: systemd, the persistence, opkg, `swl-manager`. It partitions and formats
+a blank eMMC (see [eMMC](#emmc)) and runs the update's install script, `FirmwareList.ini`: each
+fragment has an update script, chosen by the unit's hardware and project codes. Some install
+images (the kernels, the bootloader, the root filesystems into `ubi0_51` and `ubi0_50`); the
+others work with files:
+
+- the datastore: tarballs unpacked onto the eMMC or the persistence (`INSTALL_TAR_FROM_FILE
+  /mnt/mmc_ovip …`) after deleting what they replace (`DELETE_FOLDER`, `DELETE_FILE`): the HMI's
+  applications, languages and sounds, the display universe the unit's coding selects, radio
+  station logos, the navigation's folders, the speech data (five tarballs, 1.2 GB unpacked:
+  Nuance's voices and recogniser models in `media/datastore/speech`, the engines' data in
+  `opt/oip/speech`, which the firmware binds over the root filesystem's `/opt/oip/speech`), the
+  read-write datastore's folders and the EFS's certificates;
+- the package stage: a folder of the update made a local opkg repository
+  (`CREATE_LOCAL_REPO …/Firmware/AUTO/packages`), packages installed from it by name, the
+  repository dropped, the helper packages removed again. Each package's `postinst` runs in the
+  update system:
+
+| Package | What its `postinst` does |
+|---|---|
+| `ovip-int-create-bt-backup` (`backup`) | saves the Bluetooth stack's system file |
+| `oip-ssw-security-usergroup-helper-swl` | takes the `persistency` group's id from the new production root filesystem (`/dev/ubi0_51`, read-only, with `systemd-nspawn`) into the update system's accounts, and migrates the EFS |
+| `ovip-int-core-emb-registry-ids-swl` | installs the persistence's resources: `persadmin_tool -c install` of `PSA_NAC_WAVE2_ALL_ResourceInstallation.tar.gz`, every application's resource configuration table (RCT) and its factory and configurable default data for `pers_admin_svc`; deletes pre-production values; creates the contact book's folders |
+| `ovip-install-universe-after-swl` | mounts the new production root filesystem writable and runs its `UIFwkLinker` there (chrooted) to link the display universe of the brand coding |
+| `ovip-patch-nac-maplink` | links the map folder's `current` where it is missing |
+| `ovip-int-firmware-version` | registers the firmware's version |
+
+Then it sets the boot mode back and restarts into the production system. Without the package
+stage the persistence stores stay empty: every client of the persistence fails its reads with
+"no RCT available for application" (`EPERS_NOPRCTABLE`, -6) and the applications that don't
+handle it crash, NavKitApp on the brand coding and the settings application on its profile
+pictures' file path among them.
+
+The emulated unit goes through the same update ([`nac-image::update`](../crates/nac-image/src/update.rs)):
+
+- **Host, once per firmware version.** `nac-firmware` extracts the update system's initramfs
+  from the fragment carrying its kernel image (`nac-unpack update-system`; the image's format is
+  in [firmware-update.md](firmware-update.md)) into the *update system seed*, a tar archive of
+  its root, and makes the *update medium* (`nac-unpack medium`; the update script read by
+  [`nac-firmware::script`](../crates/nac-firmware/src/script.rs), the medium's format in
+  [`nac-image::medium`](../crates/nac-image/src/medium.rs)), an ext2 image of the update scripts'
+  file steps for the emulated unit's codes (project `01`, the display universe Essentiel, the
+  HMI's default: the brand coding isn't readable in the emulator), each package resolved to its
+  file and the version its own control file states, with the tarballs and the repositories'
+  indexes and packages they install, all decrypted and verified (1.3 GB, about 15 s). The
+  `nactwin` app keeps both in the firmware's cache folder.
+- **Host, per machine.** `nac-emu` attaches both read-only with the test software's image
+  (`--tsw`, `--update-system`, `--medium`), and plays the bootloader
+  ([`nac-emu::bootloader`](../crates/nac-emu/src/bootloader.rs)): it chooses the system of
+  every start and passes the bootloader's kernel parameters for it (see [boot.md](boot.md)). It
+  starts the update system where the unit needs an update: its eMMC blank, as on a new unit, or
+  the production image it gives the machine not the one the last completed update installed (a
+  new firmware, or an update that didn't complete); the production system otherwise.
+  (`nac-boot --boot-mode` forces one.) QEMU runs without rebooting (`-no-reboot`): a restart of
+  the guest ends it, and the host starts it again, on the same ports, with the next start's
+  choice, as the unit restarts through its bootloader. The record of the installed firmware
+  (`installed-firmware.stamp` next to the NAND image) identifies everything the update
+  consumes, a stamp of each of the production and test software images, the update system seed
+  and the update medium, as of the start that ran the update; it is written when that start's
+  update system announces on the console that the update's steps completed, and goes with the
+  NAND. It is the authoritative record of what the unit runs: the app's record of installed
+  media follows from it, as the production system starts only once it matches. When the
+  update's steps fail (`nac-emu: the update failed: <step>` on the console) or the factory's
+  script fails (`--- FAILED ---`), or the factory station fails, the host ends the machine with
+  that reason, as it does after three update or factory starts in a row that didn't complete,
+  rather than restarting the unit into them forever. Next:
+  the early persistence's operating mode (key `0x1200`, which `swl-manager` sets for an update
+  and the unit's bootloader reads), read from the NAND image once the emulator reads NBA's raw
+  partition, so an update the firmware asks for is honoured as on the unit.
+- **Guest, update start.** `nac-init` installs the images, as the update's image steps do: it
+  copies a root filesystem image into its volume where the volume doesn't hold it (a new
+  production image starts with an empty writable layer). It unpacks the update system into a
+  tmpfs, applies its emulation overlay
+  ([`emulation::update_system`](../crates/nac-image/src/emulation/update_system.rs): the debug
+  console's name, the vehicle controller, the map image, the tool channel's shell and the
+  update's steps) and the payload, and starts the update system's own init, the production root
+  filesystem unmounted. Its own services partition and format the eMMC (and restart the unit
+  once they have) and mount it and the persistence. A service then runs the medium's steps once
+  the persistence's administration service runs and the eMMC's datastores and the map folder
+  are mounted: tarballs unpacked with the update system's `tar`, packages with its `opkg-cl` set
+  up as `swl-manager` sets it up (opkg's configuration folder, with `swl-manager`'s part of it
+  naming the repository as `src/gz local`, the package database in `/Data/mnt-wt/opkg` by
+  `--opkglibdir`). A package
+  already installed completely in its version is left alone, and opkg first finishes what an
+  interrupted run left unpacked or half-configured. When every step has succeeded, the service
+  says so on the console (`nac-emu: the update is complete`) and restarts the unit, which the
+  host then starts into the production system. An update cut short leaves no record: the next
+  start is an update start again.
+- **Guest, normal start.** The production root filesystem must be installed; `nac-init` boots
+  it.
+
+`swl-manager` itself doesn't run the steps: it drives a whole update from a medium it has
+validated as a whole, installing the images through the image I/O service and NBA, which the
+host does for the emulated unit. The steps it would run are the update's own, from the update's
+script, with the same tools.
+
+The first boot of a new unit or after a new production image takes longer by the update boot:
+formatting the eMMC, unpacking 1.6 GB of datastore and installing the persistence's several
+thousand keys (minutes in the emulator).
 
 ## Running it
 
 Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
 [firmware-update.md](firmware-update.md)) extracts `rootfs.fsn` from an update package,
-`nac-unpack datastore` its datastore seed.
+`nac-unpack tsw`, `update-system` and `medium` the rest of what the machine boots from it, and
+`nac-unpack maps` builds the map image of a map update.
 
 1. **Kernel.** `make kernel` builds it into `data/kernel/zImage` (`KERNEL`), the default of
    `NAC_KERNEL`. It runs [`emu/kernel/build.sh`](../emu/kernel/build.sh) (on Linux directly, on
@@ -360,13 +535,16 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
    guest/crates/soft-gpu/mesa/build.sh <zig> data/soft-gpu data/soft-gpu/payload
    ```
 3. **Boot.** Set `NAC_ROOTFS`, `NAC_NAND`, `NAC_QEMU` (`--qemu <exe>` or, on Windows,
-   `--wsl <distro>`), for the eMMC `NAC_DATASTORE` (the seed) and, for a kernel other than
-   `make kernel`'s, `NAC_KERNEL` in `local.mk`, then `make run`, which runs
+   `--wsl <distro>`), for maps `NAC_MAPS` (the map image), for the rest of the firmware update
+   `NAC_TSW`, `NAC_UPDATE_SYSTEM` and `NAC_MEDIUM` (the test software's image, the update
+   system seed and the update medium) and, for a kernel other than `make kernel`'s,
+   `NAC_KERNEL` in `local.mk`, then `make run`, which runs
    ```sh
    nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand <nand.img> \
-     [--datastore <datastore.tar>] --payload /usr/lib/libwlxs-sw-output.so=<plugin> \
-     --vucd <nac-vucd> --lvdsd <nac-lvdsd> --gnssd <nac-gnssd> --share . \
-     [--qemu <exe> | --wsl <distro>]
+     [--maps <maps.img>] \
+     [--tsw <tsw.fsn> --update-system <update-system.tar> --medium <medium.img> --resources <rct.tar.gz>] \
+     --payload /usr/lib/libwlxs-sw-output.so=<plugin> --vucd <nac-vucd> --lvdsd <nac-lvdsd> \
+     --gnssd <nac-gnssd> --share . [--qemu <exe> | --wsl <distro>]
    ```
    (`nac-boot --help` for ports, sizes, the eMMC image and the run folder). Delete the NAND and
    eMMC images (`emmc.img` next to the NAND's) to start from a factory-fresh unit. Interrupting
@@ -459,19 +637,18 @@ The emulated GPU barely shows: rendering in software matters once screens are dr
   OpenGL ES (next step).
 - **Not running:** services that need hardware the emulator lacks, masked (see
   [Absent hardware](#absent-hardware)).
-- **Still failing,** with those masked (load about 9–10 instead of 16–20, the root shell
-  answering within seconds), and not for lack of hardware: the navigation without its map data
-  (`NavKitApp` crashes and is restarted at once), services missing data or keys (MirrorLink's
-  configuration, the EFS security services) and the recovery handler itself, which aborts at the
-  end of each recovery. The speech service (`OVIPSpeechService`) finds its data but doesn't
-  report ready within its 120 s start timeout on a first boot's loaded machine: it gets a few
-  seconds of CPU in that time, and later needs the compositor.
-- The persistence stores start empty: no application has its resource table, so every key read
-  fails. The settings application, the first screen the HMI shows after a first boot, crashes
-  on it (a key's missing file path, `profilePicture1`, reaches its logger as a null string), and
-  the UI framework's zone watchdog then removes the screen. The firmware's registry
-  (`/usr/share/ovip/Si/*_ERG_EmbRegistryIDs.csv`) lists each key with its application, size and
-  default.
+- **Still failing,** with those masked, and not for lack of hardware: services missing data or
+  keys (MirrorLink's configuration, the EFS security services) and the recovery handler itself,
+  which aborts at the end of each recovery. The speech service (`OVIPSpeechService`) finds its
+  data but doesn't report ready within its 120 s start timeout on a first boot's loaded machine:
+  it gets a few seconds of CPU in that time, and later needs the compositor.
+- **Maps:** a map update's map image is mounted where the navigation reads its maps.
+- **Persistence:** the update's package stage installs every application's resource table and
+  default data in the update system, as on the unit (see [The firmware update](#the-firmware-update)).
+  The persistence's coding container (`storage: secure`, the vehicle coding such as the brand)
+  lives in an ImageIO image whose shared memory the unit's kernel serves
+  (`/proc/oip/ssw/shm_access/iio_<id>`, a built-in Continental driver the emulator's kernel
+  lacks), so reads of coding values fail and their users fall back to the defaults.
 
 ## Roadmap
 
@@ -484,5 +661,5 @@ The emulated GPU barely shows: rendering in software matters once screens are dr
 4. **Virtual dashboard:** one portable executable per platform (Windows, macOS, Linux). It takes
    the original update packages and boots the untouched root filesystem under an overlayfs
    (done: `nactwin` as one executable with QEMU, the guest kernel and the guest components
-   embedded, verified on Windows); left: builds for macOS and Linux with their QEMU, and the map
-   data. QEMU (GPL-2) ships with its source offer.
+   embedded, verified on Windows; the map data from a dropped map update); left: builds for
+   macOS and Linux with their QEMU. QEMU (GPL-2) ships with its source offer.

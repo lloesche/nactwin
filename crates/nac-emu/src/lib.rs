@@ -1,14 +1,22 @@
 //! Running the emulated Continental NAC head unit in QEMU.
 //!
-//! The host provides only a kernel, `nac-init`, the firmware's root filesystem image, a NAND
-//! image and, with the firmware's datastore, an eMMC image; everything else happens in the
-//! guest (see `guest/crates/nac-init` and `docs/emulator.md`).
+//! The host provides only a kernel, `nac-init`, the firmware update's images (the root
+//! filesystems, the update system, the update medium and the persistence's resources), a NAND
+//! image and an eMMC image; everything else happens in the guest (see `guest/crates/nac-init`
+//! and `docs/emulator.md`).
 //!
 //! ```no_run
 //! use std::time::Duration;
-//! use nac_emu::{Machine, MachineConfig, QemuBackend};
+//! use nac_emu::{Machine, MachineConfig, QemuBackend, Update};
 //!
-//! let config = MachineConfig::new("zImage", "nac-init", "rootfs.fsn", "nand.img", "run");
+//! let update = Update {
+//!     test_software: "tsw.fsn".into(),
+//!     system: "update-system.tar".into(),
+//!     medium: "medium.img".into(),
+//!     resources: "ResourceInstallation.tar.gz".into(),
+//! };
+//! let config =
+//!     MachineConfig::new("zImage", "nac-init", "rootfs.fsn", "nand.img", update, "run");
 //! let backend = QemuBackend::Native { qemu_path: "qemu-system-arm".into() };
 //! let mut machine = Machine::start(&config, &backend)?;
 //! machine.connect_qmp(Duration::from_secs(10))?;
@@ -21,9 +29,11 @@
 //! - [`Machine`]: a running machine and its lifecycle (it has its run directory to itself, QEMU
 //!   is stopped when it is dropped, and a QEMU left behind by a crashed host program is ended at
 //!   the next start);
-//! - [`Emmc`]: the emulated eMMC and the datastore seed it is filled from;
+//! - [`Emmc`]: the emulated eMMC, which the update system sets up, and the map image;
 //! - the USB host controller, and the telematics box on it ([`nac_atb`]), run by the machine
 //!   where the car has one ([`MachineConfig::atb`], [`Machine::atb`]);
+//! - the factory station ([`nac_factory`]), run by the machine while the unit is loaded in the
+//!   factory (see [`bootloader`]);
 //! - [`nand`]: the emulated NAND's image (created when missing; [`nand::unusable`] tells why
 //!   an existing one can't be used);
 //! - [`Sound`]: where the unit's sound goes;
@@ -33,9 +43,12 @@
 
 mod atb;
 pub mod backend;
+pub mod bootloader;
+mod console;
 pub mod cpio;
 mod device_tree;
 mod emmc;
+mod factory;
 mod fdt;
 mod image;
 pub mod initramfs;
@@ -45,26 +58,31 @@ mod os;
 pub mod qmp;
 mod shell;
 pub mod sound;
+mod start;
 mod usb;
 
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ExitStatus, Stdio};
+use std::process::ExitStatus;
 use std::time::{Duration, Instant};
 
 use atb::AtbPorts;
 pub use backend::QemuBackend;
+use console::Said;
 pub use emmc::Emmc;
 pub use initramfs::GuestFile;
 use machine::QemuPaths;
-pub use machine::{Endpoints, MAX_CPUS, MachineConfig, Ports, UNIT_CPUS};
+pub use machine::{Endpoints, MAX_CPUS, MachineConfig, Ports, UNIT_CPUS, Update};
+use nac_image::bootloader::BootMode;
+use nac_image::update::System;
 use qmp::{Qmp, QmpError};
 pub use sound::{AudioDriver, Sound};
+use start::{Outcome, Setup, Start};
 
 /// How long QEMU may take to start serving QMP.
-const QEMU_START_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const QEMU_START_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long [`Machine::stop`] waits for the guest to flush its filesystems.
 const SYNC_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long [`Machine::stop`] waits for QEMU to quit before killing it.
@@ -86,6 +104,8 @@ pub enum Error {
     Qmp(#[from] QmpError),
     #[error("QEMU exited ({status}); see {log}")]
     Exited { status: ExitStatus, log: PathBuf },
+    #[error("{0}")]
+    Failed(String),
     #[error(
         "the eMMC image {} can't be used ({reason}): delete it to give the unit a new eMMC",
         image.display()
@@ -104,23 +124,48 @@ impl<T> Context<T> for io::Result<T> {
     }
 }
 
+/// How many update or factory starts in a row may end without having completed before the
+/// machine gives up: the unit would go on restarting into them.
+pub const MAX_FRUITLESS_STARTS: u32 = 3;
+
+/// How a machine ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum End {
+    /// The guest powered off, or QEMU exited otherwise.
+    Exited(ExitStatus),
+    /// The emulation gave up, for the reason given: a failed update or factory loading, a
+    /// start that couldn't be made.
+    Failed(String),
+}
+
+impl std::fmt::Display for End {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            End::Exited(status) => write!(f, "QEMU exited ({status})"),
+            End::Failed(reason) => f.write_str(reason),
+        }
+    }
+}
+
+/// Where a machine is: running a start, or ended.
+enum State {
+    Running(Box<Start>),
+    Ended(End),
+}
+
 /// A running machine. Dropping it stops QEMU.
 pub struct Machine {
-    child: Child,
-    backend: QemuBackend,
+    /// What each of the machine's starts is made from.
+    setup: Setup,
     endpoints: Endpoints,
-    qemu_log: PathBuf,
-    /// Where QEMU records its process id (as its backend numbers processes), and the path as
-    /// QEMU was given it.
-    pid_file: PathBuf,
-    qemu_pid_file: String,
-    exited: Option<ExitStatus>,
-    /// The telematics box, where the car has one; stopped after QEMU (fields drop after
-    /// [`Drop::drop`]).
-    atb: Option<nac_atb::TelematicsBox>,
+    /// The current start (the unit's current boot), or how the machine ended.
+    state: State,
+    /// What the current start's console said, as of the last [`poll`](Self::poll).
+    said: Said,
+    /// Update or factory starts in a row that ended without completing.
+    fruitless_starts: u32,
     /// Why the machine is silent though its sound was to go to the host.
     silenced: Option<String>,
-    _kill_on_exit: os::KillOnExit,
     /// The run directory's lock, held for the machine's whole life (and released after QEMU
     /// has stopped: fields drop after [`Drop::drop`]).
     _lock: File,
@@ -137,6 +182,9 @@ impl Machine {
     ///
     /// A machine whose sound goes to the host starts silent when the host's sound system can't
     /// play it (QEMU then ends at once): [`Machine::silenced`] says why.
+    ///
+    /// The system it boots is the host's choice as the unit's bootloader (see [`bootloader`]);
+    /// the guest's restarts start QEMU again, each with its own choice.
     pub fn start(config: &MachineConfig, backend: &QemuBackend) -> Result<Self, Error> {
         let driver = config.sound.audio_driver(backend);
         match Self::launch(config, backend, driver) {
@@ -168,7 +216,6 @@ impl Machine {
         let ended_stale = end_stale_qemu(&pid_file, &qemu_pid_file, backend)?;
         let ports = match config.ports {
             Some(ports) => {
-                // An ended QEMU's ports take a moment to be released.
                 let settle = if ended_stale { Duration::from_secs(5) } else { Duration::ZERO };
                 ensure_ports_free(ports, settle)?;
                 ports
@@ -184,96 +231,72 @@ impl Machine {
         fs::write(&initramfs_path, initramfs)
             .context(|| format!("writing {}", initramfs_path.display()))?;
 
+        if !config.nand.exists() {
+            // A new NAND holds no firmware.
+            bootloader::forget_installed(config).context(|| "forgetting the old NAND".into())?;
+        }
         nand::prepare(&config.nand)
             .context(|| format!("preparing the NAND image {}", config.nand.display()))?;
-        if let Some(emmc) = &config.emmc {
-            emmc::create_image(&emmc.image, emmc.size)
-                .context(|| format!("creating the eMMC image {}", emmc.image.display()))?;
-            let unusable =
-                emmc.unusable().context(|| format!("reading {}", emmc.image.display()))?;
-            if let Some(reason) = unusable {
-                return Err(Error::UnusableEmmc { image: emmc.image.clone(), reason });
-            }
+        let emmc = &config.emmc;
+        emmc::create_image(&emmc.image)
+            .context(|| format!("creating the eMMC image {}", emmc.image.display()))?;
+        let unusable = emmc.unusable().context(|| format!("reading {}", emmc.image.display()))?;
+        if let Some(reason) = unusable {
+            return Err(Error::UnusableEmmc { image: emmc.image.clone(), reason });
         }
 
         let atb_ports =
             config.atb.then(AtbPorts::free).transpose().context(|| "finding free ports".into())?;
         let endpoints = config.endpoints(ports);
-        let board_tree = run_dir.join("board.dtb");
-        let device_tree = run_dir.join("device-tree.dtb");
         let paths = QemuPaths {
             kernel: qemu_path(&config.kernel)?,
             initramfs: qemu_path(&initramfs_path)?,
-            device_tree: qemu_path(&device_tree)?,
+            board_tree: qemu_path(&config.board_tree_path())?,
+            device_tree: qemu_path(&config.device_tree_path())?,
             rootfs: qemu_path(&config.rootfs)?,
             nand: qemu_path(&config.nand)?,
-            emmc: config.emmc.as_ref().map(|emmc| emmc.qemu_paths(qemu_path)).transpose()?,
+            emmc: config.emmc.qemu_paths(qemu_path)?,
+            update: config.update.qemu_paths(qemu_path)?,
             serial_log: qemu_path(&endpoints.serial_log)?,
             pid_file: qemu_pid_file.clone(),
             share: config.share.as_deref().map(qemu_path).transpose()?,
         };
-        let args =
-            machine::qemu_args(config, ports, atb_ports, &paths, driver).map_err(Error::Config)?;
-
-        // The bootloader's part of the device tree.
-        let dump_args = machine::device_tree_dump_args(config, &paths, &qemu_path(&board_tree)?)
-            .map_err(Error::Config)?;
-        let board = device_tree::dump(backend.command(&dump_args), &board_tree)
-            .context(|| format!("making the board's device tree ({backend:?})"))?;
-        let tree = device_tree::add_chosen(&board, config.boot).map_err(Error::Config)?;
-        fs::write(&device_tree, tree).context(|| format!("writing {}", device_tree.display()))?;
-
-        // The box's log before QEMU, so what can fail about it fails before QEMU runs.
-        let atb_log = config.atb_log_path();
-        let atb = atb_ports
-            .map(|ports| File::create(&atb_log).map(|log| (ports, log)))
-            .transpose()
-            .context(|| format!("creating {}", atb_log.display()))?;
-        let qemu_log = run_dir.join("qemu.log");
-        let log = File::create(&qemu_log).context(|| format!("creating {}", qemu_log.display()))?;
-        let mut child = backend
-            .command(&args)
-            .stdin(Stdio::null())
-            .stdout(log.try_clone().context(|| "duplicating the log handle".into())?)
-            .stderr(log)
-            .spawn()
-            .context(|| format!("starting QEMU ({backend:?})"))?;
-        let kill_on_exit = os::KillOnExit::new(&child).or_else(|err| {
-            let _ = child.kill();
-            let _ = child.wait();
-            Err(err).context(|| "tying QEMU to this process".into())
-        })?;
-        let mut machine = Self {
-            child,
+        let setup = Setup {
+            config: config.clone(),
             backend: backend.clone(),
-            endpoints,
-            qemu_log,
+            ports,
+            atb_ports,
+            paths,
+            qemu_log: run_dir.join("qemu.log"),
+            serial_log: endpoints.serial_log.clone(),
             pid_file,
             qemu_pid_file,
-            exited: None,
-            atb: None,
-            silenced: None,
-            _kill_on_exit: kill_on_exit,
-            _lock: lock,
+            audio_driver: driver,
         };
-        if driver != AudioDriver::None {
-            // An audio driver that fails ends QEMU before it serves QMP.
-            drop(machine.connect_qmp(QEMU_START_TIMEOUT)?);
-        }
-        if let Some((ports, log)) = atb {
-            machine.start_atb(ports, log)?;
-        }
-        Ok(machine)
+        let start = Start::spawn(&setup, config.paused)?;
+        Ok(Self {
+            setup,
+            endpoints,
+            state: State::Running(Box::new(start)),
+            said: Said::default(),
+            fruitless_starts: 0,
+            silenced: None,
+            _lock: lock,
+        })
     }
 
-    /// Starts the telematics box once QEMU has finished starting: its links are served from the
-    /// start, but a client on its USB redirection before QEMU is up makes QEMU crash. QMP
-    /// answers once it is. (Failing, the machine is dropped: QEMU stops.)
-    fn start_atb(&mut self, ports: AtbPorts, log: File) -> Result<(), Error> {
-        drop(self.connect_qmp(QEMU_START_TIMEOUT)?);
-        let atb = atb::start(ports, log).context(|| "starting the telematics box".into())?;
-        self.atb = Some(atb);
-        Ok(())
+    /// The system the current start boots.
+    pub fn boot_mode(&self) -> Option<BootMode> {
+        match &self.state {
+            State::Running(start) => Some(start.boot.mode),
+            State::Ended(_) => None,
+        }
+    }
+
+    /// The system the current start's `nac-init` announced, as of the last
+    /// [`poll`](Self::poll); none once the machine has ended.
+    pub fn system(&self) -> Option<System> {
+        self.said.system
     }
 
     pub fn endpoints(&self) -> &Endpoints {
@@ -287,17 +310,23 @@ impl Machine {
 
     /// The telematics box's buttons and state, where the car has one.
     pub fn atb(&self) -> Option<nac_atb::Control> {
-        self.atb.as_ref().map(nac_atb::TelematicsBox::control)
+        match &self.state {
+            State::Running(start) => start.atb.as_ref().map(nac_atb::TelematicsBox::control),
+            State::Ended(_) => None,
+        }
     }
 
     /// QEMU's own output (errors and warnings).
     pub fn qemu_log(&self) -> &Path {
-        &self.qemu_log
+        &self.setup.qemu_log
     }
 
     /// The process id of QEMU, or of `wsl.exe` running it.
-    pub fn pid(&self) -> u32 {
-        self.child.id()
+    pub fn pid(&self) -> Option<u32> {
+        match &self.state {
+            State::Running(start) => Some(start.child.id()),
+            State::Ended(_) => None,
+        }
     }
 
     /// A QMP session, waiting up to `timeout` for QEMU to listen. Only this machine's QEMU
@@ -333,8 +362,12 @@ impl Machine {
         let deadline = Instant::now() + timeout;
         loop {
             let attempt = connect();
-            if let Some(status) = self.try_wait().context(|| "checking on QEMU".into())? {
-                return Err(Error::Exited { status, log: self.qemu_log.clone() });
+            match self.qemu_exited().context(|| "checking on QEMU".into())? {
+                Some(End::Exited(status)) => {
+                    return Err(Error::Exited { status, log: self.setup.qemu_log.clone() });
+                }
+                Some(End::Failed(reason)) => return Err(Error::Failed(reason)),
+                None => {}
             }
             match attempt {
                 Ok(connection) => return Ok(connection),
@@ -353,28 +386,92 @@ impl Machine {
 
     /// Saves the display as a PNG at `path` on the host.
     pub fn screenshot(&mut self, path: &Path) -> Result<(), Error> {
-        let target =
-            self.backend.qemu_path(path).context(|| format!("translating {}", path.display()))?;
+        let target = self
+            .setup
+            .backend
+            .qemu_path(path)
+            .context(|| format!("translating {}", path.display()))?;
         self.connect_qmp(Duration::from_secs(5))?.screendump(&target)?;
         Ok(())
     }
 
-    /// QEMU's exit status, if it has exited.
-    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        if self.exited.is_none() {
-            self.exited = self.child.try_wait()?;
+    /// Advances the machine without waiting, and returns how it ended once it has. A start
+    /// ends with the guest's restart, or with the factory switching the unit off after its
+    /// initial loading: the machine then goes on to its next start (see [`bootloader`]) and runs
+    /// on. It ends when the guest powers off or QEMU exits otherwise, when an update or the
+    /// factory's loading fails, and after [`MAX_FRUITLESS_STARTS`] update or factory starts in a
+    /// row that didn't complete. Call it regularly.
+    pub fn poll(&mut self) -> io::Result<Option<End>> {
+        let State::Running(start) = &mut self.state else { return Ok(self.ended()) };
+        let exited = start.child.try_wait()?;
+        // Read after the exit check: an exited QEMU has written all it will.
+        self.said = start.console.said()?;
+        let end = match start.outcome(&self.said, exited) {
+            Outcome::Running => return Ok(None),
+            Outcome::End(end) => end,
+            Outcome::Next => match self.next_start() {
+                Ok(start) => {
+                    self.state = State::Running(Box::new(start));
+                    return Ok(None);
+                }
+                Err(end) => end,
+            },
+        };
+        // The end is recorded before the start's QEMU is ended, so a failure to end it doesn't
+        // lose why the machine ended.
+        self.said = Said::default();
+        if let State::Running(mut start) = std::mem::replace(&mut self.state, State::Ended(end)) {
+            start.kill()?;
         }
-        Ok(self.exited)
+        Ok(self.ended())
     }
 
-    /// Waits for QEMU to exit.
-    pub fn wait(&mut self) -> io::Result<ExitStatus> {
-        if let Some(status) = self.exited {
-            return Ok(status);
+    /// Ends the current start after recording what it did, and makes the next one; or the end
+    /// of the machine, if it shouldn't go on.
+    fn next_start(&mut self) -> Result<Start, End> {
+        let State::Running(start) = &mut self.state else { unreachable!("a running machine") };
+        let failed =
+            |what: &str, err: &dyn std::fmt::Display| End::Failed(format!("{what}: {err}"));
+        start.kill().map_err(|err| failed("ending the start", &err))?;
+        let progressed = start
+            .record(&self.setup.config, &self.said)
+            .map_err(|err| End::Failed(err.to_string()))?;
+        self.fruitless_starts = if progressed { 0 } else { self.fruitless_starts + 1 };
+        if self.fruitless_starts >= MAX_FRUITLESS_STARTS {
+            return Err(End::Failed(format!(
+                "{} update or factory starts in a row didn't complete",
+                self.fruitless_starts
+            )));
         }
-        let status = self.child.wait()?;
-        self.exited = Some(status);
-        Ok(status)
+        self.said = Said::default();
+        Start::spawn(&self.setup, false).map_err(|err| failed("restarting", &err))
+    }
+
+    /// How the machine ended, if it has.
+    fn ended(&self) -> Option<End> {
+        match &self.state {
+            State::Running(_) => None,
+            State::Ended(end) => Some(end.clone()),
+        }
+    }
+
+    /// How the machine ended, or how the current start's QEMU did, without advancing the
+    /// machine.
+    fn qemu_exited(&mut self) -> io::Result<Option<End>> {
+        match &mut self.state {
+            State::Ended(end) => Ok(Some(end.clone())),
+            State::Running(start) => Ok(start.child.try_wait()?.map(End::Exited)),
+        }
+    }
+
+    /// Waits for the machine to end, through its starts.
+    pub fn wait(&mut self) -> io::Result<End> {
+        loop {
+            if let Some(end) = self.poll()? {
+                return Ok(end);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
     }
 
     /// Stops the machine the way one would switch off a computer with care: has the guest
@@ -387,22 +484,18 @@ impl Machine {
     /// disk image, so even a hard stop leaves UBI and UBIFS consistent (see `docs/emulator.md`).
     ///
     /// The pid file goes once QEMU has exited, however it got there.
-    pub fn stop(&mut self) -> io::Result<ExitStatus> {
-        let status = self.shut_down();
-        // The box's links went with QEMU; it ends whether or not QEMU stopped cleanly.
-        if let Some(atb) = &mut self.atb {
-            atb.stop();
-        }
-        let status = status?;
+    pub fn stop(&mut self) -> io::Result<End> {
+        let end = self.shut_down();
         // No other start can have written it since: this machine holds the run directory.
-        let _ = fs::remove_file(&self.pid_file);
-        Ok(status)
+        let _ = fs::remove_file(&self.setup.pid_file);
+        end
     }
 
-    /// [`stop`](Self::stop) but for the pid file.
-    fn shut_down(&mut self) -> io::Result<ExitStatus> {
-        if let Some(status) = self.try_wait()? {
-            return Ok(status);
+    /// [`stop`](Self::stop) but for the pid file. The machine has ended afterwards, however it
+    /// got there: the start's QEMU and the programs on its links are gone.
+    fn shut_down(&mut self) -> io::Result<End> {
+        if let Some(end) = self.qemu_exited()? {
+            return Ok(self.end_with(end));
         }
         let _ = shell::sync_filesystems(self.endpoints.shell, SYNC_TIMEOUT);
         if let Ok(mut qmp) = Qmp::connect(self.endpoints.qmp, Duration::from_secs(2)) {
@@ -410,24 +503,28 @@ impl Machine {
         }
         let deadline = Instant::now() + QUIT_TIMEOUT;
         while Instant::now() < deadline {
-            if let Some(status) = self.try_wait()? {
-                return Ok(status);
+            if let Some(end) = self.qemu_exited()? {
+                return Ok(self.end_with(end));
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        // Killing wsl.exe would leave the QEMU it runs behind: that is ended through its pid
-        // file. The child is killed either way; the first error counts.
-        let ended = match self.backend {
-            QemuBackend::Wsl { .. } => {
-                end_stale_qemu(&self.pid_file, &self.qemu_pid_file, &self.backend)
-                    .map(drop)
-                    .map_err(io::Error::other)
-            }
-            QemuBackend::Native { .. } => Ok(()),
+        let end = match &mut self.state {
+            State::Running(start) => End::Exited(start.kill()?),
+            State::Ended(end) => end.clone(),
         };
-        let killed = self.child.kill();
-        ended.and(killed)?;
-        self.wait()
+        Ok(self.end_with(end))
+    }
+
+    /// Ends the machine with `end`, unless it has ended already; the end that counts.
+    fn end_with(&mut self, end: End) -> End {
+        if matches!(self.state, State::Running(_)) {
+            self.said = Said::default();
+            if let State::Running(mut start) = std::mem::replace(&mut self.state, State::Ended(end))
+            {
+                let _ = start.kill();
+            }
+        }
+        self.ended().expect("ended")
     }
 }
 
@@ -461,7 +558,7 @@ fn lock_run_dir(run_dir: &Path) -> Result<File, Error> {
 /// directory, which the caller holds (see [`lock_run_dir`]), so such a QEMU was started for
 /// this machine and outlived its host program, or is the caller's own. Only that very process
 /// is ended (see [`os::PidFile`]), never one that has since been given its number.
-fn end_stale_qemu(
+pub(crate) fn end_stale_qemu(
     pid_file: &Path,
     qemu_pid_file: &str,
     backend: &QemuBackend,

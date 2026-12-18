@@ -112,6 +112,19 @@ impl Ubi {
         Ok(Some(Volume { ubi: self.num, id, bytes }))
     }
 
+    /// The ids of the device's volumes.
+    pub fn volume_ids(&self) -> io::Result<Vec<u32>> {
+        let prefix = format!("ubi{}_", self.num);
+        let mut ids = Vec::new();
+        for entry in fs::read_dir("/sys/class/ubi")? {
+            let name = entry?.file_name();
+            if let Some(id) = name.to_str().and_then(|name| name.strip_prefix(&prefix)) {
+                ids.push(id.parse().map_err(|_| io::Error::other(format!("volume {id:?}")))?);
+            }
+        }
+        Ok(ids)
+    }
+
     /// Creates a dynamic volume of at least `bytes`.
     pub fn create_volume(&self, id: u32, name: &str, bytes: u64) -> io::Result<Volume> {
         if name.len() > MAX_VOLUME_NAME {

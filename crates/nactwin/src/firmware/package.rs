@@ -1,19 +1,23 @@
 //! [`Firmware`] on top of the `nac-firmware` crate: real update packages, real keys, the root
-//! filesystem and the datastore seed decrypted into the firmware's cache directory.
+//! filesystem images, the update system seed, the update medium and the persistence's resource
+//! package decrypted into the firmware's cache directory, and the map image of a map update into
+//! the maps' one.
 
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::{self, BufReader, Read};
 use std::ops::{ControlFlow, Range};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use nac_firmware::datastore::seed_file_name;
-use nac_firmware::{DecryptionKey, KeySource, PackageKind, Sha256Digest, UpdatePackage, smime};
+use nac_firmware::{
+    Artifact, DecryptionKey, KeySource, PackageKind, Sha256Digest, UpdatePackage, smime,
+};
+use nac_image::maps::{image_file_name, is_image_file};
 
-use super::{BootImage, FileKind, Firmware, FirmwareError, MediaFile, MediaSet, Progress};
-
-/// The decrypted root filesystem in a firmware's cache directory.
-const ROOTFS: &str = "rootfs.ubifs";
+use super::{
+    BootImage, CacheDirs, FileKind, Firmware, FirmwareError, MediaFile, MediaSet, Progress,
+};
 
 /// Update packages and keys as the head unit's update media contain them.
 #[derive(Debug)]
@@ -70,20 +74,109 @@ impl Firmware for PackageFirmware {
     fn prepare(
         &self,
         media: &MediaSet,
-        cache_dir: &Path,
+        cache: &CacheDirs,
         progress: &mut dyn FnMut(Progress),
         cancel: &AtomicBool,
     ) -> Result<BootImage, FirmwareError> {
         let firmware = media.firmware.as_ref().ok_or(FirmwareError::NoFirmware)?;
-        let image = boot_image(firmware, media.maps.as_ref(), cache_dir);
-        // Both are written atomically: what is there is complete and verified.
-        let (rootfs_missing, datastore_missing) =
-            (!image.rootfs.is_file(), !image.datastore.is_file());
-        if !rootfs_missing && !datastore_missing {
-            progress(Progress { stage: "Using the prepared firmware".into(), fraction: 1.0 });
-            return Ok(image);
+        let image = boot_image(firmware, media.maps.as_ref(), cache);
+        let missing = Missing::of(&image, cache);
+        // The packages' sizes tell how the work divides.
+        let share = |missing: bool, path: &Path| {
+            if missing { std::fs::metadata(path).map_or(1, |m| m.len().max(1)) as f32 } else { 0.0 }
+        };
+        let firmware_share = share(!missing.firmware.is_empty(), &firmware.path);
+        let maps_share = media.maps.as_ref().map_or(0.0, |maps| share(missing.maps, &maps.path));
+        let split = firmware_share / (firmware_share + maps_share).max(f32::EPSILON);
+        if !missing.firmware.is_empty() {
+            let mut progress = scaled(progress, 0.0..split);
+            self.prepare_firmware(
+                firmware,
+                media.key.as_ref(),
+                &missing.firmware,
+                cache,
+                &mut progress,
+                cancel,
+            )?;
         }
+        if let (Some(maps), Some(path), true) = (&media.maps, &image.maps, missing.maps) {
+            let mut progress = scaled(progress, split..1.0);
+            prepare_maps(maps, path, &mut progress, cancel)?;
+        }
+        if let Some(maps) = &image.maps {
+            prune_map_cache(maps);
+        }
+        let stage = if missing.is_empty() { "Using the prepared firmware" } else { "Ready" };
+        progress(Progress { stage: stage.into(), fraction: 1.0 });
+        Ok(image)
+    }
 
+    /// The firmware's files ([`BootImage::firmware_files`]) and the map image, each where it
+    /// is missing from the cache.
+    fn unprepared(&self, media: &MediaSet, cache: &CacheDirs) -> Vec<FileKind> {
+        let Some(firmware) = &media.firmware else { return Vec::new() };
+        let missing = Missing::of(&boot_image(firmware, media.maps.as_ref(), cache), cache);
+        [(FileKind::Firmware, !missing.firmware.is_empty()), (FileKind::Maps, missing.maps)]
+            .into_iter()
+            .filter_map(|(kind, missing)| missing.then_some(kind))
+            .collect()
+    }
+}
+
+/// Where the boot image of `firmware` (and `maps`) is, once prepared into `cache`.
+fn boot_image(firmware: &MediaFile, maps: Option<&MediaFile>, cache: &CacheDirs) -> BootImage {
+    let artifact = |artifact| artifact_path(cache, artifact);
+    BootImage {
+        rootfs: artifact(Artifact::Rootfs),
+        test_software: artifact(Artifact::TestSoftware),
+        update_system: artifact(Artifact::UpdateSystem),
+        medium: artifact(Artifact::Medium),
+        resources: artifact(Artifact::Resources),
+        maps: maps.map(|maps| cache.maps.join(map_image_name(maps))),
+        version: firmware.version.clone(),
+    }
+}
+
+/// Where a firmware's `artifact` is kept in `cache`.
+fn artifact_path(cache: &CacheDirs, artifact: Artifact) -> PathBuf {
+    cache.firmware.join(artifact.file_name())
+}
+
+/// What of a boot image is missing from the cache. Each file is written atomically: what is
+/// there is complete and verified.
+struct Missing {
+    /// The firmware's artifacts to extract.
+    firmware: Vec<Artifact>,
+    /// Whether the map image is to be made.
+    maps: bool,
+}
+
+impl Missing {
+    fn of(image: &BootImage, cache: &CacheDirs) -> Self {
+        let firmware = Artifact::ALL
+            .into_iter()
+            .filter(|&artifact| !artifact_path(cache, artifact).is_file())
+            .collect();
+        let maps = image.maps.as_ref().is_some_and(|maps| !maps.is_file());
+        Missing { firmware, maps }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.firmware.is_empty() && !self.maps
+    }
+}
+
+impl PackageFirmware {
+    /// Extracts the firmware's `artifacts` into the cache.
+    fn prepare_firmware(
+        &self,
+        firmware: &MediaFile,
+        key: Option<&MediaFile>,
+        artifacts: &[Artifact],
+        cache: &CacheDirs,
+        progress: &mut dyn FnMut(Progress),
+        cancel: &AtomicBool,
+    ) -> Result<(), FirmwareError> {
         let stage = |stage: &str, fraction| Progress { stage: stage.into(), fraction };
         progress(stage("Reading the update package", 0.0));
         let package = UpdatePackage::open(&firmware.path)
@@ -91,7 +184,7 @@ impl Firmware for PackageFirmware {
         check(cancel)?;
 
         progress(stage("Loading the decryption key", 0.02));
-        let source = match &media.key {
+        let source = match key {
             Some(key) => KeySource::File(key.path.clone()),
             None => KeySource::Upstream { cache_dir: self.key_cache.clone() },
         };
@@ -100,51 +193,90 @@ impl Firmware for PackageFirmware {
             .map_err(package_error("loading the decryption key for", &firmware.path))?;
         check(cancel)?;
 
-        std::fs::create_dir_all(cache_dir)
-            .map_err(|source| FirmwareError::Io { path: cache_dir.to_owned(), source })?;
-        let extracting = |what: &'static str| {
-            move |error| match error {
-                nac_firmware::Error::Cancelled => FirmwareError::Cancelled,
-                error => package_error(what, &firmware.path)(error),
-            }
-        };
-        // The root filesystem is about 70 % of what there is to decrypt.
-        let split = match (rootfs_missing, datastore_missing) {
-            (true, true) => 0.05 + 0.95 * 0.7,
-            (true, false) => 1.0,
-            (false, _) => 0.05,
-        };
-        if rootfs_missing {
-            let report = reporter(progress, cancel, "Decrypting the root filesystem", 0.05..split);
-            nac_firmware::extract_rootfs(&package, &key, &image.rootfs, report)
-                .map_err(extracting("extracting the root filesystem from"))?;
+        std::fs::create_dir_all(&cache.firmware)
+            .map_err(|source| FirmwareError::Io { path: cache.firmware.clone(), source })?;
+        let total: f32 = artifacts.iter().map(|artifact| artifact.share()).sum();
+        let mut start = 0.05;
+        for &artifact in artifacts {
+            let end = start + 0.95 * artifact.share() / total.max(f32::EPSILON);
+            let stage = format!("Decrypting {}", artifact.description());
+            let report = reporter(progress, cancel, stage, start..end.min(1.0));
+            artifact.extract(&package, &key, &artifact_path(cache, artifact), report).map_err(
+                extraction_error(
+                    format!("extracting {} from", artifact.description()),
+                    &firmware.path,
+                ),
+            )?;
+            start = end;
         }
-        if datastore_missing {
-            let report = reporter(progress, cancel, "Decrypting the datastore", split..1.0);
-            nac_firmware::extract_datastore(&package, &key, &image.datastore, report)
-                .map_err(extracting("extracting the datastore from"))?;
-        }
-        progress(stage("Ready", 1.0));
-        Ok(image)
-    }
-
-    /// The firmware's root filesystem and datastore seed; the maps aren't prepared (the
-    /// machine doesn't boot with them yet).
-    fn unprepared(&self, media: &MediaSet, cache_dir: &Path) -> Vec<FileKind> {
-        let Some(firmware) = &media.firmware else { return Vec::new() };
-        let image = boot_image(firmware, media.maps.as_ref(), cache_dir);
-        let prepared = image.rootfs.is_file() && image.datastore.is_file();
-        if prepared { Vec::new() } else { vec![FileKind::Firmware] }
+        Ok(())
     }
 }
 
-/// Where the boot image of `firmware` (and `maps`) is, once prepared into `cache_dir`.
-fn boot_image(firmware: &MediaFile, maps: Option<&MediaFile>, cache_dir: &Path) -> BootImage {
-    BootImage {
-        rootfs: cache_dir.join(ROOTFS),
-        datastore: cache_dir.join(seed_file_name()),
-        maps: maps.map(|maps| maps.path.clone()),
-        version: firmware.version.clone(),
+/// Builds the map image of the map update `maps` at `out`.
+fn prepare_maps(
+    maps: &MediaFile,
+    out: &Path,
+    progress: &mut dyn FnMut(Progress),
+    cancel: &AtomicBool,
+) -> Result<(), FirmwareError> {
+    progress(Progress { stage: "Reading the map update".into(), fraction: 0.0 });
+    let package = UpdatePackage::open(&maps.path).map_err(package_error("reading", &maps.path))?;
+    check(cancel)?;
+    let folder = out.parent().expect("the image is in the cache");
+    std::fs::create_dir_all(folder)
+        .map_err(|source| FirmwareError::Io { path: folder.to_owned(), source })?;
+    let report = reporter(progress, cancel, "Installing the maps".into(), 0.0..1.0);
+    nac_firmware::extract_maps(&package, out, report)
+        .map_err(extraction_error("installing the maps from", &maps.path))?;
+    Ok(())
+}
+
+/// Removes what the map image `keep` leaves stale in its folder, the maps' cache: the other map
+/// images (of other map updates, or made another way) and the temporary files of writes that
+/// were cut short. A file that can't be removed, such as an image a running emulator holds open
+/// on Windows, is left for a later run.
+fn prune_map_cache(keep: &Path) {
+    let (Some(folder), Some(keep)) = (keep.parent(), keep.file_name()) else { return };
+    let Ok(entries) = std::fs::read_dir(folder) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let stale = name != keep && name.to_str().is_some_and(is_image_file);
+        if !stale || !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let path = entry.path();
+        match std::fs::remove_file(&path) {
+            Ok(()) => log::info!("removed the stale {}", path.display()),
+            Err(error) => log::info!("keeping the stale {} for now: {error}", path.display()),
+        }
+    }
+}
+
+/// The map image's file name for the map update `maps`.
+fn map_image_name(maps: &MediaFile) -> String {
+    image_file_name(maps.media_id.as_deref().unwrap_or(&maps.file_name()))
+}
+
+/// `progress` with its fractions mapped onto `span`.
+fn scaled<'a>(
+    progress: &'a mut dyn FnMut(Progress),
+    span: Range<f32>,
+) -> impl FnMut(Progress) + 'a {
+    move |p: Progress| {
+        let fraction = span.start + (span.end - span.start) * p.fraction;
+        progress(Progress { stage: p.stage, fraction });
+    }
+}
+
+/// An extraction's error: cancelled, or what failed doing `action` with the package at `path`.
+fn extraction_error(
+    action: impl Into<Cow<'static, str>>,
+    path: &Path,
+) -> impl FnOnce(nac_firmware::Error) -> FirmwareError {
+    move |error| match error {
+        nac_firmware::Error::Cancelled => FirmwareError::Cancelled,
+        error => package_error(action, path)(error),
     }
 }
 
@@ -154,7 +286,7 @@ fn boot_image(firmware: &MediaFile, maps: Option<&MediaFile>, cache_dir: &Path) 
 fn reporter<'a>(
     progress: &'a mut dyn FnMut(Progress),
     cancel: &'a AtomicBool,
-    stage: &'static str,
+    stage: String,
     span: Range<f32>,
 ) -> impl FnMut(nac_firmware::Progress) -> ControlFlow<()> + 'a {
     let mut reported = f32::NEG_INFINITY;
@@ -163,7 +295,7 @@ fn reporter<'a>(
         let fraction = span.start + (span.end - span.start) * done;
         if fraction - reported >= 0.002 {
             reported = fraction;
-            progress(Progress { stage: stage.into(), fraction });
+            progress(Progress { stage: stage.clone(), fraction });
         }
         if cancel.load(Ordering::SeqCst) {
             ControlFlow::Break(())
@@ -179,9 +311,10 @@ fn check(cancel: &AtomicBool) -> Result<(), FirmwareError> {
 
 /// Wraps an error of `nac-firmware` while doing `action` with the package at `path`.
 fn package_error(
-    action: &'static str,
+    action: impl Into<Cow<'static, str>>,
     path: &Path,
 ) -> impl FnOnce(nac_firmware::Error) -> FirmwareError {
+    let action = action.into();
     move |source| FirmwareError::Package { action, path: path.to_owned(), source: Box::new(source) }
 }
 
@@ -236,13 +369,7 @@ mod tests {
 
         let license = dir.0.join("license_0013.key");
         fs::write(&license, "MIME-Version: 1.0\n").unwrap();
-        let inspected = fw.inspect(&license).unwrap();
-        assert_eq!(inspected.kind, FileKind::License);
-        let renamed = dir.0.join("renamed.key");
-        fs::write(&renamed, "MIME-Version: 1.0\n").unwrap();
-        assert!(inspected.is_same_media(&fw.inspect(&renamed).unwrap()), "same content");
-        fs::write(&renamed, "MIME-Version: 1.0\nother\n").unwrap();
-        assert!(!inspected.is_same_media(&fw.inspect(&renamed).unwrap()), "other content");
+        assert_eq!(fw.inspect(&license).unwrap().kind, FileKind::License);
 
         let garbage = dir.0.join("garbage.key");
         fs::write(&garbage, "not a key").unwrap();
@@ -262,7 +389,10 @@ mod tests {
         let broken = dir.0.join("broken.tar");
         fs::write(&broken, header).unwrap();
         let error = fw.inspect(&broken).unwrap_err();
-        assert!(matches!(error, FirmwareError::Package { action: "reading", .. }), "{error:?}");
+        assert!(
+            matches!(&error, FirmwareError::Package { action, .. } if action == "reading"),
+            "{error:?}"
+        );
         assert_eq!(error.to_string(), "reading broken.tar");
         assert!(std::error::Error::source(&error).is_some());
     }
@@ -275,46 +405,158 @@ mod tests {
         media
     }
 
+    fn cache(dir: &Path) -> CacheDirs {
+        CacheDirs { firmware: dir.join("firmware"), maps: dir.join("maps") }
+    }
+
+    /// The firmware's prepared files in `cache`.
+    fn prepared_firmware(cache: &CacheDirs) {
+        fs::create_dir_all(&cache.firmware).unwrap();
+        for artifact in Artifact::ALL {
+            fs::write(artifact_path(cache, artifact), artifact.name()).unwrap();
+        }
+    }
+
     #[test]
     fn a_prepared_firmware_is_reused() {
         let dir = TempDir::new("reuse");
-        fs::write(dir.0.join(ROOTFS), "image").unwrap();
-        fs::write(dir.0.join(seed_file_name()), "seed").unwrap();
+        let cache = cache(&dir.0);
+        prepared_firmware(&cache);
         let fw = PackageFirmware::new(dir.0.join("keys"));
         let mut last = None;
         let media = absent_firmware(&dir.0);
         let image =
-            fw.prepare(&media, &dir.0, &mut |p| last = Some(p), &AtomicBool::new(false)).unwrap();
-        assert_eq!(image.rootfs, dir.0.join(ROOTFS));
-        assert_eq!(image.datastore, dir.0.join(seed_file_name()));
+            fw.prepare(&media, &cache, &mut |p| last = Some(p), &AtomicBool::new(false)).unwrap();
+        assert_eq!(image.rootfs, cache.firmware.join("rootfs.ubifs"));
+        assert_eq!(image.medium, artifact_path(&cache, Artifact::Medium));
+        assert_eq!(image.maps, None);
         assert_eq!(image.version.as_deref(), Some("21.08"));
         assert_eq!(last.unwrap().fraction, 1.0);
     }
 
     #[test]
-    fn unprepared_names_the_firmware_while_its_files_are_missing() {
-        let dir = TempDir::new("unprepared");
+    fn a_missing_or_outdated_medium_is_prepared_from_the_package() {
+        let dir = TempDir::new("no-medium");
+        let cache = cache(&dir.0);
+        prepared_firmware(&cache);
+        fs::remove_file(artifact_path(&cache, Artifact::Medium)).unwrap();
+        // A medium of another definition doesn't count.
+        fs::write(cache.firmware.join("medium-00000000.img"), "old medium").unwrap();
         let fw = PackageFirmware::new(dir.0.join("keys"));
-        let mut media = absent_firmware(&dir.0);
-        assert_eq!(fw.unprepared(&MediaSet::default(), &dir.0), []);
-        assert_eq!(fw.unprepared(&media, &dir.0), [FileKind::Firmware]);
-        fs::write(dir.0.join(ROOTFS), "image").unwrap();
-        fs::write(dir.0.join(seed_file_name()), "seed").unwrap();
-        assert_eq!(fw.unprepared(&media, &dir.0), []);
-        // Nothing is prepared of maps: a map package that is gone doesn't hold up the boot.
-        media.add(MediaFile::new(dir.0.join("absent-maps.tar"), FileKind::Maps));
-        assert_eq!(fw.unprepared(&media, &dir.0), []);
+        let media = absent_firmware(&dir.0);
+        let error = fw.prepare(&media, &cache, &mut |_| {}, &AtomicBool::new(false)).unwrap_err();
+        assert!(
+            matches!(&error, FirmwareError::Package { action, .. } if action == "reading"),
+            "{error:?}"
+        );
+    }
+
+    /// A map update that isn't there, of media `0023`.
+    fn absent_maps(dir: &Path) -> MediaFile {
+        MediaFile {
+            media_id: Some("0023".into()),
+            version: Some("28.0.0-r0".into()),
+            ..MediaFile::new(dir.join("maps.tar"), FileKind::Maps)
+        }
     }
 
     #[test]
-    fn a_missing_or_outdated_datastore_is_prepared_from_the_package() {
-        let dir = TempDir::new("no-datastore");
-        fs::write(dir.0.join(ROOTFS), "image").unwrap();
-        // A seed of another definition doesn't count.
-        fs::write(dir.0.join("datastore-00000000.tar"), "old seed").unwrap();
+    fn map_images_are_kept_by_map_update_and_reused() {
+        let dir = TempDir::new("maps-reuse");
+        let cache = cache(&dir.0);
+        prepared_firmware(&cache);
+        let image_path = cache.maps.join(image_file_name("0023"));
+        fs::create_dir_all(&cache.maps).unwrap();
+        fs::write(&image_path, "image").unwrap();
+        let mut media = absent_firmware(&dir.0);
+        media.add(absent_maps(&dir.0));
+        // The image of another map update, which the one in use makes stale.
+        let other = cache.maps.join(image_file_name("0024"));
+        fs::write(&other, "other").unwrap();
         let fw = PackageFirmware::new(dir.0.join("keys"));
-        let media = absent_firmware(&dir.0);
-        let error = fw.prepare(&media, &dir.0, &mut |_| {}, &AtomicBool::new(false)).unwrap_err();
-        assert!(matches!(error, FirmwareError::Package { action: "reading", .. }), "{error:?}");
+        let image = fw.prepare(&media, &cache, &mut |_| {}, &AtomicBool::new(false)).unwrap();
+        assert_eq!(image.maps, Some(image_path));
+        assert!(!other.exists());
+    }
+
+    #[test]
+    fn the_map_cache_keeps_only_the_image_in_use() {
+        let dir = TempDir::new("maps-prune");
+        let file = |name: &str| {
+            let path = dir.0.join(name);
+            fs::write(&path, name).unwrap();
+            path
+        };
+        let keep = file("maps-0023-0000000a.img");
+        let stale = [
+            file("maps-0023-0000000b.img"),
+            file("maps-0024-0000000a.img"),
+            file("maps-0023-0000000a.img.1234-0.partial"),
+        ];
+        let unrelated = file("notes.txt");
+        fs::create_dir(dir.0.join("maps-folder.img")).unwrap();
+        prune_map_cache(&keep);
+        assert!(keep.exists() && unrelated.exists() && dir.0.join("maps-folder.img").is_dir());
+        assert!(stale.iter().all(|path| !path.exists()));
+    }
+
+    /// On Windows, an image a running emulator has open can't be removed: it stays, and the
+    /// rest goes.
+    #[cfg(windows)]
+    #[test]
+    fn map_images_in_use_are_left_in_the_cache() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = TempDir::new("maps-in-use");
+        let keep = dir.0.join("maps-0023-0000000a.img");
+        let in_use = dir.0.join("maps-0022-0000000a.img");
+        let stale = dir.0.join("maps-0023-0000000a.img.1-0.partial");
+        for path in [&keep, &in_use, &stale] {
+            fs::write(path, "image").unwrap();
+        }
+        // Shared for reading only, as QEMU opens a read-only disk.
+        let open = fs::OpenOptions::new().read(true).share_mode(1).open(&in_use).unwrap();
+        prune_map_cache(&keep);
+        assert!(in_use.exists() && !stale.exists());
+        drop(open);
+        prune_map_cache(&keep);
+        assert!(!in_use.exists());
+    }
+
+    #[test]
+    fn a_missing_map_image_is_made_from_the_map_update() {
+        let dir = TempDir::new("maps-missing");
+        let cache = cache(&dir.0);
+        prepared_firmware(&cache);
+        let mut media = absent_firmware(&dir.0);
+        media.add(absent_maps(&dir.0));
+        let fw = PackageFirmware::new(dir.0.join("keys"));
+        let mut stages = Vec::new();
+        let error = fw
+            .prepare(&media, &cache, &mut |p| stages.push(p.stage), &AtomicBool::new(false))
+            .unwrap_err();
+        assert!(
+            matches!(&error, FirmwareError::Package { action, path, .. }
+                if action == "reading" && path.ends_with("maps.tar")),
+            "{error:?}"
+        );
+        assert_eq!(stages, ["Reading the map update"], "the firmware is ready");
+    }
+
+    #[test]
+    fn unprepared_names_what_is_missing_from_the_cache() {
+        let dir = TempDir::new("unprepared");
+        let cache = cache(&dir.0);
+        let fw = PackageFirmware::new(dir.0.join("keys"));
+        let mut media = absent_firmware(&dir.0);
+        assert_eq!(fw.unprepared(&MediaSet::default(), &cache), []);
+        assert_eq!(fw.unprepared(&media, &cache), [FileKind::Firmware]);
+        prepared_firmware(&cache);
+        assert_eq!(fw.unprepared(&media, &cache), []);
+        media.add(absent_maps(&dir.0));
+        assert_eq!(fw.unprepared(&media, &cache), [FileKind::Maps]);
+        fs::create_dir_all(&cache.maps).unwrap();
+        fs::write(cache.maps.join(image_file_name("0023")), "image").unwrap();
+        assert_eq!(fw.unprepared(&media, &cache), []);
     }
 }
