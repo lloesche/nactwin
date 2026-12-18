@@ -559,6 +559,18 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
    factory start; with the board's own configuration (60 drivers, 69 modules) it is 405 events
    and 1.8 s.
 
+   As on the unit, the virtual address split is 1 GiB for user space and 3 GiB for the kernel
+   (`CONFIG_VMSPLIT_1G`). The kernel can map all 2 GiB of RAM directly. With the default split,
+   1.25 GiB falls in high memory and temporary mappings repeatedly flush the translation
+   lookaside buffer (TLB), an expensive operation under QEMU during startup. The guest kernel
+   has high memory disabled, so RAM beyond the direct mapping is unusable even if
+   `nac-boot --memory` gives QEMU more.
+
+   Five alternating production starts on the same host showed no consistent speedup.
+   From the kernel's base-running message to the journal entry for the VUC system report
+   `c1 00`, the three starts with the unit's split took 12.6 to 25.0 s and the two with
+   the default split took 13.6 to 15.7 s. The journal can record the report late.
+
    A component that needs the kernel changed appends its patch (`-p1`, applying cleanly with
    `git apply` after the ones before it) to `series` and puts the options it needs in
    `nac-virt.config`, with what it needs from the kernel besides (allnoconfig leaves out
