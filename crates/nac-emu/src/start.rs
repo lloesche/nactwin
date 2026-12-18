@@ -92,9 +92,9 @@ impl Start {
                     .context(|| "starting the factory station".into())
             })
             .transpose()?;
-        // QEMU writes the console log afresh; emptied before it starts, an earlier start's
-        // words can't be taken for this one's.
-        create(&setup.serial_log)?;
+        // QEMU writes the console log afresh; begun before it starts, an earlier start's words
+        // can't be taken for this one's.
+        create_log(&setup.serial_log)?;
         let (child, kill_on_exit) = spawn_qemu(setup, boot, paused, atb_ports, factory_port)?;
         // From here on, a failure drops `start`, which ends its QEMU.
         let mut start = Self {
@@ -246,6 +246,39 @@ fn create(path: &Path) -> Result<File, Error> {
     File::create(path).context(|| format!("creating {}", path.display()))
 }
 
+/// How many earlier starts' logs are kept beside the current start's: enough for a new unit's
+/// factory loading, update and first production start.
+const EARLIER_LOGS: u32 = 4;
+
+/// Begins a start's log at `path` (`serial.log`), keeping the [`EARLIER_LOGS`] before it: the
+/// last start's becomes `serial.1.log`, the one before `serial.2.log`, and the oldest is dropped.
+fn create_log(path: &Path) -> Result<File, Error> {
+    for age in (0..EARLIER_LOGS).rev() {
+        let from = earlier_log(path, age);
+        match fs::rename(&from, earlier_log(path, age + 1)) {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => {
+                return Err(err).context(|| format!("keeping {}", from.display()));
+            }
+            _ => {}
+        }
+    }
+    create(path)
+}
+
+/// The log at `path` of the start `age` starts back: `serial.2.log` for `serial.log` and 2, the
+/// current one for 0.
+fn earlier_log(path: &Path, age: u32) -> PathBuf {
+    if age == 0 {
+        return path.to_path_buf();
+    }
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let name = match path.extension() {
+        Some(extension) => format!("{stem}.{age}.{}", extension.to_string_lossy()),
+        None => format!("{stem}.{age}"),
+    };
+    path.with_file_name(name)
+}
+
 /// Starts QEMU for a start that boots `boot`, with the telematics box's links at `atb_ports`
 /// and the factory link at `factory_port` where it has them, tied to this process.
 fn spawn_qemu(
@@ -271,7 +304,7 @@ fn spawn_qemu(
     let device_tree = config.device_tree_path();
     fs::write(&device_tree, tree).context(|| format!("writing {}", device_tree.display()))?;
 
-    let log = create(&setup.qemu_log)?;
+    let log = create_log(&setup.qemu_log)?;
     let mut child = backend
         .command(&args)
         .stdin(Stdio::null())
@@ -296,6 +329,23 @@ mod tests {
             Outcome::End(end) => Some(end),
             Outcome::Running | Outcome::Next => None,
         }
+    }
+
+    #[test]
+    fn each_start_keeps_the_logs_of_the_starts_before() {
+        let dir = std::env::temp_dir().join(format!("nac-emu-start-logs-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("serial.log");
+        for start in 1..=EARLIER_LOGS + 2 {
+            let mut file = create_log(&log).unwrap();
+            io::Write::write_all(&mut file, format!("start {start}").as_bytes()).unwrap();
+        }
+        let read = |name: &str| fs::read_to_string(dir.join(name)).ok();
+        assert_eq!(read("serial.log").as_deref(), Some("start 6"));
+        assert_eq!(read("serial.1.log").as_deref(), Some("start 5"));
+        assert_eq!(read("serial.4.log").as_deref(), Some("start 2"));
+        assert_eq!(read("serial.5.log"), None, "the oldest is dropped");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

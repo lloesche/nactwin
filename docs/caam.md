@@ -94,6 +94,12 @@ parameter is first read rather than at load, so the key comes from a seeded rand
     update system) and succeeds at the recovery's third start: it seals the key, stores it, and
     the EFS mounts. The update's EFS step (`efs-app-data-resource` into `efs/androidauto`) and the
     rest of the update complete.
+  - In the update system the EFS is mounted on first access (`Data-mnt\x2dwt-public-efs.automount`,
+    unmounted again after 5 minutes unused), and every mount starts `keyProvider` again. A mount
+    that fails answers the access with `ENODEV` (`EHOSTDOWN` when systemd can't even queue it).
+    The update's EFS step deletes `efs/androidauto` as `swl-manager` does: a folder it can't look
+    at is left, not an error (see
+    [`emulation::update_system`](../crates/nac-image/src/emulation/update_system.rs)).
   - In the first production start, on a machine still loaded by its first start's work, it
     reads the key but misses its 10 s start timeout, like other services of that start; the EFS
     stays unmounted until the next start.

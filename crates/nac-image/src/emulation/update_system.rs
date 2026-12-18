@@ -45,6 +45,10 @@ const SWL_OPKG_LINK: &str = "etc/opkg/swl_opkg.conf";
 const SWL_OPKG_CONF: &str = "/run/swl/opkg/swl_opkg.conf";
 /// How the update system mounts the eMMC's datastores.
 const EMMC_MOUNTS: &str = "mnt-mmc_ovip.mount mnt-mmc_ovip_rw.mount";
+/// What `swl-manager` waits for besides: the lifecycle's focussed start, and the security
+/// framework's installer, which it also wants.
+const FOCUSSED_TARGET: &str = "focussed.target";
+const SFI: &str = "ovip-core-ssw-security-sfi.service";
 /// The target `swl-manager` starts with.
 const SWL_TARGET: &str = "unfocussed.target";
 /// The udev rule naming the factory link.
@@ -70,14 +74,17 @@ ExecStartPre=/sbin/ifconfig usb0 up ${UPS_LOCAL_IP}
 ";
 
 /// The steps need the persistence's administration (the package stage installs through it),
-/// the eMMC's datastores and the map folder.
+/// the eMMC's datastores and the map folder. They start where `swl-manager` starts the unit's: once
+/// the lifecycle's focussed start is through and the security framework's installer has run on
+/// the file store.
 fn service() -> String {
     format!(
         "\
 [Unit]
 Description=nac-emu: the firmware update's steps
 Requires=pas-daemon.service {EMMC_MOUNTS}
-After=pas-daemon.service {EMMC_MOUNTS} {maps}
+Wants={SFI}
+After=pas-daemon.service {EMMC_MOUNTS} {maps} {FOCUSSED_TARGET} {SFI}
 [Service]
 Type=oneshot
 ExecStart=/{PROGRAM}
@@ -90,13 +97,18 @@ WantedBy={SWL_TARGET}
     )
 }
 
-/// The steps, run as `swl-manager` runs them: a tarball is unpacked into its folder; a local
-/// repository is `swl-manager`'s part of opkg's configuration, `src/gz local` with the repository's
-/// folder, refreshed with `update`; packages are installed from it by name, on the package database
-/// `--opkglibdir` names. A package already installed completely in its version is left alone, so an
-/// update cut short goes on where it stopped; `configure` first finishes a package it left unpacked
-/// or half-configured. Postinst scripts run in a scratch folder, where a script looking around its
-/// working folder finds nothing of the unit's.
+/// The steps, run as `swl-manager` runs them. A folder is deleted where `lstat` finds one, and a
+/// part of it that can't be deleted fails the step; a path that is no folder, or that can't be
+/// looked at, is left with a note (such as the file store behind its automount when the store
+/// doesn't mount: systemd answers the lookup with `ENODEV` or `EHOSTDOWN`). A file's deletion
+/// never fails the step: `swl-manager` notes what it couldn't remove and goes on. A tarball is
+/// unpacked into its folder; a local repository is `swl-manager`'s part of opkg's configuration,
+/// `src/gz local` with the repository's folder, refreshed with `update`; packages are installed
+/// from it by name, on the package database `--opkglibdir` names. A package already installed
+/// completely in its version is left alone, so an update cut short goes on where it stopped;
+/// `configure` first finishes a package it left unpacked or half-configured. Postinst scripts run
+/// in a scratch folder, where a script looking around its working folder finds nothing of the
+/// unit's.
 fn program() -> String {
     format!(
         r#"#!/bin/sh
@@ -120,8 +132,14 @@ cd /tmp/nac-emu-update || fail "entering its scratch folder"
 opkg configure || fail "finishing what an earlier run left half-installed"
 while read -r step a b c d; do
     case $step in
-    delete)
-        rm -rf "$a" ;;
+    delete-folder)
+        if [ -d "$a" ] && [ ! -L "$a" ]; then
+            rm -rf "$a"
+        else
+            echo "$a: no folder to delete"
+        fi ;;
+    delete-file)
+        {{ rm -f "$a" || rmdir "$a"; }} 2>/dev/null || echo "$a: not deleted" ;;
     unpack)
         echo "unpacking $b into $a" && tar -xzf "$medium/{FILES}/$b" -C "$a" ;;
     repository)
@@ -189,11 +207,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_steps_run_once_the_persistence_and_the_datastores_are_there() {
+    fn the_steps_start_where_swl_manager_starts_the_units() {
         let service = service();
         let needs = "pas-daemon.service mnt-mmc_ovip.mount mnt-mmc_ovip_rw.mount";
         assert!(service.contains(&format!("Requires={needs}\n")), "{service}");
-        assert!(service.contains(&format!("After={needs} nac-emu-maps.service\n")));
+        let sfi = "ovip-core-ssw-security-sfi.service";
+        assert!(service.contains(&format!("Wants={sfi}\n")));
+        let after = format!("After={needs} nac-emu-maps.service focussed.target {sfi}\n");
+        assert!(service.contains(&after));
         assert!(service.contains("WantedBy=unfocussed.target\n"));
     }
 
@@ -205,6 +226,9 @@ mod tests {
         assert!(program.contains(r#"tar -xzf "$medium/files/$b" -C "$a""#));
         assert!(program.contains(r#"done < "$medium/steps""#));
         assert!(program.contains("opkg configure || fail "));
+        // Only a folder lstat finds is deleted, and only it can fail; a file's deletion can't.
+        assert!(program.contains(r#"if [ -d "$a" ] && [ ! -L "$a" ]; then"#));
+        assert!(program.contains(r#"2>/dev/null || echo "$a: not deleted" ;;"#));
         assert!(program.contains(r#"fail() { echo "nac-emu: the update failed: $*"; exit 1; }"#));
         assert!(
             program.ends_with("echo \"nac-emu: the update is complete\"\nexec systemctl reboot\n")

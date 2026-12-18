@@ -502,10 +502,15 @@ The emulated unit goes through the same update ([`nac-image::update`](../crates/
   ([`emulation::update_system`](../crates/nac-image/src/emulation/update_system.rs): the debug
   console's name, the vehicle controller, the map image, the tool channel's shell and the
   update's steps) and the payload, and starts the update system's own init, the production root
-  filesystem unmounted. Its own services partition and format the eMMC (and restart the unit
-  once they have) and mount it and the persistence. A service then runs the medium's steps once
-  the persistence's administration service runs and the eMMC's datastores and the map folder
-  are mounted: tarballs unpacked with the update system's `tar`, packages with its `opkg-cl` set
+  filesystem unmounted. Its own services partition and format the eMMC (and
+  restart the unit once they have) and mount it and the persistence. A service then runs the
+  medium's steps once the persistence's administration service runs, the eMMC's datastores and
+  the map folder are mounted and the lifecycle has reached where `swl-manager` starts (the
+  focussed start through, the security framework's installer run): folders deleted as
+  `swl-manager` deletes them (one that is there completely, or the step fails; a path that
+  isn't a folder or can't be looked at, such as the encrypted file store when it doesn't
+  mount, left with a note; a file's deletion never fails), tarballs unpacked with the update
+  system's `tar`, packages with its `opkg-cl` set
   up as `swl-manager` sets it up (opkg's configuration folder, with `swl-manager`'s part of it
   naming the repository as `src/gz local`, the package database in `/Data/mnt-wt/opkg` by
   `--opkglibdir`). A package
@@ -599,7 +604,7 @@ details panel:
 | position link | where the car is, for the emulated GNSS receiver, a line protocol (`fix 48.1374 11.5755 519 13.9 90`, …; see [positioning.md](positioning.md)); one client at a time; without one the car is parked in Frankfurt |
 | radio link | what is on air where the car is, for the emulated Dirana3's tuners, and what they are on, a line protocol (see [broadcast.md](broadcast.md)); one client at a time, the `nactwin` app or `nac-broadcast serve`; without one the tuners receive a built-in test list |
 | `/mnt/host` in the guest | the repository, shared live where QEMU has 9p: guest builds are usable without restarting (e.g. bind-mount a fresh plugin build over `/usr/lib/libwlxs-sw-output.so`, then `systemctl restart wayland`) |
-| `serial.log`, `qemu.log` (run folder) | everything the serial console printed since the start (kernel, nac-init, systemd, crash reports), whether a client was attached or not; QEMU's own messages |
+| `serial.log`, `qemu.log` (run folder) | everything the serial console printed since the start (kernel, nac-init, systemd, crash reports), whether a client was attached or not; QEMU's own messages. The four starts before keep theirs as `serial.1.log` (the last) to `serial.4.log`, and `qemu.1.log` to `qemu.4.log` |
 | `dlt-receive -a localhost` (guest) | the firmware's DLT logs |
 
 The debug console works as on the unit, its login 20 s after boot included, except that it logs

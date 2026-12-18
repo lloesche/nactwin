@@ -287,7 +287,8 @@ impl FirmwareList {
             for command in script {
                 let words: Vec<&str> = command.split_whitespace().collect();
                 let step = match words.as_slice() {
-                    ["DELETE_FILE" | "DELETE_FOLDER", path] => Step::Delete(absolute_path(path)?),
+                    ["DELETE_FOLDER", path] => Step::DeleteFolder(absolute_path(path)?),
+                    ["DELETE_FILE", path] => Step::DeleteFile(absolute_path(path)?),
                     ["INSTALL_TAR_FROM_FILE", target, size, path] => {
                         let path = path.split_once("$(MEDIA_ROOT)/").map_or(*path, |(_, p)| p);
                         let size = size.parse().map_err(|_| InvalidWord(size.to_string()))?;
@@ -392,13 +393,13 @@ mod tests {
                 named("backup", "bt-backup"),
                 Step::DropRepository,
                 Step::Remove("bt-backup".into()),
-                Step::Delete("/mnt/mmc_ovip/media/datastore/radio".into()),
+                Step::DeleteFolder("/mnt/mmc_ovip/media/datastore/radio".into()),
                 tarball("/mnt/mmc_ovip", "SWL/1/Firmware/AUTO/1010121/radio.tar.gz", 219),
                 tarball("/mnt/mmc_ovip", "SWL/1/ui-essentiel.tar.gz", 17),
                 Step::Repository("packages".into()),
                 named("packages", "registry-swl"),
                 Step::DropRepository,
-                Step::Delete("/Data/mnt-wt/x.db".into()),
+                Step::DeleteFile("/Data/mnt-wt/x.db".into()),
                 Step::Remove("ovip-patch-*".into()),
             ]
         );

@@ -15,14 +15,15 @@
 //! kernel how long ago the lifesign last rose ([`parse_timestamp`]) and resets only if that was
 //! long enough ago ([`Lifesign::check`]).
 //!
-//! How long the real VUC waits for a missing edge isn't known (its firmware hasn't been
-//! analysed); [`LIFESIGN_TIMEOUT`] is the emulator's choice, several of the lifesign's periods.
+//! The real VUC's application (part of the firmware update) samples the lifesign line every
+//! 400 ms and resets the SoC when 25 samples in a row read the same level: when the line has
+//! stayed still for 10 s, [`LIFESIGN_TIMEOUT`].
 
 use std::fmt;
 use std::time::{Duration, Instant};
 
 /// How long the lifesign may stay still before the VUC resets the SoC.
-pub const LIFESIGN_TIMEOUT: Duration = Duration::from_secs(5);
+pub const LIFESIGN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What the SoC's state lines say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

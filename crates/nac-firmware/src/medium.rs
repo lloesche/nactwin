@@ -29,7 +29,7 @@ use crate::script::{Named, Tarball, UNIT, is_package_file};
 const WHAT: &str = "update medium";
 
 /// The version of how the medium is made; part of its [`image_file_name`].
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 /// The medium's file name, `medium-<hash>.img`: the hash covers [`FORMAT`] and [`UNIT`], so a
 /// medium made by another definition is never taken for this one.
@@ -285,10 +285,10 @@ mod tests {
         assert_eq!(
             String::from_utf8(image.read_file("steps").unwrap()).unwrap(),
             "repository backup\ninstall backup bt 1.0 bt_1.0_armv7a.ipk\ndrop-repository\n\
-             remove bt\ndelete /mnt/mmc_ovip/media/datastore/radio\n\
+             remove bt\ndelete-folder /mnt/mmc_ovip/media/datastore/radio\n\
              unpack /mnt/mmc_ovip radio.tar.gz\nrepository packages\n\
              install packages example 2_NAC-r0 example_2_NAC-r0_armv7a.ipk\n\
-             drop-repository\ndelete /var/swl\n"
+             drop-repository\ndelete-folder /var/swl\n"
         );
         assert_eq!(image.read_file("files/radio.tar.gz").unwrap(), radio(), "decrypted");
         assert_eq!(image.read_file("backup/Packages.gz").unwrap(), b"backup index");

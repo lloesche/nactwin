@@ -167,11 +167,11 @@ has no `contiwdog` node; the driver registers its platform device itself) and dr
 outputs. The emulated VUC (`nac-vucd`) holds the other end of the wire
 ([`GpioWire`](../guest/crates/guest-daemon/src/gpio.rs)) and watches them
 ([`nac_vuc::lifesign`](../crates/nac-vuc/src/lifesign.rs)) from the first edge: when the lifesign
-stays still for 5 s it resets the machine at once (`reboot(2)` without sync, a reset line
+stays still for 10 s it resets the machine at once (`reboot(2)` without sync, a reset line
 pulled), saying so in the kernel log first. It leaves a unit it has asked to shut down alone.
 Unlike the real VUC it runs on the SoC it watches, so a starved guest could hold it up past
 edges it then never sees: before it resets, it reads the `timestamp` attribute and compares it
-with the kernel's monotonic clock, and a lifesign that rose within the 5 s keeps the unit
+with the kernel's monotonic clock, and a lifesign that rose within the 10 s keeps the unit
 running.
 
 With it the emulated unit does what the real one does when its recovery gives up: the recovery
@@ -188,6 +188,6 @@ app's "Watchdog resets the unit", see [vuc.md](vuc.md#the-watchdog)): the VUC th
 reports what it would have done and carries on. The kernel's watchdog, the lifesign and the
 state lines behave the same either way.
 
-How long the real VUC waits isn't known: its firmware hasn't been analysed, and 5 s is the
-emulator's choice. The `disable` attribute starts as root's (0644) rather than everyone's: the
+The 10 s are the real VUC's: its application (in the firmware update) samples the lifesign
+every 400 ms and resets the SoC after 25 equal samples in a row. The `disable` attribute starts as root's (0644) rather than everyone's: the
 kernel no longer creates world-writable attributes; the firmware's udev rule makes it 0660.

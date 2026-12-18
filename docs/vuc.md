@@ -253,7 +253,8 @@ The VUC is the head unit's watchdog: the kernel's watchdog proxy toggles a lifes
 every second while user space keeps `/dev/watchdog` alive, and the VUC resets the SoC when the
 lifesign stops (the firmware's recovery stops it on purpose to have the unit reset).
 `nac-vucd` watches the lifesign on the SoC's GPIOs (driven by the guest kernel's driver), and
-when it stays still for 5 s, unless the VUC has asked the unit to shut down, it resets the
+when it stays still for 10 s (as the real VUC, which samples it every 400 ms and resets after
+25 equal samples), unless the VUC has asked the unit to shut down, it resets the
 machine ([`nac_vuc::lifesign`](../crates/nac-vuc/src/lifesign.rs),
 [conti-devices.md](conti-devices.md#the-watchdog-proxy)) and tells the host `watchdog reset`.
 

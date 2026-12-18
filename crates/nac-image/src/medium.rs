@@ -52,8 +52,10 @@ pub const PACKAGE_DB: &str = "/Data/mnt-wt/opkg";
 /// ([`StagePackage`]) and the tarball's file below [`FILES`] ([`Unpack`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step<I, X> {
-    /// Delete a file or folder of the unit (`DELETE_FILE`, `DELETE_FOLDER`).
-    Delete(String),
+    /// Delete a folder of the unit (`DELETE_FOLDER`).
+    DeleteFolder(String),
+    /// Delete a file of the unit (`DELETE_FILE`).
+    DeleteFile(String),
     /// Unpack a tarball (`INSTALL_TAR_FROM_FILE`).
     Unpack(X),
     /// Use a folder of the update as the local package repository (`CREATE_LOCAL_REPO`).
@@ -100,7 +102,8 @@ impl<I, X> Step<I, X> {
         unpack: impl FnOnce(X) -> Result<Y, E>,
     ) -> Result<Step<J, Y>, E> {
         Ok(match self {
-            Step::Delete(path) => Step::Delete(path),
+            Step::DeleteFolder(path) => Step::DeleteFolder(path),
+            Step::DeleteFile(path) => Step::DeleteFile(path),
             Step::Unpack(tarball) => Step::Unpack(unpack(tarball)?),
             Step::Repository(folder) => Step::Repository(folder),
             Step::Install(package) => Step::Install(install(package)?),
@@ -156,7 +159,8 @@ impl Unpack {
 impl fmt::Display for MediumStep {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Step::Delete(path) => write!(f, "delete {path}"),
+            Step::DeleteFolder(path) => write!(f, "delete-folder {path}"),
+            Step::DeleteFile(path) => write!(f, "delete-file {path}"),
             Step::Unpack(u) => write!(f, "unpack {} {}", u.target, u.file),
             Step::Repository(folder) => write!(f, "repository {folder}"),
             Step::Install(p) => {
@@ -174,7 +178,8 @@ impl MediumStep {
     pub fn parse(line: &str) -> Option<Self> {
         let words: Vec<&str> = line.split_whitespace().collect();
         match words.as_slice() {
-            ["delete", path] => absolute_path(path).ok().map(Step::Delete),
+            ["delete-folder", path] => absolute_path(path).ok().map(Step::DeleteFolder),
+            ["delete-file", path] => absolute_path(path).ok().map(Step::DeleteFile),
             ["unpack", target, file] => Unpack::new(target, file).ok().map(Step::Unpack),
             ["repository", folder] => plain_name(folder).ok().map(Step::Repository),
             ["install", repository, package, version, file] => {
@@ -197,7 +202,8 @@ mod tests {
             StagePackage::new("packages", "ovip-x", "21.08_NAC-r0", "ovip-x_21.08_armv7a.ipk")
                 .unwrap();
         for step in [
-            Step::Delete("/var/swl".into()),
+            Step::DeleteFolder("/var/swl".into()),
+            Step::DeleteFile("/var/swl/x.db".into()),
             Step::Unpack(Unpack::new("/mnt/mmc_ovip", "radio.tar.gz").unwrap()),
             Step::Repository("packages".into()),
             Step::Install(package),
@@ -207,7 +213,7 @@ mod tests {
             assert_eq!(MediumStep::parse(&step.to_string()), Some(step));
         }
         assert_eq!(MediumStep::parse("install packages ovip-x 1.0"), None);
-        assert_eq!(MediumStep::parse("delete var/swl"), None);
+        assert_eq!(MediumStep::parse("delete-folder var/swl"), None);
         assert_eq!(MediumStep::parse("unpack /mnt ../x.tar.gz"), None);
     }
 

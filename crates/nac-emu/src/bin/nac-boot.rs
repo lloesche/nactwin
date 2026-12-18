@@ -29,8 +29,9 @@ packages, and the persistence's resource package (`nac-unpack resources`), which
 installs on a new unit. The host, as the unit's bootloader, starts the factory loading, the
 update or the production system as the unit needs.
 
-  --run-dir <dir>            working files: initramfs, serial.log, qemu.log, qemu.pid
-                             (default: the NAND image's folder)
+  --run-dir <dir>            working files: initramfs, qemu.pid, the start's serial.log and
+                             qemu.log, the four starts' before as serial.1.log, … (default:
+                             the NAND image's folder)
   --payload <guest>=<host>   install a host file in the guest at every boot, mode 0755
                              (repeatable), e.g. /usr/lib/libwlxs-sw-output.so=target/.../x.so
   --vucd <file>              the emulated vehicle controller (nac-vucd) to install
