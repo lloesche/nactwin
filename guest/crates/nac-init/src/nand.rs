@@ -17,6 +17,8 @@ const MEDIUM_PARAMETER: &str = "/sys/module/nac_nand/parameters/medium";
 
 /// The partition the firmware's block manager (NBA) runs on, which it opens as `/dev/mtd0`.
 const RAW_PARTITION: &str = "nba";
+/// Its device, the first: [`Partitions::attach`] checks that it is.
+pub const RAW_DEVICE: &str = "/dev/mtd0";
 /// The partition holding UBI.
 const UBI_PARTITION: &str = "ubi";
 

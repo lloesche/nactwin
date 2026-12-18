@@ -15,6 +15,7 @@
 //! - [`manifest`]: what layouts installed into a tree, so what they stop declaring is taken back.
 //! - [`partitions`]: the head unit's writable partitions and their initial contents.
 //! - [`emulation`]: the emulator's changes to the firmware's root filesystem.
+//! - [`factory`]: what the factory gives a new unit: its hardware info on the NAND.
 //!
 //! Everything here is pure logic, tested on the host; the guest's init (`nac-init`) does the
 //! I/O.
@@ -25,6 +26,7 @@ pub mod bootloader;
 pub mod datastore;
 pub mod emmc;
 pub mod emulation;
+pub mod factory;
 pub mod flash;
 pub mod layout;
 pub mod manifest;

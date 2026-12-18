@@ -69,7 +69,7 @@ Its access to the flash:
 | What | How |
 |---|---|
 | page data | `pread64`/`pwrite64` in the normal (ECC) mode; ECC statistics (`ECCGETSTATS`) before and after each read tell corrected bit flips and uncorrectable pages |
-| block states, headers' OOB | the last 15 OOB bytes of a page, in raw mode (`MTDFILEMODE` raw, `MEMWRITEOOB`/`MEMREADOOB` of all 224 bytes, the others 0xFF) |
+| block states | an 8-byte code at the end of the OOB of a block's state page, its first data page (see [imageio.md](imageio.md#nba-on-flash)), in raw mode (`MTDFILEMODE` raw, `MEMWRITEOOB`/`MEMREADOOB` of all 224 bytes, the others 0xFF); the header's page is read the same way, and its OOB stays 0xFF |
 | bad blocks | `MEMGETBADBLOCK`; it marks failing blocks bad itself and switches to read-only mode with too many |
 | erasing | `MEMERASE` |
 
@@ -98,7 +98,7 @@ nothing creates them at run time. With access rights inactive every one of these
 | Part | Where | What |
 |---|---|---|
 | chip and image | [`nac-image::nand`](../crates/nac-image/src/nand.rs) | the unit's geometry; the image format: the pages' data, their OOB, a descriptor (format and geometry) |
-| image on the host | [`nac-emu`](../crates/nac-emu/src/nand.rs) | created as erased flash (data and OOB all 0xFF) when missing; an existing image of another format is refused before QEMU starts |
+| image on the host | [`nac-emu`](../crates/nac-emu/src/nand.rs) | created when missing as a new unit's: erased flash (data and OOB all 0xFF) with the hardware info the factory writes into NBA's volume ([`nac-image::factory`](../crates/nac-image/src/factory.rs)); an existing image of another format is refused before QEMU starts |
 | driver | the guest kernel's `nac-nand` ([`emu/kernel/nac-nand.patch`](../emu/kernel/nac-nand.patch), `CONFIG_MTD_NAC_NAND`) | presents the disk as a NAND with OOB, and adds the unit's device tree node at boot |
 | partitions | the device tree overlay `nac-nand.dtso` in the patch | the unit's node path, partitions and `volume` property; only the compatible string is ours (`nactwin,nand`) |
 | attaching | [`nac-init`](../guest/crates/nac-init/src/nand.rs) | names the disk and its geometry to the driver, checks that `mtd0` is `nba`, attaches UBI to `ubi` (on the unit the UBI module does, by the bootloader's `ubi.mtd=2`, when the kernel's initramfs loads it; the emulator's built-in UBI starts before the NAND has its disk, and `nac-init` takes over an attach the kernel did) |
@@ -160,7 +160,9 @@ NBA (`ssw-persistence-nba.service`) starts on the erased partition, sets up its 
 it across boots; the VLow container (`vlow-container-svc-daemon.service`) creates its images
 `0x061b` and `0x061c` there through the image I/O library at its first start, and runs. A new
 unit's raw partition holds the bootloader and the images the factory installed; the emulator's
-starts erased, as the emulator boots without a bootloader and its kernel comes from the host.
+holds the hardware info, which the host writes into NBA's volume when it makes a new NAND
+image (see [imageio.md](imageio.md)), and no bootloader or kernel, as its kernel comes from the
+host.
 
 The flush check (`vlow-check-flush-issues.service`) still fails: it reads and writes the keys
 `ERG_APP1_TEST_VLOW_*`, which the firmware's registry

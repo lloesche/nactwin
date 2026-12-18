@@ -42,6 +42,9 @@ const ANY_ADDRESS: u32 = 0xffff_ffff;
 pub struct ImageId(pub u16);
 
 impl ImageId {
+    /// The bootloader, and its second copy.
+    pub const BOOTLOADER: Self = Self(0x0601);
+    pub const BOOTLOADER_ALT: Self = Self(0x060d);
     /// The hardware info, written by the factory, and its alternative copy.
     pub const HWINFO: Self = Self(0x0606);
     pub const HWINFO_ALT: Self = Self(0x0635);
@@ -81,13 +84,38 @@ pub enum Kind {
     Nbx,
 }
 
+/// What the image I/O library keeps in an image's header about its writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Writes {
+    /// How often the image was written.
+    pub count: u32,
+    /// The generation of its pair's copy: one more than the other copy's when written.
+    pub generation: u32,
+}
+
+impl Writes {
+    /// Not written by the library yet: an image as the factory's tools hand it over.
+    pub const NONE: Self = Self { count: 0, generation: 0 };
+    /// As the library leaves an image after writing it the first time.
+    pub const FIRST: Self = Self { count: 1, generation: 1 };
+
+    /// Whether these are a newer copy's than `other`'s: the generation counts on across
+    /// `0xFFFF`, so the newer is the one less than half that range ahead.
+    pub fn newer_than(&self, other: &Self) -> bool {
+        ((self.generation as u16).wrapping_sub(other.generation as u16) as i16) > 0
+    }
+}
+
 /// What an image's header says about it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Header {
     pub id: ImageId,
     pub kind: Kind,
+    /// The image's size, header included.
+    pub size: u32,
     /// The data's size.
     pub data_size: u32,
+    pub writes: Writes,
 }
 
 impl Header {
@@ -101,7 +129,9 @@ impl Header {
         (u32_at(bytes, 0) == MAGIC && bytes[12] == VERSION[0]).then(|| Self {
             id: ImageId(u16::from_le_bytes([bytes[6], bytes[7]])),
             kind,
+            size: u32_at(bytes, 8),
             data_size: u32_at(bytes, 20),
+            writes: Writes { count: u32_at(bytes, 24), generation: u32_at(bytes, 48) },
         })
     }
 }
@@ -110,9 +140,8 @@ fn u32_at(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
 }
 
-/// An FLI image of `data`, as the factory's tools write it: placed by the library, no write
-/// counts yet.
-pub fn fli(id: ImageId, version: [u8; 4], data: &[u8]) -> Vec<u8> {
+/// An FLI image of `data`, placed by the library, with `writes`.
+pub fn fli(id: ImageId, version: [u8; 4], writes: Writes, data: &[u8]) -> Vec<u8> {
     let size = u32::try_from(HEADER_SIZE + data.len()).expect("an image fits in 4 GiB");
     let mut image = Vec::with_capacity(size as usize);
     image.extend_from_slice(&MAGIC.to_le_bytes());
@@ -123,13 +152,13 @@ pub fn fli(id: ImageId, version: [u8; 4], data: &[u8]) -> Vec<u8> {
     image.extend_from_slice(&0u16.to_le_bytes()); // state flags
     image.extend_from_slice(&crc16(data).to_le_bytes());
     image.extend_from_slice(&(data.len() as u32).to_le_bytes());
-    image.extend_from_slice(&0u32.to_le_bytes()); // write count
+    image.extend_from_slice(&writes.count.to_le_bytes());
     image.extend_from_slice(&version);
     image.extend_from_slice(&ANY_ADDRESS.to_le_bytes());
     image.extend_from_slice(&0u32.to_le_bytes());
     image.extend_from_slice(&0xffff_ffffu32.to_le_bytes());
     image.extend_from_slice(&0u32.to_le_bytes()); // FLI
-    image.extend_from_slice(&0u32.to_le_bytes()); // generation
+    image.extend_from_slice(&writes.generation.to_le_bytes());
     image.resize(HEADER_SIZE, 0);
     image.extend_from_slice(data);
     image
@@ -143,7 +172,7 @@ mod tests {
 
     #[test]
     fn an_fli_image_has_its_header_first() {
-        let image = fli(ImageId::HWINFO, [1, 2, 3, 4], b"data");
+        let image = fli(ImageId::HWINFO, [1, 2, 3, 4], Writes { count: 5, generation: 7 }, b"data");
         assert_eq!(image.len(), 68);
         assert_eq!(&image[..4], &[0xaa, 0x55, 0xaa, 0x55]);
         assert_eq!(&image[4..8], &[0, 0, 0x06, 0x06]);
@@ -155,14 +184,20 @@ mod tests {
         assert_eq!(&image[28..32], &[1, 2, 3, 4]);
         assert_eq!(
             Header::of(&image),
-            Some(Header { id: ImageId::HWINFO, kind: Kind::Fli, data_size: 4 })
+            Some(Header {
+                id: ImageId::HWINFO,
+                kind: Kind::Fli,
+                size: 68,
+                data_size: 4,
+                writes: Writes { count: 5, generation: 7 },
+            })
         );
     }
 
     #[test]
     fn an_nbx_image_has_its_header_last() {
         let mut image = vec![0x11; 4096];
-        let header = fli(ImageId(0x0630), [0; 4], &[]);
+        let header = fli(ImageId(0x0630), [0; 4], Writes::NONE, &[]);
         image[4096 - 64..].copy_from_slice(&header);
         let header = Header::of(&image).unwrap();
         assert_eq!((header.id, header.kind), (ImageId(0x0630), Kind::Nbx));
@@ -172,9 +207,18 @@ mod tests {
     fn anything_else_has_no_header() {
         assert_eq!(Header::of(&[0; 63]), None);
         assert_eq!(Header::of(&[0xff; 4096]), None);
-        let mut image = fli(ImageId::HWINFO, [0; 4], &[]);
+        let mut image = fli(ImageId::HWINFO, [0; 4], Writes::NONE, &[]);
         image[12] = 2; // an older header version
         assert_eq!(Header::of(&image), None);
+    }
+
+    #[test]
+    fn the_newer_copy_counts_on_across_the_wrap() {
+        let generation = |generation| Writes { count: 1, generation };
+        assert!(generation(2).newer_than(&generation(1)));
+        assert!(!generation(1).newer_than(&generation(2)));
+        assert!(generation(1).newer_than(&generation(0xffff)));
+        assert!(!generation(3).newer_than(&generation(3)));
     }
 
     #[test]

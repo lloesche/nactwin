@@ -101,18 +101,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "nac-imageio"
-version = "0.1.0"
-dependencies = [
- "guest-runtime",
- "nac-iio",
-]
-
-[[package]]
 name = "nac-init"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "nac-iio",
  "nac-image",
  "tar",
 ]

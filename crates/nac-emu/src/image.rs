@@ -5,9 +5,9 @@ use std::io;
 use std::path::Path;
 
 /// Creates the disk image at `path` unless one exists, its content written by `fill` into the
-/// new, empty file. The image is written under a temporary name and renamed into place once
-/// complete, so an interrupted creation leaves nothing that looks like an image: an existing
-/// image is the unit's state and is never touched.
+/// new, empty file, open for reading and writing. The image is written under a temporary name
+/// and renamed into place once complete, so an interrupted creation leaves nothing that looks
+/// like an image: an existing image is the unit's state and is never touched.
 pub(crate) fn create(
     path: &Path,
     fill: impl FnOnce(&mut File) -> io::Result<()>,
@@ -22,7 +22,8 @@ pub(crate) fn create(
     partial.push(".partial");
     let partial = Path::new(&partial);
     // Not `File::create_new`: Windows' share into WSL (`\\wsl.localhost\…`) rejects it.
-    let mut image = File::create(partial)?;
+    let mut image =
+        File::options().read(true).write(true).create(true).truncate(true).open(partial)?;
     fill(&mut image)?;
     image.sync_all()?;
     fs::rename(partial, path)

@@ -21,7 +21,7 @@ disks. The goal is the full system with both screens and its inputs; the
 | eMMC | `mmcblk1`: raw storage for the image I/O service (p1), the read-only datastore (p2: HMI resources, radio logos, speech, maps) and a read-write one (p3), ext4, mounted by the firmware's `early-init-emmc.sh` | a disk image with the same partitions and the update's datastore, ext2 (which the firmware's ext4 mounts read), under the unit's device names; see [eMMC](#emmc) |
 | Display | Vivante GPU, two LVDS outputs | virtio-gpu framebuffer 1600×480 holding both 800×480 outputs; the compositor draws through our software output plugin `libwlxs-sw-output.so` ([`guest/crates/sw-output`](../guest/crates/sw-output), pixel work in [`guest/crates/blit`](../guest/crates/blit); ABI in [winston-output-abi.md](winston-output-abi.md)); no text console on it, so the screens stay dark until the compositor draws, as on the unit |
 | Client graphics | Vivante's EGL and OpenGL ES 1 and 2 on the GPU (Qt Quick needs ES 2), with its direct textures for video | the `soft-gpu` component: our `libEGL.so.1` (EGL and the direct textures) over Mesa's OpenGL ES 1 and 2 in software (see [Client graphics](#client-graphics)) |
-| Image I/O | factory-written hardware info on raw flash; the bootloader's exchange data in RAM, `/proc/oip/ssw/shm_access` | the guest kernel's `nac-shm-access` driver and `nac-imageio`, the stand-in for the factory and the bootloader, through the firmware's own image I/O library ([imageio.md](imageio.md)) |
+| Image I/O | factory-written hardware info on raw flash; the bootloader's exchange data in RAM, `/proc/oip/ssw/shm_access` | the hardware info written into NBA's volume when the host makes a new NAND image, as the factory does; `nac-init` reading the exchange data's images from it as the bootloader does, for the guest kernel's `nac-shm-access` driver ([imageio.md](imageio.md)) |
 | Low-voltage detector | a supply monitor on GPIOs, `vlow_handler.ko`: `/dev/vlow`, the persistence's emergency page on flash | the guest kernel's `nac-vlow` driver, its supply line set from the host's power supply ([vlow.md](vlow.md)) |
 | Vehicle controller | the VUC, a microcontroller on SPI: `/dev/vuc_*` | `nac-vucd`, a guest daemon serving every `/dev/vuc_*` device the firmware opens with CUSE (lifecycle, keys, CAN, audio, diagnosis, software loading, trace), told the vehicle's state by the host over a virtio serial port; the driver's bus with the link's state (`sync_state`) from a kernel patch ([vuc.md](vuc.md)) |
 | Sound | the ESAI and three SSI cards, all into the Dirana3 audio DSP on I²C, which drives the amplifier | the same ALSA cards from our guest driver [`nac-audio`](../emu/kernel/nac-audio.patch), played through a virtio sound device by QEMU on the host's speakers (or silently); the DSP is absent ([sound.md](sound.md)) |
@@ -350,9 +350,7 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
    `nac-virt.config`, so every component's change goes into the one kernel.
 2. **Guest code.** `make guest` builds `nac-init`, `nac-vucd`, `nac-lvdsd` and `nac-gnssd` (static,
    `armv7-unknown-linux-musleabi`: `rustup target add armv7-unknown-linux-musleabi`), the display
-   output plugin, the EGL library and `nac-imageio` (need the firmware's libraries in
-   `data/guest-sysroot/`; `nac-imageio` links `libssw-imageio.so`, a copy of the firmware's
-   `/usr/lib/libssw-imageio.so.2`).
+   output plugin and the EGL library (need the firmware's libraries in `data/guest-sysroot/`).
    Mesa, for client graphics (on Linux; on Windows in WSL; needs meson, ninja, Mako, bison, flex
    and the ARM cross binutils):
    ```sh

@@ -1,32 +1,16 @@
-//! The image I/O service's images that the unit gets from outside its running firmware: the
-//! hardware info the factory writes, and the exchange data the bootloader leaves in RAM.
-//!
-//! Both run in the guest through the firmware's own image I/O library, by `nac-imageio` (from
-//! the payload), once the library reaches the flash (after `iio-starter.service`) and before
-//! the persistence's services, the images' first readers:
-//!
-//! - the factory: writes the unit's hardware info ([`hwinfo`]) where the unit has none;
-//! - the bootloader: reads the images of its cache table and hands them to the kernel's
-//!   `nac-shm-access`, which presents them in `/proc/oip/ssw/shm_access`.
-//!
-//! See docs/imageio.md.
+//! What the factory gives a new unit before its first start: the hardware info, written as an
+//! image of the image I/O service into NBA's volume on the NAND's raw partition (the factory's
+//! `ssw-imageio-update` writes it through the firmware's image I/O library; see
+//! docs/imageio.md). The emulator writes the same blocks when it makes a new NAND image, so the
+//! unit has its hardware info from the bootloader's first read on.
+
+use std::io::{self, Read, Seek, Write};
 
 use nac_iio::hwinfo::{HwInfo, key};
+use nac_iio::image::{ImageId, Writes};
+use nac_iio::nba;
 
-use super::UNITS;
-use crate::boot::IMAGEIO_PATH;
-use crate::layout::{Attr, Layout};
-
-const FACTORY_UNIT: &str = "nac-emu-factory-images.service";
-const BOOTLOADER_UNIT: &str = "nac-emu-exchange-data.service";
-/// Where the overlay keeps the hardware info's image for the factory.
-const HWINFO_IMAGE: &str = "usr/lib/nac-emu/hwinfo.fli";
-/// The persistence's services, the exchange data's first readers; the readers of the hardware
-/// info (the connectivity chip's power-up among them) start after them.
-const READERS: &str =
-    "ssw-persistence-early.service ssw-persistence-secured.service ssw-persistence-hwi.service";
-/// The target that pulls in the persistence's services.
-const TARGET: &str = "oip-cpi-mandatory.target";
+use crate::nand::{Chip, ImageFlash};
 
 /// The hardware info of the emulated unit: a production Wave 2 board, as `csr_chip_power`
 /// tells boards apart, with addresses of its own.
@@ -69,58 +53,40 @@ fn dirana_hero_config() -> [u8; 33] {
     config
 }
 
-fn factory_service() -> String {
-    format!(
-        "\
-[Unit]
-Description=nac-emu factory: the unit's hardware info on flash
-DefaultDependencies=no
-Wants=iio-starter.service
-After=iio-starter.service
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart={IMAGEIO_PATH} factory /{HWINFO_IMAGE}
-"
-    )
+/// The hardware info's image, as the image I/O library leaves it after writing it once.
+fn hwinfo_image() -> Vec<u8> {
+    hwinfo().image([0, 0, 0, 1], Writes::FIRST)
 }
 
-fn bootloader_service() -> String {
-    format!(
-        "\
-[Unit]
-Description=nac-emu bootloader: the exchange data in /proc/oip/ssw/shm_access
-DefaultDependencies=no
-Wants=iio-starter.service {FACTORY_UNIT}
-After=iio-starter.service {FACTORY_UNIT}
-Before={READERS}
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart={IMAGEIO_PATH} preload /run/nac-emu-exchange-data
-[Install]
-WantedBy={TARGET}
-"
-    )
-}
-
-/// Adds the units and the hardware info's image to `layout`.
-pub(super) fn overlay(layout: Layout) -> Layout {
-    let file = Attr::root(0o644);
-    layout
-        .file(HWINFO_IMAGE, hwinfo().image([0, 0, 0, 1]), file.clone())
-        .file(format!("{UNITS}/{FACTORY_UNIT}"), factory_service(), file.clone())
-        .file(format!("{UNITS}/{BOOTLOADER_UNIT}"), bootloader_service(), file)
-        .symlink(
-            format!("{UNITS}/{TARGET}.wants/{BOOTLOADER_UNIT}"),
-            format!("/{UNITS}/{BOOTLOADER_UNIT}"),
-        )
+/// Writes what the factory gives a new unit's raw partition into `image`, an erased image of
+/// `chip` (in the unit's geometry, and with at least the raw partition's eraseblocks): the
+/// hardware info, in NBA's format, as the library writes it into the LEB its flash table gives
+/// it, in the first PEB the daemon puts LEBs into. The raw partition is the chip's first, so its
+/// pages are the chip's.
+pub fn provision(image: &mut (impl Read + Write + Seek), chip: Chip) -> io::Result<()> {
+    let volume = nba::Volume::UNIT;
+    let layout = chip.nba_layout();
+    if layout != nba::Layout::UNIT || chip.blocks < volume.usable().end {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a chip like the unit's"));
+    }
+    let (leb, _) = nba::place(ImageId::HWINFO).expect("the hardware info has its place");
+    let header = nba::BlockHeader {
+        peb: volume.usable().start,
+        leb,
+        // The first block written.
+        sequence: 1,
+        state_page: nba::HEADER_PAGES,
+        update: 1,
+    };
+    nba::write_leb(&mut ImageFlash::new(chip, image), layout, header, &hwinfo_image())
 }
 
 #[cfg(test)]
 mod tests {
-    use nac_iio::ImageId;
+    use std::io::Cursor;
+
     use nac_iio::image::{Header, Kind};
+    use nac_iio::nba::{Layout, Map, Volume};
 
     use super::*;
 
@@ -142,17 +108,37 @@ mod tests {
 
     #[test]
     fn the_factory_image_is_the_hardware_info() {
-        let image = hwinfo().image([0, 0, 0, 1]);
+        let image = hwinfo_image();
         let header = Header::of(&image).unwrap();
         assert_eq!((header.id, header.kind), (ImageId::HWINFO, Kind::Fli));
         assert_eq!(HwInfo::parse(&image[64..]), Some(hwinfo()));
     }
 
     #[test]
-    fn the_bootloader_runs_before_the_persistence() {
-        let unit = bootloader_service();
-        assert!(unit.contains("After=iio-starter.service nac-emu-factory-images.service\n"));
-        assert!(unit.contains("Before=ssw-persistence-early.service"));
-        assert!(unit.contains("ExecStart=/usr/lib/nac-emu/imageio preload "));
+    fn a_new_unit_has_its_hardware_info_where_the_bootloader_reads_it() {
+        // The raw partition's eraseblocks of a chip like the unit's, but only as many as the
+        // volume needs.
+        let chip = Chip { blocks: 96, ..Chip::UNIT };
+        let mut image = Vec::new();
+        chip.write_erased_image(|piece| {
+            image.extend_from_slice(piece);
+            Ok(())
+        })
+        .unwrap();
+        let mut image = Cursor::new(image);
+        provision(&mut image, chip).unwrap();
+        let mut flash = ImageFlash::new(chip, &mut image);
+
+        let map = Map::scan(&mut flash, Layout::UNIT, Volume::UNIT).unwrap();
+        let read = nba::read_image(&mut flash, Layout::UNIT, &map, ImageId::HWINFO).unwrap();
+        let (header, read) = read.expect("the hardware info");
+        assert_eq!(
+            (header.id, header.kind, header.writes),
+            (ImageId::HWINFO, Kind::Fli, Writes::FIRST)
+        );
+        assert_eq!(HwInfo::parse(&read[64..]), Some(hwinfo()));
+
+        let small = Chip { blocks: 95, ..chip };
+        assert!(provision(&mut Cursor::new(Vec::new()), small).is_err(), "too small");
     }
 }

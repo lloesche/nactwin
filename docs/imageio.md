@@ -5,8 +5,8 @@ its image I/O service ("ImageIO"): the bootloaders, the hardware info the factor
 persistence's containers, the audio DSP's data, and the update's big images on the eMMC. The
 bootloader reads a few of them before the kernel starts and leaves them in RAM for user space:
 the *exchange data*, which the kernel presents in `/proc/oip/ssw/shm_access`. In the emulator,
-the kernel's `nac-shm-access` driver presents it, and `nac-imageio` does what the factory and
-the bootloader do, through the firmware's own image I/O library.
+the kernel's `nac-shm-access` driver presents it; the host writes what the factory writes, and
+`nac-init` reads what the bootloader reads, both in NBA's on-flash format.
 
 ## On the unit
 
@@ -168,8 +168,9 @@ services write their containers to flash themselves.
 |---|---|---|
 | raw flash | the NAND's raw partition with NBA ([nand.md](nand.md)), the eMMC's first partition | the media, as on the unit; the firmware's image I/O library and `iio-starter` run unchanged |
 | exchange data | the guest kernel's `nac-shm-access` ([`emu/kernel/nac-shm-access.patch`](../emu/kernel/nac-shm-access.patch), `CONFIG_NAC_SHM_ACCESS`) | `/proc/oip/ssw/shm_access` with the unit's files and operations, from exchange data handed to it in a file |
-| factory, bootloader | [`nac-imageio`](../guest/crates/nac-imageio) and the overlay's units ([`emulation::imageio`](../crates/nac-image/src/emulation/imageio.rs)) | writes the hardware info; reads the cache table's images into the exchange data |
-| formats | [`nac-iio`](../crates/nac-iio) | images, the hardware info's container, the exchange data |
+| factory | [`nac_image::factory`](../crates/nac-image/src/factory.rs), when `nac-emu` makes a new NAND image | the hardware info, in NBA's volume |
+| bootloader | [`nac-init`](../guest/crates/nac-init/src/preload.rs), before it hands over to the firmware | reads the cache table's images from NBA's volume into the exchange data |
+| formats | [`nac-iio`](../crates/nac-iio) | images, the hardware info's container, the exchange data, NBA's on-flash format |
 
 ### The driver
 
@@ -185,28 +186,47 @@ driver it answers an unknown request with `ENOTTY` (not `EINVAL`), and it frees 
 image's memory with its file, where the unit frees the temporary area as a whole with its last
 image.
 
+### NBA on flash
+
+What the bootloader reads and the factory writes, from NBA's daemon (`ssw_pers_nba_svc`) and
+the blocks it writes ([`nac_iio::nba`](../crates/nac-iio/src/nba.rs)):
+
+- NBA's volume of the unit: PEBs 8 to 95 of the raw partition, 60 LEBs (the device tree's
+  `volume`). The daemon keeps the first 8 PEBs to itself (its scan reports them `RESERVED`) and
+  puts LEBs from PEB 16 on. A LEB is the eraseblock less its first two pages: 62 pages,
+  248 KiB.
+- A PEB's first page starts with its header, nine little-endian words: 0, the magic `HabN`
+  (`0x4E626148`), the PEB, the LEB, a sequence number (one more than the highest of the blocks
+  in use; the daemon's log calls it EC), the page with the block's state (2, the first data
+  page), 1, the LEB's update count (each new copy of the LEB one more), 0.
+- The header's page keeps its OOB erased. The block's state is an 8-byte code at the end of the
+  state page's OOB (bytes 216–223):
+  erased `FF…FF`, in use `FF FF FF FF FF FF 00 00`, discarding (4 bytes cleared), discarded (6),
+  bad (all 0). Programming clears bits only, so each state follows from the one before without
+  an erase; the daemon takes the code nearest to what it reads.
+- A LEB's current PEB is the one in use with the highest update count (a discarding copy only
+  where there is none). An image lies in its LEB's data from its start, an image of several LEBs
+  (`0x0646`) in consecutive LEBs, and its header gives its size.
+
 ### The factory and the bootloader
 
-`nac-imageio` is linked against the firmware's EGLIBC and `libssw-imageio.so.2`, like the
-firmware's own tools, and runs once the library reaches the flash and before the images' first
-readers:
+- **Factory.** When `nac-emu` makes a new NAND image, it writes the hardware info into it as the
+  factory's tool does through the image I/O library: the image as the library leaves it after
+  its first write (write count 1, generation 1) in LEB 3, in PEB 16 (sequence 1), in use, as
+  the daemon writes a new unit's first LEB: byte for byte what the firmware's library writes for
+  the same image. The daemon's first scan finds it in use and keeps it; the VLow container's
+  images go to the next PEBs. A new unit has its hardware info before its first start;
+  an existing NAND image is never touched.
+- **Bootloader.** `nac-init` reads NBA's volume through the `nac-nand` driver's raw access to
+  `/dev/mtd0` (pages and OOB without error correction), as the bootloader reads the chip: the
+  newer copy of each pair of the cache table, by the generation in its header (counting on
+  across `0xFFFF`), or the one there is. It writes the exchange data to a file in its own
+  `/tmp`, hands it to the driver and deletes the file, before it starts the DSP's boot and the
+  firmware: the files exist before any program of the firmware runs, as on the unit. Images the
+  unit doesn't have are left out; the bootloader's own flash table (`iio_ff80`) too, as nothing
+  in the root filesystem opens it.
 
-- `nac-emu-factory-images.service` (after `iio-starter.service`): `nac-imageio factory
-  /usr/lib/nac-emu/hwinfo.fli` writes the hardware info with `IioWriteImage`, as the factory's
-  tool does, when the library reports neither copy on flash; any other error of that lookup
-  leaves the flash alone and fails the unit, so a unit's hardware info is never overwritten. A
-  first boot gets it; it stays on the NAND from then on.
-- `nac-emu-exchange-data.service` (after it, before the persistence's early, secured and
-  hardware info services; wanted by `oip-cpi-mandatory.target`): `nac-imageio preload` reads the
-  cache table's images with `IioReadImageWithPolicy` (the newer copy of each pair), writes the
-  exchange data to a file in `/run`, hands it to the driver and deletes the file. Images the
-  unit doesn't have yet are left out, as the bootloader leaves them out.
-
-So the files appear later in the boot than on the unit, where they exist from the kernel's
-start, but before their first reader. The bootloader's own flash table (`iio_ff80`) is left out:
-nothing in the root filesystem opens it.
-
-The emulated unit's hardware info ([`emulation::imageio::hwinfo`](../crates/nac-image/src/emulation/imageio.rs)):
+The emulated unit's hardware info ([`factory::hwinfo`](../crates/nac-image/src/factory.rs)):
 
 | Key | Value |
 |---|---|
@@ -221,8 +241,7 @@ constants) are left out, as on a unit whose factory didn't write them.
 
 ### Checking it
 
-In the guest: `journalctl -u nac-emu-factory-images -u nac-emu-exchange-data` shows what was
-written and preloaded (`nac-imageio: wrote image 0x0606 …`, `preloaded image 0x0606`, `no image
-0x0636` for an image the unit doesn't have), `dmesg | grep nac-shm-access` the
-driver's take-over, and `ls -l /proc/oip/ssw/shm_access` the files. The hardware info service
+On the console, `nac-init` names the images it handed over (`nac-init: exchange data:
+iio_0606`); in the guest, `dmesg | grep nac-shm-access` shows the driver's take-over and
+`ls -l /proc/oip/ssw/shm_access` the files. The hardware info service
 logs the number of keys it found in the container through DLT.

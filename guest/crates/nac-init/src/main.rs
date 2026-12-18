@@ -8,7 +8,8 @@
 //! 1. have the kernel's `nac-nand` driver present the NAND disk as the unit's NAND, with its
 //!    partitions (the firmware's raw partition first), check that the UBI partition holds erased
 //!    flash or UBI for the root filesystem image's geometry, and attach UBI, which formats erased
-//!    flash;
+//!    flash; read the images the bootloader leaves the kernel from the raw partition (see
+//!    [`preload`]);
 //! 2. create the UBI volumes where missing: `overlay` (the writable layer), `rootfs` (a copy of
 //!    the image, refreshed when the image changes) and the firmware's writable partitions under
 //!    the ids it mounts them by (`ubi0_17`, `ubi0_60`), with their initial contents where
@@ -33,6 +34,7 @@ mod emmc;
 mod handover;
 mod nand;
 mod payload;
+mod preload;
 mod rootfs;
 mod sys;
 mod ubi;
@@ -77,6 +79,8 @@ const STATE: &str = "/state";
 const INSTALLED: &str = "installed.manifest";
 const NEW_ROOT: &str = "/newroot";
 const SCRATCH: &str = "/volume";
+/// The exchange data on its way to the kernel (in the initramfs' `/tmp`).
+const EXCHANGE_SCRATCH: &str = "/tmp/exchange-data";
 
 fn main() {
     let started = Instant::now();
@@ -120,6 +124,11 @@ fn boot() -> Result<Handover, Box<dyn Error>> {
     }
 
     let ubi = attach_nand(&nand_disk, chip)?;
+    // The bootloader's part: what it reads from the raw partition before the kernel starts.
+    let raw = Path::new(nand::RAW_DEVICE);
+    if let Err(err) = preload::preload(raw, chip.nba_layout(), Path::new(EXCHANGE_SCRATCH)) {
+        log!("exchange data: reading the NAND's images failed: {err}");
+    }
 
     let (id, name, bytes) = OVERLAY_VOLUME;
     let overlay = ensure_volume(&ubi, id, name, bytes)?;

@@ -17,7 +17,9 @@
 //! format, a plain 1 GiB of data without OOB under a differently placed UBI, are recognised and
 //! refused rather than misread.
 
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+
+use nac_iio::nba;
 
 use crate::flash::{ERASED, Geometry};
 
@@ -84,6 +86,15 @@ impl Chip {
     /// Bytes of the image: data, OOB and descriptor.
     pub fn image_size(&self) -> u64 {
         self.size() + self.pages() * u64::from(self.oob) + DESCRIPTOR_SIZE as u64
+    }
+
+    /// The geometry, as NBA sees it on the raw partition.
+    pub fn nba_layout(&self) -> nba::Layout {
+        nba::Layout {
+            page: self.page as usize,
+            oob: self.oob as usize,
+            pages_per_block: self.pages_per_block,
+        }
     }
 
     /// The page and eraseblock, as UBI and UBIFS see them.
@@ -161,6 +172,71 @@ impl Chip {
             left -= len as u64;
         }
         write(&self.descriptor())
+    }
+}
+
+/// An image of a chip as flash: pages' data and OOB at their places in the image. Programming
+/// clears bits only, as on the chip.
+pub struct ImageFlash<'a, F> {
+    chip: Chip,
+    image: &'a mut F,
+}
+
+impl<'a, F: Read + Write + Seek> ImageFlash<'a, F> {
+    /// `image`, an image of `chip`.
+    pub fn new(chip: Chip, image: &'a mut F) -> Self {
+        Self { chip, image }
+    }
+
+    /// Where `page`'s data and its OOB are in the image.
+    fn offsets(&self, page: u32) -> io::Result<(u64, u64)> {
+        if u64::from(page) >= self.chip.pages() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("no page {page}")));
+        }
+        let page = u64::from(page);
+        let data = page * u64::from(self.chip.page);
+        Ok((data, self.chip.oob_area() + page * u64::from(self.chip.oob)))
+    }
+
+    fn read_at(&mut self, offset: u64, bytes: &mut [u8]) -> io::Result<()> {
+        self.image.seek(SeekFrom::Start(offset))?;
+        self.image.read_exact(bytes)
+    }
+
+    fn program_at(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
+        let mut cells = vec![0; bytes.len()];
+        self.read_at(offset, &mut cells)?;
+        for (cell, byte) in cells.iter_mut().zip(bytes) {
+            *cell &= byte;
+        }
+        self.image.seek(SeekFrom::Start(offset))?;
+        self.image.write_all(&cells)
+    }
+}
+
+impl<F: Read + Write + Seek> nba::Flash for ImageFlash<'_, F> {
+    type Error = io::Error;
+
+    fn read_page(&mut self, page: u32, data: &mut [u8]) -> io::Result<()> {
+        let (offset, _) = self.offsets(page)?;
+        self.read_at(offset, data)
+    }
+
+    fn read_oob(&mut self, page: u32, oob: &mut [u8]) -> io::Result<()> {
+        let (_, offset) = self.offsets(page)?;
+        self.read_at(offset, oob)
+    }
+}
+
+impl<F: Read + Write + Seek> nba::FlashWrite for ImageFlash<'_, F> {
+    fn program_page(&mut self, page: u32, data: &[u8]) -> io::Result<()> {
+        let (offset, _) = self.offsets(page)?;
+        self.program_at(offset, data)
+    }
+
+    fn program_oob(&mut self, page: u32, oob: &[u8]) -> io::Result<()> {
+        let (_, offset) = self.offsets(page)?;
+        self.program_at(offset, oob)
     }
 }
 

@@ -11,5 +11,6 @@ publish.workspace = true
 
 [dependencies]
 libc = "0.2"
+nac-iio = { path = "../../../crates/nac-iio" }
 nac-image = { path = "../../../crates/nac-image" }
 tar = { version = "0.4", default-features = false }

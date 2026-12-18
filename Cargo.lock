@@ -1595,6 +1595,7 @@ name = "nac-emu"
 version = "0.1.0"
 dependencies = [
  "nac-atb",
+ "nac-iio",
  "nac-image",
  "serde_json",
  "thiserror 2.0.21",

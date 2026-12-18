@@ -60,7 +60,3 @@ pub const GNSS_DAEMON_PATH: &str = "/usr/lib/nac-emu/gnssd";
 /// systemd service of the emulation overlay. A failure is logged, and the firmware starts
 /// without it.
 pub const POWER_ON_DIR: &str = "/usr/lib/nac-emu/power-on";
-
-/// Where the payload installs `nac-imageio`, the emulator's stand-in for the factory and the
-/// bootloader around the image I/O service, which the emulation overlay's units run.
-pub const IMAGEIO_PATH: &str = "/usr/lib/nac-emu/imageio";

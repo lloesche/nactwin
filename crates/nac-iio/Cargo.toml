@@ -6,5 +6,5 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# no_std with alloc: the host builds images with it (nac-image), and so does the guest's
-# stand-in for the bootloader (guest/crates/nac-imageio), linked against the firmware's EGLIBC.
+# no_std with alloc: the host builds and provisions images with it (nac-image), and the guest's
+# init (nac-init) reads the bootloader's images with it.

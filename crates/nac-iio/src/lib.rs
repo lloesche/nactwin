@@ -10,6 +10,7 @@
 //! - [`image`]: the image header, and FLI images.
 //! - [`hwinfo`]: the hardware info's key container.
 //! - [`exchange`]: the bootloader's exchange data and the images it carries on a Wave 2 unit.
+//! - [`nba`]: NBA's on-flash format on the NAND's raw partition, where the images are.
 //!
 //! See docs/imageio.md. Everything is little-endian, as on the unit.
 
@@ -21,5 +22,6 @@ pub mod crc16;
 pub mod exchange;
 pub mod hwinfo;
 pub mod image;
+pub mod nba;
 
 pub use image::ImageId;

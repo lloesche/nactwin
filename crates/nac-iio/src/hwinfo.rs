@@ -19,7 +19,7 @@
 use alloc::vec::Vec;
 
 use crate::crc16::crc16;
-use crate::image::{self, ImageId};
+use crate::image::{self, ImageId, Writes};
 
 /// The keys this crate's users write, with the persistence's names for them.
 pub mod key {
@@ -75,9 +75,9 @@ impl HwInfo {
         data
     }
 
-    /// The image the factory writes: an FLI image of the container.
-    pub fn image(&self, version: [u8; 4]) -> Vec<u8> {
-        image::fli(ImageId::HWINFO, version, &self.container())
+    /// The hardware info's image: an FLI image of the container, with `writes`.
+    pub fn image(&self, version: [u8; 4], writes: Writes) -> Vec<u8> {
+        image::fli(ImageId::HWINFO, version, writes, &self.container())
     }
 
     /// Reads a container, checking each entry as the firmware's parser does.
@@ -126,7 +126,7 @@ mod tests {
     #[test]
     fn the_image_is_the_hardware_info_image() {
         let info = HwInfo::new().with(key::CONN_CONFIG, &[3; 32]);
-        let image = info.image([0; 4]);
+        let image = info.image([0; 4], Writes::NONE);
         let header = Header::of(&image).unwrap();
         assert_eq!(header.id, ImageId::HWINFO);
         assert_eq!(header.data_size as usize, info.container().len());

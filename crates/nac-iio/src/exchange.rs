@@ -16,6 +16,7 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use crate::image::ImageId;
+use crate::nba::{self, Flash, Layout, Map};
 
 const MAGIC: u32 = 0x9234_0ac2;
 const VERSION: u32 = 0x0100_0000;
@@ -91,6 +92,27 @@ pub const WAVE2: [Cached; 4] = [
     },
 ];
 
+/// What the bootloader reads for the exchange data from NBA's volume: for each image of
+/// [`WAVE2`] the newer of its two copies, or the one there is; images the unit doesn't have are
+/// left out.
+pub fn read<F: Flash>(
+    flash: &mut F,
+    layout: Layout,
+    map: &Map,
+) -> Result<Vec<(Cached, Vec<u8>)>, F::Error> {
+    let mut images = Vec::new();
+    for cached in WAVE2 {
+        let standard = nba::read_image(flash, layout, map, cached.id)?;
+        let alternative = nba::read_image(flash, layout, map, cached.alt)?;
+        let newest = match (standard, alternative) {
+            (Some(a), Some(b)) => Some(if b.0.writes.newer_than(&a.0.writes) { b } else { a }),
+            (one, other) => one.or(other),
+        };
+        images.extend(newest.map(|(_, image)| (cached, image)));
+    }
+    Ok(images)
+}
+
 /// The exchange data of `images`, each read for its [`Cached`] entry: the TOC, then the permanent
 /// images, then the temporary ones, each starting on a page of its own.
 pub fn build(images: &[(Cached, Vec<u8>)]) -> Vec<u8> {
@@ -151,6 +173,37 @@ mod tests {
 
     fn word(data: &[u8], offset: usize) -> u32 {
         u32::from_le_bytes(data[offset..offset + 4].try_into().unwrap())
+    }
+
+    #[test]
+    fn the_newer_copy_of_each_pair_is_read() {
+        use crate::image::{Writes, fli};
+        use crate::nba::tests::{Memory, header};
+        use crate::nba::write_leb;
+
+        let layout = Layout::UNIT;
+        let mut flash = Memory::erased(layout, 24);
+        // The hardware info in its standard copy only; the early data in both, the
+        // alternative one newer across the counter's wrap; no secured data.
+        let generation = |generation| Writes { count: 1, generation };
+        let hwinfo = fli(ImageId::HWINFO, [0; 4], Writes::FIRST, b"keys");
+        let early_old = fli(ImageId::EARLY, [0; 4], generation(0xffff), b"old");
+        let early_new = fli(ImageId::EARLY_ALT, [0; 4], generation(1), b"new");
+        write_leb(&mut flash, layout, header(8, 3, 1), &hwinfo).unwrap();
+        write_leb(&mut flash, layout, header(9, 10, 1), &early_old).unwrap();
+        write_leb(&mut flash, layout, header(10, 11, 1), &early_new).unwrap();
+        let map = Map::scan(
+            &mut flash,
+            layout,
+            nba::Volume { first_peb: 8, pebs: 16, reserved: 0, lebs: 60 },
+        )
+        .unwrap();
+
+        let images = read(&mut flash, layout, &map).unwrap();
+        let names: Vec<String> = images.iter().map(|(cached, _)| cached.name()).collect();
+        assert_eq!(names, ["iio_0603", "iio_0606"]);
+        assert_eq!(images[0].1, early_new, "newer across the wrap");
+        assert_eq!(images[1].1, hwinfo, "cut to its size");
     }
 
     #[test]
