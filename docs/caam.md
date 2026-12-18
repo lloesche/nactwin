@@ -45,6 +45,17 @@ From the root filesystem of firmware 21.08.90.52 (disassembly of `keyProvider`, 
   ecryptfs_key_bytes=32, ecryptfs_mount_auth_tok_only`. The EFS's users (`efsValidator` in
   `ovip-core-ssw-security-efsv.service`, `ssw_efsck`, the secured persistence daemon) work on
   it.
+- **The key-id check (`ssw_efsck`).** `keyProvider` allocates the auth token from uninitialised
+  heap memory and copies only the short `"blob_key"` string into the fixed-length signature field,
+  leaving the field's tail uninitialised. Both the unit's kernel and upstream Linux eCryptfs decode
+  all 16 characters of that field as hex pairs without stopping at the NUL byte, so on starts where
+  the uninitialised tail happens to hold bytes that parse as non-zero hex (as on a fresh unit's
+  first start, which seals a new key), newly written EFS files receive a tag-1 key id whose
+  trailing bytes differ from `0b 00 00 0e 00 00 00 00` even though their file key is wrapped with
+  the store's blob. `ssw_efsck.service` runs in `lazy.target` on the lower files under
+  `/Data/mnt-wt/public/.efs`, rewrites any mismatched key id in place to `0b00000e00000000`, and
+  exits with the count of repaired files; in production its recovery (`recovery@ssw_efsck:1`)
+  restarts the unit once so later opens find the repaired files cleanly.
 
 A unit's blobs open only with its own OTPMK: the emulator can't read the EFS of a real unit,
 and its own blobs mean nothing to a real one.
@@ -67,9 +78,11 @@ The key sealing path has three parts:
 
 The firmware's services run unchanged: `keyProvider` seals the file store key of a fresh
 emulated unit at its first boot and stores the blob in persistence, later boots unseal it, and
-the EFS mounts. Deleting the NAND image makes a factory-fresh unit with the same SoC: it seals a
-new key. Deleting `device-key.bin` is a new SoC: the old blob no longer opens, as on the unit
-whose CAAM was replaced.
+the EFS mounts. The emulator keeps eCryptfs's signature decoding as shipped, so a fresh unit can
+hit `keyProvider`'s uninitialised signature tail and see `ssw_efsck` repair the lower files and
+restart the node once, as on the unit. Deleting the NAND image makes a factory-fresh unit with the
+same SoC: it seals a new key. Deleting `device-key.bin` is a new SoC: the old blob no longer opens,
+as on the unit whose CAAM was replaced.
 
 The blob keeps the CAAM's size and layout for a 32-byte key; its primitives are our own, since
 the CAAM's derivation from the OTPMK isn't public (and wouldn't help without a unit's OTPMK):

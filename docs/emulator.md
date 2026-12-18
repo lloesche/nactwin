@@ -621,8 +621,11 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
    sequence: factory loading (`FactoryComplete`), firmware update (`UpdateComplete`), and
    production start until the HMI stays up continuously for `NAC_CHECK_HOLD` (default `15m`) or
    `NAC_CHECK_BUDGET` (default `45m`) is spent. Any missing stage, extra start, or watchdog reset
-   under `--watchdog reset` fails the check; logged lifesign stops under `--watchdog log` are
-   recorded as a warning.
+   under `--watchdog reset` fails the check, except a single watchdog reset of the first
+   production start triggered by `ssw_efsck.service` (`recovery@ssw_efsck:1.service`, when no
+   other immediate node-restarting recovery ran) followed by a clean production hold, which passes
+   with the warning `firmware repaired EFS key ids and restarted once` (see [caam.md](caam.md));
+   logged lifesign stops under `--watchdog log` are also recorded as a warning.
 
    The HMI counts as **up** only while all of the following hold on fresh guest probes (every
    30 s): the VUC link has reported `reached user-on` in this start; the four core HMI/compositor
@@ -751,10 +754,10 @@ reports it ([conti-devices.md](conti-devices.md#the-watchdog-proxy)).
   restarts or watchdog resets in two of three fresh units (on a lightly loaded host). Every start
   still loses one AudioManager start to its 10 s timeout (it waits on PulseAudio, ready about
   11 s after its own start here) and the first production start one `keyProvider` start; both
-  are restarted at once. In the third, `ssw_efsck` found an EFS file whose
-  key id wasn't the store's in the first production start; as on the unit, its recovery
-  restarted the unit, and the next start ran cleanly. The check repairs what it finds, so the
-  file's history is lost; it hasn't recurred.
+  are restarted at once. In the third, `ssw_efsck` found an EFS file whose key id wasn't the
+  store's in the first production start; as on the unit, its recovery restarted the unit, and the
+  next start ran cleanly. That mismatch comes from an uninitialised key-signature bug in the
+  firmware's `keyProvider` that the emulator keeps as shipped ([caam.md](caam.md)).
 - **Firewall:** `iptables.service` loads the factory's static rules (see
   [Factory content of `/var`](#factory-content-of-var)) from the first production start of a
   fresh unit on. Without them it failed at every start, and its recovery restarts the unit.

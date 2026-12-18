@@ -14,6 +14,16 @@ use nac_image::update::System;
 use crate::hold::ScreenMetrics;
 use crate::parse::{GuestLoad, MAX_TRACKED_UNITS, ParsedProbe, UnitStatus};
 
+/// Systemd unit that repairs EFS lower-file tag-1 key ids in place and asks recovery to restart
+/// the unit once.
+const EFSCK_UNIT: &str = "ssw_efsck.service";
+/// Recovery handler instance (`recovery@ssw_efsck:1.service`) invoked when [`EFSCK_UNIT`] fails
+/// in production.
+const EFSCK_RECOVERY_HANDLER: &str = "ssw_efsck:1";
+/// Warning emitted when the first production start was restarted once by [`EFSCK_UNIT`]'s
+/// faithful key-id repair and the following production start held the HMI cleanly.
+const EFS_REPAIR_RESTART_WARNING: &str = "firmware repaired EFS key ids and restarted once";
+
 /// What kind of boot a start represents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartKind {
@@ -250,10 +260,12 @@ impl StartRecord {
 /// Final pass/fail verdict of the lifecycle check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
-    /// The unit followed the exact fresh-unit lifecycle (`factory -> update -> production`) and
-    /// held the HMI up for the requested time.
+    /// The unit followed the fresh-unit lifecycle (`factory -> update -> production`, or with a
+    /// single faithful `ssw_efsck` repair restart before the holding production start) and held
+    /// the HMI up for the requested time.
     Pass {
-        /// Non-fatal caveats (logged watchdog events while `--watchdog log` was set).
+        /// Non-fatal caveats (a single faithful `ssw_efsck` repair restart, or logged watchdog
+        /// events while `--watchdog log` was set).
         warnings: Vec<String>,
     },
     /// The lifecycle check did not succeed.
@@ -348,13 +360,20 @@ pub fn classify_machine_end(
 
 /// Evaluates the overall [`Verdict`] from the recorded starts and configuration.
 ///
-/// A fresh unit must follow the exact three-start sequence:
+/// A fresh unit must follow the three-start sequence:
 /// 1. `Factory` ending in `FactoryComplete`
 /// 2. `Update` ending in `UpdateComplete`
 /// 3. `Production` ending in `HoldReached`
 ///
-/// Any missing stage, extra start, failure or VUC watchdog reset (whether it ended the start or
-/// was reported over the VUC link during any start, including the final one) is a
+/// One faithful exception is recognised by its triggering unit rather than timing: if the first
+/// production start ended in a single VUC watchdog reset triggered by `ssw_efsck.service`
+/// (`recovery@ssw_efsck:1.service`) after repairing EFS lower-file key ids (with no other
+/// immediate node-restarting recovery handler) and the following production start reaches
+/// `HoldReached` cleanly, the check passes with a warning (including any other failed units or
+/// recovery handlers observed in start #3).
+///
+/// Every other missing stage, extra start, failure or VUC watchdog reset (whether it ended the
+/// start or was reported over the VUC link during any start, including the final one) is a
 /// [`Verdict::Fail`]. Under `--watchdog log`, logged lifesign stops produce a warning on pass.
 pub fn evaluate_verdict(
     starts: &[StartRecord],
@@ -369,16 +388,31 @@ pub fn evaluate_verdict(
         return Verdict::Fail { reason: "no start was recorded".into() };
     }
 
-    // Any VUC watchdog reset during any start is always a failure (even on a HoldReached start).
-    if let Some(reset) = starts
+    // One faithful exception: remove a single `ssw_efsck` repair watchdog reset in start #3 when
+    // another start follows, then run the original three-start checks on the remaining starts.
+    let (excused_repair, checked): (Option<&StartRecord>, Vec<&StartRecord>) = match starts {
+        [f, u, repair, rest @ ..] if !rest.is_empty() && is_efsck_repair_restart(repair) => {
+            let mut kept = Vec::with_capacity(2 + rest.len());
+            kept.push(f);
+            kept.push(u);
+            kept.extend(rest);
+            (Some(repair), kept)
+        }
+        _ => (None, starts.iter().collect()),
+    };
+
+    // Any VUC watchdog reset during any remaining start is always a failure (even on a
+    // HoldReached start).
+    if let Some(reset) = checked
         .iter()
+        .copied()
         .find(|s| matches!(s.ending, StartEnding::WatchdogReset) || s.vuc_watchdog_resets > 0)
     {
         return Verdict::Fail { reason: format_watchdog_reset_reason(reset) };
     }
 
     // Check the exact three-start fresh-unit sequence: factory -> update -> production.
-    if let [s1, s2, s3] = starts
+    if let [s1, s2, s3] = checked.as_slice()
         && s1.kind == StartKind::Factory
         && s1.ending == StartEnding::FactoryComplete
         && s2.kind == StartKind::Update
@@ -386,7 +420,18 @@ pub fn evaluate_verdict(
         && s3.kind == StartKind::Production
         && s3.ending == StartEnding::HoldReached
     {
+        if excused_repair.is_some() && has_efsck_trigger(s3) {
+            return Verdict::Fail {
+                reason: format!(
+                    "start #{} (production) triggered {EFSCK_UNIT} again after a repair restart",
+                    s3.index
+                ),
+            };
+        }
         let mut warnings = Vec::new();
+        if let Some(repair) = excused_repair {
+            warnings.push(format_efsck_repair_warning(repair));
+        }
         let logged_events: u32 =
             starts.iter().map(|s| s.vuc_watchdog_logged).fold(0u32, u32::saturating_add);
         if watchdog == Watchdog::Log && logged_events > 0 {
@@ -451,6 +496,78 @@ pub fn evaluate_verdict(
             "expected factory -> update -> production hold (3 starts), got {} start(s): {sequence}",
             starts.len()
         ),
+    }
+}
+
+/// Splits a `recovery@` instance (`<unit>:<strategy>[:…]`) into `(unit, strategy)`.
+fn parse_recovery_handler(handler: &str) -> Option<(&str, &str)> {
+    let mut parts = handler.split(':');
+    let unit = parts.next().filter(|s| !s.is_empty())?;
+    let strategy = parts.next().filter(|s| !s.is_empty())?;
+    Some((unit, strategy))
+}
+
+/// Whether a parsed `(unit, strategy)` pair is [`EFSCK_RECOVERY_HANDLER`].
+fn is_efsck_parsed(parsed: (&str, &str)) -> bool {
+    Some(parsed) == parse_recovery_handler(EFSCK_RECOVERY_HANDLER)
+}
+
+/// Whether `handler` is [`EFSCK_RECOVERY_HANDLER`].
+fn is_efsck_handler(handler: &str) -> bool {
+    parse_recovery_handler(handler).is_some_and(is_efsck_parsed)
+}
+
+/// Whether `start` recorded [`EFSCK_UNIT`] failing or [`EFSCK_RECOVERY_HANDLER`] running/failing.
+fn has_efsck_trigger(start: &StartRecord) -> bool {
+    start.failed_units.contains(EFSCK_UNIT)
+        || start.active_recovery_handlers.iter().any(|h| is_efsck_handler(h))
+}
+
+/// Whether `start` recorded an immediate node-restarting recovery handler (strategy `1` or `7`)
+/// other than [`EFSCK_RECOVERY_HANDLER`]. Non-immediate strategies (such as `keyprovider:2` or
+/// `bluetooth:6:3`) do not request an immediate restart on first failure.
+fn has_other_immediate_restart_handler(start: &StartRecord) -> bool {
+    start.active_recovery_handlers.iter().any(|h| {
+        parse_recovery_handler(h).is_some_and(|p| matches!(p.1, "1" | "7") && !is_efsck_parsed(p))
+    })
+}
+
+/// Whether `start` is a production start ended by a single VUC watchdog reset triggered by
+/// [`EFSCK_UNIT`]'s faithful key-id repair, with no competing immediate-restart recovery handler.
+fn is_efsck_repair_restart(start: &StartRecord) -> bool {
+    start.kind == StartKind::Production
+        && start.ending == StartEnding::WatchdogReset
+        && start.vuc_watchdog_resets <= 1
+        && has_efsck_trigger(start)
+        && !has_other_immediate_restart_handler(start)
+}
+
+/// Builds the pass warning for an excused [`EFSCK_UNIT`] repair restart, naming any other failed
+/// units or recovery handlers recorded in that start so no fault is hidden.
+fn format_efsck_repair_warning(repair: &StartRecord) -> String {
+    let mut extras = BTreeSet::new();
+    for unit in &repair.failed_units {
+        if unit == EFSCK_UNIT {
+            continue;
+        }
+        if let Some(target) =
+            unit.strip_prefix("recovery@").and_then(|s| s.strip_suffix(".service"))
+            && (is_efsck_handler(target) || repair.active_recovery_handlers.contains(target))
+        {
+            continue;
+        }
+        extras.insert(unit.as_str());
+    }
+    for handler in &repair.active_recovery_handlers {
+        if !is_efsck_handler(handler) {
+            extras.insert(handler.as_str());
+        }
+    }
+    if extras.is_empty() {
+        EFS_REPAIR_RESTART_WARNING.to_owned()
+    } else {
+        let list = extras.into_iter().collect::<Vec<_>>().join(", ");
+        format!("{EFS_REPAIR_RESTART_WARNING} (also failed in start #{}: {list})", repair.index)
     }
 }
 
@@ -661,5 +778,237 @@ mod tests {
             classify_machine_end(StartKind::Production, &off, 0, None, "exit 0"),
             StartEnding::Shutdown { detail: "power-off (exit 0)".into() }
         );
+    }
+
+    #[test]
+    fn single_efsck_repair_restart_passes_with_named_warning() {
+        // Real-unit behaviour: `ssw_efsck.service` fails and its recovery cuts the lifesign,
+        // triggering one VUC watchdog reset before the next production start holds cleanly.
+        let mut efsck_reset = start(3, StartKind::Production, StartEnding::WatchdogReset);
+        efsck_reset.vuc_watchdog_resets = 1;
+        efsck_reset.failed_units.insert(EFSCK_UNIT.into());
+        efsck_reset.failed_units.insert("recovery@ssw_efsck:1.service".into());
+        efsck_reset.active_recovery_handlers.insert(EFSCK_RECOVERY_HANDLER.into());
+        let starts = vec![
+            start(1, StartKind::Factory, StartEnding::FactoryComplete),
+            start(2, StartKind::Update, StartEnding::UpdateComplete),
+            efsck_reset,
+            start(4, StartKind::Production, StartEnding::HoldReached),
+        ];
+        assert_eq!(
+            evaluate_verdict(&starts, Watchdog::Reset, Duration::from_secs(900), false),
+            Verdict::Pass { warnings: vec![EFS_REPAIR_RESTART_WARNING.into()] }
+        );
+
+        // Other failed units and non-immediate recovery handlers (including three-part
+        // `<unit>:<strategy>:<count>` handlers like `bluetooth:6:3`) do not disqualify `ssw_efsck`
+        // and are appended to the warning so no fault in start #3 is hidden, without duplicating
+        // a failed `recovery@<H>.service` already recorded in `active_recovery_handlers`.
+        let mut with_other_faults = start(3, StartKind::Production, StartEnding::WatchdogReset);
+        with_other_faults.vuc_watchdog_resets = 1;
+        with_other_faults.active_recovery_handlers.insert(EFSCK_RECOVERY_HANDLER.into());
+        with_other_faults.active_recovery_handlers.insert("keyprovider:2".into());
+        with_other_faults.active_recovery_handlers.insert("bluetooth:6:3".into());
+        with_other_faults.failed_units.insert("recovery@keyprovider:2.service".into());
+        with_other_faults.failed_units.insert("ovip-sys-mirrorlink.service".into());
+        let mut hold = start(4, StartKind::Production, StartEnding::HoldReached);
+        hold.vuc_watchdog_logged = 1;
+        let starts = vec![
+            start(1, StartKind::Factory, StartEnding::FactoryComplete),
+            start(2, StartKind::Update, StartEnding::UpdateComplete),
+            with_other_faults,
+            hold,
+        ];
+        let Verdict::Pass { warnings } =
+            evaluate_verdict(&starts, Watchdog::Log, Duration::from_secs(900), false)
+        else {
+            panic!("expected PASS (WITH WARNINGS)");
+        };
+        assert_eq!(
+            warnings.first().map(String::as_str),
+            Some(
+                "firmware repaired EFS key ids and restarted once (also failed in start #3: \
+                 bluetooth:6:3, keyprovider:2, ovip-sys-mirrorlink.service)"
+            )
+        );
+        assert!(warnings.iter().any(|w| w.contains("--watchdog log") && w.contains('1')));
+    }
+
+    #[test]
+    fn non_efsck_or_ambiguous_production_restarts_fail_with_specific_reason() {
+        // Production PowerCycle without `ssw_efsck` stays a failure.
+        let plain_restart = vec![
+            start(1, StartKind::Factory, StartEnding::FactoryComplete),
+            start(2, StartKind::Update, StartEnding::UpdateComplete),
+            start(3, StartKind::Production, StartEnding::PowerCycle),
+            start(4, StartKind::Production, StartEnding::HoldReached),
+        ];
+        let Verdict::Fail { reason } =
+            evaluate_verdict(&plain_restart, Watchdog::Reset, Duration::from_secs(900), false)
+        else {
+            panic!("expected FAIL on non-efsck production restart");
+        };
+        assert!(reason.contains("got 4 start(s)"), "{reason}");
+
+        // `PowerCycle` is the catch-all ending for unexplained restarts, so even with `ssw_efsck`
+        // recorded it is NOT excused; only a single VUC watchdog reset is.
+        let mut efsck_power_cycle = start(3, StartKind::Production, StartEnding::PowerCycle);
+        efsck_power_cycle.failed_units.insert(EFSCK_UNIT.into());
+        efsck_power_cycle.active_recovery_handlers.insert(EFSCK_RECOVERY_HANDLER.into());
+        let power_cycle_starts = vec![
+            start(1, StartKind::Factory, StartEnding::FactoryComplete),
+            start(2, StartKind::Update, StartEnding::UpdateComplete),
+            efsck_power_cycle,
+            start(4, StartKind::Production, StartEnding::HoldReached),
+        ];
+        let Verdict::Fail { reason } =
+            evaluate_verdict(&power_cycle_starts, Watchdog::Reset, Duration::from_secs(900), false)
+        else {
+            panic!("expected FAIL when ssw_efsck start ended in PowerCycle");
+        };
+        assert!(reason.contains("got 4 start(s)"), "{reason}");
+
+        // Competing immediate node-restarting handlers (`:1` / `:7`) in `active_recovery_handlers`
+        // must fail and surface the competing handler.
+        for other in ["iptables:1", "dbus:7"] {
+            let mut ambiguous = start(3, StartKind::Production, StartEnding::WatchdogReset);
+            ambiguous.vuc_watchdog_resets = 1;
+            ambiguous.failed_units.insert(EFSCK_UNIT.into());
+            ambiguous.active_recovery_handlers.insert(other.into());
+            let starts = vec![
+                start(1, StartKind::Factory, StartEnding::FactoryComplete),
+                start(2, StartKind::Update, StartEnding::UpdateComplete),
+                ambiguous,
+                start(4, StartKind::Production, StartEnding::HoldReached),
+            ];
+            let Verdict::Fail { reason } =
+                evaluate_verdict(&starts, Watchdog::Reset, Duration::from_secs(900), false)
+            else {
+                panic!("expected FAIL when {other} also ran");
+            };
+            assert!(reason.contains(other), "expected {other} in reason: {reason}");
+        }
+    }
+
+    #[test]
+    fn repeated_or_recurring_efsck_failures_and_post_repair_failures_report_true_cause() {
+        let mut repair = start(3, StartKind::Production, StartEnding::WatchdogReset);
+        repair.vuc_watchdog_resets = 1;
+        repair.failed_units.insert(EFSCK_UNIT.into());
+
+        // Two `ssw_efsck` restarts (5 starts) violate "restarted once" and blame start #4.
+        let mut second_repair = start(4, StartKind::Production, StartEnding::WatchdogReset);
+        second_repair.vuc_watchdog_resets = 1;
+        second_repair.failed_units.insert(EFSCK_UNIT.into());
+        let repeated = vec![
+            start(1, StartKind::Factory, StartEnding::FactoryComplete),
+            start(2, StartKind::Update, StartEnding::UpdateComplete),
+            repair.clone(),
+            second_repair,
+            start(5, StartKind::Production, StartEnding::HoldReached),
+        ];
+        let Verdict::Fail { reason } =
+            evaluate_verdict(&repeated, Watchdog::Reset, Duration::from_secs(900), false)
+        else {
+            panic!("expected FAIL on repeated ssw_efsck restart");
+        };
+        assert!(reason.contains("start #4"), "{reason}");
+
+        // `ssw_efsck` failing again on the holding start names start #4 and `ssw_efsck.service`.
+        let mut bad_hold = start(4, StartKind::Production, StartEnding::HoldReached);
+        bad_hold.failed_units.insert(EFSCK_UNIT.into());
+        let recurring = vec![
+            start(1, StartKind::Factory, StartEnding::FactoryComplete),
+            start(2, StartKind::Update, StartEnding::UpdateComplete),
+            repair.clone(),
+            bad_hold,
+        ];
+        let Verdict::Fail { reason } =
+            evaluate_verdict(&recurring, Watchdog::Reset, Duration::from_secs(900), false)
+        else {
+            panic!("expected FAIL when ssw_efsck recurs on start #4");
+        };
+        assert!(reason.contains("start #4") && reason.contains(EFSCK_UNIT), "{reason}");
+
+        // Budget exhaustion on start #4 after a faithful repair reports budget expiry, not #3.
+        let mut timed_out = start(4, StartKind::Production, StartEnding::BudgetExhausted);
+        timed_out.max_hmi_hold = Duration::from_secs(120);
+        let budget_after_repair = vec![
+            start(1, StartKind::Factory, StartEnding::FactoryComplete),
+            start(2, StartKind::Update, StartEnding::UpdateComplete),
+            repair.clone(),
+            timed_out,
+        ];
+        let Verdict::Fail { reason } = evaluate_verdict(
+            &budget_after_repair,
+            Watchdog::Reset,
+            Duration::from_secs(900),
+            false,
+        ) else {
+            panic!("expected FAIL on budget exhaustion after repair");
+        };
+        assert!(reason.contains("time budget spent"), "{reason}");
+
+        // Three-start run ending at start #3's `ssw_efsck` reset (no recovery start followed)
+        // fails blaming start #3.
+        let no_recovery = vec![
+            start(1, StartKind::Factory, StartEnding::FactoryComplete),
+            start(2, StartKind::Update, StartEnding::UpdateComplete),
+            repair.clone(),
+        ];
+        let Verdict::Fail { reason } =
+            evaluate_verdict(&no_recovery, Watchdog::Reset, Duration::from_secs(900), false)
+        else {
+            panic!("expected FAIL when no start follows ssw_efsck reset");
+        };
+        assert!(reason.contains("start #3"), "{reason}");
+
+        // Watchdog reset during Factory/Update alongside an `ssw_efsck` start #3 blames #1/#2.
+        let mut dirty_update = start(2, StartKind::Update, StartEnding::UpdateComplete);
+        dirty_update.vuc_watchdog_resets = 1;
+        let reset_in_update = vec![
+            start(1, StartKind::Factory, StartEnding::FactoryComplete),
+            dirty_update,
+            repair,
+            start(4, StartKind::Production, StartEnding::HoldReached),
+        ];
+        let Verdict::Fail { reason } =
+            evaluate_verdict(&reset_in_update, Watchdog::Reset, Duration::from_secs(900), false)
+        else {
+            panic!("expected FAIL when Update recorded a watchdog reset");
+        };
+        assert!(reason.contains("start #2"), "{reason}");
+
+        // Multiple watchdog resets inside start #3 or an `ssw_efsck` failure during Update fail.
+        let mut double_reset = start(3, StartKind::Production, StartEnding::WatchdogReset);
+        double_reset.vuc_watchdog_resets = 2;
+        double_reset.failed_units.insert(EFSCK_UNIT.into());
+        let starts = vec![
+            start(1, StartKind::Factory, StartEnding::FactoryComplete),
+            start(2, StartKind::Update, StartEnding::UpdateComplete),
+            double_reset,
+            start(4, StartKind::Production, StartEnding::HoldReached),
+        ];
+        let Verdict::Fail { reason } =
+            evaluate_verdict(&starts, Watchdog::Reset, Duration::from_secs(900), false)
+        else {
+            panic!("expected FAIL on double watchdog reset in start #3");
+        };
+        assert!(reason.contains("start #3"), "{reason}");
+
+        let mut update_efsck = start(2, StartKind::Update, StartEnding::PowerCycle);
+        update_efsck.failed_units.insert(EFSCK_UNIT.into());
+        let starts = vec![
+            start(1, StartKind::Factory, StartEnding::FactoryComplete),
+            update_efsck,
+            start(3, StartKind::Update, StartEnding::UpdateComplete),
+            start(4, StartKind::Production, StartEnding::HoldReached),
+        ];
+        let Verdict::Fail { reason } =
+            evaluate_verdict(&starts, Watchdog::Reset, Duration::from_secs(900), false)
+        else {
+            panic!("expected FAIL on ssw_efsck restart during Update");
+        };
+        assert!(reason.contains("got 4 start(s)"), "{reason}");
     }
 }
