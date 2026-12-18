@@ -1,7 +1,7 @@
 //! UBI on the emulated NAND: attaching, volumes and volume updates, through the kernel's UBI
 //! ioctls (`include/uapi/mtd/ubi-user.h`) and sysfs.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
@@ -74,6 +74,22 @@ impl Ubi {
         };
         sys::ioctl_write(&File::open(UBI_CTRL)?, UBI_IOCATT, &request)?;
         Ok(ubi)
+    }
+
+    /// UBI device 0, if the kernel has attached it to `mtd` already: `ubi.mtd=` on the command
+    /// line attaches the device when UBI starts, if it exists by then.
+    pub fn attached(mtd: &Mtd) -> io::Result<Option<Self>> {
+        let ubi = Self { num: 0 };
+        match fs::read_to_string(ubi.sysfs().join("mtd_num")) {
+            Ok(num) if num.trim() == mtd.index.to_string() => Ok(Some(ubi)),
+            Ok(num) => Err(io::Error::other(format!(
+                "ubi0 is attached to mtd{} instead of mtd{}",
+                num.trim(),
+                mtd.index
+            ))),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err),
+        }
     }
 
     /// Size of a logical eraseblock, the unit volumes are allocated in.

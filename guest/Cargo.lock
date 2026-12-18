@@ -28,6 +28,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "nac-cuse",
+ "nac-gpio",
  "nac-link",
 ]
 
@@ -46,6 +47,19 @@ name = "nac-cuse"
 version = "0.1.0"
 dependencies = [
  "thiserror",
+]
+
+[[package]]
+name = "nac-gpio"
+version = "0.1.0"
+
+[[package]]
+name = "nac-gpio-test"
+version = "0.1.0"
+dependencies = [
+ "guest-daemon",
+ "libc",
+ "nac-gpio",
 ]
 
 [[package]]

@@ -32,6 +32,12 @@ usage: nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand
   --emmc-size <MiB>          size of a new eMMC image (default 3072)
   --atb present|absent       whether the car has a telematics box (default present); its log
                              is atb.log in the run folder
+  --boot-mode <mode>         the system the bootloader starts: normal (the default and, until
+                             the NAND holds the others, the only one), update (the update
+                             system), test-software (the factory test software) or
+                             factory-load (the update system for the factory's initial loading)
+  --run-reason <reason>      why the unit starts, by the bootloader's name (default
+                             wakeup-can: woken by the car), e.g. restart-user
   --cpus <n>                 CPU cores, 1 to 8 (default 4, as the unit)
   --memory <MiB>             (default 2048)
   --shell-port <port>, --qmp-port <port>, --vnc-port <port>, --serial-port <port>,
@@ -93,6 +99,7 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
     let mut payload = Vec::new();
     let mut share = None;
     let mut atb = true;
+    let mut boot = nac_image::bootloader::Boot::default();
     let (mut datastore, mut emmc_image) = (None, None);
     let (mut emmc_size, mut cpus, mut memory) = (None, None, None);
     // Ports given on the command line: shell, QMP, VNC, serial console, VUC link, touch link.
@@ -135,6 +142,12 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
                     _ => return Err(format!("--atb {value}: present or absent\n{USAGE}").into()),
                 }
             }
+            "--boot-mode" => {
+                boot.mode = value.parse().map_err(|err| format!("--boot-mode {err}"))?
+            }
+            "--run-reason" => {
+                boot.reason = value.parse().map_err(|err| format!("--run-reason {err}"))?;
+            }
             "--emmc-size" => emmc_size = Some(number::<u64>(&flag, &value)? << 20),
             "--cpus" => cpus = Some(number(&flag, &value)?),
             "--memory" => memory = Some(number(&flag, &value)?),
@@ -156,6 +169,7 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
     let mut config = MachineConfig::new(kernel, init, rootfs, nand, run_dir);
     config.payload = payload;
     config.atb = atb;
+    config.boot = boot;
     config.emmc = match (datastore, emmc_image) {
         (Some(datastore), image) => {
             let image = image.unwrap_or_else(|| config.nand.with_file_name("emmc.img"));

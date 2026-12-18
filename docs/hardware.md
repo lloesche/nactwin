@@ -26,7 +26,10 @@ Hardware variants are told apart by a hardware string and a project code in
 - Linux 3.10.17-rt12 (i.MX BSP) with Continental's own drivers in `kernel/oip/`.
 - Userland for ARMv7 with the soft-float EABI (armel): EGLIBC 2.11.1, systemd 204, Qt 5.2.1,
   Wayland 1.x with Continental's compositor `winston` (see [winston-output-abi.md](winston-output-abi.md)).
-- Boot: `/sbin/init` → `early-init`, which runs `/usr/bin/early-init.sh` (D-Bus, kernel modules,
+- Boot (see [boot.md](boot.md)): the bootloader picks the system from its boot information and
+  appends `root=`, `run_rsn=`, `boot_inf=` and `img_inf_raw=` to the kernel command line; the
+  main kernel's initramfs starts the DSP's boot (`avDiranaBoot`) and switches to the root
+  filesystem, `/sbin/init` → `early-init`, which runs `/usr/bin/early-init.sh` (D-Bus, kernel modules,
   persistence mount) and then starts systemd. The default target is `focussed.target`.
 - Services follow GENIVI conventions: NodeStateManager for lifecycle, GENIVI persistence
   (`pers_admin_svc`) for settings and state, DLT for logging. Failing services are restarted by

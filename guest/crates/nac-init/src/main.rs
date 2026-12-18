@@ -19,13 +19,18 @@
 //!    payload installed and this boot's no longer declare (see [`nac_image::manifest`]), mount
 //!    the rootfs read-only under an overlayfs, apply the emulation overlay and the host's payload
 //!    into it;
-//! 5. switch into it and run the firmware's init, as `/sbin/init` would on the unit.
+//! 5. switch into it, power on the emulated hardware, start the DSP's boot and run the
+//!    firmware's init, as the unit's kernel initramfs does (see [`handover`]).
+//!
+//! The host plays the bootloader (see [`nac_image::bootloader`]); `nac-init` checks that the start
+//! it asks for is the vehicle system's (`root=ubi0_51`), the only system this machine holds.
 //!
 //! Progress goes to the console; a fatal error stops the boot with a message instead of
 //! letting the kernel panic and reboot.
 
 mod disk;
 mod emmc;
+mod handover;
 mod nand;
 mod payload;
 mod rootfs;
@@ -33,21 +38,20 @@ mod sys;
 mod ubi;
 
 use std::error::Error;
-use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use nac_image::boot::{NAND_DISK_SERIAL, PAYLOAD_DIR, ROOTFS_DISK_SERIAL};
+use nac_image::bootloader::CommandLine;
 use nac_image::flash::{Eraseblock, Geometry, UBIFS_SUPERBLOCK_SIZE};
 use nac_image::manifest::{Manifest, Origin, Record};
 use nac_image::materialize::{Directory, Policy, Report};
 use nac_image::nand::Chip;
 use nac_image::{Accounts, Layout, Partition, emulation};
 
+use crate::handover::Handover;
 use crate::nand::Partitions;
 use crate::ubi::{Ubi, Volume};
 
@@ -74,22 +78,22 @@ const INSTALLED: &str = "installed.manifest";
 const NEW_ROOT: &str = "/newroot";
 const SCRATCH: &str = "/volume";
 
-/// The firmware's own init, started the way the unit's boot does it.
-const FIRMWARE_INIT: &str = "/usr/bin/early-init";
-
 fn main() {
     let started = Instant::now();
-    if let Err(err) = boot() {
-        halt(err.as_ref());
-    }
-    log!("prepared in {:.1}s, starting {FIRMWARE_INIT}", started.elapsed().as_secs_f32());
-    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let err = Command::new(FIRMWARE_INIT).args(args).exec();
-    halt(&io::Error::other(format!("cannot run {FIRMWARE_INIT}: {err}")));
+    let handover = match boot() {
+        Ok(handover) => handover,
+        Err(err) => halt(err.as_ref()),
+    };
+    log!("prepared in {:.1}s", started.elapsed().as_secs_f32());
+    halt(&handover::start_firmware(&handover));
 }
 
-fn boot() -> Result<(), Box<dyn Error>> {
-    mount_kernel_filesystems().context("mounting /proc, /sys and /dev")?;
+/// Checks the start the kernel command line asks for, prepares the machine and switches to the
+/// firmware's root filesystem.
+fn boot() -> Result<Handover, Box<dyn Error>> {
+    handover::mount_filesystems().context("mounting the initramfs' filesystems")?;
+    let line = fs::read_to_string("/proc/cmdline").context("reading /proc/cmdline")?;
+    let handover = Handover::of(&CommandLine::new(line))?;
 
     let rootfs_disk = disk::find_disk(ROOTFS_DISK_SERIAL, Duration::from_secs(5))?;
     let nand_disk = disk::find_disk(NAND_DISK_SERIAL, Duration::from_secs(5))?;
@@ -167,15 +171,6 @@ fn boot() -> Result<(), Box<dyn Error>> {
     report("emulation overlay", &overlay.materialize(&accounts, &mut tree, Policy::Enforce)?);
     report("payload", &payload.materialize(&accounts, &mut tree, Policy::Enforce)?);
 
-    // early-init starts D-Bus before systemd, which would then mount fresh tmpfs over /run and
-    // /tmp and hide the bus socket and pid file. systemd keeps existing mounts.
-    sys::mount("tmpfs", &root.join("run"), Some("tmpfs"), nosuid_nodev(), Some("mode=0755"))
-        .and_then(|()| {
-            let tmp = root.join("tmp");
-            sys::mount("tmpfs", &tmp, Some("tmpfs"), sys::MS_STRICTATIME, Some("mode=1777"))
-        })
-        .context("mounting /run and /tmp")?;
-
     // The NAND itself is write-through (see emu/kernel/), but UBIFS keeps file data in the page
     // cache until writeback. Make this boot's preparation durable now, and have later changes
     // written back within seconds rather than the kernel's default half minute, so a machine
@@ -185,27 +180,15 @@ fn boot() -> Result<(), Box<dyn Error>> {
         .and_then(|()| fs::write("/proc/sys/vm/dirty_writeback_centisecs", "100"))
         .context("shortening the writeback delay")?;
 
-    switch_root(root, &payload_dir).context("switching to the new root")?;
-    Ok(())
+    handover::switch_root(root, Path::new("/init"), &payload_dir)
+        .context("switching to the new root")?;
+    Ok(handover)
 }
 
 fn read_geometry(disk: &Path) -> io::Result<Geometry> {
     let mut superblock = vec![0; UBIFS_SUPERBLOCK_SIZE];
     io::Read::read_exact(&mut fs::File::open(disk)?, &mut superblock)?;
     Geometry::of_ubifs_image(&superblock).map_err(nand::invalid)
-}
-
-fn mount_kernel_filesystems() -> io::Result<()> {
-    let device_nodes = sys::MS_NOSUID;
-    for (fstype, target, flags) in [
-        ("proc", "/proc", nosuid_nodev()),
-        ("sysfs", "/sys", nosuid_nodev()),
-        ("devtmpfs", "/dev", device_nodes),
-    ] {
-        fs::create_dir_all(target)?;
-        sys::mount(fstype, Path::new(target), Some(fstype), flags, None)?;
-    }
-    Ok(())
 }
 
 /// Presents the NAND disk as the unit's NAND, checks what its UBI partition holds and attaches
@@ -221,7 +204,14 @@ fn attach_nand(disk: &Path, chip: Chip) -> Result<Ubi, Box<dyn Error>> {
     if content == Eraseblock::Erased {
         log!("UBI partition is erased flash ({} MiB): UBI formats it", mtd.size >> 20);
     }
-    let ubi = Ubi::attach(mtd).context(format!("attaching UBI to mtd{}", mtd.index))?;
+    // On the unit the UBI module attaches the partition when the kernel's initramfs loads it
+    // (`ubi.mtd=2`). Here UBI is built in and starts before the NAND has its disk, so the
+    // kernel's attach finds no partition and this one attaches it; a kernel that found it
+    // (with a NAND present at boot) has done so already.
+    let ubi = match Ubi::attached(mtd).context("checking for UBI attached by the kernel")? {
+        Some(ubi) => ubi,
+        None => Ubi::attach(mtd).context(format!("attaching UBI to mtd{}", mtd.index))?,
+    };
     log!("UBI attached to mtd{}, {} MiB free", mtd.index, ubi.available()? >> 20);
     Ok(ubi)
 }
@@ -328,22 +318,6 @@ fn report(what: &str, report: &Report) {
     }
 }
 
-/// Makes `root` the root filesystem, like busybox's `switch_root`: the initramfs can't be
-/// unmounted, so the new root is moved over it. `/dev` moves along; `/proc` and `/sys` are
-/// left for the firmware to mount, as on the unit.
-fn switch_root(root: &Path, payload_dir: &Path) -> io::Result<()> {
-    // Free the initramfs' memory; the running binary stays mapped until the exec.
-    let _ = fs::remove_file("/init");
-    let _ = fs::remove_dir_all(payload_dir);
-    sys::umount(Path::new("/proc"), true)?;
-    sys::umount(Path::new("/sys"), true)?;
-    sys::mount("/dev", &root.join("dev"), None, sys::MS_MOVE, None)?;
-    std::env::set_current_dir(root)?;
-    sys::mount(".", Path::new("/"), None, sys::MS_MOVE, None)?;
-    sys::chroot(Path::new("."))?;
-    std::env::set_current_dir("/")
-}
-
 /// An error with what was being done when it happened.
 #[derive(Debug)]
 struct Failed {
@@ -371,10 +345,6 @@ impl<T, E: Into<Box<dyn Error>>> Context<T> for Result<T, E> {
     fn context(self, what: impl Into<String>) -> Result<T, Failed> {
         self.map_err(|err| Failed { what: what.into(), source: err.into() })
     }
-}
-
-fn nosuid_nodev() -> libc::c_ulong {
-    sys::MS_NOSUID | sys::MS_NODEV
 }
 
 /// Stops the boot for good: PID 1 must not exit, and a kernel panic would reboot into the same

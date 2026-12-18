@@ -21,6 +21,7 @@ use std::path::PathBuf;
 use nac_image::boot::{
     LVDS_PORT_NAME, NAND_DISK_SERIAL, ROOTFS_DISK_SERIAL, SHARE_TAG, VUC_PORT_NAME,
 };
+use nac_image::bootloader::{Boot, BootMode};
 
 use crate::atb::{self, AtbPorts};
 use crate::emmc::{self, Emmc, EmmcPaths};
@@ -30,11 +31,14 @@ use crate::usb;
 /// Both 800×480 NAC outputs side by side: the touchscreen at x = 0, the cluster feed at x = 800.
 pub const DISPLAY_SIZE: (u32, u32) = (1600, 480);
 
-/// The kernel command line; `nac-init` needs no parameters. As on the unit, the kernel keeps its
-/// oops records on the NAND's second partition (`mtdoops.mtddev=1`), and UBI writes a fastmap
-/// to the NAND, attaching from it at the next boot (`ubi.fm_autoconvert=1`).
+/// The kernel command line before the bootloader's parameters (see
+/// [`nac_image::bootloader`], which also bring UBI's fastmap, `ubi.fm_autoconvert`). As on the
+/// unit, the kernel keeps its oops records on the NAND's second partition (`mtdoops.mtddev=1`).
 pub const KERNEL_COMMAND_LINE: &str = "console=ttyAMA0 loglevel=6 printk.devkmsg=on net.ifnames=0 \
-                                        systemd.show_status=0 mtdoops.mtddev=1 ubi.fm_autoconvert=1";
+                                        systemd.show_status=0 mtdoops.mtddev=1";
+
+/// QEMU's generic ARM board, with its memory below 4 GiB as a 32-bit system has it.
+const MACHINE: &str = "virt,highmem=off";
 
 /// The most CPUs the machine can have: the interrupt controller of QEMU's `virt` board, a GICv2,
 /// serves at most eight.
@@ -127,7 +131,8 @@ pub struct MachineConfig {
     pub payload: Vec<GuestFile>,
     /// Folder shared live with the guest at `/mnt/host` (needs a QEMU with 9p support).
     pub share: Option<PathBuf>,
-    /// Where the machine's working files go: the initramfs, the logs and QEMU's pid file.
+    /// Where the machine's working files go: the initramfs, the device tree, the logs and QEMU's
+    /// pid file.
     pub run_dir: PathBuf,
     /// CPU cores, 1 to [`MAX_CPUS`]; by default the unit's [`UNIT_CPUS`]. Each core is emulated
     /// on a host thread of its own (QEMU's multi-threaded TCG); the firmware runs on more cores
@@ -137,7 +142,10 @@ pub struct MachineConfig {
     /// Fixed ports, or `None` (the default) for free ones chosen at every start; the started
     /// machine's [`Machine::endpoints`](crate::Machine::endpoints) gives the ports in use.
     pub ports: Option<Ports>,
-    /// Appended to [`KERNEL_COMMAND_LINE`].
+    /// The start as the unit's bootloader sets it up: the system it boots and why, passed on
+    /// in the bootloader's kernel parameters after [`KERNEL_COMMAND_LINE`].
+    pub boot: Boot,
+    /// Appended to the kernel command line, after the bootloader's parameters.
     pub kernel_args: Vec<String>,
     /// Appended to the QEMU command line.
     pub qemu_args: Vec<String>,
@@ -169,6 +177,7 @@ impl MachineConfig {
             cpus: UNIT_CPUS,
             memory_mib: 2048,
             ports: None,
+            boot: Boot::default(),
             kernel_args: Vec::new(),
             qemu_args: Vec::new(),
             paused: false,
@@ -225,6 +234,8 @@ pub struct Endpoints {
 pub(crate) struct QemuPaths {
     pub kernel: String,
     pub initramfs: String,
+    /// The device tree the machine boots with (see [`device_tree_dump_args`]).
+    pub device_tree: String,
     pub rootfs: String,
     pub nand: String,
     pub emmc: Option<EmmcPaths>,
@@ -233,32 +244,30 @@ pub(crate) struct QemuPaths {
     pub share: Option<String>,
 }
 
-/// The QEMU command line (without the executable); `atb_ports` are the telematics box's links
-/// where the machine has one.
-pub(crate) fn qemu_args(
+/// The arguments that make the board and boot it: its device tree follows from them.
+fn board_args(
     config: &MachineConfig,
-    ports: Ports,
-    atb_ports: Option<AtbPorts>,
     paths: &QemuPaths,
+    machine: &str,
 ) -> Result<Vec<String>, String> {
+    if config.boot.mode != BootMode::Normal {
+        // The NAND holds the vehicle system only (nac-init refuses the others too).
+        return Err(format!(
+            "{} start: the machine holds only the vehicle system",
+            config.boot.mode
+        ));
+    }
     if !(1..=MAX_CPUS).contains(&config.cpus) {
         return Err(format!("{} CPUs: the machine has 1 to {MAX_CPUS}", config.cpus));
     }
-    let vnc_display = ports
-        .vnc
-        .checked_sub(VNC_BASE_PORT)
-        .ok_or_else(|| format!("VNC port {} is below {VNC_BASE_PORT}", ports.vnc))?;
     let mut append = KERNEL_COMMAND_LINE.to_owned();
-    for arg in &config.kernel_args {
+    for arg in config.boot.parameters().iter().chain(&config.kernel_args) {
         append.push(' ');
         append.push_str(arg);
     }
-    let (width, height) = DISPLAY_SIZE;
-    let opt = escape_option;
-
-    let mut args: Vec<String> = [
+    Ok([
         "-M",
-        "virt,highmem=off",
+        machine,
         "-cpu",
         "cortex-a15",
         // one host thread per emulated core (QEMU's default for this guest on common hosts;
@@ -275,61 +284,99 @@ pub(crate) fn qemu_args(
         &paths.initramfs,
         "-append",
         &append,
-        "-display",
-        "none",
-        "-monitor",
-        "none",
-        "-pidfile",
-        &paths.pid_file,
-        // system console: ttyAMA0 served on a port and logged to a file
-        "-chardev",
-        &format!(
-            "socket,id=console,host=127.0.0.1,port={},server=on,wait=off,logfile={}",
-            ports.serial,
-            opt(&paths.serial_log)
-        ),
-        "-serial",
-        "chardev:console",
-        // display, VNC and QMP
-        "-device",
-        &format!("virtio-gpu-pci,xres={width},yres={height}"),
-        "-vnc",
-        &format!("127.0.0.1:{vnc_display}"),
-        "-qmp",
-        &format!("tcp:127.0.0.1:{},server=on,wait=off", ports.qmp),
-        // tool channel: a root shell on hvc0
-        "-chardev",
-        &format!("socket,id=shell,host=127.0.0.1,port={},server=on,wait=off", ports.shell),
-        "-device",
-        "virtio-serial-pci",
-        "-device",
-        "virtconsole,chardev=shell",
-        // the VUC link: a named port for the emulated vehicle controller
-        "-chardev",
-        &format!("socket,id=vuc,host=127.0.0.1,port={},server=on,wait=off", ports.vuc),
-        "-device",
-        &format!("virtserialport,chardev=vuc,name={VUC_PORT_NAME}"),
-        // the touch link: a named port for the emulated LVDS back-channel
-        "-chardev",
-        &format!("socket,id=touch,host=127.0.0.1,port={},server=on,wait=off", ports.touch),
-        "-device",
-        &format!("virtserialport,chardev=touch,name={LVDS_PORT_NAME}"),
-        // disks
-        "-drive",
-        &format!("if=none,id=rootfs,format=raw,readonly=on,file={}", opt(&paths.rootfs)),
-        "-device",
-        &format!("virtio-blk-pci,drive=rootfs,serial={ROOTFS_DISK_SERIAL}"),
-        "-drive",
-        &format!("if=none,id=nand,format=raw,file={}", opt(&paths.nand)),
-        "-device",
-        &format!("virtio-blk-pci,drive=nand,serial={NAND_DISK_SERIAL}"),
-        // entropy. No Ethernet: the unit's isn't connected in the car, and a user-mode network
-        // would hand the guest's connections into its subnet to the host's loopback interface.
-        "-device",
-        "virtio-rng-pci",
     ]
     .map(str::to_owned)
-    .into();
+    .into())
+}
+
+/// The QEMU command line that writes the board's device tree, as QEMU makes it for this
+/// configuration, to `out` (a path as QEMU sees it) and exits: the tree the unit's bootloader
+/// stand-in adds its properties to.
+pub(crate) fn device_tree_dump_args(
+    config: &MachineConfig,
+    paths: &QemuPaths,
+    out: &str,
+) -> Result<Vec<String>, String> {
+    let mut args = board_args(config, paths, &format!("{MACHINE},dumpdtb={}", escape_option(out)))?;
+    args.extend(["-display", "none", "-monitor", "none"].map(str::to_owned));
+    Ok(args)
+}
+
+/// The QEMU command line (without the executable); `atb_ports` are the telematics box's links
+/// where the machine has one.
+pub(crate) fn qemu_args(
+    config: &MachineConfig,
+    ports: Ports,
+    atb_ports: Option<AtbPorts>,
+    paths: &QemuPaths,
+) -> Result<Vec<String>, String> {
+    let vnc_display = ports
+        .vnc
+        .checked_sub(VNC_BASE_PORT)
+        .ok_or_else(|| format!("VNC port {} is below {VNC_BASE_PORT}", ports.vnc))?;
+    let (width, height) = DISPLAY_SIZE;
+    let opt = escape_option;
+
+    let mut args = board_args(config, paths, MACHINE)?;
+    args.extend(
+        [
+            "-dtb",
+            &paths.device_tree,
+            "-display",
+            "none",
+            "-monitor",
+            "none",
+            "-pidfile",
+            &paths.pid_file,
+            // system console: ttyAMA0 served on a port and logged to a file
+            "-chardev",
+            &format!(
+                "socket,id=console,host=127.0.0.1,port={},server=on,wait=off,logfile={}",
+                ports.serial,
+                opt(&paths.serial_log)
+            ),
+            "-serial",
+            "chardev:console",
+            // display, VNC and QMP
+            "-device",
+            &format!("virtio-gpu-pci,xres={width},yres={height}"),
+            "-vnc",
+            &format!("127.0.0.1:{vnc_display}"),
+            "-qmp",
+            &format!("tcp:127.0.0.1:{},server=on,wait=off", ports.qmp),
+            // tool channel: a root shell on hvc0
+            "-chardev",
+            &format!("socket,id=shell,host=127.0.0.1,port={},server=on,wait=off", ports.shell),
+            "-device",
+            "virtio-serial-pci",
+            "-device",
+            "virtconsole,chardev=shell",
+            // the VUC link: a named port for the emulated vehicle controller
+            "-chardev",
+            &format!("socket,id=vuc,host=127.0.0.1,port={},server=on,wait=off", ports.vuc),
+            "-device",
+            &format!("virtserialport,chardev=vuc,name={VUC_PORT_NAME}"),
+            // the touch link: a named port for the emulated LVDS back-channel
+            "-chardev",
+            &format!("socket,id=touch,host=127.0.0.1,port={},server=on,wait=off", ports.touch),
+            "-device",
+            &format!("virtserialport,chardev=touch,name={LVDS_PORT_NAME}"),
+            // disks
+            "-drive",
+            &format!("if=none,id=rootfs,format=raw,readonly=on,file={}", opt(&paths.rootfs)),
+            "-device",
+            &format!("virtio-blk-pci,drive=rootfs,serial={ROOTFS_DISK_SERIAL}"),
+            "-drive",
+            &format!("if=none,id=nand,format=raw,file={}", opt(&paths.nand)),
+            "-device",
+            &format!("virtio-blk-pci,drive=nand,serial={NAND_DISK_SERIAL}"),
+            // entropy. No Ethernet: the unit's isn't connected in the car, and a user-mode network
+            // would hand the guest's connections into its subnet to the host's loopback interface.
+            "-device",
+            "virtio-rng-pci",
+        ]
+        .map(str::to_owned),
+    );
 
     if let Some(emmc) = &paths.emmc {
         args.extend(emmc::qemu_args(&opt(&emmc.image), &opt(&emmc.datastore)));
@@ -366,6 +413,7 @@ mod tests {
         QemuPaths {
             kernel: "/k/zImage".into(),
             initramfs: "/run/initramfs.cpio".into(),
+            device_tree: "/run/board.dtb".into(),
             rootfs: "/fw/rootfs,1.fsn".into(),
             nand: "/nand.img".into(),
             emmc: None,
@@ -392,10 +440,35 @@ mod tests {
         let args = qemu_args(&config(), PORTS, None, &paths()).unwrap();
         assert_eq!(values(&args, "-kernel"), ["/k/zImage"]);
         assert_eq!(values(&args, "-initrd"), ["/run/initramfs.cpio"]);
-        assert_eq!(values(&args, "-append"), [KERNEL_COMMAND_LINE]);
+        let expected = format!("{KERNEL_COMMAND_LINE} {}", Boot::default().parameters().join(" "));
+        assert_eq!(values(&args, "-append"), [expected]);
         assert_eq!(values(&args, "-smp"), ["4"]);
+        assert_eq!(values(&args, "-dtb"), ["/run/board.dtb"]);
+        assert_eq!(values(&args, "-M"), ["virt,highmem=off"]);
         assert_eq!(values(&args, "-accel"), ["tcg,thread=multi"]);
         assert_eq!(values(&args, "-pidfile"), ["/run/qemu.pid"]);
+    }
+
+    #[test]
+    fn the_device_tree_comes_from_the_same_board() {
+        let config = config();
+        let dump = device_tree_dump_args(&config, &paths(), "/run/x,y.dtb").unwrap();
+        let args = qemu_args(&config, PORTS, None, &paths()).unwrap();
+        assert_eq!(values(&dump, "-M"), ["virt,highmem=off,dumpdtb=/run/x,,y.dtb"]);
+        for flag in ["-cpu", "-smp", "-m", "-kernel", "-initrd", "-append"] {
+            assert_eq!(values(&dump, flag), values(&args, flag), "{flag}");
+        }
+        assert!(values(&dump, "-dtb").is_empty() && values(&dump, "-chardev").is_empty());
+    }
+
+    #[test]
+    fn only_the_vehicle_system_starts() {
+        let mut config = config();
+        for mode in [BootMode::Update, BootMode::TestSoftware] {
+            config.boot.mode = mode;
+            let err = qemu_args(&config, PORTS, None, &paths()).unwrap_err();
+            assert!(err.starts_with(&format!("{mode} start")), "{err}");
+        }
     }
 
     #[test]

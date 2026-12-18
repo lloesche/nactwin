@@ -42,3 +42,13 @@ pub const LVDS_PORT_NAME: &str = "nac-lvds";
 /// Where the payload installs the emulated LVDS back-channel, `nac-lvdsd`, which the emulation
 /// overlay's `nac-emu-lvds.service` runs.
 pub const LVDS_DAEMON_PATH: &str = "/usr/lib/nac-emu/lvdsd";
+
+/// Where the payload installs the emulated hardware's power-on programs: the state the unit's
+/// peripherals are in when its first program runs. `nac-init` runs each (in name order, in the
+/// firmware's root filesystem with `/dev`, `/proc`, `/sys`, `/run` and `/tmp` mounted) before
+/// it starts the firmware, and waits up to ten seconds for it to exit; one that takes longer is
+/// killed. A program sets its peripheral's initial state (e.g. its GPIO levels: the GPIO driver
+/// keeps a level after its writer closes) and exits; what keeps emulating the peripheral is a
+/// systemd service of the emulation overlay. A failure is logged, and the firmware starts
+/// without it.
+pub const POWER_ON_DIR: &str = "/usr/lib/nac-emu/power-on";

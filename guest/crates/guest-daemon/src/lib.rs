@@ -8,17 +8,20 @@
 //!   by [`nac_link`]);
 //! - [`CuseServer`]: a character device of the firmware's served from user space (the device
 //!   itself is a [`nac_cuse::Device`]);
+//! - [`GpioWire`]: the peripherals' end of the SoC's GPIO lines (drive and observe them);
 //! - [`notify_ready`]: telling systemd that what it provides exists (`Type=notify` units, which
 //!   the firmware's services that need the component are ordered after);
 //! - [`log!`]: logging to the journal.
 
 mod cuse;
+mod gpio;
 mod poll;
 mod port;
 
 use std::os::unix::net::UnixDatagram;
 
 pub use cuse::CuseServer;
+pub use gpio::GpioWire;
 pub use port::{HostEvent, HostPort};
 
 /// Logs a line (to the journal, through the service's standard error).

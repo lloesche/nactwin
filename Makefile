@@ -25,9 +25,9 @@ TARGET_DIR := $(or $(CARGO_TARGET_DIR),target)
 # target), and the static binaries: nac-init, the init of the emulator's initramfs, the
 # emulated components' daemons, nac-vucd (the vehicle controller) and nac-lvdsd (the
 # touchscreen's LVDS back-channel), with the library they share, and nac-vlow-test, the
-# low-voltage detector's test.
+# low-voltage detector's test, and nac-gpio-test, the GPIOs' smoke test.
 GUEST_INIT_TARGET := armv7-unknown-linux-musleabi
-GUEST_STATIC_CRATES := nac-init nac-vucd nac-lvdsd guest-daemon nac-vlow-test
+GUEST_STATIC_CRATES := nac-init nac-vucd nac-lvdsd guest-daemon nac-vlow-test nac-gpio-test
 GUEST_STATIC := $(addprefix -p ,$(GUEST_STATIC_CRATES))
 GUEST_LIBRARIES := --workspace $(addprefix --exclude ,$(GUEST_STATIC_CRATES))
 GUEST_INIT := $(TARGET_DIR)/$(GUEST_INIT_TARGET)/release/nac-init

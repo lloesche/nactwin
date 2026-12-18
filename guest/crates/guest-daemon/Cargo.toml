@@ -12,4 +12,5 @@ publish.workspace = true
 [dependencies]
 libc = "0.2"
 nac-cuse = { path = "../../../crates/nac-cuse" }
+nac-gpio = { path = "../../../crates/nac-gpio" }
 nac-link = { path = "../../../crates/nac-link" }

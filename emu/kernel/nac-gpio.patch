@@ -1,0 +1,534 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+gpio: nac, the SoC GPIOs of the emulated NAC head unit
+
+The firmware of the Continental NAC head unit drives and reads the i.MX6's GPIOs through
+sysfs, by the numbers the unit's kernel gives them: seven banks of 32 lines, GPIOn_m at
+(n - 1) * 32 + m. This driver gives the emulated machine the same seven chips at the same
+numbers and labels, and the other end of their lines for the emulated peripherals: the misc
+device /dev/nac-gpio reports what the SoC drives and sets the levels it reads, firing the
+lines' interrupts on the edges asked for. See docs/gpio.md.
+
+--- a/drivers/gpio/Kconfig
++++ b/drivers/gpio/Kconfig
+@@ -1810,6 +1810,18 @@
+ 	  These virtual GPIOs can be routed to real GPIOs or attached to
+ 	  simulators on the host (like QEMU).
+ 
++config GPIO_NAC
++	tristate "SoC GPIOs of the emulated NAC head unit"
++	select IRQ_SIM
++	help
++	  The i.MX6's seven GPIO banks as the Continental NAC head unit's
++	  firmware numbers them (GPIOn_m at (n - 1) * 32 + m), and the other
++	  end of their lines for the emulated peripherals: /dev/nac-gpio
++	  tells them what the SoC drives and sets the levels it reads.
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called gpio-nac.
++
+ config GPIO_SIM
+ 	tristate "GPIO Simulator Module"
+ 	select IRQ_SIM
+--- a/drivers/gpio/Makefile
++++ b/drivers/gpio/Makefile
+@@ -115,6 +115,7 @@
+ obj-$(CONFIG_GPIO_MT7621)		+= gpio-mt7621.o
+ obj-$(CONFIG_GPIO_MVEBU)		+= gpio-mvebu.o
+ obj-$(CONFIG_GPIO_MXC)			+= gpio-mxc.o
++obj-$(CONFIG_GPIO_NAC)			+= gpio-nac.o
+ obj-$(CONFIG_GPIO_MXS)			+= gpio-mxs.o
+ obj-$(CONFIG_GPIO_OCTEON)		+= gpio-octeon.o
+ obj-$(CONFIG_GPIO_OMAP)			+= gpio-omap.o
+--- /dev/null
++++ b/drivers/gpio/gpio-nac.c
+@@ -0,0 +1,489 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * The SoC GPIOs of the emulated NAC head unit, and the wire they are on.
++ *
++ * The unit's firmware drives and reads the i.MX6's GPIOs through sysfs, by the numbers the
++ * unit's kernel gives them: seven banks of 32 lines, GPIOn_m at (n - 1) * 32 + m, each bank a
++ * gpio_chip labelled by its registers' address ("209c000.gpio" for GPIO1). This driver gives the
++ * emulated machine the same seven chips at the same numbers, and the other end of their lines:
++ * the emulated peripherals (the DSP, the watchdog, the USB hub, ...) see what the SoC drives and
++ * drive what it reads.
++ *
++ * Every line has two drivers, as a wire between the SoC and a peripheral does: the SoC drives it
++ * when it is an output; otherwise the peripheral's level (the "external" level, low until a
++ * peripheral sets it) is what the SoC reads. A change of the external level on an input fires
++ * the line's interrupt for the edges asked for (sysfs "edge" and poll()), as the i.MX6's GPIO
++ * interrupts do.
++ *
++ * The peripherals' side is the misc device /dev/nac-gpio. Its records are four bytes, the same
++ * both ways:
++ *
++ *   __le16 line;  the GPIO number, 0 .. 223
++ *   u8 flags;     NAC_GPIO_LEVEL, and when read: NAC_GPIO_OUTPUT, NAC_GPIO_REQUESTED,
++ *                 NAC_GPIO_SNAPSHOT
++ *   u8 reserved;  zero
++ *
++ * read() returns the lines' states: at first every line's (a snapshot), then each change of a
++ * line's direction, level or use on the SoC side, in order, for every reader. A reader that falls
++ * more than NAC_GPIO_QUEUE changes behind gets a snapshot again, its records marked
++ * NAC_GPIO_SNAPSHOT so it knows changes were lost: each line's state as it is when its record
++ * is read, then, after the snapshot's last record, the changes made since to lines it had
++ * already reported, in order. write() sets external levels: one record per
++ * line, flags NAC_GPIO_LEVEL or 0. A line's state is its level as the SoC sees it (the level it
++ * drives on an output, the external level on an input), whether the SoC drives it, and whether a
++ * user on the SoC side holds it (exported in sysfs, or requested in the kernel).
++ */
++
++#include <linux/bitmap.h>
++#include <linux/err.h>
++#include <linux/fs.h>
++#include <linux/gpio/driver.h>
++#include <linux/interrupt.h>
++#include <linux/irq.h>
++#include <linux/irq_sim.h>
++#include <linux/irqdomain.h>
++#include <linux/kfifo.h>
++#include <linux/list.h>
++#include <linux/miscdevice.h>
++#include <linux/module.h>
++#include <linux/platform_device.h>
++#include <linux/poll.h>
++#include <linux/slab.h>
++#include <linux/spinlock.h>
++#include <linux/uaccess.h>
++#include <linux/wait.h>
++
++#define NAC_GPIO_BANKS		7
++#define NAC_GPIO_BANK_LINES	32
++#define NAC_GPIO_LINES		(NAC_GPIO_BANKS * NAC_GPIO_BANK_LINES)
++
++/* Record flags. */
++#define NAC_GPIO_LEVEL		0x01	/* the line is high */
++#define NAC_GPIO_OUTPUT		0x02	/* the SoC drives it */
++#define NAC_GPIO_REQUESTED	0x04	/* a user on the SoC side holds it */
++#define NAC_GPIO_SNAPSHOT	0x80	/* part of a snapshot of every line */
++
++/* The changes a reader may fall behind before it gets a snapshot instead. */
++#define NAC_GPIO_QUEUE		1024
++
++struct nac_gpio_record {
++	__le16 line;
++	u8 flags;
++	u8 reserved;
++} __packed;
++
++/* The unit kernel's labels of its GPIO banks: the platform devices of their registers. */
++static const char *const nac_gpio_labels[NAC_GPIO_BANKS] = {
++	"209c000.gpio", "20a0000.gpio", "20a4000.gpio", "20a8000.gpio",
++	"20ac000.gpio", "20b0000.gpio", "20b4000.gpio",
++};
++
++struct nac_gpio_bank {
++	struct gpio_chip gc;
++	struct fwnode_handle *fwnode;
++	struct irq_domain *irq;
++	unsigned int index;
++};
++
++struct nac_gpio_reader {
++	struct list_head node;
++	DECLARE_KFIFO(changes, struct nac_gpio_record, NAC_GPIO_QUEUE);
++	/* The next line of a pending snapshot; NAC_GPIO_LINES when none is pending. */
++	unsigned int snapshot_next;
++};
++
++static struct {
++	/* Guards everything below, and the readers' queues. */
++	spinlock_t lock;
++	DECLARE_BITMAP(output, NAC_GPIO_LINES);
++	DECLARE_BITMAP(driven, NAC_GPIO_LINES);	/* the SoC's level on its outputs */
++	DECLARE_BITMAP(external, NAC_GPIO_LINES);	/* the peripherals' level */
++	DECLARE_BITMAP(requested, NAC_GPIO_LINES);
++	struct list_head readers;
++	wait_queue_head_t wait;
++	struct nac_gpio_bank banks[NAC_GPIO_BANKS];
++	struct platform_device *pdev;
++} nac_gpio = {
++	.lock = __SPIN_LOCK_UNLOCKED(nac_gpio.lock),
++	.readers = LIST_HEAD_INIT(nac_gpio.readers),
++	.wait = __WAIT_QUEUE_HEAD_INITIALIZER(nac_gpio.wait),
++};
++
++static unsigned int nac_gpio_line(struct gpio_chip *gc, unsigned int offset)
++{
++	struct nac_gpio_bank *bank = gpiochip_get_data(gc);
++
++	return bank->index * NAC_GPIO_BANK_LINES + offset;
++}
++
++/* The level the SoC reads on a line. Called with the lock held. */
++static bool nac_gpio_level(unsigned int line)
++{
++	if (test_bit(line, nac_gpio.output))
++		return test_bit(line, nac_gpio.driven);
++	return test_bit(line, nac_gpio.external);
++}
++
++static struct nac_gpio_record nac_gpio_state(unsigned int line, u8 flags)
++{
++	struct nac_gpio_record record = { .line = cpu_to_le16(line) };
++
++	if (nac_gpio_level(line))
++		flags |= NAC_GPIO_LEVEL;
++	if (test_bit(line, nac_gpio.output))
++		flags |= NAC_GPIO_OUTPUT;
++	if (test_bit(line, nac_gpio.requested))
++		flags |= NAC_GPIO_REQUESTED;
++	record.flags = flags;
++	return record;
++}
++
++/* Tells every reader a line's new state. Called with the lock held. */
++static void nac_gpio_changed(unsigned int line)
++{
++	struct nac_gpio_record record = nac_gpio_state(line, 0);
++	struct nac_gpio_reader *reader;
++
++	list_for_each_entry(reader, &nac_gpio.readers, node) {
++		if (reader->snapshot_next < NAC_GPIO_LINES && reader->snapshot_next <= line)
++			continue; /* the pending snapshot will tell it */
++		if (!kfifo_put(&reader->changes, record)) {
++			kfifo_reset(&reader->changes);
++			reader->snapshot_next = 0;
++		}
++	}
++	wake_up_interruptible(&nac_gpio.wait);
++}
++
++static int nac_gpio_get(struct gpio_chip *gc, unsigned int offset)
++{
++	unsigned int line = nac_gpio_line(gc, offset);
++
++	guard(spinlock_irqsave)(&nac_gpio.lock);
++	return nac_gpio_level(line);
++}
++
++static void nac_gpio_set(struct gpio_chip *gc, unsigned int offset, int value)
++{
++	unsigned int line = nac_gpio_line(gc, offset);
++
++	guard(spinlock_irqsave)(&nac_gpio.lock);
++	if (test_bit(line, nac_gpio.driven) == !!value)
++		return;
++	__assign_bit(line, nac_gpio.driven, value);
++	if (test_bit(line, nac_gpio.output))
++		nac_gpio_changed(line);
++}
++
++static int nac_gpio_direction_output(struct gpio_chip *gc, unsigned int offset, int value)
++{
++	unsigned int line = nac_gpio_line(gc, offset);
++
++	guard(spinlock_irqsave)(&nac_gpio.lock);
++	if (test_bit(line, nac_gpio.output) && test_bit(line, nac_gpio.driven) == !!value)
++		return 0;
++	__set_bit(line, nac_gpio.output);
++	__assign_bit(line, nac_gpio.driven, value);
++	nac_gpio_changed(line);
++	return 0;
++}
++
++static int nac_gpio_direction_input(struct gpio_chip *gc, unsigned int offset)
++{
++	unsigned int line = nac_gpio_line(gc, offset);
++
++	guard(spinlock_irqsave)(&nac_gpio.lock);
++	if (test_bit(line, nac_gpio.output)) {
++		__clear_bit(line, nac_gpio.output);
++		nac_gpio_changed(line);
++	}
++	return 0;
++}
++
++static int nac_gpio_get_direction(struct gpio_chip *gc, unsigned int offset)
++{
++	unsigned int line = nac_gpio_line(gc, offset);
++
++	guard(spinlock_irqsave)(&nac_gpio.lock);
++	return test_bit(line, nac_gpio.output) ? GPIO_LINE_DIRECTION_OUT : GPIO_LINE_DIRECTION_IN;
++}
++
++static void nac_gpio_set_requested(struct gpio_chip *gc, unsigned int offset, bool requested)
++{
++	unsigned int line = nac_gpio_line(gc, offset);
++
++	guard(spinlock_irqsave)(&nac_gpio.lock);
++	if (test_bit(line, nac_gpio.requested) == requested)
++		return;
++	__assign_bit(line, nac_gpio.requested, requested);
++	nac_gpio_changed(line);
++}
++
++static int nac_gpio_request(struct gpio_chip *gc, unsigned int offset)
++{
++	nac_gpio_set_requested(gc, offset, true);
++	return 0;
++}
++
++/* Freeing a line leaves its direction and level, as unexporting does on the unit. */
++static void nac_gpio_free(struct gpio_chip *gc, unsigned int offset)
++{
++	nac_gpio_set_requested(gc, offset, false);
++}
++
++static int nac_gpio_to_irq(struct gpio_chip *gc, unsigned int offset)
++{
++	struct nac_gpio_bank *bank = gpiochip_get_data(gc);
++
++	unsigned int irq = irq_create_mapping(bank->irq, offset);
++
++	return irq ?: -ENXIO;
++}
++
++/*
++ * Sets the peripherals' level on a line, firing its interrupt on an edge asked for. One
++ * peripheral drives a line: of two writers of the same line, the last one wins, and the edge
++ * check between them is not atomic with the interrupt it fires.
++ */
++static void nac_gpio_drive(unsigned int line, bool level)
++{
++	struct nac_gpio_bank *bank = &nac_gpio.banks[line / NAC_GPIO_BANK_LINES];
++	unsigned int irq, type;
++	bool input;
++
++	scoped_guard(spinlock_irqsave, &nac_gpio.lock) {
++		if (test_bit(line, nac_gpio.external) == level)
++			return;
++		__assign_bit(line, nac_gpio.external, level);
++		input = !test_bit(line, nac_gpio.output);
++		if (input)
++			nac_gpio_changed(line);
++	}
++	if (!input)
++		return;
++	/* A line nobody asked an interrupt of has no mapping. */
++	irq = irq_find_mapping(bank->irq, line % NAC_GPIO_BANK_LINES);
++	if (!irq)
++		return;
++	type = irq_get_trigger_type(irq);
++	if ((level && (type & IRQ_TYPE_EDGE_RISING)) || (!level && (type & IRQ_TYPE_EDGE_FALLING)))
++		irq_set_irqchip_state(irq, IRQCHIP_STATE_PENDING, true);
++}
++
++static int nac_gpio_open(struct inode *inode, struct file *file)
++{
++	struct nac_gpio_reader *reader = kzalloc(sizeof(*reader), GFP_KERNEL);
++
++	if (!reader)
++		return -ENOMEM;
++	INIT_KFIFO(reader->changes);
++	reader->snapshot_next = 0;
++	scoped_guard(spinlock_irqsave, &nac_gpio.lock)
++		list_add_tail(&reader->node, &nac_gpio.readers);
++	file->private_data = reader;
++	return stream_open(inode, file);
++}
++
++static int nac_gpio_release(struct inode *inode, struct file *file)
++{
++	struct nac_gpio_reader *reader = file->private_data;
++
++	scoped_guard(spinlock_irqsave, &nac_gpio.lock)
++		list_del(&reader->node);
++	kfree(reader);
++	return 0;
++}
++
++/* Whether @reader has records to read. */
++static bool nac_gpio_readable(struct nac_gpio_reader *reader)
++{
++	guard(spinlock_irqsave)(&nac_gpio.lock);
++	return reader->snapshot_next < NAC_GPIO_LINES || !kfifo_is_empty(&reader->changes);
++}
++
++/* Takes up to @count records for @reader: its pending snapshot first, then its changes. */
++static size_t nac_gpio_take(struct nac_gpio_reader *reader, struct nac_gpio_record *records,
++			    size_t count)
++{
++	size_t taken = 0;
++
++	while (taken < count && reader->snapshot_next < NAC_GPIO_LINES)
++		records[taken++] = nac_gpio_state(reader->snapshot_next++, NAC_GPIO_SNAPSHOT);
++	if (taken < count)
++		taken += kfifo_out(&reader->changes, records + taken, count - taken);
++	return taken;
++}
++
++static ssize_t nac_gpio_read(struct file *file, char __user *buf, size_t count, loff_t *ppos)
++{
++	struct nac_gpio_reader *reader = file->private_data;
++	struct nac_gpio_record records[64];
++	size_t want = count / sizeof(records[0]);
++	ssize_t done = 0;
++	int ret;
++
++	if (!want)
++		return -EINVAL;
++	for (;;) {
++		size_t taken = 0;
++
++		scoped_guard(spinlock_irqsave, &nac_gpio.lock)
++			taken = nac_gpio_take(reader, records, min(want, ARRAY_SIZE(records)));
++		if (taken) {
++			if (copy_to_user(buf + done, records, taken * sizeof(records[0])))
++				return done ?: -EFAULT;
++			done += taken * sizeof(records[0]);
++			want -= taken;
++			if (want)
++				continue;
++		}
++		if (done)
++			return done;
++		if (file->f_flags & O_NONBLOCK)
++			return -EAGAIN;
++		ret = wait_event_interruptible(nac_gpio.wait, nac_gpio_readable(reader));
++		if (ret)
++			return ret;
++	}
++}
++
++static ssize_t nac_gpio_write(struct file *file, const char __user *buf, size_t count,
++			      loff_t *ppos)
++{
++	struct nac_gpio_record record;
++	size_t done;
++
++	if (count % sizeof(record))
++		return -EINVAL;
++	for (done = 0; done < count; done += sizeof(record)) {
++		unsigned int line;
++
++		if (copy_from_user(&record, buf + done, sizeof(record)))
++			return done ?: -EFAULT;
++		line = le16_to_cpu(record.line);
++		if (line >= NAC_GPIO_LINES || (record.flags & ~NAC_GPIO_LEVEL) || record.reserved)
++			return done ?: -EINVAL;
++		nac_gpio_drive(line, record.flags & NAC_GPIO_LEVEL);
++	}
++	return done;
++}
++
++static __poll_t nac_gpio_poll(struct file *file, poll_table *wait)
++{
++	struct nac_gpio_reader *reader = file->private_data;
++	__poll_t mask = EPOLLOUT | EPOLLWRNORM;
++
++	poll_wait(file, &nac_gpio.wait, wait);
++	if (nac_gpio_readable(reader))
++		mask |= EPOLLIN | EPOLLRDNORM;
++	return mask;
++}
++
++static const struct file_operations nac_gpio_fops = {
++	.owner = THIS_MODULE,
++	.open = nac_gpio_open,
++	.release = nac_gpio_release,
++	.read = nac_gpio_read,
++	.write = nac_gpio_write,
++	.poll = nac_gpio_poll,
++	.llseek = no_llseek,
++};
++
++static struct miscdevice nac_gpio_wire = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "nac-gpio",
++	.fops = &nac_gpio_fops,
++	.mode = 0600,
++};
++
++static void nac_gpio_remove_bank(struct nac_gpio_bank *bank)
++{
++	unsigned int offset;
++
++	gpiochip_remove(&bank->gc);
++	for (offset = 0; offset < NAC_GPIO_BANK_LINES; offset++)
++		irq_dispose_mapping(irq_find_mapping(bank->irq, offset));
++	irq_domain_remove_sim(bank->irq);
++	irq_domain_free_fwnode(bank->fwnode);
++}
++
++static int nac_gpio_add_bank(struct nac_gpio_bank *bank, unsigned int index, struct device *dev)
++{
++	struct gpio_chip *gc = &bank->gc;
++	int ret;
++
++	bank->index = index;
++	bank->fwnode = irq_domain_alloc_named_fwnode(nac_gpio_labels[index]);
++	if (!bank->fwnode)
++		return -ENOMEM;
++	bank->irq = irq_domain_create_sim(bank->fwnode, NAC_GPIO_BANK_LINES);
++	if (IS_ERR(bank->irq)) {
++		ret = PTR_ERR(bank->irq);
++		goto free_fwnode;
++	}
++
++	gc->label = nac_gpio_labels[index];
++	gc->parent = dev;
++	gc->owner = THIS_MODULE;
++	/* The unit's numbers: the firmware addresses its lines by them. */
++	gc->base = index * NAC_GPIO_BANK_LINES;
++	gc->ngpio = NAC_GPIO_BANK_LINES;
++	gc->request = nac_gpio_request;
++	gc->free = nac_gpio_free;
++	gc->get = nac_gpio_get;
++	gc->set = nac_gpio_set;
++	gc->direction_input = nac_gpio_direction_input;
++	gc->direction_output = nac_gpio_direction_output;
++	gc->get_direction = nac_gpio_get_direction;
++	gc->to_irq = nac_gpio_to_irq;
++	ret = gpiochip_add_data(gc, bank);
++	if (ret)
++		goto remove_irq;
++	return 0;
++
++remove_irq:
++	irq_domain_remove_sim(bank->irq);
++free_fwnode:
++	irq_domain_free_fwnode(bank->fwnode);
++	return ret;
++}
++
++static int __init nac_gpio_init(void)
++{
++	unsigned int added;
++	int ret;
++
++	nac_gpio.pdev = platform_device_register_simple("nac-gpio", PLATFORM_DEVID_NONE, NULL, 0);
++	if (IS_ERR(nac_gpio.pdev))
++		return PTR_ERR(nac_gpio.pdev);
++	for (added = 0; added < NAC_GPIO_BANKS; added++) {
++		ret = nac_gpio_add_bank(&nac_gpio.banks[added], added, &nac_gpio.pdev->dev);
++		if (ret)
++			goto remove_banks;
++	}
++	ret = misc_register(&nac_gpio_wire);
++	if (ret)
++		goto remove_banks;
++	return 0;
++
++remove_banks:
++	while (added--)
++		nac_gpio_remove_bank(&nac_gpio.banks[added]);
++	platform_device_unregister(nac_gpio.pdev);
++	return ret;
++}
++module_init(nac_gpio_init);
++
++static void __exit nac_gpio_exit(void)
++{
++	unsigned int index;
++
++	misc_deregister(&nac_gpio_wire);
++	for (index = NAC_GPIO_BANKS; index--;)
++		nac_gpio_remove_bank(&nac_gpio.banks[index]);
++	platform_device_unregister(nac_gpio.pdev);
++}
++module_exit(nac_gpio_exit);
++
++MODULE_DESCRIPTION("SoC GPIOs of the emulated NAC head unit");
++MODULE_LICENSE("GPL");

@@ -17,6 +17,8 @@ edit-and-test loop for custom changes.
 |---|---|
 | [Firmware updates](docs/firmware-update.md) | Media format, encryption and signing, how the unit verifies updates, security notes |
 | [Hardware](docs/hardware.md) | SoC, memory, storage, how buttons, touch, displays and vehicle signals reach Linux |
+| [Boot chain](docs/boot.md) | The bootloader's choice of system and its kernel parameters, the kernel's initramfs and the early audio, the test software; how the emulator boots the same way |
+| [GPIOs](docs/gpio.md) | The SoC's GPIO lines as the firmware numbers them, and the emulated peripherals' end of them |
 | [Connectivity](docs/connectivity.md) | Telematics box, Wi-Fi, online services, TLS trust |
 | [Emulator](docs/emulator.md) | Design, how to run it, status and roadmap |
 | [Vehicle controller](docs/vuc.md) | The VUC's channels to the firmware, the lifecycle, and the emulated VUC with its link to the vehicle |

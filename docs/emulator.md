@@ -11,8 +11,10 @@ disks. The goal is the full system with both screens and its inputs; the
 | Area | On the unit | In the emulator |
 |---|---|---|
 | CPU and ABI | i.MX6 Quad; userland ARMv7, soft-float EABI (`/lib/ld-linux.so.3`) | QEMU `virt`, Cortex-A15, multi-threaded TCG (a host thread per core), 4 cores as the unit (see [Speed](#speed)) |
-| Kernel | 3.10.17-rt12 i.MX BSP with Continental drivers | Linux 6.6 LTS (6.6.165, built by `make kernel`), `multi_v7_defconfig` + [`emu/kernel/nac-virt.config`](../emu/kernel/nac-virt.config) (kuser helpers, SWP emulation, legacy cgroups, virtio, 9p, uinput/CUSE, MTD/UBI/UBIFS, overlayfs), drivers of ours: the [low-voltage detector](../emu/kernel/nac-vlow.patch), the [NAND](../emu/kernel/nac-nand.patch), the [VUC bus](../emu/kernel/vuc-bus.patch) (see [vuc.md](vuc.md)) and the [SoC temperature](../emu/kernel/soc-thermal.patch) (see [thermal.md](thermal.md)), applied in the order of [`emu/kernel/series`](../emu/kernel/series) |
-| Init | systemd 204 via `early-init` | unchanged, started by [`nac-init`](../guest/crates/nac-init) from an initramfs |
+| Kernel | 3.10.17-rt12 i.MX BSP with Continental drivers | Linux 6.6 LTS (6.6.165, built by `make kernel`), `multi_v7_defconfig` + [`emu/kernel/nac-virt.config`](../emu/kernel/nac-virt.config) (kuser helpers, SWP emulation, legacy cgroups, virtio, 9p, uinput/CUSE, MTD/UBI/UBIFS, overlayfs), drivers of ours: the [low-voltage detector](../emu/kernel/nac-vlow.patch), the [NAND](../emu/kernel/nac-nand.patch), the [VUC bus](../emu/kernel/vuc-bus.patch) (see [vuc.md](vuc.md)), the [SoC temperature](../emu/kernel/soc-thermal.patch) (see [thermal.md](thermal.md)) and the [SoC's GPIOs](../emu/kernel/nac-gpio.patch) (see [gpio.md](gpio.md)), applied in the order of [`emu/kernel/series`](../emu/kernel/series) |
+| Boot | the bootloader's parameters (`root=`, `run_rsn=`, `boot_inf=`, `img_inf_raw=`), the kernel's initramfs starting the DSP's boot (`avDiranaBoot`) and switching to the root filesystem | the host appends the bootloader's parameters ([`nac-image::bootloader`](../crates/nac-image/src/bootloader.rs)); [`nac-init`](../guest/crates/nac-init) does what the initramfs does ([boot.md](boot.md)) |
+| Init | systemd 204 via `early-init` | unchanged, started by `nac-init` |
+| GPIOs | the i.MX6's seven banks, used by kernel drivers and through sysfs | the same lines at the same numbers, their other end for the emulated peripherals at `/dev/nac-gpio` ([gpio.md](gpio.md)) |
 | NAND | raw NAND, 1 GiB (4 KiB pages with 224 bytes OOB, 256 KiB eraseblocks): `mtd0` the raw partition of the firmware's block manager NBA, `mtd1` oops records, `mtd2` UBI | a disk image of the same chip, data and OOB, presented by the guest kernel's `nac-nand` driver with the unit's partitions and device tree node, written through like flash ([nand.md](nand.md)) |
 | Root filesystem | read-only UBIFS on NAND | the update's `rootfs.fsn` copied unchanged into a UBI volume, under an overlayfs whose writable layer holds the emulation overlay ([`nac-image::emulation`](../crates/nac-image/src/emulation.rs)) |
 | Writable state | UBI volumes `ubi0_17` (persistence) and `ubi0_60` (`/var`, `/opt`) | the same volumes, initial contents from [`nac-image`](../crates/nac-image) |
@@ -162,11 +164,12 @@ the `nac-boot` command) starts QEMU with:
 |---|---|
 | kernel | the zImage built below |
 | initramfs | generated at every start: `nac-init` as `/init`, plus a payload of guest files below `/payload` (e.g. the display output plugin as `/payload/usr/lib/libwlxs-sw-output.so`, and the emulated components' daemons `nac-vucd` and `nac-lvdsd`) |
+| device tree | the `virt` board's, as QEMU makes it for the machine, with the unit's bootloader's `/chosen` properties added (`device-tree.dtb` in the run folder; see [boot.md](boot.md#in-the-emulator)) |
 | disk `nac-rootfs` (read-only) | the update's decrypted root filesystem image `rootfs.fsn`, a raw UBIFS image |
 | disk `nac-nand` | the emulated NAND, an image of the unit's chip (data, OOB and a descriptor of the format, [nand.md](nand.md#the-image)), created as erased flash if missing; the system's state lives here |
 | disk `nac-emmc` | the emulated eMMC, created blank (3 GiB of zeros) if missing; the datastores live here (see [eMMC](#emmc)) |
 | disk `nac-datastore` (read-only) | the datastore seed, with the eMMC: what the update installs onto it, as one archive |
-| kernel command line | `console=ttyAMA0 loglevel=6 printk.devkmsg=on net.ifnames=0 systemd.show_status=0 mtdoops.mtddev=1 ubi.fm_autoconvert=1` (the last two as on the unit: oops records on the NAND's `oops` partition, UBI with a fastmap) |
+| kernel command line | `console=ttyAMA0 loglevel=6 printk.devkmsg=on net.ifnames=0 systemd.show_status=0 mtdoops.mtddev=1` (the last as on the unit: oops records on the NAND's `oops` partition), then the unit's bootloader's parameters for the start (`nac-boot --boot-mode`, `--run-reason`; see [boot.md](boot.md)), among them `ubi.fm_autoconvert` (UBI with a fastmap) |
 
 Disks are told apart by their virtio serial ([`nac-image::boot`](../crates/nac-image/src/boot.rs)
 holds this contract). The host creates a new NAND image in full, under a temporary name renamed
@@ -181,7 +184,8 @@ at every boot:
    `mtd2` `ubi` (see [nand.md](nand.md));
 2. checks the UBI partition's first eraseblock that isn't erased: it must hold UBI's header for
    that geometry, or the whole partition be erased flash; anything else stops the boot before UBI
-   could misread it. It attaches UBI to `mtd2`, which formats erased flash itself;
+   could misread it. It attaches UBI to `mtd2` (unless the kernel has, by `ubi.mtd=2`), which
+   formats erased flash itself;
 3. creates the volumes that are missing:
 
    | Volume | Name | Size | Contents |
@@ -200,10 +204,12 @@ at every boot:
 5. takes back from the writable layer what an earlier boot's emulation overlay and payload
    installed and this boot's no longer declare (see [Overlay manifest](#overlay-manifest)),
    mounts the rootfs volume read-only under an overlayfs, applies the emulation overlay and the
-   payload (both idempotent: unchanged files aren't rewritten), mounts `/run` and `/tmp`
-   (the firmware's `early-init` starts D-Bus before systemd would mount them and hide its
-   socket), shortens the kernel's writeback delay so file changes reach the NAND within seconds,
-   and switches into the new root to run `/usr/bin/early-init` as PID 1.
+   payload (both idempotent: unchanged files aren't rewritten), shortens the kernel's writeback
+   delay so file changes reach the NAND within seconds, and switches into the new root as the
+   unit's kernel initramfs does: its tmpfs on `/tmp`, `/run` and `/dev/shm` move along (the
+   firmware's `early-init` starts D-Bus in them before systemd), the emulated hardware powers on,
+   the DSP's boot `avDiranaBoot` starts, and `init=` (`/sbin/init`, the firmware's `early-init`)
+   replaces `nac-init` as PID 1 (see [boot.md](boot.md#in-the-emulator)).
 
 Stopping the emulator is a power cut, and the NAND is built to survive one: the `nac-nand`
 driver makes every erase and program reach the disk image before it completes, so
@@ -236,7 +242,9 @@ nac-init: creating volume ubi0_1 "overlay" (256 MiB)
 nac-init: rootfs: not installed, incomplete or another image: installing
 nac-init: rootfs: copying 356 MiB into ubi0_0
 …
-nac-init: prepared in 2.5s, starting /usr/bin/early-init     (a later boot)
+nac-init: prepared in 2.5s                                   (a later boot)
+nac-init: early audio: /usr/bin/avDiranaBoot.exe started (pid 97)
+nac-init: starting /sbin/init
 ```
 
 A fatal problem stops the boot with its cause on the console instead of a kernel panic.

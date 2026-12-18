@@ -33,7 +33,9 @@
 mod atb;
 pub mod backend;
 pub mod cpio;
+mod device_tree;
 mod emmc;
+mod fdt;
 mod image;
 pub mod initramfs;
 pub mod machine;
@@ -170,9 +172,12 @@ impl Machine {
         let atb_ports =
             config.atb.then(AtbPorts::free).transpose().context(|| "finding free ports".into())?;
         let endpoints = config.endpoints(ports);
+        let board_tree = run_dir.join("board.dtb");
+        let device_tree = run_dir.join("device-tree.dtb");
         let paths = QemuPaths {
             kernel: qemu_path(&config.kernel)?,
             initramfs: qemu_path(&initramfs_path)?,
+            device_tree: qemu_path(&device_tree)?,
             rootfs: qemu_path(&config.rootfs)?,
             nand: qemu_path(&config.nand)?,
             emmc: config.emmc.as_ref().map(|emmc| emmc.qemu_paths(qemu_path)).transpose()?,
@@ -181,6 +186,14 @@ impl Machine {
             share: config.share.as_deref().map(qemu_path).transpose()?,
         };
         let args = machine::qemu_args(config, ports, atb_ports, &paths).map_err(Error::Config)?;
+
+        // The bootloader's part of the device tree.
+        let dump_args = machine::device_tree_dump_args(config, &paths, &qemu_path(&board_tree)?)
+            .map_err(Error::Config)?;
+        let board = device_tree::dump(backend.command(&dump_args), &board_tree)
+            .context(|| format!("making the board's device tree ({backend:?})"))?;
+        let tree = device_tree::add_chosen(&board, config.boot).map_err(Error::Config)?;
+        fs::write(&device_tree, tree).context(|| format!("writing {}", device_tree.display()))?;
 
         // The box's log before QEMU, so what can fail about it fails before QEMU runs.
         let atb_log = config.atb_log_path();

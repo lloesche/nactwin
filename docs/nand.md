@@ -101,7 +101,7 @@ nothing creates them at run time. With access rights inactive every one of these
 | image on the host | [`nac-emu`](../crates/nac-emu/src/nand.rs) | created as erased flash (data and OOB all 0xFF) when missing; an existing image of another format is refused before QEMU starts |
 | driver | the guest kernel's `nac-nand` ([`emu/kernel/nac-nand.patch`](../emu/kernel/nac-nand.patch), `CONFIG_MTD_NAC_NAND`) | presents the disk as a NAND with OOB, and adds the unit's device tree node at boot |
 | partitions | the device tree overlay `nac-nand.dtso` in the patch | the unit's node path, partitions and `volume` property; only the compatible string is ours (`nactwin,nand`) |
-| attaching | [`nac-init`](../guest/crates/nac-init/src/nand.rs) | names the disk and its geometry to the driver, checks that `mtd0` is `nba`, attaches UBI to `ubi` |
+| attaching | [`nac-init`](../guest/crates/nac-init/src/nand.rs) | names the disk and its geometry to the driver, checks that `mtd0` is `nba`, attaches UBI to `ubi` (on the unit the UBI module does, by the bootloader's `ubi.mtd=2`, when the kernel's initramfs loads it; the emulator's built-in UBI starts before the NAND has its disk, and `nac-init` takes over an attach the kernel did) |
 | oops records | the kernel's `mtdoops`, `mtdoops.mtddev=1` as on the unit | |
 
 ### The driver
@@ -168,8 +168,8 @@ The flush check (`vlow-check-flush-issues.service`) still fails: it reads and wr
 persistence stores don't define yet (see the emulator's status), so it can't initialise its
 keys, whatever the NAND holds.
 
-UBI keeps a fastmap, as on the unit (`CONFIG_MTD_UBI_FASTMAP`, `ubi.fm_autoconvert=1` on the
-command line as on the unit's): a snapshot of its eraseblock map in eraseblocks near the start
+UBI keeps a fastmap, as on the unit (`CONFIG_MTD_UBI_FASTMAP`, `ubi.fm_autoconvert` among the
+bootloader's parameters, see [boot.md](boot.md)): a snapshot of its eraseblock map in eraseblocks near the start
 of the UBI partition, written when UBI is detached and while it runs, so an attach reads that
 map instead of scanning every eraseblock. It takes eraseblocks of its own and changes where UBI
 places and how it wears its blocks, as on the unit; a UBI partition made without it (the

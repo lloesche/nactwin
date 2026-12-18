@@ -2,6 +2,8 @@
 //! between the host that starts the emulator and the guest's init.
 //!
 //! - [`boot`]: what the host hands the guest at boot (disk serials, payload folder).
+//! - [`bootloader`]: the unit's bootloader as the firmware sees it: boot modes and the kernel
+//!   parameters it appends.
 //! - [`flash`]: the flash geometry UBI and UBIFS see, and the state UBI left the NAND in.
 //! - [`nand`]: the emulated NAND chip and the disk image that holds it.
 //! - [`emmc`]: the emulated eMMC's partition table and what each partition holds.
@@ -19,6 +21,7 @@
 
 pub mod accounts;
 pub mod boot;
+pub mod bootloader;
 pub mod datastore;
 pub mod emmc;
 pub mod emulation;

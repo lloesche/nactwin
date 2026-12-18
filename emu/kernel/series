@@ -5,3 +5,4 @@ nac-vlow.patch
 nac-nand.patch
 vuc-bus.patch
 soc-thermal.patch
+nac-gpio.patch

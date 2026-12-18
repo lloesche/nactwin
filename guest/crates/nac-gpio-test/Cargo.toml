@@ -1,0 +1,15 @@
+[package]
+name = "nac-gpio-test"
+version = "0.1.0"
+description = "Smoke test of the guest kernel's GPIOs (nac-gpio): sysfs on the SoC's side, /dev/nac-gpio on the peripherals'"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# A static std binary for armv7-unknown-linux-musleabi, like nac-vlow-test (see the Makefile's
+# `guest` target).
+
+[dependencies]
+guest-daemon = { path = "../guest-daemon" }
+libc = "0.2"
+nac-gpio = { path = "../../../crates/nac-gpio" }
