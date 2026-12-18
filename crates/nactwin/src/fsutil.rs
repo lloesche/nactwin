@@ -1,0 +1,71 @@
+//! Small filesystem helpers shared by persistent state files (`installed.json`, `settings.json`).
+
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Writes `path` atomically via a unique temporary file in the same directory: runs `write`,
+/// syncs, closes the handle (required before renaming on Windows), and renames into place.
+/// Removes the temporary file on any error.
+pub(crate) fn write_atomically(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
+    let pid = std::process::id();
+    let (tmp, mut file) = loop {
+        let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+        let mut name = path.as_os_str().to_owned();
+        name.push(format!(".{pid}-{seq}.tmp"));
+        let candidate = PathBuf::from(name);
+        match OpenOptions::new().write(true).create_new(true).open(&candidate) {
+            Ok(file) => break (candidate, file),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    };
+    let written = write(&mut file).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(err) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn write_atomically_cleans_up_temp_file_and_keeps_original_on_write_error() {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "nactwin-atomic-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let target = dir.join("data.json");
+        fs::write(&target, "original").unwrap();
+
+        let err = write_atomically(&target, |file| {
+            file.write_all(b"partial")?;
+            Err(io::Error::other("simulated failure"))
+        });
+        assert!(err.is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "original");
+        let entries: Vec<_> = fs::read_dir(&dir).unwrap().flatten().collect();
+        assert_eq!(entries.len(), 1, "temporary file was removed after failure");
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

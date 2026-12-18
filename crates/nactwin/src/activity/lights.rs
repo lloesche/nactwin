@@ -8,7 +8,7 @@ use eframe::egui::{self, Color32, RichText, Sense, Ui, vec2};
 
 use super::{Board, Direction, Light, Stream, bytes};
 
-const FROM_UNIT: Color32 = crate::app::GOOD;
+const FROM_UNIT: Color32 = crate::ui::GOOD;
 const TO_UNIT: Color32 = Color32::from_rgb(244, 160, 40);
 const DARK: Color32 = Color32::from_gray(52);
 const LABEL: Color32 = Color32::from_gray(150);

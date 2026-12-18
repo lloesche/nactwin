@@ -1,0 +1,306 @@
+//! Drives the sidebar of `NactwinApp` in headless egui without a window: verifies that editing
+//! settings persists `settings.json`, CLI overrides stay transient, invalid coordinates do not
+//! overwrite saved settings, broken `settings.json` files are preserved until overwritten, and
+//! the log buttons open the app and machine folders.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape};
+use nac_broadcast::geo::Position;
+use nac_vuc::config::Watchdog;
+use nactwin::app::{Config, NactwinApp};
+use nactwin::firmware::{
+    BootImage, CacheDirs, FileKind, Firmware, FirmwareError, MediaFile, MediaSet, Progress,
+};
+use nactwin::installed::Record;
+use nactwin::logging;
+use nactwin::machine::{self, UnavailableLauncher};
+use nactwin::session::Session;
+use nactwin::settings::{Overrides, Place, RadioSound, Settings, UserSettings};
+
+const SCREEN: Rect = Rect { min: Pos2::ZERO, max: Pos2 { x: 1600.0, y: 940.0 } };
+
+struct NullFirmware;
+
+impl Firmware for NullFirmware {
+    fn inspect(&self, path: &Path) -> Result<MediaFile, FirmwareError> {
+        Err(FirmwareError::Unrecognised { path: path.to_owned() })
+    }
+
+    fn unprepared(&self, _media: &MediaSet, _cache: &CacheDirs) -> Vec<FileKind> {
+        Vec::new()
+    }
+
+    fn prepare(
+        &self,
+        _media: &MediaSet,
+        _cache: &CacheDirs,
+        _progress: &mut dyn FnMut(Progress),
+        _cancel: &AtomicBool,
+    ) -> Result<BootImage, FirmwareError> {
+        Err(FirmwareError::NoFirmware)
+    }
+}
+
+struct Harness {
+    ctx: egui::Context,
+    app: NactwinApp,
+    data_dir: PathBuf,
+    machine_logs_dir: PathBuf,
+    opened: Arc<Mutex<Vec<PathBuf>>>,
+    last_shapes: Vec<Shape>,
+}
+
+impl Harness {
+    fn new(name: &str, settings: UserSettings, create_machine_run_dir: bool) -> Self {
+        let data_dir = fresh_dir(name);
+        Self::in_dir(data_dir, settings, create_machine_run_dir)
+    }
+
+    fn in_dir(data_dir: PathBuf, settings: UserSettings, create_machine_run_dir: bool) -> Self {
+        let machine_dir = data_dir.join("machines/default");
+        let machine_logs_dir = machine_dir.join(machine::RUN_DIR);
+        if create_machine_run_dir {
+            fs::create_dir_all(&machine_logs_dir).unwrap();
+        }
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let record_opened = Arc::clone(&opened);
+        let ctx = egui::Context::default();
+        let session = Session::new(
+            Arc::new(NullFirmware),
+            Arc::new(UnavailableLauncher::new("test")),
+            data_dir.clone(),
+            Record::new(&machine_dir),
+            || {},
+        );
+        let config = Config {
+            files: Vec::new(),
+            attach: None,
+            attach_console: None,
+            attach_touch: None,
+            attach_vuc: None,
+            enlarge_console: false,
+            telematics_box: true,
+            cluster_guidance: false,
+            start: false,
+            screenshot: None,
+            data_dir: data_dir.clone(),
+            machine_dir,
+            settings,
+        };
+        let app =
+            NactwinApp::new(&ctx, session, config).with_folder_opener(Arc::new(move |path| {
+                record_opened.lock().unwrap().push(path.to_owned());
+                Ok(())
+            }));
+        let mut h =
+            Harness { ctx, app, data_dir, machine_logs_dir, opened, last_shapes: Vec::new() };
+        // Two warm-up frames let egui lay out the panels.
+        h.frame(vec![]);
+        h.frame(vec![]);
+        h
+    }
+
+    fn frame(&mut self, events: Vec<Event>) {
+        let raw = RawInput { screen_rect: Some(SCREEN), events, ..Default::default() };
+        let mut output = self.ctx.run_ui(raw, |ui| self.app.show(ui));
+        output.textures_delta.clear();
+        self.last_shapes = output.shapes.into_iter().map(|clipped| clipped.shape).collect();
+    }
+
+    /// Finds the screen center of the first drawn text matching `needle`.
+    fn find_text(&self, needle: &str) -> Option<Pos2> {
+        find_text_in(&self.last_shapes, needle)
+    }
+
+    fn click(&mut self, pos: Pos2) {
+        self.frame(vec![Event::PointerMoved(pos)]);
+        self.frame(vec![pointer(pos, true)]);
+        self.frame(vec![pointer(pos, false)]);
+        self.frame(vec![]);
+    }
+
+    fn click_text(&mut self, label: &str) {
+        let pos = self.find_text(label).unwrap_or_else(|| panic!("label {label:?} not rendered"));
+        self.click(pos);
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.data_dir);
+    }
+}
+
+fn fresh_dir(name: &str) -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir =
+        std::env::temp_dir().join(format!("nactwin-sidebar-{name}-{}-{n}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn pointer(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+fn find_text_in(shapes: &[Shape], needle: &str) -> Option<Pos2> {
+    for shape in shapes {
+        match shape {
+            Shape::Text(text) if text.galley.text() == needle => {
+                return Some(text.pos + text.galley.rect.center().to_vec2());
+            }
+            Shape::Vec(children) => {
+                if let Some(pos) = find_text_in(children, needle) {
+                    return Some(pos);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+#[test]
+fn toggling_watchdog_and_radio_sound_in_the_sidebar_saves_settings_json() {
+    let mut h = Harness::new("toggles", UserSettings::default(), false);
+    assert!(!h.data_dir.join(nactwin::settings::FILE).exists(), "no write before an edit");
+
+    h.click_text("Watchdog resets the unit");
+    let loaded = Settings::load(&h.data_dir).unwrap();
+    assert_eq!(loaded.watchdog, Watchdog::Log);
+    assert!(loaded.radio_sound);
+
+    h.click_text("Radio sound");
+    let loaded = Settings::load(&h.data_dir).unwrap();
+    assert_eq!(loaded.watchdog, Watchdog::Log);
+    assert!(!loaded.radio_sound);
+}
+
+#[test]
+fn editing_and_resetting_the_car_place_in_the_sidebar_validates_and_saves() {
+    let mut h = Harness::new("place", UserSettings::default(), false);
+
+    // Clicking Set on the unchanged default Frankfurt coordinates does not write settings.json.
+    h.click_text("Set");
+    assert!(!h.data_dir.join(nactwin::settings::FILE).exists(), "default place is a no-op");
+
+    // Click inside the Place text field (showing Frankfurt's default coordinates), replace with
+    // invalid text, and click Set: settings.json must not be created and an error is shown.
+    let default_text = Place::DEFAULT.format_input();
+    h.click_text(&default_text);
+    let select_all = Event::Key {
+        key: Key::A,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    };
+    h.frame(vec![select_all.clone(), Event::Text("not a place".into())]);
+    h.click_text("Set");
+    assert!(!h.data_dir.join(nactwin::settings::FILE).exists(), "invalid place is never saved");
+    assert_eq!(h.app.settings().saved().place, None);
+
+    // Replace with valid coordinates and click Set: saved to settings.json.
+    let field_pos = h.find_text("not a place").unwrap();
+    h.click(field_pos);
+    h.frame(vec![select_all, Event::Text("53.5511, 9.9937, 15".into())]);
+    h.click_text("Set");
+    let loaded = Settings::load(&h.data_dir).unwrap();
+    assert_eq!(loaded.place, Some(Place::new(53.5511, 9.9937, 15.0).unwrap()));
+
+    // Clicking Default clears the custom place back to Frankfurt am Main.
+    h.click_text("Default");
+    let loaded = Settings::load(&h.data_dir).unwrap();
+    assert_eq!(loaded.place, None);
+    assert_eq!(h.app.settings().effective().place, Place::DEFAULT);
+}
+
+#[test]
+fn broken_settings_json_is_not_overwritten_until_the_user_explicitly_overwrites() {
+    let data_dir = fresh_dir("broken-settings");
+    let settings_path = data_dir.join(nactwin::settings::FILE);
+    let broken = r#"{ "watcdhog": "log", "place": { "latitude": 48.1, "longitude": 11.5 } }"#;
+    fs::write(&settings_path, broken).unwrap();
+
+    let settings = UserSettings::load(&data_dir, Overrides::default());
+    assert!(settings.read_error().is_some());
+    let mut h = Harness::in_dir(data_dir, settings, false);
+
+    // Toggling Watchdog updates in-memory settings for this run without clobbering disk.
+    h.click_text("Watchdog resets the unit");
+    assert_eq!(h.app.settings().effective().watchdog, Watchdog::Log);
+    assert_eq!(
+        fs::read_to_string(&settings_path).unwrap(),
+        broken,
+        "broken hand-edited settings.json must not be silently overwritten"
+    );
+
+    // Explicitly clicking Overwrite replaces settings.json with valid JSON.
+    h.click_text("Overwrite settings.json");
+    let loaded = Settings::load(&h.data_dir).unwrap();
+    assert_eq!(loaded.watchdog, Watchdog::Log);
+    assert!(h.app.settings().read_error().is_none());
+}
+
+#[test]
+fn cli_overrides_stay_locked_in_the_sidebar_and_never_save_to_settings_json() {
+    let saved = Settings {
+        place: Some(Place::new(48.137, 11.576, 519.0).unwrap()),
+        radio_sound: true,
+        watchdog: Watchdog::Reset,
+    };
+    let overrides = Overrides {
+        place: Some(Place::at(Position::new(53.55, 9.99)).unwrap()),
+        radio_sound: Some(RadioSound::Off),
+        watchdog: None,
+    };
+    let mut h = Harness::new("overrides", UserSettings::new(saved.clone(), overrides), false);
+
+    // Clicking the overridden Radio sound checkbox does nothing.
+    h.click_text("Radio sound");
+    assert!(!h.data_dir.join(nactwin::settings::FILE).exists());
+
+    // Toggling the non-overridden Watchdog checkbox saves ONLY the saved settings, preserving
+    // the persisted Munich place and radio_sound = true (never leaking CLI overrides).
+    h.click_text("Watchdog resets the unit");
+    let reloaded = Settings::load(&h.data_dir).unwrap();
+    assert_eq!(reloaded.watchdog, Watchdog::Log);
+    assert_eq!(reloaded.place, saved.place);
+    assert!(reloaded.radio_sound);
+}
+
+#[test]
+fn sidebar_log_buttons_open_app_logs_and_machine_logs_folders() {
+    // When the machine folder doesn't exist yet, App logs opens (creating logs/) while Machine
+    // logs stays clickable and reports that no machine has started yet.
+    let mut without_machine = Harness::new("logs-no-machine", UserSettings::default(), false);
+    without_machine.click_text("App logs");
+    without_machine.click_text("Machine logs");
+    let expected_logs = without_machine.data_dir.join(logging::DIR);
+    assert!(expected_logs.is_dir(), "clicking App logs creates logs/ if missing");
+    assert_eq!(without_machine.opened.lock().unwrap().as_slice(), &[expected_logs]);
+    assert!(
+        without_machine.find_text("No machine has started yet.").is_some(),
+        "clicking Machine logs before first boot explains why nothing opened"
+    );
+
+    // When the machine run folder exists, both App logs and Machine logs open their folders.
+    let mut with_machine = Harness::new("logs-with-machine", UserSettings::default(), true);
+    with_machine.click_text("App logs");
+    with_machine.click_text("Machine logs");
+    assert_eq!(
+        with_machine.opened.lock().unwrap().as_slice(),
+        &[with_machine.data_dir.join(logging::DIR), with_machine.machine_logs_dir.clone()]
+    );
+}

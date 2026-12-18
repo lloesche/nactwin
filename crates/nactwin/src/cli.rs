@@ -4,7 +4,10 @@ use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use nac_broadcast::geo::Position;
+use nac_vuc::config::Watchdog;
+
+pub use crate::settings::RadioSound;
+use crate::settings::{Overrides, Place};
 
 pub const USAGE: &str = "\
 nactwin — virtual cockpit for the emulated Continental NAC head unit
@@ -29,8 +32,11 @@ options:
                        when no LVDS2 picture is shown (off by default)
   --place <lat>,<lon>  where the car is parked, for this run (default: the place in
                        settings.json in the data folder, else Frankfurt am Main)
-  --radio-sound <to>   where the radio's station plays: speakers (the PC's default output),
-                       off, or a WAV file (default: as settings.json says, else speakers)
+  --radio-sound <to>   where the radio's station plays, for this run: speakers (the PC's
+                       default output), off, or a WAV file (default: as settings.json says,
+                       else speakers)
+  --watchdog <mode>    what the VUC does when the unit's lifesign stops, for this run:
+                       reset or log (default: as settings.json says, else reset)
   --quiet              the head unit's own sound (its sound cards) plays nowhere
   --runtime <dir>      the emulator's runtime: QEMU, guest kernel, nac-init, guest files
                        (default: $NACTWIN_RUNTIME, else runtime next to the program)
@@ -59,9 +65,11 @@ pub struct Options {
     /// Opt-in: render CAN turn-by-turn guidance in the cluster map pane when LVDS2 is absent.
     pub cluster_guidance: bool,
     /// Where the car is parked, if given.
-    pub place: Option<Position>,
+    pub place: Option<Place>,
     /// Where the radio's sound goes, if given.
     pub radio_sound: Option<RadioSound>,
+    /// What the VUC's watchdog does, if given.
+    pub watchdog: Option<Watchdog>,
     /// The unit's own sound plays nowhere.
     pub quiet: bool,
     /// Press START at the start.
@@ -73,13 +81,16 @@ pub struct Options {
     pub size: Option<[f32; 2]>,
 }
 
-/// Where the radio's sound goes.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RadioSound {
-    Speakers,
-    Off,
-    /// A WAV file.
-    Record(PathBuf),
+impl Options {
+    /// One-run setting overrides specified on the command line (never persisted to
+    /// `settings.json`).
+    pub fn overrides(&self) -> Overrides {
+        Overrides {
+            place: self.place,
+            radio_sound: self.radio_sound.clone(),
+            watchdog: self.watchdog,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -106,6 +117,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         cluster_guidance: false,
         place: None,
         radio_sound: None,
+        watchdog: None,
         quiet: false,
         start: false,
         data_dir: None,
@@ -141,8 +153,10 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
             "--cluster-guidance" => options.cluster_guidance = true,
             "--place" => {
                 let place = value()?;
-                options.place =
-                    Some(place.to_string_lossy().parse().map_err(|err| format!("--place: {err}"))?);
+                options.place = Some(
+                    Place::parse_input(&place.to_string_lossy())
+                        .map_err(|err| format!("--place: {err}"))?,
+                );
             }
             "--radio-sound" => {
                 options.radio_sound = Some(match value()?.to_string_lossy().as_ref() {
@@ -150,6 +164,14 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
                     "off" => RadioSound::Off,
                     file => RadioSound::Record(file.into()),
                 })
+            }
+            "--watchdog" => {
+                let mode = value()?;
+                let mode = mode.to_string_lossy();
+                options.watchdog = Some(
+                    Watchdog::from_name(&mode)
+                        .ok_or_else(|| format!("--watchdog: expected reset or log, got {mode}"))?,
+                );
             }
             "--quiet" => options.quiet = true,
             "--start" => options.start = true,
@@ -237,6 +259,8 @@ mod tests {
             "53.55,9.99",
             "--radio-sound",
             "radio.wav",
+            "--watchdog",
+            "log",
             "--quiet",
         ])
         .unwrap() else {
@@ -251,8 +275,9 @@ mod tests {
         assert_eq!(o.touch, Some("127.0.0.1:4648".parse().unwrap()));
         assert_eq!(o.vuc, Some("127.0.0.1:4647".parse().unwrap()));
         assert!(o.cluster_guidance);
-        assert_eq!(o.place, Some(Position::new(53.55, 9.99)));
+        assert_eq!(o.place, Some(Place::new(53.55, 9.99, 0.0).unwrap()));
         assert_eq!(o.radio_sound, Some(RadioSound::Record("radio.wav".into())));
+        assert_eq!(o.watchdog, Some(Watchdog::Log));
         assert!(o.quiet);
     }
 
@@ -268,6 +293,7 @@ mod tests {
         assert!(run(&["--frobnicate"]).is_err());
         assert!(run(&["--place", "91,0"]).is_err());
         assert!(run(&["--place", "Hamburg"]).is_err());
+        assert!(run(&["--watchdog", "maybe"]).is_err());
         assert!(run(&["--serial", "127.0.0.1:4446"]).is_err(), "only with --vnc");
         assert!(run(&["--touch", "127.0.0.1:4448"]).is_err(), "only with --vnc");
         assert!(run(&["--vuc", "127.0.0.1:4447"]).is_err(), "only with --vnc");

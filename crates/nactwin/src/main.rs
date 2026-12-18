@@ -6,24 +6,22 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use eframe::egui;
-use nac_broadcast::audio::Output;
-use nac_broadcast::host::{Settings as BroadcastSettings, Sound};
 use nac_broadcast::transmitter::Catalogue;
 use nactwin::app::{Config, NactwinApp};
-use nactwin::car::CarSettings;
-use nactwin::cli::{self, Command, Options, RadioSound};
+use nactwin::car::BroadcastSource;
+use nactwin::cli::{self, Command, Options};
 use nactwin::firmware::PackageFirmware;
 use nactwin::installed::Record;
+use nactwin::logging;
 use nactwin::machine::{
     Endpoints, ExternalLauncher, Launcher, QemuLauncher, Runtime, UnavailableLauncher, folder,
 };
 use nactwin::session::Session;
-use nactwin::settings::{Place, Settings};
+use nactwin::settings::UserSettings;
 
 fn main() -> ExitCode {
     #[cfg(windows)]
     os::attach_parent_console();
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     let options = match cli::parse(std::env::args_os().skip(1)) {
         Ok(Command::Run(options)) => *options,
@@ -38,6 +36,16 @@ fn main() -> ExitCode {
     };
 
     let data_dir = options.data_dir.clone().unwrap_or_else(default_data_dir);
+    let log_error = match logging::init(&data_dir.join(logging::DIR)) {
+        Ok(path) => {
+            log::info!("app log: {}", path.display());
+            None
+        }
+        Err(error) => Some(error),
+    };
+
+    let user_settings = UserSettings::load(&data_dir, options.overrides());
+
     // Without files, an address on the command line means: show that display now.
     let attach = options.vnc.filter(|_| options.files.is_empty());
 
@@ -65,6 +73,9 @@ fn main() -> ExitCode {
         cluster_guidance: options.cluster_guidance,
         start: options.start,
         screenshot: options.screenshot,
+        data_dir: data_dir.clone(),
+        machine_dir: machine.dir,
+        settings: user_settings,
     };
 
     let result = eframe::run_native(
@@ -77,7 +88,7 @@ fn main() -> ExitCode {
             for notice in machine.notices.into_iter().chain(car_notice) {
                 session.report_info(notice);
             }
-            if let Some(error) = launcher_error {
+            for error in [log_error, launcher_error].into_iter().flatten() {
                 session.report_error(error);
             }
             Ok(Box::new(NactwinApp::new(&cc.egui_ctx, session, config)))
@@ -100,23 +111,20 @@ const CATALOGUE: &str = "broadcast/transmitters.tsv";
 /// The stations' streams found, cached in the data folder.
 const STREAMS: &str = "broadcast/streams.tsv";
 
-/// The car of the machines started here: parked at `--place`, else the settings' place, else
-/// the default; its radio receiving what is on air there from the transmitter catalogue in the
-/// data folder and playing it unless turned off. Without a catalogue the radio receives the
-/// emulated chip's built-in test stations; the second value says why, for the user.
-fn car(options: &Options, data_dir: &Path) -> (CarSettings, Option<String>) {
-    let settings = Settings::load(data_dir).unwrap_or_else(|err| {
-        log::error!("{err}");
-        Settings::default()
-    });
-    let place = options.place.map(Place::at).or(settings.place).unwrap_or(Place::DEFAULT);
-    log::info!("the car is parked at {place:?}");
+/// Loads the transmitter catalogue for the car's radio. Without a catalogue the radio receives
+/// the emulated chip's built-in test stations; the second value says why, for the user.
+fn broadcast(data_dir: &Path) -> (Option<BroadcastSource>, Option<String>) {
     let path = data_dir.join(CATALOGUE);
     let catalogue = std::fs::read_to_string(&path)
         .map_err(|err| format!("there is no transmitter catalogue ({}: {err})", path.display()))
         .and_then(|text| Catalogue::parse(&text).map_err(|err| err.to_string()));
-    let catalogue = match catalogue {
-        Ok(catalogue) => catalogue,
+    match catalogue {
+        Ok(catalogue) => {
+            log::info!("{} transmitters known", catalogue.transmitters().len());
+            let source =
+                BroadcastSource { catalogue: Arc::new(catalogue), streams: data_dir.join(STREAMS) };
+            (Some(source), None)
+        }
         Err(err) => {
             let notice = format!(
                 "The radio receives its built-in test stations: {err}. `nac-broadcast import \
@@ -124,24 +132,14 @@ fn car(options: &Options, data_dir: &Path) -> (CarSettings, Option<String>) {
                 path.display()
             );
             log::info!("{notice}");
-            return (CarSettings { place, broadcast: None }, Some(notice));
+            (None, Some(notice))
         }
-    };
-    log::info!("{} transmitters known", catalogue.transmitters().len());
-    let output = match options.radio_sound.clone() {
-        Some(RadioSound::Speakers) => Some(Output::Speakers),
-        Some(RadioSound::Off) => None,
-        Some(RadioSound::Record(file)) => Some(Output::Record(file)),
-        None => settings.radio_sound.then_some(Output::Speakers),
-    };
-    let sound = output.map(|output| Sound { output, streams: data_dir.join(STREAMS) });
-    let broadcast = BroadcastSettings { catalogue: Arc::new(catalogue), sound };
-    (CarSettings { place, broadcast: Some(broadcast) }, None)
+    }
 }
 
-/// Starts QEMU from the runtime folder, with its car ([`car`]), or attaches to a running
-/// emulator given by `--vnc`. Without either, booting fails with the reason, which is also
-/// returned to show right away; the third value is what the user should know of the car.
+/// Starts QEMU from the runtime folder, or attaches to a running emulator given by `--vnc`.
+/// Without either, booting fails with the reason, which is also returned to show right away;
+/// the third value is what the user should know of the car's radio catalogue.
 fn launcher(
     options: &Options,
     data_dir: &Path,
@@ -166,8 +164,8 @@ fn launcher(
                 Some(distro) => runtime.with_wsl(distro.clone()),
                 None => runtime,
             };
-            let (car, notice) = car(options, data_dir);
-            let launcher = QemuLauncher::new(runtime, machine_dir, car);
+            let (broadcast, notice) = broadcast(data_dir);
+            let launcher = QemuLauncher::new(runtime, machine_dir, broadcast);
             let launcher =
                 if options.telematics_box { launcher } else { launcher.without_telematics_box() };
             let launcher = if options.quiet { launcher.quiet() } else { launcher };

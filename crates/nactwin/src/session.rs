@@ -10,7 +10,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use nac_link::Traffic;
-use nac_vuc::config::{VucConfig, Watchdog};
 
 use crate::error_chain;
 use crate::firmware::{
@@ -18,6 +17,7 @@ use crate::firmware::{
 };
 use crate::installed::{self, Plan, Record};
 use crate::machine::{Endpoints, Launcher, Machine, MachineError, MachineState};
+use crate::settings::EffectiveSettings;
 use nac_image::update::System;
 
 /// Where the session stands.
@@ -144,8 +144,8 @@ pub struct Session {
     stopping: Vec<Box<dyn Machine>>,
     /// The ignition: whether the head unit has power.
     powered: bool,
-    /// The vehicle controller's settings for the machines started from now on.
-    vuc: VucConfig,
+    /// The effective settings for the machines started from now on.
+    settings: EffectiveSettings,
     /// Power came on and no boot has started since: the next chance to boot takes it (a
     /// machine switched off just before may still be stopping, the firmware still be read).
     boot_due: bool,
@@ -189,20 +189,16 @@ impl Session {
             stopping: Vec::new(),
             powered: false,
             boot_due: false,
-            vuc: VucConfig::default(),
+            settings: EffectiveSettings::default(),
         };
         session.update_plan();
         session
     }
 
-    /// What the vehicle controller does when the unit's lifesign stops, in the machines started
-    /// from now on: a running one keeps what it was started with.
-    pub fn set_watchdog(&mut self, watchdog: Watchdog) {
-        self.vuc.watchdog = watchdog;
-    }
-
-    pub fn watchdog(&self) -> Watchdog {
-        self.vuc.watchdog
+    /// Sets the effective settings for the machines started from now on: a running machine keeps
+    /// what it was started with.
+    pub fn set_settings(&mut self, settings: EffectiveSettings) {
+        self.settings = settings;
     }
 
     /// Switches the head unit's power, as the car's ignition does: on, it boots the firmware
@@ -330,7 +326,7 @@ impl Session {
         self.phase = Phase::Preparing(Progress { stage: "Starting".into(), fraction: 0.0 });
 
         let (firmware, launcher) = (Arc::clone(&self.firmware), Arc::clone(&self.launcher));
-        let vuc = self.vuc;
+        let settings = self.settings.clone();
         let cancel = Arc::clone(&self.cancel);
         let (tx, notify) = (self.tx.clone(), Arc::clone(&self.notify));
         self.run_in_flight = true;
@@ -351,7 +347,7 @@ impl Session {
             if !cancel.load(Ordering::SeqCst) {
                 let vuc_traffic = Arc::new(Traffic::default());
                 let launched =
-                    launcher.launch(&image, vuc, Arc::clone(&vuc_traffic)).map(|machine| {
+                    launcher.launch(&image, &settings, Arc::clone(&vuc_traffic)).map(|machine| {
                         Box::new(Launch { machine, vuc_traffic, version: image.version, media })
                     });
                 report(RunEvent::Launched(launched));
@@ -677,7 +673,7 @@ mod tests {
         fn launch(
             &self,
             _image: &BootImage,
-            _vuc: VucConfig,
+            _settings: &EffectiveSettings,
             _vuc_traffic: Arc<Traffic>,
         ) -> Result<Box<dyn Machine>, MachineError> {
             Ok(Box::new(FakeMachine::new(Arc::default())))
@@ -691,7 +687,7 @@ mod tests {
         fn launch(
             &self,
             _image: &BootImage,
-            _vuc: VucConfig,
+            _settings: &EffectiveSettings,
             _vuc_traffic: Arc<Traffic>,
         ) -> Result<Box<dyn Machine>, MachineError> {
             let mut machine = FakeMachine::new(Arc::default());
@@ -710,7 +706,7 @@ mod tests {
         fn launch(
             &self,
             _image: &BootImage,
-            _vuc: VucConfig,
+            _settings: &EffectiveSettings,
             _vuc_traffic: Arc<Traffic>,
         ) -> Result<Box<dyn Machine>, MachineError> {
             self.gate.lock().unwrap().recv().unwrap();
@@ -1010,5 +1006,33 @@ mod tests {
         s.add_files([package.clone()]);
         poll_until(&mut s, Session::can_boot);
         std::fs::remove_file(&package).unwrap();
+    }
+
+    #[test]
+    fn updated_settings_are_passed_to_the_next_launch() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<EffectiveSettings>::new()));
+        struct RecordingLauncher(Arc<std::sync::Mutex<Vec<EffectiveSettings>>>);
+        impl Launcher for RecordingLauncher {
+            fn launch(
+                &self,
+                _image: &BootImage,
+                settings: &EffectiveSettings,
+                _vuc_traffic: Arc<Traffic>,
+            ) -> Result<Box<dyn Machine>, MachineError> {
+                self.0.lock().unwrap().push(settings.clone());
+                Ok(Box::new(FakeMachine::new(Arc::default())))
+            }
+        }
+        let mut s = TestSession::new(RecordingLauncher(Arc::clone(&seen)));
+        let custom = EffectiveSettings {
+            place: crate::settings::Place::new(53.55, 9.99, 10.0).unwrap(),
+            radio_sound: crate::settings::RadioSound::Off,
+            watchdog: nac_vuc::config::Watchdog::Log,
+        };
+        s.set_settings(custom.clone());
+        s.add_files(["fw.tar".into()]);
+        s.set_power(true);
+        poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
+        assert_eq!(seen.lock().unwrap().as_slice(), &[custom]);
     }
 }

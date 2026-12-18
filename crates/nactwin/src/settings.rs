@@ -1,45 +1,248 @@
-//! The user's settings that outlive a run: `settings.json` in the data folder, written by hand.
+//! The user's settings that outlive a run: `settings.json` in the data folder, hand-editable and
+//! also saved atomically when edited in the sidebar.
 //!
 //! ```json
-//! { "place": { "latitude": 50.1109, "longitude": 8.6821, "altitude": 112 }, "radio_sound": true }
+//! {
+//!   "place": {
+//!     "latitude": 50.1109,
+//!     "longitude": 8.6821,
+//!     "altitude": 112
+//!   },
+//!   "radio_sound": true,
+//!   "watchdog": "reset"
+//! }
 //! ```
 //!
 //! - `place`: where the car is parked. The emulated GNSS receiver reports it, and the radio
 //!   receives the stations on air there. Without it the car is parked in Frankfurt am Main
-//!   ([`Place::DEFAULT`]); `--place` on the command line overrides it for a run.
-//! - `radio_sound`: whether the radio's station plays on the PC (default: it does, as in the
-//!   car); `--radio-sound off` turns it off for a run.
+//!   ([`Place::DEFAULT`]); `--place` on the command line overrides it for one run without saving.
+//! - `radio_sound`: whether the radio's station plays on the PC (default: `true`, as in the car);
+//!   `--radio-sound` overrides it for one run without saving.
+//! - `watchdog`: what the vehicle controller does when the unit's lifesign stops — `"reset"` (the
+//!   default, as in the car) or `"log"` (reports it without resetting); `--watchdog` overrides it
+//!   for one run without saving.
 
-use std::path::Path;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 
 use nac_broadcast::geo::Position;
 use nac_gnss::fix::Fix;
-use serde::Deserialize;
+use nac_vuc::config::Watchdog;
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::{error_chain, fsutil};
 
 /// The settings file in the data folder.
 pub const FILE: &str = "settings.json";
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+/// Where the radio's sound goes for a run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RadioSound {
+    Speakers,
+    Off,
+    /// A WAV file.
+    Record(PathBuf),
+}
+
+/// Errors loading or saving [`Settings`].
+#[derive(Debug, Error)]
+pub enum SettingsError {
+    #[error("{}", path.display())]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("{}", path.display())]
+    Json {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+}
+
+/// The persisted user settings stored in `settings.json`.
+///
+/// Unknown fields are rejected so typos in hand-edited files are caught instead of silently
+/// ignored; missing fields take the unit's faithful defaults.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Settings {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub place: Option<Place>,
     pub radio_sound: bool,
+    #[serde(with = "watchdog_serde")]
+    pub watchdog: Watchdog,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { place: None, radio_sound: true }
+        Settings { place: None, radio_sound: true, watchdog: Watchdog::Reset }
     }
 }
 
-/// A place on Earth: degrees north and east, metres above sea level.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
+/// One-run command-line overrides applied on top of [`Settings`] without being saved back to
+/// `settings.json`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Overrides {
+    pub place: Option<Place>,
+    pub radio_sound: Option<RadioSound>,
+    pub watchdog: Option<Watchdog>,
+}
+
+/// Resolved settings used when starting a machine (saved settings with any one-run CLI overrides
+/// applied).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffectiveSettings {
+    pub place: Place,
+    pub radio_sound: RadioSound,
+    pub watchdog: Watchdog,
+}
+
+impl Default for EffectiveSettings {
+    fn default() -> Self {
+        UserSettings::default().effective()
+    }
+}
+
+/// Unified settings model edited by the sidebar: keeps persisted [`Settings`] separate from
+/// one-run CLI [`Overrides`] so saving never leaks CLI overrides into `settings.json`, and
+/// refuses to overwrite an unreadable hand-edited file until the user calls [`Self::overwrite`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UserSettings {
+    saved: Settings,
+    overrides: Overrides,
+    read_error: Option<String>,
+}
+
+impl UserSettings {
+    pub fn new(saved: Settings, overrides: Overrides) -> Self {
+        UserSettings { saved, overrides, read_error: None }
+    }
+
+    /// Loads `settings.json` from `data_dir` and applies one-run `overrides`. If the file cannot
+    /// be read or parsed, falls back to defaults and records the error in [`Self::read_error`] so
+    /// subsequent edits do not clobber the user's file until [`Self::overwrite`] is called.
+    pub fn load(data_dir: &Path, overrides: Overrides) -> Self {
+        match Settings::load(data_dir) {
+            Ok(saved) => UserSettings { saved, overrides, read_error: None },
+            Err(err) => {
+                let message = error_chain(&err);
+                log::error!("{message}");
+                UserSettings { saved: Settings::default(), overrides, read_error: Some(message) }
+            }
+        }
+    }
+
+    /// Error recorded when `settings.json` failed to load, if any.
+    pub fn read_error(&self) -> Option<&str> {
+        self.read_error.as_deref()
+    }
+
+    /// The settings as persisted in `settings.json` (excluding CLI overrides).
+    pub fn saved(&self) -> &Settings {
+        &self.saved
+    }
+
+    /// One-run command-line overrides currently in effect.
+    pub fn overrides(&self) -> &Overrides {
+        &self.overrides
+    }
+
+    /// Effective settings for launching a machine.
+    pub fn effective(&self) -> EffectiveSettings {
+        let place = self.overrides.place.or(self.saved.place).unwrap_or(Place::DEFAULT);
+        let radio_sound = self.overrides.radio_sound.clone().unwrap_or(if self.saved.radio_sound {
+            RadioSound::Speakers
+        } else {
+            RadioSound::Off
+        });
+        let watchdog = self.overrides.watchdog.unwrap_or(self.saved.watchdog);
+        EffectiveSettings { place, radio_sound, watchdog }
+    }
+
+    /// Updates the persisted watchdog setting unless overridden on the command line.
+    /// Returns `true` if the persisted setting changed.
+    pub fn set_watchdog(&mut self, watchdog: Watchdog) -> bool {
+        if self.overrides.watchdog.is_some() || self.saved.watchdog == watchdog {
+            return false;
+        }
+        self.saved.watchdog = watchdog;
+        true
+    }
+
+    /// Updates the persisted radio-sound setting unless overridden on the command line.
+    /// Returns `true` if the persisted setting changed.
+    pub fn set_radio_sound(&mut self, radio_sound: bool) -> bool {
+        if self.overrides.radio_sound.is_some() || self.saved.radio_sound == radio_sound {
+            return false;
+        }
+        self.saved.radio_sound = radio_sound;
+        true
+    }
+
+    /// Updates the persisted car place unless overridden on the command line.
+    /// Canonicalizes [`Place::DEFAULT`] to `None` so the default place stays omitted in
+    /// `settings.json`. Returns `true` if the persisted setting changed.
+    pub fn set_place(&mut self, place: Option<Place>) -> bool {
+        if self.overrides.place.is_some() {
+            return false;
+        }
+        let canonical = place.filter(|p| *p != Place::DEFAULT);
+        if self.saved.place.filter(|p| *p != Place::DEFAULT) == canonical {
+            return false;
+        }
+        self.saved.place = canonical;
+        true
+    }
+
+    /// Atomically persists the saved settings (without CLI overrides) to `data_dir/settings.json`.
+    /// Does nothing while [`Self::read_error`] is set so a broken hand-edited file is never
+    /// overwritten silently.
+    pub fn save(&self, data_dir: &Path) -> Result<(), SettingsError> {
+        if self.read_error.is_some() {
+            return Ok(());
+        }
+        self.saved.save(data_dir)
+    }
+
+    /// Atomically overwrites `data_dir/settings.json` with the current saved settings and clears
+    /// [`Self::read_error`] once the write succeeds.
+    pub fn overwrite(&mut self, data_dir: &Path) -> Result<(), SettingsError> {
+        self.saved.save(data_dir)?;
+        self.read_error = None;
+        Ok(())
+    }
+}
+
+/// A validated place on Earth: degrees north and east, metres above sea level.
+///
+/// Always satisfies [`Fix::is_valid`]; invalid coordinates cannot be constructed or deserialized.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(try_from = "RawPlace")]
 pub struct Place {
-    pub latitude: f64,
-    pub longitude: f64,
+    latitude: f64,
+    longitude: f64,
+    altitude: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPlace {
+    latitude: f64,
+    longitude: f64,
     #[serde(default)]
-    pub altitude: f64,
+    altitude: f64,
+}
+
+impl TryFrom<RawPlace> for Place {
+    type Error = &'static str;
+
+    fn try_from(raw: RawPlace) -> Result<Self, Self::Error> {
+        Place::new(raw.latitude, raw.longitude, raw.altitude)
+    }
 }
 
 impl Place {
@@ -51,9 +254,27 @@ impl Place {
         altitude: Fix::PARKED.altitude,
     };
 
-    /// The place at sea level.
-    pub fn at(position: Position) -> Self {
-        Place { latitude: position.latitude, longitude: position.longitude, altitude: 0.0 }
+    /// Constructs a validated place on Earth.
+    pub fn new(latitude: f64, longitude: f64, altitude: f64) -> Result<Self, &'static str> {
+        let place = Place { latitude, longitude, altitude };
+        if place.parked().is_valid() { Ok(place) } else { Err("the place is not on Earth") }
+    }
+
+    /// The place at sea level for `position`.
+    pub fn at(position: Position) -> Result<Self, &'static str> {
+        Place::new(position.latitude, position.longitude, 0.0)
+    }
+
+    pub const fn latitude(&self) -> f64 {
+        self.latitude
+    }
+
+    pub const fn longitude(&self) -> f64 {
+        self.longitude
+    }
+
+    pub const fn altitude(&self) -> f64 {
+        self.altitude
     }
 
     /// Where on Earth the place is.
@@ -71,49 +292,247 @@ impl Place {
             course: 0.0,
         }
     }
+
+    /// Formats the place for the sidebar input field: `<lat>, <lon>` at sea level, or
+    /// `<lat>, <lon>, <alt>` when altitude is non-zero.
+    pub fn format_input(&self) -> String {
+        if self.altitude == 0.0 {
+            format!("{}, {}", self.latitude, self.longitude)
+        } else {
+            format!("{}, {}, {}", self.latitude, self.longitude, self.altitude)
+        }
+    }
+
+    /// Parses `<latitude>, <longitude>` or `<latitude>, <longitude>, <altitude>` from user text.
+    pub fn parse_input(text: &str) -> Result<Self, String> {
+        let invalid = || {
+            format!("{text:?} is not <latitude>, <longitude>[, <altitude>] (e.g. 50.1109, 8.6821)")
+        };
+        let mut parts = text.split(',').map(str::trim);
+        let (Some(lat_s), Some(lon_s)) = (parts.next(), parts.next()) else {
+            return Err(invalid());
+        };
+        let alt_s = parts.next();
+        if parts.next().is_some() {
+            return Err(invalid());
+        }
+        let latitude: f64 = lat_s.parse().map_err(|_| invalid())?;
+        let longitude: f64 = lon_s.parse().map_err(|_| invalid())?;
+        let altitude: f64 = match alt_s {
+            Some(s) => s.parse().map_err(|_| invalid())?,
+            None => 0.0,
+        };
+        Place::new(latitude, longitude, altitude).map_err(|_| invalid())
+    }
 }
 
 impl Settings {
-    /// The settings in `data_dir`; none if it has no settings file.
-    pub fn load(data_dir: &Path) -> Result<Self, String> {
+    /// Reads `settings.json` from `data_dir`; returns defaults when the file does not exist.
+    pub fn load(data_dir: &Path) -> Result<Self, SettingsError> {
         let path = data_dir.join(FILE);
-        let text = match std::fs::read_to_string(&path) {
+        let text = match fs::read_to_string(&path) {
             Ok(text) => text,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(err) => return Err(format!("{}: {err}", path.display())),
+            Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(source) => return Err(SettingsError::Io { path, source }),
         };
-        let settings: Settings =
-            serde_json::from_str(&text).map_err(|err| format!("{}: {err}", path.display()))?;
-        match settings.place {
-            Some(place) if !place.parked().is_valid() => {
-                Err(format!("{}: the place is not on Earth", path.display()))
-            }
-            _ => Ok(settings),
-        }
+        serde_json::from_str(&text).map_err(|source| SettingsError::Json { path, source })
+    }
+
+    /// Atomically writes `settings.json` into `data_dir` via a unique temporary file in the same
+    /// directory, synced and renamed into place.
+    pub fn save(&self, data_dir: &Path) -> Result<(), SettingsError> {
+        let path = data_dir.join(FILE);
+        let mut json = serde_json::to_string_pretty(self)
+            .map_err(|source| SettingsError::Json { path: path.clone(), source })?;
+        json.push('\n');
+        fs::create_dir_all(data_dir)
+            .map_err(|source| SettingsError::Io { path: data_dir.to_owned(), source })?;
+        fsutil::write_atomically(&path, |file| file.write_all(json.as_bytes()))
+            .map_err(|source| SettingsError::Io { path, source })
+    }
+}
+
+/// Serializes and deserializes [`Watchdog`] using its canonical names (`"reset"`, `"log"`).
+mod watchdog_serde {
+    use nac_vuc::config::Watchdog;
+    use serde::{Deserialize, Deserializer, Serializer, de};
+
+    pub fn serialize<S: Serializer>(watchdog: &Watchdog, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(watchdog.name())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Watchdog, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        Watchdog::from_name(&name)
+            .ok_or_else(|| de::Error::unknown_variant(&name, &["reset", "log"]))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn temp_dir(name: &str) -> PathBuf {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir()
+            .join(format!("nactwin-settings-{name}-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 
     #[test]
     fn settings_are_read_from_the_data_folder() {
-        let dir = std::env::temp_dir().join(format!("nactwin-settings-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(Settings::load(&dir), Ok(Settings::default()), "no file, no settings");
-        std::fs::write(dir.join(FILE), r#"{ "place": { "latitude": 53.55, "longitude": 9.99 } }"#)
+        let dir = temp_dir("read");
+        assert_eq!(Settings::load(&dir).unwrap(), Settings::default(), "no file, defaults");
+        fs::write(dir.join(FILE), r#"{ "place": { "latitude": 53.55, "longitude": 9.99 } }"#)
             .unwrap();
-        let place = Settings::load(&dir).unwrap().place.unwrap();
-        assert_eq!((place.latitude, place.longitude, place.altitude), (53.55, 9.99, 0.0));
-        std::fs::write(dir.join(FILE), r#"{ "radio_sound": false }"#).unwrap();
-        assert_eq!(Settings::load(&dir), Ok(Settings { place: None, radio_sound: false }));
-        std::fs::write(dir.join(FILE), r#"{ "place": { "latitude": 95, "longitude": 0 } }"#)
-            .unwrap();
-        assert!(Settings::load(&dir).is_err());
-        std::fs::write(dir.join(FILE), r#"{ "plaec": {} }"#).unwrap();
-        assert!(Settings::load(&dir).is_err(), "a misspelt setting is an error");
-        std::fs::remove_dir_all(dir).unwrap();
+        let loaded = Settings::load(&dir).unwrap();
+        let place = loaded.place.unwrap();
+        assert_eq!((place.latitude(), place.longitude(), place.altitude()), (53.55, 9.99, 0.0));
+        assert!(loaded.radio_sound);
+        assert_eq!(loaded.watchdog, Watchdog::Reset);
+
+        fs::write(dir.join(FILE), r#"{ "radio_sound": false, "watchdog": "log" }"#).unwrap();
+        assert_eq!(
+            Settings::load(&dir).unwrap(),
+            Settings { place: None, radio_sound: false, watchdog: Watchdog::Log }
+        );
+        fs::remove_dir_all(dir).unwrap();
         assert!(Place::DEFAULT.parked().is_valid());
+    }
+
+    #[test]
+    fn malformed_invalid_and_unknown_keys_are_rejected() {
+        let dir = temp_dir("invalid");
+        for bad in [
+            r#"{ "place": { "latitude": 95, "longitude": 0 } }"#,
+            r#"{ "place": { "latitude": 50, "longitude": 8, "altitude": 50000 } }"#,
+            r#"{ "plaec": {} }"#,
+            r#"{ "place": { "latitude": 50, "longitude": 8, "extra": 1 } }"#,
+            r#"{ "watchdog": "maybe" }"#,
+            r#"{ not valid json"#,
+        ] {
+            fs::write(dir.join(FILE), bad).unwrap();
+            assert!(Settings::load(&dir).is_err(), "expected error for {bad}");
+        }
+        assert!(Place::new(f64::NAN, 0.0, 0.0).is_err());
+        assert!(Place::new(91.0, 0.0, 0.0).is_err());
+        assert!(Place::new(50.0, 8.0, 50_000.0).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn saving_writes_pretty_json_atomically_and_replaces_existing_file() {
+        let dir = temp_dir("save");
+        let first = Settings {
+            place: Some(Place::new(53.5511, 9.9937, 12.0).unwrap()),
+            radio_sound: false,
+            watchdog: Watchdog::Log,
+        };
+        first.save(&dir).unwrap();
+        assert_eq!(Settings::load(&dir).unwrap(), first);
+        let text = fs::read_to_string(dir.join(FILE)).unwrap();
+        assert!(text.contains('\n') && text.ends_with('\n'), "hand-editable pretty JSON");
+        assert!(text.contains("\"watchdog\": \"log\""));
+
+        // Overwriting an existing settings.json must succeed cleanly (including on Windows)
+        // and leave no temporary files behind.
+        let second = Settings { place: None, radio_sound: true, watchdog: Watchdog::Reset };
+        second.save(&dir).unwrap();
+        assert_eq!(Settings::load(&dir).unwrap(), second);
+        let text = fs::read_to_string(dir.join(FILE)).unwrap();
+        assert!(!text.contains("\"place\""), "default place is omitted when unset");
+
+        let entries: Vec<_> = fs::read_dir(&dir).unwrap().flatten().collect();
+        assert_eq!(entries.len(), 1, "only settings.json remains, no .tmp leftovers");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cli_overrides_apply_for_one_run_without_persisting_to_settings_json() {
+        let dir = temp_dir("overrides");
+        let saved = Settings {
+            place: Some(Place::new(48.137, 11.576, 519.0).unwrap()),
+            radio_sound: true,
+            watchdog: Watchdog::Reset,
+        };
+        saved.save(&dir).unwrap();
+
+        let hamburg = Place::at(Position::new(53.55, 9.99)).unwrap();
+        let overrides = Overrides {
+            place: Some(hamburg),
+            radio_sound: Some(RadioSound::Record("out.wav".into())),
+            watchdog: None,
+        };
+        let mut user = UserSettings::load(&dir, overrides);
+        assert!(user.read_error().is_none());
+        assert_eq!(user.effective().place, hamburg);
+        assert_eq!(user.effective().radio_sound, RadioSound::Record("out.wav".into()));
+        assert_eq!(user.effective().watchdog, Watchdog::Reset);
+
+        // Editing an overridden setting is ignored; editing a non-overridden setting saves ONLY
+        // the persisted settings without leaking CLI overrides to disk.
+        assert!(!user.set_radio_sound(false));
+        assert!(!user.set_place(None));
+        assert!(user.set_watchdog(Watchdog::Log));
+        user.save(&dir).unwrap();
+
+        let reloaded = Settings::load(&dir).unwrap();
+        assert_eq!(reloaded.watchdog, Watchdog::Log);
+        assert_eq!(reloaded.place, saved.place, "CLI --place was not saved");
+        assert!(reloaded.radio_sound, "CLI --radio-sound was not saved");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn user_settings_refuses_to_save_over_unreadable_file_until_overwrite() {
+        let dir = temp_dir("read-error");
+        let broken = r#"{ "watcdhog": "log" }"#;
+        fs::write(dir.join(FILE), broken).unwrap();
+
+        let mut user = UserSettings::load(&dir, Overrides::default());
+        assert!(user.read_error().is_some());
+        assert!(user.set_watchdog(Watchdog::Log));
+        user.save(&dir).unwrap();
+        assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), broken);
+
+        user.overwrite(&dir).unwrap();
+        assert!(user.read_error().is_none());
+        assert_eq!(Settings::load(&dir).unwrap().watchdog, Watchdog::Log);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn place_input_parses_and_formats_coordinates_with_optional_altitude() {
+        let sea_level = Place::parse_input("53.5511, 9.9937").unwrap();
+        assert_eq!(sea_level, Place::new(53.5511, 9.9937, 0.0).unwrap());
+        assert_eq!(sea_level.format_input(), "53.5511, 9.9937");
+
+        let with_alt = Place::parse_input("50.1109, 8.6821, 112").unwrap();
+        assert_eq!(with_alt, Place::DEFAULT);
+        assert_eq!(with_alt.format_input(), "50.1109, 8.6821, 112");
+
+        for bad in
+            ["", "50.11", "95, 8", "50, 200", "50, 8, 99999", "NaN, 8", "50, 8, inf", "1,2,3,4"]
+        {
+            assert!(Place::parse_input(bad).is_err(), "expected error for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn setting_the_default_place_canonicalizes_to_none() {
+        let mut user = UserSettings::default();
+        assert!(!user.set_place(Some(Place::DEFAULT)), "already default");
+        assert_eq!(user.saved().place, None);
+
+        let hamburg = Place::at(Position::new(53.5511, 9.9937)).unwrap();
+        assert!(user.set_place(Some(hamburg)));
+        assert_eq!(user.saved().place, Some(hamburg));
+
+        assert!(user.set_place(Some(Place::DEFAULT)));
+        assert_eq!(user.saved().place, None, "default place stays omitted when saved");
     }
 }

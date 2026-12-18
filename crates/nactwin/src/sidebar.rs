@@ -1,0 +1,585 @@
+//! The sidebar: head-unit status, persistent user settings, log folder links, cockpit input log,
+//! and dropped-file notices / running machine endpoints.
+
+use std::io;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use eframe::egui::{self, Color32, RichText, Shape, Stroke, Ui, vec2};
+use nac_vuc::config::Watchdog;
+
+use crate::error_chain;
+use crate::events::{EventLog, Unit};
+use crate::firmware::FileKind;
+use crate::installed::Plan;
+use crate::logging;
+use crate::machine;
+use crate::net::Status;
+use crate::session::{Phase, Session};
+use crate::settings::{Place, RadioSound, SettingsError, UserSettings};
+use crate::ui::{ChipState, ERROR_TEXT, GOOD, MUTED, chip_state, console_toggle};
+
+/// Callback that opens a folder in the platform's file manager.
+pub type FolderOpener = Arc<dyn Fn(&Path) -> io::Result<()> + Send + Sync>;
+
+/// Snapshot of the VNC display connection, for describing a running head unit in the sidebar.
+pub(crate) struct DisplayInfo {
+    pub addr: SocketAddr,
+    pub status: Status,
+    pub has_picture: bool,
+}
+
+/// Borrowed state the sidebar renders and updates during one frame.
+pub(crate) struct SidebarView<'a> {
+    pub session: &'a mut Session,
+    pub attached: bool,
+    pub display: Option<DisplayInfo>,
+    pub console_enlarged: &'a mut bool,
+    pub console_available: bool,
+    pub input_log: &'a EventLog,
+}
+
+/// Sidebar state: user settings editor, place input buffer, and log folder opener.
+pub(crate) struct Sidebar {
+    data_dir: PathBuf,
+    machine_logs_dir: PathBuf,
+    settings: UserSettings,
+    default_place_input: String,
+    place_input: String,
+    place_error: Option<String>,
+    open_folder: FolderOpener,
+}
+
+impl Sidebar {
+    pub(crate) fn new(data_dir: PathBuf, machine_dir: PathBuf, settings: UserSettings) -> Self {
+        let default_place_input = Place::DEFAULT.format_input();
+        let place_input = settings.effective().place.format_input();
+        Sidebar {
+            data_dir,
+            machine_logs_dir: machine_dir.join(machine::RUN_DIR),
+            settings,
+            default_place_input,
+            place_input,
+            place_error: None,
+            open_folder: Arc::new(open_folder),
+        }
+    }
+
+    pub(crate) fn set_folder_opener(&mut self, opener: FolderOpener) {
+        self.open_folder = opener;
+    }
+
+    pub(crate) fn settings(&self) -> &UserSettings {
+        &self.settings
+    }
+
+    pub(crate) fn show(&mut self, ui: &mut Ui, view: SidebarView<'_>) {
+        let SidebarView {
+            session,
+            attached,
+            display,
+            console_enlarged,
+            console_available,
+            input_log,
+        } = view;
+        ui.add_space(6.0);
+        ui.heading("Head unit");
+        unit_status(session, attached, display).show(ui);
+
+        ui.separator();
+        ui.heading("Settings");
+        self.settings_section(ui, session);
+
+        ui.separator();
+        ui.heading("Logs");
+        self.logs_section(ui, session);
+
+        ui.separator();
+        ui.heading("Input");
+        ui.label(RichText::new("Every control of the cockpit, with the unit that owns it.").weak());
+        ui.add_space(4.0);
+        egui::ScrollArea::vertical()
+            .id_salt("input")
+            .max_height((ui.available_height() * 0.45).max(80.0))
+            .show(ui, |ui| {
+                if input_log.is_empty() {
+                    ui.label(RichText::new("Press a key, turn a wheel, touch the screen.").weak());
+                }
+                for (time, event) in input_log.recent() {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("{:7.2}", time.as_secs_f32())).monospace().weak(),
+                        );
+                        let owner = event.owner();
+                        ui.label(RichText::new(owner.label()).small().color(unit_color(owner)));
+                        ui.label(event.to_string());
+                    });
+                }
+            });
+
+        ui.separator();
+        ui.heading("Files");
+        egui::ScrollArea::vertical().id_salt("files").show(ui, |ui| {
+            if session.notices().is_empty() {
+                ui.label(RichText::new("Drop firmware, maps or a key onto the window.").weak());
+            }
+            for notice in session.notices().iter().rev() {
+                let text = RichText::new(&notice.text);
+                ui.label(if notice.is_error { text.color(ERROR_TEXT) } else { text });
+            }
+            if let Phase::Running { endpoints, version }
+            | Phase::SwitchingOff { endpoints, version } = session.phase()
+            {
+                ui.separator();
+                ui.heading("Machine");
+                if let Some(version) = version {
+                    ui.label(format!("firmware {version}"));
+                }
+                ui.label(format!("display {}", endpoints.vnc));
+                if let Some(qmp) = endpoints.qmp {
+                    ui.label(format!("QMP {qmp}"));
+                }
+                if let Some(shell) = endpoints.shell {
+                    ui.label(format!("shell {shell}"));
+                }
+                if let Some(serial) = endpoints.serial {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("serial console {serial}"));
+                        console_toggle(ui, console_enlarged, console_available);
+                    });
+                }
+                if let Some(log) = &endpoints.serial_log {
+                    ui.label(format!("console log {}", log.display()));
+                }
+                if let Some(vuc) = endpoints.vuc {
+                    ui.label(format!("VUC link {vuc}"));
+                }
+                if let Some(touch) = endpoints.touch {
+                    ui.label(format!("touch link {touch}"));
+                }
+            }
+        });
+    }
+
+    fn settings_section(&mut self, ui: &mut Ui, session: &mut Session) {
+        if let Some(error) = self.settings.read_error() {
+            ui.label(
+                RichText::new(format!(
+                    "Could not read settings.json ({error}). Changes below apply to this run \
+                     only until fixed or overwritten."
+                ))
+                .small()
+                .color(ERROR_TEXT),
+            );
+            if ui
+                .button("Overwrite settings.json")
+                .on_hover_text("Replace the unreadable settings.json with the current settings")
+                .clicked()
+            {
+                self.overwrite_settings(session);
+            }
+        }
+
+        let effective = self.settings.effective();
+        if let Some(resets) = setting_checkbox(
+            ui,
+            "Watchdog resets the unit",
+            effective.watchdog == Watchdog::Reset,
+            self.settings.overrides().watchdog.map(|_| "--watchdog"),
+            "On, as in the car: when the unit's lifesign stops, its vehicle controller resets it. \
+             Off, it only reports it. Applies from the next start.",
+        ) {
+            let watchdog = if resets { Watchdog::Reset } else { Watchdog::Log };
+            if self.settings.set_watchdog(watchdog) {
+                self.apply_and_save_settings(session);
+            }
+        }
+
+        let radio_label = match &effective.radio_sound {
+            RadioSound::Record(path) => format!("Radio sound (recording {})", path.display()),
+            RadioSound::Speakers | RadioSound::Off => "Radio sound".into(),
+        };
+        if let Some(radio_on) = setting_checkbox(
+            ui,
+            &radio_label,
+            !matches!(effective.radio_sound, RadioSound::Off),
+            self.settings.overrides().radio_sound.as_ref().map(|_| "--radio-sound"),
+            "On, as in the car: the station the radio is tuned to plays on the PC's default \
+             output device (needs the transmitter catalogue). Applies from the next start.",
+        ) && self.settings.set_radio_sound(radio_on)
+        {
+            self.apply_and_save_settings(session);
+        }
+
+        let place_overridden = self.settings.overrides().place.is_some();
+        let place_hover = if place_overridden {
+            "Overridden by --place for this run."
+        } else {
+            "Where the car is parked: latitude, longitude[, altitude in m]. Applies from the \
+             next start."
+        };
+        ui.horizontal(|ui| {
+            ui.label("Place").on_hover_text(place_hover);
+            let edit = ui
+                .add_enabled(
+                    !place_overridden,
+                    egui::TextEdit::singleline(&mut self.place_input)
+                        .desired_width(135.0)
+                        .hint_text("lat, lon[, alt]"),
+                )
+                .on_hover_text(place_hover)
+                .on_disabled_hover_text(place_hover);
+            if edit.changed() {
+                self.place_error = None;
+            }
+            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let set_clicked = ui
+                .add_enabled(!place_overridden, egui::Button::new("Set"))
+                .on_hover_text("Save this place to settings.json")
+                .on_disabled_hover_text(place_hover)
+                .clicked();
+            if enter || set_clicked {
+                self.apply_place_input(session);
+            }
+            let is_custom = self.settings.saved().place.is_some_and(|p| p != Place::DEFAULT);
+            let can_reset = !place_overridden
+                && (is_custom
+                    || self.place_error.is_some()
+                    || self.place_input != self.default_place_input);
+            let reset_disabled_hover = if place_overridden {
+                place_hover
+            } else {
+                "Already using the default place (Frankfurt am Main)"
+            };
+            if ui
+                .add_enabled(can_reset, egui::Button::new("Default"))
+                .on_hover_text("Reset to the default place (Frankfurt am Main)")
+                .on_disabled_hover_text(reset_disabled_hover)
+                .clicked()
+            {
+                self.set_place(None, session);
+            }
+        });
+        if let Some(error) = &self.place_error {
+            ui.label(RichText::new(error).small().color(ERROR_TEXT));
+        }
+    }
+
+    fn logs_section(&self, ui: &mut Ui, session: &mut Session) {
+        let logs_dir = self.data_dir.join(logging::DIR);
+        ui.horizontal(|ui| {
+            if ui.button("App logs").on_hover_text(format!("Open {}", logs_dir.display())).clicked()
+            {
+                self.open_app_logs(session);
+            }
+            if ui
+                .button("Machine logs")
+                .on_hover_text(format!("Open {}", self.machine_logs_dir.display()))
+                .clicked()
+            {
+                self.open_machine_logs(session);
+            }
+        });
+    }
+
+    fn apply_and_save_settings(&self, session: &mut Session) {
+        session.set_settings(self.settings.effective());
+        report_save_result(self.settings.save(&self.data_dir), session);
+    }
+
+    fn overwrite_settings(&mut self, session: &mut Session) {
+        session.set_settings(self.settings.effective());
+        report_save_result(self.settings.overwrite(&self.data_dir), session);
+    }
+
+    fn apply_place_input(&mut self, session: &mut Session) {
+        let trimmed = self.place_input.trim();
+        let parsed =
+            if trimmed.is_empty() { Ok(None) } else { Place::parse_input(trimmed).map(Some) };
+        match parsed {
+            Ok(place) => self.set_place(place, session),
+            Err(err) => self.place_error = Some(err),
+        }
+    }
+
+    fn set_place(&mut self, place: Option<Place>, session: &mut Session) {
+        self.place_error = None;
+        let changed = self.settings.set_place(place);
+        self.place_input = self.settings.effective().place.format_input();
+        if changed {
+            self.apply_and_save_settings(session);
+        }
+    }
+
+    fn open_app_logs(&self, session: &mut Session) {
+        let dir = self.data_dir.join(logging::DIR);
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            let message = format!("could not create {}: {err}", dir.display());
+            log::warn!("{message}");
+            session.report_error(message);
+            return;
+        }
+        self.open_dir(&dir, session);
+    }
+
+    fn open_machine_logs(&self, session: &mut Session) {
+        if !self.machine_logs_dir.is_dir() {
+            session.report_info("No machine has started yet.");
+            return;
+        }
+        self.open_dir(&self.machine_logs_dir, session);
+    }
+
+    fn open_dir(&self, dir: &Path, session: &mut Session) {
+        if let Err(err) = (self.open_folder)(dir) {
+            let message = format!("could not open {}: {err}", dir.display());
+            log::warn!("{message}");
+            session.report_error(message);
+        }
+    }
+}
+
+fn report_save_result(result: Result<(), SettingsError>, session: &mut Session) {
+    if let Err(err) = result {
+        let message = format!("saving settings: {}", error_chain(&err));
+        log::error!("{message}");
+        session.report_error(message);
+    }
+}
+
+/// Draws a settings checkbox, disabled with an override tooltip when a CLI flag pins it for
+/// this run; returns `Some(new_value)` when toggled by the user.
+fn setting_checkbox(
+    ui: &mut Ui,
+    label: &str,
+    mut value: bool,
+    overridden_by: Option<&str>,
+    hover: &str,
+) -> Option<bool> {
+    let tooltip = match overridden_by {
+        Some(flag) => format!("Overridden by {flag} for this run."),
+        None => hover.to_owned(),
+    };
+    let response = ui
+        .add_enabled(overridden_by.is_none(), egui::Checkbox::new(&mut value, label))
+        .on_hover_text(&tooltip)
+        .on_disabled_hover_text(&tooltip);
+    response.changed().then_some(value)
+}
+
+/// The head unit's state in words, for the sidebar.
+fn unit_status(session: &Session, attached: bool, display: Option<DisplayInfo>) -> UnitStatus {
+    let powered = session.is_powered();
+    let restart = || line("Press START/STOP twice to start it again".into(), Mark::Info);
+    let mut status = UnitStatus::default();
+    match session.phase() {
+        _ if session.is_inspecting() => {
+            status.title = "Reading files…".into();
+            status.busy = true;
+        }
+        Phase::Collecting if attached => display_status(display, &mut status),
+        Phase::Collecting => {
+            status.title = match (session.plan(), powered) {
+                (Plan::NoFirmware, true) => {
+                    "On, waiting for a firmware update: drop it onto the window"
+                }
+                (Plan::NoFirmware, false) => "Off: drop a firmware update onto the window",
+                (Plan::PackagesNeeded(_), _) => {
+                    "The prepared firmware is gone: drop its update package again"
+                }
+                (Plan::Boot { .. }, true) => "On",
+                (Plan::Boot { .. }, false) => "Off: press START to power it on",
+            }
+            .into();
+            status.lines = media_lines(session);
+        }
+        Phase::Preparing(progress) => {
+            status.title = progress.stage.clone();
+            status.progress = Some(progress.fraction);
+            status.lines = media_lines(session);
+        }
+        Phase::Launching => {
+            status.title = "Starting the head unit".into();
+            status.busy = true;
+        }
+        Phase::Running { .. } => display_status(display, &mut status),
+        Phase::SwitchingOff { .. } => {
+            status.title = "Switching off: the head unit shuts down".into();
+            status.busy = true;
+        }
+        Phase::Stopped { reason } => {
+            status.title = if powered { "Shut down" } else { "Off" }.into();
+            status.lines = vec![line(format!("Last run: {reason}"), Mark::Info)];
+            status.lines.extend(powered.then(restart));
+            status.lines.extend(media_lines(session));
+        }
+        Phase::Failed { error } => {
+            status.title = "Could not start the head unit".into();
+            status.lines = vec![line(error.clone(), Mark::Error)];
+            status.lines.extend(powered.then(restart));
+            status.lines.extend(media_lines(session));
+        }
+    }
+    if let Some(notice) = session.notices().last().filter(|n| n.is_error) {
+        status.lines.push(line(notice.text.clone(), Mark::Error));
+    }
+    status
+}
+
+/// What is installed on the head unit and what was dropped onto it, and the packages the
+/// next boot needs again.
+fn media_lines(session: &Session) -> Vec<StatusLine> {
+    let (installed, dropped) = (session.installed(), session.media());
+    let mut lines = Vec::new();
+    if let Plan::PackagesNeeded(needed) = session.plan() {
+        lines.extend(needed.iter().map(|file| {
+            let text = format!("{file}: drop it again (it was {})", file.path.display());
+            line(text, Mark::Missing)
+        }));
+    }
+    for (kind, absent) in
+        [(FileKind::Firmware, "needed"), (FileKind::Maps, "optional, for navigation")]
+    {
+        if let Some(current) = installed.get(kind) {
+            lines.push(line(format!("Installed: {current}"), Mark::Done));
+        }
+        match chip_state(installed, dropped, kind) {
+            ChipState::Pending(file) => {
+                lines.push(line(format!("{file}: installed at the next start"), Mark::Info));
+            }
+            ChipState::Absent => lines.push(line(format!("{kind}: {absent}"), Mark::Missing)),
+            ChipState::Installed(_) | ChipState::Given(_) => {}
+        }
+    }
+    if installed.firmware.is_none() || dropped.key.is_some() {
+        lines.push(match &dropped.key {
+            Some(_) => line(FileKind::Key.to_string(), Mark::Done),
+            None => line("key: fetched for the firmware's version".into(), Mark::Info),
+        });
+    }
+    let license = "encrypted for the real head unit, not needed here";
+    match chip_state(installed, dropped, FileKind::License) {
+        ChipState::Installed(_) => {
+            lines.push(line(format!("Unit license kept: {license}"), Mark::Done));
+        }
+        ChipState::Pending(_) => lines
+            .push(line(format!("Unit license: kept at the next start ({license})"), Mark::Info)),
+        ChipState::Absent | ChipState::Given(_) => {}
+    }
+    lines
+}
+
+/// A running head unit, as its display connection shows it.
+fn display_status(display: Option<DisplayInfo>, status: &mut UnitStatus) {
+    let Some(display) = display else {
+        status.title = "Waiting for the head unit's display".into();
+        status.busy = true;
+        return;
+    };
+    match display.status {
+        Status::Connected if display.has_picture => status.title = "On".into(),
+        Status::Connected => {
+            status.title = "On; its screens stay dark until the firmware draws".into();
+        }
+        Status::Connecting { attempt, last_error } => {
+            status.title = "Waiting for the head unit's display".into();
+            status.busy = true;
+            status.lines.push(line(format!("Display at {}", display.addr), Mark::Info));
+            if let Some(error) = last_error {
+                status.lines.push(line(format!("Attempt {attempt}: {error}"), Mark::Missing));
+            }
+        }
+        Status::Closed => status.title = "The display connection closed".into(),
+    }
+}
+
+/// The head unit's state in words: a title, details, and progress.
+#[derive(Default)]
+struct UnitStatus {
+    title: String,
+    lines: Vec<StatusLine>,
+    progress: Option<f32>,
+    /// Work of unknown length is going on.
+    busy: bool,
+}
+
+struct StatusLine {
+    text: String,
+    mark: Mark,
+}
+
+#[derive(Clone, Copy)]
+enum Mark {
+    Done,
+    Missing,
+    Info,
+    Error,
+}
+
+impl UnitStatus {
+    fn show(&self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            if self.busy {
+                ui.spinner();
+            }
+            ui.label(RichText::new(&self.title).strong());
+        });
+        if let Some(fraction) = self.progress {
+            ui.add(egui::ProgressBar::new(fraction).show_percentage());
+        }
+        for StatusLine { text, mark } in &self.lines {
+            ui.horizontal_wrapped(|ui| {
+                mark.show(ui);
+                ui.label(text);
+            });
+        }
+    }
+}
+
+impl Mark {
+    /// A small disc: filled for done and errors, a ring for what is missing, a dot for notes.
+    fn show(self, ui: &mut Ui) {
+        let size = ui.text_style_height(&egui::TextStyle::Body);
+        let (rect, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
+        let (center, radius) = (rect.center(), size * 0.3);
+        let shape = match self {
+            Mark::Done => Shape::circle_filled(center, radius, GOOD),
+            Mark::Error => Shape::circle_filled(center, radius, ERROR_TEXT),
+            Mark::Missing => Shape::circle_stroke(center, radius, Stroke::new(1.5, MUTED)),
+            Mark::Info => Shape::circle_filled(center, radius * 0.45, Color32::from_gray(170)),
+        };
+        ui.painter().add(shape);
+    }
+}
+
+fn line(text: String, mark: Mark) -> StatusLine {
+    StatusLine { text, mark }
+}
+
+fn unit_color(unit: Unit) -> Color32 {
+    match unit {
+        Unit::HeadUnit => Color32::from_rgb(64, 190, 210),
+        Unit::Cluster => Color32::from_rgb(160, 140, 230),
+        Unit::Engine => Color32::from_rgb(244, 160, 40),
+        Unit::Vehicle => Color32::from_rgb(150, 200, 110),
+        Unit::TelematicsBox => Color32::from_rgb(230, 90, 80),
+    }
+}
+
+/// Opens `path` in the platform's file manager.
+pub fn open_folder(path: &Path) -> io::Result<()> {
+    let target = std::path::absolute(path)?;
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer.exe").arg(&target).spawn().map(drop)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(&target).spawn().map(drop)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open").arg(&target).spawn().map(drop)
+    }
+}

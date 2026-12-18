@@ -12,7 +12,9 @@
 //! - [`dashboard`]: the cockpit, drawn from its artwork: cluster, console with touchscreen,
 //!   steering wheel, and a laptop on the serial console.
 //! - [`events`]: typed input from every control.
-//! - [`settings`]: the user's settings file (where the car is).
+//! - [`logging`]: persistent per-run app logs in the data folder, teed with stderr.
+//! - [`settings`]: the user's settings file (`settings.json`), edited by the sidebar and saved
+//!   atomically.
 //! - [`activity`]: the emulated devices' activity, as lights in the status bar.
 //! - [`app`]: the window that ties them together.
 
@@ -24,12 +26,16 @@ pub mod console;
 pub mod dashboard;
 pub mod events;
 pub mod firmware;
+pub(crate) mod fsutil;
 pub mod installed;
+pub mod logging;
 pub mod machine;
 pub mod net;
 pub mod screenshot;
 pub mod session;
 pub mod settings;
+pub(crate) mod sidebar;
+pub(crate) mod ui;
 pub mod vnc;
 pub mod vuc;
 

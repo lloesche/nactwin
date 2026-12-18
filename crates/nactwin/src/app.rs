@@ -1,8 +1,8 @@
 //! The window: the cockpit in the middle, a status bar below, a sidebar with everything the app
-//! has to say (the head unit's state, files, input). The cockpit shows only what the car would,
-//! plus a laptop on the head unit's serial console; START/STOP powers the head unit. Ties the
-//! session (files → boot image → machine), the display and console connections and the
-//! dashboard together.
+//! has to say (the head unit's state, settings, logs, input, files). The cockpit shows only what
+//! the car would, plus a laptop on the head unit's serial console; START/STOP powers the head
+//! unit. Ties the session (files → boot image → machine), the display and console connections
+//! and the dashboard together.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -11,11 +11,10 @@ use std::time::Instant;
 
 use nac_lvds::host::TouchLink;
 use nac_lvds::panel::Finger;
-use nac_vuc::config::Watchdog;
 
 use eframe::egui::{
-    self, Align, Color32, ColorImage, Context, CornerRadius, Layout, Panel, RichText, Shape,
-    Stroke, TextureHandle, TextureOptions, Ui, vec2,
+    self, Align, Color32, ColorImage, Context, CornerRadius, Layout, Panel, RichText, Stroke,
+    TextureHandle, TextureOptions, Ui, vec2,
 };
 
 use crate::activity::{self, Board, Monitor, Sources};
@@ -24,14 +23,18 @@ use crate::dashboard::{Dashboard, Displays, Video};
 use crate::events::{
     self, EventLog, InputEvent, InputReceiver, InputSender, Key, KeyAction, Touch, TouchPhase, Unit,
 };
-use crate::firmware::{FileKind, MediaFile, MediaSet};
-use crate::installed::{self, Plan};
+use crate::firmware::FileKind;
 use crate::net::Status;
 use crate::screenshot::Screenshot;
 use crate::session::{Phase, Session};
+use crate::settings::UserSettings;
+use crate::sidebar::{DisplayInfo, Sidebar, SidebarView};
+use crate::ui::{ChipState, GOOD, MUTED, chip_state, console_toggle};
 use crate::vnc::{self, Area, OutputAreas, VncClient};
 use crate::vuc::VucSession;
 use nac_image::update::System;
+
+pub use crate::sidebar::FolderOpener;
 
 /// How the app was started.
 pub struct Config {
@@ -55,10 +58,17 @@ pub struct Config {
     /// Press START at the start: the head unit boots once its firmware is read.
     pub start: bool,
     pub screenshot: Option<crate::cli::Screenshot>,
+    /// Data folder holding `settings.json` and `logs/`.
+    pub data_dir: PathBuf,
+    /// Machine folder holding the emulator's own logs and images (`machines/<name>/`).
+    pub machine_dir: PathBuf,
+    /// Persisted user settings and any one-run CLI overrides.
+    pub settings: UserSettings,
 }
 
 pub struct NactwinApp {
     session: Session,
+    sidebar: Sidebar,
     attach: Option<SocketAddr>,
     attach_console: Option<SocketAddr>,
     attach_touch: Option<SocketAddr>,
@@ -94,7 +104,9 @@ struct Display {
 impl NactwinApp {
     pub fn new(ctx: &Context, mut session: Session, config: Config) -> Self {
         style(ctx);
+        session.set_settings(config.settings.effective());
         session.add_files(config.files);
+        let sidebar = Sidebar::new(config.data_dir, config.machine_dir, config.settings);
         let mut dashboard = Dashboard::new(ctx, config.telematics_box);
         dashboard.cluster_guidance = config.cluster_guidance;
         // A unit attached to is running, so the car is on; the ignition powers only a unit
@@ -107,6 +119,7 @@ impl NactwinApp {
         let (input, input_rx) = events::channel();
         NactwinApp {
             session,
+            sidebar,
             attach: config.attach,
             attach_console: config.attach_console,
             attach_touch: config.attach_touch,
@@ -127,6 +140,17 @@ impl NactwinApp {
             show_sidebar: true,
             screenshot: config.screenshot.map(|s| Screenshot::new(s.path, s.after_secs)),
         }
+    }
+
+    /// Replaces the default file-manager opener (for headless tests).
+    pub fn with_folder_opener(mut self, opener: FolderOpener) -> Self {
+        self.sidebar.set_folder_opener(opener);
+        self
+    }
+
+    /// The current user settings model (persisted settings and one-run CLI overrides).
+    pub fn settings(&self) -> &UserSettings {
+        self.sidebar.settings()
     }
 
     /// The display to show: the running machine's, or the one given to attach to.
@@ -345,133 +369,12 @@ impl NactwinApp {
         }
     }
 
-    /// The head unit's state in words, for the sidebar.
-    fn unit_status(&self) -> UnitStatus {
-        let powered = self.session.is_powered();
-        let restart = || line("Press START/STOP twice to start it again".into(), Mark::Info);
-        let mut status = UnitStatus::default();
-        match self.session.phase() {
-            _ if self.session.is_inspecting() => {
-                status.title = "Reading files…".into();
-                status.busy = true;
-            }
-            Phase::Collecting if self.attach.is_some() => self.display_status(&mut status),
-            Phase::Collecting => {
-                status.title = match (self.session.plan(), powered) {
-                    (Plan::NoFirmware, true) => {
-                        "On, waiting for a firmware update: drop it onto the window"
-                    }
-                    (Plan::NoFirmware, false) => "Off: drop a firmware update onto the window",
-                    (Plan::PackagesNeeded(_), _) => {
-                        "The prepared firmware is gone: drop its update package again"
-                    }
-                    (Plan::Boot { .. }, true) => "On",
-                    (Plan::Boot { .. }, false) => "Off: press START to power it on",
-                }
-                .into();
-                status.lines = self.media_lines();
-            }
-            Phase::Preparing(progress) => {
-                status.title = progress.stage.clone();
-                status.progress = Some(progress.fraction);
-                status.lines = self.media_lines();
-            }
-            Phase::Launching => {
-                status.title = "Starting the head unit".into();
-                status.busy = true;
-            }
-            Phase::Running { .. } => self.display_status(&mut status),
-            Phase::SwitchingOff { .. } => {
-                status.title = "Switching off: the head unit shuts down".into();
-                status.busy = true;
-            }
-            Phase::Stopped { reason } => {
-                status.title = if powered { "Shut down" } else { "Off" }.into();
-                status.lines = vec![line(format!("Last run: {reason}"), Mark::Info)];
-                status.lines.extend(powered.then(restart));
-                status.lines.extend(self.media_lines());
-            }
-            Phase::Failed { error } => {
-                status.title = "Could not start the head unit".into();
-                status.lines = vec![line(error.clone(), Mark::Error)];
-                status.lines.extend(powered.then(restart));
-                status.lines.extend(self.media_lines());
-            }
-        }
-        if let Some(notice) = self.session.notices().last().filter(|n| n.is_error) {
-            status.lines.push(line(notice.text.clone(), Mark::Error));
-        }
-        status
-    }
-
-    /// What is installed on the head unit and what was dropped onto it, and the packages the
-    /// next boot needs again.
-    fn media_lines(&self) -> Vec<StatusLine> {
-        let (installed, dropped) = (self.session.installed(), self.session.media());
-        let mut lines = Vec::new();
-        if let Plan::PackagesNeeded(needed) = self.session.plan() {
-            lines.extend(needed.iter().map(|file| {
-                let text = format!("{file}: drop it again (it was {})", file.path.display());
-                line(text, Mark::Missing)
-            }));
-        }
-        for (kind, absent) in
-            [(FileKind::Firmware, "needed"), (FileKind::Maps, "optional, for navigation")]
-        {
-            if let Some(current) = installed.get(kind) {
-                lines.push(line(format!("Installed: {current}"), Mark::Done));
-            }
-            match chip_state(installed, dropped, kind) {
-                ChipState::Pending(file) => {
-                    lines.push(line(format!("{file}: installed at the next start"), Mark::Info));
-                }
-                ChipState::Absent => lines.push(line(format!("{kind}: {absent}"), Mark::Missing)),
-                ChipState::Installed(_) | ChipState::Given(_) => {}
-            }
-        }
-        if installed.firmware.is_none() || dropped.key.is_some() {
-            lines.push(match &dropped.key {
-                Some(_) => line(FileKind::Key.to_string(), Mark::Done),
-                None => line("key: fetched for the firmware's version".into(), Mark::Info),
-            });
-        }
-        let license = "encrypted for the real head unit, not needed here";
-        match chip_state(installed, dropped, FileKind::License) {
-            ChipState::Installed(_) => {
-                lines.push(line(format!("Unit license kept: {license}"), Mark::Done));
-            }
-            ChipState::Pending(_) => lines.push(line(
-                format!("Unit license: kept at the next start ({license})"),
-                Mark::Info,
-            )),
-            ChipState::Absent | ChipState::Given(_) => {}
-        }
-        lines
-    }
-
-    /// A running head unit, as its display connection shows it.
-    fn display_status(&self, status: &mut UnitStatus) {
-        let Some(display) = &self.display else {
-            status.title = "Waiting for the head unit's display".into();
-            status.busy = true;
-            return;
-        };
-        match display.client.status() {
-            Status::Connected if display.touchscreen.is_some() => status.title = "On".into(),
-            Status::Connected => {
-                status.title = "On; its screens stay dark until the firmware draws".into();
-            }
-            Status::Connecting { attempt, last_error } => {
-                status.title = "Waiting for the head unit's display".into();
-                status.busy = true;
-                let addr = display.client.addr();
-                status.lines.push(line(format!("Display at {addr}"), Mark::Info));
-                if let Some(error) = last_error {
-                    status.lines.push(line(format!("Attempt {attempt}: {error}"), Mark::Missing));
-                }
-            }
-            Status::Closed => status.title = "The display connection closed".into(),
-        }
+    fn display_info(&self) -> Option<DisplayInfo> {
+        self.display.as_ref().map(|d| DisplayInfo {
+            addr: d.client.addr(),
+            status: d.client.status(),
+            has_picture: d.touchscreen.is_some(),
+        })
     }
 
     fn status_bar(&mut self, ui: &mut Ui) {
@@ -509,93 +412,8 @@ impl NactwinApp {
         });
     }
 
-    fn sidebar(&mut self, ui: &mut Ui) {
-        ui.add_space(6.0);
-        ui.heading("Head unit");
-        self.unit_status().show(ui);
-        let mut resets = self.session.watchdog() == Watchdog::Reset;
-        let toggle = ui.checkbox(&mut resets, "Watchdog resets the unit").on_hover_text(
-            "On, as in the car: when the unit's lifesign stops, its vehicle controller resets it. \
-             Off, it only reports it. Applies from the next start.",
-        );
-        if toggle.changed() {
-            self.session.set_watchdog(if resets { Watchdog::Reset } else { Watchdog::Log });
-        }
-
-        ui.separator();
-        ui.heading("Input");
-        ui.label(RichText::new("Every control of the cockpit, with the unit that owns it.").weak());
-        ui.add_space(4.0);
-        egui::ScrollArea::vertical().id_salt("input").max_height(ui.available_height() * 0.6).show(
-            ui,
-            |ui| {
-                if self.log.is_empty() {
-                    ui.label(RichText::new("Press a key, turn a wheel, touch the screen.").weak());
-                }
-                for (time, event) in self.log.recent() {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("{:7.2}", time.as_secs_f32())).monospace().weak(),
-                        );
-                        let owner = event.owner();
-                        ui.label(RichText::new(owner.label()).small().color(unit_color(owner)));
-                        ui.label(event.to_string());
-                    });
-                }
-            },
-        );
-
-        ui.separator();
-        ui.heading("Files");
-        egui::ScrollArea::vertical().id_salt("files").show(ui, |ui| {
-            if self.session.notices().is_empty() {
-                ui.label(RichText::new("Drop firmware, maps or a key onto the window.").weak());
-            }
-            for notice in self.session.notices().iter().rev() {
-                let text = RichText::new(&notice.text);
-                ui.label(if notice.is_error { text.color(ERROR_TEXT) } else { text });
-            }
-            if let Phase::Running { endpoints, version }
-            | Phase::SwitchingOff { endpoints, version } = self.session.phase()
-            {
-                ui.separator();
-                ui.heading("Machine");
-                if let Some(version) = version {
-                    ui.label(format!("firmware {version}"));
-                }
-                ui.label(format!("display {}", endpoints.vnc));
-                if let Some(qmp) = endpoints.qmp {
-                    ui.label(format!("QMP {qmp}"));
-                }
-                if let Some(shell) = endpoints.shell {
-                    ui.label(format!("shell {shell}"));
-                }
-                if let Some(serial) = endpoints.serial {
-                    ui.horizontal(|ui| {
-                        ui.label(format!("serial console {serial}"));
-                        console_toggle(
-                            ui,
-                            &mut self.dashboard.console_enlarged,
-                            self.console.is_some(),
-                        );
-                    });
-                }
-                if let Some(log) = &endpoints.serial_log {
-                    ui.label(format!("console log {}", log.display()));
-                }
-                if let Some(vuc) = endpoints.vuc {
-                    ui.label(format!("VUC link {vuc}"));
-                }
-                if let Some(touch) = endpoints.touch {
-                    ui.label(format!("touch link {touch}"));
-                }
-            }
-        });
-    }
-}
-
-impl eframe::App for NactwinApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    /// Runs one frame of the app UI (used by [`eframe::App::ui`] and headless UI tests).
+    pub fn show(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let dropped: Vec<PathBuf> =
             ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
@@ -617,11 +435,25 @@ impl eframe::App for NactwinApp {
         Panel::bottom("status").frame(bar).show(ui, |ui| self.status_bar(ui));
         if self.show_sidebar {
             let side = egui::Frame::new().fill(Color32::from_rgb(14, 15, 18)).inner_margin(10);
-            Panel::right("sidebar")
-                .frame(side)
-                .resizable(true)
-                .default_size(300.0)
-                .show(ui, |ui| self.sidebar(ui));
+            let display = self.display_info();
+            let attached = self.attach.is_some();
+            let console_available = self.console.is_some();
+            Panel::right("sidebar").frame(side).resizable(true).default_size(300.0).show(
+                ui,
+                |ui| {
+                    self.sidebar.show(
+                        ui,
+                        SidebarView {
+                            session: &mut self.session,
+                            attached,
+                            display,
+                            console_enlarged: &mut self.dashboard.console_enlarged,
+                            console_available,
+                            input_log: &self.log,
+                        },
+                    );
+                },
+            );
         }
         let displays = self.displays();
         let cluster = self.controls.as_ref().map(VucSession::cluster);
@@ -645,6 +477,12 @@ impl eframe::App for NactwinApp {
         }
         // Spinners, the clock and machine state need an occasional frame even when idle.
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
+    }
+}
+
+impl eframe::App for NactwinApp {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.show(ui);
     }
 }
 
@@ -684,94 +522,7 @@ fn upload(ctx: &Context, slot: &mut Option<TextureHandle>, name: &str, area: Are
     }
 }
 
-/// Colours of the app's own text (the cockpit's come from its artwork).
-pub(crate) const GOOD: Color32 = Color32::from_rgb(70, 200, 90);
-const ERROR_TEXT: Color32 = Color32::from_rgb(240, 120, 100);
-const MUTED: Color32 = Color32::from_gray(120);
-
-/// The head unit's state in words: a title, details, and progress.
-#[derive(Default)]
-struct UnitStatus {
-    title: String,
-    lines: Vec<StatusLine>,
-    progress: Option<f32>,
-    /// Work of unknown length is going on.
-    busy: bool,
-}
-
-struct StatusLine {
-    text: String,
-    mark: Mark,
-}
-
-#[derive(Clone, Copy)]
-enum Mark {
-    Done,
-    Missing,
-    Info,
-    Error,
-}
-
-impl UnitStatus {
-    fn show(&self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            if self.busy {
-                ui.spinner();
-            }
-            ui.label(RichText::new(&self.title).strong());
-        });
-        if let Some(fraction) = self.progress {
-            ui.add(egui::ProgressBar::new(fraction).show_percentage());
-        }
-        for StatusLine { text, mark } in &self.lines {
-            ui.horizontal_wrapped(|ui| {
-                mark.show(ui);
-                ui.label(text);
-            });
-        }
-    }
-}
-
-impl Mark {
-    /// A small disc: filled for done and errors, a ring for what is missing, a dot for notes.
-    fn show(self, ui: &mut Ui) {
-        let size = ui.text_style_height(&egui::TextStyle::Body);
-        let (rect, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
-        let (center, radius) = (rect.center(), size * 0.3);
-        let shape = match self {
-            Mark::Done => Shape::circle_filled(center, radius, GOOD),
-            Mark::Error => Shape::circle_filled(center, radius, ERROR_TEXT),
-            Mark::Missing => Shape::circle_stroke(center, radius, Stroke::new(1.5, MUTED)),
-            Mark::Info => Shape::circle_filled(center, radius * 0.45, Color32::from_gray(170)),
-        };
-        ui.painter().add(shape);
-    }
-}
-
-fn line(text: String, mark: Mark) -> StatusLine {
-    StatusLine { text, mark }
-}
-
-/// Where a file of one kind stands on the head unit.
-enum ChipState<'a> {
-    Absent,
-    Installed(&'a MediaFile),
-    /// Dropped, and not what is installed: installed at the next start.
-    Pending(&'a MediaFile),
-    /// A key: given for preparing packages, never installed.
-    Given(&'a MediaFile),
-}
-
-fn chip_state<'a>(installed: &'a MediaSet, dropped: &'a MediaSet, kind: FileKind) -> ChipState<'a> {
-    match (dropped.get(kind), installed.get(kind)) {
-        (Some(key), _) if kind == FileKind::Key => ChipState::Given(key),
-        (Some(file), _) if installed::is_update(installed, file) => ChipState::Pending(file),
-        (_, Some(file)) => ChipState::Installed(file),
-        _ => ChipState::Absent,
-    }
-}
-
-/// The sidebar's status line. While the unit runs its update system (see `nac_image::update`),
+/// The status bar's summary line. While the unit runs its update system (see `nac_image::update`),
 /// for an update or the factory's initial loading, its screen is the update's, so the line says
 /// so.
 fn phase_summary(phase: &Phase, system: Option<System>, attached: bool) -> (Color32, String) {
@@ -801,21 +552,6 @@ fn phase_summary(phase: &Phase, system: Option<System>, attached: bool) -> (Colo
     }
 }
 
-/// Enlarges the laptop's serial console over the cockpit, and back; `available` while there is
-/// a console.
-fn console_toggle(ui: &mut Ui, enlarged: &mut bool, available: bool) {
-    let toggle = ui.add_enabled(available, egui::Button::selectable(*enlarged, "Serial console"));
-    if toggle
-        .on_hover_text(
-            "The head unit's debug UART (ttymxc0), as over a serial cable: enlarge the laptop's \
-             terminal over the cockpit",
-        )
-        .clicked()
-    {
-        *enlarged = !*enlarged;
-    }
-}
-
 /// A file kind in the status bar: lit while installed, amber while an update waits for the
 /// next start.
 fn media_chip(ui: &mut Ui, kind: FileKind, state: ChipState) {
@@ -841,16 +577,6 @@ fn media_chip(ui: &mut Ui, kind: FileKind, state: ChipState) {
     let response = chip.show(ui, |ui| ui.label(RichText::new(text).small().color(color))).response;
     if let Some(hover) = hover {
         response.on_hover_text(hover);
-    }
-}
-
-fn unit_color(unit: Unit) -> Color32 {
-    match unit {
-        Unit::HeadUnit => Color32::from_rgb(64, 190, 210),
-        Unit::Cluster => Color32::from_rgb(160, 140, 230),
-        Unit::Engine => Color32::from_rgb(244, 160, 40),
-        Unit::Vehicle => Color32::from_rgb(150, 200, 110),
-        Unit::TelematicsBox => Color32::from_rgb(230, 90, 80),
     }
 }
 

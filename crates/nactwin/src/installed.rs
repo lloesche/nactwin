@@ -194,7 +194,8 @@ impl Record {
         let stored = Stored { format: FORMAT, installed };
         let json = serde_json::to_vec_pretty(&stored)
             .map_err(|source| RecordError::Invalid { path: path.clone(), source })?;
-        write_atomically(&path, |file| file.write_all(&json))?;
+        crate::fsutil::write_atomically(&path, |file| file.write_all(&json))
+            .map_err(io_error(&path))?;
         self.prune_licenses(license.as_ref().map(|license| license.path.as_path()));
         Ok(stored.installed)
     }
@@ -206,7 +207,8 @@ impl Record {
         if license.path != copy {
             fs::create_dir_all(&folder).map_err(io_error(&folder))?;
             let mut source = File::open(&license.path).map_err(io_error(&license.path))?;
-            write_atomically(&copy, |file| io::copy(&mut source, file).map(drop))?;
+            crate::fsutil::write_atomically(&copy, |file| io::copy(&mut source, file).map(drop))
+                .map_err(io_error(&copy))?;
         }
         Ok(MediaFile { path: copy, ..license })
     }
@@ -222,23 +224,6 @@ impl Record {
             }
         }
     }
-}
-
-/// Writes `path` by `write`ing a temporary file next to it, syncing it and renaming it into
-/// place.
-fn write_atomically(
-    path: &Path,
-    write: impl FnOnce(&mut File) -> io::Result<()>,
-) -> Result<(), RecordError> {
-    let mut partial = path.as_os_str().to_owned();
-    partial.push(".partial");
-    let partial = PathBuf::from(partial);
-    let written = File::create(&partial).and_then(|mut file| {
-        write(&mut file)?;
-        file.sync_all()
-    });
-    written.map_err(io_error(&partial))?;
-    fs::rename(&partial, path).map_err(io_error(path))
 }
 
 fn io_error(path: &Path) -> impl FnOnce(io::Error) -> RecordError {

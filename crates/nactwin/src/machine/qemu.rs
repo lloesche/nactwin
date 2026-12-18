@@ -21,13 +21,17 @@ use nac_vuc::controller::{SHUTDOWN_TIMEOUT, VISUAL_OFF_TIMEOUT};
 use nac_vuc::host::{Abort, SwitchOff};
 
 use super::{Endpoints, Launcher, Machine, MachineError, MachineState, embedded};
-use crate::car::{Car, CarLinks, CarSettings};
+use crate::car::{BroadcastSource, Car, CarLinks, CarSettings};
 use crate::error_chain;
 use crate::firmware::BootImage;
+use crate::settings::EffectiveSettings;
 use nac_image::update::System;
 
 /// The environment variable naming the runtime folder, for development runs.
 pub const RUNTIME_ENV: &str = "NACTWIN_RUNTIME";
+
+/// Subdirectory inside a machine folder that holds the emulator's per-run logs and runtime files.
+pub const RUN_DIR: &str = "run";
 
 /// Where QEMU, the guest kernel and the guest components are.
 ///
@@ -133,15 +137,26 @@ pub struct QemuLauncher {
     telematics_box: bool,
     /// The unit's sound plays on the PC (else nowhere).
     sound: bool,
-    car: CarSettings,
+    broadcast: Option<BroadcastSource>,
 }
 
 impl QemuLauncher {
     /// The machine keeps its NAND and eMMC images and logs in `machine_dir`. It has a
     /// telematics box, as most cars of the unit's time do (see
-    /// [`without_telematics_box`](Self::without_telematics_box)). Its car is as `car` says.
-    pub fn new(runtime: Runtime, machine_dir: impl Into<PathBuf>, car: CarSettings) -> Self {
-        Self { runtime, machine_dir: machine_dir.into(), telematics_box: true, sound: true, car }
+    /// [`without_telematics_box`](Self::without_telematics_box)). Its radio uses `broadcast`
+    /// when a transmitter catalogue is loaded.
+    pub fn new(
+        runtime: Runtime,
+        machine_dir: impl Into<PathBuf>,
+        broadcast: Option<BroadcastSource>,
+    ) -> Self {
+        Self {
+            runtime,
+            machine_dir: machine_dir.into(),
+            telematics_box: true,
+            sound: true,
+            broadcast,
+        }
     }
 
     /// Machines whose sound plays nowhere (test runs).
@@ -168,7 +183,7 @@ impl QemuLauncher {
             &image.rootfs,
             dir.join("nand.img"),
             update,
-            dir.join("run"),
+            dir.join(RUN_DIR),
         );
         config.emmc.maps = image.maps.clone();
         config.atb = self.telematics_box;
@@ -188,11 +203,11 @@ impl Launcher for QemuLauncher {
     fn launch(
         &self,
         image: &BootImage,
-        vuc: VucConfig,
+        settings: &EffectiveSettings,
         vuc_traffic: Arc<Traffic>,
     ) -> Result<Box<dyn Machine>, MachineError> {
         let mut config = self.config(image)?;
-        config.vuc = vuc;
+        config.vuc = VucConfig { watchdog: settings.watchdog };
         config.paused = true;
         let mut notices = renew_unusable_nand(&config.nand)?;
         notices.extend(renew_unusable_emmc(&config.emmc)?);
@@ -220,8 +235,15 @@ impl Launcher for QemuLauncher {
             position: Some(started.position),
         };
         let telematics_box = machine.atb();
-        let car =
-            Car::start(&self.car, CarLinks { position: started.position, radio: started.radio });
+        log::info!("the car is parked at {:?}", settings.place);
+        let car_settings = CarSettings {
+            place: settings.place,
+            broadcast: self.broadcast.as_ref().map(|b| b.settings(&settings.radio_sound)),
+        };
+        let car = Car::start(
+            &car_settings,
+            CarLinks { position: started.position, radio: started.radio },
+        );
         Ok(Box::new(QemuMachine {
             telematics_box,
             _car: car,
@@ -496,9 +518,8 @@ mod tests {
         let dir = temp_dir("versions");
         std::fs::write(dir.join("zImage"), b"k").unwrap();
         std::fs::write(dir.join("nac-init"), b"i").unwrap();
-        let car = CarSettings { place: crate::settings::Place::DEFAULT, broadcast: None };
         let launcher =
-            QemuLauncher::new(Runtime::locate(Some(&dir), &dir).unwrap(), "machine", car);
+            QemuLauncher::new(Runtime::locate(Some(&dir), &dir).unwrap(), "machine", None);
         let image = |version: Option<&str>| BootImage {
             rootfs: "rootfs.fsn".into(),
             test_software: "tsw.fsn".into(),
