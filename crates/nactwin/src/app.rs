@@ -427,20 +427,6 @@ impl NactwinApp {
             let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
             ui.painter().circle_filled(rect.center(), 4.5, dot);
             ui.label(text);
-            if let Some(display) = &self.display {
-                ui.separator();
-                let addr = display.client.addr();
-                ui.label(match display.client.status() {
-                    Status::Connected => {
-                        let fb = display.client.framebuffer();
-                        format!("display {addr} · {}×{}", fb.width(), fb.height())
-                    }
-                    Status::Connecting { attempt, .. } => {
-                        format!("display {addr} · connecting ({attempt})")
-                    }
-                    Status::Closed => format!("display {addr} · closed"),
-                });
-            }
             if let Phase::Preparing(progress) = self.session.phase() {
                 ui.add(
                     egui::ProgressBar::new(progress.fraction)
