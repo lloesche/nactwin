@@ -21,6 +21,8 @@ edit-and-test loop for custom changes.
 | [GPIOs](docs/gpio.md) | The SoC's GPIO lines as the firmware numbers them, and the emulated peripherals' end of them |
 | [Connectivity](docs/connectivity.md) | Telematics box, Wi-Fi, online services, TLS trust |
 | [Emulator](docs/emulator.md) | Design, how to run it, status and roadmap |
+| [I2C buses](docs/i2c.md) | The unit's I2C devices as the firmware reaches them, and the emulator's buses for emulated devices |
+| [Sound](docs/sound.md) | The unit's sound cards and audio DSP, and the emulated sound cards playing on the PC |
 | [Vehicle controller](docs/vuc.md) | The VUC's channels to the firmware, the lifecycle, and the emulated VUC with its link to the vehicle |
 | [NAND](docs/nand.md) | The raw NAND: geometry, partitions, the firmware's block manager NBA, and the emulated chip |
 | [Image I/O](docs/imageio.md) | The firmware's images on raw flash: the hardware info, the bootloader's exchange data, `/proc/oip/ssw/shm_access` |

@@ -12,11 +12,11 @@
 //! an error; a unit skipped by its condition counts as started, and every caller waits for the
 //! bus's activation timeout (25 s) instead, long enough for an HMI process's watchdog to fire.
 //! A masked unit that others require fails their start (`Dependency failed`), once, without a
-//! restart: only users of the sound card do (sound generation, phone projection).
+//! restart.
 //!
 //! This table is the one place the emulator masks firmware units for what it lacks: an emulated
 //! component that provides a part (a VUC channel served by `nac-vucd`, the LVDS back-channel
-//! served by `nac-lvdsd`, a sound card) takes its services back by removing its [`Part`] from
+//! served by `nac-lvdsd`, the sound cards) takes its services back by removing its [`Part`] from
 //! [`ABSENT`].
 
 use std::fmt;
@@ -58,12 +58,14 @@ const ABSENT: [Part; 4] = [
             "keyprovider.service",
         ],
     },
-    // The i.MX ESAI carries audio to the DSP and amplifier: PulseAudio's sink is `hw:imxesai`,
-    // and the AudioManager routes through PulseAudio and the DSP.
+    // The Dirana3 audio DSP between the sound cards and the amplifier, on I2C bus 2 at 0x1c.
+    // `avDiranaBoot` boots it and reports it on a pipe the AudioManager's routing plugin waits
+    // for: without it the AudioManager never takes its bus name and is aborted by systemd,
+    // again and again.
     Part {
-        what: "sound card",
-        devices: &["/proc/asound/imxesai"],
-        units: &["pulseaudio.service", "media-audiomanager.service"],
+        what: "audio DSP",
+        devices: &["/sys/bus/i2c/devices/2-001c"],
+        units: &["media-audiomanager.service"],
     },
     // On SPI, with a pipe to the audio DSP.
     Part {
@@ -124,7 +126,7 @@ mod tests {
 
     #[test]
     fn parts_are_named_with_their_devices() {
-        assert_eq!(ABSENT[1].to_string(), "sound card (/proc/asound/imxesai)");
+        assert_eq!(ABSENT[1].to_string(), "audio DSP (/sys/bus/i2c/devices/2-001c)");
         assert_eq!(ABSENT[3].to_string(), "Bluetooth and Wi-Fi chip (/dev/ttymxc1)");
     }
 

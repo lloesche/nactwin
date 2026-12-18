@@ -26,6 +26,7 @@
 //!   where the car has one ([`MachineConfig::atb`], [`Machine::atb`]);
 //! - [`nand`]: the emulated NAND's image (created when missing; [`nand::unusable`] tells why
 //!   an existing one can't be used);
+//! - [`Sound`]: where the unit's sound goes;
 //! - [`QemuBackend`]: QEMU on this host or in WSL;
 //! - [`qmp::Qmp`]: QEMU's control protocol (screenshots, resuming, shutdown, block statistics);
 //! - [`initramfs`], [`cpio`]: the boot image, including the payload of guest files.
@@ -43,6 +44,7 @@ pub mod nand;
 mod os;
 pub mod qmp;
 mod shell;
+pub mod sound;
 mod usb;
 
 use std::fs::{self, File, TryLockError};
@@ -59,6 +61,7 @@ pub use initramfs::GuestFile;
 use machine::QemuPaths;
 pub use machine::{Endpoints, MAX_CPUS, MachineConfig, Ports, UNIT_CPUS};
 use qmp::{Qmp, QmpError};
+pub use sound::{AudioDriver, Sound};
 
 /// How long QEMU may take to start serving QMP.
 const QEMU_START_TIMEOUT: Duration = Duration::from_secs(30);
@@ -115,6 +118,8 @@ pub struct Machine {
     /// The telematics box, where the car has one; stopped after QEMU (fields drop after
     /// [`Drop::drop`]).
     atb: Option<nac_atb::TelematicsBox>,
+    /// Why the machine is silent though its sound was to go to the host.
+    silenced: Option<String>,
     _kill_on_exit: os::KillOnExit,
     /// The run directory's lock, held for the machine's whole life (and released after QEMU
     /// has stopped: fields drop after [`Drop::drop`]).
@@ -129,7 +134,29 @@ impl Machine {
     /// directory. Otherwise a QEMU still running from an earlier start (its host program having
     /// crashed) is ended first. The machine serves free ports unless the configuration fixes
     /// them; it fails without starting QEMU if one of those is in use.
+    ///
+    /// A machine whose sound goes to the host starts silent when the host's sound system can't
+    /// play it (QEMU then ends at once): [`Machine::silenced`] says why.
     pub fn start(config: &MachineConfig, backend: &QemuBackend) -> Result<Self, Error> {
+        let driver = config.sound.audio_driver(backend);
+        match Self::launch(config, backend, driver) {
+            Err(Error::Exited { log, .. })
+                if fs::read_to_string(&log).is_ok_and(|text| driver.failed_in(&text)) =>
+            {
+                let mut machine = Self::launch(config, backend, AudioDriver::None)?;
+                machine.silenced = Some(format!("the host's sound system ({driver}) didn't start"));
+                Ok(machine)
+            }
+            result => result,
+        }
+    }
+
+    /// Starts QEMU with the sound played through `driver`.
+    fn launch(
+        config: &MachineConfig,
+        backend: &QemuBackend,
+        driver: AudioDriver,
+    ) -> Result<Self, Error> {
         let run_dir = &config.run_dir;
         fs::create_dir_all(run_dir).context(|| format!("creating {}", run_dir.display()))?;
         let lock = lock_run_dir(run_dir)?;
@@ -185,7 +212,8 @@ impl Machine {
             pid_file: qemu_pid_file.clone(),
             share: config.share.as_deref().map(qemu_path).transpose()?,
         };
-        let args = machine::qemu_args(config, ports, atb_ports, &paths).map_err(Error::Config)?;
+        let args =
+            machine::qemu_args(config, ports, atb_ports, &paths, driver).map_err(Error::Config)?;
 
         // The bootloader's part of the device tree.
         let dump_args = machine::device_tree_dump_args(config, &paths, &qemu_path(&board_tree)?)
@@ -224,9 +252,14 @@ impl Machine {
             qemu_pid_file,
             exited: None,
             atb: None,
+            silenced: None,
             _kill_on_exit: kill_on_exit,
             _lock: lock,
         };
+        if driver != AudioDriver::None {
+            // An audio driver that fails ends QEMU before it serves QMP.
+            drop(machine.connect_qmp(QEMU_START_TIMEOUT)?);
+        }
         if let Some((ports, log)) = atb {
             machine.start_atb(ports, log)?;
         }
@@ -245,6 +278,11 @@ impl Machine {
 
     pub fn endpoints(&self) -> &Endpoints {
         &self.endpoints
+    }
+
+    /// Why the machine is silent though its sound was to go to the host, if it is.
+    pub fn silenced(&self) -> Option<&str> {
+        self.silenced.as_deref()
     }
 
     /// The telematics box's buttons and state, where the car has one.

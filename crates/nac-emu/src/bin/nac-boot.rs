@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use nac_emu::{Emmc, GuestFile, Machine, MachineConfig, Ports, QemuBackend};
+use nac_emu::{Emmc, GuestFile, Machine, MachineConfig, Ports, QemuBackend, Sound};
 use nac_image::boot::{LVDS_DAEMON_PATH, VUC_DAEMON_PATH};
 
 const USAGE: &str = "\
@@ -38,6 +38,8 @@ usage: nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand
                              factory-load (the update system for the factory's initial loading)
   --run-reason <reason>      why the unit starts, by the bootloader's name (default
                              wakeup-can: woken by the car), e.g. restart-user
+  --sound <none|host>        where the unit's sound goes: nowhere (default) or the host's
+                             default output device
   --cpus <n>                 CPU cores, 1 to 8 (default 4, as the unit)
   --memory <MiB>             (default 2048)
   --shell-port <port>, --qmp-port <port>, --vnc-port <port>, --serial-port <port>,
@@ -102,6 +104,7 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
     let mut boot = nac_image::bootloader::Boot::default();
     let (mut datastore, mut emmc_image) = (None, None);
     let (mut emmc_size, mut cpus, mut memory) = (None, None, None);
+    let mut sound = Sound::Silent;
     // Ports given on the command line: shell, QMP, VNC, serial console, VUC link, touch link.
     let mut fixed_ports: [Option<u16>; 6] = [None; 6];
 
@@ -149,6 +152,13 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
                 boot.reason = value.parse().map_err(|err| format!("--run-reason {err}"))?;
             }
             "--emmc-size" => emmc_size = Some(number::<u64>(&flag, &value)? << 20),
+            "--sound" => {
+                sound = match value.as_str() {
+                    "none" => Sound::Silent,
+                    "host" => Sound::Host,
+                    _ => return Err(format!("--sound {value}: none or host\n{USAGE}").into()),
+                }
+            }
             "--cpus" => cpus = Some(number(&flag, &value)?),
             "--memory" => memory = Some(number(&flag, &value)?),
             "--shell-port" => fixed_ports[0] = Some(number(&flag, &value)?),
@@ -179,6 +189,7 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
         (None, Some(_)) => return Err(format!("--emmc needs --datastore\n{USAGE}").into()),
         (None, None) => None,
     };
+    config.sound = sound;
     config.cpus = cpus.unwrap_or(config.cpus);
     config.memory_mib = memory.unwrap_or(config.memory_mib);
     if fixed_ports.iter().any(Option::is_some) {

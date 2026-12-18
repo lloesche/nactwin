@@ -15,7 +15,7 @@ revisions (`…_BL_01`, `…_BL_02`).
 | Displays | two LVDS outputs, both 800×480 (see [Displays](#displays)) |
 | Storage | raw NAND (GPMI, UBI) and eMMC (see [Storage](#storage)) |
 | Vehicle link | a separate vehicle microcontroller ("VUC") on SPI |
-| Other | CSR Bluetooth and UniFi Wi-Fi, CS42888 audio codec and Dirana DSP, FM tuner on SPI, DAB module, GNSS on UART, I²C gyro for dead reckoning, ADV7180/7182 video input (rear camera), CAAM crypto engine |
+| Other | CSR Bluetooth and UniFi Wi-Fi, Dirana3 audio DSP behind the ESAI and SSI interfaces ([sound.md](sound.md)), FM tuner on SPI, DAB module, GNSS on UART, I²C gyro for dead reckoning, ADV7180/7182 video input (rear camera), CAAM crypto engine |
 
 Hardware variants are told apart by a hardware string and a project code in
 `FirmwareList.ini`: `B8/B9/BB` vs `F9/FB` select a unit without or with DAB, project codes

@@ -1,0 +1,544 @@
+The NAC head unit's I2C buses with their devices in user space (emulator): the driver nac-i2c,
+in drivers/i2c/nac-i2c, with the unit's i2c-config node as a device tree overlay, hooked into
+the kernel's I2C configuration and build. See docs/i2c.md.
+
+diff --git a/drivers/i2c/Kconfig b/drivers/i2c/Kconfig
+--- a/drivers/i2c/Kconfig
++++ b/drivers/i2c/Kconfig
+@@ -106,6 +106,7 @@ config I2C_SMBUS
+ 
+ source "drivers/i2c/algos/Kconfig"
+ source "drivers/i2c/busses/Kconfig"
++source "drivers/i2c/nac-i2c/Kconfig"
+ 
+ config I2C_STUB
+ 	tristate "I2C/SMBus Test Stub"
+diff --git a/drivers/i2c/Makefile b/drivers/i2c/Makefile
+--- a/drivers/i2c/Makefile
++++ b/drivers/i2c/Makefile
+@@ -15,6 +15,7 @@ obj-$(CONFIG_I2C_CHARDEV)	+= i2c-dev.o
+ obj-$(CONFIG_I2C_MUX)		+= i2c-mux.o
+ obj-$(CONFIG_I2C_ATR)		+= i2c-atr.o
+ obj-y				+= algos/ busses/ muxes/
++obj-$(CONFIG_I2C_NAC)		+= nac-i2c/
+ obj-$(CONFIG_I2C_STUB)		+= i2c-stub.o
+ obj-$(CONFIG_I2C_SLAVE_EEPROM)	+= i2c-slave-eeprom.o
+ obj-$(CONFIG_I2C_SLAVE_TESTUNIT)	+= i2c-slave-testunit.o
+diff --git a/drivers/i2c/nac-i2c/Kconfig b/drivers/i2c/nac-i2c/Kconfig
+new file mode 100644
+--- /dev/null
++++ b/drivers/i2c/nac-i2c/Kconfig
+@@ -0,0 +1,8 @@
++# SPDX-License-Identifier: GPL-2.0
++config I2C_NAC
++	bool "Continental NAC head unit I2C buses with user-space devices (emulator)"
++	depends on I2C && OF_OVERLAY
++	help
++	  The NAC head unit's I2C buses, numbered as on the unit, and its
++	  device tree's i2c-config node; the devices on them are emulated
++	  by programs that open /dev/nac-i2c-<bus>.
+diff --git a/drivers/i2c/nac-i2c/Makefile b/drivers/i2c/nac-i2c/Makefile
+new file mode 100644
+--- /dev/null
++++ b/drivers/i2c/nac-i2c/Makefile
+@@ -0,0 +1,4 @@
++# SPDX-License-Identifier: GPL-2.0
++obj-$(CONFIG_I2C_NAC) += nac-i2c.o nac-i2c-config.dtbo.o
++# The unit's i2c-config entries have a "gpio" property that is a number, not a GPIO reference.
++DTC_FLAGS_nac-i2c-config += -Wno-gpios_property
+diff --git a/drivers/i2c/nac-i2c/nac-i2c-config.dtso b/drivers/i2c/nac-i2c/nac-i2c-config.dtso
+new file mode 100644
+--- /dev/null
++++ b/drivers/i2c/nac-i2c/nac-i2c-config.dtso
+@@ -0,0 +1,53 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * The unit's I2C devices for user space, as its firmware's I2C library (libssw-i2c) looks them
++ * up in /proc/device-tree/i2c-config: one entry per device number the firmware uses, with the
++ * device's bus and address. The library reads nine properties per entry and refuses an entry
++ * that lacks one; besides the number, bus and address only the transfer timeout carries
++ * information on the unit (1100 ms everywhere), the others hold the library's own "unused"
++ * values (no GPIO, no address size, no trigger level, no interrupt, no flags). docs/i2c.md lists
++ * the devices.
++ */
++
++/dts-v1/;
++/plugin/;
++
++/* Entry `n`: the firmware's device number `device_`, at `address` on the bus `busname_`. */
++#define NAC_I2C_DEVICE(n, device_, busname_, address)	\
++	i2c-config-data@n {				\
++		device = <device_>;			\
++		busname = busname_;			\
++		deviceid = <address>;			\
++		timeout = <1100>;			\
++		gpio = <0xff>;				\
++		adrsize = <0xff>;			\
++		trigger-level = <0xff>;			\
++		sys-irq = <0xff>;			\
++		flags = <0>;				\
++	}
++
++&{/} {
++	i2c-config {
++		/* The board, as the library reports it. */
++		i2c-config-info = "DPCA MRN EVO v1.0";
++
++		NAC_I2C_DEVICE(0, 0x00, "/dev/i2c-2", 0x1c);	/* the Dirana3 audio DSP */
++		NAC_I2C_DEVICE(1, 0x01, "/dev/i2c-2", 0x1c);
++		NAC_I2C_DEVICE(2, 0x29, "/dev/i2c-0", 0x68);
++		NAC_I2C_DEVICE(3, 0x2a, "/dev/i2c-0", 0x68);
++		NAC_I2C_DEVICE(4, 0x14, "/dev/i2c-1", 0x21);	/* the ADV7182 video decoder */
++		NAC_I2C_DEVICE(5, 0x15, "/dev/i2c-1", 0x21);
++		NAC_I2C_DEVICE(6, 0x1b, "/dev/i2c-3", 0x10);
++		NAC_I2C_DEVICE(7, 0x1c, "/dev/i2c-3", 0x10);
++		NAC_I2C_DEVICE(8, 0x2f, "/dev/i2c-0", 0x18);
++		NAC_I2C_DEVICE(9, 0x30, "/dev/i2c-0", 0x18);
++		NAC_I2C_DEVICE(10, 0x31, "/dev/i2c-1", 0x2d);	/* the USB hub */
++		NAC_I2C_DEVICE(11, 0x32, "/dev/i2c-1", 0x2d);
++		NAC_I2C_DEVICE(12, 0x18, "/dev/i2c-2", 0x0b);
++		NAC_I2C_DEVICE(13, 0x19, "/dev/i2c-2", 0x0b);
++		NAC_I2C_DEVICE(14, 0x39, "/dev/i2c-2", 0x17);
++		NAC_I2C_DEVICE(15, 0x3a, "/dev/i2c-2", 0x17);
++		NAC_I2C_DEVICE(16, 0x0c, "/dev/i2c-2", 0x64);
++		NAC_I2C_DEVICE(17, 0x0d, "/dev/i2c-2", 0x64);
++	};
++};
+diff --git a/drivers/i2c/nac-i2c/nac-i2c.c b/drivers/i2c/nac-i2c/nac-i2c.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/i2c/nac-i2c/nac-i2c.c
+@@ -0,0 +1,433 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * nac-i2c: the head unit's I2C buses, for the emulator, with their devices in user space.
++ *
++ * The unit's firmware reaches its I2C devices (the audio DSP among them) through i2c-dev, on
++ * the buses and addresses its device tree's `i2c-config` node names. This driver gives the
++ * emulated machine those buses, numbered as on the unit, and that node. The devices on a bus
++ * are emulated by a program that opens the bus's device host, /dev/nac-i2c-<bus>, and answers
++ * the transfers, which it reads one at a time (docs/i2c.md describes the records). A bus nobody
++ * hosts acknowledges no address, as a bus whose devices are absent. A host reads with a buffer
++ * of at least NAC_I2C_MAX_RECORD bytes.
++ *
++ * A transfer, as read by the host:
++ *	struct nac_i2c_transfer { __le32 seq; __le16 count; __le16 reserved; }
++ *	count times: struct nac_i2c_message { __le16 addr; __le16 flags; __le16 len; __le16 reserved; }
++ *		     followed, for a write (no I2C_M_RD in flags), by its len bytes
++ * The host's answer, written back:
++ *	struct nac_i2c_answer { __le32 seq; __le32 status; }	status: 0 or a positive errno
++ *	followed, if status is 0, by the bytes of every read message, in order
++ */
++
++#include <linux/fs.h>
++#include <linux/i2c.h>
++#include <linux/miscdevice.h>
++#include <linux/init.h>
++#include <linux/of.h>
++#include <linux/poll.h>
++#include <linux/slab.h>
++#include <linux/uaccess.h>
++#include <linux/wait.h>
++
++/* The unit's buses: i2c-0 to i2c-3, the i.MX6's I2C controllers. */
++#define NAC_I2C_BUSES		4
++/* The most a transfer carries, both ways: i2c-dev's limit per message, and a few messages. */
++#define NAC_I2C_MAX_RECORD	(4 * 8192)
++/* How long a host has to answer a transfer. */
++#define NAC_I2C_TIMEOUT_MS	1000
++
++struct nac_i2c_transfer {
++	__le32 seq;
++	__le16 count;
++	__le16 reserved;
++} __packed;
++
++struct nac_i2c_message {
++	__le16 addr;
++	__le16 flags;
++	__le16 len;
++	__le16 reserved;
++} __packed;
++
++struct nac_i2c_answer {
++	__le32 seq;
++	__le32 status;
++} __packed;
++
++struct nac_i2c_bus {
++	struct i2c_adapter adapter;
++	struct miscdevice host;
++	char host_name[16];
++
++	/* The I2C core passes the adapter one transfer at a time. */
++	spinlock_t lock;		/* the fields below */
++	bool hosted;			/* the device host is open */
++	u32 seq;			/* the latest transfer's number */
++	bool pending;			/* a transfer waits for its answer */
++	u8 *request;			/* the pending transfer's record, while unread */
++	size_t request_len;
++	size_t expected;		/* the bytes the pending transfer reads */
++	bool answered;
++	int status;			/* the answer's status, as a kernel error */
++	u8 *answer;			/* read data of the answer */
++	wait_queue_head_t wait;		/* both the host and the transfer wait here */
++};
++
++/* --- the adapter --------------------------------------------------------------------------- */
++
++static size_t nac_read_bytes(const struct i2c_msg *msgs, int num)
++{
++	size_t total = 0;
++	int i;
++
++	for (i = 0; i < num; i++)
++		if (msgs[i].flags & I2C_M_RD)
++			total += msgs[i].len;
++	return total;
++}
++
++/* The transfer's record, for the host. */
++static u8 *nac_encode(const struct i2c_msg *msgs, int num, u32 seq, size_t *len)
++{
++	struct nac_i2c_transfer head = { cpu_to_le32(seq), cpu_to_le16(num), 0 };
++	size_t size = sizeof(head);
++	u8 *record, *at;
++	int i;
++
++	for (i = 0; i < num; i++)
++		size += sizeof(struct nac_i2c_message) +
++			(msgs[i].flags & I2C_M_RD ? 0 : msgs[i].len);
++	if (size > NAC_I2C_MAX_RECORD)
++		return ERR_PTR(-EMSGSIZE);
++	record = kmalloc(size, GFP_KERNEL);
++	if (!record)
++		return ERR_PTR(-ENOMEM);
++	memcpy(record, &head, sizeof(head));
++	at = record + sizeof(head);
++	for (i = 0; i < num; i++) {
++		struct nac_i2c_message msg = {
++			cpu_to_le16(msgs[i].addr), cpu_to_le16(msgs[i].flags),
++			cpu_to_le16(msgs[i].len), 0,
++		};
++
++		memcpy(at, &msg, sizeof(msg));
++		at += sizeof(msg);
++		if (!(msgs[i].flags & I2C_M_RD)) {
++			memcpy(at, msgs[i].buf, msgs[i].len);
++			at += msgs[i].len;
++		}
++	}
++	*len = size;
++	return record;
++}
++
++static bool nac_answered(struct nac_i2c_bus *bus)
++{
++	bool answered;
++
++	spin_lock(&bus->lock);
++	answered = bus->answered || !bus->hosted;
++	spin_unlock(&bus->lock);
++	return answered;
++}
++
++static int nac_xfer(struct i2c_adapter *adapter, struct i2c_msg *msgs, int num)
++{
++	struct nac_i2c_bus *bus = i2c_get_adapdata(adapter);
++	size_t len, expected = nac_read_bytes(msgs, num);
++	u8 *record, *answer;
++	int status, i;
++
++	for (i = 0; i < num; i++)
++		if (msgs[i].flags & I2C_M_RECV_LEN)
++			return -EOPNOTSUPP;
++	if (expected > NAC_I2C_MAX_RECORD)
++		return -EMSGSIZE;
++	spin_lock(&bus->lock);
++	if (!bus->hosted) {
++		spin_unlock(&bus->lock);
++		return -ENXIO;
++	}
++	bus->seq++;
++	spin_unlock(&bus->lock);
++
++	record = nac_encode(msgs, num, bus->seq, &len);
++	if (IS_ERR(record))
++		return PTR_ERR(record);
++	spin_lock(&bus->lock);
++	bus->request = record;
++	bus->request_len = len;
++	bus->expected = expected;
++	bus->answered = false;
++	bus->pending = true;
++	spin_unlock(&bus->lock);
++	wake_up(&bus->wait);
++
++	if (!wait_event_timeout(bus->wait, nac_answered(bus),
++				msecs_to_jiffies(NAC_I2C_TIMEOUT_MS)))
++		dev_warn_ratelimited(&adapter->dev, "the device host didn't answer\n");
++
++	spin_lock(&bus->lock);
++	kfree(bus->request);	/* NULL once the host has read it */
++	bus->request = NULL;
++	if (!bus->answered)
++		status = bus->hosted ? -ETIMEDOUT : -ENXIO;
++	else
++		status = bus->status;
++	answer = bus->answer;
++	bus->answer = NULL;
++	bus->answered = false;
++	bus->pending = false;
++	spin_unlock(&bus->lock);
++
++	/* An answer that succeeds carries exactly the bytes read (see nac_host_write). */
++	if (!status && expected) {
++		const u8 *at = answer;
++
++		for (i = 0; i < num; i++)
++			if (msgs[i].flags & I2C_M_RD) {
++				memcpy(msgs[i].buf, at, msgs[i].len);
++				at += msgs[i].len;
++			}
++	}
++	kfree(answer);
++	return status ?: num;
++}
++
++static u32 nac_functionality(struct i2c_adapter *adapter)
++{
++	return I2C_FUNC_I2C | I2C_FUNC_SMBUS_EMUL;
++}
++
++static const struct i2c_algorithm nac_algorithm = {
++	.master_xfer = nac_xfer,
++	.functionality = nac_functionality,
++};
++
++/* --- the device host ----------------------------------------------------------------------- */
++
++static struct nac_i2c_bus *nac_bus_of(struct file *file)
++{
++	return container_of(file->private_data, struct nac_i2c_bus, host);
++}
++
++static int nac_host_open(struct inode *inode, struct file *file)
++{
++	struct nac_i2c_bus *bus = nac_bus_of(file);
++	int rc = 0;
++
++	spin_lock(&bus->lock);
++	if (bus->hosted)
++		rc = -EBUSY;
++	bus->hosted = true;
++	spin_unlock(&bus->lock);
++	return rc ? rc : nonseekable_open(inode, file);
++}
++
++static int nac_host_release(struct inode *inode, struct file *file)
++{
++	struct nac_i2c_bus *bus = nac_bus_of(file);
++
++	spin_lock(&bus->lock);
++	bus->hosted = false;
++	spin_unlock(&bus->lock);
++	wake_up(&bus->wait);
++	return 0;
++}
++
++static bool nac_requested(struct nac_i2c_bus *bus)
++{
++	bool requested;
++
++	spin_lock(&bus->lock);
++	requested = bus->request && !bus->answered;
++	spin_unlock(&bus->lock);
++	return requested;
++}
++
++/* Takes the pending transfer's record from the bus, if there is one. */
++static u8 *nac_take_request(struct nac_i2c_bus *bus, size_t *len)
++{
++	u8 *record = NULL;
++
++	spin_lock(&bus->lock);
++	if (bus->request && !bus->answered) {
++		record = bus->request;		/* the host owns it now */
++		bus->request = NULL;
++		*len = bus->request_len;
++	}
++	spin_unlock(&bus->lock);
++	return record;
++}
++
++/* Hands the host the pending transfer, waiting for one. */
++static ssize_t nac_host_read(struct file *file, char __user *to, size_t size, loff_t *pos)
++{
++	struct nac_i2c_bus *bus = nac_bus_of(file);
++	u8 *record;
++	size_t len;
++	int rc;
++
++	if (size < NAC_I2C_MAX_RECORD)
++		return -EINVAL;
++	/* A transfer that times out between the wake-up and the take is gone: wait again. */
++	while (!(record = nac_take_request(bus, &len))) {
++		if (file->f_flags & O_NONBLOCK)
++			return -EAGAIN;
++		rc = wait_event_interruptible(bus->wait, nac_requested(bus));
++		if (rc)
++			return rc;
++	}
++	rc = copy_to_user(to, record, len) ? -EFAULT : len;
++	kfree(record);
++	return rc;
++}
++
++/*
++ * Takes the host's answer to the pending transfer: a status of 0 with exactly the bytes the
++ * transfer reads, or an error with no bytes.
++ */
++static ssize_t nac_host_write(struct file *file, const char __user *from, size_t size,
++			      loff_t *pos)
++{
++	struct nac_i2c_bus *bus = nac_bus_of(file);
++	struct nac_i2c_answer head;
++	u8 *answer = NULL;
++	size_t data = size - sizeof(head);
++	u32 status;
++
++	if (size < sizeof(head) || size > sizeof(head) + NAC_I2C_MAX_RECORD)
++		return -EINVAL;
++	if (copy_from_user(&head, from, sizeof(head)))
++		return -EFAULT;
++	status = le32_to_cpu(head.status);
++	if (status > MAX_ERRNO)
++		return -EINVAL;
++	if (data) {
++		answer = memdup_user(from + sizeof(head), data);
++		if (IS_ERR(answer))
++			return PTR_ERR(answer);
++	}
++	spin_lock(&bus->lock);
++	if (!bus->pending || le32_to_cpu(head.seq) != bus->seq || bus->answered) {
++		spin_unlock(&bus->lock);
++		kfree(answer);
++		return -ESRCH;	/* no such transfer: it has timed out */
++	}
++	if (status ? data : data != bus->expected) {
++		spin_unlock(&bus->lock);
++		kfree(answer);
++		return -EINVAL;
++	}
++	bus->status = -(int)status;
++	bus->answer = answer;
++	bus->answered = true;
++	spin_unlock(&bus->lock);
++	wake_up(&bus->wait);
++	return size;
++}
++
++static __poll_t nac_host_poll(struct file *file, poll_table *wait)
++{
++	struct nac_i2c_bus *bus = nac_bus_of(file);
++
++	poll_wait(file, &bus->wait, wait);
++	return nac_requested(bus) ? EPOLLIN | EPOLLRDNORM : 0;
++}
++
++static const struct file_operations nac_host_fops = {
++	.open = nac_host_open,
++	.release = nac_host_release,
++	.read = nac_host_read,
++	.write = nac_host_write,
++	.poll = nac_host_poll,
++	.llseek = no_llseek,
++};
++
++/* --- the unit's description ---------------------------------------------------------------- */
++
++/* The unit's `i2c-config` node, an overlay on the root (nac-i2c-config.dtso). */
++extern u8 __dtbo_nac_i2c_config_begin[];
++extern u8 __dtbo_nac_i2c_config_end[];
++
++static int nac_describe(int *ovcs_id)
++{
++	return of_overlay_fdt_apply(__dtbo_nac_i2c_config_begin,
++				    __dtbo_nac_i2c_config_end - __dtbo_nac_i2c_config_begin,
++				    ovcs_id, NULL);
++}
++
++/* --- the buses ----------------------------------------------------------------------------- */
++
++/* The unit's controllers, by bus number, named as its kernel names them. */
++static const char * const nac_bus_names[NAC_I2C_BUSES] = {
++	"21a0000.i2c", "21a4000.i2c", "21a8000.i2c", "21f8000.i2c",
++};
++
++static void nac_remove_bus(struct nac_i2c_bus *bus)
++{
++	misc_deregister(&bus->host);
++	i2c_del_adapter(&bus->adapter);
++	kfree(bus);
++}
++
++static struct nac_i2c_bus *nac_add_bus(int nr)
++{
++	struct nac_i2c_bus *bus = kzalloc(sizeof(*bus), GFP_KERNEL);
++	int rc;
++
++	if (!bus)
++		return ERR_PTR(-ENOMEM);
++	spin_lock_init(&bus->lock);
++	init_waitqueue_head(&bus->wait);
++
++	bus->adapter.algo = &nac_algorithm;
++	bus->adapter.nr = nr;
++	bus->adapter.timeout = msecs_to_jiffies(NAC_I2C_TIMEOUT_MS);
++	strscpy(bus->adapter.name, nac_bus_names[nr], sizeof(bus->adapter.name));
++	i2c_set_adapdata(&bus->adapter, bus);
++	rc = i2c_add_numbered_adapter(&bus->adapter);
++	if (rc) {
++		kfree(bus);
++		return ERR_PTR(rc);
++	}
++
++	snprintf(bus->host_name, sizeof(bus->host_name), "nac-i2c-%d", nr);
++	bus->host.minor = MISC_DYNAMIC_MINOR;
++	bus->host.name = bus->host_name;
++	bus->host.fops = &nac_host_fops;
++	bus->host.mode = 0600;
++	rc = misc_register(&bus->host);
++	if (rc) {
++		i2c_del_adapter(&bus->adapter);
++		kfree(bus);
++		return ERR_PTR(rc);
++	}
++	return bus;
++}
++
++/* Built in: the buses exist from boot on, as the unit's controllers do. */
++static int __init nac_i2c_init(void)
++{
++	struct nac_i2c_bus *buses[NAC_I2C_BUSES];
++	int nr, rc, ovcs_id = 0;
++
++	rc = nac_describe(&ovcs_id);
++	if (rc) {
++		pr_err("nac-i2c: describing the buses: %d\n", rc);
++		return rc;
++	}
++	for (nr = 0; nr < NAC_I2C_BUSES; nr++) {
++		buses[nr] = nac_add_bus(nr);
++		if (IS_ERR(buses[nr])) {
++			rc = PTR_ERR(buses[nr]);
++			pr_err("nac-i2c: bus %d: %d\n", nr, rc);
++			while (nr--)
++				nac_remove_bus(buses[nr]);
++			of_overlay_remove(&ovcs_id);
++			return rc;
++		}
++	}
++	return 0;
++}
++device_initcall(nac_i2c_init);

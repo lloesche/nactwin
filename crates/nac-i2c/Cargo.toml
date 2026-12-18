@@ -1,0 +1,10 @@
+[package]
+name = "nac-i2c"
+version = "0.1.0"
+description = "Emulated I2C devices of the Continental NAC head unit: the guest kernel's device host records, and a bus of devices answering them"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true

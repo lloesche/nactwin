@@ -1,0 +1,992 @@
+The NAC head unit's sound cards over a virtio sound device (emulator): the driver nac-audio,
+in sound/nac-audio, hooked into the kernel's sound configuration and build. See docs/sound.md.
+
+diff --git a/sound/Kconfig b/sound/Kconfig
+--- a/sound/Kconfig
++++ b/sound/Kconfig
+@@ -99,6 +99,8 @@
+ 
+ source "sound/virtio/Kconfig"
+ 
++source "sound/nac-audio/Kconfig"
++
+ endif # SND
+ 
+ endif # SOUND
+diff --git a/sound/Makefile b/sound/Makefile
+--- a/sound/Makefile
++++ b/sound/Makefile
+@@ -6,7 +6,7 @@
+ obj-$(CONFIG_DMASOUND) += oss/dmasound/
+ obj-$(CONFIG_SND) += core/ i2c/ drivers/ isa/ pci/ ppc/ arm/ sh/ synth/ usb/ \
+ 	firewire/ sparc/ spi/ parisc/ pcmcia/ mips/ soc/ atmel/ hda/ x86/ xen/ \
+-	virtio/
++	virtio/ nac-audio/
+ obj-$(CONFIG_SND_AOA) += aoa/
+ 
+ # This one must be compilable even if sound is configured out
+diff --git a/sound/nac-audio/Kconfig b/sound/nac-audio/Kconfig
+new file mode 100644
+--- /dev/null
++++ b/sound/nac-audio/Kconfig
+@@ -0,0 +1,8 @@
++# SPDX-License-Identifier: GPL-2.0
++config SND_NAC_AUDIO
++	tristate "Continental NAC head unit sound cards over virtio (emulator)"
++	depends on VIRTIO
++	select SND_PCM
++	help
++	  The NAC head unit's sound cards (the i.MX ESAI and SSI cards as
++	  the unit's firmware sees them), carried by a virtio sound device.
+diff --git a/sound/nac-audio/Makefile b/sound/nac-audio/Makefile
+new file mode 100644
+--- /dev/null
++++ b/sound/nac-audio/Makefile
+@@ -0,0 +1,2 @@
++# SPDX-License-Identifier: GPL-2.0
++obj-$(CONFIG_SND_NAC_AUDIO) += nac-audio.o
+diff --git a/sound/nac-audio/nac-audio.c b/sound/nac-audio/nac-audio.c
+new file mode 100644
+--- /dev/null
++++ b/sound/nac-audio/nac-audio.c
+@@ -0,0 +1,940 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * nac-audio: the head unit's sound cards, for the emulator.
++ *
++ * On the unit (Continental NAC Wave 2) the i.MX6 has these audio interfaces, all wired to the
++ * Dirana3 audio DSP, which mixes them and drives the amplifier:
++ *
++ *   imxesai          the ESAI as a TDM link (Continental's own ALSA driver): two playback
++ *                    devices (main audio, CarPlay media), two capture devices (returns from the
++ *                    DSP)
++ *   sound_bluetooth  SSI1, the Bluetooth chip's voice link
++ *   sound_texttospeech
++ *                    SSI2, speech output
++ *   sound_soundgenerator_microphone
++ *                    SSI3 with the ASRC: chimes and beeps out, the microphone in
++ *
++ * This driver presents the same cards, with the names, devices and stream capabilities the
++ * firmware sees on the unit (docs/sound.md lists them and where each value comes from). What
++ * the firmware plays leaves the machine through a virtio sound device: each playback stream
++ * listed in the card tables is a stream of that device, played by the host (QEMU mixes them,
++ * as the DSP does). The device's transfers are completed as the host plays them, so they clock
++ * the streams the way the interfaces' DMA does on the unit. Streams without a counterpart on
++ * the host (the DSP's returns, the microphone) run on a timer: capture delivers silence.
++ *
++ * The cards exist only where the machine has the virtio sound device, as the unit has them
++ * only with its audio hardware.
++ */
++
++#include <linux/hrtimer.h>
++#include <linux/module.h>
++#include <linux/scatterlist.h>
++#include <linux/virtio.h>
++#include <linux/virtio_config.h>
++#include <linux/virtio_ids.h>
++#include <linux/virtio_snd.h>
++#include <linux/wait.h>
++#include <linux/workqueue.h>
++#include <sound/core.h>
++#include <sound/pcm.h>
++
++/* How long the host has to answer a control request. */
++#define NAC_CTL_TIMEOUT_MS	1000
++/* How many periods of a stream are handed to the host at a time, at most. */
++#define NAC_TX_WINDOW		4
++
++/* What carries a stream. */
++enum nac_backend {
++	NAC_ABSENT,	/* the device has no such stream */
++	NAC_HOST,	/* a playback stream of the virtio sound device */
++	NAC_TIMER,	/* on a timer: capture delivers silence, playback is consumed */
++	NAC_REFUSED,	/* listed, but no rate fits it: opening it fails, as on the unit */
++};
++
++struct nac_stream_desc {
++	enum nac_backend backend;
++	u32 host_stream;	/* NAC_HOST: the virtio stream id */
++	const struct snd_pcm_hardware *hw;
++};
++
++struct nac_pcm_desc {
++	const char *id;
++	struct nac_stream_desc dir[2];	/* by SNDRV_PCM_STREAM_* */
++};
++
++struct nac_card_desc {
++	const char *id;		/* /proc/asound/<id>, hw:<id> */
++	const char *driver;
++	const char *name;	/* the short name */
++	const char *long_name;
++	unsigned int num_pcms;
++	const struct nac_pcm_desc *pcms;
++	size_t buffer_bytes;	/* the most a stream's buffer holds */
++};
++
++/* --- the unit's cards ----------------------------------------------------------------------- */
++
++/* Rates of the ESAI's playback interfaces: any of the standard rates up to the TDM frame rate. */
++#define ESAI_PLAYBACK_RATES (SNDRV_PCM_RATE_8000 | SNDRV_PCM_RATE_11025 | SNDRV_PCM_RATE_16000 | \
++			     SNDRV_PCM_RATE_22050 | SNDRV_PCM_RATE_32000 | SNDRV_PCM_RATE_44100 | \
++			     SNDRV_PCM_RATE_48000)
++/* ESAI: 256 KiB buffers, periods of at least 192 bytes (48 stereo frames, 96 mono). */
++#define ESAI_BUFFER_BYTES	(256 * 1024)
++#define ESAI_PERIOD_BYTES_MIN	(48 * 2 * 2)
++
++static const struct snd_pcm_hardware esai_playback = {
++	.info = SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_MMAP_VALID | SNDRV_PCM_INFO_INTERLEAVED |
++		SNDRV_PCM_INFO_RESUME,
++	.formats = SNDRV_PCM_FMTBIT_S16_LE,
++	.rates = ESAI_PLAYBACK_RATES,
++	.rate_min = 8000,
++	.rate_max = 48000,
++	.channels_min = 1,
++	.channels_max = 2,
++	.buffer_bytes_max = ESAI_BUFFER_BYTES,
++	.period_bytes_min = ESAI_PERIOD_BYTES_MIN,
++	.period_bytes_max = ESAI_BUFFER_BYTES / 2,
++	.periods_min = 2,
++	.periods_max = ESAI_BUFFER_BYTES / ESAI_PERIOD_BYTES_MIN,
++	.fifo_size = 128,
++};
++
++static const struct snd_pcm_hardware esai_capture = {
++	.info = SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_MMAP_VALID | SNDRV_PCM_INFO_INTERLEAVED |
++		SNDRV_PCM_INFO_RESUME,
++	.formats = SNDRV_PCM_FMTBIT_S16_LE,
++	.rates = SNDRV_PCM_RATE_48000,
++	.rate_min = 48000,
++	.rate_max = 48000,
++	.channels_min = 1,
++	.channels_max = 2,
++	.buffer_bytes_max = ESAI_BUFFER_BYTES,
++	.period_bytes_min = ESAI_PERIOD_BYTES_MIN,
++	.period_bytes_max = ESAI_BUFFER_BYTES / 2,
++	.periods_min = 2,
++	.periods_max = ESAI_BUFFER_BYTES / ESAI_PERIOD_BYTES_MIN,
++	.fifo_size = 128,
++};
++
++#define ESAI_OUT(stream) { .backend = NAC_HOST, .host_stream = (stream), .hw = &esai_playback }
++#define ESAI_IN { .backend = NAC_TIMER, .hw = &esai_capture }
++
++static const struct nac_pcm_desc esai_pcms[] = {
++	/* 0: main audio (PulseAudio's sink), 1: CarPlay media */
++	{ "imxesai PCM", { [SNDRV_PCM_STREAM_PLAYBACK] = ESAI_OUT(0) } },
++	{ "imxesai PCM", { [SNDRV_PCM_STREAM_PLAYBACK] = ESAI_OUT(1) } },
++	/* 2: the waveform recorder's return, 3: a debug return */
++	{ "imxesai PCM", { [SNDRV_PCM_STREAM_CAPTURE] = ESAI_IN } },
++	{ "imxesai PCM", { [SNDRV_PCM_STREAM_CAPTURE] = ESAI_IN } },
++};
++
++/* The SSI cards: ASoC cards of an SSI and a codec that is only a description of the DSP's
++ * port, with the i.MX PCM DMA's buffer limits. */
++#define SSI_BUFFER_BYTES	(64 * 1024)
++#define SSI_HW(rates_, min_, max_) {						\
++	.info = SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_MMAP_VALID |		\
++		SNDRV_PCM_INFO_INTERLEAVED | SNDRV_PCM_INFO_BLOCK_TRANSFER |	\
++		SNDRV_PCM_INFO_PAUSE | SNDRV_PCM_INFO_RESUME,			\
++	.formats = SNDRV_PCM_FMTBIT_S16_LE,					\
++	.rates = (rates_),							\
++	.rate_min = (min_),							\
++	.rate_max = (max_),							\
++	.channels_min = 1,							\
++	.channels_max = 2,							\
++	.buffer_bytes_max = SSI_BUFFER_BYTES,					\
++	.period_bytes_min = 128,						\
++	.period_bytes_max = 65535,						\
++	.periods_min = 2,							\
++	.periods_max = 255,							\
++}
++
++static const struct snd_pcm_hardware ssi_voice = SSI_HW(SNDRV_PCM_RATE_8000 | SNDRV_PCM_RATE_16000,
++							8000, 16000);
++static const struct snd_pcm_hardware ssi_48k = SSI_HW(SNDRV_PCM_RATE_48000, 48000, 48000);
++/* The ASRC front end converts any standard rate to the SSI's. */
++static const struct snd_pcm_hardware asrc_fe = SSI_HW(ESAI_PLAYBACK_RATES, 8000, 48000);
++
++static const struct nac_pcm_desc bluetooth_pcms[] = {
++	{ "sound_bluetooth bluetooth-0", {
++		[SNDRV_PCM_STREAM_PLAYBACK] = { .backend = NAC_HOST, .host_stream = 2, .hw = &ssi_voice },
++		[SNDRV_PCM_STREAM_CAPTURE] = { .backend = NAC_TIMER, .hw = &ssi_voice },
++	} },
++};
++
++static const struct nac_pcm_desc texttospeech_pcms[] = {
++	{ "sound_texttospeech texttospeech-0", {
++		[SNDRV_PCM_STREAM_PLAYBACK] = { .backend = NAC_HOST, .host_stream = 3, .hw = &ssi_48k },
++		/* The codec lists no capture rates. */
++		[SNDRV_PCM_STREAM_CAPTURE] = { .backend = NAC_REFUSED },
++	} },
++};
++
++static const struct nac_pcm_desc soundgenerator_pcms[] = {
++	{ "sound_soundgenerator_microphone soundgenerator_microphone-0", {
++		[SNDRV_PCM_STREAM_PLAYBACK] = { .backend = NAC_HOST, .host_stream = 4, .hw = &ssi_48k },
++		[SNDRV_PCM_STREAM_CAPTURE] = { .backend = NAC_TIMER, .hw = &ssi_48k },
++	} },
++	{ "HiFi-ASRC-FE (*)", {
++		[SNDRV_PCM_STREAM_PLAYBACK] = { .backend = NAC_TIMER, .hw = &asrc_fe },
++		[SNDRV_PCM_STREAM_CAPTURE] = { .backend = NAC_TIMER, .hw = &asrc_fe },
++	} },
++};
++
++/* In the order the unit registers them. */
++static const struct nac_card_desc nac_cards[] = {
++	/* The ESAI driver adds the interface number to the long name. */
++	{ "imxesai", "imxesai", "imxesai", "imxesai 0",
++	  ARRAY_SIZE(esai_pcms), esai_pcms, ESAI_BUFFER_BYTES },
++	/* ASoC names a card after its device tree node, the driver name cut to 15 bytes. */
++	{ "soundbluetooth", "sound_bluetooth", "sound_bluetooth", "sound_bluetooth",
++	  ARRAY_SIZE(bluetooth_pcms), bluetooth_pcms, SSI_BUFFER_BYTES },
++	{ "soundtexttospee", "sound_texttospe", "sound_texttospeech", "sound_texttospeech",
++	  ARRAY_SIZE(texttospeech_pcms), texttospeech_pcms, SSI_BUFFER_BYTES },
++	{ "soundsoundgener", "sound_soundgene", "sound_soundgenerator_microphone",
++	  "sound_soundgenerator_microphone",
++	  ARRAY_SIZE(soundgenerator_pcms), soundgenerator_pcms, SSI_BUFFER_BYTES },
++};
++
++/* --- the device ---------------------------------------------------------------------------- */
++
++/* The device streams the cards play on: those listed as NAC_HOST above, 0 to 4. */
++#define NAC_HOST_STREAMS	5
++
++struct nac_host_stream;
++
++/* One period handed to the host; its own address is the transfer's token. */
++struct nac_xfer {
++	struct virtio_snd_pcm_xfer hdr;
++	struct virtio_snd_pcm_status status;
++	struct nac_host_stream *hs;
++	bool busy;		/* in the host's hands */
++};
++
++/*
++ * A playback stream of the device, with the transfers the host holds. It lives as long as the
++ * device, not as the ALSA substream that plays on it: a transfer the host returns late (after a
++ * release timed out) still finds its stream, which stays busy, and refuses to open, until then.
++ */
++struct nac_host_stream {
++	struct nac_audio *audio;
++	u32 id;
++	struct snd_pcm_substream *substream;	/* while open */
++	struct work_struct elapsed;
++	wait_queue_head_t idle;		/* woken when in_flight drops to 0 */
++	bool prepared;			/* the host holds parameters (process context only) */
++
++	/* Under audio->tx_lock. */
++	bool running;			/* report periods and hand the host more */
++	unsigned int completed;		/* periods the host returned since the prepare */
++	unsigned int queued;		/* periods handed to the host since the prepare */
++	unsigned int in_flight;
++	ktime_t last_return;		/* when the host last returned a period, or the start */
++	struct nac_xfer xfers[NAC_TX_WINDOW];
++};
++
++struct nac_ctl_msg {
++	union {
++		struct virtio_snd_hdr hdr;
++		struct virtio_snd_pcm_hdr pcm;
++		struct virtio_snd_pcm_set_params params;
++		struct virtio_snd_query_info query;
++	} req;
++	struct virtio_snd_hdr resp;
++	struct completion done;
++};
++
++struct nac_audio {
++	struct virtio_device *vdev;
++	struct virtqueue *ctl_vq;
++	struct virtqueue *tx_vq;
++	struct mutex ctl_lock;		/* one control request at a time, and the fields below */
++	struct nac_ctl_msg *ctl;
++	bool broken;			/* the host failed to answer: its buffer may still be in use */
++	spinlock_t tx_lock;		/* the tx queue and the host streams' transfer state */
++	struct nac_host_stream hosts[NAC_HOST_STREAMS];
++	struct snd_card *cards[ARRAY_SIZE(nac_cards)];
++};
++
++/* --- control requests ---------------------------------------------------------------------- */
++
++static void nac_ctl_done(struct virtqueue *vq)
++{
++	struct nac_ctl_msg *msg;
++	unsigned int len;
++
++	do {
++		virtqueue_disable_cb(vq);
++		while ((msg = virtqueue_get_buf(vq, &len)))
++			complete(&msg->done);
++	} while (!virtqueue_enable_cb(vq));
++}
++
++/*
++ * Sends the request in audio->ctl (req_len bytes of it) and waits for the host's answer, and
++ * the data that comes with it (data_len bytes into data, for queries). A host that doesn't
++ * answer may still write the buffers later: the device is then broken for good.
++ */
++static int nac_ctl_send(struct nac_audio *audio, size_t req_len, void *data, size_t data_len)
++{
++	struct nac_ctl_msg *msg = audio->ctl;
++	struct scatterlist req, resp, answer;
++	struct scatterlist *sgs[] = { &req, &resp, &answer };
++	u32 code;
++	int rc;
++
++	lockdep_assert_held(&audio->ctl_lock);
++	if (audio->broken)
++		return -EIO;
++	sg_init_one(&req, &msg->req, req_len);
++	sg_init_one(&resp, &msg->resp, sizeof(msg->resp));
++	if (data_len)
++		sg_init_one(&answer, data, data_len);
++	reinit_completion(&msg->done);
++	msg->resp.code = 0;
++
++	rc = virtqueue_add_sgs(audio->ctl_vq, sgs, 1, data_len ? 2 : 1, msg, GFP_KERNEL);
++	if (rc)
++		return rc;
++	virtqueue_kick(audio->ctl_vq);
++	if (!wait_for_completion_timeout(&msg->done, msecs_to_jiffies(NAC_CTL_TIMEOUT_MS))) {
++		dev_err(&audio->vdev->dev, "no answer to request %#x: giving up on the device\n",
++			le32_to_cpu(msg->req.hdr.code));
++		audio->broken = true;
++		return -ETIMEDOUT;
++	}
++	code = le32_to_cpu(msg->resp.code);
++	if (code != VIRTIO_SND_S_OK) {
++		dev_err(&audio->vdev->dev, "request %#x refused (%#x)\n",
++			le32_to_cpu(msg->req.hdr.code), code);
++		return -EIO;
++	}
++	return 0;
++}
++
++/* A request that names only a stream (prepare, release, start, stop). */
++static int nac_ctl_stream(struct nac_audio *audio, u32 code, u32 stream)
++{
++	int rc;
++
++	mutex_lock(&audio->ctl_lock);
++	audio->ctl->req.pcm.hdr.code = cpu_to_le32(code);
++	audio->ctl->req.pcm.stream_id = cpu_to_le32(stream);
++	rc = nac_ctl_send(audio, sizeof(audio->ctl->req.pcm), NULL, 0);
++	mutex_unlock(&audio->ctl_lock);
++	return rc;
++}
++
++static int nac_rate_code(unsigned int rate)
++{
++	static const unsigned int rates[] = {
++		[VIRTIO_SND_PCM_RATE_8000] = 8000,
++		[VIRTIO_SND_PCM_RATE_11025] = 11025,
++		[VIRTIO_SND_PCM_RATE_16000] = 16000,
++		[VIRTIO_SND_PCM_RATE_22050] = 22050,
++		[VIRTIO_SND_PCM_RATE_32000] = 32000,
++		[VIRTIO_SND_PCM_RATE_44100] = 44100,
++		[VIRTIO_SND_PCM_RATE_48000] = 48000,
++	};
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(rates); i++)
++		if (rates[i] && rates[i] == rate)
++			return i;
++	return -EINVAL;
++}
++
++static int nac_ctl_set_params(struct nac_audio *audio, u32 stream,
++			      struct snd_pcm_substream *substream)
++{
++	struct snd_pcm_runtime *runtime = substream->runtime;
++	struct virtio_snd_pcm_set_params *req = &audio->ctl->req.params;
++	int rate = nac_rate_code(runtime->rate);
++	int rc;
++
++	if (rate < 0 || runtime->format != SNDRV_PCM_FORMAT_S16_LE)
++		return -EINVAL;
++	mutex_lock(&audio->ctl_lock);
++	memset(req, 0, sizeof(*req));
++	req->hdr.hdr.code = cpu_to_le32(VIRTIO_SND_R_PCM_SET_PARAMS);
++	req->hdr.stream_id = cpu_to_le32(stream);
++	req->buffer_bytes = cpu_to_le32(snd_pcm_lib_buffer_bytes(substream));
++	req->period_bytes = cpu_to_le32(snd_pcm_lib_period_bytes(substream));
++	req->channels = runtime->channels;
++	req->format = VIRTIO_SND_PCM_FMT_S16;
++	req->rate = rate;
++	rc = nac_ctl_send(audio, sizeof(*req), NULL, 0);
++	mutex_unlock(&audio->ctl_lock);
++	return rc;
++}
++
++/* Whether the device's stream `id` plays what the cards send it. */
++static bool nac_host_playback(const struct virtio_snd_pcm_info *info, u32 streams, u32 id)
++{
++	return id < streams && info[id].direction == VIRTIO_SND_D_OUTPUT &&
++	       (le64_to_cpu(info[id].formats) & BIT_ULL(VIRTIO_SND_PCM_FMT_S16)) &&
++	       (le64_to_cpu(info[id].rates) & BIT_ULL(VIRTIO_SND_PCM_RATE_48000));
++}
++
++/* Checks that the device's streams 0 to NAC_HOST_STREAMS - 1 are playback streams. */
++static int nac_check_host_streams(struct nac_audio *audio, u32 streams)
++{
++	struct virtio_snd_query_info *query = &audio->ctl->req.query;
++	struct virtio_snd_pcm_info *info;
++	u32 id;
++	int rc;
++
++	info = kcalloc(streams, sizeof(*info), GFP_KERNEL);
++	if (!info)
++		return -ENOMEM;
++	mutex_lock(&audio->ctl_lock);
++	query->hdr.code = cpu_to_le32(VIRTIO_SND_R_PCM_INFO);
++	query->start_id = 0;
++	query->count = cpu_to_le32(streams);
++	query->size = cpu_to_le32(sizeof(*info));
++	rc = nac_ctl_send(audio, sizeof(*query), info, streams * sizeof(*info));
++	mutex_unlock(&audio->ctl_lock);
++	for (id = 0; !rc && id < NAC_HOST_STREAMS; id++) {
++		if (!nac_host_playback(info, streams, id)) {
++			dev_err(&audio->vdev->dev, "stream %u is no playback stream\n", id);
++			rc = -ENODEV;
++		}
++	}
++	kfree(info);
++	return rc;
++}
++
++/* --- host streams -------------------------------------------------------------------------- */
++
++static struct nac_host_stream *nac_host_of(struct snd_pcm_substream *substream)
++{
++	return substream->runtime->private_data;
++}
++
++/* Hands the host the periods that follow those it holds. Under tx_lock. */
++static void nac_tx_fill(struct nac_host_stream *hs)
++{
++	struct snd_pcm_runtime *runtime = hs->substream->runtime;
++	size_t period_bytes = snd_pcm_lib_period_bytes(hs->substream);
++	unsigned int window = min_t(unsigned int, runtime->periods, NAC_TX_WINDOW);
++	bool added = false;
++
++	while (hs->running && hs->in_flight < window) {
++		struct nac_xfer *xfer = NULL;
++		unsigned int period = hs->queued % runtime->periods;
++		struct scatterlist hdr, data, status;
++		struct scatterlist *sgs[] = { &hdr, &data, &status };
++		unsigned int i;
++
++		for (i = 0; i < NAC_TX_WINDOW && !xfer; i++)
++			if (!hs->xfers[i].busy)
++				xfer = &hs->xfers[i];
++		if (!xfer)
++			break;
++		sg_init_one(&hdr, &xfer->hdr, sizeof(xfer->hdr));
++		sg_init_one(&data, runtime->dma_area + period * period_bytes, period_bytes);
++		sg_init_one(&status, &xfer->status, sizeof(xfer->status));
++		if (virtqueue_add_sgs(hs->audio->tx_vq, sgs, 2, 1, xfer, GFP_ATOMIC)) {
++			dev_err_ratelimited(&hs->audio->vdev->dev, "tx queue full\n");
++			break;
++		}
++		xfer->busy = true;
++		hs->queued++;
++		hs->in_flight++;
++		added = true;
++	}
++	if (added)
++		virtqueue_kick(hs->audio->tx_vq);
++}
++
++/* The host played periods: each moves its stream on by one period. */
++static void nac_tx_done(struct virtqueue *vq)
++{
++	struct nac_audio *audio = vq->vdev->priv;
++	struct nac_xfer *xfer;
++	unsigned long flags;
++	unsigned int len;
++
++	spin_lock_irqsave(&audio->tx_lock, flags);
++	do {
++		virtqueue_disable_cb(vq);
++		while ((xfer = virtqueue_get_buf(vq, &len))) {
++			struct nac_host_stream *hs = xfer->hs;
++
++			xfer->busy = false;
++			hs->in_flight--;
++			hs->completed++;
++			hs->last_return = ktime_get();
++			if (hs->running) {
++				schedule_work(&hs->elapsed);
++				nac_tx_fill(hs);
++			}
++			if (!hs->in_flight)
++				wake_up_all(&hs->idle);
++		}
++	} while (!virtqueue_enable_cb(vq));
++	spin_unlock_irqrestore(&audio->tx_lock, flags);
++}
++
++static bool nac_host_idle(struct nac_host_stream *hs)
++{
++	unsigned long flags;
++	bool idle;
++
++	spin_lock_irqsave(&hs->audio->tx_lock, flags);
++	idle = !hs->in_flight;
++	spin_unlock_irqrestore(&hs->audio->tx_lock, flags);
++	return idle;
++}
++
++/*
++ * Releases the host stream's parameters and waits for the host to return every period. A host
++ * that keeps some is logged; the stream stays busy until it returns them.
++ */
++static int nac_host_release(struct nac_host_stream *hs)
++{
++	int rc;
++
++	if (!hs->prepared)
++		return 0;
++	/* Releasing makes the host return the periods it still holds. */
++	rc = nac_ctl_stream(hs->audio, VIRTIO_SND_R_PCM_RELEASE, hs->id);
++	hs->prepared = false;
++	if (!wait_event_timeout(hs->idle, nac_host_idle(hs), msecs_to_jiffies(NAC_CTL_TIMEOUT_MS))) {
++		dev_err(&hs->audio->vdev->dev, "stream %u: the host keeps periods\n", hs->id);
++		return rc ?: -ETIMEDOUT;
++	}
++	return rc;
++}
++
++static void nac_host_elapsed(struct work_struct *work)
++{
++	struct nac_host_stream *hs = container_of(work, struct nac_host_stream, elapsed);
++	struct snd_pcm_substream *substream = READ_ONCE(hs->substream);
++
++	if (substream)
++		snd_pcm_period_elapsed(substream);
++}
++
++static int nac_host_open(struct snd_pcm_substream *substream)
++{
++	const struct nac_pcm_desc *desc = substream->pcm->private_data;
++	struct nac_audio *audio = substream->pcm->card->private_data;
++	struct nac_host_stream *hs = &audio->hosts[desc->dir[substream->stream].host_stream];
++
++	/* A stream whose last release timed out stays busy until the host returns its periods. */
++	if (!nac_host_idle(hs))
++		return -EBUSY;
++	WRITE_ONCE(hs->substream, substream);
++	substream->runtime->private_data = hs;
++	substream->runtime->hw = *desc->dir[substream->stream].hw;
++	return snd_pcm_hw_constraint_integer(substream->runtime, SNDRV_PCM_HW_PARAM_PERIODS);
++}
++
++static int nac_host_close(struct snd_pcm_substream *substream)
++{
++	struct nac_host_stream *hs = nac_host_of(substream);
++
++	nac_host_release(hs);
++	cancel_work_sync(&hs->elapsed);
++	WRITE_ONCE(hs->substream, NULL);
++	return 0;
++}
++
++static int nac_host_hw_free(struct snd_pcm_substream *substream)
++{
++	struct nac_host_stream *hs = nac_host_of(substream);
++
++	cancel_work_sync(&hs->elapsed);
++	return nac_host_release(hs);
++}
++
++static int nac_host_prepare(struct snd_pcm_substream *substream)
++{
++	struct nac_host_stream *hs = nac_host_of(substream);
++	unsigned long flags;
++	int rc;
++
++	rc = nac_host_release(hs);
++	if (rc)
++		return rc;
++	if (!nac_host_idle(hs))		/* an earlier release timed out */
++		return -EBUSY;
++	rc = nac_ctl_set_params(hs->audio, hs->id, substream);
++	if (!rc)
++		rc = nac_ctl_stream(hs->audio, VIRTIO_SND_R_PCM_PREPARE, hs->id);
++	if (rc)
++		return rc;
++	hs->prepared = true;
++	spin_lock_irqsave(&hs->audio->tx_lock, flags);
++	hs->completed = 0;
++	hs->queued = 0;
++	spin_unlock_irqrestore(&hs->audio->tx_lock, flags);
++	return 0;
++}
++
++static void nac_host_run(struct nac_host_stream *hs, bool run)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&hs->audio->tx_lock, flags);
++	hs->running = run;
++	if (run) {
++		hs->last_return = ktime_get();
++		nac_tx_fill(hs);
++	}
++	spin_unlock_irqrestore(&hs->audio->tx_lock, flags);
++}
++
++static int nac_host_trigger(struct snd_pcm_substream *substream, int cmd)
++{
++	struct nac_host_stream *hs = nac_host_of(substream);
++	int rc;
++
++	switch (cmd) {
++	case SNDRV_PCM_TRIGGER_START:
++	case SNDRV_PCM_TRIGGER_RESUME:
++	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
++		nac_host_run(hs, true);
++		rc = nac_ctl_stream(hs->audio, VIRTIO_SND_R_PCM_START, hs->id);
++		if (rc)
++			nac_host_run(hs, false);
++		return rc;
++	case SNDRV_PCM_TRIGGER_STOP:
++	case SNDRV_PCM_TRIGGER_SUSPEND:
++	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
++		nac_host_run(hs, false);
++		return nac_ctl_stream(hs->audio, VIRTIO_SND_R_PCM_STOP, hs->id);
++	default:
++		return -EINVAL;
++	}
++}
++
++/*
++ * The position: the periods the host has returned, and within the next one the time since the
++ * last return, as the host plays it at the stream's rate (PulseAudio times its writes by this).
++ */
++static snd_pcm_uframes_t nac_host_pointer(struct snd_pcm_substream *substream)
++{
++	struct nac_host_stream *hs = nac_host_of(substream);
++	struct snd_pcm_runtime *runtime = substream->runtime;
++	unsigned long flags;
++	unsigned int period;
++	u64 within = 0;
++
++	spin_lock_irqsave(&hs->audio->tx_lock, flags);
++	period = hs->completed % runtime->periods;
++	if (hs->running && hs->in_flight) {
++		within = div_u64((u64)ktime_to_ns(ktime_sub(ktime_get(), hs->last_return)) *
++				 runtime->rate, NSEC_PER_SEC);
++		within = min_t(u64, within, runtime->period_size - 1);
++	}
++	spin_unlock_irqrestore(&hs->audio->tx_lock, flags);
++	return period * runtime->period_size + within;
++}
++
++static const struct snd_pcm_ops nac_host_ops = {
++	.open = nac_host_open,
++	.close = nac_host_close,
++	.hw_free = nac_host_hw_free,
++	.prepare = nac_host_prepare,
++	.trigger = nac_host_trigger,
++	.pointer = nac_host_pointer,
++};
++
++/* --- timer streams ------------------------------------------------------------------------- */
++
++/* A stream without a counterpart on the host, run on a timer. */
++struct nac_timer_stream {
++	struct snd_pcm_substream *substream;
++	struct work_struct elapsed;
++	struct hrtimer timer;
++	ktime_t period;
++	ktime_t start;			/* while running: when it last started */
++	u64 frames;			/* frames done before the last start, since the prepare */
++	bool running;
++};
++
++static struct nac_timer_stream *nac_timer_of(struct snd_pcm_substream *substream)
++{
++	return substream->runtime->private_data;
++}
++
++static void nac_timer_elapsed(struct work_struct *work)
++{
++	snd_pcm_period_elapsed(container_of(work, struct nac_timer_stream, elapsed)->substream);
++}
++
++static enum hrtimer_restart nac_timer_tick(struct hrtimer *timer)
++{
++	struct nac_timer_stream *ts = container_of(timer, struct nac_timer_stream, timer);
++
++	schedule_work(&ts->elapsed);
++	hrtimer_forward_now(timer, ts->period);
++	return HRTIMER_RESTART;
++}
++
++/* Frames played since the prepare. */
++static u64 nac_timer_frames(struct nac_timer_stream *ts)
++{
++	u64 frames = ts->frames;
++
++	if (ts->running)
++		frames += div_u64((u64)ktime_to_ns(ktime_sub(ktime_get(), ts->start)) *
++				  ts->substream->runtime->rate, NSEC_PER_SEC);
++	return frames;
++}
++
++static int nac_timer_open(struct snd_pcm_substream *substream)
++{
++	const struct nac_pcm_desc *desc = substream->pcm->private_data;
++	struct nac_timer_stream *ts = kzalloc(sizeof(*ts), GFP_KERNEL);
++
++	if (!ts)
++		return -ENOMEM;
++	ts->substream = substream;
++	INIT_WORK(&ts->elapsed, nac_timer_elapsed);
++	hrtimer_init(&ts->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
++	ts->timer.function = nac_timer_tick;
++	substream->runtime->private_data = ts;
++	substream->runtime->hw = *desc->dir[substream->stream].hw;
++	return snd_pcm_hw_constraint_integer(substream->runtime, SNDRV_PCM_HW_PARAM_PERIODS);
++}
++
++static int nac_timer_close(struct snd_pcm_substream *substream)
++{
++	struct nac_timer_stream *ts = nac_timer_of(substream);
++
++	hrtimer_cancel(&ts->timer);
++	cancel_work_sync(&ts->elapsed);
++	kfree(ts);
++	return 0;
++}
++
++static int nac_timer_prepare(struct snd_pcm_substream *substream)
++{
++	struct nac_timer_stream *ts = nac_timer_of(substream);
++	struct snd_pcm_runtime *runtime = substream->runtime;
++
++	ts->frames = 0;
++	ts->period = ns_to_ktime(div_u64((u64)runtime->period_size * NSEC_PER_SEC, runtime->rate));
++	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
++		return snd_pcm_format_set_silence(runtime->format, runtime->dma_area,
++						  runtime->buffer_size * runtime->channels);
++	return 0;
++}
++
++static int nac_timer_trigger(struct snd_pcm_substream *substream, int cmd)
++{
++	struct nac_timer_stream *ts = nac_timer_of(substream);
++
++	switch (cmd) {
++	case SNDRV_PCM_TRIGGER_START:
++	case SNDRV_PCM_TRIGGER_RESUME:
++	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
++		ts->start = ktime_get();
++		ts->running = true;
++		hrtimer_start(&ts->timer, ts->period, HRTIMER_MODE_REL);
++		return 0;
++	case SNDRV_PCM_TRIGGER_STOP:
++	case SNDRV_PCM_TRIGGER_SUSPEND:
++	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
++		hrtimer_cancel(&ts->timer);
++		ts->frames = nac_timer_frames(ts);
++		ts->running = false;
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
++static snd_pcm_uframes_t nac_timer_pointer(struct snd_pcm_substream *substream)
++{
++	u64 frames = nac_timer_frames(nac_timer_of(substream));
++
++	return do_div(frames, substream->runtime->buffer_size);
++}
++
++static const struct snd_pcm_ops nac_timer_ops = {
++	.open = nac_timer_open,
++	.close = nac_timer_close,
++	.prepare = nac_timer_prepare,
++	.trigger = nac_timer_trigger,
++	.pointer = nac_timer_pointer,
++};
++
++/* A stream the unit lists but no rate fits: opening it fails, as on the unit. */
++static int nac_refused_open(struct snd_pcm_substream *substream)
++{
++	return -EINVAL;
++}
++
++static const struct snd_pcm_ops nac_refused_ops = {
++	.open = nac_refused_open,
++};
++
++static const struct snd_pcm_ops *const nac_ops[] = {
++	[NAC_HOST] = &nac_host_ops,
++	[NAC_TIMER] = &nac_timer_ops,
++	[NAC_REFUSED] = &nac_refused_ops,
++};
++
++/* --- cards --------------------------------------------------------------------------------- */
++
++static int nac_new_card(struct nac_audio *audio, const struct nac_card_desc *desc,
++			struct snd_card **out)
++{
++	struct snd_card *card;
++	unsigned int i;
++	int rc, dir;
++
++	rc = snd_card_new(&audio->vdev->dev, -1, desc->id, THIS_MODULE, 0, &card);
++	if (rc)
++		return rc;
++	card->private_data = audio;
++	strscpy(card->driver, desc->driver, sizeof(card->driver));
++	strscpy(card->shortname, desc->name, sizeof(card->shortname));
++	strscpy(card->longname, desc->long_name, sizeof(card->longname));
++
++	for (i = 0; i < desc->num_pcms; i++) {
++		const struct nac_pcm_desc *pd = &desc->pcms[i];
++		int playback = pd->dir[SNDRV_PCM_STREAM_PLAYBACK].backend != NAC_ABSENT;
++		int capture = pd->dir[SNDRV_PCM_STREAM_CAPTURE].backend != NAC_ABSENT;
++		struct snd_pcm *pcm;
++
++		rc = snd_pcm_new(card, pd->id, i, playback, capture, &pcm);
++		if (rc)
++			goto fail;
++		pcm->private_data = (void *)pd;
++		pcm->nonatomic = true;	/* triggering talks to the host */
++		strscpy(pcm->name, pd->id, sizeof(pcm->name));
++		for (dir = SNDRV_PCM_STREAM_PLAYBACK; dir <= SNDRV_PCM_STREAM_CAPTURE; dir++)
++			if (pd->dir[dir].backend != NAC_ABSENT)
++				snd_pcm_set_ops(pcm, dir, nac_ops[pd->dir[dir].backend]);
++		snd_pcm_set_managed_buffer_all(pcm, SNDRV_DMA_TYPE_CONTINUOUS, NULL,
++					       desc->buffer_bytes, desc->buffer_bytes);
++	}
++	rc = snd_card_register(card);
++	if (rc)
++		goto fail;
++	*out = card;
++	return 0;
++fail:
++	snd_card_free(card);
++	return rc;
++}
++
++static void nac_free_cards(struct nac_audio *audio)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(audio->cards); i++) {
++		if (audio->cards[i])
++			snd_card_free(audio->cards[i]);
++		audio->cards[i] = NULL;
++	}
++}
++
++/* --- the virtio driver --------------------------------------------------------------------- */
++
++static void nac_init_hosts(struct nac_audio *audio)
++{
++	unsigned int i, j;
++
++	for (i = 0; i < NAC_HOST_STREAMS; i++) {
++		struct nac_host_stream *hs = &audio->hosts[i];
++
++		hs->audio = audio;
++		hs->id = i;
++		INIT_WORK(&hs->elapsed, nac_host_elapsed);
++		init_waitqueue_head(&hs->idle);
++		for (j = 0; j < NAC_TX_WINDOW; j++) {
++			hs->xfers[j].hdr.stream_id = cpu_to_le32(i);
++			hs->xfers[j].hs = hs;
++		}
++	}
++}
++
++static int nac_probe(struct virtio_device *vdev)
++{
++	vq_callback_t *callbacks[VIRTIO_SND_VQ_MAX] = {
++		[VIRTIO_SND_VQ_CONTROL] = nac_ctl_done,
++		[VIRTIO_SND_VQ_TX] = nac_tx_done,
++	};
++	static const char * const names[VIRTIO_SND_VQ_MAX] = {
++		[VIRTIO_SND_VQ_CONTROL] = "nac-audio-ctl",
++		[VIRTIO_SND_VQ_EVENT] = "nac-audio-event",
++		[VIRTIO_SND_VQ_TX] = "nac-audio-tx",
++		[VIRTIO_SND_VQ_RX] = "nac-audio-rx",
++	};
++	struct virtqueue *vqs[VIRTIO_SND_VQ_MAX];
++	struct nac_audio *audio;
++	unsigned int i;
++	u32 streams;
++	int rc;
++
++	audio = devm_kzalloc(&vdev->dev, sizeof(*audio), GFP_KERNEL);
++	if (!audio)
++		return -ENOMEM;
++	audio->ctl = devm_kzalloc(&vdev->dev, sizeof(*audio->ctl), GFP_KERNEL);
++	if (!audio->ctl)
++		return -ENOMEM;
++	audio->vdev = vdev;
++	mutex_init(&audio->ctl_lock);
++	spin_lock_init(&audio->tx_lock);
++	init_completion(&audio->ctl->done);
++	nac_init_hosts(audio);
++	vdev->priv = audio;
++
++	virtio_cread_le(vdev, struct virtio_snd_config, streams, &streams);
++	rc = virtio_find_vqs(vdev, VIRTIO_SND_VQ_MAX, vqs, callbacks, names, NULL);
++	if (rc)
++		return rc;
++	audio->ctl_vq = vqs[VIRTIO_SND_VQ_CONTROL];
++	audio->tx_vq = vqs[VIRTIO_SND_VQ_TX];
++	virtio_device_ready(vdev);
++
++	rc = nac_check_host_streams(audio, streams);
++	if (rc)
++		goto fail;
++	for (i = 0; i < ARRAY_SIZE(nac_cards); i++) {
++		rc = nac_new_card(audio, &nac_cards[i], &audio->cards[i]);
++		if (rc) {
++			dev_err(&vdev->dev, "card %s: %d\n", nac_cards[i].id, rc);
++			goto fail;
++		}
++	}
++	return 0;
++fail:
++	nac_free_cards(audio);
++	virtio_reset_device(vdev);
++	vdev->config->del_vqs(vdev);
++	return rc;
++}
++
++static void nac_remove(struct virtio_device *vdev)
++{
++	struct nac_audio *audio = vdev->priv;
++
++	nac_free_cards(audio);
++	virtio_reset_device(vdev);
++	vdev->config->del_vqs(vdev);
++}
++
++static const struct virtio_device_id nac_id_table[] = {
++	{ VIRTIO_ID_SOUND, VIRTIO_DEV_ANY_ID },
++	{ 0 },
++};
++
++static struct virtio_driver nac_driver = {
++	.driver.name = KBUILD_MODNAME,
++	.driver.owner = THIS_MODULE,
++	.id_table = nac_id_table,
++	.probe = nac_probe,
++	.remove = nac_remove,
++};
++
++module_virtio_driver(nac_driver);
++
++MODULE_DEVICE_TABLE(virtio, nac_id_table);
++MODULE_DESCRIPTION("The NAC head unit's sound cards over a virtio sound device");
++MODULE_LICENSE("GPL");

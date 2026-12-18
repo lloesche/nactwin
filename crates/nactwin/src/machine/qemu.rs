@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use nac_emu::{Emmc, GuestFile, MachineConfig, QemuBackend};
+use nac_emu::{Emmc, GuestFile, MachineConfig, QemuBackend, Sound};
 use nac_image::boot::{LVDS_DAEMON_PATH, VUC_DAEMON_PATH};
 use nac_link::Traffic;
 use nac_vuc::controller::{SHUTDOWN_TIMEOUT, VISUAL_OFF_TIMEOUT};
@@ -148,6 +148,8 @@ impl QemuLauncher {
         );
         config.emmc = Some(Emmc::new(dir.join("emmc.img"), &image.datastore));
         config.atb = self.telematics_box;
+        // The unit's sound plays on the PC's default output device.
+        config.sound = Sound::Host;
         config.payload = self
             .runtime
             .payload()
@@ -174,6 +176,9 @@ impl Launcher for QemuLauncher {
         let launch_error = |err: nac_emu::Error| MachineError::Launch(error_chain(&err));
         let mut machine =
             nac_emu::Machine::start(&config, &self.runtime.qemu).map_err(launch_error)?;
+        if let Some(reason) = machine.silenced() {
+            notices.push(format!("Sound is off: {reason}."));
+        }
         let console = machine
             .connect_console(CONSOLE_TIMEOUT)
             .inspect_err(|err| log::warn!("the console misses the start: {}", error_chain(err)))

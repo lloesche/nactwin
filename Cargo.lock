@@ -1626,6 +1626,13 @@ name = "nac-gpio"
 version = "0.1.0"
 
 [[package]]
+name = "nac-i2c"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "nac-iio"
 version = "0.1.0"
 

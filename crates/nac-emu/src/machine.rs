@@ -12,7 +12,8 @@
 //!   share where available;
 //! - one virtio-gpu framebuffer of [`DISPLAY_SIZE`] holding both NAC outputs side by side;
 //! - the USB host controller ([`crate::usb`]) and, where the car has one, the telematics box on
-//!   it ([`crate::atb`]).
+//!   it ([`crate::atb`]);
+//! - a virtio sound device carrying the unit's sound output, see [`crate::sound`].
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
@@ -26,6 +27,7 @@ use nac_image::bootloader::{Boot, BootMode};
 use crate::atb::{self, AtbPorts};
 use crate::emmc::{self, Emmc, EmmcPaths};
 use crate::initramfs::GuestFile;
+use crate::sound::{self, AudioDriver, Sound};
 use crate::usb;
 
 /// Both 800×480 NAC outputs side by side: the touchscreen at x = 0, the cluster feed at x = 800.
@@ -149,6 +151,8 @@ pub struct MachineConfig {
     pub kernel_args: Vec<String>,
     /// Appended to the QEMU command line.
     pub qemu_args: Vec<String>,
+    /// Where the unit's sound goes.
+    pub sound: Sound,
     /// Start with the CPUs stopped, so clients can attach before the guest runs (e.g. to see
     /// the console from its first byte); [`Machine::resume`](crate::Machine::resume) starts them.
     pub paused: bool,
@@ -156,7 +160,7 @@ pub struct MachineConfig {
 
 impl MachineConfig {
     /// A configuration with the defaults: the unit's NAND, no eMMC, a telematics box,
-    /// [`UNIT_CPUS`] CPUs, 2 GiB RAM, free ports, no payload and no share.
+    /// [`UNIT_CPUS`] CPUs, 2 GiB RAM, free ports, no payload, no share and no sound.
     pub fn new(
         kernel: impl Into<PathBuf>,
         init: impl Into<PathBuf>,
@@ -180,6 +184,7 @@ impl MachineConfig {
             boot: Boot::default(),
             kernel_args: Vec::new(),
             qemu_args: Vec::new(),
+            sound: Sound::Silent,
             paused: false,
         }
     }
@@ -303,12 +308,14 @@ pub(crate) fn device_tree_dump_args(
 }
 
 /// The QEMU command line (without the executable); `atb_ports` are the telematics box's links
-/// where the machine has one.
+/// where the machine has one, `audio_driver` plays the sound. (The sound device is on PCI, so
+/// the device tree doesn't depend on it.)
 pub(crate) fn qemu_args(
     config: &MachineConfig,
     ports: Ports,
     atb_ports: Option<AtbPorts>,
     paths: &QemuPaths,
+    audio_driver: AudioDriver,
 ) -> Result<Vec<String>, String> {
     let vnc_display = ports
         .vnc
@@ -378,6 +385,7 @@ pub(crate) fn qemu_args(
         .map(str::to_owned),
     );
 
+    args.extend(sound::qemu_args(audio_driver));
     if let Some(emmc) = &paths.emmc {
         args.extend(emmc::qemu_args(&opt(&emmc.image), &opt(&emmc.datastore)));
     }
@@ -437,7 +445,7 @@ mod tests {
 
     #[test]
     fn boots_the_kernel_with_the_initramfs() {
-        let args = qemu_args(&config(), PORTS, None, &paths()).unwrap();
+        let args = qemu_args(&config(), PORTS, None, &paths(), AudioDriver::None).unwrap();
         assert_eq!(values(&args, "-kernel"), ["/k/zImage"]);
         assert_eq!(values(&args, "-initrd"), ["/run/initramfs.cpio"]);
         let expected = format!("{KERNEL_COMMAND_LINE} {}", Boot::default().parameters().join(" "));
@@ -453,7 +461,7 @@ mod tests {
     fn the_device_tree_comes_from_the_same_board() {
         let config = config();
         let dump = device_tree_dump_args(&config, &paths(), "/run/x,y.dtb").unwrap();
-        let args = qemu_args(&config, PORTS, None, &paths()).unwrap();
+        let args = qemu_args(&config, PORTS, None, &paths(), AudioDriver::None).unwrap();
         assert_eq!(values(&dump, "-M"), ["virt,highmem=off,dumpdtb=/run/x,,y.dtb"]);
         for flag in ["-cpu", "-smp", "-m", "-kernel", "-initrd", "-append"] {
             assert_eq!(values(&dump, flag), values(&args, flag), "{flag}");
@@ -466,7 +474,7 @@ mod tests {
         let mut config = config();
         for mode in [BootMode::Update, BootMode::TestSoftware] {
             config.boot.mode = mode;
-            let err = qemu_args(&config, PORTS, None, &paths()).unwrap_err();
+            let err = qemu_args(&config, PORTS, None, &paths(), AudioDriver::None).unwrap_err();
             assert!(err.starts_with(&format!("{mode} start")), "{err}");
         }
     }
@@ -477,19 +485,22 @@ mod tests {
         for cpus in [1, MAX_CPUS] {
             config.cpus = cpus;
             assert_eq!(
-                values(&qemu_args(&config, PORTS, None, &paths()).unwrap(), "-smp"),
+                values(
+                    &qemu_args(&config, PORTS, None, &paths(), AudioDriver::None).unwrap(),
+                    "-smp"
+                ),
                 [cpus.to_string()]
             );
         }
         for cpus in [0, MAX_CPUS + 1] {
             config.cpus = cpus;
-            assert!(qemu_args(&config, PORTS, None, &paths()).is_err());
+            assert!(qemu_args(&config, PORTS, None, &paths(), AudioDriver::None).is_err());
         }
     }
 
     #[test]
     fn disks_carry_the_serials_nac_init_looks_for_and_escaped_paths() {
-        let args = qemu_args(&config(), PORTS, None, &paths()).unwrap();
+        let args = qemu_args(&config(), PORTS, None, &paths(), AudioDriver::None).unwrap();
         let drives = values(&args, "-drive");
         assert_eq!(drives[0], "if=none,id=rootfs,format=raw,readonly=on,file=/fw/rootfs,,1.fsn");
         assert!(values(&args, "-device").contains(&"virtio-blk-pci,drive=nand,serial=nac-nand"));
@@ -498,11 +509,19 @@ mod tests {
     #[test]
     fn attaches_an_emmc_only_where_the_machine_has_one() {
         let has_emmc = |args: &[String]| values(args, "-device").iter().any(|d| d.contains("emmc"));
-        assert!(!has_emmc(&qemu_args(&config(), PORTS, None, &paths()).unwrap()));
+        assert!(!has_emmc(
+            &qemu_args(&config(), PORTS, None, &paths(), AudioDriver::None).unwrap()
+        ));
 
         let emmc = EmmcPaths { image: "/m/emmc,1.img".into(), datastore: "/fw/ds.tar".into() };
-        let args =
-            qemu_args(&config(), PORTS, None, &QemuPaths { emmc: Some(emmc), ..paths() }).unwrap();
+        let args = qemu_args(
+            &config(),
+            PORTS,
+            None,
+            &QemuPaths { emmc: Some(emmc), ..paths() },
+            AudioDriver::None,
+        )
+        .unwrap();
         assert!(has_emmc(&args));
         assert!(
             values(&args, "-drive").contains(&"if=none,id=emmc,format=raw,file=/m/emmc,,1.img")
@@ -512,7 +531,7 @@ mod tests {
     #[test]
     fn serves_its_ports() {
         let config = config();
-        let args = qemu_args(&config, PORTS, None, &paths()).unwrap();
+        let args = qemu_args(&config, PORTS, None, &paths(), AudioDriver::None).unwrap();
         assert_eq!(values(&args, "-vnc"), ["127.0.0.1:10"]);
         assert_eq!(values(&args, "-qmp"), ["tcp:127.0.0.1:4545,server=on,wait=off"]);
         assert!(values(&args, "-chardev").iter().any(|c| c.contains("port=4544")));
@@ -532,7 +551,16 @@ mod tests {
         assert_eq!(config.endpoints(PORTS).touch.port(), 4548);
 
         let low_vnc = Ports { vnc: 5000, ..PORTS };
-        assert!(qemu_args(&config, low_vnc, None, &paths()).is_err());
+        assert!(qemu_args(&config, low_vnc, None, &paths(), AudioDriver::None).is_err());
+    }
+
+    #[test]
+    fn plays_the_sound_through_the_given_audio_driver() {
+        let args = qemu_args(&config(), PORTS, None, &paths(), AudioDriver::DirectSound).unwrap();
+        assert!(values(&args, "-audiodev").contains(&"dsound,id=nac-sound"));
+        assert!(
+            values(&args, "-device").contains(&"virtio-sound-pci,audiodev=nac-sound,streams=9")
+        );
     }
 
     #[test]
@@ -547,7 +575,7 @@ mod tests {
 
     #[test]
     fn the_console_is_served_and_logged_without_waiting_for_a_client() {
-        let args = qemu_args(&config(), PORTS, None, &paths()).unwrap();
+        let args = qemu_args(&config(), PORTS, None, &paths(), AudioDriver::None).unwrap();
         let console =
             values(&args, "-chardev").into_iter().find(|c| c.contains("id=console")).unwrap();
         assert_eq!(
@@ -560,14 +588,14 @@ mod tests {
 
     #[test]
     fn has_no_network_but_the_telematics_boxs() {
-        let without = qemu_args(&config(), PORTS, None, &paths()).unwrap();
+        let without = qemu_args(&config(), PORTS, None, &paths(), AudioDriver::None).unwrap();
         assert!(values(&without, "-netdev").is_empty());
         assert!(!values(&without, "-device").iter().any(|d| d.starts_with("virtio-net")));
     }
 
     #[test]
     fn has_a_usb_controller_and_the_telematics_box_where_given_its_links() {
-        let devices = |atb| qemu_args(&config(), PORTS, atb, &paths()).unwrap();
+        let devices = |atb| qemu_args(&config(), PORTS, atb, &paths(), AudioDriver::None).unwrap();
         let without = devices(None);
         assert!(values(&without, "-device").contains(&"qemu-xhci,id=usb"));
         assert!(!values(&without, "-device").iter().any(|d| d.starts_with("usb-redir")));
@@ -579,20 +607,34 @@ mod tests {
     #[test]
     fn starts_paused_only_when_asked() {
         let mut config = config();
-        assert!(!qemu_args(&config, PORTS, None, &paths()).unwrap().contains(&"-S".to_owned()));
+        assert!(
+            !qemu_args(&config, PORTS, None, &paths(), AudioDriver::None)
+                .unwrap()
+                .contains(&"-S".to_owned())
+        );
         config.paused = true;
-        assert!(qemu_args(&config, PORTS, None, &paths()).unwrap().contains(&"-S".to_owned()));
+        assert!(
+            qemu_args(&config, PORTS, None, &paths(), AudioDriver::None)
+                .unwrap()
+                .contains(&"-S".to_owned())
+        );
     }
 
     #[test]
     fn shares_a_folder_and_passes_extra_arguments_only_when_asked() {
         let mut config = config();
-        assert!(values(&qemu_args(&config, PORTS, None, &paths()).unwrap(), "-fsdev").is_empty());
+        assert!(
+            values(
+                &qemu_args(&config, PORTS, None, &paths(), AudioDriver::None).unwrap(),
+                "-fsdev"
+            )
+            .is_empty()
+        );
 
         config.kernel_args.push("systemd.log_level=debug".into());
         config.qemu_args.extend(["-S".to_owned()]);
         let paths = QemuPaths { share: Some("/repo".into()), ..paths() };
-        let args = qemu_args(&config, PORTS, None, &paths).unwrap();
+        let args = qemu_args(&config, PORTS, None, &paths, AudioDriver::None).unwrap();
         assert_eq!(values(&args, "-fsdev"), ["local,id=share,path=/repo,security_model=none"]);
         assert!(values(&args, "-append")[0].ends_with(" systemd.log_level=debug"));
         assert_eq!(args.last().unwrap(), "-S");
