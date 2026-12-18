@@ -392,15 +392,30 @@ pub extern "C" fn eglMakeCurrent(
             surface.follow_window(mesa)?;
             Ok(surface.mesa())
         };
-        match (mesa_surface(draw), mesa_surface(read)) {
+        let result = match (mesa_surface(draw), mesa_surface(read)) {
             // SAFETY: Mesa's display, surfaces and context.
             (Ok(draw), Ok(read)) => unsafe {
                 (mesa.make_current)(display.mesa, draw, read, context)
             },
             (Err(error), _) | (_, Err(error)) => fail(error),
+        };
+        if result == EGL_TRUE && !context.is_null() {
+            log_renderer_once(mesa);
         }
+        result
     });
     traced(format_args!("eglMakeCurrent({draw:?}, {read:?}, {context:?})"), ok)
+}
+
+/// Logs the active Mesa GL renderer and version once per process so silent fallbacks to
+/// software rendering (such as `softpipe` or Windows WARP) are always visible in the journal.
+fn log_renderer_once(mesa: &Mesa) {
+    static LOGGED: Once<()> = Once::new();
+    LOGGED.get_or_init(|| {
+        // SAFETY: called right after a successful `eglMakeCurrent` with a non-null context.
+        unsafe { mesa.log_renderer() };
+        Some(())
+    });
 }
 
 #[unsafe(no_mangle)]
@@ -424,11 +439,18 @@ pub extern "C" fn eglGetCurrentDisplay() -> EGLDisplay {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn eglSwapBuffers(display: EGLDisplay, surface: EGLSurface) -> EGLBoolean {
+    let start = tracing().then(libc::monotonic_ms);
     let ok = with_surface(display, surface, |mesa, surface| match surface.swap(mesa) {
         Ok(()) => EGL_TRUE,
         Err(error) => fail(error),
     });
-    traced(format_args!("eglSwapBuffers({surface:?})"), ok)
+    match start {
+        Some(t0) => {
+            let elapsed = libc::monotonic_ms().saturating_sub(t0);
+            traced(format_args!("eglSwapBuffers({surface:?}, {elapsed} ms)"), ok)
+        }
+        None => ok,
+    }
 }
 
 /// Frames are shown as soon as they are drawn: there is no display refresh to wait for.

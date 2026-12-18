@@ -8,6 +8,7 @@
 
 use core::ffi::{CStr, c_char, c_void};
 
+use crate::cmdline;
 use crate::ffi::egl::*;
 use crate::ffi::libc::{self, RTLD_LOCAL, RTLD_NOLOAD, RTLD_NOW};
 use crate::ffi::log;
@@ -110,9 +111,11 @@ pub fn get() -> Option<&'static Mesa> {
 }
 
 fn load() -> Result<Mesa, alloc::string::String> {
-    // Software rendering only, whatever DRM devices the machine has.
+    // Select virgl when the machine booted with `nac.gpu=virgl` on its kernel command line, else
+    // force software rendering (softpipe). `overwrite = 0` keeps an explicit environment override.
+    let software = if hardware_gpu_enabled() { c"0" } else { c"1" };
     // SAFETY: NUL-terminated strings; done before Mesa reads its environment.
-    unsafe { libc::setenv(c"LIBGL_ALWAYS_SOFTWARE".as_ptr(), c"1".as_ptr(), 0) };
+    unsafe { libc::setenv(c"LIBGL_ALWAYS_SOFTWARE".as_ptr(), software.as_ptr(), 0) };
     // SAFETY: a NUL-terminated path. Only a library already loaded with the process is taken:
     // loading Mesa now would crash in its initialisers (see build.rs).
     let library =
@@ -184,6 +187,12 @@ fn load() -> Result<Mesa, alloc::string::String> {
             tex_sub_image_2d: gl!(c"glTexSubImage2D"),
         },
     })
+}
+
+/// Whether the machine booted with host-GPU rendering enabled in `/proc/cmdline`.
+fn hardware_gpu_enabled() -> bool {
+    let mut buf = [0u8; 4096];
+    libc::read_small(c"/proc/cmdline", &mut buf).is_some_and(cmdline::hardware_gpu_enabled)
 }
 
 /// The C function of type `F` at `address`.
@@ -311,21 +320,51 @@ impl Mesa {
         }
     }
 
+    /// Queries a GL string (`GL_RENDERER`, `GL_VERSION`, …) from the current context and passes
+    /// it to `f` without letting the context-owned reference escape.
+    ///
+    /// # Safety
+    /// A context must be current on the calling thread, and `f` must not destroy or release it.
+    unsafe fn with_gl_string<R>(&self, name: GLenum, f: impl FnOnce(Option<&CStr>) -> R) -> R {
+        // SAFETY: a current context per the caller; `glGetString` returns NULL or a NUL-terminated
+        // string owned by the context, valid for the duration of `f`.
+        let ptr = unsafe { (self.gl.get_string)(name) };
+        let value = (!ptr.is_null()).then(|| unsafe { CStr::from_ptr(ptr.cast()) });
+        f(value)
+    }
+
+    /// Logs the active Mesa GL renderer and version from the current context.
+    ///
+    /// # Safety
+    /// A context must be current on the calling thread.
+    pub unsafe fn log_renderer(&self) {
+        // SAFETY: current context per caller; closures only format the strings and don't escape.
+        unsafe {
+            self.with_gl_string(GL_RENDERER, |renderer| {
+                self.with_gl_string(GL_VERSION, |version| {
+                    let renderer = renderer.and_then(|s| s.to_str().ok()).unwrap_or("?");
+                    let version = version.and_then(|s| s.to_str().ok()).unwrap_or("?");
+                    log!("renderer = {renderer}, {version}");
+                });
+            });
+        }
+    }
+
     /// Whether the current context is OpenGL ES 3 or later. ES 1 contexts have a version of
     /// their own form, `OpenGL ES-CM 1.1`.
     fn is_es3(&self) -> bool {
-        // SAFETY: a current context per the callers; the version is a NUL-terminated string
-        // owned by the context.
-        let version = unsafe { (self.gl.get_string)(GL_VERSION) };
-        if version.is_null() {
-            return false;
+        // SAFETY: a current context per the callers.
+        unsafe {
+            self.with_gl_string(GL_VERSION, |version| {
+                version.is_some_and(|version| {
+                    version
+                        .to_bytes()
+                        .strip_prefix(b"OpenGL ES ")
+                        .and_then(|rest| rest.first())
+                        .is_some_and(|&major| major.is_ascii_digit() && major >= b'3')
+                })
+            })
         }
-        // SAFETY: see above.
-        let version = unsafe { CStr::from_ptr(version.cast()) }.to_bytes();
-        version
-            .strip_prefix(b"OpenGL ES ")
-            .and_then(|rest| rest.first())
-            .is_some_and(|&major| major.is_ascii_digit() && major >= b'3')
     }
 }
 

@@ -15,6 +15,7 @@ use crate::atb::{self, AtbPorts};
 use crate::bootloader::{Choice, Installed};
 use crate::console::{ConsoleWatch, Ending, Said};
 use crate::csr::{self, CsrPort};
+use crate::gpu::Renderer;
 use crate::machine::{self, MachineConfig, Ports, QemuPaths};
 use crate::qmp::Qmp;
 use crate::sound::AudioDriver;
@@ -36,6 +37,7 @@ pub(crate) struct Setup {
     pub pid_file: PathBuf,
     pub qemu_pid_file: String,
     pub audio_driver: AudioDriver,
+    pub renderer: Renderer,
 }
 
 /// A running start. Dropped, it ends its QEMU (where it still runs) and the programs on its
@@ -114,9 +116,13 @@ impl Start {
             qemu_pid_file: setup.qemu_pid_file.clone(),
             _kill_on_exit: kill_on_exit,
         };
-        // An audio driver that fails ends QEMU before it serves QMP; a client on the box's USB
-        // redirection before QEMU has finished starting makes it crash.
-        if setup.audio_driver != AudioDriver::None || atb_ports.is_some() {
+        // An audio driver or host-GPU backend (`egl-headless` / `virgl`) that fails ends QEMU
+        // before it serves QMP; a client on the box's USB redirection before QEMU has finished
+        // starting makes it crash.
+        if setup.audio_driver != AudioDriver::None
+            || setup.renderer == Renderer::Virgl
+            || atb_ports.is_some()
+        {
             start.wait_for_qemu(setup)?;
         }
         if let (Some(ports), Some(log)) = (atb_ports, atb_log) {
@@ -298,15 +304,23 @@ fn spawn_qemu(
 ) -> Result<(Child, os::KillOnExit), Error> {
     let config = &MachineConfig { paused, ..setup.config.clone() };
     let Setup { backend, paths, .. } = setup;
-    let mut args =
-        machine::qemu_args(config, boot, setup.ports, atb_ports, paths, setup.audio_driver)
-            .map_err(Error::Config)?;
+    let mut args = machine::qemu_args(
+        config,
+        boot,
+        setup.ports,
+        atb_ports,
+        paths,
+        setup.audio_driver,
+        setup.renderer,
+    )
+    .map_err(Error::Config)?;
     args.extend(factory_port.into_iter().flat_map(factory::qemu_args));
     args.extend(csr::qemu_args(csr_port));
 
     // The bootloader's part of the device tree, which depends on the start.
-    let dump_args = machine::device_tree_dump_args(config, boot, paths, &paths.board_tree)
-        .map_err(Error::Config)?;
+    let dump_args =
+        machine::device_tree_dump_args(config, boot, paths, &paths.board_tree, setup.renderer)
+            .map_err(Error::Config)?;
     let board = device_tree::dump(backend.command(&dump_args), &config.board_tree_path())
         .context(|| format!("making the board's device tree ({backend:?})"))?;
     let tree = device_tree::add_chosen(&board, boot).map_err(Error::Config)?;

@@ -1,15 +1,16 @@
 //! `libEGL.so.1` for the emulated head unit: the firmware's Wayland clients (Qt Quick, WebKit,
 //! the navigation renderer) draw with OpenGL ES through EGL, which on the unit is Vivante's and
-//! drives its GPU. The emulator has no GPU, so this library stands in for it.
+//! drives its GPU. The emulator has no Vivante GPU, so this library stands in for it.
 //!
-//! Rendering is Mesa's, in software, from [`mesa::DIR`] (a dependency of this library, so it is
-//! loaded with the process), with its "surfaceless" platform: Mesa knows nothing of Wayland, so
-//! the firmware's old Wayland library is no obstacle. Mesa's GLES libraries (`libGLESv2.so.2`,
-//! `libGLESv1_CM.so.1`) replace Vivante's next to this library, so GL calls go straight to
-//! Mesa. This library implements the EGL calls the firmware makes and the `wl_egl_window` API,
-//! and translates windows: a window surface renders into a Mesa pbuffer of the window's size,
-//! and each `eglSwapBuffers` reads the frame back into a `wl_shm` buffer that it attaches to the
-//! window's `wl_surface`, which the compositor shows like any other.
+//! Rendering is Mesa's, through `virgl` on the host GPU when the machine boots with
+//! `nac.gpu=virgl` or `softpipe` in software otherwise, from [`mesa::DIR`] (a dependency of this
+//! library, so it is loaded with the process), with its "surfaceless" platform: Mesa knows nothing
+//! of Wayland, so the firmware's old Wayland library is no obstacle. Mesa's GLES libraries
+//! (`libGLESv2.so.2`, `libGLESv1_CM.so.1`) replace Vivante's next to this library, so GL calls go
+//! straight to Mesa. This library implements the EGL calls the firmware makes and the
+//! `wl_egl_window` API, and translates windows: a window surface renders into a Mesa pbuffer of
+//! the window's size, and each `eglSwapBuffers` reads the frame back into a `wl_shm` buffer that
+//! it attaches to the window's `wl_surface`, which the compositor shows like any other.
 //!
 //! It also exports Vivante's direct textures ([`direct`]), the GL extension the firmware's video
 //! clients call, which Mesa lacks.
@@ -29,6 +30,7 @@ extern crate alloc;
 extern crate std;
 
 mod attribs;
+mod cmdline;
 
 #[cfg(not(test))]
 mod api;

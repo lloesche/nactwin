@@ -103,6 +103,12 @@ NAC_BOOT_ARGS ?=
 # which finds it there by itself, so a plain build of nactwin boots machines too.
 RUNTIME_DIR ?= $(TARGET_DIR)/release/runtime
 NAC_QEMU_DIR ?=
+# ANGLE (BSD-3-Clause) provides libEGL.dll and libGLESv2.dll for Windows QEMU's egl-headless
+# virglrenderer backend. When NAC_ANGLE_DIR is set (e.g. in local.mk, pointing to an MSYS2
+# prefix with bin/libEGL.dll, bin/libGLESv2.dll and share/licenses/angleproject/), make runtime
+# copies both DLLs and the entire share/licenses/angleproject/ directory (currently LICENSE, plus
+# any third-party notices shipped alongside it) into the runtime's qemu/ folder.
+NAC_ANGLE_DIR ?=
 
 .PHONY: all code build guest test lint check kernel run runtime dist clean
 
@@ -168,6 +174,12 @@ endif
 ifneq ($(NAC_QEMU_DIR),)
 	rm -rf $(RUNTIME_DIR)/qemu
 	cp -r $(NAC_QEMU_DIR) $(RUNTIME_DIR)/qemu
+ifneq ($(NAC_ANGLE_DIR),)
+	cp "$(NAC_ANGLE_DIR)/bin/libEGL.dll" "$(NAC_ANGLE_DIR)/bin/libGLESv2.dll" "$(RUNTIME_DIR)/qemu/"
+	mkdir -p "$(RUNTIME_DIR)/qemu/licenses"
+	rm -rf "$(RUNTIME_DIR)/qemu/licenses/angle"
+	cp -r "$(NAC_ANGLE_DIR)/share/licenses/angleproject" "$(RUNTIME_DIR)/qemu/licenses/angle"
+endif
 endif
 
 # make dist: nactwin with the runtime folder embedded (it unpacks itself into its data folder on

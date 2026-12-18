@@ -41,6 +41,7 @@ pub type GLuint = u32;
 pub type GLsizei = i32;
 
 pub const GL_UNSIGNED_BYTE: GLenum = 0x1401;
+pub const GL_RENDERER: GLenum = 0x1F01;
 pub const GL_VERSION: GLenum = 0x1F02;
 pub const GL_RGBA: GLenum = 0x1908;
 pub const GL_PACK_ROW_LENGTH: GLenum = 0x0D02;

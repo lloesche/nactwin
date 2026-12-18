@@ -1,0 +1,138 @@
+Work around ANGLE Direct3D 11 idle-query fence stalls (~2.65-4.0 s).
+
+Observed on Windows 11 with QEMU virtio-gpu-gl-pci, virglrenderer 1.3.0, and
+ANGLE's Direct3D 11 backend on an NVIDIA GPU (not tested on other Windows GPU
+vendors): virglrenderer's COPY_TRANSFER3D executes glReadPixels, which maps a
+D3D11 staging resource and drains the D3D11 immediate context. When
+virglrenderer then creates a GLsync fence (ID3D11DeviceContext::End on a
+D3D11_QUERY_EVENT) + glFlush() on an empty D3D11 command buffer and polls it
+with glClientWaitSync(0, 0) (D3D11_ASYNC_GETDATA_DONOTFLUSH), the query does
+not retire until the driver's idle flush fires (~2.65-4.0 s later). The same
+stall occurs on an empty glFinish() flush with no preceding GPU work.
+
+Why guest-side: virglrenderer already calls glFlush() after glFenceSync(), so
+another host-side glFlush() does not help. Polling fences with
+GL_SYNC_FLUSH_COMMANDS_BIT in vrend_renderer_check_fences (so ANGLE calls
+ID3D11DeviceContext::GetData without D3D11_ASYNC_GETDATA_DONOTFLUSH) was not
+tested in a custom libvirglrenderer-1.dll build and is the proper upstream
+fix for virglrenderer; patching ANGLE would require forking an 11 MB C++
+build. Emitting a 1x1 blit between two private 1x1 scratch textures right
+after COPY_TRANSFER3D (after ensuring command-buffer room for both commands)
+and before any draw-less fence flush leaves the D3D11 command buffer
+non-empty so the fence retires on the first QEMU poll tick (~1-15 ms). On
+Linux and other hosts without the stall, the 1x1 blit between private
+textures is harmless and adds negligible (<0.1 ms) overhead.
+
+Remove this patch once the bundled virglrenderer polls fences with
+GL_SYNC_FLUSH_COMMANDS_BIT.
+
+--- a/src/gallium/drivers/virgl/virgl_context.h
++++ b/src/gallium/drivers/virgl/virgl_context.h
+@@ -101,6 +101,10 @@ struct virgl_context {
+ 
+    /* The total size of staging resources used in queued copy transfers. */
+    uint64_t queued_staging_res_size;
++
++   /* Private 1x1 scratch textures for kicking ANGLE D3D11 fences after readback/empty flushes. */
++   struct pipe_resource *fence_kick_src;
++   struct pipe_resource *fence_kick_dst;
+ };
+ 
+ struct virgl_vertex_elements_state {
+@@ -149,5 +153,6 @@ virgl_rebind_resource(struct virgl_context *vctx,
+                       struct pipe_resource *res);
+ 
+ void virgl_flush_eq(struct virgl_context *ctx, void *closure, struct pipe_fence_handle **fence);
++void virgl_emit_fence_kick(struct virgl_context *ctx);
+ 
+ #endif
+--- a/src/gallium/drivers/virgl/virgl_context.c
++++ b/src/gallium/drivers/virgl/virgl_context.c
+@@ -1064,6 +1064,45 @@ static void virgl_submit_cmd(struct virgl_winsys *vws,
+    }
+ }
+ 
++static struct pipe_resource *virgl_create_fence_kick_tex(struct virgl_context *ctx)
++{
++   struct pipe_resource templ;
++   memset(&templ, 0, sizeof(templ));
++   templ.target = PIPE_TEXTURE_2D;
++   templ.format = PIPE_FORMAT_R8G8B8A8_UNORM;
++   templ.width0 = 1;
++   templ.height0 = 1;
++   templ.depth0 = 1;
++   templ.array_size = 1;
++   templ.bind = PIPE_BIND_RENDER_TARGET | PIPE_BIND_SAMPLER_VIEW;
++   return ctx->base.screen->resource_create(ctx->base.screen, &templ);
++}
++
++void virgl_emit_fence_kick(struct virgl_context *ctx)
++{
++   if (!ctx->fence_kick_src)
++      ctx->fence_kick_src = virgl_create_fence_kick_tex(ctx);
++   if (!ctx->fence_kick_dst)
++      ctx->fence_kick_dst = virgl_create_fence_kick_tex(ctx);
++   if (!ctx->fence_kick_src || !ctx->fence_kick_dst)
++      return;
++
++   struct pipe_blit_info blit;
++   memset(&blit, 0, sizeof(blit));
++   blit.src.resource = ctx->fence_kick_src;
++   blit.dst.resource = ctx->fence_kick_dst;
++   blit.src.format = ctx->fence_kick_src->format;
++   blit.dst.format = ctx->fence_kick_dst->format;
++   blit.dst.box.width = blit.dst.box.height = blit.dst.box.depth = 1;
++   blit.src.box.width = blit.src.box.height = blit.src.box.depth = 1;
++   blit.mask = PIPE_MASK_RGBA;
++   blit.filter = PIPE_TEX_FILTER_NEAREST;
++   virgl_encode_blit(ctx,
++                     virgl_resource(ctx->fence_kick_dst),
++                     virgl_resource(ctx->fence_kick_src),
++                     &blit);
++}
++
+ void virgl_flush_eq(struct virgl_context *ctx, void *closure,
+                     struct pipe_fence_handle **fence)
+ {
+@@ -1074,6 +1113,9 @@ void virgl_flush_eq(struct virgl_context *ctx, void *closure,
+        !fence)
+       return;
+ 
++   if (fence && !ctx->num_draws && !ctx->num_compute)
++      virgl_emit_fence_kick(ctx);
++
+    if (ctx->num_draws)
+       u_upload_unmap(ctx->uploader);
+ 
+@@ -1590,6 +1632,8 @@ virgl_context_destroy( struct pipe_context *ctx )
+    vctx->framebuffer.nr_cbufs = 0;
+    virgl_encoder_destroy_sub_ctx(vctx, vctx->hw_sub_ctx_id);
+    virgl_flush_eq(vctx, vctx, NULL);
++   pipe_resource_reference(&vctx->fence_kick_src, NULL);
++   pipe_resource_reference(&vctx->fence_kick_dst, NULL);
+ 
+    for (shader_type = 0; shader_type < PIPE_SHADER_TYPES; shader_type++)
+       virgl_release_shader_binding(vctx, shader_type);
+--- a/src/gallium/drivers/virgl/virgl_resource.c
++++ b/src/gallium/drivers/virgl/virgl_resource.c
+@@ -29,6 +29,7 @@
+ #include "virgl_screen.h"
+ #include "virgl_staging_mgr.h"
+ #include "virgl_encode.h" // for declaration of virgl_encode_copy_transfer
++#include "virtio-gpu/virgl_protocol.h"
+ 
+ /* A (soft) limit for the amount of memory we want to allow for queued staging
+  * resources. This is used to decide when we should force a flush, in order to
+@@ -430,7 +431,12 @@ virgl_staging_read_map(struct virgl_context *vctx,
+     */
+    map_addr = virgl_staging_map(vctx, vtransfer);
+    vtransfer->direction = VIRGL_TRANSFER_FROM_HOST;
++   if (vctx->cbuf->cdw + (VIRGL_COPY_TRANSFER3D_SIZE + 1) +
++       (VIRGL_CMD_BLIT_SIZE + 1) > VIRGL_MAX_CMDBUF_DWORDS)
++      vctx->base.flush(&vctx->base, NULL, 0);
+    virgl_encode_copy_transfer(vctx, vtransfer);
++   /* Keep ANGLE's D3D11 context non-empty after COPY_TRANSFER3D drains it. */
++   virgl_emit_fence_kick(vctx);
+    vctx->base.flush(&vctx->base, NULL, 0);
+    vws->resource_wait(vws, vtransfer->copy_src_hw_res);
+    return map_addr;

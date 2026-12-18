@@ -12,8 +12,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use nac_emu::{
-    Emmc, End, GuestFile, Machine, MachineConfig, Ports, QemuBackend, Sound, Update, VucConfig,
-    Watchdog,
+    Emmc, End, Gpu, GuestFile, Machine, MachineConfig, Ports, QemuBackend, Sound, Update,
+    VucConfig, Watchdog,
 };
 use nac_image::boot::{DIRANA_DAEMON_PATH, GNSS_DAEMON_PATH, LVDS_DAEMON_PATH, VUC_DAEMON_PATH};
 
@@ -61,6 +61,10 @@ update or the production system as the unit needs.
                              its watchdog)
   --sound <none|host>        where the unit's sound goes: nowhere (default) or the host's
                              default output device
+  --gpu <auto|virgl|software>
+                             graphics mode: host-GPU 3D acceleration via virglrenderer with
+                             automatic software fallback (default: auto), forced virgl, or
+                             software rendering only
   --cpus <n>                 CPU cores, 1 to 8 (default 4, as the unit)
   --memory <MiB>             (default 2048)
   --shell-port <port>, --qmp-port <port>, --vnc-port <port>, --serial-port <port>,
@@ -110,6 +114,9 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
     if let Some(pid) = machine.pid() {
         println!("nac-boot: QEMU running (pid {pid})");
     }
+    if let Some(reason) = machine.gpu_fallback() {
+        println!("nac-boot: using software graphics ({reason})");
+    }
     println!("  shell   {}  (emu/nacsh.py --port {})", endpoints.shell, endpoints.shell.port());
     println!("  QMP     {}", endpoints.qmp);
     println!("  VNC     {}", endpoints.vnc);
@@ -142,6 +149,7 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
     let mut device_key = None;
     let mut vuc = VucConfig::default();
     let mut sound = Sound::Silent;
+    let mut gpu = Gpu::Auto;
     // Ports given on the command line: shell, QMP, VNC, serial console, VUC link, touch link,
     // position link, radio link.
     let mut fixed_ports: [Option<u16>; 8] = [None; 8];
@@ -215,6 +223,9 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
                     _ => return Err(format!("--sound {value}: none or host\n{USAGE}").into()),
                 }
             }
+            "--gpu" => {
+                gpu = value.parse().map_err(|err| format!("--gpu {err}\n{USAGE}"))?;
+            }
             "--cpus" => cpus = Some(number(&flag, &value)?),
             "--memory" => memory = Some(number(&flag, &value)?),
             "--shell-port" => fixed_ports[0] = Some(number(&flag, &value)?),
@@ -249,6 +260,7 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
     config.device_key = device_key.unwrap_or(config.device_key);
     config.vuc = vuc;
     config.sound = sound;
+    config.gpu = gpu;
     if let Some(image) = emmc_image {
         config.emmc = Emmc::new(image);
     }

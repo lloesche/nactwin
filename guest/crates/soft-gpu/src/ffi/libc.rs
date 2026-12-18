@@ -2,6 +2,9 @@
 
 use core::ffi::{CStr, c_char, c_int, c_long, c_uint, c_void};
 
+const O_RDONLY: c_int = 0;
+const O_CLOEXEC: c_int = 0o2000000;
+
 pub const RTLD_NOW: c_int = 0x2;
 pub const RTLD_LOCAL: c_int = 0;
 /// Only find a library already loaded; don't load it.
@@ -40,6 +43,8 @@ unsafe extern "C" {
     pub fn getenv(name: *const c_char) -> *mut c_char;
     pub fn setenv(name: *const c_char, value: *const c_char, overwrite: c_int) -> c_int;
 
+    fn open(path: *const c_char, flags: c_int, ...) -> c_int;
+    fn read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
     pub fn mkstemp(template: *mut c_char) -> c_int;
     pub fn unlink(path: *const c_char) -> c_int;
     pub fn ftruncate(fd: c_int, length: c_long) -> c_int;
@@ -106,6 +111,36 @@ unsafe extern "C" {
     ) -> c_int;
     pub fn pthread_getspecific(key: PthreadKey) -> *mut c_void;
     pub fn pthread_setspecific(key: PthreadKey, value: *const c_void) -> c_int;
+}
+
+/// Reads up to `buf.len()` bytes from `path` into `buf`, returning the prefix read, or `None` if
+/// the file can't be opened or read.
+pub fn read_small<'a>(path: &CStr, buf: &'a mut [u8]) -> Option<&'a [u8]> {
+    // SAFETY: `path` is NUL-terminated.
+    let fd = unsafe { open(path.as_ptr(), O_RDONLY | O_CLOEXEC) };
+    if fd < 0 {
+        return None;
+    }
+    let mut filled = 0;
+    while filled < buf.len() {
+        // SAFETY: writes into the unfilled tail of `buf`.
+        let n = unsafe { read(fd, buf[filled..].as_mut_ptr().cast(), buf.len() - filled) };
+        if n < 0 {
+            if errno() == EINTR {
+                continue;
+            }
+            // SAFETY: `fd` is ours.
+            unsafe { close(fd) };
+            return None;
+        }
+        if n == 0 {
+            break;
+        }
+        filled += n as usize;
+    }
+    // SAFETY: `fd` is ours.
+    unsafe { close(fd) };
+    Some(&buf[..filled])
 }
 
 /// The last `dlopen`/`dlsym` failure, for messages.

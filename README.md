@@ -32,6 +32,7 @@ edit-and-test loop for custom changes.
 | [Low-voltage detector](docs/vlow.md) | `/dev/vlow`: undervoltage and the persistence's emergency page, on the unit and in the emulator |
 | [CAAM key sealing](docs/caam.md) | How the unit seals its encrypted file store's key with the i.MX CAAM, and the emulated CAAM |
 | [Compositor output ABI](docs/winston-output-abi.md) | The interface between the Wayland compositor and its display output plugin |
+| [GPU acceleration](docs/gpu-acceleration.md) | Host GPU rendering over `virgl`, Windows ANGLE bundling, readback stall fix and measured frame times |
 | [Telematics box](docs/atb.md) | How the head unit sees the ATB (USB identity, link, MQTT topics, call pop-ups), and the emulated box |
 | [Virtual dashboard](docs/dashboard.md) | What the front end recreates and which unit owns each control |
 

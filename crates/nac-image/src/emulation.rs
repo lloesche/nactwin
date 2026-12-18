@@ -55,6 +55,14 @@ RestartSec=1
     )
 }
 
+/// Allows non-root firmware clients (such as HMI and navigation services running as
+/// `stdOVIPuser`) to open the virtio-gpu DRM render node when host-GPU acceleration is active.
+const DRM_UDEV_RULE: &str = "etc/udev/rules.d/60-nac-emu-drm.rules";
+const DRM_ACCESS: &str = "\
+# nac-emu: allow client graphics (soft-gpu / Mesa virgl) to open DRM render nodes
+SUBSYSTEM==\"drm\", KERNEL==\"renderD*\", MODE=\"0666\"
+";
+
 /// The unit's debug console is its first UART, `ttymxc0`: the firmware's debug target starts a
 /// getty there (`serial-getty@ttymxc0.service`, 20 s after boot) and some tools write to it. The
 /// emulated board's first UART is `ttyAMA0`, the system console; udev gives it the unit's name
@@ -184,6 +192,7 @@ pub fn overlay(rootfs: &Path) -> Result<Layout, EmulationError> {
         // database, which the unit itself switches to for development access.
         .symlink("etc/passwd", "/etc/passwd-user-access-rights-inactive")
         .file(CONSOLE_UDEV_RULE, CONSOLE_ALIAS, file.clone())
+        .file(DRM_UDEV_RULE, DRM_ACCESS, file.clone())
         .file(
             format!("{UNITS}/{CONSOLE_GETTY}.d/nac-emu.conf"),
             CONSOLE_GETTY_DROP_IN,
@@ -394,6 +403,13 @@ mod tests {
         );
         let autologin = layout.iter().find(|(p, ..)| *p == Path::new("usr/lib/nac-emu/autologin"));
         assert_eq!(autologin.unwrap().2.mode, 0o755);
+    }
+
+    #[test]
+    fn drm_render_nodes_are_accessible_to_non_root_clients() {
+        let layout = overlay();
+        let Some(Node::File(drm)) = node(&layout, DRM_UDEV_RULE) else { panic!() };
+        assert!(String::from_utf8(drm).unwrap().contains(r#"KERNEL=="renderD*", MODE="0666""#));
     }
 
     #[test]

@@ -21,7 +21,7 @@ disks. The goal is the full system with both screens and its inputs; the
 | eMMC | `mmcblk1`: raw storage for the image I/O service (p1), the read-only datastore (p2: HMI resources, radio logos, speech, maps) and a read-write one (p3), ext4, mounted by the firmware's `early-init-emmc.sh` | a disk image with the same partitions and the update's datastore, ext2 (which the firmware's ext4 mounts read), under the unit's device names; see [eMMC](#emmc) |
 | Maps | installed by the navigation from a map update into the datastore's navigation folder (`/media/datastore/nav`) | an ext2 image of that folder with the map update installed, built on the host and mounted over it read-only; see [Maps](#maps) |
 | Display | Vivante GPU, two LVDS outputs | virtio-gpu framebuffer 1600×480 holding both 800×480 outputs; the compositor draws through our software output plugin `libwlxs-sw-output.so` ([`guest/crates/sw-output`](../guest/crates/sw-output), pixel work in [`guest/crates/blit`](../guest/crates/blit); ABI in [winston-output-abi.md](winston-output-abi.md)); no text console on it, so the screens stay dark until the compositor draws, as on the unit |
-| Client graphics | Vivante's EGL and OpenGL ES 1 and 2 on the GPU (Qt Quick needs ES 2), with its direct textures for video | the `soft-gpu` component: our `libEGL.so.1` (EGL and the direct textures) over Mesa's OpenGL ES 1 and 2 in software (see [Client graphics](#client-graphics)) |
+| Client graphics | Vivante's EGL and OpenGL ES 1 and 2 on the GPU (Qt Quick needs ES 2), with its direct textures for video | the `soft-gpu` component: our `libEGL.so.1` (EGL and the direct textures) over Mesa's OpenGL ES 1 and 2, rendering on the host GPU via `virgl` by default (`virtio-gpu-gl-pci`) with automatic fallback to `softpipe` in software (see [Client graphics](#client-graphics) and [gpu-acceleration.md](gpu-acceleration.md)) |
 | Image I/O | factory-written hardware info on raw flash; the bootloader's exchange data in RAM, `/proc/oip/ssw/shm_access` | the hardware info written into NBA's volume when the host makes a new NAND image, as the factory does; `nac-init` reading the exchange data's images from it as the bootloader does, for the guest kernel's `nac-shm-access` driver ([imageio.md](imageio.md)) |
 | Low-voltage detector | a supply monitor on GPIOs, `vlow_handler.ko`: `/dev/vlow`, the persistence's emergency page on flash | the guest kernel's `nac-vlow` driver, its supply line set from the host's power supply ([vlow.md](vlow.md)) |
 | Kernel trace buffer | Continental's `kmod_printk()` lines in `/dev/conti_kmod_tracing`, read by the trace router | the guest kernel's `conti_kmod_tracing` driver, fed by the USB supervision ([conti-devices.md](conti-devices.md)) |
@@ -122,12 +122,15 @@ component replaces it, as one unit:
   Qt's Wayland plugins link no separate `libwayland-egl`). A window surface renders into a Mesa
   pbuffer of the window's size; `eglSwapBuffers` reads the frame back into a `wl_shm` buffer and
   attaches it to the window's surface, which the compositor shows like any other.
-- **Mesa** (24.3, softpipe), loaded privately from `/usr/lib/soft-gpu` on its surfaceless
-  platform, so it never touches the firmware's old Wayland library; its `libGLESv2.so.2` and
-  `libGLESv1_CM.so.1` replace Vivante's, so GL calls go straight to it (Vivante's GLES
-  libraries call into Vivante's EGL and can't be loaded without it: the phone projections,
-  MirrorLink and Android Auto, link both). Vivante's `libGAL.so` and `libwayland-viv.so.0`
-  stay: Qt's libraries list them, without calling them.
+- **Mesa** (24.3, `virgl` and `softpipe`), loaded privately from `/usr/lib/soft-gpu` on its
+  surfaceless platform, so it never touches the firmware's old Wayland library; its
+  `libGLESv2.so.2` and `libGLESv1_CM.so.1` replace Vivante's, so GL calls go straight to it
+  (Vivante's GLES libraries call into Vivante's EGL and can't be loaded without it: the phone
+  projections, MirrorLink and Android Auto, link both). Vivante's `libGAL.so` and
+  `libwayland-viv.so.0` stay: Qt's libraries list them, without calling them. When the host passes
+  `nac.gpu=virgl` (the default `Gpu::Auto` where the host supports `virgl`), `soft-gpu` renders
+  through `virgl` on the host GPU; otherwise it falls back to `softpipe` in software (see
+  [gpu-acceleration.md](gpu-acceleration.md)).
 
 The library also exports Vivante's direct textures (`GL_VIV_direct_texture`), which Mesa
 lacks, both by name and through `eglGetProcAddress`: a texture whose pixels live in memory
@@ -153,8 +156,10 @@ from a terminal prints them there as well. `SOFT_GPU_TRACE` set in a client's en
 the calls that set up and show its windows; `systemctl set-environment SOFT_GPU_TRACE=1` turns it
 on for every service started afterwards.
 
-A later replacement can keep the EGL library and swap Mesa for a GLES library that streams the
-commands to the host, to render on its GPU.
+The `nactwin` dashboard uses `Gpu::Auto` by default (`nac-boot --gpu auto|virgl|software`),
+falling back to software rendering with a sidebar notice if the host cannot run `virgl`. See
+[gpu-acceleration.md](gpu-acceleration.md) for the split 2D/3D device layout, Windows ANGLE
+bundling, and the Mesa readback workaround.
 
 ## Boot
 

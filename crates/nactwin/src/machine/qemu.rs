@@ -218,6 +218,9 @@ impl Launcher for QemuLauncher {
         if let Some(reason) = machine.silenced() {
             notices.push(format!("Sound is off: {reason}."));
         }
+        if let Some(reason) = machine.gpu_fallback() {
+            notices.push(format!("Using software graphics: {reason}."));
+        }
         let console = machine
             .connect_console(CONSOLE_TIMEOUT)
             .inspect_err(|err| log::warn!("the console misses the start: {}", error_chain(err)))

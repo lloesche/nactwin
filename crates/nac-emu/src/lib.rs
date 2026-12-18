@@ -37,6 +37,7 @@
 //! - [`nand`]: the emulated NAND's image (created when missing; [`nand::unusable`] tells why
 //!   an existing one can't be used);
 //! - [`Sound`]: where the unit's sound goes;
+//! - [`Gpu`]: whether virtio-gpu uses the 2D software path or host-accelerated `virgl`;
 //! - [`QemuBackend`]: QEMU on this host or in WSL;
 //! - [`qmp::Qmp`]: QEMU's control protocol (screenshots, resuming, shutdown, block statistics);
 //! - [`initramfs`], [`cpio`]: the boot image, including the payload of guest files.
@@ -52,6 +53,7 @@ mod device_tree;
 mod emmc;
 mod factory;
 mod fdt;
+mod gpu;
 mod image;
 pub mod initramfs;
 pub mod machine;
@@ -74,6 +76,8 @@ use atb::AtbPorts;
 pub use backend::QemuBackend;
 use console::Said;
 pub use emmc::Emmc;
+pub use gpu::Gpu;
+use gpu::Renderer;
 pub use initramfs::GuestFile;
 use machine::QemuPaths;
 pub use machine::{Endpoints, MAX_CPUS, MachineConfig, Ports, UNIT_CPUS, Update};
@@ -170,6 +174,8 @@ pub struct Machine {
     fruitless_starts: u32,
     /// Why the machine is silent though its sound was to go to the host.
     silenced: Option<String>,
+    /// Why the machine fell back to software rendering though host-GPU rendering was preferred.
+    gpu_fallback: Option<String>,
     /// The run directory's lock, held for the machine's whole life (and released after QEMU
     /// has stopped: fields drop after [`Drop::drop`]).
     _lock: File,
@@ -185,29 +191,52 @@ impl Machine {
     /// them; it fails without starting QEMU if one of those is in use.
     ///
     /// A machine whose sound goes to the host starts silent when the host's sound system can't
-    /// play it (QEMU then ends at once): [`Machine::silenced`] says why.
+    /// play it (QEMU then ends at once): [`Machine::silenced`] says why. Likewise, under
+    /// [`Gpu::Auto`] a machine falls back to software rendering when the host lacks a usable
+    /// `virgl` path or QEMU exits on startup with a host-GPU initialisation error:
+    /// [`Machine::gpu_fallback`] says why.
     ///
     /// The system it boots is the host's choice as the unit's bootloader (see [`bootloader`]);
     /// the guest's restarts start QEMU again, each with its own choice.
     pub fn start(config: &MachineConfig, backend: &QemuBackend) -> Result<Self, Error> {
-        let driver = config.sound.audio_driver(backend);
-        match Self::launch(config, backend, driver) {
-            Err(Error::Exited { log, .. })
-                if fs::read_to_string(&log).is_ok_and(|text| driver.failed_in(&text)) =>
-            {
-                let mut machine = Self::launch(config, backend, AudioDriver::None)?;
-                machine.silenced = Some(format!("the host's sound system ({driver}) didn't start"));
-                Ok(machine)
+        let resolved = config.gpu.check_supported(backend)?;
+        let mut renderer = resolved.renderer;
+        let mut driver = config.sound.audio_driver(backend);
+        let mut silenced = None;
+        let mut gpu_fallback = resolved.fallback;
+
+        loop {
+            match Self::launch(config, backend, driver, renderer) {
+                Ok(mut machine) => {
+                    machine.silenced = silenced;
+                    machine.gpu_fallback = gpu_fallback;
+                    return Ok(machine);
+                }
+                Err(Error::Exited { status, log }) => {
+                    let text = fs::read_to_string(&log).unwrap_or_default();
+                    if driver.failed_in(&text) {
+                        silenced = Some(format!("the host's sound system ({driver}) didn't start"));
+                        driver = AudioDriver::None;
+                    } else if config.gpu == Gpu::Auto
+                        && let Some(line) = renderer.failed_in(&text)
+                    {
+                        gpu_fallback = Some(format!("host GPU acceleration didn't start ({line})"));
+                        renderer = Renderer::Software;
+                    } else {
+                        return Err(Error::Exited { status, log });
+                    }
+                }
+                Err(err) => return Err(err),
             }
-            result => result,
         }
     }
 
-    /// Starts QEMU with the sound played through `driver`.
+    /// Starts QEMU with the sound played through `driver` and graphics rendered via `renderer`.
     fn launch(
         config: &MachineConfig,
         backend: &QemuBackend,
         driver: AudioDriver,
+        renderer: Renderer,
     ) -> Result<Self, Error> {
         let run_dir = &config.run_dir;
         fs::create_dir_all(run_dir).context(|| format!("creating {}", run_dir.display()))?;
@@ -281,6 +310,7 @@ impl Machine {
             pid_file,
             qemu_pid_file,
             audio_driver: driver,
+            renderer,
         };
         let start = Start::spawn(&setup, config.paused)?;
         Ok(Self {
@@ -290,6 +320,7 @@ impl Machine {
             said: Said::default(),
             fruitless_starts: 0,
             silenced: None,
+            gpu_fallback: None,
             _lock: lock,
         })
     }
@@ -315,6 +346,12 @@ impl Machine {
     /// Why the machine is silent though its sound was to go to the host, if it is.
     pub fn silenced(&self) -> Option<&str> {
         self.silenced.as_deref()
+    }
+
+    /// Why the machine fell back to software rendering though host-GPU acceleration was
+    /// preferred, if it did.
+    pub fn gpu_fallback(&self) -> Option<&str> {
+        self.gpu_fallback.as_deref()
     }
 
     /// The telematics box's buttons and state, where the car has one.
