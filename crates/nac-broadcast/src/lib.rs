@@ -6,8 +6,8 @@
 //! the live stream of the station the radio plays.
 //!
 //! - [`transmitter`]: transmitters and their catalogue, a file on the host;
-//! - [`wikipedia`] and [`import`]: where the catalogue comes from, the German Wikipedia's
-//!   articles on transmitter sites;
+//! - [`wikipedia`] and `import` (with the `cli` feature): where the catalogue comes from, the
+//!   German Wikipedia's articles on transmitter sites;
 //! - [`propagation`] and [`reception`]: field strengths, and the stations at the car's antenna;
 //! - [`streams`]: the stations' live streams, found in a public directory;
 //! - [`audio`]: fetching, decoding and playing a stream, as the reception and the unit say;
@@ -21,6 +21,9 @@ pub mod audio;
 pub mod geo;
 pub mod host;
 pub mod http;
+/// The catalogue's importer, for the command-line tool (it dates the catalogue with nac-gnss's
+/// clock).
+#[cfg(feature = "cli")]
 pub mod import;
 pub mod propagation;
 pub mod reception;

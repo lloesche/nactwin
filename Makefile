@@ -113,6 +113,8 @@ test:
 lint:
 	$(CARGO) fmt --all --check
 	$(CARGO) clippy --release --workspace --all-targets -- -D warnings
+	# the app on its own: a workspace build unifies features and can hide one the app lacks
+	$(CARGO) clippy --release -p nactwin -- -D warnings
 	cd guest && $(CARGO) fmt --all --check
 	cd guest && $(CARGO) clippy --release $(GUEST_LIBRARIES) -- -D warnings
 	cd guest && $(CARGO) clippy --release $(GUEST_STATIC) --target $(GUEST_INIT_TARGET) -- -D warnings
