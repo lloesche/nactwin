@@ -1771,6 +1771,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "nac-cluster"
+version = "0.1.0"
+
+[[package]]
 name = "nac-csr"
 version = "0.1.0"
 dependencies = [
@@ -1890,6 +1894,7 @@ dependencies = [
 name = "nac-vuc"
 version = "0.1.0"
 dependencies = [
+ "log",
  "nac-cuse",
  "nac-link",
  "thiserror 2.0.21",
@@ -1906,6 +1911,7 @@ dependencies = [
  "log",
  "nac-atb",
  "nac-broadcast",
+ "nac-cluster",
  "nac-emu",
  "nac-firmware",
  "nac-gnss",

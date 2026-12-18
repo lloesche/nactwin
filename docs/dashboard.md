@@ -33,9 +33,16 @@ button of a call in progress is lit. The panel's artwork is a placeholder
 (`overhead.json`) until the roof panel is drawn from photos.
 
 The artwork's cluster shows example readings from the photos (temperature, radio station,
-clock, speed, gear, fuel, trip and odometer, warning lamps). They are left out: only the
-cluster's own display (header bar, instrument panel and lower strip) lights up with the
-ignition, empty until the cluster is emulated.
+clock, speed, gear, fuel, trip and odometer, warning lamps). With the ignition on, the cluster's
+display and modelled layers light up: the app preserves each layer's units, icons and scale bars
+while replacing the ten lettering path ranges from `crates/nactwin/assets/fonts/Cluster-layout.json`
+with live text fitted in the bundled SIL OFL 1.1 fonts (`Cluster260-Regular.ttf` for figures and
+gear, `Questrial-Regular.ttf` for audio labels). Speed, speed-tape graduations, gear, outside
+temperature, trip and odometer use the same `nac_vuc::can::Vehicle` model and parked defaults as
+the emulated VUC (with ignition synchronized over the VUC link); audio/radio/media/phone, clock,
+speed limit and optional turn-by-turn guidance appear as the head unit transmits them over CAN
+([cluster.md](cluster.md)). Unmodelled warning lamps and gauges stay hidden, and switching the
+ignition off leaves the whole cluster dark.
 
 ## Displays
 
@@ -45,9 +52,10 @@ A separate ECU that composes its own picture:
 
 | Area | Content | Source in the emulator |
 |---|---|---|
-| left (driver side) | speed (digital; the analog dial belongs to the cluster's other view), gear (P/R/N/D), warning and assistance icons | the cluster, from the vehicle state (not drawn yet) |
-| top bar | outside temperature, audio source/station, phone, time | the cluster, from data the NAC sends (`CRadioClusterDisplayAdaptor`, guidance sync) **(verify the transport; not drawn yet)** |
-| right | navigation map | the NAC's second LVDS output (800×480), rendered by `CClusterDisplayController` / GenKit `CMapViewer2AdapterCluster` |
+| left (driver side) | speed (digital; the analog dial belongs to the cluster's other view), speed-tape graduations, gear (`P`/`R`/`N`/`D`), speed-limit sign, warning and assistance icons | speed, scale numbers (derived from speed) and gear from `nac_vuc::can::Vehicle` rendered in `Cluster260-Regular.ttf`; speed-limit sign decoded from head-unit CAN `0x1e9` (`nac-cluster`, [cluster.md](cluster.md)); warning lamps unmodelled |
+| top bar | outside temperature (vehicle), audio/radio/media/phone source, clock | outside temperature from `nac_vuc::can::Vehicle` (`Cluster260-Regular.ttf`); audio/phone (`0x328` USDT, `Questrial-Regular.ttf` with `cl-radio`'s vector antenna/`FM` emblem for broadcast radio) and clock (`0x39b`, `Cluster260-Regular.ttf`) decoded from `/dev/vuc_can` via the VUC link (`nac-cluster`, [cluster.md](cluster.md)) |
+| bottom strip | trip distance, odometer, fuel gauge and warning icons | trip and odometer from `nac_vuc::can::Vehicle` (`Cluster260-Regular.ttf`); fuel gauge and warning icons unmodelled |
+| right | navigation map | the NAC's second LVDS output (800×480), rendered by `CClusterDisplayController` / GenKit `CMapViewer2AdapterCluster`; optional CAN turn-by-turn guidance (`--cluster-guidance`, off by default) when no LVDS2 picture is shown |
 
 Whether and how large the map is shown is the cluster's decision: it requests display modes
 (`ORDRE_FIELD_NAV_FULL`, `FULL_SCREEN`) as vehicle signals, which reach the NAC through the

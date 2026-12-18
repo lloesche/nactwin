@@ -179,7 +179,7 @@ What the emulated VUC does on each channel:
 |---|---|
 | `vuc_sys` | asks for the application mode the ignition implies (see [Ignition](#ignition)) |
 | `vuc_key`, `vuc_key2` | sends the host's keys and turns to both. A key going down is a press (0); held for a second (an assumption: the firmware doesn't show the VUC's threshold) a long press (6); its release a short press (5), or after a long press a release (9). A host that goes away releases the keys it held |
-| `vuc_can` | once the plug-in announces itself, and whenever the vehicle changes, sends the frames above: parked with the ignition on, standing, not in reverse, parking brake on, lights off, daylight, 20 °C, 10 000 km. Encodings the firmware doesn't show (the ignition state's values, the temperatures' offsets) follow PSA practice |
+| `vuc_can` | once the plug-in announces itself, and whenever the vehicle changes, sends the frames above: parked with the ignition on, standing, not in reverse, parking brake on, lights off, daylight, 20 °C, 10 000 km. Encodings the firmware doesn't show (the ignition state's values, the temperatures' offsets) follow PSA practice. Outgoing frames the firmware writes (`op` 1 standard and `op` 2 segmented USDT) are forwarded to the host as `can <id> <hex>` ([cluster.md](cluster.md)) |
 | `vuc_aud`, `vuc_engsnd`, `vuc_rad` | confirms every request |
 | `vuc_swl` | reports its versions (1.0.0.0, the emulator's own) and refuses updates (`09 2a 00`): a VUC update fails at once, cleanly |
 | `vuc_tra` | completes the timestamp synchronisation with its clock (milliseconds since it started) and accepts the trace configuration; sends no log lines or values |
@@ -201,8 +201,9 @@ The host sends:
 | `turn <rotary> <steps>` | a rotary encoder turned, positive clockwise: `turn volume -2` (`volume`, `wheel-audio`, `wheel-menu`, `wheel-volume`) |
 
 The VUC reports the mode it asks for (`mode user-on`), the modes the firmware reaches
-(`reached visual-off`), other frames the firmware wrote (`wrote sys c10f01`) and, at the end of a
-shutdown, `power off`. Any raw TCP client can drive it (`nac-boot` prints the port):
+(`reached visual-off`), outgoing CAN frames transmitted by the head unit (`can 328 30`), other
+frames the firmware wrote (`wrote sys c10f01`) and, at the end of a shutdown, `power off`. Any
+raw TCP client can drive it (`nac-boot` prints the port):
 
 ```text
 $ ncat 127.0.0.1 <VUC port>

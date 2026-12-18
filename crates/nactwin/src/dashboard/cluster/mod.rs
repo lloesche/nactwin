@@ -1,0 +1,497 @@
+//! Renders the 12-inch panoramic instrument cluster's live lettering and head-unit overlays:
+//!
+//! - Ten lettering fields placed by `assets/fonts/Cluster-layout.json` using the bundled static
+//!   faces (`Cluster260-Regular.ttf` for figures/gear and `Questrial-Regular.ttf` for labels):
+//!   - Car-owned readings from [`nac_vuc::can::Vehicle`]: outside temperature, speed scale
+//!     (`20`/`10`/`0` around the current speed), gear, speed, trip and odometer.
+//!   - Head-unit-owned readings from [`nac_cluster::Cluster`]: active audio / radio / media /
+//!     phone / projection source (`0x328`) and clock (`0x39b`).
+//! - Left fixed-instruments pane: circular road speed-limit sign (`0x1e9`, only when authorized).
+//! - Right configurable pane ([`guidance`]): optional turn-by-turn navigation guidance when
+//!   `--cluster-guidance` is enabled and no LVDS2 picture is shown.
+//!
+//! This module (with [`guidance`]) is the single home for cluster display text formatting.
+//! Placeholder strings (`Calculating...`, `[TA]`, `(MUTE)`, `ETA`, `...`, `Call`, `#n`) are
+//! emulator wording rather than verified cluster strings (see `docs/cluster.md`). Nothing is
+//! drawn for any head-unit field the firmware has not transmitted or has cleared.
+
+mod guidance;
+
+use std::ops::Range;
+
+use eframe::egui::{
+    Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, vec2,
+};
+use nac_cluster::{
+    AudioSource, Cluster, MediaInfo, MediaKind, PhoneCall, ProjectionInfo, ProjectionKind,
+    RadioBand, RadioInfo,
+};
+use nac_vuc::can::{Gear, Vehicle as CarState};
+
+use super::art::Artwork;
+use super::cluster_fonts::{ClusterLayout, ClusterText, FieldId, cluster_layout};
+use super::fit::Fit;
+
+/// Palette lifted from the cluster's artwork (`assets/cockpit/cockpit.json`).
+const ICE: Color32 = Color32::from_rgb(0xd4, 0xf8, 0xff);
+const CYAN: Color32 = Color32::from_rgb(0x83, 0xec, 0xff);
+const CYAN_DIM: Color32 = Color32::from_rgba_premultiplied(45, 92, 110, 120);
+const PANEL_BG: Color32 = Color32::from_rgb(0x0c, 0x1b, 0x36);
+const PANEL_DIVIDER: Color32 = Color32::from_rgba_premultiplied(45, 108, 130, 110);
+const PHONE_GREEN: Color32 = Color32::from_rgb(0x52, 0xe8, 0x8a);
+const SPEED_SIGN_RING: Color32 = Color32::from_rgb(0xff, 0x35, 0x3e);
+const SPEED_SIGN_TEXT: Color32 = Color32::from_rgb(0x16, 0x26, 0x47);
+const DEFAULT_SPEED_LIMIT_STROKE: f32 = 5.0;
+
+/// Which vector paths from `cl-radio` to draw beside the audio/station label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum RadioArtwork {
+    /// No head-unit audio source or a non-radio source (uses a drawn media/phone/projection icon).
+    None,
+    /// AM or DAB broadcast tuner: antenna waves only (`cl-radio[0..1]`, no `FM` letters).
+    Antenna,
+    /// FM broadcast tuner: antenna waves and `FM` emblem (`cl-radio[0..radio.paths.start]`).
+    Fm,
+}
+
+impl RadioArtwork {
+    /// Returns the `cl-radio` path slice to rasterise for this radio emblem.
+    pub(super) fn paths(self, layout: &ClusterLayout) -> Range<usize> {
+        let prefix = layout.field(FieldId::Radio).paths.start;
+        match self {
+            RadioArtwork::None => 0..0,
+            // Path 0 of `cl-radio` is the antenna waves emblem; paths 1..prefix are "FM".
+            RadioArtwork::Antenna => 0..prefix.min(1),
+            RadioArtwork::Fm => 0..prefix,
+        }
+    }
+}
+
+/// Selects the vector icon paths from `cl-radio` matching `cluster`'s active audio source.
+pub(super) fn radio_artwork(cluster: Option<&Cluster>) -> RadioArtwork {
+    match cluster.and_then(|c| c.audio.as_ref()) {
+        Some(AudioSource::Radio(radio)) if radio.band == RadioBand::Fm => RadioArtwork::Fm,
+        Some(AudioSource::Radio(_)) => RadioArtwork::Antenna,
+        _ => RadioArtwork::None,
+    }
+}
+
+/// Scene-space slots anchored to `cockpit.json`'s cluster layers for icons and overlays outside
+/// `Cluster-layout.json`'s ten text boxes.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ClusterSlots {
+    audio_icon_center: Pos2,
+    speed_limit_center: Pos2,
+    speed_limit_radius: f32,
+    speed_limit_stroke: f32,
+    nav_rect: Rect,
+}
+
+impl ClusterSlots {
+    /// Computes each non-text cluster slot from the embedded cockpit artwork layers.
+    pub(super) fn from_artwork(art: &Artwork) -> Self {
+        let header = art.layer_bounds("cl-header-art");
+        let icon_paths = RadioArtwork::Fm.paths(cluster_layout());
+        let icon_bounds = art
+            .layer("cl-radio")
+            .get(icon_paths)
+            .into_iter()
+            .flatten()
+            .fold(Rect::NOTHING, |acc, shape| acc.union(shape.bounds()));
+        let audio_icon_center = if icon_bounds.is_positive() {
+            pos2(icon_bounds.center().x, header.center().y)
+        } else {
+            pos2(art.layer_bounds("cl-radio").min.x + header.height() * 0.25, header.center().y)
+        };
+        let speed_limit_shape = art.layer("cl-speed-limit").first();
+        let (speed_limit_center, speed_limit_radius, speed_limit_stroke) = match speed_limit_shape {
+            Some(shape) => {
+                let path_bounds = shape.path.bounds();
+                let radius = (path_bounds.width().min(path_bounds.height()) / 2.0).max(12.0);
+                let stroke = shape.stroke.as_ref().map_or(DEFAULT_SPEED_LIMIT_STROKE, |s| s.width);
+                (path_bounds.center(), radius, stroke)
+            }
+            None => {
+                let fallback = art.layer_bounds("cl-speed-limit");
+                (fallback.center(), 24.0, DEFAULT_SPEED_LIMIT_STROKE)
+            }
+        };
+        Self {
+            audio_icon_center,
+            speed_limit_center,
+            speed_limit_radius,
+            speed_limit_stroke,
+            nav_rect: art.navigation,
+        }
+    }
+}
+
+/// Draws all active car-owned and head-unit-driven cluster readings into `painter`.
+///
+/// Caller invokes this only while the vehicle ignition is on. `show_guidance` is true only when
+/// the opt-in `--cluster-guidance` switch is enabled and no LVDS2 video occupies `slots.nav_rect`.
+pub(super) fn draw(
+    painter: &Painter,
+    fit: &Fit,
+    slots: &ClusterSlots,
+    vehicle: &CarState,
+    cluster: Option<&Cluster>,
+    show_guidance: bool,
+) {
+    let mut text = ClusterText::new(painter, fit);
+
+    // Car-owned readings (from `nac_vuc::can::Vehicle`).
+    text.draw_field(FieldId::Temperature, &vehicle.outside_temperature.to_string());
+    let speed_kmh = vehicle.speed_kmh();
+    let [scale_top, scale_mid, scale_bottom] = speed_scale(speed_kmh);
+    text.draw_field(FieldId::ScaleTop, &scale_top.to_string());
+    text.draw_field(FieldId::ScaleMiddle, &scale_mid.to_string());
+    text.draw_field(FieldId::ScaleBottom, &scale_bottom.to_string());
+    text.draw_field(FieldId::Gear, &format_gear(vehicle.gear));
+    text.draw_field(FieldId::Speed, &speed_kmh.to_string());
+    text.draw_field(FieldId::Trip, &format_trip(vehicle.trip));
+    text.draw_field(FieldId::Odometer, &(vehicle.odometer / 10).to_string());
+
+    // Head-unit-owned readings (only when the firmware has transmitted them).
+    let Some(cluster) = cluster else {
+        return;
+    };
+    if let Some(source) = &cluster.audio {
+        draw_source_icon(painter, fit, source, slots.audio_icon_center);
+        text.draw_field(FieldId::Radio, &header_audio_text(source));
+    }
+    if let Some(clock) = cluster.clock {
+        text.draw_field(FieldId::Clock, &format_hm(clock.hour, clock.minute));
+    }
+    if let Some(limit) = cluster.nav.displayed_speed_limit() {
+        draw_speed_limit(painter, fit, &text, slots, limit);
+    }
+    if show_guidance {
+        guidance::draw(painter, fit, &cluster.nav, slots.nav_rect);
+    }
+}
+
+/// Returns the three 10 km/h speed-tape labels `[top, middle, bottom]` around `speed_kmh`, with
+/// `bottom` at the red pointer bar (`(speed_kmh / 10) * 10`).
+fn speed_scale(speed_kmh: u16) -> [u16; 3] {
+    let bottom = (speed_kmh / 10) * 10;
+    [bottom.saturating_add(20), bottom.saturating_add(10), bottom]
+}
+
+fn draw_source_icon(painter: &Painter, fit: &Fit, source: &AudioSource, center: Pos2) {
+    let s = fit.scale();
+    let c = fit.pos(center);
+    let stroke = Stroke::new(2.0 * s, ICE);
+    match source {
+        // Broadcast radio uses the artwork's `cl-radio` vector emblem drawn by `Dashboard::show`.
+        AudioSource::Radio(_) => {}
+        AudioSource::Phone(_) => {
+            painter.circle_filled(c, 13.0 * s, PANEL_BG);
+            let phone_stroke = Stroke::new(2.6 * s, PHONE_GREEN);
+            draw_arc(painter, c + vec2(3.0 * s, 1.5 * s), 8.0 * s, 2.2, 4.1, 10, phone_stroke);
+            painter.circle_filled(c + vec2(-2.5 * s, -5.5 * s), 2.1 * s, PHONE_GREEN);
+            painter.circle_filled(c + vec2(-2.5 * s, 7.5 * s), 2.1 * s, PHONE_GREEN);
+        }
+        AudioSource::Media(_) => {
+            painter.circle_filled(c + vec2(-4.5 * s, 6.5 * s), 3.6 * s, ICE);
+            painter
+                .line_segment([c + vec2(-1.2 * s, 6.0 * s), c + vec2(-1.2 * s, -9.0 * s)], stroke);
+            painter
+                .line_segment([c + vec2(-1.2 * s, -9.0 * s), c + vec2(7.5 * s, -5.5 * s)], stroke);
+        }
+        AudioSource::Projection(_) => {
+            let phone = Rect::from_center_size(c, vec2(14.0 * s, 22.0 * s));
+            painter.rect_stroke(
+                phone,
+                CornerRadius::same((2.5 * s).clamp(0.0, 255.0) as u8),
+                stroke,
+                StrokeKind::Inside,
+            );
+            painter.circle_filled(c + vec2(0.0, 7.2 * s), 1.4 * s, ICE);
+        }
+    }
+}
+
+fn draw_speed_limit(
+    painter: &Painter,
+    fit: &Fit,
+    text: &ClusterText<'_>,
+    slots: &ClusterSlots,
+    limit: u8,
+) {
+    let s = fit.scale();
+    let center = fit.pos(slots.speed_limit_center);
+    let radius = slots.speed_limit_radius * s;
+    painter.circle(center, radius, ICE, Stroke::new(slots.speed_limit_stroke * s, SPEED_SIGN_RING));
+    let font_size_scene = if limit >= 100 {
+        slots.speed_limit_radius * 0.78
+    } else {
+        slots.speed_limit_radius * 0.92
+    };
+    text.draw_centered_figures(
+        slots.speed_limit_center,
+        font_size_scene,
+        SPEED_SIGN_TEXT,
+        &limit.to_string(),
+    );
+}
+
+fn draw_arc(
+    painter: &Painter,
+    center: Pos2,
+    radius: f32,
+    start_rad: f32,
+    end_rad: f32,
+    segments: u8,
+    stroke: Stroke,
+) {
+    let segments = segments.max(1);
+    let points: Vec<Pos2> = (0..=segments)
+        .map(|i| {
+            let t = f32::from(i) / f32::from(segments);
+            let angle = start_rad + (end_rad - start_rad) * t;
+            center + vec2(angle.cos() * radius, angle.sin() * radius)
+        })
+        .collect();
+    painter.add(Shape::line(points, stroke));
+}
+
+fn format_hm(hour: u8, minute: u8) -> String {
+    format!("{hour:02}:{minute:02}")
+}
+
+fn format_frequency(radio: &RadioInfo) -> Option<String> {
+    let khz = radio.frequency_khz?;
+    match radio.band {
+        RadioBand::Fm => {
+            let mhz = khz / 1000;
+            let frac = (khz % 1000) / 10;
+            if frac % 10 == 0 {
+                Some(format!("{mhz}.{}", frac / 10))
+            } else {
+                Some(format!("{mhz}.{frac:02}"))
+            }
+        }
+        RadioBand::Am => Some(format!("{khz} kHz")),
+        RadioBand::Dab | RadioBand::Unknown(_) => None,
+    }
+}
+
+fn non_fm_band_label(band: RadioBand) -> &'static str {
+    match band {
+        RadioBand::Dab => "DAB",
+        RadioBand::Am => "AM",
+        RadioBand::Fm | RadioBand::Unknown(_) => "RADIO",
+    }
+}
+
+fn media_label(kind: MediaKind) -> &'static str {
+    match kind {
+        MediaKind::Cd => "CD",
+        MediaKind::CdChanger => "CDC",
+        MediaKind::Aux => "AUX",
+        MediaKind::Usb => "USB",
+        MediaKind::Jukebox => "JUKEBOX",
+        MediaKind::Bluetooth => "BT",
+        MediaKind::Unknown(_) => "MEDIA",
+    }
+}
+
+fn projection_label(kind: ProjectionKind) -> &'static str {
+    match kind {
+        ProjectionKind::MirrorLink => "MirrorLink",
+        ProjectionKind::CarPlay => "CarPlay",
+        ProjectionKind::AndroidAuto => "Android Auto",
+        ProjectionKind::Unknown(_) => "MEDIA",
+    }
+}
+
+/// Formats the active audio/phone source for the cluster header bar.
+fn header_audio_text(source: &AudioSource) -> String {
+    match source {
+        AudioSource::Radio(radio) => format_radio(radio),
+        AudioSource::Phone(phone) => format_phone(phone),
+        AudioSource::Media(media) => format_media(media),
+        AudioSource::Projection(proj) => format_projection(proj),
+    }
+}
+
+fn join_with_mute(mut parts: Vec<String>, muted: bool) -> String {
+    if muted {
+        parts.push("(MUTE)".to_owned());
+    }
+    parts.join("  ")
+}
+
+fn format_gear(gear: Gear) -> String {
+    match gear {
+        Gear::Park => "P".to_owned(),
+        Gear::Reverse => "R".to_owned(),
+        Gear::Neutral => "N".to_owned(),
+        Gear::Drive(Some(n)) => format!("D{n}"),
+        Gear::Drive(None) => "D".to_owned(),
+    }
+}
+
+fn format_trip(trip_tenths_km: u32) -> String {
+    format!("{}.{}", trip_tenths_km / 10, trip_tenths_km % 10)
+}
+
+fn format_radio(radio: &RadioInfo) -> String {
+    let mut parts = Vec::new();
+    // For FM radio, `cl-radio`'s prefix already renders the vector antenna and `FM` emblem.
+    match (radio.band, format_frequency(radio)) {
+        (RadioBand::Fm, Some(freq)) => parts.push(freq),
+        (RadioBand::Fm, None) => {}
+        (band, Some(freq)) => parts.push(format!("{} {freq}", non_fm_band_label(band))),
+        (band, None) => parts.push(non_fm_band_label(band).to_owned()),
+    }
+    if !radio.station.is_empty() {
+        parts.push(radio.station.clone());
+    }
+    if radio.traffic_announcement {
+        parts.push("[TA]".to_owned());
+    }
+    if radio.seeking {
+        parts.push("...".to_owned());
+    }
+    join_with_mute(parts, radio.muted)
+}
+
+fn format_phone(phone: &PhoneCall) -> String {
+    let base = if phone.caller.is_empty() { "Call".to_owned() } else { phone.caller.clone() };
+    if phone.call_count > 1 && (1..=phone.call_count).contains(&phone.active_call) {
+        format!("{base} ({}/{})", phone.active_call, phone.call_count)
+    } else {
+        base
+    }
+}
+
+fn format_media(media: &MediaInfo) -> String {
+    let mut parts = vec![media_label(media.kind).to_owned()];
+    if !media.title.is_empty() {
+        parts.push(media.title.clone());
+    }
+    if let Some(track) = media.track {
+        match media.total_tracks {
+            Some(total) => parts.push(format!("{track}/{total}")),
+            None => parts.push(format!("#{track}")),
+        }
+    }
+    join_with_mute(parts, media.muted)
+}
+
+fn format_projection(proj: &ProjectionInfo) -> String {
+    let mut parts = vec![projection_label(proj.kind).to_owned()];
+    if !proj.title.is_empty() {
+        parts.push(proj.title.clone());
+    }
+    join_with_mute(parts, proj.muted)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU8;
+
+    use super::*;
+    use crate::dashboard::art::artwork;
+
+    #[test]
+    fn slots_and_radio_paths_derive_from_embedded_cockpit_artwork() {
+        let slots = ClusterSlots::from_artwork(artwork());
+        assert!(slots.audio_icon_center.x > 1700.0 && slots.audio_icon_center.x < 1795.5);
+        assert!((slots.speed_limit_radius - 27.7).abs() < 2.0);
+        assert!((slots.speed_limit_stroke - 5.0).abs() < 1.0);
+
+        let layout = cluster_layout();
+        assert_eq!(RadioArtwork::None.paths(layout), 0..0);
+        assert_eq!(RadioArtwork::Antenna.paths(layout), 0..1);
+        assert_eq!(RadioArtwork::Fm.paths(layout), 0..3);
+    }
+
+    #[test]
+    fn speed_scale_tracks_10_kmh_steps() {
+        assert_eq!(speed_scale(0), [20, 10, 0]);
+        assert_eq!(speed_scale(9), [20, 10, 0]);
+        assert_eq!(speed_scale(10), [30, 20, 10]);
+        assert_eq!(speed_scale(74), [90, 80, 70]);
+        assert_eq!(speed_scale(128), [140, 130, 120]);
+        assert_eq!(speed_scale(655), [670, 660, 650]);
+    }
+
+    #[test]
+    fn formats_header_audio_frequencies_gear_trip_and_clock() {
+        assert_eq!(format_hm(9, 5), "09:05");
+        assert_eq!(format_gear(Gear::Park), "P");
+        assert_eq!(format_gear(Gear::Reverse), "R");
+        assert_eq!(format_gear(Gear::Neutral), "N");
+        assert_eq!(format_gear(Gear::Drive(None)), "D");
+        assert_eq!(format_gear(Gear::Drive(NonZeroU8::new(6))), "D6");
+        assert_eq!(format_trip(0), "0.0");
+        assert_eq!(format_trip(7310), "731.0");
+        assert_eq!(format_trip(99_999), "9999.9");
+
+        let radio = AudioSource::Radio(RadioInfo {
+            band: RadioBand::Fm,
+            frequency_khz: Some(101_700),
+            dab_channel: None,
+            preset: Some(1),
+            station: "hr3".into(),
+            seeking: false,
+            traffic_announcement: true,
+            muted: false,
+        });
+        assert_eq!(header_audio_text(&radio), "101.7  hr3  [TA]");
+
+        let fm_station_only = AudioSource::Radio(RadioInfo {
+            band: RadioBand::Fm,
+            frequency_khz: None,
+            dab_channel: None,
+            preset: None,
+            station: "RADIO HH".into(),
+            seeking: false,
+            traffic_announcement: false,
+            muted: false,
+        });
+        assert_eq!(header_audio_text(&fm_station_only), "RADIO HH");
+
+        let quarter = RadioInfo {
+            band: RadioBand::Fm,
+            frequency_khz: Some(98_750),
+            dab_channel: None,
+            preset: None,
+            station: String::new(),
+            seeking: false,
+            traffic_announcement: false,
+            muted: false,
+        };
+        assert_eq!(format_frequency(&quarter).as_deref(), Some("98.75"));
+
+        let am = RadioInfo { band: RadioBand::Am, frequency_khz: Some(540), ..quarter };
+        assert_eq!(format_frequency(&am).as_deref(), Some("540 kHz"));
+
+        let phone =
+            AudioSource::Phone(PhoneCall { call_count: 2, active_call: 1, caller: "Anna".into() });
+        assert_eq!(header_audio_text(&phone), "Anna (1/2)");
+
+        let inconsistent_phone =
+            AudioSource::Phone(PhoneCall { call_count: 2, active_call: 3, caller: "Anna".into() });
+        assert_eq!(header_audio_text(&inconsistent_phone), "Anna");
+
+        let media = AudioSource::Media(MediaInfo {
+            kind: MediaKind::Usb,
+            track: Some(4),
+            total_tracks: Some(12),
+            title: "Track Four".into(),
+            muted: false,
+        });
+        assert_eq!(header_audio_text(&media), "USB  Track Four  4/12");
+
+        let proj = AudioSource::Projection(ProjectionInfo {
+            kind: ProjectionKind::CarPlay,
+            title: String::new(),
+            muted: true,
+        });
+        assert_eq!(header_audio_text(&proj), "CarPlay  (MUTE)");
+    }
+}

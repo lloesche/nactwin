@@ -7,6 +7,7 @@
 //! - [`session`]: the way from dropped files to a running head unit.
 //! - [`net`]: connections to the emulator's servers that keep themselves up.
 //! - [`vnc`]: the viewer for the emulator's display (both head-unit outputs).
+//! - [`vuc`]: the live host session on the VUC link (controls, cluster state, watchdog).
 //! - [`console`]: the terminal on the head unit's serial console, shown on the cockpit's laptop.
 //! - [`dashboard`]: the cockpit, drawn from its artwork: cluster, console with touchscreen,
 //!   steering wheel, and a laptop on the serial console.
@@ -30,6 +31,7 @@ pub mod screenshot;
 pub mod session;
 pub mod settings;
 pub mod vnc;
+pub mod vuc;
 
 // Only enables features (see Cargo.toml).
 #[cfg(target_os = "linux")]

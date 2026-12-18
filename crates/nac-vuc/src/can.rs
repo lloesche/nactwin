@@ -8,7 +8,7 @@
 //! |---|---|---|
 //! | `42 00 00 00 00 01` | firmware | the plug-in is ready to receive |
 //! | `42 0d` | firmware | the plug-in shuts down |
-//! | `42 <op> <id> <len> <data>` | firmware | a frame for the bus (`op` 1, or 2 for diagnosis), 11-bit id big-endian |
+//! | `42 <op> <id> <len> <data>` | firmware | a frame for the bus (`op` 1 standard, `op` 2 segmented USDT / diagnosis), 11-bit id big-endian |
 //! | `02 01 <id> <len> <data>` | VUC | a frame from the bus |
 //!
 //! The plug-in only starts once the driver reports the link synchronised
@@ -21,15 +21,21 @@
 //! value); value encodings marked "PSA" follow the manufacturer's common practice, which the
 //! firmware doesn't show.
 
+use std::num::NonZeroU8;
+
 use crate::devices;
 
 /// The CAN channel.
 pub const CHANNEL: u8 = 0x02;
+/// Highest standard 11-bit CAN identifier.
+pub const MAX_CAN_ID: u16 = 0x7ff;
 
 /// Message type of the plug-in's announcement.
 const TYPE_READY: u8 = 0x00;
-/// Message type of a frame from the bus.
+/// Message type of a standard CAN frame (to or from the bus).
 const TYPE_FRAME: u8 = 0x01;
+/// Message type of a segmented USDT / diagnostic CAN frame from the firmware.
+const TYPE_USDT: u8 = 0x02;
 /// Message type of the plug-in's farewell.
 const TYPE_SHUTDOWN: u8 = 0x0d;
 
@@ -51,25 +57,41 @@ impl FirmwareFrame {
         match devices::from_head_unit(frame, CHANNEL)? {
             (TYPE_READY, _) => Some(FirmwareFrame::Ready),
             (TYPE_SHUTDOWN, _) => Some(FirmwareFrame::Shutdown),
-            (1 | 2, [high, low, len, data @ ..]) if data.len() == usize::from(*len) => {
-                Some(FirmwareFrame::Transmit {
-                    id: u16::from_be_bytes([*high, *low]),
-                    data: data.to_vec(),
-                })
+            (TYPE_FRAME | TYPE_USDT, [high, low, len, data @ ..])
+                if data.len() == usize::from(*len) =>
+            {
+                let id = u16::from_be_bytes([*high, *low]);
+                (id <= MAX_CAN_ID).then(|| FirmwareFrame::Transmit { id, data: data.to_vec() })
             }
             _ => None,
         }
     }
 }
 
-/// The vehicle as the head unit's CAN frames describe it.
+/// Selected transmission gear of the simulated vehicle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gear {
+    /// Parked (`P`).
+    Park,
+    /// Reverse (`R`).
+    Reverse,
+    /// Neutral (`N`).
+    Neutral,
+    /// Forward drive (`D`, or `D1`.. when an automatic gear number is active).
+    Drive(Option<NonZeroU8>),
+}
+
+/// The vehicle as the head unit's CAN frames and the instrument cluster describe it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Vehicle {
     pub ignition: bool,
     /// Speed in 0.01 km/h.
     pub speed: u16,
-    pub reverse: bool,
+    /// Selected transmission gear (source of truth for CAN reverse-gear state).
+    pub gear: Gear,
     pub handbrake: bool,
+    /// Trip distance in 0.1 km.
+    pub trip: u32,
     /// Odometer in 0.1 km.
     pub odometer: u32,
     /// Outside temperature in °C.
@@ -82,8 +104,9 @@ impl Default for Vehicle {
         Vehicle {
             ignition: true,
             speed: 0,
-            reverse: false,
+            gear: Gear::Park,
             handbrake: true,
+            trip: 0,
             odometer: 100_000,
             outside_temperature: 20,
         }
@@ -170,6 +193,16 @@ fn frame(signals: &[(Signal, u64)]) -> [u8; 8] {
 }
 
 impl Vehicle {
+    /// Returns `true` when reverse gear is engaged.
+    pub fn is_reverse(&self) -> bool {
+        self.gear == Gear::Reverse
+    }
+
+    /// Current vehicle speed rounded to the nearest whole km/h.
+    pub fn speed_kmh(&self) -> u16 {
+        ((u32::from(self.speed) + 50) / 100) as u16
+    }
+
     /// The vehicle's frames from the bus, as the VUC sends them: what the sensor framework
     /// decodes is set, every other bit clear.
     pub fn frames(&self) -> Vec<Vec<u8>> {
@@ -183,7 +216,7 @@ impl Vehicle {
                     (COOLANT, (COOLANT_TEMPERATURE + 39) as u64),
                     (ODOMETER, u64::from(self.odometer)),
                     (OUTSIDE, outside),
-                    (REVERSE, u64::from(self.reverse)),
+                    (REVERSE, u64::from(self.is_reverse())),
                 ]),
             ),
             (SPEED_FRAME, frame(&[(SPEED, u64::from(self.speed))])),
@@ -217,7 +250,14 @@ mod tests {
             FirmwareFrame::parse(&[0x42, 0x01, 0x01, 0xe5, 2, 0xaa, 0xbb]),
             Some(FirmwareFrame::Transmit { id: 0x1e5, data: vec![0xaa, 0xbb] })
         );
+        let mut usdt = vec![0x42, 0x02, 0x03, 0x28, 12];
+        usdt.extend_from_slice(&[0x00, 0x01, 0x24, 0x0a, b'S', b'W', b'R', b'3', 0, 0, 0, 0]);
+        assert_eq!(
+            FirmwareFrame::parse(&usdt),
+            Some(FirmwareFrame::Transmit { id: 0x328, data: usdt[5..].to_vec() })
+        );
         assert_eq!(FirmwareFrame::parse(&[0x42, 0x01, 0x01, 0xe5, 3, 0xaa]), None);
+        assert_eq!(FirmwareFrame::parse(&[0x42, 0x01, 0x08, 0x00, 1, 0xaa]), None, "not 11-bit");
         assert_eq!(FirmwareFrame::parse(&[0x02, 0x00]), None, "the VUC's own");
     }
 
@@ -258,8 +298,23 @@ mod tests {
         assert_eq!((NIGHT.get(&bsi), BRIGHTNESS.get(&bsi), LIFE_PHASE.get(&bsi)), (0, 15, 1));
         assert_eq!(bsi, [0, 0, 0, 0x0f, 0x01, 0, 0, 0], "nothing but the signals");
 
-        let off = Vehicle { ignition: false, reverse: true, ..Vehicle::default() }.frames();
+        let off = Vehicle { ignition: false, gear: Gear::Reverse, ..Vehicle::default() }.frames();
         let engine = data(&off, ENGINE_STATUS);
         assert_eq!((IGNITION.get(&engine), REVERSE.get(&engine)), (0, 1));
+    }
+
+    #[test]
+    fn speed_rounding_and_parked_defaults() {
+        let parked = Vehicle::default();
+        assert_eq!(parked.gear, Gear::Park);
+        assert_eq!(parked.trip, 0);
+        assert_eq!(parked.speed_kmh(), 0);
+
+        let at = |speed| Vehicle { speed, ..Vehicle::default() };
+        assert_eq!(at(49).speed_kmh(), 0);
+        assert_eq!(at(50).speed_kmh(), 1);
+        assert_eq!(at(7_400).speed_kmh(), 74);
+        assert_eq!(at(12_800).speed_kmh(), 128);
+        assert_eq!(at(u16::MAX).speed_kmh(), 655);
     }
 }

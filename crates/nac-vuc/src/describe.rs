@@ -3,7 +3,7 @@
 use crate::cuse_device::DeviceEvent;
 use crate::devices::VucDevice;
 use crate::protocol::hex;
-use crate::{dia, sys};
+use crate::{can, dia, sys};
 
 /// `event` on `device` as a log line: `/dev/vuc_sys > c10302 (reached user-on)` for a frame
 /// the firmware wrote; `None` for what isn't worth a line.
@@ -35,6 +35,9 @@ fn meaning(frame: &[u8]) -> Option<String> {
     if let Some(celsius) = sys::temperature(frame) {
         return Some(format!("{celsius} °C"));
     }
+    if let Some(can::FirmwareFrame::Transmit { id, data }) = can::FirmwareFrame::parse(frame) {
+        return Some(format!("CAN tx 0x{id:03x} ({} B)", data.len()));
+    }
     dia::FirmwareFrame::parse(frame).map(|frame| frame.to_string())
 }
 
@@ -57,6 +60,10 @@ mod tests {
         assert_eq!(
             line(VucDevice::Swl, &[0x50, 0x03, 9, 1]),
             "/dev/vuc_swl > 50030901 (DTC 9 state 1)"
+        );
+        assert_eq!(
+            line(VucDevice::Can, &[0x42, 0x02, 0x03, 0x28, 1, 0x30]),
+            "/dev/vuc_can > 420203280130 (CAN tx 0x328 (1 B))"
         );
         assert_eq!(line(VucDevice::Aud, &[0x61, 0x04, 0x01]), "/dev/vuc_aud > 610401");
         assert_eq!(sent(VucDevice::Sys, &[1, 2, 2], Some(3)), "/dev/vuc_sys < 010202 (handle 3)");

@@ -516,13 +516,21 @@ fn paint(
     Ok(Paint::Gradient(Gradient { shape, stops, transform }))
 }
 
-/// `#rrggbb` with an opacity.
-fn color(hex: &str, alpha: f32) -> Result<Color, String> {
+/// Parses a `#rrggbb` hex colour string into RGB bytes.
+pub(super) fn parse_hex_rgb(hex: &str) -> Result<[u8; 3], String> {
     let bad = || format!("not a colour: {hex}");
-    let digits = hex.strip_prefix('#').filter(|d| d.len() == 6).ok_or_else(bad)?;
+    let digits = hex
+        .strip_prefix('#')
+        .filter(|d| d.len() == 6 && d.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(bad)?;
     let value = u32::from_str_radix(digits, 16).map_err(|_| bad())?;
     let [_, r, g, b] = value.to_be_bytes();
-    Ok(Color { rgb: [r, g, b], alpha })
+    Ok([r, g, b])
+}
+
+/// `#rrggbb` with an opacity.
+fn color(hex: &str, alpha: f32) -> Result<Color, String> {
+    Ok(Color { rgb: parse_hex_rgb(hex)?, alpha })
 }
 
 impl Paint {

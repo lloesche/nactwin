@@ -19,11 +19,14 @@ options:
                        instead of starting one; without files right away
   --serial <addr>      with --vnc: the emulator's serial console is at <addr>
   --touch <addr>       with --vnc: the emulator's touch link is at <addr>
+  --vuc <addr>         with --vnc: the emulator's VUC link is at <addr>
   --start              press START right away: the head unit boots once its firmware is
                        read (otherwise it waits for START/STOP in the cockpit)
   --console            start with the laptop's serial console enlarged over the cockpit
   --no-atb             the car has no telematics box (by default it has one: the SOS and
                        assistance buttons in the roof, and the head unit's mobile data)
+  --cluster-guidance   show CAN turn-by-turn navigation guidance in the cluster's map pane
+                       when no LVDS2 picture is shown (off by default)
   --place <lat>,<lon>  where the car is parked, for this run (default: the place in
                        settings.json in the data folder, else Frankfurt am Main)
   --radio-sound <to>   where the radio's station plays: speakers (the PC's default output),
@@ -48,9 +51,13 @@ pub struct Options {
     pub serial: Option<SocketAddr>,
     /// The touch link of the emulator given by `vnc`.
     pub touch: Option<SocketAddr>,
+    /// The VUC link of the emulator given by `vnc`.
+    pub vuc: Option<SocketAddr>,
     pub enlarge_console: bool,
     /// The car has a telematics box.
     pub telematics_box: bool,
+    /// Opt-in: render CAN turn-by-turn guidance in the cluster map pane when LVDS2 is absent.
+    pub cluster_guidance: bool,
     /// Where the car is parked, if given.
     pub place: Option<Position>,
     /// Where the radio's sound goes, if given.
@@ -93,8 +100,10 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         vnc: None,
         serial: None,
         touch: None,
+        vuc: None,
         enlarge_console: false,
         telematics_box: true,
+        cluster_guidance: false,
         place: None,
         radio_sound: None,
         quiet: false,
@@ -116,18 +125,20 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         let mut value = || args.next().ok_or_else(|| format!("{flag} needs a value"));
         match flag {
             "-h" | "--help" => return Ok(Command::Help),
-            "--vnc" | "--serial" | "--touch" => {
+            "--vnc" | "--serial" | "--touch" | "--vuc" => {
                 let addr = value()?;
                 let addr = addr.to_string_lossy();
                 let addr = addr.parse().map_err(|_| format!("{flag}: not an address: {addr}"))?;
                 *match flag {
                     "--vnc" => &mut options.vnc,
                     "--serial" => &mut options.serial,
-                    _ => &mut options.touch,
+                    "--touch" => &mut options.touch,
+                    _ => &mut options.vuc,
                 } = Some(addr);
             }
             "--console" => options.enlarge_console = true,
             "--no-atb" => options.telematics_box = false,
+            "--cluster-guidance" => options.cluster_guidance = true,
             "--place" => {
                 let place = value()?;
                 options.place =
@@ -176,6 +187,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
             "--touch needs --vnc: it names the touch link of an emulator to attach to".into()
         );
     }
+    if options.vuc.is_some() && options.vnc.is_none() {
+        return Err("--vuc needs --vnc: it names the VUC link of an emulator to attach to".into());
+    }
     options.screenshot = screenshot.map(|path| Screenshot { path, after_secs });
     Ok(Command::Run(Box::new(options)))
 }
@@ -215,7 +229,10 @@ mod tests {
             "127.0.0.1:4646",
             "--touch",
             "127.0.0.1:4648",
+            "--vuc",
+            "127.0.0.1:4647",
             "--console",
+            "--cluster-guidance",
             "--place",
             "53.55,9.99",
             "--radio-sound",
@@ -232,6 +249,8 @@ mod tests {
         assert_eq!((o.runtime, o.wsl), (Some("rt".into()), Some("Fedora".into())));
         assert_eq!((o.serial, o.enlarge_console), (Some("127.0.0.1:4646".parse().unwrap()), true));
         assert_eq!(o.touch, Some("127.0.0.1:4648".parse().unwrap()));
+        assert_eq!(o.vuc, Some("127.0.0.1:4647".parse().unwrap()));
+        assert!(o.cluster_guidance);
         assert_eq!(o.place, Some(Position::new(53.55, 9.99)));
         assert_eq!(o.radio_sound, Some(RadioSound::Record("radio.wav".into())));
         assert!(o.quiet);
@@ -251,7 +270,9 @@ mod tests {
         assert!(run(&["--place", "Hamburg"]).is_err());
         assert!(run(&["--serial", "127.0.0.1:4446"]).is_err(), "only with --vnc");
         assert!(run(&["--touch", "127.0.0.1:4448"]).is_err(), "only with --vnc");
+        assert!(run(&["--vuc", "127.0.0.1:4447"]).is_err(), "only with --vnc");
         assert!(!o.start, "the head unit waits for START");
+        assert!(!o.cluster_guidance, "CAN guidance fallback is opt-in");
         let Command::Run(o) = run(&["fw.tar", "--start"]).unwrap() else { panic!() };
         assert!(o.start);
         assert!(run(&["--start", "--vnc", "127.0.0.1:5940"]).is_err(), "nothing to power");

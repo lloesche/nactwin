@@ -13,6 +13,8 @@
 //! terminal and the touch feedback of the capacitive keys.
 
 mod art;
+mod cluster;
+mod cluster_fonts;
 mod controls;
 mod fit;
 mod raster;
@@ -24,18 +26,32 @@ use eframe::egui::{
     TextureId, Ui, Vec2, pos2,
 };
 use nac_atb::Button as RoofButton;
+use nac_cluster::Cluster;
+use nac_vuc::can::Vehicle as CarState;
 
 use self::art::{Artwork, Control, Item, artwork};
+use self::cluster::{ClusterSlots, RadioArtwork};
 use self::controls::{Binding, Controls, Layout, Pointer, Target};
 pub use self::fit::Fit;
 use self::raster::Sprites;
 use crate::console::{ConsoleView, SerialLink};
 use crate::events::{InputEvent, InputSender, Key, KeyAction, PanelKey};
 
-/// The cluster's own display (a separate ECU) around the head unit's map: lit while the
-/// ignition is on. Its other layers in the artwork are example readings from the photos, which
-/// the cockpit leaves out: the vehicle's values belong there.
-const CLUSTER_DISPLAY: [&str; 3] = ["cl-header-art", "cl-fixed-instruments", "cl-status-strip"];
+/// The cluster's own display and modelled car-reading layers (a separate ECU) around the head
+/// unit's map: lit while the ignition is on. Paths inside `Cluster-layout.json`'s replacement
+/// ranges are omitted from these plates and drawn with the bundled fonts instead; `cl-radio`'s
+/// vector antenna/`FM` icon is drawn conditionally when the head unit reports a radio source.
+/// Unmodelled warning lamps, gauges and example readings stay out.
+const CLUSTER_DISPLAY: [&str; 8] = [
+    "cl-header-art",
+    "cl-temperature",
+    "cl-fixed-instruments",
+    "cl-graduations",
+    "cl-speed",
+    "cl-status-strip",
+    "cl-trip",
+    "cl-odometer",
+];
 /// The prefix of the cluster's layers.
 const CLUSTER: &str = "cl-";
 
@@ -82,16 +98,42 @@ pub struct Displays {
 pub const POWER_CUT_HOLD: Duration = Duration::from_secs(3);
 
 /// The vehicle as far as the dashboard simulates it.
-#[derive(Clone, Debug, Default, PartialEq)]
+///
+/// Ignition and car-owned instrument readings (`speed`, `gear`, `outside_temperature`, `trip`,
+/// `odometer`) live in `can` ([`nac_vuc::can::Vehicle`]), the same model and parked defaults the
+/// emulated VUC uses over CAN.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Vehicle {
-    pub ignition: bool,
     pub hazard: bool,
+    /// Shared vehicle state (`ignition`, `speed`, `gear`, `outside_temperature`, `trip`,
+    /// `odometer`) from `nac-vuc`.
+    pub can: CarState,
     /// When the power is to be cut: START/STOP is held since its press switched the ignition
     /// off.
     power_cut_at: Option<Instant>,
 }
 
+impl Default for Vehicle {
+    fn default() -> Self {
+        Self {
+            hazard: false,
+            can: CarState { ignition: false, ..CarState::default() },
+            power_cut_at: None,
+        }
+    }
+}
+
 impl Vehicle {
+    /// Returns whether the vehicle's ignition is on.
+    pub fn ignition(&self) -> bool {
+        self.can.ignition
+    }
+
+    /// Sets the vehicle's ignition state directly (e.g. on `--start` or `--vnc` attach).
+    pub fn set_ignition(&mut self, on: bool) {
+        self.can.ignition = on;
+    }
+
     /// Reacts to the controls the vehicle owns, at `now`.
     pub fn apply(&mut self, event: &InputEvent, now: Instant) {
         let InputEvent::Key { key: Key::Panel(key), action } = event else {
@@ -99,8 +141,8 @@ impl Vehicle {
         };
         match (key, action) {
             (PanelKey::StartStop, KeyAction::Press) => {
-                self.ignition = !self.ignition;
-                self.power_cut_at = (!self.ignition).then(|| now + POWER_CUT_HOLD);
+                self.can.ignition = !self.can.ignition;
+                self.power_cut_at = (!self.can.ignition).then(|| now + POWER_CUT_HOLD);
             }
             (PanelKey::StartStop, KeyAction::Release) => self.power_cut_at = None,
             (PanelKey::Hazard, KeyAction::Press) => self.hazard = !self.hazard,
@@ -133,19 +175,23 @@ enum Step {
     Control(&'static Control, Binding),
 }
 
-/// What the sprites are made of: a plate, or one layer of a control's pose.
+/// What the sprites are made of: a plate, one layer of a control's pose, or the radio emblem.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum SpriteKey {
     Plate(usize),
     Pose(&'static str),
+    ClusterRadio(RadioArtwork),
 }
 
 /// The cockpit and its interaction state.
 pub struct Dashboard {
     pub vehicle: Vehicle,
+    /// Opt-in: draw CAN turn-by-turn guidance in the cluster's map pane when LVDS2 is absent.
+    pub cluster_guidance: bool,
     /// The telematics box's call in progress, which lights its roof button.
     pub roof_call: Option<RoofButton>,
     art: &'static Artwork,
+    cluster_slots: ClusterSlots,
     steps: Vec<Step>,
     layout: Layout,
     controls: Controls,
@@ -157,14 +203,19 @@ pub struct Dashboard {
 
 impl Dashboard {
     /// The cockpit of a car with a telematics box (`roof_panel`: its panel in the roof, with
-    /// the SOS and assistance buttons), or without one.
-    pub fn new(roof_panel: bool) -> Self {
+    /// the SOS and assistance buttons), or without one. Registers the bundled cluster fonts on
+    /// `ctx` without overwriting existing font definitions.
+    pub fn new(ctx: &egui::Context, roof_panel: bool) -> Self {
+        cluster_fonts::register_fonts(ctx);
         let art = artwork();
+        let cluster_slots = ClusterSlots::from_artwork(art);
         let layout = Layout::new(art, roof_panel);
         Dashboard {
             vehicle: Vehicle::default(),
+            cluster_guidance: false,
             roof_call: None,
             art,
+            cluster_slots,
             steps: steps(art, art.drawing(roof_panel), &layout),
             layout,
             controls: Controls::default(),
@@ -174,13 +225,15 @@ impl Dashboard {
         }
     }
 
-    /// Draws the cockpit into `rect` and reports control input to `input`. The serial
-    /// `console`, while there is one, is on the laptop.
+    /// Draws the cockpit into `rect` and reports control input to `input`. The `cluster` state
+    /// (while the VUC link is up) supplies head-unit readings for the instrument cluster; the
+    /// serial `console`, while there is one, is on the laptop.
     pub fn show(
         &mut self,
         ui: &mut Ui,
         rect: Rect,
         displays: &Displays,
+        cluster: Option<&Cluster>,
         input: &InputSender,
         console: Option<&SerialLink>,
     ) {
@@ -201,12 +254,24 @@ impl Dashboard {
         let painter = ui.painter_at(fit.bounds());
         self.sprites.begin(ui.ctx(), &fit);
         let art = self.art;
+        let layout = cluster_fonts::cluster_layout();
         for step in &self.steps {
             match step {
-                Step::Plate { lit, .. } if *lit && !self.vehicle.ignition => {}
-                Step::Plate { index, layers, .. } => {
+                Step::Plate { lit, .. } if *lit && !self.vehicle.ignition() => {}
+                Step::Plate { index, layers, lit } => {
                     self.sprites.draw(&painter, &fit, SpriteKey::Plate(*index), || {
-                        layers.iter().flat_map(|id| art.layer(id)).collect()
+                        layers
+                            .iter()
+                            .flat_map(|id| {
+                                art.layer(id)
+                                    .iter()
+                                    .enumerate()
+                                    .filter(move |&(path_idx, _)| {
+                                        !(*lit && layout.is_replaced_path(id, path_idx))
+                                    })
+                                    .map(|(_, shape)| shape)
+                            })
+                            .collect()
                     });
                 }
                 Step::Control(control, binding) => {
@@ -219,13 +284,31 @@ impl Dashboard {
 
         self.key_glow(&painter, &fit, hover);
         self.roof_light(&painter, &fit);
-        let map = displays.cluster_map.filter(|_| self.vehicle.ignition);
+        let map = displays.cluster_map.filter(|_| self.vehicle.ignition());
         for (video, screen) in [(map, art.navigation), (displays.touchscreen, art.touchscreen)] {
             if let Some(video) = video {
                 let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
                 let tint = if video.live { Color32::WHITE } else { STALE_TINT };
                 painter.image(video.texture, fit.rect(screen), uv, tint);
             }
+        }
+        if self.vehicle.ignition() {
+            let radio_emblem = cluster::radio_artwork(cluster);
+            let radio_paths = radio_emblem.paths(layout);
+            if !radio_paths.is_empty() {
+                self.sprites.draw(&painter, &fit, SpriteKey::ClusterRadio(radio_emblem), || {
+                    art.layer("cl-radio").get(radio_paths).into_iter().flatten().collect()
+                });
+            }
+            let show_guidance = self.cluster_guidance && map.is_none();
+            cluster::draw(
+                &painter,
+                &fit,
+                &self.cluster_slots,
+                &self.vehicle.can,
+                cluster,
+                show_guidance,
+            );
         }
         if let Some(link) = console {
             let font_size = CONSOLE_FONT * fit.scale();
@@ -396,24 +479,19 @@ mod tests {
         assert_eq!(
             dropped,
             [
-                "cl-temperature",
                 "cl-passenger",
                 "cl-seatbelt",
                 "cl-seating",
                 "cl-radio",
                 "cl-clock",
-                "cl-graduations",
                 "cl-dipped-beam",
                 "cl-gear",
-                "cl-speed",
                 "cl-cruise",
                 "cl-speed-limit",
                 "cl-proximity",
                 "cl-doors",
                 "cl-brake",
                 "cl-fuel",
-                "cl-trip",
-                "cl-odometer",
             ]
         );
         // START/STOP between the console's keys and the driver's side, which overlaps it.
@@ -443,7 +521,8 @@ mod tests {
                 })
                 .collect()
         };
-        let with = Dashboard::new(true);
+        let ctx = egui::Context::default();
+        let with = Dashboard::new(&ctx, true);
         assert!(ids(&with).ends_with(&["oh-panel", "oh-sos", "oh-assistance"]));
         let plates: Vec<usize> = with
             .steps
@@ -454,8 +533,36 @@ mod tests {
             })
             .collect();
         assert!(plates.iter().enumerate().all(|(i, index)| i == *index), "{plates:?}");
-        let without = Dashboard::new(false);
+        let without = Dashboard::new(&ctx, false);
         assert!(!ids(&without).iter().any(|id| id.starts_with("oh-")));
+    }
+
+    #[test]
+    fn dashboard_draws_with_ignition_on_without_explicit_font_registration() {
+        let ctx = egui::Context::default();
+        let mut dashboard = Dashboard::new(&ctx, true);
+        dashboard.vehicle.set_ignition(true);
+        dashboard.cluster_guidance = true;
+
+        let mut cluster = Cluster::default();
+        cluster.apply(nac_cluster::can_id::CLOCK, &[17, 6, 15, 10, 5, 0, 0, 0]);
+        cluster.apply(nac_cluster::can_id::INFO_NAV2, &[50, 0xff, 0x08, 0x00]);
+        let mut fm = vec![0x00, 0x09, 0x24, 0x0a];
+        fm.extend_from_slice(b"hr3");
+        cluster.apply(nac_cluster::can_id::AUDIO_EXPORT, &fm);
+        let mut zoom = vec![0x6d, 0b1111_0000, 0, 0, 0, 0, 6];
+        zoom.extend_from_slice(b"Mainzer Landstr.");
+        cluster.apply(nac_cluster::can_id::NAV_MATT_GEN2, &zoom);
+
+        let (input, _) = crate::events::channel();
+        let displays = Displays { touchscreen: None, cluster_map: None };
+        let screen = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 900.0));
+        let mut output =
+            ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                dashboard.show(ui, screen, &displays, Some(&cluster), &input, None);
+            });
+        output.textures_delta.clear();
+        assert!(!output.shapes.is_empty());
     }
 
     fn panel(key: PanelKey, action: KeyAction) -> InputEvent {
@@ -465,9 +572,9 @@ mod tests {
     #[test]
     fn vehicle_keys() {
         let (mut vehicle, now) = (Vehicle::default(), Instant::now());
-        assert!(!vehicle.ignition, "the car starts switched off");
+        assert!(!vehicle.ignition(), "the car starts switched off");
         vehicle.apply(&panel(PanelKey::StartStop, KeyAction::Press), now);
-        assert!(vehicle.ignition);
+        assert!(vehicle.ignition());
         vehicle.apply(&panel(PanelKey::Hazard, KeyAction::Press), now);
         assert!(vehicle.hazard);
         vehicle.apply(&panel(PanelKey::Media, KeyAction::Press), now);
@@ -488,14 +595,14 @@ mod tests {
 
         // A short press switches off.
         vehicle.apply(&start_stop(KeyAction::Press), later(20));
-        assert!(!vehicle.ignition);
+        assert!(!vehicle.ignition());
         vehicle.apply(&start_stop(KeyAction::Release), later(21));
         assert!(!vehicle.take_power_cut(later(30)));
 
         // A held one cuts the power once the hold is long enough, and only once.
         vehicle.apply(&start_stop(KeyAction::Press), later(40));
         vehicle.apply(&start_stop(KeyAction::Release), later(41));
-        assert!(vehicle.ignition, "switched on again");
+        assert!(vehicle.ignition(), "switched on again");
         vehicle.apply(&start_stop(KeyAction::Press), later(50));
         assert!(!vehicle.take_power_cut(later(52)));
         assert_eq!(vehicle.power_cut_at(), Some(later(50) + POWER_CUT_HOLD));

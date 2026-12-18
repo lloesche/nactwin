@@ -59,8 +59,10 @@ fn main() -> ExitCode {
         attach,
         attach_console: attach.and(options.serial),
         attach_touch: attach.and(options.touch),
+        attach_vuc: attach.and(options.vuc),
         enlarge_console: options.enlarge_console,
         telematics_box: options.telematics_box,
+        cluster_guidance: options.cluster_guidance,
         start: options.start,
         screenshot: options.screenshot,
     };
@@ -152,7 +154,7 @@ fn launcher(
             shell: None,
             serial: options.serial,
             serial_log: None,
-            vuc: None,
+            vuc: options.vuc,
             touch: options.touch,
             position: None,
         };

@@ -1,0 +1,176 @@
+# Instrument cluster
+
+The Citroën C4 Grand Picasso II (B78) has a 12-inch panoramic instrument cluster — a separate ECU
+on the vehicle's comfort CAN bus. The head unit drives two distinct inputs to it:
+
+1. **LVDS2 video (`800 × 480`)**: the right-hand configurable map pane, rendered by the head
+   unit's Wayland compositor (`winston`) and shown in the cockpit's `lvds-navigation` area
+   ([dashboard.md](dashboard.md)).
+2. **Outgoing CAN frames**: audio/radio/media/phone/projection info, turn-by-turn navigation
+   guidance, road speed limits and clock frames written over `/dev/vuc_can`.
+
+Each fact below is labelled by its source: **from firmware code** (read from the unit's binaries
+and libraries), **from reference photos** (photos of the real car's cluster), **inferred** (not
+confirmed directly in firmware code or on a live bus), or **seen live** (observed during a live
+emulator boot).
+
+**Bit notation:** all field positions in this document and in `crates/nac-cluster` use big-endian
+MSB-first numbering `B<byte>.<bit>`, where bit `0` is the most significant bit (`0x80`) of that
+byte and bit `7` is its least significant bit (`0x01`), matching `crates/nac-vuc/src/can.rs`.
+
+## Transport path (from firmware code)
+
+Every outgoing CAN frame leaves the SoC through `/dev/vuc_can` (VUC channel `0x02`) via
+`SensorFramework` and `libCanPlugIn.so`:
+
+- **Standard CAN frames (`op = 0x01`)**: written as `42 01 <id_hi> <id_lo> <len> <data…>` (up to
+  8 data bytes).
+- **Segmented USDT CAN frames (`op = 0x02`)**: written as `42 02 <id_hi> <id_lo> <len> <data…>`
+  with `len` up to ~124 bytes. The firmware writes the complete reassembled payload in one
+  `/dev/vuc_can` frame (**from firmware code**); that the VUC handles ISO-TP segmentation on the
+  real bus is **inferred**.
+
+No other `/dev/vuc_*` device carries cluster data. On the emulated VUC, `nac-vucd` parses both
+`op = 0x01` and `op = 0x02` (`nac_vuc::can::FirmwareFrame::Transmit`) and forwards every
+transmitted frame over the VUC link as `can <id:03x> <hex>` ([vuc.md](vuc.md)).
+
+## Outgoing CAN frames for the cluster
+
+Unless marked **inferred**, frame IDs and bit positions below come **from firmware code**
+(`libCanPlugIn.so`, `SensorFramework`, `libAfwNavExport.so`, `libNavigationAppLogicLib.so`,
+`libMediaAppLogic.so`, `libPhoneAL.so`, `libCarPlayAL.so`, `libAndroidAutoAppLogic.so`,
+`libMirrorAppLogic.so`, `CarInfo`).
+
+### Audio, radio, media, phone and projection (`0x328`, USDT)
+
+Assembled by `SensorFramework`'s export component from `IAppExportService` clients. `B0.0` (4
+bits) selects the source type; text fields are UTF-8 up to 90 bytes:
+
+| `B0.0` (4b) | Source | Fields |
+|---|---|---|
+| `0` | Radio / tuner | `B0.5` (2b) tuner state, `B0.7` (1b) mute; `B1.0` (1b) seeking, `B1.1` (3b) news, `B1.4` (1b) TA, `B1.5` (3b) band (`0`/`1` FM, `3` DAB, `5` AM); `B2.0` (4b) preset (`1..=15`); `B2.5` (11b) frequency/channel (`0x7ff` invalid; FM `50 000 + raw × 50` kHz, AM `raw` kHz, DAB channel index); `B4..` station name |
+| `1` | Phone call | `B1.4` (2b) call count (`0..=3`), `B1.6` (2b) active call index (`0..=3`); `B2..` caller name or number |
+| `2` | Media | `B0.4` (3b) device (`0` CD, `1` CDC, `2` AUX, `3` USB/iPod, `4` Jukebox, `5` Bluetooth), `B0.7` (1b) mute; `B1.0` (1b) seeking, `B1.1` (4b) disc, `B1.5` (1b) disc error, `B1.6` (2b) format; `B2.0` (16b) track (`0xffff` invalid; `0` also treated as unavailable, **inferred**); `B4.0` (16b) total tracks (`0xffff` invalid; `0` unavailable, **inferred**); `B6..` track title |
+| `3` | None / off | Single byte `0x30`; clears the active audio source |
+| `4` | Projection | `B0.4` (3b) projection kind (`5` MirrorLink, `7` Android Auto from firmware code; `6` CarPlay **inferred**), `B0.7` (1b) mute; `B1.0` (6b) secondary media code; `B7..` label |
+
+### Navigation status and speed limit (`0x169`, `0x1e9`, `0x129`, standard)
+
+Sent by the navigation application via `libAfwNavExport.so`:
+
+| CAN ID | Message | Fields |
+|---|---|---|
+| `0x169` | `InfoNav` | `B0.0` (1b) active, `B0.1` (1b) calculating, `B0.2` (6b) pre-instruction pictogram (`63` invalid), `B1.2` (14b) altitude, `B3.0` (1b) arrival flag, `B3.1` (1b) arrival time icon, `B3.2` (14b) arrival distance (`0x3fff` invalid; whole km **inferred**), `B5.0` (13b) pre-instruction distance (`0x1fff` invalid), `B6.5` (5b) arrival hour (`31` invalid), `B7.2` (6b) arrival minute (`63` invalid) |
+| `0x1e9` | `InfoNav2` | `B0.0` (8b) speed limit in km/h (`0xff` none; `0` and `>250` also treated as none, **inferred**), `B1.0` (8b) advised speed, `B2.0` (4b) radar pictogram, `B2.4` (1b) speed-limit display authorization, `B3.0` (6b) second radar pictogram, `B4.0` (8b) time to next traffic event, `B5.0` (8b) distance to next traffic event |
+| `0x129` | `InfoNav3` | `B0.0` (24b) 3-byte ASCII country code, `B3.0` (8b) distance to next intersection, `B4.0` (8b) distance to next radar, `B5.0` (1b) speed-limit type, `B5.1` (1b) driving side, `B5.2` (4b) route form, `B5.6` (2b) built-up area, `B6.0` (3b) driving-direction lanes, `B6.3` (2b) opposite-direction lanes |
+
+Metric distance codes (5-bit in guidance frames, 13-bit in `0x169`) follow the navigation export
+library's non-linear step table (**from firmware code**):
+
+- `0..=9`: `0..90 m` in `10 m` steps
+- `10..=15`: `100..350 m` in `50 m` steps
+- `16..=28`: `400..2800 m` in `200 m` steps
+- `29..`: `(code − 26) km`
+
+### Turn-by-turn guidance (`0x3a1` standard; `0x229` and `0x0a9` USDT)
+
+| CAN ID | Variant | Fields |
+|---|---|---|
+| `0x3a1` | `NavRosace` (standard) | `B0.2` (1b) active, `B0.3` (5b) distance (`31` invalid), `B1.0` (8b) approach bargraph bitmask, `B2.0` (30b) fifteen 2-bit intersection segment angles, `B5.6` (1b) roundabout mask, `B6.2` (6b) maneuver pictogram (`63` invalid) |
+| `0x229` | MATT Gen 1/2 (USDT, `B0.0` 2b type `1..=3`) | Type `1` (`NavZoom`): `B0.2` (1b) active, `B0.3` (5b) distance, `B1.0` (8b) bargraph, `B2.0` (30b) segment angles, `B5.6` (1b) roundabout, `B6.2` (6b) pictogram, `B7..` street name (≤71 B UTF-8). Type `2` (`NavNomRue`): `B0.7` (1b) mapped flag, `B1..` street name. Type `3` (`NavLane`): `B1.0..B4.7` eight 4-bit lane codes, `B5.0` (4b) crossroad type, `B5.4` (4b) junction-view type, `B6.0` (8b) bargraph, `B7.0` (5b) distance, `B7.5` (2b) junction pictogram, `B7.7` (1b) active, `B8..B23` exit street (≤15 B), `B24..` road panel (≤99 B) |
+| `0x0a9` | MATT Gen 3 (USDT, `B0.0` 4b type `1..=3`) | Type `1` (`Nav2Zoom`): `B0.4` (1b) active, `B1.0` (5b) distance, `B1.5` (8b) bargraph, `B3.0` (30b) segment angles, `B11.0` (1b) roundabout, `B11.2` (6b) pictogram, `B12.0..B15.7` eight 4-bit lane codes, `B23..` street name (≤71 B). Type `2` (`Nav2NomRue`) and Type `3` (`Nav2JV`): decoded with the same field layouts as `0x229` types 2 and 3 (**inferred** from matching setter structure in `libAfwNavExport.so`) |
+
+**Maneuver pictogram codes (`1..=62`, inferred):** `nac-cluster` groups raw 6-bit pictogram codes
+into coarse visual categories (proceeding straight, slight/90-degree/sharp turns left or right,
+U-turns, exits, roundabouts, and arrival flags); codes `39..=62` remain unmapped (`Other`) and
+render as a neutral non-directional marker rather than a guessed turn arrow. The exact numeric
+assignments have not been verified against live navigation frames yet.
+
+**Lane guidance nibbles (`0x229` type 3, `0x0a9` types 1 and 3):** `nac-cluster` preserves the
+eight raw 4-bit codes, but the per-lane direction and highlight bit encoding is **unknown**, so
+the dashboard does not draw lane arrows.
+
+### Clock (`0x39b`, standard)
+
+| CAN ID | Fields |
+|---|---|
+| `0x39b` | `B0.1` (7b) year offset (`+2000` epoch **inferred**; `0x7f` invalid), `B1.4` (4b) month (`1..=12`), `B2.2` (6b) day (`1..=31`), `B3.3` (5b) hour (`0..=23`), `B4.2` (6b) minute (`0..=59`) |
+
+### Other outgoing CAN frames
+
+The head unit also defines outgoing standard CAN frames for audio level/status (`0x1a5` volume
+`0..=30`, `0x165` status flags, `0x1e5` EQ/fader), cluster personalization (`0x2e9`/`0x329`),
+and BSI/climate/park-aid/CDC messages (`0x224`, `0x1a9`, `0x19b`, `0x364`, `0x1db`, `0x01c`,
+`0x131`, `0x15b`, `0x069`, `0x385`, `0x3a4`, `0x264`). `nac-cluster` currently ignores them.
+
+## What the real cluster displays
+
+- **Top cyan header bar (from reference photos):** ambient temperature on the left (vehicle
+  sensor, not sent by the head unit), active audio/radio/media/phone source icon and label in the
+  centre-right slot (`cl-radio`), and `HH:MM` clock on the far right (`cl-clock`). Displaying
+  `0x39b` in the clock slot is **inferred** — on PSA CAN networks the cluster's clock normally
+  comes from the BSI, and `0x39b` may serve as the head unit's time-setting frame to the BSI.
+- **Speed-limit sign (from reference photos; display gate from firmware code):** circular
+  ice-white sign with red border and dark digits in the lower-right of the left instruments pane
+  (`cl-speed-limit`), gated by `0x1e9`'s speed-display authorization bit.
+- **Right configurable zone (from reference photos and firmware code):** in Navigation view the
+  cluster displays the head unit's LVDS2 map video (`800 × 480`). Switching between LVDS2 map
+  mode and non-map views is driven by vehicle signals (`ORDRE_FIELD_NAV_FULL`, see
+  [dashboard.md](dashboard.md)). Whether this specific 12-inch cluster also renders CAN
+  turn-by-turn guidance (`0x169`/`0x229`/`0x0a9`/`0x3a1`) in non-map views — or whether those
+  frames target a head-up display or non-LVDS clusters — is **inferred**.
+- **Audio volume (`0x1a5`), audio status (`0x165`) and road context (`0x129`):** whether the real
+  cluster flashes transient volume pop-ups from `0x1a5` is **inferred** (not yet observed); none
+  of these three frames are rendered in the cockpit.
+
+## In the emulator
+
+- **Pure decoding (`crates/nac-cluster`):** `Cluster::apply(id, data)` decodes `0x328`, `0x39b`,
+  `0x169`, `0x1e9`, `0x3a1`, `0x229` and `0x0a9` into typed Rust structs with uniform MSB-first
+  bit extraction (`read_bits`), bounds checks, text-length caps, control-character sanitization
+  and zero panics on arbitrary inputs. Complementary zoom and lane/JV frames for the same
+  maneuver accumulate without overwriting each other, and stale complementary fields clear when
+  the maneuver changes or deactivates.
+- **Staleness:** decoded state is retained until updated or cleared by subsequent frames, or
+  until the VUC link reconnects, the watchdog resets the unit, or the ignition switches off.
+  Periodic frame timeouts are not modelled yet because live bus rates have not been measured.
+- **VUC link (`crates/nac-vuc`):** `controller::Vuc::can_frame` forwards `FirmwareFrame::Transmit`
+  (`id <= 0x7ff`) as `GuestMessage::Can { id, data }` (`can <id:03x> <hex>`), and `ControlLink`
+  delivers typed events (`Connected`, `Watchdog`, `Can`) to the host callback while logging and
+  dropping malformed lines.
+- **Host session (`crates/nactwin/src/vuc.rs`):** `VucSession` owns the `ControlLink` together
+  with its `Cluster` state and bounded watchdog queue (`VecDeque`), waking the UI only when
+  decoded state actually changes and discarding state atomically when the link is replaced or
+  dropped.
+- **Dashboard rendering (`crates/nactwin/src/dashboard/cluster/`, `cluster_fonts.rs`):** loads
+  `assets/fonts/Cluster-layout.json` and registers the bundled SIL OFL 1.1 static faces in
+  `Dashboard::new` (`Cluster260-Regular.ttf` for figures and gear, `Questrial-Regular.ttf` for
+  audio labels and guidance text). Replaces only the layout's path ranges in each modelled layer
+  while keeping units, icons, ticks and the speed-tape bar; fits each run by visible ink bounds
+  so right-aligned figures grow left and the station name grows right. Car-owned readings
+  (speed, derived speed-tape scale, gear, outside temperature, trip, odometer) share the
+  `nac_vuc::can::Vehicle` model and parked defaults with the emulated VUC (with ignition
+  synchronized over the VUC link); head-unit fields (`0x328` audio, `0x39b` clock, `0x1e9` speed
+  limit) render nothing when absent or cleared. On-screen wording such as `Calculating...`,
+  `[TA]`, `(MUTE)`, `ETA`, `...`, `Call` and `#n` are emulator placeholders rather than verified
+  cluster strings.
+- **Opt-in CAN guidance pane (`--cluster-guidance`, off by default):** by default, the right pane
+  shows only LVDS2 video (including an all-black LVDS2 frame if the guest outputs black). Passing
+  `--cluster-guidance` enables rendering CAN turn-by-turn guidance in the right pane when no
+  LVDS2 video is attached and at least one guidance element is present.
+- **Attach mode (`--vnc <addr> --vuc <addr>`):** attaches `nactwin` to an externally running
+  emulator's VUC link (for both controls and cluster CAN frames).
+
+## Status
+
+- **Working:** `nac-cluster` decoders, `nac-vuc` `can <id> <hex>` forwarding and shared
+  `Vehicle` model, `VucSession`, `nactwin` ten-field cluster lettering with bundled open fonts
+  (`Cluster260-Regular.ttf` and `Questrial-Regular.ttf`), speed-limit rendering, opt-in
+  `--cluster-guidance` turn-by-turn rendering, and `--vnc --vuc` attach mode.
+- **Verified:** unit and fuzz tests in `nac-cluster`, `nac-vuc` and `nactwin` (`make check`);
+  end-to-end TCP VUC link → `nactwin --screenshot` rendering against synthetic CAN frames;
+  headless `nac-vucd` boot to `reached user-on` (**seen live**).
+- **Open:** zero live outgoing CAN frames have been captured from the running firmware yet
+  (pending a full HMI/radio/navigation boot on a current kernel with soft-GPU and maps). Live
+  captures are needed to verify `ManeuverPicto` codes, `0x328` CarPlay code, `0x39b` clock
+  behaviour, lane-guidance nibbles, and frame repetition rates for staleness timeouts.

@@ -15,5 +15,8 @@ All four share one format: layers are lists of paths with absolute `M`/`L`/`Q`/`
 commands, filled and stroked with colours or with linear and radial gradients from the file's
 own gradient table (each with a matrix into drawing coordinates), with opacity, dashes, caps,
 joins and fill rule. The cluster's layers include example readings (temperature, clock, radio
-station, speed, gear, fuel, trip and odometer, warning lamps); the app leaves them out and shows
-the simulated vehicle's own values instead.
+station, speed, gear, fuel, trip and odometer, warning lamps). The app keeps the units, icons
+and scale bars from the modelled layers and replaces each value's path range with live text
+rendered in the bundled SIL OFL 1.1 fonts under `../fonts/` (`Cluster260-Regular.ttf` from
+Science Gothic and `Questrial-Regular.ttf`, see `../fonts/README.md`); unmodelled warning lamps
+and gauges stay hidden.

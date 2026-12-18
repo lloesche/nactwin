@@ -12,7 +12,6 @@ use std::time::Instant;
 use nac_lvds::host::TouchLink;
 use nac_lvds::panel::Finger;
 use nac_vuc::config::Watchdog;
-use nac_vuc::controls::ControlLink;
 
 use eframe::egui::{
     self, Align, Color32, ColorImage, Context, CornerRadius, Layout, Panel, RichText, Shape,
@@ -31,6 +30,7 @@ use crate::net::Status;
 use crate::screenshot::Screenshot;
 use crate::session::{Phase, Session};
 use crate::vnc::{self, Area, OutputAreas, VncClient};
+use crate::vuc::VucSession;
 use nac_image::update::System;
 
 /// How the app was started.
@@ -43,11 +43,15 @@ pub struct Config {
     pub attach_console: Option<SocketAddr>,
     /// Send touches to this touch link (with `attach`).
     pub attach_touch: Option<SocketAddr>,
+    /// Connect to this VUC link (with `attach`).
+    pub attach_vuc: Option<SocketAddr>,
     /// Start with the serial console enlarged over the cockpit.
     pub enlarge_console: bool,
     /// The car has a telematics box: its roof panel is shown (machines started here get the
     /// box, see the launcher).
     pub telematics_box: bool,
+    /// Opt-in: show CAN turn-by-turn guidance in the cluster map pane when LVDS2 is absent.
+    pub cluster_guidance: bool,
     /// Press START at the start: the head unit boots once its firmware is read.
     pub start: bool,
     pub screenshot: Option<crate::cli::Screenshot>,
@@ -58,6 +62,7 @@ pub struct NactwinApp {
     attach: Option<SocketAddr>,
     attach_console: Option<SocketAddr>,
     attach_touch: Option<SocketAddr>,
+    attach_vuc: Option<SocketAddr>,
     display: Option<Display>,
     /// The serial line to the machine's console, kept after the machine stops so its last
     /// words stay readable.
@@ -68,9 +73,9 @@ pub struct NactwinApp {
     log: EventLog,
     /// The touchscreen's link to the machine: touches on the cockpit's screen go to the unit.
     touchscreen: Option<TouchLink>,
-    /// The link of the cockpit's keys to the machine's vehicle controller, while the ignition
-    /// is on: the switch-off needs the VUC link to itself.
-    controls: Option<ControlLink>,
+    /// The live VUC session (keys, wheels, cluster CAN state and watchdog reports) while the
+    /// ignition is on: the switch-off needs the VUC link to itself.
+    controls: Option<VucSession>,
     /// The devices' activity: what reads it, and the lights it makes.
     activity: Monitor,
     lights: Board,
@@ -90,10 +95,11 @@ impl NactwinApp {
     pub fn new(ctx: &Context, mut session: Session, config: Config) -> Self {
         style(ctx);
         session.add_files(config.files);
-        let mut dashboard = Dashboard::new(config.telematics_box);
+        let mut dashboard = Dashboard::new(ctx, config.telematics_box);
+        dashboard.cluster_guidance = config.cluster_guidance;
         // A unit attached to is running, so the car is on; the ignition powers only a unit
         // started here.
-        dashboard.vehicle.ignition = config.start || config.attach.is_some();
+        dashboard.vehicle.set_ignition(config.start || config.attach.is_some());
         if config.attach.is_none() {
             session.set_power(config.start);
         }
@@ -104,6 +110,7 @@ impl NactwinApp {
             attach: config.attach,
             attach_console: config.attach_console,
             attach_touch: config.attach_touch,
+            attach_vuc: config.attach_vuc,
             display: None,
             console: None,
             dashboard,
@@ -186,20 +193,32 @@ impl NactwinApp {
         }
     }
 
-    /// Keeps the controls' link on the machine's VUC while it runs with the ignition on (not
-    /// while it switches off: the switch-off needs the link).
-    fn update_controls(&mut self) {
-        let target = match self.session.phase() {
-            Phase::Running { endpoints, .. } if self.dashboard.vehicle.ignition => endpoints.vuc,
-            _ => None,
-        };
-        if self.controls.as_ref().map(ControlLink::addr) != target {
-            // Counting into the unit's VUC traffic, which its switch-off adds to.
-            self.controls = target
-                .zip(self.session.vuc_traffic())
-                .map(|(addr, traffic)| ControlLink::spawn(addr, Arc::clone(traffic)));
+    /// The VUC link to feed: the running machine's (not while switching off, which needs the link
+    /// to itself), or the one given to attach to, while the ignition is on.
+    fn controls_target(&self) -> Option<SocketAddr> {
+        if !self.dashboard.vehicle.ignition() {
+            return None;
         }
-        let reports = self.controls.as_ref().map(ControlLink::watchdog_reports);
+        match self.session.phase() {
+            Phase::Running { endpoints, .. } => endpoints.vuc,
+            Phase::SwitchingOff { .. } => None,
+            _ => self.attach_vuc,
+        }
+    }
+
+    /// Keeps the VUC session on the machine's VUC while it runs with the ignition on (not while
+    /// it switches off: the switch-off needs the link).
+    fn update_controls(&mut self, ctx: &Context) {
+        let target = self.controls_target();
+        if self.controls.as_ref().map(|v| v.link().addr()) != target {
+            // Counting into the unit's VUC traffic, which its switch-off adds to.
+            let traffic = self.session.vuc_traffic().cloned().unwrap_or_default();
+            self.controls = target.map(|addr| {
+                let ctx = ctx.clone();
+                VucSession::spawn(addr, traffic, move || ctx.request_repaint())
+            });
+        }
+        let reports = self.controls.as_ref().map(VucSession::drain_watchdog_reports);
         for reset in reports.into_iter().flatten() {
             if reset {
                 self.session.report_error(
@@ -228,7 +247,7 @@ impl NactwinApp {
         }
     }
 
-    fn handle_input(&mut self) {
+    fn handle_input(&mut self, ctx: &Context) {
         let now = Instant::now();
         let events: Vec<_> = self.input_rx.drain().collect();
         for event in events {
@@ -236,10 +255,10 @@ impl NactwinApp {
             if event.owner() == Unit::Vehicle {
                 self.dashboard.vehicle.apply(&event, now);
                 // The ignition switched off frees the VUC link before the switch-off needs it.
-                self.update_controls();
+                self.update_controls(ctx);
                 // The ignition powers the head unit, unless it runs elsewhere (attached to).
                 if self.attach.is_none() {
-                    self.session.set_power(self.dashboard.vehicle.ignition);
+                    self.session.set_power(self.dashboard.vehicle.ignition());
                 }
             }
             if let InputEvent::Key { key: Key::Roof(button), action: KeyAction::Press } = event {
@@ -255,7 +274,7 @@ impl NactwinApp {
                 };
                 link.touch(fingers);
             }
-            if let Some(link) = &self.controls {
+            if let Some(link) = self.controls.as_ref().map(VucSession::link) {
                 match event {
                     InputEvent::Key { key, action } => {
                         if let Some(key) = key.vuc_key() {
@@ -294,7 +313,11 @@ impl NactwinApp {
     fn update_activity(&mut self, ctx: &Context) {
         let sources = Sources {
             drives: self.session.phase().endpoints().and_then(|endpoints| endpoints.qmp),
-            vuc: self.session.vuc_traffic().cloned(),
+            vuc: self
+                .session
+                .vuc_traffic()
+                .cloned()
+                .or_else(|| self.controls.as_ref().map(|v| Arc::clone(v.link().traffic()))),
             telematics_box: self.session.telematics_box(),
             touch: self.touchscreen.as_ref().map(|link| Arc::clone(link.traffic())),
             // A closed console stays readable, but is no longer the machine's.
@@ -584,7 +607,7 @@ impl eframe::App for NactwinApp {
         self.update_console(&ctx);
         self.update_touchscreen();
         self.update_telematics_box();
-        self.update_controls();
+        self.update_controls(&ctx);
         self.update_activity(&ctx);
 
         let bar = egui::Frame::new()
@@ -601,12 +624,20 @@ impl eframe::App for NactwinApp {
                 .show(ui, |ui| self.sidebar(ui));
         }
         let displays = self.displays();
+        let cluster = self.controls.as_ref().map(VucSession::cluster);
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let rect = ui.max_rect();
-            self.dashboard.show(ui, rect, &displays, &self.input, self.console.as_ref());
+            self.dashboard.show(
+                ui,
+                rect,
+                &displays,
+                cluster.as_ref(),
+                &self.input,
+                self.console.as_ref(),
+            );
             drop_overlay(ui);
         });
-        self.handle_input();
+        self.handle_input(&ctx);
         self.watch_power_cut(&ctx);
 
         if let Some(screenshot) = &mut self.screenshot {

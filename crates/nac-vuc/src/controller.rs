@@ -216,7 +216,10 @@ impl Vuc {
                 self.can_ready = false;
                 Vec::new()
             }
-            Some(can::FirmwareFrame::Transmit { .. }) | None => vec![wrote(device, frame)],
+            Some(can::FirmwareFrame::Transmit { id, data }) => {
+                vec![Action::Host(GuestMessage::Can { id, data })]
+            }
+            None => vec![wrote(device, frame)],
         }
     }
 
@@ -438,6 +441,17 @@ mod tests {
         assert_eq!(can_frames(&vuc.host_message(&OFF, now)), Vehicle::default().frames().len());
         vuc.device_event(VucDevice::Can, &wrote_frame(&[0x42, 0x0d]), now);
         assert_eq!(can_frames(&vuc.host_message(&ON, now)), 0, "nobody listens");
+
+        let tx_std = [0x42, 0x01, 0x01, 0xe9, 4, 50, 0xff, 0x08, 0x00];
+        assert_eq!(
+            vuc.device_event(VucDevice::Can, &wrote_frame(&tx_std), now),
+            [Action::Host(GuestMessage::Can { id: 0x1e9, data: vec![50, 0xff, 0x08, 0x00] })]
+        );
+        let tx_usdt = [0x42, 0x02, 0x03, 0x28, 1, 0x30];
+        assert_eq!(
+            vuc.device_event(VucDevice::Can, &wrote_frame(&tx_usdt), now),
+            [Action::Host(GuestMessage::Can { id: 0x328, data: vec![0x30] })]
+        );
     }
 
     #[test]

@@ -16,6 +16,7 @@ tar.workspace = true
 nac-emu = { path = "../nac-emu" }
 nac-atb = { path = "../nac-atb" }
 nac-broadcast = { path = "../nac-broadcast", default-features = false }
+nac-cluster = { path = "../nac-cluster" }
 nac-firmware = { path = "../nac-firmware" }
 nac-gnss = { path = "../nac-gnss" }
 nac-image = { path = "../nac-image" }

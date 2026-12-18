@@ -18,8 +18,10 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
+        let ctx = egui::Context::default();
         let displays = Displays { touchscreen: None, cluster_map: None };
-        Harness { ctx: egui::Context::default(), dashboard: Dashboard::new(true), displays }
+        let dashboard = Dashboard::new(&ctx, true);
+        Harness { ctx, dashboard, displays }
     }
 
     /// Runs one frame with the given events; returns what the controls reported.
@@ -27,7 +29,8 @@ impl Harness {
         let (tx, rx) = events::channel();
         let raw = RawInput { screen_rect: Some(SCREEN), events, ..Default::default() };
         let (dashboard, displays) = (&mut self.dashboard, &self.displays);
-        let mut output = self.ctx.run_ui(raw, |ui| dashboard.show(ui, SCREEN, displays, &tx, None));
+        let mut output =
+            self.ctx.run_ui(raw, |ui| dashboard.show(ui, SCREEN, displays, None, &tx, None));
         // Nothing renders here, so the frame's texture uploads are dropped on purpose.
         output.textures_delta.clear();
         rx.drain().collect()
@@ -87,13 +90,13 @@ fn a_tap_within_one_frame_still_presses_the_key() {
 #[test]
 fn start_stop_toggles_the_ignition() {
     let mut h = Harness::new();
-    assert!(!h.dashboard.vehicle.ignition, "the car starts switched off");
+    assert!(!h.dashboard.vehicle.ignition(), "the car starts switched off");
     let got = h.click(at(START.0, START.1));
     assert_eq!(got, press_release(Key::Panel(PanelKey::StartStop)));
     for event in &got {
         h.dashboard.vehicle.apply(event, std::time::Instant::now());
     }
-    assert!(h.dashboard.vehicle.ignition);
+    assert!(h.dashboard.vehicle.ignition());
 }
 
 #[test]
@@ -137,7 +140,7 @@ fn the_roof_buttons_report_themselves_only_in_a_car_with_the_box() {
     for (button, (x, y)) in buttons {
         assert_eq!(h.click(at(x, y)), press_release(Key::Roof(button)), "{button:?}");
     }
-    h.dashboard = Dashboard::new(false);
+    h.dashboard = Dashboard::new(&h.ctx, false);
     for (_, (x, y)) in buttons {
         assert!(h.click(at(x, y)).is_empty());
     }

@@ -26,6 +26,7 @@ edit-and-test loop for custom changes.
 | [Broadcast](docs/broadcast.md) | What the radio receives where the car is: real transmitters, their reception, RDS, the stations' live streams |
 | [Bluetooth and Wi-Fi chip](docs/bluetooth-wifi-chip.md) | The CSR9300, its driver and bring-up, the firmware's Bluetooth stack, and the emulated chip |
 | [Vehicle controller](docs/vuc.md) | The VUC's channels to the firmware, the lifecycle, and the emulated VUC with its link to the vehicle |
+| [Instrument cluster](docs/cluster.md) | Outgoing CAN frames from the head unit (radio, media, phone, navigation guidance, speed limit, clock) and how the panoramic cluster displays them |
 | [NAND](docs/nand.md) | The raw NAND: geometry, partitions, the firmware's block manager NBA, and the emulated chip |
 | [Image I/O](docs/imageio.md) | The firmware's images on raw flash: the hardware info, the bootloader's exchange data, `/proc/oip/ssw/shm_access` |
 | [Low-voltage detector](docs/vlow.md) | `/dev/vlow`: undervoltage and the persistence's emergency page, on the unit and in the emulator |
@@ -38,7 +39,7 @@ edit-and-test loop for custom changes.
 
 | Path | Contents |
 |---|---|
-| `crates/` | Host-side Rust: `nac-firmware` reads update packages and decrypts their payloads (CLI `nac-unpack`); `nac-image` describes the emulated unit's filesystems; `nac-emu` runs it in QEMU (CLI `nac-boot`); `nac-vuc`, `nac-lvds`, `nac-atb`, `nac-gnss` and `nac-dirana` are emulated components (the vehicle controller, the touchscreen's LVDS back-channel, the telematics box, the positioning hardware, the tuners and audio DSP); `nac-broadcast` is what is on air around the car (CLI `nac-broadcast`); `nactwin` is the virtual dashboard app |
+| `crates/` | Host-side Rust: `nac-firmware` reads update packages and decrypts their payloads (CLI `nac-unpack`); `nac-image` describes the emulated unit's filesystems; `nac-emu` runs it in QEMU (CLI `nac-boot`); `nac-vuc`, `nac-cluster`, `nac-lvds`, `nac-atb`, `nac-gnss` and `nac-dirana` are emulated components (the vehicle controller, the instrument cluster, the touchscreen's LVDS back-channel, the telematics box, the positioning hardware, the tuners and audio DSP); `nac-broadcast` is what is on air around the car (CLI `nac-broadcast`); `nactwin` is the virtual dashboard app |
 | `guest/` | Rust that runs inside the head unit: `no_std` libraries for its ARMv7 soft-float userland, and the emulator's initramfs init |
 | `emu/` | Emulator: the guest kernel's build (`make kernel`), configuration, the drivers of the low-voltage detector and the NAND, guest tools |
 
@@ -83,4 +84,7 @@ Firmware, keys and anything derived from them are not part of this repository.
 ## License
 
 [MIT](LICENSE), except the Linux kernel patches in `emu/kernel/*.patch`, which are
-GPL-2.0-only like the kernel they change.
+GPL-2.0-only like the kernel they change, and the bundled cluster fonts in
+`crates/nactwin/assets/fonts/` (`Cluster260-Regular.ttf` from Science Gothic and
+`Questrial-Regular.ttf`), which are licensed under the SIL Open Font License 1.1 (see their
+`OFL.txt` files).
