@@ -21,11 +21,11 @@
 CARGO ?= cargo
 TARGET_DIR := $(or $(CARGO_TARGET_DIR),target)
 
-# Guest code: no_std libraries for the firmware's userland (the guest workspace's default
-# target), and the static binaries: nac-init, the init of the emulator's initramfs, the
-# emulated components' daemons, nac-vucd (the vehicle controller) and nac-lvdsd (the
-# touchscreen's LVDS back-channel), with the library they share, and nac-vlow-test, the
-# low-voltage detector's test, and nac-gpio-test, the GPIOs' smoke test.
+# Guest code: no_std libraries and nac-imageio, a no_std program, for the firmware's userland
+# (the guest workspace's default target), and the static binaries: nac-init, the init of the
+# emulator's initramfs, the emulated components' daemons, nac-vucd (the vehicle controller) and
+# nac-lvdsd (the touchscreen's LVDS back-channel), with the library they share, nac-vlow-test,
+# the low-voltage detector's test, and nac-gpio-test, the GPIOs' smoke test.
 GUEST_INIT_TARGET := armv7-unknown-linux-musleabi
 GUEST_STATIC_CRATES := nac-init nac-vucd nac-lvdsd guest-daemon nac-vlow-test nac-gpio-test
 GUEST_STATIC := $(addprefix -p ,$(GUEST_STATIC_CRATES))
@@ -34,6 +34,9 @@ GUEST_INIT := $(TARGET_DIR)/$(GUEST_INIT_TARGET)/release/nac-init
 VUCD := $(TARGET_DIR)/$(GUEST_INIT_TARGET)/release/nac-vucd
 LVDSD := $(TARGET_DIR)/$(GUEST_INIT_TARGET)/release/nac-lvdsd
 SW_OUTPUT := $(TARGET_DIR)/armv7-unknown-linux-gnueabi/release/libwlxs_sw_output.so
+# The stand-in for the factory and the bootloader around the image I/O service (installed where
+# the emulation overlay runs it, nac-image's IMAGEIO_PATH).
+IMAGEIO := $(TARGET_DIR)/armv7-unknown-linux-gnueabi/release/nac-imageio
 
 # The emulated GPU (guest/crates/soft-gpu): its EGL library, and Mesa, built by
 # guest/crates/soft-gpu/mesa/build.sh into SOFT_GPU_PAYLOAD (a tree of guest files). Both are
@@ -116,14 +119,16 @@ run: build guest
 	$(TARGET_DIR)/release/nac-boot --kernel $(NAC_KERNEL) --init $(GUEST_INIT) \
 	  --rootfs $(NAC_ROOTFS) --nand $(NAC_NAND) $(if $(NAC_DATASTORE),--datastore $(NAC_DATASTORE)) \
 	  --payload /usr/lib/libwlxs-sw-output.so=$(SW_OUTPUT) --vucd $(VUCD) --lvdsd $(LVDSD) \
-	  $(SOFT_GPU_ARGS) --share . $(NAC_QEMU) $(NAC_BOOT_ARGS)
+	  --payload /usr/lib/nac-emu/imageio=$(IMAGEIO) $(SOFT_GPU_ARGS) --share . $(NAC_QEMU) \
+	  $(NAC_BOOT_ARGS)
 
 # The runtime's kernel is built here unless local.mk names another one.
 runtime: guest $(if $(filter $(KERNEL),$(NAC_KERNEL)),kernel)
-	mkdir -p $(RUNTIME_DIR)/payload/usr/lib
+	mkdir -p $(RUNTIME_DIR)/payload/usr/lib/nac-emu
 	cp $(NAC_KERNEL) $(RUNTIME_DIR)/zImage
 	cp $(GUEST_INIT) $(RUNTIME_DIR)/nac-init
 	cp $(SW_OUTPUT) $(RUNTIME_DIR)/payload/usr/lib/libwlxs-sw-output.so
+	cp $(IMAGEIO) $(RUNTIME_DIR)/payload/usr/lib/nac-emu/imageio
 	cp $(VUCD) $(RUNTIME_DIR)/nac-vucd
 	cp $(LVDSD) $(RUNTIME_DIR)/nac-lvdsd
 ifneq ($(SOFT_GPU_MESA),)

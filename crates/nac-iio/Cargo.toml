@@ -1,0 +1,10 @@
+[package]
+name = "nac-iio"
+version = "0.1.0"
+description = "Formats of the NAC head unit's image I/O service: images, the hardware info, the bootloader's exchange data"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# no_std with alloc: the host builds images with it (nac-image), and so does the guest's
+# stand-in for the bootloader (guest/crates/nac-imageio), linked against the firmware's EGLIBC.

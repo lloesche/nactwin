@@ -6,3 +6,4 @@ nac-nand.patch
 vuc-bus.patch
 soc-thermal.patch
 nac-gpio.patch
+nac-shm-access.patch

@@ -23,6 +23,7 @@ edit-and-test loop for custom changes.
 | [Emulator](docs/emulator.md) | Design, how to run it, status and roadmap |
 | [Vehicle controller](docs/vuc.md) | The VUC's channels to the firmware, the lifecycle, and the emulated VUC with its link to the vehicle |
 | [NAND](docs/nand.md) | The raw NAND: geometry, partitions, the firmware's block manager NBA, and the emulated chip |
+| [Image I/O](docs/imageio.md) | The firmware's images on raw flash: the hardware info, the bootloader's exchange data, `/proc/oip/ssw/shm_access` |
 | [Low-voltage detector](docs/vlow.md) | `/dev/vlow`: undervoltage and the persistence's emergency page, on the unit and in the emulator |
 | [Compositor output ABI](docs/winston-output-abi.md) | The interface between the Wayland compositor and its display output plugin |
 | [Telematics box](docs/atb.md) | How the head unit sees the ATB (USB identity, link, MQTT topics, call pop-ups), and the emulated box |

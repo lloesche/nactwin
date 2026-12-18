@@ -1,0 +1,14 @@
+[package]
+name = "nac-imageio"
+version = "0.1.0"
+description = "The emulator's stand-in for the bootloader and the factory: images of the image I/O service, read and written through the firmware's own library"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# An executable linked against the firmware's EGLIBC and libssw-imageio (build.rs), no_std like
+# the workspace's libraries.
+
+[dependencies]
+guest-runtime = { path = "../guest-runtime" }
+nac-iio = { path = "../../../crates/nac-iio" }

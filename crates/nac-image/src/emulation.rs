@@ -16,6 +16,7 @@
 //! host's payload such as the display output plugin) is `nac-init`'s job.
 
 mod absent_hardware;
+mod imageio;
 mod lifecycle;
 mod lvds;
 
@@ -202,6 +203,8 @@ pub fn overlay(rootfs: &Path) -> Result<Layout, EmulationError> {
     layout = lifecycle::overlay(layout, pristine)?;
     // The touchscreen's LVDS back-channel: /dev/lvds_ts and the touch input devices.
     layout = lvds::overlay(layout);
+    // The images the factory and the bootloader provide.
+    layout = imageio::overlay(layout);
     // Services of hardware the emulator lacks (the EFS's key sealing among it) are masked
     // instead of crash-looping.
     layout = absent_hardware::overlay(layout, rootfs)?;

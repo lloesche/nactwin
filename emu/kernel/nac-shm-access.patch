@@ -1,0 +1,446 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+misc: nac-shm-access, the bootloader exchange data of the emulated NAC head unit
+
+The bootloader of the Continental NAC head unit leaves images of the firmware's image I/O
+service in RAM behind a table of contents, and the unit's kernel presents each one as a file of
+/proc/oip/ssw/shm_access, which user space maps, sizes with an ioctl and may delete. This driver
+presents the same files with the same operations; the emulator's stand-in for the bootloader
+hands it the exchange data, in the same layout, as a file named in the parameter "exchange".
+See docs/imageio.md.
+
+--- a/drivers/misc/Kconfig
++++ b/drivers/misc/Kconfig
+@@ -570,6 +570,15 @@
+ 	  firmware reads. The NAC emulator serves the link's channels from
+ 	  user space and sets the state. Say N unless you run the emulator.
+ 
++config NAC_SHM_ACCESS
++	bool "Bootloader exchange data of the emulated NAC head unit"
++	depends on PROC_FS
++	help
++	  The files of /proc/oip/ssw/shm_access of the Continental NAC head
++	  unit's firmware: the images of its image I/O service that the
++	  bootloader leaves in RAM. The emulator hands the driver this
++	  exchange data in a file.
++
+ source "drivers/misc/c2port/Kconfig"
+ source "drivers/misc/eeprom/Kconfig"
+ source "drivers/misc/cb710/Kconfig"
+--- a/drivers/misc/Makefile
++++ b/drivers/misc/Makefile
+@@ -10,6 +10,7 @@
+ obj-$(CONFIG_AD525X_DPOT_SPI)	+= ad525x_dpot-spi.o
+ obj-$(CONFIG_ATMEL_SSC)		+= atmel-ssc.o
+ obj-$(CONFIG_DUMMY_IRQ)		+= dummy-irq.o
++obj-$(CONFIG_NAC_SHM_ACCESS)	+= nac-shm-access.o
+ obj-$(CONFIG_ICS932S401)	+= ics932s401.o
+ obj-$(CONFIG_LKDTM)		+= lkdtm/
+ obj-$(CONFIG_TIFM_CORE)       	+= tifm_core.o
+--- /dev/null
++++ b/drivers/misc/nac-shm-access.c
+@@ -0,0 +1,404 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * The bootloader's exchange data of the emulated NAC head unit: /proc/oip/ssw/shm_access/.
++ *
++ * On the unit, the bootloader reads a few images of the image I/O service from flash before it
++ * starts the kernel (the hardware info, the persistence's early and secured data, the audio
++ * DSP's data), leaves them in RAM behind a table of contents (TOC) and names the TOC's address
++ * in the device tree (/chosen/exchg-data-toc). The kernel's "SharedMemDriver" presents each
++ * image as a file of /proc/oip/ssw/shm_access, named, owned and with the mode the TOC gives it;
++ * user space (the image I/O cache library) maps it, reads its size with an ioctl and may write
++ * it. An image from the TOC's temporary area can be deleted: an ioctl marks it, and once its
++ * file is closed the entry goes and, with the last temporary image, the memory.
++ *
++ * This driver presents the same files with the same operations. The emulator has no bootloader:
++ * its stand-in hands the driver the exchange data as a file in the same layout, with offsets
++ * into the file where the unit's TOC has physical addresses, by writing the file's path to the
++ * parameter "exchange" (/sys/module/nac_shm_access/parameters/exchange), once. See
++ * docs/imageio.md.
++ */
++
++#define pr_fmt(fmt) "nac-shm-access: " fmt
++
++#include <linux/fs.h>
++#include <linux/kernel_read_file.h>
++#include <linux/mm.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/proc_fs.h>
++#include <linux/slab.h>
++#include <linux/string.h>
++#include <linux/uaccess.h>
++#include <linux/vmalloc.h>
++#include <linux/workqueue.h>
++
++#define TOC_MAGIC	0x92340ac2
++#define TOC_VERSION	0x01000000
++
++/* The exchange data's TOC: the header, then the entries. */
++struct toc_header {
++	__le32 magic;
++	__le32 version;
++	__le32 entries;
++	__le32 permanent_start;		/* the areas the images lie in */
++	__le32 permanent_end;
++	__le32 temporary_start;
++	__le32 temporary_end;
++	__le32 reserved[4];
++};
++
++struct toc_entry {
++	__le32 start;			/* the image: an offset into the exchange data */
++	__le32 end;
++	char name[24];			/* its file's name, NUL-terminated */
++	__le16 mode;			/* its file's permissions */
++	__le16 reserved0;
++	__le32 uid;
++	__le32 gid;
++	__le32 reserved[3];
++};
++
++static_assert(sizeof(struct toc_header) == 44);
++static_assert(sizeof(struct toc_entry) == 56);
++
++/* Requests of the image files, as the unit's driver numbers them. */
++#define SHM_ACCESS_IOCTL_DELETE		_IO(0x5f, 1)
++#define SHM_ACCESS_IOCTL_GET_SIZE	_IOR(0x5f, 2, __u32)
++
++static_assert(SHM_ACCESS_IOCTL_DELETE == 0x5f01);
++static_assert(SHM_ACCESS_IOCTL_GET_SIZE == 0x80045f02);
++
++/* How long a deleted image's entry stays after its file was closed, as on the unit. */
++#define DELETE_DELAY_MS	100
++
++/* The images can be at most this large together. */
++#define EXCHANGE_MAX	(64 << 20)
++
++/* An image and its file. */
++struct shm_image {
++	char name[sizeof_field(struct toc_entry, name)];
++	void *data;			/* vmalloc_user(): page-aligned, mappable */
++	size_t size;
++	bool temporary;
++	bool deleting;			/* marked for delete: no more opens */
++	bool removing;			/* its entry's removal is scheduled */
++	struct delayed_work remove;
++};
++
++static const char parent_path[] = "oip/ssw/shm_access";
++
++static struct {
++	struct mutex lock;		/* everything below */
++	bool loaded;
++	struct proc_dir_entry *dirs[3];	/* oip, ssw, shm_access */
++} shm = {
++	.lock = __MUTEX_INITIALIZER(shm.lock),
++};
++
++static struct shm_image *image_of(struct file *file)
++{
++	return pde_data(file_inode(file));
++}
++
++static int shm_open(struct inode *inode, struct file *file)
++{
++	struct shm_image *image = pde_data(inode);
++	int ret = 0;
++
++	mutex_lock(&shm.lock);
++	if (image->deleting) {
++		pr_err("%s: deleted, not opened again\n", image->name);
++		ret = -EACCES;
++	}
++	mutex_unlock(&shm.lock);
++	return ret;
++}
++
++static int shm_release(struct inode *inode, struct file *file)
++{
++	struct shm_image *image = pde_data(inode);
++
++	mutex_lock(&shm.lock);
++	/* Removing the entry closes its other files: this runs again then, and does nothing. */
++	if (image->deleting && !image->removing) {
++		image->removing = true;
++		schedule_delayed_work(&image->remove, msecs_to_jiffies(DELETE_DELAY_MS));
++	}
++	mutex_unlock(&shm.lock);
++	return 0;
++}
++
++/* Removes an image's file and frees it; its pages stay as long as a mapping holds them. */
++static void free_image(struct shm_image *image)
++{
++	remove_proc_entry(image->name, shm.dirs[2]);
++	vfree(image->data);
++	kfree(image);
++}
++
++/* A deleted image goes once its files are closed. */
++static void shm_remove(struct work_struct *work)
++{
++	struct shm_image *image = container_of(to_delayed_work(work), struct shm_image, remove);
++
++	pr_info("%s: removed\n", image->name);
++	free_image(image);
++}
++
++static ssize_t shm_read(struct file *file, char __user *buf, size_t count, loff_t *pos)
++{
++	struct shm_image *image = image_of(file);
++
++	return simple_read_from_buffer(buf, count, pos, image->data, image->size);
++}
++
++/* Writes stay within the image: the unit's driver ends a write at the image's end. */
++static ssize_t shm_write(struct file *file, const char __user *buf, size_t count, loff_t *pos)
++{
++	struct shm_image *image = image_of(file);
++
++	if (*pos < 0)
++		return -EINVAL;
++	if (*pos >= image->size || !count)
++		return 0;
++	count = min_t(size_t, count, image->size - *pos);
++	if (copy_from_user(image->data + *pos, buf, count))
++		return -EFAULT;
++	*pos += count;
++	return count;
++}
++
++static int shm_mmap(struct file *file, struct vm_area_struct *vma)
++{
++	struct shm_image *image = image_of(file);
++	unsigned long size = vma->vm_end - vma->vm_start;
++	unsigned long pages = PAGE_ALIGN(image->size) >> PAGE_SHIFT;
++
++	if (vma->vm_pgoff > pages || size > (pages - vma->vm_pgoff) << PAGE_SHIFT) {
++		pr_err("%s: mapping reaches past the image\n", image->name);
++		return -EINVAL;
++	}
++	return remap_vmalloc_range(vma, image->data, vma->vm_pgoff);
++}
++
++static long shm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
++{
++	struct shm_image *image = image_of(file);
++	long ret = 0;
++
++	switch (cmd) {
++	case SHM_ACCESS_IOCTL_GET_SIZE:
++		return put_user((u32)image->size, (u32 __user *)arg);
++	case SHM_ACCESS_IOCTL_DELETE:
++		mutex_lock(&shm.lock);
++		if (image->temporary) {
++			pr_info("%s: deleted, goes once closed\n", image->name);
++			image->deleting = true;
++		} else {
++			pr_err("%s: not deleted, only temporary images can be\n", image->name);
++			ret = -EACCES;
++		}
++		mutex_unlock(&shm.lock);
++		return ret;
++	default:
++		return -ENOTTY;
++	}
++}
++
++static const struct proc_ops shm_ops = {
++	.proc_open = shm_open,
++	.proc_release = shm_release,
++	.proc_read = shm_read,
++	.proc_write = shm_write,
++	.proc_lseek = default_llseek,
++	.proc_mmap = shm_mmap,
++	.proc_ioctl = shm_ioctl,
++};
++
++/* Whether an entry's image lies in the TOC's temporary area, or else in its permanent one. */
++static bool in_area(const struct toc_header *toc, const struct toc_entry *entry, bool temporary)
++{
++	u32 start = le32_to_cpu(entry->start), end = le32_to_cpu(entry->end);
++	u32 area_start = le32_to_cpu(temporary ? toc->temporary_start : toc->permanent_start);
++	u32 area_end = le32_to_cpu(temporary ? toc->temporary_end : toc->permanent_end);
++
++	return area_start <= start && start <= end && end <= area_end;
++}
++
++/* Whether an entry's name can name a file of its own: not empty, no path, not "." or "..". */
++static bool valid_name(const struct toc_entry *entry)
++{
++	const char *name = entry->name;
++
++	return memchr(name, 0, sizeof(entry->name)) && name[0] && !strchr(name, '/') &&
++	       strcmp(name, ".") && strcmp(name, "..");
++}
++
++/* Checks the TOC: magic, version, the entries fit, each image lies in an area, names unique. */
++static int check_toc(const void *data, size_t size)
++{
++	const struct toc_header *toc = data;
++	const struct toc_entry *entries = data + sizeof(*toc);
++	u32 n, i, j;
++
++	if (size < sizeof(*toc) || le32_to_cpu(toc->magic) != TOC_MAGIC) {
++		pr_err("exchange data: no TOC\n");
++		return -EINVAL;
++	}
++	if (le32_to_cpu(toc->version) != TOC_VERSION) {
++		pr_err("exchange data: TOC version %x, not %x\n", le32_to_cpu(toc->version),
++		       TOC_VERSION);
++		return -EINVAL;
++	}
++	n = le32_to_cpu(toc->entries);
++	if (!n || n > (size - sizeof(*toc)) / sizeof(*entries)) {
++		pr_err("exchange data: %u entries don't fit\n", n);
++		return -EINVAL;
++	}
++	for (i = 0; i < n; i++) {
++		const struct toc_entry *entry = &entries[i];
++
++		if (!(in_area(toc, entry, false) || in_area(toc, entry, true)) ||
++		    le32_to_cpu(entry->end) > size || !valid_name(entry)) {
++			pr_err("exchange data: entry %u is invalid\n", i);
++			return -EINVAL;
++		}
++		for (j = 0; j < i; j++) {
++			if (!strcmp(entry->name, entries[j].name)) {
++				pr_err("exchange data: entry %u repeats the name %s\n", i, entry->name);
++				return -EINVAL;
++			}
++		}
++	}
++	return 0;
++}
++
++/* Creates the file of a TOC entry, with a copy of its image. */
++static struct shm_image *add_image(const void *data, const struct toc_header *toc,
++				   const struct toc_entry *entry)
++{
++	u32 start = le32_to_cpu(entry->start), end = le32_to_cpu(entry->end);
++	struct proc_dir_entry *pde;
++	struct shm_image *image;
++
++	image = kzalloc(sizeof(*image), GFP_KERNEL);
++	if (!image)
++		return ERR_PTR(-ENOMEM);
++	strscpy(image->name, entry->name, sizeof(image->name));
++	image->size = end - start;
++	image->temporary = in_area(toc, entry, true);
++	INIT_DELAYED_WORK(&image->remove, shm_remove);
++	image->data = vmalloc_user(max_t(size_t, image->size, 1));
++	if (!image->data) {
++		kfree(image);
++		return ERR_PTR(-ENOMEM);
++	}
++	memcpy(image->data, data + start, image->size);
++
++	pde = proc_create_data(image->name, le16_to_cpu(entry->mode) & 0777, shm.dirs[2],
++			       &shm_ops, image);
++	if (!pde) {
++		pr_err("%s: its file can't be created\n", image->name);
++		vfree(image->data);
++		kfree(image);
++		return ERR_PTR(-ENOMEM);
++	}
++	proc_set_size(pde, image->size);
++	proc_set_user(pde, make_kuid(&init_user_ns, le32_to_cpu(entry->uid)),
++		      make_kgid(&init_user_ns, le32_to_cpu(entry->gid)));
++	return image;
++}
++
++/*
++ * Takes over the exchange data the bootloader's stand-in left in a file: all of its images, or
++ * none of them.
++ */
++static int load_exchange(const char *path)
++{
++	const struct toc_header *toc;
++	const struct toc_entry *entries;
++	struct shm_image **images = NULL;
++	void *data = NULL;
++	size_t file_size;
++	ssize_t size;
++	u32 n, i;
++	int ret;
++
++	size = kernel_read_file_from_path(path, 0, &data, EXCHANGE_MAX, &file_size,
++					  READING_UNKNOWN);
++	if (size < 0) {
++		pr_err("reading %s failed: %zd\n", path, size);
++		return size;
++	}
++	ret = check_toc(data, size);
++	if (ret)
++		goto out;
++
++	toc = data;
++	entries = data + sizeof(*toc);
++	n = le32_to_cpu(toc->entries);
++	images = kcalloc(n, sizeof(*images), GFP_KERNEL);
++	if (!images) {
++		ret = -ENOMEM;
++		goto out;
++	}
++	for (i = 0; i < n; i++) {
++		images[i] = add_image(data, toc, &entries[i]);
++		if (IS_ERR(images[i])) {
++			ret = PTR_ERR(images[i]);
++			while (i--)
++				free_image(images[i]);
++			goto out;
++		}
++	}
++	pr_info("exchange data: %u images\n", n);
++out:
++	kfree(images);
++	vfree(data);
++	return ret;
++}
++
++static int exchange_set(const char *value, const struct kernel_param *kp)
++{
++	char *path = kstrdup(value, GFP_KERNEL);
++	int ret;
++
++	if (!path)
++		return -ENOMEM;
++	strim(path);
++	mutex_lock(&shm.lock);
++	if (!shm.dirs[2]) {
++		ret = -ENODEV;		/* set on the command line, before the driver's start */
++	} else if (shm.loaded) {
++		ret = -EBUSY;
++	} else {
++		ret = load_exchange(path);
++		shm.loaded = !ret;
++	}
++	mutex_unlock(&shm.lock);
++	kfree(path);
++	return ret;
++}
++
++static const struct kernel_param_ops exchange_ops = {
++	.set = exchange_set,
++};
++module_param_cb(exchange, &exchange_ops, NULL, 0200);
++MODULE_PARM_DESC(exchange, "file holding the bootloader's exchange data (written once)");
++
++static int __init shm_access_init(void)
++{
++	shm.dirs[0] = proc_mkdir("oip", NULL);
++	shm.dirs[1] = shm.dirs[0] ? proc_mkdir("ssw", shm.dirs[0]) : NULL;
++	shm.dirs[2] = shm.dirs[1] ? proc_mkdir("shm_access", shm.dirs[1]) : NULL;
++	if (!shm.dirs[2]) {
++		pr_err("/proc/%s can't be created\n", parent_path);
++		remove_proc_subtree("oip", NULL);
++		return -ENOMEM;
++	}
++	return 0;
++}
++module_init(shm_access_init);
++
++MODULE_DESCRIPTION("Bootloader exchange data of the emulated NAC head unit");
++MODULE_LICENSE("GPL");

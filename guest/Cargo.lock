@@ -63,10 +63,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "nac-iio"
+version = "0.1.0"
+
+[[package]]
 name = "nac-image"
 version = "0.1.0"
 dependencies = [
+ "nac-iio",
  "thiserror",
+]
+
+[[package]]
+name = "nac-imageio"
+version = "0.1.0"
+dependencies = [
+ "guest-runtime",
+ "nac-iio",
 ]
 
 [[package]]

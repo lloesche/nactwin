@@ -79,7 +79,9 @@ requests display modes (for example full-screen navigation) as vehicle signals, 
 | NAND, `mtd2` `ubi`: UBI volumes | root filesystems (`ubi0_50`, `ubi0_51`) and fast-boot system (read-only UBIFS) | `/` |
 | NAND, `ubi0_17` | persistence: GENIVI stores, EFS (eCryptfs, key sealed by the CAAM: certificates, device key) | `/Data/mnt-wt` |
 | NAND, `ubi0_60` | system state, bind-mounted over `/var` and `/opt` | `/mnt/oip_rw_data` |
-| eMMC (`mmcblk1`), partition 1 | raw storage of the image I/O service | — |
+| eMMC (`mmcblk1`), partition 1 | raw storage of the image I/O service: its big images | — |
+| NAND, raw partition (`mtd0`, NBA) | the image I/O service's small images: bootloader, the hardware info the factory writes, the persistence's early, secured (the vehicle's coding) and emergency data, the audio DSP's data (see [imageio.md](imageio.md)) | — |
+| RAM, the bootloader's exchange data | the image I/O images the bootloader read for the kernel: `/proc/oip/ssw/shm_access/iio_<id>` | — |
 | eMMC, partition 2 | the datastore: HMI resources (applications, translations, display universes), radio logos, speech and map data; ext4, read-only | `/mnt/mmc_ovip` (`/media/datastore`) |
 | eMMC, partition 3 | the read-write datastore: navigation user data, contacts, crash reports; ext4 | `/mnt/mmc_ovip_rw` (`/media/datastore_rw`) |
 
