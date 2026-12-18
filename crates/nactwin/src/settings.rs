@@ -306,7 +306,7 @@ impl Place {
     /// Parses `<latitude>, <longitude>` or `<latitude>, <longitude>, <altitude>` from user text.
     pub fn parse_input(text: &str) -> Result<Self, String> {
         let invalid = || {
-            format!("{text:?} is not <latitude>, <longitude>[, <altitude>] (e.g. 50.1109, 8.6821)")
+            format!("{text:?} is not <latitude>, <longitude>[, <altitude>] (e.g. 53.5531, 9.9925)")
         };
         let mut parts = text.split(',').map(str::trim);
         let (Some(lat_s), Some(lon_s)) = (parts.next(), parts.next()) else {
@@ -511,9 +511,9 @@ mod tests {
         assert_eq!(sea_level, Place::new(53.5511, 9.9937, 0.0).unwrap());
         assert_eq!(sea_level.format_input(), "53.5511, 9.9937");
 
-        let with_alt = Place::parse_input("50.1109, 8.6821, 112").unwrap();
+        let with_alt = Place::parse_input("53.5531, 9.9925, 8").unwrap();
         assert_eq!(with_alt, Place::DEFAULT);
-        assert_eq!(with_alt.format_input(), "50.1109, 8.6821, 112");
+        assert_eq!(with_alt.format_input(), "53.5531, 9.9925, 8");
 
         for bad in
             ["", "50.11", "95, 8", "50, 200", "50, 8, 99999", "NaN, 8", "50, 8, inf", "1,2,3,4"]

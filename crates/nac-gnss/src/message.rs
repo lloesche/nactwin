@@ -253,8 +253,14 @@ mod tests {
     #[test]
     fn nav_data_carries_the_fix_where_decoders_read_it() {
         let sky = sky(0);
-        let data =
-            nav_data(GPS, UTC, Some(&Fix { speed: 13.9, course: 271.5, ..Fix::PARKED }), &sky);
+        let frankfurt = Fix {
+            latitude: 50.110_9,
+            longitude: 8.682_1,
+            altitude: 112.0,
+            speed: 13.9,
+            course: 271.5,
+        };
+        let data = nav_data(GPS, UTC, Some(&frankfurt), &sky);
         assert_eq!(data.len(), 126);
         assert_eq!(&data[..2], &[67, 1]);
         assert_eq!(be32(&data, 2), 0);
