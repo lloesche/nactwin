@@ -12,6 +12,8 @@
 //!   shell for tools on a virtio console (hvc0); the VUC link, the touch link and the position
 //!   link on virtio serial ports named [`VUC_PORT_NAME`], [`LVDS_PORT_NAME`] and
 //!   [`POSITION_PORT_NAME`]; the project folder as a 9p share where available;
+//! - the SoC's master key as a fw_cfg item, created at random once per machine (see
+//!   [`crate::device_key`]);
 //! - one virtio-gpu framebuffer of [`DISPLAY_SIZE`] holding both NAC outputs side by side;
 //! - the USB host controller ([`crate::usb`]) and, where the car has one, the telematics box on
 //!   it ([`crate::atb`]);
@@ -28,6 +30,7 @@ use nac_image::boot::{
 use nac_image::bootloader::{Boot, BootMode, RunReason};
 
 use crate::atb::{self, AtbPorts};
+use crate::device_key;
 use crate::emmc::{Emmc, EmmcPaths};
 use crate::initramfs::GuestFile;
 use crate::sound::{self, AudioDriver, Sound};
@@ -132,6 +135,9 @@ pub struct MachineConfig {
     /// The emulated NAND's image: the unit's chip, created as erased flash if missing (see
     /// [`nac_image::nand`]).
     pub nand: PathBuf,
+    /// The SoC's master key, which seals the unit's keys (see [`crate::device_key`]); created at
+    /// random if missing, and kept.
+    pub device_key: PathBuf,
     /// The emulated eMMC, which the update sets up; by default `emmc.img` next to the NAND
     /// image.
     pub emmc: Emmc,
@@ -173,8 +179,9 @@ pub struct MachineConfig {
 }
 
 impl MachineConfig {
-    /// A configuration with the defaults: the unit's NAND, its eMMC next to it, a telematics
-    /// box, [`UNIT_CPUS`] CPUs, 2 GiB RAM, free ports, no payload, no share and no sound.
+    /// A configuration with the defaults: the unit's NAND, its eMMC and the master key
+    /// (`device-key.bin`) next to it, a telematics box, [`UNIT_CPUS`] CPUs, 2 GiB RAM, free ports,
+    /// no payload, no share and no sound.
     pub fn new(
         kernel: impl Into<PathBuf>,
         init: impl Into<PathBuf>,
@@ -188,6 +195,7 @@ impl MachineConfig {
             kernel: kernel.into(),
             init: init.into(),
             rootfs: rootfs.into(),
+            device_key: nand.with_file_name("device-key.bin"),
             emmc: Emmc::new(nand.with_file_name("emmc.img")),
             nand,
             atb: true,
@@ -281,6 +289,7 @@ pub(crate) struct QemuPaths {
     pub device_tree: String,
     pub rootfs: String,
     pub nand: String,
+    pub device_key: String,
     pub emmc: EmmcPaths,
     pub update: UpdatePaths,
     pub serial_log: String,
@@ -434,6 +443,7 @@ pub(crate) fn qemu_args(
     );
 
     args.extend(sound::qemu_args(audio_driver));
+    args.extend(device_key::qemu_args(&opt(&paths.device_key)));
     args.extend(paths.emmc.qemu_args(opt));
     args.extend(paths.update.qemu_args(opt));
     args.extend(usb::qemu_args());
@@ -520,6 +530,8 @@ fn escape_option(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     fn paths() -> QemuPaths {
@@ -530,6 +542,7 @@ mod tests {
             device_tree: "/run/device-tree.dtb".into(),
             rootfs: "/fw/rootfs,1.fsn".into(),
             nand: "/nand.img".into(),
+            device_key: "/m/device-key,1.bin".into(),
             emmc: EmmcPaths { image: "/m/emmc,1.img".into(), maps: None },
             update: UpdatePaths {
                 test_software: "/fw/tsw.fsn".into(),
@@ -626,6 +639,19 @@ mod tests {
         let drives = values(&args, "-drive");
         assert_eq!(drives[0], "if=none,id=rootfs,format=raw,readonly=on,file=/fw/rootfs,,1.fsn");
         assert!(values(&args, "-device").contains(&"virtio-blk-pci,drive=nand,serial=nac-nand"));
+    }
+
+    #[test]
+    fn hands_the_guest_the_machines_master_key() {
+        let args = qemu_args(&config(), Boot::default(), PORTS, None, &paths(), AudioDriver::None)
+            .unwrap();
+        assert_eq!(
+            values(&args, "-fw_cfg"),
+            ["name=opt/nactwin/caam-otpmk,file=/m/device-key,,1.bin"]
+        );
+        assert_eq!(config().device_key, Path::new("device-key.bin"));
+        let config = MachineConfig::new("k", "i", "r", "/m/nand.img", config().update, "run");
+        assert_eq!(config.device_key, Path::new("/m/device-key.bin"));
     }
 
     #[test]

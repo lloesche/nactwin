@@ -11,7 +11,7 @@ disks. The goal is the full system with both screens and its inputs; the
 | Area | On the unit | In the emulator |
 |---|---|---|
 | CPU and ABI | i.MX6 Quad; userland ARMv7, soft-float EABI (`/lib/ld-linux.so.3`) | QEMU `virt`, Cortex-A15, multi-threaded TCG (a host thread per core), 4 cores as the unit (see [Speed](#speed)) |
-| Kernel | 3.10.17-rt12 i.MX BSP with Continental drivers | Linux 6.6 LTS (6.6.165, built by `make kernel`), `multi_v7_defconfig` + [`emu/kernel/nac-virt.config`](../emu/kernel/nac-virt.config) (kuser helpers, SWP emulation, legacy cgroups, virtio, 9p, uinput/CUSE, MTD/UBI/UBIFS, overlayfs, sound, I2C), drivers of ours: the [low-voltage detector](../emu/kernel/nac-vlow.patch), the [NAND](../emu/kernel/nac-nand.patch), the [VUC bus](../emu/kernel/vuc-bus.patch) (see [vuc.md](vuc.md)), the [SoC temperature](../emu/kernel/soc-thermal.patch) (see [thermal.md](thermal.md)), the [SoC's GPIOs](../emu/kernel/nac-gpio.patch) (see [gpio.md](gpio.md)), the [bootloader exchange data](../emu/kernel/nac-shm-access.patch) (see [imageio.md](imageio.md)), the [sound cards](../emu/kernel/nac-audio.patch) (see [sound.md](sound.md)) and the [I2C buses](../emu/kernel/nac-i2c.patch) (see [i2c.md](i2c.md)), applied in the order of [`emu/kernel/series`](../emu/kernel/series) |
+| Kernel | 3.10.17-rt12 i.MX BSP with Continental drivers | Linux 6.6 LTS (6.6.165, built by `make kernel`), `multi_v7_defconfig` + [`emu/kernel/nac-virt.config`](../emu/kernel/nac-virt.config) (kuser helpers, SWP emulation, legacy cgroups, virtio, 9p, uinput/CUSE, MTD/UBI/UBIFS, overlayfs, sound, I2C, eCryptfs), drivers of ours: the [low-voltage detector](../emu/kernel/nac-vlow.patch), the [NAND](../emu/kernel/nac-nand.patch), the [VUC bus](../emu/kernel/vuc-bus.patch) (see [vuc.md](vuc.md)), the [SoC temperature](../emu/kernel/soc-thermal.patch) (see [thermal.md](thermal.md)), the [SoC's GPIOs](../emu/kernel/nac-gpio.patch) (see [gpio.md](gpio.md)), the [bootloader exchange data](../emu/kernel/nac-shm-access.patch) (see [imageio.md](imageio.md)), the [sound cards](../emu/kernel/nac-audio.patch) (see [sound.md](sound.md)), the [I2C buses](../emu/kernel/nac-i2c.patch) (see [i2c.md](i2c.md)) and the [CAAM](../emu/kernel/caam-blob.patch) with the unit's eCryptfs extension for it ([`blob_key`](../emu/kernel/ecryptfs-blob-key.patch)) (see [caam.md](caam.md)), applied in the order of [`emu/kernel/series`](../emu/kernel/series) |
 | Boot | the bootloader's parameters (`root=`, `run_rsn=`, `boot_inf=`, `img_inf_raw=`), the kernel's initramfs starting the DSP's boot (`avDiranaBoot`) and switching to the root filesystem | the host appends the bootloader's parameters ([`nac-image::bootloader`](../crates/nac-image/src/bootloader.rs)); [`nac-init`](../guest/crates/nac-init) does what the initramfs does ([boot.md](boot.md)) |
 | Init | systemd 204 via `early-init` | unchanged, started by `nac-init` |
 | GPIOs | the i.MX6's seven banks, used by kernel drivers and through sysfs | the same lines at the same numbers, their other end for the emulated peripherals at `/dev/nac-gpio` ([gpio.md](gpio.md)) |
@@ -28,6 +28,7 @@ disks. The goal is the full system with both screens and its inputs; the
 | Sound | the ESAI and three SSI cards, all into the Dirana3 audio DSP on I²C, which drives the amplifier | the same ALSA cards from our guest driver [`nac-audio`](../emu/kernel/nac-audio.patch), played through a virtio sound device by QEMU on the host's speakers (or silently); the DSP is the emulated Dirana3, configured but not processing sound ([sound.md](sound.md), [dirana.md](dirana.md)) |
 | I2C | four i.MX I2C controllers, reached from user space through i2c-dev as the device tree's `i2c-config` node lists them | the same buses from our guest driver [`nac-i2c`](../emu/kernel/nac-i2c.patch), with that node; their devices emulated in user space ([i2c.md](i2c.md)): the gyroscope and the accelerometer on bus 0 ([positioning.md](positioning.md)), the Dirana3 on bus 2 ([dirana.md](dirana.md)) |
 | Radio, audio DSP | NXP Dirana3 on I²C bus 2 (two AM/FM tuners and the audio DSP), with a reset and a handshake GPIO, booted by the firmware's `avDiranaBoot` | `nac-diranad`, a guest daemon hosting the chip on the bus, its tuners receiving a station list with RDS ([dirana.md](dirana.md)) |
+| Key sealing | the i.MX CAAM, keyed by the SoC's fused master key: seals the encrypted file store's key (`caam_blob`, `cbc(aes_blob)`) | the `caam_blob` driver in our kernel, keyed by a per-machine master key the host passes as a fw_cfg item ([caam.md](caam.md)) |
 | Touch, display control | the touchscreen's LVDS back-channel, `lvds_ts.ko`: `/dev/lvds_ts` and the input devices "Continental Local Gestures", "Global Gestures", "Handwriting" | `nac-lvdsd`, a guest daemon serving `/dev/lvds_ts` with CUSE and the input devices with uinput, as the driver of a healthy display does; the host's finger reaches it over a virtio serial port ([lvds.md](lvds.md)) |
 | Positioning | a SiRF GNSS receiver on UART3 (`/dev/ttymxc2`) with its time pulse (`pps_gpio_irq.ko`: `/dev/pps_timestamp`) and power lines on GPIOs; a gyroscope (`positioning.ko`: `/dev/gyro`) and an accelerometer on I2C1 | the guest kernel's `nac-positioning` drivers (the unit's devices, the UART) on the emulated GPIO controller and I2C buses, and `nac-gnssd`, the receiver at the wires' far end and the sensors on the bus; the host says where the car is over a virtio serial port ([positioning.md](positioning.md)) |
 | Keys | VUC | the VUC's key channel, from the host's `key` and `turn` messages ([vuc.md](vuc.md)) |
@@ -69,7 +70,7 @@ start, once, without a restart.
 
 The table of parts, with the devices that show each on the unit and the units masked for it,
 is [`absent_hardware`](../crates/nac-image/src/emulation/absent_hardware.rs) itself. In short:
-the i.MX CAAM that seals the EFS key and the Bluetooth/Wi-Fi chip.
+the Bluetooth/Wi-Fi chip.
 
 An emulated component that provides a part (the VUC's channels served by `nac-vucd`, the LVDS
 back-channel served by `nac-lvdsd`, the sound cards, the Dirana3 hosted by `nac-diranad`) takes its services back by removing its part
@@ -179,6 +180,7 @@ the `nac-boot` command) starts QEMU with:
 | disk `nac-tsw` (read-only) | the test software's root filesystem image `tsw.fsn`, from the firmware update |
 | disk `nac-update` (read-only) | the update system seed: the update kernel's initramfs, which completes an update (see [The firmware update](#the-firmware-update)) |
 | disk `nac-medium` (read-only) | the update medium: the update's steps for the update system, with the datastore and the packages they install |
+| fw_cfg `opt/nactwin/caam-otpmk` | the SoC's master key, 32 random bytes made at the machine's first start (`device-key.bin` next to the NAND image) and read by the emulated CAAM at boot, never by the firmware ([caam.md](caam.md)) |
 | kernel command line | `console=ttyAMA0 loglevel=6 printk.devkmsg=on net.ifnames=0 systemd.show_status=0 mtdoops.mtddev=1` (the last as on the unit: oops records on the NAND's `oops` partition), then the unit's bootloader's parameters for the start (`nac-boot --boot-mode`, `--run-reason`; see [boot.md](boot.md)), among them `ubi.fm_autoconvert` (UBI with a fastmap) |
 
 Disks are told apart by their virtio serial ([`nac-image::boot`](../crates/nac-image/src/boot.rs)
@@ -638,8 +640,8 @@ The emulated GPU barely shows: rendering in software matters once screens are dr
 - **Not running:** services that need hardware the emulator lacks, masked (see
   [Absent hardware](#absent-hardware)).
 - **Still failing,** with those masked, and not for lack of hardware: services missing data or
-  keys (MirrorLink's configuration, the EFS security services) and the recovery handler itself,
-  which aborts at the end of each recovery. The speech service (`OVIPSpeechService`) finds its
+  keys (MirrorLink's configuration) and the recovery handler itself, which aborts at the end of
+  each recovery. The speech service (`OVIPSpeechService`) finds its
   data but doesn't report ready within its 120 s start timeout on a first boot's loaded machine:
   it gets a few seconds of CPU in that time, and later needs the compositor.
 - **Maps:** a map update's map image is mounted where the navigation reads its maps.

@@ -1,0 +1,379 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+crypto: the NAC head unit's CAAM key sealing, emulated (caam_blob, aes_blob)
+
+The head unit's firmware seals the key of its encrypted file store with the i.MX CAAM, through
+two interfaces of the unit's kernel: the read-only parameter caam_blob.DataEncryptionKeyBlob (a
+fresh 256-bit key, sealed into an 80-byte blob, as 40 comma-separated unsigned shorts) and the
+cipher aes_blob (cbc(aes_blob)), whose key is such a blob. This driver provides both on QEMU's
+virt machine. The SoC's one-time-programmable master key is the machine's fw_cfg item
+opt/nactwin/caam-otpmk, which this driver reads at boot and the firmware never does. See
+docs/caam.md.
+
+diff --git a/drivers/crypto/Kconfig b/drivers/crypto/Kconfig
+index c761952..98465f7 100644
+--- a/drivers/crypto/Kconfig
++++ b/drivers/crypto/Kconfig
+@@ -796,5 +796,6 @@ config CRYPTO_DEV_SA2UL
+ 
+ source "drivers/crypto/aspeed/Kconfig"
+ source "drivers/crypto/starfive/Kconfig"
++source "drivers/crypto/nac-caam/Kconfig"
+ 
+ endif # CRYPTO_HW
+diff --git a/drivers/crypto/Makefile b/drivers/crypto/Makefile
+index d859d6a..74f23d6 100644
+--- a/drivers/crypto/Makefile
++++ b/drivers/crypto/Makefile
+@@ -51,3 +51,4 @@ obj-y += hisilicon/
+ obj-$(CONFIG_CRYPTO_DEV_AMLOGIC_GXL) += amlogic/
+ obj-y += intel/
+ obj-y += starfive/
++obj-$(CONFIG_CRYPTO_DEV_NAC_CAAM) += nac-caam/
+diff --git a/drivers/crypto/nac-caam/Kconfig b/drivers/crypto/nac-caam/Kconfig
+new file mode 100644
+index 0000000..4cf763c
+--- /dev/null
++++ b/drivers/crypto/nac-caam/Kconfig
+@@ -0,0 +1,14 @@
++# SPDX-License-Identifier: GPL-2.0
++config CRYPTO_DEV_NAC_CAAM
++	bool "Emulated CAAM key sealing of the NAC head unit"
++	depends on OF && HAS_IOMEM
++	select CRYPTO_ALGAPI
++	select CRYPTO_LIB_AES
++	select CRYPTO_HMAC
++	select CRYPTO_SHA256
++	select CRYPTO_CBC
++	help
++	  The key sealing of the i.MX CAAM as the NAC head unit's firmware uses it, for the
++	  firmware on QEMU's virt machine: the caam_blob parameter DataEncryptionKeyBlob (a fresh
++	  key, sealed) and the cipher aes_blob (AES with the key a blob seals). The SoC's master
++	  key comes from the machine's fw_cfg item opt/nactwin/caam-otpmk.
+diff --git a/drivers/crypto/nac-caam/Makefile b/drivers/crypto/nac-caam/Makefile
+new file mode 100644
+index 0000000..dd3cf0c
+--- /dev/null
++++ b/drivers/crypto/nac-caam/Makefile
+@@ -0,0 +1,2 @@
++# SPDX-License-Identifier: GPL-2.0
++obj-$(CONFIG_CRYPTO_DEV_NAC_CAAM) += caam_blob.o
+diff --git a/drivers/crypto/nac-caam/caam_blob.c b/drivers/crypto/nac-caam/caam_blob.c
+new file mode 100644
+index 0000000..98a7c7e
+--- /dev/null
++++ b/drivers/crypto/nac-caam/caam_blob.c
+@@ -0,0 +1,313 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * The key sealing of the NAC head unit's CAAM, for the unit's firmware on QEMU's virt machine.
++ *
++ * On the unit (an i.MX6), the CAAM seals keys into blobs with a key it derives from the SoC's
++ * one-time-programmable master key (OTPMK), fused into each chip and readable by no software.
++ * The unit's kernel offers two interfaces to it, which its key provider and eCryptfs use for
++ * the encrypted file store's key:
++ *
++ *  - the caam_blob module has the CAAM make a fresh 256-bit key at every load and publishes it
++ *    sealed, as the read-only parameter DataEncryptionKeyBlob: the 80-byte blob as 40 unsigned
++ *    shorts (little-endian, as the unit stores them), separated by commas;
++ *  - the cipher "aes_blob", used as "cbc(aes_blob)", takes such a blob as its key: the CAAM
++ *    unseals it into a key register and encrypts with it, so the key never reaches memory.
++ *
++ * This driver provides both under the same names. The master key is the machine's fw_cfg
++ * item DEVICE_KEY_ITEM, which this driver reads at boot and the firmware never does (root
++ * could, through /dev/mem: the emulator keeps it from the firmware, it doesn't hide it); the
++ * host creates it at random for each emulated unit and keeps it with the unit. Blobs keep the
++ * CAAM's layout for a 32-byte key; the CAAM's own derivation from the OTPMK is not public,
++ * and a unit's blobs could not be opened here anyway without its OTPMK, so the primitives are
++ * our own:
++ *
++ *   bytes  0..32  a random single-use blob key, encrypted with the key-encryption key
++ *   bytes 32..64  the sealed key, encrypted with the blob key
++ *   bytes 64..80  HMAC-SHA256 over the key modifier and bytes 0..64 with the MAC key, truncated
++ *
++ * Both 32-byte parts are two AES-256 blocks each, in ECB mode: each is a random key under a
++ * key used once (the blob key) or only for random keys (the key-encryption key). The
++ * key-encryption and MAC keys are HMAC-SHA256 of the key modifier and a label, keyed with the
++ * master key, so a blob opens only with the master key and the key modifier it was sealed
++ * with.
++ */
++
++#define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
++
++#include <asm/unaligned.h>
++#include <crypto/aes.h>
++#include <crypto/algapi.h>
++#include <crypto/hash.h>
++#include <crypto/sha2.h>
++#include <crypto/utils.h>
++#include <linux/io.h>
++#include <linux/module.h>
++#include <linux/moduleparam.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/of_address.h>
++#include <linux/random.h>
++#include <linux/sysfs.h>
++#include <uapi/linux/qemu_fw_cfg.h>
++
++/* The fw_cfg item with the master key, as the host names it (nac_image::boot). */
++#define DEVICE_KEY_ITEM "opt/nactwin/caam-otpmk"
++#define DEVICE_KEY_SIZE 32
++
++/* The fw_cfg device's registers on ARM: data, and the item selector (big-endian). */
++#define FW_CFG_DATA 0x00
++#define FW_CFG_SELECTOR 0x08
++
++#define KEY_SIZE AES_KEYSIZE_256
++#define MAC_SIZE 16
++#define BLOB_SIZE (2 * KEY_SIZE + MAC_SIZE)
++#define BLOB_PARAM_VALUES (BLOB_SIZE / sizeof(u16))
++
++/* The key modifier the unit's caam_blob and aes_blob seal and unseal with. */
++static const u8 key_modifier[16] = {
++	0x0f, 0x0e, 0x0d, 0x0c, 0x0b, 0x0a, 0x09, 0x08,
++	0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, 0x00,
++};
++
++/* Keys derived from the master key at start; the master key itself isn't kept. */
++static struct {
++	bool ready;
++	struct crypto_aes_ctx kek;
++	struct crypto_shash *mac;
++} sealing;
++
++/* The blob DataEncryptionKeyBlob shows, made when first read. */
++static struct {
++	struct mutex lock;
++	bool made;
++	u8 blob[BLOB_SIZE];
++} published = { .lock = __MUTEX_INITIALIZER(published.lock) };
++
++static void fw_cfg_read(void __iomem *regs, void *buf, size_t len)
++{
++	ioread8_rep(regs + FW_CFG_DATA, buf, len);
++}
++
++/* Reads the master key from the machine's fw_cfg device. */
++static int read_device_key(u8 key[DEVICE_KEY_SIZE])
++{
++	struct device_node *node;
++	struct fw_cfg_file item;
++	void __iomem *regs;
++	__be32 count;
++	u32 i;
++	int err = -ENOENT;
++
++	node = of_find_compatible_node(NULL, NULL, "qemu,fw-cfg-mmio");
++	if (!node)
++		return -ENODEV;
++	regs = of_iomap(node, 0);
++	of_node_put(node);
++	if (!regs)
++		return -ENOMEM;
++
++	iowrite16be(FW_CFG_FILE_DIR, regs + FW_CFG_SELECTOR);
++	fw_cfg_read(regs, &count, sizeof(count));
++	for (i = 0; i < be32_to_cpu(count); i++) {
++		fw_cfg_read(regs, &item, sizeof(item));
++		if (strncmp(item.name, DEVICE_KEY_ITEM, sizeof(item.name)))
++			continue;
++		if (be32_to_cpu(item.size) != DEVICE_KEY_SIZE) {
++			err = -EINVAL;
++			break;
++		}
++		iowrite16be(be16_to_cpu(item.select), regs + FW_CFG_SELECTOR);
++		fw_cfg_read(regs, key, DEVICE_KEY_SIZE);
++		err = 0;
++		break;
++	}
++	iounmap(regs);
++	return err;
++}
++
++/* HMAC-SHA256 over the key modifier and data, with the key hmac holds. */
++static int hmac_with_key_modifier(struct crypto_shash *hmac, const u8 *data, size_t len,
++				  u8 out[SHA256_DIGEST_SIZE])
++{
++	SHASH_DESC_ON_STACK(desc, hmac);
++	int err;
++
++	desc->tfm = hmac;
++	err = crypto_shash_init(desc) ?:
++	      crypto_shash_update(desc, key_modifier, sizeof(key_modifier)) ?:
++	      crypto_shash_finup(desc, data, len, out);
++	shash_desc_zero(desc);
++	return err;
++}
++
++static int derive_key(struct crypto_shash *hmac, const char *label, u8 out[SHA256_DIGEST_SIZE])
++{
++	return hmac_with_key_modifier(hmac, label, strlen(label), out);
++}
++
++/*
++ * Derives the key-encryption and MAC keys from the master key. The HMAC, keyed with the master
++ * key for the derivation, is then rekeyed with the MAC key, and kept for the blobs' MACs.
++ */
++static int sealing_init(void)
++{
++	u8 device_key[DEVICE_KEY_SIZE], derived[SHA256_DIGEST_SIZE];
++	struct crypto_shash *hmac;
++	int err;
++
++	err = read_device_key(device_key);
++	if (err) {
++		pr_err("no master key (fw_cfg item %s): %d\n", DEVICE_KEY_ITEM, err);
++		return err;
++	}
++	hmac = crypto_alloc_shash("hmac(sha256)", 0, 0);
++	err = PTR_ERR_OR_ZERO(hmac) ?:
++	      crypto_shash_setkey(hmac, device_key, sizeof(device_key)) ?:
++	      derive_key(hmac, "key encryption", derived) ?:
++	      aes_expandkey(&sealing.kek, derived, KEY_SIZE) ?:
++	      derive_key(hmac, "authentication", derived) ?:
++	      crypto_shash_setkey(hmac, derived, sizeof(derived));
++	memzero_explicit(device_key, sizeof(device_key));
++	memzero_explicit(derived, sizeof(derived));
++	if (err) {
++		if (!IS_ERR(hmac))
++			crypto_free_shash(hmac);
++		return err;
++	}
++	sealing.mac = hmac;
++	sealing.ready = true;
++	return 0;
++}
++
++static void ecb(void (*crypt)(const struct crypto_aes_ctx *, u8 *, const u8 *),
++		const struct crypto_aes_ctx *ctx, u8 out[KEY_SIZE], const u8 in[KEY_SIZE])
++{
++	crypt(ctx, out, in);
++	crypt(ctx, out + AES_BLOCK_SIZE, in + AES_BLOCK_SIZE);
++}
++
++static int blob_mac(const u8 blob[BLOB_SIZE], u8 mac[SHA256_DIGEST_SIZE])
++{
++	return hmac_with_key_modifier(sealing.mac, blob, 2 * KEY_SIZE, mac);
++}
++
++static int seal(const u8 key[KEY_SIZE], u8 blob[BLOB_SIZE])
++{
++	struct crypto_aes_ctx blob_ctx;
++	u8 blob_key[KEY_SIZE], mac[SHA256_DIGEST_SIZE];
++	int err;
++
++	if (!sealing.ready)
++		return -ENODEV;
++	err = get_random_bytes_wait(blob_key, sizeof(blob_key)) ?:
++	      aes_expandkey(&blob_ctx, blob_key, sizeof(blob_key));
++	if (!err) {
++		ecb(aes_encrypt, &sealing.kek, blob, blob_key);
++		ecb(aes_encrypt, &blob_ctx, blob + KEY_SIZE, key);
++		err = blob_mac(blob, mac);
++		if (!err)
++			memcpy(blob + 2 * KEY_SIZE, mac, MAC_SIZE);
++	}
++	memzero_explicit(&blob_ctx, sizeof(blob_ctx));
++	memzero_explicit(blob_key, sizeof(blob_key));
++	return err;
++}
++
++static int unseal(const u8 blob[BLOB_SIZE], u8 key[KEY_SIZE])
++{
++	struct crypto_aes_ctx blob_ctx;
++	u8 blob_key[KEY_SIZE], mac[SHA256_DIGEST_SIZE];
++	int err;
++
++	if (!sealing.ready)
++		return -ENODEV;
++	err = blob_mac(blob, mac);
++	if (err)
++		return err;
++	if (crypto_memneq(mac, blob + 2 * KEY_SIZE, MAC_SIZE))
++		return -EBADMSG;
++	ecb(aes_decrypt, &sealing.kek, blob_key, blob);
++	err = aes_expandkey(&blob_ctx, blob_key, sizeof(blob_key));
++	if (!err)
++		ecb(aes_decrypt, &blob_ctx, key, blob + KEY_SIZE);
++	memzero_explicit(&blob_ctx, sizeof(blob_ctx));
++	memzero_explicit(blob_key, sizeof(blob_key));
++	return err;
++}
++
++/* caam_blob.DataEncryptionKeyBlob: a fresh key, sealed, made once per boot. */
++static int blob_param_get(char *buffer, const struct kernel_param *kp)
++{
++	u8 key[KEY_SIZE];
++	int err = 0, len = 0;
++	size_t i;
++
++	mutex_lock(&published.lock);
++	if (!published.made) {
++		err = get_random_bytes_wait(key, sizeof(key)) ?: seal(key, published.blob);
++		memzero_explicit(key, sizeof(key));
++		published.made = !err;
++	}
++	for (i = 0; !err && i < BLOB_PARAM_VALUES; i++)
++		len += sysfs_emit_at(buffer, len, "%u%c", get_unaligned_le16(published.blob + 2 * i),
++				     i + 1 < BLOB_PARAM_VALUES ? ',' : '\n');
++	mutex_unlock(&published.lock);
++	return err ?: len;
++}
++
++static const struct kernel_param_ops blob_param_ops = {
++	.get = blob_param_get,
++};
++module_param_cb(DataEncryptionKeyBlob, &blob_param_ops, NULL, 0444);
++MODULE_PARM_DESC(DataEncryptionKeyBlob, "New AES-256 Bit encryption key");
++
++/* aes_blob: AES-256 with the key a blob seals, given the blob as the key. */
++static int aes_blob_setkey(struct crypto_tfm *tfm, const u8 *blob, unsigned int len)
++{
++	u8 key[KEY_SIZE];
++	int err;
++
++	if (len != BLOB_SIZE)
++		return -EINVAL;
++	err = unseal(blob, key) ?: aes_expandkey(crypto_tfm_ctx(tfm), key, sizeof(key));
++	memzero_explicit(key, sizeof(key));
++	return err;
++}
++
++static void aes_blob_encrypt(struct crypto_tfm *tfm, u8 *dst, const u8 *src)
++{
++	aes_encrypt(crypto_tfm_ctx(tfm), dst, src);
++}
++
++static void aes_blob_decrypt(struct crypto_tfm *tfm, u8 *dst, const u8 *src)
++{
++	aes_decrypt(crypto_tfm_ctx(tfm), dst, src);
++}
++
++static struct crypto_alg aes_blob = {
++	.cra_name = "aes_blob",
++	.cra_driver_name = "aes_blob-nac-caam",
++	.cra_priority = 100,
++	.cra_flags = CRYPTO_ALG_TYPE_CIPHER,
++	.cra_blocksize = AES_BLOCK_SIZE,
++	.cra_ctxsize = sizeof(struct crypto_aes_ctx),
++	.cra_module = THIS_MODULE,
++	.cra_u.cipher = {
++		.cia_min_keysize = BLOB_SIZE,
++		.cia_max_keysize = BLOB_SIZE,
++		.cia_setkey = aes_blob_setkey,
++		.cia_encrypt = aes_blob_encrypt,
++		.cia_decrypt = aes_blob_decrypt,
++	},
++};
++
++static int __init caam_blob_init(void)
++{
++	int err = sealing_init();
++
++	return err ?: crypto_register_alg(&aes_blob);
++}
++module_init(caam_blob_init);
++
++MODULE_DESCRIPTION("NAC head unit CAAM key sealing, emulated");
++MODULE_LICENSE("GPL");

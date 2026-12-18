@@ -1,0 +1,180 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+ecryptfs: file keys wrapped with a CAAM blob ("blob_key" private-key tokens)
+
+The head unit's eCryptfs wraps the file key of a private-key auth token whose key module is
+"blob_key" in the kernel, with the CAAM's cbc(aes_blob) keyed with the token's data (a CAAM
+blob) and a zero IV, instead of asking ecryptfsd. The unit's key provider adds such a token for
+its encrypted file store, and the file header stays a standard tag 1 packet. This restores that
+behaviour on Linux 6.6's eCryptfs. See docs/caam.md.
+
+diff --git a/fs/ecryptfs/keystore.c b/fs/ecryptfs/keystore.c
+index 970e375..cfe9b5b 100644
+--- a/fs/ecryptfs/keystore.c
++++ b/fs/ecryptfs/keystore.c
+@@ -11,6 +11,7 @@
+  *              Trevor S. Highland <trevor.highland@gmail.com>
+  */
+ 
++#include <crypto/aes.h>
+ #include <crypto/hash.h>
+ #include <crypto/skcipher.h>
+ #include <linux/string.h>
+@@ -1123,6 +1124,124 @@ ecryptfs_get_auth_tok_sig(char **sig, struct ecryptfs_auth_tok *auth_tok)
+ 	return rc;
+ }
+ 
++/*
++ * The NAC head unit's extension: a private-key auth tok whose key module is "blob_key"
++ * carries a blob of the i.MX CAAM as its data, and the file key is wrapped in the kernel by
++ * the CAAM's "cbc(aes_blob)" keyed with that blob (zero IV), not by ecryptfsd. The unit's key
++ * provider adds such a token for the encrypted file store; the tag 1 packet is unchanged.
++ */
++#define ECRYPTFS_BLOB_KEY_PKI "blob_key"
++
++/*
++ * Whether auth_tok, the payload of key, is a "blob_key" private-key token whose blob lies
++ * within the payload.
++ */
++static bool ecryptfs_is_blob_key(struct key *key, const struct ecryptfs_auth_tok *auth_tok)
++{
++	const size_t header = offsetof(struct ecryptfs_auth_tok, token.private_key.data);
++	const struct ecryptfs_private_key *private_key = &auth_tok->token.private_key;
++	const struct user_key_payload *payload;
++
++	if (auth_tok->token_type != ECRYPTFS_PRIVATE_KEY || key->type != &key_type_user)
++		return false;
++	payload = user_key_payload_locked(key);
++	return payload && payload->datalen >= header
++		&& !strncmp(private_key->pki_type, ECRYPTFS_BLOB_KEY_PKI,
++			    sizeof(private_key->pki_type))
++		&& private_key->data_len <= payload->datalen - header;
++}
++
++/* A file key a blob wraps is an AES key, wrapped as whole blocks. */
++static bool blob_wraps_key_size(size_t size)
++{
++	return size == AES_KEYSIZE_128 || size == AES_KEYSIZE_192 || size == AES_KEYSIZE_256;
++}
++
++static int blob_crypt_session_key(const struct ecryptfs_private_key *blob_key,
++				  u8 *dst, const u8 *src, size_t size, bool encrypt)
++{
++	struct crypto_skcipher *tfm;
++	struct skcipher_request *req;
++	struct scatterlist src_sg, dst_sg;
++	u8 iv[ECRYPTFS_MAX_IV_BYTES] = {};
++	DECLARE_CRYPTO_WAIT(wait);
++	int rc;
++
++	tfm = crypto_alloc_skcipher("cbc(aes_blob)", 0, 0);
++	if (IS_ERR(tfm))
++		return PTR_ERR(tfm);
++	rc = crypto_skcipher_setkey(tfm, blob_key->data, blob_key->data_len);
++	if (rc)
++		goto out_free_tfm;
++	req = skcipher_request_alloc(tfm, GFP_KERNEL);
++	if (!req) {
++		rc = -ENOMEM;
++		goto out_free_tfm;
++	}
++	sg_init_one(&src_sg, src, size);
++	sg_init_one(&dst_sg, dst, size);
++	skcipher_request_set_callback(req, CRYPTO_TFM_REQ_MAY_BACKLOG |
++				      CRYPTO_TFM_REQ_MAY_SLEEP, crypto_req_done, &wait);
++	skcipher_request_set_crypt(req, &src_sg, &dst_sg, size, iv);
++	rc = crypto_wait_req(encrypt ? crypto_skcipher_encrypt(req) :
++			     crypto_skcipher_decrypt(req), &wait);
++	skcipher_request_free(req);
++out_free_tfm:
++	crypto_free_skcipher(tfm);
++	return rc;
++}
++
++/* Wraps the file key with a "blob_key" auth tok into the tag 1 packet's key record. */
++static int blob_encrypt_session_key(const struct ecryptfs_private_key *blob_key,
++				    struct ecryptfs_crypt_stat *crypt_stat,
++				    struct ecryptfs_key_record *key_rec)
++{
++	int rc;
++
++	/*
++	 * The tag 1 packet doesn't name the file's cipher, and unwrapping takes it to be AES, as
++	 * the unit does: only AES file keys are wrapped.
++	 */
++	if (strcmp(crypt_stat->cipher, "aes") || !blob_wraps_key_size(crypt_stat->key_size))
++		return -EINVAL;
++	rc = blob_crypt_session_key(blob_key, key_rec->enc_key, crypt_stat->key,
++				    crypt_stat->key_size, true);
++	if (rc) {
++		printk(KERN_ERR "Error encrypting the session key with a CAAM blob; rc = [%d]\n",
++		       rc);
++		return rc;
++	}
++	key_rec->enc_key_size = crypt_stat->key_size;
++	return 0;
++}
++
++/* Unwraps a tag 1 packet's file key with a "blob_key" auth tok, into the crypt stat. */
++static int blob_decrypt_session_key(const struct ecryptfs_private_key *blob_key,
++				    struct ecryptfs_auth_tok *auth_tok,
++				    struct ecryptfs_crypt_stat *crypt_stat)
++{
++	struct ecryptfs_session_key *session_key = &auth_tok->session_key;
++	size_t size = session_key->encrypted_key_size;
++	int rc;
++
++	if (!blob_wraps_key_size(size))
++		return -EINVAL;
++	rc = blob_crypt_session_key(blob_key, session_key->decrypted_key,
++				    session_key->encrypted_key, size, false);
++	if (rc) {
++		printk(KERN_ERR "Error decrypting the session key with a CAAM blob; rc = [%d]\n",
++		       rc);
++		return rc;
++	}
++	session_key->decrypted_key_size = size;
++	session_key->flags |= ECRYPTFS_CONTAINS_DECRYPTED_KEY;
++	memcpy(crypt_stat->key, session_key->decrypted_key, size);
++	crypt_stat->key_size = size;
++	strscpy(crypt_stat->cipher, "aes", sizeof(crypt_stat->cipher));
++	crypt_stat->flags |= ECRYPTFS_KEY_VALID;
++	return 0;
++}
++
+ /**
+  * decrypt_pki_encrypted_session_key - Decrypt the session key with the given auth_tok.
+  * @auth_tok: The key authentication token used to decrypt the session key
+@@ -1930,7 +2049,13 @@ int ecryptfs_parse_packet_set(struct ecryptfs_crypt_stat *crypt_stat,
+ 		goto out_wipe_list;
+ 	}
+ found_matching_auth_tok:
+-	if (candidate_auth_tok->token_type == ECRYPTFS_PRIVATE_KEY) {
++	if (candidate_auth_tok->token_type == ECRYPTFS_PRIVATE_KEY
++	    && ecryptfs_is_blob_key(auth_tok_key, matching_auth_tok)) {
++		rc = blob_decrypt_session_key(&matching_auth_tok->token.private_key,
++					      candidate_auth_tok, crypt_stat);
++		up_write(&(auth_tok_key->sem));
++		key_put(auth_tok_key);
++	} else if (candidate_auth_tok->token_type == ECRYPTFS_PRIVATE_KEY) {
+ 		memcpy(&(candidate_auth_tok->token.private_key),
+ 		       &(matching_auth_tok->token.private_key),
+ 		       sizeof(struct ecryptfs_private_key));
+@@ -2080,8 +2205,15 @@ write_tag_1_packet(char *dest, size_t *remaining_bytes,
+ 	if (auth_tok->session_key.encrypted_key_size == 0)
+ 		auth_tok->session_key.encrypted_key_size =
+ 			auth_tok->token.private_key.key_size;
+-	rc = pki_encrypt_session_key(auth_tok_key, auth_tok, crypt_stat,
+-				     key_rec);
++	if (ecryptfs_is_blob_key(auth_tok_key, auth_tok)) {
++		rc = blob_encrypt_session_key(&auth_tok->token.private_key,
++					      crypt_stat, key_rec);
++		up_write(&(auth_tok_key->sem));
++		key_put(auth_tok_key);
++	} else {
++		rc = pki_encrypt_session_key(auth_tok_key, auth_tok,
++					     crypt_stat, key_rec);
++	}
+ 	if (rc) {
+ 		printk(KERN_ERR "Failed to encrypt session key via a key "
+ 		       "module; rc = [%d]\n", rc);

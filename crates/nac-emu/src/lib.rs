@@ -46,6 +46,7 @@ pub mod backend;
 pub mod bootloader;
 mod console;
 pub mod cpio;
+mod device_key;
 mod device_tree;
 mod emmc;
 mod factory;
@@ -237,6 +238,8 @@ impl Machine {
         }
         nand::prepare(&config.nand)
             .context(|| format!("preparing the NAND image {}", config.nand.display()))?;
+        device_key::create(&config.device_key)
+            .context(|| format!("creating the SoC's master key {}", config.device_key.display()))?;
         let emmc = &config.emmc;
         emmc::create_image(&emmc.image)
             .context(|| format!("creating the eMMC image {}", emmc.image.display()))?;
@@ -255,6 +258,7 @@ impl Machine {
             device_tree: qemu_path(&config.device_tree_path())?,
             rootfs: qemu_path(&config.rootfs)?,
             nand: qemu_path(&config.nand)?,
+            device_key: qemu_path(&config.device_key)?,
             emmc: config.emmc.qemu_paths(qemu_path)?,
             update: config.update.qemu_paths(qemu_path)?,
             serial_log: qemu_path(&endpoints.serial_log)?,

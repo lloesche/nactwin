@@ -77,7 +77,7 @@ requests display modes (for example full-screen navigation) as vehicle signals, 
 | NAND (1 GiB, 4 KiB pages with 224 bytes OOB, 256 KiB eraseblocks), `mtd0` `nba` | the raw partition of the firmware's block manager NBA: bootloader, kernels, the persistence's emergency data (see [nand.md](nand.md)) | — |
 | NAND, `mtd1` `oops` | the kernel's oops records | — |
 | NAND, `mtd2` `ubi`: UBI volumes | root filesystems (`ubi0_50`, `ubi0_51`) and fast-boot system (read-only UBIFS) | `/` |
-| NAND, `ubi0_17` | persistence: GENIVI stores, EFS (eCryptfs, key sealed by the CAAM: certificates, device key) | `/Data/mnt-wt` |
+| NAND, `ubi0_17` | persistence: GENIVI stores, EFS (eCryptfs, key sealed by the CAAM, see [caam.md](caam.md): certificates, device key) | `/Data/mnt-wt` |
 | NAND, `ubi0_60` | system state, bind-mounted over `/var` and `/opt` | `/mnt/oip_rw_data` |
 | eMMC (`mmcblk1`), partition 1 | raw storage of the image I/O service: its big images | — |
 | NAND, raw partition (`mtd0`, NBA) | the image I/O service's small images: bootloader, the hardware info the factory writes, the persistence's early, secured (the vehicle's coding) and emergency data, the audio DSP's data (see [imageio.md](imageio.md)) | — |

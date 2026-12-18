@@ -45,19 +45,7 @@ impl fmt::Display for Part {
 /// What the emulated unit lacks. The HMI's own processes (Qt applications, the audio settings
 /// among them) are not listed: they start without these services, as on a unit whose hardware
 /// failed.
-const ABSENT: [Part; 2] = [
-    // The firmware's EFS is an eCryptfs mount whose key is sealed by the CAAM: the emulator
-    // has no EFS, and `public/efs` on the persistence volume is a plain directory instead (see
-    // [`crate::Partition::PERSIST`]).
-    Part {
-        what: "i.MX CAAM (the EFS key's sealing)",
-        devices: &["/sys/module/caam_blob"],
-        units: &[
-            r"Data-mnt\x2dwt-public-efs.mount",
-            r"Data-mnt\x2dwt-public-efs.service",
-            "keyprovider.service",
-        ],
-    },
+const ABSENT: [Part; 1] = [
     // A CSR chip, on the unit's second UART.
     Part {
         what: "Bluetooth and Wi-Fi chip",
@@ -111,7 +99,7 @@ mod tests {
 
     #[test]
     fn parts_are_named_with_their_devices() {
-        assert_eq!(ABSENT[1].to_string(), "Bluetooth and Wi-Fi chip (/dev/ttymxc1)");
+        assert_eq!(ABSENT[0].to_string(), "Bluetooth and Wi-Fi chip (/dev/ttymxc1)");
     }
 
     /// The machine has a USB host controller (see `nac-emu`): the USB manager runs. Machines

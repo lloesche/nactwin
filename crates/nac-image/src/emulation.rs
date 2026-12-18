@@ -212,8 +212,7 @@ pub fn overlay(rootfs: &Path) -> Result<Layout, EmulationError> {
     layout = positioning::overlay(layout);
     // The Dirana3 (AM/FM tuners, audio DSP) on its I2C bus.
     layout = dirana::overlay(layout);
-    // Services of hardware the emulator lacks (the EFS's key sealing among it) are masked
-    // instead of crash-looping.
+    // Services of hardware the emulator lacks are masked instead of crash-looping.
     layout = absent_hardware::overlay(layout, rootfs)?;
     // The map image, where the machine has one.
     layout = maps::overlay(layout, maps::Placement::Production);
@@ -428,7 +427,7 @@ mod tests {
         let result = overlay_of(&FIRMWARE);
         assert!(matches!(
             result,
-            Err(EmulationError::AbsentUnit { unit: r"Data-mnt\x2dwt-public-efs.mount", .. })
+            Err(EmulationError::AbsentUnit { unit: "csr_powerup.service", .. })
         ));
     }
 

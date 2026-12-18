@@ -10,3 +10,5 @@ nac-shm-access.patch
 nac-audio.patch
 nac-i2c.patch
 nac-positioning.patch
+caam-blob.patch
+ecryptfs-blob-key.patch

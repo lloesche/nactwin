@@ -10,7 +10,8 @@
 //!
 //! The eMMC is no virtio disk but an MMC device, as on the unit (see [`crate::emmc`]): the
 //! kernel names it `mmcblk1` and its partitions `mmcblk1p<n>` itself. A new one is blank: every
-//! byte is zero.
+//! byte is zero. The SoC's master key is a fw_cfg item,
+//! [`DEVICE_KEY_FW_CFG_NAME`].
 
 /// Serial of the read-only disk holding the production system's root filesystem image
 /// (`rootfs.fsn`).
@@ -83,3 +84,12 @@ pub const POWER_ON_DIR: &str = "/usr/lib/nac-emu/power-on";
 /// Where the payload installs the emulated Dirana3 (AM/FM tuners and audio DSP), `nac-diranad`,
 /// which the emulation overlay's `nac-emu-dirana.service` runs.
 pub const DIRANA_DAEMON_PATH: &str = "/usr/lib/nac-emu/diranad";
+
+/// The fw_cfg item holding the SoC's master key: the 32-byte one-time-programmable key from
+/// which the CAAM derives the keys that seal blobs. The guest kernel's emulated CAAM
+/// (`emu/kernel/caam-blob.patch`) reads it at boot; the firmware never does, as it never reads
+/// the fuses on the unit (root could, through `/dev/mem`).
+pub const DEVICE_KEY_FW_CFG_NAME: &str = "opt/nactwin/caam-otpmk";
+
+/// The size of the SoC's master key.
+pub const DEVICE_KEY_SIZE: usize = 32;

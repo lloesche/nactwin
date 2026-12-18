@@ -27,7 +27,8 @@ impl Partition {
     ///
     /// `pers_admin_svc` creates its stores below `shared/{group,public}` and one folder per
     /// application on demand. The EFS is an eCryptfs mount (`public/.efs` → `public/efs`) whose
-    /// key is sealed by the i.MX CAAM; emulation uses `public/efs` as a plain directory.
+    /// key is sealed by the i.MX CAAM; the firmware's key provider makes that key at the first
+    /// boot (see `docs/caam.md`).
     pub const PERSIST: Partition = Partition {
         name: "persist",
         volume_id: 17,

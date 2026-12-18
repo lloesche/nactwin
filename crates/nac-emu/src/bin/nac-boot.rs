@@ -39,6 +39,8 @@ update or the production system as the unit needs.
   --qemu <path>              QEMU executable (default: qemu-system-arm)
   --wsl <distro>             run qemu-system-arm in WSL instead
   --emmc <emmc.img>          the eMMC image (default: emmc.img next to the NAND image)
+  --device-key <file>        the SoC's master key, which seals the unit's keys; created at
+                             random if missing (default: device-key.bin next to the NAND image)
   --maps <maps.img>          give the unit maps: the map image of a map update
                              (`nac-unpack maps`)
   --atb present|absent       whether the car has a telematics box (default present); its log
@@ -125,6 +127,7 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
     let (mut emmc_image, mut maps) = (None, None);
     let (mut tsw, mut update_system, mut medium, mut resources) = (None, None, None, None);
     let (mut cpus, mut memory) = (None, None);
+    let mut device_key = None;
     let mut sound = Sound::Silent;
     // Ports given on the command line: shell, QMP, VNC, serial console, VUC link, touch link,
     // position link.
@@ -145,6 +148,7 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
             "--update-system" => update_system = Some(PathBuf::from(value)),
             "--medium" => medium = Some(PathBuf::from(value)),
             "--resources" => resources = Some(PathBuf::from(value)),
+            "--device-key" => device_key = Some(PathBuf::from(value)),
             "--qemu" => backend = QemuBackend::Native { qemu_path: value.into() },
             "--wsl" => backend = QemuBackend::Wsl { distro: value },
             "--payload" => {
@@ -224,6 +228,7 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
     config.atb = atb;
     config.boot_mode = boot_mode;
     config.run_reason = run_reason;
+    config.device_key = device_key.unwrap_or(config.device_key);
     config.sound = sound;
     if let Some(image) = emmc_image {
         config.emmc = Emmc::new(image);
