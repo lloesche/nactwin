@@ -1,6 +1,6 @@
 SPDX-License-Identifier: GPL-2.0-only
 
-mtd: nac-vlow, the low-voltage detector of the emulated NAC head unit
+mtd: vlow_handler, the low-voltage detector of the emulated NAC head unit
 
 The firmware of the Continental NAC head unit keeps a page of emergency data on flash through
 /dev/vlow, the device of its "i.MX NAND V-Low" driver: user space maps the page and has the
@@ -25,7 +25,7 @@ structures) for the emulator, where the supply monitor's line is the device's at
 +	  the device, set by the emulator.
 +
 +	  To compile this driver as a module, choose M here: the module
-+	  will be called nac-vlow.
++	  will be called vlow_handler.
 +
  if MTD_DOCG3
  config BCH_CONST_M
@@ -36,12 +36,12 @@ structures) for the emulator, where the supply monitor's line is the device's at
  obj-$(CONFIG_MTD_MS02NV)	+= ms02-nv.o
  obj-$(CONFIG_MTD_MTDRAM)	+= mtdram.o
  obj-$(CONFIG_MTD_BLOCK2MTD)	+= block2mtd.o
-+obj-$(CONFIG_MTD_NAC_VLOW)	+= nac-vlow.o
++obj-$(CONFIG_MTD_NAC_VLOW)	+= vlow_handler.o
  obj-$(CONFIG_MTD_DATAFLASH)	+= mtd_dataflash.o
  obj-$(CONFIG_MTD_MCHP23K256)	+= mchp23k256.o
  obj-$(CONFIG_MTD_MCHP48L640)	+= mchp48l640.o
 --- /dev/null
-+++ b/drivers/mtd/devices/nac-vlow.c
++++ b/drivers/mtd/devices/vlow_handler.c
 @@ -0,0 +1,675 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*

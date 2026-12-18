@@ -72,6 +72,10 @@ kernel` builds it, see [emulator.md](emulator.md)). It presents the `imxesai`, `
 and `soundsoundgener` cards with the names, devices and stream capabilities listed above, so
 the firmware's configuration finds them unchanged. The S/PDIF card, which nothing in the
 firmware opens (its alias `cpalt` is used nowhere), is left out.
+
+The driver is built in under the unit's ESAI card's module name, `snd-imxesai-sdmamux`. It
+presents every card itself, without the separate ASoC modules the firmware also requests.
+
 The loopback card is the guest kernel's own `snd-aloop`, a module as on the unit, which the
 firmware loads the same way; it comes after the emulated cards, as card 4 (the firmware's
 configuration names cards by their ids, never by number).

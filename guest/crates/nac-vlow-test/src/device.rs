@@ -190,7 +190,7 @@ pub fn set_supply(low: bool) -> io::Result<()> {
 
 /// Whether the driver commits the page at undervoltage (its `vlowcommit` parameter).
 pub fn commits_at_undervoltage() -> io::Result<bool> {
-    Ok(fs::read_to_string("/sys/module/nac_vlow/parameters/vlowcommit")?.trim() == "Y")
+    Ok(fs::read_to_string("/sys/module/vlow_handler/parameters/vlowcommit")?.trim() == "Y")
 }
 
 /// An MTD device's geometry, from sysfs.

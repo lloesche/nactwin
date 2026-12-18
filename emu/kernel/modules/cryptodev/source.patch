@@ -1,0 +1,27 @@
+The persistence client's keystore plugin uses the unit's cryptodev ABI to open a
+session with an 80-byte CAAM blob. Cipher 108 selects that cipher on the unit,
+replacing upstream's TLS 1.1 algorithm at the same number.
+
+--- a/crypto/cryptodev.h
++++ b/crypto/cryptodev.h
+@@ -15,3 +15,3 @@
+ #define CRYPTO_HMAC_MAX_KEY_LEN		512
+-#define CRYPTO_CIPHER_MAX_KEY_LEN	64
++#define CRYPTO_CIPHER_MAX_KEY_LEN	80
+
+@@ -56,3 +56,3 @@
+ 	CRYPTO_SHA2_224_HMAC,
+-	CRYPTO_TLS11_AES_CBC_HMAC_SHA1,
++	CRYPTO_AES_BLOB_CBC = 108,
+ 	CRYPTO_TLS12_AES_CBC_HMAC_SHA256,
+--- a/ioctl.c
++++ b/ioctl.c
+@@ -175,6 +175,4 @@
+ 		break;
+-	case CRYPTO_TLS11_AES_CBC_HMAC_SHA1:
+-		alg_name = "tls11(hmac(sha1),cbc(aes))";
+-		stream = 0;
+-		aead = 1;
++	case CRYPTO_AES_BLOB_CBC:
++		alg_name = "cbc(aes_blob)";
+ 		break;

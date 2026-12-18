@@ -1,5 +1,5 @@
-//! nac-vlow-test: tests the low-voltage detector, `/dev/vlow` (the guest kernel's `nac-vlow`
-//! driver), as the firmware's VLow library uses it, on a spare MTD device.
+//! nac-vlow-test exercises the guest kernel's `vlow_handler` driver (`emu/kernel/nac-vlow.patch`)
+//! on a spare MTD device through `/dev/vlow`, as the firmware's VLow library does.
 //!
 //! ```text
 //! nac-vlow-test <mtd number>

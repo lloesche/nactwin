@@ -35,13 +35,13 @@ in. This driver presents the same device and the same supervision. See docs/cont
  obj-$(CONFIG_USB_IDMOUSE)		+= idmouse.o
  obj-$(CONFIG_USB_IOWARRIOR)		+= iowarrior.o
  obj-$(CONFIG_USB_ISIGHTFW)		+= isight_firmware.o
-+obj-$(CONFIG_USB_CONTIDIAG)		+= conti_usbdiag.o
++obj-$(CONFIG_USB_CONTIDIAG)		+= usbdiag.o
  obj-$(CONFIG_USB_LCD)			+= usblcd.o
  obj-$(CONFIG_USB_LD)			+= ldusb.o
  obj-$(CONFIG_USB_LEGOTOWER)		+= legousbtower.o
 --- /dev/null
-+++ b/drivers/usb/misc/conti_usbdiag.c
-@@ -0,0 +1,1425 @@
++++ b/drivers/usb/misc/usbdiag.c
+@@ -0,0 +1,1428 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * The USB supervision of the Continental NAC head unit: /dev/conti_usbdiag.
@@ -105,6 +105,7 @@ in. This driver presents the same device and the same supervision. See docs/cont
 +#include <linux/kernel.h>
 +#include <linux/kfifo.h>
 +#include <linux/list.h>
++#include <linux/module.h>
 +#include <linux/mutex.h>
 +#include <linux/notifier.h>
 +#include <linux/printk.h>
@@ -1467,3 +1468,5 @@ in. This driver presents the same device and the same supervision. See docs/cont
 +	return err;
 +}
 +device_initcall(usbdiag_init);
++
++MODULE_LICENSE("GPL");

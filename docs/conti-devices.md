@@ -12,7 +12,7 @@ and the device tree of the update's boot fragments) and from the root filesystem
 | Device | Unit (`CONFIG_…`) | Emulator | Used by |
 |---|---|---|---|
 | `/dev/conti_kmod_tracing` | `CONTI_DLT_TRACING` | [`conti-kmod-tracing.patch`](../emu/kernel/conti-kmod-tracing.patch), `drivers/char/conti_kmod_tracing.c` | `rtprouter` (its kernel trace thread) |
-| `/dev/conti_usbdiag` | `USB_CONTIDIAG` | [`conti-usbdiag.patch`](../emu/kernel/conti-usbdiag.patch), `drivers/usb/misc/conti_usbdiag.c` | `TelematicBoxManagerSvc` (`DTCDriverObserver`), the sensor framework's `libUsbPlugIn` |
+| `/dev/conti_usbdiag` | `USB_CONTIDIAG` | [`conti-usbdiag.patch`](../emu/kernel/conti-usbdiag.patch), `drivers/usb/misc/usbdiag.c` | `TelematicBoxManagerSvc` (`DTCDriverObserver`), the sensor framework's `libUsbPlugIn` |
 | `/dev/watchdog` | `CONTI_WATCHDOG_PROXY` | [`conti-watchdog.patch`](../emu/kernel/conti-watchdog.patch), `drivers/watchdog/conti_wdog.c`; the VUC's side in `nac-vucd` | systemd (`RuntimeWatchdogSec=10`), `libssw-IWatchdog` |
 
 The firmware's udev rules give the devices their access: `conti_kmod_tracing` and

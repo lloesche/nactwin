@@ -85,7 +85,11 @@ endif
 # (--qemu <exe> or --wsl <distro>).
 NAC_KERNEL ?= $(KERNEL)
 NAC_KERNEL_MODULES ?= $(KERNEL_MODULES)
-KERNEL_MODULE_FILES := $(shell find $(NAC_KERNEL_MODULES) -type f 2>/dev/null)
+# Windows find.exe searches text. Walk the guest tree with make regardless of the host shell.
+module_files = $(foreach path,$(wildcard $(1)/*),\
+  $(if $(wildcard $(path)/.),$(call module_files,$(path)),$(path)))
+# run and check-lifecycle use a prebuilt kernel, so its files are known at parse time.
+KERNEL_MODULE_FILES := $(if $(NAC_KERNEL_MODULES),$(call module_files,$(NAC_KERNEL_MODULES)))
 KERNEL_MODULE_ARGS := $(foreach f,$(KERNEL_MODULE_FILES),\
   --payload $(patsubst $(NAC_KERNEL_MODULES)%,%,$(f))=$(f))
 NAC_ROOTFS ?= rootfs.fsn
@@ -179,9 +183,9 @@ runtime: guest $(if $(filter $(KERNEL),$(NAC_KERNEL)),kernel)
 	cp $(DIRANAD) $(RUNTIME_DIR)/nac-diranad
 	mkdir -p $(RUNTIME_DIR)/payload$(dir $(CSRD_GUEST))
 	cp $(CSRD) $(RUNTIME_DIR)/payload$(CSRD_GUEST)
-ifneq ($(KERNEL_MODULE_FILES),)
-	cp -r $(NAC_KERNEL_MODULES)/. $(RUNTIME_DIR)/payload/
-endif
+	if [ -d "$(NAC_KERNEL_MODULES)" ]; then \
+	  cp -r "$(NAC_KERNEL_MODULES)/." "$(RUNTIME_DIR)/payload/"; \
+	fi
 ifneq ($(SOFT_GPU_MESA),)
 	cp -r $(SOFT_GPU_PAYLOAD)/usr $(RUNTIME_DIR)/payload/
 	cp $(SOFT_GPU) $(RUNTIME_DIR)/payload/usr/lib/libEGL.so.1

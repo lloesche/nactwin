@@ -3,7 +3,7 @@
 The i.MX6's CAAM (Cryptographic Acceleration and Assurance Module) seals keys into *blobs*: it
 encrypts and authenticates them with a key it derives from the SoC's one-time-programmable
 master key (OTPMK), fused into each chip and readable by no software. A blob therefore opens
-only on the chip that made it. The NAC uses this for one thing: the key of its encrypted file
+only on the chip that made it. The NAC seals the key of its encrypted file
 store (EFS), which holds the unit's certificates and device keys on the NAND's persistence
 volume.
 
@@ -51,7 +51,13 @@ and its own blobs mean nothing to a real one.
 
 ## In the emulator
 
-One component, three parts:
+The persistence client's keystore plugin also uses the sealed key through `/dev/crypto`.
+The unit assigns cipher 108 to `cbc(aes_blob)`. The
+[cryptodev patch](../emu/kernel/modules/cryptodev/source.patch)
+replaces upstream's TLS 1.1 cipher at that number and allows the 80-byte blob through to the
+same CAAM driver that serves eCryptfs.
+
+The key sealing path has three parts:
 
 | Part | Where | What it does |
 |---|---|---|

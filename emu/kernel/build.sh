@@ -11,9 +11,10 @@
 # - the kernel's own modules (the options set to m, which the firmware loads by name, such as
 #   the loopback sound card) and its module index (depmod's files), so the firmware's modprobe
 #   finds them and the modules built into the kernel (the Bluetooth service loads tun);
-# - each module set modules/<set>: a Kbuild built against the kernel as external modules, and an
-#   install file naming each module's path in the guest (NAME=value lines name what the paths
-#   after them use as $NAME), for components whose firmware loads drivers of its own by path.
+# - each external module set in modules/<set>, built with Kbuild or, for a set with a source
+#   file (URL and SHA-256), the upstream release's Makefile against KERNEL_DIR. The install file
+#   gives the guest paths for drivers loaded by path or by name. NAME=value lines define $NAME
+#   for subsequent paths ($release is the guest kernel's release).
 #
 # Needs an ARM cross compiler ($CROSS_COMPILE, default arm-linux-gnu-), make, flex, bison, bc,
 # perl, git (to apply the patches), curl and depmod. The work dir must be on a case-sensitive
@@ -76,13 +77,18 @@ touch "$WORK/case-probe"
 rm -f "$WORK/case-probe"
 [ -z "$case_insensitive" ] || { echo "build.sh: $WORK is case-insensitive" >&2; exit 2; }
 
-# The release tarball, downloaded once and kept only when it checks out.
+# Keep each release in the work directory only after verifying its checksum.
+fetch() {
+    if [ -f "$3" ] && echo "$2  $3" | sha256sum -c --status -; then
+        return
+    fi
+    curl -sSfL "$1" -o "$3.part"
+    echo "$2  $3.part" | sha256sum -c --quiet -
+    mv "$3.part" "$3"
+}
+
 tarball=$WORK/$LINUX.tar.xz
-if ! echo "$LINUX_SHA256  $tarball" | sha256sum -c --quiet - 2>/dev/null; then
-    curl -sSfL "$LINUX_URL" -o "$tarball.part"
-    echo "$LINUX_SHA256  $tarball.part" | sha256sum -c --quiet -
-    mv "$tarball.part" "$tarball"
-fi
+fetch "$LINUX_URL" "$LINUX_SHA256" "$tarball"
 
 # The tree: unpacked, patched and configured aside, and moved into place only when all that
 # succeeded, so an interrupted run never leaves a half-made tree that looks complete. The stamp
@@ -125,16 +131,27 @@ echo "build.sh: $OUT ($LINUX)"
 release=$(cat "$TREE/include/config/kernel.release")
 tree=$WORK/module-tree
 rm -rf "$tree" "$WORK/module-sets"
-# The kernel's modules, stripped, with modules.builtin and the index depmod makes of both; not
-# the link to the build tree, which means nothing in the guest.
-make -C "$TREE" -s modules_install INSTALL_MOD_PATH="$tree" INSTALL_MOD_STRIP=1
+# Install the stripped modules and modules.builtin without indexing the incomplete tree.
+# The build link has no meaning in the guest.
+make -C "$TREE" -s modules_install DEPMOD=true INSTALL_MOD_PATH="$tree" INSTALL_MOD_STRIP=1
 rm -f "$tree/lib/modules/$release/build"
 for set in "$HERE"/modules/*/; do
     name=$(basename "$set")
     build=$WORK/module-sets/$name
     mkdir -p "$build"
-    cp "$set"/* "$build/"
-    make -C "$TREE" -s M="$build" modules
+    if [ -f "$set/source" ]; then
+        read -r url digest < "$set/source"
+        archive=$WORK/$name-$digest.tar.gz
+        fetch "$url" "$digest" "$archive"
+        tar xf "$archive" -C "$build" --strip-components=1
+        if [ -f "$set/source.patch" ]; then
+            GIT_CEILING_DIRECTORIES="$WORK" git -C "$build" apply "$set/source.patch"
+        fi
+        make -C "$build" -s KERNEL_DIR="$TREE"
+    else
+        cp "$set"/* "$build/"
+        make -C "$TREE" -s M="$build" modules
+    fi
     # Lines are a module and its path, or a NAME=value the paths after it use as $NAME.
     sed -e 's/[[:space:]]*$//' -e '/^#/d' -e '/^$/d' "$set/install" | while read -r module path; do
         case $module in *=*) eval "$module"; continue ;; esac
@@ -144,6 +161,8 @@ for set in "$HERE"/modules/*/; do
     done
     echo "build.sh: modules of $name"
 done
+# External modules installed for this release must also be visible to modprobe.
+depmod -ae -F "$TREE/System.map" -b "$tree" "$release"
 rm -rf "$MODULES_OUT"
 mkdir -p "$(dirname "$MODULES_OUT")"
 mv "$tree" "$MODULES_OUT"

@@ -3,7 +3,7 @@
 The head unit learns that its supply is failing milliseconds before the power is gone, from a
 supply monitor on its board. The firmware uses that time to keep a page of emergency data on
 flash and to tell its lifecycle manager. In the emulator the detector is the guest kernel's
-`nac-vlow` driver, and the host's power supply drives it.
+`vlow_handler` driver, and the host's power supply drives it.
 
 ## On the unit
 
@@ -76,7 +76,7 @@ command line must set it.
 
 | Part | Where | What |
 |---|---|---|
-| device | the guest kernel's `nac-vlow` driver ([`emu/kernel/nac-vlow.patch`](../emu/kernel/nac-vlow.patch), `CONFIG_MTD_NAC_VLOW`) | `/dev/vlow` as above: the same minor, requests, structures, mapping, events and flash layout, on any MTD device. Its supply line is the device's attribute `supply` (`/sys/class/misc/vlow/supply`: `normal` or `low`); a change wakes the readers once the device is set up, as the unit's interrupt does, committing the page first at undervoltage: its `vlowcommit` parameter (`nac_vlow.vlowcommit`) is on by default, as the units run it |
+| device | the guest kernel's `vlow_handler` driver ([`emu/kernel/nac-vlow.patch`](../emu/kernel/nac-vlow.patch), `CONFIG_MTD_NAC_VLOW`) | `/dev/vlow` as above: the same minor, requests, structures, mapping, events and flash layout, on any MTD device. Its supply line is the device's attribute `supply` (`/sys/class/misc/vlow/supply`: `normal` or `low`); a change wakes the readers once the device is set up, as the unit's interrupt does, committing the page first at undervoltage: its `vlowcommit` parameter (`vlow_handler.vlowcommit`) is on by default, as the units run it |
 | line | `nac-vucd` ([`vlow`](../guest/crates/nac-vucd/src/vlow.rs)) | sets the line from the vehicle's supply, which the host reports over the VUC link: `supply low`, `supply normal` ([vuc.md](vuc.md)). The detector is no part of the VUC: the link carries the vehicle's state, and the supply is part of it |
 | supply | the host | the `nactwin` app when the power goes without a shutdown (see below); any client of the VUC link, e.g. `supply low` typed into `nac-boot`'s VUC port |
 

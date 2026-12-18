@@ -44,11 +44,11 @@ new file mode 100644
 +++ b/sound/nac-audio/Makefile
 @@ -0,0 +1,2 @@
 +# SPDX-License-Identifier: GPL-2.0
-+obj-$(CONFIG_SND_NAC_AUDIO) += nac-audio.o
-diff --git a/sound/nac-audio/nac-audio.c b/sound/nac-audio/nac-audio.c
++obj-$(CONFIG_SND_NAC_AUDIO) += snd-imxesai-sdmamux.o
+diff --git a/sound/nac-audio/snd-imxesai-sdmamux.c b/sound/nac-audio/snd-imxesai-sdmamux.c
 new file mode 100644
 --- /dev/null
-+++ b/sound/nac-audio/nac-audio.c
++++ b/sound/nac-audio/snd-imxesai-sdmamux.c
 @@ -0,0 +1,940 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*

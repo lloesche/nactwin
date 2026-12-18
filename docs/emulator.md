@@ -23,7 +23,7 @@ disks. The goal is the full system with both screens and its inputs; the
 | Display | Vivante GPU, two LVDS outputs | virtio-gpu framebuffer 1600×480 holding both 800×480 outputs; the compositor draws through our software output plugin `libwlxs-sw-output.so` ([`guest/crates/sw-output`](../guest/crates/sw-output), pixel work in [`guest/crates/blit`](../guest/crates/blit); ABI in [winston-output-abi.md](winston-output-abi.md)); no text console on it, so the screens stay dark until the compositor draws, as on the unit |
 | Client graphics | Vivante's EGL and OpenGL ES 1 and 2 on the GPU (Qt Quick needs ES 2), with its direct textures for video | the `soft-gpu` component: our `libEGL.so.1` (EGL and the direct textures) over Mesa's OpenGL ES 1 and 2, rendering on the host GPU via `virgl` by default (`virtio-gpu-gl-pci`) with automatic fallback to `softpipe` in software (see [Client graphics](#client-graphics) and [gpu-acceleration.md](gpu-acceleration.md)) |
 | Image I/O | factory-written hardware info on raw flash; the bootloader's exchange data in RAM, `/proc/oip/ssw/shm_access` | the hardware info written into NBA's volume when the host makes a new NAND image, as the factory does; `nac-init` reading the exchange data's images from it as the bootloader does, for the guest kernel's `nac-shm-access` driver ([imageio.md](imageio.md)) |
-| Low-voltage detector | a supply monitor on GPIOs, `vlow_handler.ko`: `/dev/vlow`, the persistence's emergency page on flash | the guest kernel's `nac-vlow` driver, its supply line set from the host's power supply ([vlow.md](vlow.md)) |
+| Low-voltage detector | a supply monitor on GPIOs, `vlow_handler.ko`: `/dev/vlow`, the persistence's emergency page on flash | the guest kernel's `vlow_handler` driver, its supply line set from the host's power supply ([vlow.md](vlow.md)) |
 | Kernel trace buffer | Continental's `kmod_printk()` lines in `/dev/conti_kmod_tracing`, read by the trace router | the guest kernel's `conti_kmod_tracing` driver, fed by the USB supervision ([conti-devices.md](conti-devices.md)) |
 | Watchdog | `/dev/watchdog`, a proxy: the kernel toggles a lifesign for the VUC, which resets the SoC when it stops | the guest kernel's `conti_wdog` driver, the lifesign an attribute that `nac-vucd` watches ([conti-devices.md](conti-devices.md#the-watchdog-proxy)) |
 | Vehicle controller | the VUC, a microcontroller on SPI: `/dev/vuc_*` | `nac-vucd`, a guest daemon serving every `/dev/vuc_*` device the firmware opens with CUSE (lifecycle, keys, CAN, audio, diagnosis, software loading, trace), told the vehicle's state by the host over a virtio serial port; the driver's bus with the link's state (`sync_state`) from a kernel patch ([vuc.md](vuc.md)) |
@@ -574,7 +574,12 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
    its own by path, built for the firmware's kernel, puts ours under their names there: a
    `Kbuild` built against the kernel as external modules, and an `install` file naming each
    module's path in the guest (the Bluetooth and Wi-Fi chip's, see
-   [bluetooth-wifi-chip.md](bluetooth-wifi-chip.md)).
+   [bluetooth-wifi-chip.md](bluetooth-wifi-chip.md)). For an upstream module set, `source`
+   gives the release archive URL and SHA-256 on one line. The build verifies the archive,
+   unpacks its top directory and runs its Makefile with `KERNEL_DIR` pointing at the built
+   kernel. [cryptodev-linux](https://github.com/cryptodev-linux/cryptodev-linux) 1.14 supplies
+   the persistence client's `/dev/crypto` that way. Its install path uses `$release`, the guest
+   kernel version. The final depmod pass indexes it for the firmware's `modprobe`.
 2. **Guest code.** `make guest` builds `nac-init`, `nac-vucd`, `nac-lvdsd`, `nac-gnssd` and `nac-csrd` (static,
    `armv7-unknown-linux-musleabi`: `rustup target add armv7-unknown-linux-musleabi`), the display
    output plugin and the EGL library (need the firmware's libraries in `data/guest-sysroot/`).
@@ -690,6 +695,33 @@ resets the unit, as the real one would. Test boots on such a host may switch the
 reports it ([conti-devices.md](conti-devices.md#the-watchdog-proxy)).
 
 ## Status
+
+- **Kernel modules:** the firmware's names `vlow_handler`, `positioning`, `pps_gpio_irq`,
+  `usbdiag`, `caam_blob` and `snd-imxesai-sdmamux` resolve to built-in drivers through
+  `modules.builtin`. `cryptodev` is a module. The loader still fails on requests
+  for hardware or separate drivers that the emulator lacks.
+
+  | Names | Missing emulator support |
+  |---|---|
+  | `mxc_latency` | i.MX interrupt latency measurements |
+  | `adv7182_tvin`, `mxc_v4l2_capture`, `mxc_vout` | Rear camera decoder, capture and video output |
+  | `spidev`, `spi_imx` | Raw SPI access and the i.MX controller, including the DAB path |
+  | `caam`, `caamalg`, `caamrng` | Hardware acceleration and the CAAM random source. The [blob cipher](caam.md) and virtio entropy are available |
+  | `ntw`, `lvds_ts` | Native link drivers. The [VUC](vuc.md) and [touch](lvds.md) daemons provide their devices in user space |
+  | `snd_soc_imx_generic_codec`, `snd-soc-fsl-ssi`, `snd-soc-imx-generic-ssi`, `snd_soc_imx_audmux` | Separate codec, serial ports, SSI machine driver and routing hardware. The [sound driver](sound.md) exposes the PCM cards directly |
+  | `snd_soc_fsl_asrc_pcm`, `snd_soc_fsl_asrc` | Hardware sample rate conversion. The PCM front end runs on a timer |
+  | `mxc_src` | i.MX reset controller |
+  | `snd-soc-fsl-spdif`, `snd_soc_imx_spdif`, `snd_soc_spdif_tx` | S/PDIF controller, card and transmitter |
+  | `galcore` | Vivante GPU device. Client graphics use Mesa |
+
+  The test software also requests `atmel_mxt_ts` for a maXTouch controller. The production
+  kernel configuration disables that controller, and the emulator uses the LVDS touch path.
+  The update system requests `g_ether` for the factory USB link. The emulator provides Ethernet
+  directly (see [the factory link](#the-factory-link-the-one-deviation)).
+
+  The USB manager requests `ovipusbhub`, `phy-mxs-usb`, `phy-nop` and `ci_hdrc_imx` for hub
+  controls, PHYs and a ChipIdea controller absent from the emulated xHCI host.
+  Early startup requests `sdhci_esdhc_imx`, but the eMMC attaches to a PCI SD host.
 
 - **Boots** the update's untouched `rootfs.fsn` to systemd's default target, with QEMU on Linux,
   in WSL or natively on Windows; root shell, live share (where available), display and

@@ -107,16 +107,17 @@ navigation has the GNSS solution and the gyroscope only.
 
 ### The kernel's part
 
-The drivers are built in; an overlay compiled into the kernel adds their device tree nodes to
+The drivers are built in. The gyroscope and time pulse drivers keep their stock names,
+`positioning` and `pps_gpio_irq`, so kmod can resolve them. A built-in overlay adds their nodes to
 QEMU's at boot (`board.c`, `positioning.dtso`): `/positioning` as on the unit, and the node of
 the emulated UART. The GPIO lines are the emulated SoC's GPIO controller's (`nac-gpio`,
 [gpio.md](gpio.md)), numbered and labelled as on the unit; the I2C buses are `nac-i2c`'s
 ([i2c.md](i2c.md)), whose devices are emulated in user space.
 
-- **`/dev/gyro`** (`gyro.c`): the unit's driver's interface, as described above: a client on
+- **`/dev/gyro`** (`positioning.c`): the unit's driver's interface, as described above: a client on
   I2C bus 0 whose transfers go through the kernel's I2C core to the bus's device host, as the
   unit's driver's go to the wire, with the gyroscope's supply on GPIO 53.
-- **`/dev/pps_timestamp`** (`pps.c`): the unit's driver's interface on GPIO3_31, falling edge.
+- **`/dev/pps_timestamp`** (`pps_gpio_irq.c`): the unit's interface on GPIO3_31, falling edge.
   The unit's driver takes the line and the edge from the device tree's `/pps_timestamp` node,
   which nothing else reads; the emulated GPIO banks have no device tree nodes for it to refer
   to, so the board code (`board.c`) registers the device and names its line in a GPIO lookup

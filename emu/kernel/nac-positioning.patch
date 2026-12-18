@@ -41,7 +41,7 @@ themselves are emulated in user space, on the bus's device host. See docs/positi
 + *
 + * - the device tree nodes the firmware reads (/positioning, positioning.dtso) and those of the
 + *   emulated receiver's UART, as an overlay;
-+ * - the GNSS receiver's time pulse (pps.c) as a platform device whose line, GPIO3_31, a GPIO
++ * - the GNSS time pulse (pps_gpio_irq.c) as a platform device whose line, GPIO3_31, a GPIO
 + *   lookup table names by its bank's label: the emulated GPIO controller (nac-gpio) has no
 + *   device tree nodes to refer to, and on the unit only that driver reads its node.
 + */
@@ -90,7 +90,7 @@ themselves are emulated in user space, on the bus's device host. See docs/positi
 +	}
 +	return 0;
 +}
-+/* Before the gyroscope's driver looks for its node (gyro.c, late_initcall_sync). */
++/* Before the gyroscope's driver looks for its node (positioning.c, late_initcall_sync). */
 +late_initcall(nac_positioning_board_init);
 --- a/drivers/misc/nac-positioning/board.h
 +++ b/drivers/misc/nac-positioning/board.h
@@ -100,7 +100,7 @@ themselves are emulated in user space, on the bus's device host. See docs/positi
 +#ifndef NAC_POSITIONING_BOARD_H
 +#define NAC_POSITIONING_BOARD_H
 +
-+/* The time pulse's platform device (pps.c), named as the unit's driver. */
++/* The time pulse's platform device (pps_gpio_irq.c), named as the unit's driver. */
 +#define PPS_DEVICE "pps_timestamp"
 +
 +#endif
@@ -425,9 +425,9 @@ themselves are emulated in user space, on the bus's device host. See docs/positi
 +	},
 +};
 +builtin_platform_driver(nac_gnss_driver);
---- a/drivers/misc/nac-positioning/gyro.c
-+++ b/drivers/misc/nac-positioning/gyro.c
-@@ -0,0 +1,285 @@
+--- a/drivers/misc/nac-positioning/positioning.c
++++ b/drivers/misc/nac-positioning/positioning.c
+@@ -0,0 +1,287 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * /dev/gyro: the gyroscope's device, as the unit's positioning driver (positioning.ko) gives it
@@ -713,6 +713,8 @@ themselves are emulated in user space, on the bus's device host. See docs/positi
 +}
 +/* After the overlay (board.c) describes the gyroscope, and the bus (nac-i2c) is there. */
 +late_initcall_sync(gyro_init);
++
++MODULE_LICENSE("GPL");
 --- a/drivers/misc/nac-positioning/Kconfig
 +++ b/drivers/misc/nac-positioning/Kconfig
 @@ -0,0 +1,12 @@
@@ -732,7 +734,7 @@ themselves are emulated in user space, on the bus's device host. See docs/positi
 +++ b/drivers/misc/nac-positioning/Makefile
 @@ -0,0 +1,2 @@
 +# SPDX-License-Identifier: GPL-2.0-only
-+obj-$(CONFIG_NAC_POSITIONING) += gyro.o pps.o gnss.o board.o positioning.dtbo.o
++obj-$(CONFIG_NAC_POSITIONING) += positioning.o pps_gpio_irq.o gnss.o board.o positioning.dtbo.o
 --- a/drivers/misc/nac-positioning/positioning.dtso
 +++ b/drivers/misc/nac-positioning/positioning.dtso
 @@ -0,0 +1,54 @@
@@ -790,9 +792,9 @@ themselves are emulated in user space, on the bus's device host. See docs/positi
 +		};
 +	};
 +};
---- a/drivers/misc/nac-positioning/pps.c
-+++ b/drivers/misc/nac-positioning/pps.c
-@@ -0,0 +1,161 @@
+--- a/drivers/misc/nac-positioning/pps_gpio_irq.c
++++ b/drivers/misc/nac-positioning/pps_gpio_irq.c
+@@ -0,0 +1,163 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * /dev/pps_timestamp: the GNSS receiver's time pulse, as the unit's driver (pps_gpio_irq.ko)
@@ -954,3 +956,5 @@ themselves are emulated in user space, on the bus's device host. See docs/positi
 +	},
 +};
 +builtin_platform_driver(pps_driver);
++
++MODULE_LICENSE("GPL");
