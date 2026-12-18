@@ -5,8 +5,8 @@
 //! their initial contents are generated here from what the firmware expects to find, and the
 //! emulator's NAND carries them under the same volume ids.
 //!
-//! Sources: `usr/bin/early-init.sh`, `usr/bin/early-init-sub1.sh`, `pers_admin_svc` and
-//! `usr/lib/tmpfiles.d/*` of firmware 21.08.90.52.
+//! Sources: `usr/bin/early-init.sh`, `usr/bin/early-init-sub1.sh`, `usr/bin/iptables_load.sh`,
+//! `pers_admin_svc` and `usr/lib/tmpfiles.d/*` of firmware 21.08.90.52.
 
 use crate::layout::{Attr, Layout};
 
@@ -48,6 +48,8 @@ impl Partition {
     /// Runtime state lives on tmpfs: `var/run` and `var/lock` in `/run`, where libdbus looks for
     /// the system bus socket; `var/log` and `var/tmp` in `/var/volatile` → `/tmp/volatile`, which
     /// is recreated at every boot.
+    ///
+    /// The firewall's static rules are factory content too: `var/oip`.
     pub const RW_DATA: Partition = Partition {
         name: "rwdata",
         volume_id: 60,
@@ -62,7 +64,7 @@ impl Partition {
                 .dir("local", Attr::root(0o755))
                 .dir("cache", Attr::root(0o755))
                 .dir("spool", Attr::root(0o755));
-            Layout::new().nest("var", var).dir("opt", Attr::root(0o755))
+            Layout::new().nest("var", var).nest("var/oip", firewall()).dir("opt", Attr::root(0o755))
         },
     };
 
@@ -73,6 +75,29 @@ impl Partition {
         (self.initial)()
     }
 }
+
+/// The firewall's static rules, as `var/oip` holds them: `iptables.service`
+/// (`usr/bin/iptables_load.sh`) loads every `iptables/*.rules` with `iptables-restore` and every
+/// `ip6tables/*.rules` with `ip6tables-restore`, and fails when a folder has none. Nothing in the
+/// firmware or its update writes them; the unit's own aren't known, so the emulated unit's
+/// factory gives each table a file of its own that leaves every chain open (see
+/// `docs/emulator.md`, "Factory content of `/var`").
+fn firewall() -> Layout {
+    ["iptables", "ip6tables"].into_iter().fold(Layout::new(), |oip, table| {
+        oip.file(format!("{table}/nac-emu.rules"), OPEN_FILTER, Attr::root(0o644))
+    })
+}
+
+/// A filter table whose chains accept everything, in `iptables-restore`'s format (the same
+/// for IPv4 and IPv6).
+const OPEN_FILTER: &str = "\
+# nac-emu: the emulated unit's static firewall rules: every chain open
+*filter
+:INPUT ACCEPT [0:0]
+:FORWARD ACCEPT [0:0]
+:OUTPUT ACCEPT [0:0]
+COMMIT
+";
 
 #[cfg(test)]
 mod tests {
@@ -93,6 +118,24 @@ mod tests {
     fn var_run_points_at_the_dbus_socket_directory() {
         assert_eq!(node(Partition::RW_DATA, "var/run"), Some(Node::Symlink("/run".into())));
         assert_eq!(node(Partition::RW_DATA, "opt"), Some(Node::Dir));
+    }
+
+    #[test]
+    fn the_firewall_has_static_rules_for_both_tables() {
+        for table in ["iptables", "ip6tables"] {
+            let path = format!("var/oip/{table}/nac-emu.rules");
+            let Some(Node::File(rules)) = node(Partition::RW_DATA, &path) else {
+                panic!("no {path}");
+            };
+            let rules = String::from_utf8(rules).unwrap();
+            // iptables-restore: a table, its chains' policies, and the commit.
+            let lines: Vec<_> = rules.lines().filter(|line| !line.starts_with('#')).collect();
+            assert_eq!(lines.first(), Some(&"*filter"));
+            assert_eq!(lines.last(), Some(&"COMMIT"));
+            for chain in ["INPUT", "FORWARD", "OUTPUT"] {
+                assert!(lines.contains(&format!(":{chain} ACCEPT [0:0]").as_str()), "{chain}");
+            }
+        }
     }
 
     #[test]

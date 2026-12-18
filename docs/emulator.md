@@ -215,7 +215,9 @@ at every boot:
    Empty volumes get a fresh UBIFS on their first mount; the firmware's partitions get the
    entries of their initial layout ([`nac-image::partitions`](../crates/nac-image/src/partitions.rs))
    that are missing, at every boot, so an interrupted first fill is completed while what the
-   firmware has made of them stays;
+   firmware has made of them stays. That layout is what the factory gives a unit and the
+   firmware expects to find, among it the firewall's static rules (see
+   [Factory content of `/var`](#factory-content-of-var));
 4. checks and names the map image, where the machine has maps (see [Maps](#maps));
 5. in an update start (the host plays the bootloader and starts the update system where the
    unit would, see [The firmware update](#the-firmware-update)), installs the root filesystem
@@ -402,6 +404,22 @@ as the unit does. (The kernel's software device controller, `dummy_hcd`, would l
 need a bridge of the emulator's own to reach the host: no closer to the unit past the first
 step.) The unit's `ExecStart` ends with unloading `g_ether`, which fails here after the script
 has run; the host acts on the reported success.
+
+### Factory content of `/var`
+
+The root filesystem's `/var` and `/opt` are empty mount points: `early-init-sub1.sh` binds the
+`rwdata` volume's over them, and a unit gets that volume's content from the factory; neither the
+update nor the factory's initial loading writes it. Most of it the firmware makes itself, but not
+the firewall's static rules: `iptables.service` (`iptables_load.sh`) loads every
+`/var/oip/iptables/*.rules` with `iptables-restore` and every `/var/oip/ip6tables/*.rules` with
+`ip6tables-restore`, and fails when a folder has none. Its `OnFailure=` recovery
+(`recovery@iptables:1`) asks for a restart of the unit, at every start. Nothing in the root
+filesystem, the test software, the update system or the update's packages writes these folders
+(`DynamicFirewall` adds its rules from `/etc/oip/iptables/dynamic`), so they are factory content.
+
+The unit's own rules aren't known. The emulated unit's factory gives each folder a file of its
+own, `nac-emu.rules`, whose filter table leaves every chain open: the network the emulator had
+before, with the firmware loading it as on the unit.
 
 ### The firmware update
 
@@ -618,6 +636,7 @@ resets the unit, as the real one would. Test boots on such a host may switch the
 `nac-boot --watchdog log` (the app's "Watchdog resets the unit"): the VUC then only logs and
 reports it ([conti-devices.md](conti-devices.md#the-watchdog-proxy)).
 
+## Status
 
 - **Boots** the update's untouched `rootfs.fsn` to systemd's default target, with QEMU on Linux,
   in WSL or natively on Windows; root shell, live share (where available), display and
@@ -641,6 +660,11 @@ reports it ([conti-devices.md](conti-devices.md#the-watchdog-proxy)).
   the application framework starts the HMI applications; switching the ignition off walks the
   firmware through visual-off into its shutdown ([vuc.md](vuc.md)). Services that fail for lack
   of hardware can't restart the whole unit.
+- **Firewall:** `iptables.service` loads the factory's static rules (see
+  [Factory content of `/var`](#factory-content-of-var)) from the first production start of a
+  fresh unit on. Without them it failed at every start, and its recovery asked for a restart of
+  the unit, which the emulation overlay rejects (as it does every node restart the recovery asks
+  for), so it cost only a failed unit and a recovery run per start.
 - **Compositor:** `winston` runs on the software output plugin with both outputs (touchscreen
   at x=0, cluster feed at x=800) and repaints them; its watchdog stays satisfied. Window drawing
   (`draw_view`, buffer upload, blending) is implemented and unit-tested but hasn't drawn a real
