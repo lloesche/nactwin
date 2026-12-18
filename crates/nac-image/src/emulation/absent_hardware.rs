@@ -45,7 +45,7 @@ impl fmt::Display for Part {
 /// What the emulated unit lacks. The HMI's own processes (Qt applications, the audio settings
 /// among them) are not listed: they start without these services, as on a unit whose hardware
 /// failed.
-const ABSENT: [Part; 4] = [
+const ABSENT: [Part; 2] = [
     // The firmware's EFS is an eCryptfs mount whose key is sealed by the CAAM: the emulator
     // has no EFS, and `public/efs` on the persistence volume is a plain directory instead (see
     // [`crate::Partition::PERSIST`]).
@@ -57,21 +57,6 @@ const ABSENT: [Part; 4] = [
             r"Data-mnt\x2dwt-public-efs.service",
             "keyprovider.service",
         ],
-    },
-    // The Dirana3 audio DSP between the sound cards and the amplifier, on I2C bus 2 at 0x1c.
-    // `avDiranaBoot` boots it and reports it on a pipe the AudioManager's routing plugin waits
-    // for: without it the AudioManager never takes its bus name and is aborted by systemd,
-    // again and again.
-    Part {
-        what: "audio DSP",
-        devices: &["/sys/bus/i2c/devices/2-001c"],
-        units: &["media-audiomanager.service"],
-    },
-    // On SPI, with a pipe to the audio DSP.
-    Part {
-        what: "AM/FM radio front end",
-        devices: &["/dev/spidev2.1"],
-        units: &["brs-amfmcore.service"],
     },
     // A CSR chip, on the unit's second UART.
     Part {
@@ -126,8 +111,7 @@ mod tests {
 
     #[test]
     fn parts_are_named_with_their_devices() {
-        assert_eq!(ABSENT[1].to_string(), "audio DSP (/sys/bus/i2c/devices/2-001c)");
-        assert_eq!(ABSENT[3].to_string(), "Bluetooth and Wi-Fi chip (/dev/ttymxc1)");
+        assert_eq!(ABSENT[1].to_string(), "Bluetooth and Wi-Fi chip (/dev/ttymxc1)");
     }
 
     /// The machine has a USB host controller (see `nac-emu`): the USB manager runs. Machines

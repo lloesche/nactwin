@@ -4,6 +4,8 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 
+use guest_daemon::context;
+
 const DEVICE: &str = "/dev/nac-gnss";
 
 pub struct Uart {
@@ -12,11 +14,8 @@ pub struct Uart {
 
 impl Uart {
     pub fn open() -> io::Result<Self> {
-        let device = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(DEVICE)
-            .map_err(|err| io::Error::new(err.kind(), format!("{DEVICE}: {err}")))?;
+        let device =
+            OpenOptions::new().read(true).write(true).open(DEVICE).map_err(context(DEVICE))?;
         Ok(Self { device })
     }
 

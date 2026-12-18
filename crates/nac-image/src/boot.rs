@@ -60,3 +60,7 @@ pub const GNSS_DAEMON_PATH: &str = "/usr/lib/nac-emu/gnssd";
 /// systemd service of the emulation overlay. A failure is logged, and the firmware starts
 /// without it.
 pub const POWER_ON_DIR: &str = "/usr/lib/nac-emu/power-on";
+
+/// Where the payload installs the emulated Dirana3 (AM/FM tuners and audio DSP), `nac-diranad`,
+/// which the emulation overlay's `nac-emu-dirana.service` runs.
+pub const DIRANA_DAEMON_PATH: &str = "/usr/lib/nac-emu/diranad";

@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use nac_emu::{Emmc, GuestFile, Machine, MachineConfig, Ports, QemuBackend, Sound};
-use nac_image::boot::{GNSS_DAEMON_PATH, LVDS_DAEMON_PATH, VUC_DAEMON_PATH};
+use nac_image::boot::{DIRANA_DAEMON_PATH, GNSS_DAEMON_PATH, LVDS_DAEMON_PATH, VUC_DAEMON_PATH};
 
 const USAGE: &str = "\
 usage: nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand <nand.img> [options]
@@ -24,6 +24,8 @@ usage: nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand
   --vucd <file>              the emulated vehicle controller (nac-vucd) to install
   --lvdsd <file>             the emulated LVDS back-channel (nac-lvdsd) to install
   --gnssd <file>             the emulated GNSS receiver (nac-gnssd) to install
+  --diranad <file>           the emulated Dirana3, AM/FM tuners and audio DSP (nac-diranad),
+                             to install
   --share <dir>              share a folder live at /mnt/host (needs a QEMU with 9p)
   --qemu <path>              QEMU executable (default: qemu-system-arm)
   --wsl <distro>             run qemu-system-arm in WSL instead
@@ -146,6 +148,11 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
             "--gnssd" => {
                 let file = GuestFile::from_host(GNSS_DAEMON_PATH, &value, 0o755)
                     .map_err(|err| format!("--gnssd {value}: {err}"))?;
+                payload.push(file);
+            }
+            "--diranad" => {
+                let file = GuestFile::from_host(DIRANA_DAEMON_PATH, &value, 0o755)
+                    .map_err(|err| format!("--diranad {value}: {err}"))?;
                 payload.push(file);
             }
             "--atb" => {

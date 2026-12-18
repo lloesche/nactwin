@@ -90,43 +90,12 @@ PulseAudio on Linux and in WSL, CoreAudio on macOS); `nac-boot` keeps it silent 
 `--sound host`, so test machines stay quiet. A silent machine still clocks its streams (QEMU's
 `none` driver plays at the real pace).
 
-The **audio DSP** is not emulated: there is no I²C bus with a Dirana3 on it, so `avDiranaBoot`
-never reports the DSP and the AudioManager would wait for it until systemd aborts it, again and
-again. It stays masked as absent hardware
-([`absent_hardware`](../crates/nac-image/src/emulation/absent_hardware.rs)); services that
-need the AudioManager fail as on a unit whose DSP doesn't answer. The Dirana3 also holds the
-AM/FM tuners; it is emulated as a component of its own, on the I2C bus host ([i2c.md](i2c.md)).
-What it takes, as far as the audio side goes, is below.
-
-### What emulating the DSP takes
-
-Found so far (the firmware's DSP libraries, `avDiranaBoot.exe` run under QEMU's user mode, and
-the bootloader):
-
-- **Its interface.** I²C bus 2, address `0x1c` (the device tree's `i2c-config`, see
-  [i2c.md](i2c.md)); the emulator has the bus. The DSP's memories are reached through a 3-byte
-  address followed by the data: 3 bytes per word of X memory, 2 per word of Y memory, written as one
-  message and read as a write of the address and a read of the data (`libAvDiranaUtils`'
-  `CDiranaCom`); its registers likewise. The AudioManager's Dirana plugin and the boot both talk
-  to it this way (`libavDiranaCom`, `libssw-i2c`).
-- **Who boots it.** `avDiranaBoot.exe` resets the DSP through two GPIOs (reset and boot state,
-  sysfs GPIO), loads its RAM patches and configuration tables (`libprodDiranaDomainCfg`) over I²C,
-  and reports the booted DSP (its firmware version) on `/dev/dirana_boot.pipe`, to which the
-  AudioManager's plugin and the sound generators register their own pipes. On the unit it is
-  started by the fast-boot system before the main root filesystem's `early-init` (which links the
-  pipe into `/run/audio` and moves the running process into its cgroup); the main root filesystem
-  only carries `media-dirana-boot.sh` to start it from `early-init.conf`. The emulator boots the
-  main system directly, so it has to start it the same way.
-- **What it reads first.** The hardware variant from the image I/O service's shared memory
-  (`/proc/oip/ssw/shm_access/iio_0603`, `iio_0606`, `iio_0636`, a `/proc` interface of
-  Continental's kernel), and the hardware sample from the kernel command line's `boot_inf=`,
-  which the unit's bootloader appends with `run_rsn=` (the start reason), `root=` and
-  `img_inf_raw=`. The emulator's command line has none of them; without `boot_inf=` the boot
-  crashes before its first I²C transfer.
-
-So the DSP needs, besides its model on the bus: the bootloader's command line parameters, the
-image I/O data, the SoC's GPIOs at the unit's numbers, and the start of `avDiranaBoot` that the
-fast-boot system does on the unit.
+The **audio DSP** is the Dirana3, emulated with its AM/FM tuners as a component of its own
+([dirana.md](dirana.md)): `avDiranaBoot` boots it (reset and handshake GPIOs, RAM patches and
+configuration tables over I²C, its firmware version read back) and reports it on
+`/dev/dirana_boot.pipe`, and the AudioManager's Dirana plugin configures it. The emulated DSP
+takes its configuration and reads it back; it doesn't process sound: what plays goes from the
+sound cards to QEMU as above.
 
 ## Checking it
 

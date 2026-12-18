@@ -2,7 +2,7 @@
 //! module `lvds_ts.ko`, which the unit loads before systemd starts (`early-init.sh` runs the
 //! module loader), so its users find `/dev/lvds_ts` and the touch input devices from the start.
 
-use super::UNITS;
+use super::{UNITS, daemon_unit};
 use crate::boot::LVDS_DAEMON_PATH;
 use crate::layout::{Attr, Layout};
 
@@ -18,18 +18,11 @@ const USERS: [&str; 3] =
 /// linked the input devices by name (`60-persistent-touchscreen.rules`): it runs after udev
 /// and before every user, needing nothing else.
 fn lvds_service() -> String {
-    let users = USERS.join(" ");
-    format!(
-        "\
-[Unit]
-Description=nac-emu LVDS back-channel: /dev/lvds_ts and the touch input devices
-DefaultDependencies=no
-After=systemd-udevd.service
-Before={users}
-[Service]
-Type=notify
-ExecStart={LVDS_DAEMON_PATH}
-"
+    let order = format!("After=systemd-udevd.service\nBefore={}\n", USERS.join(" "));
+    daemon_unit(
+        "nac-emu LVDS back-channel: /dev/lvds_ts and the touch input devices",
+        &order,
+        LVDS_DAEMON_PATH,
     )
 }
 

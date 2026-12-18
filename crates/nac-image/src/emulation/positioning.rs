@@ -6,7 +6,7 @@
 //! the firmware's power handling (`libgph`) and opens the UART at its start, so the receiver is
 //! on its wires before that.
 
-use super::UNITS;
+use super::{UNITS, daemon_unit};
 use crate::boot::GNSS_DAEMON_PATH;
 use crate::layout::{Attr, Layout};
 
@@ -19,16 +19,10 @@ const USER: &str = "ovip-core-ssw-sensorframework.service";
 /// `nac-gnssd` reports ready once it is on its wires; it needs the kernel's devices only, and
 /// starts early, as the sensor framework does.
 fn gnss_service() -> String {
-    format!(
-        "\
-[Unit]
-Description=nac-emu GNSS receiver on /dev/ttymxc2 and its lines, and the inertial sensors' motion
-DefaultDependencies=no
-Before={USER}
-[Service]
-Type=notify
-ExecStart={GNSS_DAEMON_PATH}
-"
+    daemon_unit(
+        "nac-emu GNSS receiver on /dev/ttymxc2 and its lines, and the inertial sensors' motion",
+        &format!("Before={USER}\n"),
+        GNSS_DAEMON_PATH,
     )
 }
 

@@ -1,0 +1,15 @@
+[package]
+name = "nac-diranad"
+version = "0.1.0"
+description = "The emulated Dirana3 (AM/FM tuners and audio DSP): hosts it on I2C bus 2 and drives its handshake line"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# A static std binary for armv7-unknown-linux-musleabi, like nac-vucd (see the Makefile's
+# `guest` target).
+
+[dependencies]
+guest-daemon = { path = "../guest-daemon" }
+nac-dirana = { path = "../../../crates/nac-dirana" }
+nac-i2c = { path = "../../../crates/nac-i2c" }

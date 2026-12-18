@@ -16,6 +16,7 @@
 //! host's payload such as the display output plugin) is `nac-init`'s job.
 
 mod absent_hardware;
+mod dirana;
 mod lifecycle;
 mod lvds;
 mod positioning;
@@ -29,6 +30,26 @@ use crate::layout::{Attr, Layout};
 
 /// systemd's directory for local units and enablement links.
 const UNITS: &str = "etc/systemd/system";
+
+/// The unit of an emulated part's guest daemon, `exec`: it starts outside systemd's default
+/// dependencies, ordered by `order` (`Before=`/`After=` lines), and tells systemd when it is
+/// ready. A daemon that fails, its device host or link gone, exits with an error and is started
+/// again, as the part comes back on the unit after a glitch; a second apart, so a part that
+/// can't come up doesn't spin.
+fn daemon_unit(description: &str, order: &str, exec: &str) -> String {
+    format!(
+        "\
+[Unit]
+Description={description}
+DefaultDependencies=no
+{order}[Service]
+Type=notify
+ExecStart={exec}
+Restart=on-failure
+RestartSec=1
+"
+    )
+}
 
 /// The unit's debug console is its first UART, `ttymxc0`: the firmware's debug target starts a
 /// getty there (`serial-getty@ttymxc0.service`, 20 s after boot) and some tools write to it. The
@@ -206,6 +227,8 @@ pub fn overlay(rootfs: &Path) -> Result<Layout, EmulationError> {
     // The images the factory and the bootloader provide.
     // The GNSS receiver at the far end of its wires, and the inertial sensors' motion.
     layout = positioning::overlay(layout);
+    // The Dirana3 (AM/FM tuners, audio DSP) on its I2C bus.
+    layout = dirana::overlay(layout);
     // Services of hardware the emulator lacks (the EFS's key sealing among it) are masked
     // instead of crash-looping.
     layout = absent_hardware::overlay(layout, rootfs)?;
@@ -280,6 +303,17 @@ mod tests {
 
     use super::*;
     use crate::layout::Node;
+
+    #[test]
+    fn a_daemon_unit_is_ordered_ready_on_notify_and_restarted() {
+        let unit = daemon_unit("a part", "Before=b.service\n", "/usr/lib/nac-emu/partd");
+        assert_eq!(
+            unit,
+            "[Unit]\nDescription=a part\nDefaultDependencies=no\nBefore=b.service\n\
+             [Service]\nType=notify\nExecStart=/usr/lib/nac-emu/partd\n\
+             Restart=on-failure\nRestartSec=1\n"
+        );
+    }
 
     const DROP_IN: &str = "[Service]\n\
                            # wait for /dev/galcore\n\

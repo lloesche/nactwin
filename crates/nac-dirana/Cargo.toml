@@ -1,0 +1,12 @@
+[package]
+name = "nac-dirana"
+version = "0.1.0"
+description = "The emulated NXP Dirana3 of the Continental NAC head unit (AM/FM tuners and audio DSP on I2C): chip, radio, RDS, station list"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nac-gpio = { path = "../nac-gpio" }
+nac-i2c = { path = "../nac-i2c" }
+thiserror.workspace = true

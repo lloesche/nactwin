@@ -1591,6 +1591,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nac-dirana"
+version = "0.1.0"
+dependencies = [
+ "nac-gpio",
+ "nac-i2c",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "nac-emu"
 version = "0.1.0"
 dependencies = [

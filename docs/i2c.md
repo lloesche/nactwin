@@ -13,7 +13,7 @@ each `i2c-config-data@<n>` entry gives a device number the firmware uses (`devic
 
 | Device numbers | Bus | Address | Device |
 |---|---|---|---|
-| 0, 1 | `/dev/i2c-2` | `0x1c` | the Dirana3 audio DSP (the board's node `dirana3@1c`; see [sound.md](sound.md)) |
+| 0, 1 | `/dev/i2c-2` | `0x1c` | the Dirana3 audio DSP and AM/FM tuners (the board's node `dirana3@1c`; see [dirana.md](dirana.md)) |
 | 0x18, 0x19 | `/dev/i2c-2` | `0x0b` | not identified |
 | 0x39, 0x3a | `/dev/i2c-2` | `0x17` | not identified |
 | 0x0c, 0x0d | `/dev/i2c-2` | `0x64` | not identified |
@@ -72,8 +72,8 @@ transfer in order (a repeated start between them), then a stop for every device 
 reached; a device that refuses a message ends the transfer with a NACK.
 
 Emulated so far: the gyroscope (0x68) and the accelerometer (0x18) on bus 0, hosted by the GNSS
-receiver's daemon `nac-gnssd` ([positioning.md](positioning.md)); the Dirana3 on bus 2 (audio DSP
-and tuners) is to come.
+receiver's daemon `nac-gnssd` ([positioning.md](positioning.md)), and the Dirana3 on bus 2 (audio
+DSP and tuners), hosted by `nac-diranad` ([dirana.md](dirana.md)).
 Checked in a booted guest: `/dev/i2c-0` … `3` and `/proc/device-tree/i2c-config` exist; a write and
 a read on `/dev/i2c-2` reach a host on `/dev/nac-i2c-2` as records and fail with `ENXIO` when it
 answers so; a transfer on a bus without a host fails with `ENXIO` at once.

@@ -24,8 +24,9 @@ disks. The goal is the full system with both screens and its inputs; the
 | Image I/O | factory-written hardware info on raw flash; the bootloader's exchange data in RAM, `/proc/oip/ssw/shm_access` | the hardware info written into NBA's volume when the host makes a new NAND image, as the factory does; `nac-init` reading the exchange data's images from it as the bootloader does, for the guest kernel's `nac-shm-access` driver ([imageio.md](imageio.md)) |
 | Low-voltage detector | a supply monitor on GPIOs, `vlow_handler.ko`: `/dev/vlow`, the persistence's emergency page on flash | the guest kernel's `nac-vlow` driver, its supply line set from the host's power supply ([vlow.md](vlow.md)) |
 | Vehicle controller | the VUC, a microcontroller on SPI: `/dev/vuc_*` | `nac-vucd`, a guest daemon serving every `/dev/vuc_*` device the firmware opens with CUSE (lifecycle, keys, CAN, audio, diagnosis, software loading, trace), told the vehicle's state by the host over a virtio serial port; the driver's bus with the link's state (`sync_state`) from a kernel patch ([vuc.md](vuc.md)) |
-| Sound | the ESAI and three SSI cards, all into the Dirana3 audio DSP on I²C, which drives the amplifier | the same ALSA cards from our guest driver [`nac-audio`](../emu/kernel/nac-audio.patch), played through a virtio sound device by QEMU on the host's speakers (or silently); the DSP is absent ([sound.md](sound.md)) |
-| I2C | four i.MX I2C controllers, reached from user space through i2c-dev as the device tree's `i2c-config` node lists them | the same buses from our guest driver [`nac-i2c`](../emu/kernel/nac-i2c.patch), with that node; their devices emulated in user space ([i2c.md](i2c.md)): so far the gyroscope and the accelerometer on bus 0 ([positioning.md](positioning.md)) |
+| Sound | the ESAI and three SSI cards, all into the Dirana3 audio DSP on I²C, which drives the amplifier | the same ALSA cards from our guest driver [`nac-audio`](../emu/kernel/nac-audio.patch), played through a virtio sound device by QEMU on the host's speakers (or silently); the DSP is the emulated Dirana3, configured but not processing sound ([sound.md](sound.md), [dirana.md](dirana.md)) |
+| I2C | four i.MX I2C controllers, reached from user space through i2c-dev as the device tree's `i2c-config` node lists them | the same buses from our guest driver [`nac-i2c`](../emu/kernel/nac-i2c.patch), with that node; their devices emulated in user space ([i2c.md](i2c.md)): the gyroscope and the accelerometer on bus 0 ([positioning.md](positioning.md)), the Dirana3 on bus 2 ([dirana.md](dirana.md)) |
+| Radio, audio DSP | NXP Dirana3 on I²C bus 2 (two AM/FM tuners and the audio DSP), with a reset and a handshake GPIO, booted by the firmware's `avDiranaBoot` | `nac-diranad`, a guest daemon hosting the chip on the bus, its tuners receiving a station list with RDS ([dirana.md](dirana.md)) |
 | Touch, display control | the touchscreen's LVDS back-channel, `lvds_ts.ko`: `/dev/lvds_ts` and the input devices "Continental Local Gestures", "Global Gestures", "Handwriting" | `nac-lvdsd`, a guest daemon serving `/dev/lvds_ts` with CUSE and the input devices with uinput, as the driver of a healthy display does; the host's finger reaches it over a virtio serial port ([lvds.md](lvds.md)) |
 | Positioning | a SiRF GNSS receiver on UART3 (`/dev/ttymxc2`) with its time pulse (`pps_gpio_irq.ko`: `/dev/pps_timestamp`) and power lines on GPIOs; a gyroscope (`positioning.ko`: `/dev/gyro`) and an accelerometer on I2C1 | the guest kernel's `nac-positioning` drivers (the unit's devices, the UART) on the emulated GPIO controller and I2C buses, and `nac-gnssd`, the receiver at the wires' far end and the sensors on the bus; the host says where the car is over a virtio serial port ([positioning.md](positioning.md)) |
 | Keys | VUC | the VUC's key channel, from the host's `key` and `turn` messages ([vuc.md](vuc.md)) |
@@ -34,6 +35,10 @@ disks. The goal is the full system with both screens and its inputs; the
 | Telematics box | a separate unit with its own SIM on USB (a network device), talking MQTT to the head unit | `nac-atb`, a host-side program that QEMU puts on the USB bus with `usb-redir`, its network side QEMU's user-mode network; present by default, see [atb.md](atb.md) |
 | SoC temperature | the i.MX6's sensor, thermal zone 0 (`imx_thermal_zone`), read by the lifecycle manager and passed on to the VUC | a thermal zone of that type from a small kernel driver, reporting a steady 45 °C ([thermal.md](thermal.md)) |
 | Debug console | UART1, `/dev/ttymxc0`: kernel console, and a login 20 s after boot (`ovip-sys-debug.timer` wants `serial-getty@ttymxc0.service`) | the board's PL011 `ttyAMA0`, also named `/dev/ttymxc0` by a udev rule, so the firmware's own getty runs on it, logging root in without a password; served on a TCP port (see below) |
+
+The emulated parts' guest daemons (`nac-vucd`, `nac-lvdsd`, `nac-gnssd`, `nac-diranad`) are
+systemd services of the emulation overlay; one that fails exits with an error and systemd starts
+it again a second later (`Restart=on-failure`), as the part comes back after a glitch on the unit.
 
 Every change to the firmware's files is described in
 [`crates/nac-image/src/emulation.rs`](../crates/nac-image/src/emulation.rs), which documents why
@@ -44,8 +49,7 @@ libraries linked against the firmware's own EGLIBC 2.11, see
 
 ## Absent hardware
 
-The emulated unit lacks hardware the firmware drives: the audio DSP, the radio
-front end and the Bluetooth/Wi-Fi chip. Left alone, their services fail and are restarted
+The emulated unit lacks hardware the firmware drives: the Bluetooth/Wi-Fi chip. Left alone, their services fail and are restarted
 for good: `Restart=` and the `OnFailure=` recovery start them again, and every abort runs the
 firmware's crash handler (`exceptionh.sh`, set as the kernel's `core_pattern`: an lz4 core dump
 and a report of the whole system). On a booted machine that was about five crash reports a
@@ -64,11 +68,10 @@ start, once, without a restart.
 
 The table of parts, with the devices that show each on the unit and the units masked for it,
 is [`absent_hardware`](../crates/nac-image/src/emulation/absent_hardware.rs) itself. In short:
-the i.MX CAAM that seals the EFS key, the audio DSP (the Dirana3 on I²C), the AM/FM radio
-front end and the Bluetooth/Wi-Fi chip.
+the i.MX CAAM that seals the EFS key and the Bluetooth/Wi-Fi chip.
 
 An emulated component that provides a part (the VUC's channels served by `nac-vucd`, the LVDS
-back-channel served by `nac-lvdsd`, the sound cards) takes its services back by removing its part
+back-channel served by `nac-lvdsd`, the sound cards, the Dirana3 hosted by `nac-diranad`) takes its services back by removing its part
 from that table. The HMI's own processes are never masked: the audio settings application, for
 one, starts without the audio services, as on a unit whose audio hardware failed. The firmware's
 crash handler is kept: once the loops are gone it runs for real crashes only, which is what it is
@@ -166,7 +169,7 @@ the `nac-boot` command) starts QEMU with:
 | Input | What it is |
 |---|---|
 | kernel | the zImage built below |
-| initramfs | generated at every start: `nac-init` as `/init`, plus a payload of guest files below `/payload` (e.g. the display output plugin as `/payload/usr/lib/libwlxs-sw-output.so`, and the emulated components' daemons `nac-vucd`, `nac-lvdsd` and `nac-gnssd`) |
+| initramfs | generated at every start: `nac-init` as `/init`, plus a payload of guest files below `/payload` (e.g. the display output plugin as `/payload/usr/lib/libwlxs-sw-output.so`, and the emulated components' daemons `nac-vucd`, `nac-lvdsd`, `nac-gnssd` and `nac-diranad`) |
 | device tree | the `virt` board's, as QEMU makes it for the machine, with the unit's bootloader's `/chosen` properties added (`device-tree.dtb` in the run folder; see [boot.md](boot.md#in-the-emulator)) |
 | disk `nac-rootfs` (read-only) | the update's decrypted root filesystem image `rootfs.fsn`, a raw UBIFS image |
 | disk `nac-nand` | the emulated NAND, an image of the unit's chip (data, OOB and a descriptor of the format, [nand.md](nand.md#the-image)), created as erased flash if missing; the system's state lives here |

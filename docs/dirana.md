@@ -1,0 +1,121 @@
+# Dirana3: AM/FM tuner and audio DSP
+
+The NAC's radio front end is not a tuner chip of its own: it is the NXP **Dirana3** (SAF775x),
+one chip that holds the unit's two AM/FM tuners and its audio DSP. The i.MX talks to it over
+I2C, with two GPIOs (reset and handshake). The firmware boots it (`avDiranaBoot`), the AM/FM
+core (`brsCore`, unit `brs-amfmcore`) drives its tuners, and the audio manager its DSP. (`/dev/spidev2.1`, which
+`brsCore` also names, is the DAB module's link, on units with DAB: a part of its own.)
+
+From the root filesystem of firmware 21.08.90.52: strings and disassembly of `brsCore`,
+`avDiranaBoot.exe`, `libavDiranaCom.so`, `libprodDiranaDomainCfg.so`,
+`libAvDriverDirana3FW72.so`, `libav-i2c-d3-hs.so` and `libssw-i2c.so`, and their traffic with
+the emulated chip.
+
+## On the unit
+
+### Wiring
+
+| Line | i.MX side | Use |
+|---|---|---|
+| I2C | bus 2 (`/dev/i2c-2`), address `0x1c` | everything: one `I2C_RDWR` per access, write of an address, then data or a read after a repeated start |
+| GPIO4 of the Dirana | GPIO 203 (bank 7, line 11), input | the chip's handshake: high while it can take a message, low while busy, low for good with an error code to read when it has failed. The high-speed I2C library waits for it before each message; the boot program waits for its rising edge after reset and after each boot step |
+| reset | GPIO 74, output | the boot program pulses it before booting the chip |
+
+The firmware finds the bus in the board's device tree, node `/i2c-config` ([i2c.md](i2c.md)):
+the Dirana3 is its devices 0 and 1 (written as 0, read as 1). The high-speed I2C library
+(`libav-i2c-d3-hs`) picks the handshake line by the board name: 203 on a board named
+`DPCA MRN EVO` (the NAC's project), another line elsewhere.
+
+### Boot
+
+`avDiranaBoot` runs from before the root filesystem's `early-init` (which moves it into its
+control group) and creates `/dev/dirana_boot.pipe`, linked to `/run/audio/dirana_boot.pipe`. Its
+configuration (`libprodDiranaDomainCfg`) reads the hardware sample from the kernel command line
+(`boot_inf=x…`, as the bootloader passes it: its third hex digit, `C`–`F` for a D sample) and the
+radio and audio variant from the hardware-info registry. Then:
+
+1. reset (GPIO 74), the boot commands and RAM patches (`e1…`, `ee…`, `ea…` messages, a few
+   thousand), the firmware versions read back (`e2`, 19 bytes: ARM core, three radio DSPs, two
+   audio DSPs);
+2. the audio DSP: the driver library for the reported audio DSP firmware
+   (`libAvDriverDirana3FW72` for 0.7) writes its tables;
+3. early audio: topology, filters, and the primary tuner to a first station.
+
+Each user of the chip (the AM/FM core, the sound generator, the audio manager) then writes a
+request with its own pipe's name into the boot pipe and waits up to 20 s for the answer; the AM/FM
+core carries on without one.
+
+### Addresses
+
+The first byte of a message tells what it addresses:
+
+| First byte | Address | |
+|---|---|---|
+| `00`–`1f`, `60`–`7f` | tuner 1 and tuner 2 registers | write: MODE (tuning action in bits 6–4, band in bits 2–0: 0 FM, 2–4 AM bands, 7 off), FREQ (FM in 10 kHz, AM in kHz), TUNER, … Read from `00`: status and RDS (below); identification at `13` (3 bytes: type 4 = Dirana3, variant, software) |
+| `e0`, register | a tuner register, read back | |
+| other `20`–`df` | audio registers | |
+| `e1`–`ef` | chip control | boot commands and patches; `e2` firmware versions, `e3` processing status |
+| `f0`–`ff` + 2 bytes | DSP memories | coefficients and tables |
+
+A tuner's read registers, from its base: status (quality read status in bits 7–5: 5 for FM, 7
+for AM once measured; RDS data waiting, bit 4; stereo, bit 3), level (16 + dBµV), ultrasonic
+noise, multipath, frequency offset, IF bandwidth, modulation, RDS status (data available,
+synchronised), RDS blocks A–D (big-endian), RDS block errors (two bits a block). The AM/FM core
+searches by tuning frequency after frequency and judging each by these; it reads RDS by polling
+the status for "data waiting", then the 19 bytes.
+
+## In the emulator
+
+One component, `nac-dirana`, replaceable as a whole:
+
+| Part | Where | What |
+|---|---|---|
+| board | [`nac_dirana::board`](../crates/nac-dirana/src/board.rs) | bus 2, address `0x1c`; the chip's lines, the board's `dirana-ready` and `dirana-reset` ([`nac-gpio`](../crates/nac-gpio)) |
+| chip | [`nac_dirana::chip`](../crates/nac-dirana/src/chip.rs) | an [`nac_i2c::Device`](../crates/nac-i2c/src/bus.rs) with the address map above: identification and firmware versions as the firmware expects them (ARM 5.2, audio DSPs 0.7), registers and memories (24-bit X and 16-bit Y words) read back as written at any address, busy after each control message, no answer while held in reset and a fresh start after it |
+| tuners | [`nac_dirana::radio`](../crates/nac-dirana/src/radio.rs), [`rds`](../crates/nac-dirana/src/rds.rs), [`stations`](../crates/nac-dirana/src/stations.rs) | reception at the tuned frequency from a station list: quality on a station or noise between them, RDS groups (programme service name 0A, radio text 2A) at the station rate, 11.4 a second |
+| daemon | `nac-diranad` ([`guest/crates/nac-diranad`](../guest/crates/nac-diranad)), `nac-emu-dirana.service` ([`nac-image::emulation`](../crates/nac-image/src/emulation/dirana.rs)) | hosts I2C bus 2 (`/dev/nac-i2c-2` of the guest kernel's `nac-i2c`, [i2c.md](i2c.md)) with the chip on it, follows the SoC's reset line, and drives GPIO4 on the GPIO wire ([gpio.md](gpio.md)) as the chip model says, under one lock with the model's state: high from power-on (a power-on program), low as each control message's transfer returns and high right after, low while the SoC holds the reset line low |
+
+The firmware's `avDiranaBoot` is started by `nac-init` as by the unit's initramfs, and the
+bootloader's `boot_inf` is on the kernel command line ([boot.md](boot.md)). The daemon starts
+early in systemd's boot; until it hosts the bus, the boot program's transfers fail and it tries
+again.
+
+The busy pulse has no width, and needs none: the boot program's DSP library watches GPIO4 from
+a thread of its own, which sets the line's sysfs `edge` to rising and waits in `poll` on its
+`value` file, then reads the level; the kernel's edge notification stays pending until that file
+is read, so an edge that was over before the thread is back in `poll` still ends its next wait
+at once (and the level it then reads is high, as the chip is ready).
+
+### Stations
+
+The default list is in [`stations`](../crates/nac-dirana/src/stations.rs): five FM stations with
+RDS between 87.6 and 104.3 MHz and one on medium wave. A list in the guest at
+`/etc/nac-emu-radio-stations` replaces it (read when the daemon starts), one station a line:
+
+```text
+# frequency | PI   | PTY | name     | radio text
+87.6        | F201 | 10  | TWIN FM  | nactwin - a digital twin of the NAC head unit
+1440
+```
+
+`journalctl -u nac-emu-dirana` shows resets and each tuner's frequency as it changes.
+
+### Status
+
+- `avDiranaBoot` boots the emulated chip completely (reset, boot commands and patches, firmware
+  check, audio DSP tables, early audio on tuner 1) and serves its pipe.
+- The AudioManager runs and configures the DSP through its Dirana plugin. Its unit gives it 10 s
+  to take its bus name, which it does only once the DSP has booted: on an emulator under heavy
+  load the first start can miss that, and systemd's restart succeeds.
+- `brsCore` runs: it opens the chip through the high-speed library, sets up both tuners, reports
+  its system ready and keeps its station list with the second tuner: it finds the list's
+  stations by their quality and RDS, then checks them in turn. It stays up (more than 10 minutes
+  under a guest load of 25–35). (Before the bus host, on a CUSE i2c-dev with several round trips
+  per transfer, its tuner thread's request queue overflowed after a few minutes under load and it
+  crashed.)
+- The AM/FM core doesn't identify the chip yet: it reads the radio's hardware description
+  (`ERG_OIP_HWI_DIRANA_HERO_CONFIG`) and its codings through the persistence client library,
+  whose key reads all fail for it in the emulator (error -6). Without the chip type its low-level
+  register accesses (mute, tuner configuration) go to address 0.
+- Audio: the chip has no audio path; what plays goes from the sound cards to QEMU
+  ([sound.md](sound.md)).

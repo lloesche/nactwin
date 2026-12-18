@@ -29,6 +29,7 @@ dependencies = [
  "libc",
  "nac-cuse",
  "nac-gpio",
+ "nac-i2c",
  "nac-link",
 ]
 
@@ -47,6 +48,24 @@ name = "nac-cuse"
 version = "0.1.0"
 dependencies = [
  "thiserror",
+]
+
+[[package]]
+name = "nac-dirana"
+version = "0.1.0"
+dependencies = [
+ "nac-gpio",
+ "nac-i2c",
+ "thiserror",
+]
+
+[[package]]
+name = "nac-diranad"
+version = "0.1.0"
+dependencies = [
+ "guest-daemon",
+ "nac-dirana",
+ "nac-i2c",
 ]
 
 [[package]]

@@ -13,4 +13,5 @@ publish.workspace = true
 libc = "0.2"
 nac-cuse = { path = "../../../crates/nac-cuse" }
 nac-gpio = { path = "../../../crates/nac-gpio" }
+nac-i2c = { path = "../../../crates/nac-i2c" }
 nac-link = { path = "../../../crates/nac-link" }

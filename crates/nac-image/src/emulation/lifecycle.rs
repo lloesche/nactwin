@@ -1,7 +1,7 @@
 //! The head unit's lifecycle in the emulator: the vehicle controller the lifecycle manager
 //! talks to, and no node restarts over hardware the emulator lacks.
 
-use super::{EmulationError, UNITS};
+use super::{EmulationError, UNITS, daemon_unit};
 use crate::boot::VUC_DAEMON_PATH;
 use crate::layout::{Attr, Layout};
 
@@ -18,19 +18,9 @@ const SYSINIT: &str = "sysinit.target";
 /// device once, at their start (the SEM daemon). It needs nothing but devtmpfs, so it runs as
 /// early as the lifecycle manager itself (which has no default dependencies either).
 fn vuc_service() -> String {
-    format!(
-        "\
-[Unit]
-Description=nac-emu vehicle controller (VUC): /dev/vuc_*
-DefaultDependencies=no
-Before={NODE_STATE_MANAGER} {SYSINIT}
-[Service]
-Type=notify
-ExecStart={VUC_DAEMON_PATH}
-[Install]
-WantedBy={NODE_STATE_MANAGER} {SYSINIT}
-"
-    )
+    let order = format!("Before={NODE_STATE_MANAGER} {SYSINIT}\n");
+    let unit = daemon_unit("nac-emu vehicle controller (VUC): /dev/vuc_*", &order, VUC_DAEMON_PATH);
+    format!("{unit}[Install]\nWantedBy={NODE_STATE_MANAGER} {SYSINIT}\n")
 }
 
 /// The firmware's udev rules give the VUC driver's devices (its subsystem `vuc`) to the group
