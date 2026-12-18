@@ -150,6 +150,22 @@ used of those becomes it, so the unit keeps its state; dropping its firmware upd
 what is installed. The sidebar names the other old folders with their size: they are no longer
 used, and deleting them frees the space (the app doesn't delete them itself).
 
+## Where the car is
+
+The car is parked at a place of the user's: `nactwin-data/settings.json` names it,
+
+```json
+{ "place": { "latitude": 50.1109, "longitude": 8.6821, "altitude": 112 }, "radio_sound": true }
+```
+
+(this example is the default, a car park in Frankfurt am Main), and `--place <lat>,<lon>`
+overrides it for a run. The emulated GNSS receiver reports it, and the radio receives what is on
+air there from the transmitter catalogue in `nactwin-data/broadcast/transmitters.tsv`
+(`nac-broadcast import` makes it); the station the radio is on plays from its live stream on the
+PC's default output device, at the unit's volume ([broadcast.md](broadcast.md));
+`"radio_sound": false` or `--radio-sound off` keeps the radio quiet, `--radio-sound <file.wav>`
+records it, and `--quiet` silences the unit's own sound cards too.
+
 ## Activity lights
 
 The status bar has a light for each emulated device the running machine has, like a disk's LEDs:

@@ -6,14 +6,19 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use eframe::egui;
+use nac_broadcast::audio::Output;
+use nac_broadcast::host::{Settings as BroadcastSettings, Sound};
+use nac_broadcast::transmitter::Catalogue;
 use nactwin::app::{Config, NactwinApp};
-use nactwin::cli::{self, Command, Options};
+use nactwin::car::CarSettings;
+use nactwin::cli::{self, Command, Options, RadioSound};
 use nactwin::firmware::PackageFirmware;
 use nactwin::installed::Record;
 use nactwin::machine::{
     Endpoints, ExternalLauncher, Launcher, QemuLauncher, Runtime, UnavailableLauncher, folder,
 };
 use nactwin::session::Session;
+use nactwin::settings::{Place, Settings};
 
 fn main() -> ExitCode {
     #[cfg(windows)]
@@ -39,7 +44,7 @@ fn main() -> ExitCode {
     let firmware = Arc::new(PackageFirmware::new(data_dir.join("keys")));
     // The car's head unit: its NAND and eMMC, and the record of what is installed on it.
     let machine = folder::open(&data_dir.join("machines"), MACHINE);
-    let (launcher, launcher_error) = launcher(&options, &data_dir, &machine.dir);
+    let (launcher, launcher_error, car_notice) = launcher(&options, &data_dir, &machine.dir);
     let record = Record::new(&machine.dir);
 
     let viewport = egui::ViewportBuilder::default()
@@ -67,7 +72,7 @@ fn main() -> ExitCode {
             let ctx = cc.egui_ctx.clone();
             let mut session =
                 Session::new(firmware, launcher, data_dir, record, move || ctx.request_repaint());
-            for notice in machine.notices {
+            for notice in machine.notices.into_iter().chain(car_notice) {
                 session.report_info(notice);
             }
             if let Some(error) = launcher_error {
@@ -88,13 +93,58 @@ fn main() -> ExitCode {
 /// The machine's folder name below `machines/` in the data folder.
 const MACHINE: &str = "default";
 
-/// Starts QEMU from the runtime folder, or attaches to a running emulator given by `--vnc`.
-/// Without either, booting fails with the reason, which is also returned to show right away.
+/// The transmitter catalogue in the data folder (`nac-broadcast import` makes it).
+const CATALOGUE: &str = "broadcast/transmitters.tsv";
+/// The stations' streams found, cached in the data folder.
+const STREAMS: &str = "broadcast/streams.tsv";
+
+/// The car of the machines started here: parked at `--place`, else the settings' place, else
+/// the default; its radio receiving what is on air there from the transmitter catalogue in the
+/// data folder and playing it unless turned off. Without a catalogue the radio receives the
+/// emulated chip's built-in test stations; the second value says why, for the user.
+fn car(options: &Options, data_dir: &Path) -> (CarSettings, Option<String>) {
+    let settings = Settings::load(data_dir).unwrap_or_else(|err| {
+        log::error!("{err}");
+        Settings::default()
+    });
+    let place = options.place.map(Place::at).or(settings.place).unwrap_or(Place::DEFAULT);
+    log::info!("the car is parked at {place:?}");
+    let path = data_dir.join(CATALOGUE);
+    let catalogue = std::fs::read_to_string(&path)
+        .map_err(|err| format!("there is no transmitter catalogue ({}: {err})", path.display()))
+        .and_then(|text| Catalogue::parse(&text).map_err(|err| err.to_string()));
+    let catalogue = match catalogue {
+        Ok(catalogue) => catalogue,
+        Err(err) => {
+            let notice = format!(
+                "The radio receives its built-in test stations: {err}. `nac-broadcast import \
+                 --catalogue {}` makes the catalogue.",
+                path.display()
+            );
+            log::info!("{notice}");
+            return (CarSettings { place, broadcast: None }, Some(notice));
+        }
+    };
+    log::info!("{} transmitters known", catalogue.transmitters().len());
+    let output = match options.radio_sound.clone() {
+        Some(RadioSound::Speakers) => Some(Output::Speakers),
+        Some(RadioSound::Off) => None,
+        Some(RadioSound::Record(file)) => Some(Output::Record(file)),
+        None => settings.radio_sound.then_some(Output::Speakers),
+    };
+    let sound = output.map(|output| Sound { output, streams: data_dir.join(STREAMS) });
+    let broadcast = BroadcastSettings { catalogue: Arc::new(catalogue), sound };
+    (CarSettings { place, broadcast: Some(broadcast) }, None)
+}
+
+/// Starts QEMU from the runtime folder, with its car ([`car`]), or attaches to a running
+/// emulator given by `--vnc`. Without either, booting fails with the reason, which is also
+/// returned to show right away; the third value is what the user should know of the car.
 fn launcher(
     options: &Options,
     data_dir: &Path,
     machine_dir: &Path,
-) -> (Arc<dyn Launcher>, Option<String>) {
+) -> (Arc<dyn Launcher>, Option<String>, Option<String>) {
     if let Some(vnc) = options.vnc {
         let endpoints = Endpoints {
             vnc,
@@ -106,7 +156,7 @@ fn launcher(
             touch: options.touch,
             position: None,
         };
-        return (Arc::new(ExternalLauncher::new(endpoints)), None);
+        return (Arc::new(ExternalLauncher::new(endpoints)), None, None);
     }
     match Runtime::locate(options.runtime.as_deref(), data_dir) {
         Ok(runtime) => {
@@ -114,10 +164,12 @@ fn launcher(
                 Some(distro) => runtime.with_wsl(distro.clone()),
                 None => runtime,
             };
-            let launcher = QemuLauncher::new(runtime, machine_dir);
+            let (car, notice) = car(options, data_dir);
+            let launcher = QemuLauncher::new(runtime, machine_dir, car);
             let launcher =
                 if options.telematics_box { launcher } else { launcher.without_telematics_box() };
-            (Arc::new(launcher), None)
+            let launcher = if options.quiet { launcher.quiet() } else { launcher };
+            (Arc::new(launcher), None, notice)
         }
         Err(error) => {
             let reason = format!(
@@ -125,7 +177,7 @@ fn launcher(
                  attach to (--vnc)"
             );
             log::error!("{reason}");
-            (Arc::new(UnavailableLauncher::new(reason.clone())), Some(reason))
+            (Arc::new(UnavailableLauncher::new(reason.clone())), Some(reason), None)
         }
     }
 }

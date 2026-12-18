@@ -1,7 +1,7 @@
 [package]
 name = "nac-diranad"
 version = "0.1.0"
-description = "The emulated Dirana3 (AM/FM tuners and audio DSP): hosts it on I2C bus 2 and drives its handshake line"
+description = "The emulated Dirana3 (AM/FM tuners and audio DSP): hosts it on I2C bus 2, drives its handshake line, receives what the host says is on air"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -13,3 +13,4 @@ publish.workspace = true
 guest-daemon = { path = "../guest-daemon" }
 nac-dirana = { path = "../../../crates/nac-dirana" }
 nac-i2c = { path = "../../../crates/nac-i2c" }
+nac-image = { path = "../../../crates/nac-image" }

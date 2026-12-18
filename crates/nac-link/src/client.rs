@@ -25,14 +25,14 @@ const RETRY_INTERVAL: Duration = Duration::from_millis(500);
 /// one client at a time).
 ///
 /// What passes is counted into the client's [`Traffic`], over all its connections: lines sent
-/// (the greeting included) once written, and what the guest sends as it arrives. The guest's
-/// lines that the client was told to keep wait for [`heard`](LinkClient::heard).
+/// (the greeting included) once written, and what the guest sends as it arrives. A client
+/// that wants the guest's lines gets each of them, the greeting included, once the link knows
+/// of it ([`LinkClient::spawn_receiving`]).
 pub struct LinkClient {
     addr: SocketAddr,
     commands: Sender<Command>,
     ready: Arc<AtomicBool>,
     traffic: Arc<Traffic>,
-    kept: Receiver<String>,
 }
 
 enum Command {
@@ -54,34 +54,32 @@ impl LinkClient {
         greeted: fn(&str) -> bool,
         traffic: Arc<Traffic>,
     ) -> Self {
-        Self::spawn_keeping(addr, hello, greeted, |_| false, traffic)
+        Self::spawn_receiving(addr, hello, greeted, traffic, |_| {})
     }
 
-    /// As [`spawn`](Self::spawn), keeping the guest's lines that `keep` accepts for
-    /// [`heard`](Self::heard).
-    pub fn spawn_keeping(
+    /// The same, passing each line the guest sends to `receive` (on the link's reader thread).
+    /// A greeting reaches it after the link is ready, so a line sent in answer to it passes.
+    pub fn spawn_receiving(
         addr: SocketAddr,
         hello: String,
         greeted: fn(&str) -> bool,
-        keep: fn(&str) -> bool,
         traffic: Arc<Traffic>,
+        receive: impl Fn(&str) + Send + Sync + 'static,
     ) -> Self {
         let (commands, inbox) = mpsc::channel();
-        let (keeper, kept) = mpsc::channel();
         let ready = Arc::new(AtomicBool::new(false));
         let link = Link {
             addr,
             hello,
             greeted,
-            keep,
-            keeper,
+            receive: Arc::new(receive),
             inbox,
             reader: commands.clone(),
             ready: Arc::clone(&ready),
             traffic: Arc::clone(&traffic),
         };
         thread::spawn(move || link.run());
-        Self { addr, commands, ready, traffic, kept }
+        Self { addr, commands, ready, traffic }
     }
 
     pub fn addr(&self) -> SocketAddr {
@@ -98,11 +96,6 @@ impl LinkClient {
         &self.traffic
     }
 
-    /// The kept lines the guest has sent since the last call, in order.
-    pub fn heard(&self) -> Vec<String> {
-        self.kept.try_iter().collect()
-    }
-
     /// Sends `line` (newline included) if the guest is listening.
     pub fn send(&self, line: String) {
         let _ = self.commands.send(Command::Send(line));
@@ -115,13 +108,15 @@ impl Drop for LinkClient {
     }
 }
 
+/// What takes the guest's lines.
+type Receive = dyn Fn(&str) + Send + Sync;
+
 /// The link's thread: the only one that writes to the connection and sets `ready`.
 struct Link {
     addr: SocketAddr,
     hello: String,
     greeted: fn(&str) -> bool,
-    keep: fn(&str) -> bool,
-    keeper: Sender<String>,
+    receive: Arc<Receive>,
     inbox: Receiver<Command>,
     /// For the connections' readers.
     reader: Sender<Command>,
@@ -186,9 +181,10 @@ impl Link {
         stream.set_nodelay(true)?;
         self.write(&mut stream, &self.hello)?;
         let reader = stream.try_clone()?;
-        let (news, traffic) = (self.reader.clone(), Arc::clone(&self.traffic));
-        let wanted = Wanted { greeted: self.greeted, keep: self.keep, keeper: self.keeper.clone() };
-        thread::spawn(move || listen(reader, connection, &wanted, &news, &traffic));
+        let (news, greeted, traffic) =
+            (self.reader.clone(), self.greeted, Arc::clone(&self.traffic));
+        let receive = Arc::clone(&self.receive);
+        thread::spawn(move || listen(reader, connection, greeted, &*receive, &news, &traffic));
         Ok(stream)
     }
 
@@ -198,19 +194,13 @@ impl Link {
     }
 }
 
-/// What a connection's reader looks out for: the greeting, and the lines to keep.
-struct Wanted {
-    greeted: fn(&str) -> bool,
-    keep: fn(&str) -> bool,
-    keeper: Sender<String>,
-}
-
-/// Reads the guest's lines until the connection ends: reports its greeting and keeps the lines
-/// wanted, then reports the end.
+/// Reads the guest's lines until the connection ends: reports its greeting, passes each line
+/// on, then reports the end.
 fn listen(
     mut stream: TcpStream,
     connection: u64,
-    wanted: &Wanted,
+    greeted: fn(&str) -> bool,
+    receive: &Receive,
     news: &Sender<Command>,
     traffic: &Traffic,
 ) {
@@ -221,11 +211,11 @@ fn listen(
         traffic.received.arrived(read, complete.len());
         for line in complete {
             let Line::Text(text) = line else { continue };
-            if (wanted.greeted)(&text) {
+            if greeted(&text) {
+                // the link thread takes this before any line `receive` sends in answer
                 let _ = news.send(Command::Greeted(connection));
-            } else if (wanted.keep)(&text) {
-                let _ = wanted.keeper.send(text);
             }
+            receive(&text);
         }
     }
     let _ = news.send(Command::Lost(connection));
@@ -270,15 +260,35 @@ mod tests {
     }
 
     #[test]
-    fn the_guests_lines_asked_for_are_kept() {
+    fn the_guest_s_lines_are_received_and_an_answer_to_its_greeting_passes() {
+        use std::sync::Mutex;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let (greeted, keep) = (|line: &str| line == "hi", |line: &str| line.starts_with("news"));
-        let link = LinkClient::spawn_keeping(addr, "hi\n".into(), greeted, keep, Arc::default());
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let answer: Arc<Mutex<Option<Sender<String>>>> = Arc::default();
+        let (to_link, answers) = mpsc::channel::<String>();
+        *answer.lock().unwrap() = Some(to_link);
+        let (heard_by_link, answer_by_link) = (Arc::clone(&heard), Arc::clone(&answer));
+        let link = LinkClient::spawn_receiving(
+            addr,
+            "hi\n".into(),
+            |line| line == "hi",
+            Arc::default(),
+            move |line| {
+                heard_by_link.lock().unwrap().push(line.to_owned());
+                if line == "hi" {
+                    let _ = answer_by_link.lock().unwrap().as_ref().unwrap().send("state\n".into());
+                }
+            },
+        );
         let (mut guest, _) = listener.accept().unwrap();
-        guest.write_all(b"hi\nnews 1\nnoise\nnews 2\n").unwrap();
-        wait_for(|| link.traffic().received.total().messages == 4);
-        assert_eq!(link.heard(), ["news 1", "news 2"]);
-        assert!(link.heard().is_empty(), "heard once");
+        let mut lines = BufReader::new(guest.try_clone().unwrap()).lines();
+        assert_eq!(lines.next().unwrap().unwrap(), "hi");
+        guest.write_all(b"before\nhi\nafter\n").unwrap();
+        // the answer is sent from the receiving side as soon as the greeting arrives
+        link.send(answers.recv_timeout(Duration::from_secs(5)).unwrap());
+        assert_eq!(lines.next().unwrap().unwrap(), "state", "the answer passes");
+        wait_for(|| heard.lock().unwrap().len() == 3);
+        assert_eq!(*heard.lock().unwrap(), ["before", "hi", "after"]);
     }
 }

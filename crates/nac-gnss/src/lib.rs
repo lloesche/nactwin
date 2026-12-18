@@ -14,11 +14,13 @@
 //! - [`fix`], [`sky`]: the position and GPS time it reports, the satellites it tracks;
 //! - [`motion`]: what the inertial sensors measure as the car moves;
 //! - [`sensors`]: the gyroscope's and the accelerometer's registers on the emulated I2C bus;
-//! - [`protocol`]: the position link's messages.
+//! - [`protocol`]: the position link's messages;
+//! - [`host`]: the host's end of the position link.
 //!
-//! Everything here is pure logic, tested on the host. See `docs/positioning.md`.
+//! Everything but [`host`] is pure logic, tested on the host. See `docs/positioning.md`.
 
 pub mod fix;
+pub mod host;
 pub mod message;
 pub mod motion;
 pub mod osp;

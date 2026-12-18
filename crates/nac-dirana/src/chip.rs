@@ -24,6 +24,7 @@ use std::time::Instant;
 
 use nac_i2c::{Device, Nack};
 
+use crate::dsp::Primary;
 use crate::radio::{self, Channel, STATUS_SIZE, Tuner};
 use crate::stations::Station;
 
@@ -198,6 +199,25 @@ impl Dirana {
     /// The tuners, for reports.
     pub fn tuners(&self) -> &[Tuner] {
         &self.tuners
+    }
+
+    /// What the audio DSP does with the primary channel, the first tuner's way to the
+    /// speakers, as the firmware set it.
+    pub fn primary(&self) -> Primary {
+        let register = |at: u8| self.audio.0.get(&u32::from(at))?.first().copied();
+        Primary::read(register, |at| match self.memory.0.get(&at)?.as_slice() {
+            &[high, low] => Some(i16::from_be_bytes([high, low])),
+            _ => None,
+        })
+    }
+
+    /// The stations on air from now on (the car moved, or the host told what is on air): the
+    /// tuners receive them where they are.
+    pub fn set_stations(&mut self, stations: Vec<Station>) {
+        self.stations = stations;
+        for tuner in &mut self.tuners {
+            tuner.receive(&self.stations);
+        }
     }
 
     /// What happened since the last call: control messages carried out, tuners tuned.
@@ -375,6 +395,35 @@ mod tests {
         write(&mut chip, &[0x60, 0x10, 0x22, 0x38]);
         assert_eq!(chip.tuners()[1].khz(), Some(87_600));
         assert_eq!(chip.tuners()[0].khz(), Some(99_900));
+    }
+
+    #[test]
+    fn new_stations_on_air_are_received_where_the_tuners_are() {
+        let mut chip = chip();
+        write(&mut chip, &[0x00, 0x10, 0x27, 0x06]);
+        assert_eq!(read(&mut chip, &[0x00], 2)[1], 66);
+        chip.take_events();
+        let louder = stations::parse_station("99.9 70 3 | D451 | 0 | NDR 90,3").unwrap();
+        chip.set_stations(vec![louder]);
+        assert_eq!(read(&mut chip, &[0x00], 2)[1], 86, "the new level");
+        assert_eq!(chip.tuners()[0].station_name().as_deref(), Some("NDR 90,3"));
+        assert_eq!(chip.take_events(), [], "the tuner stayed where it was");
+        chip.set_stations(Vec::new());
+        assert_eq!(read(&mut chip, &[0x00], 2)[1], 24, "noise");
+    }
+
+    #[test]
+    fn the_primary_channel_is_as_the_firmware_set_it_in_the_memories() {
+        let mut chip = chip();
+        assert_eq!(chip.primary().level(), 1.0, "open at full volume after reset");
+        write(&mut chip, &[0xf4, 0x40, 0x9b, 0x00, 0x00]);
+        assert!(chip.primary().muted);
+        write(&mut chip, &[0xf4, 0x40, 0x9b, 0x07, 0xff]);
+        write(&mut chip, &[0xf4, 0x40, 0x84, 0x07, 0xff, 0x02, 0x00]);
+        assert!((chip.primary().level() - 0.25).abs() < 0.001);
+        assert_eq!(chip.primary().source, None);
+        write(&mut chip, &[0x20, 0x00]);
+        assert_eq!(chip.primary().source, Some(0));
     }
 
     #[test]

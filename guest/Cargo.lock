@@ -66,6 +66,7 @@ dependencies = [
  "guest-daemon",
  "nac-dirana",
  "nac-i2c",
+ "nac-image",
 ]
 
 [[package]]
@@ -73,6 +74,7 @@ name = "nac-gnss"
 version = "0.1.0"
 dependencies = [
  "nac-i2c",
+ "nac-link",
  "thiserror",
 ]
 

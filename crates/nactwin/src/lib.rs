@@ -3,6 +3,7 @@
 //! - [`firmware`]: recognising dropped files and preparing a boot image (seam to `nac-firmware`).
 //! - [`installed`]: what a machine has installed, and what its next boot does.
 //! - [`machine`]: starting and watching the emulator (seam to `nac-emu`).
+//! - [`car`]: the car around a running machine: its place and its radio's surroundings.
 //! - [`session`]: the way from dropped files to a running head unit.
 //! - [`net`]: connections to the emulator's servers that keep themselves up.
 //! - [`vnc`]: the viewer for the emulator's display (both head-unit outputs).
@@ -10,11 +11,13 @@
 //! - [`dashboard`]: the cockpit, drawn from its artwork: cluster, console with touchscreen,
 //!   steering wheel, and a laptop on the serial console.
 //! - [`events`]: typed input from every control.
+//! - [`settings`]: the user's settings file (where the car is).
 //! - [`activity`]: the emulated devices' activity, as lights in the status bar.
 //! - [`app`]: the window that ties them together.
 
 pub mod activity;
 pub mod app;
+pub mod car;
 pub mod cli;
 pub mod console;
 pub mod dashboard;
@@ -25,6 +28,7 @@ pub mod machine;
 pub mod net;
 pub mod screenshot;
 pub mod session;
+pub mod settings;
 pub mod vnc;
 
 // Only enables features (see Cargo.toml).

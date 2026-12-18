@@ -63,7 +63,7 @@ update or the production system as the unit needs.
   --cpus <n>                 CPU cores, 1 to 8 (default 4, as the unit)
   --memory <MiB>             (default 2048)
   --shell-port <port>, --qmp-port <port>, --vnc-port <port>, --serial-port <port>,
-  --vuc-port <port>, --touch-port <port>, --position-port <port>
+  --vuc-port <port>, --touch-port <port>, --position-port <port>, --radio-port <port>
                              fixed ports (default: free ones, printed at the start;
                              the VNC port must be 5900 or above)
 
@@ -75,7 +75,10 @@ see the nac-vuc crate), e.g. `ignition off` to switch the unit off as the car do
 touch port carries the fingers on the touchscreen to the emulated LVDS back-channel (a line
 protocol, see the nac-lvds crate), e.g. `touch 0:400,240` and then `touch` for a tap. The
 position port tells the emulated GNSS receiver where the car is (a line protocol, see the
-nac-gnss crate), e.g. `fix 48.1374 11.5755 519 0 0`; without it the car is parked in Frankfurt.";
+nac-gnss crate), e.g. `fix 48.1374 11.5755 519 0 0`; without it the car is parked in Frankfurt.
+The radio port tells the emulated Dirana3 what is on air (a line protocol, see the nac-dirana
+crate); `nac-broadcast serve` feeds it and the position port from a place, and plays the
+station the radio is on.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -113,6 +116,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
     println!("  VUC     {}", endpoints.vuc);
     println!("  touch   {}", endpoints.touch);
     println!("  position {}", endpoints.position);
+    println!("  radio   {}", endpoints.radio);
 
     match machine.wait()? {
         End::Exited(status) => {
@@ -138,8 +142,8 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
     let mut vuc = VucConfig::default();
     let mut sound = Sound::Silent;
     // Ports given on the command line: shell, QMP, VNC, serial console, VUC link, touch link,
-    // position link.
-    let mut fixed_ports: [Option<u16>; 7] = [None; 7];
+    // position link, radio link.
+    let mut fixed_ports: [Option<u16>; 8] = [None; 8];
 
     while let Some(flag) = args.next() {
         let value = args.next().ok_or_else(|| format!("{flag} needs a value\n{USAGE}"))?;
@@ -219,6 +223,7 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
             "--vuc-port" => fixed_ports[4] = Some(number(&flag, &value)?),
             "--touch-port" => fixed_ports[5] = Some(number(&flag, &value)?),
             "--position-port" => fixed_ports[6] = Some(number(&flag, &value)?),
+            "--radio-port" => fixed_ports[7] = Some(number(&flag, &value)?),
             _ => return Err(format!("unexpected argument {flag:?}\n{USAGE}").into()),
         }
     }
@@ -252,7 +257,7 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
     if fixed_ports.iter().any(Option::is_some) {
         // Ports not given are free ones, picked now.
         let free = Ports::free()?;
-        let [shell, qmp, vnc, serial, vuc, touch, position] = fixed_ports;
+        let [shell, qmp, vnc, serial, vuc, touch, position, radio] = fixed_ports;
         config.ports = Some(Ports {
             shell: shell.unwrap_or(free.shell),
             qmp: qmp.unwrap_or(free.qmp),
@@ -261,6 +266,7 @@ fn parse_args(args: Vec<String>) -> Result<(MachineConfig, QemuBackend), Box<dyn
             vuc: vuc.unwrap_or(free.vuc),
             touch: touch.unwrap_or(free.touch),
             position: position.unwrap_or(free.position),
+            radio: radio.unwrap_or(free.radio),
         });
     }
     if let Some(share) = share {

@@ -187,8 +187,12 @@ fix 48.1374000 11.5755000 519.00 13.90 90.00
 
 This is the seam for the dashboard app to drive a route: a route player connects to the port
 and sends a fix as the car moves along ([`HostMessage::line`](../crates/nac-gnss/src/protocol.rs)),
-and the receiver and the inertial sensors follow. The app doesn't connect yet; its end can share
-the reconnecting client of the touch link (`nac_lvds::host`), moved to `nac-link` then.
+and the receiver and the inertial sensors follow. The host's end is
+[`nac_gnss::host::PositionLink`](../crates/nac-gnss/src/host.rs): it tells the receiver the fix
+whenever it greets, when the car moves, and every 10 s. The `nactwin` app's car connects it
+([broadcast.md](broadcast.md)) and puts the car at the place the user set, where the radio
+receives what is on air; `nac-broadcast serve --position` does the same for a machine started
+otherwise, and drives a straight route with `--drive-to`.
 
 ### On a booted machine
 

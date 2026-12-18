@@ -95,7 +95,9 @@ The **audio DSP** is the Dirana3, emulated with its AM/FM tuners as a component 
 configuration tables over I²C, its firmware version read back) and reports it on
 `/dev/dirana_boot.pipe`, and the AudioManager's Dirana plugin configures it. The emulated DSP
 takes its configuration and reads it back; it doesn't process sound: what plays goes from the
-sound cards to QEMU as above.
+sound cards to QEMU as above. The radio, whose sound reaches the DSP straight from the tuner on
+the unit, plays on the host: the live stream of the station the first tuner receives, as the
+DSP's primary channel's mute and volume say ([broadcast.md](broadcast.md)).
 
 ## Checking it
 

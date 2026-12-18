@@ -4,6 +4,8 @@ use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+use nac_broadcast::geo::Position;
+
 pub const USAGE: &str = "\
 nactwin — virtual cockpit for the emulated Continental NAC head unit
 
@@ -22,6 +24,11 @@ options:
   --console            start with the laptop's serial console enlarged over the cockpit
   --no-atb             the car has no telematics box (by default it has one: the SOS and
                        assistance buttons in the roof, and the head unit's mobile data)
+  --place <lat>,<lon>  where the car is parked, for this run (default: the place in
+                       settings.json in the data folder, else Frankfurt am Main)
+  --radio-sound <to>   where the radio's station plays: speakers (the PC's default output),
+                       off, or a WAV file (default: as settings.json says, else speakers)
+  --quiet              the head unit's own sound (its sound cards) plays nowhere
   --runtime <dir>      the emulator's runtime: QEMU, guest kernel, nac-init, guest files
                        (default: $NACTWIN_RUNTIME, else runtime next to the program)
   --wsl <distro>       run QEMU in this WSL distribution (Windows)
@@ -44,6 +51,12 @@ pub struct Options {
     pub enlarge_console: bool,
     /// The car has a telematics box.
     pub telematics_box: bool,
+    /// Where the car is parked, if given.
+    pub place: Option<Position>,
+    /// Where the radio's sound goes, if given.
+    pub radio_sound: Option<RadioSound>,
+    /// The unit's own sound plays nowhere.
+    pub quiet: bool,
     /// Press START at the start.
     pub start: bool,
     pub data_dir: Option<PathBuf>,
@@ -51,6 +64,15 @@ pub struct Options {
     pub wsl: Option<String>,
     pub screenshot: Option<Screenshot>,
     pub size: Option<[f32; 2]>,
+}
+
+/// Where the radio's sound goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RadioSound {
+    Speakers,
+    Off,
+    /// A WAV file.
+    Record(PathBuf),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -73,6 +95,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         touch: None,
         enlarge_console: false,
         telematics_box: true,
+        place: None,
+        radio_sound: None,
+        quiet: false,
         start: false,
         data_dir: None,
         runtime: None,
@@ -103,6 +128,19 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
             }
             "--console" => options.enlarge_console = true,
             "--no-atb" => options.telematics_box = false,
+            "--place" => {
+                let place = value()?;
+                options.place =
+                    Some(place.to_string_lossy().parse().map_err(|err| format!("--place: {err}"))?);
+            }
+            "--radio-sound" => {
+                options.radio_sound = Some(match value()?.to_string_lossy().as_ref() {
+                    "speakers" => RadioSound::Speakers,
+                    "off" => RadioSound::Off,
+                    file => RadioSound::Record(file.into()),
+                })
+            }
+            "--quiet" => options.quiet = true,
             "--start" => options.start = true,
             "--data-dir" => options.data_dir = Some(value()?.into()),
             "--runtime" => options.runtime = Some(value()?.into()),
@@ -178,6 +216,11 @@ mod tests {
             "--touch",
             "127.0.0.1:4648",
             "--console",
+            "--place",
+            "53.55,9.99",
+            "--radio-sound",
+            "radio.wav",
+            "--quiet",
         ])
         .unwrap() else {
             panic!()
@@ -189,6 +232,9 @@ mod tests {
         assert_eq!((o.runtime, o.wsl), (Some("rt".into()), Some("Fedora".into())));
         assert_eq!((o.serial, o.enlarge_console), (Some("127.0.0.1:4646".parse().unwrap()), true));
         assert_eq!(o.touch, Some("127.0.0.1:4648".parse().unwrap()));
+        assert_eq!(o.place, Some(Position::new(53.55, 9.99)));
+        assert_eq!(o.radio_sound, Some(RadioSound::Record("radio.wav".into())));
+        assert!(o.quiet);
     }
 
     #[test]
@@ -201,6 +247,8 @@ mod tests {
         assert!(run(&["--after", "-1"]).is_err());
         assert!(run(&["--size", "big"]).is_err());
         assert!(run(&["--frobnicate"]).is_err());
+        assert!(run(&["--place", "91,0"]).is_err());
+        assert!(run(&["--place", "Hamburg"]).is_err());
         assert!(run(&["--serial", "127.0.0.1:4446"]).is_err(), "only with --vnc");
         assert!(run(&["--touch", "127.0.0.1:4448"]).is_err(), "only with --vnc");
         assert!(!o.start, "the head unit waits for START");

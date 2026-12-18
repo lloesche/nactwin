@@ -8,6 +8,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver};
 
 use nac_link::{LinkClient, Traffic};
 
@@ -17,7 +18,11 @@ use crate::protocol::{GuestMessage, HostMessage, VERSION};
 /// The controls of a machine, fed from the host on a thread of their own (a [`LinkClient`]):
 /// what the driver does before the VUC has greeted is dropped, as a unit that is still starting
 /// misses it.
-pub struct ControlLink(LinkClient);
+pub struct ControlLink {
+    link: LinkClient,
+    /// The VUC's watchdog reports, as the link's reader passes them on.
+    watchdog: Receiver<bool>,
+}
 
 impl ControlLink {
     /// Connects to the VUC at `addr`, counting into `traffic`.
@@ -26,34 +31,34 @@ impl ControlLink {
         let greeted = |line: &str| {
             matches!(GuestMessage::parse(line), Ok(Some(GuestMessage::Hello { version: VERSION })))
         };
-        let watchdog = |line: &str| {
-            matches!(GuestMessage::parse(line), Ok(Some(GuestMessage::Watchdog { .. })))
+        let (reports, watchdog) = mpsc::channel();
+        let receive = move |line: &str| {
+            if let Ok(Some(GuestMessage::Watchdog { reset })) = GuestMessage::parse(line) {
+                let _ = reports.send(reset);
+            }
         };
-        Self(LinkClient::spawn_keeping(addr, hello, greeted, watchdog, traffic))
+        let link = LinkClient::spawn_receiving(addr, hello, greeted, traffic, receive);
+        Self { link, watchdog }
     }
 
     /// What the VUC reported of the unit's lifesign since the last call: for each stop, whether
     /// it reset the unit (or only logged it).
     pub fn watchdog_reports(&self) -> Vec<bool> {
-        let report = |line: String| match GuestMessage::parse(&line) {
-            Ok(Some(GuestMessage::Watchdog { reset })) => Some(reset),
-            _ => None,
-        };
-        self.0.heard().into_iter().filter_map(report).collect()
+        self.watchdog.try_iter().collect()
     }
 
     pub fn addr(&self) -> SocketAddr {
-        self.0.addr()
+        self.link.addr()
     }
 
     /// `key` went down (`down`) or up.
     pub fn key(&self, key: Key, down: bool) {
-        self.0.send(HostMessage::Key { key, down }.line());
+        self.link.send(HostMessage::Key { key, down }.line());
     }
 
     /// `rotary` turned by `steps`, positive clockwise.
     pub fn turn(&self, rotary: Rotary, steps: i32) {
-        self.0.send(HostMessage::Turn { rotary, steps }.line());
+        self.link.send(HostMessage::Turn { rotary, steps }.line());
     }
 }
 
@@ -75,7 +80,7 @@ mod tests {
 
         link.key(Key::Menu, true);
         vuc.write_all(b"hello 1\nmode user-on\n").unwrap();
-        wait_for(|| link.0.is_ready());
+        wait_for(|| link.link.is_ready());
         link.key(Key::WheelVolumeUp, true);
         link.turn(Rotary::Volume, -2);
         assert_eq!(lines.next().unwrap().unwrap(), "key wheel-volume-up down", "early key dropped");

@@ -85,6 +85,11 @@ pub const GNSS_DAEMON_PATH: &str = "/usr/lib/nac-emu/gnssd";
 /// without it.
 pub const POWER_ON_DIR: &str = "/usr/lib/nac-emu/power-on";
 
+/// The name of the virtio serial port carrying the radio link (the stations on air where the
+/// car is, and what the tuners are on, see the `nac-dirana` crate) to the emulated Dirana3 in
+/// the guest.
+pub const RADIO_PORT_NAME: &str = "nac-radio";
+
 /// Where the payload installs the emulated Dirana3 (AM/FM tuners and audio DSP), `nac-diranad`,
 /// which the emulation overlay's `nac-emu-dirana.service` runs.
 pub const DIRANA_DAEMON_PATH: &str = "/usr/lib/nac-emu/diranad";

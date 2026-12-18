@@ -8,4 +8,5 @@ publish.workspace = true
 
 [dependencies]
 nac-i2c = { path = "../nac-i2c" }
+nac-link = { path = "../nac-link" }
 thiserror.workspace = true

@@ -21,6 +21,7 @@ use nac_vuc::controller::{SHUTDOWN_TIMEOUT, VISUAL_OFF_TIMEOUT};
 use nac_vuc::host::{Abort, SwitchOff};
 
 use super::{Endpoints, Launcher, Machine, MachineError, MachineState, embedded};
+use crate::car::{Car, CarLinks, CarSettings};
 use crate::error_chain;
 use crate::firmware::BootImage;
 use nac_image::update::System;
@@ -130,14 +131,22 @@ pub struct QemuLauncher {
     runtime: Runtime,
     machine_dir: PathBuf,
     telematics_box: bool,
+    /// The unit's sound plays on the PC (else nowhere).
+    sound: bool,
+    car: CarSettings,
 }
 
 impl QemuLauncher {
     /// The machine keeps its NAND and eMMC images and logs in `machine_dir`. It has a
     /// telematics box, as most cars of the unit's time do (see
-    /// [`without_telematics_box`](Self::without_telematics_box)).
-    pub fn new(runtime: Runtime, machine_dir: impl Into<PathBuf>) -> Self {
-        Self { runtime, machine_dir: machine_dir.into(), telematics_box: true }
+    /// [`without_telematics_box`](Self::without_telematics_box)). Its car is as `car` says.
+    pub fn new(runtime: Runtime, machine_dir: impl Into<PathBuf>, car: CarSettings) -> Self {
+        Self { runtime, machine_dir: machine_dir.into(), telematics_box: true, sound: true, car }
+    }
+
+    /// Machines whose sound plays nowhere (test runs).
+    pub fn quiet(self) -> Self {
+        Self { sound: false, ..self }
     }
 
     /// Machines for a car without a telematics box.
@@ -163,8 +172,8 @@ impl QemuLauncher {
         );
         config.emmc.maps = image.maps.clone();
         config.atb = self.telematics_box;
-        // The unit's sound plays on the PC's default output device.
-        config.sound = Sound::Host;
+        // The unit's sound plays on the PC's default output device, unless quiet.
+        config.sound = if self.sound { Sound::Host } else { Sound::Silent };
         config.payload = self
             .runtime
             .payload()
@@ -211,8 +220,11 @@ impl Launcher for QemuLauncher {
             position: Some(started.position),
         };
         let telematics_box = machine.atb();
+        let car =
+            Car::start(&self.car, CarLinks { position: started.position, radio: started.radio });
         Ok(Box::new(QemuMachine {
             telematics_box,
+            _car: car,
             vuc_traffic,
             run: Run::Running(Box::new(machine)),
             endpoints,
@@ -267,6 +279,8 @@ const CONSOLE_TIMEOUT: Duration = Duration::from_secs(20);
 struct QemuMachine {
     run: Run,
     telematics_box: Option<nac_atb::Control>,
+    /// Where the car is, and what its radio receives; they end with the machine.
+    _car: Car,
     /// What the host's connections to the VUC link carry (see [`Launcher::launch`]).
     vuc_traffic: Arc<Traffic>,
     endpoints: Endpoints,
@@ -482,7 +496,9 @@ mod tests {
         let dir = temp_dir("versions");
         std::fs::write(dir.join("zImage"), b"k").unwrap();
         std::fs::write(dir.join("nac-init"), b"i").unwrap();
-        let launcher = QemuLauncher::new(Runtime::locate(Some(&dir), &dir).unwrap(), "machine");
+        let car = CarSettings { place: crate::settings::Place::DEFAULT, broadcast: None };
+        let launcher =
+            QemuLauncher::new(Runtime::locate(Some(&dir), &dir).unwrap(), "machine", car);
         let image = |version: Option<&str>| BootImage {
             rootfs: "rootfs.fsn".into(),
             test_software: "tsw.fsn".into(),

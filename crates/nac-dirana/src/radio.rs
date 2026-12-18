@@ -3,22 +3,31 @@
 //! The host tunes a tuner by writing its MODE register (the tuning action in bits 6–4, the band
 //! in bits 2–0) and the frequency after it (FM in 10 kHz, AM in kHz). It never asks the tuner
 //! for a station: to search, it tunes frequency after frequency and judges each by the
-//! reception quality it reads. A tuner reads a station from the station list where one is on
-//! air, noise elsewhere.
+//! reception quality it reads.
+//!
+//! What a tuner receives is worked out from the stations on air ([`crate::stations`]), each with
+//! its level at the antenna, as a receiver sees them ([`Reception::at`]): the strongest station
+//! within the capture range is the wanted one; the others on the same channel and, weakened by
+//! the tuner's selectivity, on the neighbouring ones interfere with it, as does the noise floor.
+//! The level the tuner reports is all of that together, the quality follows the wanted signal's
+//! distance from the rest (its signal-to-noise ratio, SNR) and its echoes (multipath): stereo
+//! from [`STEREO_SNR`] on, RDS from [`RDS_SNR`], every group only from [`RDS_CLEAN_SNR`] on.
+//! When the stations change (the car moves), the tuners keep their frequency and receive anew.
 //!
 //! The tuner's read registers, from subaddress 0 (FM; AM stops after the quality):
 //!
 //! | Byte | Register | Here |
 //! |---|---|---|
 //! | 0 | status: quality read status (bits 7–5: 5 for FM, 7 for AM once measured), RDS data available (bit 4), stereo (bit 3) | measured at once |
-//! | 1 | level, 16 + dBµV | the station's, or the noise floor |
-//! | 2, 3 | ultrasonic noise, multipath | low on a station, high on noise |
+//! | 1 | level, 16 + dBµV | everything at the frequency, wanted or not |
+//! | 2 | ultrasonic noise | from the SNR: low on a clean signal, high on noise |
+//! | 3 | multipath | the wanted station's, high on noise |
 //! | 4 | frequency offset | 0 on a station |
 //! | 5 | IF bandwidth (bits 7–4) | wide |
 //! | 6 | modulation | |
 //! | 7 | RDS status: data available (bit 7), synchronised (bit 4) | while a group waits |
 //! | 8–15 | RDS blocks A–D, big-endian | the group |
-//! | 16 | RDS block errors, two bits a block | none |
+//! | 16 | RDS block errors, two bits a block | none: a damaged group is lost |
 //!
 //! A station sends an RDS group every 87.6 ms (11.4 groups a second); one waits to be read at
 //! most, as in the chip's buffer: a host that reads slowly misses groups, as a real one would.
@@ -33,11 +42,59 @@ use crate::stations::{Band, Station};
 pub const STATUS_SIZE: usize = 19;
 /// Where the RDS blocks are among them.
 const RDS_BLOCKS: Range<usize> = 8..16;
-/// How far off a station a tuner still receives it (kHz).
-const FM_CAPTURE_KHZ: u32 = 25;
-const AM_CAPTURE_KHZ: u32 = 2;
 /// The time between two RDS groups.
 const GROUP_INTERVAL: Duration = Duration::from_micros(87_600);
+
+/// The SNR (dB) from which an FM station is received in stereo.
+pub const STEREO_SNR: f32 = 20.0;
+/// The SNR from which RDS is decoded, and from which no group is lost.
+pub const RDS_SNR: f32 = 10.0;
+pub const RDS_CLEAN_SNR: f32 = 22.0;
+/// Below this SNR the tuner hears no station, only noise.
+const DETECT_SNR: f32 = 3.0;
+
+/// A band as the tuner receives it.
+struct BandModel {
+    /// How far off a station the tuner still takes it for the one tuned (kHz).
+    capture_khz: u32,
+    /// The level of the noise the tuner reads on an empty channel (dBµV): its own and the
+    /// car's.
+    noise_floor: f32,
+    /// How much weaker a station `n` channels away comes through (dB), for n = 1, 2.
+    selectivity: [f32; 2],
+    channel_khz: u32,
+}
+
+impl BandModel {
+    fn of(band: Band) -> &'static BandModel {
+        const FM: BandModel = BandModel {
+            capture_khz: 25,
+            noise_floor: 8.0,
+            selectivity: [30.0, 55.0],
+            channel_khz: 100,
+        };
+        const AM: BandModel = BandModel {
+            capture_khz: 2,
+            noise_floor: 20.0,
+            selectivity: [35.0, 60.0],
+            channel_khz: 9,
+        };
+        match band {
+            Band::Fm => &FM,
+            Band::Am => &AM,
+        }
+    }
+
+    /// How much weaker a station `distance` kHz off the tuned frequency comes through, if at
+    /// all.
+    fn attenuation(&self, distance: u32) -> Option<f32> {
+        if distance <= self.capture_khz {
+            return Some(0.0);
+        }
+        let channels = ((distance + self.capture_khz) / self.channel_khz).max(1);
+        self.selectivity.get(channels.checked_sub(1)? as usize).copied()
+    }
+}
 
 /// A tuner's write registers: 32 subaddresses, MODE (tuning action and band), then FREQ (two
 /// bytes, big-endian), then its other settings.
@@ -75,18 +132,74 @@ pub struct Channel {
     pub khz: u32,
 }
 
-/// The reception at a frequency, in register units.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Reception {
-    level: u8,
-    noise: u8,
+/// What a tuner receives at a frequency.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reception {
+    /// Everything at the frequency (dBµV).
+    pub level: f32,
+    /// The station received, by its index in the list, and its SNR (dB); `None` on noise.
+    pub station: Option<(usize, f32)>,
+    /// The station's multipath (%).
     multipath: u8,
-    offset: u8,
 }
 
-/// A station's reception, and the noise between stations.
-const ON_AIR: Reception = Reception { level: 16 + 50, noise: 8, multipath: 6, offset: 0 };
-const NOISE: Reception = Reception { level: 16 + 8, noise: 90, multipath: 70, offset: 45 };
+impl Reception {
+    /// What a tuner at `channel` receives of `stations`.
+    pub fn at(channel: Channel, stations: &[Station]) -> Self {
+        let model = BandModel::of(channel.band);
+        // Each station's level as it comes through, by index.
+        let heard: Vec<(usize, f32)> = stations
+            .iter()
+            .enumerate()
+            .filter(|(_, station)| Band::of(station.khz) == channel.band)
+            .filter_map(|(index, station)| {
+                let attenuation = model.attenuation(station.khz.abs_diff(channel.khz))?;
+                Some((index, station.level - attenuation))
+            })
+            .collect();
+        let floor = power(model.noise_floor);
+        let total = heard.iter().map(|&(_, level)| power(level)).sum::<f64>() + floor;
+        let wanted = heard
+            .iter()
+            .filter(|&&(index, _)| stations[index].khz.abs_diff(channel.khz) <= model.capture_khz)
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        let station = wanted.and_then(|&(index, level)| {
+            let snr = level - decibels(total - power(level));
+            (snr >= DETECT_SNR).then_some((index, snr))
+        });
+        Reception {
+            level: decibels(total),
+            station,
+            multipath: station.map_or(0, |(index, _)| stations[index].multipath),
+        }
+    }
+
+    /// The SNR of the station received, if one is.
+    pub fn snr(&self) -> Option<f32> {
+        self.station.map(|(_, snr)| snr)
+    }
+
+    /// The quality registers, bytes 1 to 6.
+    fn registers(&self) -> [u8; 6] {
+        let level = (16.0 + self.level).round().clamp(0.0, 255.0) as u8;
+        match self.snr() {
+            Some(snr) => {
+                let noise = (90.0 - (snr - 6.0) * 2.2).round().clamp(4.0, 90.0) as u8;
+                [level, noise, self.multipath, 0, 0x80, 0x50]
+            }
+            None => [level, 90, 70, 45, 0x80, 0x08],
+        }
+    }
+}
+
+/// Signal power relative to 1 µV², from dBµV, and back.
+fn power(dbuv: f32) -> f64 {
+    10f64.powf(f64::from(dbuv) / 10.0)
+}
+
+fn decibels(power: f64) -> f32 {
+    (10.0 * power.max(1e-12).log10()) as f32
+}
 
 /// One tuner: its write registers, and what it receives while it is on.
 #[derive(Debug, Default)]
@@ -105,6 +218,8 @@ struct Tuned {
     /// The group waiting to be read, and when the next one comes.
     waiting: Option<Group>,
     next_group: Instant,
+    /// Decides which groups a weak signal loses (a xorshift generator's state).
+    fading: u32,
 }
 
 impl Tuner {
@@ -118,7 +233,12 @@ impl Tuner {
         self.channel().map(|channel| channel.khz)
     }
 
-    /// The name of the station received, if it sends one.
+    /// What the tuner receives, if it is on.
+    pub fn reception(&self) -> Option<Reception> {
+        self.on.as_ref().map(|tuned| tuned.reception)
+    }
+
+    /// The name of the station received, if it sends one the tuner decodes.
     pub fn station_name(&self) -> Option<String> {
         let programme = self.on.as_ref()?.rds.as_ref()?.programme();
         Some(String::from_utf8_lossy(&programme.ps).trim_end().to_owned())
@@ -157,6 +277,13 @@ impl Tuner {
         }
     }
 
+    /// The stations on air changed: the tuner receives anew where it is.
+    pub fn receive(&mut self, stations: &[Station]) {
+        if let Some(tuned) = &mut self.on {
+            tuned.receive(stations);
+        }
+    }
+
     /// The read registers from subaddress 0; a read of `range` that covers the RDS blocks takes
     /// the waiting group.
     pub fn read(&mut self, range: Range<usize>, now: Instant) -> [u8; STATUS_SIZE] {
@@ -169,39 +296,50 @@ impl Tuner {
 
 impl Tuned {
     fn new(channel: Channel, stations: &[Station], now: Instant) -> Self {
-        let capture = match channel.band {
-            Band::Fm => FM_CAPTURE_KHZ,
-            Band::Am => AM_CAPTURE_KHZ,
-        };
-        let station = stations.iter().find(|station| {
-            Band::of(station.khz) == channel.band && station.khz.abs_diff(channel.khz) <= capture
-        });
-        Tuned {
+        let mut tuned = Tuned {
             channel,
-            reception: if station.is_some() { ON_AIR } else { NOISE },
-            rds: station.and_then(|station| station.programme.clone()).map(Transmitter::new),
+            reception: Reception::at(channel, stations),
+            rds: None,
             waiting: None,
             next_group: now + GROUP_INTERVAL,
+            fading: channel.khz | 1,
+        };
+        tuned.receive(stations);
+        tuned
+    }
+
+    /// Receives `stations`: the station decoded goes on sending where it is the same (its
+    /// programme identification), with what it now sends.
+    fn receive(&mut self, stations: &[Station]) {
+        self.reception = Reception::at(self.channel, stations);
+        let programme = self
+            .reception
+            .station
+            .filter(|&(_, snr)| snr >= RDS_SNR)
+            .and_then(|(index, _)| stations[index].programme.clone());
+        match (programme, &mut self.rds) {
+            (Some(programme), Some(rds)) if rds.programme().pi == programme.pi => {
+                rds.update(programme);
+            }
+            (programme, rds) => {
+                *rds = programme.map(Transmitter::new);
+                self.waiting = None;
+            }
         }
     }
 
     fn read(&mut self, range: Range<usize>, now: Instant) -> [u8; STATUS_SIZE] {
         self.receive_rds(now);
-        let reception = self.reception;
         let measured: u8 = match self.channel.band {
             Band::Fm => 5,
             Band::Am => 7,
         };
-        let stereo = self.channel.band == Band::Fm && reception == ON_AIR;
+        let stereo = self.channel.band == Band::Fm
+            && self.reception.snr().is_some_and(|snr| snr >= STEREO_SNR);
         let mut registers = [0; STATUS_SIZE];
         registers[0] =
             measured << 5 | u8::from(self.waiting.is_some()) << 4 | u8::from(stereo) << 3;
-        registers[1] = reception.level;
-        registers[2] = reception.noise;
-        registers[3] = reception.multipath;
-        registers[4] = reception.offset;
-        registers[5] = 0x80;
-        registers[6] = if reception == ON_AIR { 0x50 } else { 0x08 };
+        registers[1..7].copy_from_slice(&self.reception.registers());
         if let Some(group) = self.waiting {
             // available and synchronised
             registers[7] = 0x90;
@@ -215,30 +353,54 @@ impl Tuned {
         registers
     }
 
-    /// The groups the station has sent until `now`: the latest waits, earlier ones are lost.
+    /// The groups the station has sent until `now`: the latest waits, earlier ones are lost,
+    /// as are those a weak signal damages.
     fn receive_rds(&mut self, now: Instant) {
         let Some(transmitter) = &mut self.rds else { return };
+        let snr = self.reception.snr().unwrap_or(0.0);
+        let clean = ((snr - RDS_SNR) / (RDS_CLEAN_SNR - RDS_SNR)).clamp(0.0, 1.0);
         // A host that stopped reading for long doesn't make the transmitter catch up.
         if now.saturating_duration_since(self.next_group) > GROUP_INTERVAL * 4 {
             self.next_group = now;
         }
         while self.next_group <= now {
-            self.waiting = Some(transmitter.next_group());
+            let group = transmitter.next_group();
+            if chance(&mut self.fading) < clean {
+                self.waiting = Some(group);
+            }
             self.next_group += GROUP_INTERVAL;
         }
     }
 }
 
+/// The next number of a xorshift generator, in `0.0..1.0`.
+fn chance(state: &mut u32) -> f32 {
+    *state ^= *state << 13;
+    *state ^= *state >> 17;
+    *state ^= *state << 5;
+    (*state >> 8) as f32 / (1u32 << 24) as f32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rds::Programme;
     use crate::stations;
 
     /// MODE and FREQ written: a preset of `frequency` in band `band`.
-    fn tune(tuner: &mut Tuner, band: u8, frequency: u16, now: Instant) -> bool {
-        let list = stations::parse(stations::DEFAULT).unwrap();
+    fn tune_in(
+        tuner: &mut Tuner,
+        band: u8,
+        frequency: u16,
+        list: &[Station],
+        now: Instant,
+    ) -> bool {
         let [high, low] = frequency.to_be_bytes();
-        tuner.write(MODE, &[1 << 4 | band, high, low], &list, now)
+        tuner.write(MODE, &[1 << 4 | band, high, low], list, now)
+    }
+
+    fn tune(tuner: &mut Tuner, band: u8, frequency: u16, now: Instant) -> bool {
+        tune_in(tuner, band, frequency, &stations::parse(stations::DEFAULT).unwrap(), now)
     }
 
     fn tuned(mhz_10khz: u16) -> (Tuner, Instant) {
@@ -246,6 +408,14 @@ mod tests {
         let mut tuner = Tuner::default();
         assert!(tune(&mut tuner, 0, mhz_10khz, now));
         (tuner, now)
+    }
+
+    fn fm(khz: u32, level: f32) -> Station {
+        Station { level, ..Station::new(khz, Some(Programme::new(khz as u16, 0, "S", ""))) }
+    }
+
+    fn at(khz: u32, stations: &[Station]) -> Reception {
+        Reception::at(Channel { band: Band::Fm, khz }, stations)
     }
 
     #[test]
@@ -267,6 +437,85 @@ mod tests {
         assert_eq!(status[0] & 0x18, 0, "no stereo, no RDS");
         assert!(status[1] < 30 && status[2] > 50);
         assert!(tuner.station_name().is_none());
+        assert_eq!(tuner.reception().unwrap().snr(), None);
+    }
+
+    #[test]
+    fn the_strongest_station_on_a_channel_wins_and_the_others_interfere() {
+        let alone = at(90_300, &[fm(90_300, 60.0)]);
+        assert!((alone.snr().unwrap() - 52.0).abs() < 0.1, "60 dBµV over the 8 dBµV floor");
+        // a weaker one on the same channel: the stronger one is heard, at a lower SNR
+        let both = [fm(90_300, 40.0), fm(90_300, 60.0)];
+        let shared = at(90_300, &both);
+        assert_eq!(shared.station.unwrap().0, 1);
+        assert!((shared.snr().unwrap() - 20.0).abs() < 0.1);
+        assert!(shared.level > 60.0, "the level is everything at the frequency");
+        // the neighbour 100 kHz away comes through 30 dB weaker, 200 kHz away 55 dB
+        let next = at(90_300, &[fm(90_300, 40.0), fm(90_400, 60.0)]);
+        assert!((next.snr().unwrap() - 10.0).abs() < 0.2);
+        let far = at(90_300, &[fm(90_300, 40.0), fm(90_500, 70.0)]);
+        assert!(far.snr().unwrap() > 24.0);
+        assert!(at(90_300, &[fm(90_300, 40.0), fm(90_600, 90.0)]).snr().unwrap() > 31.9);
+        // a station drowned by its neighbour isn't heard at all
+        assert_eq!(at(90_300, &[fm(90_300, 30.0), fm(90_400, 80.0)]).station, None);
+        // nor is one below the noise
+        assert_eq!(at(90_300, &[fm(90_300, 5.0)]).station, None);
+    }
+
+    #[test]
+    fn quality_follows_the_signal() {
+        let now = Instant::now();
+        let read = |level: f32| {
+            let mut tuner = Tuner::default();
+            tune_in(&mut tuner, 0, 9030, &[fm(90_300, level)], now);
+            tuner.read(0..7, now)
+        };
+        let (strong, fair, weak) = (read(70.0), read(32.0), read(20.0));
+        assert_ne!(strong[0] & 0x08, 0, "stereo");
+        assert_ne!(fair[0] & 0x08, 0, "stereo from 20 dB SNR");
+        assert_eq!(weak[0] & 0x08, 0, "mono");
+        assert!(strong[2] < fair[2] && fair[2] < weak[2], "noise rises as the signal falls");
+        assert!(strong[1] > fair[1] && fair[1] > weak[1]);
+    }
+
+    #[test]
+    fn rds_comes_with_a_clean_enough_signal() {
+        let now = Instant::now();
+        let groups = |level: f32| {
+            let mut tuner = Tuner::default();
+            tune_in(&mut tuner, 0, 9030, &[fm(90_300, level)], now);
+            (1..=200)
+                .filter(|&i| {
+                    let later = now + GROUP_INTERVAL * i;
+                    tuner.read(0..STATUS_SIZE, later)[0] & 0x10 != 0
+                })
+                .count()
+        };
+        assert_eq!(groups(60.0), 200, "every group");
+        let some = groups(8.0 + 16.0);
+        assert!((50..170).contains(&some), "a weak signal loses some ({some})");
+        assert_eq!(groups(8.0 + 8.0), 0, "below the threshold none");
+    }
+
+    #[test]
+    fn a_moving_car_receives_anew_where_it_is_tuned() {
+        let now = Instant::now();
+        let mut tuner = Tuner::default();
+        let near = [fm(90_300, 60.0)];
+        tune_in(&mut tuner, 0, 9030, &near, now);
+        assert!(tuner.station_name().is_some());
+        let mut faded = near.clone();
+        faded[0].level = 9.0;
+        tuner.receive(&faded);
+        assert_eq!(tuner.reception().unwrap().snr(), None);
+        assert!(tuner.station_name().is_none(), "no RDS without a station");
+        // a new text from the same station keeps it going
+        let mut changed = near.clone();
+        changed[0].programme.as_mut().unwrap().text = b"news".to_vec();
+        tuner.receive(&near);
+        tuner.receive(&changed);
+        assert_eq!(tuner.khz(), Some(90_300));
+        assert_eq!(tuner.on.as_ref().unwrap().rds.as_ref().unwrap().programme().text, b"news");
     }
 
     #[test]

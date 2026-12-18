@@ -72,7 +72,9 @@ One component, `nac-dirana`, replaceable as a whole:
 |---|---|---|
 | board | [`nac_dirana::board`](../crates/nac-dirana/src/board.rs) | bus 2, address `0x1c`; the chip's lines, the board's `dirana-ready` and `dirana-reset` ([`nac-gpio`](../crates/nac-gpio)) |
 | chip | [`nac_dirana::chip`](../crates/nac-dirana/src/chip.rs) | an [`nac_i2c::Device`](../crates/nac-i2c/src/bus.rs) with the address map above: identification and firmware versions as the firmware expects them (ARM 5.2, audio DSPs 0.7), registers and memories (24-bit X and 16-bit Y words) read back as written at any address, busy after each control message, no answer while held in reset and a fresh start after it |
-| tuners | [`nac_dirana::radio`](../crates/nac-dirana/src/radio.rs), [`rds`](../crates/nac-dirana/src/rds.rs), [`stations`](../crates/nac-dirana/src/stations.rs) | reception at the tuned frequency from a station list: quality on a station or noise between them, RDS groups (programme service name 0A, radio text 2A) at the station rate, 11.4 a second |
+| tuners | [`nac_dirana::radio`](../crates/nac-dirana/src/radio.rs), [`rds`](../crates/nac-dirana/src/rds.rs), [`stations`](../crates/nac-dirana/src/stations.rs) | reception at the tuned frequency from the stations on air, each with its level at the antenna: the strongest within the capture range wins, the others and the noise floor interfere; quality, stereo and RDS follow its signal-to-noise ratio; RDS groups (programme service name and alternative frequencies 0A, radio text 2A) at the station rate, 11.4 a second ([broadcast.md](broadcast.md) has the model) |
+| DSP | [`nac_dirana::dsp`](../crates/nac-dirana/src/dsp.rs) | the primary channel's mute and volume, read from the memories the audio driver writes |
+| radio link | [`nac_dirana::link`](../crates/nac-dirana/src/link.rs), the virtio serial port `nac-radio` | the host puts the stations on air where the car is; the chip reports its tuners and the primary channel |
 | daemon | `nac-diranad` ([`guest/crates/nac-diranad`](../guest/crates/nac-diranad)), `nac-emu-dirana.service` ([`nac-image::emulation`](../crates/nac-image/src/emulation/dirana.rs)) | hosts I2C bus 2 (`/dev/nac-i2c-2` of the guest kernel's `nac-i2c`, [i2c.md](i2c.md)) with the chip on it, follows the SoC's reset line, and drives GPIO4 on the GPIO wire ([gpio.md](gpio.md)) as the chip model says, under one lock with the model's state: high from power-on (a power-on program), low as each control message's transfer returns and high right after, low while the SoC holds the reset line low |
 
 The firmware's `avDiranaBoot` is started by `nac-init` as by the unit's initramfs, and the
@@ -88,17 +90,21 @@ at once (and the level it then reads is high, as the chip is ready).
 
 ### Stations
 
-The default list is in [`stations`](../crates/nac-dirana/src/stations.rs): five FM stations with
-RDS between 87.6 and 104.3 MHz and one on medium wave. A list in the guest at
-`/etc/nac-emu-radio-stations` replaces it (read when the daemon starts), one station a line:
+What is on air comes from the host over the radio link: the stations at the car's place, worked
+out from real transmitters, updated as the car moves ([broadcast.md](broadcast.md)). Without a
+host the chip receives a built-in test list ([`stations`](../crates/nac-dirana/src/stations.rs):
+five FM stations with RDS between 87.6 and 104.3 MHz and one on medium wave, all at 50 dBµV); a
+list in the guest at `/etc/nac-emu-radio-stations` replaces it (read when the daemon starts), one
+station a line, in the form the radio link carries them too (level and multipath optional):
 
 ```text
-# frequency | PI   | PTY | name     | radio text
-87.6        | F201 | 10  | TWIN FM  | nactwin - a digital twin of the NAC head unit
+# frequency level multipath | PI   | PTY | name    | radio text                           | AF
+87.6        50    5         | F201 | 10  | TWIN FM | nactwin - a digital twin of the NAC  | 99.9
 1440
 ```
 
-`journalctl -u nac-emu-dirana` shows resets and each tuner's frequency as it changes.
+`journalctl -u nac-emu-dirana` shows resets, where the stations come from and each tuner's
+frequency as it changes, with the name of the station it decodes.
 
 ### Status
 
@@ -117,5 +123,10 @@ RDS between 87.6 and 104.3 MHz and one on medium wave. A list in the guest at
   (`ERG_OIP_HWI_DIRANA_HERO_CONFIG`) and its codings through the persistence client library,
   whose key reads all fail for it in the emulator (error -6). Without the chip type its low-level
   register accesses (mute, tuner configuration) go to address 0.
-- Audio: the chip has no audio path; what plays goes from the sound cards to QEMU
-  ([sound.md](sound.md)).
+- Audio: the chip has no audio path of its own; what plays of the sound cards goes to QEMU
+  ([sound.md](sound.md)), the first tuner's station from its live stream on the host, as the
+  primary channel's mute and volume say ([broadcast.md](broadcast.md)).
+- Under the emulator's load (25–35) the bus host sometimes answers a transfer after the
+  kernel's timeout; with a long station list the AM/FM core's station learner then times out
+  and the core crashes on that path (a null pointer in `CRecLearner::__hndDataUpdateTimeout`),
+  and systemd restarts it, muting the primary channel meanwhile.

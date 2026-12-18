@@ -1,0 +1,322 @@
+//! The radio's sound: the live stream of the station the unit's radio plays, as its tuner
+//! receives it.
+//!
+//! On the unit the first tuner's audio goes into the Dirana3's DSP, which mixes it to the
+//! outputs as the firmware set it (source, volume, mute); none of it passes the i.MX. The
+//! emulated DSP is a register model, so the host stands in for that path: the [`Player`] plays
+//! the stream of the station the first tuner receives ([`decode`]), conditioned by the
+//! reception ([`condition`]) and the unit's volume, on the PC's output or into a recording
+//! ([`sink`]), beside what QEMU plays of the i.MX's sound cards. A change of station stops one
+//! stream and starts the next; no station, no sound.
+
+pub mod condition;
+pub mod decode;
+pub mod icy;
+pub mod resample;
+pub mod sink;
+
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::Duration;
+
+pub use condition::Reception;
+
+use self::condition::Conditioner;
+use self::resample::Resampler;
+use self::sink::{Recorder, Sink, Speakers};
+use crate::http::{self, Timeouts};
+use crate::streams::Directory;
+
+/// Where the radio's sound goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Output {
+    /// The PC's default output device.
+    Speakers,
+    /// A WAV file.
+    Record(PathBuf),
+}
+
+/// What the radio plays: a programme, as received.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tuning {
+    /// The programme's name, as the stream directory knows it.
+    pub programme: String,
+    pub reception: Reception,
+}
+
+/// Takes the titles a stream announces: the programme and its title.
+pub type TitleHandler = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+/// Plays the radio's station, on a thread of its own.
+pub struct Player {
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+struct State {
+    tuning: Option<Tuning>,
+    /// The volume (linear).
+    gain: f32,
+    /// Counts the changes of programme: a stream plays while it is the same.
+    generation: u64,
+    closed: bool,
+}
+
+impl State {
+    /// Whether the programme tuned as `generation` is still wanted.
+    fn wants(&self, generation: u64) -> bool {
+        self.generation == generation && !self.closed
+    }
+}
+
+impl Shared {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Player {
+    /// Starts the player, its sound to `output`, finding streams in `directory`; the titles
+    /// the streams announce go to `titles`.
+    pub fn spawn(output: Output, directory: Directory, titles: TitleHandler) -> Self {
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State { tuning: None, gain: 1.0, generation: 0, closed: false }),
+            changed: Condvar::new(),
+        });
+        let player = Arc::clone(&shared);
+        let spawned = thread::Builder::new().name("radio sound".into()).spawn(move || {
+            let sink: Box<dyn Sink> = match &output {
+                Output::Speakers => Speakers::open().map(|s| Box::new(s) as Box<dyn Sink>),
+                Output::Record(path) => {
+                    Recorder::create(path).map(|r| Box::new(r) as Box<dyn Sink>)
+                }
+            }
+            .unwrap_or_else(|err| {
+                log::error!("the radio's sound output ({output:?}): {err}");
+                Box::new(Nowhere)
+            });
+            run(&player, sink, directory, &titles);
+            log::info!("radio: the sound stopped");
+        });
+        if let Err(err) = spawned {
+            log::error!("starting the radio's sound: {err}");
+        }
+        Player { shared }
+    }
+
+    /// The radio plays `tuning` from now on (`None`: nothing). A new programme starts its
+    /// stream; the same one goes on, received as `tuning` says.
+    pub fn tune(&self, tuning: Option<Tuning>) {
+        let mut state = self.shared.state();
+        let programme = |t: &Option<Tuning>| t.as_ref().map(|t| t.programme.clone());
+        if programme(&state.tuning) != programme(&tuning) {
+            state.generation += 1;
+        }
+        state.tuning = tuning;
+        self.shared.changed.notify_all();
+    }
+
+    /// The volume (linear, 1 for full).
+    pub fn set_gain(&self, gain: f32) {
+        self.shared.state().gain = gain.clamp(0.0, 1.0);
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.shared.state().closed = true;
+        self.shared.changed.notify_all();
+    }
+}
+
+/// A sink that drops the sound, where no output could be opened.
+struct Nowhere;
+
+impl Sink for Nowhere {
+    fn rate(&self) -> u32 {
+        48_000
+    }
+
+    fn play(&mut self, _frames: &[f32]) -> std::io::Result<()> {
+        thread::sleep(Duration::from_millis(20));
+        Ok(())
+    }
+}
+
+/// The player's thread: plays each programme's stream while it is tuned.
+fn run(shared: &Arc<Shared>, sink: Box<dyn Sink>, directory: Directory, titles: &TitleHandler) {
+    let agent = http::agent(Timeouts {
+        connect: Duration::from_secs(10),
+        response: Duration::from_secs(10),
+        whole: None,
+    });
+    let mut radio = Radio { sink, directory, agent, titles: Arc::clone(titles) };
+    loop {
+        // the programme to play, once there is one
+        let (programme, generation) = {
+            let mut state = shared.state();
+            loop {
+                if state.closed {
+                    return;
+                }
+                if let Some(tuning) = &state.tuning {
+                    break (tuning.programme.clone(), state.generation);
+                }
+                state = shared.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
+            }
+        };
+        radio.sink.flush();
+        let mut retry = Retry::default();
+        while shared.wants(generation) {
+            match radio.play(shared, generation, &programme) {
+                // it ended or stalled after playing: try again soon
+                Outcome::Played => retry = Retry::default(),
+                Outcome::Failed => {
+                    if retry.failed() {
+                        // a stream that keeps failing may have moved: look it up again
+                        if let Err(err) = radio.directory.forget(&programme) {
+                            log::warn!("radio: {err}");
+                        }
+                    }
+                }
+                Outcome::Nothing => retry.give_up(),
+            }
+            let wanted = |state: &mut State| state.wants(generation);
+            drop(shared.changed.wait_timeout_while(shared.state(), retry.wait, wanted));
+        }
+    }
+}
+
+impl Shared {
+    /// Whether the programme tuned as `generation` is still wanted.
+    fn wants(&self, generation: u64) -> bool {
+        self.state().wants(generation)
+    }
+
+    /// How the programme tuned as `generation` is to play now, while it is wanted.
+    fn playing(&self, generation: u64) -> Option<(Tuning, f32)> {
+        let state = self.state();
+        state.tuning.clone().filter(|_| state.wants(generation)).map(|tuning| (tuning, state.gain))
+    }
+}
+
+/// How a programme's stream went.
+enum Outcome {
+    /// It played, then ended.
+    Played,
+    /// It couldn't be found or fetched, or played nothing.
+    Failed,
+    /// The programme has no stream.
+    Nothing,
+}
+
+/// What the player's thread plays with.
+struct Radio {
+    sink: Box<dyn Sink>,
+    directory: Directory,
+    agent: ureq::Agent,
+    titles: TitleHandler,
+}
+
+impl Radio {
+    /// Plays `programme`'s stream while it is wanted (tuned as `generation`).
+    fn play(&mut self, shared: &Arc<Shared>, generation: u64, programme: &str) -> Outcome {
+        let stream = match self.directory.stream(programme) {
+            Ok(Some(stream)) => stream,
+            Ok(None) => {
+                log::info!("radio: no stream known for {programme}");
+                return Outcome::Nothing;
+            }
+            Err(err) => {
+                log::warn!("radio: looking up {programme}'s stream: {err}");
+                return Outcome::Failed;
+            }
+        };
+        log::info!("radio: playing {programme} ({})", stream.url);
+        let (named, handler) = (programme.to_owned(), Arc::clone(&self.titles));
+        let title = move |title: String| handler(&named, &title);
+        let watched = Arc::clone(shared);
+        let cancelled: decode::Cancelled = Arc::new(move || !watched.wants(generation));
+        let sink = self.sink.as_mut();
+        let mut resampler: Option<(u32, Resampler)> = None;
+        let mut conditioner = Conditioner::new(sink.rate());
+        let (mut frames, mut played) = (Vec::new(), false);
+        let result = decode::play(&self.agent, &stream, title, cancelled, |stereo, rate| {
+            let Some((tuning, gain)) = shared.playing(generation) else { return false };
+            let to = sink.rate();
+            let resampler = match &mut resampler {
+                Some((from, resampler)) if *from == rate => resampler,
+                slot => &mut slot.insert((rate, Resampler::new(rate, to))).1,
+            };
+            frames.clear();
+            resampler.process(stereo, &mut frames);
+            conditioner.apply(&mut frames, tuning.reception, gain);
+            match sink.play(&frames) {
+                Ok(()) => {
+                    played = true;
+                    true
+                }
+                Err(err) => {
+                    log::error!("radio: the sound output: {err}");
+                    false
+                }
+            }
+        });
+        if let Err(err) = result {
+            log::warn!("radio: {programme}: {err}");
+        }
+        if played { Outcome::Played } else { Outcome::Failed }
+    }
+}
+
+/// When to try a programme's stream again: soon, then less and less often.
+struct Retry {
+    wait: Duration,
+    failures: u32,
+}
+
+/// The first wait, the longest, and the failures after which the stream is looked up again.
+const RETRY_FIRST: Duration = Duration::from_secs(5);
+const RETRY_LONGEST: Duration = Duration::from_secs(300);
+const FAILURES_TO_FORGET: u32 = 3;
+
+impl Default for Retry {
+    fn default() -> Self {
+        Retry { wait: RETRY_FIRST, failures: 0 }
+    }
+}
+
+impl Retry {
+    /// Another failure: waits twice as long; true when the stream should be looked up again.
+    fn failed(&mut self) -> bool {
+        self.failures += 1;
+        self.wait = (self.wait * 2).min(RETRY_LONGEST);
+        self.failures.is_multiple_of(FAILURES_TO_FORGET)
+    }
+
+    /// Nothing to retry: waits until the programme changes.
+    fn give_up(&mut self) {
+        self.wait = Duration::MAX;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failures_back_off_and_are_looked_up_again_now_and_then() {
+        let mut retry = Retry::default();
+        let forgets: Vec<bool> = (0..7).map(|_| retry.failed()).collect();
+        assert_eq!(forgets, [false, false, true, false, false, true, false]);
+        assert_eq!(retry.wait, RETRY_LONGEST);
+        let mut fresh = Retry::default();
+        fresh.failed();
+        assert_eq!(fresh.wait, RETRY_FIRST * 2);
+    }
+}

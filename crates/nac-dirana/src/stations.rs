@@ -1,14 +1,21 @@
-//! The stations on air around the emulated unit.
+//! The stations on air around the emulated unit: what reaches its antenna.
 //!
 //! A station list is text, one station a line: its frequency (FM in MHz, `87.6`; AM in kHz,
-//! `1440`), and for FM its RDS: programme identification (hex), programme type, programme service
-//! name and radio text, separated by `|`. Blank lines and lines starting with `#` are skipped.
+//! `1440`), optionally its level at the antenna (dBµV, default [`DEFAULT_LEVEL`]) and its
+//! multipath (0–100 %, default [`DEFAULT_MULTIPATH`]); then, for FM, its RDS: programme
+//! identification (hex), programme type, programme service name, radio text and alternative
+//! frequencies (MHz, separated by spaces), separated by `|`, the last two optional. Blank
+//! lines and lines starting with `#` are skipped.
 //!
 //! ```text
-//! # frequency | PI   | PTY | name     | radio text
-//! 87.6        | F201 | 10  | TWIN FM  | nactwin, the virtual head unit
-//! 1440
+//! # frequency level multipath | PI   | PTY | name    | radio text                    | AF
+//! 87.6        50    5         | F201 | 10  | TWIN FM | nactwin, the virtual head unit | 88.1 99.9
+//! 1440        42
 //! ```
+//!
+//! The same lines carry the stations over the radio link ([`crate::link`]).
+
+use std::fmt;
 
 use crate::rds::Programme;
 
@@ -22,6 +29,11 @@ pub const DEFAULT: &str = "\
 104.3       | F205 | 11  | ROCK     | The best rock, nonstop
 1440
 ";
+
+/// A station's level at the antenna where the list doesn't say (dBµV): a good, local signal.
+pub const DEFAULT_LEVEL: f32 = 50.0;
+/// Its multipath where the list doesn't say (%): an open road.
+pub const DEFAULT_MULTIPATH: u8 = 5;
 
 /// The band a frequency is in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,12 +51,23 @@ impl Band {
     }
 }
 
-/// A station on air.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A station on air, as it reaches the antenna.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Station {
     pub khz: u32,
+    /// Its level at the antenna input, dBµV.
+    pub level: f32,
+    /// How much of it arrives by echoes (0–100 %): reflections off hills and buildings.
+    pub multipath: u8,
     /// What it sends with its signal (FM stations).
     pub programme: Option<Programme>,
+}
+
+impl Station {
+    /// A station at `khz` with the default level and multipath, sending `programme`.
+    pub fn new(khz: u32, programme: Option<Programme>) -> Self {
+        Station { khz, level: DEFAULT_LEVEL, multipath: DEFAULT_MULTIPATH, programme }
+    }
 }
 
 /// A line that isn't a station.
@@ -63,34 +86,104 @@ pub fn parse(list: &str) -> Result<Vec<Station>, ParseError> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let error = |problem| ParseError { line: index + 1, problem };
-        let mut fields = line.split('|').map(str::trim);
-        let frequency = fields.next().unwrap_or_default();
-        let khz = if frequency.contains('.') {
-            let mhz: f64 = frequency.parse().map_err(|_| error("not a frequency"))?;
-            (mhz * 1000.0).round() as u32
-        } else {
-            frequency.parse().map_err(|_| error("not a frequency"))?
-        };
-        let rest: Vec<&str> = fields.collect();
-        let programme = match rest.as_slice() {
-            [] => None,
-            [pi, pty, name, text @ ..] if text.len() <= 1 => {
-                let pi = u16::from_str_radix(pi, 16).map_err(|_| error("PI isn't hex"))?;
-                let pty: u8 = pty.parse().map_err(|_| error("PTY isn't a number"))?;
-                if pty > 31 {
-                    return Err(error("PTY is 0 to 31"));
-                }
-                Some(Programme::new(pi, pty, name, text.first().copied().unwrap_or_default()))
-            }
-            _ => return Err(error("expected frequency | PI | PTY | name | text")),
-        };
-        if programme.is_some() && Band::of(khz) == Band::Am {
-            return Err(error("RDS is for FM stations"));
-        }
-        stations.push(Station { khz, programme });
+        let station =
+            parse_station(line).map_err(|problem| ParseError { line: index + 1, problem })?;
+        stations.push(station);
     }
     Ok(stations)
+}
+
+/// Parses one station's line.
+pub fn parse_station(line: &str) -> Result<Station, &'static str> {
+    let mut fields = line.split('|').map(str::trim);
+    let mut signal = fields.next().unwrap_or_default().split_whitespace();
+    let khz = parse_frequency(signal.next().unwrap_or_default())?;
+    let level = match signal.next() {
+        Some(level) => {
+            level.parse().ok().filter(|level: &f32| level.is_finite()).ok_or("not a level")?
+        }
+        None => DEFAULT_LEVEL,
+    };
+    let multipath = match signal.next() {
+        Some(multipath) => {
+            multipath.parse().ok().filter(|&m| m <= 100).ok_or("multipath is 0 to 100")?
+        }
+        None => DEFAULT_MULTIPATH,
+    };
+    if signal.next().is_some() {
+        return Err("expected frequency, level and multipath before the first |");
+    }
+    let rest: Vec<&str> = fields.collect();
+    let programme = match rest.as_slice() {
+        [] => None,
+        [pi, pty, name, more @ ..] if more.len() <= 2 => {
+            let pi = u16::from_str_radix(pi, 16).map_err(|_| "PI isn't hex")?;
+            let pty: u8 = pty.parse().map_err(|_| "PTY isn't a number")?;
+            if pty > 31 {
+                return Err("PTY is 0 to 31");
+            }
+            let text = more.first().copied().unwrap_or_default();
+            let af = match more.get(1) {
+                Some(af) => {
+                    af.split_whitespace().map(parse_frequency).collect::<Result<Vec<_>, _>>()?
+                }
+                None => Vec::new(),
+            };
+            Some(Programme::new(pi, pty, name, text).with_af(af))
+        }
+        _ => return Err("expected frequency | PI | PTY | name | text | AF"),
+    };
+    if programme.is_some() && Band::of(khz) == Band::Am {
+        return Err("RDS is for FM stations");
+    }
+    Ok(Station { khz, level, multipath, programme })
+}
+
+/// A frequency: FM in MHz (with a decimal point), AM in kHz.
+pub fn parse_frequency(frequency: &str) -> Result<u32, &'static str> {
+    if frequency.contains('.') {
+        let mhz: f64 = frequency.parse().map_err(|_| "not a frequency")?;
+        if !(30.0..=200.0).contains(&mhz) {
+            return Err("not a frequency");
+        }
+        Ok((mhz * 1000.0).round() as u32)
+    } else {
+        frequency.parse().ok().filter(|&khz| khz < FM_FROM_KHZ).ok_or("not a frequency")
+    }
+}
+
+/// A frequency as a list (and the radio link) writes it: FM in MHz, AM in kHz.
+pub fn frequency(khz: u32) -> String {
+    match Band::of(khz) {
+        Band::Fm => format!("{}.{:02}", khz / 1000, khz % 1000 / 10),
+        Band::Am => khz.to_string(),
+    }
+}
+
+/// The station as a line of a list, which [`parse_station`] reads back (a `|` in its name or
+/// text becomes a `/`).
+impl fmt::Display for Station {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{} {:.1} {}", frequency(self.khz), self.level, self.multipath)?;
+        if let Some(programme) = &self.programme {
+            // one line of the list: no `|` or control characters (line breaks) in a field
+            let text = |bytes: &[u8]| {
+                let text = String::from_utf8_lossy(bytes).replace('|', "/");
+                text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>()
+            };
+            let af: Vec<String> = programme.af.iter().map(|&khz| frequency(khz)).collect();
+            write!(
+                f,
+                " | {:04X} | {} | {} | {} | {}",
+                programme.pi,
+                programme.pty,
+                text(&programme.ps).trim_end(),
+                text(&programme.text),
+                af.join(" ")
+            )?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -101,11 +194,34 @@ mod tests {
     fn the_default_list_parses() {
         let stations = parse(DEFAULT).unwrap();
         assert_eq!(stations.len(), 6);
-        assert_eq!(stations[0].khz, 87_600);
+        assert_eq!((stations[0].khz, stations[0].level), (87_600, DEFAULT_LEVEL));
         let programme = stations[0].programme.as_ref().unwrap();
         assert_eq!((programme.pi, programme.pty, &programme.ps), (0xf201, 10, b"TWIN FM "));
-        assert_eq!(stations[5], Station { khz: 1440, programme: None });
+        assert_eq!(stations[5], Station::new(1440, None));
         assert_eq!(Band::of(stations[5].khz), Band::Am);
+    }
+
+    #[test]
+    fn levels_multipath_and_alternative_frequencies() {
+        let station =
+            parse_station("90.3 61.5 12 | D451 | 0 | NDR 90,3 | Hamburg | 89.5 92.3").unwrap();
+        assert_eq!((station.khz, station.level, station.multipath), (90_300, 61.5, 12));
+        assert_eq!(station.programme.as_ref().unwrap().af, [89_500, 92_300]);
+        assert_eq!(parse_station("1440 42").unwrap().level, 42.0);
+        assert_eq!(parse_station("88.0 -3.5").unwrap().level, -3.5);
+    }
+
+    #[test]
+    fn a_station_reads_back_as_written() {
+        let programme = Programme::new(0xd451, 1, "NDR 90,3", "a | b\nc").with_af([89_500, 92_300]);
+        let station =
+            Station { khz: 90_300, level: 61.5, multipath: 12, programme: Some(programme) };
+        let line = station.to_string();
+        assert_eq!(line, "90.30 61.5 12 | D451 | 1 | NDR 90,3 | a / b c | 89.50 92.30");
+        let back = parse_station(&line).unwrap();
+        assert_eq!(back.programme.unwrap().text, b"a / b c");
+        let am = Station { khz: 1440, level: 40.0, multipath: 0, programme: None };
+        assert_eq!(parse_station(&am.to_string()).unwrap(), am);
     }
 
     #[test]
@@ -115,6 +231,11 @@ mod tests {
         assert!(parse("87.6 | F201 | 40 | A | B").is_err());
         assert!(parse("1440 | F201 | 1 | AM | B").is_err());
         assert!(parse("87.6 | F201").is_err());
+        assert!(parse("87.6 50 101").is_err());
+        assert!(parse("87.6 50 5 7").is_err());
+        assert!(parse("87.6 loud").is_err());
+        assert!(parse("40000").is_err(), "kHz are AM");
+        assert!(parse("87.6 | 1 | 0 | A | B | 88.x").is_err());
         assert_eq!(
             parse("88.0 | 1 | 0 | NOTEXT").unwrap()[0].programme.as_ref().unwrap().text,
             b""

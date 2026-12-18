@@ -1,0 +1,187 @@
+# Broadcast: what the radio receives where the car is
+
+On the road the unit's two FM tuners ([dirana.md](dirana.md)) receive the transmitters around
+the car: strong local stations, weaker ones from further away, several on one frequency where
+their areas meet, each with its RDS (name, programme identification, alternative frequencies).
+As the car drives, stations fade and others come in, and the radio follows its programme to
+another frequency of the same network. The emulator recreates that from real transmitter data
+and a propagation model, and plays the station the radio is on from its live stream.
+
+## The parts
+
+| Part | Where | What |
+|---|---|---|
+| transmitters | [`nac_broadcast::transmitter`](../crates/nac-broadcast/src/transmitter.rs), imported by [`import`](../crates/nac-broadcast/src/import.rs) from [`wikipedia`](../crates/nac-broadcast/src/wikipedia.rs) | the catalogue: frequency, site, antenna height, power, pattern, polarisation, RDS identity of each FM transmitter; a file on the host |
+| reception | [`propagation`](../crates/nac-broadcast/src/propagation.rs), [`reception`](../crates/nac-broadcast/src/reception.rs) | each transmitter's field strength where the car is, and its level at the antenna |
+| the tuners | [`nac_dirana::radio`](../crates/nac-dirana/src/radio.rs) | what a tuner makes of the levels at its frequency: the wanted station, interference, noise, its quality registers, stereo, RDS |
+| the radio link | [`nac_dirana::link`](../crates/nac-dirana/src/link.rs) | the host tells the emulated chip what is on air; the chip tells the host what its tuners are on and how its DSP passes the first tuner's sound on |
+| sound | [`nac_broadcast::audio`](../crates/nac-broadcast/src/audio/mod.rs), [`streams`](../crates/nac-broadcast/src/streams.rs) | the station's live stream, found in a public directory, decoded, conditioned by the reception and the unit's volume, played on the PC |
+| the service | [`nac_broadcast::host`](../crates/nac-broadcast/src/host.rs) | ties it together for a running machine: the radio link and the sound, for the car's place |
+| the car's place | `nactwin`'s [`car`](../crates/nactwin/src/car.rs), the `nac-broadcast` tool | its one owner: tells the GNSS receiver ([`nac_gnss::host`](../crates/nac-gnss/src/host.rs)) and the radio's service the same place |
+
+The `nactwin` app runs the car for every machine it starts ([Using it](#using-it)); for a
+machine started otherwise, `nac-broadcast serve` does.
+
+## Transmitter data
+
+The catalogue comes from the **German Wikipedia's articles on transmitter sites** (the category
+trees "Sendeanlage in Deutschland" and those of the neighbouring countries). Each article
+describes its site in an infobox (coordinates, height of the structure) and lists its FM
+transmitters in a table of a common form: frequency, programme, RDS programme service name
+(PS) and programme identification (PI), effective radiated power, antenna pattern (omni or the
+main directions) and polarisation. The importer walks the categories through the MediaWiki API
+and reads those tables; about 2100 FM transmitters at some 1000 sites.
+
+Why this source: it is the one that is both complete enough and usable. The Bundesnetzagentur's
+transmitter data is available to a closed user group only; FMLIST, the most complete list, is
+licensed commercially; Wikidata and OpenStreetMap rarely carry frequencies, powers or PI codes.
+Wikipedia's text is licensed CC BY-SA 4.0: the importer writes the source and licence into the
+catalogue's header, and the catalogue stays on the machine that imported it (it is not part of
+the repository, which holds only a small synthetic test catalogue in the tests).
+
+Long and medium wave are left out: the articles' tables of them list services that have ended
+(Germany's AM broadcasting closed down in the 2010s, the neighbours' long wave by the early
+2020s), mostly without saying so. The models, the catalogue's format and the link carry AM all
+the same, as the chip's tuners do: a catalogue from another source, or a hand-made line, puts AM
+stations on air.
+
+What the data doesn't say, the catalogue fills in plainly: the antenna height is nine tenths of
+the structure's (100 m where the article gives none), the programme type is unknown (0), a
+transmitter without a PI in the article sends no RDS. A programme's alternative frequencies are
+those of the other transmitters with its PI within 120 km of it, nearest first, as a network's
+neighbouring transmitters are.
+
+```sh
+nac-broadcast import --catalogue data/broadcast/transmitters.tsv
+```
+
+## Reception
+
+**Field strength (FM).** A curve family shaped after ITU-R P.1546's curves for 100 MHz over land
+(50 % of locations, 50 % of the time): the field of 1 kW ERP from an antenna 150 m high, read at
+the distance (80 dBµV/m at 10 km, 45 at 100 km), never above free space. A higher antenna gains
+20 dB a decade of height, half of that near the transmitter and all of it from 100 km on. A car's
+antenna at 1.5 m loses 12 dB against the curves' 10 m. Outside a directional antenna's main
+directions a transmitter radiates 10 dB less. Terrain and buildings are not known: the model is
+their average. (AM, where a catalogue has it: the ground wave over average land by Norton's
+approximation of the Sommerfeld attenuation; no sky wave.)
+
+**At the antenna.** The level at the tuner's input is the field strength minus 10 dB (a car's
+antenna with its amplifier), minus 3 dB for a horizontally polarised wave on the car's vertical
+rod. Stations below 0 dBµV are left out: well under the tuner's noise, they change nothing.
+Multipath (echoes off hills and buildings) is a stand-in: it grows with the distance and varies
+from place to place, every 100 m or so.
+
+**In the tuner** ([`nac_dirana::radio`](../crates/nac-dirana/src/radio.rs)). The strongest station
+within 25 kHz of the tuned frequency is the wanted one; the others there interfere fully, those
+one channel (100 kHz) away 30 dB weaker, two channels away 55 dB weaker; a noise floor of 8 dBµV
+adds to them. The level register reads all of it together; the signal-to-noise ratio (SNR) of the
+wanted station decides the rest: no station below 3 dB, RDS from 10 dB (groups lost on the way to
+22 dB), stereo from 20 dB, the ultrasonic-noise register falling as the SNR rises; the multipath
+register is the station's multipath. When the stations on air change, the tuners keep their
+frequency and receive anew; a station that keeps its PI keeps sending, with a new radio text
+(its A/B flag turned) or AF list.
+
+**RDS.** Programme service name (0A groups, their block C carrying the AF list by method A),
+radio text (2A). The radio text is the title the station's stream announces (its ICY metadata),
+as broadcasters' RDS encoders send the title playing, else the programme's name.
+
+At a parked car in Hamburg's centre about 400 stations reach the antenna above 0 dBµV, the city's
+own (NDR 2, NDR 90,3, Radio Hamburg from Billwerder-Moorfleet) near 78 dBµV; in Frankfurt the hr
+programmes from the Großer Feldberg near 64 dBµV.
+
+## The radio link
+
+A virtio serial port, `nac-radio`, carrying text lines ([`nac_dirana::link`](../crates/nac-dirana/src/link.rs)
+has the protocol). The host sends the stations on air as a set (`air`, a `station` line each,
+`end`), when it connects and whenever the car moves or a radio text changes; the guest daemon
+`nac-diranad` puts the set on air for both tuners at once. The guest reports each tuner's
+frequency and SNR when they change, and the DSP's primary channel (below). Without a host the
+chip receives its built-in test stations; a host that goes away leaves the last set on air.
+
+## Sound
+
+On the unit the first tuner's audio goes into the Dirana3's DSP, which mixes it to the
+amplifier as the firmware set it; none of it passes through the i.MX or its sound cards. The
+emulated DSP is a register model, so the host stands in for that path:
+
+- **What plays.** The station the first tuner receives (the strongest within its capture range,
+  as the chip hears it): its live stream. Noise, or no station, plays nothing (the tuner's soft
+  mute).
+- **The unit's say.** The audio driver sets the DSP's primary channel in its registers and
+  memories; the chip keeps them as written and reports them over the radio link
+  ([`nac_dirana::dsp`](../crates/nac-dirana/src/dsp.rs)): its source (audio register `20`, the
+  input's ID that `CConnection::connectInput` writes; the first tuner is input 0), its mute
+  (Y `f4409b`: `0000` muted, `07ff` open) and its main volume (Y `f44084` and `f44085`, two
+  linear gain stages, `07ff` for 1). The stream plays at their product while the tuner is the
+  channel's source and the channel is open, not at all otherwise.
+- **The reception.** Below 30 dB SNR the sound blends to mono (fully by 20 dB), hiss rises with
+  falling SNR, and below 12 dB the soft mute fades it out (silent at 3 dB). AM would play mono at
+  4.5 kHz.
+- **Where it plays.** On the PC's default output device, beside what QEMU plays of the sound
+  cards; or into a WAV file (`nac-broadcast serve --sound <file.wav>`), to listen to a test run
+  afterwards. (On Linux, building it needs ALSA's development files, e.g. `alsa-lib-devel` or
+  `libasound2-dev`, for the audio output library.)
+- **When the network fails.** A stream that sends nothing for 10 s ends, and is fetched again
+  after 5 s, then less and less often (up to 5 minutes); one that keeps failing is looked up
+  in the directory again. A change of station ends the old stream at once.
+
+**Streams.** A programme's stream is looked up by its name in radio-browser.info's community
+directory (free to use and mirror, as its operators state): of the entries with that name, the
+broadcaster's own playable stream wins (the name matching, the stream on the broadcaster's own
+domain, MP3 over AAC, Germany over elsewhere, then the listeners' votes). HLS playlists and
+HE-AAC are not taken: the player decodes MP3 and AAC-LC (Symphonia, pure Rust). What was found,
+or that nothing was, is cached on the host (`streams.tsv` next to the catalogue), so each
+programme is looked up once. Only the host reaches the internet, for the directory and the
+streams; nothing in the guest gets a network.
+
+## Using it
+
+**The app.** `nactwin` reads its transmitter catalogue from its data folder,
+`nactwin-data/broadcast/transmitters.tsv` (made with `nac-broadcast import --catalogue <that
+file>`); without one the radio receives the chip's built-in test stations and says so. The car
+is parked at the place in `nactwin-data/settings.json`, for both the GNSS receiver and the
+radio:
+
+```json
+{ "place": { "latitude": 50.1109, "longitude": 8.6821, "altitude": 112 }, "radio_sound": true }
+```
+
+(the example is the default: a car park in Frankfurt am Main), or for one run
+`nactwin --place <lat>,<lon>`. The sound plays on the PC's default output device;
+`"radio_sound": false`, or `--radio-sound off` for a run, turns it off (the radio still
+receives); `--radio-sound <file.wav>` records it instead, and `--quiet` keeps the unit's own
+sound off too (test runs).
+
+**A machine started with `nac-boot`.** `nac-boot` prints the radio link's port beside the
+position link's; serve both:
+
+```sh
+nac-broadcast serve 53.5503,9.9920 --catalogue data/broadcast/transmitters.tsv \
+  --radio 127.0.0.1:<radio port> --position 127.0.0.1:<position port> --sound radio.wav
+nac-broadcast serve 50.35,8.85 ... --drive-to 50.7974,9.4612 --speed 120   # drive somewhere
+nac-broadcast at 53.5503,9.9920 --catalogue data/broadcast/transmitters.tsv  # what is on air
+```
+
+In the guest, `journalctl -u nac-emu-dirana` shows the sets arriving and each tuner's
+frequency, with the name of the station it decodes.
+
+## Status
+
+- The firmware's AM/FM core scans with the second tuner through the stations on air at the
+  car's place and decodes their RDS (in Hamburg: NDR 2, Radio Hamburg, N-JOY, ENERGY, R.SH and
+  the rest of the city's, Bremen 4 and MDR from the Brocken further off), then checks the ones it
+  found in turn. Its station list itself is not visible without the HMI.
+- The first tuner stays on the station the early audio tuned (the unit's last station, 97.7 MHz
+  on a fresh unit), which plays where a station is received there: in Frankfurt DASDING from the
+  Rimberg, weak and in mono, its titles becoming the radio text; in Hamburg nothing is received
+  on 97.7. Tuning through the HMI waits for its screens.
+- The DSP's primary channel follows the firmware's source, mute and volume (a fresh unit
+  starts the channel at −25 dB, the tuner connected by the early audio).
+- Whether the AM/FM core follows a programme to an alternative frequency as the car drives
+  (with the first tuner, which it uses for the station playing) depends on its station being
+  set through the HMI; driving changes the levels, SNR, stereo and RDS of what the tuners
+  receive.
+- The catalogue is as current as Wikipedia's articles, and a few transmitters lack a PI there
+  (no RDS). The propagation model knows no terrain: a valley or the far side of a hill receives
+  as the average does.

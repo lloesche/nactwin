@@ -1,0 +1,32 @@
+[package]
+name = "nac-broadcast"
+version = "0.1.0"
+description = "What is on air where the emulated car is: the transmitters, their reception, and the stations' live streams played as the radio is tuned"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The `nac-broadcast` tool: it owns the car's place, as the app does (the GNSS receiver's link
+# is the nac-gnss component's), and logs to the terminal. The library needs neither.
+[features]
+default = ["cli"]
+cli = ["dep:env_logger", "dep:nac-gnss"]
+
+[[bin]]
+name = "nac-broadcast"
+required-features = ["cli"]
+
+[dependencies]
+env_logger = { version = "0.11", default-features = false, features = ["humantime"], optional = true }
+nac-gnss = { path = "../nac-gnss", optional = true }
+cpal = "0.16"
+log = "0.4"
+nac-dirana = { path = "../nac-dirana" }
+nac-link = { path = "../nac-link" }
+serde_json.workspace = true
+symphonia = { version = "0.6", default-features = false, features = ["mp3", "aac"] }
+thiserror.workspace = true
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+nac-link = { path = "../nac-link", features = ["testing"] }

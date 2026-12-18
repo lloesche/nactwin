@@ -15,7 +15,9 @@ flate2 = "1"
 tar.workspace = true
 nac-emu = { path = "../nac-emu" }
 nac-atb = { path = "../nac-atb" }
+nac-broadcast = { path = "../nac-broadcast", default-features = false }
 nac-firmware = { path = "../nac-firmware" }
+nac-gnss = { path = "../nac-gnss" }
 nac-image = { path = "../nac-image" }
 nac-link = { path = "../nac-link" }
 nac-lvds = { path = "../nac-lvds" }

@@ -8,13 +8,17 @@
 //!
 //! - [`board`]: where the chip sits: its bus, address and lines.
 //! - [`chip`]: what the chip answers, an [`nac_i2c::Device`].
+//! - [`dsp`]: what its audio DSP does with the first tuner's sound, as far as it is followed.
 //! - [`radio`]: its tuners, receiving the stations of a [`stations`] list, with their [`rds`].
+//! - [`link`]: the radio link, over which the host tells what is on air where the car is.
 //!
 //! Everything here is pure logic, tested on the host; `nac-diranad` does the guest's I/O. See
 //! `docs/dirana.md`.
 
 pub mod board;
 pub mod chip;
+pub mod dsp;
+pub mod link;
 pub mod radio;
 pub mod rds;
 pub mod stations;

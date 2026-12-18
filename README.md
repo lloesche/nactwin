@@ -23,6 +23,7 @@ edit-and-test loop for custom changes.
 | [Emulator](docs/emulator.md) | Design, how to run it, status and roadmap |
 | [I2C buses](docs/i2c.md) | The unit's I2C devices as the firmware reaches them, and the emulator's buses for emulated devices |
 | [Sound](docs/sound.md) | The unit's sound cards and audio DSP, and the emulated sound cards playing on the PC |
+| [Broadcast](docs/broadcast.md) | What the radio receives where the car is: real transmitters, their reception, RDS, the stations' live streams |
 | [Vehicle controller](docs/vuc.md) | The VUC's channels to the firmware, the lifecycle, and the emulated VUC with its link to the vehicle |
 | [NAND](docs/nand.md) | The raw NAND: geometry, partitions, the firmware's block manager NBA, and the emulated chip |
 | [Image I/O](docs/imageio.md) | The firmware's images on raw flash: the hardware info, the bootloader's exchange data, `/proc/oip/ssw/shm_access` |
@@ -36,7 +37,7 @@ edit-and-test loop for custom changes.
 
 | Path | Contents |
 |---|---|
-| `crates/` | Host-side Rust: `nac-firmware` reads update packages and decrypts their payloads (CLI `nac-unpack`); `nac-image` describes the emulated unit's filesystems; `nac-emu` runs it in QEMU (CLI `nac-boot`); `nac-vuc`, `nac-lvds`, `nac-atb` and `nac-gnss` are emulated components (the vehicle controller, the touchscreen's LVDS back-channel, the telematics box, the positioning hardware); `nactwin` is the virtual dashboard app |
+| `crates/` | Host-side Rust: `nac-firmware` reads update packages and decrypts their payloads (CLI `nac-unpack`); `nac-image` describes the emulated unit's filesystems; `nac-emu` runs it in QEMU (CLI `nac-boot`); `nac-vuc`, `nac-lvds`, `nac-atb`, `nac-gnss` and `nac-dirana` are emulated components (the vehicle controller, the touchscreen's LVDS back-channel, the telematics box, the positioning hardware, the tuners and audio DSP); `nac-broadcast` is what is on air around the car (CLI `nac-broadcast`); `nactwin` is the virtual dashboard app |
 | `guest/` | Rust that runs inside the head unit: `no_std` libraries for its ARMv7 soft-float userland, and the emulator's initramfs init |
 | `emu/` | Emulator: the guest kernel's build (`make kernel`), configuration, the drivers of the low-voltage detector and the NAND, guest tools |
 

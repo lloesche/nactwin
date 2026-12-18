@@ -9,9 +9,10 @@
 //!   system seed and the update medium (all read-only), see [`Update`];
 //! - the system console on the first serial port (ttyAMA0, which the guest also knows by the
 //!   unit's name for its debug UART, ttymxc0), served on a TCP port and logged to a file; a root
-//!   shell for tools on a virtio console (hvc0); the VUC link, the touch link and the position
-//!   link on virtio serial ports named [`VUC_PORT_NAME`], [`LVDS_PORT_NAME`] and
-//!   [`POSITION_PORT_NAME`]; the project folder as a 9p share where available;
+//!   shell for tools on a virtio console (hvc0); the VUC link, the touch link, the position
+//!   link and the radio link on virtio serial ports named [`VUC_PORT_NAME`],
+//!   [`LVDS_PORT_NAME`], [`POSITION_PORT_NAME`] and [`RADIO_PORT_NAME`]; the project folder as
+//!   a 9p share where available;
 //! - the SoC's master key as a fw_cfg item, created at random once per machine (see
 //!   [`crate::device_key`]);
 //! - one virtio-gpu framebuffer of [`DISPLAY_SIZE`] holding both NAC outputs side by side;
@@ -24,8 +25,9 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
 use std::path::PathBuf;
 
 use nac_image::boot::{
-    LVDS_PORT_NAME, NAND_DISK_SERIAL, POSITION_PORT_NAME, ROOTFS_DISK_SERIAL, SHARE_TAG,
-    TSW_DISK_SERIAL, UPDATE_MEDIUM_DISK_SERIAL, UPDATE_SYSTEM_DISK_SERIAL, VUC_PORT_NAME,
+    LVDS_PORT_NAME, NAND_DISK_SERIAL, POSITION_PORT_NAME, RADIO_PORT_NAME, ROOTFS_DISK_SERIAL,
+    SHARE_TAG, TSW_DISK_SERIAL, UPDATE_MEDIUM_DISK_SERIAL, UPDATE_SYSTEM_DISK_SERIAL,
+    VUC_PORT_NAME,
 };
 use nac_image::bootloader::{Boot, BootMode, RunReason};
 use nac_vuc::config::VucConfig;
@@ -81,11 +83,14 @@ pub struct Ports {
     /// The position link: where the car is, for the emulated GNSS receiver (the `nac-gnss`
     /// crate's protocol). One client at a time.
     pub position: u16,
+    /// The radio link: what is on air where the car is, for the emulated Dirana3's tuners (the
+    /// `nac-dirana` crate's protocol). One client at a time.
+    pub radio: u16,
 }
 
 impl Ports {
     /// Each port with what it serves, e.g. for error messages.
-    pub fn named(self) -> [(u16, &'static str); 7] {
+    pub fn named(self) -> [(u16, &'static str); 8] {
         [
             (self.shell, "shell"),
             (self.qmp, "QMP"),
@@ -94,6 +99,7 @@ impl Ports {
             (self.vuc, "VUC link"),
             (self.touch, "touch link"),
             (self.position, "position link"),
+            (self.radio, "radio link"),
         ]
     }
 
@@ -120,6 +126,7 @@ impl Ports {
             vuc: take(0)?,
             touch: take(0)?,
             position: take(0)?,
+            radio: take(0)?,
         })
     }
 }
@@ -231,6 +238,7 @@ impl MachineConfig {
             vuc: local(ports.vuc),
             touch: local(ports.touch),
             position: local(ports.position),
+            radio: local(ports.radio),
         }
     }
 
@@ -280,6 +288,8 @@ pub struct Endpoints {
     pub touch: SocketAddr,
     /// The position link (see [`Ports::position`]).
     pub position: SocketAddr,
+    /// The radio link (see [`Ports::radio`]).
+    pub radio: SocketAddr,
 }
 
 /// Host paths as the QEMU process sees them (see [`crate::QemuBackend::qemu_path`]).
@@ -429,6 +439,11 @@ pub(crate) fn qemu_args(
             ),
             "-device",
             &format!("virtserialport,chardev=position,name={POSITION_PORT_NAME}"),
+            // the radio link: a named port for the emulated Dirana3
+            "-chardev",
+            &format!("socket,id=radio,host=127.0.0.1,port={},server=on,wait=off", ports.radio),
+            "-device",
+            &format!("virtserialport,chardev=radio,name={RADIO_PORT_NAME}"),
             // disks
             "-drive",
             &format!("if=none,id=rootfs,format=raw,readonly=on,file={}", opt(&paths.rootfs)),
@@ -567,6 +582,7 @@ mod tests {
         vuc: 4547,
         touch: 4548,
         position: 4549,
+        radio: 4550,
     };
 
     fn config() -> MachineConfig {
@@ -701,6 +717,8 @@ mod tests {
             values(&args, "-device").contains(&"virtserialport,chardev=position,name=nac-position")
         );
         assert_eq!(config.endpoints(PORTS).position.port(), 4549);
+        assert!(values(&args, "-device").contains(&"virtserialport,chardev=radio,name=nac-radio"));
+        assert_eq!(config.endpoints(PORTS).radio.port(), 4550);
 
         let low_vnc = Ports { vnc: 5000, ..PORTS };
         assert!(
