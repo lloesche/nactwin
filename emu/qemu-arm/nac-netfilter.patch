@@ -2,24 +2,40 @@ diff --git a/linux-user/nac-netfilter.c.inc b/linux-user/nac-netfilter.c.inc
 new file mode 100644
 --- /dev/null
 +++ b/linux-user/nac-netfilter.c.inc
-@@ -0,0 +1,106 @@
-+/* IPv4 iptables used by ConnMan. ARM EABI and x86-64 both align xtables
-+ * entries and counters to eight bytes, including MARK, CONNMARK and owner.
-+ * Only the pointer to the old counters needs conversion. */
+@@ -0,0 +1,124 @@
++/* IPv4 and IPv6 iptables used by ConnMan and iptables/ip6tables-restore.
++ * ARM EABI and x86-64 both align xtables entries and counters to eight bytes,
++ * including MARK, CONNMARK and owner. Only the pointer to the old counters in
++ * ipt_replace/ip6t_replace needs conversion. */
 +#include <linux/netfilter_ipv4/ip_tables.h>
++#include <linux/netfilter_ipv6/ip6_tables.h>
 +
 +G_STATIC_ASSERT(sizeof(struct ipt_getinfo) == 84);
++G_STATIC_ASSERT(sizeof(struct ip6t_getinfo) == sizeof(struct ipt_getinfo));
 +G_STATIC_ASSERT(sizeof(struct ipt_get_entries) == 40);
++G_STATIC_ASSERT(sizeof(struct ip6t_get_entries) == sizeof(struct ipt_get_entries));
 +G_STATIC_ASSERT(sizeof(struct xt_counters_info) == 40);
 +G_STATIC_ASSERT(sizeof(struct ipt_entry) == 112);
++G_STATIC_ASSERT(sizeof(struct ip6t_entry) == 168);
 +G_STATIC_ASSERT(sizeof(struct ipt_replace) == 96);
++G_STATIC_ASSERT(sizeof(struct ip6t_replace) == sizeof(struct ipt_replace));
++G_STATIC_ASSERT(offsetof(struct ipt_replace, num_counters) == 84);
++G_STATIC_ASSERT(offsetof(struct ip6t_replace, num_counters) ==
++                offsetof(struct ipt_replace, num_counters));
 +G_STATIC_ASSERT(offsetof(struct ipt_replace, counters) == 88);
++G_STATIC_ASSERT(offsetof(struct ip6t_replace, counters) ==
++                offsetof(struct ipt_replace, counters));
++G_STATIC_ASSERT(IPT_SO_SET_REPLACE == IP6T_SO_SET_REPLACE);
++G_STATIC_ASSERT(IPT_SO_SET_ADD_COUNTERS == IP6T_SO_SET_ADD_COUNTERS);
++G_STATIC_ASSERT(IPT_SO_GET_INFO == IP6T_SO_GET_INFO);
++G_STATIC_ASSERT(IPT_SO_GET_ENTRIES == IP6T_SO_GET_ENTRIES);
 +
-+/* Bound both the table and the old counters well above ConnMan's few rules. */
++/* Bound both the table and the old counters well above the unit's rules. */
 +#define NAC_TABLE_LIMIT (1024 * 1024)
 +
-+static abi_long nac_replace_table(int fd, abi_ulong addr, socklen_t len)
++static abi_long nac_replace_table(int fd, int level, abi_ulong addr, socklen_t len)
 +{
++    /* ipt_replace and ip6t_replace share the same 96-byte header, checked above. */
 +    g_autofree struct ipt_replace *table = NULL;
 +    abi_ulong counters;
 +    size_t bytes;
@@ -44,12 +60,12 @@ new file mode 100644
 +    if (!table->counters) {
 +        return -TARGET_EFAULT;
 +    }
-+    ret = get_errno(setsockopt(fd, SOL_IP, IPT_SO_SET_REPLACE, table, len));
++    ret = get_errno(setsockopt(fd, level, IPT_SO_SET_REPLACE, table, len));
 +    unlock_user(table->counters, counters, ret == 0 ? bytes : 0);
 +    return ret;
 +}
 +
-+static abi_long nac_add_counters(int fd, abi_ulong addr, socklen_t len)
++static abi_long nac_add_counters(int fd, int level, abi_ulong addr, socklen_t len)
 +{
 +    void *buf;
 +    abi_long ret;
@@ -61,12 +77,12 @@ new file mode 100644
 +    if (!buf) {
 +        return -TARGET_EFAULT;
 +    }
-+    ret = get_errno(setsockopt(fd, SOL_IP, IPT_SO_SET_ADD_COUNTERS, buf, len));
++    ret = get_errno(setsockopt(fd, level, IPT_SO_SET_ADD_COUNTERS, buf, len));
 +    unlock_user(buf, addr, 0);
 +    return ret;
 +}
 +
-+static abi_long nac_get_table(int fd, int option, abi_ulong addr, abi_ulong len_addr)
++static abi_long nac_get_table(int fd, int level, int option, abi_ulong addr, abi_ulong len_addr)
 +{
 +    socklen_t len;
 +    int access = VERIFY_WRITE;
@@ -89,6 +105,8 @@ new file mode 100644
 +        break;
 +    case IPT_SO_GET_REVISION_MATCH:
 +    case IPT_SO_GET_REVISION_TARGET:
++    case IP6T_SO_GET_REVISION_MATCH:
++    case IP6T_SO_GET_REVISION_TARGET:
 +        if (len != sizeof(struct xt_get_revision)) {
 +            return -TARGET_EINVAL;
 +        }
@@ -102,7 +120,7 @@ new file mode 100644
 +    if (!buf) {
 +        return -TARGET_EFAULT;
 +    }
-+    ret = get_errno(getsockopt(fd, SOL_IP, option, buf, &len));
++    ret = get_errno(getsockopt(fd, level, option, buf, &len));
 +    unlock_user(buf, addr, ret >= 0 && access == VERIFY_WRITE ? len : 0);
 +    if (ret >= 0 && put_user_u32(len, len_addr)) {
 +        return -TARGET_EFAULT;
@@ -129,13 +147,24 @@ diff --git a/linux-user/syscall.c b/linux-user/syscall.c
      case SOL_IP:
          switch(optname) {
 +        case IPT_SO_SET_REPLACE:
-+            return nac_replace_table(sockfd, optval_addr, optlen);
++            return nac_replace_table(sockfd, SOL_IP, optval_addr, optlen);
 +        case IPT_SO_SET_ADD_COUNTERS:
-+            return nac_add_counters(sockfd, optval_addr, optlen);
++            return nac_add_counters(sockfd, SOL_IP, optval_addr, optlen);
          case IP_TOS:
          case IP_TTL:
          case IP_HDRINCL:
-@@ -2883,6 +2892,11 @@ get_timeout:
+@@ -2230,6 +2239,10 @@ static abi_long do_setsockopt(int sockfd, int level, int optname,
+         break;
+     case SOL_IPV6:
+         switch (optname) {
++        case IP6T_SO_SET_REPLACE:
++            return nac_replace_table(sockfd, SOL_IPV6, optval_addr, optlen);
++        case IP6T_SO_SET_ADD_COUNTERS:
++            return nac_add_counters(sockfd, SOL_IPV6, optval_addr, optlen);
+         case IPV6_MTU_DISCOVER:
+         case IPV6_MTU:
+         case IPV6_V6ONLY:
+@@ -2883,6 +2896,11 @@ get_timeout:
          break;
      case SOL_IP:
          switch(optname) {
@@ -143,7 +172,19 @@ diff --git a/linux-user/syscall.c b/linux-user/syscall.c
 +        case IPT_SO_GET_ENTRIES:
 +        case IPT_SO_GET_REVISION_MATCH:
 +        case IPT_SO_GET_REVISION_TARGET:
-+            return nac_get_table(sockfd, optname, optval_addr, optlen);
++            return nac_get_table(sockfd, SOL_IP, optname, optval_addr, optlen);
          case IP_TOS:
          case IP_TTL:
          case IP_HDRINCL:
+@@ -2932,6 +2950,11 @@ get_timeout:
+         break;
+     case SOL_IPV6:
+         switch (optname) {
++        case IP6T_SO_GET_INFO:
++        case IP6T_SO_GET_ENTRIES:
++        case IP6T_SO_GET_REVISION_MATCH:
++        case IP6T_SO_GET_REVISION_TARGET:
++            return nac_get_table(sockfd, SOL_IPV6, optname, optval_addr, optlen);
+         case IPV6_MTU_DISCOVER:
+         case IPV6_MTU:
+         case IPV6_V6ONLY:

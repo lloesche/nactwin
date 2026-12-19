@@ -22,6 +22,7 @@
 #include <linux/uinput.h>
 #include <linux/wireless.h>
 #include <linux/netfilter_ipv4/ip_tables.h>
+#include <linux/netfilter_ipv6/ip6_tables.h>
 #include <stdio.h>
 #include <unistd.h>
 #include <linux/i2c.h>
@@ -586,37 +587,64 @@ static void test_pcm(void)
 }
 
 /* The socket double returns a rule, then checks the same bytes on replace. */
-static const struct ipt_entry rule = { .next_offset = sizeof(struct ipt_entry), .nfcache = 42 };
+static const struct ipt_entry rule4 = { .next_offset = sizeof(struct ipt_entry), .nfcache = 42 };
+static const struct ip6t_entry rule6 = { .next_offset = sizeof(struct ip6t_entry), .nfcache = 99 };
+
+struct netfilter_family {
+    int level;
+    const char *name;
+    const void *rule;
+    size_t rule_size;
+    int rev_match;
+    int rev_target;
+};
+
+static const struct netfilter_family netfilter_families[] = {
+    { SOL_IP, "mangle", &rule4, sizeof(rule4),
+      IPT_SO_GET_REVISION_MATCH, IPT_SO_GET_REVISION_TARGET },
+    { SOL_IPV6, "filter", &rule6, sizeof(rule6),
+      IP6T_SO_GET_REVISION_MATCH, IP6T_SO_GET_REVISION_TARGET },
+};
+
+static const struct netfilter_family *netfilter_for(int level)
+{
+    assert(level == SOL_IP || level == SOL_IPV6);
+    return &netfilter_families[level == SOL_IPV6];
+}
 
 static int table_get(int fd, int level, int option, void *buf, socklen_t *len)
 {
-    assert(level == SOL_IP && buf == shadow);
-    if (option == IPT_SO_GET_REVISION_MATCH || option == IPT_SO_GET_REVISION_TARGET) {
+    const struct netfilter_family *fam = netfilter_for(level);
+
+    assert(buf == shadow);
+    if (option == fam->rev_match || option == fam->rev_target) {
         const struct xt_get_revision *query = buf;
         assert(*len == sizeof(*query) && !strcmp(query->name, "MARK"));
         return query->revision;
     }
-    assert(!strcmp(buf, "mangle"));
+    assert(!strcmp(buf, fam->name));
     if (option == IPT_SO_GET_INFO) {
         struct ipt_getinfo *info = buf;
         assert(*len == sizeof(*info));
-        info->size = sizeof(rule);
+        info->size = fam->rule_size;
     } else {
         struct ipt_get_entries *entries = buf;
-        assert(option == IPT_SO_GET_ENTRIES && entries->size == sizeof(rule));
-        assert(*len == sizeof(*entries) + sizeof(rule));
-        memcpy(entries->entrytable, &rule, sizeof(rule));
+        assert(option == IPT_SO_GET_ENTRIES && entries->size == fam->rule_size);
+        assert(*len == sizeof(*entries) + fam->rule_size);
+        memcpy(entries->entrytable, fam->rule, fam->rule_size);
     }
     return 0;
 }
 
 static int table_set(int fd, int level, int option, const void *buf, socklen_t len)
 {
-    assert(level == SOL_IP && !strcmp(buf, "mangle"));
+    const struct netfilter_family *fam = netfilter_for(level);
+
+    assert(!strcmp(buf, fam->name));
     if (option == IPT_SO_SET_REPLACE) {
         const struct ipt_replace *table = buf;
-        assert(buf != page && len == sizeof(*table) + sizeof(rule));
-        assert(!memcmp(table->entries, &rule, sizeof(rule)));
+        assert(buf != page && len == sizeof(*table) + fam->rule_size);
+        assert(!memcmp(table->entries, fam->rule, fam->rule_size));
         assert(table->num_counters == 1 && (void *)table->counters == shadow);
         table->counters[0].bcnt = 1ULL << 40;
     } else {
@@ -649,39 +677,50 @@ static void free_pointer(void *address)
 static void test_netfilter(void)
 {
     enum { base = 4096, length = base + 512, counters = base + 1024 };
-    struct ipt_getinfo info = { .name = "mangle" };
-    struct ipt_get_entries entries = { .name = "mangle", .size = sizeof(rule) };
-    struct ipt_replace table = { .name = "mangle", .size = sizeof(rule), .num_counters = 1 };
-    struct xt_counters_info add = { .name = "mangle", .num_counters = 1 };
-    struct xt_get_revision query = { .name = "MARK", .revision = 2 };
-    uint32_t len = sizeof(query);
-    uint32_t arm_pointer[2] = { counters, 0xdeadbeef };
 
     copy_mapping = true;
-    copy_to_user(base, &query, len);
-    copy_to_user(length, &len, sizeof(len));
-    assert(nac_get_table(0, IPT_SO_GET_REVISION_TARGET, base, length) == 2);
+    for (size_t i = 0; i < ARRAY_SIZE(netfilter_families); i++) {
+        const struct netfilter_family *fam = &netfilter_families[i];
+        struct ipt_getinfo info = { 0 };
+        struct ipt_get_entries entries = { .size = fam->rule_size };
+        struct ipt_replace table = { .size = fam->rule_size, .num_counters = 1 };
+        struct xt_counters_info add = { .num_counters = 1 };
+        struct xt_get_revision query = { .name = "MARK", .revision = 2 };
+        uint32_t len = sizeof(query);
+        uint32_t arm_pointer[2] = { counters, 0xdeadbeef };
 
-    len = sizeof(info);
-    copy_to_user(base, &info, len);
-    copy_to_user(length, &len, sizeof(len));
-    assert(nac_get_table(0, IPT_SO_GET_INFO, base, length) == 0);
-    copy_from_user(&info, base, sizeof(info));
-    assert(info.size == sizeof(rule));
+        memset(page, 0, sizeof(page));
+        strcpy(info.name, fam->name);
+        strcpy(entries.name, fam->name);
+        strcpy(table.name, fam->name);
+        strcpy(add.name, fam->name);
 
-    len = sizeof(entries) + info.size;
-    copy_to_user(base, &entries, sizeof(entries));
-    copy_to_user(length, &len, sizeof(len));
-    assert(nac_get_table(0, IPT_SO_GET_ENTRIES, base, length) == 0);
-    memmove(page + sizeof(table), page + sizeof(entries), info.size);
-    memcpy(&table.counters, arm_pointer, sizeof(arm_pointer));
-    copy_to_user(base, &table, sizeof(table));
-    assert(nac_replace_table(0, base, sizeof(table) + info.size) == 0);
-    assert(!memcmp(page, &table, sizeof(table)));
+        copy_to_user(base, &query, len);
+        copy_to_user(length, &len, sizeof(len));
+        assert(nac_get_table(0, fam->level, fam->rev_match, base, length) == 2);
+        assert(nac_get_table(0, fam->level, fam->rev_target, base, length) == 2);
 
-    copy_to_user(base, &add, sizeof(add));
-    copy_from_user(page + sizeof(add), counters, sizeof(struct xt_counters));
-    assert(nac_add_counters(0, base, sizeof(add) + sizeof(struct xt_counters)) == 0);
+        len = sizeof(info);
+        copy_to_user(base, &info, len);
+        copy_to_user(length, &len, sizeof(len));
+        assert(nac_get_table(0, fam->level, IPT_SO_GET_INFO, base, length) == 0);
+        copy_from_user(&info, base, sizeof(info));
+        assert(info.size == fam->rule_size);
+
+        len = sizeof(entries) + info.size;
+        copy_to_user(base, &entries, sizeof(entries));
+        copy_to_user(length, &len, sizeof(len));
+        assert(nac_get_table(0, fam->level, IPT_SO_GET_ENTRIES, base, length) == 0);
+        memmove(page + sizeof(table), page + sizeof(entries), info.size);
+        memcpy(&table.counters, arm_pointer, sizeof(arm_pointer));
+        copy_to_user(base, &table, sizeof(table));
+        assert(nac_replace_table(0, fam->level, base, sizeof(table) + info.size) == 0);
+        assert(!memcmp(page, &table, sizeof(table)));
+
+        copy_to_user(base, &add, sizeof(add));
+        copy_from_user(page + sizeof(add), counters, sizeof(struct xt_counters));
+        assert(nac_add_counters(0, fam->level, base, sizeof(add) + sizeof(struct xt_counters)) == 0);
+    }
     copy_mapping = false;
 }
 

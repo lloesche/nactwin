@@ -307,13 +307,14 @@ It returns `ENOTTY` because virtio-gpu has no such registers. ARM Mesa can submi
 commands and read back pixels. Playback and rendering through the firmware UI still need
 verification with the remaining drivers and daemons.
 
-ConnMan uses IPv4 iptables to restore and save connection marks and mark packets by owner.
-ConnMan and `iptables-restore` use the same [netfilter path](../emu/qemu-arm/nac-netfilter.patch)
-to check match and target revisions, read and replace tables and update counters.
-ARM EABI and x86-64 align rule entries and counters identically. On replacement the interpreter
-widens the old counters pointer in a private copy and maps the output buffer. Each table and
-counter buffer is limited to 1 MiB, well above the size of the unit's rules. Linux checks
-permissions and validates the rules.
+ConnMan uses IPv4 iptables to restore and save connection marks and mark packets by owner, and
+the firewall service restores IPv4 and IPv6 rule sets. ConnMan, `iptables-restore` and
+`ip6tables-restore` use the same [netfilter path](../emu/qemu-arm/nac-netfilter.patch) on
+`SOL_IP` and `SOL_IPV6` to check match and target revisions, read and replace tables and update
+counters. ARM EABI and x86-64 align rule entries and counters identically. On replacement the
+interpreter widens the old counters pointer in a private copy and maps the output buffer. Each
+table and counter buffer is limited to 1 MiB, well above the size of the unit's rules. Linux
+checks permissions and validates the rules.
 
 Run `make qemu-arm-test` to build the interpreter and run the [ioctl and netfilter
 tests](../emu/qemu-arm/tests/). On x86-64 Linux (WSL on Windows), install the kernel and
