@@ -1,0 +1,75 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+ARM: nac-machine, i.MX6Q device-tree machine descriptor for the NAC emulator
+
+The real Continental NAC head unit's kernel matches the board device tree's
+root compatible string ("fsl,imx6q") against the i.MX6Q machine descriptor, so
+/proc/cpuinfo reports "Freescale i.MX6 Quad/DualLite (Device Tree)" on its
+Hardware line. The upstream i.MX6Q descriptor maps and probes physical i.MX6
+peripherals absent on QEMU's virt board. This registers a pure device-tree
+descriptor with only the unit's compatible match and machine name, leaving all
+machine callbacks NULL like GENERIC_DT. See docs/boot.md.
+
+diff --git a/arch/arm/Kconfig b/arch/arm/Kconfig
+--- a/arch/arm/Kconfig
++++ b/arch/arm/Kconfig
+@@ -406,7 +406,17 @@ config ARCH_VIRT
+ 	select ARM_GIC_V3_ITS if PCI
+ 	select ARM_PSCI
+ 	select HAVE_ARM_ARCH_TIMER
+ 
++config MACH_NAC
++	bool "Continental NAC (i.MX6Q) machine descriptor on QEMU virt"
++	depends on ARCH_VIRT
++	help
++	  Register a device-tree-only machine descriptor matching
++	  "fsl,imx6q" under the real unit's machine name ("Freescale
++	  i.MX6 Quad/DualLite (Device Tree)"), so /proc/cpuinfo Hardware
++	  matches the head unit while running on QEMU's virt board.
++	  Say N unless you run the NAC emulator.
++
+ config ARCH_AIROHA
+ 	bool "Airoha SoC Support"
+ 	depends on ARCH_MULTI_V7
+diff --git a/arch/arm/kernel/Makefile b/arch/arm/kernel/Makefile
+--- a/arch/arm/kernel/Makefile
++++ b/arch/arm/kernel/Makefile
+@@ -68,6 +68,7 @@ obj-$(CONFIG_KGDB)		+= kgdb.o patch.o
+ obj-$(CONFIG_ARM_UNWIND)	+= unwind.o
+ obj-$(CONFIG_HAVE_TCM)		+= tcm.o
+ obj-$(CONFIG_OF)		+= devtree.o
++obj-$(CONFIG_MACH_NAC)		+= nac-machine.o
+ obj-$(CONFIG_CRASH_DUMP)	+= crash_dump.o
+ obj-$(CONFIG_SWP_EMULATE)	+= swp_emulate.o
+ obj-$(CONFIG_HAVE_HW_BREAKPOINT)	+= hw_breakpoint.o
+diff --git a/arch/arm/kernel/nac-machine.c b/arch/arm/kernel/nac-machine.c
+new file mode 100644
+--- /dev/null
++++ b/arch/arm/kernel/nac-machine.c
+@@ -0,0 +1,26 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Machine descriptor for the emulated Continental NAC head unit on QEMU virt.
++ *
++ * On the real head unit, the kernel matches the board's device tree (root
++ * compatible "fsl,imx6q-wave2", "fsl,imx6q-ovip", "fsl,imx6q") against the
++ * i.MX6Q machine descriptor, so /proc/cpuinfo reports "Freescale i.MX6
++ * Quad/DualLite (Device Tree)" on its Hardware line. On QEMU's virt board,
++ * the upstream i.MX6Q descriptor cannot be used because its callbacks touch
++ * physical i.MX6 peripherals. This descriptor carries only the compatible
++ * match and machine name, leaving all callbacks NULL just like GENERIC_DT.
++ */
++
++#include <linux/init.h>
++#include <asm/mach/arch.h>
++
++static const char * const nac_imx6q_dt_compat[] __initconst = {
++	"fsl,imx6q",
++	NULL,
++};
++
++DT_MACHINE_START(NAC_IMX6Q, "Freescale i.MX6 Quad/DualLite (Device Tree)")
++	.l2c_aux_val	= 0x0,
++	.l2c_aux_mask	= ~0x0,
++	.dt_compat	= nac_imx6q_dt_compat,
++MACHINE_END

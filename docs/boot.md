@@ -73,6 +73,7 @@ Readers in the firmware:
 | `img_inf_raw=` | `swl-manager`, `DiagSvcTsw` | `<id>,<state>` pairs separated by `;` |
 | `/chosen/secure-boot_info` | `HABInfo` (`ovip-core-ssw-security-habi.service`), `DiagSvcTsw` | logged for diagnosis |
 | `/model` (`/proc/device-tree/model`) | `printOIPBuildInfo.sh`, `exceptionh.sh` | logged as the hardware variant in build info and crash reports |
+| `/proc/cpuinfo` `Hardware` | `printOIPBuildInfo.sh`, `exceptionh.sh` | logged in build info and crash reports; populated from the matched kernel `machine_desc` (`Freescale i.MX6 Quad/DualLite (Device Tree)` on `fsl,imx6q`) |
 
 ### The kernel's initramfs and the early audio
 
@@ -119,11 +120,14 @@ The host plays the bootloader, `nac-init` the main kernel's initramfs:
   machine's configuration (`-machine dumpdtb`, a run that only makes the board), replaces the
   root `model` and `compatible` properties with the unit's ([`BOARD_MODEL`] and
   [`BOARD_COMPATIBLE`], see [hardware.md](hardware.md), so build-info and crash scripts see the
-  unit instead of `linux,dummy-virt`) and adds the bootloader's `/chosen` properties
+  unit instead of `linux,dummy-virt`), and adds the bootloader's `/chosen` properties
   ([`Boot::chosen`]: `secure-boot_info` of a closed, trusted unit) with a small device tree editor
   ([`fdt`](../crates/nac-emu/src/fdt.rs)), and boots with the result (`-dtb`, `device-tree.dtb` in
-  the run folder). `exchg-data-toc` is left for the exchange data, which needs memory set aside
-  for it.
+  the run folder). The guest kernel's
+  [`nac-machine.patch`](../emu/kernel/nac-machine.patch) matches `fsl,imx6q` so `/proc/cpuinfo`
+  `Hardware` reports `Freescale i.MX6 Quad/DualLite (Device Tree)` while leaving all machine
+  callbacks null like `GENERIC_DT`. `exchg-data-toc` is left for the exchange data, which needs
+  memory set aside for it.
 - `nac-init` mounts what the initramfs mounts, with the same marker files and the script's plain
   mount options, and takes the system the command line asks for ([`Handover::of`]): the vehicle
   system (`root=ubi0_51` and its boot information), or the update system, for an update or the

@@ -21,8 +21,8 @@ use crate::fdt::DeviceTree;
 /// `/chosen` properties: the tree the machine boots with.
 pub(crate) fn prepare(board: &[u8], boot: Boot) -> Result<Vec<u8>, String> {
     let mut tree = DeviceTree::parse(board).map_err(|err| err.to_string())?;
-    // Nothing in our kernel (one generic device-tree machine) or in QEMU's `virt` bindings looks
-    // at the root's `linux,dummy-virt`: the devices bind on their own nodes.
+    // Our kernel's `nac-machine` descriptor matches `fsl,imx6q` solely for `/proc/cpuinfo`'s
+    // `Hardware` line, with no board callbacks; QEMU's `virt` devices bind on their own nodes.
     tree.root.set_strings("model", &[bootloader::BOARD_MODEL]);
     tree.root.set_strings("compatible", bootloader::BOARD_COMPATIBLE);
     let chosen = tree.root.find_mut("/chosen").ok_or("the board's device tree has no /chosen")?;
