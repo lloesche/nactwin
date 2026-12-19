@@ -21,7 +21,7 @@ der = { version = "0.7", features = ["oid"] }
 flate2 = "1"
 nac-image = { path = "../nac-image" }
 roxmltree.workspace = true
-rsa = "0.9"
+rsa = "0.10"
 rust-lzo1x = { version = "0.5", default-features = false }
 sha2 = "0.10"
 tar.workspace = true
