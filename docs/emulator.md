@@ -571,6 +571,17 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
    `c1 00`, the three starts with the unit's split took 12.6 to 25.0 s and the two with
    the default split took 13.6 to 15.7 s. The journal can record the report late.
 
+   As on the unit, the kernel allows preemption even in RCU read-side critical sections
+   (`CONFIG_PREEMPT`). When systemd moves a task into a cgroup, the unit's Linux 3.10
+   takes that process's thread group lock. Linux 4.2 introduced a global lock for this
+   operation. In our 6.6 kernel, taking it for writing can mean waiting for an RCU grace
+   period. Under QEMU a single write to the cgroup's `tasks` file blocked PID 1 for
+   11.9 s, longer than the 10 s systemd has to ping the watchdog.
+
+   `CONFIG_CGROUP_FAVOR_DYNMODS` makes `favordynmods` the mount default. The kernel
+   then does more work on fork and exit so that moving tasks no longer needs to wait
+   for that grace period. The watchdog settings are unchanged.
+
    A component that needs the kernel changed appends its patch (`-p1`, applying cleanly with
    `git apply` after the ones before it) to `series` and puts the options it needs in
    `nac-virt.config`, with what it needs from the kernel besides (allnoconfig leaves out
