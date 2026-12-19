@@ -9,12 +9,14 @@ the original software on a desk.
 
 The goal is a virtual dashboard: load the original update packages, boot them in an emulator, and
 work with both screens, the steering-wheel and panel buttons and the vehicle signals — with a fast
-edit-and-test loop for custom changes.
+edit-and-test loop for custom changes. See [Architecture](docs/architecture.md) for diagrams of how
+nactwin compares with the real car, how each hardware part is emulated, and what runs where.
 
 ## Documentation
 
 | Document | Contents |
 |---|---|
+| [Architecture](docs/architecture.md) | Diagrams and overview: real car vs. nactwin, the process layer stack, emulated components, boot and VUC lifecycle, what runs where |
 | [Firmware updates](docs/firmware-update.md) | Media format, encryption and signing, how the unit verifies updates, security notes |
 | [Hardware](docs/hardware.md) | SoC, memory, storage, how buttons, touch, displays and vehicle signals reach Linux |
 | [Boot chain](docs/boot.md) | The bootloader's choice of system and its kernel parameters, the kernel's initramfs and the early audio, the test software; how the emulator boots the same way |
