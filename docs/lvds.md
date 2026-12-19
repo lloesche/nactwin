@@ -121,8 +121,8 @@ Users of the ioctls:
     supervision and EMI calibration;
   - three threads block in supervision ioctls: display defects, missing display answers, and
     line faults;
-  - a watchdog thread reads the message scheduler's current slot every second and gives the
-    driver up for dead if it stops moving.
+  - a watchdog thread reads the scheduler timer tick every second and gives the driver up
+    for dead if it stops advancing.
 - **Lifecycle manager** (NodeStateManager, `SendLVDS_Command`):
   - display mode 1 (on) and 2 (off);
   - supply degradation on and off;
@@ -189,8 +189,13 @@ the driver does.
 - no line faults, no defects, info-tactile OK;
 - the lifecycle state, which is 3 after "display power off".
 
-**Watchdog.** The scheduler's slot advances every 5 ms, so the display manager's watchdog sees a
-live driver.
+**Watchdog.** The driver's monotonic timer fires every 5 ms. The counter starts at zero
+on the first expiry and wraps at `INT_MAX`. The driver publishes the full counter. The
+firmware reduces it modulo 20 only to look up the message to send in the schedule.
+The emulator derives the same counter from monotonic elapsed time. The table position
+repeats every 100 ms. If the driver returned that position, the display manager
+could see the same value after one second and on all ten retries five seconds apart. The display
+manager would then stop feeding its own service watchdog.
 
 **Supervision waits.** They block until interrupted: a healthy display never changes their state.
 

@@ -20,7 +20,7 @@
 
 pub mod command;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use nac_cuse::{self as cuse, Device, Operation, Request, errno};
 
@@ -53,9 +53,10 @@ const LINE_FAULT_MAX: u32 = 20;
 const ABSENT_MAX: u32 = 0x1c;
 /// The product id and version the driver reports.
 const PRODUCT: [u8; 4] = [3, 6, 6, 4];
-/// The message schedule: 20 slots of 5 ms.
-const SLOTS: u128 = 20;
+/// The driver's monotonic timer fires every 5 ms.
 const SLOT_MILLIS: u128 = 5;
+/// The driver wraps its tick counter at INT_MAX.
+const TICK_MODULUS: u128 = i32::MAX as u128;
 /// The scheduler's progress marker while it runs (the driver's `geMsgSchedulerState`).
 const SCHEDULER_RUNNING: u32 = 1;
 /// The gateway to the VUC, idle (it waits for frames to pass on).
@@ -66,6 +67,13 @@ const LIFECYCLE_OFF: u32 = 3;
 const MAX_WRITE: usize = 1024;
 /// The simulation's default resolution.
 const SIMULATION_RESOLUTION: (u32, u32) = (800, 800);
+
+/// The driver's timer tick: zero on the first 5 ms expiry, wrapping at `INT_MAX`. The
+/// firmware reduces it modulo 20 itself to pick a scheduler slot.
+fn timer_tick(elapsed: Duration) -> u32 {
+    let expirations = elapsed.as_millis() / SLOT_MILLIS;
+    (expirations.saturating_sub(1) % TICK_MODULUS) as u32
+}
 
 /// The device's state.
 #[derive(Debug)]
@@ -98,13 +106,6 @@ impl LvdsDevice {
             simulation_resolution: SIMULATION_RESOLUTION,
             waiting: Vec::new(),
         }
-    }
-
-    /// The message scheduler's current slot: it moves every 5 ms (the display manager's
-    /// watchdog takes a slot that stops moving for a hung driver).
-    fn slot(&self) -> u32 {
-        let slot = self.started.elapsed().as_millis() / SLOT_MILLIS % SLOTS;
-        u32::try_from(slot).expect("below SLOTS")
     }
 
     /// An ioctl with its argument at hand: the answer, or `None` to leave it waiting.
@@ -189,7 +190,7 @@ impl LvdsDevice {
                 ok()
             }
             GetLifecycleState => give_word(self.lifecycle),
-            GetSlotIndex => give_word(self.slot()),
+            GetSlotIndex => give_word(timer_tick(self.started.elapsed())),
             GetNetworkLinked | GetFirstConnection => give_word(1),
             GetLineFaultBlocked => give_word(0),
             GetGatewayState => give_word(GATEWAY_IDLE),
@@ -478,10 +479,39 @@ mod tests {
         assert_eq!(byte(&mut device, Command::GetInfoTactileState), 1);
         assert_eq!(word(&mut device, Command::GetLineFaults1), 0);
 
-        // The scheduler's slot moves on.
-        let first = word(&mut device, Command::GetSlotIndex);
-        std::thread::sleep(std::time::Duration::from_millis(6));
-        assert_ne!(word(&mut device, Command::GetSlotIndex), first);
+        device.started -= Duration::from_secs(1);
+        assert!(word(&mut device, Command::GetSlotIndex) >= 199);
+    }
+
+    #[test]
+    fn the_first_timer_expiry_publishes_zero() {
+        assert_eq!(timer_tick(Duration::ZERO), 0);
+        assert_eq!(timer_tick(Duration::from_millis(5)), 0);
+        assert_eq!(timer_tick(Duration::from_micros(9_999)), 0);
+        assert_eq!(timer_tick(Duration::from_millis(10)), 1);
+    }
+
+    #[test]
+    fn the_timer_wraps_at_int_max() {
+        let last = Duration::from_millis(5 * i32::MAX as u64);
+        assert_eq!(timer_tick(last), i32::MAX as u32 - 1);
+        assert_eq!(timer_tick(last + Duration::from_millis(5)), 0);
+    }
+
+    #[test]
+    fn the_watchdog_sees_progress_at_every_phase_of_the_message_table() {
+        for phase in 0..100 {
+            let start = Duration::from_millis(100 + phase);
+            let first = timer_tick(start);
+            for retry in 0..=10 {
+                let poll = start + Duration::from_secs(1 + 5 * retry);
+                let expected = first + 200 + 1_000 * retry as u32;
+                assert_eq!(timer_tick(poll), expected);
+                // Allow up to 4.3 ms of accumulated poll delay over ten retries.
+                let delayed = poll + Duration::from_micros(430 * retry);
+                assert!((expected..=expected + 1).contains(&timer_tick(delayed)));
+            }
+        }
     }
 
     #[test]
