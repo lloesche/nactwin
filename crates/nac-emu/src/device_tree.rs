@@ -28,7 +28,7 @@ pub(crate) fn boot_tree(boot: Boot) -> Vec<u8> {
     };
     root.set_strings("model", &[bootloader::BOARD_MODEL]);
     root.set_strings("compatible", bootloader::BOARD_COMPATIBLE);
-    DeviceTree { reservations: Vec::new(), boot_cpu: 0, root }.to_bytes()
+    DeviceTree::new(root).to_bytes()
 }
 
 #[cfg(test)]

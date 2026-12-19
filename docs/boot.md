@@ -116,18 +116,17 @@ The host plays the bootloader, `nac-init` the main kernel's initramfs:
   digits and the sample sits where `libprodDiranaDomainCfg` reads it. What the units carry in
   bits 28–31 isn't known; that they carry something there follows from where the library reads
   the sample.
-- The device tree: QEMU makes the `virt` board's tree. `nac-emu` has QEMU write it for the
-  machine's configuration (`-machine dumpdtb`, a run that only makes the board), replaces the
-  root `model` and `compatible` properties with the unit's ([`BOARD_MODEL`] and
-  [`BOARD_COMPATIBLE`], see [hardware.md](hardware.md), so build-info and crash scripts see the
-  unit instead of `linux,dummy-virt`), and adds the bootloader's `/chosen` properties
-  ([`Boot::chosen`]: `secure-boot_info` of a closed, trusted unit) with a small device tree editor
-  ([`fdt`](../crates/nac-emu/src/fdt.rs)), and boots with the result (`-dtb`, `device-tree.dtb` in
-  the run folder). The guest kernel's
-  [`nac-machine.patch`](../emu/kernel/nac-machine.patch) matches `fsl,imx6q` so `/proc/cpuinfo`
-  `Hardware` reports `Freescale i.MX6 Quad/DualLite (Device Tree)` while leaving all machine
-  callbacks null like `GENERIC_DT`. `exchg-data-toc` is left for the exchange data, which needs
-  memory set aside for it.
+- The device tree: QEMU's `q35` board uses ACPI for its own hardware, so `nac-emu` builds a
+  minimal device tree directly with
+  [`device_tree::boot_tree`](../crates/nac-emu/src/device_tree.rs)
+  ([`fdt`](../crates/nac-emu/src/fdt.rs)) carrying the unit's root `model` and `compatible`
+  properties ([`BOARD_MODEL`] and [`BOARD_COMPATIBLE`], see [hardware.md](hardware.md)) and the
+  bootloader's `/chosen` properties ([`Boot::chosen`]: `secure-boot_info` of a closed, trusted
+  unit), and passes it to the x86-64 kernel via `-dtb` (`SETUP_DTB`, written as `device-tree.dtb`
+  in the run folder; our drivers' device-tree overlays add their own nodes at boot). For ARMv7
+  firmware processes, `qemu-arm` serves `/proc/cpuinfo` directly (including the Cortex-A9 cores and
+  the unit's `Hardware`, `Revision` and `Serial` lines; see [usermode.md](usermode.md)).
+  `exchg-data-toc` is left for the exchange data, which needs memory set aside for it.
 - `nac-init` mounts what the initramfs mounts, with the same marker files and the script's plain
   mount options, and takes the system the command line asks for ([`Handover::of`]): the vehicle
   system (`root=ubi0_51` and its boot information), or the update system, for an update or the

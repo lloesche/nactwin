@@ -40,16 +40,18 @@ impl Node {
     }
 }
 
-/// A device tree: its memory reservations and its root node.
+/// A device tree rooted at [`Self::root`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceTree {
-    /// The blob's memory reservation block, (address, size) pairs.
-    pub reservations: Vec<(u64, u64)>,
-    pub boot_cpu: u32,
     pub root: Node,
 }
 
 impl DeviceTree {
+    /// Creates a device tree from its root node.
+    pub fn new(root: Node) -> Self {
+        Self { root }
+    }
+
     /// The blob, version 17.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut strings = Strings::default();
@@ -57,13 +59,10 @@ impl DeviceTree {
         write_node(&self.root, &mut structure, &mut strings);
         put(&mut structure, END);
 
-        let mut reservations = Vec::new();
-        for &(address, size) in self.reservations.iter().chain([&(0, 0)]) {
-            reservations.extend(address.to_be_bytes());
-            reservations.extend(size.to_be_bytes());
-        }
+        // Empty memory reservation block: one terminating (0, 0) entry (16 bytes).
+        const RESERVATIONS_SIZE: usize = 16;
         let reservations_at = HEADER_SIZE.next_multiple_of(8);
-        let structure_at = reservations_at + reservations.len();
+        let structure_at = reservations_at + RESERVATIONS_SIZE;
         let strings_at = structure_at + structure.len();
         let total = strings_at + strings.bytes.len();
 
@@ -76,14 +75,13 @@ impl DeviceTree {
             reservations_at as u32,
             VERSION,
             LAST_COMPATIBLE_VERSION,
-            self.boot_cpu,
+            0,
             strings.bytes.len() as u32,
             structure.len() as u32,
         ] {
             put(&mut blob, value);
         }
-        blob.resize(reservations_at, 0);
-        blob.extend(reservations);
+        blob.resize(structure_at, 0);
         blob.extend(structure);
         blob.extend(strings.bytes);
         blob
@@ -195,7 +193,6 @@ mod parse {
             let strings_end = strings.checked_add(field(8)?).ok_or(Malformed("strings size"))?;
             let strings = blob.get(strings..strings_end).ok_or(Malformed("strings block"))?;
 
-            let mut reserved = Vec::new();
             for offset in (reservations..).step_by(16) {
                 let pair =
                     |at| Ok::<_, Malformed>(u64::from(word(at)?) << 32 | u64::from(word(at + 4)?));
@@ -203,7 +200,6 @@ mod parse {
                 if (address, size) == (0, 0) {
                     break;
                 }
-                reserved.push((address, size));
             }
 
             let mut reader = Structure { blob, strings, offset: structs };
@@ -215,7 +211,7 @@ mod parse {
                 END => {}
                 _ => return Err(Malformed("data after the root node")),
             }
-            Ok(Self { reservations: reserved, boot_cpu: word(28)?, root })
+            Ok(Self::new(root))
         }
     }
 
@@ -287,25 +283,21 @@ mod tests {
 
     fn tree() -> DeviceTree {
         let leaf = |name: &str| Node { name: name.into(), ..Node::default() };
-        DeviceTree {
-            reservations: vec![(0x4000_0000, 0x1000)],
-            boot_cpu: 0,
-            root: Node {
-                name: String::new(),
-                properties: vec![
-                    ("#address-cells".into(), vec![0, 0, 0, 1]),
-                    ("compatible".into(), b"vendor,board\0".to_vec()),
-                ],
-                children: vec![
-                    Node {
-                        name: "chosen".into(),
-                        properties: vec![("bootargs".into(), b"console=ttyS0\0".to_vec())],
-                        children: vec![],
-                    },
-                    Node { name: "soc".into(), children: vec![leaf("uart@3f8")], ..leaf("") },
-                ],
-            },
-        }
+        DeviceTree::new(Node {
+            name: String::new(),
+            properties: vec![
+                ("#address-cells".into(), vec![0, 0, 0, 1]),
+                ("compatible".into(), b"vendor,board\0".to_vec()),
+            ],
+            children: vec![
+                Node {
+                    name: "chosen".into(),
+                    properties: vec![("bootargs".into(), b"console=ttyS0\0".to_vec())],
+                    children: vec![],
+                },
+                Node { name: "soc".into(), children: vec![leaf("uart@3f8")], ..leaf("") },
+            ],
+        })
     }
 
     #[test]
@@ -331,7 +323,6 @@ mod tests {
         assert_eq!(chosen.property("secure-boot_info"), Some(&b"HAB\0"[..]));
         assert_eq!(chosen.property("bootargs"), Some(&b"root=ubi0_51\0"[..]));
         assert_eq!(chosen.properties.len(), 2);
-        assert_eq!(tree.reservations, [(0x4000_0000, 0x1000)]);
     }
 
     #[test]

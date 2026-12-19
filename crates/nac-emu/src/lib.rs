@@ -89,7 +89,6 @@ pub use emmc::Emmc;
 pub use gpu::Gpu;
 use gpu::Renderer;
 pub use initramfs::GuestFile;
-use machine::QemuPaths;
 pub use machine::{Endpoints, MAX_CPUS, MachineConfig, Ports, UNIT_CPUS, Update};
 use nac_image::boot::VUC_CONFIG_PATH;
 use nac_image::bootloader::BootMode;
@@ -258,6 +257,7 @@ impl Machine {
         if cancel.is_stopped() {
             return Err(Error::Stopped);
         }
+        let paused = config.paused;
         let accel = accel::resolve_usermode_accel(backend)?;
         let resolved = config.gpu.check_supported(backend)?;
         let mut renderer = resolved.renderer;
@@ -269,7 +269,7 @@ impl Machine {
             if cancel.is_stopped() {
                 return Err(Error::Stopped);
             }
-            match Self::launch(config, backend, accel, driver, renderer, cancel) {
+            match Self::launch(config, backend, accel, driver, renderer, paused, cancel) {
                 Ok(mut machine) => {
                     machine.silenced = silenced;
                     machine.gpu_fallback = gpu_fallback;
@@ -307,15 +307,14 @@ impl Machine {
         accel: HostAccel,
         driver: AudioDriver,
         renderer: Renderer,
+        paused: bool,
         cancel: &Stop,
     ) -> Result<Self, Error> {
         let run_dir = &config.run_dir;
         fs::create_dir_all(run_dir).context(|| format!("creating {}", run_dir.display()))?;
         let lock = lock_run_dir(run_dir)?;
         let pid_file = config.pid_file_path();
-        let qemu_path = absolute_path;
-        let qemu_pid_file = qemu_path(&pid_file)?;
-        let ended_stale = end_stale_qemu(&pid_file, &qemu_pid_file)?;
+        let ended_stale = end_stale_qemu(&pid_file)?;
         if cancel.is_stopped() {
             return Err(Error::Stopped);
         }
@@ -365,34 +364,20 @@ impl Machine {
         let atb_ports =
             config.atb.then(AtbPorts::free).transpose().context(|| "finding free ports".into())?;
         let endpoints = config.endpoints(ports);
-        let paths = QemuPaths {
-            kernel: qemu_path(&config.kernel)?,
-            initramfs: qemu_path(&initramfs_path)?,
-            device_tree: qemu_path(&config.device_tree_path())?,
-            rootfs: qemu_path(&config.rootfs)?,
-            nand: qemu_path(&config.nand)?,
-            device_key: qemu_path(&config.device_key)?,
-            emmc: config.emmc.qemu_paths(qemu_path)?,
-            update: config.update.qemu_paths(qemu_path)?,
-            serial_log: qemu_path(&endpoints.serial_log)?,
-            pid_file: qemu_pid_file.clone(),
-            share: config.share.as_deref().map(qemu_path).transpose()?,
-        };
         let setup = Setup {
+            qemu_log: config.run_dir.join("qemu.log"),
+            serial_log: endpoints.serial_log.clone(),
             config: config.clone(),
             backend: backend.clone(),
             ports,
             atb_ports,
-            paths,
-            qemu_log: run_dir.join("qemu.log"),
-            serial_log: endpoints.serial_log.clone(),
             pid_file,
             accel,
             audio_driver: driver,
             renderer,
             stop: Stop::default(),
         };
-        let start = Start::spawn(&setup, config.paused, cancel)?;
+        let start = Start::spawn(&setup, paused, cancel)?;
         Ok(Self {
             setup,
             endpoints,
@@ -534,10 +519,11 @@ impl Machine {
 
     /// Saves the display as a PNG at `path` on the host.
     pub fn screenshot(&mut self, path: &Path) -> Result<(), Error> {
-        let target = absolute_path(path)?;
+        let target =
+            std::path::absolute(path).context(|| format!("resolving {}", path.display()))?;
         let stop = self.setup.stop.clone();
         let deadline = Deadline::after(Duration::from_secs(5)).with_stop(&stop);
-        self.qmp(deadline)?.screendump(&target, deadline)?;
+        self.qmp(deadline)?.screendump(&target.to_string_lossy(), deadline)?;
         Ok(())
     }
 
@@ -775,20 +761,13 @@ fn lock_run_dir(run_dir: &Path) -> Result<File, Error> {
     }
 }
 
-/// Resolves `path` to an absolute host path string for QEMU.
-fn absolute_path(path: &Path) -> Result<String, Error> {
-    std::path::absolute(path)
-        .map(|absolute| absolute.to_string_lossy().into_owned())
-        .context(|| format!("resolving {}", path.display()))
-}
-
-/// Ends the QEMU that wrote `pid_file` (given to it as `qemu_pid_file`), if it still runs, and
-/// removes the file. Returns whether there was one. The pid file is in the machine's run
-/// directory, which the caller holds (see [`lock_run_dir`]), so such a QEMU was started for
-/// this machine and outlived its host program, or is the caller's own. Only that very process
-/// is ended (see [`os::PidFile`]), never one that has since been given its number.
-fn end_stale_qemu(pid_file: &Path, qemu_pid_file: &str) -> Result<bool, Error> {
-    let Some(recorded) = read_pid_file(pid_file, qemu_pid_file)? else {
+/// Ends the QEMU that wrote `pid_file`, if it still runs, and removes the file. Returns whether
+/// there was one. The pid file is in the machine's run directory, which the caller holds (see
+/// [`lock_run_dir`]), so such a QEMU was started for this machine and outlived its host program,
+/// or is the caller's own. Only that very process is ended (see [`os::PidFile`]), never one that
+/// has since been given its number.
+fn end_stale_qemu(pid_file: &Path) -> Result<bool, Error> {
+    let Some(recorded) = read_pid_file(pid_file)? else {
         // Missing, or naming no process.
         return match fs::remove_file(pid_file) {
             Err(err) if err.kind() != io::ErrorKind::NotFound => {
@@ -804,9 +783,8 @@ fn end_stale_qemu(pid_file: &Path, qemu_pid_file: &str) -> Result<bool, Error> {
     Ok(ended)
 }
 
-/// The pid file at `pid_file` (given to QEMU as `qemu_pid_file`), unless it is missing or names
-/// no process.
-fn read_pid_file(pid_file: &Path, qemu_pid_file: &str) -> Result<Option<os::PidFile>, Error> {
+/// The pid file at `pid_file`, unless it is missing or names no process.
+fn read_pid_file(pid_file: &Path) -> Result<Option<os::PidFile>, Error> {
     let read = || Ok::<_, io::Error>((fs::read_to_string(pid_file)?, fs::metadata(pid_file)?));
     let (text, metadata) = match read() {
         Ok(read) => read,
@@ -818,7 +796,7 @@ fn read_pid_file(pid_file: &Path, qemu_pid_file: &str) -> Result<Option<os::PidF
         return Ok(None);
     };
     let written = metadata.modified().context(|| format!("dating {}", pid_file.display()))?;
-    Ok(Some(os::PidFile { pid, path: qemu_pid_file.to_owned(), written }))
+    Ok(Some(os::PidFile { pid, path: pid_file.to_string_lossy().into_owned(), written }))
 }
 
 /// Checks that the machine's ports can be listened on, waiting up to `settle` for them to be
@@ -885,19 +863,18 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nac-emu-pid-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let pid_file = dir.join("qemu.pid");
-        let qemu_pid_file = pid_file.to_string_lossy();
-        assert!(!end_stale_qemu(&pid_file, &qemu_pid_file).unwrap(), "no file");
+        assert!(!end_stale_qemu(&pid_file).unwrap(), "no file");
 
         // This test process is no QEMU; the trailing line is what Windows QEMU leaves behind.
         fs::write(&pid_file, format!("{}\n99\n", std::process::id())).unwrap();
-        let recorded = read_pid_file(&pid_file, &qemu_pid_file).unwrap().unwrap();
+        let recorded = read_pid_file(&pid_file).unwrap().unwrap();
         assert_eq!(recorded.pid, std::process::id());
-        assert!(!end_stale_qemu(&pid_file, &qemu_pid_file).unwrap());
+        assert!(!end_stale_qemu(&pid_file).unwrap());
         assert!(!pid_file.exists());
 
         fs::write(&pid_file, "garbage").unwrap();
-        assert!(read_pid_file(&pid_file, &qemu_pid_file).unwrap().is_none());
-        assert!(!end_stale_qemu(&pid_file, &qemu_pid_file).unwrap());
+        assert!(read_pid_file(&pid_file).unwrap().is_none());
+        assert!(!end_stale_qemu(&pid_file).unwrap());
         assert!(!pid_file.exists());
         fs::remove_dir_all(dir).unwrap();
     }

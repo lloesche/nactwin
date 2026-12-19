@@ -65,10 +65,12 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
-/// The QEMU arguments giving the guest the master key, given its path as QEMU sees it (option
-/// value escaped).
-pub(crate) fn qemu_args(path: &str) -> [String; 2] {
-    ["-fw_cfg".into(), format!("name={DEVICE_KEY_FW_CFG_NAME},file={path}")]
+/// The QEMU arguments giving the guest the master key at `path`.
+pub(crate) fn qemu_args(path: &Path) -> [String; 2] {
+    [
+        "-fw_cfg".into(),
+        format!("name={DEVICE_KEY_FW_CFG_NAME},file={}", crate::machine::escape_path(path)),
+    ]
 }
 
 #[cfg(test)]
@@ -132,8 +134,8 @@ mod tests {
     #[test]
     fn hands_the_key_to_the_guest_as_a_fw_cfg_item() {
         assert_eq!(
-            qemu_args("/m/device-key.bin"),
-            ["-fw_cfg", "name=opt/nactwin/caam-otpmk,file=/m/device-key.bin"]
+            qemu_args(Path::new("/m/device-key,1.bin")),
+            ["-fw_cfg", "name=opt/nactwin/caam-otpmk,file=/m/device-key,,1.bin"]
         );
     }
 }

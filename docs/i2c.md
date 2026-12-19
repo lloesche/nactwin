@@ -33,7 +33,7 @@ The guest kernel's [`nac-i2c`](../emu/kernel/nac-i2c.patch) driver gives the mac
 unit's four buses, numbered and named as on the unit (`21a0000.i2c` … `21f8000.i2c`), and adds the
 unit's `i2c-config` node to the live device tree as an overlay, so the firmware finds its devices
 where the unit has them. [`nac-i2c.patch`](../emu/kernel/nac-i2c.patch) adds the driver to the
-kernel's I2C drivers; it needs `CONFIG_OF_OVERLAY` ([`nac-virt.config`](../emu/kernel/nac-virt.config)).
+kernel's I2C drivers; it needs `CONFIG_OF_OVERLAY` ([`nac-x86.config`](../emu/kernel/nac-x86.config)).
 
 The node describes each device by the properties the firmware's I2C library reads, all nine of
 which it requires per entry: the device number, the bus, the address and the transfer timeout

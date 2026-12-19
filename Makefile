@@ -8,10 +8,9 @@
 #   make bench    fetch/build CoreMark v1.02 and build nac-bench for the guest, printing its path
 #   make test     run all tests (guest libraries without FFI are tested on the host)
 #   make check    formatting, lints and tests — the gate before a merge
-#   make kernel   build the emulator's ARM guest kernel (on Windows in WSL)
-#   make kernel-x86 build the user-mode VM's x86-64 guest kernel and uapi headers (on Windows in WSL)
-#   make qemu-arm-test build qemu-arm and run the ARM and native ioctl probes
+#   make kernel   build the x86-64 guest kernel and uapi headers (on Windows in WSL)
 #   make qemu-arm build the patched static-pie qemu-arm interpreter (on Windows in WSL)
+#   make qemu-arm-test build qemu-arm and run the ARM and native ioctl probes
 #   make run             boot the emulator (settings below, see docs/emulator.md)
 #   make check-lifecycle headless end-to-end check from factory loading through HMI hold
 #   make runtime         assemble the folder the nactwin app starts machines from
@@ -75,47 +74,41 @@ SOFT_GPU_MESA := $(wildcard $(SOFT_GPU_PAYLOAD)/usr/lib/*.so* $(SOFT_GPU_PAYLOAD
 SOFT_GPU_ARGS := $(if $(SOFT_GPU_MESA),--payload /usr/lib/libEGL.so.1=$(SOFT_GPU) \
   $(foreach f,$(SOFT_GPU_MESA),--payload $(patsubst $(SOFT_GPU_PAYLOAD)%,%,$(f))=$(f)))
 
-# make kernel: the guest kernel, built by emu/kernel/build.sh (the pinned release, the patches of
-# emu/kernel/series, nac-virt.config) in KERNEL_WORK and copied to KERNEL, and the guest's module
-# files (the kernel's module index, the module sets of emu/kernel/modules) as a tree of guest
-# files in KERNEL_MODULES, which make run and make runtime install. The build needs a
-# case-sensitive filesystem: on Windows it runs in WSL (distribution KERNEL_WSL, or the default
-# one), with KERNEL_WORK relative to the WSL home.
-KERNEL ?= data/kernel/zImage
+# make kernel: the x86-64 guest kernel, built by emu/kernel/build.sh (the pinned release, the
+# patches of emu/kernel/series, nac-x86.config) in KERNEL_WORK and copied to KERNEL, its uapi
+# headers in KERNEL_HEADERS, and the guest's module files (the kernel's module index, the module
+# sets of emu/kernel/modules) as a tree of guest files in KERNEL_MODULES, which make run and
+# make runtime install. The build needs a case-sensitive filesystem: on Windows it runs in WSL
+# (distribution KERNEL_WSL, or the default one), with KERNEL_WORK and KERNEL_HEADERS relative to
+# the WSL home.
+KERNEL ?= data/kernel/bzImage
 KERNEL_MODULES ?= data/kernel/modules
-KERNEL_X86 ?= data/kernel/bzImage
-KERNEL_X86_MODULES ?= data/kernel/modules-x86
 QEMU_ARM ?= data/qemu-arm/qemu-arm
 KERNEL_WSL ?=
 ifeq ($(OS),Windows_NT)
 KERNEL_WORK ?= nactwin/kernel-build
-KERNEL_X86_WORK ?= nactwin/kernel-x86-build
-KERNEL_X86_HEADERS ?= nactwin/kernel-x86-headers
+KERNEL_HEADERS ?= nactwin/kernel-headers
 QEMU_ARM_WORK ?= nactwin/qemu-arm-build
 # MSYS's shells would rewrite the WSL paths passed to wsl.exe as Windows ones.
 WSL := MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' wsl $(if $(KERNEL_WSL),-d $(KERNEL_WSL))
 wsl_path = "$$($(WSL) --exec wslpath -u '$(subst ','\'',$(abspath $(1)))')"
-KERNEL_BUILD = $(WSL) --cd '~' --exec sh $(call wsl_path,emu/kernel/build.sh) "$(KERNEL_WORK)" \
+KERNEL_BUILD = $(WSL) --cd '~' --exec sh $(call wsl_path,emu/kernel/build.sh) \
+  --headers "$(KERNEL_HEADERS)" "$(KERNEL_WORK)" \
   $(call wsl_path,$(KERNEL)) $(call wsl_path,$(KERNEL_MODULES))
-KERNEL_X86_BUILD = $(WSL) --cd '~' --exec sh $(call wsl_path,emu/kernel/build.sh) \
-  --arch x86_64 --headers "$(KERNEL_X86_HEADERS)" "$(KERNEL_X86_WORK)" \
-  $(call wsl_path,$(KERNEL_X86)) $(call wsl_path,$(KERNEL_X86_MODULES))
 QEMU_ARM_BUILD = $(WSL) --cd '~' --exec sh $(call wsl_path,emu/qemu-arm/build.sh) \
-  --headers "$(KERNEL_X86_HEADERS)" "$(QEMU_ARM_WORK)" $(call wsl_path,$(QEMU_ARM))
+  --headers "$(KERNEL_HEADERS)" "$(QEMU_ARM_WORK)" $(call wsl_path,$(QEMU_ARM))
 QEMU_ARM_TEST = $(WSL) --cd '~' --exec sh $(call wsl_path,emu/qemu-arm/tests/check.sh) \
-  "$(QEMU_ARM_WORK)/qemu" $(call wsl_path,$(QEMU_ARM)) "$(KERNEL_X86_HEADERS)"
+  "$(QEMU_ARM_WORK)/qemu" $(call wsl_path,$(QEMU_ARM)) "$(KERNEL_HEADERS)"
 else
 KERNEL_WORK ?= data/kernel-build
-KERNEL_X86_WORK ?= data/kernel-x86-build
-KERNEL_X86_HEADERS ?= data/kernel/headers-x86
+KERNEL_HEADERS ?= data/kernel/headers
 QEMU_ARM_WORK ?= data/qemu-arm-build
-KERNEL_BUILD = sh emu/kernel/build.sh "$(KERNEL_WORK)" "$(KERNEL)" "$(KERNEL_MODULES)"
-KERNEL_X86_BUILD = sh emu/kernel/build.sh --arch x86_64 --headers "$(KERNEL_X86_HEADERS)" \
-  "$(KERNEL_X86_WORK)" "$(KERNEL_X86)" "$(KERNEL_X86_MODULES)"
-QEMU_ARM_BUILD = sh emu/qemu-arm/build.sh --headers "$(KERNEL_X86_HEADERS)" \
+KERNEL_BUILD = sh emu/kernel/build.sh --headers "$(KERNEL_HEADERS)" \
+  "$(KERNEL_WORK)" "$(KERNEL)" "$(KERNEL_MODULES)"
+QEMU_ARM_BUILD = sh emu/qemu-arm/build.sh --headers "$(KERNEL_HEADERS)" \
   "$(QEMU_ARM_WORK)" "$(QEMU_ARM)"
 QEMU_ARM_TEST = sh emu/qemu-arm/tests/check.sh "$(QEMU_ARM_WORK)/qemu" "$(QEMU_ARM)" \
-  "$(KERNEL_X86_HEADERS)"
+  "$(KERNEL_HEADERS)"
 endif
 
 # make run: the guest kernel and its module tree (docs/emulator.md), the firmware's decrypted
@@ -126,8 +119,8 @@ endif
 # packages from it when the unit doesn't have this firmware yet) and the persistence's resource
 # package (nac-unpack resources; the factory installs it on a new unit), and how to run QEMU
 # (--qemu <exe>).
-NAC_KERNEL ?= $(KERNEL_X86)
-NAC_KERNEL_MODULES ?= $(KERNEL_X86_MODULES)
+NAC_KERNEL ?= $(KERNEL)
+NAC_KERNEL_MODULES ?= $(KERNEL_MODULES)
 NAC_QEMU_ARM ?= $(QEMU_ARM)
 # Windows find.exe searches text. Walk the guest tree with make regardless of the host shell.
 module_files = $(foreach path,$(wildcard $(1)/*),\
@@ -167,7 +160,7 @@ NAC_QEMU_DIR ?=
 # any third-party notices shipped alongside it) into the runtime's qemu/ folder.
 NAC_ANGLE_DIR ?=
 
-.PHONY: all code build guest guest-x86 bench test lint check kernel kernel-x86
+.PHONY: all code build guest guest-x86 bench test lint check kernel
 .PHONY: qemu-arm qemu-arm-test run check-lifecycle runtime dist radio-data clean
 
 all: dist
@@ -210,10 +203,7 @@ check: lint test
 kernel:
 	$(KERNEL_BUILD)
 
-kernel-x86:
-	$(KERNEL_X86_BUILD)
-
-qemu-arm: kernel-x86
+qemu-arm: kernel
 	$(QEMU_ARM_BUILD)
 
 qemu-arm-test: qemu-arm
@@ -238,7 +228,7 @@ check-lifecycle: build guest guest-x86
 	  $(NAC_CHECK_ARGS)
 
 # The runtime's x86-64 kernel and qemu-arm are built here unless local.mk names others.
-runtime: guest guest-x86 $(if $(filter $(KERNEL_X86),$(NAC_KERNEL)),kernel-x86) $(if $(filter $(QEMU_ARM),$(NAC_QEMU_ARM)),qemu-arm)
+runtime: guest guest-x86 $(if $(filter $(KERNEL),$(NAC_KERNEL)),kernel) $(if $(filter $(QEMU_ARM),$(NAC_QEMU_ARM)),qemu-arm)
 	mkdir -p $(RUNTIME_DIR)/payload/usr/lib/nac-emu
 	cp $(NAC_KERNEL) $(RUNTIME_DIR)/bzImage
 	cp $(GUEST_INIT) $(RUNTIME_DIR)/nac-init

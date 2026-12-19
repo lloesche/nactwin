@@ -92,13 +92,9 @@ impl Qmp {
         Ok(reply["return"].take())
     }
 
-    /// Saves the display as a PNG at the absolute host path `qemu_path`.
-    pub fn screendump(&mut self, qemu_path: &str, deadline: Deadline<'_>) -> Result<(), QmpError> {
-        self.execute(
-            "screendump",
-            Some(json!({ "filename": qemu_path, "format": "png" })),
-            deadline,
-        )?;
+    /// Saves the display as a PNG at the absolute host path `path`.
+    pub fn screendump(&mut self, path: &str, deadline: Deadline<'_>) -> Result<(), QmpError> {
+        self.execute("screendump", Some(json!({ "filename": path, "format": "png" })), deadline)?;
         Ok(())
     }
 

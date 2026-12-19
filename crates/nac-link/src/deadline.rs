@@ -1,7 +1,7 @@
 //! Shared deadlines and cancellation for blocking host steps.
 //!
 //! Blocking I/O and subprocess waits (connecting to QEMU, flushing the guest's filesystems,
-//! waiting on the VUC link, dumping a device tree) each run under one [`Deadline`], optionally
+//! waiting on the VUC link) each run under one [`Deadline`], optionally
 //! bound to a shared [`Stop`] flag. Every wait is cut into [`SLICE`] chunks and checks the flag
 //! between them, because shutting a socket down does not reliably wake a pending `recv` on
 //! Windows. One overall deadline bounds the whole step, so traffic that keeps arriving cannot
@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 /// How long a single blocking slice lasts before checking [`Stop`] again.
 pub const SLICE: Duration = Duration::from_millis(200);
 
-/// How often [`Deadline::wait`] polls a child process for exit (short so fast commands like
-/// `-machine dumpdtb` don't stall behind a full [`SLICE`]).
+/// How often [`Deadline::wait`] polls a child process for exit (short so fast commands don't stall
+/// behind a full [`SLICE`]).
 const WAIT_POLL: Duration = Duration::from_millis(25);
 
 /// A flag shared between threads that ends every wait bound to it at its next slice.

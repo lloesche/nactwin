@@ -38,7 +38,7 @@ Attaching both devices avoids that path:
 
 ### Host graphics stack and fallback
 
-- **Windows:** Bundled QEMU 11.x (`qemu-system-arm.exe`) ships `virtio-gpu-gl-pci`,
+- **Windows:** Bundled QEMU 11.x (`qemu-system-x86_64.exe`) ships `virtio-gpu-gl-pci`,
   `-display egl-headless`, `libvirglrenderer-1.dll` (1.3.0), and `libepoxy-0.dll`. `libepoxy-0.dll`
   loads `libEGL.dll` and `libGLESv2.dll` dynamically via `LoadLibraryA`. When `NAC_ANGLE_DIR` is
   set (for example in `local.mk`, pointing to the MSYS2 `mingw-w64-clang-x86_64-angleproject`
@@ -65,7 +65,7 @@ Attaching both devices avoids that path:
 
 ### Guest kernel, Mesa, and `soft-gpu`
 
-- **Kernel:** [`emu/kernel/nac-virt.config`](../emu/kernel/nac-virt.config) enables `CONFIG_DRM`,
+- **Kernel:** [`emu/kernel/nac-x86.config`](../emu/kernel/nac-x86.config) enables `CONFIG_DRM`,
   `CONFIG_DRM_VIRTIO_GPU`, `CONFIG_DRM_VIRTIO_GPU_KMS`, and `CONFIG_DRM_FBDEV_EMULATION`. On the
   3D `virtio-gpu-gl-pci` device the kernel reports `features: +virgl +edid -resource_blob
   -host_visible`, `features: +context_init`, `number of scanouts: 1`, and 2 cap sets (v1 and v2).
@@ -126,7 +126,8 @@ context is non-empty when `vrend_renderer_create_fence` ends its event query.
   stall of ~2.65 s on `glReadPixels` and ~4.0 s on draw-less `glFinish`).
 - **Behavior elsewhere:** A 1×1 GPU blit between two private textures is a standard, well-defined
   `virgl` command with negligible cost on hosts that do not exhibit the D3D11 bug. Verified on a
-  Linux host (stock `qemu-system-arm` with native `virglrenderer` and no ANGLE): 800×480
+  Linux host (archived `system-emulation` baseline with stock `qemu-system-arm`, native
+  `virglrenderer` and no ANGLE): 800×480
   `glReadPixels` runs in 2.46–2.57 ms, 1×1 readback in 0.91–1.32 ms, and draw-less PBO
   `glFinish()` in 0.55 ms with zero errors.
 
@@ -153,7 +154,7 @@ four `GL_VIV_direct_texture` entry points). On `virgl` (over ANGLE D3D11), Mesa 
 
 ## Measured performance
 
-### Microbenchmark (800×480 spinning triangle, 4-core ARMv7 TCG)
+### Microbenchmark (800×480 spinning triangle, archived 4-core ARMv7 TCG baseline)
 
 | Host & renderer | Render + `glFinish()` | 800×480 `glReadPixels` | 1×1 `glReadPixels` | Draw-less PBO `glFinish()` |
 |---|---:|---:|---:|---:|
@@ -187,8 +188,8 @@ the 2D `virtio-gpu-pci` scanout.
 
 - **Verified:** Windows 11 with ANGLE D3D11 on an NVIDIA GPU (firmware HMI, TomTom
   `GenKit`/`NavigationApp`, `GL_VIV_direct_texture`, standalone runtime with bundled ANGLE, and
-  missing-ANGLE fallback) and a Linux host (stock `qemu-system-arm` with native `virglrenderer`,
-  no ANGLE).
+  missing-ANGLE fallback) and on a Linux host against the archived `system-emulation` baseline
+  (stock `qemu-system-arm` with native `virglrenderer`, no ANGLE).
 - **Not yet tested:** non-NVIDIA Windows GPUs (Intel, AMD) under ANGLE D3D11, and macOS hosts.
 - **Not yet wired:** `nactwin` always uses `Gpu::Auto` and has no UI toggle to force software
   rendering (use `nac-boot --gpu software` for CLI overrides).

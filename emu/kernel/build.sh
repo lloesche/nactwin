@@ -1,12 +1,10 @@
 #!/bin/sh
-# Builds the emulator's guest kernel: Linux for ARM (QEMU "virt", nac-virt.config) or x86-64
-# (QEMU "q35", nac-x86.config), configured with exactly what the architecture's config lists (on
-# top of allnoconfig), and every patch the series file lists, applied in its order; and the
-# guest's module files: the kernel's own modules with their index, and the module sets in
-# modules/.
+# Builds the emulator's x86-64 guest kernel: Linux for x86-64 (QEMU "q35", nac-x86.config),
+# configured with exactly what nac-x86.config lists (on top of allnoconfig), and every patch
+# the series file lists, applied in its order; and the guest's module files: the kernel's own
+# modules with their index, and the module sets in modules/.
 #
-#   build.sh [--arch arm|x86_64] [--headers <output headers dir>] \
-#     <work dir> <output image> <output module tree>
+#   build.sh [--headers <output headers dir>] <work dir> <output image> <output module tree>
 #
 # The module tree holds guest files by their path (lib/modules/...), installed into the guest
 # with the kernel:
@@ -18,7 +16,7 @@
 #   gives the guest paths for drivers loaded by path or by name. NAME=value lines define $NAME
 #   for subsequent paths ($release is the guest kernel's release).
 #
-# Needs an ARM cross compiler ($CROSS_COMPILE, default arm-linux-gnu-), make, flex, bison, bc,
+# Needs gcc (or a cross compiler via $CROSS_COMPILE), make, flex, bison, bc,
 # perl, git (to apply the patches), curl and depmod. The work dir must be on a case-sensitive
 # filesystem (the kernel's sources have names that differ only in case): on Windows, WSL's own
 # disk, not a Windows drive.
@@ -31,15 +29,9 @@
 set -eu
 export LC_ALL=C
 
-TARGET_ARCH=arm
 HEADERS_OUT=
 while [ $# -gt 0 ]; do
     case "$1" in
-        --arch)
-            [ $# -ge 2 ] || { echo "build.sh: --arch requires a value" >&2; exit 2; }
-            TARGET_ARCH=$2
-            shift 2
-            ;;
         --headers)
             [ $# -ge 2 ] || { echo "build.sh: --headers requires a value" >&2; exit 2; }
             HEADERS_OUT=$(realpath -m "$2")
@@ -60,7 +52,7 @@ while [ $# -gt 0 ]; do
 done
 
 [ $# -eq 3 ] || {
-    echo "usage: build.sh [--arch arm|x86_64] [--headers <dir>] <work dir> <output image> <output module tree>" >&2
+    echo "usage: build.sh [--headers <dir>] <work dir> <output image> <output module tree>" >&2
     exit 2
 }
 WORK=$(mkdir -p "$1" && realpath "$1")
@@ -96,26 +88,11 @@ LINUX=linux-6.6.165
 LINUX_URL=https://cdn.kernel.org/pub/linux/kernel/v6.x/$LINUX.tar.xz
 LINUX_SHA256=d843e7bf83dda952fd3630f3eca90130898c96727af8801eaf12b5b27d6b4d08
 
-case "$TARGET_ARCH" in
-    arm)
-        export ARCH=arm
-        export CROSS_COMPILE=${CROSS_COMPILE:-arm-linux-gnu-}
-        OPTIONS=$HERE/nac-virt.config
-        IMAGE_TARGET=zImage
-        IMAGE_PATH=arch/arm/boot/zImage
-        ;;
-    x86_64)
-        export ARCH=x86_64
-        export CROSS_COMPILE=${CROSS_COMPILE:-}
-        OPTIONS=$HERE/nac-x86.config
-        IMAGE_TARGET=bzImage
-        IMAGE_PATH=arch/x86/boot/bzImage
-        ;;
-    *)
-        echo "build.sh: unsupported architecture $TARGET_ARCH (expected arm or x86_64)" >&2
-        exit 2
-        ;;
-esac
+export ARCH=x86_64
+export CROSS_COMPILE=${CROSS_COMPILE:-}
+OPTIONS=$HERE/nac-x86.config
+IMAGE_TARGET=bzImage
+IMAGE_PATH=arch/x86/boot/bzImage
 # The same sources and configuration give the same image, wherever and whenever it is built
 # (the build time is the release's, below).
 export KBUILD_BUILD_USER=nactwin KBUILD_BUILD_HOST=nactwin KBUILD_BUILD_VERSION=1
@@ -138,7 +115,7 @@ configuration() {
     "${CROSS_COMPILE}gcc" --version >/dev/null
     stamp_in=$WORK/configuration.in
     {
-        printf 'arch=%s\n' "$TARGET_ARCH"
+        printf 'arch=x86_64\n'
         cat "$0" "$SERIES" "$OPTIONS"
         patches | while read -r patch; do cat "$HERE/$patch"; done
         "${CROSS_COMPILE}gcc" --version
@@ -201,7 +178,7 @@ make -C "$TREE" -s -j"$(nproc)" "$IMAGE_TARGET" modules
 mkdir -p "$(dirname "$OUT")"
 cp "$TREE/$IMAGE_PATH" "$OUT.part"
 mv "$OUT.part" "$OUT"
-echo "build.sh: $OUT ($LINUX, $TARGET_ARCH)"
+echo "build.sh: $OUT ($LINUX, x86_64)"
 
 if [ -n "$HEADERS_OUT" ]; then
     hdr_parent=$(dirname "$HEADERS_OUT")
@@ -228,13 +205,6 @@ make -C "$TREE" -s modules_install DEPMOD=true INSTALL_MOD_PATH="$tree" INSTALL_
 rm -f "$tree/lib/modules/$release/build"
 for set in "$HERE"/modules/*/; do
     [ -d "$set" ] || continue
-    # External module sets default to ARM until ported to other architectures (an `arches` file
-    # lists additional architectures, one per line).
-    if [ "$TARGET_ARCH" != arm ]; then
-        if [ ! -f "$set/arches" ] || ! grep -qx "$TARGET_ARCH" "$set/arches"; then
-            continue
-        fi
-    fi
     name=$(basename "$set")
     build=$WORK/module-sets/$name
     mkdir -p "$build"

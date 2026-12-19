@@ -26,7 +26,7 @@
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use nac_image::boot::{
     LVDS_PORT_NAME, NAND_DISK_SERIAL, POSITION_PORT_NAME, RADIO_PORT_NAME, ROOTFS_DISK_SERIAL,
@@ -39,7 +39,7 @@ use nac_vuc::config::VucConfig;
 use crate::accel::HostAccel;
 use crate::atb::{self, AtbPorts};
 use crate::device_key;
-use crate::emmc::{Emmc, EmmcPaths};
+use crate::emmc::Emmc;
 use crate::gpu::{self, Gpu, Renderer};
 use crate::initramfs::GuestFile;
 use crate::sound::{self, AudioDriver, Sound};
@@ -266,12 +266,16 @@ impl MachineConfig {
             qmp: local(ports.qmp),
             vnc: local(ports.vnc),
             serial: local(ports.serial),
-            serial_log: self.run_dir.join("serial.log"),
+            serial_log: self.serial_log_path(),
             vuc: local(ports.vuc),
             touch: local(ports.touch),
             position: local(ports.position),
             radio: local(ports.radio),
         }
+    }
+
+    pub(crate) fn serial_log_path(&self) -> PathBuf {
+        self.run_dir.join("serial.log")
     }
 
     pub(crate) fn initramfs_path(&self) -> PathBuf {
@@ -324,23 +328,6 @@ pub struct Endpoints {
     pub radio: SocketAddr,
 }
 
-/// Absolute host paths passed to QEMU.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct QemuPaths {
-    pub kernel: String,
-    pub initramfs: String,
-    /// The device tree the machine boots with (`SETUP_DTB`).
-    pub device_tree: String,
-    pub rootfs: String,
-    pub nand: String,
-    pub device_key: String,
-    pub emmc: EmmcPaths,
-    pub update: UpdatePaths,
-    pub serial_log: String,
-    pub pid_file: String,
-    pub share: Option<String>,
-}
-
 /// Resolved per-launch host backends passed into [`qemu_args`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LaunchBackends {
@@ -356,9 +343,9 @@ pub(crate) struct LaunchBackends {
 pub(crate) fn qemu_args(
     config: &MachineConfig,
     boot: Boot,
+    paused: bool,
     ports: Ports,
     atb_ports: Option<AtbPorts>,
-    paths: &QemuPaths,
     backends: LaunchBackends,
 ) -> Result<Vec<String>, String> {
     if !(1..=MAX_CPUS).contains(&config.cpus) {
@@ -368,30 +355,29 @@ pub(crate) fn qemu_args(
         .vnc
         .checked_sub(VNC_BASE_PORT)
         .ok_or_else(|| format!("VNC port {} is below {VNC_BASE_PORT}", ports.vnc))?;
-    let opt = escape_option;
+    let path_str = |path: &Path| path.to_string_lossy().into_owned();
     let append = kernel_command_line(boot, backends.renderer, &config.kernel_args);
 
-    let mut args: Vec<String> = [
-        "-M",
-        MACHINE,
-        "-cpu",
-        CPU,
-        "-accel",
-        backends.accel.qemu_name(),
-        "-smp",
-        &config.cpus.to_string(),
-        "-m",
-        &config.memory_mib.to_string(),
-        "-kernel",
-        &paths.kernel,
-        "-initrd",
-        &paths.initramfs,
-        "-append",
-        &append,
-    ]
-    .map(str::to_owned)
-    .into();
-    args.extend(["-dtb", &paths.device_tree].map(str::to_owned));
+    let mut args: Vec<String> = vec![
+        "-M".into(),
+        MACHINE.into(),
+        "-cpu".into(),
+        CPU.into(),
+        "-accel".into(),
+        backends.accel.qemu_name().into(),
+        "-smp".into(),
+        config.cpus.to_string(),
+        "-m".into(),
+        config.memory_mib.to_string(),
+        "-kernel".into(),
+        path_str(&config.kernel),
+        "-initrd".into(),
+        path_str(&config.initramfs_path()),
+        "-append".into(),
+        append,
+        "-dtb".into(),
+        path_str(&config.device_tree_path()),
+    ];
     args.extend(gpu::qemu_args(backends.renderer, DISPLAY_SIZE));
     args.extend(
         [
@@ -401,13 +387,13 @@ pub(crate) fn qemu_args(
             "none",
             "-no-reboot",
             "-pidfile",
-            &paths.pid_file,
+            &path_str(&config.pid_file_path()),
             // system console (ttyS0) served on a port and logged
             "-chardev",
             &format!(
                 "socket,id=console,host=127.0.0.1,port={},server=on,wait=off,logfile={}",
                 ports.serial,
-                opt(&paths.serial_log)
+                escape_path(&config.serial_log_path())
             ),
             "-serial",
             "chardev:console",
@@ -446,13 +432,15 @@ pub(crate) fn qemu_args(
             &format!("socket,id=radio,host=127.0.0.1,port={},server=on,wait=off", ports.radio),
             "-device",
             &format!("virtserialport,chardev=radio,name={RADIO_PORT_NAME}"),
-            // disks
+        ]
+        .map(str::to_owned),
+    );
+    // disks
+    args.extend(read_only_disk("rootfs", &config.rootfs, ROOTFS_DISK_SERIAL));
+    args.extend(
+        [
             "-drive",
-            &format!("if=none,id=rootfs,format=raw,readonly=on,file={}", opt(&paths.rootfs)),
-            "-device",
-            &format!("virtio-blk-pci,drive=rootfs,serial={ROOTFS_DISK_SERIAL}"),
-            "-drive",
-            &format!("if=none,id=nand,format=raw,file={}", opt(&paths.nand)),
+            &format!("if=none,id=nand,format=raw,file={}", escape_path(&config.nand)),
             "-device",
             &format!("virtio-blk-pci,drive=nand,serial={NAND_DISK_SERIAL}"),
             // entropy. No Ethernet: the unit's isn't connected in the car, and a user-mode network
@@ -464,20 +452,20 @@ pub(crate) fn qemu_args(
     );
 
     args.extend(sound::qemu_args(backends.audio_driver));
-    args.extend(device_key::qemu_args(&opt(&paths.device_key)));
-    args.extend(paths.emmc.qemu_args(opt));
-    args.extend(paths.update.qemu_args(opt));
+    args.extend(device_key::qemu_args(&config.device_key));
+    args.extend(config.emmc.qemu_args());
+    args.extend(config.update.qemu_args());
     args.extend(usb::qemu_args());
     if let Some(atb_ports) = atb_ports {
         args.extend(atb::qemu_args(atb_ports));
     }
-    if config.paused {
+    if paused {
         args.push("-S".into());
     }
-    if let Some(share) = &paths.share {
+    if let Some(share) = &config.share {
         args.extend([
             "-fsdev".into(),
-            format!("local,id=share,path={},security_model=none", opt(share)),
+            format!("local,id=share,path={},security_model=none", escape_path(share)),
             "-device".into(),
             format!("virtio-9p-pci,fsdev=share,mount_tag={SHARE_TAG}"),
         ]);
@@ -486,12 +474,11 @@ pub(crate) fn qemu_args(
     Ok(args)
 }
 
-/// The QEMU arguments attaching `file` (escaped as an option value) read-only as the virtio disk
-/// `id` with the serial `serial`.
-pub(crate) fn read_only_disk(id: &str, file: &str, serial: &str) -> [String; 4] {
+/// The QEMU arguments attaching `file` read-only as the virtio disk `id` with the serial `serial`.
+pub(crate) fn read_only_disk(id: &str, file: &Path, serial: &str) -> [String; 4] {
     [
         "-drive".to_owned(),
-        format!("if=none,id={id},format=raw,readonly=on,file={file}"),
+        format!("if=none,id={id},format=raw,readonly=on,file={}", escape_path(file)),
         "-device".to_owned(),
         format!("virtio-blk-pci,drive={id},serial={serial}"),
     ]
@@ -513,40 +500,19 @@ pub struct Update {
 }
 
 impl Update {
-    pub(crate) fn qemu_paths<E>(
-        &self,
-        qemu_path: impl Fn(&std::path::Path) -> Result<String, E>,
-    ) -> Result<UpdatePaths, E> {
-        Ok(UpdatePaths {
-            test_software: qemu_path(&self.test_software)?,
-            system: qemu_path(&self.system)?,
-            medium: qemu_path(&self.medium)?,
-        })
-    }
-}
-
-/// An [`Update`]'s files as the QEMU process sees them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct UpdatePaths {
-    pub test_software: String,
-    pub system: String,
-    pub medium: String,
-}
-
-impl UpdatePaths {
-    fn qemu_args(&self, escape: impl Fn(&str) -> String) -> Vec<String> {
+    fn qemu_args(&self) -> Vec<String> {
         [
-            read_only_disk("tsw", &escape(&self.test_software), TSW_DISK_SERIAL),
-            read_only_disk("update", &escape(&self.system), UPDATE_SYSTEM_DISK_SERIAL),
-            read_only_disk("medium", &escape(&self.medium), UPDATE_MEDIUM_DISK_SERIAL),
+            read_only_disk("tsw", &self.test_software, TSW_DISK_SERIAL),
+            read_only_disk("update", &self.system, UPDATE_SYSTEM_DISK_SERIAL),
+            read_only_disk("medium", &self.medium, UPDATE_MEDIUM_DISK_SERIAL),
         ]
         .concat()
     }
 }
 
-/// QEMU option values separate with commas; a literal comma is doubled.
-fn escape_option(value: &str) -> String {
-    value.replace(',', ",,")
+/// Escapes a host path for QEMU comma-separated option values (literal commas are doubled).
+pub(crate) fn escape_path(path: &Path) -> String {
+    path.to_string_lossy().replace(',', ",,")
 }
 
 #[cfg(test)]
@@ -554,26 +520,6 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-
-    fn paths() -> QemuPaths {
-        QemuPaths {
-            kernel: "/k/bzImage".into(),
-            initramfs: "/run/initramfs.cpio".into(),
-            device_tree: "/run/device-tree.dtb".into(),
-            rootfs: "/fw/rootfs,1.fsn".into(),
-            nand: "/nand.img".into(),
-            device_key: "/m/device-key,1.bin".into(),
-            emmc: EmmcPaths { image: "/m/emmc,1.img".into(), maps: None },
-            update: UpdatePaths {
-                test_software: "/fw/tsw.fsn".into(),
-                system: "/fw/update,1.tar".into(),
-                medium: "/fw/medium.img".into(),
-            },
-            serial_log: "/run/serial.log".into(),
-            pid_file: "/run/qemu.pid".into(),
-            share: None,
-        }
-    }
 
     const PORTS: Ports = Ports {
         shell: 4544,
@@ -588,12 +534,23 @@ mod tests {
 
     fn config() -> MachineConfig {
         let update = Update {
-            test_software: "t".into(),
-            system: "s".into(),
-            medium: "m".into(),
-            resources: "rct".into(),
+            test_software: "/fw/tsw.fsn".into(),
+            system: "/fw/update,1.tar".into(),
+            medium: "/fw/medium.img".into(),
+            resources: "/fw/rct.tar.gz".into(),
         };
-        MachineConfig::new("k", "i", "q", "r", "n", update, "run")
+        let mut config = MachineConfig::new(
+            "/k/bzImage",
+            "/i/nac-init",
+            "/q/qemu-arm",
+            "/fw/rootfs,1.fsn",
+            "/nand.img",
+            update,
+            "/run",
+        );
+        config.device_key = "/m/device-key,1.bin".into();
+        config.emmc.image = "/m/emmc,1.img".into();
+        config
     }
 
     /// The value following `flag`, for each occurrence.
@@ -608,23 +565,24 @@ mod tests {
     };
 
     fn default_args(config: &MachineConfig) -> Result<Vec<String>, String> {
-        qemu_args(config, Boot::default(), PORTS, None, &paths(), SOFTWARE)
+        qemu_args(config, Boot::default(), false, PORTS, None, SOFTWARE)
     }
 
     #[test]
     fn boots_the_kernel_with_the_initramfs() {
-        let args = default_args(&config()).unwrap();
+        let config = config();
+        let args = default_args(&config).unwrap();
         assert_eq!(values(&args, "-kernel"), ["/k/bzImage"]);
-        assert_eq!(values(&args, "-initrd"), ["/run/initramfs.cpio"]);
+        assert_eq!(values(&args, "-initrd"), [config.initramfs_path().to_string_lossy()]);
         let expected = format!("{KERNEL_COMMAND_LINE} {}", Boot::default().parameters().join(" "));
         assert_eq!(values(&args, "-append"), [expected]);
         assert_eq!(values(&args, "-smp"), ["4"]);
-        assert_eq!(values(&args, "-dtb"), ["/run/device-tree.dtb"]);
+        assert_eq!(values(&args, "-dtb"), [config.device_tree_path().to_string_lossy()]);
         assert!(args.contains(&"-no-reboot".to_owned()), "each start goes through the host");
         assert_eq!(values(&args, "-M"), ["q35"]);
         assert_eq!(values(&args, "-cpu"), ["host"]);
         assert_eq!(values(&args, "-accel"), ["whpx"]);
-        assert_eq!(values(&args, "-pidfile"), ["/run/qemu.pid"]);
+        assert_eq!(values(&args, "-pidfile"), [config.pid_file_path().to_string_lossy()]);
     }
 
     #[test]
@@ -655,7 +613,8 @@ mod tests {
             values(&args, "-fw_cfg"),
             ["name=opt/nactwin/caam-otpmk,file=/m/device-key,,1.bin"]
         );
-        assert_eq!(config().device_key, Path::new("device-key.bin"));
+        let default_key = MachineConfig::new("k", "i", "q", "r", "n", config().update, "run");
+        assert_eq!(default_key.device_key, Path::new("device-key.bin"));
         let config = MachineConfig::new("k", "i", "q", "r", "/m/nand.img", config().update, "run");
         assert_eq!(config.device_key, Path::new("/m/device-key.bin"));
     }
@@ -705,7 +664,7 @@ mod tests {
         assert_eq!(config.endpoints(PORTS).radio.port(), 4550);
 
         let low_vnc = Ports { vnc: 5000, ..PORTS };
-        assert!(qemu_args(&config, Boot::default(), low_vnc, None, &paths(), SOFTWARE).is_err());
+        assert!(qemu_args(&config, Boot::default(), false, low_vnc, None, SOFTWARE).is_err());
     }
 
     #[test]
@@ -713,9 +672,9 @@ mod tests {
         let args = qemu_args(
             &config(),
             Boot::default(),
+            false,
             PORTS,
             None,
-            &paths(),
             LaunchBackends { audio_driver: AudioDriver::DirectSound, ..SOFTWARE },
         )
         .unwrap();
@@ -737,13 +696,16 @@ mod tests {
 
     #[test]
     fn the_console_is_served_and_logged_without_waiting_for_a_client() {
-        let args = default_args(&config()).unwrap();
+        let config = config();
+        let args = default_args(&config).unwrap();
         let console =
             values(&args, "-chardev").into_iter().find(|c| c.contains("id=console")).unwrap();
         assert_eq!(
             console,
-            "socket,id=console,host=127.0.0.1,port=4546,server=on,wait=off,\
-             logfile=/run/serial.log"
+            format!(
+                "socket,id=console,host=127.0.0.1,port=4546,server=on,wait=off,logfile={}",
+                config.serial_log_path().to_string_lossy()
+            )
         );
         assert_eq!(values(&args, "-serial"), ["chardev:console"]);
     }
@@ -758,9 +720,9 @@ mod tests {
         let with_atb = qemu_args(
             &config(),
             Boot::default(),
+            false,
             PORTS,
             Some(AtbPorts { usb: 4601, network: 4602, mqtt: 4603 }),
-            &paths(),
             SOFTWARE,
         )
         .unwrap();
@@ -771,7 +733,7 @@ mod tests {
     #[test]
     fn has_a_usb_controller_and_the_telematics_box_where_given_its_links() {
         let devices =
-            |atb| qemu_args(&config(), Boot::default(), PORTS, atb, &paths(), SOFTWARE).unwrap();
+            |atb| qemu_args(&config(), Boot::default(), false, PORTS, atb, SOFTWARE).unwrap();
         let without = devices(None);
         assert!(values(&without, "-device").contains(&"qemu-xhci,id=usb"));
         assert!(!values(&without, "-device").iter().any(|d| d.starts_with("usb-redir")));
@@ -787,9 +749,9 @@ mod tests {
         let virgl_args = qemu_args(
             &config,
             Boot::default(),
+            false,
             PORTS,
             None,
-            &paths(),
             LaunchBackends { renderer: Renderer::Virgl, ..SOFTWARE },
         )
         .unwrap();
@@ -812,10 +774,17 @@ mod tests {
 
     #[test]
     fn starts_paused_only_when_asked() {
-        let mut config = config();
-        assert!(!default_args(&config).unwrap().contains(&"-S".to_owned()));
-        config.paused = true;
-        assert!(default_args(&config).unwrap().contains(&"-S".to_owned()));
+        let config = config();
+        assert!(
+            !qemu_args(&config, Boot::default(), false, PORTS, None, SOFTWARE)
+                .unwrap()
+                .contains(&"-S".to_owned())
+        );
+        assert!(
+            qemu_args(&config, Boot::default(), true, PORTS, None, SOFTWARE)
+                .unwrap()
+                .contains(&"-S".to_owned())
+        );
     }
 
     #[test]
@@ -825,13 +794,13 @@ mod tests {
 
         config.kernel_args.push("systemd.log_level=debug".into());
         config.qemu_args.extend(["-S".to_owned()]);
-        let paths = QemuPaths { share: Some("/repo".into()), ..paths() };
+        config.share = Some("/repo".into());
         let args = qemu_args(
             &config,
             Boot::default(),
+            false,
             PORTS,
             None,
-            &paths,
             LaunchBackends { renderer: Renderer::Virgl, ..SOFTWARE },
         )
         .unwrap();
@@ -845,9 +814,9 @@ mod tests {
         let kvm_args = qemu_args(
             &config(),
             Boot::default(),
+            false,
             PORTS,
             None,
-            &paths(),
             LaunchBackends { accel: HostAccel::Kvm, renderer: Renderer::Virgl, ..SOFTWARE },
         )
         .unwrap();

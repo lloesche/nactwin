@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use nac_image::boot::MAPS_DISK_SERIAL;
 use nac_image::emmc::{self, EmmcError};
 
-use crate::machine::read_only_disk;
+use crate::machine::{escape_path, read_only_disk};
 
 /// A machine's eMMC.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,15 +54,25 @@ impl Emmc {
         }
     }
 
-    /// Its files as the QEMU process sees them, translated by `qemu_path`.
-    pub(crate) fn qemu_paths<E>(
-        &self,
-        qemu_path: impl Fn(&Path) -> Result<String, E>,
-    ) -> Result<EmmcPaths, E> {
-        Ok(EmmcPaths {
-            image: qemu_path(&self.image)?,
-            maps: self.maps.as_deref().map(qemu_path).transpose()?,
-        })
+    /// The QEMU arguments attaching the eMMC image and the map image. The eMMC goes on the second
+    /// SD host controller; the first is the unit's SD card slot, empty.
+    pub(crate) fn qemu_args(&self) -> Vec<String> {
+        let mut args: Vec<String> = [
+            "-device",
+            "sdhci-pci,id=mmc0",
+            "-device",
+            "sdhci-pci,id=mmc1",
+            "-drive",
+            &format!("if=none,id=emmc,format=raw,file={}", escape_path(&self.image)),
+            "-device",
+            "emmc,drive=emmc,bus=pcie.0/mmc1/sd-bus",
+        ]
+        .map(str::to_owned)
+        .into();
+        if let Some(maps) = &self.maps {
+            args.extend(read_only_disk("maps", maps, MAPS_DISK_SERIAL));
+        }
+        args
     }
 }
 
@@ -73,37 +83,6 @@ pub(crate) fn create_image(path: &Path) -> io::Result<()> {
         crate::os::make_sparse(image)?;
         image.set_len(emmc::UNIT_SIZE)
     })
-}
-
-/// The eMMC's files as absolute host paths passed to QEMU.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct EmmcPaths {
-    pub image: String,
-    pub maps: Option<String>,
-}
-
-impl EmmcPaths {
-    /// The QEMU arguments attaching the eMMC image and the map image, each value passed through
-    /// `escape` (QEMU's option syntax). The eMMC goes on the second SD host controller, the
-    /// first is the unit's SD card slot, empty.
-    pub(crate) fn qemu_args(&self, escape: impl Fn(&str) -> String) -> Vec<String> {
-        let mut args: Vec<String> = [
-            "-device",
-            "sdhci-pci,id=mmc0",
-            "-device",
-            "sdhci-pci,id=mmc1",
-            "-drive",
-            &format!("if=none,id=emmc,format=raw,file={}", escape(&self.image)),
-            "-device",
-            "emmc,drive=emmc,bus=pcie.0/mmc1/sd-bus",
-        ]
-        .map(str::to_owned)
-        .into();
-        if let Some(maps) = &self.maps {
-            args.extend(read_only_disk("maps", &escape(maps), MAPS_DISK_SERIAL));
-        }
-        args
-    }
 }
 
 #[cfg(test)]
@@ -150,8 +129,8 @@ mod tests {
 
     #[test]
     fn attaches_the_emmc_as_an_mmc_device_and_the_maps_by_serial() {
-        let paths = EmmcPaths { image: "/m/emmc,1.img".into(), maps: None };
-        let args = paths.qemu_args(|value| value.replace(',', ",,"));
+        let mut emmc = Emmc::new("/m/emmc,1.img");
+        let args = emmc.qemu_args();
         assert_eq!(
             args,
             [
@@ -165,9 +144,9 @@ mod tests {
                 "emmc,drive=emmc,bus=pcie.0/mmc1/sd-bus"
             ]
         );
-        let paths = EmmcPaths { maps: Some("/maps/maps.img".into()), ..paths };
-        let args = paths.qemu_args(str::to_owned);
-        assert_eq!(args[9], "if=none,id=maps,format=raw,readonly=on,file=/maps/maps.img");
+        emmc.maps = Some("/maps/maps,1.img".into());
+        let args = emmc.qemu_args();
+        assert_eq!(args[9], "if=none,id=maps,format=raw,readonly=on,file=/maps/maps,,1.img");
         assert_eq!(args[11], "virtio-blk-pci,drive=maps,serial=nac-maps");
     }
 }

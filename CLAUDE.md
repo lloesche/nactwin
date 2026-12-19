@@ -28,21 +28,25 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   EABI, linked with rust-lld against the firmware's own EGLIBC 2.11 (`guest/.cargo/config.toml`,
   `guest/link/eglibc-2.11.ld` explains a loader quirk). Firmware libraries to link against are
   extracted into the git-ignored `data/guest-sysroot/`. Exceptions: `nac-init`, the emulator's
-  initramfs init, the emulated components' daemons `nac-vucd` (vehicle controller),
-  `nac-lvdsd` (LVDS back-channel), `nac-gnssd` (GNSS receiver), `nac-diranad` (Dirana3) and
-  `nac-csrd` (Bluetooth/Wi-Fi) with their shared `guest-daemon`, plus the guest test and benchmark
-  binaries (`nac-vlow-test`, `nac-gpio-test`, `nac-bench`), static std binaries for
+  initramfs init (static std binary for `x86_64-unknown-linux-musl`, built by `make guest-x86`),
+  and the emulated components' daemons `nac-vucd` (vehicle controller), `nac-lvdsd` (LVDS
+  back-channel), `nac-gnssd` (GNSS receiver), `nac-diranad` (Dirana3) and `nac-csrd`
+  (Bluetooth/Wi-Fi) with their shared `guest-daemon`, plus the guest test and benchmark binaries
+  (`nac-vlow-test`, `nac-gpio-test`, `nac-bench`), static std binaries for
   `armv7-unknown-linux-musleabi`.
-- `emu/` — the guest kernel (`emu/kernel/`: `build.sh`, run by `make kernel`; the config
-  fragment; the patches in the order of `series`, where every kernel change goes: the
-  low-voltage detector's driver, the NAND's and the positioning hardware's), guest shell (`nacsh.py`), screenshots.
+- `emu/` — the x86-64 guest kernel (`emu/kernel/`: `build.sh`, run by `make kernel`;
+  `nac-x86.config`; the patches in the order of `series`, where every kernel change goes), the
+  static `qemu-arm` interpreter (`emu/qemu-arm/`: `build.sh`, run by `make qemu-arm`; patches in
+  `series`), guest shell (`nacsh.py`), screenshots.
 
 ## Build and checks
 - `make` builds the runnable app (`target/dist/nactwin`, the emulator runtime embedded: kernel,
   guest code, client graphics, QEMU), `make code` only host and guest code (release),
   `make test` runs all tests, `make check` is formatting + lints (`clippy -D warnings`, both
   workspaces) + tests — the gate before a merge.
-  `make kernel` builds the guest kernel (in WSL on Windows), `make run` boots the emulator,
+  `make kernel` builds the x86-64 guest kernel (in WSL on Windows), `make qemu-arm` builds the
+  patched static `qemu-arm` interpreter, `make guest-x86` builds `nac-init`, `make run` boots the
+  emulator,
   `make check-lifecycle` runs the automated end-to-end lifecycle check from a fresh unit through
   factory loading, update and production HMI hold (`NAC_CHECK_OUT`, `NAC_CHECK_BUDGET`,
   `NAC_CHECK_HOLD`, `NAC_CHECK_ARGS`), `make runtime` assembles the app's emulator runtime.

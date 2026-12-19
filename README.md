@@ -21,7 +21,7 @@ edit-and-test loop for custom changes.
 | [GPIOs](docs/gpio.md) | The SoC's GPIO lines as the firmware numbers them, and the emulated peripherals' end of them |
 | [Connectivity](docs/connectivity.md) | Telematics box, Wi-Fi, online services, TLS trust |
 | [Emulator](docs/emulator.md) | Design, how to run it, status and roadmap |
-| [User mode](docs/usermode.md) | The faster backend: the firmware's processes under `qemu-arm` in a hypervisor-accelerated machine, and its boundary with system emulation |
+| [User mode](docs/usermode.md) | How the firmware's ARMv7 processes run under `qemu-arm` in a hypervisor-accelerated virtual machine |
 | [I2C buses](docs/i2c.md) | The unit's I2C devices as the firmware reaches them, and the emulator's buses for emulated devices |
 | [Sound](docs/sound.md) | The unit's sound cards and audio DSP, and the emulated sound cards playing on the PC |
 | [Broadcast](docs/broadcast.md) | What the radio receives where the car is: real transmitters, their reception, RDS, the stations' live streams |
@@ -44,7 +44,7 @@ edit-and-test loop for custom changes.
 |---|---|
 | `crates/` | Host-side Rust: `nac-firmware` reads update packages and decrypts their payloads (CLI `nac-unpack`); `nac-image` describes the emulated unit's filesystems; `nac-emu` runs it in QEMU (CLI `nac-boot`); `nac-check` runs an automated end-to-end lifecycle check from a fresh unit through factory loading, update and HMI hold; `nac-vuc`, `nac-cluster`, `nac-lvds`, `nac-atb`, `nac-gnss`, `nac-dirana` and `nac-usb` are emulated and host-bridged components (the vehicle controller, the instrument cluster, the touchscreen's LVDS back-channel, the telematics box, the positioning hardware, the tuners and audio DSP, physical USB passthrough); `nac-broadcast` is what is on air around the car (CLI `nac-broadcast`); `nactwin` is the virtual dashboard app |
 | `guest/` | Rust that runs inside the head unit: `no_std` libraries for its ARMv7 soft-float userland, the emulator's initramfs init, guest daemons, and standalone test/benchmark tools (`nac-bench`) |
-| `emu/` | Emulator: the guest kernel's build (`make kernel`), configuration, the drivers of the low-voltage detector and the NAND, guest tools |
+| `emu/` | Emulator: the x86-64 guest kernel's build (`make kernel`, `emu/kernel/nac-x86.config`, patches and drivers), the static `qemu-arm` interpreter build (`emu/qemu-arm/`, `make qemu-arm`), and guest tools |
 
 ## Building
 

@@ -23,11 +23,11 @@ mod tests {
 
     #[test]
     fn enables_virgl_only_when_the_last_nac_gpu_arg_is_virgl() {
-        assert!(hardware_gpu_enabled(b"console=ttyAMA0 nac.gpu=virgl\n"));
-        assert!(!hardware_gpu_enabled(b"console=ttyAMA0\n"));
+        assert!(hardware_gpu_enabled(b"console=ttyS0 nac.gpu=virgl\n"));
+        assert!(!hardware_gpu_enabled(b"console=ttyS0\n"));
         assert!(!hardware_gpu_enabled(b""));
-        assert!(!hardware_gpu_enabled(b"console=ttyAMA0 nac.gpu=virgl nac.gpu=software\n"));
-        assert!(hardware_gpu_enabled(b"console=ttyAMA0 nac.gpu=software nac.gpu=virgl\t"));
+        assert!(!hardware_gpu_enabled(b"console=ttyS0 nac.gpu=virgl nac.gpu=software\n"));
+        assert!(hardware_gpu_enabled(b"console=ttyS0 nac.gpu=software nac.gpu=virgl\t"));
         assert!(!hardware_gpu_enabled(b"foo.nac.gpu=virgl"));
         assert!(hardware_gpu_enabled(b"bad=\xff\xfe nac.gpu=virgl"));
         assert!(!hardware_gpu_enabled(b"nac.gpu=virgl bad=\xff nac.gpu=0"));

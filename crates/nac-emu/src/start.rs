@@ -18,7 +18,7 @@ use crate::bootloader::{Choice, Installed};
 use crate::console::{ConsoleWatch, Ending, Said};
 use crate::csr::{self, CsrPort};
 use crate::gpu::Renderer;
-use crate::machine::{self, LaunchBackends, MachineConfig, Ports, QemuPaths};
+use crate::machine::{self, LaunchBackends, MachineConfig, Ports};
 use crate::qmp::Qmp;
 use crate::sound::AudioDriver;
 use crate::{
@@ -32,7 +32,6 @@ pub(crate) struct Setup {
     pub backend: QemuBackend,
     pub ports: Ports,
     pub atb_ports: Option<AtbPorts>,
-    pub paths: QemuPaths,
     pub qemu_log: PathBuf,
     pub serial_log: PathBuf,
     /// QEMU's pid file on the host.
@@ -292,14 +291,14 @@ fn spawn_qemu(
     csr_port: CsrPort,
     stop: &Stop,
 ) -> Result<(Child, os::KillOnExit), Error> {
-    let config = &MachineConfig { paused, ..setup.config.clone() };
-    let Setup { backend, paths, .. } = setup;
+    let config = &setup.config;
+    let Setup { backend, .. } = setup;
     let mut args = machine::qemu_args(
         config,
         boot,
+        paused,
         setup.ports,
         atb_ports,
-        paths,
         LaunchBackends {
             accel: setup.accel,
             audio_driver: setup.audio_driver,

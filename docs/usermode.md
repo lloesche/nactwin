@@ -57,12 +57,11 @@ only the user-mode VM's kernel, `qemu-arm`, daemons and `qemu-system-x86_64`.
 
 ## Devices on the x86-64 machine
 
-Every emulated part already reaches the guest through a PCI or virtio device, a socket or the
-guest kernel alone, so none needs a new transport on q35: the same QEMU devices sit on q35's PCI
-root as they do on `virt`'s. Nothing in the guest depends on a PCI address (disks are told apart
-by serial, the factory link by its MAC address, the eMMC by being on the second SD host). What
-changes is on the guest's side: the machine's side is rebuilt for x86-64, and the firmware's
-requests reach our drivers in a new way.
+Every emulated part reaches the guest through a PCI or virtio device, a socket or the guest
+kernel alone, sitting on q35's PCI root with no extra transport. Nothing in the guest depends on a
+PCI address (disks are told apart by serial, the factory link by its MAC address, the eMMC by being
+on the second SD host). What changes is on the guest's side: the machine's side is rebuilt for
+x86-64, and the firmware's requests reach our drivers in a new way.
 
 ### How the firmware's requests reach our drivers
 
@@ -72,7 +71,7 @@ knows and refuses all others (`ENOTTY`); our patches add the rest (see
 [The firmware's ioctls](#the-firmwares-ioctls)), passing a request through with its bytes
 unchanged where its layout is the same on both. With `-B 0` the firmware's addresses are the same
 numbers in the host process, so a pointer inside such a request is valid as it is. Our drivers
-and daemons therefore read and write the ARM32 layout explicitly, on both backends:
+and daemons therefore read and write the ARM32 layout explicitly:
 
 - structures of fixed-width fields with explicit padding (no `long`, `size_t`, pointer or
   `time_t` field), an ARM pointer as a `__u32` turned into a user pointer with
@@ -82,8 +81,7 @@ and daemons therefore read and write the ARM32 layout explicitly, on both backen
 
 Most of ours already are (the low-voltage detector's and the image I/O's structures are
 fixed-width throughout); porting is checking each against these rules. The CUSE daemons get the
-firmware's request bytes the same way and parse them with explicit layouts. On the ARM kernel
-these layouts are the native ones, so one source serves both backends, without `#ifdef`.
+firmware's request bytes the same way and parse them with explicit layouts.
 
 Two standard interfaces carry layout-dependent records in plain reads, which our drivers don't
 own: evdev's `input_event` (a `timeval`: 24 bytes on x86-64, 16 on ARM), which the firmware reads
@@ -132,14 +130,14 @@ did; menus they didn't visit and peripherals they didn't have may add requests.
 | Part | On q35 | Guest side |
 |---|---|---|
 | CPU | the host's, under WHPX or KVM; the firmware's code under `qemu-arm -cpu cortex-a9`, the unit's core | — |
-| Kernel | our 6.6 tree for x86-64, `emu/kernel/nac-x86.config` beside `nac-virt.config`, the same patch series | every patch builds for x86-64; the drivers follow the rules above |
+| Kernel | our 6.6 tree for x86-64, `emu/kernel/nac-x86.config`, `emu/kernel/series` | every patch builds for x86-64; the drivers follow the rules above |
 | Debug console | QEMU's 16550, `ttyS0`, on the same TCP port and log | the emulation overlay's udev rule names `ttyS0` `ttymxc0` too |
 | Tool shell, VUC, touch, position, radio and chip links | the same `virtio-serial-pci` ports | daemons built for `x86_64-unknown-linux-musl` |
 | NAND, root filesystems, update system, medium, maps | the same `virtio-blk-pci` disks | `nac-nand` builds as is |
 | eMMC | the same two `sdhci-pci` hosts and QEMU's `emmc` on the second one's bus | — |
 | Display, client graphics | the same `virtio-gpu-pci` (and `virtio-gpu-gl-pci` for `virgl`) | none in the kernel; `soft-gpu`, Mesa and the output plugin stay ARM libraries, their DRM and framebuffer ioctls translated by `qemu-arm` |
-| Sound | `virtio-sound-pci` | `nac-audio` uses explicit sync on both backends (see below) |
-| Key sealing | fw_cfg at q35's I/O ports `0x510`–`0x511` (its selector little-endian), the same `-fw_cfg` item | `caam-blob` reads the master key through those ports on x86, through the device tree's MMIO device on ARM; still privately, not through the kernel's fw_cfg sysfs driver, which would let the firmware read it |
+| Sound | `virtio-sound-pci` | `nac-audio` uses explicit sync (see below) |
+| Key sealing | fw_cfg at q35's I/O ports `0x510`–`0x511` (its selector little-endian), the same `-fw_cfg` item | `caam-blob` reads the master key through those ports once the I/O-port path lands (`nac-7ow`), still privately rather than through the kernel's fw_cfg sysfs driver, which would let the firmware read it |
 | Low-voltage detector, image I/O, kernel trace buffer, USB supervision, SoC temperature, GPIOs, VUC bus | none: devices of the guest kernel alone | build for x86-64; `soc-thermal` stays thermal zone 0 (no ACPI or package thermal driver in the x86 configuration); the GPIO banks keep their numbers (no other GPIO chip) |
 | Watchdog | none: the guest kernel's | the standard requests reach `conti_wdog` through `qemu-arm` |
 | I2C buses and their devices | none: `nac-i2c`'s buses, the devices in the daemons | `nac-i2c` builds; no `i2c-i801` for q35's SMBus, which would take `/dev/i2c-0`; `I2C_RDWR` translated by `qemu-arm` |
@@ -152,9 +150,9 @@ did; menus they didn't visit and peripherals they didn't have may add requests.
 | USB host, telematics box, host USB devices | the same `qemu-xhci`, `usb-redir` and hot-plug | — |
 | Factory link, entropy, live share | the same `virtio-net-pci`, `virtio-rng-pci`, `virtio-9p-pci` | — |
 
-On both sound backends, `nac-audio` advertises `SNDRV_PCM_INFO_EXPLICIT_SYNC`. This tells
-alsa-lib to update the stream position through `SYNC_PTR`, which `qemu-arm` translates, instead
-of mapping the status and control pages. Sample data stays mapped.
+`nac-audio` advertises `SNDRV_PCM_INFO_EXPLICIT_SYNC`. This tells alsa-lib to update the stream
+position through `SYNC_PTR`, which `qemu-arm` translates, instead of mapping the status and
+control pages. Sample data stays mapped.
 
 The Bluetooth and Wi-Fi modules `hydra_core` and `unifi_sdio` build for x86-64. The firmware's
 wireless extensions (WEXT) requests beyond `SIOCGIWNAME` still need translation in `qemu-arm`.
@@ -162,7 +160,7 @@ wireless extensions (WEXT) requests beyond `SIOCGIWNAME` still need translation 
 ## Boot
 
 The host starts `qemu-system-x86_64 -M q35 -accel whpx|kvm -cpu host` with the kernel
-(`bzImage`), the initramfs and the kernel command line as today (`console=ttyS0`), and the device
+(`bzImage`), the initramfs, the kernel command line (`console=ttyS0`), and the device
 tree with `-dtb`, which QEMU's x86 loader passes to the kernel as a `setup_data` entry of type
 `SETUP_DTB` (boot protocol 2.09 and later).
 
@@ -170,8 +168,8 @@ tree with `-dtb`, which QEMU's x86 loader passes to the kernel as a `setup_data`
 the root `model`, `/chosen/secure-boot_info`, the `i2c-config` node's two properties, the NAND
 partition's `volume`, and the `positioning` node with its GNSS UART. Our drivers already add the
 nodes as overlays (NAND, I2C, positioning), and the host sets the root's identity and `/chosen`.
-So the user backend's tree is the root's `model` and `compatible` and the bootloader's `/chosen`,
-nothing else, and the drivers' overlays complete it at boot as on ARM. The unit's original tree
+So the VM's tree is the root's `model` and `compatible` and the bootloader's `/chosen`,
+nothing else, and the drivers' overlays complete it at boot. The unit's original tree
 (from the bootloader fragments) is not used: the firmware reads nothing more from it, it would
 describe an i.MX6's CPUs, interrupt controller and buses to an x86 kernel whose device tree code
 acts on such nodes, and it would have to be extracted from each firmware at the prepare step. The
@@ -182,8 +180,8 @@ HPET setup when ACPI is active. A separate workaround (`emu/kernel/qemu-setup-dt
 an offset bug in QEMU's `x86_load_linux` (11.1.94 / 11.2.0), where `hdr.setup_data` omits the
 `setup_size` bytes stripped from `FW_CFG_KERNEL_DATA`.
 
-**`nac-init`** is built for x86-64 and does what it does today (the NAND, UBI, the volumes, the
-overlay with `xino=off`, as 64-bit inode numbers overflow EGLIBC 2.11's), and before the handover
+**`nac-init`** is built for x86-64 and prepares the guest root (the NAND, UBI, the volumes, the
+overlay with `xino=off`, as 64-bit inode numbers overflow EGLIBC 2.11's); before the handover
 it registers `qemu-arm` with `binfmt_misc` for ARM ELF executables, with the flags `F`, `P`, `C`
 and `O`: `F` has the kernel open the interpreter at registration, so it stays usable after the
 switch into the firmware's root, which never contains it; `P` keeps a program's own `argv[0]`
@@ -210,18 +208,18 @@ executables are linked (`0x8000` and up), so their mappings succeed at their own
 
 ## What the firmware sees
 
-The firmware reads the system's identity from a few files; in user mode each is what the unit
-shows, or what system emulation shows today:
+The firmware reads the system's identity from a few files; each matches what the unit shows (or
+what the emulator presents in its place):
 
 | What | Read by (examples) | In user mode |
 |---|---|---|
 | `/proc/cpuinfo` | the lifecycle manager (counts `processor` lines), PulseAudio, the media engine and the navigation (NEON and VFP in `Features`), the build info script (`Hardware`), the VPU library (`Revision`) | `qemu-arm`'s own, which it serves for ARM programs: a Cortex-A9 per machine CPU (the unit's four by default) with the unit's features (from `-cpu cortex-a9`), and the board's `Hardware`, `Revision` and `Serial` lines, which a patch in `qemu-arm`'s series adds with the unit's values |
 | `uname -m`, the auxiliary vector | the C library, scripts | `armv7l` and the Cortex-A9's capabilities, from `qemu-arm` |
-| `/proc/device-tree` | see [Boot](#boot) | the unit's identity, `/chosen` and our drivers' nodes, without system emulation's `virt` nodes |
+| `/proc/device-tree` | see [Boot](#boot) | the unit's identity, `/chosen` and our drivers' nodes |
 | `/sys/class/dmi/id` | systemd's machine id setup, the media engine | absent, as on the unit: no `CONFIG_DMIID` |
 | input devices | the HMI | only the unit's (ours): no ACPI buttons, PS/2 or PC speaker drivers |
 | `/sys/class/thermal/thermal_zone0`, `/dev/i2c-*`, GPIO numbers | see the table above | the unit's |
-| `/sys/devices/soc0` | the VPU library | absent, as in system emulation |
+| `/sys/devices/soc0` | the VPU library | absent |
 
 ## Hosts
 
@@ -272,19 +270,20 @@ uses.
 3. **The parts on x86-64:** the drivers and daemons, `caam-blob`'s port reader, `nac-audio`'s
    explicit sync, the `cpuinfo` lines, the firmware-visible view in the x86 configuration, and
    updating the app's embedded runtime to ship the x86-64 guest files.
-4. **Retire system emulation:** remove the ARM `virt` kernel config/build, TCG paths, and legacy
-   system-emulation docs from `main` once the VM reaches the HMI (system emulation remains
-   archived on its own branch).
+4. **Drop system emulation from `main`:** keep only the x86-64 VM path, build recipes and
+   documentation on `main` (the former ARM system-emulation path is preserved on the
+   `system-emulation` archive branch).
 
 ## Status
 
-Step 1 (the machine) is implemented and verified on Windows under WHPX: the x86-64 6.6 kernel
-(`make kernel-x86`), `nac-init` for `x86_64-unknown-linux-musl` (`make guest-x86`, `binfmt_misc`
-flags `FPC`), the static-pie `qemu-arm` 11.2.0 build (`make qemu-arm`, defaulting to guest base 0,
-`cortex-a9` and the `< 0x3f000000` user address space with the `0xffff0000` helper page), and
-WHPX/KVM detection as the sole `nac-emu` launch path (missing hypervisor returns an error with a
-setup hint). Update provisioning and production boot reach `basic.target` and D-Bus service
-activation before the remaining drivers and daemons are installed.
+`main` runs the x86-64 user-mode VM directly with no system-emulation path (archived on
+`system-emulation`): the x86-64 6.6 kernel (`make kernel`), `nac-init` for
+`x86_64-unknown-linux-musl` (`make guest-x86`, `binfmt_misc` flags `FPC`), the static-pie
+`qemu-arm` 11.2.0 build (`make qemu-arm`, defaulting to guest base 0, `cortex-a9` and the
+`< 0x3f000000` user address space with the `0xffff0000` helper page), and WHPX/KVM detection as
+the sole `nac-emu` launch path (missing hypervisor returns an error with a setup hint). Update
+provisioning and production boot reach `basic.target` and D-Bus service activation before the
+remaining x86-64 drivers and daemons are installed.
 
 The ARM ioctl patches translate the observed PCM and control requests, watchdog, standard
 framebuffer operations, virtio GPU, input, I2C, flash, cryptodev, autofs and network setup,

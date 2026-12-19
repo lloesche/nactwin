@@ -84,12 +84,12 @@ mod tests {
         let header = RunHeader {
             arch: "armv7l".into(),
             cpus: 4,
-            kernel: "6.6.165-nac-virt".into(),
+            kernel: "6.6.165-nac-x86".into(),
             coremark_built: true,
         };
         assert_eq!(
             format_header(&header),
-            "BENCH v1 arch=armv7l cpus=4 kernel=6.6.165-nac-virt coremark=v1.02"
+            "BENCH v1 arch=armv7l cpus=4 kernel=6.6.165-nac-x86 coremark=v1.02"
         );
 
         let measured = BenchRow {

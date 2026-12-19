@@ -97,7 +97,7 @@ What the firmware plays leaves the machine through a **virtio sound device** (QE
 
 Where the sound goes is the machine's choice ([`Sound`](../crates/nac-emu/src/sound.rs)): the
 `nactwin` app plays it on the PC's default output device (QEMU's `dsound` driver on Windows,
-PulseAudio on Linux and in WSL, CoreAudio on macOS); `nac-boot` keeps it silent unless given
+PulseAudio on Linux, CoreAudio on macOS); `nac-boot` keeps it silent unless given
 `--sound host`, so test machines stay quiet. A silent machine still clocks its streams (QEMU's
 `none` driver plays at the real pace).
 

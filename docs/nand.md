@@ -133,9 +133,7 @@ the driver registers the chip with that node and its partitions in the order of 
 as the unit's kernel creates them from its tree: `mtd0` `nba`, `mtd1` `oops`, `mtd2` `ubi` (an
 overlay's node lists its children in reverse, so the kernel's own `ofpart` parser would number
 them backwards). Further disks written to the parameter become plain chips without partitions,
-`nac-nand.1` on, for tests (see [vlow.md](vlow.md#testing-the-device)). QEMU's `virt` board has a NOR flash of its own,
-which would have been `mtd0`; the guest kernel leaves it without a driver
-(`CONFIG_MTD_PHYSMAP` off): the unit has none.
+`nac-nand.1` on, for tests (see [vlow.md](vlow.md#testing-the-device)).
 
 ### The image
 

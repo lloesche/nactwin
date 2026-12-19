@@ -469,7 +469,7 @@ mod tests {
 
     #[test]
     fn the_command_line_is_read_as_the_unit_reads_it() {
-        let mut line = String::from("console=ttyAMA0 root=/dev/vda ");
+        let mut line = String::from("console=ttyS0 root=/dev/vda ");
         line.push_str(&Boot::default().parameters().join(" "));
         let line = CommandLine::new(line);
         assert_eq!(line.root(), Some("ubi0_51"), "the last root=");

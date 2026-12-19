@@ -96,7 +96,7 @@ check_static_deps
 # requiring host libdrm-devel.
 for hdr in drm.h i915_drm.h virtgpu_drm.h; do
     [ -f "$HEADERS_DIR/include/drm/$hdr" ] || {
-        echo "build.sh: $HEADERS_DIR/include/drm/$hdr not found (run make kernel-x86 first)" >&2
+        echo "build.sh: $HEADERS_DIR/include/drm/$hdr not found (run make kernel first)" >&2
         exit 2
     }
 done

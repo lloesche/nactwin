@@ -23,7 +23,8 @@ No other thermal file is read: not the zone's type, trip points or mode, nor oth
 
 ## In the emulator
 
-QEMU's `virt` board has no temperature sensor. A small kernel driver,
+QEMU's `q35` machine exposes no i.MX temperature sensor (and the x86-64 kernel configuration leaves
+ACPI/package thermal drivers disabled). A small kernel driver,
 [`emu/kernel/soc-thermal.patch`](../emu/kernel/soc-thermal.patch) (`CONFIG_NAC_SOC_THERMAL`),
 registers a thermal zone of the unit's type, with the unit's trip points (passive at 85 °C,
 critical at 125 °C, an automotive-grade part's), that reports a steady temperature: 45 °C by

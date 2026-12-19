@@ -1,17 +1,18 @@
 # Emulator
 
-The emulator boots the head unit's original root filesystem (firmware 21.08.90.52) in QEMU's
-generic ARM machine, with the hardware it expects replaced piece by piece: the GPU by a software
-display output, the vehicle microcontroller by fake devices, the NAND and the eMMC by virtual
-disks. The goal is the full system with both screens and its inputs; the
-[virtual dashboard](dashboard.md) builds on it.
+The emulator boots the head unit's original root filesystem (firmware 21.08.90.52) in an x86-64
+QEMU `q35` virtual machine under host hardware virtualization (WHPX on Windows, KVM on Linux), with
+the ARMv7 userland running under static `qemu-arm` (`binfmt_misc`; see [usermode.md](usermode.md)),
+and the hardware it expects replaced piece by piece: the GPU by a software display output, the
+vehicle microcontroller by fake devices, the NAND and the eMMC by virtual disks. The goal is the
+full system with both screens and its inputs; the [virtual dashboard](dashboard.md) builds on it.
 
 ## Design
 
 | Area | On the unit | In the emulator |
 |---|---|---|
-| CPU and ABI | i.MX6 Quad; userland ARMv7, soft-float EABI (`/lib/ld-linux.so.3`) | QEMU `virt`, Cortex-A15, multi-threaded TCG (a host thread per core), 4 cores as the unit (see [Speed](#speed)) |
-| Kernel | 3.10.17-rt12 i.MX BSP with Continental drivers | Linux 6.6 LTS (6.6.165, built by `make kernel`), the board's own configuration, [`emu/kernel/nac-virt.config`](../emu/kernel/nac-virt.config) (QEMU's `virt` board, kuser helpers, SWP emulation, 32-bit time, legacy cgroups, virtio, 9p, uinput/CUSE, MTD/UBI/UBIFS, overlayfs, sound, I2C, eCryptfs, netfilter, USB device classes), the [i.MX6 machine descriptor](../emu/kernel/nac-machine.patch) (for `/proc/cpuinfo` `Hardware`, see [boot.md](boot.md)), and drivers of ours: the [low-voltage detector](../emu/kernel/nac-vlow.patch), the [NAND](../emu/kernel/nac-nand.patch), the [VUC bus](../emu/kernel/vuc-bus.patch) (see [vuc.md](vuc.md)), the [SoC temperature](../emu/kernel/soc-thermal.patch) (see [thermal.md](thermal.md)), the [SoC's GPIOs](../emu/kernel/nac-gpio.patch) (see [gpio.md](gpio.md)), the [bootloader exchange data](../emu/kernel/nac-shm-access.patch) (see [imageio.md](imageio.md)), the [sound cards](../emu/kernel/nac-audio.patch) (see [sound.md](sound.md)), the [I2C buses](../emu/kernel/nac-i2c.patch) (see [i2c.md](i2c.md)), the [CAAM](../emu/kernel/caam-blob.patch) with the unit's eCryptfs extension for it ([`blob_key`](../emu/kernel/ecryptfs-blob-key.patch)) (see [caam.md](caam.md)) and [Continental's devices](conti-devices.md) (the kernel trace buffer, the telematics box's USB supervision, the watchdog proxy), applied in the order of [`emu/kernel/series`](../emu/kernel/series) |
+| CPU and ABI | i.MX6 Quad; userland ARMv7, soft-float EABI (`/lib/ld-linux.so.3`) | QEMU `q35`, host CPU under WHPX (Windows) or KVM (Linux), 4 cores as the unit (see [Speed](#speed)); ARMv7 firmware processes run under static `qemu-arm` (`-cpu cortex-a9`, `-B 0`, user mappings below `0x3f000000`; see [usermode.md](usermode.md)) |
+| Kernel | 3.10.17-rt12 i.MX BSP with Continental drivers | Linux 6.6 LTS (`6.6.165`, built by `make kernel`), the machine's own x86-64 configuration, [`emu/kernel/nac-x86.config`](../emu/kernel/nac-x86.config) (`CONFIG_PREEMPT`, `CONFIG_CGROUP_FAVOR_DYNMODS`, `CONFIG_BINFMT_MISC`, `CONFIG_OF`, legacy cgroups, virtio, 9p, uinput/CUSE, MTD/UBI/UBIFS, overlayfs, sound, I2C, eCryptfs, netfilter, USB device classes), `SETUP_DTB` support ([`x86-dtb.patch`](../emu/kernel/x86-dtb.patch) and [`qemu-setup-dtb.patch`](../emu/kernel/qemu-setup-dtb.patch), see [boot.md](boot.md)), and drivers of ours: the [low-voltage detector](../emu/kernel/nac-vlow.patch), the [NAND](../emu/kernel/nac-nand.patch), the [VUC bus](../emu/kernel/vuc-bus.patch) (see [vuc.md](vuc.md)), the [SoC temperature](../emu/kernel/soc-thermal.patch) (see [thermal.md](thermal.md)), the [SoC's GPIOs](../emu/kernel/nac-gpio.patch) (see [gpio.md](gpio.md)), the [bootloader exchange data](../emu/kernel/nac-shm-access.patch) (see [imageio.md](imageio.md)), the [sound cards](../emu/kernel/nac-audio.patch) (see [sound.md](sound.md)), the [I2C buses](../emu/kernel/nac-i2c.patch) (see [i2c.md](i2c.md)), the [CAAM](../emu/kernel/caam-blob.patch) with the unit's eCryptfs extension for it ([`blob_key`](../emu/kernel/ecryptfs-blob-key.patch)) (see [caam.md](caam.md)) and [Continental's devices](conti-devices.md) (the kernel trace buffer, the telematics box's USB supervision, the watchdog proxy), applied in the order of [`emu/kernel/series`](../emu/kernel/series) |
 | Boot | the bootloader's parameters (`root=`, `run_rsn=`, `boot_inf=`, `img_inf_raw=`), the kernel's initramfs starting the DSP's boot (`avDiranaBoot`) and switching to the root filesystem | the host appends the bootloader's parameters ([`nac-image::bootloader`](../crates/nac-image/src/bootloader.rs)); [`nac-init`](../guest/crates/nac-init) does what the initramfs does ([boot.md](boot.md)) |
 | Init | systemd 204 via `early-init` | unchanged, started by `nac-init` |
 | GPIOs | the i.MX6's seven banks, used by kernel drivers and through sysfs | the same lines at the same numbers, their other end for the emulated peripherals at `/dev/nac-gpio` ([gpio.md](gpio.md)) |
@@ -40,7 +41,7 @@ disks. The goal is the full system with both screens and its inputs; the
 | Telematics box | a separate unit with its own SIM on USB (a network device), talking MQTT to the head unit | `nac-atb`, a host-side program that QEMU puts on the USB bus with `usb-redir`, its network side QEMU's user-mode network; present by default, see [atb.md](atb.md) |
 | SoC temperature | the i.MX6's sensor, thermal zone 0 (`imx_thermal_zone`), read by the lifecycle manager and passed on to the VUC | a thermal zone of that type from a small kernel driver, reporting a steady 45 °C ([thermal.md](thermal.md)) |
 | Bluetooth and Wi-Fi | a CSR9300 (Hydra) on SDIO and UART2, Qualcomm's Hydra driver modules, CSR's Synergy stacks in user space | the chip on the host (`nac-csr`, run by `nac-emu`) behind our modules under the Hydra driver's names (`emu/kernel/modules/csr`), which the firmware's scripts load: `hydra_core` gives `/dev/ptap` and relays it to the chip, carried over a virtio serial port by `nac-csrd`, and `unifi_sdio` gives `/dev/unifi0`, the Wi-Fi interfaces and `/proc/driver/unifi0` and relays them the same way; an idle chip: nobody in range, a hotspot nobody joins ([bluetooth-wifi-chip.md](bluetooth-wifi-chip.md)) |
-| Debug console | UART1, `/dev/ttymxc0`: kernel console, and a login 20 s after boot (`ovip-sys-debug.timer` wants `serial-getty@ttymxc0.service`) | the board's PL011 `ttyAMA0`, also named `/dev/ttymxc0` by a udev rule, so the firmware's own getty runs on it, logging root in without a password; served on a TCP port (see below) |
+| Debug console | UART1, `/dev/ttymxc0`: kernel console, and a login 20 s after boot (`ovip-sys-debug.timer` wants `serial-getty@ttymxc0.service`) | QEMU's 16550 serial port `ttyS0`, also named `/dev/ttymxc0` by a udev rule, so the firmware's own getty runs on it, logging root in without a password; served on a TCP port (see below) |
 
 The emulated parts' guest daemons (`nac-vucd`, `nac-lvdsd`, `nac-gnssd`, `nac-diranad`,
 `nac-csrd`) are systemd services of the emulation overlay running in the root CPU control group
@@ -175,9 +176,9 @@ the `nac-boot` command) starts QEMU with:
 
 | Input | What it is |
 |---|---|
-| kernel | the zImage built below |
-| initramfs | generated at every start: `nac-init` as `/init`, plus a payload of guest files below `/payload` (e.g. the display output plugin as `/payload/usr/lib/libwlxs-sw-output.so`, and the emulated components' daemons `nac-vucd`, `nac-lvdsd`, `nac-gnssd` and `nac-diranad`) |
-| device tree | the `virt` board's, as QEMU makes it for the machine, with the unit's root `model` and `compatible` properties and the bootloader's `/chosen` properties set (`device-tree.dtb` in the run folder; see [boot.md](boot.md#in-the-emulator)) |
+| kernel | the `bzImage` built by `make kernel` |
+| initramfs | generated at every start: `nac-init` (x86-64) as `/init`, static `qemu-arm` as `/qemu-arm`, plus a payload of guest files below `/payload` (e.g. the display output plugin as `/payload/usr/lib/libwlxs-sw-output.so`, and the emulated components' daemons `nac-vucd`, `nac-lvdsd`, `nac-gnssd` and `nac-diranad`) |
+| device tree | a minimal DTB built directly by `device_tree::boot_tree` with the unit's root `model` and `compatible` properties and the bootloader's `/chosen` properties (`device-tree.dtb` in the run folder), passed via `-dtb` (`SETUP_DTB`; see [boot.md](boot.md#in-the-emulator)) |
 | disk `nac-rootfs` (read-only) | the update's decrypted production root filesystem image `rootfs.fsn`, a raw UBIFS image |
 | disk `nac-nand` | the emulated NAND, an image of the unit's chip (data, OOB and a descriptor of the format, [nand.md](nand.md#the-image)), created as erased flash if missing; the system's state lives here |
 | eMMC | an MMC device on the second of two SD host controllers (`sdhci-pci`, QEMU's `emmc`), as on the unit `mmcblk1`; its image created blank (the unit's 16 GB, sparse) if missing; the datastores live here (see [eMMC](#emmc)) |
@@ -186,7 +187,7 @@ the `nac-boot` command) starts QEMU with:
 | disk `nac-update` (read-only) | the update system seed: the update kernel's initramfs, which completes an update (see [The firmware update](#the-firmware-update)) |
 | disk `nac-medium` (read-only) | the update medium: the update's steps for the update system, with the datastore and the packages they install |
 | fw_cfg `opt/nactwin/caam-otpmk` | the SoC's master key, 32 random bytes made at the machine's first start (`device-key.bin` next to the NAND image) and read by the emulated CAAM at boot, never by the firmware ([caam.md](caam.md)) |
-| kernel command line | `console=ttyAMA0 loglevel=6 printk.devkmsg=on net.ifnames=0 systemd.show_status=0 mtdoops.mtddev=1` (the last as on the unit: oops records on the NAND's `oops` partition), then the unit's bootloader's parameters for the start (`nac-boot --boot-mode`, `--run-reason`; see [boot.md](boot.md)), among them `ubi.fm_autoconvert` (UBI with a fastmap) |
+| kernel command line | `console=ttyS0 loglevel=6 printk.devkmsg=on net.ifnames=0 systemd.show_status=0 mtdoops.mtddev=1` (the last as on the unit: oops records on the NAND's `oops` partition), then the unit's bootloader's parameters for the start (`nac-boot --boot-mode`, `--run-reason`; see [boot.md](boot.md)), among them `ubi.fm_autoconvert` (UBI with a fastmap) |
 
 Disks are told apart by their virtio serial ([`nac-image::boot`](../crates/nac-image/src/boot.rs)
 holds this contract). The host creates a new NAND image in full, under a temporary name renamed
@@ -224,16 +225,19 @@ at every boot:
 4. checks and names the map image, where the machine has maps (see [Maps](#maps));
 5. in an update start (the host plays the bootloader and starts the update system where the
    unit would, see [The firmware update](#the-firmware-update)), installs the root filesystem
-   images and boots the update system;
+   images, registers `/qemu-arm` in `binfmt_misc` (`FPC`), and boots the update system;
 6. in a normal start, takes back from the writable layer what an earlier boot's emulation
    overlay and payload installed and this boot's no longer declare (see
    [Overlay manifest](#overlay-manifest)), mounts the production root filesystem read-only under
-   an overlayfs, applies the emulation overlay and the payload (both idempotent: unchanged files
-   aren't rewritten), shortens the kernel's writeback delay so file changes reach the NAND
-   within seconds, and switches into the new root as the unit's kernel initramfs does: its
-   tmpfs on `/tmp`, `/run` and `/dev/shm` move along (the firmware's `early-init` starts D-Bus in
-   them before systemd), the emulated hardware powers on, the DSP's boot `avDiranaBoot` starts,
-   and `init=` (`/sbin/init`, the firmware's `early-init`) replaces `nac-init` as PID 1 (see
+   an overlayfs (`xino=off`, so 64-bit inode numbers do not overflow EGLIBC 2.11), applies the
+   emulation overlay and the payload (both idempotent: unchanged files aren't rewritten), shortens
+   the kernel's writeback delay so file changes reach the NAND within seconds, registers
+   `/qemu-arm` in `binfmt_misc` (`FPC`, keeping the interpreter open across the root switch with
+   preserved `argv[0]` and set-user-ID credentials; see [usermode.md](usermode.md#boot)), and
+   switches into the new root as the unit's kernel initramfs does: its tmpfs on `/tmp`, `/run` and
+   `/dev/shm` move along (the firmware's `early-init` starts D-Bus in them before systemd), the
+   emulated hardware powers on, the DSP's boot `avDiranaBoot` starts, and `init=` (`/sbin/init`,
+   the firmware's `early-init`) replaces `nac-init` as PID 1 (see
    [boot.md](boot.md#in-the-emulator)).
 
 It announces the system it starts on the console (`nac-init: booting the production system`,
@@ -254,7 +258,7 @@ A running machine holds an exclusive lock on its run folder (`.lock`): a second 
 the same machine fails with a clear error and leaves the first one alone. QEMU records its process
 id in the run folder (`qemu.pid`). A QEMU still named there once a start has the lock outlived
 the program that started it (after a crash), and is ended. Only the process that wrote the file
-is ended, never one that has since been given its number: on Linux and in WSL its command line
+is ended, never one that has since been given its number: on Linux its command line
 must name the pid file, on Windows it must have started before the file was written. A start
 fails with a clear error when one of the machine's ports is taken. On Windows, QEMU is also tied
 to the starting program through a job object and ends with it.
@@ -315,7 +319,7 @@ it afresh and says so in its sidebar (the next update installs the datastore aga
 stored on its eMMC is lost).
 
 A blank eMMC (no GPT) makes the host start the update, as only the update sets it up. The guest kernel needs the MMC host driver for it
-(`CONFIG_MMC_SDHCI_PCI`, in [`emu/kernel/nac-virt.config`](../emu/kernel/nac-virt.config)).
+(`CONFIG_MMC_SDHCI_PCI`, in [`emu/kernel/nac-x86.config`](../emu/kernel/nac-x86.config)).
 
 Stopping the machine without a sync can leave the read-write datastore unclean, which the
 firmware's `fsck.ext4 -y` repairs at the next boot, as on the unit.
@@ -547,38 +551,18 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
 `nac-unpack tsw`, `update-system` and `medium` the rest of what the machine boots from it, and
 `nac-unpack maps` builds the map image of a map update.
 
-1. **Kernel.** `make kernel` builds it into `data/kernel/zImage` (`KERNEL`), the default of
-   `NAC_KERNEL`. It runs [`emu/kernel/build.sh`](../emu/kernel/build.sh) (on Linux directly, on
-   Windows in WSL: `KERNEL_WSL` names the distribution; needs an ARM cross compiler,
-   `arm-linux-gnu-gcc` by default, `CROSS_COMPILE` for another), which downloads the pinned
-   Linux 6.6 release and checks it against kernel.org's signed checksum, applies the patches
+1. **Kernel.** `make kernel` builds `data/kernel/bzImage` (`KERNEL`, the default of `NAC_KERNEL`),
+   `data/kernel/modules` (`KERNEL_MODULES`), and the kernel's UAPI headers (`KERNEL_HEADERS`). It
+   runs [`emu/kernel/build.sh`](../emu/kernel/build.sh) with native x86-64 GCC (on Linux directly,
+   on Windows in WSL: `KERNEL_WSL` names the distribution), which downloads the pinned Linux 6.6
+   release and checks it against kernel.org's signed checksum, applies the patches
    [`emu/kernel/series`](../emu/kernel/series) lists, in that order, configures exactly what
-   `nac-virt.config` lists, on top of `allnoconfig` (failing if Kconfig drops one of its lines),
-   and builds the zImage. Its tree lives in `KERNEL_WORK` (default
-   `data/kernel-build`; on Windows `nactwin/kernel-build` in the WSL home, as the kernel's
-   sources need a case-sensitive filesystem). Builds are incremental; a change to the series,
-   a patch, the configuration, the script or the compiler makes the tree anew from the release.
-
-   The configuration is the emulated board's and the firmware's needs and nothing else, grouped
-   by purpose. A kernel registers every driver it is built with, and udev's coldplug
-   (`udevadm trigger --type=subsystems`, then the devices) handles each of them at every boot.
-   With a generic multi-platform base (`multi_v7_defconfig`: about 1100 drivers, 150 modules)
-   that coldplug sent 1462 events, and the persistence's device link (`/dev/persist`), which the
-   firmware gives udev 10 s for (`dev-persist.device`), was ready 5.2 s after udev started in a
-   factory start; with the board's own configuration (60 drivers, 69 modules) it is 405 events
-   and 1.8 s.
-
-   As on the unit, the virtual address split is 1 GiB for user space and 3 GiB for the kernel
-   (`CONFIG_VMSPLIT_1G`). The kernel can map all 2 GiB of RAM directly. With the default split,
-   1.25 GiB falls in high memory and temporary mappings repeatedly flush the translation
-   lookaside buffer (TLB), an expensive operation under QEMU during startup. The guest kernel
-   has high memory disabled, so RAM beyond the direct mapping is unusable even if
-   `nac-boot --memory` gives QEMU more.
-
-   Five alternating production starts on the same host showed no consistent speedup.
-   From the kernel's base-running message to the journal entry for the VUC system report
-   `c1 00`, the three starts with the unit's split took 12.6 to 25.0 s and the two with
-   the default split took 13.6 to 15.7 s. The journal can record the report late.
+   [`emu/kernel/nac-x86.config`](../emu/kernel/nac-x86.config) lists, on top of `allnoconfig`
+   (failing if Kconfig drops one of its lines), and builds `bzImage`. Its tree lives in
+   `KERNEL_WORK` (default `data/kernel-build`; on Windows `nactwin/kernel-build` in the WSL home,
+   as the kernel's sources need a case-sensitive filesystem). Builds are incremental; a change to
+   the series, a patch, the configuration, the script or the compiler makes the tree anew from the
+   release.
 
    As on the unit, the kernel allows preemption even in RCU read-side critical sections
    (`CONFIG_PREEMPT`). When systemd moves a task into a cgroup, the unit's Linux 3.10
@@ -593,12 +577,12 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
 
    A component that needs the kernel changed appends its patch (`-p1`, applying cleanly with
    `git apply` after the ones before it) to `series` and puts the options it needs in
-   `nac-virt.config`, with what it needs from the kernel besides (allnoconfig leaves out
+   `nac-x86.config`, with what it needs from the kernel besides (`allnoconfig` leaves out
    everything not listed), so every component's change goes into the one kernel.
 
    With the kernel, `make kernel` writes the guest's module files as a tree of guest files to
    `data/kernel/modules` (`KERNEL_MODULES`), which `make run` and `make runtime` install: the
-   kernel's own modules (the options `nac-virt.config` sets to `m`, as the unit's kernel has
+   kernel's own modules (the options `nac-x86.config` sets to `m`, as the unit's kernel has
    them, such as the loopback sound card the firmware loads by name) and its module index
    (depmod's files for its release, so the firmware's `modprobe` finds those and the modules
    built into it) and the module sets of
@@ -612,42 +596,57 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
    kernel. [cryptodev-linux](https://github.com/cryptodev-linux/cryptodev-linux) 1.14 supplies
    the persistence client's `/dev/crypto` that way. Its install path uses `$release`, the guest
    kernel version. The final depmod pass indexes it for the firmware's `modprobe`.
-2. **Guest code.** `make guest` builds `nac-init`, `nac-vucd`, `nac-lvdsd`, `nac-gnssd` and `nac-csrd` (static,
-   `armv7-unknown-linux-musleabi`: `rustup target add armv7-unknown-linux-musleabi`), the display
-   output plugin and the EGL library (need the firmware's libraries in `data/guest-sysroot/`).
+2. **`qemu-arm`.** `make qemu-arm` builds the static-pie interpreter into
+   `data/qemu-arm/qemu-arm` (`QEMU_ARM`, the default of `NAC_QEMU_ARM`). It runs
+   [`emu/qemu-arm/build.sh`](../emu/qemu-arm/build.sh) (on Linux directly, on Windows in WSL) with
+   the patches in [`emu/qemu-arm/series`](../emu/qemu-arm/series) and the UAPI headers from
+   `KERNEL_HEADERS` (running `make kernel` first when needed).
+3. **Guest code.** `make guest` builds the ARMv7 guest libraries (the display output plugin and the
+   EGL library for `armv7-unknown-linux-gnueabi`, needing the firmware's libraries in
+   `data/guest-sysroot/`) and the static ARMv7 daemons `nac-vucd`, `nac-lvdsd`, `nac-gnssd`,
+   `nac-diranad` and `nac-csrd` (`armv7-unknown-linux-musleabi`:
+   `rustup target add armv7-unknown-linux-musleabi`), which run under `qemu-arm`. `make guest-x86`
+   builds `nac-init` (`x86_64-unknown-linux-musl`: `rustup target add x86_64-unknown-linux-musl`).
    Mesa, for client graphics (on Linux; on Windows in WSL; needs meson, ninja, Mako, bison, flex
    and the ARM cross binutils):
    ```sh
    guest/crates/soft-gpu/mesa/build.sh <zig> data/soft-gpu data/soft-gpu/payload
    ```
-3. **Boot.** Set `NAC_ROOTFS`, `NAC_NAND`, `NAC_QEMU` (`--qemu <exe>` or, on Windows,
-   `--wsl <distro>`), for maps `NAC_MAPS` (the map image), for the rest of the firmware update
-   `NAC_TSW`, `NAC_UPDATE_SYSTEM` and `NAC_MEDIUM` (the test software's image, the update
-   system seed and the update medium) and, for a kernel other than `make kernel`'s,
-   `NAC_KERNEL` in `local.mk`, then `make run`, which runs
+4. **Boot.** Starting the VM requires host hardware virtualization (WHPX on Windows, KVM on Linux);
+   if no usable hypervisor is available, startup fails with a platform setup hint. Set
+   `NAC_ROOTFS`, `NAC_NAND`, `NAC_QEMU` (`--qemu <exe>`, defaulting to `qemu-system-x86_64`), for
+   maps `NAC_MAPS` (the map image), for the rest of the firmware update `NAC_TSW`,
+   `NAC_UPDATE_SYSTEM` and `NAC_MEDIUM` (the test software's image, the update system seed and the
+   update medium) and, to override the defaults from `make kernel` / `make qemu-arm`, `NAC_KERNEL`
+   and `NAC_QEMU_ARM` in `local.mk`, then `make run`, which runs
    ```sh
-   nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand <nand.img> \
+   nac-boot --kernel <bzImage> --init <nac-init> --qemu-arm <qemu-arm> \
+     --rootfs <rootfs.fsn> --nand <nand.img> \
      [--maps <maps.img>] \
      [--tsw <tsw.fsn> --update-system <update-system.tar> --medium <medium.img> --resources <rct.tar.gz>] \
      --payload /usr/lib/libwlxs-sw-output.so=<plugin> --vucd <nac-vucd> --lvdsd <nac-lvdsd> \
-     --gnssd <nac-gnssd> --share . [--qemu <exe> | --wsl <distro>]
+     --gnssd <nac-gnssd> --diranad <nac-diranad> --share . [--qemu <exe>]
    ```
    (`nac-boot --help` for ports, sizes, the eMMC image and the run folder). Delete the NAND and
    eMMC images (`emmc.img` next to the NAND's) to start from a factory-fresh unit. Interrupting
    `nac-boot` (Ctrl+C) is a power cut.
-4. **Virtual dashboard.** `make runtime` assembles the folder the `nactwin` app starts machines
-   from (`target/release/runtime`: `zImage`, `nac-init`, `nac-vucd`, `nac-lvdsd`, `nac-gnssd`, `payload/`, and with
-   `NAC_QEMU_DIR` a QEMU build in `qemu/`). It sits next to the release build's executable, where the app looks
-   first, so `target/release/nactwin` boots machines with it; elsewhere, point the app
-   at it with `--runtime` or `NACTWIN_RUNTIME`, or put it next to the executable as `runtime/`.
-   `make` (or `make dist`) embeds that folder into the executable (`target/dist/nactwin`),
-   building the kernel first unless `NAC_KERNEL` names another: a single portable file that unpacks its runtime into its data folder (`nactwin-data/runtime/<id>`) on first
-   start.
+5. **Virtual dashboard.** `make runtime` assembles the folder the `nactwin` app starts machines
+   from (`target/release/runtime`: `bzImage`, `nac-init`, `qemu-arm`, `nac-vucd`, `nac-lvdsd`,
+   `nac-gnssd`, `nac-diranad`, `payload/`, and with `NAC_QEMU_DIR` a `qemu-system-x86_64` QEMU
+   build in `qemu/`). It builds `guest` and `guest-x86`, and builds `kernel` unless `NAC_KERNEL`
+   is overridden and `qemu-arm` unless `NAC_QEMU_ARM` is overridden (note that `qemu-arm` itself
+   depends on `kernel` for `KERNEL_HEADERS`, so `kernel` still runs when `NAC_QEMU_ARM` is not
+   overridden). It sits next to the release
+   build's executable, where the app looks first, so `target/release/nactwin` boots machines with
+   it; elsewhere, point the app at it with `--runtime` or `NACTWIN_RUNTIME`, or put it next to the
+   executable as `runtime/`. `make` (or `make dist`) embeds that folder into the executable
+   (`target/dist/nactwin`): a single portable file that unpacks its runtime into its data folder
+   (`nactwin-data/runtime/<id>`) on first start.
 
-5. **Automated lifecycle check.** `make check-lifecycle` runs [`nac-check`](../crates/nac-check)
-   with the same inputs as `make run` (`NAC_KERNEL`, `NAC_KERNEL_MODULES`, `NAC_ROOTFS`,
-   `NAC_TSW`, `NAC_UPDATE_SYSTEM`, `NAC_MEDIUM`, `NAC_RESOURCES`, optional `NAC_MAPS`,
-   `NAC_QEMU`). It creates a fresh temporary machine folder (deleted on exit and Ctrl-C), starts
+6. **Automated lifecycle check.** `make check-lifecycle` runs [`nac-check`](../crates/nac-check)
+   with the same inputs as `make run` (`NAC_KERNEL`, `NAC_KERNEL_MODULES`, `NAC_QEMU_ARM`,
+   `NAC_ROOTFS`, `NAC_TSW`, `NAC_UPDATE_SYSTEM`, `NAC_MEDIUM`, `NAC_RESOURCES`, optional
+   `NAC_MAPS`, `NAC_QEMU`). It creates a fresh temporary machine folder (deleted on exit and Ctrl-C), starts
    QEMU headless on free ports with the faithful default `--watchdog reset` (override with
    `NAC_CHECK_ARGS='--watchdog log'` on a heavily loaded host), and verifies the exact fresh-unit
    sequence: factory loading (`FactoryComplete`), firmware update (`UpdateComplete`), and
@@ -673,7 +672,8 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
    touchscreen/cluster PNGs at fixed production checkpoints (`1m,3m,10m` by default) under
    `screenshots/`.
 
-Each start needs only QEMU; no root rights, image tools or Linux host. The shared folder
+Each start needs only QEMU and host hardware virtualization (WHPX on Windows, KVM on Linux); no
+root rights, image tools or Linux host. The shared folder
 (`--share`, at `/mnt/host` in the guest) needs a QEMU with 9p support, which builds for Windows
 lack; nothing depends on it.
 
@@ -705,12 +705,13 @@ first line; a client attaching later sees what follows (and `serial.log` has the
 
 ## Speed
 
-QEMU emulates the unit's CPU in software (TCG), each emulated core on a host thread of its own.
-The machine has the unit's four cores by default; up to eight, the most the `virt` board's GICv2
-interrupt controller serves, can be given (`--cpus`,
+The x86-64 virtual machine runs the guest kernel natively on the host CPU under WHPX (Windows) or
+KVM (Linux), while the firmware's ARMv7 userland processes are translated by `qemu-arm` (see
+[usermode.md](usermode.md)). The machine has the unit's four cores by default; up to eight
+(`MAX_CPUS = 8`, matching `CONFIG_NR_CPUS=8` in
+[`emu/kernel/nac-x86.config`](../emu/kernel/nac-x86.config)) can be given (`--cpus`,
 [`MachineConfig::cpus`](../crates/nac-emu/src/machine.rs)), and the firmware runs unchanged on
-them. Measured on a booted machine, eight cores didn't keep the emulated CPU any less busy: the
-extra time went into the same failure loops.
+them.
 
 More cores don't make up for work that only exists in the emulator. What kept the emulated CPU
 busy on a booted machine (measured from `/proc` every 15 s, DLT and the crash reports) was mostly
@@ -738,7 +739,8 @@ with `make bench` and run the printed binary from `/mnt/host/...` inside the gue
 
 *Measured on a 16-core Intel Core i9-12900K Windows 11 host (idle guest, CoreMark v1.02 `clang
 23.1.4 -O3 -mcpu=cortex-a9 -mfloat-abi=soft -ffreestanding -fno-unwind-tables
--fno-asynchronous-unwind-tables`, `Heap`, 2K run, >= 10 s): System TCG is `qemu-system-arm` 11.1.94
+-fno-asynchronous-unwind-tables`, `Heap`, 2K run, >= 10 s): System TCG (the archived baseline on
+the `system-emulation` branch that motivated moving to user mode) is `qemu-system-arm` 11.1.94
 (`-M virt,highmem=off -cpu cortex-a15 -accel tcg,thread=multi -smp 4 -m 2048`, NAC Linux 6.6.165);
 User mode is Fedora `qemu-arm` 9.2.4 (`-cpu cortex-a15`) under WSL2 (Linux 5.15.167.4).*
 
@@ -773,7 +775,7 @@ full-system TCG's emulated MMU and SoftTLB (DRAM pointer chasing at 195 ns), pag
 ARM userland onto a native Linux kernel with `qemu-arm` raises raw CoreMark by only ~1.5×, yet
 accelerates context switches by 81×, `mmap`+page faults by 362×, and tmpfs I/O by > 100× (with
 `fork`+`exec` tempered to 1.46× by dynamically linked interpreter startup).
-[usermode.md](usermode.md) designs that backend.
+[usermode.md](usermode.md) describes the user-mode VM that replaced it.
 
 ## Status
 
@@ -804,8 +806,8 @@ accelerates context switches by 81×, `mmap`+page faults by 362×, and tmpfs I/O
   controls, PHYs and a ChipIdea controller absent from the emulated xHCI host.
   Early startup requests `sdhci_esdhc_imx`, but the eMMC attaches to a PCI SD host.
 
-- **Boots** the update's untouched `rootfs.fsn` to systemd's default target, with QEMU on Linux,
-  in WSL or natively on Windows; root shell, live share (where available), display and
+- **Boots** the update's untouched `rootfs.fsn` to systemd's default target, with QEMU on Linux or
+  natively on Windows; root shell, live share (where available), display and
   screenshots work. A first boot formats the NAND's UBI partition and copies the root filesystem
   into it: `nac-init` takes about 105 s with QEMU on Windows, and about three and a half
   minutes more to fill the eMMC's datastore.

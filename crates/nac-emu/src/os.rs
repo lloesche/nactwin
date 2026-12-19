@@ -26,7 +26,7 @@ use std::time::SystemTime;
 #[derive(Clone, Debug)]
 pub struct PidFile {
     pub pid: u32,
-    /// The path QEMU was given with `-pidfile`, as it sees it.
+    /// The path QEMU was given with `-pidfile`.
     #[cfg_attr(
         windows,
         expect(dead_code, reason = "processes are told by executable and start time")
@@ -419,26 +419,22 @@ fn map_whpx_probe(
 
 /// Maps a `/dev/kvm` open failure on Linux to an actionable [`crate::accel::AccelUnavailable`].
 #[cfg(any(target_os = "linux", test))]
-fn map_kvm_open_error(
-    kind: io::ErrorKind,
-    raw_os_error: Option<i32>,
-    detail: &str,
-) -> crate::accel::AccelUnavailable {
+fn map_kvm_open_error(err: &io::Error) -> crate::accel::AccelUnavailable {
     use crate::accel::AccelUnavailable;
 
-    if kind == io::ErrorKind::PermissionDenied {
+    if err.kind() == io::ErrorKind::PermissionDenied {
         AccelUnavailable {
             reason: "KVM (/dev/kvm) is present but permission was denied".into(),
             hint: Some(KVM_PERMISSION_HINT.into()),
         }
-    } else if kind == io::ErrorKind::NotFound || raw_os_error == Some(LINUX_ENODEV) {
+    } else if err.kind() == io::ErrorKind::NotFound || err.raw_os_error() == Some(LINUX_ENODEV) {
         AccelUnavailable {
             reason: "KVM (/dev/kvm) is not available".into(),
             hint: Some(KVM_MISSING_HINT.into()),
         }
     } else {
         AccelUnavailable {
-            reason: format!("KVM (/dev/kvm) could not be opened: {detail}"),
+            reason: format!("KVM (/dev/kvm) could not be opened: {err}"),
             hint: None,
         }
     }
@@ -459,7 +455,7 @@ pub(crate) fn probe_host_accel() -> Result<crate::accel::HostAccel, crate::accel
 
     match OpenOptions::new().read(true).write(true).open("/dev/kvm") {
         Ok(_) => Ok(crate::accel::HostAccel::Kvm),
-        Err(err) => Err(map_kvm_open_error(err.kind(), err.raw_os_error(), &err.to_string())),
+        Err(err) => Err(map_kvm_open_error(&err)),
     }
 }
 
@@ -663,18 +659,18 @@ mod tests {
 
     #[test]
     fn maps_linux_kvm_open_errors_to_actionable_hints() {
-        let denied = map_kvm_open_error(io::ErrorKind::PermissionDenied, Some(13), "denied");
+        let denied = map_kvm_open_error(&io::Error::new(io::ErrorKind::PermissionDenied, "denied"));
         assert!(denied.reason.contains("permission"));
         assert!(denied.hint.as_deref().is_some_and(|h| h.contains("usermod")));
 
-        let missing = map_kvm_open_error(io::ErrorKind::NotFound, Some(2), "not found");
+        let missing = map_kvm_open_error(&io::Error::new(io::ErrorKind::NotFound, "not found"));
         assert!(missing.reason.contains("not available"));
         assert!(missing.hint.as_deref().is_some_and(|h| h.contains("kvm")));
 
-        let enodev = map_kvm_open_error(io::ErrorKind::Other, Some(LINUX_ENODEV), "no device");
+        let enodev = map_kvm_open_error(&io::Error::from_raw_os_error(LINUX_ENODEV));
         assert_eq!(enodev.hint.as_deref(), Some(KVM_MISSING_HINT));
 
-        let other = map_kvm_open_error(io::ErrorKind::Other, Some(5), "I/O error");
+        let other = map_kvm_open_error(&io::Error::other("I/O error"));
         assert!(other.reason.contains("I/O error"));
         assert_eq!(other.hint, None);
     }
