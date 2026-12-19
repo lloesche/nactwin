@@ -753,6 +753,7 @@ full-system TCG's emulated MMU and SoftTLB (DRAM pointer chasing at 195 ns), pag
 ARM userland onto a native Linux kernel with `qemu-arm` raises raw CoreMark by only ~1.5×, yet
 accelerates context switches by 81×, `mmap`+page faults by 362×, and tmpfs I/O by > 100× (with
 `fork`+`exec` tempered to 1.46× by dynamically linked interpreter startup).
+[usermode.md](usermode.md) designs that backend.
 
 ## Status
 

@@ -21,6 +21,7 @@ edit-and-test loop for custom changes.
 | [GPIOs](docs/gpio.md) | The SoC's GPIO lines as the firmware numbers them, and the emulated peripherals' end of them |
 | [Connectivity](docs/connectivity.md) | Telematics box, Wi-Fi, online services, TLS trust |
 | [Emulator](docs/emulator.md) | Design, how to run it, status and roadmap |
+| [User mode](docs/usermode.md) | The faster backend: the firmware's processes under `qemu-arm` in a hypervisor-accelerated machine, and its boundary with system emulation |
 | [I2C buses](docs/i2c.md) | The unit's I2C devices as the firmware reaches them, and the emulator's buses for emulated devices |
 | [Sound](docs/sound.md) | The unit's sound cards and audio DSP, and the emulated sound cards playing on the PC |
 | [Broadcast](docs/broadcast.md) | What the radio receives where the car is: real transmitters, their reception, RDS, the stations' live streams |
