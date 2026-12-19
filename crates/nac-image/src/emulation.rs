@@ -27,7 +27,7 @@ mod maps;
 mod positioning;
 pub mod update_system;
 
-pub use language::LANGUAGE_ARCHIVE;
+pub use language::{LANGUAGE_ARCHIVE, language_pending};
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -186,7 +186,8 @@ pub enum EmulationError {
 
 /// The emulation's changes to the root filesystem at `rootfs` — the pristine tree, which edits
 /// of firmware files start from — relative to its root.
-pub fn overlay(rootfs: &Path) -> Result<Layout, EmulationError> {
+/// A pending language calibration adds a one-boot phase before the normal startup.
+pub fn overlay(rootfs: &Path, install_language: bool) -> Result<Layout, EmulationError> {
     let pristine = |path: &'static str| {
         std::fs::read_to_string(rootfs.join(path))
             .map_err(|source| EmulationError::Read { path: path.into(), source })
@@ -223,9 +224,9 @@ pub fn overlay(rootfs: &Path) -> Result<Layout, EmulationError> {
     layout = lifecycle::overlay(layout);
     // The touchscreen's LVDS back-channel: /dev/lvds_ts and the touch input devices.
     layout = lvds::overlay(layout);
-    // The production unit's vehicle calibration (languages and cluster coding), installed by
-    // persistence administration.
-    layout = language::overlay(layout);
+    if install_language {
+        layout = language::overlay(layout);
+    }
     // The GNSS receiver at the far end of its wires, and the inertial sensors' motion.
     layout = positioning::overlay(layout);
     // The Dirana3 (AM/FM tuners, audio DSP) on its I2C bus.
@@ -315,8 +316,7 @@ mod tests {
 
     #[test]
     fn every_hardware_daemon_runs_in_the_root_cpu_cgroup_at_elevated_priority() {
-        let non_hardware =
-            ["nac-emu-shell.service", "nac-emu-maps.service", "nac-emu-language.service"];
+        let non_hardware = ["nac-emu-shell.service", "nac-emu-maps.service", language::INSTALLER];
         let layout = overlay();
         let mut checked = Vec::new();
         for (path, node, _) in layout.iter() {
@@ -362,7 +362,10 @@ mod tests {
         [(WAYLAND_DROP_IN, DROP_IN), (COMPOSITOR_CONF, CONF), (SERIAL_GETTY, "[Unit]\n")];
 
     /// The overlay for a root filesystem holding `files`.
-    fn overlay_of(files: &[(&str, &str)]) -> Result<Layout, EmulationError> {
+    fn overlay_of(
+        files: &[(&str, &str)],
+        install_language: bool,
+    ) -> Result<Layout, EmulationError> {
         static CALLS: AtomicUsize = AtomicUsize::new(0);
         let call = CALLS.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("nac-emulation-{}-{call}", std::process::id()));
@@ -371,13 +374,13 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         }
-        let layout = super::overlay(&dir);
+        let layout = super::overlay(&dir, install_language);
         std::fs::remove_dir_all(dir).unwrap();
         layout
     }
 
     fn overlay() -> Layout {
-        overlay_of(&FIRMWARE).unwrap()
+        overlay_of(&FIRMWARE, false).unwrap()
     }
 
     fn node(layout: &Layout, path: impl AsRef<Path>) -> Option<Node> {
@@ -410,8 +413,23 @@ mod tests {
     fn edits_start_from_the_pristine_files() {
         let Some(Node::File(conf)) = node(&overlay(), COMPOSITOR_CONF) else { panic!() };
         assert_eq!(String::from_utf8(conf).unwrap(), software_outputs(CONF).unwrap());
-        let missing = super::overlay(Path::new("/nonexistent"));
+        let missing = super::overlay(Path::new("/nonexistent"), false);
         assert!(matches!(missing, Err(EmulationError::Read { .. })));
+    }
+
+    #[test]
+    fn only_a_calibration_boot_overrides_the_startup_target() {
+        let normal = overlay();
+        let install = overlay_of(&FIRMWARE, true).unwrap();
+        for path in [
+            &format!("{UNITS}/default.target"),
+            &format!("{UNITS}/{}", language::STARTER),
+            &format!("{UNITS}/{}", language::INSTALLER),
+            language::PROGRAM,
+        ] {
+            assert!(node(&normal, path).is_none());
+            assert!(matches!(node(&install, path), Some(Node::File(_))));
+        }
     }
 
     #[test]
@@ -460,7 +478,7 @@ mod tests {
     fn a_firmware_without_the_serial_getty_is_reported() {
         let files: Vec<_> =
             FIRMWARE.into_iter().filter(|&(path, _)| path != SERIAL_GETTY).collect();
-        let result = overlay_of(&files);
+        let result = overlay_of(&files, false);
         assert!(matches!(result, Err(EmulationError::Unexpected { path: SERIAL_GETTY, .. })));
     }
 

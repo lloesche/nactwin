@@ -129,13 +129,17 @@ empty list the UI falls back to English. A valid BSI change updates the live dis
 and the active user's language in the unit's own settings. The keyboard can follow the
 display language. Temperature, distance and date format have their own settings.
 
-On the production image a startup service gives the persistence administrator a public
-resource package before the window manager and UI start. The package adds missing configurable
-defaults for 27 display languages together with the vehicle coding keys that enable the cluster's
-LVDS2 video output and CAN navigation guidance export. Existing choices and the factory defaults
-remain intact. The first installation can take a minute or more. A checksum on the persistent
-volume lets later starts skip installation until the package changes. If installation fails, the
-UI can still start and the service retries on the next boot.
+On a production boot, the initramfs checks the vehicle calibration package against the checksum
+on the persistent volume. A changed or missing checksum adds a calibration phase
+before the firmware starts its regular persistence clients. The administrator processes
+only the 27 language descriptors and eight coding keys for cluster LVDS2 video and
+CAN navigation guidance. It adds missing configurable defaults before the window
+manager and UI start. Existing choices and factory defaults remain intact.
+Under heavy host load a client finishing
+its startup work can cost one five-second notification timeout during this phase.
+The firmware starts even if the install fails, leaving the next boot to retry. Once
+the checksum matches, the firmware boots with its original target and no calibration
+services.
 
 The picker offers only translations with an exact match between the UI's locale names
 and the installed files. That leaves out `ja-JA.qm`, `kr-KR.qm`, `fa-FA.qm` and `il-IL.qm`.

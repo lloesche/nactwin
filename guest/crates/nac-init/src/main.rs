@@ -153,21 +153,30 @@ fn boot() -> Result<Handover, Box<dyn Error>> {
     mount_ubifs(&production, Path::new(LOWER), sys::MS_RDONLY)
         .context("mounting the production root filesystem")?;
     let accounts = Accounts::from_rootfs(LOWER).context("reading the firmware's accounts")?;
+    let payload_dir = Path::new("/").join(PAYLOAD_DIR);
+    let update = system.is_update_system();
+    let mut install_language = false;
+    let mut check_language = |mount: &Path| match emulation::language_pending(&payload_dir, mount) {
+        Ok(pending) => install_language = pending,
+        Err(err) => log!("cannot check the language calibration: {err}"),
+    };
     for partition in Partition::ALL {
-        provision(&ubi, partition, &accounts)
+        let check = (!update && partition.volume_id == Partition::PERSIST.volume_id)
+            .then_some(&mut check_language);
+        provision(&ubi, partition, &accounts, check)
             .context(format!("preparing the {} partition", partition.name))?;
     }
     maps::prepare().context("preparing the map image")?;
 
-    if system.is_update_system() {
+    if update {
         sys::umount(state, false).context("unmounting the overlay volume")?;
         prepare_update_system().context("preparing the update system")?
     } else {
-        prepare_production(state, &accounts).context("preparing the production system")?
+        prepare_production(state, &accounts, install_language)
+            .context("preparing the production system")?
     }
     eprintln!("{ANNOUNCEMENT}{}", system.name());
     handover::register_binfmt().context("registering qemu-arm with binfmt_misc")?;
-    let payload_dir = Path::new("/").join(PAYLOAD_DIR);
     handover::switch_root(Path::new(NEW_ROOT), Path::new("/init"), &payload_dir)
         .context("switching to the new root")?;
     Ok(handover)
@@ -225,11 +234,15 @@ fn prepare_update_system() -> Result<(), Box<dyn Error>> {
 /// Prepares the production system in [`NEW_ROOT`]: the overlayfs of the production root
 /// filesystem (mounted at [`LOWER`]) and the writable layer in `state`, with the emulation
 /// overlay and the payload applied.
-fn prepare_production(state: &Path, accounts: &Accounts) -> Result<(), Box<dyn Error>> {
+fn prepare_production(
+    state: &Path,
+    accounts: &Accounts,
+    install_language: bool,
+) -> Result<(), Box<dyn Error>> {
     for dir in ["upper", "work"] {
         fs::create_dir_all(state.join(dir)).context(format!("creating {STATE}/{dir}"))?;
     }
-    let overlay = emulation::overlay(Path::new(LOWER))?;
+    let overlay = emulation::overlay(Path::new(LOWER), install_language)?;
     let payload_dir = Path::new("/").join(PAYLOAD_DIR);
     let payload = payload::layout(&payload_dir).context("reading the payload")?;
     retract_stale(state, [&overlay, &payload])
@@ -336,8 +349,13 @@ fn clear_writable_layer(state: &Path) -> io::Result<()> {
 
 /// Gives a writable partition of the firmware its volume, and the initial contents that are
 /// missing: at every boot, so an interrupted first fill is completed. What the firmware made of
-/// them stays as it is.
-fn provision(ubi: &Ubi, partition: Partition, accounts: &Accounts) -> Result<(), Box<dyn Error>> {
+/// them stays as it is. Inspect it before unmounting to avoid another mount during boot.
+fn provision(
+    ubi: &Ubi,
+    partition: Partition,
+    accounts: &Accounts,
+    inspect: Option<impl FnOnce(&Path)>,
+) -> Result<(), Box<dyn Error>> {
     let volume = volumes::ALL
         .into_iter()
         .find(|volume| volume.id == partition.volume_id)
@@ -351,6 +369,11 @@ fn provision(ubi: &Ubi, partition: Partition, accounts: &Accounts) -> Result<(),
         &mut Directory::new(scratch),
         Policy::CreateMissing,
     );
+    if layout.is_ok()
+        && let Some(inspect) = inspect
+    {
+        inspect(scratch);
+    }
     let layout = match (layout, sys::umount(scratch, false)) {
         // Neither error is lost.
         (Err(err), Err(umount)) => {
