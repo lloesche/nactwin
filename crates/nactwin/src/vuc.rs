@@ -30,6 +30,9 @@ pub struct VucStatus {
 #[derive(Default)]
 struct Shared {
     cluster: Cluster,
+    /// Only the latest valid setting matters between BSI ticks.
+    clock_request: Option<i64>,
+    warned_bad_clock: bool,
     watchdog: VecDeque<bool>,
     status: VucStatus,
     cluster_display: ClusterDisplayMode,
@@ -166,6 +169,11 @@ impl VucSession {
         active.link.send(&snapshot);
     }
 
+    /// The latest `0x39b` setting in local minutes since 1970, consumed once by the BSI.
+    pub fn take_clock_request(&self) -> Option<i64> {
+        self.active.as_ref()?.lock().clock_request.take()
+    }
+
     /// Returns `true` once when the active VUC reports `power off` after completing a shutdown.
     pub fn take_power_off(&self) -> bool {
         self.active.as_ref().is_some_and(|a| std::mem::take(&mut a.lock().powered_off))
@@ -208,8 +216,10 @@ fn apply_event(shared: &Mutex<Shared>, event: Event) -> bool {
         Event::Connected => {
             guard.synced = false;
             guard.needs_sync = true;
+            guard.warned_bad_clock = false;
             guard.status = VucStatus::default();
             guard.cluster.clear();
+            guard.clock_request = None;
             true
         }
         Event::Mode(mode) | Event::Reached(mode) => {
@@ -232,12 +242,24 @@ fn apply_event(shared: &Mutex<Shared>, event: Event) -> bool {
         Event::Watchdog { reset } => {
             if reset {
                 guard.cluster.clear();
+                guard.clock_request = None;
                 guard.status = VucStatus::default();
             }
             if guard.watchdog.len() >= MAX_WATCHDOG_REPORTS {
                 guard.watchdog.pop_front();
             }
             guard.watchdog.push_back(reset);
+            true
+        }
+        Event::Can { id: nac_vuc::can::CLOCK_REQUEST, data } => {
+            let Some(minute) = nac_vuc::can::DateTime::requested_minutes(&data) else {
+                if !guard.warned_bad_clock {
+                    guard.warned_bad_clock = true;
+                    log::warn!("VUC link: ignoring invalid clock setting on CAN 0x39b");
+                }
+                return false;
+            };
+            guard.clock_request = Some(minute);
             true
         }
         Event::Can { id, data } => guard.cluster.apply(id, &data),
@@ -285,13 +307,14 @@ mod tests {
 
         assert!(apply_event(
             &shared,
-            Event::Can { id: nac_cluster::can_id::CLOCK, data: vec![26, 4, 15, 10, 5] }
+            Event::Can { id: nac_vuc::can::CLOCK_REQUEST, data: vec![26, 4, 15, 10, 5, 0, 0, 0] }
         ));
         for _ in 0..(MAX_WATCHDOG_REPORTS + 5) {
             assert!(apply_event(&shared, Event::Watchdog { reset: true }));
         }
         let guard = shared.lock().unwrap();
         assert_eq!(guard.cluster, Cluster::default());
+        assert_eq!(guard.clock_request, None);
         assert_eq!(guard.watchdog.len(), MAX_WATCHDOG_REPORTS);
     }
 
@@ -327,7 +350,7 @@ mod tests {
     }
 
     #[test]
-    fn wrong_guest_time_cannot_shift_the_next_bsi_broadcast() {
+    fn only_a_valid_time_setting_changes_the_bsi_clock() {
         let (session, mut vuc, wake_rx) = connected_session();
         let mut lines = BufReader::new(vuc.try_clone().unwrap()).lines();
         assert_eq!(lines.next().unwrap().unwrap(), "hello 1");
@@ -345,13 +368,18 @@ mod tests {
         assert_eq!(lines.next().unwrap().unwrap(), "language english");
         assert_eq!(lines.next().unwrap().unwrap(), "cluster-display off");
         assert_eq!(lines.next().unwrap().unwrap(), bsi.sync_message().to_string());
-        // The guest reports 2125. Its clock must never feed the next host UTC+1 broadcast.
-        vuc.write_all(b"can 39b 7d01010000000000\n").unwrap();
+        // A truncated request must not replace the valid one. The cluster reads the BSI.
+        vuc.write_all(b"can 39b 9b0101013b000000\ncan 39b 7d01010000\nmode user-on\n").unwrap();
         wake_rx.recv_timeout(TIMEOUT).unwrap();
-        assert_eq!(session.cluster().unwrap().clock.unwrap().year, 2125);
-        let now = Instant::now();
+        wake_rx.recv_timeout(TIMEOUT).unwrap();
+        assert_eq!(session.cluster().unwrap().clock, None);
         let utc = UNIX_EPOCH + Duration::from_secs(1_798_761_599);
-        for (elapsed, expected) in [(0, "clock 9b0101003b000000"), (1, "clock 9b01010100000000")] {
+        let request = session.take_clock_request().unwrap();
+        assert_eq!(session.take_clock_request(), None);
+        assert_eq!(bsi.requested_offset(request, utc, 3600), Some(60));
+        bsi.set_clock_offset(60);
+        let now = Instant::now();
+        for (elapsed, expected) in [(0, "clock 9b0101013b000000"), (1, "clock 9b01010200000000")] {
             let delta = Duration::from_secs(elapsed);
             session.send(&[bsi.clock(now + delta, || (utc + delta, 3600)).unwrap()]);
             assert_eq!(lines.next().unwrap().unwrap(), expected);

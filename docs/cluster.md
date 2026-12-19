@@ -98,16 +98,22 @@ guessed turn arrow. Most individual codes outside `7` have not yet been observed
 eight raw 4-bit codes, but the per-lane direction and highlight bit encoding is **unknown**, so
 the dashboard does not draw lane arrows.
 
-### Clock (`0x276` and `0x39b`, standard)
+### Clock (`0x276`, standard)
 
 The awake host BSI sends the cluster its `0x276` broadcast directly each second
-([vuc.md](vuc.md)). It uses the same fields as `0x39b` below. The cluster ignores
-incomplete broadcasts, flashing time and year offsets above 125. The head unit
-can also report a time setting on `0x39b`.
+([vuc.md](vuc.md)). The cluster ignores
+incomplete broadcasts, flashing time and year offsets above 125. The host routes
+`0x39b` time-setting requests to the BSI. The cluster sees the adjusted time on
+the next `0x276` broadcast.
+
+Captured `0x39b` setting requests carry eight bytes (DLC 8). For example,
+`9a 0c 13 15 11 00 00 00` requests 19 December 2026 at 21:17. The five calendar
+fields match the broadcast below. Bit 11 marks flashing time on the broadcast.
+Its meaning on the request is unknown, so the BSI ignores it.
 
 | CAN ID | Fields |
 |---|---|
-| `0x39b` | `B0.1` (7b) year offset (`+2000` epoch **inferred**; `0x7f` invalid), `B1.4` (4b) month (`1..=12`), `B2.2` (6b) day (`1..=31`), `B3.3` (5b) hour (`0..=23`), `B4.2` (6b) minute (`0..=59`) |
+| `0x276` | `B0.1` (7b) year offset (`+2000` epoch **inferred**; valid offsets `0..=125`), `B1.4` (4b) month (`1..=12`), `B2.2` (6b) day (`1..=31`), `B3.3` (5b) hour (`0..=23`), `B4.2` (6b) minute (`0..=59`) |
 
 ### Other outgoing CAN frames
 
@@ -140,7 +146,7 @@ and BSI/climate/park-aid/CDC messages (`0x224`, `0x1a9`, `0x19b`, `0x364`, `0x1d
 
 ## In the emulator
 
-- **Pure decoding (`crates/nac-cluster`):** `Cluster::apply(id, data)` decodes `0x328`, `0x276`, `0x39b`,
+- **Pure decoding (`crates/nac-cluster`):** `Cluster::apply(id, data)` decodes `0x328`, `0x276`,
   `0x169`, `0x1e9`, `0x3a1`, `0x229` and `0x0a9` into typed Rust structs with uniform MSB-first
   bit extraction (`read_bits`), bounds checks, text-length caps, control-character sanitization
   and zero panics on arbitrary inputs. Complementary zoom and lane/JV frames for the same
@@ -195,5 +201,5 @@ and BSI/climate/park-aid/CDC messages (`0x224`, `0x1a9`, `0x19b`, `0x364`, `0x1d
   (`0x129`, `0x169`, `0x1e9`, `0x229`, `0x0a9`, `0x2e9`, `0x3a1`) on an active route (**seen
   live**); headless rendering of live LVDS2 frames and decoded live CAN guidance frames.
 - **Open:** live captures of the remaining `ManeuverPicto` codes (beyond `7`), `0x328` CarPlay
-  code, `0x39b` clock behaviour, per-lane nibble encoding in `0x229`/`0x0a9`, and periodic frame
-  repetition rates for staleness timeouts.
+  code, the meaning of `0x39b` flags outside the calendar fields, per-lane nibble encoding
+  in `0x229`/`0x0a9`, and periodic frame repetition rates for staleness timeouts.

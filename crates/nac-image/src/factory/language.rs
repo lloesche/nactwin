@@ -49,6 +49,7 @@ impl CalibrationEntry {
 /// - `ERG_DSO_BTEL_DATE_TIME_MENU_000`: show the date and time settings.
 /// - `ERG_DTO_BTEL_DATE_TIME_SYNC_000`: offer GPS clock synchronization.
 /// - `ERG_DTP_BTEL_DATE_TIME_SYNC_INIT_000`: enable sync until the user chooses otherwise.
+/// - `ERG_DTQ_BTEL_DATE_TIME_ZONE_INIT_000`: Berlin standard time (52 quarter-hours from UTC−12).
 /// - `ERG_OVIP_LOADING_SETUP_HWCONFIG` byte 2 bit 1 (`0x02`): hardware capability `VIDEO_OUT`
 ///   (LVDS2 output fitted).
 /// - `ERG_OVIP_DBZ_BTEL_ATT_DG_ECRAN_SECOND_000`: secondary cluster display fitted.
@@ -64,6 +65,7 @@ const DISPLAY_CALIBRATION: &[CalibrationEntry] = &[
     CalibrationEntry::flag("ERG_DSO_BTEL_DATE_TIME_MENU_000"),
     CalibrationEntry::flag("ERG_DTO_BTEL_DATE_TIME_SYNC_000"),
     CalibrationEntry::flag("ERG_DTP_BTEL_DATE_TIME_SYNC_INIT_000"),
+    CalibrationEntry { key: "ERG_DTQ_BTEL_DATE_TIME_ZONE_INIT_000", size: 1, data: "34" },
     CalibrationEntry::flag("ERG_OVIP_DBZ_BTEL_ATT_DG_ECRAN_SECOND_000"),
     CalibrationEntry::flag("ERG_OVIP_D9G_BTEL_ATT_DG_EXP_NAV_CSR_000"),
     CalibrationEntry::flag("ERG_OVIP_D9H_BTEL_ATT_DG_EXP_NAV_CAR_000"),
@@ -408,6 +410,7 @@ mod tests {
         assert_eq!(resources["ERG_DSO_BTEL_DATE_TIME_MENU_000"]["data"], "01");
         assert_eq!(resources["ERG_DTO_BTEL_DATE_TIME_SYNC_000"]["data"], "01");
         assert_eq!(resources["ERG_DTP_BTEL_DATE_TIME_SYNC_INIT_000"]["data"], "01");
+        assert_eq!(resources["ERG_DTQ_BTEL_DATE_TIME_ZONE_INIT_000"]["data"], "34");
         assert_eq!(resources.len(), Language::SWITCHES.len() + DISPLAY_CALIBRATION.len());
         assert_eq!(resources["ERG_OVIP_DAT_DG_GERMAN"]["data"], "01");
         assert_eq!(resources["ERG_OVIP_LOADING_SETUP_HWCONFIG"]["data"], "00000200000000000000");

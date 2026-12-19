@@ -656,7 +656,7 @@ mod tests {
         dashboard.cluster_guidance = true;
 
         let mut cluster = Cluster::default();
-        cluster.apply(nac_cluster::can_id::CLOCK, &[17, 6, 15, 10, 5, 0, 0, 0]);
+        cluster.apply(nac_cluster::can_id::BSI_CLOCK, &[17, 6, 15, 10, 5, 0, 0, 0]);
         cluster.apply(nac_cluster::can_id::INFO_NAV2, &[50, 0xff, 0x08, 0x00]);
         let mut fm = vec![0x00, 0x09, 0x24, 0x0a];
         fm.extend_from_slice(b"hr3");

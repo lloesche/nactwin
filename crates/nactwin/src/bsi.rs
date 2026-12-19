@@ -78,6 +78,10 @@ pub struct Bsi {
     sleep_at: Option<Instant>,
     /// Next clock broadcast on the awake comfort bus.
     clock_at: Option<Instant>,
+    /// Whole minutes relative to the PC's local clock, the resolution of CAN `0x276`.
+    clock_offset_minutes: i32,
+    /// Repeating the same `0x39b` must not keep setting the clock back.
+    last_requested_minute: Option<i64>,
 }
 
 impl Default for Bsi {
@@ -98,6 +102,8 @@ impl Default for Bsi {
             economy_started_at: None,
             sleep_at: None,
             clock_at: None,
+            clock_offset_minutes: 0,
+            last_requested_minute: None,
         }
     }
 }
@@ -378,6 +384,28 @@ impl Bsi {
         .min()
     }
 
+    /// Restores the saved adjustment at startup or resets to PC time with zero.
+    pub fn set_clock_offset(&mut self, minutes: i32) {
+        self.clock_offset_minutes = minutes;
+        self.clock_at = None;
+    }
+
+    /// Returns the adjustment for a new `0x39b`. GPS sync can
+    /// straddle a minute boundary, so ignore discrepancies of at most one minute.
+    pub fn requested_offset(&mut self, requested: i64, utc: SystemTime, zone: i32) -> Option<i32> {
+        if !self.can.life_phase.is_awake() || self.last_requested_minute == Some(requested) {
+            return None;
+        }
+        let seconds = utc.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs();
+        let local = i64::try_from(seconds).ok()?.checked_add(i64::from(zone))?.div_euclid(60);
+        let offset = i32::try_from(requested.checked_sub(local)?).ok()?;
+        self.last_requested_minute = Some(requested);
+        if self.clock_offset_minutes.abs_diff(offset) <= 1 {
+            return None;
+        }
+        Some(offset)
+    }
+
     /// Broadcasts the local time at 1 Hz. Sample the wall clock only when due, skipping
     /// missed ticks after a pause or an unrepresentable date.
     pub fn clock(
@@ -390,7 +418,8 @@ impl Bsi {
         }
         self.clock_at = Some(now + CLOCK_PERIOD);
         let (utc, offset) = sample();
-        DateTime::from_utc(utc, offset, true)?.encode().map(HostMessage::Clock)
+        let adjusted = i64::from(offset) + i64::from(self.clock_offset_minutes) * 60;
+        DateTime::from_utc(utc, adjusted, true)?.encode().map(HostMessage::Clock)
     }
 
     /// Advances BSI timers to `now`, returning any CAN signal updates and host power demand.
@@ -558,6 +587,40 @@ mod tests {
         bsi.on_power_off(later);
         assert_eq!(bsi.deadline(), None);
         assert_eq!(bsi.clock(later + CLOCK_PERIOD, sample), None);
+    }
+
+    #[test]
+    fn summer_and_winter_requests_survive_sync_repeats() {
+        let mut bsi = Bsi::default();
+        bsi.set_ignition(true);
+        let now = Instant::now();
+        let utc = SystemTime::UNIX_EPOCH + Duration::from_secs(1_798_761_599);
+        let winter = [0x9b, 1, 1, 0, 59, 0, 0, 0];
+        let summer = [0x9b, 1, 1, 1, 59, 0, 0, 0];
+        let minute = DateTime::requested_minutes(&summer).unwrap();
+        assert_eq!(bsi.requested_offset(minute, utc, 3600), Some(60));
+        bsi.set_clock_offset(60);
+        assert_eq!(bsi.clock(now, || (utc, 3600)), Some(HostMessage::Clock(summer)));
+        assert_eq!(bsi.requested_offset(minute, utc + Duration::from_secs(180), 3600), None);
+        for skew in [-1, 1] {
+            assert_eq!(bsi.requested_offset(minute + skew, utc, 3600), None);
+        }
+        assert_eq!(bsi.requested_offset(minute - 60, utc, 3600), Some(0));
+        bsi.set_clock_offset(0);
+        assert_eq!(bsi.clock(now, || (utc, 3600)), Some(HostMessage::Clock(winter)));
+    }
+
+    #[test]
+    fn reset_rejects_replayed_settings_but_accepts_a_new_time() {
+        let mut bsi = Bsi::default();
+        bsi.set_ignition(true);
+        let utc = SystemTime::UNIX_EPOCH + Duration::from_secs(1_798_761_599);
+        let minute = DateTime::requested_minutes(&[0x9b, 1, 1, 0, 59, 0, 0, 0]).unwrap();
+        assert_eq!(bsi.requested_offset(minute, utc, 0), Some(60));
+        bsi.set_clock_offset(60);
+        bsi.set_clock_offset(0);
+        assert_eq!(bsi.requested_offset(minute, utc, 0), None);
+        assert_eq!(bsi.requested_offset(minute + 5, utc, 0), Some(65));
     }
 
     #[test]

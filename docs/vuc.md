@@ -119,6 +119,12 @@ host BSI samples local time once a second while the bus is awake. It sends the s
 forwards it once the CAN plug-in is ready and drops ticks while powered off. Standalone
 `nac-boot` without a host BSI receives no clock broadcasts.
 
+When the head unit sets the time, the BSI reads the latest valid eight-byte `0x39b`
+and saves the requested difference from PC local time in whole minutes. A daylight
+saving change on the PC therefore shifts the car clock too. The BSI ignores
+repeats and differences of one minute or less because the frames omit seconds.
+**Reset clock to PC time** in the sidebar clears that adjustment.
+
 The frames the emulated VUC sends:
 
 | Id | Signals |
@@ -153,7 +159,9 @@ On a production boot, the initramfs checks the vehicle calibration package again
 on the persistent volume. A changed or missing checksum adds a calibration phase
 before the firmware starts its regular persistence clients. The administrator processes
 only the language switches and coding keys for the touchscreen status bar clock,
-cluster LVDS2 video and CAN navigation guidance. It adds missing configurable defaults
+date and time menu, GPS sync, time zone, cluster LVDS2 video and CAN navigation guidance.
+Berlin (UTC+1) is the initial zone until the user chooses one. Summer time is a separate
+setting. The administrator adds missing configurable defaults
 before the window manager and UI start. Existing choices and factory defaults remain intact.
 Under heavy host load a client finishing
 its startup work can cost one five-second notification timeout during this phase.

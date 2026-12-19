@@ -49,7 +49,7 @@ labels). Speed, speed-tape graduations, gear, outside temperature, trip and odom
 `nac_vuc::can::Vehicle` model and parked defaults as the emulated VUC (with ignition synchronized
 over the VUC link). The head unit sends audio/radio/media/phone, speed limit and optional
 turn-by-turn guidance over CAN. The host BSI sends local time (`0x276`) directly to the cluster
-and via the VUC to the head unit, which can also report a time setting on `0x39b`
+and via the VUC to the head unit; the head unit asks the BSI to set the time with `0x39b`
 ([cluster.md](cluster.md)). Unmodelled warning lamps and gauges stay hidden.
 Turning the left-lower `MODE` scroll wheel opens the cluster's
 right-hand drawer (*Anzeigen, Minimal, Personal, Navigation, Fahrhilfen*; 770 ms staggered brick
@@ -74,7 +74,7 @@ A separate ECU that composes its own picture:
 | Area | Content | Source in the emulator |
 |---|---|---|
 | left (driver side) | speed (digital; the analog dial belongs to the cluster's other view), speed-tape graduations, gear (`P`/`R`/`N`/`D`), speed-limit sign, warning and assistance icons | speed, scale numbers (derived from speed) and gear from `nac_vuc::can::Vehicle` rendered in `Cluster260-Regular.ttf`; speed-limit sign decoded from head-unit CAN `0x1e9` (`nac-cluster`, [cluster.md](cluster.md)); warning lamps unmodelled |
-| top bar | outside temperature (vehicle), audio/radio/media/phone source, clock | outside temperature from `nac_vuc::can::Vehicle` (`Cluster260-Regular.ttf`); audio/phone (`0x328` USDT, `Questrial-Regular.ttf` with `cl-radio`'s vector antenna/`FM` emblem for broadcast radio) decoded from `/dev/vuc_can` via the VUC link, clock (`Cluster260-Regular.ttf`) from BSI `0x276` and head-unit `0x39b` (`nac-cluster`, [cluster.md](cluster.md)) |
+| top bar | outside temperature (vehicle), audio/radio/media/phone source, clock | outside temperature from `nac_vuc::can::Vehicle` (`Cluster260-Regular.ttf`); audio/phone (`0x328` USDT, `Questrial-Regular.ttf` with `cl-radio`'s vector antenna/`FM` emblem for broadcast radio) decoded from `/dev/vuc_can` via the VUC link, clock (`Cluster260-Regular.ttf`) from BSI `0x276` (`nac-cluster`, [cluster.md](cluster.md)) |
 | bottom strip | trip distance, odometer, fuel gauge and warning icons | trip and odometer from `nac_vuc::can::Vehicle` (`Cluster260-Regular.ttf`); fuel gauge and warning icons unmodelled |
 | right | navigation map | the NAC's second LVDS output (800×480), rendered directly by `GenKit` via Vivante fbdev-EGL into the second half of `/dev/fb0`; CAN turn-by-turn guidance is shown by default when no live LVDS2 picture is present (`--no-cluster-guidance` to disable) |
 
@@ -254,6 +254,7 @@ as an error so typos aren't silently ignored.
   },
   "radio_sound": true,
   "watchdog": "reset",
+  "clock_offset_minutes": 0,
   "shutdown_media_evo": false
 }
 ```
@@ -263,6 +264,7 @@ as an error so typos aren't silently ignored.
 | `place` | Hamburg, Jungfernstieg (`53.5531`, `9.9925`, `8` m; omitted when default) | Where the car is parked: the emulated GNSS receiver reports it, and the radio receives what is on air there from the bundled transmitter catalogue (overridden by `nactwin-data/broadcast/transmitters.tsv` if present) | `--place <lat>,<lon>` |
 | `radio_sound` | `true` | Play the tuned station's live stream on the PC's default output device at the unit's volume ([broadcast.md](broadcast.md)) | `--radio-sound speakers\|off\|<file.wav>` |
 | `watchdog` | `"reset"` | What the emulated VUC does when the unit's lifesign stops or a VUC power timeout expires: `"reset"` resets the unit as in the car, `"log"` only reports it | `--watchdog reset\|log` |
+| `clock_offset_minutes` | `0` | Car clock adjustment relative to PC local time. The head unit sets it via `0x39b`. Use **Reset clock to PC time** in the sidebar to clear it. | — |
 | `shutdown_media_evo` | `false` | VUC option `OPTION_SHUTDOWN_MEDIA_EVO`: keeps the head unit in `UserOn` after ignition off until the driver's door opens, the car locks, power save activates, or the simulated BSI's 3-minute bus sleep timer expires (emulator limit: the VUC's CAN keep-awake request to the BSI is not yet identified; applies immediately over the VUC link) | — |
 
 Command-line overrides apply only to the current run and are never saved back to `settings.json`;

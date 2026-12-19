@@ -40,8 +40,6 @@ pub mod can_id {
     pub const AUDIO_EXPORT: u16 = 0x328;
     /// Local time broadcast by the BSI.
     pub const BSI_CLOCK: u16 = 0x276;
-    /// Date and time (`HORLOGE_REP`).
-    pub const CLOCK: u16 = 0x39b;
     /// Compact navigation guidance (`NavRosace`).
     pub const NAV_ROSACE: u16 = 0x3a1;
 }
@@ -53,7 +51,7 @@ pub struct Cluster {
     pub audio: Option<AudioSource>,
     /// Navigation guidance and road speed limit (`0x169`, `0x1e9`, `0x3a1`, `0x229`, `0x0a9`).
     pub nav: Navigation,
-    /// Date and time (`0x276` or `0x39b`), once a valid frame has been received.
+    /// Date and time (`0x276`), once a valid frame has been received.
     pub clock: Option<Clock>,
 }
 
@@ -76,9 +74,6 @@ impl Cluster {
             can_id::NAV_MATT_GEN3 => self.nav.apply_matt_gen3(data),
             can_id::BSI_CLOCK => {
                 Clock::from_bsi(data).is_some_and(|clock| set(&mut self.clock, Some(clock)))
-            }
-            can_id::CLOCK => {
-                Clock::decode(data).is_some_and(|clock| set(&mut self.clock, Some(clock)))
             }
             _ => false,
         }
@@ -123,7 +118,7 @@ mod tests {
 
         assert!(cluster.apply(can_id::INFO_NAV2, &[80, 0xff, 0x08, 0x00]));
         assert_eq!(cluster.nav.displayed_speed_limit(), Some(80));
-        assert!(cluster.apply(can_id::CLOCK, &[26, 4, 12, 9, 45]));
+        assert!(cluster.apply(can_id::BSI_CLOCK, &[26, 4, 12, 9, 45, 0, 0, 0]));
         assert_eq!(
             cluster.clock,
             Some(Clock { year: 2026, month: 4, day: 12, hour: 9, minute: 45 })
@@ -142,7 +137,6 @@ mod tests {
             can_id::NAV_MATT_GEN2,
             can_id::AUDIO_EXPORT,
             can_id::BSI_CLOCK,
-            can_id::CLOCK,
             can_id::NAV_ROSACE,
             0x000,
             0x7ff,

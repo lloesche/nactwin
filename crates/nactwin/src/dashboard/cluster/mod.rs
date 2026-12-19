@@ -4,8 +4,8 @@
 //!   faces (`Cluster260-Regular.ttf` for figures/gear and `Questrial-Regular.ttf` for labels):
 //!   - Car-owned readings from [`nac_vuc::can::Vehicle`]: outside temperature, speed scale
 //!     (`20`/`10`/`0` around the current speed), gear, speed, trip and odometer.
-//!   - Head-unit-owned readings from [`nac_cluster::Cluster`]: active audio / radio / media /
-//!     phone / projection source (`0x328`) and clock (`0x39b`).
+//!   - CAN readings from [`nac_cluster::Cluster`]: active audio / radio / media /
+//!     phone / projection source (`0x328`) and the BSI clock (`0x276`).
 //! - Left fixed-instruments pane: circular road speed-limit sign (`0x1e9`, only when authorized).
 //! - Right configurable pane ([`guidance`]): CAN turn-by-turn navigation guidance (on by default
 //!   when no live LVDS2 picture is shown; disable with `--no-cluster-guidance`).

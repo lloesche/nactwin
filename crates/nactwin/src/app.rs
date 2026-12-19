@@ -144,6 +144,7 @@ impl NactwinApp {
         let mut dashboard = Dashboard::new(ctx, config.telematics_box);
         dashboard.cluster_guidance = config.cluster_guidance;
         let mut vehicle = Bsi::default();
+        vehicle.set_clock_offset(sidebar.settings().saved().clock_offset_minutes);
         // A unit attached to is running, so the car is on; the ignition powers only a unit
         // started here.
         vehicle.set_ignition(config.start || config.attach.is_some());
@@ -329,6 +330,7 @@ impl NactwinApp {
                 SidebarAction::SleepBusNow => {
                     self.drive_vehicle(ctx, now, |v| v.sleep_bus_now(now));
                 }
+                SidebarAction::ResetClock => self.apply_clock_offset(0),
                 SidebarAction::Language(language) => {
                     self.controls.send(&[HostMessage::Language(language)]);
                 }
@@ -337,6 +339,11 @@ impl NactwinApp {
                 }
             }
         }
+    }
+
+    fn apply_clock_offset(&mut self, offset: i32) {
+        self.vehicle.set_clock_offset(offset);
+        self.sidebar.save_clock_offset(offset, &mut self.session);
     }
 
     /// Keeps the VUC session on the machine's VUC while it runs, syncs VUC settings and BSI CAN
@@ -358,6 +365,15 @@ impl NactwinApp {
             cluster_display,
             self.vehicle.sync_message(),
         );
+        if let Some(request) = self.controls.take_clock_request()
+            && let Some(offset) = self.vehicle.requested_offset(
+                request,
+                SystemTime::now(),
+                crate::os::local_utc_offset_secs(),
+            )
+        {
+            self.apply_clock_offset(offset);
+        }
         for reset in self.controls.drain_watchdog_reports() {
             if reset {
                 self.session.report_error("The unit's watchdog fired: the VUC reset the SoC.");
@@ -1260,6 +1276,22 @@ mod tests {
         let commands = t.frame(false);
         assert!(commands.contains(&ViewportCommand::Close));
         assert!(!t.force_stopped.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn resetting_the_car_clock_clears_the_saved_adjustment() {
+        let mut t = TestApp::new("clock-reset", false);
+        t.app.vehicle.set_ignition(true);
+        t.app.apply_clock_offset(60);
+        let now = Instant::now();
+        t.app.apply_sidebar_actions(&t.ctx, vec![SidebarAction::ResetClock], now);
+        let saved = crate::settings::Settings::load(&t.dir).unwrap();
+        assert_eq!(saved.clock_offset_minutes, 0);
+        let utc = SystemTime::UNIX_EPOCH + Duration::from_secs(1_798_761_599);
+        assert_eq!(
+            t.app.vehicle.clock(now, || (utc, 0)),
+            Some(HostMessage::Clock([0x9a, 12, 31, 23, 59, 0, 0, 0]))
+        );
     }
 
     #[test]

@@ -44,6 +44,7 @@ pub(crate) enum SidebarAction {
     Locked(bool),
     PowerSave(bool),
     SleepBusNow,
+    ResetClock,
     Language(Language),
     ShutdownMediaEvo(bool),
 }
@@ -288,6 +289,16 @@ impl Sidebar {
             actions.push(SidebarAction::ShutdownMediaEvo(after_run));
         }
 
+        if ui
+            .add_enabled(
+                self.settings.saved().clock_offset_minutes != 0,
+                egui::Button::new("Reset clock to PC time"),
+            )
+            .clicked()
+        {
+            actions.push(SidebarAction::ResetClock);
+        }
+
         let place_overridden = self.settings.overrides().place.is_some();
         let place_hover = if place_overridden {
             "Overridden by --place for this run."
@@ -357,6 +368,12 @@ impl Sidebar {
                 self.open_machine_logs(session);
             }
         });
+    }
+
+    pub(crate) fn save_clock_offset(&mut self, minutes: i32, session: &mut Session) {
+        if self.settings.set_clock_offset(minutes) {
+            report_save_result(self.settings.save(&self.data_dir), session);
+        }
     }
 
     fn apply_and_save_settings(&self, session: &mut Session) {

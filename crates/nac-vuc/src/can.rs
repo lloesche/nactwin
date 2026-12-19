@@ -454,7 +454,6 @@ impl Signal {
     }
 
     /// The signal's value in `frame`.
-    #[cfg(test)]
     fn get(self, frame: &[u8; 8]) -> u64 {
         let shift = 64 - self.start - self.len;
         (u64::from_be_bytes(*frame) >> shift) & (u64::MAX >> (64 - self.len))
@@ -519,6 +518,8 @@ const ENGINE: u16 = 0x3f0;
 
 /// 0x276, the body controller's date and time broadcast.
 pub const CLOCK_FRAME: u16 = 0x276;
+/// Head unit request to set the BSI clock (`HORLOGE_REP`).
+pub const CLOCK_REQUEST: u16 = 0x39b;
 /// How often the body controller broadcasts `0x276` on the comfort CAN bus (1 Hz).
 pub const CLOCK_PERIOD: Duration = Duration::from_secs(1);
 /// Time format: `0` = 12-hour, `1` = 24-hour.
@@ -567,6 +568,27 @@ impl DateTime {
             && self.minute <= 59
     }
 
+    /// Converts an eight-byte `HORLOGE_REP` request (`0x39b`) to local minutes since 1970.
+    /// The five calendar fields match `0x276`. Only the calendar fields determine validity.
+    pub fn requested_minutes(data: &[u8]) -> Option<i64> {
+        let bytes: &[u8; 8] = data.try_into().ok()?;
+        let time = Self {
+            year: Self::MIN_YEAR + CLOCK_YEAR.get(bytes) as u16,
+            month: CLOCK_MONTH.get(bytes) as u8,
+            day: CLOCK_DAY.get(bytes) as u8,
+            hour: CLOCK_HOUR.get(bytes) as u8,
+            minute: CLOCK_MINUTE.get(bytes) as u8,
+            hour_24: TIME_FORMAT.get(bytes) != 0,
+        };
+        if !time.is_valid() {
+            return None;
+        }
+        let years: i64 = (1970..time.year).map(|y| 365 + i64::from(is_leap_year(y))).sum();
+        let months: i64 = (1..time.month).map(|m| i64::from(days_in_month(time.year, m))).sum();
+        let days = years + months + i64::from(time.day) - 1;
+        Some((days * 24 + i64::from(time.hour)) * 60 + i64::from(time.minute))
+    }
+
     /// Converts signed seconds since `1970-01-01 00:00:00` (already shifted to local wall-clock
     /// time) into a valid [`DateTime`], returning `None` if the year falls outside
     /// `2000..=2125`.
@@ -587,9 +609,9 @@ impl DateTime {
     }
 
     /// Converts a UTC [`SystemTime`] shifted by `utc_offset_secs` into a valid local [`DateTime`].
-    pub fn from_utc(utc: SystemTime, utc_offset_secs: i32, hour_24: bool) -> Option<Self> {
+    pub fn from_utc(utc: SystemTime, utc_offset_secs: i64, hour_24: bool) -> Option<Self> {
         let unix_secs = i64::try_from(utc.duration_since(UNIX_EPOCH).ok()?.as_secs()).ok()?;
-        Self::from_unix_seconds(unix_secs.checked_add(i64::from(utc_offset_secs))?, hour_24)
+        Self::from_unix_seconds(unix_secs.checked_add(utc_offset_secs)?, hour_24)
     }
 
     /// Encodes this date/time into an 8-byte CAN `0x276` payload (steady display, bytes `5..8`
@@ -899,6 +921,25 @@ mod tests {
         let framed = bus_frame(CLOCK_FRAME, &payload);
         assert_eq!(&framed[..5], &[0x02, 0x01, 0x02, 0x76, 8]);
         assert_eq!(&framed[5..], &payload);
+    }
+
+    #[test]
+    fn clock_requests_require_a_complete_set_calendar_date() {
+        let leap = [0x98, 2, 29, 23, 59, 0, 0, 0];
+        let minutes = DateTime::requested_minutes(&leap).unwrap();
+        let mut flagged = leap;
+        flagged[1] |= 0x10;
+        assert_eq!(DateTime::requested_minutes(&flagged), Some(minutes));
+        assert_eq!(DateTime::from_unix_seconds(minutes * 60, true).unwrap().encode(), Some(leap));
+        for data in [
+            &leap[..7],
+            &[0x99, 2, 29, 23, 59, 0, 0, 0],
+            &[0xff; 8],
+            &[0x9a, 4, 1, 24, 0, 0, 0, 0],
+            &[0; 9],
+        ] {
+            assert_eq!(DateTime::requested_minutes(data), None);
+        }
     }
 
     #[test]

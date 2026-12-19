@@ -11,6 +11,7 @@
 //!   "language": "german",
 //!   "radio_sound": true,
 //!   "watchdog": "reset",
+//!   "clock_offset_minutes": 0,
 //!   "shutdown_media_evo": false
 //! }
 //! ```
@@ -24,6 +25,7 @@
 //! - `watchdog`: what the vehicle controller does when the unit's lifesign stops or a VUC power
 //!   timeout expires — `"reset"` (the default, as in the car) or `"log"` (reports it without
 //!   resetting); `--watchdog` overrides it for one run without saving.
+//! - `clock_offset_minutes`: whole minutes added to PC local time (default zero).
 //! - `shutdown_media_evo`: VUC telecoding `OPTION_SHUTDOWN_MEDIA_EVO` (default: `false`, matching
 //!   the car this emulation follows where the radio goes off at ignition off). When `true`, the
 //!   head unit stays in `UserOn` after ignition off until the driver's door opens, the car locks,
@@ -88,6 +90,8 @@ pub struct Settings {
     #[serde(with = "watchdog_serde")]
     pub watchdog: Watchdog,
     pub shutdown_media_evo: bool,
+    /// Adjustment requested by the head unit, relative to the PC's local clock.
+    pub clock_offset_minutes: i32,
 }
 
 impl Default for Settings {
@@ -98,6 +102,7 @@ impl Default for Settings {
             radio_sound: true,
             watchdog: Watchdog::Reset,
             shutdown_media_evo: false,
+            clock_offset_minutes: 0,
         }
     }
 }
@@ -198,6 +203,15 @@ impl UserSettings {
             return false;
         }
         self.saved.shutdown_media_evo = enabled;
+        true
+    }
+
+    /// Returns whether the adjustment to PC local time changed.
+    pub fn set_clock_offset(&mut self, minutes: i32) -> bool {
+        if self.saved.clock_offset_minutes == minutes {
+            return false;
+        }
+        self.saved.clock_offset_minutes = minutes;
         true
     }
 
@@ -460,6 +474,19 @@ mod tests {
     }
 
     #[test]
+    fn clock_adjustment_and_reset_survive_restart() {
+        let dir = temp_dir("clock");
+        let mut user = UserSettings::default();
+        for minutes in [60, -120, 0] {
+            assert!(user.set_clock_offset(minutes));
+            assert!(!user.set_clock_offset(minutes));
+            user.save(&dir).unwrap();
+            assert_eq!(Settings::load(&dir).unwrap().clock_offset_minutes, minutes);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn language_changes_survive_a_restart() {
         let dir = temp_dir("language");
         let mut user = UserSettings::default();
@@ -510,6 +537,7 @@ mod tests {
             radio_sound: false,
             watchdog: Watchdog::Log,
             shutdown_media_evo: true,
+            clock_offset_minutes: 60,
         };
         first.save(&dir).unwrap();
         assert_eq!(Settings::load(&dir).unwrap(), first);
