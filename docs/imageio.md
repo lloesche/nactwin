@@ -168,9 +168,9 @@ services write their containers to flash themselves.
 |---|---|---|
 | raw flash | the NAND's raw partition with NBA ([nand.md](nand.md)), the eMMC's first partition | the media, as on the unit; the firmware's image I/O library and `iio-starter` run unchanged |
 | exchange data | the guest kernel's `nac-shm-access` ([`emu/kernel/nac-shm-access.patch`](../emu/kernel/nac-shm-access.patch), `CONFIG_NAC_SHM_ACCESS`) | `/proc/oip/ssw/shm_access` with the unit's files and operations, from exchange data handed to it in a file |
-| factory | [`nac_image::factory`](../crates/nac-image/src/factory.rs), when `nac-emu` makes a new NAND image | the hardware info, in NBA's volume |
+| factory | [`nac_image::factory`](../crates/nac-image/src/factory.rs), when `nac-emu` prepares a NAND image | the i.MX6 boot records (FCB/DBBT), the hardware info, and the secured coding container |
 | bootloader | [`nac-init`](../guest/crates/nac-init/src/preload.rs), before it hands over to the firmware | reads the cache table's images from NBA's volume into the exchange data |
-| formats | [`nac-iio`](../crates/nac-iio) | images, the hardware info's container, the exchange data, NBA's on-flash format |
+| formats | [`nac-iio`](../crates/nac-iio) | images, the hardware info and secured containers, boot records (FCB/DBBT), the exchange data, NBA's on-flash format |
 
 ### The driver
 
@@ -210,13 +210,22 @@ the blocks it writes ([`nac_iio::nba`](../crates/nac-iio/src/nba.rs)):
 
 ### The factory and the bootloader
 
-- **Factory.** When `nac-emu` makes a new NAND image, it writes the hardware info into it as the
-  factory's tool does through the image I/O library: the image as the library leaves it after
-  its first write (write count 1, generation 1) in LEB 3, in PEB 16 (sequence 1), in use, as
-  the daemon writes a new unit's first LEB: byte for byte what the firmware's library writes for
-  the same image. The daemon's first scan finds it in use and keeps it; the VLow container's
-  images go to the next PEBs. A new unit has its hardware info before its first start;
-  an existing NAND image is never touched.
+- **Factory.** When `nac-emu` prepares a NAND image — whether newly created or pre-existing — it
+  idempotently fills in whatever factory state is still missing on the raw partition, leaving any
+  existing boot records, hardware info, or secured data untouched:
+  - **Boot records** ([`nac_iio::fcb`](../crates/nac-iio/src/fcb.rs)): four redundant i.MX6 GPMI
+    Firmware Configuration Block (FCB) copies in PEBs `0..4` (Hamming(13,8)-protected, with the
+    unit's 4 KiB + 224 B NAND geometry, 16-bit GF13 BCH layout, 1 metadata byte, and bootloader
+    start pointing at PEB 8) and four empty Discovered Bad Block Table (DBBT) copies in PEBs
+    `4..8`, each written only when all four PEBs of its search area are still erased (`0xFF`).
+    This satisfies the image I/O service's boot-record sync at boot.
+  - **Hardware info** (`0x0606`, LEB 3): written into the first erased usable PEB (PEB 16 on a
+    fresh NAND, sequence 1), in use, byte for byte as the image I/O library writes it.
+  - **Secured container** (`0x0636`, LEB 5, [`nac_iio::secured`](../crates/nac-iio/src/secured.rs)):
+    an FLI image (version `[1, 0, 0, 0]`) carrying the 16-byte `LILI` header, the 256-slot key
+    directory, and grouped coding objects (`0x01000000` group header and `'['`-tagged records
+    with XOR checksums), written into the next erased usable PEB (PEB 17 on a fresh NAND,
+    sequence 2) only when neither `0x0636` nor `0x0637` is already present.
 - **Bootloader.** `nac-init` reads NBA's volume through the `nac-nand` driver's raw access to
   `/dev/mtd0` (pages and OOB without error correction), as the bootloader reads the chip: the
   newer copy of each pair of the cache table, by the generation in its header (counting on
@@ -239,9 +248,18 @@ The emulated unit's hardware info ([`factory::hwinfo`](../crates/nac-image/src/f
 Keys of hardware the emulator lacks (the TEF tuner, Apple authentication, the touchscreen
 constants) are left out, as on a unit whose factory didn't write them.
 
+The emulated unit's secured coding ([`factory::secured`](../crates/nac-image/src/factory.rs)):
+
+| Key | Resource | Value |
+|---|---|---|
+| `0x88A0` | `ERG_OVIP_DME_BTEL_DAT_DG_BRAND_CFG_000` | `0x01`: Citroën (selects the `Essentiel` HMI universe and Citroën brand configuration) |
+| `0x9080` | `ERG_OVIP_DBZ_BTEL_ATT_DG_ECRAN_SECOND_000` | `0x00`: single display (firmware update factory default) |
+| `0xB680` | `ERG_OVIP_DAT_DG_LUMINOSITY_DAYLIGHT` | `0x08`: mid-scale daylight luminance (display manager's compiled nominal default and local luminosity default) |
+| `0xB681`, `0xB682` | `ERG_OVIP_DAT_DG_LUM_OFFSET_{DARKNESS,DAYLIGHT}` | `0x04`: zero offset under the display manager's 4-biased signed encoding (`value - 4`) |
+
 ### Checking it
 
 On the console, `nac-init` names the images it handed over (`nac-init: exchange data:
-iio_0606`); in the guest, `dmesg | grep nac-shm-access` shows the driver's take-over and
-`ls -l /proc/oip/ssw/shm_access` the files. The hardware info service
-logs the number of keys it found in the container through DLT.
+iio_0636, iio_0606`); in the guest, `dmesg | grep nac-shm-access` shows the driver's take-over
+and `ls -l /proc/oip/ssw/shm_access` the files. The hardware info and secured persistence
+services log the containers they found through DLT.

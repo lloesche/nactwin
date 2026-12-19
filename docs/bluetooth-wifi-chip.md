@@ -234,7 +234,8 @@ application's resource table and default data.
 ## Open
 
 - **The chip's UART**: the Wave 2's `/dev/ttymxc1` doesn't exist in the emulator; `ldattach`
-  fails on it and the power-up goes on (the emulated chip needs no second host interface).
+  fails on it and the power-up goes on (the emulated chip needs no second host interface). The
+  display serializer's `/dev/ttymxc4` is omitted for the same reason ([lvds.md](lvds.md)).
 - **Wi-Fi configuration layers**: the real driver passes the SME the MIB files of the Wi-Fi
   subsystem's configuration layers that the Hydra driver cached (`MibFileFetchInd`); the
   emulated chip has none cached and confirms the fetch empty, so the SME keeps its defaults.

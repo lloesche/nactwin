@@ -43,11 +43,12 @@ impl Partition {
     };
 
     /// System state: `early-init-sub1.sh` bind-mounts its `var` and `opt` over the root
-    /// filesystem's.
+    /// filesystem's, and points `/var/volatile` at `/tmp/volatile` (tmpfs).
     ///
-    /// Runtime state lives on tmpfs: `var/run` and `var/lock` in `/run`, where libdbus looks for
-    /// the system bus socket; `var/log` and `var/tmp` in `/var/volatile` → `/tmp/volatile`, which
-    /// is recreated at every boot.
+    /// Runtime state lives under `/var/volatile`, matching `usr/lib/tmpfiles.d/volatile.conf`:
+    /// `var/cache`, `var/lock`, `var/log`, `var/run` and `var/tmp` are relative symlinks into
+    /// `volatile/*` (D-Bus uses `/run/dbus/system_bus_socket` directly). Lifecycle scripts write
+    /// `/var/lib/systemd/system_status.txt` without creating its parent directory first.
     ///
     /// The firewall's static rules are factory content too: `var/oip`.
     pub const RW_DATA: Partition = Partition {
@@ -56,13 +57,14 @@ impl Partition {
         mount_point: "/mnt/oip_rw_data",
         initial: || {
             let var = Layout::new()
-                .symlink("run", "/run")
-                .symlink("lock", "/run/lock")
+                .symlink("cache", "volatile/cache")
+                .symlink("lock", "volatile/lock")
                 .symlink("log", "volatile/log")
+                .symlink("run", "volatile/run")
                 .symlink("tmp", "volatile/tmp")
                 .dir("lib", Attr::root(0o755))
+                .dir("lib/systemd", Attr::root(0o755))
                 .dir("local", Attr::root(0o755))
-                .dir("cache", Attr::root(0o755))
                 .dir("spool", Attr::root(0o755));
             Layout::new().nest("var", var).nest("var/oip", firewall()).dir("opt", Attr::root(0o755))
         },
@@ -115,8 +117,14 @@ mod tests {
     }
 
     #[test]
-    fn var_run_points_at_the_dbus_socket_directory() {
-        assert_eq!(node(Partition::RW_DATA, "var/run"), Some(Node::Symlink("/run".into())));
+    fn var_volatile_symlinks_and_systemd_dir_match_firmware() {
+        for name in ["cache", "lock", "log", "run", "tmp"] {
+            assert_eq!(
+                node(Partition::RW_DATA, &format!("var/{name}")),
+                Some(Node::Symlink(format!("volatile/{name}").into()))
+            );
+        }
+        assert_eq!(node(Partition::RW_DATA, "var/lib/systemd"), Some(Node::Dir));
         assert_eq!(node(Partition::RW_DATA, "opt"), Some(Node::Dir));
     }
 

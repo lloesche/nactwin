@@ -22,7 +22,7 @@ disks. The goal is the full system with both screens and its inputs; the
 | Maps | installed by the navigation from a map update into the datastore's navigation folder (`/media/datastore/nav`) | an ext2 image of that folder with the map update installed, built on the host and mounted over it read-only; see [Maps](#maps) |
 | Display | Vivante GPU, two LVDS outputs | virtio-gpu framebuffer 1600×480 holding both 800×480 outputs; the compositor draws through our software output plugin `libwlxs-sw-output.so` ([`guest/crates/sw-output`](../guest/crates/sw-output), pixel work in [`guest/crates/blit`](../guest/crates/blit); ABI in [winston-output-abi.md](winston-output-abi.md)); no text console on it, so the screens stay dark until the compositor draws, as on the unit |
 | Client graphics | Vivante's EGL and OpenGL ES 1 and 2 on the GPU (Qt Quick needs ES 2), with its direct textures for video | the `soft-gpu` component: our `libEGL.so.1` (EGL and the direct textures) over Mesa's OpenGL ES 1 and 2, rendering on the host GPU via `virgl` by default (`virtio-gpu-gl-pci`) with automatic fallback to `softpipe` in software (see [Client graphics](#client-graphics) and [gpu-acceleration.md](gpu-acceleration.md)) |
-| Image I/O | factory-written hardware info on raw flash; the bootloader's exchange data in RAM, `/proc/oip/ssw/shm_access` | the hardware info written into NBA's volume when the host makes a new NAND image, as the factory does; `nac-init` reading the exchange data's images from it as the bootloader does, for the guest kernel's `nac-shm-access` driver ([imageio.md](imageio.md)) |
+| Image I/O | factory-written boot records (FCB/DBBT), hardware info, and secured coding on raw flash; the bootloader's exchange data in RAM, `/proc/oip/ssw/shm_access` | boot records, hardware info (`0x0606`), and secured coding (`0x0636`) filled in idempotently on the raw partition when the host prepares a NAND image; `nac-init` reading the exchange data's images from NBA as the bootloader does, for the guest kernel's `nac-shm-access` driver ([imageio.md](imageio.md)) |
 | Low-voltage detector | a supply monitor on GPIOs, `vlow_handler.ko`: `/dev/vlow`, the persistence's emergency page on flash | the guest kernel's `vlow_handler` driver, its supply line set from the host's power supply ([vlow.md](vlow.md)) |
 | Kernel trace buffer | Continental's `kmod_printk()` lines in `/dev/conti_kmod_tracing`, read by the trace router | the guest kernel's `conti_kmod_tracing` driver, fed by the USB supervision ([conti-devices.md](conti-devices.md)) |
 | Watchdog | `/dev/watchdog`, a proxy: the kernel toggles a lifesign for the VUC, which resets the SoC when it stops | the guest kernel's `conti_wdog` driver, the lifesign an attribute that `nac-vucd` watches ([conti-devices.md](conti-devices.md#the-watchdog-proxy)) |
@@ -424,6 +424,12 @@ The unit's own rules aren't known. The emulated unit's factory gives each folder
 own, `nac-emu.rules`, whose filter table leaves every chain open: the network the emulator had
 before, with the firmware loading it as on the unit.
 
+The rest of `/var` follows `usr/lib/tmpfiles.d/volatile.conf`: `var/{cache,lock,log,run,tmp}`
+are relative symlinks into `volatile/*` (which `early-init-sub1.sh` links to `/tmp/volatile`),
+and `var/lib/systemd` exists so lifecycle scripts can write `/var/lib/systemd/system_status.txt`.
+NAND images created before this layout change must be recreated (by resetting or deleting
+`nand.img`) so `rwdata` is formatted with the `volatile/*` symlinks and `var/lib/systemd`.
+
 ### The firmware update
 
 On the unit, an update runs in a system of its own. The production system's `swl-manager` finds
@@ -810,9 +816,9 @@ accelerates context switches by 81×, `mmap`+page faults by 362×, and tmpfs I/O
   and the HMI processes find the display universe and register their screens from
   `/media/datastore/ui`.
 - **Running:** D-Bus, persistence (`pas-daemon`), lifecycle management (`nodestatemanager-daemon`).
-  Getting there required three emulation fixes: mounting `/run` and `/tmp` before `early-init`
-  (it starts D-Bus before systemd would hide its socket), providing the second writable volume
-  for `/var` and `/opt`, and pointing `/var/run` at `/run`.
+  Getting there required mounting `/run` and `/tmp` before `early-init` (it starts D-Bus on
+  `/run/dbus/system_bus_socket` before systemd would hide its socket) and providing the second
+  writable volume for `/var` and `/opt` with the `volatile/*` symlinks and `/var/lib/systemd`.
 - **NAND:** the unit's chip and partitions; the firmware's block manager NBA runs on its raw
   partition, and the persistence's VLow container keeps its emergency images there
   ([nand.md](nand.md)).
@@ -846,10 +852,9 @@ accelerates context switches by 81×, `mmap`+page faults by 362×, and tmpfs I/O
 - **Maps:** a map update's map image is mounted where the navigation reads its maps.
 - **Persistence:** the update's package stage installs every application's resource table and
   default data in the update system, as on the unit (see [The firmware update](#the-firmware-update)).
-  The persistence's coding container (`storage: secure`, the vehicle coding such as the brand)
-  lives in an ImageIO image whose shared memory the unit's kernel serves
-  (`/proc/oip/ssw/shm_access/iio_<id>`, a built-in Continental driver the emulator's kernel
-  lacks), so reads of coding values fail and their users fall back to the defaults.
+  The hardware info (`0x0606`) and secured coding container (`0x0636`, carrying the Citroën brand
+  and display luminance calibration) are provisioned into NBA on the raw NAND and presented to
+  user space in `/proc/oip/ssw/shm_access` ([imageio.md](imageio.md)).
 
 ## Roadmap
 

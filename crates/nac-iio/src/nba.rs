@@ -47,11 +47,12 @@ impl Layout {
     pub const UNIT: Self = Self { page: 4096, oob: 224, pages_per_block: 64 };
 
     /// A LEB's size: an eraseblock less its header pages.
-    pub fn leb_size(&self) -> usize {
+    pub const fn leb_size(&self) -> usize {
         (self.pages_per_block - HEADER_PAGES) as usize * self.page
     }
 
-    fn first_page(&self, peb: u32) -> u32 {
+    /// First page index of physical eraseblock `peb`.
+    pub const fn first_page(&self, peb: u32) -> u32 {
         peb * self.pages_per_block
     }
 }
@@ -182,6 +183,7 @@ pub trait FlashWrite: Flash {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Map {
     blocks: BTreeMap<u32, (BlockHeader, BlockState)>,
+    max_sequence: u32,
 }
 
 impl Map {
@@ -202,6 +204,9 @@ impl Map {
             }
             flash.read_oob(first + header.state_page, &mut oob)?;
             let state = BlockState::of(oob[layout.oob - STATE_SIZE..].try_into().unwrap());
+            if matches!(state, BlockState::InUse | BlockState::Discarding | BlockState::Discarded) {
+                map.max_sequence = map.max_sequence.max(header.sequence);
+            }
             map.consider(header, state);
         }
         Ok(map)
@@ -230,6 +235,11 @@ impl Map {
     /// The PEB holding `leb`.
     pub fn peb(&self, leb: u32) -> Option<u32> {
         self.blocks.get(&leb).map(|(header, _)| header.peb)
+    }
+
+    /// Highest block sequence number seen across the volume's PEBs, or `0` if empty.
+    pub fn max_sequence(&self) -> u32 {
+        self.max_sequence
     }
 }
 
@@ -285,6 +295,24 @@ pub fn read_leb<F: Flash>(flash: &mut F, layout: Layout, peb: u32) -> Result<Vec
         flash.read_page(first + index as u32, page)?;
     }
     Ok(data)
+}
+
+/// Whether every page (data and OOB) of `peb` is erased (`0xFF`).
+pub fn is_peb_erased<F: Flash>(flash: &mut F, layout: Layout, peb: u32) -> Result<bool, F::Error> {
+    let mut data = vec![0u8; layout.page];
+    let mut oob = vec![0u8; layout.oob];
+    let first = layout.first_page(peb);
+    for page in first..first + layout.pages_per_block {
+        flash.read_page(page, &mut data)?;
+        if !data.iter().all(|&b| b == 0xff) {
+            return Ok(false);
+        }
+        flash.read_oob(page, &mut oob)?;
+        if !oob.iter().all(|&b| b == 0xff) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Writes `data` (at most a LEB) as `header`'s LEB into its PEB, which must be erased: the
@@ -401,7 +429,8 @@ pub(crate) mod tests {
         let mut flash = Memory::erased(layout, 8);
         let old: Vec<u8> = (0..200u32).map(|i| i as u8).collect();
         write_leb(&mut flash, layout, header(2, 1, 1), &old).unwrap();
-        write_leb(&mut flash, layout, header(5, 1, 2), &old[..10]).unwrap();
+        write_leb(&mut flash, layout, BlockHeader { sequence: 3, ..header(5, 1, 2) }, &old[..10])
+            .unwrap();
         write_leb(&mut flash, layout, header(3, 0, 1), b"zero").unwrap();
         // Outside the volume, and a header naming another PEB: ignored.
         write_leb(&mut flash, layout, header(1, 2, 1), b"x").unwrap();
@@ -423,6 +452,24 @@ pub(crate) mod tests {
         let state_oob = (5 * layout.pages_per_block + HEADER_PAGES) as usize * layout.oob;
         flash.oob[state_oob + layout.oob - 8..state_oob + layout.oob]
             .copy_from_slice(&BlockState::Discarded.code());
-        assert_eq!(Map::scan(&mut flash, layout, volume).unwrap().peb(1), Some(2));
+        let after_discard = Map::scan(&mut flash, layout, volume).unwrap();
+        assert_eq!(after_discard.peb(1), Some(2));
+        assert_eq!(after_discard.max_sequence(), 3);
+
+        // Bad blocks do not pollute max_sequence, and is_peb_erased checks both data and OOB.
+        assert!(is_peb_erased(&mut flash, layout, 6).unwrap());
+        assert!(!is_peb_erased(&mut flash, layout, 2).unwrap());
+        write_leb(
+            &mut flash,
+            layout,
+            BlockHeader { peb: 6, leb: 2, sequence: u32::MAX, state_page: HEADER_PAGES, update: 1 },
+            b"bad",
+        )
+        .unwrap();
+        let bad_oob = (6 * layout.pages_per_block + HEADER_PAGES) as usize * layout.oob;
+        flash.oob[bad_oob + layout.oob - 8..bad_oob + layout.oob]
+            .copy_from_slice(&BlockState::Bad.code());
+        assert_eq!(Map::scan(&mut flash, layout, volume).unwrap().max_sequence(), 3);
+        assert!(!is_peb_erased(&mut flash, layout, 6).unwrap());
     }
 }

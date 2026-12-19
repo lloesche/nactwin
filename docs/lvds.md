@@ -199,7 +199,10 @@ the driver. The simulation commands work as on the unit.
 **Unknown commands** get `EPERM`, the driver's answer while the link is up.
 
 **Not emulated:** the display-diagnosis gateway to the VUC (`/dev/vuc_lvds`, `/dev/vuc_dia`),
-whose VUC channels the emulated VUC doesn't serve.
+whose VUC channels the emulated VUC doesn't serve, and the i.MX6 serializer/deserializer UART
+`/dev/ttymxc4` (omitted like the Bluetooth/Wi-Fi chip's `/dev/ttymxc1`, see
+[bluetooth-wifi-chip.md](bluetooth-wifi-chip.md)); the display manager logs one open error on
+startup and exits that helper thread without affecting display output.
 
 ### The touch link
 
