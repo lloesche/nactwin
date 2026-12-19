@@ -125,13 +125,11 @@ impl Start {
         if stop.is_stopped() {
             return Err(Error::Stopped);
         }
-        // Attach the onboard USB4604 hub and its HFC synchronously before starting sibling peers
-        // so Linux enumerates them on `usb-onboard.0` at Bus 3, device addresses 2 and 3.
-        let usb_hub = Usb4604::start(
-            start_ports.hub,
-            Deadline::after(nac_usb_hub::START_TIMEOUT).with_stop(stop),
-        )
-        .context(|| "starting the emulated onboard USB hub".into())?;
+        // Start the onboard USB4604 hub and HFC on their own thread (matching the telematics
+        // box): it attaches the hub before the HFC so Linux enumerates them on `usb-onboard.0` at
+        // Bus 3, device addresses 2 and 3, without blocking a paused (`-S`) start before `resume`.
+        let usb_hub = Usb4604::start(start_ports.hub)
+            .context(|| "starting the emulated onboard USB hub".into())?;
         start.usb_hub = Some(usb_hub);
         if let (Some(ports), Some(log)) = (atb_ports, atb_log) {
             let atb = atb::start(ports, log).context(|| "starting the telematics box".into())?;

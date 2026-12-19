@@ -197,8 +197,9 @@ You can also uninstall **usbipd-win** from Windows Settings → Installed apps a
 - **Verified:**
   - Unit and loopback tests for the emulated onboard Microchip USB4604 hub (`0x0424:0x4604`) and
     Hub Feature Controller (`0x0424:0x2530`): USB 2.0 device/configuration/string/hub descriptors,
-    per-port power and status, sequential vendor registers, synchronous `usb-redir` handshakes,
-    cancellation via `Deadline`/`Stop`, and teardown; plus the platform-neutral `UsbBackend`
+    per-port power and status, sequential vendor registers, background `usb-redir` handshakes
+    (including paused-start attach after resume and timeout retries), cancellation via
+    `Deadline`/`Stop`, and teardown; plus the platform-neutral `UsbBackend`
     interface and `UnsupportedBackend` fallback, `usbipd state` JSON parsing, elevated argument validation and
     `SHELLEXECUTEINFOW` ABI layout, read-only Windows Firewall exposure parsing, USB configuration
     descriptor parsing, USB/IP v1.1.1 and `usb-redir` v0.7 wire codecs, the byte-bounded pure

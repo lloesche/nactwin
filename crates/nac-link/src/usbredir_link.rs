@@ -154,6 +154,7 @@ impl<D: UsbRedirDevice> UsbRedirLink<D> {
             &mut rx,
             version,
             observer.as_ref(),
+            &stop,
             deadline,
         ) {
             let _ = stream.shutdown(Shutdown::Both);
@@ -257,6 +258,7 @@ fn write_active_packets<D>(
 ///
 /// If writing the announcement fails after `on_attached` has fired, `on_detached` is invoked
 /// before returning `Err` so observer attach/detach state always stays balanced.
+#[expect(clippy::too_many_arguments, reason = "internal handshake helper keeping attach linear")]
 fn handshake<D: UsbRedirDevice>(
     stream: &mut TcpStream,
     codec: &mut Codec,
@@ -264,6 +266,7 @@ fn handshake<D: UsbRedirDevice>(
     rx: &mut Vec<u8>,
     version: &'static str,
     observer: &dyn UsbRedirObserver,
+    stop: &Stop,
     deadline: Deadline<'_>,
 ) -> io::Result<()> {
     let traffic = observer.traffic();
@@ -296,7 +299,10 @@ fn handshake<D: UsbRedirDevice>(
                 }
                 observer.on_attached(&peer_version);
                 let packets = device.connect();
-                if let Err(err) = write_packets(stream, codec, traffic, deadline, &packets) {
+                // Give the announcement packets a fresh write budget so a peer whose `Hello`
+                // arrived near the end of `deadline` (e.g. a paused VM resuming) isn't starved.
+                let write_deadline = Deadline::after(WRITE_TIMEOUT).with_stop(stop);
+                if let Err(err) = write_packets(stream, codec, traffic, write_deadline, &packets) {
                     observer.on_detached();
                     return Err(err);
                 }
