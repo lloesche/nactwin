@@ -321,7 +321,9 @@ fn spawn_qemu(
     let dump_args =
         machine::device_tree_dump_args(config, boot, paths, &paths.board_tree, setup.renderer)
             .map_err(Error::Config)?;
-    let board = device_tree::dump(backend.command(&dump_args), &config.board_tree_path())
+    let board = backend
+        .command(&dump_args)
+        .and_then(|command| device_tree::dump(command, &config.board_tree_path()))
         .context(|| format!("making the board's device tree ({backend:?})"))?;
     let tree = device_tree::prepare(&board, boot).map_err(Error::Config)?;
     let device_tree = config.device_tree_path();
@@ -330,6 +332,7 @@ fn spawn_qemu(
     let log = create_log(&setup.qemu_log)?;
     let mut child = backend
         .command(&args)
+        .context(|| format!("starting QEMU ({backend:?})"))?
         .stdin(Stdio::null())
         .stdout(log.try_clone().context(|| "duplicating the log handle".into())?)
         .stderr(log)

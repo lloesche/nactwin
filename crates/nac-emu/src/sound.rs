@@ -8,7 +8,7 @@
 
 use std::fmt;
 
-use crate::QemuBackend;
+use crate::{QemuBackend, os};
 
 /// Where the unit's sound goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -80,11 +80,7 @@ impl Sound {
         match (self, backend) {
             (Self::Silent, _) => AudioDriver::None,
             (Self::Host, QemuBackend::Wsl { .. }) => AudioDriver::PulseAudio,
-            (Self::Host, QemuBackend::Native { .. }) if cfg!(windows) => AudioDriver::DirectSound,
-            (Self::Host, QemuBackend::Native { .. }) if cfg!(target_os = "macos") => {
-                AudioDriver::CoreAudio
-            }
-            (Self::Host, QemuBackend::Native { .. }) => AudioDriver::PulseAudio,
+            (Self::Host, QemuBackend::Native { .. }) => os::NATIVE_AUDIO_DRIVER,
         }
     }
 }
@@ -110,14 +106,7 @@ mod tests {
         assert_eq!(Sound::Silent.audio_driver(&native), AudioDriver::None);
         assert_eq!(Sound::Silent.audio_driver(&wsl), AudioDriver::None);
         assert_eq!(Sound::Host.audio_driver(&wsl), AudioDriver::PulseAudio);
-        let expected = if cfg!(windows) {
-            AudioDriver::DirectSound
-        } else if cfg!(target_os = "macos") {
-            AudioDriver::CoreAudio
-        } else {
-            AudioDriver::PulseAudio
-        };
-        assert_eq!(Sound::Host.audio_driver(&native), expected);
+        assert_eq!(Sound::Host.audio_driver(&native), os::NATIVE_AUDIO_DRIVER);
     }
 
     #[test]

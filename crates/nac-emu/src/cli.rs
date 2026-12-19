@@ -22,7 +22,7 @@ pub const SHARED_FLAGS_HELP: &str = "\
   --diranad <file>           the emulated Dirana3, AM/FM tuners and audio DSP (nac-diranad),
                              to install
   --qemu <path>              QEMU executable (default: qemu-system-arm)
-  --wsl <distro>             run qemu-system-arm in WSL instead
+  --wsl <distro>             run qemu-system-arm in WSL instead (Windows)
   --maps <maps.img>          give the unit maps: the map image of a map update
                              (`nac-unpack maps`)
   --atb present|absent       whether the car has a telematics box (default present); its log
@@ -116,7 +116,12 @@ impl MachineFlags {
             "--medium" => self.medium = Some(PathBuf::from(next()?)),
             "--resources" => self.resources = Some(PathBuf::from(next()?)),
             "--qemu" => self.backend = Some(QemuBackend::Native { qemu_path: next()?.into() }),
-            "--wsl" => self.backend = Some(QemuBackend::Wsl { distro: next()? }),
+            "--wsl" => {
+                if !QemuBackend::WSL_AVAILABLE {
+                    return Err("--wsl is only available on Windows".into());
+                }
+                self.backend = Some(QemuBackend::Wsl { distro: next()? });
+            }
             "--payload" => {
                 let value = next()?;
                 let (guest, host) =
@@ -342,8 +347,8 @@ mod tests {
                 "host",
                 "--gpu",
                 "software",
-                "--wsl",
-                "Fedora",
+                "--qemu",
+                "/opt/qemu-system-arm",
                 "--cpus",
                 "6",
                 "--memory",
@@ -369,7 +374,30 @@ mod tests {
         assert_eq!(config.gpu, Gpu::Software);
         assert_eq!(config.cpus, 6);
         assert_eq!(config.memory_mib, 1024);
-        assert!(matches!(backend, QemuBackend::Wsl { ref distro } if distro == "Fedora"));
+        assert_eq!(backend, QemuBackend::Native { qemu_path: "/opt/qemu-system-arm".into() });
+    }
+
+    #[test]
+    fn wsl_flag_is_accepted_on_windows_and_rejected_elsewhere() {
+        let mut flags = MachineFlags::default();
+        let mut args = base_args();
+        args.extend(["--wsl".to_owned(), "Fedora".to_owned()]);
+        let mut iter = args.into_iter();
+        let mut result = Ok(());
+        while let Some(flag) = iter.next() {
+            if let Err(err) = flags.take(&flag, &mut iter) {
+                result = Err(err);
+                break;
+            }
+        }
+        if QemuBackend::WSL_AVAILABLE {
+            result.unwrap();
+            let (_, backend) = flags.into_config_unplaced().unwrap();
+            assert!(matches!(backend, QemuBackend::Wsl { ref distro } if distro == "Fedora"));
+        } else {
+            let err = result.unwrap_err();
+            assert!(err.contains("Windows"), "{err}");
+        }
     }
 
     #[test]

@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 
 use nac_image::boot::{DEVICE_KEY_FW_CFG_NAME, DEVICE_KEY_SIZE};
 
+use crate::os;
+
 /// Creates the master key at `path` unless one exists: [`DEVICE_KEY_SIZE`] random bytes,
 /// readable by the owner only where the platform has such permissions.
 ///
@@ -57,8 +59,7 @@ fn partial_path(path: &Path) -> io::Result<PathBuf> {
 fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    os::restrict_to_owner(&mut options);
     let mut file = options.open(path)?;
     file.write_all(bytes)?;
     file.sync_all()

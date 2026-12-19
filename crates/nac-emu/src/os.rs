@@ -1,14 +1,23 @@
-//! The host operating system's process and file control, for keeping QEMU processes in check
-//! and its disk images small: the thin platform layer, and the only place in the crate with
-//! `unsafe` (Windows API calls).
+//! The host operating system's platform layer for QEMU: process and file control, host GL library
+//! checks, and host OS identification. This is the only place in the crate with `unsafe` (Windows
+//! API calls).
 //!
 //! - [`kill_qemu`]: ends a QEMU left running by an earlier session: the one that wrote a given
 //!   pid file, never a process that has since been given its number;
 //! - [`KillOnExit`]: ties a child's life to this process, where the platform allows it;
 //! - [`background_command`]: starts a console program without a console window of its own;
-//! - [`make_sparse`]: has a new file take disk space only for what is written into it.
+//! - [`make_sparse`]: has a new file take disk space only for what is written into it;
+//! - [`restrict_to_owner`]: limits a newly created secret file to owner-only access where supported;
+//! - [`check_host_gl_libraries`]: checks platform-specific host GL libraries for `egl-headless`;
+//! - [`NATIVE_AUDIO_DRIVER`]: QEMU's native audio driver for this host operating system;
+//! - [`WSL_AVAILABLE`]: whether the Windows-only WSL backend is available on this host.
 
+#[cfg(any(windows, test))]
+use std::env;
+#[cfg(any(windows, test))]
+use std::ffi::OsStr;
 use std::io;
+use std::path::Path;
 use std::process::Child;
 use std::time::SystemTime;
 
@@ -293,6 +302,69 @@ pub fn make_sparse(_file: &std::fs::File) -> io::Result<()> {
     Ok(())
 }
 
+/// Restricts a newly created file to owner-only read/write where the platform supports it.
+#[cfg(unix)]
+pub(crate) fn restrict_to_owner(options: &mut std::fs::OpenOptions) {
+    std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
+}
+
+/// Restricts a newly created file to owner-only read/write where the platform supports it.
+#[cfg(not(unix))]
+pub(crate) fn restrict_to_owner(_options: &mut std::fs::OpenOptions) {}
+
+/// ANGLE libraries required beside `qemu-system-arm.exe` (or on `PATH`) for `-display egl-headless`
+/// on Windows.
+#[cfg(any(windows, test))]
+const WINDOWS_ANGLE_DLLS: &[&str] = &["libEGL.dll", "libGLESv2.dll"];
+
+/// Checks platform-specific host GL libraries required by QEMU's `egl-headless` backend.
+#[cfg(windows)]
+pub(crate) fn check_host_gl_libraries(qemu_path: &Path) -> Option<String> {
+    let missing = missing_angle_dlls(qemu_path.parent(), env::var_os("PATH").as_deref());
+    (!missing.is_empty()).then(|| format!("missing ANGLE libraries ({})", missing.join(", ")))
+}
+
+/// Native `virglrenderer` on non-Windows hosts uses the system's EGL/DRM stack without ANGLE.
+#[cfg(not(windows))]
+pub(crate) fn check_host_gl_libraries(_qemu_path: &Path) -> Option<String> {
+    None
+}
+
+/// Lists any required Windows ANGLE DLLs not found beside `qemu_dir` or on `path_env`.
+#[cfg(any(windows, test))]
+fn missing_angle_dlls(qemu_dir: Option<&Path>, path_env: Option<&OsStr>) -> Vec<&'static str> {
+    let search_dirs: Vec<std::path::PathBuf> = qemu_dir
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .into_iter()
+        .chain(path_env.into_iter().flat_map(env::split_paths))
+        .collect();
+    WINDOWS_ANGLE_DLLS
+        .iter()
+        .copied()
+        .filter(|dll| !search_dirs.iter().any(|dir| dir.join(dll).is_file()))
+        .collect()
+}
+
+/// Whether running QEMU inside a WSL distribution is available on this host operating system.
+pub(crate) const WSL_AVAILABLE: bool = cfg!(windows);
+
+/// QEMU's default audio driver for native playback on this host operating system.
+pub(crate) const NATIVE_AUDIO_DRIVER: crate::sound::AudioDriver = {
+    #[cfg(windows)]
+    {
+        crate::sound::AudioDriver::DirectSound
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::sound::AudioDriver::CoreAudio
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        crate::sound::AudioDriver::PulseAudio
+    }
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,5 +424,32 @@ mod tests {
             written: SystemTime::now(),
         };
         assert!(!kill_qemu(&pid_file).unwrap());
+    }
+
+    struct TempDir(std::path::PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn detects_missing_angle_dlls_beside_qemu_or_on_path() {
+        let dir = TempDir(env::temp_dir().join(format!("nac-emu-os-test-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        let qemu_dir = dir.0.join("qemu");
+        let path_dir = dir.0.join("bin");
+        std::fs::create_dir_all(&qemu_dir).unwrap();
+        std::fs::create_dir_all(&path_dir).unwrap();
+
+        assert_eq!(missing_angle_dlls(Some(&qemu_dir), None), ["libEGL.dll", "libGLESv2.dll"]);
+
+        std::fs::write(qemu_dir.join("libEGL.dll"), b"").unwrap();
+        assert_eq!(missing_angle_dlls(Some(&qemu_dir), None), ["libGLESv2.dll"]);
+
+        std::fs::write(path_dir.join("libGLESv2.dll"), b"").unwrap();
+        let path_env = env::join_paths([&path_dir]).unwrap();
+        assert!(missing_angle_dlls(Some(&qemu_dir), Some(&path_env)).is_empty());
     }
 }

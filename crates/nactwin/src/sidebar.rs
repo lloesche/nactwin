@@ -67,7 +67,7 @@ impl Sidebar {
             default_place_input,
             place_input,
             place_error: None,
-            open_folder: Arc::new(open_folder),
+            open_folder: Arc::new(crate::os::open_folder),
         }
     }
 
@@ -575,22 +575,5 @@ fn unit_color(unit: Unit) -> Color32 {
         Unit::Engine => Color32::from_rgb(244, 160, 40),
         Unit::Vehicle => Color32::from_rgb(150, 200, 110),
         Unit::TelematicsBox => Color32::from_rgb(230, 90, 80),
-    }
-}
-
-/// Opens `path` in the platform's file manager.
-pub fn open_folder(path: &Path) -> io::Result<()> {
-    let target = std::path::absolute(path)?;
-    #[cfg(windows)]
-    {
-        std::process::Command::new("explorer.exe").arg(&target).spawn().map(drop)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open").arg(&target).spawn().map(drop)
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        std::process::Command::new("xdg-open").arg(&target).spawn().map(drop)
     }
 }

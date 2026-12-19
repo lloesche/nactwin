@@ -6,6 +6,7 @@
 //! - [`car`]: the car around a running machine: its place and its radio's surroundings.
 //! - [`session`]: the way from dropped files to a running head unit.
 //! - [`net`]: connections to the emulator's servers that keep themselves up.
+//! - [`os`]: host operating system calls (console attachment, opening folders).
 //! - [`vnc`]: the viewer for the emulator's display (both head-unit outputs).
 //! - [`vuc`]: the live host session on the VUC link (controls, cluster state, watchdog).
 //! - [`console`]: the terminal on the head unit's serial console, shown on the cockpit's laptop.
@@ -32,6 +33,7 @@ pub mod installed;
 pub mod logging;
 pub mod machine;
 pub mod net;
+pub mod os;
 pub mod screenshot;
 pub mod session;
 pub mod settings;

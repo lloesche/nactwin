@@ -18,20 +18,21 @@ pub enum QemuBackend {
 }
 
 impl QemuBackend {
+    /// Whether [`QemuBackend::Wsl`] is available on this host operating system.
+    pub const WSL_AVAILABLE: bool = os::WSL_AVAILABLE;
+
     /// The command that runs QEMU with `args`.
-    pub fn command(&self, args: &[String]) -> Command {
-        match self {
-            Self::Native { qemu_path } => {
-                let mut command = os::background_command(qemu_path);
-                command.args(args);
-                command
-            }
+    pub fn command(&self, args: &[String]) -> io::Result<Command> {
+        let mut command = match self {
+            Self::Native { qemu_path } => os::background_command(qemu_path),
             Self::Wsl { distro } => {
-                let mut command = os::background_command("wsl");
-                command.args(["-d", distro, "--exec", "qemu-system-arm"]).args(args);
+                let mut command = wsl_command(distro)?;
+                command.arg("qemu-system-arm");
                 command
             }
-        }
+        };
+        command.args(args);
+        Ok(command)
     }
 
     /// A host path as the QEMU process sees it.
@@ -40,8 +41,8 @@ impl QemuBackend {
         match self {
             Self::Native { .. } => Ok(absolute.to_string_lossy().into_owned()),
             Self::Wsl { distro } => {
-                let output = os::background_command("wsl")
-                    .args(["-d", distro, "--exec", "wslpath", "-u"])
+                let output = wsl_command(distro)?
+                    .args(["wslpath", "-u"])
                     .arg(&absolute)
                     .stderr(Stdio::inherit())
                     .output()?;
@@ -79,7 +80,7 @@ impl QemuBackend {
     /// Whether this QEMU has a device, e.g. `virtio-9p-pci` (not every build has 9p).
     pub fn has_device(&self, device: &str) -> io::Result<bool> {
         let mut child = self
-            .command(&["-device".into(), "help".into()])
+            .command(&["-device".into(), "help".into()])?
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -127,12 +128,42 @@ const KILL_QEMU_SCRIPT: &str = "\
         exit 1; \
     }";
 
+/// Builds a `wsl -d <distro> --exec` command, rejecting non-Windows hosts cleanly.
+fn wsl_command(distro: &str) -> io::Result<Command> {
+    if !os::WSL_AVAILABLE {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "WSL is only available on Windows"));
+    }
+    let mut command = os::background_command("wsl");
+    command.args(["-d", distro, "--exec"]);
+    Ok(command)
+}
+
 /// Runs a command in WSL distribution `distro`, for its output.
 fn wsl(distro: &str, args: &[&str]) -> io::Result<std::process::Output> {
-    os::background_command("wsl")
-        .args(["-d", distro, "--exec"])
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
+    wsl_command(distro)?.args(args).stdin(Stdio::null()).stderr(Stdio::null()).output()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wsl_backend_reports_unsupported_on_non_windows_hosts() {
+        let backend = QemuBackend::Wsl { distro: "Fedora".into() };
+        if QemuBackend::WSL_AVAILABLE {
+            assert!(backend.command(&[]).is_ok());
+            return;
+        }
+        let err = backend.command(&[]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        assert!(err.to_string().contains("Windows"), "{err}");
+        let err = backend.qemu_path(Path::new("zImage")).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        let err = backend.has_device("virtio-gpu-gl-pci").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        let pid_file =
+            os::PidFile { pid: 1, path: "qemu.pid".into(), written: std::time::SystemTime::now() };
+        let err = backend.kill_qemu(&pid_file).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+    }
 }

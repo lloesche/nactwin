@@ -19,8 +19,7 @@ use nactwin::session::Session;
 use nactwin::settings::UserSettings;
 
 fn main() -> ExitCode {
-    #[cfg(windows)]
-    os::attach_parent_console();
+    nactwin::os::attach_parent_console();
 
     let options = match cli::parse(std::env::args_os().skip(1)) {
         Ok(Command::Run(options)) => *options,
@@ -171,18 +170,4 @@ fn is_writable_dir(dir: &Path) -> bool {
     let writable = std::fs::create_dir_all(dir).is_ok() && std::fs::write(&probe, b"").is_ok();
     let _ = std::fs::remove_file(probe);
     writable
-}
-
-/// The Windows API calls of the program itself: the only `unsafe` code of this crate.
-#[cfg(windows)]
-mod os {
-    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
-
-    /// A GUI-subsystem program has no console; started from a terminal, print into the
-    /// terminal's (help, errors, log). Started from Explorer, there is none and nothing changes.
-    pub fn attach_parent_console() {
-        // SAFETY: a Win32 call with a plain integer argument; it fails harmlessly without a
-        // parent console.
-        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
-    }
 }

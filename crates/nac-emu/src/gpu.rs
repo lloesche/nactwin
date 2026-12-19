@@ -11,23 +11,12 @@
 //! failure (`0x1203`) on 2D fbdev resources while letting Mesa discover the 3D render node
 //! automatically.
 
-#[cfg(any(windows, test))]
-use std::env;
-#[cfg(any(windows, test))]
-use std::ffi::OsStr;
-#[cfg(any(windows, test))]
-use std::path::Path;
 use std::str::FromStr;
 
-use crate::{Context, Error, QemuBackend};
+use crate::{Context, Error, QemuBackend, os};
 
 /// QEMU 3D device type required for host-GPU acceleration.
 const GL_DEVICE: &str = "virtio-gpu-gl-pci";
-
-/// ANGLE libraries required beside `qemu-system-arm.exe` (or on `PATH`) for `-display egl-headless`
-/// on Windows.
-#[cfg(any(windows, test))]
-const WINDOWS_ANGLE_DLLS: &[&str] = &["libEGL.dll", "libGLESv2.dll"];
 
 /// Kernel command-line token telling guest `soft-gpu` that a host-accelerated `virgl` render node
 /// is attached.
@@ -156,39 +145,10 @@ fn probe_virgl(backend: &QemuBackend) -> Result<Option<String>, Error> {
     if !backend.has_device(GL_DEVICE).context(|| format!("checking QEMU for {GL_DEVICE}"))? {
         return Ok(Some(format!("QEMU lacks {GL_DEVICE}")));
     }
-    Ok(check_host_libraries(backend))
-}
-
-/// Checks platform-specific host GL libraries required by QEMU's `egl-headless` backend.
-#[cfg(windows)]
-fn check_host_libraries(backend: &QemuBackend) -> Option<String> {
-    let QemuBackend::Native { qemu_path } = backend else {
-        return None;
-    };
-    let missing = missing_angle_dlls(qemu_path.parent(), env::var_os("PATH").as_deref());
-    (!missing.is_empty()).then(|| format!("missing ANGLE libraries ({})", missing.join(", ")))
-}
-
-/// Native `virglrenderer` on non-Windows hosts uses the system's EGL/DRM stack without ANGLE.
-#[cfg(not(windows))]
-fn check_host_libraries(_backend: &QemuBackend) -> Option<String> {
-    None
-}
-
-/// Lists any required Windows ANGLE DLLs not found beside `qemu_dir` or on `path_env`.
-#[cfg(any(windows, test))]
-fn missing_angle_dlls(qemu_dir: Option<&Path>, path_env: Option<&OsStr>) -> Vec<&'static str> {
-    let search_dirs: Vec<std::path::PathBuf> = qemu_dir
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .map(Path::to_path_buf)
-        .into_iter()
-        .chain(path_env.into_iter().flat_map(env::split_paths))
-        .collect();
-    WINDOWS_ANGLE_DLLS
-        .iter()
-        .copied()
-        .filter(|dll| !search_dirs.iter().any(|dir| dir.join(dll).is_file()))
-        .collect()
+    Ok(match backend {
+        QemuBackend::Native { qemu_path } => os::check_host_gl_libraries(qemu_path),
+        QemuBackend::Wsl { .. } => None,
+    })
 }
 
 #[cfg(test)]
@@ -263,32 +223,5 @@ mod tests {
         let unrelated = "qemu-system-arm: could not load kernel '/tmp/EGL/zImage'\n\
                          virtio_gpu_virgl_process_cmd: ctrl 0x103, error 0x1203\n";
         assert_eq!(Renderer::Virgl.failed_in(unrelated), None);
-    }
-
-    struct TempDir(std::path::PathBuf);
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    #[test]
-    fn detects_missing_angle_dlls_beside_qemu_or_on_path() {
-        let dir = TempDir(env::temp_dir().join(format!("nac-emu-gpu-test-{}", std::process::id())));
-        let _ = std::fs::remove_dir_all(&dir.0);
-        let qemu_dir = dir.0.join("qemu");
-        let path_dir = dir.0.join("bin");
-        std::fs::create_dir_all(&qemu_dir).unwrap();
-        std::fs::create_dir_all(&path_dir).unwrap();
-
-        assert_eq!(missing_angle_dlls(Some(&qemu_dir), None), ["libEGL.dll", "libGLESv2.dll"]);
-
-        std::fs::write(qemu_dir.join("libEGL.dll"), b"").unwrap();
-        assert_eq!(missing_angle_dlls(Some(&qemu_dir), None), ["libGLESv2.dll"]);
-
-        std::fs::write(path_dir.join("libGLESv2.dll"), b"").unwrap();
-        let path_env = env::join_paths([&path_dir]).unwrap();
-        assert!(missing_angle_dlls(Some(&qemu_dir), Some(&path_env)).is_empty());
     }
 }

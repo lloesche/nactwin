@@ -177,7 +177,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
             "--start" => options.start = true,
             "--data-dir" => options.data_dir = Some(value()?.into()),
             "--runtime" => options.runtime = Some(value()?.into()),
-            "--wsl" => options.wsl = Some(value()?.to_string_lossy().into_owned()),
+            "--wsl" => {
+                if !nac_emu::QemuBackend::WSL_AVAILABLE {
+                    return Err("--wsl is only available on Windows".into());
+                }
+                options.wsl = Some(value()?.to_string_lossy().into_owned());
+            }
             "--screenshot" => screenshot = Some(PathBuf::from(value()?)),
             "--after" => {
                 let secs = value()?;
@@ -245,8 +250,6 @@ mod tests {
             "1280x720",
             "--runtime",
             "rt",
-            "--wsl",
-            "Fedora",
             "--serial",
             "127.0.0.1:4646",
             "--touch",
@@ -270,7 +273,7 @@ mod tests {
         assert_eq!(o.vnc, Some("127.0.0.1:5940".parse().unwrap()));
         assert_eq!(o.screenshot, Some(Screenshot { path: "out.png".into(), after_secs: 1.5 }));
         assert_eq!(o.size, Some([1280.0, 720.0]));
-        assert_eq!((o.runtime, o.wsl), (Some("rt".into()), Some("Fedora".into())));
+        assert_eq!((o.runtime, o.wsl), (Some("rt".into()), None));
         assert_eq!((o.serial, o.enlarge_console), (Some("127.0.0.1:4646".parse().unwrap()), true));
         assert_eq!(o.touch, Some("127.0.0.1:4648".parse().unwrap()));
         assert_eq!(o.vuc, Some("127.0.0.1:4647".parse().unwrap()));
@@ -302,5 +305,17 @@ mod tests {
         let Command::Run(o) = run(&["fw.tar", "--start"]).unwrap() else { panic!() };
         assert!(o.start);
         assert!(run(&["--start", "--vnc", "127.0.0.1:5940"]).is_err(), "nothing to power");
+    }
+
+    #[test]
+    fn wsl_option_is_accepted_on_windows_and_rejected_elsewhere() {
+        let result = run(&["--wsl", "Fedora"]);
+        if nac_emu::QemuBackend::WSL_AVAILABLE {
+            let Command::Run(o) = result.unwrap() else { panic!() };
+            assert_eq!(o.wsl.as_deref(), Some("Fedora"));
+        } else {
+            let err = result.unwrap_err();
+            assert!(err.contains("Windows"), "{err}");
+        }
     }
 }
