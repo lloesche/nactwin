@@ -3,13 +3,14 @@
 //! A station list is text, one station a line: its frequency (FM in MHz, `87.6`; AM in kHz,
 //! `1440`), optionally its level at the antenna (dBµV, default [`DEFAULT_LEVEL`]) and its
 //! multipath (0–100 %, default [`DEFAULT_MULTIPATH`]); then, for FM, its RDS: programme
-//! identification (hex), programme type, programme service name, radio text and alternative
-//! frequencies (MHz, separated by spaces), separated by `|`, the last two optional. Blank
-//! lines and lines starting with `#` are skipped.
+//! identification (hex), programme type (optionally followed by TP), programme service name,
+//! radio text, alternative frequencies (MHz, separated by spaces) and traffic (event location
+//! extent +/-). Fields are separated by `|`, those after the name optional. Blank lines and
+//! lines starting with `#` are skipped.
 //!
 //! ```text
-//! # frequency level multipath | PI   | PTY | name    | radio text                    | AF
-//! 87.6        50    5         | F201 | 10  | TWIN FM | nactwin, the virtual head unit | 88.1 99.9
+//! # frequency level multipath | PI   | PTY  | name    | radio text                     | AF        | traffic
+//! 87.6        50    5         | F201 | 10 TP | TWIN FM | nactwin, the virtual head unit | 88.1 99.9 | 401 12377 2 +
 //! 1440        42
 //! ```
 //!
@@ -17,7 +18,7 @@
 
 use std::fmt;
 
-use crate::rds::Programme;
+use crate::rds::{Direction, Programme, Traffic};
 
 /// The list the emulated unit receives unless told otherwise.
 pub const DEFAULT: &str = "\
@@ -116,8 +117,12 @@ pub fn parse_station(line: &str) -> Result<Station, &'static str> {
     let rest: Vec<&str> = fields.collect();
     let programme = match rest.as_slice() {
         [] => None,
-        [pi, pty, name, more @ ..] if more.len() <= 2 => {
+        [pi, pty, name, more @ ..] if more.len() <= 3 => {
             let pi = u16::from_str_radix(pi, 16).map_err(|_| "PI isn't hex")?;
+            let (pty, tp) = match pty.strip_suffix(" TP") {
+                Some(number) => (number, true),
+                None => (*pty, false),
+            };
             let pty: u8 = pty.parse().map_err(|_| "PTY isn't a number")?;
             if pty > 31 {
                 return Err("PTY is 0 to 31");
@@ -129,14 +134,34 @@ pub fn parse_station(line: &str) -> Result<Station, &'static str> {
                 }
                 None => Vec::new(),
             };
-            Some(Programme::new(pi, pty, name, text).with_af(af))
+            let mut programme = Programme::new(pi, pty, name, text).with_af(af);
+            programme.tp = tp;
+            programme.traffic = more.get(2).map(|message| parse_traffic(message)).transpose()?;
+            Some(programme)
         }
-        _ => return Err("expected frequency | PI | PTY | name | text | AF"),
+        _ => return Err("expected frequency | PI | PTY | name | text | AF | traffic"),
     };
     if programme.is_some() && Band::of(khz) == Band::Am {
         return Err("RDS is for FM stations");
     }
     Ok(Station { khz, level, multipath, programme })
+}
+
+/// Parses the event, location, extent and direction in a station's traffic field.
+fn parse_traffic(message: &str) -> Result<Traffic, &'static str> {
+    let mut fields = message.split_whitespace();
+    let event = fields.next().and_then(|v| v.parse().ok()).ok_or("expected traffic event")?;
+    let location = fields.next().and_then(|v| v.parse().ok()).ok_or("expected traffic location")?;
+    let extent = fields.next().and_then(|v| v.parse().ok()).ok_or("expected traffic extent")?;
+    let direction = match fields.next() {
+        Some("+") => Direction::Positive,
+        Some("-") => Direction::Negative,
+        _ => return Err("expected + or - for traffic direction"),
+    };
+    if fields.next().is_some() {
+        return Err("extra field after traffic direction");
+    }
+    Traffic::new(event, location, extent, direction)
 }
 
 /// A frequency: FM in MHz (with a decimal point), AM in kHz.
@@ -174,13 +199,18 @@ impl fmt::Display for Station {
             let af: Vec<String> = programme.af.iter().map(|&khz| frequency(khz)).collect();
             write!(
                 f,
-                " | {:04X} | {} | {} | {} | {}",
+                " | {:04X} | {}{} | {} | {} | {}",
                 programme.pi,
                 programme.pty,
+                if programme.tp { " TP" } else { "" },
                 text(&programme.ps).trim_end(),
                 text(&programme.text),
                 af.join(" ")
             )?;
+            if let Some(Traffic { event, location, extent, direction }) = programme.traffic {
+                let sign = if direction == Direction::Positive { '+' } else { '-' };
+                write!(f, " | {event} {location} {extent} {sign}")?;
+            }
         }
         Ok(())
     }
@@ -222,6 +252,31 @@ mod tests {
         assert_eq!(back.programme.unwrap().text, b"a / b c");
         let am = Station { khz: 1440, level: 40.0, multipath: 0, programme: None };
         assert_eq!(parse_station(&am.to_string()).unwrap(), am);
+    }
+
+    #[test]
+    fn a_traffic_message_survives_the_radio_link() {
+        let station = parse_station("91.3 | D123 | 0 TP | ROAD | | | 401 42 2 +").unwrap();
+        assert_eq!(parse_station(&station.to_string()).unwrap(), station);
+        let programme = station.programme.unwrap();
+        assert!(programme.tp);
+        assert_eq!(programme.traffic.unwrap().direction, Direction::Positive);
+    }
+
+    #[test]
+    fn malformed_traffic_cannot_spill_into_other_rds_fields() {
+        for bad in [
+            "0 1 0 +",
+            "1 0 0 +",
+            "2048 1 0 +",
+            "1 65536 0 +",
+            "1 1 8 +",
+            "1 1 1 ?",
+            "1 1",
+            "1 1 1 + x",
+        ] {
+            assert!(parse_station(&format!("91.3 | D123 | 0 | ROAD | | | {bad}")).is_err());
+        }
     }
 
     #[test]

@@ -15,8 +15,8 @@
 //! - [`host`]: the service that ties it together: the car's place, the radio and position
 //!   links, the sound.
 //!
-//! [`bundled`], [`geo`], [`transmitter`], [`wikipedia`], [`propagation`] and [`reception`] are
-//! pure logic; the rest does network and audio I/O. See `docs/broadcast.md`.
+//! [`bundled`], [`geo`], [`transmitter`], [`wikipedia`], [`propagation`], traffic and [`reception`]
+//! are pure logic; the rest does network and audio I/O. See `docs/broadcast.md`.
 
 pub mod audio;
 pub mod bundled;
@@ -30,5 +30,6 @@ pub mod import;
 pub mod propagation;
 pub mod reception;
 pub mod streams;
+mod traffic;
 pub mod transmitter;
 pub mod wikipedia;

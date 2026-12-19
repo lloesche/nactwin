@@ -81,8 +81,11 @@ pub fn on_air(catalogue: &Catalogue, place: &Position) -> Vec<Received> {
             let fm = Band::of(transmitter.khz) == Band::Fm;
             let programme = transmitter.pi.filter(|_| fm).map(|pi| {
                 let name = transmitter.ps.as_deref().unwrap_or(&transmitter.programme);
-                Programme::new(pi, 0, &ascii(name), &ascii(&transmitter.programme))
-                    .with_af(catalogue.alternatives(index).iter().copied())
+                let mut programme =
+                    Programme::new(pi, 0, &ascii(name), &ascii(&transmitter.programme))
+                        .with_af(catalogue.alternatives(index).iter().copied());
+                crate::traffic::apply(&mut programme);
+                programme
             });
             let station = Station {
                 khz: transmitter.khz,

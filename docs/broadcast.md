@@ -103,6 +103,21 @@ At a parked car in Hamburg's centre about 400 stations reach the antenna above 0
 own (NDR 2, NDR 90,3, Radio Hamburg from Billwerder-Moorfleet) near 78 dBµV; in Frankfurt the hr
 programmes from the Großer Feldberg near 64 dBµV.
 
+### Simulated traffic
+
+Hamburg NDR 2 (PI `D582`) always carries **one fixed, simulated closure** on the A7 towards
+Hamburg through the Elbtunnel. This message is independent of real traffic and the live audio
+stream. RDS group 3A announces ALERT-C (application `CD46`, German table 1, regional scope,
+emulator service ID 0). Group 8A sends two consecutive copies of event 401 with diversion
+recommended. The separate TP flag identifies NDR 2 as a programme with spoken traffic announcements.
+Northbound travel follows the positive chain. The extent runs back two steps from Othmarschen
+towards Waltershof, so the direction bit in block C is set.
+
+Location 12377 comes from the German TMC import at
+[Othmarschen](https://www.openstreetmap.org/node/496073) and
+[Waltershof](https://www.openstreetmap.org/node/496030)
+(© [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL).
+
 ## The radio link
 
 A virtio serial port, `nac-radio`, carrying text lines ([`nac_dirana::link`](../crates/nac-dirana/src/link.rs)
@@ -111,6 +126,10 @@ has the protocol). The host sends the stations on air as a set (`air`, a `statio
 `nac-diranad` puts the set on air for both tuners at once. The guest reports each tuner's
 frequency and SNR when they change, and the DSP's primary channel (below). Without a host the
 chip receives its built-in test stations; a host that goes away leaves the last set on air.
+The programme type can be followed by `TP`. The optional station field after alternative
+frequencies carries traffic as
+`event location extent direction` (decimal values followed by `+` or `-`). The extended station line
+requires a matching `nac-diranad`. Older guests reject lines containing the new field.
 
 ## Sound
 

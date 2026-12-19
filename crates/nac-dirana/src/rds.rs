@@ -6,7 +6,8 @@
 //! in groups of type 2A, four characters each. Block A of every group is the station's
 //! programme identification (PI); block B starts with the group type and carries the
 //! programme type (PTY) and the segment address. [`Transmitter`] sends them in turn, as a
-//! station does: the whole name, then a part of the text.
+//! station does: the whole name, then a part of the text. A traffic service interleaves
+//! 3A (application and service information) and 8A (one ALERT-C message).
 
 /// One group: blocks A, B, C and D.
 pub type Group = [u16; 4];
@@ -25,8 +26,68 @@ const AF_BASE_KHZ: u32 = 87_500;
 const AF_STEP_KHZ: u32 = 100;
 /// The radio text's end, where it is shorter than 64 characters.
 const TEXT_END: u8 = 0x0d;
-/// Radio text segments sent after each programme service name.
-const TEXT_SEGMENTS_PER_ROUND: usize = 4;
+/// Each half-cycle carries four name or text segments and, for traffic stations,
+/// one system group and two copies of a message.
+const SEGMENTS: usize = 4;
+/// RDS 3A announces the open data application carried on 8A.
+const GROUP_3A: u16 = (3 << 12) | (8 << 1);
+/// RDS 8A single-group message with duration code 3 (emulator choice).
+const GROUP_8A: u16 = (8 << 12) | (1 << 3) | 3;
+/// ALERT-C application identifier from the RDS ODA register.
+const ALERT_C: u16 = 0xcd46;
+/// German location table number.
+const LTN: u16 = 1;
+/// Regional coverage in ISO 14819-1.
+const REGIONAL: u16 = 2;
+/// Public service identifier chosen for the emulator.
+const SID: u16 = 0;
+/// ISO 14819-1 gap code 0 (three groups).
+const GAP: u16 = 0;
+/// The two 3A block C variants in basic mode (ISO 14819-1).
+const SYSTEM: [u16; 2] = [(LTN << 6) | REGIONAL, (1 << 14) | (GAP << 12) | (SID << 6)];
+
+/// Direction of travel along the location table's chain of points.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    /// Travel follows the next-point links.
+    Positive,
+    /// Travel follows the previous-point links.
+    Negative,
+}
+
+/// One ALERT-C traffic message for the German location table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Traffic {
+    /// The event code from ISO 14819-2 (11 bits).
+    pub(crate) event: u16,
+    /// The point at the downstream end of the affected road.
+    pub(crate) location: u16,
+    /// The number of steps back to the other end (3 bits).
+    pub(crate) extent: u8,
+    /// The affected traffic's direction.
+    pub(crate) direction: Direction,
+}
+
+impl Traffic {
+    /// Checks the fields of a single-group ALERT-C message.
+    pub const fn new(
+        event: u16,
+        location: u16,
+        extent: u8,
+        direction: Direction,
+    ) -> Result<Self, &'static str> {
+        if event == 0 || event > 2047 {
+            return Err("traffic event must be 1 to 2047");
+        }
+        if location == 0 {
+            return Err("traffic location must be 1 to 65535");
+        }
+        if extent > 7 {
+            return Err("traffic extent must be 0 to 7");
+        }
+        Ok(Self { event, location, extent, direction })
+    }
+}
 
 /// What a station sends.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,12 +95,16 @@ pub struct Programme {
     pub pi: u16,
     /// The programme type (0–31).
     pub pty: u8,
+    /// Traffic programme flag: the station carries spoken traffic announcements.
+    pub tp: bool,
     /// The programme service name, padded with spaces to eight characters.
     pub ps: [u8; 8],
     /// The radio text, at most 64 characters.
     pub text: Vec<u8>,
     /// The alternative frequencies of the same programme (kHz, FM), at most [`MAX_AF`].
     pub af: Vec<u32>,
+    /// A traffic message repeated alongside the name and text.
+    pub traffic: Option<Traffic>,
 }
 
 impl Programme {
@@ -51,7 +116,7 @@ impl Programme {
             *slot = byte;
         }
         let text = text.bytes().take(64).collect();
-        Programme { pi, pty: pty & 0x1f, ps: name, text, af: Vec::new() }
+        Programme { pi, pty: pty & 0x1f, tp: false, ps: name, text, af: Vec::new(), traffic: None }
     }
 
     /// The same, with the alternative frequencies `af` (kHz): those RDS can name (87.6 to
@@ -61,9 +126,19 @@ impl Programme {
         self
     }
 
-    /// Block B's common part: the group type, the programme type.
+    /// Block B's group type, traffic programme flag and programme type.
     fn block_b(&self, group_type: u16) -> u16 {
-        group_type | u16::from(self.pty) << 5
+        group_type | u16::from(self.tp) << 10 | u16::from(self.pty) << 5
+    }
+
+    /// Single-group ALERT-C message with diversion recommended.
+    fn traffic_group(&self, traffic: Traffic) -> Group {
+        // The sign points from the downstream end back to the start, against travel.
+        let details = 1 << 15
+            | u16::from(traffic.direction == Direction::Positive) << 14
+            | u16::from(traffic.extent) << 11
+            | traffic.event;
+        [self.pi, self.block_b(GROUP_8A), details, traffic.location]
     }
 
     /// The 0A group carrying name segment `segment` (0–3) and AF block `af` (`af_blocks`).
@@ -119,12 +194,13 @@ fn af_code(khz: u32) -> Option<u8> {
 }
 
 /// Sends a programme's groups in a cycle: the four name groups (each with the next block of
-/// the AF list), then a few text segments.
+/// the AF list), then four text segments or the name again. A traffic service follows each
+/// half with system information and two consecutive copies of a message.
 #[derive(Clone, Debug)]
 pub struct Transmitter {
     programme: Programme,
     af: Vec<u16>,
-    /// Where in the cycle: name segments are 0–3, text segments follow.
+    /// Position in the two halves, including any traffic groups.
     step: usize,
     /// The next text segment and AF block.
     text_segment: usize,
@@ -143,7 +219,7 @@ impl Transmitter {
         &self.programme
     }
 
-    /// The station goes on with `programme` (the same station, with a new text or AF list):
+    /// The station goes on with `programme` (the same station with updated text, AF or traffic):
     /// a new text starts from its first segment, with the A/B flag turned.
     pub fn update(&mut self, programme: Programme) {
         if programme.text != self.programme.text {
@@ -159,19 +235,29 @@ impl Transmitter {
 
     /// The next group on air.
     pub fn next_group(&mut self) -> Group {
-        let text = !self.programme.text.is_empty();
-        let group = if self.step < 4 {
+        let half = if self.programme.traffic.is_some() { SEGMENTS + 3 } else { SEGMENTS };
+        let second = self.step >= half;
+        let segment = self.step % half;
+        self.step = (self.step + 1) % (2 * half);
+        if let Some(traffic) = self.programme.traffic {
+            // Receivers can confirm the message from two consecutive identical groups.
+            if segment == SEGMENTS {
+                let info = SYSTEM[usize::from(second)];
+                return [self.programme.pi, self.programme.block_b(GROUP_3A), info, ALERT_C];
+            }
+            if segment > SEGMENTS {
+                return self.programme.traffic_group(traffic);
+            }
+        }
+        if !second || self.programme.text.is_empty() {
             let af = self.af[self.af_block];
             self.af_block = (self.af_block + 1) % self.af.len();
-            self.programme.name_group(self.step, af)
+            self.programme.name_group(segment, af)
         } else {
             let group = self.programme.text_group(self.text_segment, self.text_ab);
             self.text_segment = (self.text_segment + 1) % self.programme.text_segments();
             group
-        };
-        let round = if text { 4 + TEXT_SEGMENTS_PER_ROUND } else { 4 };
-        self.step = (self.step + 1) % round;
-        group
+        }
     }
 }
 
@@ -218,6 +304,30 @@ mod tests {
             text: String::from_utf8_lossy(&text[..end]).into(),
             af,
         }
+    }
+
+    #[test]
+    fn traffic_repeats_between_the_name_and_the_text_with_both_system_variants() {
+        let mut programme = Programme::new(0xd123, 10, "ROAD", "Driving");
+        programme.traffic = Some(Traffic::new(401, 42, 2, Direction::Positive).unwrap());
+        let mut transmitter = Transmitter::new(programme);
+        let groups: Vec<_> = (0..15).map(|_| transmitter.next_group()).collect();
+        assert!(groups.iter().all(|group| group[0] == 0xd123));
+        assert_eq!(groups[4], [0xd123, 0x3150, 0x0042, 0xcd46]);
+        assert_eq!(groups[11], [0xd123, 0x3150, 0x4000, 0xcd46]);
+        assert_eq!(groups[5], [0xd123, 0x814b, 0xd191, 42]);
+        assert_eq!(groups[6], groups[5]);
+        assert_eq!(groups[12..14], groups[5..7]);
+        assert_eq!(groups[0][1], 0x0148);
+        assert_eq!(groups[7][1], 0x2140);
+        assert_eq!(groups[14], groups[0]);
+    }
+
+    #[test]
+    fn spoken_announcements_do_not_require_a_traffic_message() {
+        let mut programme = Programme::new(0xd123, 0, "ROAD", "");
+        programme.tp = true;
+        assert_eq!(Transmitter::new(programme).next_group()[1], 0x0408);
     }
 
     #[test]
