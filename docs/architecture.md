@@ -4,7 +4,8 @@ nactwin runs the original Continental NAC Wave 2 ARMv7 firmware unchanged inside
 hypervisor-accelerated virtual machine of the host's own architecture, replacing every piece of car
 hardware with a self-contained emulated component. This document maps the real head unit onto
 nactwin's layers, traces one request across the stack, catalogues every emulated component, walks
-through the boot and power lifecycle, and shows what runs where.
+through the boot and power lifecycle, shows what runs where, and summarises the measurements that
+drove the architecture.
 
 Each emulated subsystem has its own topic document in `docs/` with wire formats, protocols, and
 implementation details; this overview links to them rather than duplicating them. The diagrams below
@@ -165,3 +166,167 @@ Two design rules explain why the boundary sits here:
   and configuration override is applied in the overlayfs writable layer by `nac-image::emulation`
   and tracked by `installed.manifest` (see [emulator.md](emulator.md#overlay-manifest)). Removing
   an override from the overlay restores the firmware's original file cleanly on the next boot.
+
+## 6. Why this architecture: measurements
+
+nactwin started on full-system ARM emulation (`qemu-system-arm` MT-TCG, archived on the
+`system-emulation` branch at `a297e85`). Four TCG vCPUs already outpaced a real i.MX6 Quad on raw
+CPU compute, yet booting the firmware took minutes, watchdog timers tripped, and guest load
+climbed past 20–40. Microbenchmarks isolated why: full-system TCG spent its time inside the
+emulated MMU, SoftTLB misses, context switches, page faults, and kernel-boundary copies. Moving
+the Linux 6.6 kernel onto a native hypervisor-accelerated x86-64 VM and translating only ARMv7
+user space with static `qemu-arm` keeps raw compute only ~1.2×–1.5× faster while accelerating
+kernel/MMU primitives by **67×–222×** and UBIFS flash writes by **4.2×**.
+
+![Horizontal bar chart showing nactwin VM speedups over archived System TCG: modest 1.2x to 4.8x gains on CoreMark, memory copy, raw UBI, fork+exec, DRAM latency, UBI attach, UBIFS write, and getpid contrasted against massive 67x to 222x speedups on context switches, tmpfs reads, mmap page faults, and tmpfs writes](diagrams/architecture-speedup.svg)
+
+Source: [architecture-speedup.mmd](diagrams/architecture-speedup.mmd)
+
+*Environment:* 16-core/24-thread Intel Core i9-12900K (Windows 11; NVIDIA GeForce RTX 5080 for GPU
+rows); bundled QEMU `11.1.94` (`qemu-system-arm` `-M virt,highmem=off -cpu cortex-a15 -accel
+tcg,thread=multi -smp 4 -m 2048` on archived `system-emulation` `a297e85`; `qemu-system-x86_64`
+`-M q35 -accel whpx -cpu host -smp 4` with `-m 2048` for the static `qemu-arm` `11.1.4` WHPX
+prototype and `-m 3072` for `nactwin VM` `0960679` running custom static-pie `qemu-arm` `11.2.0`
+`-cpu cortex-a9 -B 0`, 32 MiB translation cache); Linux `6.6.165` (`CONFIG_PREEMPT`,
+`CONFIG_CGROUP_FAVOR_DYNMODS`); `nac-bench` with CoreMark v1.02 (`clang 23.1.4 -O3 -mcpu=cortex-a9
+-mfloat-abi=soft -ffreestanding -fno-unwind-tables -fno-asynchronous-unwind-tables`, `Heap`, 2K,
+≥ 10 s); Mesa `24.3.4` + `virglrenderer` `1.3.0` + ANGLE D3D11 for GPU rows. All `nactwin VM`
+`nac-bench` rows and both eras' NAND/UBI rows below were measured fresh on `0960679` vs `a297e85`
+(idle guest, with two other QEMU VMs active on the 24-thread host at ~20% total CPU, whereas the
+archived `System TCG` and `WHPX prototype` `nac-bench` baselines ran on an otherwise idle host);
+ratios show speedup (`> 1×` = faster). See [emulator.md#performance](emulator.md#performance) for
+the full `nac-bench` table and EEMBC CoreMark reference citations.
+
+### CPU
+
+| Test | Unit | i.MX6Q ref | System TCG (archived) | WHPX prototype | nactwin VM (today) | VM / TCG |
+|---|---|---:|---:|---:|---:|---:|
+| `coremark_1t` | iter/s | 2,342–2,952 @ 996 MHz *(inf.)* / 2,822–3,556 @ 1.2 GHz *(inf.)* | 8,030 | 11,056 | **11,721** | **1.46×** |
+| `coremark_4t` | iter/s | **10,371** *(pub.)*–11,807 *(inf.)* @ 996 MHz / 12,495–14,225 @ 1.2 GHz *(inf.)* | 31,451 | 41,422 | **39,068** | **1.24×** |
+
+### Memory
+
+| Test | Unit | i.MX6Q ref *(inf.)* | System TCG (archived) | WHPX prototype | nactwin VM (today) | VM / TCG |
+|---|---|---:|---:|---:|---:|---:|
+| `mem_bw_read` | MB/s | ~1,200–2,500 DDR3 | 5,334 | 9,538 | **9,108** | **1.71×** |
+| `mem_bw_copy` | MB/s | ~1,200–2,500 STREAM Copy | 6,614 | 13,425 | **12,649** | **1.91×** |
+| `mem_lat_l1` | ns/op | ~1–4 | 3.49 | 1.97 | **1.98** | **1.76×** |
+| `mem_lat_dram` | ns/op | ~100–150 DDR3 | 195.4 | 47.1 | **83.6** | **2.34×** |
+
+Running ~150 ARMv7 firmware processes (~1,000 threads) each inside its own `qemu-arm` process
+introduced a second architectural trade-off: per-process JIT and QOM memory overhead. The physical
+unit has **2 GB DDR3** ([hardware.md](hardware.md)), whereas unpatched `qemu-arm` consumed
+3,286 MiB PSS (90% interpreter overhead) and OOM-killed the HMI even on a 4 GiB VM. Sharing
+read-only `cp_regs` across threads (`-83%` per-thread heap: 725 → 121 KiB/thread), removing the
+firmware's ARM32 `vm.lowmem_reserve_ratio` (which locked 494 MiB of x86-64 `DMA32`), capping the
+translation buffer at 32 MiB with `MADV_DONTNEED` + `malloc_trim(0)` on flush (~7–17 ms per flush,
+~2–3 ms in `malloc_trim(0)`), and setting `ARM_MAX_VQ=1` cut steady-state PSS by 990 MiB so the
+full install holds comfortably within the default **3 GiB** VM RAM:
+
+| VM memory configuration (full install, `t = 200 s`) | VM RAM | Total PSS | `MemAvailable` (min / end) | Runup marker | OOM kills |
+|---|---:|---:|---:|---:|---:|
+| Unpatched `qemu-arm` 11.2.0 (`t = 140 s`, pre-OOM) | 4 GiB | 3,286 MiB | 11 MiB | — | **Yes** (`RadioApp` @ 141 s) |
+| Tier 1 (shared `cp_regs`, `M_ARENA_MAX=2`, dropped ARM reserve) | 4 GiB | 3,137 MiB | 777 MiB *(end)* | — | 0 (still OOM at 2 GiB) |
+| Tier 2 with 16 MiB TB cap (tested & rejected: `AudioManager`/nav timeouts) | 2 GiB | 1,746 MiB | 105 / 147 MiB | 45.6 s | 0 |
+| **Shipped default (Tier 1 + Tier 2, 32 MiB TB cap)** | **3 GiB** | **2,296 MiB** | **505 / 603 MiB** | **34.3 s** | **0** |
+
+Kernel KSM was also measured and left disabled: default KSM saved only 5.6 MiB net after 186 s,
+and aggressive KSM cost 25–46 CPU-seconds for 81–89 MiB without preventing OOM.
+
+### Syscalls and OS primitives
+
+| Test | Unit | System TCG (archived) | WHPX prototype | nactwin VM (today) | Proto / TCG | VM / TCG |
+|---|---|---:|---:|---:|---:|---:|
+| `sys_getpid` | ns/op | 966 | 227 | **200** | 4.26× | **4.82×** |
+| `sys_ctx_switch` (CPU 0) | µs/op | 122.8 | 1.61 | **1.84** | 76× | **66.8×** |
+| `sys_fork_exec` | ms/op | 14.14 | 5.97 | **6.19** | 2.37× | **2.28×** |
+| `sys_mmap_fault` | µs/op | 135.4 | 0.740 | **0.650** | 183× | **208×** |
+| `sys_tmpfs_write` | MB/s | 65.5 | 16,601 | **14,511** | 253× | **222×** |
+| `sys_tmpfs_read` | MB/s | 102.4 | 20,169 | **17,086** | 197× | **167×** |
+
+Dynamic `qemu-arm` 9.2.4 (23 shared libraries) took 10.51 ms per `fork+exec` in the early WHPX
+prototype (1.35× TCG); building `qemu-arm` as a single static-pie binary cut interpreter startup by
+~41% to 6.19 ms (2.28× TCG).
+
+### Storage (NAND, UBI, UBIFS, and eMMC)
+
+NAND/UBI rows were measured fresh on identical idle guests using a 1 GiB `nac-nand` image
+(4 KiB + 224 B OOB pages, 256 KiB eraseblocks, 992 MiB UBI partition) and a 64 MiB
+low-compressibility payload (`67,108,864` bytes from `/dev/ubi0_51`, `bs=256 KiB`, `sync` included
+in write timing, `echo 3 > /proc/sys/vm/drop_caches` before reads; UBIFS stored 53.5 MiB on flash,
+confirming real NAND writes rather than zero-compression):
+
+| Storage operation | Unit | System TCG (`a297e85`) | nactwin VM (`0960679`) | VM / TCG |
+|---|---|---:|---:|---:|
+| First-boot NAND format + 356 MiB `rootfs` + 39 MiB `tsw` (`nac-init`) | s | 82.6 | **32.0** | **2.58×** |
+| Warm-boot `nac-init` preparation (fastmap + overlay) | s | 2.4 | **0.8** | **3.00×** |
+| UBI attach — cold full scan (3,968 PEBs, no fastmap) | s | 2.17 | **0.75** | **2.88×** |
+| UBI attach — warm fastmap (`ubi.fm_autoconvert`) | s | 0.29 | **0.10** | **2.92×** |
+| UBIFS sequential write + `sync` (64 MiB, `/dev/ubi0_60`) | MB/s | 3.56 | **15.08** | **4.23×** |
+| UBIFS sequential read (64 MiB, cold after `drop_caches`) | MB/s | 11.86 | **39.24** | **3.31×** |
+| Raw UBI sequential write + `sync` (`ubiupdatevol`, 64 MiB) | MB/s | 11.49 | **24.23** | **2.11×** |
+| Raw UBI sequential read (`dd`, 64 MiB, cold after `drop_caches`) | MB/s | 14.13 | **27.85** | **1.97×** |
+| eMMC ext4 write (historical TCG) / update speech-bundle extract (VM) | MB/s | ~12 | ~6.6–7.7 *(tar extract)* | — |
+
+Raw UBI scales by ~2× because `nac-nand` commits every 4 KiB page + OOB synchronously over
+`virtio-blk`. UBIFS gains **3.3×–4.2×** because its in-kernel CRC32, LZO compression, and B-tree
+indexing execute natively on x86-64 rather than under ARM TCG; on the VM, UBIFS cold read even
+outpaces raw UBI read because UBIFS reads 16% fewer flash bytes (53.5 vs 64 MiB) with page-cache
+readahead while running LZO decompression and CRC32 natively. Heavy host-side bulk work (creating
+the 1 GiB erased NAND image in ~1 s, building the 1.3 GB update medium in ~15 s, and packing the
+10.5 GB Europe map into an ext2 image in ~25 s) stays on the host rather than crossing the emulated
+eMMC bus.
+
+### GPU and 3D rendering
+
+Measured on the archived 4-core System TCG baseline on Windows 11 + RTX 5080 (ANGLE D3D11 +
+`virglrenderer` 1.3.0 + Mesa 24.3.4; see [gpu-acceleration.md](gpu-acceleration.md#measured-performance)
+for the Linux host comparison and the ANGLE idle-flush fence-kick patch that turned 2,681 ms
+readbacks into 7.36 ms):
+
+| Workload | `softpipe` (CPU) | `virgl` (host GPU) | Speedup |
+|---|---:|---:|---:|
+| 800×480 ES 2.0 triangle render + `glFinish()` | 391.3 ms (2.6 FPS) | 2.4–4.0 ms | ~100×–160× |
+| 800×480 `glReadPixels` (`virgl` unpatched: 2,681 ms) | 498.7 ms (2.0 FPS) | **7.36 ms** *(with fence-kick)* | **67.8×** *(364× vs unpatched)* |
+| `RadioApp` Qt Quick FM slider drag (`eglSwapBuffers` median) | 202.0 ms (~5 FPS) | **16.0 ms (~60 FPS)** | **12.6×** |
+| `HMIInternalApplication` (`eglSwapBuffers` steady / 1st frame) | 129.5 / 1,571 ms | **42.0 / 241 ms** | **3.1× / 6.5×** |
+| TomTom `GenKit` 3D map engine (steady median / min) | did not reach 1st swap in 3.5 min | **54.5 ms** (min 15 ms) | — |
+| TomTom `NavigationApp` UI (steady median / min) | did not reach 1st swap in 3.5 min | **68.0 ms** (min 17 ms) | — |
+
+### Boot milestones, services, and lifecycle
+
+Before moving to user mode, kernel tuning on archived System TCG eliminated `HIGHMEM`
+(`CONFIG_VMSPLIT_1G`, commit `eea1cd0`, which still left `SOC_READY` at 12.6–25.0 s from kernel
+`base running`) and fixed 11.9 s PID 1 cgroup v1 RCU stalls (`CONFIG_PREEMPT` +
+`CONFIG_CGROUP_FAVOR_DYNMODS`, commit `a297e85`, now also enabled in `nac-x86.config`). Switching
+to the user-mode VM cut heavy service startup by **3.4×–8.4×**, dropped guest boot load from
+22–46 to ~4, and brought visual HMI startup under one minute. The table below compiles historical
+archived-TCG boot runs alongside 3–4 GiB `nactwin VM` runs (`4a1958e`–`bc4fac3`; see the Storage
+table above for fresh `0960679` vs `a297e85` `nac-init` timings):
+
+| Milestone / service | System TCG (archived) | WHPX prototype *(no devices)* | nactwin VM (today) | Speedup |
+|---|---:|---:|---:|---:|
+| Minimal kernel boot to idle initramfs | 1.79 s | 1.12 s | — | 1.6× *(proto)* |
+| Kernel `base running` (`conti-wdog-proxy`) | 5.7–12.6 s | — | **5.8–6.1 s** | ~1.0×–2.1× |
+| `SOC_READY_TIMEOUT` (`nac-vucd` → `c1 00`, 10 s limit) | 5.3–9.7 s *(frequent 10 s resets)* | — | **4.1–4.2 s** *(0 resets, +5.8 s margin)* | ~1.3×–2.4× |
+| `FAST_SHUTDOWN_TIMEOUT` (12 s limit) | 4.1–12.0 s | — | **2.6–4.8 s** | ~1.6×–2.5× |
+| `dlt-daemon` socket listening | 18.2–24.6 s | 7.5 s | — | 2.4×–3.3× *(proto)* |
+| `ovip-core-ssw-application-framework` (Qt5) | 20.7 s | 3.3 s | — | **6.2×** *(proto)* |
+| `ovip-core-sound-generator` | 30.5 s | 3.6 s | — | **8.4×** *(proto)* |
+| `ovip-core-soundgen-waitmsg` | 23.8 s | 7.0 s | — | **3.4×** *(proto)* |
+| `oip-ssw-unique-machine-id` | 22.0 s | 5.4 s | — | **4.1×** *(proto)* |
+| `ovip-core-ssw-carinfo` / `node-health-monitor` | 14.0 / 11.5 s | 2.8 / 2.3 s | — | **5.0× / 4.9×** *(proto)* |
+| `media-audiomanager` (10 s start timeout) | timed out @ 10 / 21.8 s | 2.9 s | **8.9–9.5 s** *(0 timeouts)* | >2.3× |
+| `pulseaudio` / `keyprovider` | 13.0–20.1 / 7.9–13.4 s | — | **7.0–7.9 / 3.7–5.5 s** | ~1.9×–2.6× |
+| Language + cluster calibration install (1st prod) | 59.1 s stock (11.1 s opt.) | — | **1.3 s** | **8.6×** *(46× vs stock)* |
+| Guest 1-min load average at boot | 22–46 peak | ~4 (`3.84`) | — | ~6×–10× lower |
+| `systemd-analyze` total boot | ~4m56s *(unfinished @ user-on)* | — | **32.7 s** *(0 failed units)* | ~9.0× |
+| Firmware `HMI ready` (`c1 0f 01`, guest monotonic) | 33.0 s *(42–166 s host)* | — | **23.1 s** | 1.4× |
+| HMI runup marker (`uifwk.internalapp.runup_complete`) | — | — | **31.5–34.3 s** | — |
+| Visual FM Radio screen visible (host elapsed) | ~2m02s–4m31s | — | **46.2 s** | **2.6×–5.9×** |
+| Fresh-unit `FactoryLoad` stage | 3m01s *(quiet `a297e85`; 3m53s–6m03s earlier)* | — | 2m32s–4m06s *(shared host)* | ~0.8×–1.2× |
+| Fresh-unit `Update` stage | 7m44s *(quiet `a297e85`; 8m08s–9m58s earlier)* | — | 6m15s–9m38s *(shared host)* | ~0.8×–1.2× |
+
+`FactoryLoad` and `Update` remain close between eras because `Update` is dominated by synchronous
+eMMC speech-bundle extraction (~6.6–7.7 MB/s) rather than guest CPU; production boot, service
+responsiveness, and watchdog margin are where the user-mode VM transforms the experience.

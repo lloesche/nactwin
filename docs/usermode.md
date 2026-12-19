@@ -10,9 +10,9 @@ what exists.
 
 ## Why
 
-Raw CPU speed is not the emulator's bottleneck (see [emulator.md](emulator.md#performance), whose
-user-mode column is a benchmark under a native Linux kernel): system emulation spends its time in
-the emulated MMU, page faults, context switches and kernel copies. In user mode the kernel runs
+Raw CPU speed is not the emulator's bottleneck (see [emulator.md](emulator.md#performance) and
+[architecture.md](architecture.md#6-why-this-architecture-measurements)): system emulation spends
+its time in the emulated MMU, page faults, context switches and kernel copies. In user mode the kernel runs
 natively in the virtual machine, so only the firmware's user-space instructions are translated.
 Measured in the machine this design builds on (WHPX, a static `qemu-arm` 11.1, the firmware's own
 userland booting): `fork`+`exec` 2.4× faster than system emulation, context switches 76×, page

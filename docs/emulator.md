@@ -773,24 +773,29 @@ with `make bench` and run the printed binary from `/mnt/host/...` inside the gue
 *Measured on a 16-core Intel Core i9-12900K Windows 11 host (idle guest, CoreMark v1.02 `clang
 23.1.4 -O3 -mcpu=cortex-a9 -mfloat-abi=soft -ffreestanding -fno-unwind-tables
 -fno-asynchronous-unwind-tables`, `Heap`, 2K run, >= 10 s): System TCG (the archived baseline on
-the `system-emulation` branch that motivated moving to user mode) is `qemu-system-arm` 11.1.94
-(`-M virt,highmem=off -cpu cortex-a15 -accel tcg,thread=multi -smp 4 -m 2048`, NAC Linux 6.6.165);
-User mode is Fedora `qemu-arm` 9.2.4 (`-cpu cortex-a15`) under WSL2 (Linux 5.15.167.4).*
+the `system-emulation` branch at `a297e85` that motivated moving to user mode) is `qemu-system-arm`
+11.1.94 (`-M virt,highmem=off -cpu cortex-a15 -accel tcg,thread=multi -smp 4 -m 2048`, NAC Linux
+6.6.165); WHPX prototype is `qemu-system-x86_64` 11.1.94 (`-M q35 -accel whpx -cpu host -smp 4 -m
+2048`, Linux 6.6.165) with static `qemu-arm` 11.1.4; nactwin VM is the production VM (`0960679`,
+`qemu-system-x86_64` 11.1.94 `-M q35 -accel whpx -cpu host -smp 4 -m 3072`, Linux 6.6.165, custom
+static-pie `qemu-arm` 11.2.0 `-cpu cortex-a9 -B 0`, 32 MiB translation cache; measured on an idle
+guest with two other QEMU VMs active on the 24-thread host at ~20% total CPU, whereas System TCG
+and WHPX prototype ran on an otherwise idle host).*
 
-| Test | Unit | System TCG | User mode | User / TCG | Cortex-A9 / i.MX6Q ref | TCG / A9 |
-|---|---|---:|---:|---:|---:|---:|
-| `coremark_1t` | iter/s | 8,030 | 12,101 | 1.51× | 2,342–2,952 @ 996 MHz *(inf.)* / 2,822–3,556 @ 1.2 GHz *(inf.)* | 2.7×–3.4× (996) / 2.3×–2.8× (1.2G) |
-| `coremark_4t` | iter/s | 31,451 | 46,431 | 1.48× | **10,371** *(pub.)*–11,807 *(inf.)* @ 996 MHz / 12,495–14,225 @ 1.2 GHz *(inf.)* | 2.7×–3.0× (996) / 2.2×–2.5× (1.2G) |
-| `mem_bw_read` | MB/s | 5,334 | 9,536 | 1.79× | ~1,200–2,500 DDR3 *(inf.)* | ~2.1×–4.4× *(inf.)* |
-| `mem_bw_copy` | MB/s | 6,614 | 11,978 | 1.81× | ~1,200–2,500 STREAM Copy *(inf.)* | ~2.6×–5.5× *(inf.)* |
-| `mem_lat_l1` | ns/op | 3.49 | 1.73 | 2.02× | ~1–4 *(inf.)* | ~0.3×–1.1× *(inf.)* |
-| `mem_lat_dram` | ns/op | 195.4 | 85.1 | 2.30× | ~100–150 DDR3 *(inf.)* | ~0.5×–0.8× *(inf.)* |
-| `sys_getpid` | ns/op | 966 | 190 | 5.07× | — | — |
-| `sys_ctx_switch` | µs/op | 122.8 | 1.52 | 80.9× | — | — |
-| `sys_fork_exec` | ms/op | 14.14 | 9.67 | 1.46× | — | — |
-| `sys_mmap_fault` | µs/op | 135.4 | 0.374 | 362× | — | — |
-| `sys_tmpfs_write` | MB/s | 65.5 | 11,450 | 175× | — | — |
-| `sys_tmpfs_read` | MB/s | 102.4 | 10,528 | 103× | — | — |
+| Test | Unit | System TCG (archived) | WHPX prototype | nactwin VM | VM / TCG | Cortex-A9 / i.MX6Q ref | VM / A9 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `coremark_1t` | iter/s | 8,030 | 11,056 | 11,721 | 1.46× | 2,342–2,952 @ 996 MHz *(inf.)* / 2,822–3,556 @ 1.2 GHz *(inf.)* | 4.0×–5.0× (996) / 3.3×–4.2× (1.2G) |
+| `coremark_4t` | iter/s | 31,451 | 41,422 | 39,068 | 1.24× | **10,371** *(pub.)*–11,807 *(inf.)* @ 996 MHz / 12,495–14,225 @ 1.2 GHz *(inf.)* | 3.3×–3.8× (996) / 2.7×–3.1× (1.2G) |
+| `mem_bw_read` | MB/s | 5,334 | 9,538 | 9,108 | 1.71× | ~1,200–2,500 DDR3 *(inf.)* | ~3.6×–7.6× *(inf.)* |
+| `mem_bw_copy` | MB/s | 6,614 | 13,425 | 12,649 | 1.91× | ~1,200–2,500 STREAM Copy *(inf.)* | ~5.1×–10.5× *(inf.)* |
+| `mem_lat_l1` | ns/op | 3.49 | 1.97 | 1.98 | 1.76× | ~1–4 *(inf.)* | ~0.5×–2.0× *(inf.)* |
+| `mem_lat_dram` | ns/op | 195.4 | 47.1 | 83.6 | 2.34× | ~100–150 DDR3 *(inf.)* | ~1.2×–1.8× *(inf.)* |
+| `sys_getpid` | ns/op | 966 | 227 | 200 | 4.82× | — | — |
+| `sys_ctx_switch` | µs/op | 122.8 | 1.61 | 1.84 | 66.8× | — | — |
+| `sys_fork_exec` | ms/op | 14.14 | 5.97 | 6.19 | 2.28× | — | — |
+| `sys_mmap_fault` | µs/op | 135.4 | 0.740 | 0.650 | 208× | — | — |
+| `sys_tmpfs_write` | MB/s | 65.5 | 16,601 | 14,511 | 222× | — | — |
+| `sys_tmpfs_read` | MB/s | 102.4 | 20,169 | 17,086 | 167× | — | — |
 
 Ratios show speedup (`> 1×` = faster, `< 1×` = slower). Published EEMBC CoreMark baselines:
 Freescale i.MX6Quad @ 996 MHz 4T Linux GCC 4.6.2 `-O2` = 10,370.75 (2.60/MHz/core,
@@ -801,14 +806,17 @@ Freescale i.MX6Quad @ 996 MHz 4T Linux GCC 4.6.2 `-O2` = 10,370.75 (2.60/MHz/cor
 ([EEMBC seq 1474](https://www.eembc.org/viewer/?benchmark_seq=1474)). Values marked *(inf.)* are
 linearly scaled to 996 MHz / 1.2 GHz or estimated from typical i.MX6 DDR3 performance.
 
-Raw CPU throughput is not the emulator's bottleneck: four system-TCG vCPUs already outpace a real
-i.MX6 Quad by ~2.2×–3.0× on CoreMark and user-space memory copies. The slow-down comes from
+Raw CPU throughput was never the emulator's bottleneck: four system-TCG vCPUs already outpaced a
+real i.MX6 Quad by ~2.2×–3.0× on CoreMark and user-space memory copies. The slow-down came from
 full-system TCG's emulated MMU and SoftTLB (DRAM pointer chasing at 195 ns), page faults
-(135 µs/op), context switches (123 µs/op), and kernel-boundary copies (tmpfs at 65–102 MB/s). Moving
-ARM userland onto a native Linux kernel with `qemu-arm` raises raw CoreMark by only ~1.5×, yet
-accelerates context switches by 81×, `mmap`+page faults by 362×, and tmpfs I/O by > 100× (with
-`fork`+`exec` tempered to 1.46× by dynamically linked interpreter startup).
-[usermode.md](usermode.md) describes the user-mode VM that replaced it.
+(135 µs/op), context switches (123 µs/op), and kernel-boundary copies (tmpfs at 65–102 MB/s).
+Moving ARM userland onto a native x86-64 Linux kernel in the WHPX VM with static `qemu-arm` raises
+raw CoreMark by ~1.2×–1.5× (now 2.7×–3.8× i.MX6Q on 4T), drops DRAM pointer chasing below physical
+DDR3 latency (83.6 ns), and accelerates context switches by 67×, `mmap`+page faults by 208×, and
+tmpfs I/O by 167×–222× (with `fork`+`exec` at 2.28×, limited by static interpreter startup). See
+[architecture.md](architecture.md#6-why-this-architecture-measurements) for the full comparison
+including NAND/UBI throughput, VM memory footprint, GPU acceleration, and boot milestones, and
+[usermode.md](usermode.md) for the user-mode VM design.
 
 ## Status
 

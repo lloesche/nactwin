@@ -1,0 +1,6 @@
+%%{init: {"theme": "default", "xyChart": {"useMaxWidth": false, "width": 780, "height": 460}, "themeVariables": {"xyChart": {"plotColorPalette": "#2563eb"}}}}%%
+xychart-beta horizontal
+    title "nactwin VM speedup over archived System TCG (higher is faster)"
+    x-axis ["CoreMark 4T (1.2x)", "CoreMark 1T (1.5x)", "Memory copy (1.9x)", "Raw UBI write (2.1x)", "fork+exec (2.3x)", "DRAM latency (2.3x)", "UBI fastmap attach (2.9x)", "UBIFS write (4.2x)", "getpid syscall (4.8x)", "Context switch (67x)", "tmpfs read (167x)", "mmap + fault (208x)", "tmpfs write (222x)"]
+    y-axis "Speedup (x over System TCG)" 0 --> 240
+    bar [1.24, 1.46, 1.91, 2.11, 2.28, 2.34, 2.92, 4.23, 4.82, 66.8, 166.9, 208.2, 221.7]
