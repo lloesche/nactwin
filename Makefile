@@ -63,6 +63,7 @@ ifneq ($(wildcard $(BENCH_COREMARK_DIR)/libcoremark.a),)
 export NAC_BENCH_COREMARK_DIR := $(abspath $(BENCH_COREMARK_DIR))
 endif
 SW_OUTPUT := $(TARGET_DIR)/armv7-unknown-linux-gnueabi/release/libwlxs_sw_output.so
+SOFT_VIDEO := $(TARGET_DIR)/armv7-unknown-linux-gnueabi/release/libnme_video_soft_shm.so
 
 # The emulated GPU (guest/crates/soft-gpu): its EGL library, and Mesa, built by
 # guest/crates/soft-gpu/mesa/build.sh into SOFT_GPU_PAYLOAD (a tree of guest files). Both are
@@ -194,7 +195,7 @@ bench:
 
 test:
 	$(CARGO) test --release --workspace
-	cd guest && $(CARGO) test --release -p blit -p nac-bench --target host-tuple
+	cd guest && $(CARGO) test --release -p blit -p nac-bench -p soft-video --target host-tuple
 
 lint:
 	$(CARGO) fmt --all --check
@@ -205,7 +206,7 @@ lint:
 	cd guest && $(CARGO) clippy --release $(GUEST_LIBRARIES) -- -D warnings
 	cd guest && $(CARGO) clippy --release -p nac-bench --target $(GUEST_BENCH_TARGET) -- -D warnings
 	cd guest && $(CARGO) clippy --release $(GUEST_X86_STATIC) --target $(GUEST_X86_TARGET) -- -D warnings
-	cd guest && $(CARGO) clippy --release -p blit -p nac-bench --all-targets --target host-tuple -- -D warnings
+	cd guest && $(CARGO) clippy --release -p blit -p nac-bench -p soft-video --all-targets --target host-tuple -- -D warnings
 
 check: lint test
 
@@ -224,7 +225,9 @@ NAC_COMMON_ARGS = --kernel $(NAC_KERNEL) --init $(GUEST_INIT) --qemu-arm $(NAC_Q
   $(if $(NAC_MAPS),--maps $(NAC_MAPS)) \
   --tsw $(NAC_TSW) --update-system $(NAC_UPDATE_SYSTEM) --medium $(NAC_MEDIUM) \
   --resources $(NAC_RESOURCES) \
-  --payload /usr/lib/libwlxs-sw-output.so=$(SW_OUTPUT) --vucd $(VUCD) --lvdsd $(LVDSD) \
+  --payload /usr/lib/libwlxs-sw-output.so=$(SW_OUTPUT) \
+  --payload /usr/lib/cinemo/libNmeVideoSoftShm.so=$(SOFT_VIDEO) \
+  --vucd $(VUCD) --lvdsd $(LVDSD) \
   --gnssd $(GNSSD) --diranad $(DIRANAD) --payload $(CSRD_GUEST)=$(CSRD) \
   $(SOFT_GPU_ARGS) $(KERNEL_MODULE_ARGS) $(NAC_QEMU)
 
@@ -255,6 +258,8 @@ endif
 	cp "$(GUEST_INIT)" "$(RUNTIME_DIR).staging/nac-init"
 	cp "$(NAC_QEMU_ARM)" "$(RUNTIME_DIR).staging/qemu-arm"
 	cp "$(SW_OUTPUT)" "$(RUNTIME_DIR).staging/payload/usr/lib/libwlxs-sw-output.so"
+	mkdir -p "$(RUNTIME_DIR).staging/payload/usr/lib/cinemo"
+	cp "$(SOFT_VIDEO)" "$(RUNTIME_DIR).staging/payload/usr/lib/cinemo/libNmeVideoSoftShm.so"
 	cp "$(VUCD)" "$(RUNTIME_DIR).staging/nac-vucd"
 	cp "$(LVDSD)" "$(RUNTIME_DIR).staging/nac-lvdsd"
 	cp "$(GNSSD)" "$(RUNTIME_DIR).staging/nac-gnssd"
