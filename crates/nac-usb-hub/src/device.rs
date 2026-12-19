@@ -104,7 +104,8 @@ impl Role {
     const fn interface_class(&self) -> [u8; 4] {
         match self {
             Self::Hub { .. } => [INTERFACE_ZERO, 0x09, 0x00, 0x00],
-            Self::FeatureController { .. } => [INTERFACE_ZERO, 0xff, 0x00, 0x00],
+            // The stock usb_diag driver matches interface class, subclass and protocol.
+            Self::FeatureController { .. } => [INTERFACE_ZERO, 0xff, 0xff, 0xff],
         }
     }
 
@@ -594,7 +595,7 @@ mod tests {
         let HostPacket::EpInfo(ep) = &hfc_packets[0] else { panic!("{hfc_packets:?}") };
         assert!(!ep.endpoints.iter().any(|e| e.address == STATUS_CHANGE_EP));
         let HostPacket::InterfaceInfo(ifaces) = &hfc_packets[1] else { panic!("{hfc_packets:?}") };
-        assert_eq!(ifaces.interfaces, [[0, 0xff, 0x00, 0x00]]);
+        assert_eq!(ifaces.interfaces, [[0, 0xff, 0xff, 0xff]]);
         assert_eq!(
             hfc_packets[2],
             HostPacket::DeviceConnect(DeviceConnect {
@@ -655,7 +656,7 @@ mod tests {
         assert_eq!(u16::from_le_bytes([hfc_dev[10], hfc_dev[11]]), HFC_PRODUCT_ID);
         let (status, hfc_cfg) = control_in(&mut hfc, 0x80, GET_DESCRIPTOR, 0x0200, 0, 255);
         assert_eq!((status, hfc_cfg.len()), (Status::Success, 18));
-        assert_eq!(hfc_cfg[14], 0xff);
+        assert_eq!(&hfc_cfg[14..17], &[0xff, 0xff, 0xff]);
         assert_eq!(control_in(&mut hfc, 0xa0, GET_DESCRIPTOR, 0x2900, 0, 9).0, Status::Stall);
         assert_eq!(control_in(&mut hfc, 0xa3, GET_STATUS, 0, 1, 4).0, Status::Stall);
     }
