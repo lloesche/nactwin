@@ -149,9 +149,9 @@ display language. Temperature, distance and date format have their own settings.
 On a production boot, the initramfs checks the vehicle calibration package against the checksum
 on the persistent volume. A changed or missing checksum adds a calibration phase
 before the firmware starts its regular persistence clients. The administrator processes
-only the 27 language descriptors and eight coding keys for cluster LVDS2 video and
-CAN navigation guidance. It adds missing configurable defaults before the window
-manager and UI start. Existing choices and factory defaults remain intact.
+only the language switches and coding keys for the touchscreen status bar clock,
+cluster LVDS2 video and CAN navigation guidance. It adds missing configurable defaults
+before the window manager and UI start. Existing choices and factory defaults remain intact.
 Under heavy host load a client finishing
 its startup work can cost one five-second notification timeout during this phase.
 The firmware starts even if the install fails, leaving the next boot to retry. Once

@@ -1,4 +1,4 @@
-//! The emulated car's vehicle calibration (display languages and cluster coding). The firmware's
+//! The emulated car's vehicle calibration (language and display coding). The firmware's
 //! public resource table already defines the switches for each language. The persistence
 //! administrator installs configurable defaults alongside the firmware's factory defaults,
 //! preserving user choices.
@@ -44,18 +44,20 @@ impl CalibrationEntry {
     }
 }
 
-/// Vehicle calibration defaults for the secondary 12" panoramic instrument cluster:
+/// Display defaults for the touchscreen and secondary 12" panoramic instrument cluster:
+/// - `ERG_DSN_BTEL_DATE_TIME_DISP_000`: show the clock in the touchscreen status bar.
 /// - `ERG_OVIP_LOADING_SETUP_HWCONFIG` byte 2 bit 1 (`0x02`): hardware capability `VIDEO_OUT`
 ///   (LVDS2 output fitted).
 /// - `ERG_OVIP_DBZ_BTEL_ATT_DG_ECRAN_SECOND_000`: secondary cluster display fitted.
 /// - `D9G`, `D9H`, `D9I`, `DLD`, `DM4`, `BT5`: CAN navigation guidance and speed-limit export to
 ///   the instrument cluster.
-const CLUSTER_CALIBRATION: &[CalibrationEntry] = &[
+const DISPLAY_CALIBRATION: &[CalibrationEntry] = &[
     CalibrationEntry {
         key: "ERG_OVIP_LOADING_SETUP_HWCONFIG",
         size: 10,
         data: "00000200000000000000",
     },
+    CalibrationEntry::flag("ERG_DSN_BTEL_DATE_TIME_DISP_000"),
     CalibrationEntry::flag("ERG_OVIP_DBZ_BTEL_ATT_DG_ECRAN_SECOND_000"),
     CalibrationEntry::flag("ERG_OVIP_D9G_BTEL_ATT_DG_EXP_NAV_CSR_000"),
     CalibrationEntry::flag("ERG_OVIP_D9H_BTEL_ATT_DG_EXP_NAV_CAR_000"),
@@ -66,13 +68,13 @@ const CLUSTER_CALIBRATION: &[CalibrationEntry] = &[
 ];
 
 /// Builds the emulated vehicle's public calibration package (display-language switches plus
-/// secondary cluster and CAN navigation-export coding) for the persistence administrator.
+/// touchscreen clock, secondary cluster and CAN navigation-export coding).
 pub fn vehicle_calibration(resources: impl Read) -> io::Result<Vec<u8>> {
     let entries = Language::SWITCHES
         .iter()
         .copied()
         .map(CalibrationEntry::flag)
-        .chain(CLUSTER_CALIBRATION.iter().copied());
+        .chain(DISPLAY_CALIBRATION.iter().copied());
     calibration(resources, &entries.collect::<Vec<_>>())
 }
 
@@ -239,7 +241,7 @@ mod tests {
             "other" : {"data":"03"}, "ERG_OVIP_DAT_DG_ENGLISH":{"size":"1","data":"00"}
         }}"#;
         let all: Vec<CalibrationEntry> =
-            SWITCHES.iter().chain(CLUSTER_CALIBRATION).copied().collect();
+            SWITCHES.iter().chain(DISPLAY_CALIBRATION).copied().collect();
         let new = calibrated(old, &all).unwrap();
         assert!(new.ends_with(old.split_once(" : {").unwrap().1));
         assert_eq!(calibrated(&new, &all).unwrap(), new);
@@ -379,9 +381,9 @@ mod tests {
     }
 
     #[test]
-    fn vehicle_calibration_carries_languages_and_cluster_coding_together() {
+    fn vehicle_calibration_carries_languages_and_display_coding_together() {
         let keys =
-            Language::SWITCHES.iter().copied().chain(CLUSTER_CALIBRATION.iter().map(|e| e.key));
+            Language::SWITCHES.iter().copied().chain(DISPLAY_CALIBRATION.iter().map(|e| e.key));
         let table: BTreeMap<_, _> = keys.map(|key| (key, serde_json::json!({}))).collect();
         let descriptors = serde_json::json!({"resources": table}).to_string();
         let source =
@@ -396,7 +398,8 @@ mod tests {
             files.insert(path, value);
         }
         let resources = files[Path::new(DEFAULTS)]["resources"].as_object().unwrap();
-        assert_eq!(resources.len(), Language::SWITCHES.len() + CLUSTER_CALIBRATION.len());
+        assert_eq!(resources["ERG_DSN_BTEL_DATE_TIME_DISP_000"]["data"], "01");
+        assert_eq!(resources.len(), Language::SWITCHES.len() + DISPLAY_CALIBRATION.len());
         assert_eq!(resources["ERG_OVIP_DAT_DG_GERMAN"]["data"], "01");
         assert_eq!(resources["ERG_OVIP_LOADING_SETUP_HWCONFIG"]["data"], "00000200000000000000");
         assert_eq!(files[Path::new(TABLE)]["resources"], serde_json::json!(table));
