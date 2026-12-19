@@ -1,12 +1,15 @@
 //! The artwork's files as written (`assets/cockpit/README.md`): the scene, the head unit's
-//! control poses, the steering-wheel kit, the pre-start upper display and the telematics box's
-//! roof panel. Read with serde; `super` turns them into the typed artwork.
+//! control poses, the steering-wheel kit, the pre-start upper display, the upper cluster's motion
+//! parts and the telematics box's roof panel. Read with serde; `super` turns them into the typed
+//! artwork.
 
 use std::collections::HashMap;
 use std::fmt;
 
 use serde::Deserialize;
 use serde::de::{self, SeqAccess, Visitor};
+
+use crate::dashboard::motion::timing::Timing;
 
 /// `cockpit.json`: the whole scene.
 #[derive(Debug, Deserialize)]
@@ -67,6 +70,16 @@ pub struct PreStartFile {
     pub gradients: HashMap<String, GradientDef>,
     pub layers: HashMap<String, Vec<ShapeDef>>,
     pub draw_order: Vec<String>,
+}
+
+/// `cluster-motion.json`: independent upper-cluster animation parts and measured timing tables.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MotionFile {
+    pub view_box: [f32; 4],
+    pub gradients: HashMap<String, GradientDef>,
+    pub layers: HashMap<String, Vec<ShapeDef>>,
+    pub timing: Timing,
 }
 
 /// `overhead.json`: the telematics box's roof panel in scene coordinates: a base drawing and

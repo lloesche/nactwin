@@ -1,0 +1,109 @@
+//! Thin upper-panel display-list executor.
+//!
+//! Draws the ordered [`Op`] list produced by [`super::motion::ClusterMotion`] into an `egui`
+//! [`Painter`] using the shared sprite cache, pixel-snapped brick rectangles, the LVDS2 video
+//! texture, and the cluster's grouped live readings. Contains zero animation or state-machine
+//! branching.
+
+use eframe::egui::{Color32, Painter, Rect, Vec2, pos2};
+use nac_cluster::Cluster;
+use nac_vuc::can::Vehicle as CarState;
+
+use super::art::Artwork;
+use super::cluster::{self, ClusterSlots};
+use super::cluster_fonts::cluster_layout;
+use super::fit::Fit;
+use super::motion::{Op, Paint, ReadingGroup};
+use super::raster::Sprites;
+use super::{STALE_TINT, SpriteKey, Video};
+
+/// Borrowed frame context needed to execute an upper-panel display list.
+pub(super) struct UpperContext<'a> {
+    pub art: &'static Artwork,
+    pub slots: &'a ClusterSlots,
+    pub vehicle: &'a CarState,
+    pub cluster: Option<&'a Cluster>,
+    pub map: Option<Video>,
+}
+
+/// Executes every display-list operation in `ops` back to front.
+pub(super) fn draw(
+    painter: &Painter,
+    fit: &Fit,
+    sprites: &mut Sprites<SpriteKey>,
+    ctx: &UpperContext<'_>,
+    ops: &[Op],
+) {
+    let layout = cluster_layout();
+    for op in ops {
+        if op.opacity <= 0.0 {
+            continue;
+        }
+        let mut target = match op.clip {
+            Some(clip) => painter.with_clip_rect(painter.clip_rect().intersect(fit.rect(clip))),
+            None => painter.clone(),
+        };
+        if op.opacity < 1.0 {
+            target.multiply_opacity(op.opacity);
+        }
+
+        match op.paint {
+            Paint::Layer(id) => {
+                draw_layer(&target, fit, sprites, ctx.art, layout, id, Vec2::ZERO);
+            }
+            Paint::TranslatedLayer { id, offset } => {
+                draw_layer(&target, fit, sprites, ctx.art, layout, id, offset);
+            }
+            Paint::Group(ids) => {
+                sprites.draw(&target, fit, SpriteKey::Group(ids), || {
+                    ids.iter().flat_map(|id| ctx.art.layer(id).iter()).collect()
+                });
+            }
+            Paint::Brick { color, rect } => {
+                let fill = ctx.art.brick_colors[color.index()];
+                target.rect_filled(fit.snap_rect(rect), 0.0, fill);
+            }
+            Paint::Feed => {
+                if let Some(video) = ctx.map {
+                    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                    let tint = if video.live { Color32::WHITE } else { STALE_TINT };
+                    target.image(video.texture, fit.rect(ctx.art.navigation), uv, tint);
+                }
+            }
+            Paint::Guidance => {
+                cluster::draw_guidance(&target, fit, ctx.slots, ctx.cluster);
+            }
+            Paint::Readings(group) => {
+                if group == ReadingGroup::Header {
+                    let emblem = cluster::radio_artwork(ctx.cluster);
+                    let paths = emblem.paths(layout);
+                    if !paths.is_empty() {
+                        sprites.draw(&target, fit, SpriteKey::ClusterRadio(emblem), || {
+                            ctx.art.layer("cl-radio").get(paths).into_iter().flatten().collect()
+                        });
+                    }
+                }
+                cluster::draw_group(&target, fit, ctx.slots, ctx.vehicle, ctx.cluster, group);
+            }
+        }
+    }
+}
+
+fn draw_layer(
+    painter: &Painter,
+    fit: &Fit,
+    sprites: &mut Sprites<SpriteKey>,
+    art: &'static Artwork,
+    layout: &'static super::cluster_fonts::ClusterLayout,
+    id: &'static str,
+    offset: Vec2,
+) {
+    sprites.draw_offset(painter, fit, SpriteKey::Layer(id), offset, || {
+        art.layer(id)
+            .iter()
+            .enumerate()
+            .filter(|&(path_idx, _)| !layout.is_replaced_path(id, path_idx))
+            .map(|(_, shape)| shape)
+            .collect()
+    });
+}

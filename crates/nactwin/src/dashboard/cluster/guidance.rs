@@ -14,6 +14,11 @@ use super::{CYAN, CYAN_DIM, ICE, PANEL_BG, PANEL_DIVIDER, draw_arc, format_hm};
 use crate::dashboard::cluster_fonts::{MIN_PAINT_FONT_SIZE, labels_font};
 use crate::dashboard::fit::Fit;
 
+/// Returns whether `nav` currently has any guidance content to render in the right pane.
+pub(super) fn has_content(nav: &Navigation) -> bool {
+    GuidanceView::from_nav(nav).is_some()
+}
+
 /// Draws the CAN turn-by-turn guidance pane inside `nav_rect` when at least one element is
 /// active to display.
 pub(super) fn draw(painter: &Painter, fit: &Fit, nav: &Navigation, nav_rect: Rect) {
@@ -81,7 +86,7 @@ fn draw_guidance_pane(painter: &Painter, fit: &Fit, view: &GuidanceView<'_>, nav
     let w = nav_rect.width();
     let h = nav_rect.height();
     let screen = fit.rect(nav_rect);
-    let clipped = painter.with_clip_rect(screen);
+    let clipped = painter.with_clip_rect(painter.clip_rect().intersect(screen));
 
     clipped.rect_filled(screen, 0.0, PANEL_BG);
     clipped.line_segment(

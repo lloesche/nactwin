@@ -56,6 +56,18 @@ impl Fit {
         Rect::from_min_max(self.pos(scene.min), self.pos(scene.max))
     }
 
+    /// Maps `scene` into window points with both opposite edges snapped to the physical pixel grid,
+    /// so neighbouring solid rectangles (such as mosaic bricks) meet without anti-aliased seams.
+    pub fn snap_rect(&self, scene: Rect) -> Rect {
+        let win = self.rect(scene);
+        let p = self.pixels_per_point;
+        let snap = |v: f32| (v * p).round() / p;
+        Rect::from_min_max(
+            Pos2::new(snap(win.min.x), snap(win.min.y)),
+            Pos2::new(snap(win.max.x), snap(win.max.y)),
+        )
+    }
+
     /// The scene point under a window point.
     pub fn scene(&self, window: Pos2) -> Pos2 {
         ((window - self.origin) / self.scale).to_pos2()
@@ -112,5 +124,16 @@ mod tests {
         // An output of another size is scaled to the screen.
         let half = vec2(400.0, 240.0);
         assert_eq!(output_pixel(screen, half, pos2(1816.0, 1164.0)), Some((200, 120)));
+    }
+
+    #[test]
+    fn snapped_neighbouring_rects_share_exact_pixel_edges() {
+        let fit = Fit::new(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0)), CANVAS, 1.25);
+        let w = 800.0 / 6.0;
+        let left = fit.snap_rect(Rect::from_min_size(pos2(1700.0, 132.0), vec2(w, 48.0)));
+        let right = fit.snap_rect(Rect::from_min_size(pos2(1700.0 + w, 132.0), vec2(w, 48.0)));
+        assert_eq!(left.max.x, right.min.x);
+        assert_eq!(left.min.y, right.min.y);
+        assert_eq!(left.max.y, right.max.y);
     }
 }

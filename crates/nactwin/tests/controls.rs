@@ -31,8 +31,9 @@ impl Harness {
         let (tx, rx) = events::channel();
         let raw = RawInput { screen_rect: Some(SCREEN), events, ..Default::default() };
         let (dashboard, displays) = (&mut self.dashboard, &self.displays);
-        let mut output =
-            self.ctx.run_ui(raw, |ui| dashboard.show(ui, SCREEN, displays, None, true, &tx, None));
+        let mut output = self.ctx.run_ui(raw, |ui| {
+            dashboard.show(ui, SCREEN, displays, None, true, &tx, None, std::time::Instant::now())
+        });
         // Nothing renders here, so the frame's texture uploads are dropped on purpose.
         output.textures_delta.clear();
         rx.drain().collect()

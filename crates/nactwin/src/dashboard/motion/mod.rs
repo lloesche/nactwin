@@ -1,0 +1,728 @@
+//! Pure state machine for the 12-inch upper instrument cluster's animations.
+//!
+//! Tracks the selected right-pane view, the MODE drawer's open/close state and idle auto-apply
+//! timer, the highlight bar's interruptible glide and top/bottom wrap, the 6×10 mosaic view
+//! change, the ignition reveal, and the Dark blackout endpoint. Every method takes an explicit
+//! `Instant` so all transitions, interruptions and endpoints are deterministic and unit-tested.
+
+pub mod compose;
+pub mod timing;
+
+use std::time::{Duration, Instant};
+
+use crate::dashboard::UpperDisplay;
+use crate::dashboard::art::Artwork;
+use crate::events::{InputEvent, Key, KeyAction, Rotary, WheelButton};
+
+pub use self::compose::{ClusterView, Op, Paint, ReadingGroup, Scene};
+use self::compose::{
+    SelectionBar, check_pre_start_order, drawer_pass, required_layers, reveal_frame, steady_asleep,
+    steady_cluster, steady_dark, steady_pre_start, view_change_frame, wrap_bars,
+};
+use self::timing::{CHANGE_DURATION, REVEAL_DURATION, Timing, VIEW_COUNT, duration_ms};
+
+/// Idle time after the last MODE notch before the drawer applies the highlighted view.
+pub const MENU_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// Verifies that `art` supplies every layer the upper-panel composer emits, that `pre-start.json`
+/// `drawOrder` matches the composer's pre-start layer list, and that `timing.pane` matches
+/// `lvds-navigation`. Called from `Dashboard::new` so `art` stays independent of `motion::compose`.
+pub fn check(art: &Artwork) -> Result<(), String> {
+    if art.motion_timing.pane != art.navigation {
+        return Err(format!(
+            "cluster-motion.json: timing.pane {:?} does not match lvds-navigation {:?}",
+            art.motion_timing.pane, art.navigation
+        ));
+    }
+    if let Some(id) = required_layers().find(|id| art.layer(id).is_empty()) {
+        return Err(format!("missing or empty upper-panel layer {id}"));
+    }
+    check_pre_start_order(&art.pre_start)
+}
+
+/// State of the upper cluster's animations and selected view.
+#[derive(Clone, Debug)]
+pub struct ClusterMotion {
+    view: ClusterView,
+    /// View confirmed while a `Reveal` or `Change` transition is already running; started as a
+    /// `Change` once that transition finishes so nothing pops mid-transition.
+    pending_view: Option<ClusterView>,
+    blackout: bool,
+    last_upper: Option<UpperDisplay>,
+    drawer: Option<Drawer>,
+    highlight: Highlight,
+    /// Full-panel transition in flight (ignition reveal and mosaic view change are mutually
+    /// exclusive).
+    transition: Option<Transition>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Drawer {
+    Opening { started: Instant, start_u: Duration, idle_deadline: Instant },
+    Open { idle_deadline: Instant },
+    Closing { started: Instant, start_u: Duration },
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Highlight {
+    target: ClusterView,
+    motion: Option<HighlightMotion>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum HighlightMotion {
+    Glide { from: f32, to: f32, started: Instant },
+    Wrap { reverse: bool, started: Instant },
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Transition {
+    Reveal { from_pre_start: bool, started: Instant },
+    Change { from: ClusterView, to: ClusterView, started: Instant },
+}
+
+impl Default for ClusterMotion {
+    fn default() -> Self {
+        Self {
+            view: ClusterView::Navigation,
+            pending_view: None,
+            blackout: false,
+            last_upper: None,
+            drawer: None,
+            highlight: Highlight { target: ClusterView::Navigation, motion: None },
+            transition: None,
+        }
+    }
+}
+
+impl ClusterMotion {
+    /// Currently active right-pane view.
+    #[cfg(test)]
+    pub fn view(&self) -> ClusterView {
+        self.view
+    }
+
+    /// Whether the cluster's Dark blackout endpoint is active.
+    #[cfg(test)]
+    pub fn is_blackout(&self) -> bool {
+        self.blackout
+    }
+
+    /// Observes the current [`UpperDisplay`] at `now`.
+    ///
+    /// The first observation sets the baseline without animating (so `--start` / `--attach` open
+    /// directly in steady `Cluster`). Entering `Cluster` thereafter starts the ignition reveal;
+    /// leaving `Cluster` clears the drawer, transition, pending view and blackout while keeping
+    /// the selected view for the rest of the run.
+    pub fn observe(&mut self, upper: UpperDisplay, now: Instant) {
+        let Some(prev) = self.last_upper else {
+            self.last_upper = Some(upper);
+            return;
+        };
+        if prev == upper {
+            return;
+        }
+        self.last_upper = Some(upper);
+        self.blackout = false;
+        self.drawer = None;
+        self.pending_view = None;
+        self.highlight = Highlight { target: self.view, motion: None };
+        self.transition = match upper {
+            UpperDisplay::Cluster => Some(Transition::Reveal {
+                from_pre_start: prev == UpperDisplay::PreStart,
+                started: now,
+            }),
+            UpperDisplay::PreStart | UpperDisplay::Dark => None,
+        };
+    }
+
+    /// Reacts to cluster-relevant steering-wheel inputs (`MODE` roller, `ModeOk`, and display
+    /// blackout `Display`) at `now`. Returns `true` when the cluster state changed.
+    pub fn apply(&mut self, event: &InputEvent, now: Instant, timing: &Timing) -> bool {
+        self.advance(now, timing);
+        if self.last_upper != Some(UpperDisplay::Cluster) {
+            return false;
+        }
+        match *event {
+            InputEvent::Key { key: Key::Wheel(WheelButton::Display), action: KeyAction::Press } => {
+                self.blackout = !self.blackout;
+                if self.blackout {
+                    self.drawer = None;
+                    self.transition = None;
+                    self.pending_view = None;
+                    self.highlight = Highlight { target: self.view, motion: None };
+                }
+                true
+            }
+            InputEvent::Rotate { rotary: Rotary::Mode, steps } if steps != 0 && !self.blackout => {
+                self.on_mode_notch(steps, now, timing);
+                true
+            }
+            InputEvent::Key { key: Key::Wheel(WheelButton::ModeOk), action: KeyAction::Press }
+                if !self.blackout =>
+            {
+                if matches!(self.drawer, Some(Drawer::Opening { .. } | Drawer::Open { .. })) {
+                    self.confirm(now, timing);
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Advances active timers and drops finished animations at `now`, returning the ordered
+    /// display list for the upper instrument panel.
+    pub fn frame(&mut self, now: Instant, scene: Scene, timing: &Timing) -> Vec<Op> {
+        self.advance(now, timing);
+        let upper = self.last_upper.unwrap_or(UpperDisplay::Dark);
+        match upper {
+            UpperDisplay::Dark => steady_asleep(),
+            UpperDisplay::PreStart => steady_pre_start(scene.handbrake),
+            UpperDisplay::Cluster if self.blackout => steady_dark(timing),
+            UpperDisplay::Cluster => {
+                let mut ops = match self.transition {
+                    Some(Transition::Reveal { from_pre_start, started }) => {
+                        let t = duration_ms(
+                            now.saturating_duration_since(started).min(REVEAL_DURATION),
+                        );
+                        reveal_frame(from_pre_start, t, self.view, scene, timing)
+                    }
+                    Some(Transition::Change { from, to, started }) => {
+                        let t = duration_ms(
+                            now.saturating_duration_since(started).min(CHANGE_DURATION),
+                        );
+                        view_change_frame(from, to, t, scene, timing)
+                    }
+                    None => steady_cluster(self.view, scene, timing),
+                };
+                if let Some(drawer) = self.drawer {
+                    let u = duration_ms(drawer.progress(now, timing.drawer_duration()));
+                    let closing = matches!(drawer, Drawer::Closing { .. });
+                    let (bars, count) = self.selection_bars(now, timing);
+                    drawer_pass(u, &bars[..count], closing, timing, &mut ops);
+                }
+                ops
+            }
+        }
+    }
+
+    /// When the next repaint is needed: `Some(Duration::ZERO)` while any animation is in motion,
+    /// `Some(remaining)` while the open MODE drawer awaits its idle timeout, or `None` when idle.
+    pub fn next_change(&self, now: Instant) -> Option<Duration> {
+        if self.transition.is_some()
+            || self.highlight.motion.is_some()
+            || matches!(self.drawer, Some(Drawer::Opening { .. } | Drawer::Closing { .. }))
+        {
+            return Some(Duration::ZERO);
+        }
+        if let Some(Drawer::Open { idle_deadline }) = self.drawer {
+            return Some(idle_deadline.saturating_duration_since(now));
+        }
+        None
+    }
+
+    fn on_mode_notch(&mut self, steps: i32, now: Instant, timing: &Timing) {
+        let idle_deadline = now + MENU_TIMEOUT;
+        let current = self.pending_view.unwrap_or(self.view);
+        match self.drawer {
+            None => {
+                self.drawer =
+                    Some(Drawer::Opening { started: now, start_u: Duration::ZERO, idle_deadline });
+                self.highlight = Highlight { target: current, motion: None };
+            }
+            Some(drawer @ Drawer::Closing { .. }) => {
+                let cur_u = drawer.progress(now, timing.drawer_duration());
+                self.drawer = Some(Drawer::Opening { started: now, start_u: cur_u, idle_deadline });
+                self.highlight = Highlight { target: current, motion: None };
+            }
+            Some(Drawer::Opening { started, start_u, .. }) => {
+                self.drawer = Some(Drawer::Opening { started, start_u, idle_deadline });
+                self.move_highlight(steps, now, timing);
+            }
+            Some(Drawer::Open { .. }) => {
+                self.drawer = Some(Drawer::Open { idle_deadline });
+                self.move_highlight(steps, now, timing);
+            }
+        }
+    }
+
+    fn move_highlight(&mut self, steps: i32, now: Instant, timing: &Timing) {
+        let old = self.highlight.target;
+        // Positive steps (scrolling up) move toward index 0 (Anzeigen); reduce modulo VIEW_COUNT
+        // first so extreme step counts (e.g. i32::MIN) can never overflow.
+        let count = VIEW_COUNT as i32;
+        let offset = steps.rem_euclid(count);
+        let new_target =
+            ClusterView::from_index((old.index() as i32 - offset).rem_euclid(count) as usize);
+        if new_target == old && self.highlight.motion.is_none() {
+            return;
+        }
+        let motion = if old == ClusterView::Anzeigen && steps == 1 {
+            HighlightMotion::Wrap { reverse: false, started: now }
+        } else if old == ClusterView::Fahrhilfen && steps == -1 {
+            HighlightMotion::Wrap { reverse: true, started: now }
+        } else {
+            let from = self.current_highlight_index(now, timing);
+            HighlightMotion::Glide { from, to: new_target.index() as f32, started: now }
+        };
+        self.highlight = Highlight { target: new_target, motion: Some(motion) };
+    }
+
+    fn confirm(&mut self, at: Instant, timing: &Timing) {
+        let chosen = self.highlight.target;
+        let drawer_dur = timing.drawer_duration();
+        let cur_u = self.drawer.map_or(drawer_dur, |d| d.progress(at, drawer_dur));
+        self.drawer = (!cur_u.is_zero()).then_some(Drawer::Closing { started: at, start_u: cur_u });
+        self.highlight = Highlight { target: chosen, motion: None };
+        if self.transition.is_some() {
+            // Keep the running Reveal or Change untouched so chrome/mosaic never pop; queue the
+            // new view to start once the current transition ends.
+            self.pending_view = (chosen != self.view).then_some(chosen);
+        } else {
+            self.pending_view = None;
+            if chosen != self.view {
+                self.transition =
+                    Some(Transition::Change { from: self.view, to: chosen, started: at });
+                self.view = chosen;
+            }
+        }
+    }
+
+    fn advance(&mut self, now: Instant, timing: &Timing) {
+        let drawer_dur = timing.drawer_duration();
+        if let Some(drawer) = self.drawer {
+            match drawer {
+                Drawer::Opening { idle_deadline, .. } | Drawer::Open { idle_deadline }
+                    if now >= idle_deadline =>
+                {
+                    self.finish_transition(idle_deadline);
+                    self.confirm(idle_deadline, timing);
+                }
+                Drawer::Opening { idle_deadline, .. }
+                    if drawer.progress(now, drawer_dur) >= drawer_dur =>
+                {
+                    self.drawer = Some(Drawer::Open { idle_deadline });
+                }
+                Drawer::Opening { .. } | Drawer::Open { .. } | Drawer::Closing { .. } => {}
+            }
+        }
+        if let Some(drawer @ Drawer::Closing { .. }) = self.drawer
+            && drawer.progress(now, drawer_dur).is_zero()
+        {
+            self.drawer = None;
+        }
+        self.finish_transition(now);
+        if self.highlight.motion.is_some_and(|m| m.is_done(now, timing)) {
+            self.highlight.motion = None;
+        }
+    }
+
+    /// Completes any transition that ended by `at`, starting a queued `pending_view` change at
+    /// that transition's exact end timestamp.
+    fn finish_transition(&mut self, at: Instant) {
+        if let Some(transition) = self.transition
+            && let Some(ended_at) = transition.ended_at(at)
+        {
+            self.transition = None;
+            if let Some(next) = self.pending_view.take()
+                && next != self.view
+            {
+                let change = Transition::Change { from: self.view, to: next, started: ended_at };
+                self.view = next;
+                if change.ended_at(at).is_none() {
+                    self.transition = Some(change);
+                }
+            }
+        }
+    }
+
+    fn current_highlight_index(&self, now: Instant, timing: &Timing) -> f32 {
+        match self.highlight.motion {
+            None => self.highlight.target.index() as f32,
+            Some(HighlightMotion::Glide { from, to, started }) => {
+                let dur = timing.glide_duration();
+                let g = timing
+                    .glide
+                    .sample(duration_ms(now.saturating_duration_since(started).min(dur)));
+                from + (to - from) * g
+            }
+            Some(HighlightMotion::Wrap { reverse, started }) => {
+                let dur = timing.wrap_duration();
+                let t = duration_ms(now.saturating_duration_since(started).min(dur));
+                let bars = wrap_bars(t, reverse, timing);
+                if bars[1].opacity >= bars[0].opacity { bars[1].index } else { bars[0].index }
+            }
+        }
+    }
+
+    fn selection_bars(&self, now: Instant, timing: &Timing) -> ([SelectionBar; 2], usize) {
+        match self.highlight.motion {
+            Some(HighlightMotion::Wrap { reverse, started }) => {
+                let dur = timing.wrap_duration();
+                let t = duration_ms(now.saturating_duration_since(started).min(dur));
+                (wrap_bars(t, reverse, timing), 2)
+            }
+            Some(HighlightMotion::Glide { .. }) | None => {
+                let bar =
+                    SelectionBar { index: self.current_highlight_index(now, timing), opacity: 1.0 };
+                ([bar, SelectionBar { index: 0.0, opacity: 0.0 }], 1)
+            }
+        }
+    }
+}
+
+impl Drawer {
+    fn progress(self, now: Instant, duration: Duration) -> Duration {
+        match self {
+            Drawer::Opening { started, start_u, .. } => {
+                start_u.saturating_add(now.saturating_duration_since(started)).min(duration)
+            }
+            Drawer::Open { .. } => duration,
+            Drawer::Closing { started, start_u } => {
+                start_u.saturating_sub(now.saturating_duration_since(started))
+            }
+        }
+    }
+}
+
+impl Transition {
+    /// Returns the instant this transition finished if `now` is at or past its end.
+    fn ended_at(self, now: Instant) -> Option<Instant> {
+        let (started, dur) = match self {
+            Transition::Reveal { started, .. } => (started, REVEAL_DURATION),
+            Transition::Change { started, .. } => (started, CHANGE_DURATION),
+        };
+        (now.saturating_duration_since(started) >= dur).then_some(started + dur)
+    }
+}
+
+impl HighlightMotion {
+    fn is_done(self, now: Instant, timing: &Timing) -> bool {
+        match self {
+            HighlightMotion::Glide { started, .. } => {
+                now.saturating_duration_since(started) >= timing.glide_duration()
+            }
+            HighlightMotion::Wrap { started, .. } => {
+                now.saturating_duration_since(started) >= timing.wrap_duration()
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dashboard::art::artwork;
+
+    fn timing() -> &'static Timing {
+        &artwork().motion_timing
+    }
+
+    fn mode_notch(steps: i32) -> InputEvent {
+        InputEvent::Rotate { rotary: Rotary::Mode, steps }
+    }
+
+    fn mode_ok() -> InputEvent {
+        InputEvent::Key { key: Key::Wheel(WheelButton::ModeOk), action: KeyAction::Press }
+    }
+
+    fn display_key() -> InputEvent {
+        InputEvent::Key { key: Key::Wheel(WheelButton::Display), action: KeyAction::Press }
+    }
+
+    fn lit_cluster(t0: Instant) -> ClusterMotion {
+        let mut m = ClusterMotion::default();
+        m.observe(UpperDisplay::Cluster, t0);
+        m
+    }
+
+    #[test]
+    fn embedded_artwork_passes_motion_consistency_check() {
+        check(artwork()).expect("embedded artwork must satisfy cluster motion invariants");
+    }
+
+    #[test]
+    fn first_observation_never_animates_and_ignition_starts_reveal() {
+        let t = timing();
+        let t0 = Instant::now();
+        let scene = Scene { handbrake: true, feed: false, guidance: false };
+
+        // Starting directly in Cluster (e.g. --start) does not animate.
+        let mut start_lit = ClusterMotion::default();
+        start_lit.observe(UpperDisplay::Cluster, t0);
+        assert_eq!(start_lit.next_change(t0), None);
+        assert_eq!(
+            start_lit.frame(t0, scene, t),
+            steady_cluster(ClusterView::Navigation, scene, t)
+        );
+
+        // PreStart -> Cluster triggers the 2050 ms reveal.
+        let mut m = ClusterMotion::default();
+        m.observe(UpperDisplay::PreStart, t0);
+        assert_eq!(m.frame(t0, scene, t), steady_pre_start(true));
+        m.observe(UpperDisplay::Cluster, t0 + Duration::from_millis(10));
+        assert_eq!(m.next_change(t0 + Duration::from_millis(10)), Some(Duration::ZERO));
+        // Mid-reveal includes sweep bricks and pre-start layers.
+        let mid = m.frame(t0 + Duration::from_millis(900), scene, t);
+        assert!(mid.iter().any(|op| matches!(op.paint, Paint::Brick { .. })));
+        // At 2050 ms the reveal finishes and equals steady Cluster.
+        let end_t = t0 + Duration::from_millis(10) + REVEAL_DURATION;
+        assert_eq!(m.frame(end_t, scene, t), steady_cluster(ClusterView::Navigation, scene, t));
+        assert_eq!(m.next_change(end_t), None);
+
+        // Dark (asleep) -> Cluster also triggers reveal starting from lvds-navigation, not pre-start.
+        let mut from_dark = ClusterMotion::default();
+        from_dark.observe(UpperDisplay::Dark, t0);
+        from_dark.observe(UpperDisplay::Cluster, t0 + Duration::from_millis(10));
+        let early = from_dark.frame(t0 + Duration::from_millis(100), scene, t);
+        assert!(early.iter().any(|op| op.paint == Paint::Layer("lvds-navigation")));
+        assert!(!early.iter().any(|op| op.paint == Paint::Layer("pre-background")));
+    }
+
+    #[test]
+    fn confirm_during_reveal_queues_view_change_without_popping_chrome_opacity() {
+        let t = timing();
+        let t0 = Instant::now();
+        let scene = Scene::default();
+        let mut m = ClusterMotion::default();
+        m.observe(UpperDisplay::PreStart, t0);
+        m.observe(UpperDisplay::Cluster, t0);
+
+        // Open MODE drawer during reveal, move to Fahrhilfen, and confirm at t = 500 ms.
+        assert!(m.apply(&mode_notch(1), t0 + Duration::from_millis(200), t));
+        assert!(m.apply(&mode_notch(-1), t0 + Duration::from_millis(350), t));
+        assert!(m.apply(&mode_ok(), t0 + Duration::from_millis(500), t));
+
+        // Across the rest of the reveal, cl-header-art opacity must follow the reveal fade curve
+        // (0 before 1450 ms, smoothly rising 1450..1800 ms, never jumping straight to 1.0 at 500 ms).
+        let header_opacity = |ops: &[Op]| -> f32 {
+            ops.iter()
+                .find(|op| op.paint == Paint::Layer("cl-header-art"))
+                .map_or(0.0, |op| op.opacity)
+        };
+        let mut prev = 0.0_f32;
+        for ms in [500_u64, 700, 1000, 1450, 1600, 1750, 1800, 2049] {
+            let ops = m.frame(t0 + Duration::from_millis(ms), scene, t);
+            let opacity = header_opacity(&ops);
+            assert!(opacity >= prev, "header opacity regressed at {ms} ms: {opacity} < {prev}");
+            if ms < 1450 {
+                assert_eq!(opacity, 0.0, "chrome must not pop lit at {ms} ms");
+            } else if ms < 1800 {
+                assert!(opacity < 1.0, "chrome must still be fading at {ms} ms: {opacity}");
+            }
+            prev = opacity;
+        }
+
+        // At 2050 ms the reveal finishes and hands off smoothly to the queued Change at t = 0
+        // (still looking identical to steady Navigation, now switching to Fahrhilfen).
+        let t_handoff = t0 + REVEAL_DURATION;
+        assert_eq!(m.frame(t_handoff, scene, t), steady_cluster(ClusterView::Navigation, scene, t));
+        assert_eq!(m.view(), ClusterView::Fahrhilfen);
+        assert_eq!(m.next_change(t_handoff), Some(Duration::ZERO));
+
+        // 400 ms into the queued view change, mosaic bricks sweep across the pane.
+        let mid_change = m.frame(t_handoff + Duration::from_millis(400), scene, t);
+        assert!(mid_change.iter().any(|op| matches!(op.paint, Paint::Brick { .. })));
+
+        // At 2050 + 1050 ms the queued Change completes cleanly on steady Fahrhilfen.
+        let t_done = t_handoff + CHANGE_DURATION;
+        assert_eq!(m.frame(t_done, scene, t), steady_cluster(ClusterView::Fahrhilfen, scene, t));
+        assert_eq!(m.next_change(t_done), None);
+    }
+
+    #[test]
+    fn ignition_toggle_mid_reveal_resets_to_pre_start_and_restarts_reveal() {
+        let t = timing();
+        let t0 = Instant::now();
+        let scene = Scene { handbrake: true, feed: false, guidance: false };
+        let mut m = ClusterMotion::default();
+        m.observe(UpperDisplay::PreStart, t0);
+        m.observe(UpperDisplay::Cluster, t0 + Duration::from_millis(10));
+
+        // Mid-reveal at +600 ms: toggle ignition off back to PreStart.
+        let t_off = t0 + Duration::from_millis(610);
+        m.observe(UpperDisplay::PreStart, t_off);
+        assert_eq!(m.frame(t_off, scene, t), steady_pre_start(true));
+        assert_eq!(m.next_change(t_off), None);
+
+        // Toggle ignition back on: starts a fresh 2050 ms reveal from pre-start.
+        let t_on = t_off + Duration::from_millis(100);
+        m.observe(UpperDisplay::Cluster, t_on);
+        assert_eq!(m.frame(t_on, scene, t), steady_pre_start(true));
+        assert_eq!(m.next_change(t_on), Some(Duration::ZERO));
+        assert_eq!(
+            m.frame(t_on + REVEAL_DURATION, scene, t),
+            steady_cluster(ClusterView::Navigation, scene, t)
+        );
+        assert_eq!(m.next_change(t_on + REVEAL_DURATION), None);
+    }
+
+    #[test]
+    fn blackout_while_drawer_is_open_clears_drawer_and_stops_repaints() {
+        let t = timing();
+        let t0 = Instant::now();
+        let scene = Scene::default();
+        let mut m = lit_cluster(t0);
+
+        // Open drawer and wait until it is resting open (awaiting idle timeout).
+        assert!(m.apply(&mode_notch(1), t0, t));
+        let t_open = t0 + t.drawer_duration();
+        let _ = m.frame(t_open, scene, t);
+        assert!(m.next_change(t_open).is_some());
+
+        // Press Display while drawer is open: enters Dark, drops drawer, next_change is None.
+        let t_dark = t_open + Duration::from_millis(50);
+        assert!(m.apply(&display_key(), t_dark, t));
+        assert!(m.is_blackout());
+        assert!(m.drawer.is_none());
+        assert_eq!(m.next_change(t_dark), None);
+        assert_eq!(m.frame(t_dark, scene, t), steady_dark(t));
+        assert_eq!(m.next_change(t_dark), None);
+
+        // Toggling Display off returns to steady Cluster without reopening the old drawer.
+        let t_lit = t_dark + Duration::from_millis(100);
+        assert!(m.apply(&display_key(), t_lit, t));
+        assert!(!m.is_blackout());
+        assert_eq!(m.next_change(t_lit), None);
+        assert_eq!(m.frame(t_lit, scene, t), steady_cluster(ClusterView::Navigation, scene, t));
+    }
+
+    #[test]
+    fn mode_notch_opens_glides_wraps_and_push_starts_view_change() {
+        let t = timing();
+        let drawer_dur = t.drawer_duration();
+        let t0 = Instant::now();
+        let scene = Scene::default();
+        let mut m = lit_cluster(t0);
+
+        // First notch opens drawer on current view (Navigation = 3) without moving highlight.
+        assert!(m.apply(&mode_notch(1), t0, t));
+        assert_eq!(m.next_change(t0), Some(Duration::ZERO));
+        assert_eq!(m.highlight.target, ClusterView::Navigation);
+
+        // Once open (770 ms), next_change waits for idle timeout (4 s - 770 ms).
+        let t_open = t0 + drawer_dur;
+        let _ = m.frame(t_open, scene, t);
+        assert_eq!(m.next_change(t_open), Some(MENU_TIMEOUT - drawer_dur));
+
+        // Scroll down (-1): Navigation (3) -> Fahrhilfen (4), starts 183 ms glide.
+        assert!(m.apply(&mode_notch(-1), t_open, t));
+        assert_eq!(m.highlight.target, ClusterView::Fahrhilfen);
+        assert_eq!(m.next_change(t_open), Some(Duration::ZERO));
+
+        // Interrupt mid-glide (at 90 ms) scrolling down again (-1): wraps Fahrhilfen -> Anzeigen.
+        let t_mid = t_open + Duration::from_millis(90);
+        assert!(m.apply(&mode_notch(-1), t_mid, t));
+        assert_eq!(m.highlight.target, ClusterView::Anzeigen);
+        assert!(matches!(m.highlight.motion, Some(HighlightMotion::Wrap { reverse: true, .. })));
+
+        // After wrap completes (249 ms), scroll up (+1): forward wrap Anzeigen -> Fahrhilfen.
+        let t_wrapped = t_mid + Duration::from_millis(250);
+        let _ = m.frame(t_wrapped, scene, t);
+        assert!(m.apply(&mode_notch(1), t_wrapped, t));
+        assert_eq!(m.highlight.target, ClusterView::Fahrhilfen);
+        assert!(matches!(m.highlight.motion, Some(HighlightMotion::Wrap { reverse: false, .. })));
+
+        // Confirm with ModeOk: switches view to Fahrhilfen and runs 1050 ms mosaic + 770 ms close.
+        let t_confirm = t_wrapped + Duration::from_millis(250);
+        assert!(m.apply(&mode_ok(), t_confirm, t));
+        assert_eq!(m.view(), ClusterView::Fahrhilfen);
+        let mid_change = m.frame(t_confirm + Duration::from_millis(400), scene, t);
+        assert!(mid_change.iter().any(|op| matches!(op.paint, Paint::Brick { .. })));
+
+        // After 1050 ms: steady Fahrhilfen, idle.
+        let t_done = t_confirm + CHANGE_DURATION;
+        assert_eq!(m.frame(t_done, scene, t), steady_cluster(ClusterView::Fahrhilfen, scene, t));
+        assert_eq!(m.next_change(t_done), None);
+    }
+
+    #[test]
+    fn idle_timeout_applies_highlighted_view_and_reopen_while_closing_continues_smoothly() {
+        let t = timing();
+        let t0 = Instant::now();
+        let scene = Scene::default();
+        let mut m = lit_cluster(t0);
+
+        // Open drawer, move down to Fahrhilfen at t = 100 ms, then leave idle for 4 s.
+        assert!(m.apply(&mode_notch(1), t0, t));
+        let t_move = t0 + Duration::from_millis(100);
+        assert!(m.apply(&mode_notch(-1), t_move, t));
+        assert_eq!(m.view(), ClusterView::Navigation);
+
+        // Just before 4 s timeout: still Navigation, drawer open.
+        let _ = m.frame(t_move + Duration::from_millis(3999), scene, t);
+        assert_eq!(m.view(), ClusterView::Navigation);
+
+        // At 4 s timeout: auto-applies Fahrhilfen and begins closing + view change.
+        let t_timeout = t_move + MENU_TIMEOUT;
+        let _ = m.frame(t_timeout, scene, t);
+        assert_eq!(m.view(), ClusterView::Fahrhilfen);
+        assert!(matches!(m.transition, Some(Transition::Change { .. })));
+        assert!(matches!(m.drawer, Some(Drawer::Closing { .. })));
+
+        // Reopen while closing at +200 ms: resumes at exact 570 ms and completes at +200 ms.
+        let t_reopen = t_timeout + Duration::from_millis(200);
+        assert!(m.apply(&mode_notch(1), t_reopen, t));
+        match m.drawer {
+            Some(Drawer::Opening { start_u, .. }) => {
+                assert_eq!(start_u, Duration::from_millis(570));
+            }
+            other => panic!("expected Opening after reopen, got {other:?}"),
+        }
+        let t_reopened = t_reopen + Duration::from_millis(200);
+        let _ = m.frame(t_reopened, scene, t);
+        assert!(matches!(m.drawer, Some(Drawer::Open { .. })));
+    }
+
+    #[test]
+    fn dark_toggles_instantly_blocks_mode_and_leaving_cluster_resets_while_keeping_view() {
+        let t = timing();
+        let t0 = Instant::now();
+        let scene = Scene::default();
+        let mut m = lit_cluster(t0);
+
+        // Switch to Fahrhilfen first.
+        m.apply(&mode_notch(1), t0, t);
+        m.apply(&mode_notch(-1), t0 + Duration::from_millis(10), t);
+        m.apply(&mode_ok(), t0 + Duration::from_millis(20), t);
+        assert_eq!(m.view(), ClusterView::Fahrhilfen);
+
+        // Blackout key toggles Dark endpoint immediately and ignores MODE while active.
+        let t_dark = t0 + Duration::from_millis(100);
+        assert!(m.apply(&display_key(), t_dark, t));
+        assert!(m.is_blackout());
+        assert_eq!(m.frame(t_dark, scene, t), steady_dark(t));
+        assert_eq!(m.next_change(t_dark), None);
+
+        assert!(!m.apply(&mode_notch(1), t_dark + Duration::from_millis(50), t));
+        assert!(m.drawer.is_none());
+
+        // Leaving Cluster resets blackout, drawer and animations, but remembers Fahrhilfen.
+        let t_off = t_dark + Duration::from_millis(100);
+        m.observe(UpperDisplay::PreStart, t_off);
+        assert!(!m.is_blackout());
+        assert_eq!(m.view(), ClusterView::Fahrhilfen);
+        assert_eq!(m.frame(t_off, scene, t), steady_pre_start(false));
+
+        // MODE is ignored while not in Cluster.
+        assert!(!m.apply(&mode_notch(1), t_off + Duration::from_millis(10), t));
+        assert!(m.drawer.is_none());
+    }
+
+    #[test]
+    fn confirming_on_open_instant_and_extreme_mode_steps_stay_well_behaved() {
+        let t = timing();
+        let t0 = Instant::now();
+        let mut m = lit_cluster(t0);
+        assert!(m.apply(&mode_notch(1), t0, t));
+        // Confirming at exact u = 0 drops the drawer cleanly without a zero-progress Closing.
+        assert!(m.apply(&mode_ok(), t0, t));
+        assert!(m.drawer.is_none());
+
+        assert!(m.apply(&mode_notch(1), t0 + Duration::from_millis(10), t));
+        assert!(m.apply(&mode_notch(i32::MIN), t0 + Duration::from_millis(20), t));
+        assert!(m.apply(&mode_notch(i32::MAX), t0 + Duration::from_millis(30), t));
+    }
+}

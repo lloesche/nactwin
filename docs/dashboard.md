@@ -37,19 +37,30 @@ clock, speed, gear, fuel, trip and odometer, warning lamps). While the car is aw
 ignition off (unlocked or doors open before starting), the upper panel shows the pre-start
 prompt (`pre-start.json`: *"Betätigung der Bremse + START drücken"*, passenger-airbag status,
 parking-brake lamp when engaged, and live trip and odometer rendered in `Cluster260-Regular.ttf`
-next to the vector `km` units), replacing all normal cluster layers and the LVDS2 navigation
-pane while leaving the lower touchscreen unchanged. With the ignition on, the cluster's display
-and modelled layers light up: the app preserves each layer's units, icons and scale bars while
-replacing the ten lettering path ranges from `crates/nactwin/assets/fonts/Cluster-layout.json`
-with live text fitted in the bundled SIL OFL 1.1 fonts (`Cluster260-Regular.ttf` for figures and
-gear, `Questrial-Regular.ttf` for audio labels). Speed, speed-tape graduations, gear, outside
-temperature, trip and odometer use the same `nac_vuc::can::Vehicle` model and parked defaults as
-the emulated VUC (with ignition synchronized over the VUC link); audio/radio/media/phone, clock,
-speed limit and optional turn-by-turn guidance appear as the head unit transmits them over CAN
-([cluster.md](cluster.md)). Unmodelled warning lamps and gauges stay hidden. Switching the
-ignition off returns the upper panel to the pre-start prompt while the unit is still running or
-shutting down; once the unit has stopped (after shutdown completes or power is cut), the upper
-panel goes dark.
+next to the vector `km` units), replacing all normal cluster layers and the LVDS2 navigation pane
+while leaving the lower touchscreen unchanged. With the ignition on, the cluster plays its 2.05 s
+ignition reveal (fading out the pre-start prompt, sweeping its 10×10 mosaic bricks across the
+upper display, and fading in the header, instruments, night backdrop and live readings, omitting
+unmodelled startup lamps; `--start` and `--attach` open directly on the lit cluster). The app
+preserves each layer's units, icons and scale bars while replacing the ten lettering path ranges
+from `crates/nactwin/assets/fonts/Cluster-layout.json` with live text fitted in the bundled SIL
+OFL 1.1 fonts (`Cluster260-Regular.ttf` for figures and gear, `Questrial-Regular.ttf` for audio
+labels). Speed, speed-tape graduations, gear, outside temperature, trip and odometer use the same
+`nac_vuc::can::Vehicle` model and parked defaults as the emulated VUC (with ignition synchronized
+over the VUC link); audio/radio/media/phone, clock, speed limit and optional turn-by-turn guidance
+appear as the head unit transmits them over CAN ([cluster.md](cluster.md)). Unmodelled warning
+lamps and gauges stay hidden. Turning the left-lower `MODE` scroll wheel opens the cluster's
+right-hand drawer (*Anzeigen, Minimal, Personal, Navigation, Fahrhilfen*; 770 ms staggered brick
+animation), moves the highlight bar with an interruptible 183 ms glide or 249 ms wrap, and switches
+views with the 1.05 s 6×10 mosaic transition on push or after a 4 s idle timeout. In *Navigation*
+without an LVDS2 picture (and without active `--cluster-guidance`), the right pane shows the
+cluster's split driving-assist backdrop; *Fahrhilfen* shows the full driving-assist road view; the
+other three modes show the night backdrop until artwork is added. Pressing the display-blackout key
+switches the cluster immediately to its *Dark* endpoint (dark left backdrop without scale
+graduations, dark right texture) while still forwarding `dark` to the NAC. Switching the ignition
+off returns the upper panel to the pre-start prompt while the unit is still running or shutting
+down; once the unit has stopped (after shutdown completes or power is cut), the upper panel goes
+dark.
 
 ## Displays
 
@@ -115,7 +126,7 @@ three-position latching selector (positions and behaviour from the car):
 | Pod | Controls | Owner |
 |---|---|---|
 | left, upper | speed limiter / cruise control: `+`/`−` rocker, `\|\|` pause/resume, `LIMIT`/`0`/`CRUISE` 3-position latching switch (plus push), `MEM` | engine ECU (not emulated; animates and logs only) |
-| left, lower | ACC following-distance button, `MODE` scroll wheel (turn + push), display blackout ("Dark") button | ACC distance & `MODE`: cluster (animates and logs only; cluster `MODE` drawer and blackout mosaic are not yet simulated); blackout sends `dark` to the NAC |
+| left, lower | ACC following-distance button, `MODE` scroll wheel (turn + push), display blackout ("Dark") button | ACC distance: cluster (animates and logs only); `MODE` wheel drives the cluster's view drawer and mosaic transitions; blackout toggles the cluster's *Dark* endpoint and sends `dark` to the NAC |
 | right, upper | voice command (`wheel-voice`), `+`/`−` volume rocker (`wheel-volume-up`/`wheel-volume-down` — sole wheel volume control), stored-stations scroll wheel (`wheel-audio` + push `wheel-audio-ok` for `SPEICHER RADIO`), `LIST` (`wheel-list`) | NAC |
 | right, lower | `SRC` (`wheel-source`), source-selection scroll wheel (`wheel-menu` + push `wheel-menu-ok`, active while the `SRC` list is open), phone (`wheel-phone`) | NAC |
 

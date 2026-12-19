@@ -4,20 +4,25 @@
 //! telematics box, its roof panel with the SOS and assistance buttons.
 //!
 //! - `art`: the artwork, typed: layers of painted paths, and the controls' poses;
+//! - `motion`: pure state machine, timing tables and display-list composer for the upper panel;
+//! - `upper`: thin executor that draws the upper panel's display list;
 //! - `raster`: the layers rendered into images once per window size;
 //! - `fit`: the scene in the window, and the pointer back in the scene;
 //! - `controls`: which part of the scene is which control, and the pointer as input events.
 //!
-//! The scene is drawn as a stack of images: runs of static layers, and between them the
-//! current pose of each control. On top come the head unit's two outputs, the laptop's
-//! terminal and the touch feedback of the capacitive keys.
+//! The scene is drawn as a stack of images: runs of static layers, the upper instrument panel's
+//! display list at `cl-header-art`'s position, and between them the current pose of each control.
+//! On top come the lower touchscreen output, the laptop's terminal and the touch feedback of the
+//! capacitive keys.
 
 mod art;
 mod cluster;
 mod cluster_fonts;
 mod controls;
 mod fit;
+mod motion;
 mod raster;
+mod upper;
 
 use std::time::{Duration, Instant};
 
@@ -33,36 +38,17 @@ use self::art::{Artwork, Control, Item, artwork};
 use self::cluster::{ClusterSlots, RadioArtwork};
 use self::controls::{Binding, Controls, Layout, Pointer, Target};
 pub use self::fit::Fit;
+use self::motion::{ClusterMotion, Scene};
 use self::raster::Sprites;
 use crate::console::{ConsoleView, SerialLink};
 use crate::events::{InputEvent, InputSender, Key, KeyAction, PanelKey};
 
-/// The cluster's own display and modelled car-reading layers (a separate ECU) around the head
-/// unit's map: lit while the ignition is on. Paths inside `Cluster-layout.json`'s replacement
-/// ranges are omitted from these plates and drawn with the bundled fonts instead; `cl-radio`'s
-/// vector antenna/`FM` icon is drawn conditionally when the head unit reports a radio source.
-/// Unmodelled warning lamps, gauges and example readings stay out.
-const CLUSTER_DISPLAY: [&str; 8] = [
-    "cl-header-art",
-    "cl-temperature",
-    "cl-fixed-instruments",
-    "cl-graduations",
-    "cl-speed",
-    "cl-status-strip",
-    "cl-trip",
-    "cl-odometer",
-];
-/// The first cluster layer in `cockpit.json`, where `pre-start.json` draws instead when active.
+/// The first cluster layer in `cockpit.json`, where `Step::UpperPanel` is drawn.
 const CLUSTER_HEADER: &str = "cl-header-art";
-/// The navigation display's black backdrop layer in `cockpit.json`, skipped during pre-start.
+/// The navigation display's black backdrop layer in `cockpit.json`, owned by `Step::UpperPanel`.
 const LVDS_NAVIGATION: &str = "lvds-navigation";
-/// The prefix of the cluster's layers.
+/// The prefix of the cluster's layers, all owned by `Step::UpperPanel`.
 const CLUSTER: &str = "cl-";
-/// Dynamic and conditional layers inside `pre-start.json`: parking-brake lamp tracks
-/// `vehicle.can.handbrake`, while the two placeholder digit layers are replaced by live cluster
-/// font readings (`FieldId::Trip` and `FieldId::Odometer`).
-const PRE_START_PARKING_BRAKE: &str = "pre-parking-brake";
-const PRE_START_PLACEHOLDERS: [&str; 2] = ["pre-trip", "pre-odometer"];
 
 /// Mouse-wheel points per rotary step (wheels reporting in points, e.g. touchpads).
 const POINTS_PER_STEP: f32 = 40.0;
@@ -203,48 +189,25 @@ impl Vehicle {
     }
 }
 
-/// When a static plate is drawn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PlateVisibility {
-    /// Always drawn (cockpit body, vents, console, laptop, lower screen backdrop, roof panel).
-    Always,
-    /// Drawn only in [`UpperDisplay::Cluster`] (the `cl-*` display layers).
-    Cluster,
-    /// Drawn only in [`UpperDisplay::PreStart`] (static `pre-start.json` layers).
-    PreStart,
-    /// Drawn in [`UpperDisplay::PreStart`] while the parking brake is engaged.
-    PreStartHandbrake,
-    /// Drawn in [`UpperDisplay::Dark`] and [`UpperDisplay::Cluster`], skipped in
-    /// [`UpperDisplay::PreStart`] (`lvds-navigation`'s black backdrop rectangle).
-    NotPreStart,
-}
-
-impl PlateVisibility {
-    fn is_visible(self, upper: UpperDisplay, handbrake: bool) -> bool {
-        match self {
-            PlateVisibility::Always => true,
-            PlateVisibility::Cluster => upper == UpperDisplay::Cluster,
-            PlateVisibility::PreStart => upper == UpperDisplay::PreStart,
-            PlateVisibility::PreStartHandbrake => upper == UpperDisplay::PreStart && handbrake,
-            PlateVisibility::NotPreStart => upper != UpperDisplay::PreStart,
-        }
-    }
-}
-
 /// A step of drawing the scene.
 #[derive(Debug)]
 enum Step {
-    /// Static layers, rendered together according to `visibility`.
-    Plate { index: usize, layers: Vec<&'static str>, visibility: PlateVisibility },
+    /// Static layers, rendered together into one sprite.
+    Plate { index: usize, layers: Vec<&'static str> },
+    /// The 12" upper instrument panel, composed as one display list per frame.
+    UpperPanel,
     /// A control in its current pose.
     Control(&'static Control, Binding),
 }
 
-/// What the sprites are made of: a plate, one layer of a control's pose, or the radio emblem.
+/// What the sprites are made of: a static plate, one layer of a control's pose, an upper-panel
+/// layer or composited layer group, or the radio emblem.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum SpriteKey {
     Plate(usize),
     Pose(&'static str),
+    Layer(&'static str),
+    Group(&'static [&'static str]),
     ClusterRadio(RadioArtwork),
 }
 
@@ -257,6 +220,7 @@ pub struct Dashboard {
     pub roof_call: Option<RoofButton>,
     art: &'static Artwork,
     cluster_slots: ClusterSlots,
+    motion: ClusterMotion,
     steps: Vec<Step>,
     layout: Layout,
     controls: Controls,
@@ -273,6 +237,7 @@ impl Dashboard {
     pub fn new(ctx: &egui::Context, roof_panel: bool) -> Self {
         cluster_fonts::register_fonts(ctx);
         let art = artwork();
+        motion::check(art).expect("the embedded artwork matches the cluster motion spec (tested)");
         let cluster_slots = ClusterSlots::from_artwork(art);
         let layout = Layout::new(art, roof_panel);
         Dashboard {
@@ -281,6 +246,7 @@ impl Dashboard {
             roof_call: None,
             art,
             cluster_slots,
+            motion: ClusterMotion::default(),
             steps: steps(art, art.drawing(roof_panel), &layout),
             layout,
             controls: Controls::default(),
@@ -290,8 +256,22 @@ impl Dashboard {
         }
     }
 
-    /// Draws the cockpit into `rect` and reports control input to `input`. The `cluster` state
-    /// (while the VUC link is up) supplies head-unit readings for the instrument cluster;
+    /// Feeds cockpit input events to the dashboard's cluster animation state machine at `now`,
+    /// observing `upper` first so input never depends on a prior cockpit paint frame. Returns
+    /// `true` when the cluster's visual state changed and a repaint should be scheduled.
+    pub fn apply_input(&mut self, event: &InputEvent, upper: UpperDisplay, now: Instant) -> bool {
+        self.motion.observe(upper, now);
+        self.motion.apply(event, now, &self.art.motion_timing)
+    }
+
+    /// Whether the cluster's Dark blackout endpoint is active (for integration tests).
+    #[cfg(test)]
+    pub(crate) fn is_cluster_blackout(&self) -> bool {
+        self.motion.is_blackout()
+    }
+
+    /// Draws the cockpit into `rect` at `now` and reports control input to `input`. The `cluster`
+    /// state (while the VUC link is up) supplies head-unit readings for the instrument cluster;
     /// `car_awake` selects between [`UpperDisplay::PreStart`] and [`UpperDisplay::Dark`] while the
     /// ignition is off; the serial `console`, while there is one, is on the laptop.
     #[allow(clippy::too_many_arguments)]
@@ -304,7 +284,10 @@ impl Dashboard {
         car_awake: bool,
         input: &InputSender,
         console: Option<&SerialLink>,
+        now: Instant,
     ) {
+        let upper = self.vehicle.upper_display(car_awake);
+        self.motion.observe(upper, now);
         if self.console_enlarged
             && let Some(link) = console
         {
@@ -322,28 +305,28 @@ impl Dashboard {
         let painter = ui.painter_at(fit.bounds());
         self.sprites.begin(ui.ctx(), &fit);
         let art = self.art;
-        let layout = cluster_fonts::cluster_layout();
-        let upper = self.vehicle.upper_display(car_awake);
-        let handbrake = self.vehicle.can.handbrake;
+        let scene = Scene {
+            handbrake: self.vehicle.can.handbrake,
+            feed: displays.cluster_map.is_some(),
+            guidance: self.cluster_guidance && cluster::has_guidance(cluster),
+        };
+        let upper_ops = self.motion.frame(now, scene, &art.motion_timing);
+        let upper_ctx = upper::UpperContext {
+            art,
+            slots: &self.cluster_slots,
+            vehicle: &self.vehicle.can,
+            cluster,
+            map: displays.cluster_map,
+        };
         for step in &self.steps {
             match step {
-                Step::Plate { visibility, .. } if !visibility.is_visible(upper, handbrake) => {}
-                Step::Plate { index, layers, visibility } => {
-                    let is_cluster = *visibility == PlateVisibility::Cluster;
+                Step::Plate { index, layers } => {
                     self.sprites.draw(&painter, &fit, SpriteKey::Plate(*index), || {
-                        layers
-                            .iter()
-                            .flat_map(|id| {
-                                art.layer(id)
-                                    .iter()
-                                    .enumerate()
-                                    .filter(move |&(path_idx, _)| {
-                                        !(is_cluster && layout.is_replaced_path(id, path_idx))
-                                    })
-                                    .map(|(_, shape)| shape)
-                            })
-                            .collect()
+                        layers.iter().flat_map(|id| art.layer(id).iter()).collect()
                     });
+                }
+                Step::UpperPanel => {
+                    upper::draw(&painter, &fit, &mut self.sprites, &upper_ctx, &upper_ops);
                 }
                 Step::Control(control, binding) => {
                     let layer = control.layer(self.controls.pose(*binding));
@@ -355,44 +338,21 @@ impl Dashboard {
 
         self.key_glow(&painter, &fit, hover);
         self.roof_light(&painter, &fit);
-        let map = displays.cluster_map.filter(|_| upper == UpperDisplay::Cluster);
-        for (video, screen) in [(map, art.navigation), (displays.touchscreen, art.touchscreen)] {
-            if let Some(video) = video {
-                let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-                let tint = if video.live { Color32::WHITE } else { STALE_TINT };
-                painter.image(video.texture, fit.rect(screen), uv, tint);
-            }
-        }
-        match upper {
-            UpperDisplay::Cluster => {
-                let radio_emblem = cluster::radio_artwork(cluster);
-                let radio_paths = radio_emblem.paths(layout);
-                if !radio_paths.is_empty() {
-                    self.sprites.draw(
-                        &painter,
-                        &fit,
-                        SpriteKey::ClusterRadio(radio_emblem),
-                        || art.layer("cl-radio").get(radio_paths).into_iter().flatten().collect(),
-                    );
-                }
-                let show_guidance = self.cluster_guidance && map.is_none();
-                cluster::draw(
-                    &painter,
-                    &fit,
-                    &self.cluster_slots,
-                    &self.vehicle.can,
-                    cluster,
-                    show_guidance,
-                );
-            }
-            UpperDisplay::PreStart => {
-                cluster::draw_pre_start(&painter, &fit, &self.vehicle.can);
-            }
-            UpperDisplay::Dark => {}
+        if let Some(video) = displays.touchscreen {
+            let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            let tint = if video.live { Color32::WHITE } else { STALE_TINT };
+            painter.image(video.texture, fit.rect(art.touchscreen), uv, tint);
         }
         if let Some(link) = console {
             let font_size = CONSOLE_FONT * fit.scale();
             self.console.show(ui, fit.rect(art.console), link, font_size);
+        }
+        if let Some(delay) = self.motion.next_change(now) {
+            if delay.is_zero() {
+                ui.ctx().request_repaint();
+            } else {
+                ui.ctx().request_repaint_after(delay);
+            }
         }
     }
 
@@ -489,9 +449,9 @@ impl Dashboard {
     }
 }
 
-/// How to draw `items` of the artwork: its layers in order, the cluster's readings left out,
-/// static runs merged into plates, the pre-start display inserted at `cl-header-art`'s position,
-/// and the controls between them.
+/// How to draw `items` of the artwork: static runs merged into plates, the 12" upper panel
+/// inserted once at `cl-header-art`'s position (owning all `cl-*`, `pre-*` and `lvds-navigation`
+/// layers), and the controls between them.
 fn steps(
     art: &'static Artwork,
     items: impl Iterator<Item = &'static Item>,
@@ -504,58 +464,25 @@ fn steps(
             Item::Control(index) => {
                 steps.push(Step::Control(&art.controls[*index], layout.binding(*index)));
             }
-            Item::Layer(id) if is_reading(id) => {}
-            Item::Layer(id) => {
-                if id == CLUSTER_HEADER {
-                    for pre_id in &art.pre_start {
-                        if PRE_START_PLACEHOLDERS.contains(&pre_id.as_str()) {
-                            continue;
-                        }
-                        let vis = if pre_id == PRE_START_PARKING_BRAKE {
-                            PlateVisibility::PreStartHandbrake
-                        } else {
-                            PlateVisibility::PreStart
-                        };
-                        push_plate_layer(&mut steps, &mut plates, pre_id.as_str(), vis);
-                    }
-                }
-                push_plate_layer(&mut steps, &mut plates, id.as_str(), plate_visibility(id));
+            Item::Layer(id) if id == CLUSTER_HEADER => {
+                steps.push(Step::UpperPanel);
             }
+            Item::Layer(id) if is_upper_panel_layer(id) => {}
+            Item::Layer(id) => match steps.last_mut() {
+                Some(Step::Plate { layers, .. }) => layers.push(id.as_str()),
+                _ => {
+                    steps.push(Step::Plate { index: plates, layers: vec![id.as_str()] });
+                    plates += 1;
+                }
+            },
         }
     }
     steps
 }
 
-fn push_plate_layer(
-    steps: &mut Vec<Step>,
-    plates: &mut usize,
-    id: &'static str,
-    visibility: PlateVisibility,
-) {
-    match steps.last_mut() {
-        Some(Step::Plate { layers, visibility: last_vis, .. }) if *last_vis == visibility => {
-            layers.push(id);
-        }
-        _ => {
-            steps.push(Step::Plate { index: *plates, layers: vec![id], visibility });
-            *plates += 1;
-        }
-    }
-}
-
-fn plate_visibility(layer: &str) -> PlateVisibility {
-    if CLUSTER_DISPLAY.contains(&layer) {
-        PlateVisibility::Cluster
-    } else if layer == LVDS_NAVIGATION {
-        PlateVisibility::NotPreStart
-    } else {
-        PlateVisibility::Always
-    }
-}
-
-/// The cluster's example readings, baked into the artwork.
-fn is_reading(layer: &str) -> bool {
-    layer.starts_with(CLUSTER) && !CLUSTER_DISPLAY.contains(&layer)
+/// Layers owned by the upper-panel composer (`Step::UpperPanel`).
+fn is_upper_panel_layer(layer: &str) -> bool {
+    layer.starts_with(CLUSTER) || layer == LVDS_NAVIGATION
 }
 
 #[cfg(test)]
@@ -563,93 +490,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_scene_draws_in_order_without_the_clusters_readings() {
+    fn the_scene_draws_in_order_with_one_upper_panel_step() {
         let art = artwork();
         let steps = steps(art, art.drawing(false), &Layout::new(art, false));
-        let plates: Vec<(&Vec<&str>, PlateVisibility)> = steps
+        let upper_count = steps.iter().filter(|s| matches!(s, Step::UpperPanel)).count();
+        assert_eq!(upper_count, 1);
+
+        let drawn: Vec<&str> = steps
             .iter()
             .filter_map(|s| match s {
-                Step::Plate { layers, visibility, .. } => Some((layers, *visibility)),
-                Step::Control(..) => None,
+                Step::Plate { layers, .. } => Some(layers),
+                Step::UpperPanel | Step::Control(..) => None,
             })
+            .flat_map(|l| l.iter().copied())
             .collect();
-        let cluster_layers: Vec<&str> = plates
-            .iter()
-            .filter(|(_, vis)| *vis == PlateVisibility::Cluster)
-            .flat_map(|(l, _)| l.iter().copied())
-            .collect();
-        assert_eq!(cluster_layers, CLUSTER_DISPLAY);
-        let pre_start_layers: Vec<&str> = plates
-            .iter()
-            .filter(|(_, vis)| {
-                matches!(vis, PlateVisibility::PreStart | PlateVisibility::PreStartHandbrake)
-            })
-            .flat_map(|(l, _)| l.iter().copied())
-            .collect();
-        let expected_pre_start: Vec<&str> = art
-            .pre_start
-            .iter()
-            .map(String::as_str)
-            .filter(|id| !PRE_START_PLACEHOLDERS.contains(id))
-            .collect();
-        assert_eq!(pre_start_layers.len(), 8);
-        assert_eq!(pre_start_layers, expected_pre_start);
-        assert!(pre_start_layers.contains(&PRE_START_PARKING_BRAKE));
-        let nav_layers: Vec<&str> = plates
-            .iter()
-            .filter(|(_, vis)| *vis == PlateVisibility::NotPreStart)
-            .flat_map(|(l, _)| l.iter().copied())
-            .collect();
-        assert_eq!(nav_layers, [LVDS_NAVIGATION]);
-        let drawn: Vec<&str> = plates
-            .iter()
-            .filter(|(_, vis)| {
-                !matches!(vis, PlateVisibility::PreStart | PlateVisibility::PreStartHandbrake)
-            })
-            .flat_map(|(l, _)| l.iter().copied())
-            .collect();
-        let dropped: Vec<&str> = art
-            .order
-            .iter()
-            .filter_map(|item| match item {
-                Item::Layer(id) if !drawn.contains(&id.as_str()) => Some(id.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            dropped,
-            [
-                "cl-passenger",
-                "cl-seatbelt",
-                "cl-seating",
-                "cl-radio",
-                "cl-clock",
-                "cl-dipped-beam",
-                "cl-gear",
-                "cl-cruise",
-                "cl-speed-limit",
-                "cl-proximity",
-                "cl-doors",
-                "cl-brake",
-                "cl-fuel",
-            ]
-        );
-        // Pre-start sits at cl-header-art's position, after instrument-hood and before driver.
-        // START/STOP between the console's keys and the driver's side, which overlaps it.
+        // No cluster or lvds-navigation layer stays in static plates: Step::UpperPanel owns them.
+        assert!(!drawn.iter().any(|id| id.starts_with(CLUSTER) || *id == LVDS_NAVIGATION));
+
         let position = |wanted: &str| {
             steps.iter().position(|s| match s {
                 Step::Plate { layers, .. } => layers.contains(&wanted),
                 Step::Control(control, _) => control.id == wanted,
+                Step::UpperPanel => wanted == "<upper>",
             })
         };
-        assert!(position("instrument-hood") < position("pre-background"));
-        assert!(position("pre-background") < position(CLUSTER_HEADER));
-        assert!(position("pre-odometer-unit") < position("driver"));
+        assert!(position("instrument-hood") < position("<upper>"));
+        assert!(position("<upper>") < position("vent-rake"));
+        assert!(position("<upper>") < position("driver"));
         assert!(position("hu-car") < position("hu-start"));
         assert!(position("hu-start") < position("driver"));
         assert!(position("pause") < position("volume-emboss"));
-        // The laptop and the screens last, lvds-navigation separated so pre-start skips it.
-        assert!(drawn.ends_with(&["laptop", "uart-console", "lvds-navigation", "lvds-touch"]));
+        assert!(drawn.ends_with(&["laptop", "uart-console", "lvds-touch"]));
     }
 
     #[test]
@@ -660,6 +531,7 @@ mod tests {
                 .iter()
                 .flat_map(|step| match step {
                     Step::Plate { layers, .. } => layers.clone(),
+                    Step::UpperPanel => vec!["<upper>"],
                     Step::Control(control, _) => vec![control.id.as_str()],
                 })
                 .collect()
@@ -672,7 +544,7 @@ mod tests {
             .iter()
             .filter_map(|s| match s {
                 Step::Plate { index, .. } => Some(*index),
-                Step::Control(..) => None,
+                Step::UpperPanel | Step::Control(..) => None,
             })
             .collect();
         assert!(plates.iter().enumerate().all(|(i, index)| i == *index), "{plates:?}");
@@ -700,7 +572,9 @@ mod tests {
     }
 
     #[test]
-    fn dashboard_draws_pre_start_dark_and_cluster_views() {
+    fn dashboard_draws_pre_start_reveal_cluster_drawer_dark_and_asleep_views() {
+        use crate::events::{Rotary, WheelButton};
+
         let ctx = egui::Context::default();
         let mut dashboard = Dashboard::new(&ctx, true);
         let (input, _) = crate::events::channel();
@@ -719,11 +593,12 @@ mod tests {
             }),
         };
         let screen = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 900.0));
-        let draw_frame = |dashboard: &mut Dashboard, car_awake: bool| {
+        let t0 = Instant::now();
+        let draw_frame = |dashboard: &mut Dashboard, car_awake: bool, now: Instant| {
             let mut out = ctx.run_ui(
                 egui::RawInput { screen_rect: Some(screen), ..Default::default() },
                 |ui| {
-                    dashboard.show(ui, screen, &displays, None, car_awake, &input, None);
+                    dashboard.show(ui, screen, &displays, None, car_awake, &input, None, now);
                 },
             );
             out.textures_delta.clear();
@@ -731,35 +606,76 @@ mod tests {
         };
 
         // 1. Fresh cockpit (ignition off, car awake, handbrake on): PreStart shows live trip and
-        //    odometer and the parking-brake plate, suppresses cluster_map, keeps touchscreen.
+        //    odometer and the parking-brake layer, suppresses cluster_map, keeps touchscreen.
         assert_eq!(dashboard.vehicle.upper_display(true), UpperDisplay::PreStart);
-        let (pre_texts, pre_tex_brake) = draw_frame(&mut dashboard, true);
+        let (pre_texts, pre_tex_brake) = draw_frame(&mut dashboard, true, t0);
         assert_eq!(pre_texts, ["0.0", "10000"]);
         assert!(pre_tex_brake.contains(&touch_tex));
         assert!(!pre_tex_brake.contains(&map_tex));
 
-        // Releasing the parking brake drops the parking-brake plate while keeping the readings.
+        // Releasing the parking brake drops the parking-brake sprite while keeping the readings.
         dashboard.vehicle.can.handbrake = false;
-        let (pre_texts_no_brake, pre_tex_no_brake) = draw_frame(&mut dashboard, true);
+        let (pre_texts_no_brake, pre_tex_no_brake) =
+            draw_frame(&mut dashboard, true, t0 + Duration::from_millis(10));
         assert_eq!(pre_texts_no_brake, ["0.0", "10000"]);
         assert_eq!(pre_tex_brake.len(), pre_tex_no_brake.len() + 1);
 
-        // 2. Ignition on: Cluster view draws all eight car-owned readings plus cluster_map.
+        // 2. Ignition on: starts the 2050 ms reveal (map absent at t = 0, steady at t = 2050 ms).
         dashboard.vehicle.set_ignition(true);
         assert_eq!(dashboard.vehicle.upper_display(true), UpperDisplay::Cluster);
-        let (cluster_texts, cluster_tex) = draw_frame(&mut dashboard, true);
-        assert_eq!(cluster_texts, ["20", "20", "10", "0", "P", "0", "0.0", "10000"]);
+        let t_ign = t0 + Duration::from_millis(20);
+        let (rev_texts, rev_tex) = draw_frame(&mut dashboard, true, t_ign);
+        assert_eq!(rev_texts, ["0.0", "10000"]);
+        assert!(rev_tex.contains(&touch_tex));
+        assert!(!rev_tex.contains(&map_tex));
+
+        let t_steady = t_ign + Duration::from_millis(2050);
+        let (cluster_texts, cluster_tex) = draw_frame(&mut dashboard, true, t_steady);
+        assert_eq!(cluster_texts, ["20", "0.0", "10000", "P", "20", "10", "0", "0"]);
         assert!(cluster_tex.contains(&touch_tex));
         assert!(cluster_tex.contains(&map_tex));
 
-        // 3. Ignition off while the car is asleep: Dark upper panel draws no cluster/pre-start
-        //    text, suppresses cluster_map, keeps touchscreen, and draws fewer plates than lit views.
+        // 3. MODE drawer + switch to Fahrhilfen removes cluster_map while keeping touchscreen.
+        assert!(dashboard.apply_input(
+            &InputEvent::Rotate { rotary: Rotary::Mode, steps: 1 },
+            UpperDisplay::Cluster,
+            t_steady + Duration::from_millis(10),
+        ));
+        assert!(dashboard.apply_input(
+            &InputEvent::Rotate { rotary: Rotary::Mode, steps: -1 },
+            UpperDisplay::Cluster,
+            t_steady + Duration::from_millis(20),
+        ));
+        assert!(dashboard.apply_input(
+            &InputEvent::Key { key: Key::Wheel(WheelButton::ModeOk), action: KeyAction::Press },
+            UpperDisplay::Cluster,
+            t_steady + Duration::from_millis(30),
+        ));
+        let t_assist = t_steady + Duration::from_millis(30 + 1050);
+        let (_, assist_tex) = draw_frame(&mut dashboard, true, t_assist);
+        assert!(assist_tex.contains(&touch_tex));
+        assert!(!assist_tex.contains(&map_tex));
+
+        // 4. Blackout key switches instantly to Dark endpoint: omits scale numbers ("20","10","0").
+        assert!(dashboard.apply_input(
+            &InputEvent::Key { key: Key::Wheel(WheelButton::Display), action: KeyAction::Press },
+            UpperDisplay::Cluster,
+            t_assist + Duration::from_millis(10),
+        ));
+        let (blackout_texts, blackout_tex) =
+            draw_frame(&mut dashboard, true, t_assist + Duration::from_millis(10));
+        assert_eq!(blackout_texts, ["20", "0.0", "10000", "P", "0"]);
+        assert!(blackout_tex.contains(&touch_tex));
+        assert!(!blackout_tex.contains(&map_tex));
+
+        // 5. Ignition off while the car is asleep: asleep upper panel draws no text or cluster_map.
         dashboard.vehicle.set_ignition(false);
         assert_eq!(dashboard.vehicle.upper_display(false), UpperDisplay::Dark);
-        let (dark_texts, dark_tex) = draw_frame(&mut dashboard, false);
+        let (dark_texts, dark_tex) =
+            draw_frame(&mut dashboard, false, t_assist + Duration::from_millis(20));
         assert!(
             dark_texts.is_empty(),
-            "dark view must not paint upper-display text: {dark_texts:?}"
+            "asleep view must not paint upper-display text: {dark_texts:?}"
         );
         assert!(dark_tex.contains(&touch_tex));
         assert!(!dark_tex.contains(&map_tex));
@@ -789,7 +705,16 @@ mod tests {
         let screen = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 900.0));
         let mut output =
             ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
-                dashboard.show(ui, screen, &displays, Some(&cluster), true, &input, None);
+                dashboard.show(
+                    ui,
+                    screen,
+                    &displays,
+                    Some(&cluster),
+                    true,
+                    &input,
+                    None,
+                    Instant::now(),
+                );
             });
         output.textures_delta.clear();
         assert!(!output.shapes.is_empty());

@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use eframe::egui::{
-    Color32, ColorImage, Context, Painter, Pos2, Rect, TextureHandle, TextureOptions, pos2,
+    Color32, ColorImage, Context, Painter, Pos2, Rect, TextureHandle, TextureOptions, Vec2, pos2,
 };
 use tiny_skia::{
     FillRule as SkiaRule, GradientStop, LineCap, LineJoin, LinearGradient, Pixmap, Point,
@@ -205,6 +205,19 @@ impl<K: Clone + Eq + std::hash::Hash + std::fmt::Debug> Sprites<K> {
         key: K,
         shapes: impl FnOnce() -> Vec<&'a Shape>,
     ) {
+        self.draw_offset(painter, fit, key, Vec2::ZERO, shapes);
+    }
+
+    /// Draws the sprite `key` translated by `offset` (in scene units), rendering it from `shapes`
+    /// the first time. Clipping and opacity are taken from `painter`.
+    pub fn draw_offset<'a>(
+        &mut self,
+        painter: &Painter,
+        fit: &Fit,
+        key: K,
+        offset: Vec2,
+        shapes: impl FnOnce() -> Vec<&'a Shape>,
+    ) {
         let scale = self.scale;
         let sprite = self.sprites.entry(key.clone()).or_insert_with(|| {
             let canvas = Rect::from_min_size(Pos2::ZERO, fit.canvas());
@@ -222,7 +235,8 @@ impl<K: Clone + Eq + std::hash::Hash + std::fmt::Debug> Sprites<K> {
         });
         if let Some(sprite) = sprite {
             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-            painter.image(sprite.texture.id(), fit.rect(sprite.area), uv, Color32::WHITE);
+            let dest = fit.rect(sprite.area.translate(offset));
+            painter.image(sprite.texture.id(), dest, uv, Color32::WHITE);
         }
     }
 }

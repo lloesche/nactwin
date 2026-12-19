@@ -2,11 +2,12 @@
 //! system, the scene's 2688 × 1512 canvas, and the controls whose layers change with their
 //! state.
 //!
-//! Five files make it up. The scene draws the whole cockpit at rest. The head unit's poses
+//! Six files make it up. The scene draws the whole cockpit at rest. The head unit's poses
 //! replace its START/STOP and volume-knob layers, the steering-wheel kit replaces its steering
 //! wheel (a base drawing plus one pose per control, drawn in the wheel's own coordinates and
 //! placed by the scene's wheel matrix), `pre-start.json` supplies the alternate pre-start upper
-//! display in scene coordinates, and the roof panel of the telematics box, with its buttons, is
+//! display in scene coordinates, `cluster-motion.json` supplies the upper-cluster animation parts
+//! and measured timing tables, and the roof panel of the telematics box, with its buttons, is
 //! drawn over the scene only where the car has the box. Loading maps the kit into scene
 //! coordinates, resolves every paint against its own file's gradients and folds opacities into
 //! the paints, so what is left to draw is plain shapes.
@@ -17,16 +18,18 @@ pub mod geometry;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use eframe::egui::{Pos2, Rect, Vec2, pos2, vec2};
+use eframe::egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 
 pub use self::format::{Cap, FillRule, Join};
 use self::format::{GradientDef, GradientKind, PaintDef, ShapeDef};
 use self::geometry::{Affine, Outline, Path, Segment};
+use crate::dashboard::motion::timing::{BRICK_COLORS, Timing};
 
 const SCENE: &str = include_str!("../../../assets/cockpit/cockpit.json");
 const HEAD_UNIT: &str = include_str!("../../../assets/cockpit/head-unit.json");
 const WHEEL: &str = include_str!("../../../assets/cockpit/wheel.json");
 const PRE_START: &str = include_str!("../../../assets/cockpit/pre-start.json");
+const CLUSTER_MOTION: &str = include_str!("../../../assets/cockpit/cluster-motion.json");
 const OVERHEAD: &str = include_str!("../../../assets/cockpit/overhead.json");
 
 /// The scene layer the steering-wheel kit replaces.
@@ -35,7 +38,7 @@ const STEERING_WHEEL: &str = "steering-wheel";
 /// The embedded artwork, read on first use.
 pub fn artwork() -> &'static Artwork {
     static ARTWORK: LazyLock<Artwork> = LazyLock::new(|| {
-        Artwork::parse(SCENE, HEAD_UNIT, WHEEL, PRE_START, OVERHEAD)
+        Artwork::parse(SCENE, HEAD_UNIT, WHEEL, PRE_START, CLUSTER_MOTION, OVERHEAD)
             .expect("the embedded artwork is valid (tested)")
     });
     &ARTWORK
@@ -62,6 +65,10 @@ pub struct Artwork {
     pub navigation: Rect,
     pub touchscreen: Rect,
     pub console: Rect,
+    /// Validated timing tables from `cluster-motion.json`.
+    pub motion_timing: Timing,
+    /// Solid brick shades read from `brick-0` through `brick-7` in `cluster-motion.json`.
+    pub brick_colors: [Color32; BRICK_COLORS],
 }
 
 /// A step of the drawing.
@@ -288,23 +295,30 @@ impl Artwork {
         head_unit: &str,
         wheel: &str,
         pre_start: &str,
+        cluster_motion: &str,
         overhead: &str,
     ) -> Result<Artwork, String> {
         let scene: format::SceneFile = read("cockpit.json", scene)?;
         let head_unit: format::PosesFile = read("head-unit.json", head_unit)?;
         let wheel: format::WheelFile = read("wheel.json", wheel)?;
         let pre_start: format::PreStartFile = read("pre-start.json", pre_start)?;
+        let cluster_motion: format::MotionFile = read("cluster-motion.json", cluster_motion)?;
         let overhead: format::OverheadFile = read("overhead.json", overhead)?;
         for (file, phases) in [("head-unit.json", head_unit.phases), ("wheel.json", wheel.phases)] {
             if phases != PHASES {
                 return Err(format!("{file}: {phases} phases, expected {PHASES}"));
             }
         }
-        if pre_start.view_box != scene.view_box {
-            return Err(format!(
-                "pre-start.json: viewBox {:?} does not match cockpit.json {:?}",
-                pre_start.view_box, scene.view_box
-            ));
+        for (file, view_box) in [
+            ("pre-start.json", pre_start.view_box),
+            ("cluster-motion.json", cluster_motion.view_box),
+        ] {
+            if view_box != scene.view_box {
+                return Err(format!(
+                    "{file}: viewBox {view_box:?} does not match cockpit.json {:?}",
+                    scene.view_box
+                ));
+            }
         }
 
         let mut layers = HashMap::new();
@@ -315,6 +329,7 @@ impl Artwork {
             ("head-unit.json", head_unit.layers, &head_unit.gradients, &in_scene),
             ("wheel.json", wheel.layers, &wheel.gradients, &wheel_matrix),
             ("pre-start.json", pre_start.layers, &pre_start.gradients, &in_scene),
+            ("cluster-motion.json", cluster_motion.layers, &cluster_motion.gradients, &in_scene),
             ("overhead.json", overhead.layers, &overhead.gradients, &in_scene),
         ] {
             for (id, shapes) in defs {
@@ -328,6 +343,13 @@ impl Artwork {
                 }
             }
         }
+
+        let brick_colors = extract_brick_colors(&layers)?;
+        let left_bounds = layers
+            .get("dark-left")
+            .map(|shapes| shapes.iter().fold(Rect::NOTHING, |b, s| b.union(s.bounds())))
+            .ok_or_else(|| "cluster-motion.json: missing dark-left".to_owned())?;
+        let motion_timing = cluster_motion.timing.with_body(left_bounds)?;
 
         let mut controls = Vec::new();
         let mut order = Vec::new();
@@ -370,6 +392,8 @@ impl Artwork {
             navigation: screen(&scene.screens, "lvds-navigation")?,
             touchscreen: screen(&scene.screens, "lvds-touch")?,
             console: rect(scene.uart.rect),
+            motion_timing,
+            brick_colors,
         };
         artwork.check()?;
         Ok(artwork)
@@ -388,6 +412,26 @@ impl Artwork {
             None => Ok(()),
         }
     }
+}
+
+/// Reads the solid RGB fill colour of each `brick-0`..`brick-7` layer from `cluster-motion.json`.
+fn extract_brick_colors(
+    layers: &HashMap<String, Layer>,
+) -> Result<[Color32; BRICK_COLORS], String> {
+    let mut colors = [Color32::TRANSPARENT; BRICK_COLORS];
+    for (i, slot) in colors.iter_mut().enumerate() {
+        let name = format!("brick-{i}");
+        let shape = layers
+            .get(&name)
+            .and_then(|shapes| shapes.first())
+            .ok_or_else(|| format!("cluster-motion.json: missing {name}"))?;
+        let Some(Paint::Solid(color)) = shape.fill else {
+            return Err(format!("cluster-motion.json: {name} must have a solid fill colour"));
+        };
+        let [r, g, b] = color.rgb;
+        *slot = Color32::from_rgb(r, g, b);
+    }
+    Ok(colors)
 }
 
 fn read<'a, T: serde::Deserialize<'a>>(file: &str, json: &'a str) -> Result<T, String> {
@@ -597,7 +641,6 @@ mod tests {
         assert_eq!(art.overhead.len(), 3);
         assert!(!art.order.iter().any(|item| art.overhead.contains(item)));
         assert!(!art.order.contains(&Item::Layer(STEERING_WHEEL.into())));
-        // 10 layers in pre-start.json, every one present and non-empty.
         assert_eq!(art.pre_start.len(), 10);
         for id in &art.pre_start {
             assert!(!art.layer(id).is_empty(), "pre-start layer {id} is empty");
@@ -605,15 +648,43 @@ mod tests {
         assert!(art.layer_bounds("pre-parking-brake").is_positive());
         assert!(art.layer_bounds("pre-trip-unit").is_positive());
         assert!(art.layer_bounds("pre-odometer-unit").is_positive());
+        assert_eq!(art.brick_colors[0], Color32::from_rgb(0x0a, 0x14, 0x2d));
+        assert_eq!(art.brick_colors[7], Color32::from_rgb(0x36, 0x54, 0x7e));
+        assert_eq!(art.motion_timing.pane, art.navigation);
+        assert_eq!(art.motion_timing.body, art.layer_bounds("dark-left").union(art.navigation));
     }
 
     #[test]
-    fn malformed_pre_start_artwork_is_rejected() {
+    fn malformed_pre_start_and_motion_artwork_are_rejected() {
         let wrong_vb = PRE_START.replace("[0.0,0.0,2688.0,1512.0]", "[0.0,0.0,1000.0,500.0]");
-        assert!(Artwork::parse(SCENE, HEAD_UNIT, WHEEL, &wrong_vb, OVERHEAD).is_err());
+        assert!(
+            Artwork::parse(SCENE, HEAD_UNIT, WHEEL, &wrong_vb, CLUSTER_MOTION, OVERHEAD).is_err()
+        );
 
         let unknown_layer = PRE_START.replace("\"pre-parking-brake\",", "\"pre-nonexistent\",");
-        assert!(Artwork::parse(SCENE, HEAD_UNIT, WHEEL, &unknown_layer, OVERHEAD).is_err());
+        assert!(
+            Artwork::parse(SCENE, HEAD_UNIT, WHEEL, &unknown_layer, CLUSTER_MOTION, OVERHEAD)
+                .is_err()
+        );
+
+        let wrong_motion_vb =
+            CLUSTER_MOTION.replace("[0.0,0.0,2688.0,1512.0]", "[0.0,0.0,1000.0,500.0]");
+        assert_ne!(wrong_motion_vb, CLUSTER_MOTION);
+        assert!(
+            Artwork::parse(SCENE, HEAD_UNIT, WHEEL, PRE_START, &wrong_motion_vb, OVERHEAD).is_err()
+        );
+
+        let missing_brick = CLUSTER_MOTION.replace("\"brick-7\"", "\"brick-99\"");
+        assert_ne!(missing_brick, CLUSTER_MOTION);
+        assert!(
+            Artwork::parse(SCENE, HEAD_UNIT, WHEEL, PRE_START, &missing_brick, OVERHEAD).is_err()
+        );
+
+        let missing_layer = CLUSTER_MOTION.replace("\"pane-night\"", "\"pane-missing\"");
+        assert_ne!(missing_layer, CLUSTER_MOTION);
+        let parsed = Artwork::parse(SCENE, HEAD_UNIT, WHEEL, PRE_START, &missing_layer, OVERHEAD)
+            .expect("art parses without motion::compose coupling");
+        assert!(crate::dashboard::motion::check(&parsed).is_err());
     }
 
     #[test]

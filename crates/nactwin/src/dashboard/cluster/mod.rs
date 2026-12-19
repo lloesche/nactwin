@@ -31,6 +31,7 @@ use nac_vuc::can::{Gear, Vehicle as CarState};
 use super::art::Artwork;
 use super::cluster_fonts::{ClusterLayout, ClusterText, FieldId, cluster_layout};
 use super::fit::Fit;
+use super::motion::ReadingGroup;
 
 /// Palette lifted from the cluster's artwork (`assets/cockpit/cockpit.json`).
 const ICE: Color32 = Color32::from_rgb(0xd4, 0xf8, 0xff);
@@ -126,18 +127,6 @@ impl ClusterSlots {
     }
 }
 
-/// Draws the live trip and odometer readings on the pre-start upper screen using the cluster
-/// layout's shared [`FieldId::Trip`] and [`FieldId::Odometer`] boxes, returning their painted
-/// window-space ink rectangles `[trip, odometer]`.
-pub(super) fn draw_pre_start(
-    painter: &Painter,
-    fit: &Fit,
-    vehicle: &CarState,
-) -> [Option<Rect>; 2] {
-    let mut text = ClusterText::new(painter, fit);
-    draw_trip_and_odometer(&mut text, vehicle)
-}
-
 fn draw_trip_and_odometer(text: &mut ClusterText<'_>, vehicle: &CarState) -> [Option<Rect>; 2] {
     [
         text.draw_field(FieldId::Trip, &format_trip(vehicle.trip)),
@@ -145,47 +134,67 @@ fn draw_trip_and_odometer(text: &mut ClusterText<'_>, vehicle: &CarState) -> [Op
     ]
 }
 
-/// Draws all active car-owned and head-unit-driven cluster readings into `painter`.
-///
-/// Caller invokes this only while the vehicle ignition is on. `show_guidance` is true only when
-/// the opt-in `--cluster-guidance` switch is enabled and no LVDS2 video occupies `slots.nav_rect`.
-pub(super) fn draw(
+/// Returns whether `cluster` currently carries active CAN turn-by-turn guidance content.
+pub(super) fn has_guidance(cluster: Option<&Cluster>) -> bool {
+    cluster.is_some_and(|c| guidance::has_content(&c.nav))
+}
+
+/// Draws the opt-in CAN turn-by-turn guidance overlay in `slots.nav_rect`.
+pub(super) fn draw_guidance(
+    painter: &Painter,
+    fit: &Fit,
+    slots: &ClusterSlots,
+    cluster: Option<&Cluster>,
+) {
+    if let Some(cluster) = cluster {
+        guidance::draw(painter, fit, &cluster.nav, slots.nav_rect);
+    }
+}
+
+/// Draws one logical [`ReadingGroup`] of live cluster readings into `painter` (inheriting its
+/// clip rectangle and opacity factor).
+pub(super) fn draw_group(
     painter: &Painter,
     fit: &Fit,
     slots: &ClusterSlots,
     vehicle: &CarState,
     cluster: Option<&Cluster>,
-    show_guidance: bool,
+    group: ReadingGroup,
 ) {
     let mut text = ClusterText::new(painter, fit);
-
-    // Car-owned readings (from `nac_vuc::can::Vehicle`).
-    text.draw_field(FieldId::Temperature, &vehicle.outside_temperature.to_string());
-    let speed_kmh = vehicle.speed_kmh();
-    let [scale_top, scale_mid, scale_bottom] = speed_scale(speed_kmh);
-    text.draw_field(FieldId::ScaleTop, &scale_top.to_string());
-    text.draw_field(FieldId::ScaleMiddle, &scale_mid.to_string());
-    text.draw_field(FieldId::ScaleBottom, &scale_bottom.to_string());
-    text.draw_field(FieldId::Gear, &format_gear(vehicle.gear));
-    text.draw_field(FieldId::Speed, &speed_kmh.to_string());
-    draw_trip_and_odometer(&mut text, vehicle);
-
-    // Head-unit-owned readings (only when the firmware has transmitted them).
-    let Some(cluster) = cluster else {
-        return;
-    };
-    if let Some(source) = &cluster.audio {
-        draw_source_icon(painter, fit, source, slots.audio_icon_center);
-        text.draw_field(FieldId::Radio, &header_audio_text(source));
-    }
-    if let Some(clock) = cluster.clock {
-        text.draw_field(FieldId::Clock, &format_hm(clock.hour, clock.minute));
-    }
-    if let Some(limit) = cluster.nav.displayed_speed_limit() {
-        draw_speed_limit(painter, fit, &text, slots, limit);
-    }
-    if show_guidance {
-        guidance::draw(painter, fit, &cluster.nav, slots.nav_rect);
+    match group {
+        ReadingGroup::Header => {
+            text.draw_field(FieldId::Temperature, &vehicle.outside_temperature.to_string());
+            if let Some(cluster) = cluster {
+                if let Some(source) = &cluster.audio {
+                    draw_source_icon(painter, fit, source, slots.audio_icon_center);
+                    text.draw_field(FieldId::Radio, &header_audio_text(source));
+                }
+                if let Some(clock) = cluster.clock {
+                    text.draw_field(FieldId::Clock, &format_hm(clock.hour, clock.minute));
+                }
+            }
+        }
+        ReadingGroup::Gear => {
+            text.draw_field(FieldId::Gear, &format_gear(vehicle.gear));
+        }
+        ReadingGroup::Scale => {
+            let [scale_top, scale_mid, scale_bottom] = speed_scale(vehicle.speed_kmh());
+            text.draw_field(FieldId::ScaleTop, &scale_top.to_string());
+            text.draw_field(FieldId::ScaleMiddle, &scale_mid.to_string());
+            text.draw_field(FieldId::ScaleBottom, &scale_bottom.to_string());
+        }
+        ReadingGroup::Speed => {
+            text.draw_field(FieldId::Speed, &vehicle.speed_kmh().to_string());
+        }
+        ReadingGroup::TripOdometer => {
+            draw_trip_and_odometer(&mut text, vehicle);
+        }
+        ReadingGroup::SpeedLimit => {
+            if let Some(limit) = cluster.and_then(|c| c.nav.displayed_speed_limit()) {
+                draw_speed_limit(painter, fit, &text, slots, limit);
+            }
+        }
     }
 }
 
@@ -201,7 +210,7 @@ fn draw_source_icon(painter: &Painter, fit: &Fit, source: &AudioSource, center: 
     let c = fit.pos(center);
     let stroke = Stroke::new(2.0 * s, ICE);
     match source {
-        // Broadcast radio uses the artwork's `cl-radio` vector emblem drawn by `Dashboard::show`.
+        // Broadcast radio uses the artwork's `cl-radio` vector emblem drawn by `upper::draw`.
         AudioSource::Radio(_) => {}
         AudioSource::Phone(_) => {
             painter.circle_filled(c, 13.0 * s, PANEL_BG);
@@ -447,8 +456,8 @@ mod tests {
                 let _ = ctx.run_ui(
                     RawInput { screen_rect: Some(screen), ..Default::default() },
                     |ui| {
-                        let [trip_bounds, odo_bounds] =
-                            draw_pre_start(ui.painter(), &fit, &vehicle);
+                        let mut text = ClusterText::new(ui.painter(), &fit);
+                        let [trip_bounds, odo_bounds] = draw_trip_and_odometer(&mut text, &vehicle);
                         let trip_bounds = trip_bounds.expect("trip must paint");
                         let odo_bounds = odo_bounds.expect("odometer must paint");
                         assert!(trip_bounds.min.x > fit.pos(pos2(brake_max_x, 0.0)).x);

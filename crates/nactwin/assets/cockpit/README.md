@@ -10,9 +10,10 @@ car; it is MIT licensed like the rest of the repository.
 | `head-unit.json` | The START/STOP button (rest, pressed) and the volume knob (released and pushed, eight phases of its ridged grip each) in scene coordinates, replacing the scene's layers of the same name. |
 | `wheel.json` | The steering wheel in its own coordinates: a base drawing and the poses of its fourteen controls (rockers at rest or tilted either way, keys at rest or pressed, rollers released or pushed in eight phases), with their hit outlines. |
 | `pre-start.json` | The upper instrument panel's pre-start screen in scene coordinates ("Betätigung der Bremse + START drücken", passenger airbag status, parking-brake lamp, trip and odometer), drawn in place of the normal cluster layers while the car is awake with the ignition off. |
+| `cluster-motion.json` | Independent upper-cluster animation parts in scene coordinates (night backdrop, dark-mode overlays, MODE drawer selection bar and German menu labels, eight mosaic brick shades, assist and split road backdrops, startup lamp layers) together with the measured timing tables (`timing`) for the MODE drawer, highlight glide/wrap, 6×10 mosaic view change and ignition sweep. |
 | `overhead.json` | The telematics box's roof panel in scene coordinates, above the cluster: a base drawing and the SOS and assistance buttons, each at rest and pressed, with their hit ellipses. A placeholder drawn for the project until artwork of the car's roof panel exists; replacing this file replaces it. |
 
-All five share one format: layers are lists of paths with absolute `M`/`L`/`Q`/`C`/`Z`
+All six share one format: layers are lists of paths with absolute `M`/`L`/`Q`/`C`/`Z`
 commands, filled and stroked with colours or with linear and radial gradients from the file's
 own gradient table (each with a matrix into drawing coordinates), with opacity, dashes, caps,
 joins and fill rule. The cluster's and pre-start screen's layers include example readings

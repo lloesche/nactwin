@@ -325,6 +325,11 @@ impl NactwinApp {
         self.update_usb();
     }
 
+    /// Whether the car is currently awake (attached to an external unit, or session active).
+    fn car_awake(&self) -> bool {
+        self.attach.is_some() || self.session.phase().unit_awake()
+    }
+
     fn handle_input(&mut self, ctx: &Context) {
         let now = Instant::now();
         let events: Vec<_> = self.input_rx.drain().collect();
@@ -335,6 +340,10 @@ impl NactwinApp {
                 let power =
                     if self.dashboard.vehicle.ignition() { Power::On } else { Power::SwitchOff };
                 self.set_power(ctx, power);
+                ctx.request_repaint();
+            }
+            let upper = self.dashboard.vehicle.upper_display(self.car_awake());
+            if self.dashboard.apply_input(&event, upper, now) {
                 ctx.request_repaint();
             }
             if let InputEvent::Key { key: Key::Roof(button), action: KeyAction::Press } = event {
@@ -597,7 +606,7 @@ impl NactwinApp {
         }
         let displays = self.displays();
         let cluster = self.controls.as_ref().map(VucSession::cluster);
-        let car_awake = self.attach.is_some() || self.session.phase().unit_awake();
+        let car_awake = self.car_awake();
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let rect = ui.max_rect();
             self.dashboard.show(
@@ -608,6 +617,7 @@ impl NactwinApp {
                 car_awake,
                 &self.input,
                 self.console.as_ref(),
+                Instant::now(),
             );
             if self.closing == Closing::Open {
                 drop_overlay(ui);
@@ -1136,5 +1146,56 @@ mod tests {
 
         // Attached to an external running unit: stays awake when ignition is toggled off.
         assert_eq!(vehicle.upper_display(awake(&stopped, true)), UpperDisplay::PreStart);
+    }
+
+    #[test]
+    fn wheel_blackout_key_toggles_cluster_dark_and_still_reaches_vuc() {
+        use crate::events::WheelButton;
+        use nac_vuc::protocol::{GuestMessage, HostMessage, VERSION};
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            assert_eq!(lines.next().unwrap().unwrap(), "hello 1");
+            stream.write_all(GuestMessage::Hello { version: VERSION }.line().as_bytes()).unwrap();
+            stream.flush().unwrap();
+            // Receiving the initial language line proves ControlLink finished its handshake.
+            assert_eq!(lines.next().unwrap().unwrap(), "language german");
+            let _ = ready_tx.send(());
+            for line in lines {
+                let Ok(line) = line else { break };
+                if matches!(
+                    HostMessage::parse(&line),
+                    Ok(Some(HostMessage::Key { key: nac_vuc::keys::Key::Dark, down: true }))
+                ) {
+                    return true;
+                }
+            }
+            false
+        });
+
+        let mut t = TestApp::new("dark-key-vuc", false);
+        t.app.attach_vuc = Some(addr);
+        t.app.dashboard.vehicle.set_ignition(true);
+        // Frame 1 connects VucSession and establishes Cluster as the baseline upper display.
+        t.frame(false);
+        ready_rx.recv_timeout(Duration::from_secs(3)).expect("VUC handshake must complete");
+        assert!(!t.app.dashboard.is_cluster_blackout());
+
+        // Frame 2 dispatches WheelButton::Display: toggles cluster Dark AND forwards `dark` to VUC.
+        t.app.input.send(InputEvent::Key {
+            key: Key::Wheel(WheelButton::Display),
+            action: KeyAction::Press,
+        });
+        t.frame(false);
+        assert!(t.app.dashboard.is_cluster_blackout());
+        assert!(server.join().unwrap(), "WheelButton::Display must still forward `dark` to VUC");
+        drop(t);
     }
 }
