@@ -52,7 +52,7 @@ manager reads them:
 | Topic | From | Payload |
 |---|---|---|
 | `atb/state` | box | a decimal number (`strtol`): 0 means available, anything else busy. The manager's busy status is `value == 0` mapped to `ATB_BUSY_STATUS_AVAILABLE` |
-| `atb/telco/status` | box | tagged values found by `indexOf` and read with `toInt`: `<registration>`, `<data_chan_avail>`, `<access_type>` (a name: `GPRS`, `EDGE`, `UMTS`, `HSPA`, `HSPA_PLUS`), `<data_chan_speed>`, `<signal_strength>` |
+| `atb/telco/status` | box | tagged values found by `indexOf`: `<registration>` and `<data_chan_avail>` (integers), `<access_type>` (a name: `GPRS`, `EDGE`, `UMTS`, `HSPA`, `HSPA_PLUS`), `<data_chan_speed>` (floating point), `<signal_strength>` (integer) |
 | `atb/hmi_req` | box | a pop-up request (XML, below), passed on to the pop-up application |
 | `atb/btel_sms` | box | an SMS to show |
 | `btel/telco/con_req` | head unit | one byte: 1 to open the data channel (`connectToNetwork`), 0 to close it (`disconnectFromNetwork`); a binary or an ASCII digit depending on the box variant |
@@ -61,6 +61,18 @@ manager reads them:
 The manager starts a timer at the box's first message and counts the messages that keep coming
 ("4 periodic messages received"); when they stop it reports the box absent and raises a
 diagnostic trouble code. The box therefore repeats its state and status every few seconds.
+
+The manager needs both registration and channel availability to report a usable connection.
+The connection screen maps signal strengths of 1–25, 26–50,
+51–75 and 76–100 to one through four bars respectively. Other values give zero bars.
+
+### Provisioning and connected services
+
+The manager reads USB product identifiers and broker timers from persistence. Its MQTT topics
+and D-Bus interface expose no SIM activation, service subscription or provisioning exchange.
+The navigation software asks a separate D-Bus interface (`com.tomtom.connectedservice.Status`,
+`GetStatusConnection`) for connected service status. A registered box with an open data channel
+therefore says nothing about a particular service's entitlement or reachability.
 
 ### Pop-ups and calls
 
@@ -125,10 +137,14 @@ The box's behaviour ([`telematics`](../crates/nac-atb/src/telematics.rs)) is a r
 (HSPA) modem with good reception: it publishes its state and network status every 5 s, follows
 the head unit's data-channel requests, and places the calls its buttons ask for. It answers a
 data-channel request only when it changes something, at once with its status; a request that
-changes nothing is answered by the next periodic status. A call is simulated: a pop-up says the call is being connected, a few seconds later that it is
+changes nothing is answered by the next periodic status. The box ignores a malformed request
+and leaves the channel as it was. Data requires registration, an open request and no active call.
+
+A call is simulated. A pop-up says the call is being connected, a few seconds later that it is
 established, and it ends when its button is pressed again (or after 90 s); the texts say that no
-call is placed. A call placed while the box isn't connected to the broker is shown once it is.
-Nothing leaves the PC.
+call is placed. A call continues during broker outages. When the broker returns, the box clears
+any alert it sent for a call that ended while disconnected, then shows the current stage of
+any call still in progress. No call leaves the PC.
 
 What the box does is logged to `atb.log` in the machine's run folder: USB attach and detach,
 broker sessions, changes of the data channel, calls, the head unit's answers to pop-ups.
@@ -156,8 +172,8 @@ broker sessions, changes of the data channel, calls, the head unit's answers to 
 
 - The real box's USB function (ECM is assumed; NCM or RNDIS would work as well for the head
   unit) and its own MAC addresses.
-- The units of `data_chan_speed` and `signal_strength` (kbit/s and percent are assumed; the
-  connection manager maps the strength to bars).
+- The units of `data_chan_speed` (kbit/s assumed) and whether the box's signal strength reaches
+  the connection screen without scaling.
 - The exact texts and field use of the real box's call pop-ups.
 - Whether the box manager's stream of `btel/telco/con_req 0` (close) requests, many a second
   when every request was answered with the box's full status, stops now that unchanged requests

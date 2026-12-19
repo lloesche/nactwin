@@ -326,6 +326,7 @@ fn serve_mqtt(shared: &Shared, addr: SocketAddr, presses: &Receiver<Button>) {
                 shared.update(|state| state.broker = true);
                 shared.log.line("MQTT: connected to the head unit's broker");
                 let ended = broker.serve(shared, presses, &mut telematics);
+                telematics.disconnected();
                 shared.update(|state| state.broker = false);
                 if let Err(err) = ended {
                     shared.log.line(&format!("MQTT: the session ended ({err})"));
@@ -340,6 +341,9 @@ fn serve_mqtt(shared: &Shared, addr: SocketAddr, presses: &Receiver<Button>) {
         }
         // Presses while the broker is away still count: the box's calls don't need it, and
         // the head unit hears of them when the box is back.
+        for event in telematics.tick(Instant::now()).1 {
+            record(shared, &telematics, Some(event));
+        }
         while let Ok(button) = presses.try_recv() {
             let (_, event) = telematics.press(button, Instant::now());
             record(shared, &telematics, event);
@@ -354,8 +358,6 @@ const CONNACK_TIMEOUT: Duration = Duration::from_secs(10);
 /// A connection to the broker that has accepted the box.
 struct Broker {
     stream: TcpStream,
-    /// What arrived after the acceptance, not yet decoded.
-    received: Vec<u8>,
 }
 
 /// Connects to the broker and has it accept the box; `None` if the box is stopped meanwhile.
@@ -370,40 +372,27 @@ fn handshake(shared: &Shared, addr: SocketAddr) -> io::Result<Option<Broker>> {
     stream.set_write_timeout(Some(POLL))?;
     let counted = &shared.traffic.mqtt;
     counted.sent.write_all(&mut stream, &mqtt::connect(CLIENT_ID, KEEP_ALIVE.as_secs() as u16))?;
-    let mut buffer = Vec::new();
-    let mut chunk = [0; 512];
-    let started = Instant::now();
-    while !shared.stopped() {
-        match read_some(&mut stream, &mut chunk)? {
-            Some(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
-            Some(read) => {
-                buffer.extend_from_slice(&chunk[..read]);
-                counted.received.arrived(read, 0);
-            }
-            None if started.elapsed() > CONNACK_TIMEOUT => {
-                return Err(io::Error::new(io::ErrorKind::TimedOut, "no CONNACK"));
-            }
-            None => {}
-        }
-        let packet = mqtt::decode(&mut buffer).map_err(io::Error::other)?;
-        if packet.is_some() {
-            counted.received.arrived(0, 1);
-        }
-        match packet {
-            Some(Incoming::ConnAck { code: 0 }) => {
-                counted.sent.write_all(&mut stream, &mqtt::subscribe(1, SUBSCRIPTION))?;
-                return Ok(Some(Broker { stream, received: buffer }));
-            }
-            Some(Incoming::ConnAck { code }) => {
-                return Err(io::Error::other(format!("the broker refused the box ({code})")));
-            }
-            Some(other) => {
-                return Err(io::Error::other(format!("{other:?} before CONNACK")));
-            }
-            None => {}
-        }
+    // MQTT 3.1 CONNACK is exactly four bytes. Leave subsequent packets on the socket.
+    let mut buffer = vec![0; 4];
+    let deadline = Deadline::after(CONNACK_TIMEOUT).with_stop(&shared.stop);
+    match deadline.io(&mut stream).read_exact(&mut buffer) {
+        Err(err) if stopped(&err) => return Ok(None),
+        Err(err) => return Err(io::Error::new(err.kind(), format!("no CONNACK: {err}"))),
+        Ok(()) => counted.received.arrived(buffer.len(), 1),
     }
-    Ok(None)
+    match mqtt::decode(&mut buffer).map_err(io::Error::other)? {
+        Some(Incoming::ConnAck { code: 0 }) => {
+            counted.sent.write_all(&mut stream, &mqtt::subscribe(1, SUBSCRIPTION))?;
+            Ok(Some(Broker { stream }))
+        }
+        Some(Incoming::ConnAck { code }) => {
+            Err(io::Error::other(format!("the broker refused the box ({code})")))
+        }
+        other => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("expected CONNACK, got {other:?}"),
+        )),
+    }
 }
 
 impl Broker {
@@ -415,9 +404,13 @@ impl Broker {
         presses: &Receiver<Button>,
         telematics: &mut Telematics,
     ) -> io::Result<()> {
-        let Broker { mut stream, received: mut buffer } = self;
+        let mut stream = self.stream;
+        let mut buffer = Vec::new();
         let mut chunk = vec![0; 16 * 1024];
-        let mut publications = telematics.connected();
+        let (mut publications, events) = telematics.connected(Instant::now());
+        for event in events {
+            record(shared, telematics, Some(event));
+        }
         let mut last_ping = Instant::now();
         let counted = &shared.traffic.mqtt;
         while !shared.stopped() {
@@ -567,7 +560,10 @@ mod tests {
         let kinds: Vec<u32> = (0..3).map(|_| packet(&mut qemu, 16).0).collect();
         assert_eq!(kinds, [5, 4, 1]);
         let _frames = accept(&network);
-        let _mqtt = accept(&broker);
+        let mut mqtt = accept(&broker);
+        mqtt.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+        // A partial CONNACK leaves the box waiting for the rest when stopped.
+        mqtt.write_all(&[0x20, 2, 0]).unwrap();
         assert!(atb.control().state().attached);
         // Counted once written: the box's hello and announcement, and QEMU's hello.
         let control = atb.control();

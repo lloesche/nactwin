@@ -125,6 +125,9 @@ pub struct Telematics {
     pub network: Network,
     data_channel: bool,
     call: Option<Call>,
+    /// The head unit may still show this alert if the call ended during an outage.
+    published_popup: Option<(u32, Button, bool)>,
+    online: bool,
     last_status: Option<Instant>,
     /// The next pop-up id; the head unit accepts 1 to 100.
     next_popup: u32,
@@ -132,23 +135,44 @@ pub struct Telematics {
 
 impl Telematics {
     pub fn new(network: Network) -> Self {
-        Self { network, data_channel: false, call: None, last_status: None, next_popup: 1 }
+        Self {
+            network,
+            data_channel: false,
+            call: None,
+            published_popup: None,
+            online: false,
+            last_status: None,
+            next_popup: 1,
+        }
     }
 
-    /// The box has (re)connected to the broker: its status goes out at the next tick, and the
-    /// pop-up of a call in progress again, which the head unit may not have had (a call placed
-    /// while the broker was away, or a restarted broker).
-    pub fn connected(&mut self) -> Vec<Publication> {
+    /// Keep the last published alert while calls continue without the broker.
+    pub fn disconnected(&mut self) {
+        self.online = false;
+    }
+
+    /// Catch up before showing the current call. A surviving head unit may still display an
+    /// old alert, while a restarted one needs the current alert in full.
+    pub fn connected(&mut self, now: Instant) -> (Vec<Publication>, Vec<Event>) {
+        let (_, events) = self.tick(now);
+        self.online = true;
         self.last_status = None;
-        self.call
-            .map(|call| popup(call.popup, "New", call.button, call.connected))
-            .into_iter()
-            .collect()
+        let mut messages = Vec::new();
+        if let Some((id, button, connected)) = self.published_popup.take()
+            && self.call.is_none_or(|call| call.popup != id)
+        {
+            messages.push(popup(id, "Delete", button, connected));
+        }
+        if let Some(call) = self.call {
+            self.published_popup = Some((call.popup, call.button, call.connected));
+            messages.push(popup(call.popup, "New", call.button, call.connected));
+        }
+        (messages, events)
     }
 
-    /// Whether the head unit has the data channel open, and the box isn't busy with a call.
+    /// The head unit needs a registered, idle modem to use the channel it requested.
     pub fn data_channel(&self) -> bool {
-        self.data_channel && self.call.is_none()
+        self.data_channel && self.network.registered && self.call.is_none()
     }
 
     /// The call in progress.
@@ -160,17 +184,20 @@ impl Telematics {
     pub fn tick(&mut self, now: Instant) -> (Vec<Publication>, Vec<Event>) {
         let mut publications = Vec::new();
         let mut events = Vec::new();
-        if let Some(call) = self.call.as_mut() {
+        if let Some(mut call) = self.call {
             let elapsed = now.saturating_duration_since(call.started);
-            if !call.connected && elapsed >= CONNECT_DELAY {
+            if elapsed >= CALL_DURATION {
+                let (delete, event) = self.end_call(call);
+                publications.push(delete);
+                events.push(event);
+            } else if !call.connected && elapsed >= CONNECT_DELAY {
                 call.connected = true;
-                let call = *call;
+                self.call = Some(call);
+                if self.online {
+                    self.published_popup = Some((call.popup, call.button, true));
+                }
                 publications.push(popup(call.popup, "Update", call.button, true));
                 events.push(Event::CallConnected(call.button));
-            } else if elapsed >= CALL_DURATION {
-                let (publication, event) = self.end_call();
-                publications.extend(publication);
-                events.push(event);
             }
         }
         if self
@@ -207,10 +234,10 @@ impl Telematics {
 
     /// Handles a message from the head unit.
     pub fn message(&mut self, topic: &str, payload: &[u8]) -> (Vec<Publication>, Option<Event>) {
-        match topic {
-            TOPIC_CONNECTION_REQUEST => {
+        match (topic, payload) {
+            (TOPIC_CONNECTION_REQUEST, [value @ (0 | 1 | b'0' | b'1')]) => {
                 let was_open = self.data_channel();
-                self.data_channel = matches!(payload.first(), Some(b'1' | 1));
+                self.data_channel = matches!(value, b'1' | 1);
                 let open = self.data_channel();
                 // A request that changes nothing is answered by the next periodic status.
                 if open == was_open {
@@ -218,7 +245,7 @@ impl Telematics {
                 }
                 (self.status(), Some(Event::DataChannel { open }))
             }
-            TOPIC_HMI_ACK => {
+            (TOPIC_HMI_ACK, _) => {
                 let text = String::from_utf8_lossy(payload);
                 let id = element(&text, "Id").and_then(|id| id.trim().parse().ok()).unwrap_or(0);
                 let status = element(&text, "PopupStatus").unwrap_or_default().to_owned();
@@ -232,7 +259,10 @@ impl Telematics {
     pub fn press(&mut self, button: Button, now: Instant) -> (Vec<Publication>, Option<Event>) {
         match self.call {
             Some(call) if call.button == button => {
-                let (publications, event) = self.end_call();
+                let (delete, event) = self.end_call(call);
+                let mut publications = vec![delete];
+                publications.extend(self.status());
+                self.last_status = Some(now);
                 (publications, Some(event))
             }
             // One call at a time, as the box has one modem.
@@ -241,6 +271,9 @@ impl Telematics {
                 let popup_id = self.next_popup;
                 self.next_popup = self.next_popup % 100 + 1;
                 self.call = Some(Call { button, started: now, connected: false, popup: popup_id });
+                if self.online {
+                    self.published_popup = Some((popup_id, button, false));
+                }
                 let mut publications = vec![popup(popup_id, "New", button, false)];
                 publications.extend(self.status());
                 (publications, Some(Event::CallStarted(button)))
@@ -248,11 +281,13 @@ impl Telematics {
         }
     }
 
-    fn end_call(&mut self) -> (Vec<Publication>, Event) {
-        let call = self.call.take().expect("a call in progress");
-        let mut publications = vec![popup(call.popup, "Delete", call.button, call.connected)];
-        publications.extend(self.status());
-        (publications, Event::CallEnded(call.button))
+    fn end_call(&mut self, call: Call) -> (Publication, Event) {
+        self.call = None;
+        self.last_status = None;
+        if self.online {
+            self.published_popup = None;
+        }
+        (popup(call.popup, "Delete", call.button, call.connected), Event::CallEnded(call.button))
     }
 }
 
@@ -339,6 +374,34 @@ mod tests {
     }
 
     #[test]
+    fn malformed_requests_neither_open_nor_close_the_channel() {
+        let mut atb = Telematics::new(Network::default());
+        for open in [false, true] {
+            atb.message(TOPIC_CONNECTION_REQUEST, &[u8::from(open)]);
+            for payload in [&b""[..], b"10", b"0\0", &[1, 0], &[0, 1], &[2], &[255]] {
+                let (answer, event) = atb.message(TOPIC_CONNECTION_REQUEST, payload);
+                assert!(answer.is_empty());
+                assert!(matches!(event, Some(Event::Unknown { .. })));
+                assert_eq!(atb.data_channel(), open);
+            }
+        }
+    }
+
+    #[test]
+    fn the_gate_and_advertised_availability_both_require_registration() {
+        let mut atb = Telematics::new(Network { registered: false, ..Network::default() });
+        assert_eq!(atb.message(TOPIC_CONNECTION_REQUEST, b"1"), (vec![], None));
+        for registered in [false, true, false] {
+            atb.network.registered = registered;
+            assert_eq!(atb.data_channel(), registered);
+            let status = payload_of(&atb.status(), TOPIC_TELCO_STATUS).unwrap();
+            let bit = u8::from(registered);
+            assert!(status.contains(&format!("<registration>{bit}<")));
+            assert!(status.contains(&format!("<data_chan_avail>{bit}<")));
+        }
+    }
+
+    #[test]
     fn a_call_makes_the_box_busy_and_shows_its_progress() {
         let mut atb = Telematics::new(Network::default());
         atb.message(TOPIC_CONNECTION_REQUEST, b"1");
@@ -384,13 +447,62 @@ mod tests {
     }
 
     #[test]
+    fn a_tick_after_both_deadlines_ends_the_call_without_replaying_it() {
+        let mut atb = Telematics::new(Network::default());
+        let start = Instant::now();
+        atb.message(TOPIC_CONNECTION_REQUEST, b"1");
+        atb.press(Button::Sos, start);
+        let (messages, events) = atb.tick(start + CALL_DURATION);
+        assert_eq!(events, [Event::CallEnded(Button::Sos)]);
+        assert!(payload_of(&messages, TOPIC_HMI_REQUEST).unwrap().contains("<Order>Delete<"));
+        assert_eq!(messages.len(), 3, "one deletion and one pair of status messages");
+        assert!(atb.data_channel());
+        assert!(atb.connected(start + CALL_DURATION).0.is_empty());
+        let (messages, _) = atb.tick(start + CALL_DURATION);
+        assert_eq!(payload_of(&messages, TOPIC_STATE).as_deref(), Some("0"));
+    }
+
+    #[test]
+    fn reconnect_clears_an_alert_that_expired_while_the_broker_was_away() {
+        let mut atb = Telematics::new(Network::default());
+        let start = Instant::now();
+        atb.connected(start);
+        atb.press(Button::Sos, start);
+        atb.disconnected();
+        let (messages, events) = atb.connected(start + CALL_DURATION);
+        assert_eq!(events, [Event::CallEnded(Button::Sos)]);
+        assert_eq!(messages.len(), 1);
+        let alert = payload_of(&messages, TOPIC_HMI_REQUEST).unwrap();
+        assert!(alert.contains("<Id>1</Id><Order>Delete</Order>"));
+        atb.disconnected();
+        assert!(atb.connected(start + CALL_DURATION).0.is_empty());
+    }
+
+    #[test]
+    fn reconnect_replaces_the_old_alert_when_the_call_changed_offline() {
+        let mut atb = Telematics::new(Network::default());
+        let start = Instant::now();
+        atb.connected(start);
+        atb.press(Button::Sos, start);
+        atb.disconnected();
+        atb.press(Button::Sos, start);
+        atb.press(Button::Assistance, start);
+        let (alerts, _) = atb.connected(start);
+        assert_eq!(alerts.len(), 2);
+        assert!(String::from_utf8_lossy(&alerts[0].payload).contains("<Id>1</Id><Order>Delete<"));
+        assert!(String::from_utf8_lossy(&alerts[1].payload).contains("<Id>2</Id><Order>New<"));
+    }
+
+    #[test]
     fn a_reconnected_box_shows_its_call_again() {
         let mut atb = Telematics::new(Network::default());
-        assert!(atb.connected().is_empty(), "no call, nothing to show");
         let start = Instant::now();
+        assert!(atb.connected(start).0.is_empty(), "no call, nothing to show");
         atb.press(Button::Sos, start);
-        atb.tick(start + CONNECT_DELAY);
-        let shown = atb.connected();
+        atb.disconnected();
+        let (shown, events) = atb.connected(start + CONNECT_DELAY);
+        assert_eq!(events, [Event::CallConnected(Button::Sos)]);
+        assert_eq!(shown.len(), 1);
         let popup = payload_of(&shown, TOPIC_HMI_REQUEST).unwrap();
         assert!(popup.contains("<Order>New</Order>") && popup.contains("Call established"));
         assert_eq!(atb.tick(start + CONNECT_DELAY).0.len(), 2, "and the status at once");
