@@ -113,7 +113,8 @@ before calling the kernel.
 | MTD and UBI | `MEMGETBADBLOCK`, `ECCGETSTATS`, `MEMGETINFO`, `MEMERASE`, `MEMREADOOB64`, `MTDFILEMODE`, `UBI_IOC*` | raw |
 | MTD's old out-of-band requests | `MEMREADOOB`, `MEMWRITEOOB`: a buffer pointer | patch |
 | DRM `virtgpu` | `EXECBUFFER`, `RESOURCE_CREATE`, `WAIT`, `MAP`, `GEM_CLOSE`, `GET_CAPS`, … (about 2,200) | raw: fixed-width fields, pointers as 64-bit numbers |
-| Framebuffer | `FBIOGET_FSCREENINFO`, `FBIOGET_VSCREENINFO`; `FBIOBLANK`; one unidentified 60-byte read | upstream; raw; refused until identified |
+| Framebuffer | `FBIOGET_FSCREENINFO`, `FBIOGET_VSCREENINFO`; `FBIOBLANK` | upstream; raw |
+| Display controller | `0x803c462f` (60-byte colour-space conversion coefficients) | refused |
 | evdev queries, uinput | `EVIOCG*`, `UI_*` | raw (uinput is the daemons', native in user mode) |
 | evdev records | the events the firmware reads | patched |
 | `/dev/crypto` | `CIOCGSESSION`, `CIOCCRYPT`, `CIOCFSESSION`, `CIOCGSESSINFO`, `CIOCASYMFEAT` (348): nested pointers | patch |
@@ -300,10 +301,11 @@ The ARM ioctl patches translate the observed PCM and control requests, watchdog,
 framebuffer operations, virtio GPU, input, I2C, flash, cryptodev, autofs and network setup,
 plus the unit commands. The record patch converts evdev and uinput events and timestamped
 ALSA timer reads. The patch series also covers UniFi, the WEXT commands of `unifi_sdio` and
-the `fanotify_init` and `fanotify_mark` calls used by persistence checks. The unidentified
-framebuffer request `0x803c462f` returns `ENOTTY`. ARM Mesa can submit virgl commands and read
-back pixels. Playback and rendering through the firmware UI still need verification with the
-remaining drivers and daemons.
+the `fanotify_init` and `fanotify_mark` calls used by persistence checks. The framebuffer
+request `0x803c462f` reads the display controller's colour-space conversion coefficients.
+It returns `ENOTTY` because virtio-gpu has no such registers. ARM Mesa can submit virgl
+commands and read back pixels. Playback and rendering through the firmware UI still need
+verification with the remaining drivers and daemons.
 
 ConnMan uses IPv4 iptables to restore and save connection marks and mark packets by owner.
 ConnMan and `iptables-restore` use the same [netfilter path](../emu/qemu-arm/nac-netfilter.patch)
