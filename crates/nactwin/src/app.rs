@@ -7,14 +7,14 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use nac_lvds::host::TouchLink;
 use nac_lvds::panel::Finger;
 
 use eframe::egui::{
     self, Align, Color32, ColorImage, Context, CornerRadius, Layout, Panel, RichText, Stroke,
-    TextureHandle, TextureOptions, Ui, vec2,
+    TextureHandle, TextureOptions, Ui, ViewportCommand, vec2,
 };
 
 use crate::activity::{self, Board, Monitor, Sources};
@@ -94,6 +94,30 @@ pub struct NactwinApp {
     usb: UsbPassthrough,
     show_sidebar: bool,
     screenshot: Option<Screenshot>,
+    /// Tracks window-close interception: first close runs the VUC fast shutdown, second forces kill.
+    closing: Closing,
+}
+
+/// How a change to the vehicle's ignition affects the head unit's power.
+#[derive(Clone, Copy)]
+enum Power {
+    On,
+    SwitchOff,
+    Cut,
+}
+
+/// How often the window repaints while waiting for the emulator worker to finish shutting down.
+const CLOSE_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How the app is handling a request to close its window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Closing {
+    #[default]
+    Open,
+    /// First close intercepted: waiting for the machine worker to finish switching off.
+    ShuttingDown,
+    /// Shutdown done or force-closed: let the next close pass through without `CancelClose`.
+    AllowClose,
 }
 
 /// The connection to the machine's display and the textures made from it.
@@ -146,6 +170,7 @@ impl NactwinApp {
             },
             show_sidebar: true,
             screenshot: config.screenshot.map(|s| Screenshot::new(s.path, s.after_secs)),
+            closing: Closing::Open,
         }
     }
 
@@ -278,6 +303,25 @@ impl NactwinApp {
         }
     }
 
+    /// Sets the vehicle's ignition and the head unit's power, freeing the single-client VUC link
+    /// before switching off or cutting power and keeping USB passthrough in sync.
+    fn set_power(&mut self, ctx: &Context, power: Power) {
+        let on = matches!(power, Power::On);
+        self.dashboard.vehicle.set_ignition(on);
+        // The ignition switched off frees the VUC link before the switch-off or supply failure
+        // needs it.
+        self.update_controls(ctx);
+        // The ignition powers the head unit, unless it runs elsewhere (attached to).
+        if self.attach.is_none() {
+            match power {
+                Power::On => self.session.set_power(true),
+                Power::SwitchOff => self.session.set_power(false),
+                Power::Cut => self.session.cut_power(),
+            }
+        }
+        self.update_usb();
+    }
+
     fn handle_input(&mut self, ctx: &Context) {
         let now = Instant::now();
         let events: Vec<_> = self.input_rx.drain().collect();
@@ -285,12 +329,9 @@ impl NactwinApp {
             self.log.push(event);
             if event.owner() == Unit::Vehicle {
                 self.dashboard.vehicle.apply(&event, now);
-                // The ignition switched off frees the VUC link before the switch-off needs it.
-                self.update_controls(ctx);
-                // The ignition powers the head unit, unless it runs elsewhere (attached to).
-                if self.attach.is_none() {
-                    self.session.set_power(self.dashboard.vehicle.ignition());
-                }
+                let power =
+                    if self.dashboard.vehicle.ignition() { Power::On } else { Power::SwitchOff };
+                self.set_power(ctx, power);
             }
             if let InputEvent::Key { key: Key::Roof(button), action: KeyAction::Press } = event {
                 self.press_roof_button(button);
@@ -398,10 +439,72 @@ impl NactwinApp {
         })
     }
 
+    /// Advances session state and intercepts window close requests. Runs once per tick from
+    /// [`eframe::App::logic`] (covering both visible frames and minimized/occluded ticks) and
+    /// from [`Self::show`] in headless tests.
+    fn step_logic(&mut self, ctx: &Context) {
+        self.session.poll();
+        self.handle_close(ctx);
+    }
+
+    /// Allows the window to close, sending `ViewportCommand::Close` unless a close request is
+    /// already in flight on this tick.
+    fn allow_close(&mut self, ctx: &Context, close_requested: bool) {
+        self.closing = Closing::AllowClose;
+        if !close_requested {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            ctx.request_repaint();
+        }
+    }
+
+    /// Starts the non-blocking shutdown after `--screenshot` finishes: plain quick `stop()` with
+    /// no VUC switch-off and no force kill, or closes right away if nothing is running.
+    fn finish_screenshot(&mut self, ctx: &Context) {
+        if self.session.has_machine_work() {
+            self.closing = Closing::ShuttingDown;
+            self.set_power(ctx, Power::Cut);
+            ctx.request_repaint_after(CLOSE_POLL_INTERVAL);
+        } else {
+            self.allow_close(ctx, false);
+        }
+    }
+
+    /// Intercepts window close requests so the first close runs the VUC fast shutdown on the
+    /// worker thread while keeping the window responsive, closing automatically once the machine
+    /// has stopped. A second close request forces an immediate kill and lets the window close.
+    fn handle_close(&mut self, ctx: &Context) {
+        let close_requested = ctx.input(|i| i.viewport().close_requested());
+        match self.closing {
+            Closing::Open => {
+                if !close_requested || !self.session.has_machine_work() {
+                    return;
+                }
+                self.closing = Closing::ShuttingDown;
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                self.set_power(ctx, Power::SwitchOff);
+                ctx.request_repaint_after(CLOSE_POLL_INTERVAL);
+            }
+            Closing::ShuttingDown => {
+                if !self.session.has_machine_work() {
+                    self.allow_close(ctx, close_requested);
+                } else if close_requested {
+                    self.closing = Closing::AllowClose;
+                    self.session.force_stop();
+                } else {
+                    ctx.request_repaint_after(CLOSE_POLL_INTERVAL);
+                }
+            }
+            Closing::AllowClose => {}
+        }
+    }
+
     fn status_bar(&mut self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
-            let (dot, text) =
-                phase_summary(self.session.phase(), self.session.system(), self.attach.is_some());
+            let (dot, text) = if self.closing == Closing::ShuttingDown {
+                (Color32::from_rgb(244, 160, 40), "switching off (close again to force)".into())
+            } else {
+                phase_summary(self.session.phase(), self.session.system(), self.attach.is_some())
+            };
             let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
             ui.painter().circle_filled(rect.center(), 4.5, dot);
             ui.label(text);
@@ -433,15 +536,22 @@ impl NactwinApp {
         });
     }
 
-    /// Runs one frame of the app UI (used by [`eframe::App::ui`] and headless UI tests).
+    /// Runs one complete frame of logic and UI (for headless UI tests).
     pub fn show(&mut self, ui: &mut Ui) {
+        self.step_logic(ui.ctx());
+        self.show_ui(ui);
+    }
+
+    /// Renders one frame of the app UI after [`Self::step_logic`] has advanced the session.
+    fn show_ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        let dropped: Vec<PathBuf> =
-            ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
-        if !dropped.is_empty() {
-            self.session.add_files(dropped);
+        if self.closing == Closing::Open {
+            let dropped: Vec<PathBuf> =
+                ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
+            if !dropped.is_empty() {
+                self.session.add_files(dropped);
+            }
         }
-        self.session.poll();
         self.update_display(&ctx);
         self.update_console(&ctx);
         self.update_touchscreen();
@@ -492,22 +602,32 @@ impl NactwinApp {
                 &self.input,
                 self.console.as_ref(),
             );
-            drop_overlay(ui);
+            if self.closing == Closing::Open {
+                drop_overlay(ui);
+            }
         });
-        self.handle_input(&ctx);
-        self.watch_power_cut(&ctx);
-
-        if let Some(screenshot) = &mut self.screenshot {
-            screenshot.update(&ctx);
+        if self.closing == Closing::Open {
+            self.handle_input(&ctx);
+            self.watch_power_cut(&ctx);
+            if let Some(screenshot) = &mut self.screenshot
+                && screenshot.update(&ctx)
+            {
+                self.screenshot = None;
+                self.finish_screenshot(&ctx);
+            }
         }
         // Spinners, the clock and machine state need an occasional frame even when idle.
-        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        ctx.request_repaint_after(Duration::from_millis(500));
     }
 }
 
 impl eframe::App for NactwinApp {
+    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.step_logic(ctx);
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        self.show(ui);
+        self.show_ui(ui);
     }
 }
 
@@ -636,4 +756,331 @@ fn style(ctx: &Context) {
     ctx.global_style_mut(|style| {
         style.spacing.item_spacing = vec2(8.0, 5.0);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread;
+
+    use eframe::egui::{Pos2, RawInput, Rect, ViewportEvent, ViewportId, ViewportInfo, pos2};
+    use nac_link::Traffic;
+
+    use super::*;
+    use crate::firmware::{
+        BootImage, CacheDirs, Firmware, FirmwareError, MediaFile, MediaSet, Progress,
+    };
+    use crate::installed::Record;
+    use crate::machine::{Endpoints, Launcher, Machine, MachineError, MachineState};
+    use crate::settings::{EffectiveSettings, UserSettings};
+
+    struct TestFirmware;
+
+    impl Firmware for TestFirmware {
+        fn inspect(&self, path: &Path) -> Result<MediaFile, FirmwareError> {
+            Ok(MediaFile { version: Some("fw".into()), ..MediaFile::new(path, FileKind::Firmware) })
+        }
+
+        fn unprepared(&self, _media: &MediaSet, _cache: &CacheDirs) -> Vec<FileKind> {
+            Vec::new()
+        }
+
+        fn prepare(
+            &self,
+            _media: &MediaSet,
+            cache: &CacheDirs,
+            _progress: &mut dyn FnMut(Progress),
+            _cancel: &AtomicBool,
+        ) -> Result<BootImage, FirmwareError> {
+            Ok(BootImage {
+                rootfs: cache.firmware.join("rootfs.img"),
+                test_software: cache.firmware.join("tsw.img"),
+                update_system: cache.firmware.join("update-system.tar"),
+                medium: cache.firmware.join("medium.img"),
+                resources: cache.firmware.join("resources.tar.gz"),
+                maps: None,
+                version: Some("fw".into()),
+            })
+        }
+    }
+
+    struct ControlledMachine {
+        endpoints: Endpoints,
+        stopped: Arc<AtomicBool>,
+        switched_off: Arc<AtomicBool>,
+        force_stopped: Arc<AtomicBool>,
+        done: Arc<AtomicBool>,
+    }
+
+    impl Machine for ControlledMachine {
+        fn endpoints(&self) -> &Endpoints {
+            &self.endpoints
+        }
+
+        fn state(&mut self) -> MachineState {
+            if self.done.load(Ordering::SeqCst) {
+                MachineState::Exited { reason: "switched off".into() }
+            } else {
+                MachineState::Running
+            }
+        }
+
+        fn stop(&mut self) {
+            self.stopped.store(true, Ordering::SeqCst);
+        }
+
+        fn switch_off(&mut self) {
+            self.switched_off.store(true, Ordering::SeqCst);
+        }
+
+        fn force_stop(&mut self) {
+            self.force_stopped.store(true, Ordering::SeqCst);
+            self.done.store(true, Ordering::SeqCst);
+        }
+    }
+
+    struct ControlledLauncher {
+        stopped: Arc<AtomicBool>,
+        switched_off: Arc<AtomicBool>,
+        force_stopped: Arc<AtomicBool>,
+        done: Arc<AtomicBool>,
+    }
+
+    impl Launcher for ControlledLauncher {
+        fn launch(
+            &self,
+            _image: &BootImage,
+            _settings: &EffectiveSettings,
+            _vuc_traffic: Arc<Traffic>,
+        ) -> Result<Box<dyn Machine>, MachineError> {
+            Ok(Box::new(ControlledMachine {
+                endpoints: Endpoints {
+                    vnc: "127.0.0.1:5900".parse().unwrap(),
+                    qmp: None,
+                    shell: None,
+                    serial: None,
+                    serial_log: None,
+                    vuc: None,
+                    touch: None,
+                    position: None,
+                },
+                stopped: Arc::clone(&self.stopped),
+                switched_off: Arc::clone(&self.switched_off),
+                force_stopped: Arc::clone(&self.force_stopped),
+                done: Arc::clone(&self.done),
+            }))
+        }
+    }
+
+    struct TestApp {
+        ctx: Context,
+        app: NactwinApp,
+        dir: PathBuf,
+        stopped: Arc<AtomicBool>,
+        switched_off: Arc<AtomicBool>,
+        force_stopped: Arc<AtomicBool>,
+        done: Arc<AtomicBool>,
+    }
+
+    impl TestApp {
+        fn new(name: &str, start_machine: bool) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("nactwin-app-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let stopped = Arc::new(AtomicBool::new(false));
+            let switched_off = Arc::new(AtomicBool::new(false));
+            let force_stopped = Arc::new(AtomicBool::new(false));
+            let done = Arc::new(AtomicBool::new(false));
+            let launcher = Arc::new(ControlledLauncher {
+                stopped: Arc::clone(&stopped),
+                switched_off: Arc::clone(&switched_off),
+                force_stopped: Arc::clone(&force_stopped),
+                done: Arc::clone(&done),
+            });
+            let ctx = Context::default();
+            let session = Session::new(
+                Arc::new(TestFirmware),
+                launcher,
+                dir.join("cache"),
+                Record::new(&dir),
+                || {},
+            );
+            let config = Config {
+                files: if start_machine { vec![PathBuf::from("fw.tar")] } else { Vec::new() },
+                attach: None,
+                attach_console: None,
+                attach_touch: None,
+                attach_vuc: None,
+                enlarge_console: false,
+                telematics_box: false,
+                cluster_guidance: false,
+                start: start_machine,
+                screenshot: None,
+                data_dir: dir.clone(),
+                machine_dir: dir.clone(),
+                settings: UserSettings::default(),
+            };
+            let mut test = Self {
+                app: NactwinApp::new(&ctx, session, config),
+                ctx,
+                dir,
+                stopped,
+                switched_off,
+                force_stopped,
+                done,
+            };
+            if start_machine {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !matches!(test.app.session.phase(), Phase::Running { .. }) {
+                    assert!(Instant::now() < deadline, "machine never started");
+                    test.frame(false);
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+            test
+        }
+
+        fn frame(&mut self, close_requested: bool) -> Vec<ViewportCommand> {
+            let mut info = ViewportInfo::default();
+            if close_requested {
+                info.events.push(ViewportEvent::Close);
+            }
+            let mut input = RawInput {
+                screen_rect: Some(Rect::from_min_max(Pos2::ZERO, pos2(1280.0, 800.0))),
+                ..Default::default()
+            };
+            input.viewports.insert(ViewportId::ROOT, info);
+            let mut output = self.ctx.run_ui(input, |ui| self.app.show(ui));
+            output.textures_delta.clear();
+            output.viewport_output.remove(&ViewportId::ROOT).map(|v| v.commands).unwrap_or_default()
+        }
+    }
+
+    impl Drop for TestApp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn first_close_runs_vuc_shutdown_and_closes_when_done() {
+        let mut t = TestApp::new("graceful-close", true);
+
+        let commands = t.frame(true);
+        assert!(commands.contains(&ViewportCommand::CancelClose));
+        assert!(t.switched_off.load(Ordering::SeqCst));
+        assert!(!t.force_stopped.load(Ordering::SeqCst));
+        assert!(matches!(t.app.session.phase(), Phase::SwitchingOff { .. }));
+
+        // Still switching off: window stays responsive and doesn't close yet.
+        let commands = t.frame(false);
+        assert!(!commands.contains(&ViewportCommand::Close));
+
+        // Once the worker finishes, the app requests the window to close.
+        t.done.store(true, Ordering::SeqCst);
+        let commands = t.frame(false);
+        assert!(commands.contains(&ViewportCommand::Close));
+
+        // The resulting close event passes through without `CancelClose`.
+        let commands = t.frame(true);
+        assert!(!commands.contains(&ViewportCommand::CancelClose));
+    }
+
+    #[test]
+    fn second_close_while_switching_off_forces_kill() {
+        let mut t = TestApp::new("force-close", true);
+
+        let commands = t.frame(true);
+        assert!(commands.contains(&ViewportCommand::CancelClose));
+        assert!(t.switched_off.load(Ordering::SeqCst));
+
+        let commands = t.frame(true);
+        assert!(!commands.contains(&ViewportCommand::CancelClose));
+        assert!(t.force_stopped.load(Ordering::SeqCst));
+        assert!(!t.stopped.load(Ordering::SeqCst), "second close must not route through stop()");
+    }
+
+    #[test]
+    fn closing_when_idle_passes_through_at_once() {
+        let mut t = TestApp::new("idle-close", false);
+        let commands = t.frame(true);
+        assert!(!commands.contains(&ViewportCommand::CancelClose));
+    }
+
+    #[test]
+    fn logic_only_close_supports_graceful_completion_and_second_close_force_kill() {
+        let mut t = TestApp::new("logic-close", true);
+        let run_logic = |t: &mut TestApp, close_requested: bool| {
+            let mut info = ViewportInfo { minimized: Some(true), ..Default::default() };
+            if close_requested {
+                info.events.push(ViewportEvent::Close);
+            }
+            let mut input = RawInput::default();
+            input.viewports.insert(ViewportId::ROOT, info);
+            t.ctx.run_logic(&input, |ctx| t.app.step_logic(ctx))
+        };
+
+        let out = run_logic(&mut t, true);
+        assert!(
+            out.viewport_commands
+                .get(&ViewportId::ROOT)
+                .is_some_and(|c| c.contains(&ViewportCommand::CancelClose))
+        );
+        assert!(t.switched_off.load(Ordering::SeqCst));
+        assert!(!t.force_stopped.load(Ordering::SeqCst));
+
+        // Shutdown completes while still hidden: emits Close and requests a repaint immediately.
+        t.done.store(true, Ordering::SeqCst);
+        let out = run_logic(&mut t, false);
+        assert!(
+            out.viewport_commands
+                .get(&ViewportId::ROOT)
+                .is_some_and(|c| c.contains(&ViewportCommand::Close))
+        );
+        assert!(t.ctx.has_requested_repaint(), "must wake event loop to process Close");
+
+        // Second close while still hidden force-kills without sending CancelClose.
+        let mut t2 = TestApp::new("logic-force-close", true);
+        let _ = run_logic(&mut t2, true);
+        let out = run_logic(&mut t2, true);
+        assert!(
+            !out.viewport_commands
+                .get(&ViewportId::ROOT)
+                .is_some_and(|c| c.contains(&ViewportCommand::CancelClose))
+        );
+        assert!(t2.force_stopped.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn screenshot_finishes_with_quick_stop_without_vuc_switch_off_or_force_kill() {
+        let mut t = TestApp::new("screenshot-close", true);
+        t.app.screenshot = Some(Screenshot::new(t.dir.join("shot.png"), 0.0));
+
+        // Frame 1 asks egui for the screenshot; frame 2 hits PICTURE_TIMEOUT and finishes.
+        let mut frame_at = |time: f64| {
+            let mut input = RawInput {
+                time: Some(time),
+                screen_rect: Some(Rect::from_min_max(Pos2::ZERO, pos2(1280.0, 800.0))),
+                ..Default::default()
+            };
+            input.viewports.insert(ViewportId::ROOT, ViewportInfo::default());
+            let mut output = t.ctx.run_ui(input, |ui| t.app.show(ui));
+            output.textures_delta.clear();
+            output.viewport_output.remove(&ViewportId::ROOT).map(|v| v.commands).unwrap_or_default()
+        };
+        let _ = frame_at(0.0);
+        let commands = frame_at(100.0);
+        assert!(t.stopped.load(Ordering::SeqCst), "screenshot run must use plain stop()");
+        assert!(!t.switched_off.load(Ordering::SeqCst), "must not run VUC switch-off");
+        assert!(!t.force_stopped.load(Ordering::SeqCst), "must not force-kill");
+        assert!(!commands.contains(&ViewportCommand::Close), "waits for quick stop to finish");
+
+        // Once the quick stop finishes, the app closes cleanly.
+        t.done.store(true, Ordering::SeqCst);
+        let commands = t.frame(false);
+        assert!(commands.contains(&ViewportCommand::Close));
+        assert!(!t.force_stopped.load(Ordering::SeqCst));
+    }
 }

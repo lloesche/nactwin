@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use eframe::egui::{ColorImage, Context, ViewportCommand};
+use eframe::egui::{ColorImage, Context};
 
 type Slot = Arc<Mutex<Option<Arc<ColorImage>>>>;
 
@@ -27,9 +27,9 @@ impl Screenshot {
         Screenshot { path, after_secs: f64::from(after_secs), picture: None }
     }
 
-    /// Call every frame: asks for the window's picture once it is time, saves it and closes the
-    /// program once it has arrived, or has taken too long.
-    pub fn update(&mut self, ctx: &Context) {
+    /// Call every frame: asks for the window's picture once it is time, saves it, and returns
+    /// `true` once the picture has been saved or timed out so the app can close.
+    pub fn update(&mut self, ctx: &Context) -> bool {
         let now = ctx.input(|i| i.time);
         match &self.picture {
             None if now >= self.after_secs => {
@@ -47,14 +47,15 @@ impl Screenshot {
                         Ok(()) => log::info!("saved {}", self.path.display()),
                         Err(error) => log::error!("saving {}: {error}", self.path.display()),
                     }
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                    return true;
                 } else if now >= self.after_secs + PICTURE_TIMEOUT {
                     log::warn!("the window didn't deliver its picture (minimised?)");
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                    return true;
                 }
             }
         }
         ctx.request_repaint_after(Duration::from_millis(50));
+        false
     }
 }
 

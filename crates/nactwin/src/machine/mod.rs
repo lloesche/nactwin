@@ -14,6 +14,7 @@ mod qemu;
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use nac_image::update::System;
 use nac_link::Traffic;
@@ -153,4 +154,14 @@ pub trait Machine: Send {
     fn switch_off(&mut self) {
         self.stop();
     }
+
+    /// Forces the emulator to stop right away, without waiting for the firmware or a filesystem
+    /// flush (e.g. a second close request while switching off). Must not block.
+    fn force_stop(&mut self) {
+        self.stop();
+    }
+
+    /// Waits up to `deadline` for a stopping machine to finish as a last-resort teardown bound
+    /// shared across all machines in a dropped session.
+    fn wait_stopped_until(&mut self, _deadline: Instant) {}
 }

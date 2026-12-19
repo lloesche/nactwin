@@ -30,9 +30,20 @@ pub enum SwitchOff {
     Closed,
 }
 
+/// How a failing supply ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SupplyFail {
+    /// The VUC was told of the undervoltage (and held up until `holdup` elapsed, the link closed,
+    /// or [`Abort::abort`] cut the hold-up short).
+    Announced,
+    /// [`Abort::abort`] cut it short before the VUC was told.
+    Aborted,
+}
+
 /// Cuts a [`switch_off`] or the hold-up of a failing supply ([`supply_fails`]) short from another
-/// thread, e.g. when the machine is to stop at once: the link is closed, and the switch-off ends as
-/// [`SwitchOff::Closed`].
+/// thread, e.g. when the machine is to stop at once: the link is closed, a switch-off ends as
+/// [`SwitchOff::Closed`], and a failing supply ends as [`SupplyFail::Aborted`] if aborted before
+/// undervoltage was announced.
 #[derive(Clone, Debug, Default)]
 pub struct Abort(Arc<Mutex<AbortState>>);
 
@@ -166,6 +177,7 @@ impl VucLink {
             match self.receive_until(deadline.min(now + ABORT_SLICE)) {
                 Ok(Some(message)) if until(&message) => return Ok(Waited::Matched),
                 Ok(_) => {}
+                Err(_) if abort.is_aborted() => return Ok(Waited::Aborted),
                 Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => {
                     return Ok(Waited::Closed);
                 }
@@ -231,17 +243,19 @@ pub const SUPPLY_GREETING_TIMEOUT: Duration = Duration::from_millis(500);
 /// Lets the supply of the machine whose VUC is at `addr` fail without a shutdown, as when the
 /// battery is disconnected: tells the VUC that the supply is low, then holds the power up for
 /// `holdup`, the time the head unit has before it is gone, unless `abort` cuts it short or the
-/// link closes. Returns once the power may be cut. Fails, without sending anything, if the VUC
-/// doesn't answer within [`SUPPLY_GREETING_TIMEOUT`]. Counts into `traffic`.
+/// link closes. Returns [`SupplyFail::Announced`] once the undervoltage was sent and the power may
+/// be cut, or [`SupplyFail::Aborted`] if `abort` fired before the VUC was told. Fails, without
+/// sending anything, if the VUC doesn't answer within [`SUPPLY_GREETING_TIMEOUT`]. Counts into
+/// `traffic`.
 pub fn supply_fails(
     addr: SocketAddr,
     holdup: Duration,
     abort: &Abort,
     traffic: Arc<Traffic>,
-) -> io::Result<()> {
-    greeted(addr, SUPPLY_GREETING_TIMEOUT, traffic, abort, (), |link| {
+) -> io::Result<SupplyFail> {
+    greeted(addr, SUPPLY_GREETING_TIMEOUT, traffic, abort, SupplyFail::Aborted, |link| {
         link.send(&HostMessage::Supply { low: true })?;
-        link.wait(Instant::now() + holdup, abort, |_| false).map(drop)
+        link.wait(Instant::now() + holdup, abort, |_| false).map(|_| SupplyFail::Announced)
     })
 }
 
@@ -256,6 +270,9 @@ fn greeted<T>(
     aborted: T,
     talk: impl FnOnce(&mut VucLink) -> io::Result<T>,
 ) -> io::Result<T> {
+    if abort.is_aborted() {
+        return Ok(aborted);
+    }
     let mut link = VucLink::open(addr, greeting, traffic)?;
     if !abort.watch(&link.stream)? {
         return Ok(aborted);
@@ -383,7 +400,10 @@ mod tests {
     fn a_failing_supply_is_announced_and_held_up() {
         let (addr, guest) = listening_vuc();
         let start = Instant::now();
-        supply_fails(addr, Duration::from_millis(300), &Abort::default(), Arc::default()).unwrap();
+        let outcome =
+            supply_fails(addr, Duration::from_millis(300), &Abort::default(), Arc::default())
+                .unwrap();
+        assert_eq!(outcome, SupplyFail::Announced);
         assert!(start.elapsed() >= Duration::from_millis(300));
         assert_eq!(guest.join().unwrap(), "supply low\n");
     }
@@ -399,19 +419,22 @@ mod tests {
         });
         thread::sleep(Duration::from_millis(300));
         aborter.abort();
-        failing.join().unwrap().unwrap();
+        assert_eq!(failing.join().unwrap().unwrap(), SupplyFail::Announced);
         assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
         assert_eq!(guest.join().unwrap(), "supply low\n");
 
-        // Aborted before it began: nothing is sent, nothing waits.
+        // Aborted before it began: nothing connects, nothing is sent, nothing waits.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        supply_fails(
+        listener.set_nonblocking(true).unwrap();
+        let outcome = supply_fails(
             listener.local_addr().unwrap(),
             Duration::from_secs(30),
             &aborter,
             Arc::default(),
         )
         .unwrap();
+        assert_eq!(outcome, SupplyFail::Aborted);
+        assert_eq!(listener.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
 
     #[test]

@@ -591,6 +591,31 @@ impl Machine {
         end
     }
 
+    /// Stops the machine immediately without syncing guest filesystems or waiting for QMP.
+    /// The emulated flash is written through to the disk image, so a hard stop still leaves
+    /// UBI and UBIFS consistent (see `docs/emulator.md`).
+    pub fn kill(&mut self) -> io::Result<End> {
+        let end = self.kill_now();
+        let _ = fs::remove_file(&self.setup.pid_file);
+        end
+    }
+
+    fn kill_now(&mut self) -> io::Result<End> {
+        let outcome = match &mut self.state {
+            State::Ended(end) => return Ok(end.clone()),
+            State::Running(start) => start.kill().map(End::Exited),
+        };
+        match outcome {
+            Ok(end) => Ok(self.end_with(end)),
+            Err(err) => {
+                // Transition to `State::Ended` even on error so `Drop` never runs a sync/QMP
+                // `stop()` after a forced kill.
+                self.end_with(End::Failed(format!("killing QEMU: {err}")));
+                Err(err)
+            }
+        }
+    }
+
     /// [`stop`](Self::stop) but for the pid file. The machine has ended afterwards, however it
     /// got there: the start's QEMU and the programs on its links are gone.
     fn shut_down(&mut self) -> io::Result<End> {
@@ -598,21 +623,19 @@ impl Machine {
             return Ok(self.end_with(end));
         }
         let _ = shell::sync_filesystems(self.endpoints.shell, SYNC_TIMEOUT);
-        if let Ok(mut qmp) = Qmp::connect(self.endpoints.qmp, Duration::from_secs(2)) {
-            let _ = qmp.quit();
-        }
-        let deadline = Instant::now() + QUIT_TIMEOUT;
-        while Instant::now() < deadline {
-            if let Some(end) = self.qemu_exited()? {
-                return Ok(self.end_with(end));
+        let quit_sent = Qmp::connect(self.endpoints.qmp, Duration::from_secs(2))
+            .and_then(|mut qmp| qmp.quit())
+            .is_ok();
+        if quit_sent {
+            let deadline = Instant::now() + QUIT_TIMEOUT;
+            while Instant::now() < deadline {
+                if let Some(end) = self.qemu_exited()? {
+                    return Ok(self.end_with(end));
+                }
+                std::thread::sleep(Duration::from_millis(100));
             }
-            std::thread::sleep(Duration::from_millis(100));
         }
-        let end = match &mut self.state {
-            State::Running(start) => End::Exited(start.kill()?),
-            State::Ended(end) => end.clone(),
-        };
-        Ok(self.end_with(end))
+        self.kill_now()
     }
 
     /// Records the start that just finished for [`take_ended_start`](Self::take_ended_start).

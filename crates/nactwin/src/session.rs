@@ -106,9 +106,9 @@ struct Unit {
     installing: Option<MediaSet>,
 }
 
-/// How long a dropped session waits for a boot run's worker to end, so that a machine it is
-/// still starting is stopped rather than left running.
-const WIND_DOWN_TIMEOUT: Duration = Duration::from_secs(30);
+/// Bounded last-resort wait when a session is dropped while a boot run's worker is still in
+/// flight, so a machine it finishes launching is stopped without hanging window teardown.
+const WIND_DOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 type Notify = Arc<dyn Fn() + Send + Sync>;
 
@@ -223,6 +223,19 @@ impl Session {
         self.powered = false;
         self.boot_due = false;
         self.stop("the power was cut");
+    }
+
+    /// Forces every running or stopping machine to stop right away without waiting for the
+    /// firmware or a guest filesystem flush (e.g. a second close request while switching off).
+    pub fn force_stop(&mut self) {
+        self.powered = false;
+        self.boot_due = false;
+        self.stop_with("closed", |machine| machine.force_stop());
+    }
+
+    /// Whether a machine is running or stopping, or a boot run is still winding down.
+    pub fn has_machine_work(&self) -> bool {
+        self.unit.is_some() || !self.stopping.is_empty() || self.run_in_flight
     }
 
     pub fn is_powered(&self) -> bool {
@@ -386,9 +399,18 @@ impl Session {
 
     /// Cancels preparation or starts stopping the machine; returns at once.
     fn stop(&mut self, reason: &str) {
+        self.stop_with(reason, |machine| machine.stop());
+    }
+
+    /// Cancels preparation, retires any active machine, and invokes `stop_machine` on every
+    /// stopping machine without passing through an intermediate stop mode; returns at once.
+    fn stop_with(&mut self, reason: &str, mut stop_machine: impl FnMut(&mut dyn Machine)) {
         self.cancel.store(true, Ordering::SeqCst);
         if let Some(unit) = self.unit.take() {
-            self.retire(unit.machine);
+            self.stopping.push(unit.machine);
+        }
+        for machine in &mut self.stopping {
+            stop_machine(machine.as_mut());
         }
         if self.phase.is_busy() {
             self.phase = Phase::Stopped { reason: reason.into() };
@@ -453,12 +475,6 @@ impl Session {
         }
     }
 
-    /// Starts stopping `machine` and keeps it until it has stopped.
-    fn retire(&mut self, mut machine: Box<dyn Machine>) {
-        machine.stop();
-        self.stopping.push(machine);
-    }
-
     fn handle(&mut self, message: WorkerMessage) {
         match message {
             WorkerMessage::Inspected(result) => self.inspected(result),
@@ -468,7 +484,10 @@ impl Session {
                 match event {
                     _ if !cancelled => self.advance(event),
                     // A machine from a cancelled run is stopped right away.
-                    RunEvent::Launched(Ok(launch)) => self.retire(launch.machine),
+                    RunEvent::Launched(Ok(mut launch)) => {
+                        launch.machine.stop();
+                        self.stopping.push(launch.machine);
+                    }
                     _ => {}
                 }
             }
@@ -522,23 +541,28 @@ impl Session {
 }
 
 impl Drop for Session {
-    /// Stops the machine, waits (up to 30 s) for a boot run's worker to end,
-    /// stopping a machine it launched meanwhile, and waits until every machine has stopped.
-    ///
-    /// Should the worker take longer, a machine it launches after all can't reach the session:
-    /// it is dropped on the worker thread, which stops it, as long as the program still runs.
+    /// Last-resort teardown: forces every active machine to stop, waits up to one shared deadline
+    /// for any in-flight boot run and stopping machines, and drops all machines.
     fn drop(&mut self) {
-        self.stop("closed");
         let deadline = Instant::now() + WIND_DOWN_TIMEOUT;
+        self.force_stop();
         while self.run_in_flight {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.rx.recv_timeout(left) {
-                Ok(message) => self.handle(message),
+                Ok(WorkerMessage::Run(RunEvent::Finished)) => self.run_in_flight = false,
+                Ok(WorkerMessage::Run(RunEvent::Launched(Ok(mut launch)))) => {
+                    launch.machine.force_stop();
+                    self.stopping.push(launch.machine);
+                }
+                Ok(_) => {}
                 Err(_) => {
                     log::warn!("a boot run is still winding down; leaving it");
                     break;
                 }
             }
+        }
+        for machine in &mut self.stopping {
+            machine.wait_stopped_until(deadline);
         }
         self.stopping.clear();
     }
@@ -1034,5 +1058,59 @@ mod tests {
         s.set_power(true);
         poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
         assert_eq!(seen.lock().unwrap().as_slice(), &[custom]);
+    }
+
+    #[test]
+    fn force_stop_calls_force_stop_directly_without_calling_stop_first() {
+        let stopped = Arc::new(AtomicBool::new(false));
+        let force_stopped = Arc::new(AtomicBool::new(false));
+        struct TrackingMachine {
+            endpoints: Endpoints,
+            stopped: Arc<AtomicBool>,
+            force_stopped: Arc<AtomicBool>,
+        }
+        impl Machine for TrackingMachine {
+            fn endpoints(&self) -> &Endpoints {
+                &self.endpoints
+            }
+            fn state(&mut self) -> MachineState {
+                if self.force_stopped.load(Ordering::SeqCst) {
+                    MachineState::Exited { reason: "closed".into() }
+                } else {
+                    MachineState::Running
+                }
+            }
+            fn stop(&mut self) {
+                self.stopped.store(true, Ordering::SeqCst);
+            }
+            fn force_stop(&mut self) {
+                self.force_stopped.store(true, Ordering::SeqCst);
+            }
+        }
+        struct TrackingLauncher(Arc<AtomicBool>, Arc<AtomicBool>);
+        impl Launcher for TrackingLauncher {
+            fn launch(
+                &self,
+                _image: &BootImage,
+                _settings: &EffectiveSettings,
+                _vuc_traffic: Arc<Traffic>,
+            ) -> Result<Box<dyn Machine>, MachineError> {
+                Ok(Box::new(TrackingMachine {
+                    endpoints: endpoints(),
+                    stopped: Arc::clone(&self.0),
+                    force_stopped: Arc::clone(&self.1),
+                }))
+            }
+        }
+
+        let mut s =
+            TestSession::new(TrackingLauncher(Arc::clone(&stopped), Arc::clone(&force_stopped)));
+        s.add_files(["fw.tar".into()]);
+        s.set_power(true);
+        poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
+
+        s.force_stop();
+        assert!(force_stopped.load(Ordering::SeqCst));
+        assert!(!stopped.load(Ordering::SeqCst), "force_stop must not go through stop()");
     }
 }
