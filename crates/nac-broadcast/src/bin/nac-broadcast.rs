@@ -8,37 +8,47 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use nac_broadcast::audio::Output;
+use nac_broadcast::bundled;
 use nac_broadcast::geo::Position;
 use nac_broadcast::host::{Broadcast, Settings, Sound};
 use nac_broadcast::import::{self, CATEGORIES};
 use nac_broadcast::reception;
+use nac_broadcast::streams;
 use nac_broadcast::transmitter::Catalogue;
-use nac_gnss::fix::Fix;
+use nac_gnss::fix::{Fix, UtcTime};
 use nac_gnss::host::PositionLink;
 
 const USAGE: &str = "\
 usage: nac-broadcast <command> [options]
 
-  import --catalogue <file> [--category <name>]...
+  import --catalogue <file> [--attribution <file>] [--category <name>]...
         build the transmitter catalogue from the German Wikipedia's articles on transmitter
-        sites (default: the trees of Germany and its neighbours; one request at a time)
-  at <lat>,<lon> --catalogue <file>
-        the stations on air at a place, as the radio link would carry them
-  serve <lat>,<lon> --catalogue <file> --radio <addr> [--position <addr>] [options]
+        sites (default: the trees of Germany and its neighbours; one request at a time);
+        --attribution writes ATTRIBUTION.md listing every contributing article
+  streams [--catalogue <file>] --output <file>
+        prefetch live stream URLs from radio-browser.info for every programme in the
+        catalogue (default: the bundled catalogue)
+  at <lat>,<lon> [--catalogue <file>]
+        the stations on air at a place, as the radio link would carry them (default: the
+        bundled catalogue)
+  serve <lat>,<lon> --radio <addr> [--catalogue <file>] [--position <addr>] [options]
         serve a running emulator's radio link (and position link) with the car parked at a
         place: the stations on air there, and the sound of the one the radio plays
           --altitude <m>          the place's height above sea level (default 0)
           --drive-to <lat>,<lon>  drive there in a straight line
           --speed <km/h>          at this speed (default 50)
           --sound <where>         speakers (the default output device), none, or a WAV file
-          --streams <file>        the cache of the stations' streams (default: streams.tsv
-                                  next to the catalogue)
+          --streams <file>        local cache of live stream lookups layered over the bundled
+                                  table (default: streams.tsv next to --catalogue, if given)
           --for <seconds>         stop after this long (default: run until killed)
 
-The catalogue is third-party data (CC BY-SA 4.0): keep it on this machine.";
+The bundled FM transmitter catalogue is adapted from German Wikipedia articles on transmitter
+sites (https://de.wikipedia.org; coordinates, scaled heights and FM tables normalised to TSV)
+under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/); authors are listed in
+each source article's revision history (see ATTRIBUTION.md alongside the catalogue).";
 
 fn main() -> ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -69,15 +79,28 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
             };
             let catalogue =
                 import::import(&import::agent(), &categories, |news| eprintln!("{news}"))?;
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(&path, catalogue.to_string())?;
+            write_file(&path, &catalogue.to_string())?;
             eprintln!("{} transmitters in {}", catalogue.transmitters().len(), path.display());
+            if let Some(attribution) = options.attribution {
+                write_file(&attribution, &import::attribution_markdown(&catalogue))?;
+                eprintln!("attribution in {}", attribution.display());
+            }
+        }
+        "streams" => {
+            let output = options.output.ok_or("streams needs --output")?;
+            let catalogue = load_or_bundled(options.catalogue.as_deref())?;
+            let programmes = catalogue.transmitters().iter().map(|t| t.programme.as_str());
+            let found =
+                streams::prefetch(&streams::agent(), programmes, |news| eprintln!("{news}"))?;
+            let date = UtcTime::from_system(SystemTime::now());
+            let fetched = format!("{:04}-{:02}-{:02}", date.year, date.month, date.day);
+            let table = streams::format_table(&found, &fetched);
+            write_file(&output, &table)?;
+            eprintln!("{} streams in {}", found.len(), output.display());
         }
         "at" => {
             let place = options.place.ok_or("at needs a place")?;
-            let catalogue = load(&options.catalogue.ok_or("at needs --catalogue")?)?;
+            let catalogue = load_or_bundled(options.catalogue.as_deref())?;
             for received in reception::on_air(&catalogue, &place) {
                 let transmitter = &catalogue.transmitters()[received.transmitter];
                 let km = transmitter.position.distance_km(&place);
@@ -93,10 +116,11 @@ fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
 /// Serves an emulator's radio until the time is up (or forever).
 fn serve(options: Options) -> Result<(), Box<dyn Error>> {
     let place = options.place.ok_or("serve needs a place")?;
-    let path = options.catalogue.ok_or("serve needs --catalogue")?;
-    let catalogue = Arc::new(load(&path)?);
+    let catalogue = Arc::new(load_or_bundled(options.catalogue.as_deref())?);
     let radio = options.radio.ok_or("serve needs --radio")?;
-    let streams = options.streams.unwrap_or_else(|| path.with_file_name("streams.tsv"));
+    let streams = options
+        .streams
+        .or_else(|| options.catalogue.as_deref().map(|path| path.with_file_name("streams.tsv")));
     let sound = match options.sound.as_deref() {
         None | Some("speakers") => Some(Output::Speakers),
         Some("none") => None,
@@ -138,14 +162,37 @@ fn serve(options: Options) -> Result<(), Box<dyn Error>> {
     }
 }
 
-/// Reads a catalogue file.
-fn load(path: &Path) -> Result<Catalogue, Box<dyn Error>> {
-    let text = std::fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
-    Ok(Catalogue::parse(&text)?)
+/// Reads a catalogue file, or returns the bundled catalogue when `path` is `None`.
+fn load_or_bundled(path: Option<&Path>) -> Result<Catalogue, Box<dyn Error>> {
+    match path {
+        Some(path) => {
+            let text = std::fs::read_to_string(path)
+                .map_err(|err| format!("{}: {err}", path.display()))?;
+            Ok(Catalogue::parse(&text)?)
+        }
+        None => Ok(bundled::catalogue()),
+    }
+}
+
+fn write_file(path: &Path, text: &str) -> Result<(), Box<dyn Error>> {
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}.tmp", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    let written = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path));
+    if let Err(err) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("{}: {err}", path.display()).into());
+    }
+    Ok(())
 }
 
 struct Options {
     catalogue: Option<PathBuf>,
+    attribution: Option<PathBuf>,
+    output: Option<PathBuf>,
     categories: Vec<String>,
     place: Option<Position>,
     radio: Option<SocketAddr>,
@@ -163,6 +210,8 @@ impl Options {
     fn parse(args: &[String]) -> Result<Self, String> {
         let mut options = Options {
             catalogue: None,
+            attribution: None,
+            output: None,
             categories: Vec::new(),
             place: None,
             radio: None,
@@ -179,6 +228,8 @@ impl Options {
             let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
             match arg.as_str() {
                 "--catalogue" => options.catalogue = Some(value()?.into()),
+                "--attribution" => options.attribution = Some(value()?.into()),
+                "--output" => options.output = Some(value()?.into()),
                 "--category" => options.categories.push(value()?.clone()),
                 "--radio" => options.radio = Some(address(value()?)?),
                 "--position" => options.position = Some(address(value()?)?),

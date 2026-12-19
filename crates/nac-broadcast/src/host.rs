@@ -44,11 +44,12 @@ pub struct Settings {
     pub sound: Option<Sound>,
 }
 
-/// Where the radio's sound goes, and where the streams found are cached.
+/// Where the radio's sound goes, and the optional local cache for stream lookups layered over
+/// the bundled stream table.
 #[derive(Clone, Debug)]
 pub struct Sound {
     pub output: Output,
-    pub streams: PathBuf,
+    pub streams: Option<PathBuf>,
 }
 
 /// The radio of a running emulator, served on threads of its own until dropped.
@@ -88,7 +89,11 @@ impl Broadcast {
                 let (programme, title) = (programme.to_owned(), title.to_owned());
                 let _ = to_service.send(Event::Title { programme, title });
             };
-            Player::spawn(output, Directory::open(streams), Arc::new(titles))
+            Player::spawn(
+                output,
+                Directory::with_defaults(streams, crate::bundled::streams()),
+                Arc::new(titles),
+            )
         });
         let service = Service {
             catalogue: settings.catalogue,

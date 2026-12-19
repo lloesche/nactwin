@@ -3,7 +3,7 @@ name = "nac-broadcast"
 version = "0.1.0"
 description = "What is on air where the emulated car is: the transmitters, their reception, and the stations' live streams played as the radio is tuned"
 edition.workspace = true
-license.workspace = true
+license = "MIT AND CC-BY-SA-4.0"
 publish.workspace = true
 
 # The `nac-broadcast` tool: it owns the car's place, as the app does (the GNSS receiver's link

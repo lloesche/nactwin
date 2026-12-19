@@ -5,19 +5,21 @@
 //! side of that: a catalogue of real transmitters, the reception of each where the car is, and
 //! the live stream of the station the radio plays.
 //!
-//! - [`transmitter`]: transmitters and their catalogue, a file on the host;
+//! - [`transmitter`]: transmitters and their catalogue;
+//! - [`bundled`]: the shipped default transmitter catalogue and stream table;
 //! - [`wikipedia`] and `import` (with the `cli` feature): where the catalogue comes from, the
 //!   German Wikipedia's articles on transmitter sites;
 //! - [`propagation`] and [`reception`]: field strengths, and the stations at the car's antenna;
-//! - [`streams`]: the stations' live streams, found in a public directory;
+//! - [`streams`]: the stations' live streams, bundled and looked up in a public directory;
 //! - [`audio`]: fetching, decoding and playing a stream, as the reception and the unit say;
 //! - [`host`]: the service that ties it together: the car's place, the radio and position
 //!   links, the sound.
 //!
-//! [`geo`], [`transmitter`], [`wikipedia`], [`propagation`] and [`reception`] are pure logic;
-//! the rest does network and audio I/O. See `docs/broadcast.md`.
+//! [`bundled`], [`geo`], [`transmitter`], [`wikipedia`], [`propagation`] and [`reception`] are
+//! pure logic; the rest does network and audio I/O. See `docs/broadcast.md`.
 
 pub mod audio;
+pub mod bundled;
 pub mod geo;
 pub mod host;
 pub mod http;

@@ -6,7 +6,6 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use eframe::egui;
-use nac_broadcast::transmitter::Catalogue;
 use nactwin::app::{Config, NactwinApp};
 use nactwin::car::BroadcastSource;
 use nactwin::cli::{self, Command, Options};
@@ -106,40 +105,9 @@ fn main() -> ExitCode {
 /// The machine's folder name below `machines/` in the data folder.
 const MACHINE: &str = "default";
 
-/// The transmitter catalogue in the data folder (`nac-broadcast import` makes it).
-const CATALOGUE: &str = "broadcast/transmitters.tsv";
-/// The stations' streams found, cached in the data folder.
-const STREAMS: &str = "broadcast/streams.tsv";
-
-/// Loads the transmitter catalogue for the car's radio. Without a catalogue the radio receives
-/// the emulated chip's built-in test stations; the second value says why, for the user.
-fn broadcast(data_dir: &Path) -> (Option<BroadcastSource>, Option<String>) {
-    let path = data_dir.join(CATALOGUE);
-    let catalogue = std::fs::read_to_string(&path)
-        .map_err(|err| format!("there is no transmitter catalogue ({}: {err})", path.display()))
-        .and_then(|text| Catalogue::parse(&text).map_err(|err| err.to_string()));
-    match catalogue {
-        Ok(catalogue) => {
-            log::info!("{} transmitters known", catalogue.transmitters().len());
-            let source =
-                BroadcastSource { catalogue: Arc::new(catalogue), streams: data_dir.join(STREAMS) };
-            (Some(source), None)
-        }
-        Err(err) => {
-            let notice = format!(
-                "The radio receives its built-in test stations: {err}. `nac-broadcast import \
-                 --catalogue {}` makes the catalogue.",
-                path.display()
-            );
-            log::info!("{notice}");
-            (None, Some(notice))
-        }
-    }
-}
-
 /// Starts QEMU from the runtime folder, or attaches to a running emulator given by `--vnc`.
 /// Without either, booting fails with the reason, which is also returned to show right away;
-/// the third value is what the user should know of the car's radio catalogue.
+/// the third value is a notice if a local transmitter catalogue override could not be used.
 fn launcher(
     options: &Options,
     data_dir: &Path,
@@ -164,8 +132,8 @@ fn launcher(
                 Some(distro) => runtime.with_wsl(distro.clone()),
                 None => runtime,
             };
-            let (broadcast, notice) = broadcast(data_dir);
-            let launcher = QemuLauncher::new(runtime, machine_dir, broadcast);
+            let (broadcast, notice) = BroadcastSource::load(data_dir);
+            let launcher = QemuLauncher::new(runtime, machine_dir, Some(broadcast));
             let launcher =
                 if options.telematics_box { launcher } else { launcher.without_telematics_box() };
             let launcher = if options.quiet { launcher.quiet() } else { launcher };

@@ -1,7 +1,7 @@
 //! Broadcast transmitters, and the catalogue of them that reception is worked out from.
 //!
 //! The catalogue is a text file, one transmitter a line, its fields separated by tabs, written
-//! by the importer ([`crate::import`]) and kept out of the repository (it is third-party data).
+//! by the importer ([`crate::import`]) and bundled under CC BY-SA 4.0 ([`crate::bundled`]).
 //! Lines starting with `#` say where the data came from. The fields, in order:
 //!
 //! | Field | Example | |

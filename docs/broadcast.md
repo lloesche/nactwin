@@ -11,11 +11,11 @@ and a propagation model, and plays the station the radio is on from its live str
 
 | Part | Where | What |
 |---|---|---|
-| transmitters | [`nac_broadcast::transmitter`](../crates/nac-broadcast/src/transmitter.rs), imported by [`import`](../crates/nac-broadcast/src/import.rs) from [`wikipedia`](../crates/nac-broadcast/src/wikipedia.rs) | the catalogue: frequency, site, antenna height, power, pattern, polarisation, RDS identity of each FM transmitter; a file on the host |
+| transmitters | [`nac_broadcast::transmitter`](../crates/nac-broadcast/src/transmitter.rs), [`bundled`](../crates/nac-broadcast/src/bundled.rs), imported by [`import`](../crates/nac-broadcast/src/import.rs) from [`wikipedia`](../crates/nac-broadcast/src/wikipedia.rs) | the catalogue: frequency, site, antenna height, power, pattern, polarisation, RDS identity of each FM transmitter; bundled by default |
 | reception | [`propagation`](../crates/nac-broadcast/src/propagation.rs), [`reception`](../crates/nac-broadcast/src/reception.rs) | each transmitter's field strength where the car is, and its level at the antenna |
 | the tuners | [`nac_dirana::radio`](../crates/nac-dirana/src/radio.rs) | what a tuner makes of the levels at its frequency: the wanted station, interference, noise, its quality registers, stereo, RDS |
 | the radio link | [`nac_dirana::link`](../crates/nac-dirana/src/link.rs) | the host tells the emulated chip what is on air; the chip tells the host what its tuners are on and how its DSP passes the first tuner's sound on |
-| sound | [`nac_broadcast::audio`](../crates/nac-broadcast/src/audio/mod.rs), [`streams`](../crates/nac-broadcast/src/streams.rs) | the station's live stream, found in a public directory, decoded, conditioned by the reception and the unit's volume, played on the PC |
+| sound | [`nac_broadcast::audio`](../crates/nac-broadcast/src/audio/mod.rs), [`streams`](../crates/nac-broadcast/src/streams.rs) | the station's live stream, from the bundled stream table or looked up in a public directory, decoded, conditioned by the reception and the unit's volume, played on the PC |
 | the service | [`nac_broadcast::host`](../crates/nac-broadcast/src/host.rs) | ties it together for a running machine: the radio link and the sound, for the car's place |
 | the car's place | `nactwin`'s [`car`](../crates/nactwin/src/car.rs), the `nac-broadcast` tool | its one owner: tells the GNSS receiver ([`nac_gnss::host`](../crates/nac-gnss/src/host.rs)) and the radio's service the same place |
 
@@ -35,9 +35,13 @@ and reads those tables; about 2100 FM transmitters at some 1000 sites.
 Why this source: it is the one that is both complete enough and usable. The Bundesnetzagentur's
 transmitter data is available to a closed user group only; FMLIST, the most complete list, is
 licensed commercially; Wikidata and OpenStreetMap rarely carry frequencies, powers or PI codes.
-Wikipedia's text is licensed CC BY-SA 4.0: the importer writes the source and licence into the
-catalogue's header, and the catalogue stays on the machine that imported it (it is not part of
-the repository, which holds only a small synthetic test catalogue in the tests).
+Wikipedia's text is licensed CC BY-SA 4.0. The repository ships the derived catalogue as its
+own data file under CC BY-SA 4.0 in
+`crates/nac-broadcast/data/transmitters/transmitters.tsv`, alongside the licence text
+(`LICENSE`) and `ATTRIBUTION.md` listing every contributing German Wikipedia article and the
+changes made (`make runtime` and `make dist` copy `LICENSE` and `ATTRIBUTION.md` into
+`licenses/transmitters/`). Both `nactwin` and `nac-broadcast` embed and use this catalogue by
+default; `nac-broadcast import` (or `make radio-data`) refreshes it.
 
 Long and medium wave are left out: the articles' tables of them list services that have ended
 (Germany's AM broadcasting closed down in the 2010s, the neighbours' long wave by the early
@@ -52,7 +56,10 @@ those of the other transmitters with its PI within 120 km of it, nearest first, 
 neighbouring transmitters are.
 
 ```sh
+make radio-data   # refreshes the bundled transmitters.tsv, ATTRIBUTION.md and streams.tsv
+# manual commands produce a local override file instead:
 nac-broadcast import --catalogue data/broadcast/transmitters.tsv
+nac-broadcast streams --catalogue data/broadcast/transmitters.tsv --output data/broadcast/streams.tsv
 ```
 
 ## Reception
@@ -140,21 +147,26 @@ emulated DSP is a register model, so the host stands in for that path:
   in the directory again. A change of station ends the old stream at once.
 
 **Streams.** A programme's stream is looked up by its name in radio-browser.info's community
-directory (free to use and mirror, as its operators state): of the entries with that name, the
-broadcaster's own playable stream wins (the name matching, the stream on the broadcaster's own
-domain, MP3 over AAC, Germany over elsewhere, then the listeners' votes). HLS playlists and
-HE-AAC are not taken: the player decodes MP3 and AAC-LC (Symphonia, pure Rust). What was found,
-or that nothing was, is cached on the host (`streams.tsv` next to the catalogue), so each
-programme is looked up once. Only the host reaches the internet, for the directory and the
-streams; nothing in the guest gets a network.
+directory (whose accumulated directory metadata is dedicated to the public domain): of the
+entries with that name, the broadcaster's own playable stream wins (the name matching, the
+stream on the broadcaster's own domain, MP3 over AAC, Germany over elsewhere, then the
+listeners' votes). HLS playlists and HE-AAC are not taken: the player decodes MP3 and AAC-LC
+(Symphonia, pure Rust). The repository ships a prefetched stream table in
+`crates/nac-broadcast/data/streams.tsv` (factual stream URLs, codec and bitrate only, refreshed
+by `nac-broadcast streams` / `make radio-data`). At run time, lookup checks the local cache
+(`nactwin-data/broadcast/streams.tsv` or `--streams`) first, then the bundled table, and falls
+back to live radio-browser.info lookup when a programme is missing or a shipped URL keeps
+failing, writing only live results and overrides to the local cache. Only the host reaches the
+internet, for the directory and the streams; nothing in the guest gets a network.
 
 ## Using it
 
-**The app.** `nactwin` reads its transmitter catalogue from its data folder,
-`nactwin-data/broadcast/transmitters.tsv` (made with `nac-broadcast import --catalogue <that
-file>`); without one the radio receives the chip's built-in test stations and says so. The car
-is parked at the place in `nactwin-data/settings.json`, for both the GNSS receiver and the
-radio:
+**The app.** `nactwin` uses the bundled transmitter catalogue and stream table out of the box.
+If `nactwin-data/broadcast/transmitters.tsv` exists (for example, refreshed with `nac-broadcast
+import --catalogue <that file>`), it overrides the bundled catalogue; if an override file is
+unreadable or malformed, `nactwin` logs the error, shows a notice once, and falls back to the
+bundled catalogue. The car is parked at the place in `nactwin-data/settings.json`, for both the
+GNSS receiver and the radio:
 
 ```json
 { "place": { "latitude": 53.5531, "longitude": 9.9925, "altitude": 8 }, "radio_sound": true }
@@ -167,13 +179,14 @@ receives); `--radio-sound <file.wav>` records it instead, and `--quiet` keeps th
 sound off too (test runs).
 
 **A machine started with `nac-boot`.** `nac-boot` prints the radio link's port beside the
-position link's; serve both:
+position link's; serve both (passing `--catalogue` is optional and overrides the bundled
+catalogue):
 
 ```sh
-nac-broadcast serve 53.5503,9.9920 --catalogue data/broadcast/transmitters.tsv \
+nac-broadcast serve 53.5503,9.9920 \
   --radio 127.0.0.1:<radio port> --position 127.0.0.1:<position port> --sound radio.wav
 nac-broadcast serve 50.35,8.85 ... --drive-to 50.7974,9.4612 --speed 120   # drive somewhere
-nac-broadcast at 53.5503,9.9920 --catalogue data/broadcast/transmitters.tsv  # what is on air
+nac-broadcast at 53.5503,9.9920                                             # what is on air
 ```
 
 In the guest, `journalctl -u nac-emu-dirana` shows the sets arriving and each tuner's

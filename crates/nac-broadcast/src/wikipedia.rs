@@ -13,8 +13,8 @@
 //! as nine tenths of the structure's height (the antennas sit near its top), 100 m where the
 //! article doesn't say.
 //!
-//! The articles' text is licensed CC BY-SA 4.0: the importer names its source in the catalogue
-//! it writes, which stays on the machine that imported it.
+//! The articles' text is licensed CC BY-SA 4.0: the importer records the licence and source in
+//! the catalogue's header and writes `ATTRIBUTION.md` listing every contributing article.
 
 use crate::geo::Position;
 use crate::transmitter::{Pattern, Polarisation, Transmitter};

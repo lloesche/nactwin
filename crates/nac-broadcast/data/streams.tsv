@@ -1,0 +1,401 @@
+# Live stream URLs for programmes in transmitters.tsv
+# Source: radio-browser.info community directory (https://www.radio-browser.info/),
+# directory metadata dedicated to the public domain.
+# Fetched 2026-12-19
+1 Live	https://wdr-1live-live.icecastssl.wdr.de/wdr/1live/live/mp3/128/stream.mp3	MP3	128
+100% NL	http://stream.100p.nl/100pctnl.mp3	MP3	128
+104.6 RTL	http://stream.104.6rtl.com/rtl-live/mp3-192/radio-browser.info/	MP3	0
+1Live	https://wdr-1live-live.icecastssl.wdr.de/wdr/1live/live/mp3/128/stream.mp3	MP3	128
+80s80s MV	https://streams.80s80s.de/80s80sMV/mp3-192/streams.80s80s.de/	MP3	0
+89.0 RTL	http://stream.89.0rtl.de/live/mp3-256/	MP3	0
+94,3 RS2	http://stream.rs2.de/rs2/mp3-128/internetradio/	MP3	128
+94,3 rs2	http://stream.rs2.de/rs2/mp3-128/internetradio/	MP3	128
+95.5 Charivari	https://live.stream.charivari.de/955charivari-italohits	AAC	0
+98.3 superfly	https://edge80.stream.superfly.fm/superfly-live	AAC	0
+98.6 Charivari	https://webstream.986charivari.de/aac	AAC	0
+98.8 Kiss FM	http://stream.kissfm.de/kissfm/mp3-128/internetradio/	MP3	128
+Accent 4	http://str0.creacast.com/accent4	MP3	128
+Antenne	http://mp3channels.webradio.antenne.de/chillout	MP3	128
+Antenne 1	http://stream.antenne1.de/a1stg/livestream2.mp3	MP3	0
+Antenne AC	http://mp3.antenneac.c.nmdn.net/ps-antenneac/livestream.mp3	MP3	192
+Antenne Bayern	https://stream.antenne.de/antenne/stream/mp3	MP3	128
+Antenne Brandenburg	http://dispatcher.rndfnk.com/rbb/antennebrandenburg/live/mp3/mid	MP3	128
+Antenne Idar-Oberstein	https://stream.radiogroup.de/antenne-idaroberstein/mp3-192/	MP3	192
+Antenne Kaiserslautern	https://radiogroup-stream09.radiohost.de/antenne-kaiserslautern_mp3-192	MP3	192
+Antenne Kärnten	http://live.antenne.at/ak	MP3	128
+Antenne Landau	https://stream.radiogroup.de/antenne-landau/mp3-192/	MP3	192
+Antenne MV	http://streams.antennemv.de/oldies/mp3-128/streams.antennemv.de/	MP3	0
+Antenne Münster	http://stream.antennemuenster.de/	MP3	128
+Antenne Niederrhein	https://antennenr--di--nacs-ais-lgc--05--cdn.cast.addradio.de/antennenr/live/mp3/high	MP3	192
+Antenne Niedersachsen	https://stream.antenne.com/antenne-nds/mp3-192	MP3	0
+Antenne Salzburg	https://edge69.streamonkey.net/antsalzburg-live	AAC	0
+Antenne Steiermark	http://live.antenne.at/as	MP3	128
+Antenne Sylt	https://radio21.streamabc.net/radio21-rrneuwied-mp3-128-4931968	MP3	0
+Antenne Thüringen	http://stream.antennethueringen.de/live/mp3-128	MP3	128
+Antenne Trier	https://stream.radiogroup.de/antenne-trier/mp3-192/	MP3	192
+Antenne Unna	https://antenneunna--di--nacs-ais-lgc--07--cdn.cast.addradio.de/antenneunna/live/mp3/high	MP3	192
+Antenne Vorarlberg	https://web.radio.antennevorarlberg.at/av-live	AAC	0
+Arabella	https://frontend.streams.arabella.at/arabella-wien	AAC	0
+BAYERN 3	https://dispatcher.rndfnk.com/br/br3/live/mp3/mid	MP3	128
+BB Radio	https://streambbr.ir-media-tec.com/live/mp3-128/dmhubweb/play.mp3	MP3	0
+BBC World Service	https://stream.live.vc.bbcmedia.co.uk/bbc_world_service	MP3	56
+BFBS Germany	https://listen-ssvcbfbs.sharp-stream.com/ssvcbfbs5.mp3?platform=website	MP3	128
+BFM Business	http://audio.bfmtv.com/bfmbusiness_128.mp3	MP3	256
+BNR Nieuwsradio	https://stream.bnr.nl/bnr_mp3_128_20	MP3	128
+BR-Klassik	https://dispatcher.rndfnk.com/br/brklassik/live/mp3/high	MP3	256
+BR24	https://dispatcher.rndfnk.com/br/br24/live/mp3/mid	MP3	128
+BRF1	http://streaming.brf.be/brf1-high.mp3	MP3	128
+BRF2	http://streaming.brf.be/brf2-high.mp3	MP3	128
+Bayern 1	http://addrad.io/4WRNMM	MP3	192
+Bayern 2	https://dispatcher.rndfnk.com/br/br2/live/mp3/mid	MP3	128
+Bayern 3	https://dispatcher.rndfnk.com/br/br3/live/mp3/mid	MP3	128
+Bayernwelle SüdOst	https://bayernwelle-live.cast.addradio.de/bayernwelle/live/mp3/high	MP3	192
+Bel RTL	http://belrtl.ice.infomaniak.ch/belrtl-mp3-192.mp3	MP3	192
+Berliner Rundfunk 91.4	http://stream.berliner-rundfunk.de/brf/mp3-128/internetradio/	MP3	128
+Beur FM	https://beurfm.ice.infomaniak.ch/beurfm-high.mp3	MP3	128
+Bremen Eins	https://icecast.radiobremen.de/rb/bremeneins/live/mp3/128/stream.mp3	MP3	128
+Bremen Next	https://icecast.radiobremen.de/rb/bremennext/live/mp3/128/stream.mp3	MP3	128
+Bremen Vier	https://icecast.radiobremen.de/rb/webchannel8/mp3/128/stream.mp3	MP3	128
+Bremen Zwei	https://icecast.radiobremen.de/rb/bremenzwei/live/mp3/128/stream.mp3	MP3	128
+ByteFM	http://bytefm.cast.addradio.de/bytefm/main/low/stream	AAC	64
+COSMO	http://wdr-cosmo-live.icecast.wdr.de/wdr/cosmo/live/mp3/128/stream.mp3	MP3	128
+Chante France	http://stream.chantefrance.com/Chante_France	MP3	128
+Chérie FM	https://cdnradio.streamakaci.com/cheriefm1.mp3	MP3	128
+Classic 21	https://radio.rtbf.be/c21-80nw/mp3-128/me	MP3	0
+Classic Rock Radio	http://internetradio.salue.de:8000/classicrock.mp3	MP3	128
+Cosmo	http://wdr-cosmo-live.icecast.wdr.de/wdr/cosmo/live/mp3/128/stream.mp3	MP3	128
+DASDING	https://liveradio.swr.de/d245tgd/dasding/	MP3	128
+DLF	http://ondemand-mp3.dradio.de/file/dradio/nachrichten/nachrichten.mp3	MP3	0
+DR P3	http://live-icy.dr.dk/A/A05H.mp3	MP3	128
+DR P4	http://live-icy.dr.dk/A/A08H.mp3	MP3	128
+Deutschlandfunk	https://st01.sslstream.dlf.de/dlf/01/128/mp3/stream.mp3	MP3	128
+Deutschlandfunk Kultur	https://st02.sslstream.dlf.de/dlf/02/128/mp3/stream.mp3	MP3	128
+Die Neue 107.7	http://dieneue1077.cast.addradio.de/dieneue1077/simulcast/high/stream.mp3	MP3	192
+Die neue Welle	http://dieneuewelle.cast.addradio.de/dieneuewelle/simulcast/high/stream.mp3	MP3	128
+Donau 3 FM	https://frontend.streamonkey.net/donau3fm-live/stream/mp3	MP3	128
+Ella Radio	https://stream.ella-radio.de/ella-smooth-bossa-nova/mp3-192/	MP3	192
+Ems-Vechte-Welle	http://live.radio-aktiv.de/evw.mp3	MP3	170
+Energy Basel	https://energybasel.ice.infomaniak.ch/energybasel-high.mp3	MP3	128
+Energy Bern	https://energybern.ice.infomaniak.ch/energybern-high.mp3	MP3	128
+Energy Bremen	http://stream.ffn.de/energybremen/mp3-192/livestream.mp3	MP3	192
+Energy München	https://edge07.streamonkey.net/energy-muenchen	AAC	0
+Energy Nürnberg	http://frontend.streamonkey.net/energy-nuernberg/stream/aacp	AAC	0
+Energy Sachsen	https://streams-sachsen.energy.de/nrj-sachsen-live/mp3-192/homepage	MP3	0
+Energy Zürich	https://energyzuerich.ice.infomaniak.ch/energyzuerich-high.mp3	MP3	128
+Europe 1	https://europe1.lmn.fm/europe1.mp3	MP3	128
+Evropa 2	https://ice.actve.net/fm-evropa2-128	MP3	128
+FIP	http://icecast.radiofrance.fr/fip-midfi.mp3	MP3	128
+FM4	https://orf-live.ors-shoutcast.at/fm4-q1a	MP3	128
+Flor FM	https://florfm.ice.infomaniak.ch/webcolmar.mp3	MP3	128
+Flux FM	https://channels.fluxfm.de/FluxFM/externalembedflxhp/stream.mp3	MP3	0
+France Bleu Alsace	https://icecast.radiofrance.fr/fbalsace-midfi.mp3	MP3	128
+France Culture	http://direct.franceculture.fr/live/franceculture-lofi.mp3	MP3	32
+France Info	http://icecast.radiofrance.fr/franceinfo-hifi.aac	AAC	192
+France Inter	http://direct.franceinter.fr/live/franceinter-midfi.mp3	MP3	128
+France Musique	http://direct.francemusique.fr/live/francemusique-midfi.mp3	MP3	128
+Freies Radio Freudenstadt	https://stream.radio-fds.de:9148/stream	MP3	192
+Freies Radio Kassel	http://stream.freiesradio.org:8000/live.mp3	MP3	170
+Freies Radio Salzkammergut	http://stream.xaok.org:8000/frs.mp3	MP3	256
+Freies Sender Kombinat	http://stream1.datenkollektiv.net/fsk.mp3	MP3	320
+Frekvence 1	https://playerservices.streamtheworld.com/api/livestream-redirect/FREKVENCE1.mp3	MP3	96
+Fritz	http://dispatcher.rndfnk.com/rbb/fritz/live/mp3/mid	MP3	128
+Fun Radio	https://funradiobe.ice.infomaniak.ch/funradiobe-high.mp3	MP3	128
+Gong FM	https://edge62.streamonkey.net/gongfm-regensburg/stream/mp3	MP3	128
+Hit Radio FFH	http://mp3.ffh.de/radioffh/hqlivestream.mp3	MP3	128
+Hitradio Antenne 1	https://konsolelabs.streamabc.net/94-a1stg-mp3-192-7580453	MP3	0
+Hitradio FFH	http://mp3.ffh.de/radioffh/hqlivestream.mp3	MP3	128
+Hitradio Ohr	https://edge19.streamonkey.net/fho-hitradioohrlive/stream/aacp	AAC	0
+Hitradio RT1 Nordschwaben	https://frontend.streamonkey.net/rt1-ch03/stream/mp3	MP3	128
+Hitradio RTL Sachsen	https://edge24.radio.hitradio-rtl.de/hrrtl-dresden/stream/mp3	MP3	128
+Hitradio Ö3	https://orf-live.ors-shoutcast.at/oe3-q1a	MP3	128
+Hitrádio Faktor	https://ice.abradio.cz/faktor128.mp3	MP3	128
+Hochschulradio Aachen	http://evans.hochschulradio.rwth-aachen.de:8000/radio.mp3	MP3	128
+Inforadio	http://dispatcher.rndfnk.com/rbb/inforadio/live/mp3/mid	MP3	128
+Jam FM	http://stream.jam.fm/jamfm-live/mp3-128/radio-browser.info/	MP3	0
+Joe FM	https://stream.zeno.fm/anyrmew32mzuv	MP3	128
+Joy Radio	http://stream.joyradio.nl/joyradio	MP3	192
+Kiel FM	https://radio.radiokiel.com.br/listen/kielfm/radio.mp3	MP3	192
+Klassik Radio	http://stream.klassikradio.de/nature/mp3-128	MP3	0
+Kronehit	http://onair.krone.at/kronehit.mp3	MP3	128
+L1 Radio	http://d34pj260kw1xmk.cloudfront.net/icecast/l1/radio-bb-mp3	MP3	256
+LOHRO	http://stream.lohro.de:8000/lohro128.mp3	MP3	256
+La Première	http://radios.rtbf.be/laprem1erebxl-128.mp3	MP3	0
+Landeswelle Thüringen	http://stream.landeswelle.de/lwt/mp3-192/rin/stream.mp3	AAC	0
+Le Mouv'	http://direct.mouv.fr/live/mouv-midfi.mp3	MP3	128
+Life Radio	http://liferadio.ddns.net:8000/	MP3	192
+Life Radio Tirol	https://stream.liferadio.tirol/live/mp3-192/link	MP3	0
+MDR Aktuell	http://mdr-284340-0.sslcast.mdr.de/mdr/284340/0/mp3/high/stream.mp3	MP3	128
+MDR JUMP	http://mdr-284320-0.sslcast.mdr.de/mdr/284320/0/mp3/high/stream.mp3	MP3	128
+MDR Jump	http://mdr-284320-0.sslcast.mdr.de/mdr/284320/0/mp3/high/stream.mp3	MP3	128
+MDR Kultur	http://mdr-284310-0.sslcast.mdr.de/mdr/284310/0/mp3/high/stream.mp3	MP3	128
+MDR Sachsen	http://mdr-284280-0.cast.mdr.de/mdr/284280/0/mp3/high/stream.mp3	MP3	128
+MDR Sachsen-Anhalt	http://mdr-284290-0.cast.mdr.de/mdr/284290/0/mp3/high/stream.mp3	MP3	128
+MDR Sputnik	http://mdr-284330-0.cast.mdr.de/mdr/284330/0/mp3/high/stream.mp3	MP3	128
+MDR Thüringen	http://mdr-284300-0.sslcast.mdr.de/mdr/284300/0/mp3/high/stream.mp3	MP3	128
+MFM Radio	https://a5.asurahosting.com:7980/radio.mp3	MP3	0
+Maximal Radio	http://radiotrausnitz.cast.addradio.de/radiotrausnitz/live/mp3/high	MP3	192
+Mediatop Radio	https://live.medienanstalt-mv.de/live160	MP3	160
+N-JOY	http://icecast.ndr.de/ndr/njoy/live/mp3/128/stream.mp3	MP3	128
+N-Joy	http://icecast.ndr.de/ndr/njoy/live/mp3/128/stream.mp3	MP3	128
+NDR 1	http://icecast.ndr.de/ndr/ndr1wellenord/kiel/mp3/128/stream.mp3	MP3	128
+NDR 1 Niedersachsen	https://icecast.ndr.de/ndr/ndr1niedersachsen/hannover/mp3/128/stream.mp3	MP3	128
+NDR 1 Radio MV	http://icecast.ndr.de/ndr/ndr1radiomv/schwerin/mp3/128/stream.mp3	MP3	128
+NDR 1 Welle Nord	http://icecast.ndr.de/ndr/ndr1wellenord/kiel/mp3/128/stream.mp3	MP3	128
+NDR 2	https://icecast.ndr.de/ndr/ndr2/niedersachsen/mp3/128/stream.mp3	MP3	128
+NDR 90,3	http://icecast.ndr.de/ndr/ndr903/hamburg/mp3/128/stream.mp3	MP3	128
+NDR Info	http://icecast.ndr.de/ndr/ndrinfo/hamburg/mp3/128/stream.mp3	MP3	128
+NDR Kultur	https://icecast.ndr.de/ndr/ndrkultur/live/mp3/128/stream.mp3	MP3	128
+NE-WS 89.4	https://news894--di--nacs-ais-lgc--0a--cdn.cast.addradio.de/news894/live/mp3/high	MP3	192
+NOVA	http://live-bauerdk.sharp-stream.com/nova128.mp3	MP3	128
+NPO 3FM	https://icecast.omroep.nl/3fm-bb-mp3	MP3	192
+NPO Radio 1	http://icecast.omroep.nl/radio1-bb-mp3	MP3	192
+NPO Radio 2	http://icecast.omroep.nl/radio2-sb-aac	AAC	32
+NPO Radio 4	http://icecast.omroep.nl/radio4-sb-aac	AAC	32
+NRJ	http://live-bauerse-fm.sharp-stream.com/nrj_instreamtest_se_mp3	MP3	128
+NRJ België	https://playerservices.streamtheworld.com/api/livestream-redirect/NRJBELGIE.mp3	MP3	192
+Neckaralb Live	http://neckaralblive.ip-streaming.net/neckaralblive	MP3	0
+Nostalgie	https://frontend.streamonkey.net/nostalgie-live/stream/mp3	MP3	128
+Nostalgie Vlaanderen	https://playerservices.streamtheworld.com/api/livestream-redirect/NOSTALGIEWHATAFEELING.mp3	MP3	192
+Nova fm	https://stm2.streamproarte.com.br:7358/stream/	MP3	128
+Ostseewelle	https://addrad.io/4454pjf	MP3	192
+Ouï FM	https://ouifmnoel.ice.infomaniak.ch/ouifmnoel-128.mp3	MP3	128
+Phare FM	http://str0.creacast.com/pharefm	MP3	128
+Planet Radio	http://mp3.planetradio.de/planetradio/livestream.mp3	MP3	128
+Polskie Radio 24	http://stream3.polskieradio.pl:8080/;.mp3	MP3	192
+Polskie Radio Katowice	http://stream4.nadaje.com:9212/radiokatowice	MP3	128
+Polskie Radio Olsztyn	https://rostr1.radioolsztyn.pl:8443/RO	MP3	128
+Pop FM	http://188.40.62.20:8032/	MP3	192
+Power Radio	https://listen.audiostreamen.nl/powerradio.mp3	MP3	320
+Q-Music	https://icecast-qmusicnl-cdp.triple-it.nl/Qmusic_nl_live.mp3	MP3	128
+Qmusic	https://icecast-qmusicnl-cdp.triple-it.nl/Qmusic_nl_live.mp3	MP3	128
+R.SA	http://streams.rsa-sachsen.de/rsa-live/mp3-192/rsamediaplayer	MP3	0
+R.SH	http://streams.rsh.de/rsh-live/mp3-192/mediaplayer	MP3	0
+RADIONL	http://stream.radionl.fm/radionl	MP3	192
+RFM	http://stream.rfm.fr/rfm.mp3	MP3	128
+RMC	http://edge.radiomontecarlo.net/rmcweb008	MP3	128
+RMF FM	http://31.192.216.8/rmf_fm	MP3	128
+RMF Maxxx	http://rs6-krk2.rmfstream.pl/rmf_maxxx_kie	MP3	128
+RPR1	https://streams.rpr1.de/rpr-hiphop-128-mp3	MP3	0
+RPR1.	https://streams.rpr1.de/rpr-hiphop-128-mp3	MP3	0
+RSI Rete Due	http://stream.srg-ssr.ch/m/retedue/mp3_128	MP3	128
+RSI Rete Tre	http://stream.srg-ssr.ch/m/retetre/mp3_128	MP3	128
+RSI Rete Uno	http://stream.srg-ssr.ch/m/reteuno/mp3_128	MP3	128
+RTL	http://stream.rtlradio.de/rtl-de-beste-hits/mp3-192/vtuner	MP3	0
+RTL Radio Lëtzebuerg	http://sc-rtllive.newmedia.lu/;stream.nvs	MP3	256
+RTS La Première	http://stream.srg-ssr.ch/srgssr/la-1ere/aac/96	AAC	112
+Radio 1	http://icecast2.play.cz/radio1.mp3	MP3	0
+Radio 10	https://s5.radio.co/s85a633f73/listen	AAC	96
+Radio 100	http://live2.radiostudio.be:8000/pros	MP3	128
+Radio 100,7	http://100komma7.cast.addradio.de/100komma7/live/mp3/128/stream.mp3	MP3	128
+Radio 21	https://radio21.streamabc.net/radio21-hannover-mp3-192-3735655	MP3	0
+Radio 24	http://shoutcast2.radio24.it:8000/stream.nsv	MP3	64
+Radio 2Day	http://radio2day.ip-streaming.net/radio2day	MP3	128
+Radio 4	http://direct.radio4.fr:8000/radio4.mp3	MP3	192
+Radio 538	http://playerservices.streamtheworld.com/api/livestream-redirect/RADIO538.mp3	MP3	128
+Radio 7	https://streams.radio7.de/dab/mp3-192/web/	MP3	0
+Radio 8	https://live.radio8.de:8003/liver8	MP3	128
+Radio 88.6	http://radio886.at/streams/radio_88.6/mp3	MP3	128
+Radio 91.2	https://radio912--di--nacs-ais-lgc--02--cdn.cast.addradio.de/radio912/live/mp3/high	MP3	192
+Radio ALEX	https://frradioq.radioca.st/stream	MP3	128
+Radio Alfa	https://radioserver.dk/alfa	MP3	192
+Radio Alpenwelle	http://live.alpenwelle.de/alpenwelle128.mp3	MP3	128
+Radio Arabella	https://live.stream.radioarabella.de/radioarabella-bayern/stream/mp3	MP3	128
+Radio Argovia	https://stream.streambase.ch/argovia/mp3-192/radiobrowser/	MP3	0
+Radio Austria	https://frontend.streamonkey.net/radioaustria-live	AAC	0
+Radio B2	http://mp3ad.radiob2andreaberg.c.nmdn.net/radiob2andreaberg/livestream.mp3	MP3	192
+Radio BOB!	http://streams.radiobob.de/bob-metal/mp3-192/streams.radiobob.de/	MP3	0
+Radio Bamberg	https://webstream.radio-bamberg.de/radio-bamberg.mp3	MP3	128
+Radio Basilisk	http://radiobasilisk-64.ice.infomaniak.ch/radiobasilisk-64-128-2.mp3	MP3	128
+Radio Bob	http://streams.radiobob.de/bob-metal/mp3-192/streams.radiobob.de/	MP3	0
+Radio Bonn/Rhein-Sieg	http://stream.lokalradio.nrw/rbrs	MP3	192
+Radio Brocken	https://stream.radiobrocken.de/live-hal-lei/mp3-256/	MP3	0
+Radio Burgenland	http://orf-live.ors-shoutcast.at/bgl-q2a	MP3	192
+Radio Central	https://stream.streambase.ch/rcentral/mp3-192/chmedia-radio-web/1723615196409_33800762	MP3	0
+Radio Chablais	http://radiochablais.ice.infomaniak.ch/radiochablais-high.mp3	MP3	128
+Radio Charivari	https://live.stream.charivari.de/955charivari-webradio	AAC	0
+Radio Charivari Regensburg	https://edge68.streamonkey.net/charivaristream-regensburg/stream/mp3	MP3	128
+Radio Chemnitz	https://web.radio.radiochemnitz.de/radiochemnitz-live/stream/mp3	MP3	128
+Radio Classique	https://radioclassique.ice.infomaniak.ch/radioclassique-high.mp3	MP3	128
+Radio Corax	http://intern.radiocorax.de:8000/corax_256.mp3	MP3	320
+Radio Drenthe	https://cdn.rtvdrenthe.nl/icecast/rtvdrenthe/rtvradio	MP3	192
+Radio Dresden	https://web.radio.radiodresden.de/radiodresden-live/stream/mp3	MP3	128
+Radio Dreyeckland	http://www.rdl.de:8000/rdl	MP3	128
+Radio ECN	http://str30.creacast.com/ecn1	MP3	192
+Radio Eins	http://radioeins.de/stream	MP3	128
+Radio Enno	http://stream.tbfunk.de/okn.mp3	MP3	192
+Radio Erft	https://radioerft--di--nacs-ais-lgc--04--cdn.cast.addradio.de/radioerft/live/mp3/high	MP3	192
+Radio Essen	https://edge20.streamonkey.net/wf-radioessen	AAC	0
+Radio Euroherz	https://web.stream.euroherz.de/radio-euroherz	AAC	0
+Radio F.R.E.I.	http://streaming.fueralle.org:8000/Radio-F.R.E.I	MP3	160
+Radio FFN	https://player.ffn.de/radioffn.mp3	MP3	192
+Radio FG	https://radiofg.impek.com/fg	MP3	0
+Radio Frankfurt	https://radiogroup-stream32.radiohost.de/radio-frankfurt_mp3-192	MP3	192
+Radio Galaxy	https://radiogalaxyweiden-live.cast.addradio.de/radiogalaxyweiden/live/mp3/high	MP3	192
+Radio Gong 96.3	http://radiogong-live.cast.addradio.de/radiogong/live/mp3/high	MP3	192
+Radio Grischa	https://stream.radiogrischa.ch/radiogrischa/mp3_128/h%C3%B6rer	MP3	128
+Radio Hamburg	https://frontend.streamonkey.net/rhh-1036	AAC	0
+Radio Hannover	http://radio-hannover.divicon-stream.net/rhann_livestrea_zqu6-mp3-128	MP3	128
+Radio Herford	https://addrad.io/444z8vj	MP3	192
+Radio Hochstift	http://mp3.radiohochstift.c.nmdn.net/radiohochstift/livestream.mp3	MP3	192
+Radio Horeb	https://rs16.stream24.net/horeb.mp3	MP3	128
+Radio IN	https://radioinnis-naxinacional.streaming.rs:8622/;	MP3	128
+Radio ISW	https://radioisw.icecaststream.de/stream/radioisw	MP3	192
+Radio Impuls	https://live.radio-impuls.ro/stream	MP3	192
+Radio Jade	http://stream.radio-jade.de/live.mp3	MP3	192
+Radio K.W.	https://edge67.streamonkey.net/wf-radiokw/stream/mp3	MP3	128
+Radio Kielce	https://streaming.g-news.pl:8030/rk2	AAC	128
+Radio Kraków	http://stream3.nadaje.com:9128/radiokrakow	MP3	0
+Radio Leipzig	https://edge70.radio.radioleipzig.de/radioleipzig-live/stream/mp3	MP3	128
+Radio LoRa	https://stream.lora924.de:8080/lora-mp3-256.mp3	MP3	0
+Radio MORA	https://server4.streamserver24.com:26250/stream	MP3	128
+Radio Mainwelle	https://webstream.mainwelle.de/radio-mainwelle.mp3	MP3	128
+Radio Monte Carlo	http://edge.radiomontecarlo.net/RMC.mp3	MP3	128
+Radio Munot	https://munot.ch-central-4.streaming.deliver.media/munot_mp3_128	MP3	128
+Radio Neandertal	https://neandertal-live.cast.addradio.de/neandertal/live/mp3/high	MP3	192
+Radio Nordseewelle	https://stream.radio-nordseewelle.de/live/mp3-192/	MP3	0
+Radio Notre Dame	https://windu.radionotredame.net/RadioNotreDame-Fm.mp3	MP3	192
+Radio Nova	http://centova.radios.pt:9528/	MP3	128
+Radio Oberland	http://mp3.radiooberland.c.nmdn.net/ps-radiooberland/livestream.mp3	MP3	192
+Radio Okerwelle	https://stream.okerwelle.de/okw.mp3	MP3	192
+Radio Oost	https://d34cg2bnc08ruf.cloudfront.net/icecast/rtvoost/radio-oost-mp3	MP3	128
+Radio Orient	https://streams.radiomast.io/69a2563f-dc86-4b76-a823-a4c314b08bdf	MP3	128
+Radio Osnabrück	http://teuto.stream.vip/radioos/mp3-192/teuto.stream.vip/radioos/mp3-192/;	MP3	0
+Radio Ostfriesland	https://live.radio-ostfriesland.de/ostfriesland.mp3	MP3	192
+Radio PSR	https://streams.radiopsr.de/psr-live/mp3-192/mediaplayer	MP3	0
+Radio Pilatus	https://stream.streambase.ch/radiopilatus/mp3-192/chmedia/	MP3	0
+Radio Potsdam	https://stream.radiogroup.de/radio-potsdam/mp3-192/	MP3	192
+Radio Primavera	https://live.stream.primavera24.de/primavera24-radioprimavera/stream/mp3	MP3	128
+Radio Proglas	http://icecast2.play.cz/proglas128	MP3	128
+Radio RMF FM	http://195.150.20.5/rmf_fm	MP3	128
+Radio RSG	http://stream.lokalradio.nrw/444zdbg	MP3	192
+Radio Ramasuri	https://ramasuri.radioho.st/ramasuri-live/mp3-192/	MP3	192
+Radio Regenbogen	http://streams.regenbogen.de/rr-mannheim-128-mp3	MP3	0
+Radio Roland	http://stream.ffn.de/radioroland/mp3-192/	MP3	192
+Radio Rumantsch	http://stream.srg-ssr.ch/m/rr/mp3_128	MP3	128
+Radio Rur	http://stream.lokalradio.nrw/444z7wm	MP3	192
+Radio SAW	https://stream.radiosaw.de/saw/mp3-192/radio-browser/	MP3	0
+Radio SRF 1	http://stream.srg-ssr.ch/srgssr/srf1/aac/96	AAC	88
+Radio SRF 2 Kultur	http://stream.srg-ssr.ch/srgssr/srf2/mp3/128	MP3	128
+Radio SRF 3	https://stream.srg-ssr.ch/m/drs3/aacp_32	AAC	88
+Radio Saarschleifenland	http://stream.radiorsl.de:8000/radiorsl	MP3	0
+Radio Salü	http://internetradio.salue.de:8000/salue.mp3	MP3	128
+Radio Sauerland	https://edge65.streamonkey.net/wf-radiosauerland/stream/mp3	MP3	128
+Radio Seefunk	https://webradio.radio-seefunk.de/	MP3	0
+Radio Siegen	https://stream.lokalradio.nrw/444z54y	MP3	192
+Radio Skive	https://radioserver.dk/skive	MP3	192
+Radio Soft	https://live-bauerdk.sharp-stream.com/radiosoft_dk_mp3	MP3	128
+Radio Solo	https://radioserver.dk/solo	MP3	256
+Radio Steiermark	https://orf-live.ors-shoutcast.at/stm-q2a	MP3	192
+Radio Sunshine	http://195.201.227.227:18011/	MP3	128
+Radio Szczecin	http://stream4.nadaje.com:11986/prs	MP3	128
+Radio Teddy	http://streamtdy.ir-media-tec.com/live/mp3-128/web/play.mp3	MP3	0
+Radio Tirol	https://stream.radiotirol.it/live/aac-64/app/	AAC	0
+Radio Ton	http://live2.radioton.de/rt-live-bw	MP3	192
+Radio Top	http://icecast.radiotop.ch/radiotop_128	MP3	128
+Radio Top 40	http://stream.radiotop40.de/charts/mp3-192/web/	MP3	128
+Radio U1	https://live.u1-radio.at/stream.mp3	MP3	192
+Radio U1 Tirol	https://live.u1-radio.at/	MP3	192
+Radio Unerhört Marburg	http://stream.radio-rum.de:8000/rum.mp3	MP3	128
+Radio VM1	https://radiovm1.fluidstream.eu/radiovm1.mp3	MP3	0
+Radio Veronica	https://19993.live.streamtheworld.com/VERONICA_SC	MP3	128
+Radio Vinci Autoroutes	http://str0.creacast.com/radio_vinci_autoroutes_1	MP3	128
+Radio Vorarlberg	https://orf-live.ors-shoutcast.at/vbg-q1a	MP3	128
+Radio Westfalica	https://radiowestfalica-live.cast.addradio.de/radiowestfalica/live/mp3/high	MP3	192
+Radio X	http://stream.radiox.de:8000/live	MP3	128
+Radio ZET	https://zt01.cdn.eurozet.pl/zet-net.mp3?redirected=01	MP3	128
+Radio Zet	https://zt01.cdn.eurozet.pl/zet-net.mp3?redirected=01	MP3	128
+Radio ZuSa	http://funkturm.radio-zusa.net:8000/mp3	MP3	192
+Radio Zürisee	http://mp3.radio.ch/radiozuerisee128k	MP3	128
+Radio Złote Przeboje	http://radiostream.pl/tuba8928-1.mp3	MP3	128
+Radio eM	http://194.181.177.253:8000/	MP3	128
+Radio ffn	https://player.ffn.de/radioffn.mp3	MP3	192
+Radio free FM	http://stream.freefm.de:7000/Studio	MP3	192
+Radio38	http://stream.radio38.de/	MP3	192
+Radio4	http://direct.radio4.fr:8000/radio4.mp3	MP3	192
+Radio538	http://playerservices.streamtheworld.com/api/livestream-redirect/RADIO538.mp3	MP3	128
+Radio7	https://streams.radio7.de/dab/mp3-192/web/	MP3	0
+Regional	https://regionalradiosalzkammergut.stream.laut.fm/regionalradio_salzkammergut	MP3	128
+Rete Uno	https://stream.srg-ssr.ch/m/reteuno/aacp_32	AAC	96
+Rire et Chansons	https://streaming.nrjaudio.fm/ouwgjmsk6j4d	MP3	128
+Rock Antenne	http://stream.rockantenne.de/deutschrock	MP3	128
+Rock Antenne Hamburg	https://stream.rockantenne.hamburg/rockantenne-hamburg/stream/mp3	MP3	128
+Rock FM	https://rockfm-cope-rrcast.flumotion.com/cope/rockfm-low.mp3	MP3	96
+Rockland Radio	https://radio21.streamabc.net/radio21-mainz-mp3-192-5314942	MP3	0
+SLAM!	http://stream.slam.nl/slam	MP3	128
+SR 1	https://liveradio.sr.de/sr/sr1/mp3/128/stream.mp3	MP3	128
+SR 1 Europawelle	http://sr.audiostream.io/sr/1009/mp3/56/sr1	MP3	64
+SR 3 Saarlandwelle	https://liveradio.sr.de/sr/sr3/mp3/128/stream.mp3	MP3	128
+SR kultur	https://liveradio.sr.de/sr/sr2/mp3/256/stream.mp3	MP3	256
+SRF 1	http://stream.srg-ssr.ch/m/drs1/mp3_128	MP3	128
+SRF 3	http://stream.srg-ssr.ch/m/drs3/mp3_128	MP3	128
+SWR1	https://dispatcher.rndfnk.com/swr/swr1/bw/mp3/128/stream.mp3	MP3	128
+SWR3	https://liveradio.swr.de/sw282p3/swr3/play.mp3	MP3	128
+Schlager Radio	https://stream.schlagerradio.de/b2-schlagerradio-national/mp3-192/	MP3	192
+Servus Radio	https://streams.radio.co/sd1bcd1376/listen	MP3	96
+SkyRadio	https://skyradio.stream.laut.fm/skyradio	MP3	128
+Skyradio	https://skyradio.stream.laut.fm/skyradio	MP3	128
+Skyrock	http://icecast.skyrock.net/s/natio_mp3_128k	MP3	128
+StadtRadio Göttingen	http://stream.stadtradio-goettingen.de:8000/stadtradio.mp3	MP3	128
+Star FM	http://starfm.live.advailo.com/audio/mp3/icecast.audio	MP3	128
+Sud Radio	https://live.sudradio.fr/sudradio-mp3-128	MP3	128
+Sud Radio +	https://live.sudradio.fr/sudradio-mp3-128	MP3	128
+TIDE.radio	https://rcstream0001.redcastle.net/radio/8000/tide-128.mp3?rp_source=1	MP3	128
+TOK FM	https://radiostream.pl/tuba10-1.mp3	MP3	128
+TOPradio	https://str.topradio.be/topradio.mp3	MP3	192
+TSF Jazz	http://tsfjazz.ice.infomaniak.ch/tsfjazz-high.mp3	MP3	128
+The Voice	http://live-bauerdk.sharp-stream.com/voice128.mp3	MP3	128
+Tipik	http://radio.rtbf.be/tipik-al/mp3-128/rb	MP3	0
+Top FM	https://c11.radioboss.fm:8437/topfm	MP3	128
+Top Music	http://str0.creacast.com/topmusic1	MP3	128
+Tukker FM	https://stream.tukkerfm.nl/tukkerfm	MP3	192
+Unser Ding	https://liveradio.sr.de/sr/ud/mp3/256/stream.mp3	MP3	128
+UnserDing	https://liveradio.sr.de/sr/ud/mp3/256/stream.mp3	MP3	128
+UnserRadio	https://rs4.stream24.net/stream	MP3	128
+VRT Klara	https://icecast.vrtcdn.be/klara.aac	AAC	0
+VRT MNM	https://icecast.vrtcdn.be/mnm.aac	AAC	0
+VRT Radio 1	http://icecast.vrtcdn.be/radio1-high.mp3	MP3	0
+VRT Radio 2 Oost-Vlaanderen	http://icecast.vrtcdn.be/ra2ovl-high.mp3	MP3	0
+VRT Radio 2 West-Vlaanderen	http://icecast.vrtcdn.be/ra2wvl-high.mp3	MP3	0
+Virgin Radio	https://radio.virginradio.co.uk/stream	MP3	0
+WDR 2	https://wdr-wdr2-rheinland.icecast.wdr.de/wdr/wdr2/rheinland/mp3/128/stream.mp3	MP3	128
+WDR 3	http://wdr-wdr3-live.icecast.wdr.de/wdr/wdr3/live/mp3/128/stream.mp3	MP3	128
+WDR 4	https://addrad.io/4WRP9p	MP3	192
+WDR 5	http://wdr-wdr5-live.icecast.wdr.de/wdr/wdr5/live/mp3/128/stream.mp3	MP3	128
+Welle 1	https://stream.laut.fm/welle1	MP3	128
+Welle Niederrhein	http://mp3.wellenr.c.nmdn.net/wellenr/livestream.mp3	MP3	192
+You FM	https://dispatcher.rndfnk.com/hr/youfm/live/mp3/high	MP3	128
+antenne 1 Neckarburg Rock & Pop	https://stream.antenne1.de/a1nbg/livestream2.mp3?a=1	MP3	0
+apollo radio	https://ecmanager5.pro-fhi.net:1985/stream	MP3	320
+baden.fm	http://badenfm.ip-streaming.net:8006/badenfm	MP3	128
+big FM	http://streams.bigfm.de/bigfm-bw-128-aac	AAC	0
+big fm	http://streams.bigfm.de/bigfm-bw-128-aac	AAC	0
+bigFM	http://streams.bigfm.de/bigfm-bw-128-aac	AAC	0
+bigFM NRW	https://stream.bigfm.de/nrw/mp3-128/private	MP3	0
+die neue welle	http://dieneuewelle.cast.addradio.de/dieneuewelle/simulcast/high/stream.mp3	MP3	128
+egoFM	http://streams.egofm.de/egoFM-hq	MP3	128
+ffn	http://player.ffn.de/ffnoldenburg.mp3	MP3	192
+gong fm	https://edge62.streamonkey.net/gongfm-regensburg/stream/mp3	MP3	128
+harmony.fm	http://mp3.harmonyfm.de/harmonyfm/hqlivestream.mp3	MP3	128
+hr-info	https://dispatcher.rndfnk.com/hr/hrinfo-sued/mp3/high	MP3	128
+hr1	https://dispatcher.rndfnk.com/hr/hr1/live/mp3/high	MP3	128
+hr2-kultur	https://dispatcher.rndfnk.com/hr/hr2/live/mp3/high	MP3	256
+hr3	https://dispatcher.rndfnk.com/hr/hr3/live/mp3/high	MP3	128
+hr4	https://dispatcher.rndfnk.com/hr/hr4/mittelhessen/high	MP3	128
+kronehit	http://onair.krone.at/kronehit.mp3	MP3	128
+myROCK	https://live-bauerdk.sharp-stream.com/myrock_dk_mp3	MP3	128
+oldenburg eins	https://oeins.de/oeins	MP3	0
+osradio 104,8	https://live.radio-aktiv.de:8443/os-radio.mp3	MP3	256
+radio 88.6	http://radio886.at/streams/radio_88.6/mp3	MP3	128
+radio TOP 40	http://stream.radiotop40.de/charts/mp3-192/web/	MP3	128
+radio ffn	https://player.ffn.de/radioffn.mp3	MP3	192
+radio klassik Stephansdom	http://radioklassikstephansdom.ice.infomaniak.ch/radioklassikstephansdom.mp3	MP3	128
+rbb 88.8	http://dispatcher.rndfnk.com/rbb/rbb888/live/mp3/mid	MP3	128
+rbb24 Inforadio	http://dispatcher.rndfnk.com/rbb/inforadio/sorb/mp3/mid	MP3	128
+sunshine live	http://stream.sunshine-live.de/live/mp3-192/stream.sunshine-live.de/	MP3	0
+Ö1	https://orf-live.ors-shoutcast.at/oe1-q1a	MP3	128
+ČRo - Radiožurnál	http://icecast8.play.cz/cro1-128.mp3	MP3	128
+ČRo Dvojka	http://icecast6.play.cz/cro2-128.mp3	MP3	128
+ČRo Olomouc	https://rozhlas.stream/olomouc_low.aac	AAC	64
+ČRo Plus	https://rozhlas.stream/plus_mp3_128.mp3	MP3	128
+ČRo Radiožurnál	http://icecast8.play.cz/cro1-128.mp3	MP3	128
+ČRo Vltava	http://icecast5.play.cz/cro3-128.mp3	MP3	128

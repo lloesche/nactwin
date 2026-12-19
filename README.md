@@ -55,7 +55,8 @@ make check    # formatting, lints and tests
 make run             # boot the emulator (settings in local.mk, see docs/emulator.md)
 make check-lifecycle # automated headless lifecycle check from factory load to HMI hold
 make runtime         # the emulator runtime, next to the dashboard app's release build
-make dist     # the same as make: the dashboard app as one portable executable
+make dist            # the same as make: the dashboard app as one portable executable
+make radio-data      # refresh the bundled transmitter catalogue, attribution and stream table
 ```
 
 The dashboard app is `nactwin` (`nactwin --help`): drop the firmware and map update packages onto
@@ -86,10 +87,23 @@ Firmware, keys and anything derived from them are not part of this repository.
 
 ## License
 
-[MIT](LICENSE), except the Linux kernel patches in `emu/kernel/*.patch`, which are
-GPL-2.0-only like the kernel they change, and the bundled cluster fonts in
-`crates/nactwin/assets/fonts/` (`Cluster260-Regular.ttf` from Science Gothic and
-`Questrial-Regular.ttf`), which are licensed under the SIL Open Font License 1.1 (see their
-`OFL.txt` files). `guest/crates/nac-bench/coremark/build.sh` optionally fetches unmodified EEMBC
-CoreMark v1.02 at build time (Apache-2.0 plus the CoreMark Acceptable Use Agreement; CoreMark® is
-a registered trademark of EEMBC), which is not committed to this repository.
+[MIT](LICENSE), except:
+
+- the Linux kernel patches in `emu/kernel/*.patch`, which are GPL-2.0-only like the kernel they
+  change;
+- the bundled cluster fonts in `crates/nactwin/assets/fonts/` (`Cluster260-Regular.ttf` from
+  Science Gothic and `Questrial-Regular.ttf`), which are licensed under the SIL Open Font
+  License 1.1 (see their `OFL.txt` files);
+- the bundled FM transmitter catalogue in
+  `crates/nac-broadcast/data/transmitters/transmitters.tsv`, which is adapted from German
+  Wikipedia articles on transmitter sites and licensed under
+  [CC BY-SA 4.0](crates/nac-broadcast/data/transmitters/LICENSE) (see
+  [ATTRIBUTION.md](crates/nac-broadcast/data/transmitters/ATTRIBUTION.md)).
+
+The bundled stream table in `crates/nac-broadcast/data/streams.tsv` holds factual live stream
+URLs prefetched from [radio-browser.info](https://www.radio-browser.info/) (whose accumulated
+directory metadata is dedicated to the public domain; see
+[crates/nac-broadcast/data/README.md](crates/nac-broadcast/data/README.md)).
+`guest/crates/nac-bench/coremark/build.sh` optionally fetches unmodified EEMBC CoreMark v1.02 at
+build time (Apache-2.0 plus the CoreMark Acceptable Use Agreement; CoreMark® is a registered
+trademark of EEMBC), which is not committed to this repository.

@@ -11,8 +11,9 @@
 #   make run             boot the emulator (settings below, see docs/emulator.md)
 #   make check-lifecycle headless end-to-end check from factory loading through HMI hold
 #   make runtime         assemble the folder the nactwin app starts machines from
-#   make dist     the nactwin app as one portable executable, runtime embedded
-#   make clean    remove build output
+#   make dist            the nactwin app as one portable executable, runtime embedded
+#   make radio-data      refresh the bundled transmitter catalogue, attribution and stream table
+#   make clean           remove build output
 #
 # Machine-specific settings (toolchain, cache and temp paths, emulator files) go in an untracked
 # local.mk. The emulator targets (run, runtime, dist) use POSIX shell commands (mkdir -p, cp, rm):
@@ -22,6 +23,14 @@
 
 CARGO ?= cargo
 TARGET_DIR := $(or $(CARGO_TARGET_DIR),target)
+EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
+
+# Bundled radio data (crates/nac-broadcast/data/): CC BY-SA 4.0 transmitter catalogue + attribution,
+# and prefetched factual stream URLs from radio-browser.info (public domain).
+RADIO_DATA_DIR := crates/nac-broadcast/data
+RADIO_TRANSMITTERS := $(RADIO_DATA_DIR)/transmitters/transmitters.tsv
+RADIO_ATTRIBUTION := $(RADIO_DATA_DIR)/transmitters/ATTRIBUTION.md
+RADIO_STREAMS := $(RADIO_DATA_DIR)/streams.tsv
 
 # Guest code: no_std libraries for the firmware's userland (the guest workspace's default
 # target), and the static binaries: nac-init, the init of the emulator's initramfs, the emulated
@@ -129,7 +138,7 @@ NAC_QEMU_DIR ?=
 # any third-party notices shipped alongside it) into the runtime's qemu/ folder.
 NAC_ANGLE_DIR ?=
 
-.PHONY: all code build guest bench test lint check kernel run check-lifecycle runtime dist clean
+.PHONY: all code build guest bench test lint check kernel run check-lifecycle runtime dist radio-data clean
 
 all: dist
 
@@ -196,6 +205,8 @@ runtime: guest $(if $(filter $(KERNEL),$(NAC_KERNEL)),kernel)
 	cp $(DIRANAD) $(RUNTIME_DIR)/nac-diranad
 	mkdir -p $(RUNTIME_DIR)/payload$(dir $(CSRD_GUEST))
 	cp $(CSRD) $(RUNTIME_DIR)/payload$(CSRD_GUEST)
+	mkdir -p $(RUNTIME_DIR)/licenses/transmitters
+	cp $(RADIO_DATA_DIR)/transmitters/LICENSE $(RADIO_ATTRIBUTION) $(RUNTIME_DIR)/licenses/transmitters/
 	if [ -d "$(NAC_KERNEL_MODULES)" ]; then \
 	  cp -r "$(NAC_KERNEL_MODULES)/." "$(RUNTIME_DIR)/payload/"; \
 	fi
@@ -217,13 +228,17 @@ endif
 # make dist: nactwin with the runtime folder embedded (it unpacks itself into its data folder on
 # first start), copied to DIST_DIR.
 DIST_DIR ?= $(TARGET_DIR)/dist
-EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
 
 dist: export NACTWIN_EMBED_RUNTIME := $(abspath $(RUNTIME_DIR))
 dist: runtime
 	$(CARGO) build --release -p nactwin
 	mkdir -p $(DIST_DIR)
 	cp $(TARGET_DIR)/release/nactwin$(EXE) $(DIST_DIR)/
+
+radio-data:
+	$(CARGO) build --release -p nac-broadcast
+	$(TARGET_DIR)/release/nac-broadcast$(EXE) import --catalogue $(RADIO_TRANSMITTERS) --attribution $(RADIO_ATTRIBUTION)
+	$(TARGET_DIR)/release/nac-broadcast$(EXE) streams --catalogue $(RADIO_TRANSMITTERS) --output $(RADIO_STREAMS)
 
 clean:
 	$(CARGO) clean

@@ -1,0 +1,2087 @@
+# FM transmitters adapted from German Wikipedia articles on transmitter sites
+# (https://de.wikipedia.org), licensed under CC BY-SA 4.0
+# (https://creativecommons.org/licenses/by-sa/4.0/).
+# Authors: see each article's revision history at https://de.wikipedia.org/wiki/<site>.
+# Changes: coordinates, structure heights (90% estimated antenna height, 100 m default),
+# and FM transmitter tables extracted and normalised to TSV; non-FM, historical and
+# digital tables omitted; redirects resolved and duplicate entries removed.
+# Categories: Sendeanlage in Deutschland, Sendeanlage in Österreich, Sendeanlage in der Schweiz, Sendeanlage in Dänemark, Sendeanlage in den Niederlanden, Sendeanlage in Belgien, Sendeanlage in Luxemburg, Sendeanlage in Frankreich, Sendeanlage in Polen, Sendeanlage in Tschechien
+# Imported 2026-12-19
+87600	47.365278	15.183333	100	20	H	10-70,230-280	A201	  OE 1  	Ö1	Mugel
+87600	48.675800	10.149260	100	0.01	H	ND	D301	SWR1 BW 	SWR1 Baden-Württemberg	Schloss Hellenstein
+87600	50.951156	8.532131	100	100	H	ND	D363	  hr3   	hr3	Sender Biedenkopf
+87600	53.519228	10.102836	272.7	80	H	ND	D582	 NDR 2  	NDR 2	Sender Billwerder-Moorfleet
+87600	52.382811	14.425831	100	10	H	ND	D631	Antenne 	Antenne Brandenburg	Sender Booßen
+87600	49.323000	11.381000	175.5	25	H	ND	D314	BR-KLASS	BR-Klassik	Sender Dillberg
+87600	47.236111	9.733611	100	4	H	120-170	A201	  OE 1  	Ö1	Sender Dünserberg
+87600	47.606944	11.316111	100	0.1	H	340-60,140-220	D315	BR24    	BR24	Sender Herzogstand
+87600	47.565447	9.674178	100	0.1	H	ND	-	BR Klass	BR-Klassik	Sender Hoyerberg
+87600	51.421056	14.283794	100	0.32	H	ND	D3CE	 ENERGY 	Energy Sachsen	Sender Hoyerswerda/Zeißig
+87600	49.681150	7.328036	100	0.2	H	310-250	1CA4	RADIO IO	Antenne Idar-Oberstein	Sender Idar-Oberstein-Hillschied
+87600	48.537222	8.768889	100	1	H	40-100	D904	 SWR4 S 	SWR4 Baden-Württemberg	Sender Mötzingen
+87600	49.459642	7.771178	100	0.5	V	ND	D3AA	Rockland	Rockland Radio	Sender Rotenberg
+87600	52.374586	8.029953	100	0.5	H	70-110,300-20	D384	NDR Info	NDR Info	Sender Schleptruper Egge
+87600	52.902794	6.403537	100	25	H	ND	-	-	Radio 10	Sendeturm Smilde
+87600	48.904910	8.720340	100	0.5	H	ND	D804	SWR4 KA 	SWR4 Baden-Württemberg	Wasserturm Wartberg
+87700	51.336225	6.600339	100	0.2	H	250-280	DB98	WELLE NR	Welle Niederrhein	Fernmeldeturm Krefeld
+87700	50.556439	6.236077	100	50	H	ND	-	-	WDR 5	Rundfunksender Monschau
+87700	49.457215	8.968878	100	0.01	H	ND	D3A2	SWR Kult	SWR Kultur	Sender Eberbach
+87700	54.791839	9.503394	100	10	H	200-210,260-290	D384	NDR Info	NDR Info	Sender Flensburg
+87700	48.633650	9.831340	100	0.2	H	120-250	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Geislingen an der Steige
+87700	50.622358	12.870269	100	100	H	ND	D3C3	  MDR   	MDR Kultur	Sender Geyer
+87700	51.914639	10.468286	100	0.5	H	160-110	D38A	RADIO 21	Radio 21	Sender Goslar
+87700	50.022558	8.277069	100	1	H	ND	D3A1	SWR1 RP 	SWR1 Rheinland-Pfalz	Sender Mainz-Kastel
+87700	48.640417	7.486583	100	48	H	ND	F202	CULTURE 	France Culture	Sender Nordheim
+87700	48.562831	13.459086	100	0.5	H	ND	D311	BAYERN 1	Bayern 1	Sender Passau
+87700	47.661389	11.793889	100	0.1	H	190-50	D312	Bayern 2	Bayern 2	Sender Wallberg
+87700	47.602564	8.407228	100	2.6	H	ND	DB04	SWR4 FR 	SWR4 Baden-Württemberg	Sender Wannenberg
+87700	52.244920	8.899379	100	0.1	H	ND	-	-	WDR 5	Sender Wittekindsberg
+87750	45.763611	4.822222	100	2	H	ND	-	-	France Inter	Tour métallique de Fourvière
+87800	48.858222	2.294500	100	10	V	ND	F201	  INTER 	France Inter	Eiffelturm
+87800	51.728294	9.487464	100	0.5	H	ND	-	 WDR 4  	WDR 4	Fernmeldeturm Höxter
+87800	49.486936	8.492175	100	1	H	ND	-	-	bigFM	Fernmeldeturm Mannheim
+87800	51.462033	7.543464	100	2	H	ND	D392	WDR 2   	WDR 2	Fernmeldeturm Schwerte
+87800	53.523658	8.104733	100	1	H	30-110,140-180,210-240,270-340	1084	Rad.Jade	Radio Jade	Fernmeldeturm Wilhelmshaven
+87800	49.507408	9.782433	100	10	H	70-350	-	-	SWR1 Baden-Württemberg	Sender Bad Mergentheim (Löffelstelzen)
+87800	48.254156	8.973215	100	0.5	H	30-350	D3A5	DASDING 	DASDING	Sender Eyachtal
+87800	47.750000	11.574444	100	0.1	H	150-210	D210	  DLF   	Deutschlandfunk	Sender Gaißach
+87800	48.191664	16.255064	100	0.8	M	80-150,280-340	A201	  OE 1  	Ö1	Sender Himmelhof
+87800	47.478513	10.641948	100	0.15	H	70-100,180-200,280-320	A201	  OE 1  	Ö1	Sender Reutte-Hahnenkamm
+87800	47.723000	13.009000	100	0.1	H	ND	-	BR24    	BR24	Sender Untersberg
+87800	52.977306	9.606733	100	2	H	100-180	D383	NDR Kult	NDR Kultur	Sender Visselhövede
+87900	52.520803	13.409450	100	1	H	ND	1023	STAR FM 	Star FM	Berliner Fernsehturm
+87900	47.571761	7.687110	100	5	H	20-110	D301	SWR1 BW 	SWR1 Baden-Württemberg	Fernsehturm St. Chrischona
+87900	48.515061	8.365483	100	0.1	H	ND	DB04	SWR4 FR 	SWR4 Baden-Württemberg	Rinkenturm
+87900	47.345378	16.379050	100	7.5	H	190-250	A203	  OE 3  	Hitradio Ö3	Sendeanlage Hirschenstein
+87900	50.368872	8.012508	100	0.1	H	ND	D6A4	SWR4 KO 	SWR4 Rheinland-Pfalz	Sender Diez-Geisenberg
+87900	46.759167	13.458889	100	3	H	250-90	A203	  OE 3  	Hitradio Ö3	Sender Goldeck
+87900	54.195467	9.248333	100	15	H	260-320	D384	NDR Info	NDR Info	Sender Heide
+87900	50.851458	10.465400	100	49	H	ND	D3C3	  MDR   	MDR Kultur	Sender Inselsberg
+87900	47.808561	9.585839	100	0.1	H	ND	-	-	SWR3	Sender Weingarten (Schussental)
+88000	52.992600	10.531300	100	1	H	40-110,140-240,300-330	1381	ZuSa UE 	Radio ZuSa	Fernmeldeturm Uelzen
+88000	50.708067	7.096673	100	35	H	ND	D395	WDR 5   	WDR 5	Sender Bonn-Venusberg
+88000	48.946406	11.428764	100	10	V	ND	D314	BR-KLASS	BR-Klassik	Sender Gelbelsee
+88000	50.126794	11.845194	100	5	H	350-290	DA1A	EUROHERZ	Radio Euroherz	Sender Großer Waldstein
+88000	49.340669	7.015742	100	100	H	280-130	D3B1	  SR 1  	SR 1 Europawelle	Sender Göttelborner Höhe
+88000	53.858525	10.688828	100	0.5	H	ND	D383	NDR Kult	NDR Kultur	Sender Lübeck-Wallanlagen
+88000	52.902794	6.403537	100	93	H	ND	-	-	NPO Radio 2	Sendeturm Smilde
+88100	53.499581	10.190611	100	0.1	H	90-150	1451	8090OAHH	Oldie Antenne Hamburg	Fernmeldeturm Hamburg-Lohbrügge
+88100	51.621912	8.996885	100	4	H	ND	-	-	Radio Hochstift	Fernmeldeturm Willebadessen
+88100	50.083056	17.230972	100	10	H	ND	-	-	Hitrádio Orion	Fernsehturm Praděd
+88100	43.601651	1.473026	100	2	H	ND	F201	  INTER 	France Inter	Sender Bonhoure
+88100	47.606944	11.316111	100	0.1	H	350-40,170-210	D411	B1 Obb  	Bayern 1	Sender Herzogstand
+88100	47.464511	12.202950	100	0.2	M	330-10	A203	  OE 3  	Hitradio Ö3	Sender Hohe Salve
+88100	47.565447	9.674178	100	0.5	H	ND	-	BAYERN 1	Bayern 1	Sender Hoyerberg
+88100	47.689617	13.580069	100	0.6	H	ND	A203	  OE 3  	Hitradio Ö3	Sender Katrin
+88100	45.976944	8.946669	100	25	H	ND	-	-	RSI Rete Uno	Sender Monte San Salvatore
+88100	48.886977	8.644148	100	3.2	H	ND	-	-	SWR Kultur Baden-Württemberg	Sender Pforzheim-Arlinger
+88100	56.098771	10.216746	100	60	H	195-125	9201	DR P1   	DR P1 / DR P2	Sender Søsterhøj
+88100	51.905011	12.580733	100	30	H	ND	D7D1	MDR S-AN	MDR Sachsen-Anhalt	Sender Wittenberg
+88100	49.657644	9.068961	100	5	H	240-0	D361	  hr1   	hr1	Sender Würzberg
+88200	52.414186	10.774333	100	0.1	H	220-180	D384	NDR Info	NDR Info	Fernmeldeturm Klieversberg
+88200	51.183937	5.975646	100	100	V	ND	8202	RADIO 2 	NPO Radio 2	Fernsehturm Roermond
+88200	50.860833	21.050556	100	120	V	ND	3F44	 RMF FM 	RMF FM	Fernsehturm Święty Krzyż
+88200	46.320833	7.673056	100	1.5	H	90-120,240-270	44B1	SRF 1 BE	Radio SRF 1	Sender Feschel
+88200	51.914639	10.468286	100	0.1	H	90-310	D881	NDR 1 BS	NDR 1 Niedersachsen	Sender Goslar
+88200	50.585649	8.454049	100	0.5	H	ND	-	RADIOBOB	Radio Bob	Sender Klein Altenstädten
+88200	55.122822	9.186148	100	5	V	280-350,60-90	9619	THEVOICE	The Voice	Sender Rangstrup
+88200	54.129459	12.126515	100	160	H	40-140	D383	NDR Kult	NDR Kultur	Sender Rostock-Toitenwinkel
+88200	48.521747	13.487375	100	3	H	160-220	A203	  OE 3  	Hitradio Ö3	Sender Schardenberg
+88200	50.884881	8.040294	100	0.5	H	ND	DB9D	  SIEGEN	Radio Siegen	Sender Siegen-Giersberg
+88200	47.629028	15.859111	100	9	H	30-80	A203	  OE 3  	Hitradio Ö3	Sender Sonnwendstein
+88200	48.586345	7.795656	100	4	V	ND	F220	 NRJ    	NRJ	Sender Straßburg (Rheinhafen)
+88200	47.258822	10.185064	100	0.012	V	ND	A203	  OE 3  	Hitradio Ö3	Sender Warth
+88200	50.338256	9.527029	100	0.32	H	ND	D366	 YOU FM 	You FM	Sendeturm Schlüchtern
+88300	49.826867	7.833822	100	0.1	H	ND	1EA8	ANTENNE 	Antenne Bad Kreuznach 88,3	Fernmeldeturm Bad Kreuznach
+88300	53.095728	8.791867	100	100	H	ND	D342	Bremen 2	Bremen Zwei	Fernmeldeturm Bremen
+88300	49.474436	8.423928	100	0.1	H	330-100	102B	METROPOL	Radyo Metropol FM	Fernmeldeturm Ludwigshafen am Rhein
+88300	51.447513	6.996650	100	0.1	H	0-50,80-190,320-330	D3A9	bigFM   	bigFM NRW	Fernsehturm Essen
+88300	50.416783	7.590503	100	2	H	180-230	D3AA	Rockland	Rockland Radio	Sender Bendorf-Vierwindenhöhe
+88300	50.240103	6.336486	100	0.01	H	ND	D3A1	SWR1 RP 	SWR1 Rheinland-Pfalz	Sender Bleialf
+88300	50.253122	10.984831	100	5	H	ND	D312	Bayern 2	Bayern 2	Sender Coburg-Eckardtsberg
+88300	49.249111	12.890956	100	5	H	ND	-	BR-KLASS	BR-Klassik	Sender Hoher Bogen
+88300	43.424874	2.463153	100	80	H	ND	F201	  INTER 	France Inter	Sender Pic de Nore
+88300	48.305883	8.992278	100	40	H	ND	D301	SWR1 BW 	SWR1 Baden-Württemberg	Sender Raichberg
+88300	47.858889	12.612222	100	0.1	H	ND	-	DKULTUR	Deutschlandfunk Kultur	Traunstein
+88400	49.754397	6.664911	100	0.5	V	20-110,280-340	13A2	ANTENNE 	Antenne Trier	Fernmeldeturm Trier-Petrisberg
+88400	52.495750	13.357718	100	1	H	ND	-	-	ByteFM	Sender Berlin-Schöneberg
+88400	50.368872	8.012508	100	0.1	H	ND	D3A1	SWR1 RP 	SWR1 Rheinland-Pfalz	Sender Diez-Geisenberg
+88400	48.250000	11.752000	103.5	25	H	ND	D312	Bayern 2	Bayern 2	Sender Ismaning
+88400	49.932811	9.240836	100	25	H	ND	D312	Bayern 2	Bayern 2	Sender Pfaffenberg
+88400	51.479003	9.151011	100	0.5	H	0-40,280-320	D395	WDR 5   	WDR 5	Sender Warburg
+88400	53.475278	14.543889	100	1	H	ND	-	-	Polskie Radio Program IV	Sender Warszewo
+88400	51.185000	12.280000	100	100	H	ND	D3C3	  MDR   	MDR Kultur	Sender Wiederau
+88500	53.809019	8.883739	100	2	H	280-320	D358	RADIO HH	Radio Hamburg	Fernmeldeturm Otterndorf
+88500	48.764444	8.280556	100	0.8	H	180-210	D804	SWR4 KA 	SWR4 Baden-Württemberg	Merkurturm
+88500	50.504689	7.016369	100	0.1	H	ND	D3A1	SWR1 RP 	SWR1 Rheinland-Pfalz	Sender Altenahr
+88500	52.273778	7.818067	100	0.5	H	310-90	D395	WDR 5   	WDR 5	Sender Blomenkamp
+88500	50.556764	9.637406	100	0.32	H	200-130	D363	  hr3   	2007 bis 2017: hr3; zur Zeit ungenutzt	Sender Maberzell
+88500	49.488814	6.585561	100	0.01	H	20-80	D3B2	SRkultur	SR kultur	Sender Mettlach
+88500	49.697322	7.321211	100	0.01	H	ND	D3A1	SWR1 RP 	SWR1 Rheinland-Pfalz	Sender Nahetal
+88500	48.618015	9.785440	100	0.5	H	ND	D3A2	SWR Kult	SWR Kultur	Sender Oberböhringen
+88500	47.208772	11.461697	100	45	H	ND	A203	-	–	Sender Patscherkofel
+88500	53.396017	12.463794	100	10	H	ND	D771	NDR 1 NB	NDR 1 Radio MV	Sender Röbel-Woldzegarten
+88500	51.401339	8.062169	100	0.1	H	ND	D395	WDR 5   	WDR 5	Sender Schlossberg (Arnsberg)
+88500	50.578618	5.552126	100	50	M	30-220,260-310	6366	  BRF1  	BRF1	Sendeturm Bol d’Air
+88600	51.698016	14.272885	100	3	H	ND	-	-	Deutschlandfunk	Funkturm Klein Oßnig
+88600	51.967958	9.215147	100	0.05	H	30-70	D481	NDR1 HAN	NDR 1 Niedersachsen	Sender Bad Pyrmont
+88600	50.959025	11.022850	100	0.5	H	0-40	DAFA	*TOP 40*	Radio Top 40	Sender Erfurt (Chamissostr.)
+88600	47.649186	13.088853	100	0.08	H	ND	A203	  OE 3  	Ö3	Sender Hallein-Zinkenkogel
+88600	52.327678	9.736758	100	0.5	H	310-180	D384	NDR Info	NDR Info	Sender Hemmingen
+88600	51.838214	9.395875	100	0.5	H	160-190	D384	NDR Info	NDR Info	Sender Holzminden
+88600	49.263936	9.873383	100	1	H	80-160,210-240	DB0D	RADIOTON	Radio Ton	Sender Langenburg
+88600	47.448622	9.701919	100	0.2	V	ND	A203	  OE 3  	Hitradio Ö3	Sender Lauterach
+88600	49.466386	6.396903	100	5	H	300-60	D3B2	SRkultur	SR kultur	Sender Moseltal
+88600	50.612414	10.745042	100	1	H	190-160	D7F9	LANDESW.	Landeswelle Thüringen	Sender Suhl-Erleshügel
+88600	56.098771	10.216746	100	0.65	V	220-40	9205	NOVA fm 	Nova fm	Sender Søsterhøj
+88600	49.242625	6.817842	100	0.1	H	20-160	D220	DKULTUR 	Deutschlandradio Kultur	Sender Völklingen
+88600	47.729167	7.348889	100	100	H	200-40	F202	 CULTURE	France Culture	Sendeturm Mulhouse-Belvédère
+88600	52.902794	6.403537	100	40	H	ND	-	-	NPO 3FM	Sendeturm Smilde
+88700	53.205056	8.235072	100	0.2	H	ND	1888	NORDSEE 	Radio Nordseewelle	Fernmeldeturm Wahnbek
+88700	50.951156	8.532131	100	15	H	ND	D393	WDR 3   	WDR 3	Sender Biedenkopf
+88700	53.519228	10.102836	272.7	3.2	H	ND	D210	  Dlf   	Deutschlandfunk	Sender Billwerder-Moorfleet
+88700	49.794936	10.610917	100	0.05	H	ND	DA1B	 BAMBERG	Radio Bamberg	Sender Burgwindheim
+88700	47.553333	10.317097	100	100	H	300-100	D312	Bayern 2	Bayern 2	Sender Grünten
+88700	50.400510	12.350290	100	3	H	ND	D6C1	MDR SN C	MDR Sachsen	Sender Schöneck
+88700	50.946400	11.341000	48.6	0.063	H	ND	D75B	 RADIO  	Radio Teddy	Sender Weimar
+88800	49.403778	8.728406	100	100	H	ND	D3A2	SWR Kult	SWR Kultur	Fernsehturm Heidelberg
+88800	48.101600	12.052000	100	0.5	H	ND	-	 TOP FM 	Top FM	Sendeanlage Isen
+88800	52.506033	13.219514	100	80	H	ND	D321	rbb 88.8	rbb 88.8	Sender Berlin-Scholzplatz
+88800	54.332506	8.788957	100	0.5	H	60-90,190-240,270-340	D385	 N-JOY  	N-Joy	Sender Garding
+88800	51.356300	7.134100	270.9	100	H	ND	D395	WDR 5   	WDR 5	Sender Langenberg
+88800	48.384678	14.254575	100	100	H	ND	A203	  OE 3  	Hitradio Ö3	Sender Lichtenberg
+88800	52.977306	9.606733	100	1	H	100-180	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Visselhövede
+88900	54.071444	12.077942	100	2	H	130-250,290-300,340-90	D385	 N-JOY  	N-Joy	Fernmeldeturm Rostock
+88900	50.186078	7.604397	100	0.1	H	260-30	D220	DKULTUR 	Deutschlandradio Kultur	Sender Boppard-Fleckertshöhe
+88900	49.323000	11.381000	175.5	25	H	ND	D511	B1 Fran 	Bayern 1	Sender Dillberg
+88900	49.463395	6.095921	100	100	H	270-40	7210	 RTL.lu 	RTL Radio Lëtzebuerg	Sender Düdelingen
+88900	54.180408	7.883275	100	0.16	H	310-110	D3E1	NDR 1 SH	NDR 1 Welle Nord	Sender Helgoland
+88900	51.319300	9.470000	100	0.32	H	80-30	-	-	ursprünglich geplant für Freies Radio Kassel	Sender Kassel (Tannenwäldchen)
+88900	52.535039	7.353167	100	0.32	H	220-160	D384	NDR Info	NDR Info	Sender Lingen
+88900	54.129459	12.126515	100	5	H	70-80,140-280	D385	 N-JOY  	N-Joy	Sender Rostock-Toitenwinkel
+88900	48.586345	7.795656	100	1	H	20-190	DB04	SWR4 FR 	SWR4 Baden-Württemberg	Sender Straßburg (Rheinhafen)
+88900	50.799925	12.965756	100	1	H	ND	-	-	apollo radio	Sendeturm Chemnitz-Reichenhain
+88900	50.338256	9.527029	100	0.32	H	ND	D363	  hr3   	hr3	Sendeturm Schlüchtern
+89000	48.858222	2.294500	100	10	V	ND	FE10	  R F I 	Radio France Internationale	Eiffelturm
+89000	49.780544	9.906283	100	5	H	ND	D314	BR-KLASS	BR-Klassik	Frankenwarte
+89000	48.174444	11.553611	100	0.32	H	ND	101D	2DAY  89	Radio 2Day	Olympiaturm
+89000	51.800178	10.614369	47.7	60	H	ND	D0DB	89.0 RTL	89.0 RTL	Sendeanlagen auf dem Brocken
+89000	49.845003	7.855022	100	0.1	H	ND	DAA4	SWR4 MZ 	SWR4 Rheinland-Pfalz	Sender Bad Kreuznach-Kauzenburg
+89000	55.283090	10.474751	100	60	H	130-320	9201	DR P1   	DR P1 / DR P2	Sender Fünen
+89000	47.698286	16.305272	100	0.6	H	30-90	A201	  OE 1  	Ö1	Sender Heuberg
+89000	51.421056	14.283794	100	0.5	H	ND	D3C2	MDR JUMP	MDR Jump	Sender Hoyerswerda/Zeißig
+89000	47.805811	12.904353	100	0.3	H	310-120	DA1C	BAYWELLE	Bayernwelle SüdOst	Sender Högl
+89000	48.740833	8.725278	100	0.1	H	ND	D704	SWR4 TU 	SWR4 Baden-Württemberg	Sender Nagoldtal
+89000	48.420533	9.247331	100	0.1	H	330-180	D704	SWR4 TU 	SWR4 Baden-Württemberg	Sender Unterhausen
+89000	47.723000	13.009000	100	0.1	H	ND	-	UNTERSBE	Untersberg live	Sender Untersberg
+89000	47.936017	8.826781	100	5	H	240-120	-	-	SWR4 Baden-Württemberg	Sender Witthoh
+89100	47.548611	10.570278	100	0.05	H	ND	D312	Bayern 2	Bayern 2	Breitenberg (Tannheimer Berge)
+89100	48.903028	11.162583	100	0.01	H	ND	-	BAYERN 1	Bayern 1	Eichstätt
+89100	49.111692	9.251006	100	0.5	H	ND	D40A	ANTENNE1	Antenne 1	Fernmeldeturm Heilbronn
+89100	53.563056	9.975833	100	0.05	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Heinrich-Hertz-Turm
+89100	49.246503	7.279911	100	5	H	ND	D3B3	  SR 3  	SR 3 Saarlandwelle	Sender Blieskastel
+89100	52.382811	14.425831	100	5	H	ND	D332	 radio1 	Radio Eins	Sender Booßen
+89100	46.505650	9.841011	100	2	H	20-60,200-240	43A1	 RR-SRG 	Radio Rumantsch	Sender Celerina
+89100	49.068225	10.525694	100	0.1	H	ND	D47E	RADIO 8 	Radio 8	Sender Hesselberg
+89100	49.995562	13.079357	100	89	H	ND	232F	R-ZURNAL	ČRo 1 – Radiožurnál	Sender Krašov
+89100	48.693894	8.394047	100	0.05	H	ND	D301	SWR1 BW 	SWR1 Baden-Württemberg	Sender Murgtal
+89200	52.417467	13.127679	100	0.5	H	240-290	103B	POTSDAM 	Radio Potsdam	Fernmeldeturm Berlin-Schäferberg
+89200	51.040000	13.838889	100	2	H	ND	14C2	  R.SA  	R.SA	Fernsehturm Dresden
+89200	53.592611	11.457833	100	30	H	50-310	D383	NDR Kult	NDR Kultur	Schweriner Fernsehturm
+89200	47.777806	7.701553	100	8.4	H	340-200	D301	SWR1 BW 	SWR1	Sender Blauen
+89200	50.253122	10.984831	100	0.5	H	ND	D78E	  EINS  	Radio Eins (Coburg)	Sender Coburg-Eckardtsberg
+89200	47.452500	11.066389	100	0.1	H	310-60	D411	B1 Obb  	Bayern 1	Sender Kreuzeck
+89200	47.203056	10.166667	100	0.02	H	ND	A203	  OE 3  	Hitradio Ö3	Sender Lech
+89200	48.872135	8.683923	100	0.1	H	ND	-	-	Deutschlandfunk (DLF)	Sender Pforzheim-Dillweissenstein
+89200	52.374586	8.029953	100	8	H	ND	D382	 NDR 2  	NDR 2	Sender Schleptruper Egge
+89200	47.198311	15.465400	100	60	M	ND	A203	  OE 3  	Hitradio Ö3	Sender Schöckl
+89200	48.381969	9.948672	100	10	H	ND	-	-	SWR Kultur	Sender Ulm-Kuhberg
+89200	51.013793	11.258650	100	0.25	H	310-80,100-130,230-290	D8F9	LANDESW.	Landeswelle Thüringen	Sender Weimar (Ettersberg)
+89300	53.521769	8.649169	100	25	H	240-60	D341	Bremen 1	Bremen Eins	Fernmeldeturm Schiffdorf
+89300	52.852294	9.907197	100	0.125	H	330-190	D210	  DLF   	Deutschlandfunk	Fernmeldeturm Wardböhmen
+89300	47.621389	13.021111	100	0.1	H	ND	-	BAYWELLE	Bayernwelle SüdOst	Obersalzberg
+89300	50.232200	8.458800	100	100	H	ND	D363	  hr3   	hr3	Sendeanlagen auf dem Großen Feldberg
+89300	48.486625	9.396950	100	0.025	H	10-310	D60A	antenne1	Antenne 1	Sender Bad Urach (Hanner Felsen)
+89300	50.126794	11.845194	100	20	H	160-220,340-40	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Großer Waldstein
+89300	49.433761	6.596192	100	0.1	H	20-90	D3B1	  SR 1  	SR 1 Europawelle	Sender Merzig
+89300	55.122822	9.186148	100	5	V	270-20	9205	NOVA   	Nova fm	Sender Rangstrup
+89300	46.799167	12.783056	100	2.6	M	250-100	A201	  OE 1  	Ö1	Sender Rauchkofel
+89300	47.723000	13.009000	100	0.05	H	ND	-	ANTENNE 	Antenne Salzburg	Sender Untersberg
+89300	51.905011	12.580733	100	1	H	340-40,70-320	D210	  Dlf   	Deutschlandfunk	Sender Wittenberg
+89300	47.681097	8.646814	100	0.5	H	ND	48B1	SRF 1 ZH	Radio SRF 1	Sendeturm Cholfirst
+89400	52.829167	11.689167	100	10	H	ND	D3C3	  MDR   	MDR Kultur	Fernsehturm Dequede
+89400	51.217953	6.761650	100	1	H	ND	-	-	NE-WS 89.4	Rheinturm
+89400	49.289139	10.572253	100	0.5	H	ND	D41E	RADIO 8 	Radio 8	Sender Ansbach
+89400	46.271036	7.935772	100	2.4	H	20-70	44B1	SRF 1 BE	Radio SRF 1	Sender Gebidem
+89400	47.208772	11.461697	100	0.54	H	ND	AC41	-	Tirol	Sender Patscherkofel
+89400	48.226127	8.378116	100	0.01	H	320-220	D301	SWR1 BW 	SWR1 Baden-Württemberg	Sender Schramberg
+89400	49.756794	6.611989	100	0.1	H	100-140	D3A2	SWR Kult	SWR Kultur	Sender Trier-Markusberg
+89400	46.684039	7.040658	100	1.8	H	ND	4F1C	RadioFr.	Radio Fribourg	Sendeturm Mont-Gibloux
+89500	47.571761	7.687110	100	5	H	20-110	DB04	SWR4 FR 	SWR4 Baden-Württemberg	Fernsehturm St. Chrischona
+89500	53.519228	10.102836	272.7	10	H	280-40	D8E1	NDR 1 SH	NDR 1 Welle Nord	Sender Billwerder-Moorfleet
+89500	51.207800	9.846880	198	100	H	ND	D363	  hr3   	hr3	Sender Hoher Meißner
+89500	49.681150	7.328036	100	0.2	H	290-20,80-160	D210	  Dlf   	Deutschlandfunk	Sender Idar-Oberstein-Hillschied
+89500	49.765544	9.526567	100	0.1	H	ND	D40A	ANTENNE1	Antenne 1	Sender Kreuzwertheim
+89500	52.888244	7.849903	100	1	V	300-0	1382	evw 89.5	Ems-Vechte-Welle	Sender Peheim
+89500	48.586345	7.795656	100	4	V	220-350	F219	 VIRGIN 	Virgin Radio	Sender Straßburg (Rheinhafen)
+89500	47.703750	12.012667	100	100	H	290-70	D312	Bayern 2	Bayern 2	Sender Wendelstein
+89500	48.763619	9.205758	100	20	H	270-240	-	-	bigFM	Stuttgarter Fernmeldeturm
+89600	52.520803	13.409450	100	20	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Berliner Fernsehturm
+89600	52.241470	8.936710	100	0.1	H	ND	C380	BFBS R2 	BFBS Radio 2	Fernmeldeturm Jakobsberg
+89600	47.365278	15.183333	100	8	H	10-70,230-280	A952	 SOUND- 	Radio Soundportal	Mugel
+89600	49.888939	11.062411	100	25	H	ND	D312	Bayern 2	Bayern 2	Sender Bamberg (Geisberg)
+89600	50.495019	11.367822	100	0.05	H	ND	D312	Bayern 2	Bayern 2	Sender Ebersdorf
+89600	50.422578	6.459003	100	10	H	330-50,90-160	D395	WDR 5   	WDR 5	Sender Eifel-Bärbelkreuz
+89600	54.791839	9.503394	100	25	H	ND	D5E1	NDR 1 FL	NDR 1 Welle Nord	Sender Flensburg
+89600	47.508075	9.779942	100	50	H	90-220	A203	  OE 3  	Hitradio Ö3	Sender Pfänder
+89600	52.902794	6.403537	100	5	H	ND	-	-	BNR Nieuwsradio	Sendeturm Smilde
+89700	49.826867	7.833822	100	0.1	H	ND	D6A8	RPR1. MZ	RPR1	Fernmeldeturm Bad Kreuznach
+89700	50.149826	9.667411	100	0.01	H	ND	D312	Bayern 2	Bayern 2	Sender Burgsinn
+89700	51.421056	14.283794	100	0.5	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Hoyerswerda/Zeißig
+89700	51.965014	7.359972	100	25	H	ND	D393	WDR 3   	WDR 3	Sender Nottuln
+89700	48.993342	12.075361	100	0.3	H	ND	-	GONG FM	Gong FM	Sender Regensburg-Ziegetsberg
+89700	54.129459	12.126515	100	0.32	H	140-200	DA7A	PARADISO	Radio Paradiso	Sender Rostock-Toitenwinkel
+89700	48.543642	9.038114	100	1	H	20-340	-	-	big FM	Sender Tübingen (Heuberg)
+89700	50.946400	11.341000	48.6	0.5	H	330-10	D210	  DLF   	Deutschlandfunk	Sender Weimar
+89700	49.657644	9.068961	100	5	H	240-0	D363	  hr3   	hr3	Sender Würzberg
+89700	50.533825	9.722533	100	0.2	H	ND	D367	hr-iNFO 	hr-info	Sendeturm Künzell (Hessischer Rundfunk)
+89800	53.095728	8.791867	100	0.8	H	280-80,110-200	1342	EnrgyBRE	Energy Bremen	Fernmeldeturm Bremen
+89800	49.679392	12.235403	100	0.1	H	200-330	1A16	GALAXY 	Radio Galaxy	Fernmeldeturm Weiden
+89800	48.675800	10.149260	100	0.01	H	ND	DE04	SWR4 UL 	SWR4 Baden-Württemberg – Schwaben Radio	Schloss Hellenstein
+89800	50.663678	7.959272	100	25	H	ND	D3A1	SWR1 RP 	SWR1 Rheinland-Pfalz	Sender Bad Marienberg
+89800	50.238485	9.345453	100	0.32	H	ND	D367	hr-iNFO 	hr-info	Sender Bad Orb
+89800	49.471933	10.039089	100	0.01	H	ND	D301	SWR1 BW 	SWR1 Baden-Württemberg	Sender Creglingen
+89800	47.872697	8.005486	100	5	H	ND	D301	SWR1 BW 	SWR1 Baden-Württemberg	Sender Feldberg
+89800	50.622358	12.870269	100	100	H	ND	D3C2	MDR JUMP	MDR Jump	Sender Geyer
+89800	47.283510	13.097990	100	0.2	H	10-70,150-180,270-290	A201	  OE 1  	Ö1	Sender Luxkogel
+89800	53.475278	14.543889	100	1	H	ND	-	-	Radio Złote Przeboje NA FALI 89,8 FM	Sender Warszewo
+89900	48.903028	11.162583	100	0.01	H	ND	-	BAYERN 2	Bayern 2	Eichstätt
+89900	48.858222	2.294500	100	6.3	V	ND	F223	TSF JAZZ	TSF Jazz	Eiffelturm
+89900	53.753317	20.518147	100	0.5	H	ND	-	-	Radio ESKA Olsztyn Radio ESKA S.A.	Sendemast Olsztyn-Pieczewo
+89900	47.731222	12.894944	100	0.3	H	ND	-	-	BR-Klassik	Sender Bad Reichenhall
+89900	48.878056	12.993803	100	0.1	H	ND	1A15	GALAXY	Radio Galaxy	Sender Deggendorf/Hochoberndorf
+89900	51.801521	10.532278	100	100	H	ND	-	-	NDR Kultur	Sender Harz-West
+89900	48.276472	16.333361	100	100	H	ND	AC0C	-	Wien	Sender Kahlenberg
+89900	47.478513	10.641948	100	0.32	H	50-110,180-340	AA40	  *LIFE*	Life Radio Tirol	Sender Reutte-Hahnenkamm
+89900	49.376240	8.121100	100	25	H	ND	D3A1	SWR1 RLP	SWR1 Rheinland-Pfalz	Sender Weinbiet
+89900	49.376240	8.121100	100	25	H	ND	-	-	SWF3	Sender Weinbiet
+90000	49.780544	9.906283	100	5	H	ND	D312	Bayern 2	Bayern 2	Frankenwarte
+90000	53.461600	7.506922	100	25	H	ND	D383	NDR Kult	NDR Kultur	Sender Aurich-Popens
+90000	49.845558	7.054153	100	50	H	250-140	D3A3	  SWR3  	SWR3	Sender Haardtkopf
+90000	48.250000	11.752000	103.5	25	H	ND	D315	BR24    	BR24	Sender Ismaning
+90000	53.396017	12.463794	100	3	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Röbel-Woldzegarten
+90000	47.386080	8.568211	100	0.1	V	80-210	4F15	RADIO 24	Radio 24	Sendeturm Zürichberg
+90100	49.905058	8.773611	100	1	H	220-110	D369	 planet 	Planet Radio	Fernmeldeturm Mainzer Berg
+90100	50.824844	8.794092	100	0.1	H	0-50,150-170,190-230	1463	RUM 90.1	Radio Unerhört Marburg	Fernmeldeturm Marburg
+90100	49.425961	11.038953	100	0.05	H	ND	D210	  Dlf   	Deutschlandfunk	Fernmeldeturm Nürnberg
+90100	51.040000	13.838889	100	100	H	ND	D3C2	MDR JUMP	MDR Jump	Fernsehturm Dresden
+90100	47.145833	10.625278	100	0.15	H	ND	A201	  OE 1  	Ö1	Sender Landeck 1
+90100	48.384678	14.254575	100	10	H	ND	A602	RADIO-N 	Radio Niederösterreich	Sender Lichtenberg
+90100	49.220478	7.003022	100	1	H	30-90	D210	  DLF   	Deutschlandfunk	Sender Saarbrücken-Winterberg
+90100	52.977306	9.606733	100	1	H	100-180	D38A	RADIO 21	Radio 21	Sender Visselhövede
+90100	52.244920	8.899379	100	0.1	H	ND	-	-	WDR 4	Sender Wittekindsberg
+90200	52.520803	13.409450	100	16	H	ND	1B2E	 RADIO  	Radio Teddy	Berliner Fernsehturm
+90200	47.501935	8.702459	100	0.15	V	80-190	4F14	ZUERISEE	Radio Zürisee	Brühlbergturm
+90200	54.071444	12.077942	100	0.079	H	340-110	1073	 LOHRO  	LOHRO	Fernmeldeturm Rostock
+90200	50.395519	8.023092	100	0.2	H	30-50,110-340	D46A	RADIOBOB	Radio Bob	Fernmeldeturm Staffel
+90200	48.569300	12.112706	100	0.25	H	50-210	D311	BAYERN 1	Bayern 1	Sender Altdorf
+90200	50.851458	10.465400	100	80	H	ND	D3C2	MDR JUMP	MDR JUMP	Sender Inselsberg
+90200	52.535039	7.353167	100	15	H	ND	D383	NDR Kult	NDR Kultur	Sender Lingen
+90200	50.030556	7.785278	100	0.2	H	ND	D220	DKULTUR 	Deutschlandradio Kultur	Sender Lorch (Rheingau)
+90200	52.516939	13.241167	100	50	H	ND	-	-	BBC World Service	Sender Olympiastadion
+90200	54.129459	12.126515	100	0.1	H	70-80,140-280	1073	 LOHRO  	LOHRO	Sender Rostock-Toitenwinkel
+90200	48.652532	14.813451	100	3	H	ND	A3FF	-	kronehit	Sender Wachberg
+90300	53.519228	10.102836	272.7	80	H	ND	D451	NDR 90,3	NDR 90,3	Sender Billwerder-Moorfleet
+90300	46.320833	7.673056	100	1.5	H	90-120,240-270	43B2	 SRF 2  	Radio SRF 2 Kultur	Sender Feschel
+90300	49.753611	9.307778	100	0.01	H	20-180	D301	SWR1 BW 	SWR1 Baden-Württemberg	Sender Kirschfurt
+90300	47.387906	7.231347	100	0.5	H	150-270	4F57	 GRRIF  	GRRIF	Sender Les Ordons
+90300	51.148086	7.756700	100	35	H	ND	D395	WDR 5   	WDR 5	Sender Nordhelle
+90300	47.629028	15.859111	100	9	H	30-80	A201	  OE 1  	Ö1	Sender Sonnwendstein
+90400	48.858222	2.294500	100	10	V	ND	F218	NOSTALGI	Nostalgie	Eiffelturm
+90400	52.414186	10.774333	100	0.1	H	350-320	D881	NDR 1 BS	NDR 1 Niedersachsen	Fernmeldeturm Klieversberg
+90400	47.618203	12.992439	100	0.3	H	ND	-	BAYERN 1	Bayern 1	Sender Berchtesgaden
+90400	50.253122	10.984831	100	0.2	H	ND	141E	GALAXY  	Radio Galaxy	Sender Coburg-Eckardtsberg
+90400	51.021111	3.235556	100	50	H	ND	-	-	VRT Klara	Sender Egem
+90400	49.778669	7.459272	100	0.01	H	ND	D3A2	SWR Kult	SWR Kultur	Sender Kirn-Gauskopf
+90400	48.740833	8.725278	100	0.01	H	ND	D3A2	SWR Kult	SWR Kultur	Sender Nagoldtal
+90400	48.562831	13.459086	100	0.5	H	ND	D313	BAYERN 3	Bayern 3	Sender Passau
+90400	53.043328	8.458681	100	0.25	H	80-160,220-50	D38A	RADIO 21	Radio 21	Sender Steinkimmen
+90400	51.185000	12.280000	100	100	H	ND	D3C2	MDR JUMP	MDR Jump	Sender Wiederau
+90400	47.936017	8.826781	100	40	H	90-170	-	-	SWR Kultur	Sender Witthoh
+90400	49.601306	9.744833	100	0.05	H	ND	DD04	SWR4 HN 	SWR4 Baden-Württemberg	Sender Wittigbachtal
+90500	53.483586	13.602283	100	100	H	ND	D371	NDR 1 MV	NDR 1 Radio MV	Fernmeldeturm Helpterberg
+90500	50.186078	7.604397	100	0.1	H	120-160,310-350	D210	  DLF   	Deutschlandfunk	Sender Boppard-Fleckertshöhe
+90500	48.946406	11.428764	100	25	H	ND	D312	Bayern 2	Bayern 2	Sender Gelbelsee
+90500	54.195467	9.248333	100	15	H	ND	D6E1	NDR1 HEI	NDR 1 Welle Nord	Sender Heide
+90500	48.683331	10.160089	100	0.16	H	ND	D8A9	 bigFM  	bigFM	Sender Heidenheim (Schmittenberg)
+90500	48.537222	8.768889	100	1	H	20-110	D3A5	DASDING 	DASDING	Sender Mötzingen
+90500	47.056567	8.485119	100	1	V	110-250	4F26	CENTRAL 	Radio Central	Sender Rigi
+90500	50.797394	9.461219	100	0.05	H	70-110	D46A	RADIOBOB	Radio Bob	Sender Rimberg
+90500	50.578618	5.552126	100	50	M	ND	6352	VIVACITE	Vivacité	Sendeturm Bol d’Air
+90500	52.902794	6.403537	100	14	H	ND	-	-	Sublime FM	Sendeturm Smilde
+90600	47.571761	7.687110	100	33	H	90-260	47B1	SRF 1 BS	Radio SRF 1	Fernsehturm St. Chrischona
+90600	47.345378	16.379050	100	7.5	H	190-250	A201	  OE 1  	Ö1	Sendeanlage Hirschenstein
+90600	53.461600	7.506922	100	1	H	290-330	1888	NORDSEE 	Radio Nordseewelle	Sender Aurich-Popens
+90600	47.692350	8.613094	100	0.2	V	170-230	4F14	ZUERISEE	Radio Zürisee	Sender Neuhausen am Rheinfall (Engiwald)
+90600	49.628689	6.613583	216	5	H	350-290	D3A3	  SWR3  	SWR3	Sender Saarburg
+90600	51.906044	8.821789	100	100	H	ND	D395	WDR 5   	WDR 5	Sender Teutoburger Wald
+90600	48.563333	9.635833	100	0.01	H	ND	D301	SWR1 BW 	SWR1 Baden-Württemberg	Sender Wiesensteig
+90700	52.417467	13.127679	100	0.1	H	70-110	1B31	ELLA	Ella Radio	Fernmeldeturm Berlin-Schäferberg
+90700	53.521769	8.649169	100	0.2	H	90-50	1344	weser.tv	Radio Weser.TV Bremerhaven	Fernmeldeturm Schiffdorf
+90700	50.708067	7.096673	100	18	H	ND	D394	WDR 4   	WDR 4	Sender Bonn-Venusberg
+90700	53.065497	10.897275	100	3	H	ND	-	NDR Info	NDR Info	Sender Dannenberg/Zernien
+90700	47.553333	10.317097	100	100	H	300-100	D911	B1 Schw 	Bayern 1	Sender Grünten
+90700	49.221201	15.339351	100	20	H	250-140	232F	R-ZURNAL	ČRo Radiožurnál	Sender Javořice
+90700	53.858525	10.688828	100	0.5	H	ND	DE82	NDR 2 SH	NDR 2	Sender Lübeck-Wallanlagen
+90700	50.030031	11.808550	100	100	H	ND	D311	BAYERN 1	Bayern 1	Sender Ochsenkopf
+90700	47.208772	11.461697	100	0.63	H	ND	AA54	-	–	Sender Patscherkofel
+90700	50.531792	9.727683	100	0.3	H	ND	D220	DKULTUR 	Deutschlandradio Kultur	Sendeturm Künzell (DFMG)
+90800	49.561092	7.542850	100	25	H	310-210,240-280	D3A1	SWR1 RP 	SWR1 Rheinland-Pfalz	Fernmeldeturm Bornberg
+90800	51.741881	13.941964	100	20	H	ND	-	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Calau
+90800	52.794918	13.385942	323.73	1.3	H	90-140	D631	Antenne 	Antenne Brandenburg	Rundfunksendestelle Zehlendorf
+90800	50.078631	9.109997	100	0.2	H	280-90,150-210	D91A	PRIMVERA	Radio Primavera	Sender Alzenau in Unterfranken-Hahnenkamm
+90800	47.750000	11.574444	100	0.1	H	150-210	D411	B1 Obb  	Bayern 1	Sender Gaißach
+90800	46.271036	7.935772	100	2.4	H	20-70	43D1	RTS-1ERE	RTS La Première	Sender Gebidem
+90800	55.734778	12.491751	100	60	H	ND	9201	DR P1   	DR P1 / DR P2	Sender Gladsaxe
+90800	53.979622	9.849711	100	1	H	140-300	D384	NDR Info	NDR Info	Sender Hasenkrug
+90800	52.902794	6.403537	100	3	H	ND	-	-	Radio Drenthe	Sendeturm Smilde
+90900	48.858222	2.294500	100	4	V	ND	FE43	CHANTE F	Chante France	Eiffelturm
+90900	51.183937	5.975646	100	100	V	ND	8203	  3FM   	NPO 3FM	Fernsehturm Roermond
+90900	49.780544	9.906283	100	5	H	ND	D311	BAYERN 1	Bayern 1	Frankenwarte
+90900	48.764444	8.280556	100	0.8	H	180-210	D301	SWR1 BW 	SWR1 Baden-Württemberg	Merkurturm
+90900	49.404614	8.663432	100	0.1	H	ND	D8A9	 bigFM  	bigFM	Pfaffengrundturm
+90900	49.845003	7.855022	100	0.05	H	ND	D3A8	DASDING 	DASDING	Sender Bad Kreuznach-Kauzenburg
+90900	47.805231	13.112036	100	100	H	ND	A201	  OE 1  	Ö1	Sender Gaisberg
+90900	52.327678	9.736758	100	15	H	ND	D481	NDR1 HAN	NDR 1 Niedersachsen	Sender Hemmingen
+90900	53.574689	10.541053	100	0.5	H	70-190,220-280	D385	 N-JOY  	N-Joy	Sender Mölln
+90900	43.424874	2.463153	100	80	H	ND	F203	MUSIQUE 	France Musique	Sender Pic de Nore
+90900	47.056567	8.485119	100	22.5	H	30-50,260-310,340-350	45B1	SRF 1 LU	Radio SRF 1	Sender Rigi
+90900	49.306944	19.940278	100	0.3	V	ND	-	-	Polskie Radio Dwójka	Sendeturm Gubałówka
+91000	51.231622	7.142931	100	0.25	H	160-230,300-350	D210	  DLF   	Deutschlandfunk	Fernmeldeturm Wuppertal-Küllenhahn
+91000	52.495750	13.357718	100	0.4	H	ND	-	-	Ella Radio	Sender Berlin-Schöneberg
+91000	50.951156	8.532131	100	100	H	ND	D361	  hr1   	hr1	Sender Biedenkopf
+91000	54.791839	9.503394	100	0.5	H	140-290	D385	 N-JOY  	N-Joy	Sender Flensburg
+91000	47.606944	11.316111	100	0.1	H	350-40,170-210	D313	BAYERN 3	Bayern 3	Sender Herzogstand
+91000	48.191664	16.255064	100	0.095	H	80-150,280-340	A213	  FM4   	FM4	Sender Himmelhof
+91000	52.072778	20.883056	100	120	V	ND	-	-	RMF FM	Sender Raszyn
+91000	54.129459	12.126515	100	100	H	40-140	D571	NDR1 HRO	NDR 1 Radio MV	Sender Rostock-Toitenwinkel
+91000	50.799925	12.965756	100	3	H	ND	-	-	R.SA	Sendeturm Chemnitz-Reichenhain
+91050	45.763611	4.822222	100	2	H	ND	-	-	Regional	Tour métallique de Fourvière
+91100	50.918453	12.075997	100	1	H	10-80,120-150,210-230,300-330	D3D5	  MDR   	MDR Aktuell	Fernmeldeturm Gera
+91100	48.860828	10.137419	100	50	H	ND	D3A2	SWR Kult	SWR Kultur	Sender Aalen
+91100	49.958983	7.900806	100	0.32	H	ND	D363	  hr3   	hr3	Sender Bingen
+91100	43.601651	1.473026	100	2	H	ND	F203	MUSIQUE 	France Musique	Sender Bonhoure
+91100	50.149826	9.667411	100	0.01	H	ND	D315	BR24	BR24	Sender Burgsinn
+91100	53.229492	14.207636	100	20	H	150-290	D431	Antenne 	Antenne Brandenburg	Sender Casekow
+91100	50.218750	6.750642	100	8	H	ND	D3A1	SWR1 RP 	SWR1 Rheinland-Pfalz	Sender Eifel
+91100	48.013392	7.793678	100	0.5	H	10-210	D3A5	DASDING 	DASDING	Sender Freiburg-Lehen
+91100	52.036583	11.665528	21.6	2	H	340-220,250-290,310-320	D3D5	  MDR   	MDR Aktuell	Sender Frohser Berg
+91100	47.630833	12.243333	100	0.05	H	230-300	D314	BR-KLASS	BR-Klassik	Sender Inntal
+91100	49.536667	8.138056	100	0.1	H	220-340	D8A8	RPR1. LU	RPR1.	Sender Kleinkarlbach
+91100	48.867265	14.281283	100	78	H	ND	-	R-ZURNAL	ČRo 1 - Radiožurnál	Sender Kleť
+91100	53.043328	8.458681	100	100	H	ND	D681	NDR 1 OL	NDR 1 Niedersachsen	Sender Steinkimmen
+91100	48.027480	8.478300	100	1	H	240-120	-	-	SWR4 Baden-Württemberg	Sender Villingen-Schwenningen (Marbach)
+91100	47.258822	10.185064	100	0.012	V	ND	A201	  OE 1  	Ö1	Sender Warth
+91200	51.496600	7.476600	100	0.2	H	ND	-	-	Radio 91.2	Florianturm
+91200	50.188056	19.116944	100	2	H	ND	-	-	Radio Złote Przeboje	Sendemast Kosztowy
+91200	53.065497	10.897275	100	25	H	ND	-	NDR1 NDS	NDR 1 Niedersachsen	Sender Dannenberg/Zernien
+91200	49.457215	8.968878	100	0.01	H	ND	D3A3	  SWR3  	SWR3	Sender Eberbach
+91200	50.030031	11.808550	100	20	H	20-40,120-220	D311	BAYERN 1	Bayern 1	Sender Ochsenkopf
+91200	49.739444	9.393333	100	0.01	H	280-50	D3A2	SWR Kult	SWR Kultur	Sender Rauenberg
+91200	48.226127	8.378116	100	0.01	H	320-220	D3A3	  SWR3  	SWR3	Sender Schramberg
+91200	47.198311	15.465400	100	60	M	ND	A201	  OE 1  	Ö1	Sender Schöckl
+91200	47.774431	9.726042	100	25	H	ND	DA04	SWR4 FN 	SWR4 Baden-Württemberg	Sender Waldburg
+91200	47.729167	7.348889	100	1	V	220-10	F215	  RTL2  	RTL 2	Sendeturm Mulhouse-Belvédère
+91300	48.858222	2.294500	100	10	V	ND	F224	CHERIEFM	Chérie FM	Eiffelturm
+91300	51.316743	12.448200	100	4	H	280-10	16C1	 LEIPZIG	Radio Leipzig	Fernmeldeturm Leipzig
+91300	50.083056	17.230972	100	20	H	ND	-	-	ČRo Radiožurnál	Fernsehturm Praděd
+91300	50.663678	7.959272	100	0.2	H	130-50	D3A5	DASDING 	DASDING	Sender Bad Marienberg
+91300	49.340669	7.015742	100	100	H	280-130	D3B2	SRkultur	SR kultur	Sender Göttelborner Höhe
+91300	48.250000	11.752000	103.5	25	H	ND	D611	B1 Obb  	Bayern 1	Sender Ismaning
+91300	54.332700	10.068000	171.9	15	H	ND	D4E1	NDR 1 KI	NDR 1 Welle Nord	Sender Kiel
+91300	50.797394	9.461219	100	50	H	ND	D210	  Dlf   	Deutschlandfunk	Sender Rimberg
+91300	52.258900	9.201069	100	1	H	300-140	D385	 N-JOY  	N-Joy	Sender Stadthagen
+91400	52.520803	13.409450	100	100	H	ND	D32C	BRF 91.4	Berliner Rundfunk 91.4	Berliner Fernsehturm
+91400	53.396682	9.865599	100	0.3	H	100-320	D385	 N-JOY  	N-Joy	Fernmeldeturm Rosengarten
+91400	46.320833	7.673056	100	1.5	H	90-120,240-270	43D1	RTS-1ERE	RTS La Première	Sender Feschel
+91400	55.734778	12.491751	100	11.8	V	160-340	9205	NOVA FM 	Nova fm	Sender Gladsaxe
+91400	49.995562	13.079357	100	68	H	ND	2203	 IMPULS 	Radio Impuls	Sender Krašov
+91400	50.022558	8.277069	100	1	H	ND	DAA4	SWR4 MZ 	SWR4 Rheinland-Pfalz	Sender Mainz-Kastel
+91400	47.337060	10.202110	100	0.1	H	330-30,220-280,300-310	A201	  OE 1  	Ö1	Sender Mittelberg 1
+91400	48.904910	8.720340	100	0.5	H	30-240,290-310	D60C	die neue	Die neue Welle	Wasserturm Wartberg
+91500	48.903028	11.162583	100	0.01	H	ND	D313	BAYERN 3	Bayern 3	Eichstätt
+91500	53.264006	7.436417	100	0.5	H	70-170,230-310,340-350	D220	DLF Kult	Deutschlandfunk Kultur	Fernmeldeturm Nüttermoor
+91500	51.800178	10.614369	47.7	100	H	ND	D3C2	MDR JUMP	MDR Jump	Sendeanlagen auf dem Brocken
+91500	50.832000	5.925755	100	10.7	V	300-330	83D1	  BNR   	BNR Nieuwsradio	Sender Eys
+91500	47.841769	12.653644	100	5	H	ND	D312	Bayern 2	Bayern 2	Sender Hochberg
+91500	45.976944	8.946669	100	20	H	ND	-	-	RSI Rete Due	Sender Monte San Salvatore
+91500	48.586345	7.795656	100	1	V	240-320	F7A0	LIBERTE 	Radio Liberté	Sender Straßburg (Rheinhafen)
+91500	48.390347	9.895706	100	1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Ulm-Ermingen
+91500	47.681097	8.646814	100	0.5	V	ND	4F0C	MUNOT   	Radio Munot	Sendeturm Cholfirst
+91500	50.338256	9.527029	100	0.32	H	ND	D367	hr-iNFO 	hr-info	Sendeturm Schlüchtern
+91600	51.698016	14.272885	100	0.5	H	ND	-	-	Schlager Radio (Berlin/Brandenburg)	Funkturm Klein Oßnig
+91600	47.618203	12.992439	100	0.1	H	ND	-	  Dlf   	Deutschlandfunk	Sender Berchtesgaden
+91600	53.229492	14.207636	100	1.3	H	230-240	132F	 ENERGY 	Energy Berlin	Sender Casekow
+91600	53.833722	8.648311	100	10	H	80-220	D385	 N-JOY  	N-Joy	Sender Cuxhaven
+91600	46.759167	13.458889	100	3	H	250-90	A201	  OE 1  	Ö1	Sender Goldeck
+91600	49.249111	12.890956	100	50	H	ND	-	Bayern 2	Bayern 2	Sender Hoher Bogen
+91600	49.753611	9.307778	100	0.01	H	20-180	DD04	SWR4 HN 	SWR4 Baden-Württemberg	Sender Kirschfurt
+91600	50.260050	7.520897	100	40	H	310-260	D3A3	  SWR3  	SWR3	Sender Koblenz (Dieblich-Naßheck)
+91600	49.943819	9.193540	100	0.1	H	ND	141B	GALAXY  	Radio Galaxy	Sender Stengerts
+91600	47.729167	7.348889	100	100	H	200-40	F203	MUSIQUE 	France Musique	Sendeturm Mulhouse-Belvédère
+91700	48.858222	2.294500	100	10	V	ND	F203	 MUSIQUE	France Musique	Eiffelturm
+91700	53.499581	10.190611	100	0.2	H	ND	105E	 ByteFM 	ByteFM	Fernmeldeturm Hamburg-Lohbrügge
+91700	51.469728	6.650789	100	0.1	H	ND	-	-	Radio K.W.	Fernmeldeturm Moers
+91700	48.565439	13.433525	100	0.2	H	ND	-	GALAXY	Radio Galaxy	Fernmeldeturm Passau-Haidenhof
+91700	48.752761	8.202344	100	0.5	H	30-90	D3A5	DASDING 	DASDING	Fremersbergturm
+91700	50.446822	11.004367	100	100	H	ND	D6F1	MDR THUE	MDR Thüringen	Sender Bleßberg
+91700	54.332506	8.788957	100	0.5	H	50-130	D75B	KLASSIK 	Klassik Radio	Sender Garding
+91700	51.319300	9.470000	100	0.2	H	150-100	1B2E	TEDDY   	Radio Teddy	Sender Kassel (Tannenwäldchen)
+91700	47.689617	13.580069	100	0.12	H	ND	A802	*Radio S	Radio Salzburg	Sender Katrin
+91700	53.105322	12.180058	100	10	H	ND	D323	 radio3 	radio3	Sender Pritzwalk
+91700	51.401339	8.062169	100	0.1	H	ND	D394	WDR 4   	WDR 4	Sender Schlossberg (Arnsberg)
+91700	56.098771	10.216746	100	60	H	195-125	9203	DR P3   	DR P3	Sender Søsterhøj
+91700	49.756794	6.611989	100	0.3	H	100-140	D3A5	DASDING 	DASDING	Sender Trier-Markusberg
+91800	50.135300	8.654681	100	0.1	H	70-110,140-300,340-10	1361	 Radio X	Radio X	Europaturm
+91800	52.794918	13.385942	323.73	1.3	H	70-130	1337	 POWER  	Power Radio	Rundfunksendestelle Zehlendorf
+91800	50.979397	7.463061	100	10	H	350-70,130-140,220-240,300-330	DC92	WDR 2 W 	WDR 2	Sender Engelskirchen
+91800	47.464511	12.202950	100	0.2	M	330-10	A201	  OE 1  	Ö1	Sender Hohe Salve
+91800	48.305883	8.992278	100	40	H	ND	D3A2	SWR Kult	SWR Kultur	Sender Raichberg
+91800	52.977306	9.606733	100	5	H	100-180	D581	NDR 1 LG	NDR 1 Niedersachsen	Sender Visselhövede
+91800	47.620797	8.226844	100	0.25	H	90-270	4F2B	ARGOVIA 	Radio Argovia	Sender Waldshut
+91800	51.479003	9.151011	100	0.5	H	0-40,280-320	D592	WDR 2 BI	WDR 2	Sender Warburg
+91800	49.756666	9.523055	100	0.1	H	ND	D3A2	SWR Kult	SWR Kultur	Sender Wertheim (Schloßberg)
+91800	52.902794	6.403537	100	93	H	ND	-	-	NPO Radio 1	Sendeturm Smilde
+91900	50.556439	6.236077	100	50	H	ND	-	-	WDR 4	Rundfunksender Monschau
+91900	53.753317	20.518147	100	0.5	H	ND	-	-	Radiostacja "Radiostacja" Sp. z o.o.	Sendemast Olsztyn-Pieczewo
+91900	52.194717	12.560828	100	30	H	60-220,250-320,350-40	D333	 Fritz  	Fritz	Sender Belzig-Weitzgrund
+91900	49.530942	9.332961	100	0.1	H	ND	D301	SWR1 BW 	SWR1 Baden-Württemberg	Sender Buchen
+91900	46.505650	9.841011	100	2	H	20-60,200-240	4AB1	SRF 1 GR	Radio SRF 1	Sender Celerina
+91900	48.785542	10.668209	44.1	25	H	ND	D911	B1 Schw 	Bayern 1	Sender Hühnerberg (Schwaben)
+91900	49.466386	6.396903	100	5	H	300-60	D3B1	  SR 1  	SR 1 Europawelle	Sender Moseltal
+91900	50.797394	9.461219	100	20	H	ND	D664	hr4 Nord	hr4	Sender Rimberg
+91900	47.723000	13.009000	100	0.04	H	ND	-	BAYERN 1	Bayern 1	Sender Untersberg
+92000	47.571761	7.687110	100	5	H	20-110	D3A2	SWR Kult	SWR Kultur	Fernsehturm St. Chrischona
+92000	49.624610	7.923680	100	60	H	ND	D3A2	SWR Kult	SWR Kultur	Sender Donnersberg
+92000	47.565447	9.674178	100	0.5	H	ND	-	Bayern 2	Bayern 2	Sender Hoyerberg
+92000	48.276472	16.333361	100	100	H	ND	A201	-	-	Sender Kahlenberg
+92000	53.333333	14.675000	100	60	H	ND	-	-	Radio Szczecin	Sender Kołowo
+92000	51.965014	7.359972	100	25	H	ND	D395	WDR 5   	WDR 5	Sender Nottuln
+92000	50.400510	12.350290	100	10	H	20-240,270-300,340-350	D3C8	RADIOPSR	Radio PSR	Sender Schöneck
+92000	46.186472	7.288911	100	2	H	ND	44B1	SRF 1 BE	Radio SRF 1	Sendeturm Haute-Nendaz
+92100	48.858222	2.294500	100	8	V	ND	F208	  MOUV' 	Le Mouv'	Eiffelturm
+92100	53.521769	8.649169	100	25	H	240-60	D345	NEXT   	Bremen Next	Fernmeldeturm Schiffdorf
+92100	50.395519	8.023092	100	0.2	H	350-120	1364	harmony 	harmony.fm	Fernmeldeturm Staffel
+92100	50.504689	7.016369	100	0.3	H	ND	D3A2	SWR Kult	SWR Kultur	Sender Altenahr
+92100	49.853056	11.060278	100	0.2	H	330-100	DA1B	 BAMBERG	Radio Bamberg	Sender Bamberg (Kälberberg)
+92100	48.816964	13.217583	100	100	H	ND	-	BAYERN 1	Bayern 1	Sender Brotjacklriegel
+92100	51.801521	10.532278	100	100	H	ND	-	-	NDR 2	Sender Harz-West
+92100	50.875068	5.846606	100	10	V	ND	83D3	100% NL 	100% NL	Sender Hulsberg
+92100	49.433761	6.596192	100	0.1	H	20-90	D3B2	SRkultur	SR kultur	Sender Merzig
+92100	54.833831	9.409514	100	0.16	H	110-160	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Wassersleben
+92200	54.207400	9.097300	100	0.1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Heide
+92200	51.040000	13.838889	100	100	H	ND	D4C1	MDR SN D	MDR Sachsen	Fernsehturm Dresden
+92200	50.149826	9.667411	100	0.01	H	ND	D711	BAYERN 1	Bayern 1	Sender Burgsinn
+92200	47.586111	11.103056	100	0.01	H	160-210,260-310	D312	Bayern 2	Bayern 2	Sender Oberammergau
+92200	53.396017	12.463794	100	0.2	H	ND	D379	 OSTSEE 	Ostseewelle	Sender Röbel-Woldzegarten
+92200	47.304722	9.539722	100	0.2	H	ND	-	-	Rete Uno	Sender Rüthi/Bismer
+92200	47.729167	7.348889	100	1	V	280-10	F217	  F U N 	Fun Radio	Sendeturm Mulhouse-Belvédère
+92300	47.548611	10.570278	100	0.05	H	ND	D911	B1 Schw 	Bayern 1	Breitenberg (Tannheimer Berge)
+92300	50.860833	21.050556	100	60	V	ND	3211	POLSKIE 	Polskie Radio 1	Fernsehturm Święty Krzyż
+92300	53.231111	23.026111	100	30	H	ND	-	-	PR1	Sendemast Krynice
+92300	50.951156	8.532131	100	15	H	ND	DB92	WDR 2 SI	WDR 2	Sender Biedenkopf
+92300	53.519228	10.102836	272.7	6.3	H	350-310	D384	NDR Info	NDR Info	Sender Billwerder-Moorfleet
+92300	49.958983	7.900806	100	0.32	H	ND	D366	 YOU FM 	You FM	Sender Bingen
+92300	49.246503	7.279911	100	5	H	ND	D3B1	  SR 1  	SR 1 Europawelle	Sender Blieskastel
+92300	49.323000	11.381000	175.5	25	H	ND	D312	Bayern 2	Bayern 2	Sender Dillberg
+92300	53.956332	14.149999	100	1	H	ND	D385	 N-JOY  	N-Joy	Sender Heringsdorf
+92300	48.586345	7.795656	100	4	V	210-350	F204	  F I P 	FIP	Sender Straßburg (Rheinhafen)
+92300	47.099320	6.859550	100	1.4	H	ND	43D1	RTS-1ERE	La Première	Sendeturm Mont Cornu
+92400	48.174444	11.553611	100	0.32	H	ND	D01C	 Radio  	Radio Horeb	Olympiaturm
+92400	49.845003	7.855022	100	0.05	H	ND	-	-	geplant	Sender Bad Kreuznach-Kauzenburg
+92400	52.506033	13.219514	100	80	H	ND	D323	 radio3 	radio3	Sender Berlin-Scholzplatz
+92400	47.689617	13.580069	100	0.6	H	ND	A707	*RADIO* 	Radio Oberösterreich	Sender Katrin
+92400	50.577000	7.340300	140.4	50	H	ND	D3A1	SWR1 RP 	SWR1 Rheinland-Pfalz	Sender Linz am Rhein
+92400	49.739444	9.393333	100	0.01	H	280-50	D3A3	  SWR3  	SWR3	Sender Rauenberg
+92400	54.129459	12.126515	100	0.1	H	140-200	D409	Sunshine	sunshine live	Sender Rostock-Toitenwinkel
+92400	52.374586	8.029953	100	8	H	ND	D781	NDR 1 OS	NDR 1 Niedersachsen	Sender Schleptruper Egge
+92400	47.629028	15.859111	100	9	H	30-80	A213	  FM4   	FM4	Sender Sonnwendstein
+92400	47.936017	8.826781	100	40	H	90-170	-	-	SWR1 Baden-Württemberg	Sender Witthoh
+92400	49.601306	9.744833	100	0.05	H	ND	D301	SWR1 BW 	SWR1 Baden-Württemberg	Sender Wittigbachtal
+92500	53.095728	8.791867	100	0.2	H	350-200,230-320	1343	weser.tv	Radio Weser.TV Bremen	Fernmeldeturm Bremen
+92500	49.471933	10.039089	100	0.01	H	ND	D3A2	SWR Kult	SWR Kultur	Sender Creglingen
+92500	48.780556	8.565278	100	0.01	H	60-340	D301	SWR1 BW 	SWR1 Baden-Württemberg	Sender Enztal
+92500	50.020731	6.104819	100	50	H	ND	-	-	RTL Radio Lëtzebuerg	Sender Hosingen
+92500	50.851458	10.465400	100	80	H	ND	D4F1	MDR THUE	MDR Thüringen	Sender Inselsberg
+92500	47.208772	11.461697	100	45	H	ND	A201	-	–	Sender Patscherkofel
+92500	49.459642	7.771178	100	0.25	H	80-280	D3A5	DASDING 	DASDING	Sender Rotenberg
+92500	48.521747	13.487375	100	3	H	160-220	A201	  OE 1  	Ö1	Sender Schardenberg
+92600	50.650786	8.580333	100	0.1	H	20-60,120-160,190-230	D46A	RADIOBOB	Radio Bob	Fernmeldeturm Dünsberg
+92600	53.938180	21.845620	100	10	V	ND	-	-	Polskie Radio 2	RTCN Miłki
+92600	50.049561	7.151253	100	0.01	H	ND	D3A3	  SWR3  	SWR3	Sender Alf-Bullay
+92600	51.967958	9.215147	100	0.05	H	30-70	D382	 NDR 2  	NDR 2	Sender Bad Pyrmont
+92600	47.731222	12.894944	100	0.05	H	ND	-	-	Deutschlandfunk Kultur	Sender Bad Reichenhall
+92600	47.777806	7.701553	100	8.4	H	340-200	D3A2	SWR Kult	SWR Kultur	Sender Blauen
+92600	55.283090	10.474751	100	60	H	130-320	9203	DR P3   	DR P3	Sender Fünen
+92600	52.327678	9.736758	100	2.5	H	340-70	D385	 N-JOY  	N-JOY	Sender Hemmingen
+92600	48.384678	14.254575	100	14.2	H	ND	A3FF	kronehit	kronehit	Sender Lichtenberg
+92600	49.433761	6.596192	100	0.5	H	20-90	10B2	 bigFM  	bigFM	Sender Merzig
+92600	48.543214	11.431336	100	0.5	H	30-90	D318	ANTENNE 	Antenne Bayern	Sender Pfaffenhofen (Ilm)
+92600	48.381969	9.948672	100	10	H	ND	-	-	SWR1 Baden-Württemberg	Sender Ulm-Kuhberg
+92700	49.966939	11.644444	100	0.1	H	330-280	1B12	GALAXY  	Radio Galaxy	Fernmeldeturm Bayreuth
+92700	50.737167	6.403472	100	0.5	H	ND	-	-	Radio Rur	Fernmeldeturm Großhau
+92700	48.082956	12.363798	100	0.3	H	ND	-	ISW 	Radio ISW	Fernmeldeturm Schnaitsee
+92700	53.461600	7.506922	100	1.6	H	160-0,30-50,80-130	D385	 N-JOY  	N-Joy	Sender Aurich-Popens
+92700	52.382811	14.425831	100	5	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Booßen
+92700	49.249111	12.890956	100	0.4	H	ND	-	CHARVARI	Radio Charivari	Sender Hoher Bogen
+92700	51.838214	9.395875	100	0.5	H	160-190	D881	NDR 1 BS	NDR 1 Niedersachsen	Sender Holzminden
+92700	51.319300	9.470000	100	0.1	H	20-320	D210	  Dlf   	Deutschlandfunk	Sender Kassel (Tannenwäldchen)
+92700	46.945833	9.594444	100	3	V	170-230,270-350	4F04	  FM1   	Radio FM1	Sender Valzeina
+92700	48.652532	14.813451	100	2	H	ND	A201	-	Ö1	Sender Wachberg
+92700	52.244920	8.899379	100	0.1	H	ND	-	-	WDR 3	Sender Wittekindsberg
+92800	53.521769	8.649169	100	0.05	H	90-50	D385	 N-JOY  	N-Joy	Fernmeldeturm Schiffdorf
+92800	53.592611	11.457833	100	30	H	50-310	D471	NDR1 SN,	NDR 1 Radio MV	Schweriner Fernsehturm
+92800	50.663678	7.959272	100	25	H	ND	D3A3	  SWR3  	SWR3	Sender Bad Marienberg
+92800	50.253122	10.984831	100	0.3	H	ND	D315	BR24    	BR24	Sender Coburg-Eckardtsberg
+92800	50.622358	12.870269	100	100	H	ND	D5C1	MDR SN C	MDR Sachsen	Sender Geyer
+92800	47.801105	11.024580	100	12.5	H	ND	D311	BAYERN 1	Bayern 1	Sender Hohenpeißenberg
+92800	47.630833	12.243333	100	0.05	H	230-300	D312	Bayern 2	Bayern 2	Sender Inntal
+92800	52.535039	7.353167	100	15	H	ND	D781	NDR 1 OS	NDR 1 Niedersachsen	Sender Lingen
+92800	47.602564	8.407228	100	2.6	H	ND	D3A2	SWR Kult	SWR Kultur	Sender Wannenberg
+92800	49.306944	19.940278	100	10	H	ND	-	-	Polskie Radio Jedynka	Sendeturm Gubałówka
+92900	48.240236	16.410094	100	2.8	V	140-300	A3DE	ARABELLA	Radio Arabella	Donauturm
+92900	49.425961	11.038953	100	0.32	H	ND	D01B	RADIO N1	Hit Radio N1/Camillo/AREF/Pray 92,9	Fernmeldeturm Nürnberg
+92900	48.807742	8.624289	100	5	H	290-80	D301	SWR1 BW 	SWR1 Baden-Württemberg	Sender Langenbrand
+92900	47.203056	10.166667	100	0.02	H	ND	A201	  OE 1  	Ö1	Sender Lech
+92900	49.869839	8.383614	100	0.1	H	200-340	DAA4	SWR4 MZ 	SWR4 Rheinland-Pfalz	Sender Nierstein
+92900	47.689486	9.070164	100	0.05	H	140-190	49B1	SRF 1 SG	Radio SRF 1	Sender Reichenau (Ermatingen)
+92900	49.220478	7.003022	100	1	H	40-90,210-230	D3B9	CLASSIC 	Classic Rock Radio	Sender Saarbrücken-Winterberg
+92900	53.043328	8.458681	100	1	H	40-50,90-150,210-350	D385	 N-JOY  	N-Joy	Sender Steinkimmen
+92900	47.723000	13.009000	100	0.1	H	ND	-	Bayern 2	Bayern 2	Sender Untersberg
+93000	53.563056	9.975833	100	0.05	H	40-130,160-250,290-10	1054	FSK 93.0	Freies Sender Kombinat	Heinrich-Hertz-Turm
+93000	50.188056	19.116944	100	60	H	ND	-	-	RMF FM (Radio Muzyka Fakty)	Sendemast Kosztowy
+93000	53.753317	20.518147	100	30	H	ND	-	-	PR2 Polskie Radio S.A.	Sendemast Olsztyn-Pieczewo
+93000	49.845558	7.054153	100	50	H	210-140	D3A2	SWR Kult	SWR Kultur	Sender Haardtkopf
+93000	49.039681	12.171600	100	25	H	ND	D312	Bayern 2	Bayern 2	Sender Hohe Linie
+93000	51.421056	14.283794	100	1	H	ND	D7C1	MDR SN B	MDR Sachsen	Sender Hoyerswerda/Zeißig
+93000	48.618015	9.785440	100	0.5	H	ND	D301	SWR1 BW 	SWR1 Baden-Württemberg	Sender Oberböhringen
+93000	47.386080	8.568211	100	0.4	H	190-310	4F29	 105 FM 	Planet 105/Goat Radio	Sendeturm Zürichberg
+93100	49.602542	14.671093	100	94	H	ND	-	R-ZURNAL	ČRo - Radiožurnál	Mezivrata
+93100	52.506033	13.219514	100	25	H	ND	D335	  Info  	rbb24 Inforadio	Sender Berlin-Scholzplatz
+93100	50.708067	7.096673	100	35	H	ND	D393	WDR 3   	WDR 3	Sender Bonn-Venusberg
+93100	53.833722	8.648311	100	10	H	80-220	D384	NDR Info	NDR Info	Sender Cuxhaven
+93100	50.495019	11.367822	100	0.05	H	ND	D313	BAYERN 3	Bayern 3	Sender Ebersdorf
+93100	48.785542	10.668209	44.1	10	H	ND	D314	BR-KLASS	BR-Klassik	Sender Hühnerberg (Schwaben)
+93100	50.369439	9.980508	100	100	H	ND	D312	Bayern 2	Bayern 2	Sender Kreuzberg
+93100	53.858525	10.688828	100	0.5	H	ND	D7E1	NDR 1 HL	NDR 1	Sender Lübeck-Wallanlagen
+93100	47.586111	11.103056	100	0.01	H	160-210,260-310	D314	BR-KLASS	BR-Klassik	Sender Oberammergau
+93100	56.098771	10.216746	100	0.5	V	40-80,110-0	9619	THEVOICE	The Voice	Sender Søsterhøj
+93100	49.147777	9.262309	100	0.15	H	70-0	D3A5	DASDING 	DASDING	Sender Weinsberg
+93100	47.729167	7.348889	100	1	V	220-10	F216	RMC INFO	Radio Monte Carlo	Sendeturm Mulhouse-Belvédère
+93200	49.486936	8.492175	100	1	H	ND	-	-	Rockland Radio	Fernmeldeturm Mannheim
+93200	51.040000	13.838889	100	1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernsehturm Dresden
+93200	47.365278	15.183333	100	20	H	10-70,230-280	A902	RADIO-ST	Radio Steiermark	Mugel
+93200	48.569300	12.112706	100	0.25	H	50-210	D314	BR-KLASS	BR-Klassik	Sender Altdorf
+93200	49.507408	9.782433	100	25	H	ND	-	-	SWR Kultur	Sender Bad Mergentheim (Löffelstelzen)
+93200	54.791839	9.503394	100	25	H	ND	D382	 NDR 2  	NDR 2	Sender Flensburg
+93200	47.750000	11.574444	100	0.1	H	150-210	D220	DKULTUR 	Deutschlandradio Kultur	Sender Gaißach
+93200	50.585649	8.454049	100	0.32	H	ND	-	hr-info 	hr-info	Sender Klein Altenstädten
+93200	47.692350	8.613094	100	0.2	V	170-230	4F38	RADIO 1 	Radio 1	Sender Neuhausen am Rheinfall (Engiwald)
+93200	48.562831	13.459086	100	0.5	H	ND	D312	Bayern 2	Bayern 2	Sender Passau
+93200	47.056567	8.485119	100	1	V	110-250	4F10	SUNSHINE	Radio Sunshine	Sender Rigi
+93200	50.426835	11.613465	100	1	H	10-50	D8F8	AT-OST  	Antenne Thüringen	Sender Sieglitzberg
+93200	51.906044	8.821789	100	100	H	ND	D592	WDR 2 OW	WDR 2	Sender Teutoburger Wald
+93200	46.105536	7.054003	100	2	H	50-80	43D1	RTS-1ERE	La Première	Sendeturm Ravoire
+93300	48.903028	11.162583	100	0.01	H	ND	-	BR-KLASS	BR-Klassik	Eichstätt
+93300	50.824844	8.794092	100	0.05	H	180-320	D220	DKULTUR 	Deutschlandradio Kultur	Fernmeldeturm Marburg
+93300	50.083056	17.230972	100	20	H	ND	-	-	Radio Proglas	Fernsehturm Praděd
+93300	48.174444	11.553611	100	0.32	H	ND	101A	 ENERGY 	Energy München	Olympiaturm
+93300	50.504689	7.016369	100	0.1	H	ND	D6A4	SWR4 KO 	SWR4 Rheinland-Pfalz	Sender Altenahr
+93300	53.065497	10.897275	100	10	H	ND	-	NDR Kult	NDR Kultur	Sender Dannenberg/Zernien
+93300	49.463395	6.095921	100	100	H	50-110,220-290	7111	RTLRADIO	RTL – Deutschlands Hit-Radio	Sender Düdelingen
+93300	49.457215	8.968878	100	0.01	H	ND	D301	SWR1 BW 	SWR1 Baden-Württemberg	Sender Eberbach
+93300	49.778669	7.459272	100	0.01	H	ND	D3A3	  SWR3  	SWR3	Sender Kirn-Gauskopf
+93300	51.786411	6.111144	100	2	H	ND	D792	WDR 2 RR	WDR 2	Sender Kleve
+93300	47.508075	9.779942	100	50	H	90-220	A201	  OE 1  	Ö1	Sender Pfänder
+93300	51.013793	11.258650	100	5	H	20-280	D4F1	MDR THUE	MDR Thüringen	Sender Weimar (Ettersberg)
+93400	51.583017	9.956145	100	1	H	ND	-	-	Radio 21	Fernmeldeturm Bovenden
+93400	51.741881	13.941964	100	30	H	ND	-	 INFO   	Rbb24 Inforadio / Sorbischer Rundfunk (rbb)	Fernmeldeturm Calau
+93400	50.368872	8.012508	100	0.1	H	ND	D3A2	SWR Kult	SWR Kultur	Sender Diez-Geisenberg
+93400	55.283090	10.474751	100	3	V	260-110	9205	NOVA    	NOVA	Sender Fünen
+93400	54.180408	7.883275	100	0.16	H	310-110	D382	 NDR 2  	NDR 2	Sender Helgoland
+93400	50.875068	5.846606	100	13	V	290-340,160-180	8202	RADIO 2 	NPO Radio 2	Sender Hulsberg
+93400	49.221201	15.339351	100	20	H	250-140	2205	RADIO-F1	Frekvence 1	Sender Javořice
+93400	49.932811	9.240836	100	25	H	ND	D313	BAYERN 3	Bayern 3	Sender Pfaffenberg
+93400	47.423928	7.683249	100	0.8	V	ND	46B1	SRF 1 AG	Radio SRF 1	Sendeturm Chöpfli
+93500	47.548611	10.570278	100	0.05	H	ND	D313	BAYERN 3	Bayern 3	Breitenberg (Tannheimer Berge)
+93500	48.858222	2.294500	100	10	V	ND	F202	 CULTURE	France Culture	Eiffelturm
+93500	51.595462	11.957315	100	5	H	230-180	D3D8	BROCKEN 	Radio Brocken	Fernmeldeturm Petersberg
+93500	47.345378	16.379050	100	7.5	H	190-250	A404	RADIO-B 	Radio Burgenland	Sendeanlage Hirschenstein
+93500	49.845003	7.855022	100	0.05	H	ND	D3A3	  SWR3  	SWR3	Sender Bad Kreuznach-Kauzenburg
+93500	50.253122	10.984831	100	5	H	ND	D511	B1 Fran 	Bayern 1	Sender Coburg-Eckardtsberg
+93500	48.610778	8.201839	100	80	H	320-230	-	-	SWR1 Baden-Württemberg	Sender Hornisgrinde
+93500	47.452500	11.066389	100	0.1	H	310-60	D312	Bayern 2	Bayern 2	Sender Kreuzeck
+93500	51.148086	7.756700	100	35	H	ND	DB92	WDR 2 SI	WDR 2	Sender Nordhelle
+93500	52.888244	7.849903	100	1.6	H	350-120,210-300	D385	 N-JOY  	N-Joy	Sender Peheim
+93500	54.129459	12.126515	100	40	H	40-140	D382	 NDR 2  	NDR 2	Sender Rostock-Toitenwinkel
+93600	52.520803	13.409450	100	2.4	H	330-280	10B2	 JAM FM 	Jam FM	Berliner Fernsehturm
+93600	53.809019	8.883739	100	2.7	H	270-330	D359	 ROCK HH	Rock Antenne Hamburg	Fernmeldeturm Otterndorf
+93600	47.351368	8.490244	100	0.75	M	ND	4F38	RADIO 1 	Radio 1	Fernsehturm Uetliberg
+93600	53.743158	10.704436	100	1	H	130-170,320-20	D75B	KLASSIK 	Klassik Radio	Sender Berkenthin
+93600	50.218750	6.750642	100	8	H	ND	DCA4	SWR4 TR 	SWR4 Rheinland-Pfalz	Sender Eifel
+93600	50.533825	9.722533	100	0.3	H	210-350	D366	 YOU FM 	You FM	Sendeturm Künzell (Hessischer Rundfunk)
+93600	52.533542	6.139568	100	5.9	V	ND	-	-	Radio Veronica	Sendeturm Zwollerkerspel
+93700	51.914639	10.468286	100	0.1	H	90-310	D382	 NDR 2  	NDR 2	Sender Goslar
+93700	50.022558	8.277069	100	1	H	ND	D3A3	  SWR3  	SWR3	Sender Mainz-Kastel
+93700	51.511870	10.759500	100	0.08	H	110-80	D3D5	  MDR   	MDR Aktuell	Sender Nordhausen/Hesseröder Berg
+93700	47.703750	12.012667	100	100	H	290-70	D411	B1 Obb  	Bayern 1	Sender Wendelstein
+93800	53.095728	8.791867	100	100	H	ND	D341	Bremen 1	Bremen Eins	Fernmeldeturm Bremen
+93800	52.414186	10.774333	100	0.1	H	330-170	178D	Radio38 	Radio38	Fernmeldeturm Klieversberg
+93800	47.872697	8.005486	100	5	H	ND	D3A3	  SWR3  	SWR3	Sender Feldberg
+93800	46.799167	12.783056	100	2.6	M	250-100	A502	RADIO-K 	Radio Kärnten	Sender Rauchkofel
+93800	53.396017	12.463794	100	5	H	ND	D378	 80s80s 	80s80s MV	Sender Röbel-Woldzegarten
+93800	49.628689	6.613583	216	5	H	350-290	D3A2	SWR Kult	SWR Kultur	Sender Saarburg
+93800	49.184786	9.665764	100	100	H	ND	-	-	SWR Kultur	Sender Waldenburg-Friedrichsberg
+93900	49.561092	7.542850	100	25	H	240-210	D3A2	SWR Kult	SWR Kultur	Fernmeldeturm Bornberg
+93900	51.728294	9.487464	100	0.5	H	ND	-	 WDR 5  	WDR 5	Fernmeldeturm Höxter
+93900	50.778808	6.243647	100	20	H	ND	D394	WDR 4   	WDR 4	Sender Aachen-Stolberg
+93900	46.271036	7.935772	100	2.4	H	20-70	43B2	 SRF 2  	Radio SRF 2 Kultur	Sender Gebidem
+93900	55.734778	12.491751	100	60	H	ND	9203	DR P3   	DR P3	Sender Gladsaxe
+93900	54.480781	9.661219	100	0.5	H	80-110,240-30	D75B	KLASSIK 	Klassik Radio	Sender Güby
+93900	47.145833	10.625278	100	0.15	H	ND	AA0A	ORF Tiro	Radio Tirol	Sender Landeck 1
+93900	47.283510	13.097990	100	0.2	H	10-70,150-180,270-290	A802	*Radio S	Radio Salzburg	Sender Luxkogel
+93900	50.815460	8.788882	100	1	H	220-320	D366	 YOU FM 	You FM	Sender Marburg
+93900	47.337909	10.161461	100	0.02	H	10-70,160-220	A201	  OE 1  	Ö1	Sender Mittelberg 2
+93900	47.478513	10.641948	100	0.21	H	60-110,170-220	A399	U1*TIROL	Radio U1	Sender Reutte-Hahnenkamm
+93900	48.543642	9.038114	100	0.5	H	ND	-	-	Deutschlandfunk	Sender Tübingen (Heuberg)
+93900	51.185000	12.280000	100	100	H	ND	D6C1	MDR SN L	MDR Sachsen	Sender Wiederau
+93900	52.244920	8.899379	100	0.05	H	ND	-	-	Deutschlandfunk	Sender Wittekindsberg
+94000	48.240236	16.410094	100	0.4	H	230-110	AC53	-ORANGE-	Radio Orange	Donauturm
+94000	53.065497	10.897275	100	1	H	ND	-	 N-JOY 	N-JOY	Sender Dannenberg/Zernien
+94000	51.021111	3.235556	100	6.3	H	ND	-	-	TOPradio	Sender Egem
+94000	47.805231	13.112036	100	0.27	H	ND	A852	 ENERGY 	Energy Salzburg	Sender Gaisberg
+94000	48.683331	10.160089	100	0.1	H	ND	D210	  Dlf   	Deutschlandfunk	Sender Heidenheim (Schmittenberg)
+94000	53.956332	14.149999	100	1	H	ND	D382	 NDR 2  	NDR 2	Sender Heringsdorf
+94000	48.610778	8.201839	100	0.63	H	140-170,200-280	-	-	SWR4 Baden-Württemberg	Sender Hornisgrinde
+94000	47.565447	9.674178	100	0.5	H	ND	-	BAYERN 3	Bayern 3	Sender Hoyerberg
+94000	50.260050	7.520897	100	40	H	ND	D3A2	SWR Kult	SWR Kultur	Sender Koblenz (Dieblich-Naßheck)
+94000	53.858525	10.688828	100	0.5	H	ND	D385	 N-JOY  	N-JOY	Sender Lübeck-Wallanlagen
+94000	47.661389	11.793889	100	0.1	H	190-50	D411	B1 Obb  	Bayern 1	Sender Wallberg
+94000	52.392994	9.799656	100	0.1	H	70-90,120-190,230-290,320-10	D210	  Dlf   	Deutschlandfunk	Telemax
+94000	45.763611	4.822222	100	3	H	ND	-	-	France Culture	Tour métallique de Fourvière
+94100	48.837897	10.362652	100	0.05	H	ND	DE04	SWR4 UL 	SWR4 Baden-Württemberg	Sender Bopfingen
+94100	49.530942	9.332961	100	0.05	H	ND	D3A3	  SWR3  	SWR3	Sender Buchen
+94100	47.464511	12.202950	100	0.2	M	330-10	AA0A	ORF Tiro	Radio Tirol	Sender Hohe Salve
+94100	48.867265	14.281283	100	62	H	ND	-	Radio F1	Frekvence 1	Sender Kleť
+94100	51.965014	7.359972	100	25	H	ND	DA92	WDR 2 ML	WDR 2	Sender Nottuln
+94100	49.601306	9.744833	100	0.05	H	ND	D3A3	  SWR3  	SWR3	Sender Wittigbachtal
+94200	53.483586	13.602283	100	6.3	H	60-110	D371	NDR 1 MV	NDR 1 Radio MV	Fernmeldeturm Helpterberg
+94200	50.828783	7.280325	100	0.5	H	20-60,100-230	D47C	 BONN/SU	Radio Bonn/Rhein-Sieg	Fernmeldeturm Lohmar-Birk
+94200	50.556439	6.236077	100	50	H	ND	-	-	WDR 2	Rundfunksender Monschau
+94200	51.967958	9.215147	100	0.05	H	30-70	D385	 N-JOY  	N-Joy	Sender Bad Pyrmont
+94200	47.618203	12.992439	100	0.3	H	ND	-	BAYERN 3	Bayern 3	Sender Berchtesgaden
+94200	53.519228	10.102836	272.7	1	H	280-40	D385	 N-JOY  	N-Joy	Sender Billwerder-Moorfleet
+94200	50.446822	11.004367	100	100	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Bleßberg
+94200	54.791839	9.503394	100	0.5	V	320-20	9201	DR P1   	DR P1 / DR P2	Sender Flensburg
+94200	49.222806	7.032486	100	1	H	290-0	10B2	 bigFM  	big FM	Sender Halberg
+94200	47.801105	11.024580	100	12.5	H	ND	D312	Bayern 2	Bayern 2	Sender Hohenpeißenberg
+94200	51.421056	14.283794	100	1	H	ND	D3D5	MDR     	MDR Aktuell	Sender Hoyerswerda/Zeißig
+94200	47.387906	7.231347	100	9	H	180-230	43D1	RTS-1ERE	RTS La Première	Sender Les Ordons
+94200	53.105322	12.180058	100	0.5	H	350-30	D335	 Info-  	Inforadio	Sender Pritzwalk
+94200	52.902794	6.403537	100	1	H	ND	-	-	100% NL	Sendeturm Smilde
+94200	47.386080	8.568211	100	0.2	V	80-210	4F38	RADIO 1 	Radio 1	Sendeturm Zürichberg
+94300	52.520803	13.409450	100	25	H	ND	D32B	94,3 RS2	94,3 RS2	Berliner Fernsehturm
+94300	48.858222	2.294500	100	4	V	ND	F22B	 ORIENT 	Radio Orient	Eiffelturm
+94300	51.188056	7.077222	100	0.2	H	90-130	D47D	   RSG  	Radio RSG	Fernmeldeturm Solingen
+94300	49.754397	6.664911	100	0.2	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Trier-Petrisberg
+94300	49.434650	10.312750	100	0.32	H	60-200,230-340	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Burgbernheim
+94300	54.106503	11.766177	81	0.2	H	ND	-	NDR 1 MV	NDR 1 Radio MV	Sender Diedrichshagen
+94300	48.780556	8.565278	100	0.1	H	60-340	D3A3	  SWR3  	SWR3	Sender Enztal
+94300	47.337060	10.202110	100	0.1	H	330-30,220-280,300-310	AB02	RADIO-V 	Radio Vorarlberg	Sender Mittelberg 1
+94300	48.305883	8.992278	100	40	H	ND	D3A3	  SWR3  	SWR3	Sender Raichberg
+94300	51.479003	9.151011	100	0.5	H	0-40,280-320	D393	WDR 3   	WDR 3	Sender Warburg
+94300	47.378111	13.769944	100	5	H	260-300,30-70	A201	  OE 1  	Ö1	Sendeturm Hauser Kaibling
+94400	53.938180	21.845620	100	10	V	ND	-	-	Polskie Radio 3	RTCN Miłki
+94400	50.232200	8.458800	100	100	H	ND	D361	  hr1   	hr1	Sendeanlagen auf dem Großen Feldberg
+94400	48.816964	13.217583	100	100	H	ND	-	BAYERN 3	Bayern 3	Sender Brotjacklriegel
+94400	53.794300	12.691850	100	1	H	ND	-	-	N-Joy	Sender Hardtberg
+94400	53.043328	8.458681	100	100	H	ND	D383	NDR Kult	NDR Kultur	Sender Steinkimmen
+94400	53.475278	14.543889	100	0.5	H	ND	-	-	Radio Szczecin.fm	Sender Warszewo
+94400	46.186472	7.288911	100	2	H	ND	43D1	RTS-1ERE	La Première	Sendeturm Haute-Nendaz
+94500	47.671389	9.181111	100	0.2	H	210-330	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldegebäude Konstanz
+94500	49.425961	11.038953	100	0.32	H	ND	101C	RADIO F 	Radio F/Jazztime Nürnberg	Fernmeldeturm Nürnberg
+94500	48.147425	11.549794	100	0.1	H	ND	1016	ROCKANBY	Rock Antenne	Fernmeldeturm der Oberpostdirektion München
+94500	51.183937	5.975646	100	100	V	ND	8204	RADIO4NL	NPO Radio 4	Fernsehturm Roermond
+94500	47.571761	7.687110	100	0.9	V	190-260	40FF	Radio X 	Radio X	Fernsehturm St. Chrischona
+94500	50.188056	19.116944	100	0.5	H	ND	-	-	Roxy FM Katowice	Sendemast Kosztowy
+94500	54.332700	10.068000	171.9	15	H	ND	D385	 N-JOY  	N-Joy	Sender Kiel
+94500	46.797222	14.959722	100	1.5	H	190-250	A502	RADIO-K 	Radio Kärnten	Sender Koralpe
+94500	47.448622	9.701919	100	0.2	V	ND	AB02	RADIO-V 	Radio Vorarlberg	Sender Lauterach
+94500	50.400510	12.350290	100	3	H	ND	D210	  Dlf   	Deutschlandfunk	Sender Schöneck
+94500	48.586345	7.795656	100	4	V	220-350	F734	TOPMUSIC	Top Music	Sender Straßburg (Rheinhafen)
+94500	48.381969	9.948672	100	10	H	ND	-	-	SWR4 Baden-Württemberg	Sender Ulm-Kuhberg
+94600	47.351368	8.490244	100	1.8	H	270-170	48B1	SRF 1 ZH	Radio SRF 1	Fernsehturm Uetliberg
+94600	51.800178	10.614369	47.7	60	H	ND	D4D1	MDR S-AN	MDR Sachsen-Anhalt	Sendeanlagen auf dem Brocken
+94600	50.240103	6.336486	100	0.1	H	ND	DCA4	SWR4 TR 	SWR4 Rheinland-Pfalz	Sender Bleialf
+94600	53.833722	8.648311	100	1	H	290-340	D383	NDR Kult	NDR Kultur	Sender Cuxhaven
+94600	49.756666	9.523055	100	0.1	H	ND	D3A3	  SWR3  	SWR3	Sender Wertheim (Schloßberg)
+94700	50.510961	9.226608	100	0.1	H	240-350	D46A	RADIOBOB	Radio BOB! Hessen Rock’n Pop	Fernmeldeturm Hoherodskopf
+94700	53.753317	20.518147	100	0.5	H	ND	-	-	Radio WAWA WAWA S.A.	Sendemast Olsztyn-Pieczewo
+94700	52.382811	14.425831	100	3	H	120-170,350-70	D32B	94,3 rs2	94,3 rs2	Sender Booßen
+94700	48.013392	7.793678	100	0.5	H	10-210	1702	baden.fm	baden.fm	Sender Freiburg-Lehen
+94700	53.871578	11.233293	100	0.1	H	ND	-	-	Ostseewelle	Sender Grevesmühlen
+94700	47.801105	11.024580	100	0.05	H	280-320	D210	  DLF   	Deutschlandfunk	Sender Hohenpeißenberg
+94700	49.249111	12.890956	100	50	H	ND	-	BAYERN 3	Bayern 3	Sender Hoher Bogen
+94700	51.421056	14.283794	100	1	H	ND	D3C3	MDR     	MDR Kultur	Sender Hoyerswerda/Zeißig
+94700	49.681150	7.328036	100	0.2	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Idar-Oberstein-Hillschied
+94700	48.276472	16.333361	100	3	H	ND	A404	-	Burgenland	Sender Kahlenberg
+94700	47.478513	10.641948	100	0.15	H	70-100,180-200,280-320	AA0A	ORF Tiro	Radio Tirol	Sender Reutte-Hahnenkamm
+94700	53.396017	12.463794	100	10	H	ND	D383	NDR Kult	NDR Kultur	Sender Röbel-Woldzegarten
+94700	54.864036	8.920547	100	0.2	H	110-250	D75B	KLASSIK 	Klassik Radio	Sender Süderlügum
+94700	50.799925	12.965756	100	0.5	H	ND	-	-	MDR Aktuell	Sendeturm Chemnitz-Reichenhain
+94800	52.417467	13.127679	100	4	H	0-100,160-240	D02E	BBCWorld	BBC World Service	Fernmeldeturm Berlin-Schäferberg
+94800	49.200792	8.121783	100	0.1	H	ND	1BA4	ANTENNE 	Antenne Landau	Fernmeldeturm Landau
+94800	49.888939	11.062411	100	25	H	ND	D311	BAYERN 1	Bayern 1	Sender Bamberg (Geisberg)
+94800	47.805231	13.112036	100	100	H	ND	A802	*Radio S	Radio Salzburg	Sender Gaisberg
+94800	50.915389	11.601142	100	0.2	H	220-300	DAFA	*TOP 40*	Radio Top 40	Sender Jena
+94800	50.577000	7.340300	140.4	50	H	ND	D3A3	  SWR3  	SWR3	Sender Linz am Rhein
+94800	49.943819	9.193540	100	0.1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Stengerts
+94800	47.729167	7.348889	100	1	V	220-10	F213	EUROPE 1	Europe 1	Sendeturm Mulhouse-Belvédère
+94800	52.902794	6.403537	100	93	H	ND	-	-	NPO Radio Klassiek	Sendeturm Smilde
+94900	52.829167	11.689167	100	10	H	ND	D6D1	MDR S-AN	MDR Sachsen-Anhalt	Fernsehturm Dequede
+94900	49.878389	8.051028	91.8	5	H	ND	DAA4	SWR4 MZ 	SWR4 Rheinland-Pfalz	Rheinsender
+94900	49.471933	10.039089	100	0.01	H	ND	DD04	SWR4 HN 	SWR4 Baden-Württemberg	Sender Creglingen
+94900	50.811242	12.215697	100	3	H	ND	D3F9	LANDESW.	Landeswelle Thüringen	Sender Gera-Ronneburg
+94900	54.195467	9.248333	100	0.8	H	260-320	D385	 N-JOY  	N-Joy	Sender Heide
+94900	52.145031	8.724678	100	0.5	H	ND	D798	 HERFORD	Radio Herford	Sender Herford
+94900	49.753611	9.307778	100	0.01	H	20-180	D3A3	  SWR3  	SWR3	Sender Kirschfurt
+94900	49.756794	6.611989	100	0.1	H	100-140	D3A1	SWR1 RP 	SWR1 Rheinland-Pfalz	Sender Trier-Markusberg
+94900	47.774431	9.726042	100	60	H	190-100	D3A2	SWR Kult	SWR Kultur	Sender Waldburg
+95000	53.095728	8.791867	100	1	H	ND	D045	Bremen 5	Bremen Fünf	Fernmeldeturm Bremen
+95000	53.563056	9.975833	100	0.1	H	ND	1451	8090OAHH	Oldie Antenne Hamburg	Heinrich-Hertz-Turm
+95000	49.602542	14.671093	100	94	H	ND	-	BLANIK	Rádio Blaník (Střední Čechy)	Mezivrata
+95000	51.808333	11.722778	100	1	H	10-340	D3DA	ROCKLAND	Rockland Sachsen-Anhalt	Sender Bernburg
+95000	49.039681	12.171600	100	25	H	ND	D811	B1 NbOpf	Bayern 1	Sender Hohe Linie
+95000	47.601082	7.639949	100	0.2	H	330-180	D220	DKULTUR 	Deutschlandradio Kultur	Sender Lörrach (Obertüllingen)
+95000	48.640417	7.486583	100	48	H	ND	F203	MUSIQUE 	France Musique	Sender Nordheim
+95000	50.797394	9.461219	100	50	H	ND	D367	hr-info 	hr-info	Sender Rimberg
+95000	47.258822	10.185064	100	0.012	V	ND	AB02	RADIO-V 	Radio Vorarlberg	Sender Warth
+95100	50.135300	8.654681	100	0.2	H	80-110,160-220,260-300	1362	FRANKFRT	Radio Frankfurt	Europaturm
+95100	51.741881	13.941964	100	22.4	H	ND	-	 radio1 	radioeins (rbb)	Fernmeldeturm Calau
+95100	52.414186	10.774333	100	0.1	H	210-180	D38A	RADIO 21	Radio 21	Fernmeldeturm Klieversberg
+95100	48.860828	10.137419	100	50	H	ND	D301	SWR1 BW 	SWR1 Baden-Württemberg	Sender Aalen
+95100	50.049561	7.151253	100	0.01	H	ND	D3A2	SWR Kult	SWR Kultur	Sender Alf-Bullay
+95100	51.914639	10.468286	100	0.1	H	90-310	D383	NDR Kult	NDR Kultur	Sender Goslar
+95100	51.356300	7.134100	270.9	100	H	ND	D393	WDR 3   	WDR 3	Sender Langenberg
+95100	49.697322	7.321211	100	0.01	H	ND	D3A2	SWR Kult	SWR Kultur	Sender Nahetal
+95100	55.122822	9.186148	100	60	H	ND	9201	DR P1   	DR P1/DR P2	Sender Rangstrup
+95100	49.739444	9.393333	100	0.01	H	280-50	D301	SWR1 BW 	SWR1 Baden-Württemberg	Sender Rauenberg
+95100	47.602564	8.407228	100	2.6	H	ND	D301	SWR1 BW 	SWR1 Baden-Württemberg	Sender Wannenberg
+95200	46.608953	14.144869	100	1	H	240-100	A562	'WELLE 1	Welle 1	Aussichtsturm Pyramidenkogel
+95200	51.728294	9.487464	100	0.5	H	ND	-	 WDR 3  	WDR 3	Fernmeldeturm Höxter
+95200	50.446822	11.004367	100	20	H	350-180,260-300	D3C3	  MDR   	MDR Kultur	Sender Bleßberg
+95200	43.601651	1.473026	100	5	H	ND	F208	LE MOUV	Le Mouv'	Sender Bonhoure
+95200	53.333333	14.675000	100	60	H	ND	-	-	Radio ZET	Sender Kołowo
+95200	48.384678	14.254575	100	100	H	ND	A707	*RADIO* 	Radio Oberösterreich	Sender Lichtenberg
+95200	48.872135	8.683923	100	0.5	H	ND	-	-	Deutschlandfunk Kultur	Sender Pforzheim-Dillweissenstein
+95200	48.154611	8.659139	100	2	H	ND	DB04	SWR4 FR 	SWR4 Baden-Württemberg	Sender Rottweil-Stadt
+95300	49.963633	6.523194	100	0.1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Bitburg
+95300	51.595462	11.957315	100	2	H	20-90,140-260,290-320	D3D5	  MDR   	MDR Aktuell	Fernmeldeturm Petersberg
+95300	53.592611	11.457833	100	100	H	60-300	D220	Dlf Kult	Deutschlandfunk Kultur	Schweriner Fernsehturm
+95300	53.753317	20.518147	100	60	H	ND	-	-	RMF FM Radio Muzyka Fakty Sp. z o.o.	Sendemast Olsztyn-Pieczewo
+95300	48.569300	12.112706	100	0.25	H	50-210	D313	BAYERN 3	Bayern 3	Sender Altdorf
+95300	49.508761	12.004831	100	1	H	ND	-	RAMASURI	Radio Ramasuri	Sender Amberg
+95300	48.191664	16.255064	100	0.8	M	80-150,280-340	AC0C	RADIO-W 	Radio Wien	Sender Himmelhof
+95300	50.875068	5.846606	100	10	V	ND	851D	L1 Radio	L1 Radio	Sender Hulsberg
+95300	52.167772	9.132869	100	0.1	H	0-130	D384	NDR Info	NDR Info	Sender Rinteln
+95300	47.729167	7.348889	100	0.4	V	140-60	F751	PHARE FM	Phare FM	Sendeturm Mulhouse-Belvédère
+95300	52.533542	6.139568	100	20	V	ND	-	-	BNR Nieuwsradio	Sendeturm Zwollerkerspel
+95400	51.949925	7.666342	100	0.3	H	ND	D399	MUENSTER	Antenne Münster	Fernmeldeturm Münster
+95400	53.521769	8.649169	100	25	H	240-60	D342	Bremen 2	Bremen Zwei	Fernmeldeturm Schiffdorf
+95400	51.040000	13.838889	100	100	H	ND	D3C3	MDR     	MDR Kultur	Fernsehturm Dresden
+95400	52.794918	13.385942	323.73	1.3	H	60-90	D338	BB RADIO	BB Radio	Rundfunksendestelle Zehlendorf
+95400	50.663678	7.959272	100	25	H	ND	D3A2	SWR Kult	SWR Kultur	Sender Bad Marienberg
+95400	48.338339	8.153547	100	0.5	H	ND	D301	SWR1 BW 	SWR1 Baden-Württemberg	Sender Brandenkopf
+95400	49.221201	15.339351	100	20	H	250-140	2424	CRO PLUS	ČRo Plus	Sender Javořice
+95400	47.475911	12.429842	100	4.5	H	ND	-	-	Radio Tirol	Sender Kitzbüheler Horn
+95400	50.254708	6.358919	100	0.05	H	170-150	D210	  DLF   	Deutschlandfunk	Sender Schnee-Eifel
+95400	47.198311	15.465400	100	60	M	ND	A902	RADIO-ST	Radio Steiermark	Sender Schöckl
+95400	47.249389	9.342661	100	60	H	220-350	43B2	 SRF 2  	Radio SRF 2 Kultur	Sender Säntis
+95400	46.105536	7.054003	100	0.1	V	330-80	4F18	CHABLAIS	Radio Chablais	Sendeturm Ravoire
+95500	48.174444	11.553611	100	0.32	H	ND	101B	 CHARI  	95.5 Charivari	Olympiaturm
+95500	50.188056	19.116944	100	1	H	ND	-	-	Radio WAWA	Sendemast Kosztowy
+95500	49.340669	7.015742	100	100	H	280-130	D3B3	  SR 3  	SR 3 Saarlandwelle	Sender Göttelborner Höhe
+95500	51.207800	9.846880	198	100	H	ND	D362	  hr2   	hr2-kultur	Sender Hoher Meißner
+95500	48.618015	9.785440	100	0.5	H	ND	D3A3	  SWR3  	SWR3	Sender Oberböhringen
+95500	52.888244	7.849903	100	0.1	H	290-190	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Peheim
+95500	48.993342	12.075361	100	0.2	H	ND	-	Dlf	DLF	Sender Regensburg-Ziegetsberg
+95600	47.671389	9.181111	100	0.05	H	180-220	43B3	 SRF 3  	Radio SRF 3	Fernmeldegebäude Konstanz
+95600	53.095728	8.791867	100	0.2	H	90-170	D343	COSMO   	Cosmo	Fernmeldeturm Bremen
+95600	52.829167	11.689167	100	1	H	ND	D5D9	 S A W  	Radio SAW	Fernsehturm Dequede
+95600	51.698016	14.272885	100	1.3	H	ND	-	-	94,3 RS2	Funkturm Klein Oßnig
+95600	53.627397	9.723644	100	0.2	H	ND	D385	 N-JOY  	N-Joy	NDR-Mess- und Empfangsstation Wittsmoor
+95600	47.649186	13.088853	100	0.08	H	ND	A802	*Radio S	Radio Salzburg	Sender Hallein-Zinkenkogel
+95600	48.785542	10.668209	44.1	1	H	10-210	D51A	RT1 NORD	Hitradio RT1 Nordschwaben	Sender Hühnerberg (Schwaben)
+95600	49.995562	13.079357	100	89	H	ND	232D	R-VLTAVA	ČRo Vltava	Sender Krašov
+95600	48.562831	13.459086	100	0.5	H	230-80	D314	BR-KLASS	BR-Klassik	Sender Passau
+95600	49.932811	9.240836	100	25	H	ND	D711	BAYERN 1	Bayern 1	Sender Pfaffenberg
+95600	46.977794	7.528642	100	0.5	M	200-250	401A	RABE    	Radio RaBe	Sendeturm Bern-Bantiger
+95600	50.578618	5.552126	100	50	M	ND	6354	CLASS.21	Classic 21	Sendeturm Bol d’Air
+95700	48.760620	12.334860	100	0.1	H	ND	-	MAXIMAL	Maximal Radio	Fernmeldeturm Hofkirchen
+95700	52.241470	8.936710	100	0.5	H	ND	DA9C	R WESTF 	Radio Westfalica	Fernmeldeturm Jakobsberg
+95700	52.062050	9.960856	100	0.5	H	330-50	D385	 N-JOY  	N-Joy	Fernmeldeturm Sibbesse
+95700	51.125547	7.109801	100	1	H	ND	DC92	WDR 2 W 	WDR 2	Fernmeldeturm Witzhelden
+95700	51.967958	9.215147	100	0.05	H	30-70	D383	NDR Kult	NDR Kultur	Sender Bad Pyrmont
+95700	50.416783	7.590503	100	2	H	90-290	D3A5	DASDING 	DASDING	Sender Bendorf-Vierwindenhöhe
+95700	51.021111	3.235556	100	50	H	ND	-	-	VRT Radio 1	Sender Egem
+95700	47.750000	11.574444	100	0.1	H	150-210	D412	Bayern2S	Bayern 2	Sender Gaißach
+95700	54.332700	10.068000	171.9	1	H	ND	D383	NDR Kult	NDR Kultur	Sender Kiel
+95700	48.941000	8.852000	245.7	2	H	ND	D804	SWR4 KA 	SWR 4 Baden-Württemberg	Sender Mühlacker
+95700	50.773690	11.182840	100	10	H	330-190,250-270	-	 LW-THUE	Landeswelle Thüringen	Sender Remda
+95700	47.056567	8.485119	100	1	V	120-240	4F0D	PILATUS 	Radio Pilatus	Sender Rigi
+95700	48.652532	14.813451	100	2	H	ND	A602	-	Radio Niederösterreich	Sender Wachberg
+95700	53.475278	14.543889	100	1	H	ND	-	-	Radio Eska Rock	Sender Warszewo
+95700	50.531792	9.727683	100	0.32	H	90-190,230-270,320-60	1364	harmony 	harmony.fm	Sendeturm Künzell (DFMG)
+95700	47.729167	7.348889	100	100	H	200-40	F201	  INTER 	France Inter	Sendeturm Mulhouse-Belvédère
+95800	52.520803	13.409450	100	100	H	ND	D332	 radio1 	Radio Eins (rbb)	Berliner Fernsehturm
+95800	49.425961	11.038953	100	0.32	H	ND	1C15	RADIO Z 	Radio Z/Star FM 107.8/99.0	Fernmeldeturm Nürnberg
+95800	54.071444	12.077942	100	0.16	H	350-110	D571	NDR1 HRO	NDR 1 Radio MV	Fernmeldeturm Rostock
+95800	53.461600	7.506922	100	25	H	ND	D681	NDR 1 OL	NDR 1 Niedersachsen	Sender Aurich-Popens
+95800	50.943992	8.212781	100	20	H	ND	D395	WDR 5   	WDR 5	Sender Ederkopf
+95800	47.553333	10.317097	100	100	H	300-100	D313	BAYERN 3	Bayern 3	Sender Grünten
+95800	54.129459	12.126515	100	0.1	H	70-80,140-280	1B2E	 Radio  	Radio Teddy	Sender Rostock-Toitenwinkel
+95800	47.629028	15.859111	100	9	H	30-80	A602	RADIO-N 	Radio Niederösterreich	Sender Sonnwendstein
+95900	51.595462	11.957315	100	1	H	330-30,150-250	14D2	 corax  	Radio Corax	Fernmeldeturm Petersberg
+95900	50.778808	6.243647	100	20	H	ND	D393	WDR 3   	WDR 3	Sender Aachen-Stolberg
+95900	47.841769	12.653644	100	5	H	ND	D313	BAYERN 3	Bayern 3	Sender Hochberg
+95900	47.630833	12.243333	100	0.05	H	230-300	D313	BAYERN 3	Bayern 3	Sender Inntal
+95900	47.452500	11.066389	100	0.1	H	310-60	D314	BR-KLASS	BR-Klassik	Sender Kreuzeck
+95900	53.858525	10.688828	100	0.1	H	ND	D384	NDR Info	NDR Info	Sender Lübeck-Wallanlagen
+95900	46.799167	12.783056	100	2.6	M	250-100	AA0A	ORF Tiro	Radio Tirol	Sender Rauchkofel
+95900	56.098771	10.216746	100	60	H	195-125	9E02	DRP4OSTJ	DR P4	Sender Søsterhøj
+95900	52.977306	9.606733	100	5	H	100-180	D882	 NDR 2  	NDR 2	Sender Visselhövede
+95900	49.376240	8.121100	100	25	H	ND	D8A4	SWR4 LU 	SWR4 Rheinland-Pfalz	Sender Weinbiet
+95900	49.376240	8.121100	100	25	H	ND	-	-	SWF1 Rheinland-Pfalz	Sender Weinbiet
+96000	48.858222	2.294500	100	10	V	ND	F214	SKYROCK 	Skyrock	Eiffelturm
+96000	53.483586	13.602283	100	100	H	10-80	D383	NDR Kult	NDR Kultur	Fernmeldeturm Helpterberg
+96000	53.521769	8.649169	100	0.1	H	0-60,240-340	D381	NDR1 NDS	NDR 1 Niedersachsen	Fernmeldeturm Schiffdorf
+96000	53.563056	9.975833	100	0.05	H	250-150	1056	TIDE96.0	TIDE.radio	Heinrich-Hertz-Turm
+96000	53.231111	23.026111	100	30	H	ND	-	-	PR3	Sendemast Krynice
+96000	52.273778	7.818067	100	0.5	H	310-90	DA92	WDR 2 MS	WDR 2	Sender Blomenkamp
+96000	47.236111	9.733611	100	4	H	120-170	AB02	RADIO-V 	Radio Vorarlberg	Sender Dünserberg
+96000	48.013392	7.793678	100	1	H	40-180	D3A2	SWR Kult	SWR Kultur	Sender Freiburg-Lehen
+96000	51.914639	10.468286	100	0.1	H	90-310	D384	NDR Info	NDR Info	Sender Goslar
+96000	51.838214	9.395875	100	0.5	H	160-190	D882	 NDR 2  	NDR 2	Sender Holzminden
+96000	49.488814	6.585561	100	0.01	H	20-80	D3B3	  SR 3  	SR 3 Saarlandwelle	Sender Mettlach
+96000	50.030031	11.808550	100	100	H	ND	D312	Bayern 2	Bayern 2	Sender Ochsenkopf
+96000	51.401339	8.062169	100	0.1	H	ND	D391	1LIVE   	1 Live	Sender Schlossberg (Arnsberg)
+96100	53.095728	8.791867	100	0.2	H	90-170	1441	ROLAND  	Radio Roland	Fernmeldeturm Bremen
+96100	51.183937	5.975646	100	0.3	V	ND	-	QMusic-L	Qmusic Limburg	Fernsehturm Roermond
+96100	46.320833	7.673056	100	1.5	H	90-120,240-270	43D2	ESPACE 2	Espace 2	Sender Feschel
+96100	54.791839	9.503394	100	25	H	ND	D383	NDR Kult	NDR Kultur	Sender Flensburg
+96100	48.785542	10.668209	44.1	25	H	ND	D312	Bayern 2	Bayern 2	Sender Hühnerberg (Schwaben)
+96100	50.260050	7.520897	100	10	H	ND	D3A1	SWR1 RP 	SWR1 Rheinland-Pfalz	Sender Koblenz (Dieblich-Naßheck)
+96100	49.466386	6.396903	100	5	H	300-60	D3B3	  SR 3  	SR 3 Saarlandwelle	Sender Moseltal
+96100	47.586111	11.103056	100	0.01	H	160-210,260-310	D313	BAYERN 3	Bayern 3	Sender Oberammergau
+96100	51.303983	13.009564	100	0.32	H	70-150	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Oschatz
+96100	47.723000	13.009000	100	0.1	H	ND	-	BAYERN 3	Bayern 3	Sender Untersberg
+96100	50.742800	4.584100	100	35	M	ND	6351	La 1ere 	La Première	Sender Wavre
+96100	51.278556	11.463247	100	0.1	H	30-300,320-0	D4F1	MDR THUE	MDR Thüringen	Sender Wendelstein (Sachsen-Anhalt)
+96200	50.824844	8.794092	100	0.2	H	190-290	1364	harmony 	harmony.fm	Fernmeldeturm Marburg
+96200	50.860833	21.050556	100	60	V	ND	3233	 Polskie	Polskie Radio 3	Fernsehturm Święty Krzyż
+96200	50.959025	11.022850	100	0.6	H	0-130	15F2	F.R.E.I.	Radio F.R.E.I.	Sender Erfurt (Chamissostr.)
+96200	52.327678	9.736758	100	5	H	ND	D382	 NDR 2  	NDR 2	Sender Hemmingen
+96200	47.698286	16.305272	100	3.2	H	30-90	A404	RADIO-B 	Radio Burgenland	Sender Heuberg
+96200	48.610778	8.201839	100	80	H	320-230	-	-	SWR Kultur	Sender Hornisgrinde
+96200	56.567610	9.046650	100	0.16	H	ND	-	-	Radio Solo	Sender Skive
+96300	49.265623	12.049110	100	0.32	H	ND	-	-	gong fm	Fernmeldeturm Burglengenfeld
+96300	48.174444	11.553611	100	0.32	H	ND	101E	GONG96.3	Radio Gong 96.3	Olympiaturm
+96300	52.506033	13.219514	100	80	H	ND	D324	 COSMO  	Cosmo (WDR/RB/rbb)	Sender Berlin-Scholzplatz
+96300	43.601651	1.473026	100	2	H	ND	F202	 CULTURE	France Culture	Sender Bonhoure
+96300	50.422578	6.459003	100	10	H	280-70,120-160	D393	WDR 3   	WDR 3	Sender Eifel-Bärbelkreuz
+96300	54.195467	9.248333	100	15	H	ND	D382	 NDR 2  	NDR 2	Sender Heide
+96300	50.369439	9.980508	100	100	H	ND	D313	BAYERN 3	Bayern 3	Sender Kreuzberg
+96300	47.337909	10.161461	100	0.02	H	10-70,160-220	AB02	RADIO-V 	Radio Vorarlberg	Sender Mittelberg 2
+96300	45.976944	8.946669	100	20	H	ND	-	-	SRF 1	Sender Monte San Salvatore
+96300	53.475278	14.543889	100	1	H	ND	-	-	Polskie Radio Program II	Sender Warszewo
+96300	47.378111	13.769944	100	5	H	260-300,30-70	A902	RADIO-ST	Radio Steiermark	Sendeturm Hauser Kaibling
+96300	47.099320	6.859550	100	1.4	H	ND	43D2	ESPACE2 	Espace 2	Sendeturm Mont Cornu
+96400	48.858222	2.294500	100	4	V	ND	F227	   BFM  	BFM Business	Eiffelturm
+96400	51.728294	9.487464	100	0.5	H	ND	-	 WDR 2  	WDR 2 Bielefeld	Fernmeldeturm Höxter
+96400	53.461600	7.506922	100	10	H	160-0,30-50,80-130	D384	NDR Info	NDR Info	Sender Aurich-Popens
+96400	53.065497	10.897275	100	25	H	ND	-	NDR 2 (b	NDR 2	Sender Dannenberg/Zernien
+96400	49.458264	8.226667	100	0.1	H	220-320	D3A9	 big FM 	bigFM	Sender Friedelsheim
+96400	49.778669	7.459272	100	0.01	H	ND	D3A1	SWR1 RP 	SWR1 Rheinland-Pfalz	Sender Kirn-Gauskopf
+96400	47.208772	11.461697	100	45	H	ND	AA0A	-	Tirol	Sender Patscherkofel
+96400	52.374586	8.029953	100	0.2	H	0-90,140-190,230-330	D385	 N-JOY  	N-Joy	Sender Schleptruper Egge
+96400	50.578618	5.552126	100	5	V	160-290,340-10	6351	La 1ere	La Première	Sendeturm Bol d’Air
+96500	47.548611	10.570278	100	0.02	H	ND	D210	  Dlf   	Deutschlandfunk	Breitenberg (Tannheimer Berge)
+96500	53.483586	13.602283	100	10	H	10-50,120-220,280-320	D210	  Dlf   	Deutschlandfunk	Fernmeldeturm Helpterberg
+96500	48.816964	13.217583	100	100	H	ND	-	Bayern 2	Bayern 2	Sender Brotjacklriegel
+96500	55.734778	12.491751	100	60	H	ND	9602	DRP4 KBH	DR P4	Sender Gladsaxe
+96500	51.914639	10.468286	100	0.1	H	90-310	D385	 N-JOY  	N-Joy	Sender Goslar
+96500	51.356300	7.134100	270.9	45	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Langenberg
+96500	51.356300	7.134100	270.9	50	H	ND	-	-	BFBS Radio 1	Sender Langenberg
+96500	47.203056	10.166667	100	0.02	H	ND	AB02	RADIO-V 	Radio Vorarlberg	Sender Lech
+96500	43.424874	2.463153	100	80	H	ND	F202	CULTURE 	France Culture	Sender Pic de Nore
+96500	49.184786	9.665764	100	100	H	ND	-	-	SWR3	Sender Waldenburg-Friedrichsberg
+96500	46.186472	7.288911	100	2	H	ND	43D2	ESPACE2 	Espace 2	Sendeturm Haute-Nendaz
+96600	52.241470	8.936710	100	0.03	H	ND	D390	BFBS GER	BFBS Germany	Fernmeldeturm Jakobsberg
+96600	54.791839	9.503394	100	0.5	V	320-20	9C02	DRP4 SYD	DR P4	Sender Flensburg
+96600	51.319300	9.470000	100	0.32	H	230-20,50-60,110-170	1364	harmony 	harmony.fm	Sender Kassel (Tannenwäldchen)
+96600	52.535039	7.353167	100	0.5	H	80-160,210-40	D385	 N-JOY  	N-Joy	Sender Lingen
+96600	47.056567	8.485119	100	22.5	H	30-50,260-310,340-350	43B2	 SRF 2  	Radio SRF 2 Kultur	Sender Rigi
+96600	47.304722	9.539722	100	0.2	H	ND	-	-	SRF 2 Kultur	Sender Rüthi/Bismer
+96600	48.586345	7.795656	100	1	V	220-350	F731	ACCENT 4	Accent 4	Sender Straßburg (Rheinhafen)
+96600	48.543642	9.038114	100	2	H	90-330	-	-	Wüste Welle/helle welle	Sender Tübingen (Heuberg)
+96600	51.185000	12.280000	100	100	H	ND	D210	  Dlf   	Deutschlandfunk	Sender Wiederau
+96700	47.671389	9.181111	100	0.05	H	180-220	49B1	SRF 1 SG	Radio SRF 1	Fernmeldegebäude Konstanz
+96700	53.095728	8.791867	100	50	H	ND	D345	NEXT   	Bremen Next	Fernmeldeturm Bremen
+96700	50.232200	8.458800	100	100	H	ND	D362	  hr2   	hr2-kultur	Sendeanlagen auf dem Großen Feldberg
+96700	47.731222	12.894944	100	0.3	H	ND	-	-	Bayern 2	Sender Bad Reichenhall
+96700	52.495750	13.357718	100	0.8	H	ND	-	-	Radio France Internationale	Sender Berlin-Schöneberg
+96700	48.728072	9.310408	100	0.1	H	20-280	D210	  Dlf   	Deutschlandfunk	Sender Esslingen (Zollberg)
+96700	46.271036	7.935772	100	2.4	H	20-70	43E1	RETE UNO	Rete Uno	Sender Gebidem
+96700	46.797222	14.959722	100	1.5	H	190-250	A201	  OE 1  	Ö1	Sender Koralpe
+96700	48.384678	14.254575	100	4	H	ND	A755	ARABELLA	Radio Arabella	Sender Lichtenberg
+96700	54.129459	12.126515	100	40	H	30-140	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Rostock-Toitenwinkel
+96700	51.010915	4.463197	100	2	V	ND	-	-	Joe FM	Wasserturm Mechelen-Zuid
+96800	48.147425	11.549794	100	0.32	H	160-260,340-80	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm der Oberpostdirektion München
+96800	52.382811	14.425831	100	5	H	ND	D323	 radio3 	radio3	Sender Booßen
+96800	49.139200	8.928528	100	0.32	H	ND	-	-	Radio Ton	Sender Eppingen
+96800	55.283090	10.474751	100	60	H	130-320	9B02	DRP4 FYN	DR P4	Sender Fünen
+96800	49.249111	12.890956	100	50	H	ND	-	BAYERN 1	Bayern 1	Sender Hoher Bogen
+96800	51.411847	11.076150	100	3	H	310-260	D6F9	LW NORD 	Landeswelle Thüringen	Sender Kulpenberg
+96900	48.858222	2.294500	100	4	V	ND	FE45	VOLTAGE 	Voltage FM	Eiffelturm
+96900	54.207400	9.097300	100	0.3	H	ND	D3EA	RADIOBOB	Radio BOB!	Fernmeldeturm Heide
+96900	49.412583	7.740639	100	0.5	H	310-10,50-210	1AA2	ANTENNE 	Antenne Kaiserslautern	Fernmeldeturm Kaiserslautern
+96900	52.829167	11.689167	100	10	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernsehturm Dequede
+96900	48.860828	10.137419	100	5	H	ND	DE04	SWR4 UL 	SWR4 Baden-Württemberg	Sender Aalen
+96900	47.618203	12.992439	100	0.3	H	ND	-	Bayern 2	Bayern 2	Sender Berchtesgaden
+96900	50.446822	11.004367	100	20	H	340-70,100-110,170-180	D3C2	MDR JUMP	MDR Jump	Sender Bleßberg
+96900	43.601651	1.473026	100	1	V	ND	F229	BEUR FM 	Beur FM	Sender Bonhoure
+96900	51.421056	14.283794	100	0.2	H	ND	14C2	  R.SA  	R.SA	Sender Hoyerswerda/Zeißig
+96900	47.692350	8.613094	100	0.2	V	170-230	4F15	RADIO 24	Radio 24	Sender Neuhausen am Rheinfall (Engiwald)
+96900	53.475278	14.543889	100	1	H	ND	-	-	Radio ESKA Szczecin	Sender Warszewo
+96900	47.808561	9.585839	100	0.1	H	ND	-	-	Radio 7	Sender Weingarten (Schussental)
+96900	49.756666	9.523055	100	0.1	H	ND	D301	SWR1 BW 	SWR1 Baden-Württemberg	Sender Wertheim (Schloßberg)
+97000	47.777806	7.701553	100	8.4	H	340-200	D3A3	  SWR3  	SWR3	Sender Blauen
+97000	46.505650	9.841011	100	0.4	H	30-70,190-230	4F2A	ENGIADIN	Radio Engiadina	Sender Celerina
+97000	50.622358	12.870269	100	100	H	ND	D210	  Dlf   	Deutschlandfunk	Sender Geyer
+97000	47.606944	11.316111	100	0.1	H	350-40,170-210	D312	Bayern 2	Bayern 2	Sender Herzogstand
+97000	47.841769	12.653644	100	5	H	ND	D314	BR-KLASS	BR-Klassik	Sender Hochberg
+97000	49.039681	12.171600	100	5	H	ND	D314	BR-KLASS	BR-Klassik	Sender Hohe Linie
+97000	50.020731	6.104819	100	100	H	ND	-	-	RTL – Deutschlands Hit-Radio	Sender Hosingen
+97000	51.906044	8.821789	100	100	H	ND	D393	WDR 3   	WDR 3	Sender Teutoburger Wald
+97000	48.940000	8.427222	100	20	H	350-150	D804	SWR4 KA 	SWR4 Baden-Württemberg	Sender Wattkopf
+97100	53.483586	13.602283	100	30	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Helpterberg
+97100	49.425961	11.038953	100	0.32	H	ND	171E	 GONG   	Radio Gong 97,1	Fernmeldeturm Nürnberg
+97100	52.992600	10.531300	100	0.2	H	120-190	D220	DKULTUR 	Deutschlandradio Kultur	Fernmeldeturm Uelzen
+97100	49.780544	9.906283	100	0.3	H	ND	-	-	derzeit ungenutzt	Frankenwarte
+97100	53.563056	9.975833	100	0.1	H	ND	1B16	 ENERGY 	Energy Hamburg	Heinrich-Hertz-Turm
+97100	53.938180	21.845620	100	6	V	ND	-	-	Polskie Radio 1	RTCN Miłki
+97100	49.916158	8.339081	100	0.1	H	250-310	10AB	 97eins 	97eins	Sender Bodenheim
+97100	49.530942	9.332961	100	0.05	H	ND	D3A2	SWR Kult	SWR Kultur	Sender Buchen
+97100	50.884881	8.040294	100	0.5	H	ND	DB92	WDR 2 SI	WDR 2	Sender Siegen-Giersberg
+97100	49.564914	8.675228	100	0.04	H	190-320	D301	SWR1 BW 	SWR1 Baden-Württemberg	Sender Weinheim
+97100	47.936017	8.826781	100	40	H	90-170	-	-	SWR3	Sender Witthoh
+97100	52.902794	6.403537	100	0.32	H	ND	-	-	RADIONL	Sendeturm Smilde
+97200	53.095728	8.791867	100	0.5	H	80-190	102B	METROPOL	Radyo Metropol FM	Fernmeldeturm Bremen
+97200	54.209451	10.724126	100	0.2	H	20-80,140-200	D75B	KLASSIK 	Klassik Radio	Fernmeldeturm Bungsberg
+97200	50.631822	6.262725	100	0.05	H	110-180	D098	Antenne 	Antenne AC	Fernsehsender Monschau
+97200	50.049561	7.151253	100	0.05	H	ND	D6A4	SWR4 KO 	SWR4 Rheinland-Pfalz	Sender Alf-Bullay
+97200	52.495750	13.357718	100	0.16	H	ND	-	-	Radio Golos Berlina 97.2 FM	Sender Berlin-Schöneberg
+97200	49.471933	10.039089	100	0.01	H	ND	D3A3	  SWR3  	SWR3	Sender Creglingen
+97200	50.832000	5.925755	100	13	V	300-330	8202	RADIO 2 	NPO Radio 2	Sender Eys
+97200	50.851458	10.465400	100	100	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Inselsberg
+97200	47.689617	13.580069	100	0.6	H	ND	A201	  OE 1  	Ö1	Sender Katrin
+97200	49.753611	9.307778	100	0.01	H	20-180	D3A2	SWR Kult	SWR Kultur	Sender Kirschfurt
+97200	55.122822	9.186148	100	60	H	95-210	9203	DR P3   	DR P3	Sender Rangstrup
+97200	49.241047	8.850578	100	0.5	H	70-130,270-320	D8A9	 bigFM  	bigFM	Sender Sinsheim
+97200	48.563333	9.635833	100	0.01	H	ND	D3A2	SWR Kult	SWR Kultur	Sender Wiesensteig
+97300	49.474436	8.423928	100	0.1	H	180-310	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Ludwigshafen am Rhein
+97300	54.071444	12.077942	100	2	H	60-40	D378	 ANT MV 	Antenne MV	Fernmeldeturm Rostock
+97300	53.606556	9.416028	100	0.19	H	60-190	D38A	RADIO 21	Radio 21	Fernmeldeturm Stade
+97300	53.523658	8.104733	100	0.3	H	70-30	D385	 N-JOY  	N-Joy	Fernmeldeturm Wilhelmshaven
+97300	51.040000	13.838889	100	100	H	ND	D210	  Dlf   	Deutschlandfunk	Fernsehturm Dresden
+97300	53.753317	20.518147	100	0.05	H	ND	-	-	PR1 Polskie Radio S.A.	Sendemast Olsztyn-Pieczewo
+97300	52.273778	7.818067	100	0.5	H	310-90	D393	WDR 3   	WDR 3	Sender Blomenkamp
+97300	52.382811	14.425831	100	0.5	H	40-170,220-260,290-10	D210	  Dlf   	Deutschlandfunk	Sender Booßen
+97300	48.250000	11.752000	103.5	25	H	ND	D313	BAYERN 3	Bayern 3	Sender Ismaning
+97300	50.585649	8.454049	100	0.32	H	ND	-	Dlf Kult	Deutschlandfunk Kultur	Sender Klein Altenstädten
+97300	51.786411	6.111144	100	2	H	ND	D393	WDR 3   	WDR 3	Sender Kleve
+97300	49.563319	6.407769	100	0.3	H	0-50	DCA4	SWR4 TR 	SWR4 Rheinland-Pfalz	Sender Kreuzweiler
+97300	48.640417	7.486583	100	48	H	ND	F201	  INTER 	France Inter	Sender Nordheim
+97300	54.129459	12.126515	100	5	H	70-80,140-280	D210	  Dlf   	Deutschlandfunk	Sender Rostock-Toitenwinkel
+97300	48.543642	9.038114	100	2	H	ND	-	-	DASDING	Sender Tübingen (Heuberg)
+97300	50.742800	4.584100	100	0.5	V	60-20	6352	VIVACITE	Vivacité	Sender Wavre
+97400	48.858222	2.294500	100	4	V	ND	F226	 RIRE & 	Rire et Chansons	Eiffelturm
+97400	54.300588	10.118282	100	0.25	H	260-30,80-230	D75B	KLASSIK 	Klassik Radio	Fernmeldeturm Kiel
+97400	47.345378	16.379050	100	7.5	H	190-250	A213	  FM4   	FM4	Sendeanlage Hirschenstein
+97400	51.800178	10.614369	47.7	100	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sendeanlagen auf dem Brocken
+97400	50.188056	19.116944	100	0.2	H	ND	-	-	TOK FM	Sendemast Kosztowy
+97400	49.888939	11.062411	100	5	H	20-250	D315	BR24    	BR24	Sender Bamberg (Geisberg)
+97400	50.577000	7.340300	140.4	50	H	ND	D6A4	SWR4 KO 	SWR4 Rheinland-Pfalz	Sender Linz am Rhein
+97400	48.740833	8.725278	100	0.01	H	ND	D301	SWR1 BW 	SWR1 Baden-Württemberg	Sender Nagoldtal
+97400	48.886977	8.644148	100	1	H	ND	-	-	DASDING	Sender Pforzheim-Arlinger
+97400	53.396017	12.463794	100	4	H	ND	D385	 N-JOY 	N-Joy	Sender Röbel-Woldzegarten
+97400	48.381969	9.948672	100	10	H	ND	-	-	SWR3	Sender Ulm-Kuhberg
+97400	49.657644	9.068961	100	5	H	240-0	D362	  hr2   	hr2-kultur	Sender Würzberg
+97500	49.561092	7.542850	100	25	H	340-210,240-290	D3A3	  SWR3  	SWR3	Fernmeldeturm Bornberg
+97500	51.949925	7.666342	100	0.1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Münster
+97500	47.351368	8.490244	100	1	M	ND	4001	LORA    	Radio LoRa	Fernsehturm Uetliberg
+97500	48.728072	9.310408	100	0.5	H	160-80	130A	DIE NEUE	Die Neue 107.7	Sender Esslingen (Zollberg)
+97500	47.974444	7.908611	100	1	H	310-260	D608	REGNBOGN	Radio Regenbogen	Sender Freiburg-Littenweiler
+97500	48.191664	16.255064	100	0.2	H	270-330	A3FF	kronehit	kronehit	Sender Himmelhof
+97500	47.801105	11.024580	100	0.1	H	ND	D91E	OBERLAND	Radio Oberland	Sender Hohenpeißenberg
+97500	47.475911	12.429842	100	4.5	H	ND	-	-	Ö1	Sender Kitzbüheler Horn
+97500	48.384678	14.254575	100	100	H	ND	A201	  OE 1  	Ö1	Sender Lichtenberg
+97500	48.693894	8.394047	100	0.05	H	ND	D3A3	  SWR3  	SWR3	Sender Murgtal
+97500	51.401339	8.062169	100	0.1	H	ND	D393	WDR 3   	WDR 3	Sender Schlossberg (Arnsberg)
+97500	50.612414	10.745042	100	5	H	230-140	D3D5	  MDR   	MDR Aktuell	Sender Suhl-Erleshügel
+97500	50.799925	12.965756	100	3	H	ND	-	-	Energy Sachsen	Sendeturm Chemnitz-Reichenhain
+97600	50.135300	8.654681	100	0.1	H	80-110,160-220,260-300	1364	harmony 	harmony.fm	Europaturm
+97600	47.727325	10.222914	100	1	H	150-180	DE1F	  RSA   	RSA Radio	Fernmeldeturm Blender
+97600	51.316743	12.448200	100	4	H	240-10	10C9	  R.SA  	R.SA/mephisto 97.6	Fernmeldeturm Leipzig
+97600	50.395519	8.023092	100	0.4	H	160-330	D369	 planet 	planet more music radio	Fernmeldeturm Staffel
+97600	49.780544	9.906283	100	5	H	ND	D313	BAYERN 3	Bayern 3	Frankenwarte
+97600	48.675800	10.149260	100	0.01	H	ND	D3A3	  SWR3  	SWR3 – Reg. Württemberg	Schloss Hellenstein
+97600	48.338339	8.153547	100	0.1	H	ND	DB04	SWR4 FR 	SWR4 Baden-Württemberg	Sender Brandenkopf
+97600	54.332506	8.788957	100	0.5	H	10-70,110-140,180-340	-	–	Offener Kanal Westküste	Sender Garding
+97600	48.946406	11.428764	100	25	H	ND	D313	BAYERN 3	Bayern 3	Sender Gelbelsee
+97600	53.956332	14.149999	100	1	H	ND	D671	NDR1 HGW	NDR 1 Radio MV	Sender Heringsdorf
+97600	51.356300	7.134100	270.9	4	H	190-240	D359	NEANDER 	Radio Neandertal	Sender Langenberg
+97600	50.683353	11.368617	100	0.05	H	130-170,190-290,310-350	DAFA	*TOP 40*	Radio Top 40	Sender Saalfeld
+97600	50.884881	8.040294	100	0.5	H	ND	D395	WDR 5   	WDR 5	Sender Siegen-Giersberg
+97600	52.977306	9.606733	100	30	H	100-180	D385	 N-JOY  	N-JOY	Sender Visselhövede
+97700	52.520803	13.409450	100	100	H	ND	D210	  Dlf   	Deutschlandfunk	Berliner Fernsehturm
+97700	49.602542	14.671093	100	50	H	ND	-	KISS	Kiss (jižní Čechy)	Mezivrata
+97700	50.253122	10.984831	100	0.5	H	ND	D314	BR-KLASS	BR-Klassik	Sender Coburg-Eckardtsberg
+97700	47.750000	11.574444	100	0.1	H	150-210	D313	BAYERN 3	Bayern 3	Sender Gaißach
+97700	49.845558	7.054153	100	50	H	210-140	D3A1	SWR1 RP 	SWR1 Rheinland-Pfalz	Sender Haardtkopf
+97700	47.649186	13.088853	100	0.08	H	ND	A201	  OE 1  	Ö1	Sender Hallein-Zinkenkogel
+97700	47.452500	11.066389	100	0.1	H	310-60	D313	BAYERN 3	Bayern 3	Sender Kreuzeck
+97700	47.283510	13.097990	100	0.2	H	10-70,150-180,270-290	A213	  FM4   	FM4	Sender Luxkogel
+97700	48.562831	13.459086	100	0.5	H	220-90	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Passau
+97700	48.495417	9.231803	100	2	H	170-320	D3A5	DASDING 	DASDING	Sender Reutlingen (Scheibengipfel)
+97700	50.797394	9.461219	100	50	H	ND	D366	 DASDING	DASDING	Sender Rimberg
+97700	46.977794	7.528642	100	1	M	200-250	4F08	 BERN1  	Radio Bern 1	Sendeturm Bern-Bantiger
+97800	49.403778	8.728406	100	100	H	ND	D301	SWR1 BW 	SWR1 Baden-Württemberg	Fernsehturm Heidelberg
+97800	48.569300	12.112706	100	0.25	H	50-210	D312	Bayern 2	Bayern 2	Sender Altdorf
+97800	50.708067	7.096673	100	0.316	H	ND	D47C	BONN/SU 	Radio Bonn/Rhein-Sieg	Sender Bonn-Venusberg
+97800	50.959025	11.022850	100	1	H	0-40	D3D5	  MDR   	MDR Aktuell	Sender Erfurt (Chamissostr.)
+97800	50.811242	12.215697	100	10	H	250-220	D5F1	MDR THUE	MDR Thüringen	Sender Gera-Ronneburg
+97800	52.535039	7.353167	100	15	H	ND	D382	 NDR 2  	NDR 2	Sender Lingen
+97900	50.188056	19.116944	100	60	H	ND	-	-	Polskie Radio 1	Sendemast Kosztowy
+97900	53.753317	20.518147	100	0.1	H	ND	-	-	PR4 Polskie Radio S.A.	Sendemast Olsztyn-Pieczewo
+97900	53.833722	8.648311	100	10	H	80-240	D382	 NDR 2  	NDR 2	Sender Cuxhaven
+97900	49.323000	11.381000	175.5	25	H	ND	D313	BAYERN 3	Bayern 3	Sender Dillberg
+97900	47.872697	8.005486	100	5	H	ND	D3A2	SWR Kult	SWR Kultur	Sender Feldberg
+97900	48.276472	16.333361	100	100	H	ND	A602	-	Niederösterreich	Sender Kahlenberg
+97900	47.661389	11.793889	100	0.1	H	190-50	D314	BR-KLASS	BR-Klassik	Sender Wallberg
+97900	50.946400	11.341000	48.6	0.3	H	350-30	D3F8	ANT.THUE	Antenne Thüringen	Sender Weimar
+98000	49.958983	7.900806	100	0.32	H	ND	D210	  Dlf   	bis 18. Januar 2017: DLF	Sender Bingen
+98000	49.246503	7.279911	100	5	H	ND	D3B5	Unser   	Unser Ding	Sender Blieskastel
+98000	48.780556	8.565278	100	0.01	H	60-340	D3A2	SWR Kult	SWR Kultur	Sender Enztal
+98000	54.791839	9.503394	100	0.5	V	320-20	9203	DR P3   	DR P3	Sender Flensburg
+98000	55.283090	10.474751	100	1	V	160-220	9619	THEVOICE	The Voice	Sender Fünen
+98000	51.801521	10.532278	100	100	H	ND	-	-	NDR 1	Sender Harz-West
+98000	47.841769	12.653644	100	5	H	ND	D311	BAYERN 1	Bayern 1	Sender Hochberg
+98000	51.786411	6.111144	100	1	V	80-170	D359	ANTENNE 	Antenne Niederrhein	Sender Kleve
+98000	49.433761	6.596192	100	0.1	H	20-90	D3B3	  SR 3  	SR 3 Saarlandwelle	Sender Merzig
+98000	51.303983	13.009564	100	5	H	10-50,130-170,200-250,330-340	D3C8	RADIOPSR	Radio PSR	Sender Oschatz
+98000	49.932811	9.240836	100	2	H	40-130,200-0	D314	BR-KLASS	BR-Klassik	Sender Pfaffenberg
+98000	45.763611	4.822222	100	2	H	ND	-	-	France Musique	Tour métallique de Fourvière
+98100	47.501935	8.702459	100	0.15	V	80-190	4F15	RADIO 24	Radio 24	Brühlbergturm
+98100	54.643836	8.943936	100	0.15	H	240-190	D4EA	RADIOBOB	Radio BOB!	Fernmeldeturm Bredstedt
+98100	49.412583	7.740639	100	0.16	H	330-150	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Kaiserslautern
+98100	53.563056	9.975833	100	0.16	H	ND	D75B	Radio TE	Radio Teddy	Heinrich-Hertz-Turm
+98100	53.231111	23.026111	100	120	H	ND	-	-	Radio Racja	Sendemast Krynice
+98100	48.860828	10.137419	100	50	H	ND	D3A3	  SWR3  	SWR3	Sender Aalen
+98100	53.461600	7.506922	100	25	H	ND	D382	 NDR 2  	NDR 2	Sender Aurich-Popens
+98100	50.832000	5.925755	100	2.3	V	250-350	8421	RADIONL 	RADIONL	Sender Eys
+98100	49.458264	8.226667	100	0.05	H	220-290	D8A8	RPR1. LU	RPR1	Sender Friedelsheim
+98100	49.697322	7.321211	100	0.01	H	ND	D3A3	  SWR3  	SWR3	Sender Nahetal
+98100	51.148086	7.756700	100	35	H	ND	D393	WDR 3   	WDR 3	Sender Nordhelle
+98100	48.586345	7.795656	100	1	V	200-350	F22C	RADIO FG	Radio FG	Sender Straßburg (Rheinhafen)
+98100	48.652532	14.813451	100	2	H	ND	A203	-	Hitradio Ö3	Sender Wachberg
+98100	47.729167	7.348889	100	1	V	220-10	F795	  ECN   	Radio ECN	Sendeturm Mulhouse-Belvédère
+98200	52.520803	13.409450	100	0.8	H	ND	1021	PARADISO	Radio Paradiso	Berliner Fernsehturm
+98200	50.083056	17.230972	100	20	H	ND	-	-	ČRo Vltava	Fernsehturm Praděd
+98200	50.556439	6.236077	100	50	H	ND	-	-	WDR 3	Rundfunksender Monschau
+98200	52.295094	8.104306	100	0.25	V	ND	1582	.ROS.  	Radio Osnabrück	Schinkelturm (Osnabrück)
+98200	49.845003	7.855022	100	0.05	H	ND	D3A1	SWR1 RP 	SWR1 Rheinland-Pfalz	Sender Bad Kreuznach-Kauzenburg
+98200	50.368872	8.012508	100	0.1	H	ND	D3A3	  SWR3  	SWR3	Sender Diez-Geisenberg
+98200	51.021111	3.235556	100	16	H	ND	-	-	Nostalgie Vlaanderen	Sender Egem
+98200	49.222806	7.032486	100	0.01	H	290-0	D3B1	  SR 1  	SR 1 Europawelle	Sender Halberg
+98200	47.508075	9.779942	100	50	H	90-220	AB02	RADIO-V 	Radio Vorarlberg	Sender Pfänder
+98200	48.993342	12.075361	100	0.3	H	ND	-	CHARVARI	Radio Charivari Regensburg	Sender Regensburg-Ziegetsberg
+98200	52.258900	9.201069	100	1	H	300-140	D384	NDR Info	NDR Info	Sender Stadthagen
+98200	49.756794	6.611989	100	0.1	H	100-140	D3A3	  SWR3  	SWR3	Sender Trier-Markusberg
+98200	51.479003	9.151011	100	0.5	H	0-40,280-320	D391	 1LIVE  	Eins Live	Sender Warburg
+98200	49.306944	19.940278	100	10	H	ND	-	-	Polskie Radio Trójka	Sendeturm Gubałówka
+98300	48.240236	16.410094	100	1.4	H	190-280	AC61	SUPERFLY	98.3 superfly	Donauturm
+98300	50.918453	12.075997	100	0.2	H	170-210	D8F8	AT-OST  	Antenne Thüringen	Fernmeldeturm Gera
+98300	48.565439	13.433525	100	0.2	H	ND	-	UNSRADIO	UnserRadio	Fernmeldeturm Passau-Haidenhof
+98300	53.521769	8.649169	100	0.1	H	230-310	D384	NDR Info	NDR Info	Fernmeldeturm Schiffdorf
+98300	47.571761	7.687110	100	5	H	20-110	D3A3	  SWR3  	SWR3	Fernsehturm St. Chrischona
+98300	51.460733	11.993344	100	0.5	H	ND	D3DA	ROCKLAND	Rockland Sachsen-Anhalt	Funkturm Halle
+98300	47.731222	12.894944	100	0.3	H	ND	-	-	Bayern 3	Sender Bad Reichenhall
+98300	54.332700	10.068000	171.9	15	H	ND	D382	 NDR 2  	NDR 2	Sender Kiel
+98300	50.369439	9.980508	100	100	H	ND	D311	BAYERN 1	Bayern 1	Sender Kreuzberg
+98400	53.833722	8.648311	100	1	H	290-340	D451	NDR 90,3	NDR 90,3	Sender Cuxhaven
+98400	50.495019	11.367822	100	0.05	H	ND	D511	B1 Fran 	Bayern 1	Sender Ebersdorf
+98400	53.956332	14.149999	100	0.5	H	170-290	D210	  Dlf   	Deutschlandfunk	Sender Heringsdorf
+98400	51.838214	9.395875	100	0.5	H	160-190	D383	NDR Kult	NDR Kultur	Sender Holzminden
+98400	48.610778	8.201839	100	80	H	320-230	-	-	SWR3	Sender Hornisgrinde
+98400	47.145833	10.625278	100	0.15	H	ND	A213	  FM4   	FM4	Sender Landeck 1
+98400	49.869839	8.383614	100	0.25	H	200-270	D3A5	DASDING 	DASDING	Sender Nierstein
+98400	50.884881	8.040294	100	1	H	ND	D393	WDR 3   	WDR 3	Sender Siegen-Giersberg
+98400	52.977306	9.606733	100	5	H	100-180	D384	NDR Info	NDR Info	Sender Visselhövede
+98400	51.905011	12.580733	100	5.2	H	150-110	D4D9	 S A W  	Radio SAW	Sender Wittenberg
+98500	53.592611	11.457833	100	100	H	ND	D382	 NDR 2  	NDR 2	Schweriner Fernsehturm
+98500	51.967958	9.215147	100	0.05	H	30-70	D384	NDR Info	NDR Info	Sender Bad Pyrmont
+98500	50.218750	6.750642	100	8	H	ND	D3A3	  SWR3  	SWR3	Sender Eifel
+98500	51.335478	10.534114	100	20	H	30-180	D7F1	MDR THUE	MDR Thüringen	Sender Keula
+98500	50.815460	8.788882	100	0.32	H	220-260,280-310	D362	  hr2   	hr2-kultur	Sender Marburg
+98500	50.426835	11.613465	100	2	H	10-50	D5F9	LANDESW.	Landeswelle Thüringen	Sender Sieglitzberg
+98500	47.602564	8.407228	100	2.6	H	ND	D3A3	  SWR3  	SWR3	Sender Wannenberg
+98500	47.703750	12.012667	100	100	H	290-70	D313	BAYERN 3	Bayern 3	Sender Wendelstein
+98600	51.741881	13.941964	100	100	H	ND	-	Antenne 	Antenne Brandenburg (rbb)	Fernmeldeturm Calau
+98600	49.425961	11.038953	100	0.32	H	ND	101D	986CHARI	98.6 Charivari	Fernmeldeturm Nürnberg
+98600	51.021111	3.235556	100	50	H	ND	-	-	VRT Radio 2 Oost-Vlaanderen	Sender Egem
+98600	49.488814	6.585561	100	0.01	H	20-80	D3B1	  SR 1  	SR 1	Sender Mettlach
+98600	51.339094	8.504733	100	10	H	ND	D395	WDR 5   	WDR 5	Sender Olsberg
+98600	53.043328	8.458681	100	3	H	30-50,90-150,210-0	D384	NDR Info	NDR Info	Sender Steinkimmen
+98600	47.729167	7.348889	100	1	V	290-10	F787	FLOR'FM 	Flor FM	Sendeturm Mulhouse-Belvédère
+98700	47.365278	15.183333	100	20	H	10-70,230-280	A203	  OE 3  	Hitradio Ö3	Mugel
+98700	50.232200	8.458800	100	60	H	ND	D210	  Dlf   	Deutschlandfunk	Sendeanlagen auf dem Großen Feldberg
+98700	50.232200	8.458800	100	60	H	ND	-	-	AFN The Eagle Hessen/Z-98	Sendeanlagen auf dem Großen Feldberg
+98700	48.878056	12.993803	100	0.1	H	ND	D71A	UNSRADIO	Unser Radio Deggendorf	Sender Deggendorf/Hochoberndorf
+98700	47.553333	10.317097	100	30	H	280-350	D301	SWR1 BW 	SWR 1 Baden-Württemberg	Sender Grünten
+98700	53.794300	12.691850	100	0.1	H	ND	-	-	Mediatop Radio	Sender Hardtberg
+98700	53.979622	9.849711	100	0.5	H	160-270	D385	 N-JOY  	N-Joy	Sender Hasenkrug
+98700	52.327678	9.736758	100	15	H	ND	D383	NDR Kult	NDR Kultur	Sender Hemmingen
+98700	50.875068	5.846606	100	10	V	ND	8204	RADIO4NL	NPO Radio 4	Sender Hulsberg
+98700	50.683353	11.368617	100	0.1	H	170-250,280-0	D210	  Dlf   	Deutschlandfunk	Sender Saalfeld
+98700	50.400510	12.350290	100	3	H	ND	D3C3	  MDR   	MDR Kultur	Sender Schöneck
+98700	52.902794	6.403537	100	46	H	ND	-	-	Joy Radio	Sendeturm Smilde
+98800	52.520803	13.409450	100	1	H	ND	1024	 KISS FM	98.8 Kiss FM	Berliner Fernsehturm
+98800	49.265623	12.049110	100	0.5	H	ND	-	-	Radio Charivari Regensburg	Fernmeldeturm Burglengenfeld
+98800	47.236111	9.733611	100	4	H	120-170	A203	  OE 3  	Hitradio Ö3	Sender Dünserberg
+98800	53.906969	10.642094	100	0.5	H	40-120,170-350	-	Lueb FM 	Offener Kanal Lübeck	Sender Lübeck
+98800	52.516939	13.241167	100	1.5	H	ND	-	-	BFBS Radio 1	Sender Olympiastadion
+98800	52.072778	20.883056	100	120	V	ND	-	-	PR3	Sender Raszyn
+98800	52.374586	8.029953	100	8	H	ND	D383	NDR Kult	NDR Kultur	Sender Schleptruper Egge
+98800	48.226127	8.378116	100	0.01	H	320-220	D3A2	SWR Kult	SWR Kultur	Sender Schramberg
+98800	50.612414	10.745042	100	0.1	H	140-100	D210	  Dlf   	Deutschlandfunk	Sender Suhl-Erleshügel
+98800	49.756794	6.611989	100	0.1	H	100-140	DCA4	SWR4 TR 	SWR4 Rheinland-Pfalz	Sender Trier-Markusberg
+98800	49.184786	9.665764	100	100	H	ND	-	-	SWR1 Baden-Württemberg	Sender Waldenburg-Friedrichsberg
+98900	53.521769	8.649169	100	0.5	H	0-60,240-340	D343	COSMO   	Cosmo	Fernmeldeturm Schiffdorf
+98900	52.829167	11.689167	100	10	H	ND	D3C2	MDR JUMP	MDR Jump	Fernsehturm Dequede
+98900	48.764444	8.280556	100	0.8	H	180-210	D3A2	SWR Kult	SWR Kultur	Merkurturm
+98900	50.416783	7.590503	100	0.63	H	110-300	D3A9	ANTENNE 	Antenne Koblenz 98.0	Sender Bendorf-Vierwindenhöhe
+98900	50.240103	6.336486	100	0.1	H	ND	D3A3	  SWR3  	SWR3	Sender Bleialf
+98900	50.708067	7.096673	100	0.1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Bonn-Venusberg
+98900	51.303983	13.009564	100	0.5	H	20-100	D3C3	  MDR   	MDR Kultur	Sender Oschatz
+98900	48.381969	9.948672	100	1	H	ND	-	-	Dasding (SWR)	Sender Ulm-Kuhberg
+99000	47.571761	7.687110	100	33	H	90-260	43B2	 SRF 2  	Radio SRF 2 Kultur	Fernsehturm St. Chrischona
+99000	48.486625	9.396950	100	0.5	H	ND	D30F	NECKRALB	Neckaralb Live	Sender Bad Urach (Hanner Felsen)
+99000	47.805231	13.112036	100	100	H	ND	A203	  OE 3  	Hitradio Ö3	Sender Gaisberg
+99000	51.207800	9.846880	198	100	H	ND	D361	  hr1   	hr1	Sender Hoher Meißner
+99000	47.565447	9.674178	100	0.5	H	ND	-	ANTENNE 	Antenne Bayern	Sender Hoyerberg
+99000	48.154611	8.659139	100	0.5	H	ND	D8A9	 bigFM  	bigFM	Sender Rottweil-Stadt
+99000	47.808561	9.585839	100	0.1	H	ND	-	-	SWR1 Baden-Württemberg	Sender Weingarten (Schussental)
+99100	48.903028	11.162583	100	0.1	H	ND	D71B	RADIO IN	Radio IN	Eichstätt
+99100	53.483586	13.602283	100	100	H	10-80	D382	 NDR 2  	NDR 2	Fernmeldeturm Helpterberg
+99100	53.523658	8.104733	100	0.25	H	110-150,290-350	D38A	RADIO 21	Radio 21	Fernmeldeturm Wilhelmshaven
+99100	48.675800	10.149260	100	0.01	H	ND	D3A2	SWR Kult	SWR Kultur – Reg. Baden-Württemberg	Schloss Hellenstein
+99100	50.188056	19.116944	100	0.3	H	ND	-	-	Radio ESKA Śląsk/Zagłębie	Sendemast Kosztowy
+99100	53.753317	20.518147	100	120	H	ND	-	-	PR3 Polskie Radio S.A.	Sendemast Olsztyn-Pieczewo
+99100	49.624610	7.923680	100	60	H	ND	D3A1	SWR1 RLP	SWR1 Rheinland-Pfalz	Sender Donnersberg
+99100	55.677500	11.069200	106.2	1	V	10-170	9619	THEVOICE	The Voice	Sender Kalundborg
+99100	47.337909	10.161461	100	0.02	H	10-70,160-220	A203	  OE 3  	Hitradio Ö3	Sender Mittelberg 2
+99100	47.689486	9.070164	100	0.05	H	140-190	43B2	 SRF 2  	Radio SRF 2 Kultur	Sender Reichenau (Ermatingen)
+99100	50.787394	6.071758	100	0.1	H	ND	-	-	Hochschulradio Aachen	Sender Rütscher Straße
+99100	47.198311	15.465400	100	60	M	ND	A943	ANTENNE 	Antenne Steiermark	Sender Schöckl
+99100	48.420533	9.247331	100	0.1	H	330-180	D301	SWR1 BW 	SWR1 Baden-Württemberg	Sender Unterhausen
+99100	52.244920	8.899379	100	0.1	H	ND	-	-	WDR 2	Sender Wittekindsberg
+99200	53.519228	10.102836	272.7	80	H	ND	D383	NDR Kult	NDR Kultur	Sender Billwerder-Moorfleet
+99200	50.253122	10.984831	100	5	H	ND	D313	BAYERN 3	Bayern 3	Sender Coburg-Eckardtsberg
+99200	50.959025	11.022850	100	0.5	H	0-40	1B2E	 RADIO  	Radio Teddy	Sender Erfurt (Chamissostr.)
+99200	48.013392	7.793678	100	0.5	H	10-210	D3A3	  SWR3  	SWR3	Sender Freiburg-Lehen
+99200	48.602807	8.881394	100	0.2	H	ND	1709	 ENERGY 	Energy Stuttgart	Sender Herrenberg (Schlossberg)
+99200	47.801105	11.024580	100	12.5	H	ND	D313	BAYERN 3	Bayern 3	Sender Hohenpeißenberg
+99200	51.356300	7.134100	270.9	100	H	ND	D392	WDR 2   	WDR 2	Sender Langenberg
+99200	49.628689	6.613583	216	5	H	350-290	D3A1	SWR1 RP 	SWR1 Rheinland-Pfalz	Sender Saarburg
+99200	50.531792	9.727683	100	0.32	H	70-170,200-260	109D	DOMRADIO	Dezember 2008 bis März 2018: Domradio; zur Zeit ungenutzt	Sendeturm Künzell (DFMG)
+99300	50.083056	17.230972	100	10	H	ND	-	-	Evropa 2 - Morava	Fernsehturm Praděd
+99300	52.194717	12.560828	100	30	H	ND	D332	 radio1 	Radio Eins	Sender Belzig-Weitzgrund
+99300	52.382811	14.425831	100	0.8	H	ND	1B2E	 RADIO  	Radio Teddy	Sender Booßen
+99300	50.149826	9.667411	100	0.01	H	ND	D313	BAYERN 3	Bayern 3	Sender Burgsinn
+99300	47.672756	9.477117	100	5	H	280-0	140A	 SEEFUNK	Radio Seefunk	Sender Friedrichshafen
+99300	52.888244	7.849903	100	1	H	40-50,280-10,80-110	D38A	RADIO 21	Radio 21	Sender Peheim
+99300	46.799167	12.783056	100	2.6	M	250-100	A203	  OE 3  	Hitradio Ö3	Sender Rauchkofel
+99300	53.475278	14.543889	100	0.1	H	ND	-	-	TOK FM	Sender Warszewo
+99300	48.563333	9.635833	100	0.01	H	ND	D3A3	  SWR3  	SWR3	Sender Wiesensteig
+99300	48.904910	8.720340	100	0.5	H	ND	D3A3	  SWR3  	SWR3	Wasserturm Wartberg
+99400	53.231111	23.026111	100	30	H	ND	-	-	rb (Radio Białystok)	Sendemast Krynice
+99400	50.504689	7.016369	100	0.1	H	ND	D3A3	  SWR3  	SWR3	Sender Altenahr
+99400	54.195467	9.248333	100	15	H	ND	D383	NDR Kult	NDR Kultur	Sender Heide
+99400	51.319300	9.470000	100	0.5	H	70-110,150-250,290-20	D46A	RADIOBOB	Radio BOB! Deutschlands Rockradio	Sender Kassel (Tannenwäldchen)
+99400	50.260050	7.520897	100	0.2	H	ND	D3A5	DASDING 	DASDING	Sender Koblenz (Dieblich-Naßheck)
+99400	54.160272	12.566053	100	0.3	H	ND	D385	 N-JOY  	N-Joy	Sender Marlow
+99400	49.683808	9.272313	100	0.05	H	ND	D91A	PRIMVERA	Radio Primavera	Sender Miltenberg-Wenschdorf
+99400	50.030031	11.808550	100	100	H	ND	D313	BAYERN 3	Bayern 3	Sender Ochsenkopf
+99400	51.401339	8.062169	100	0.1	H	ND	DB92	WDR 2 SI	WDR 2	Sender Schlossberg (Arnsberg)
+99400	48.543642	9.038114	100	1	H	90-230	-	-	Deutschlandfunk Kultur	Sender Tübingen (Heuberg)
+99400	47.729167	7.348889	100	1	V	130-60	F218	NOSTALGI	Nostalgie	Sendeturm Mulhouse-Belvédère
+99400	52.533542	6.139568	100	25	V	ND	-	-	Radio Oost	Sendeturm Zwollerkerspel
+99400	47.858889	12.612222	100	0.3	H	ND	-	BAYWELLE	Bayernwelle SüdOst	Traunstein
+99500	49.905058	8.773611	100	0.2	H	80-110	D46A	RADIOBOB	Radio Bob	Fernmeldeturm Mainzer Berg
+99500	53.592611	11.457833	100	2	H	310-180,210-280	D385	 N-JOY  	N-Joy	Schweriner Fernsehturm
+99500	50.049561	7.151253	100	0.01	H	ND	D3A1	SWR1 RP 	SWR1 Rheinland-Pfalz	Sender Alf-Bullay
+99500	52.273778	7.818067	100	0.5	H	310-90	D394	WDR 4   	WDR 4	Sender Blomenkamp
+99500	48.254156	8.973215	100	0.1	H	ND	D704	SWR4 TU 	SWR4 Baden-Württemberg	Sender Eyachtal
+99500	51.801521	10.532278	100	50	H	300-0	-	-	NDR Info	Sender Harz-West
+99500	48.785542	10.668209	44.1	25	H	ND	D313	BAYERN 3	Bayern 3	Sender Hühnerberg (Schwaben)
+99500	46.797222	14.959722	100	1.5	H	190-250	A203	  OE 3  	Hitradio Ö3	Sender Koralpe
+99500	48.740833	8.725278	100	0.01	H	ND	D3A3	  SWR3  	SWR3	Sender Nagoldtal
+99500	48.521747	13.487375	100	4	H	160-220	A707	*RADIO* 	Radio Oberösterreich	Sender Schardenberg
+99500	48.027480	8.478300	100	1	H	240-120	-	-	bigFM	Sender Villingen-Schwenningen (Marbach)
+99500	49.564914	8.675228	100	0.04	H	190-320	D3A3	  SWR3  	SWR3	Sender Weinheim
+99500	49.147777	9.262309	100	2	H	10-350	DD04	SWR4 HN 	SWR4 Baden-Württemberg	Sender Weinsberg
+99500	50.578618	5.552126	100	50	M	ND	6353	MUSIQ 3	Musiq'3	Sendeturm Bol d’Air
+99600	49.561092	7.542850	100	0.5	H	60-350	D7A4	SWR4 KL 	SWR4 Rheinland-Pfalz	Fernmeldeturm Bornberg
+99600	53.606556	9.416028	100	0.2	H	60-180	D385	 N-JOY  	N-Joy	Fernmeldeturm Stade
+99600	47.351368	8.490244	100	0.7	H	ND	43B2	 SRF 2  	Radio SRF 2 Kultur	Fernsehturm Uetliberg
+99600	48.764444	8.280556	100	0.4	H	180-210	D3A3	  SWR3  	SWR3	Merkurturm
+99600	53.938180	21.845620	100	10	V	ND	-	-	Polskie Radio Olsztyn	RTCN Miłki
+99600	47.618203	12.992439	100	0.3	H	ND	-	BR-KLASS	BR-Klassik	Sender Berchtesgaden
+99600	50.951156	8.532131	100	100	H	ND	D367	hr-info 	hr-info	Sender Biedenkopf
+99600	49.039681	12.171600	100	25	H	ND	D313	BAYERN 3	BAYERN 3	Sender Hohe Linie
+99600	47.387906	7.231347	100	9	H	180-230	43D2	ESPACE 2	Espace 2	Sender Les Ordons
+99600	47.337060	10.202110	100	0.1	H	330-30,220-280,300-310	A203	  OE 3  	Hitradio Ö3	Sender Mittelberg 1
+99600	49.248492	7.043506	100	0.1	H	220-350	10B7	99,6 SB 	Radio Saarbrücken	Sender Scheidt
+99600	47.681097	8.646814	100	0.5	H	ND	43B2	 SRF 2  	Radio SRF 2 Kultur	Sendeturm Cholfirst
+99600	52.902794	6.403537	100	6	H	ND	-	-	SLAM!	Sendeturm Smilde
+99700	52.520803	13.409450	100	100	H	ND	D431	Antenne 	Antenne Brandenburg (rbb)	Berliner Fernsehturm
+99700	52.992600	10.531300	100	0.2	H	120-190	D38A	RADIO 21	Radio 21	Fernmeldeturm Uelzen
+99700	50.931052	11.107361	100	0.5	H	60-20	D4F9	LW WEST 	Landeswelle Thüringen	Fernmeldeturm Windischholzhausen
+99700	50.556439	6.236077	100	50	H	ND	-	-	WDR Eins Live	Rundfunksender Monschau
+99700	50.188056	19.116944	100	60	H	ND	-	-	Polskie Radio Program III	Sendemast Kosztowy
+99700	49.507408	9.782433	100	10	H	ND	-	-	SWR3	Sender Bad Mergentheim (Löffelstelzen)
+99700	50.240103	6.336486	100	0.1	H	10-320	D3A2	SWR Kult	SWR Kultur	Sender Bleialf
+99700	48.338339	8.153547	100	0.5	H	ND	D3A3	  SWR3  	SWR3	Sender Brandenkopf
+99700	51.838214	9.395875	100	0.5	H	160-190	D385	 N-JOY  	N-Joy	Sender Holzminden
+99700	54.332700	10.068000	171.9	1	H	ND	D384	NDR Info	NDR Info	Sender Kiel
+99700	51.786411	6.111144	100	2	H	ND	D395	WDR 5   	WDR 5	Sender Kleve
+99700	47.283510	13.097990	100	0.2	H	10-70,150-180,270-290	A203	  OE 3  	Hitradio Ö3	Sender Luxkogel
+99700	47.478513	10.641948	100	0.15	H	70-100,180-200,280-320	A203	  OE 3  	Hitradio Ö3	Sender Reutte-Hahnenkamm
+99700	48.390347	9.895706	100	1	H	ND	D8A9	 bigFM  	bigFM	Sender Ulm-Ermingen
+99700	47.661389	11.793889	100	0.1	H	190-50	D313	BAYERN 3	Bayern 3	Sender Wallberg
+99800	51.278611	7.129722	100	1	H	ND	DC92	WDR 2 W 	WDR 2	Atadösken
+99800	51.316743	12.448200	100	4	H	240-10	D3CE	 ENERGY 	Energy Sachsen	Fernmeldeturm Leipzig
+99800	49.888939	11.062411	100	25	H	ND	D313	BAYERN 3	Bayern 3	Sender Bamberg (Geisberg)
+99800	50.416783	7.590503	100	0.5	H	ND	D210	  Dlf   	Deutschlandfunk	Sender Bendorf-Vierwindenhöhe
+99800	48.524311	12.171619	100	0.2	H	190-110	1A12	GALAXY  	Radio Galaxy	Sender Landshut
+99800	53.043328	8.458681	100	100	H	ND	D882	 NDR 2  	NDR 2	Sender Steinkimmen
+99800	47.729167	7.348889	100	1	V	220-10	F218	 VIRGIN 	Virgin Radio	Sendeturm Mulhouse-Belvédère
+99900	48.858222	2.294500	100	4	V	ND	F20B	SUDRADIO	Sud Radio +	Eiffelturm
+99900	49.679392	12.235403	100	0.2	H	300-260	D41D	RAMASURI	Radio Ramasuri	Fernmeldeturm Weiden
+99900	49.403778	8.728406	100	100	H	ND	D3A3	  SWR3  	SWR3	Fernsehturm Heidelberg
+99900	51.698016	14.272885	100	1	H	ND	-	-	rbb24 Inforadio	Funkturm Klein Oßnig
+99900	50.149826	9.667411	100	0.01	H	ND	D314	BR-KLASS	BR-Klassik	Sender Burgsinn
+99900	47.606944	11.316111	100	0.1	H	350-40,170-210	DB1A	ALPENWEL	Radio Alpenwelle	Sender Herzogstand
+99900	48.276472	16.333361	100	100	H	ND	A203	-	-	Sender Kahlenberg
+99900	47.475911	12.429842	100	4.5	H	ND	-	-	FM4	Sender Kitzbüheler Horn
+99900	53.105322	12.180058	100	10	H	ND	D332	 radio1 	Radio Eins	Sender Pritzwalk
+99900	55.122822	9.186148	100	60	H	ND	9C02	DRP4 SYD	DR P4	Sender Rangstrup
+99900	50.531792	9.727683	100	0.2	H	30-160,240-340	D369	 planet 	planet more music radio	Sendeturm Künzell (DFMG)
+100000	50.788039	8.428689	100	30	H	90-230	D668	 FFH-GI 	Hit Radio FFH	Fernsehturm Angelburg
+100000	53.563056	9.975833	100	2	H	270-290	D7E8	R.SH HH 	R.SH	Heinrich-Hertz-Turm
+100000	49.246503	7.279911	100	5	H	ND	D3B8	 SALUE  	Radio Salü	Sender Blieskastel
+100000	50.622358	12.870269	100	100	H	ND	D3C8	RADIOPSR	Radio PSR	Sender Geyer
+100000	55.734778	12.491751	100	77.6	V	200-330	9206	 POP FM 	Pop FM	Sender Gladsaxe
+100000	54.180408	7.883275	100	0.05	H	310-110	D3E8	  R.SH  	R.SH	Sender Helgoland
+100000	51.965014	7.359972	100	25	H	ND	D394	WDR 4   	WDR 4	Sender Nottuln
+100000	48.447917	10.718331	100	15	H	80-160	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Welden
+100000	49.306944	19.940278	100	10	H	ND	-	-	Radio Kraków	Sendeturm Gubałówka
+100000	52.392994	9.799656	100	0.3	H	ND	1B82	HANNOVER	Radio Hannover	Telemax
+100100	47.595248	13.189776	100	0.066	H	ND	AC41	-	VM1	Haarberg (Osterhorngruppe)
+100100	50.745636	6.043192	100	1	V	10-140	D098	Antenne 	Antenne AC	Mulleklenkes
+100100	47.345378	16.379050	100	3	H	220-310	A902	RADIO-ST	Radio Steiermark	Sendeanlage Hirschenstein
+100100	48.816964	13.217583	100	100	H	ND	-	  Dlf   	Deutschlandfunk	Sender Brotjacklriegel
+100100	53.229492	14.207636	100	50	H	170-220,250-320	D333	 Fritz  	Fritz	Sender Casekow
+100100	51.021111	3.235556	100	50	H	ND	-	-	VRT Radio 2 West-Vlaanderen	Sender Egem
+100100	52.036583	11.665528	21.6	20	H	ND	D3D9	 S A W  	Radio SAW	Sender Frohser Berg
+100100	49.845558	7.054153	100	50	H	ND	D5A8	RPR1. TR	RPR1	Sender Haardtkopf
+100100	49.263936	9.873383	100	50	H	ND	D40A	ANTENNE1	Antenne 1	Sender Langenburg
+100200	50.135300	8.654681	100	1	H	ND	D369	 planet 	Planet Radio	Europaturm
+100200	49.412583	7.740639	100	5	H	290-130	D210	  Dlf   	Deutschlandfunk	Fernmeldeturm Kaiserslautern
+100200	50.931052	11.107361	100	3	H	190-0,50-120	D6F8	AT-MITTE	Antenne Thüringen	Fernmeldeturm Windischholzhausen
+100200	51.040000	13.838889	100	5	H	ND	D3CE	 ENERGY 	Energy Sachsen	Fernsehturm Dresden
+100200	53.231111	23.026111	100	120	H	ND	-	-	RMF FM (Radio Muzyka Fakty)	Sendemast Krynice
+100200	48.946406	11.428764	100	25	H	ND	D318	ANTENNE 	Antenne Bayern	Sender Gelbelsee
+100200	47.689617	13.580069	100	0.8	H	ND	A753	FRS     	Freies Radio Salzkammergut	Sender Katrin
+100300	48.858222	2.294500	100	10	V	ND	F220	  NRJ   	NRJ	Eiffelturm
+100300	53.095728	8.791867	100	1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Bremen
+100300	50.886370	9.512400	100	50	H	ND	D369	 planet 	Planet Radio	Fernmeldeturm Eisenberg
+100300	48.664472	9.865222	100	5	H	ND	-	-	bigFM	Fernmeldeturm Schnittlingen
+100300	51.183937	5.975646	100	100	V	ND	851D	L1 Radio	L1 Radio	Fernsehturm Roermond
+100300	49.780544	9.906283	100	0.1	H	330-100	D210	  Dlf   	Deutschlandfunk	Frankenwarte
+100300	46.505650	9.841011	100	2	H	20-60,200-240	43B2	 SRF 2  	Radio SRF 2 Kultur	Sender Celerina
+100300	47.464511	12.202950	100	0.2	M	330-10	A213	  FM4   	FM4	Sender Hohe Salve
+100300	47.805811	12.904353	100	15	H	140-50	D210	  Dlf   	Deutschlandfunk	Sender Högl
+100300	49.681150	7.328036	100	1	H	ND	D6A8	RPR1. MZ	RPR1.	Sender Idar-Oberstein-Hillschied
+100300	49.221201	15.339351	100	10	H	250-140	2203	 IMPULS 	Rádio Impuls	Sender Javořice
+100300	53.333333	14.675000	100	60	H	ND	-	-	PR1	Sender Kołowo
+100300	49.466386	6.396903	100	5	H	300-60	D3B8	 SALUE  	Radio Salü	Sender Moseltal
+100300	50.030031	11.808550	100	100	H	ND	D210	  Dlf   	Deutschlandfunk	Sender Ochsenkopf
+100300	54.864036	8.920547	100	2	H	150-190	14E3	ANT-SYLT	Antenne Sylt	Sender Süderlügum
+100300	47.133244	7.060489	100	20	H	70-230	43D2	ESPACE2 	Espace 2	Sendeturm Chasseral
+100400	51.316743	12.448200	100	2	H	240-10	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Leipzig
+100400	50.708067	7.096673	100	50	H	ND	D992	WDR 2 RL	WDR 2	Sender Bonn-Venusberg
+100400	50.374814	8.014399	100	0.1	H	40-230	D3A9	 big FM 	bigFM	Sender Diez-Hain
+100400	46.759167	13.458889	100	3	H	250-90	A502	RADIO-K 	Radio Kärnten	Sender Goldeck
+100400	47.801105	11.024580	100	12.5	H	ND	D314	BR-KLASS	BR-Klassik	Sender Hohenpeißenberg
+100400	48.610778	8.201839	100	80	H	320-230	-	-	Radio Regenbogen	Sender Hornisgrinde
+100400	47.565447	9.674178	100	0.1	H	ND	-	BR24    	BR24	Sender Hoyerberg
+100400	51.421056	14.283794	100	30	H	ND	D7C1	MDR SN B	MDR Sachsen  (Sorbischer Rundfunk)	Sender Hoyerswerda/Zeißig
+100400	51.511870	10.759500	100	0.1	H	110-90	15F3	  ENNO  	Radio Enno	Sender Nordhausen/Hesseröder Berg
+100400	53.396017	12.463794	100	4	H	ND	D384	NDR Info	NDR Info	Sender Röbel-Woldzegarten
+100400	49.943819	9.193540	100	1	H	ND	D91A	PRIMVERA	Radio Primavera	Sender Stengerts
+100400	52.902794	6.403537	100	90	H	ND	-	-	Q-Music	Sendeturm Smilde
+100400	47.386080	8.568211	100	0.5	V	80-210	4F14	ZUERISEE	Radio Zürisee	Sendeturm Zürichberg
+100500	49.507408	9.782433	100	0.04	H	40-180	-	-	DASDING	Sender Bad Mergentheim (Löffelstelzen)
+100500	48.098667	9.801814	100	0.5	H	ND	D210	  DLF   	Deutschlandfunk	Sender Biberach (Osterberg)
+100500	47.576414	7.948056	100	0.5	H	130-210	4F2B	ARGOVIA 	Radio Argovia	Sender Eggberg
+100500	55.283090	10.474751	100	60	H	130-320	9204	RADIO4  	Radio4	Sender Fünen
+100500	53.956332	14.149999	100	1	H	ND	D384	NDR Info	NDR Info	Sender Heringsdorf
+100500	50.585649	8.454049	100	0.32	H	ND	-	KLASSIK 	Klassik Radio	Sender Klein Altenstädten
+100500	48.384678	14.254575	100	100	H	ND	A746	* LIFE *	Life Radio	Sender Lichtenberg
+100500	50.653172	6.168494	100	20	V	300-40	6369	100'5   	100’5 Das Hitradio	Sender Raeren-Petergensfeld
+100500	51.906044	8.821789	100	100	H	ND	D394	WDR 4   	WDR 4	Sender Teutoburger Wald
+100500	47.729167	7.348889	100	1	V	280-10	F214	SKYROCK 	Skyrock	Sendeturm Mulhouse-Belvédère
+100500	46.105536	7.054003	100	2	H	50-80	43D3	COULEUR3	Couleur 3	Sendeturm Ravoire
+100600	52.520803	13.409450	100	12.6	H	ND	1028	 FluxFM 	Flux FM	Berliner Fernsehturm
+100600	49.942189	8.171361	100	20	H	30-70,130-320	D6A8	RPR1. MZ	RPR1	Fernmeldeturm Ober-Olm
+100600	53.396682	9.865599	100	20	H	240-170	D788	ffn HH  	radio ffn	Fernmeldeturm Rosengarten
+100600	49.530942	9.332961	100	0.1	H	ND	D3A5	DASDING 	DASDING	Sender Buchen
+100600	49.323000	11.381000	175.5	25	H	ND	D318	ANTENNE 	Antenne Bayern	Sender Dillberg
+100600	47.936017	8.826781	100	40	H	ND	-	-	Deutschlandfunk	Sender Witthoh
+100700	48.858222	2.294500	100	10	V	ND	FE32	 N.DAME 	Radio Notre Dame	Eiffelturm
+100700	49.034522	8.997531	100	20	H	90-180,200-260,300-10	1509	ENERGY	Energy Stuttgart	Fernmeldeturm Cleebronn
+100700	48.080817	7.669164	100	1	H	60-180	DB04	SWR4 FR 	SWR4 Baden-Württemberg	Fernmeldeturm Vogtsburg-Totenkopf
+100700	47.345378	16.379050	100	0.11	H	220-310	A449	> MORA 	Radio MORA	Sendeanlage Hirschenstein
+100700	49.463395	6.095921	100	100	H	230-90	7212	100,7   	Radio 100,7	Sender Düdelingen
+100700	50.943992	8.212781	100	15	H	ND	D394	WDR 4   	WDR 4	Sender Ederkopf
+100700	47.750000	11.574444	100	0.1	H	150-210	D314	BR-Klass	BR-Klassik	Sender Gaißach
+100700	53.871578	11.233293	100	0.5	H	ND	-	-	NDR 1 Radio MV	Sender Grevesmühlen
+100700	47.630833	12.243333	100	0.05	H	230-300	D411	B1 Obb  	Bayern 1	Sender Inntal
+100700	50.773690	11.182840	100	60	H	320-180,220-290	-	  MDR   	MDR Kultur	Sender Remda
+100700	47.723000	13.009000	100	0.1	H	ND	-	BR-KLASS	BR-Klassik	Sender Untersberg
+100700	49.564914	8.675228	100	0.1	H	190-320	DC04	SWR4 MA 	SWR4 Baden-Württemberg	Sender Weinheim
+100800	51.595462	11.957315	100	5	H	ND	D5D1	MDR S-AN	MDR Sachsen-Anhalt	Fernmeldeturm Petersberg
+100800	53.521769	8.649169	100	25	H	240-60	D344	Bremen 4	Bremen Vier	Fernmeldeturm Schiffdorf
+100800	50.395519	8.023092	100	0.32	H	30-110,150-170,210-250,280-350	D362	  hr2   	2005 bis 2017: hr2-kultur; zur Zeit ungenutzt	Fernmeldeturm Staffel
+100800	48.147425	11.549794	100	0.3	H	ND	1014	 egoFM  	egoFM	Fernmeldeturm der Oberpostdirektion München
+100800	50.778808	6.243647	100	20	H	ND	D492	WDR 2 AC	WDR 2	Sender Aachen-Stolberg
+100800	49.434650	10.312750	100	0.1	H	ND	D41E	RADIO 8 	Radio 8	Sender Burgbernheim
+100800	48.683331	10.160089	100	0.1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Heidenheim (Schmittenberg)
+100800	49.145425	7.586933	100	5	H	220-180	D3A1	SWR1 RP 	SWR1 Rheinland-Pfalz	Sender Kettrichhof
+100800	47.387906	7.231347	100	7	H	190-230	4F1B	RFJ-BNJ 	Radio Fréquence Jura	Sender Les Ordons
+100800	54.129459	12.126515	100	130	H	40-140	D378	 80s80s 	80s80s MV	Sender Rostock-Toitenwinkel
+100800	47.304722	9.539722	100	0.6	H	ND	-	-	Radio FM1	Sender Rüthi/Bismer
+100800	52.258900	9.201069	100	25	H	ND	D481	NDR1 HAN	NDR 1 Niedersachsen	Sender Stadthagen
+100900	53.499581	10.190611	100	0.1	H	90-150	1B16	 ENERGY 	Energy Hamburg	Fernmeldeturm Hamburg-Lohbrügge
+100900	50.083056	17.230972	100	20	H	ND	-	-	Rádio Impuls	Fernsehturm Praděd
+100900	47.351368	8.490244	100	1	M	ND	4F13	 Radio  	Energy Zürich	Fernsehturm Uetliberg
+100900	48.764444	8.280556	100	0.8	H	ND	D30C	die neue	die neue welle	Merkurturm
+100900	48.816964	13.217583	100	100	H	ND	-	BR-KLASS	BR-Klassik	Sender Brotjacklriegel
+100900	53.229492	14.207636	100	5	H	140-290	D32C	BRF 91.4	Berliner Rundfunk 91.4	Sender Casekow
+100900	50.811242	12.215697	100	20	H	190-130	D3C2	MDR JUMP	MDR Jump	Sender Gera-Ronneburg
+100900	55.734778	12.491751	100	0.16	H	ND	961C	GLADSAXE	Radio Update / Kanal Gladsaxe	Sender Gladsaxe
+100900	50.460500	10.006836	100	50	H	240-20	D668	 FFH-FD 	Hit Radio FFH	Sender Heidelstein
+100900	47.698286	16.305272	100	0.6	H	30-90	A203	  OE 3  	Hitradio Ö3	Sender Heuberg
+100900	48.543642	9.038114	100	1	H	ND	-	-	Neckaralb Live	Sender Tübingen (Heuberg)
+101000	51.583017	9.956145	100	0.1	H	ND	-	-	Deutschlandfunk DLF	Fernmeldeturm Bovenden
+101000	50.824844	8.794092	100	0.2	H	180-90	D369	 planet 	planet more music radio	Fernmeldeturm Marburg
+101000	52.829167	11.689167	100	60	H	ND	D3D8	BROCKEN	Radio Brocken	Fernsehturm Dequede
+101000	43.601651	1.473026	100	1	V	ND	F961	KOL AVIV	Radio Kol Aviv	Sender Bonhoure
+101000	50.422578	6.459003	100	20	H	ND	D492	WDR 2 AC	WDR 2	Sender Eifel-Bärbelkreuz
+101000	47.553333	10.317097	100	100	H	300-100	D314	BR Klass	BR-Klassik	Sender Grünten
+101000	46.799167	12.783056	100	2.6	M	250-100	A213	  FM4   	FM4	Sender Rauchkofel
+101000	52.902794	6.403537	100	93	H	ND	-	-	SkyRadio	Sendeturm Smilde
+101100	48.858222	2.294500	100	10	V	ND	F221	CLASSIQ 	Radio Classique	Eiffelturm
+101100	49.853056	11.060278	100	25	H	ND	D318	ANTENNE 	Antenne Bayern	Sender Bamberg (Kälberberg)
+101100	47.777806	7.701553	100	8.4	H	340-200	D608	REGNBOGN	Radio Regenbogen	Sender Blauen
+101100	49.624610	7.923680	100	60	H	ND	D3A3	  SWR3  	SWR3	Sender Donnersberg
+101100	50.742800	4.584100	100	50	M	ND	6355	Tipik   	Tipik	Sender Wavre
+101200	53.095728	8.791867	100	100	H	ND	D344	Bremen 4	Bremen Vier	Fernmeldeturm Bremen
+101200	51.314064	9.345886	100	20	H	ND	D363	hr3 Nord	hr3	Fernmeldeturm Habichtswald
+101200	54.300588	10.118282	100	0.08	H	340-70	10E1	 Kiel FM	Kiel FM	Fernmeldeturm Kiel
+101200	50.374814	8.014399	100	0.1	H	40-320	D4A8	RPR1. KO	RPR1	Sender Diez-Hain
+101200	55.283090	10.474751	100	3	V	230-20,90-180	973F	radio100	Radio 100	Sender Fünen
+101200	47.805231	13.112036	100	10	H	ND	A707	*RADIO* 	Radio Oberösterreich	Sender Gaisberg
+101200	49.628689	6.613583	216	20	H	30-60	DCA4	SWR4 TR 	SWR4 Rheinland-Pfalz	Sender Saarburg
+101200	50.400510	12.350290	100	30	H	ND	D3C2	MDR JUMP	MDR Jump	Sender Schöneck
+101200	50.884881	8.040294	100	0.5	H	ND	D394	WDR 4   	WDR 4	Sender Siegen-Giersberg
+101200	48.092658	9.223378	100	0.1	H	ND	DA04	SWR4 FN 	SWR4 Baden-Württemberg	Sender Sigmaringen (In der Talwiese)
+101200	48.087869	8.469953	100	0.1	H	ND	-	-	Radio 7	Sender Villingen-Schwenningen (Wöschhalde)
+101200	49.756666	9.523055	100	0.1	H	ND	DD04	SWR4 HN 	SWR4 Baden-Württemberg	Sender Wertheim (Schloßberg)
+101300	52.520803	13.409450	100	4	H	ND	D75B	KLASSIK 	Klassik Radio	Berliner Fernsehturm
+101300	49.780544	9.906283	100	0.1	H	330-100	D220	Dlf Kult	Deutschlandfunk Kultur	Frankenwarte
+101300	48.174444	11.553611	100	0.32	H	ND	D318	ANTENNE 	Antenne Bayern	Olympiaturm
+101300	53.592611	11.457833	100	100	H	210-180	1378	Schlager	Schlager Radio	Schweriner Fernsehturm
+101300	48.191664	16.255064	100	0.8	M	80-150,280-340	A203	  OE 3  	Hitradio Ö3	Sender Himmelhof
+101300	49.039681	12.171600	100	0.2	H	230-180	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Hohe Linie
+101300	50.585649	8.454049	100	0.32	H	ND	-	harmony 	80er-Radio Harmony	Sender Klein Altenstädten
+101300	51.356300	7.134100	270.9	100	H	ND	D394	WDR 4   	WDR 4	Sender Langenberg
+101300	50.612414	10.745042	100	1.3	H	200-340	DAFA	*TOP 40*	Radio Top 40	Sender Suhl-Erleshügel
+101300	47.378111	13.769944	100	5	H	260-300,30-70	A203	  OE 3  	Hitradio Ö3	Sendeturm Hauser Kaibling
+101300	48.763619	9.205758	100	75	H	300-240	-	-	Hitradio Antenne 1	Stuttgarter Fernmeldeturm
+101400	50.135300	8.654681	100	0.2	H	ND	D46A	RADIOBOB	Radio Bob	Europaturm
+101400	54.739514	9.507656	100	20	H	ND	D4E8	  RSH   	Radio Schleswig-Holstein	Fernmeldeturm Freienwill
+101400	50.860833	21.050556	100	120	V	ND	3434	 Radio  	Radio Kielce	Fernsehturm Święty Krzyż
+101400	51.800178	10.614369	47.7	100	H	30-0	D5D9	 S A W  	Radio SAW	Sendeanlagen auf dem Brocken
+101400	48.640417	7.486583	100	48	H	ND	F405	BLEUALSA	France Bleu Alsace	Sender Nordheim
+101400	47.208772	11.461697	100	45	H	ND	A213	-	–	Sender Patscherkofel
+101400	48.652532	14.813451	100	2	H	ND	A213	-	FM4	Sender Wachberg
+101500	48.858222	2.294500	100	10	V	ND	F22A	  NOVA  	Radio Nova	Eiffelturm
+101500	50.309039	7.569642	100	40	H	ND	D4A8	RPR1. KO	RPR1	Fernmeldeturm Koblenz
+101500	53.743158	10.704436	100	20	H	ND	D3E8	  R.SH  	R.SH	Sender Berkenthin
+101500	52.382811	14.425831	100	30	H	50-0	D333	 Fritz  	Fritz	Sender Booßen
+101500	49.434650	10.312750	100	25	H	ND	D318	ANTENNE 	Antenne Bayern	Sender Burgbernheim
+101500	51.021111	3.235556	100	40	H	ND	-	-	VRT MNM	Sender Egem
+101500	46.320833	7.673056	100	1.5	H	90-120,240-270	43B3	 SRF 3  	Radio SRF 3	Sender Feschel
+101500	52.535039	7.353167	100	15	H	ND	DD88	ffn EL  	Radio ffn	Sender Lingen
+101500	47.249389	9.342661	100	60	H	220-110	49B1	SRF 1 SG	Radio SRF 1	Sender Säntis
+101600	53.809019	8.883739	100	2	H	90-240	D210	  DLF   	Deutschlandfunk	Fernmeldeturm Otterndorf
+101600	51.183937	5.975646	100	1.7	V	ND	-	Skyradio	Skyradio	Fernsehturm Roermond
+101600	48.338339	8.153547	100	0.5	H	40-230,320-350	D40D	HIT OHR 	Hitradio Ohr	Sender Brandenkopf
+101600	48.946406	11.428764	100	25	H	ND	D311	BAYERN 1	Bayern 1	Sender Gelbelsee
+101600	52.145031	8.724678	100	1.4	H	ND	D390	BFBS GER	BFBS Germany	Sender Herford
+101600	47.145833	10.625278	100	0.4	H	ND	AA54	U1*TIROL	Radio U1 Tirol	Sender Landeck 1
+101600	53.475278	14.543889	100	1	H	ND	-	-	Radio Maryja	Sender Warszewo
+101600	51.905011	12.580733	100	55	H	ND	D3C2	MDR JUMP	MDR Jump	Sender Wittenberg
+101700	48.147425	11.549794	100	0.3	H	ND	D210	  Dlf   	Deutschlandfunk	Fernmeldeturm der Oberpostdirektion München
+101700	47.571761	7.687110	100	4	V	100-250	4F0E	ENERGY  	Energy Basel	Fernsehturm St. Chrischona
+101700	51.207800	9.846880	198	100	H	ND	D564	hr4 Nord	hr4	Sender Hoher Meißner
+101700	51.786411	6.111144	100	2	H	ND	D394	WDR 4   	WDR 4	Sender Kleve
+101700	49.995562	13.079357	100	89	H	ND	232E	R-DVOJKA	ČRo Dvojka	Sender Krašov
+101700	49.291317	6.921486	259.65	100	H	300-60	D3B8	 SALUE  	Radio Salü	Sender Püttlingen-Schoksberg
+101700	47.304722	9.539722	100	0.2	H	ND	-	-	SRF 1	Sender Rüthi/Bismer
+101700	47.198311	15.465400	100	60	M	ND	A213	  FM4   	FM4	Sender Schöckl
+101700	47.979858	8.823158	100	1	H	ND	-	-	?	Sender Tuttlingen (Honberg)
+101700	52.977306	9.606733	100	10	H	100-180	DA88	ffnHeide	Radio ffn	Sender Visselhövede
+101700	46.977794	7.528642	100	1	M	200-250	4F02	 ENERGY 	Energy Bern	Sendeturm Bern-Bantiger
+101800	47.671389	9.181111	100	10	V	280-10	1B0A	 SEEFUNK	Radio Seefunk	Fernmeldegebäude Konstanz
+101800	48.956807	8.451817	100	25	H	300-210	D30C	die neue	Die neue Welle	Fernmeldeturm Grünwettersbach
+101800	53.483586	13.602283	100	100	H	ND	D384	NDR Info	NDR Info	Fernmeldeturm Helpterberg
+101800	52.295094	8.104306	100	0.5	H	250-270	D210	  Dlf   	Deutschlandfunk	Schinkelturm (Osnabrück)
+101800	53.461600	7.506922	100	100	H	ND	D210	  DLF   	Deutschlandfunk	Sender Aurich-Popens
+101800	49.958983	7.900806	100	0.32	H	ND	1364	harmony 	harmony.fm	Sender Bingen
+101800	50.943992	8.212781	100	15	H	ND	DB92	WDR 2 SI	WDR 2	Sender Ederkopf
+101800	47.805231	13.112036	100	10	H	ND	A3E0	'SERVUS 	Servus Radio	Sender Gaisberg
+101800	51.303983	13.009564	100	5	H	ND	D6C1	MDR SN L	MDR Sachsen	Sender Oschatz
+101800	47.208772	11.461697	100	0.63	H	ND	AA40	-	–	Sender Patscherkofel
+101800	56.567610	9.046650	100	0.16	H	ND	-	-	Radio Alfa	Sender Skive
+101800	48.390347	9.895706	100	10	H	ND	D60B	RADIO 7 	Radio 7	Sender Ulm-Ermingen
+101800	47.723000	13.009000	100	2	H	ND	-	ANTENNE 	Antenne Salzburg	Sender Untersberg
+101800	47.661389	11.793889	100	0.1	H	190-50	D315	BR24    	BR24	Sender Wallberg
+101800	49.306944	19.940278	100	10	H	ND	-	-	Radio RMF FM	Sendeturm Gubałówka
+101900	52.520803	13.409450	100	0.5	H	ND	102B	metropol	Radyo Metropol FM	Berliner Fernsehturm
+101900	48.858222	2.294500	100	10	V	ND	F217	   FUN  	Fun Radio	Eiffelturm
+101900	52.283464	9.420567	100	25	H	ND	-	-	radio ffn	Fernmeldeturm Barsinghausen
+101900	50.778808	6.243647	100	20	H	ND	D395	WDR 5   	WDR 5	Sender Aachen-Stolberg
+101900	50.460500	10.006836	100	100	H	40-320	D318	ANTENNE 	Antenne Bayern	Sender Heidelstein
+101900	49.249111	12.890956	100	50	H	ND	-	ANTENNE 	Antenne Bayern	Sender Hoher Bogen
+101900	49.681150	7.328036	100	1	H	30-70,220-230,270-280	D3A9	 bigFM  	bigFM	Sender Idar-Oberstein-Hillschied
+102000	47.501935	8.702459	100	0.2	V	90-130	4F38	RADIO 1 	Radio 1	Brühlbergturm
+102000	53.499581	10.190611	100	0.1	H	50-100	D7E8	R.SH HH 	R.SH	Fernmeldeturm Hamburg-Lohbrügge
+102000	50.395519	8.023092	100	0.5	H	ND	D75B	KLASSIK 	Klassik Radio	Fernmeldeturm Staffel
+102000	53.938180	21.845620	100	10	V	ND	-	-	RMF FM	RTCN Miłki
+102000	52.382811	14.425831	100	1.6	H	10-70,130-140	D335	 Info-  	Inforadio	Sender Booßen
+102000	49.323000	11.381000	175.5	25	H	ND	D315	BR24    	BR24	Sender Dillberg
+102000	52.036583	11.665528	21.6	20	H	ND	D210	  Dlf   	Deutschlandfunk	Sender Frohser Berg
+102000	47.606944	11.316111	100	0.1	H	350-40,170-210	D318	ANTENNE 	Antenne Bayern	Sender Herzogstand
+102000	52.535039	7.353167	100	15	H	ND	D210	  Dlf   	Deutschlandfunk	Sender Lingen
+102000	48.087869	8.469953	100	3	H	ND	-	-	antenne 1 Neckarburg Rock & Pop	Sender Villingen-Schwenningen (Wöschhalde)
+102000	47.620797	8.226844	100	0.5	H	90-270	46B1	SRF 1 AG	Radio SRF 1	Sender Waldshut
+102100	48.534228	13.402547	100	1	H	ND	-	ANTENNE 	Antenne Bayern	Fernmeldeturm Passau-Dommelstadl
+102100	49.506749	9.115163	36	25	H	340-150	D409	ROCK FM 	Rock FM	Fernmeldeturm Reisenbach
+102100	47.365278	15.183333	100	20	H	10-70,230-280	A213	  FM4   	FM4	Mugel
+102100	53.229492	14.207636	100	20	H	170-250	D338	BB RADIO	BB Radio Nord-Ost	Sender Casekow
+102100	51.021111	3.235556	100	50	H	ND	-	-	VRT StuBru	Sender Egem
+102100	50.218750	6.750642	100	20	H	ND	D5A8	RPR1. TR	RPR1	Sender Eifel
+102100	51.339094	8.504733	100	10	H	ND	DB92	WDR 2 SI	WDR 2	Sender Olsberg
+102100	47.508075	9.779942	100	50	H	90-220	A213	  FM4   	FM4	Sender Pfänder
+102100	55.122822	9.186148	100	60	H	170-130	9204	RADIO4  	Radio4	Sender Rangstrup
+102100	48.586345	7.795656	100	4	V	210-350	F212	  RFM   	RFM	Sender Straßburg (Rheinhafen)
+102100	50.799925	12.965756	100	3	H	ND	-	-	Radio Chemnitz	Sendeturm Chemnitz-Reichenhain
+102100	47.729167	7.348889	100	1	V	130-60	F220	  NRJ   	NRJ	Sendeturm Mulhouse-Belvédère
+102200	51.728294	9.487464	100	0.5	H	ND	-	  ffn   	Radio ffn	Fernmeldeturm Höxter
+102200	51.698016	14.272885	100	3	H	ND	-	-	Berliner Rundfunk 91.4 (Lausitz)	Funkturm Klein Oßnig
+102200	50.188056	19.116944	100	60	H	ND	-	-	Polskie Radio Katowice	Sendemast Kosztowy
+102200	50.851458	10.465400	100	100	H	ND	D4F8	AT-WEST 	Antenne Thüringen	Sender Inselsberg
+102200	47.689617	13.580069	100	0.35	H	ND	A746	* LIFE *	Life Radio	Sender Katrin
+102200	49.376240	8.121100	100	25	H	220-170	D3A5	DASDING 	DASDING	Sender Weinbiet
+102200	49.376240	8.121100	100	25	H	220-170	-	-	SWF4	Sender Weinbiet
+102200	52.902794	6.403537	100	10	H	ND	-	-	Radio 538	Sendeturm Smilde
+102300	48.858222	2.294500	100	4	V	ND	F21D	 OUI FM 	Ouï FM	Eiffelturm
+102300	51.462033	7.543464	100	1	H	30-110	D47E	ANT UNNA	Antenne Unna	Fernmeldeturm Schwerte
+102300	48.080817	7.669164	100	1	H	60-180	160B	RDL102,3	Radio Dreyeckland	Fernmeldeturm Vogtsburg-Totenkopf
+102300	51.183937	5.975646	100	2.5	V	ND	-	Radio538	Radio538	Fernsehturm Roermond
+102300	50.951156	8.532131	100	10	H	40-180	D366	 YOU FM 	You FM	Sender Biedenkopf
+102300	55.734778	12.491751	100	60	H	170-130	9204	 RADIO4 	Radio 4	Sender Gladsaxe
+102300	46.797222	14.959722	100	1.5	H	190-250	A213	  FM4   	FM4	Sender Koralpe
+102300	53.333333	14.675000	100	60	H	ND	-	-	PR3	Sender Kołowo
+102300	50.030031	11.808550	100	15	H	ND	D314	BR-KLASS	BR-Klassik	Sender Ochsenkopf
+102300	53.043328	8.458681	100	100	H	ND	D888	ffn OL  	Radio ffn	Sender Steinkimmen
+102300	47.703750	12.012667	100	100	H	290-70	D314	BR Klass	BR-Klassik	Sender Wendelstein
+102300	51.905011	12.580733	100	4	H	340-30,50-110,140-250,280-320	D3D8	 BROCKEN	Radio Brocken	Sender Wittenberg
+102300	47.133244	7.060489	100	20	H	70-250	43D1	RTS-1ERE	RTS La Première	Sendeturm Chasseral
+102300	48.763619	9.205758	100	100	H	ND	-	-	AFN The Eagle	Stuttgarter Fernmeldeturm
+102400	47.548611	10.570278	100	0.05	H	ND	D314	BR-KLASS	BR-Klassik	Breitenberg (Tannheimer Berge)
+102400	54.300588	10.118282	100	15	H	ND	D5E8	R.SH KI 	R.SH	Fernmeldeturm Kiel
+102400	51.040000	13.838889	100	100	H	ND	D3C8	RADIOPSR	Radio PSR	Fernsehturm Dresden
+102400	49.780544	9.906283	100	0.3	H	ND	D41A	 CHARI  	Charivari.fm	Frankenwarte
+102400	50.708067	7.096673	100	50	H	ND	D391	1LIVE   	1 Live	Sender Bonn-Venusberg
+102400	52.072778	20.883056	100	120	V	ND	-	-	PR1	Sender Raszyn
+102400	53.396017	12.463794	100	3	H	ND	D210	  Dlf   	Deutschlandfunk	Sender Röbel-Woldzegarten
+102400	51.808787	10.534895	117	100	H	ND	-	  ffn   	Radio ffn	Sender Torfhaus
+102500	47.345378	16.379050	100	1.1	H	220-310	A3E0	'Servus 	Servus Radio	Sendeanlage Hirschenstein
+102500	50.232200	8.458800	100	100	H	ND	D864	hr4 Sued	hr4	Sendeanlagen auf dem Großen Feldberg
+102500	52.273778	7.818067	100	0.5	H	310-80	D391	 1LIVE  	1 Live	Sender Blomenkamp
+102500	50.811242	12.215697	100	30	H	130-60,90-100	D3F8	ANT.THUE	Antenne Thüringen	Sender Gera-Ronneburg
+102500	48.276472	16.333361	100	10	H	ND	A3E0	-	Wien	Sender Kahlenberg
+102500	47.936017	8.826781	100	40	H	ND	-	-	Radio 7	Sender Witthoh
+102600	52.520803	13.409450	100	15	H	ND	D333	 Fritz  	Fritz (rbb)	Berliner Fernsehturm
+102600	53.809019	8.883739	100	20	H	80-240	DB88	ffn Cux 	ffn	Fernmeldeturm Otterndorf
+102600	48.780556	8.565278	100	0.1	H	90-220	D30C	die neue	die neue welle	Sender Enztal
+102600	47.145833	10.625278	100	0.15	H	ND	A203	  OE 3  	Hitradio Ö3	Sender Landeck 1
+102600	49.628689	6.613583	216	20	H	230-130	D5A8	RPR1. TR	RPR1	Sender Saarburg
+102600	48.521747	13.487375	100	3	H	160-220	A746	* LIFE *	Life Radio	Sender Schardenberg
+102600	52.258900	9.201069	100	25	H	ND	D382	 NDR 2  	NDR 2	Sender Stadthagen
+102600	48.390347	9.895706	100	1	H	ND	160B	 freeFM 	Radio free FM	Sender Ulm-Ermingen
+102600	50.946400	11.341000	48.6	2	H	330-10	D3D5	 MDR  Ak	MDR Aktuell	Sender Weimar
+102600	47.729167	7.348889	100	100	H	200-40	F405	BLEUALSA	France Bleu Alsace	Sendeturm Mulhouse-Belvédère
+102700	48.858222	2.294500	100	10	V	ND	F225	M RADIO 	MFM Radio	Eiffelturm
+102700	50.745636	6.043192	100	0.5	H	340-200	D210	  Dlf   	Deutschlandfunk	Mulleklenkes
+102700	50.446822	11.004367	100	60	H	ND	D7F8	AT-SUED 	Antenne Thüringen	Sender Bleßberg
+102700	53.065497	10.897275	100	25	H	ND	-	   ffn  	Radio FFN	Sender Dannenberg/Zernien
+102700	53.956332	14.149999	100	1	H	ND	D383	NDR Kult	NDR Kultur	Sender Heringsdorf
+102700	51.148086	7.756700	100	20	H	ND	D210	Dlf     	Deutschlandfunk	Sender Nordhelle
+102700	50.799925	12.965756	100	1	H	ND	-	-	apollo radio/Radio T	Sendeturm Chemnitz-Reichenhain
+102800	51.583017	9.956145	100	5	H	ND	-	-	Radio ffn	Fernmeldeturm Bovenden
+102800	53.205056	8.235072	100	1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Wahnbek
+102800	47.351368	8.490244	100	1	M	ND	4F15	RADIO 24	Radio 24	Fernsehturm Uetliberg
+102800	47.595248	13.189776	100	0.2	H	ND	A3E0	-	Servus Radio	Haarberg (Osterhorngruppe)
+102800	50.815460	8.788882	100	1	H	220-320	D764	hr4Mitte	hr4	Sender Marburg
+102800	54.129459	12.126515	100	100	H	40-140	D384	NDR Info	NDR Info	Sender Rostock-Toitenwinkel
+102800	47.723000	13.009000	100	0.06	H	ND	-	ANTENNE 	Antenne Salzburg	Sender Untersberg
+102800	51.648894	6.577897	100	50	H	350-250	D210	  Dlf   	Deutschlandfunk	Sender Wesel
+102900	49.754397	6.664911	100	0.1	H	ND	D5A8	RPR1. TR	RPR1	Fernmeldeturm Trier-Petrisberg
+102900	53.592611	11.457833	100	0.16	H	310-30,70-260	1B2E	 Radio  	Radio Teddy	Schweriner Fernsehturm
+102900	50.663678	7.959272	100	25	H	ND	D4A8	RPR1. KO	RPR1	Sender Bad Marienberg
+102900	49.888939	11.062411	100	25	H	ND	D314	BR-KLASS	BR-Klassik	Sender Bamberg (Geisberg)
+102900	53.813186	10.042161	100	20	H	150-50	D7E8	R.SH HH 	R.SH	Sender Kaltenkirchen
+102900	48.867265	14.281283	100	62	H	ND	-	IMPULS	Rádio Impuls	Sender Kleť
+102900	47.629028	15.859111	100	8	H	20-90	A3FF	kronehit	kronehit	Sender Sonnwendstein
+102900	51.185000	12.280000	100	100	H	ND	D3C8	RADIOPSR	Radio PSR	Sender Wiederau
+103000	52.014650	8.474256	100	70.8	H	310-260	D3A9	 bigFM  	bigFM NRW	Fernmeldeturm Hünenburg
+103000	51.021111	3.235556	100	20	H	ND	-	-	Qmusic	Sender Egem
+103000	47.553333	10.317097	100	30	H	280-350	D3A3	  SWR3  	SWR3	Sender Grünten
+103000	49.433761	6.596192	100	0.1	H	20-90	D3B8	 SALUE  	Radio Salü	Sender Merzig
+103000	51.511870	10.759500	100	0.1	H	0-80,120-140,170-180,310-320	DAFA	*TOP 40*	radio TOP 40	Sender Nordhausen/Hesseröder Berg
+103000	49.932811	9.240836	100	25	H	ND	D318	ANTENNE 	Antenne Bayern	Sender Pfaffenberg
+103000	48.993342	12.075361	100	25	H	ND	-	ANTENNE	Antenne Bayern	Sender Regensburg-Ziegetsberg
+103000	56.098771	10.216746	100	60	H	230-60	9204	24syv   	Radio24syv	Sender Søsterhøj
+103000	47.133244	7.060489	100	20	H	70-250	44B1	SRF 1 BE	Radio SRF 1	Sendeturm Chasseral
+103100	48.858222	2.294500	100	10	V	ND	F216	   RMC  	Radio Monte Carlo	Eiffelturm
+103100	49.561092	7.542850	100	25	H	260-220	D8A8	RPR1. KL	RPR1	Fernmeldeturm Bornberg
+103100	52.226978	10.474236	100	15	H	80-20	D588	ffn BS-H	Radio ffn	Fernmeldeturm Broitzem
+103100	54.209451	10.724126	100	0.2	H	160-120	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Bungsberg
+103100	50.931052	11.107361	100	2	H	40-330	D220	  Dlf   	Deutschlandfunk	Fernmeldeturm Windischholzhausen
+103100	53.461600	7.506922	100	25	H	ND	DC88	ffn Meer	Radio ffn	Sender Aurich-Popens
+103100	53.105322	12.180058	100	60	H	240-220	D333	 Fritz  	Fritz	Sender Pritzwalk
+103100	48.495417	9.231803	100	0.1	H	170-220	D60A	antenne1	Antenne 1	Sender Reutlingen (Scheibengipfel)
+103100	47.570536	7.711153	100	5	H	ND	-	-	Radio Seefunk	Sender Rührberg
+103200	51.741881	13.941964	100	100	H	ND	-	 Fritz  	Fritz (rbb)	Fernmeldeturm Calau
+103200	51.314064	9.345886	100	20	H	ND	D664	hr4 Nord	hr4	Fernmeldeturm Habichtswald
+103200	49.111692	9.251006	100	25	H	330-220,280-300	DA0D	RADIOTON	Radio Ton	Fernmeldeturm Heilbronn
+103200	53.483586	13.602283	100	1.3	H	120-210	D385	 N-JOY  	N-Joy	Fernmeldeturm Helpterberg
+103200	53.396682	9.865599	100	20	H	ND	D581	NDR 1 LG	NDR 1 Niedersachsen	Fernmeldeturm Rosengarten
+103200	49.602542	14.671093	100	94	H	ND	-	R-DVOJKA	ČRo Dvojka	Mezivrata
+103200	53.753317	20.518147	100	120	H	ND	-	-	Radio Olsztyn Polskie Radio - Regionalna Rozgłośnia w Olsztynie "Radio Olsztyn" S.A.	Sendemast Olsztyn-Pieczewo
+103200	48.250000	11.752000	103.5	25	H	ND	D314	BR Klass	BR-Klassik	Sender Ismaning
+103200	50.022558	8.277069	100	1	H	ND	D3A2	SWR Kult	SWR Kultur	Sender Mainz-Kastel
+103200	50.030031	11.808550	100	100	H	ND	D318	ANTENNE 	Antenne Bayern	Sender Ochsenkopf
+103300	54.739514	9.507656	100	20	H	ND	D210	Dlf     	Deutschlandfunk	Fernmeldeturm Freienwill
+103300	51.595462	11.957315	100	5	H	ND	D4D9	 S A W  	Radio SAW	Fernmeldeturm Petersberg
+103300	50.395519	8.023092	100	0.25	H	90-140,180-250	D210	  DLF   	Deutschlandfunk	Fernmeldeturm Staffel
+103300	50.460500	10.006836	100	100	H	340-270	D210	  Dlf   	Deutschlandfunk	Sender Heidelstein
+103300	53.956332	14.149999	100	2	H	ND	D379	 OSTSEE 	Ostseewelle	Sender Heringsdorf
+103300	51.356300	7.134100	270.9	100	H	ND	D496	WDRcosmo	COSMO	Sender Langenberg
+103300	49.566136	8.135672	100	0.05	H	30-90,240-300	D8A8	RPR1. LU	RPR1.	Sender Mertesheim
+103300	48.586345	7.795656	100	4	V	200-350	F213	EUROPE 1	Europe 1	Sender Straßburg (Rheinhafen)
+103300	48.765972	10.507189	100	25	H	ND	D318	ANTENNE 	Antenne Bayern	Sender Unterringingen
+103300	47.681097	8.646814	100	0.2	V	120-220	4330	  TOP   	Radio Top	Sendeturm Cholfirst
+103300	47.378111	13.769944	100	5	H	260-300,30-70	A213	  FM4   	FM4	Sendeturm Hauser Kaibling
+103400	52.520803	13.409450	100	8	H	ND	132F	 ENERGY 	Energy Berlin (NRJ)	Berliner Fernsehturm
+103400	53.521769	8.649169	100	0.5	H	0-60,240-340	D210	Dlf     	Deutschlandfunk	Fernmeldeturm Schiffdorf
+103400	47.618203	12.992439	100	0.1	H	ND	-	Dlf Kult	Deutschlandfunk Kultur	Sender Berchtesgaden
+103400	49.958983	7.900806	100	0.2	H	ND	D75B	KLASSIK 	Klassik Radio	Sender Bingen
+103400	53.871578	11.233293	100	5	H	ND	-	-	N-Joy	Sender Grevesmühlen
+103400	47.698286	16.305272	100	1	H	30-90	A3FF	kronehit	kronehit	Sender Heuberg
+103400	48.305883	8.992278	100	50	H	ND	D60A	Antenne1	Antenne 1	Sender Raichberg
+103400	52.374586	8.029953	100	10	H	ND	D988	ffn OS  	Radio ffn	Sender Schleptruper Egge
+103400	47.099320	6.859550	100	1.4	H	ND	43D3	COULEUR3	Couleur 3	Sendeturm Mont Cornu
+103500	47.501935	8.702459	100	0.2	V	100-60	4330	  TOP   	Radio Top	Brühlbergturm
+103500	48.858222	2.294500	100	10	V	ND	F219	 VIRGIN 	Virgin Radio	Eiffelturm
+103500	50.431417	7.070456	100	30	H	50-250	D9A8	RPR1. K 	RPR1	Fernmeldeturm Heckenbach-Schöneberg
+103500	50.824844	8.794092	100	0.5	H	300-200	D210	 TEDDY  	Radio Teddy	Fernmeldeturm Marburg
+103500	53.205056	8.235072	100	0.5	H	ND	1342	EnrgyBRE	Energy Bremen	Fernmeldeturm Wahnbek
+103500	51.040000	13.838889	100	2	H	ND	15C1	 DRESDEN	Radio Dresden	Fernsehturm Dresden
+103500	49.507408	9.782433	100	20	H	ND	-	-	Radio Ton Heilbronn/Franken	Sender Bad Mergentheim (Löffelstelzen)
+103500	48.816964	13.217583	100	100	H	ND	-	ANTENNE 	Antenne Bayern	Sender Brotjacklriegel
+103500	53.794300	12.691850	100	1	H	ND	-	-	NDR Info	Sender Hardtberg
+103500	51.808787	10.534895	117	100	H	ND	-	Dlf     	Deutschlandfunk (DLF)	Sender Torfhaus
+103500	48.390347	9.895706	100	0.5	H	ND	D210	  Dlf   	Deutschlandfunk	Sender Ulm-Ermingen
+103600	47.571761	7.687110	100	33	H	90-260	43B3	 SRF 3  	Radio SRF 3	Fernsehturm St. Chrischona
+103600	50.078631	9.109997	100	0.25	H	280-340	141B	GALAXY  	Radio Galaxy Aschaffenburg	Sender Alzenau in Unterfranken-Hahnenkamm
+103600	53.519228	10.102836	272.7	80	H	ND	D358	RADIO HH	Radio Hamburg	Sender Billwerder-Moorfleet
+103600	46.759167	13.458889	100	3	H	250-90	A213	  FM4   	FM4	Sender Goldeck
+103600	49.319400	8.082000	60.3	25	H	ND	D8A8	RPR1. LU	RPR1	Sender Kalmit
+103600	50.773690	11.182840	100	60	H	230-170	-	MDR THUE	MDR Thüringen	Sender Remda
+103600	48.586345	7.795656	100	1	V	240-320	F732	DREYECKD	Radio Dreyeckland	Sender Straßburg (Rheinhafen)
+103600	50.578618	5.552126	100	5	V	280-230	6370	BEL RTL	Bel RTL	Sendeturm Bol d’Air
+103700	46.608953	14.144869	100	1	H	ND	A3FF	kronehit	kronehit	Aussichtsturm Pyramidenkogel
+103700	51.314064	9.345886	100	20	H	110-240,320-60	D468	 FFH-KS 	Hitradio FFH	Fernmeldeturm Habichtswald
+103700	49.679392	12.235403	100	0.1	H	140-90	D220	DLF Kult	Deutschlandfunk Kultur	Fernmeldeturm Weiden
+103700	50.188056	19.116944	100	3	H	ND	-	-	Radio Maryja	Sendemast Kosztowy
+103700	48.860828	10.137419	100	50	H	ND	D40B	RADIO7  	Radio7	Sender Aalen
+103700	54.106503	11.766177	81	5	H	ND	-	 N-JOY  	N-JOY	Sender Diedrichshagen
+103700	50.585649	8.454049	100	0.5	H	ND	-	  DLF   	Deutschlandfunk	Sender Klein Altenstädten
+103700	51.786411	6.111144	100	2	H	ND	D391	 1LIVE  	1 Live	Sender Kleve
+103700	51.303983	13.009564	100	5	H	ND	D3C2	MDR JUMP	MDR Jump	Sender Oschatz
+103700	52.888244	7.849903	100	1.6	H	250-110,150-180	D384	NDR Info	NDR Info	Sender Peheim
+103700	49.291317	6.921486	259.65	100	H	280-40	D3B5	Unser   	UnserDing	Sender Püttlingen-Schoksberg
+103700	48.226127	8.378116	100	0.1	H	ND	170B	antenne1	antenne 1 Neckarburg Rock & Pop	Sender Schramberg
+103700	48.091128	9.202203	100	0.1	H	ND	-	RADIO 7 	Radio 7	Sender Sigmaringen (Franziskanerweg)
+103700	47.858889	12.612222	100	5	H	ND	-	ANTENNE	Antenne Bayern	Traunstein
+103700	48.218342	8.414566	100	0.1	H	ND	150A	NECKARBG	Radio Neckarburg	Wasserturm Sulgen
+103800	52.283464	9.420567	100	25	H	ND	-	-	Antenne	Fernmeldeturm Barsinghausen
+103800	53.483586	13.602283	100	100	H	ND	D378	 80s80s 	80s80s MV	Fernmeldeturm Helpterberg
+103800	48.752761	8.202344	100	2	H	60-220,260-0	D3A9	 bigFM  	bigFM	Fremersbergturm
+103800	54.195467	9.248333	100	15	H	ND	D8E8	RSH-WEST	R.SH	Sender Heide
+103800	47.801105	11.024580	100	25	H	ND	D318	ANTENNE 	Antenne Bayern	Sender Hohenpeißenberg
+103800	48.276472	16.333361	100	100	H	ND	A213	-	-	Sender Kahlenberg
+103800	50.355489	10.915533	100	5	H	ND	D318	ANTENNE 	Antenne Bayern	Sender Meeder
+103800	51.148086	7.756700	100	35	H	ND	D394	WDR 4   	WDR 4	Sender Nordhelle
+103800	47.056567	8.485119	100	22.5	H	30-50,260-310,340-350	43B3	 SRF 3  	Radio SRF 3	Sender Rigi
+103800	49.657644	9.068961	100	5	H	240-0	D864	hr4 Sued	hr4	Sender Würzberg
+103800	49.306944	19.940278	100	0.5	V	ND	-	-	Polskie Radio 24	Sendeturm Gubałówka
+103900	48.858222	2.294500	100	10	V	ND	F212	  RFM   	RFM	Eiffelturm
+103900	50.824844	8.794092	100	0.1	H	200-40	D46A	RADIOBOB	Radio Bob	Fernmeldeturm Marburg
+103900	53.264006	7.436417	100	0.2	H	30-190,220-240,260-330	1085	OSTFRLND	Radio Ostfriesland	Fernmeldeturm Nüttermoor
+103900	53.592611	11.457833	100	0.2	H	310-330	DA7A	PARADISO	Radio Paradiso	Schweriner Fernsehturm
+103900	46.271036	7.935772	100	2.4	H	20-70	43B3	 SRF 3  	Radio SRF 3	Sender Gebidem
+103900	50.811242	12.215697	100	30	H	310-0,30-70,110-280	D3C3	MDR KULT	MDR Kultur	Sender Gera-Ronneburg
+103900	50.875068	5.846606	100	10	V	ND	8203	  3FM   	NPO 3FM	Sender Hulsberg
+103900	47.475911	12.429842	100	4.5	H	ND	-	-	Hitradio Ö3	Sender Kitzbüheler Horn
+103900	50.533825	9.722533	100	0.3	H	210-350	D364	  hr4   	hr4	Sendeturm Künzell (Hessischer Rundfunk)
+104000	50.309039	7.569642	100	40	H	ND	D3A9	 bigFM  	bigFM	Fernmeldeturm Koblenz
+104000	48.147425	11.549794	100	0.1	H	ND	D78A	ARABELLA	Radio Arabella	Fernmeldeturm der Oberpostdirektion München
+104000	53.563056	9.975833	100	0.16	H	ND	105E	 ByteFM 	ByteFM	Heinrich-Hertz-Turm
+104000	53.938180	21.845620	100	10	V	ND	-	-	Radio ZET	RTCN Miłki
+104000	47.872697	8.005486	100	5	H	ND	DB04	SWR4 FR 	SWR4 Baden-Württemberg	Sender Feldberg
+104000	51.838214	9.395875	100	0.5	H	160-190	D38A	RADIO 21	Radio 21	Sender Holzminden
+104000	48.384678	14.254575	100	100	H	ND	A213	  FM4   	FM4	Sender Lichtenberg
+104000	45.976944	8.946669	100	25	H	ND	-	-	RTS La Première	Sender Monte San Salvatore
+104000	47.478513	10.641948	100	0.25	H	60-100,180-230,290-330	AA41	  *VM1* 	Radio VM1	Sender Reutte-Hahnenkamm
+104000	56.567610	9.046650	100	0.5	H	ND	-	-	Radio Skive	Sender Skive
+104000	51.905011	12.580733	100	100	H	ND	D3C3	  MDR   	MDR Kultur	Sender Wittenberg
+104100	52.226978	10.474236	100	1	H	250-220	D88A	RADIO 21	Radio 21	Fernmeldeturm Broitzem
+104100	53.205056	8.235072	100	0.24	H	ND	D38A	RADIO 21	Radio 21	Fernmeldeturm Wahnbek
+104100	49.403778	8.728406	100	50	H	ND	DC04	SWR4 MA 	SWR4 Baden-Württemberg	Fernsehturm Heidelberg
+104100	48.515061	8.365483	100	0.1	H	ND	150E	FDS104,1	Freies Radio Freudenstadt	Rinkenturm
+104100	47.345378	16.379050	100	6	H	190-250,350-10	A3FF	kronehit	kronehit	Sendeanlage Hirschenstein
+104100	51.021111	3.235556	100	50	H	ND	-	-	Joe FM	Sender Egem
+104100	47.606944	11.316111	100	0.1	H	350-40,170-210	D314	BR-KLASS	BR-Klassik	Sender Herzogstand
+104100	51.319300	9.470000	100	0.5	H	10-20,50-110,140-260	D319	ROCK ANT	Rock Antenne	Sender Kassel (Tannenwäldchen)
+104100	49.995562	13.079357	100	72	H	ND	2205	RADIO F1	Radio Frekvence 1	Sender Krašov
+104100	48.524311	12.171619	100	1	H	150-80	DD1B	MAXIMAL 	Maximal Radio	Sender Landshut
+104100	47.283510	13.097990	100	0.14	H	10-70,150-180,270-290	A3FF	kronehit	kronehit	Sender Luxkogel
+104100	51.339094	8.504733	100	10	H	ND	D394	WDR 4   	WDR 4	Sender Olsberg
+104200	52.382811	14.425831	100	20	H	190-280	D32C	BRF 91.4	Berliner Rundfunk 91.4	Sender Booßen
+104200	55.283090	10.474751	100	2	V	ND	972A	SOFT    	Radio Soft	Sender Fünen
+104200	47.649186	13.088853	100	0.5	H	ND	A3FF	kronehit	kronehit	Sender Hallein-Zinkenkogel
+104200	48.683331	10.160089	100	0.1	H	ND	D70D	RADIOTON	Radio Ton	Sender Heidenheim (Schmittenberg)
+104200	50.851458	10.465400	100	100	H	310-110,170-240	D4F9	LANDESW.	Landeswelle Thüringen	Sender Inselsberg
+104200	49.145425	7.586933	100	5	H	250-50	D7A4	SWR4 KL 	SWR4 Rheinland-Pfalz	Sender Kettrichhof
+104200	49.488814	6.585561	100	0.1	H	20-80	D3B8	 SALUE  	Radio Salü	Sender Mettlach
+104200	47.689486	9.070164	100	0.05	H	140-190	43B3	 SRF 3  	Radio SRF 3	Sender Reichenau (Ermatingen)
+104200	48.091128	9.202203	100	1	H	ND	-	 SEEFUNK	Radio Seefunk	Sender Sigmaringen (Franziskanerweg)
+104200	52.977306	9.606733	100	10	H	100-180	D489	ANTENNE 	Antenne Niedersachsen	Sender Visselhövede
+104200	47.133244	7.060489	100	20	H	70-230	43D3	COULEUR3	Couleur 3	Sendeturm Chasseral
+104300	48.858222	2.294500	100	10	V	ND	F211	  RTL   	RTL	Eiffelturm
+104300	49.966939	11.644444	100	10	H	180-270	DC1E	MAINWELL	Radio Mainwelle	Fernmeldeturm Bayreuth
+104300	53.521769	8.649169	100	8	H	240-60	1342	EnrgyBRE	Energy Bremen	Fernmeldeturm Schiffdorf
+104300	50.083056	17.230972	100	20	H	ND	-	-	Frekvence 1	Fernsehturm Praděd
+104300	50.951156	8.532131	100	100	H	ND	D764	hr4Mitte	hr4	Sender Biedenkopf
+104300	43.601651	1.473026	100	5	V	ND	F216	RMC INFO	RMC	Sender Bonhoure
+104300	46.505650	9.841011	100	2	H	20-60,200-240	43E1	RETE UNO	Rete Uno	Sender Celerina
+104300	48.867265	14.281283	100	32	V	ND	-	HITRADIO	Hitrádio Faktor	Sender Kleť
+104300	46.797222	14.959722	100	1.5	H	190-250	A540	ANTENNE 	Antenne Kärnten	Sender Koralpe
+104300	47.145833	10.625278	100	0.4	H	ND	A3E0	-AUSTRIA	Radio Austria	Sender Landeck 1
+104300	52.535039	7.353167	100	15	H	ND	D989	Antenne 	Antenne Niedersachsen	Sender Lingen
+104300	47.601082	7.639949	100	0.1	H	ND	140A	 SEEFUNK	Radio Seefunk	Sender Lörrach (Obertüllingen)
+104300	48.886977	8.644148	100	0.1	H	ND	-	-	NN	Sender Pforzheim-Arlinger
+104300	53.105322	12.180058	100	100	H	80-40	D338	BB RADIO	BB Radio	Sender Pritzwalk
+104400	51.741881	13.941964	100	60	H	ND	-	 radio3 	radio3  (rbb)	Fernmeldeturm Calau
+104400	51.595462	11.957315	100	10	H	120-270,320-10	D3D4	 SPUTNIK	MDR Sputnik	Fernmeldeturm Petersberg
+104400	51.462033	7.543464	100	0.2	H	340-110	D210	  Dlf   	Deutschlandfunk	Fernmeldeturm Schwerte
+104400	49.780544	9.906283	100	5	H	ND	D318	ANTENNE 	Antenne Bayern	Frankenwarte
+104400	53.229492	14.207636	100	10	H	150-170,200-330	D323	 radio3 	radio3	Sender Casekow
+104400	50.422578	6.459003	100	20	H	ND	D394	WDR 4   	WDR 4	Sender Eifel-Bärbelkreuz
+104400	47.553333	10.317097	100	100	H	300-100	D318	ANTENNE 	Antenne Bayern	Sender Grünten
+104400	49.249111	12.890956	100	50	H	ND	-	BR24    	BR24	Sender Hoher Bogen
+104400	48.640417	7.486583	100	38	H	ND	F206	  INFO  	France Info	Sender Nordheim
+104400	52.258900	9.201069	100	25	H	ND	D383	NDR Kult	NDR Kultur	Sender Stadthagen
+104500	51.949925	7.666342	100	0.3	H	10-100,130-250	D210	  Dlf   	Deutschlandfunk	Fernmeldeturm Münster
+104500	53.264006	7.436417	100	0.32	H	20-40,60-160,190-250,280-0	D38A	RADIO 21	Radio 21	Fernmeldeturm Nüttermoor
+104500	49.942189	8.171361	100	20	H	ND	D3A9	 big FM 	bigFM	Fernmeldeturm Ober-Olm
+104500	49.323000	11.381000	175.5	5	H	20-310	D811	B1 NbOpf	Bayern 1	Sender Dillberg
+104500	51.335478	10.534114	100	10	H	270-220	D6F9	LANDESW.	Landeswelle Thüringen	Sender Keula
+104500	47.448622	9.701919	100	0.2	V	ND	A201	  OE 1  	Ö1	Sender Lauterach
+104500	53.574689	10.541053	100	20	H	ND	D7E1	NDR 1 HL	NDR 1 Welle Nord	Sender Mölln
+104500	51.479003	9.151011	100	0.5	H	0-40,280-320	D394	WDR 4   	WDR 4	Sender Warburg
+104500	47.386080	8.568211	100	2	V	340-130	4330	  TOP   	Radio Top	Sendeturm Zürichberg
+104600	52.520803	13.409450	100	10	H	ND	D42A	104.6RTL	104.6 RTL	Berliner Fernsehturm
+104600	52.226978	10.474236	100	0.5	H	340-310	1082	OKERWLLE	Radio Okerwelle	Fernmeldeturm Broitzem
+104600	53.809019	8.883739	100	20	H	80-240	D889	Ant. OFR	Antenne Niedersachsen	Fernmeldeturm Otterndorf
+104600	48.098667	9.801814	100	0.32	H	200-160	DA08	DONAU3FM	Donau 3 FM	Sender Biberach (Osterberg)
+104600	47.805231	13.112036	100	100	H	ND	A213	  FM4   	FM4	Sender Gaisberg
+104600	49.432797	8.645019	100	0.375	H	ND	-	AFNEAGLE	AFN – The Eagle	Sender Heidelberg-Wieblingen
+104600	47.606944	11.316111	100	0.1	H	160-220	D91E	OBERLAND	Radio Oberland	Sender Herzogstand
+104600	51.319300	9.470000	100	0.5	H	330-290	D369	 planet 	Planet Radio	Sender Kassel (Tannenwäldchen)
+104600	50.683353	11.368617	100	0.1	H	130-280,320-0	D3D5	  MDR   	MDR Aktuell	Sender Saalfeld
+104600	49.628689	6.613583	216	20	H	230-130	D210	  Dlf   	Deutschlandfunk	Sender Saarburg
+104600	47.729167	7.348889	100	1	V	ND	F732	DREYECKD	Radio Dreyeckland	Sendeturm Mulhouse-Belvédère
+104700	47.548611	10.570278	100	0.05	H	ND	D318	ANTENNE 	Antenne Bayern	Breitenberg (Tannheimer Berge)
+104700	48.858222	2.294500	100	10	V	ND	F213	EUROPE 1	Europe 1	Eiffelturm
+104700	49.905058	8.773611	100	0.2	H	190-210,240-310	1364	harmony 	harmony.fm	Fernmeldeturm Mainzer Berg
+104700	53.231111	23.026111	100	120	H	ND	-	-	Radio Maryja	Sendemast Krynice
+104700	48.633650	9.831340	100	0.1	H	120-250	150A	DIE NEUE	Die Neue 107.7	Sender Geislingen an der Steige
+104700	49.145425	7.586933	100	5	H	230-60	D8A8	RPR1. KL	RPR1.	Sender Kettrichhof
+104700	49.765544	9.526567	100	0.1	H	ND	DC0D	RADIOTON	Radio Ton Heilbronn/Franken	Sender Kreuzwertheim
+104700	51.411847	11.076150	100	3	H	350-230,270-310	D5F8	AT-Nord 	Antenne Thüringen	Sender Kulpenberg
+104700	51.148086	7.756700	100	35	H	ND	D391	1LIVE   	1 Live	Sender Nordhelle
+104700	51.303983	13.009564	100	5	H	ND	D3C9	HRRTL Lp	Hitradio RTL Sachsen	Sender Oschatz
+104700	43.424874	2.463153	100	80	V	120-240	F650	SUDRADIO	Sud Radio	Sender Pic de Nore
+104700	49.147777	9.262309	100	0.2	H	80-60	D8A9	 bigFM  	bigFM	Sender Weinsberg
+104700	47.681097	8.646814	100	0.5	H	ND	43B3	 SRF 3  	Radio SRF 3	Sendeturm Cholfirst
+104700	52.902794	6.403537	100	14	H	ND	-	-	Tukker FM	Sendeturm Smilde
+104800	49.826867	7.833822	100	0.2	H	ND	D3A9	 bigFM 	bigFM	Fernmeldeturm Bad Kreuznach
+104800	53.095728	8.791867	100	0.1	H	320-20,90-110,140-200,230-290	1B2E	 RADIO  	Radio Teddy	Fernmeldeturm Bremen
+104800	52.181085	8.036821	100	1	H	300-120	1086	os radio	osradio 104,8	Fernmeldeturm Grafensundern
+104800	48.956807	8.451817	100	1	H	ND	140D	Querfunk	Querfunk/Lernradio	Fernmeldeturm Grünwettersbach
+104800	51.728294	9.487464	100	0.5	H	ND	-	HOCHSTFT	Radio Hochstift	Fernmeldeturm Höxter
+104800	51.183937	5.975646	100	100	V	ND	8201	RADIO 1 	NPO Radio 1	Fernsehturm Roermond
+104800	50.495019	11.367822	100	0.05	H	ND	D315	BR24    	BR24	Sender Ebersdorf
+104800	50.460500	10.006836	100	50	H	240-20	D361	  hr1   	hr1	Sender Heidelstein
+104800	47.387906	7.231347	100	9	H	180-230	43D3	COULEUR3	Couleur 3	Sender Les Ordons
+104800	48.543214	11.431336	100	0.2	H	ND	D71B	RADIO IN	Radio IN	Sender Pfaffenhofen (Ilm)
+104800	48.495417	9.231803	100	1	H	ND	D30F	NECKRALB	Neckaralb Live	Sender Reutlingen (Scheibengipfel)
+104800	54.129459	12.126515	100	100	H	40-140	D379	 OSTSEE 	Ostseewelle	Sender Rostock-Toitenwinkel
+104800	51.010915	4.463197	100	0.32	V	ND	-	-	TOPradio	Wasserturm Mechelen-Zuid
+104900	50.431417	7.070456	100	30	H	340-250	D3A9	 big FM 	bigFM	Fernmeldeturm Heckenbach-Schöneberg
+104900	50.824844	8.794092	100	0.1	H	150-230,270-310,350-60	121B	ROCK ANT	Rock Antenne	Fernmeldeturm Marburg
+104900	49.780544	9.906283	100	0.5	H	ND	-	-	derzeit ungenutzt	Frankenwarte
+104900	52.794918	13.385942	323.73	1.3	H	50-90	1735	radio B2	Radio B2	Rundfunksendestelle Zehlendorf
+104900	53.461600	7.506922	100	25	H	150-60	D889	ANTENNE 	Antenne Niedersachsen	Sender Aurich-Popens
+104900	47.750000	11.574444	100	0.1	H	150-210	D315	B5 akt  	B5 aktuell	Sender Gaißach
+104900	47.452500	11.066389	100	0.1	H	310-60	D315	BR24    	BR24	Sender Kreuzeck
+104900	48.521747	13.487375	100	8	H	150-230	A3FF	kronehit	kronehit	Sender Schardenberg
+104900	53.475278	14.543889	100	0.16	H	ND	-	-	Radio Chilli Zet	Sender Warszewo
+104900	51.185000	12.280000	100	100	H	150-110	D4D9	 S A W  	Radio SAW	Sender Wiederau
+104900	52.392994	9.799656	100	0.5	H	230-40,70-80,140-180	D68A	104.9 H 	Radio 21	Telemax
+105000	51.447513	6.996650	100	0.1	H	0-50,80-190,320-330	D47A	  ESSEN 	Radio Essen	Fernsehturm Essen
+105000	50.556439	6.236077	100	50	H	ND	-	-	Antenne AC	Rundfunksender Monschau
+105000	47.731222	12.894944	100	0.3	H	ND	-	-	Bayern 1	Sender Bad Reichenhall
+105000	49.039681	12.171600	100	25	H	ND	D315	BR24    	BR24	Sender Hohe Linie
+105000	50.020731	6.104819	100	0.1	V	ND	-	-	Eldoradio (Luxemburg)	Sender Hosingen
+105000	50.585649	8.454049	100	0.5	H	ND	-	FRANKFRT	Radio Frankfurt	Sender Klein Altenstädten
+105000	49.361308	7.193533	100	5	H	ND	D220	DKULTUR 	Deutschlandradio Kultur	Sender Neunkirchen (Saar)-Kuchenberg
+105000	49.684050	8.730725	100	20	H	100-350	D668	 FFH-DA 	Hit Radio FFH	Sendeturm Krehberg
+105100	48.858222	2.294500	100	10	V	ND	F204	  F I P 	FIP	Eiffelturm
+105100	53.396682	9.865599	100	20	H	ND	D789	HH-LG   	Antenne Niedersachsen	Fernmeldeturm Rosengarten
+105100	50.395519	8.023092	100	0.5	H	90-140,180-350	D220	DKULTUR 	Deutschlandradio Kultur	Fernmeldeturm Staffel
+105100	48.695722	13.917680	100	0.1	H	ND	A3FF	kronehit	kronehit	Sender Aigen-Ulrichsberg
+105100	47.777806	7.701553	100	10	H	340-200	D210	  DLF   	Deutschlandfunk	Sender Blauen
+105100	48.785820	9.954050	100	0.75	H	340-300	D8A9	 bigFM  	big fm	Sender Heubach
+105100	51.207800	9.846880	198	100	H	ND	D468	 FFH-KS 	Hit Radio FFH	Sender Hoher Meißner
+105100	47.689617	13.580069	100	0.6	H	ND	A213	  FM4   	FM4	Sender Katrin
+105100	49.433761	6.596192	100	0.1	H	20-90	D3BA	   RSL  	Radio Saarschleifenland	Sender Merzig
+105200	54.207400	9.097300	100	0.05	H	ND	-	Westk FM	Westküste FM	Fernmeldeturm Heide
+105200	51.040000	13.838889	100	100	H	ND	D3C9	HRRTL DD	Hitradio RTL Sachsen	Fernsehturm Dresden
+105200	53.229492	14.207636	100	6.3	H	150-170,200-320	D210	  Dlf   	Deutschlandfunk	Sender Casekow
+105200	52.036583	11.665528	21.6	1.5	H	150-100	D3D4	SPUTNIK 	MDR Sputnik	Sender Frohser Berg
+105200	48.250000	11.752000	103.5	25	H	ND	D78A	ARABELLA	Arabella	Sender Ismaning
+105200	48.807742	8.624289	100	20	H	300-20,50-90	D8A9	 bigFM  	bigFM	Sender Langenbrand
+105200	50.022558	8.277069	100	1	H	ND	D3A5	DASDING 	DASDING	Sender Mainz-Kastel
+105200	52.167772	9.132869	100	0.04	H	260-150	D385	 N-JOY  	N-Joy	Sender Rinteln
+105200	50.683353	11.368617	100	0.3	H	130-280,320-0	15F1	 SRB.FM 	Offener Kanal Saalfeld	Sender Saalfeld
+105200	49.306944	19.940278	100	3.2	V	ND	-	-	Radio ALEX	Sendeturm Gubałówka
+105300	50.860833	21.050556	100	60	V	ND	3205	RadioZET	Radio Zet	Fernsehturm Święty Krzyż
+105300	53.592611	11.457833	100	100	H	50-300	D384	NDR Info	NDR Info	Schweriner Fernsehturm
+105300	50.416783	7.590503	100	0.32	H	300-240	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Bendorf-Vierwindenhöhe
+105300	50.875068	5.846606	100	10	V	ND	8201	RADIO 1 	NPO Radio 1	Sender Hulsberg
+105300	47.805811	12.904353	100	1	H	240-60	D318	ANTENNE 	Antenne Bayern	Sender Högl
+105300	50.369439	9.980508	100	100	H	40-260	D315	BR24    	BR24	Sender Kreuzberg
+105300	47.735000	8.824720	100	0.3	H	230-100	140A	 SEEFUNK	Radio Seefunk	Sender Rosenegg
+105300	48.586345	7.795656	100	4	V	ND	F218	NOSTALGI	Nostalgie	Sender Straßburg (Rheinhafen)
+105300	47.723000	13.009000	100	0.5	H	ND	-	ANTENNE	Antenne Bayern	Sender Untersberg
+105300	47.133244	7.060489	100	20	H	70-250	43B3	 SRF 3  	Radio SRF 3	Sendeturm Chasseral
+105400	50.135300	8.654681	100	0.25	H	220-320	-	-	inaktiv (war mit 97,1 MHz Ginnheim Raimundstraße ergänzend in Betrieb)	Europaturm
+105400	53.833722	8.648311	100	20	H	80-240	D681	NDR1 NDS	NDR 1 Niedersachsen	Sender Cuxhaven
+105400	50.622358	12.870269	100	100	H	70-40	D3C9	HRRTL Ch	Hitradio RTL Sachsen	Sender Geyer
+105400	53.956332	14.149999	100	2.5	H	ND	D378	 80s80s 	80s80s MV	Sender Heringsdorf
+105400	47.586111	11.103056	100	0.1	H	160-210,260-310	D91E	OBERLAND	Radio Oberland	Sender Oberammergau
+105400	48.618015	9.785440	100	1	H	ND	D80A	ANTENNE1	Antenne 1	Sender Oberböhringen
+105500	52.520803	13.409450	100	5	H	ND	D52F	SPREE   	105’5 Spreeradio	Berliner Fernsehturm
+105500	48.858222	2.294500	100	10	V	ND	F206	  INFO  	France Info	Eiffelturm
+105500	49.602542	14.671093	100	94	H	ND	-	EVROPA 2	Evropa 2	Mezivrata
+105500	47.621389	13.021111	100	0.1	H	ND	-	ANTENNE	Antenne Bayern	Obersalzberg
+105500	47.345378	16.379050	100	2.5	H	150-10	AC47	* 88.6 *	Radio 88.6	Sendeanlage Hirschenstein
+105500	49.507408	9.782433	100	10	H	ND	-	-	SWR4 Baden-Württemberg	Sender Bad Mergentheim (Löffelstelzen)
+105500	43.601651	1.473026	100	5	H	ND	F206	  INFO  	France Info	Sender Bonhoure
+105500	50.422578	6.459003	100	20	H	350-320	D391	 1LIVE  	1Live	Sender Eifel-Bärbelkreuz
+105500	48.662336	12.700093	100	0.32	H	ND	-	  MAXIMA	Maximal Radio	Sender Landau an der Isar
+105500	51.906044	8.821789	100	100	H	ND	D391	1LIVE   	1Live	Sender Teutoburger Wald
+105500	47.729167	7.348889	100	100	H	200-40	F206	  INFO  	France Info	Sendeturm Mulhouse-Belvédère
+105600	49.425961	11.038953	100	0.1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Nürnberg
+105600	54.071444	12.077942	100	0.16	H	350-110	D379	 OSTSEE 	Ostseewelle	Fernmeldeturm Rostock
+105600	50.188056	19.116944	100	60	H	ND	-	-	Polskie Radio Program II	Sendemast Kosztowy
+105600	49.624610	7.923680	100	60	H	ND	D7A4	SWR4 KL 	SWR4 Rheinland-Pfalz	Sender Donnersberg
+105600	50.773690	11.182840	100	60	H	ND	-	MDR JUMP	MDR Jump	Sender Remda
+105600	54.129459	12.126515	100	0.2	H	140-200	173A	 LOUNGE 	lounge plus – chillout radio *1)	Sender Rostock-Toitenwinkel
+105600	47.249389	9.342661	100	60	H	220-340	43B3	 SRF 3  	Radio SRF 3	Sender Säntis
+105700	51.728294	9.487464	100	0.5	H	ND	-	ANTENNE 	Antenne Niedersachsen	Fernmeldeturm Höxter
+105700	49.780544	9.906283	100	0.2	H	210-160	D315	BR24    	BR24	Frankenwarte
+105700	47.365278	15.183333	100	20	H	10-60,230-280	A943	ANTENNE 	Antenne Steiermark	Mugel
+105700	53.753317	20.518147	100	20	H	ND	-	-	Radio ZET Radio ZET Sp. z o.o.	Sendemast Olsztyn-Pieczewo
+105700	52.036583	11.665528	21.6	15	H	60-30	D3D8	 BROCKEN	Radio Brocken	Sender Frohser Berg
+105700	53.043328	8.458681	100	100	H	ND	D889	ANTENNE 	Antenne Niedersachsen	Sender Steinkimmen
+105700	48.586345	7.795656	100	4	V	200-350	F211	  RTL   	RTL	Sender Straßburg (Rheinhafen)
+105700	47.703750	12.012667	100	100	H	290-70	D315	BR24    	BR24	Sender Wendelstein
+105700	50.531792	9.727683	100	0.32	H	50-290,330-20	D46A	RADIOBOB	Radio Bob	Sendeturm Künzell (DFMG)
+105800	50.947128	6.931883	100	1	H	ND	D49A	  ERFT  	Radio Erft	Colonius
+105800	53.483586	13.602283	100	100	H	ND	D379	 OSTSEE 	Ostseewelle	Fernmeldeturm Helpterberg
+105800	52.062050	9.960856	100	1	H	340-40	D38A	RADIO 21	Radio 21	Fernmeldeturm Sibbesse
+105800	49.754397	6.664911	100	0.1	H	ND	D3AA	Rockland	Rockland Radio	Fernmeldeturm Trier-Petrisberg
+105800	47.351368	8.490244	100	1.8	H	60-170,350-10	43B3	 SRF 3  	Radio SRF 3	Fernsehturm Uetliberg
+105800	49.289139	10.572253	100	0.1	H	330-0,40-310	1A17	GALAXY  	Radio Galaxy	Sender Ansbach
+105800	53.871578	11.233293	100	0.16	H	ND	-	-	Schlager Radio (Deutschland)	Sender Grevesmühlen
+105800	48.276472	16.333361	100	100	H	ND	A3FF	-	Niederösterreich	Sender Kahlenberg
+105800	51.319300	9.470000	100	0.5	H	120-70	1B6C	  FRK   	Freies Radio Kassel	Sender Kassel (Tannenwäldchen)
+105800	51.511870	10.759500	100	0.1	H	230-290	D6F9	LW NORD 	Landeswelle Thüringen	Sender Nordhausen/Hesseröder Berg
+105900	48.858222	2.294500	100	10	V	ND	F215	  RTL2  	RTL 2	Eiffelturm
+105900	50.232200	8.458800	100	100	H	ND	D668	  FFH-F 	Hit Radio FFH	Sendeanlagen auf dem Großen Feldberg
+105900	52.382811	14.425831	100	1.6	H	10-70,120-140	1021	PARADISO	Radio Paradiso	Sender Booßen
+105900	51.303983	13.009564	100	30	H	0-190,220-300	D3D5	  MDR   	MDR Aktuell	Sender Oschatz
+105900	48.562831	13.459086	100	0.3	H	230-70	D315	BR24    	BR24	Sender Passau
+105900	50.653172	6.168494	100	0.1	V	270-70	6367	  BRF2  	BRF2	Sender Raeren-Petergensfeld
+105900	52.374586	8.029953	100	10	H	ND	D989	ANTENNE 	Antenne Niedersachsen	Sender Schleptruper Egge
+105900	48.390347	9.895706	100	5	H	ND	DA08	DONAU3FM	Donau 3 FM	Sender Ulm-Ermingen
+105900	51.010915	4.463197	100	0.1	V	ND	-	-	NRJ België	Wasserturm Mechelen-Zuid
+106000	52.520803	13.409450	100	1	H	50-20	1735	Schlager	Schlager Radio	Berliner Fernsehturm
+106000	51.583017	9.956145	100	5	H	ND	-	-	Antenne Niedersachsen	Fernmeldeturm Bovenden
+106000	51.496600	7.476600	100	3.2	H	ND	-	-	bigFM NRW	Florianturm
+106000	49.488317	9.754661	100	0.1	H	ND	D40A	ANTENNE1	Antenne 1	Sender Bad Mergentheim (Drillberg)
+106000	47.777806	7.701553	100	8.4	H	340-200	1702	baden.fm	baden.fm	Sender Blauen
+106000	47.145833	10.625278	100	0.89	H	ND	AA40	 *LIFE* 	Life Radio Tirol	Sender Landeck 1
+106000	45.976944	8.946669	100	25	H	ND	-	-	RSI Rete Tre	Sender Monte San Salvatore
+106000	48.154611	8.659139	100	0.05	H	ND	D210	  Dlf   	Deutschlandfunk	Sender Rottweil-Stadt
+106000	50.400510	12.350290	100	30	H	240-10,40-160	D3C9	HRRTL	Hitradio RTL Sachsen	Sender Schöneck
+106000	47.575000	9.940278	100	0.1	H	ND	D318	ANTENNE 	Antenne Bayern	Sender Weiler im Allgäu
+106000	46.186472	7.288911	100	2	H	ND	43D3	COULEUR3	Couleur 3	Sendeturm Haute-Nendaz
+106100	51.040000	13.838889	100	0.5	H	ND	D3D5	MDR     	MDR Aktuell	Fernsehturm Dresden
+106100	47.345378	16.379050	100	3	H	220-310	A943	ANTENNE 	Antenne Steiermark	Sendeanlage Hirschenstein
+106100	53.229492	14.207636	100	63	H	150-250	D332	 radio1 	Radio Eins	Sender Casekow
+106100	53.065497	10.897275	100	25	H	ND	-	ANTENNE 	Antenne Niedersachsen	Sender Dannenberg/Zernien
+106100	50.422578	6.459003	100	20	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Eifel-Bärbelkreuz
+106100	48.946406	11.428764	100	10	H	ND	D315	BR24    	BR24	Sender Gelbelsee
+106100	49.778669	7.459272	100	0.1	H	ND	DCA4	SWR4 TR 	SWR4 Rheinland-Pfalz	Sender Kirn-Gauskopf
+106100	49.488814	6.585561	100	0.1	H	20-80	D3BA	RadioRSL	Radio Saarschleifenland	Sender Mettlach
+106100	51.339094	8.504733	100	10	H	ND	D220	DLF Kult	Deutschlandfunk Kultur	Sender Olsberg
+106100	47.304722	9.539722	100	1	H	ND	-	-	Radio Liechtenstein	Sender Rüthi/Bismer
+106100	52.258900	9.201069	100	1	H	300-140	D210	  Dlf   	Deutschlandfunk	Sender Stadthagen
+106200	53.521769	8.649169	100	5	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Schiffdorf
+106200	52.194717	12.560828	100	100	H	60-300,350-30	D431	Antenne 	Antenne Brandenburg	Sender Belzig-Weitzgrund
+106200	47.805231	13.112036	100	2	H	ND	A851	* 88.6 *	radio 88.6	Sender Gaisberg
+106200	50.460500	10.006836	100	50	H	240-20,70-100	D363	  hr3   	hr3	Sender Heidelstein
+106200	47.452500	11.066389	100	0.2	H	260-120	D91E	OBERLAND	Radio Oberland	Sender Kreuzeck
+106200	49.466386	6.396903	100	5	H	300-60	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Moseltal
+106200	47.056567	8.485119	100	22.5	H	30-50,260-310,340-350	43E1	RETE UNO	Rete Uno	Sender Rigi
+106300	53.592611	11.457833	100	2	H	310-180,210-260	D210	Dlf   	Deutschlandfunk	Schweriner Fernsehturm
+106300	50.663678	7.959272	100	25	H	ND	D6A4	SWR4 KO 	SWR4 Rheinland-Pfalz	Sender Bad Marienberg
+106300	49.958983	7.900806	100	0.2	H	ND	D220	Dlf Kult	Deutschlandradio Kultur	Sender Bingen
+106300	49.434650	10.312750	100	0.2	H	60-200,230-340	D210	  Dlf   	Deutschlandfunk	Sender Burgbernheim
+106300	46.505650	9.841011	100	2	H	20-60,200-240	43B3	 SRF 3  	Radio SRF 3	Sender Celerina
+106300	47.698286	16.305272	100	1	H	30-90	AC47	* 88.6 *	Radio 88.6	Sender Heuberg
+106300	48.610778	8.201839	100	80	H	320-230	-	-	Deutschlandfunk	Sender Hornisgrinde
+106300	51.808787	10.534895	117	100	H	ND	-	ANTENNE 	Antenne Niedersachsen	Sender Torfhaus
+106300	50.799925	12.965756	100	0.5	H	ND	-	-	Deutschlandfunk Kultur	Sendeturm Chemnitz-Reichenhain
+106300	49.306944	19.940278	100	10	H	ND	-	-	Radio Zet	Sendeturm Gubałówka
+106400	49.754397	6.664911	100	0.1	H	ND	D3A9	 bigFM  	bigFM	Fernmeldeturm Trier-Petrisberg
+106400	50.778808	6.243647	100	20	H	ND	D391	 1LIVE  	1 Live	Sender Aachen-Stolberg
+106400	47.618203	12.992439	100	0.3	H	ND	-	BR24    	BR24	Sender Berchtesgaden
+106400	47.576414	7.948056	100	0.25	H	90-130,230-270	46B1	SRF 1 AG	SRF 1 AG	Sender Eggberg
+106400	53.979622	9.849711	100	20	H	100-290	D8E1	NDR1 NOR	NDR 1 Welle Nord	Sender Hasenkrug
+106400	49.681150	7.328036	100	1	H	ND	DCA4	SWR4 TR 	SWR4 Rheinland-Pfalz	Sender Idar-Oberstein-Hillschied
+106400	48.867265	14.281283	100	78	H	ND	-	R-CB	ČRo České Budějovice	Sender Kleť
+106400	49.932811	9.240836	100	25	H	ND	D315	BR24    	BR24	Sender Pfaffenberg
+106500	49.826867	7.833822	100	0.05	H	ND	D3AA	Rockland	Rockland Radio	Fernmeldeturm Bad Kreuznach
+106500	54.071444	12.077942	100	1	H	50-270	D210	  DLF   	Deutschlandfunk	Fernmeldeturm Rostock
+106500	53.205056	8.235072	100	1	H	ND	1087	O1 Lokal	oldenburg eins	Fernmeldeturm Wahnbek
+106500	50.860833	21.050556	100	20	V	ND	3399	RMFMAXXX	RMF Maxxx	Fernsehturm Święty Krzyż
+106500	49.404614	8.663432	100	0.4	V	ND	D210	  Dlf   	Deutschlandfunk	Pfaffengrundturm
+106500	47.208772	11.461697	100	31	H	ND	A3FF	-	Tirol	Sender Patscherkofel
+106500	47.508075	9.779942	100	50	H	90-220	AB40	ANTENNEV	Antenne Vorarlberg	Sender Pfänder
+106500	54.129459	12.126515	100	0.63	H	140-200	1735	Schlager	Schlager Radio	Sender Rostock-Toitenwinkel
+106500	51.401339	8.062169	100	0.25	H	ND	D498	SAUERLAN	Radio Sauerland	Sender Schlossberg (Arnsberg)
+106500	54.833831	9.409514	100	0.1	H	120-280	D75B	KLASSIK 	Klassik Radio	Sender Wassersleben
+106500	51.185000	12.280000	100	30	H	150-110	D4D1	MDR S-AN	MDR Sachsen-Anhalt	Sender Wiederau
+106500	52.392994	9.799656	100	0.3	H	290-190	1083	Leibniz 	(Radio Leinehertz 106.5) Am 11. Juli 2025 vom Sender Leibniz.fm übernommen.	Telemax
+106600	48.903028	11.162583	100	0.5	H	ND	D318	 ANTENNE	Antenne Bayern	Eichstätt
+106600	47.595248	13.189776	100	0.1	H	ND	A840	-	Antenne Salzburg	Haarberg (Osterhorngruppe)
+106600	47.901250	8.184330	100	0.25	H	280-70	1702	baden.fm	baden.fm	Hochfirstturm
+106600	47.365278	15.183333	100	2.4	H	210-270	A959	*GRUEN* 	Radio Grün-Weiß	Mugel
+106600	48.569300	12.112706	100	1	H	50-210	D315	BR24    	BR24	Sender Altdorf
+106600	50.218750	6.750642	100	9.5	H	ND	D3A9	 bigFM 	bigFM	Sender Eifel
+106600	53.105322	12.180058	100	100	H	ND	D631	Antenne 	Antenne Brandenburg	Sender Pritzwalk
+106600	49.184786	9.665764	100	50	H	ND	-	-	SWR 4 Baden-Württemberg	Sender Waldenburg-Friedrichsberg
+106600	51.479003	9.151011	100	0.2	H	280-320	D210	  DLF   	Deutschlandfunk	Sender Warburg
+106600	50.946400	11.341000	48.6	2	H	330-10	16F2	FUNKWERK	Radio Funkwerk	Sender Weimar
+106600	50.533825	9.722533	100	0.3	H	ND	D362	  hr2   	hr2-kultur	Sendeturm Künzell (Hessischer Rundfunk)
+106700	47.351368	8.490244	100	1	M	ND	4F14	ZUERISEE	Radio Zürisee	Fernsehturm Uetliberg
+106700	50.446822	11.004367	100	60	H	130-100	D7F9	LW SUED 	Landeswelle Thüringen	Sender Bleßberg
+106700	49.319400	8.082000	60.3	20	H	280-80,130-170	D5A9	 bigFM  	bigFM	Sender Kalmit
+106700	53.333333	14.675000	100	60	H	ND	-	-	RMF FM	Sender Kołowo
+106700	51.356300	7.134100	270.9	80	H	ND	D391	 1LIVE  	1 Live	Sender Langenberg
+106700	47.586111	11.103056	100	2	H	320-20	D315	BR24    	BR24	Sender Oberammergau
+106800	50.083056	17.230972	100	20	H	ND	-	-	ČRo Olomouc	Fernsehturm Praděd
+106800	52.506033	13.219514	100	2	H	ND	1027	  Jazz  	PureFM	Sender Berlin-Scholzplatz
+106800	53.625757	10.196078	100	32	H	30-210,250-310	D359	 ROCK HH	Rock Antenne Hamburg	Sender Hamburg-Rahlstedt
+106800	55.677500	11.069200	106.2	0.16	V	10-170	9624	myROCK  	myROCK	Sender Kalundborg
+106800	46.797222	14.959722	100	1	H	190-250	A550	 radio  	Radio Agora	Sender Koralpe
+106800	51.511870	10.759500	100	0.2	H	ND	D5F8	AT-NORD 	Antenne Thüringen	Sender Nordhausen/Hesseröder Berg
+106800	49.306944	19.940278	100	0.1	V	ND	-	-	Radio Eska (Małopolska)	Sendeturm Gubałówka
+106800	50.175800	8.833344	100	0.5	H	30-140	1364	harmony 	harmony.fm	Sendeturm Hühnerberg (Main-Kinzig-Kreis)
+106900	52.226978	10.474236	100	13	H	170-100	DA89	Antenne 	Antenne Niedersachsen	Fernmeldeturm Broitzem
+106900	49.425961	11.038953	100	0.3	H	ND	DE19	 ENERGY 	Energy Nürnberg	Fernmeldeturm Nürnberg
+106900	49.780544	9.906283	100	5	H	ND	D78C	  GONG  	106,9 Radio Gong	Frankenwarte
+106900	49.958983	7.900806	100	0.32	H	ND	D968	 FFH-WI 	Hit Radio FFH	Sender Bingen
+106900	48.816964	13.217583	100	100	H	ND	-	BR24    	BR24	Sender Brotjacklriegel
+106900	47.553333	10.317097	100	100	H	300-100	D315	BR24    	BR24	Sender Grünten
+106900	48.191664	16.255064	100	0.3	H	270-300	A602	RADIO-N 	Radio Niederösterreich	Sender Himmelhof
+106900	52.535039	7.353167	100	0.5	H	20-110,140-220	D48A	106.9 EL	Radio 21	Sender Lingen
+106900	48.586345	7.795656	100	1	V	210-350	F227	  BFM   	BFM Business	Sender Straßburg (Rheinhafen)
+106900	51.185000	12.280000	100	100	H	ND	D3C9	HRRTL Lp	Hitradio RTL Sachsen	Sender Wiederau
+106900	46.105536	7.054003	100	2	H	50-80	43D2	ESPACE2 	Espace 2	Sendeturm Ravoire
+107000	48.013392	7.793678	100	0.1	H	ND	D301	SWR1 BW 	SWR1 Baden-Württemberg	Sender Freiburg-Lehen
+107000	47.630833	12.243333	100	0.05	H	230-300	D315	BR24    	BR24	Sender Inntal
+107000	51.339094	8.504733	100	10	H	ND	D391	 1LIVE  	1 Live	Sender Olsberg
+107000	53.396017	12.463794	100	60	H	ND	D782	 NDR 2  	NDR 2	Sender Röbel-Woldzegarten
+107000	46.945833	9.594444	100	3	H	210-320	4F25	  RSO   	Radio Grischa	Sender Valzeina
+107000	47.602564	8.407228	100	5	H	ND	140A	 SEEFUNK	Radio Seefunk	Sender Wannenberg
+107000	48.904910	8.720340	100	1	H	30-240	D70A	ANTENNE1	Antenne 1	Wasserturm Wartberg
+107100	48.858222	2.294500	100	10	V	ND	F20A	  BLEU  	France Bleu 107.1	Eiffelturm
+107100	51.583017	9.956145	100	1	H	ND	-	-	StadtRadio Göttingen	Fernmeldeturm Bovenden
+107100	53.095728	8.791867	100	100	H	ND	D210	Dlf     	Deutschlandfunk	Fernmeldeturm Bremen
+107100	48.860828	10.137419	100	20	H	70-20	DD0D	RadioTon	Radio Ton	Sender Aalen
+107100	47.731222	12.894944	100	0.05	H	ND	-	-	BR24	Sender Bad Reichenhall
+107100	49.845558	7.054153	100	50	H	350-290	DCA4	SWR4 TR 	SWR4 Rheinland-Pfalz	Sender Haardtkopf
+107100	53.956332	14.149999	100	0.5	H	170-290	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Heringsdorf
+107100	47.841769	12.653644	100	5	H	ND	D315	BR24    	BR24	Sender Hochberg
+107100	50.030031	11.808550	100	30	H	ND	D315	BR24    	BR24	Sender Ochsenkopf
+107100	47.208772	11.461697	100	0.68	H	ND	AA64	-	Tirol	Sender Patscherkofel
+107100	47.304722	9.539722	100	0.2	H	ND	-	-	SRF 3	Sender Rüthi/Bismer
+107100	47.729167	7.348889	100	1	V	280-20	F211	  RTL   	RTL	Sendeturm Mulhouse-Belvédère
+107200	51.741881	13.941964	100	100	H	ND	-	BB Radio	BB Radio	Fernmeldeturm Calau
+107200	50.860833	21.050556	100	120	V	ND	3232	R+MARYJA	Radio Maryja	Fernsehturm Święty Krzyż
+107200	43.601651	1.473026	100	1	V	ND	F227	  BFM   	BFM Business	Sender Bonhoure
+107200	50.943992	8.212781	100	15	H	ND	D391	 1LIVE  	1 Live	Sender Ederkopf
+107200	49.145425	7.586933	100	5	H	250-130	D3A3	  SWR3  	SWR3	Sender Kettrichhof
+107200	50.022558	8.277069	100	0.4	H	150-210	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Mainz-Kastel
+107200	51.013793	11.258650	100	0.25	H	40-120,200-320	DAFA	*TOP 40*	Radio Top 40	Sender Weimar (Ettersberg)
+107200	47.808561	9.585839	100	0.1	H	ND	-	-	Dasding (SWR)	Sender Weingarten (Schussental)
+107300	48.240236	16.410094	100	2	V	160-270	AC52	 RADIO  	radio klassik Stephansdom	Donauturm
+107300	49.265623	12.049110	100	0.1	H	ND	-	-	Deutschlandfunk Kultur	Fernmeldeturm Burglengenfeld
+107300	51.728294	9.487464	100	0.5	H	ND	-	 1LIVE  	1 Live	Fernmeldeturm Höxter
+107300	53.592611	11.457833	100	100	H	50-270	D379	 OSTSEE 	Ostseewelle	Schweriner Fernsehturm
+107300	53.231111	23.026111	100	120	H	ND	-	-	Radio ZET	Sendemast Krynice
+107300	53.229492	14.207636	100	20	H	160-170,200-250	D32B	94,3 rs2	94,3 rs2	Sender Casekow
+107300	50.460500	10.006836	100	50	H	240-20	D664	hr4 Nord	hr4	Sender Heidelstein
+107300	48.305883	8.992278	100	25	H	ND	D704	SWR4 TU 	SWR4 Baden-Württemberg	Sender Raichberg
+107300	47.133244	7.060489	100	20	H	70-230	43B2	 SRF 2  	Radio SRF 2 Kultur	Sendeturm Chasseral
+107400	52.220186	11.840089	100	30	H	ND	D3C3	  MDR   	MDR Kultur	Fernmeldeturm Burg
+107400	46.320833	7.673056	100	1.5	H	90-120,240-270	43D3	COULEUR3	Couleur 3	Sender Feschel
+107400	46.759167	13.458889	100	2.7	H	50-70,260-330	A540	ANTENNE 	Antenne Kärnten	Sender Goldeck
+107400	50.260050	7.520897	100	40	H	340-250	D6A4	SWR4 KO 	SWR4 Rheinland-Pfalz	Sender Koblenz (Dieblich-Naßheck)
+107400	51.511870	10.759500	100	0.2	H	0-80,120-140,170-180,310-320	1B2E	TEDDY	Radio Teddy	Sender Nordhausen/Hesseröder Berg
+107400	48.405269	12.885989	100	1	H	ND	DD1B	MAXIMAL 	Maximal Radio	Sender Pfarrkirchen
+107400	47.478513	10.641948	100	0.28	H	60-100,180-230,290-340	A3FF	kronehit	Kronehit	Sender Reutte-Hahnenkamm
+107400	52.392994	9.799656	100	0.15	H	210-90,110-180	D75B	KLASSIK 	Klassik Radio	Telemax
+107500	52.520803	13.409450	100	40	H	ND	D338	BB RADIO	BB Radio	Berliner Fernsehturm
+107500	53.523658	8.104733	100	0.4	H	70-100,280-330	1888	NORDSEE	Radio Nordseewelle	Fernmeldeturm Wilhelmshaven
+107500	52.793936	10.532544	100	0.5	H	130-220,260-80	D210	  Dlf   	Deutschlandfunk	Sender Behren-Bokel
+107500	49.530942	9.332961	100	25	H	ND	DC04	SWR4 MA 	SWR4 Baden-Württemberg	Sender Buchen
+107500	48.993342	12.075361	100	0.32	H	ND	-	egoFM	egoFM	Sender Regensburg-Ziegetsberg
+107500	49.220478	7.003022	100	0.4	H	300-90	D220	DKULTUR 	Deutschlandradio Kultur	Sender Saarbrücken-Winterberg
+107500	50.884881	8.040294	100	0.5	H	ND	D391	 1LIVE  	1Live	Sender Siegen-Giersberg
+107500	47.723000	13.009000	100	0.5	H	ND	-	R-FABRIK	Radiofabrik 107,5	Sender Untersberg
+107600	49.561092	7.542850	100	25	H	300-70,120-250	D5A9	 bigFM  	bigFM	Fernmeldeturm Bornberg
+107600	53.095728	8.791867	100	0.2	H	220-240	D38A	RADIO 21	Radio 21	Fernmeldeturm Bremen
+107600	47.571761	7.687110	100	4	V	100-250	4F05	BASILISK	Radio Basilisk	Fernsehturm St. Chrischona
+107600	50.188056	19.116944	100	60	H	ND	-	-	Radio eM	Sendemast Kosztowy
+107600	48.785542	10.668209	44.1	11	H	ND	D315	BR24    	BR24	Sender Hühnerberg (Schwaben)
+107600	47.145833	10.625278	100	0.35	H	ND	A3FF	kronehit	Kronehit	Sender Landeck 1
+107600	50.773690	11.182840	100	60	H	ND	-	ANT.THUE	Antenne Thüringen	Sender Remda
+107600	52.374586	8.029953	100	0.1	H	ND	D48F	.ROS.   	Radio Osnabrück	Sender Schleptruper Egge
+107600	47.965500	8.821328	100	0.1	H	230-90	-	-	antenne 1 Neckarburg Rock & Pop	Sender Tuttlingen (Witthohsteige)
+107600	51.648894	6.577897	100	0.2	H	60-90	D499	RADIO KW	Radio K.W.	Sender Wesel
+107700	53.809019	8.883739	100	20	H	80-240	D220	DKULTUR 	Deutschlandradio Kultur	Fernmeldeturm Otterndorf
+107700	47.345378	16.379050	100	0.5	H	220-310	A3E0	'Servus 	Servus Radio	Sendeanlage Hirschenstein
+107700	53.753317	20.518147	100	20	H	ND	-	-	Radio Maryja Prowincja Warszawska Zgromadzenia O.O. Redemptorystów	Sendemast Olsztyn-Pieczewo
+107700	50.805381	7.918852	100	0.5	H	ND	D3A9	 bigFM  	bigFM	Sender Betzdorf-Weißenstein
+107700	43.601651	1.473026	100	0.2	V	ND	F222	R-TRAFIC	Radio Vinci Autoroutes	Sender Bonhoure
+107700	47.974444	7.908611	100	0.5	H	60-140,240-320	1702	baden.fm	baden.fm	Sender Freiburg-Littenweiler
+107700	47.748047	12.249928	100	50	H	250-110	-	ANTENNE 	Antenne Bayern	Sender Hochries
+107700	52.244920	8.899379	100	0.1	H	ND	-	-	1 Live	Sender Wittekindsberg
+107700	51.905011	12.580733	100	0.5	H	120-180	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Wittenberg
+107700	50.175800	8.833344	100	0.32	H	100-160	D220	Dlf Kult	Deutschlandfunk Kultur	Sendeturm Hühnerberg (Main-Kinzig-Kreis)
+107700	46.105536	7.054003	100	2	H	50-80	44B1	SRF 1 BE	Radio SRF 1	Sendeturm Ravoire
+107700	48.763619	9.205758	100	4	H	350-100,120-320	-	-	Die Neue 107.7	Stuttgarter Fernmeldeturm
+107800	47.548611	10.570278	100	0.05	H	ND	D315	BR24    	BR24	Breitenberg (Tannheimer Berge)
+107800	51.800178	10.614369	47.7	10	H	ND	D3C3	  MDR   	MDR Kultur	Sendeanlagen auf dem Brocken
+107800	50.778808	6.243647	100	0.4	H	ND	D098	Antenne 	Antenne AC	Sender Aachen-Stolberg
+107800	50.416783	7.590503	100	0.32	H	190-210	102B	METROPOL	Radyo Metropol FM	Sender Bendorf-Vierwindenhöhe
+107800	52.382811	14.425831	100	30	H	ND	D338	BB RADIO	BB Radio Oderland	Sender Booßen
+107800	50.585649	8.454049	100	0.13	H	ND	-	 planet 	Planet Radio	Sender Klein Altenstädten
+107800	49.283690	10.986870	100	0.32	H	0-60,90-140	DE1F	STAR FM 	Star FM	Sender Schwabach
+107900	49.963633	6.523194	100	0.1	H	220-140	D3AA	Rockland	Rockland Radio	Fernmeldeturm Bitburg
+107900	50.109122	8.133403	100	6.2	H	120-250	D3AA	ROCKLAND	Rockland Radio	Fernmeldeturm Hohe Wurzel
+107900	53.521769	8.649169	100	0.32	H	140-30	DB89	 RADIO  	Radio Teddy	Fernmeldeturm Schiffdorf
+107900	48.752761	8.202344	100	0.1	H	30-90	D220	Dlf Kult	Deutschlandfunk Kultur	Fremersbergturm
+107900	52.794918	13.385942	323.73	5	H	330-20	D338	BB RADIO	BB Radio	Rundfunksendestelle Zehlendorf
+107900	48.816964	13.217583	100	0.21	H	ND	-	UNSRADIO	Unser Radio Deggendorf	Sender Brotjacklriegel
+107900	47.689617	13.580069	100	0.32	H	ND	A3FF	kronehit	kronehit	Sender Katrin
+107900	50.369439	9.980508	100	100	H	50-230,270-340	D314	BR-KLASS	BR-Klassik	Sender Kreuzberg
+107900	51.965014	7.359972	100	25	H	ND	D391	 1LIVE  	1 Live	Sender Nottuln
+107900	47.586111	11.103056	100	0.01	H	160-210,260-310	D411	B1 Obb  	Bayern 1	Sender Oberammergau
+107900	48.618015	9.785440	100	0.1	H	ND	D904	 SWR4 S 	SWR4 Baden-Württemberg	Sender Oberböhringen
+107900	49.306944	19.940278	100	0.1	V	ND	-	-	Radio Plus (Podhale)	Sendeturm Gubałówka
