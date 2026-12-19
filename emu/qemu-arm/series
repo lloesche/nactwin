@@ -4,6 +4,7 @@
 # Ownership: nac-defaults.patch sets the binfmt_misc defaults (guest_base=0, cortex-a9); ARM32
 # ioctl translation patches and firmware-visible /proc/cpuinfo patches append below.
 nac-defaults.patch
+nac-memory.patch
 arm-ioctl.patch
 arm-records.patch
 nac-cpuinfo.patch

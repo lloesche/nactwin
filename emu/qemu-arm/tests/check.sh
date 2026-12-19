@@ -7,7 +7,7 @@ set -eu
 tests=$(dirname "$0")
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-for probe in arm fanotify netfilter; do
+for probe in arm fanotify netfilter memory; do
     arm-linux-gnu-gcc -O2 -Wall -Werror -fno-stack-protector \
         -nostdlib -static -ffreestanding "$tests/$probe.c" -o "$tmp/$probe"
     "$2" -B 0 "$tmp/$probe"

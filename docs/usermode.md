@@ -292,7 +292,10 @@ uses.
 `system-emulation`): the x86-64 6.6 kernel (`make kernel`), `nac-init` for
 `x86_64-unknown-linux-musl` (`make guest-x86`, `binfmt_misc` flags `FPC`), the static-pie
 `qemu-arm` 11.2.0 build (`make qemu-arm`, defaulting to guest base 0, `cortex-a9` and the
-`< 0x3f000000` user address space with the `0xffff0000` helper page), and WHPX/KVM detection as
+`< 0x3f000000` user address space with the `0xffff0000` helper page, plus
+[memory reductions](../emu/qemu-arm/nac-memory.patch) sharing the read-only ARM
+coprocessor table across threads, capping glibc arenas at two and shrinking the initial QHT and
+per-thread jump cache), and WHPX/KVM detection as
 the sole `nac-emu` launch path (missing hypervisor returns an error with a setup hint). Update
 provisioning and production boot reach `basic.target` and D-Bus service activation before the
 remaining x86-64 drivers and daemons are installed.

@@ -1,0 +1,201 @@
+SPDX-License-Identifier: GPL-2.0-or-later
+
+linux-user/arm: cut per-thread and per-process interpreter memory overhead
+
+The firmware runs ~150 processes and ~1,000 threads under static-pie qemu-arm.
+Four upstream defaults sized for system emulation or single-process runs account
+for ~1 GiB of guest-external overhead:
+
+1. Shared read-only ARM cp_regs + skipping dead per-thread tables (target/arm):
+   Every clone(CLONE_THREAD) runs cpu_copy() -> cpu_create() -> arm_cpu_realizefn(),
+   expanding CP_ANY wildcards (DACR 2,048 entries, TLB_LOCKDOWN 512, CACHEMAINT 256)
+   into ~3,500+ alloc_cpreg() heap allocations (~550 KiB/thread). Across target/arm/,
+   g_hash_table_insert() on cpu->cp_regs is called only from add_cpreg_to_hashtable()
+   during init/realize; after realize cp_regs is strictly read-only. In user mode,
+   arm_cpu_realizefn() builds the table once on CPU 0 and shares it across cloned
+   threads via glib's atomic refcount (g_hash_table_ref / g_hash_table_unref),
+   skipping arm_init_cpreg_list() (used only by KVM/migration and never freed in
+   arm_cpu_finalizefn()). arm_cpu_register_gdb_regs_for_features() and
+   arm_cpu_register_gdb_commands() (also leaked on thread exit) are skipped unless
+   -g / QEMU_GDB was passed on startup; gdbstub_user_enabled() reads the parsed
+   CLI flag because gdbserver_start() runs after CPU 0 is realized (defined in
+   both linux-user and bsd-user so both user-mode targets link). Note that without
+   -g, TCG plugins also do not see VFP/sysreg registers (fine here as plugins are
+   disabled).
+2. Cap glibc malloc arenas to 2 (linux-user/main.c):
+   Prevent multi-threaded ARM processes from accumulating up to 8*ncpus per-thread
+   64 MiB mmap arenas. Checks getenv("MALLOC_ARENA_MAX") before calling mallopt();
+   note that mallopt() overrides GLIBC_TUNABLES as well. Arena contention with two
+   arenas is negligible here: the ~1,000 guest threads are spread across ~150
+   processes (~6-7 threads/process) and spend almost all time in translated code
+   and guest syscalls rather than host malloc.
+3. Smaller initial QHT and per-thread jump cache (accel/tcg):
+   Lower CODE_GEN_HTABLE_BITS from 15 (512 KiB eager floor per process) to 12
+   (64 KiB; QHT_MODE_AUTO_RESIZE still grows hot processes), and TB_JMP_CACHE_BITS
+   from 12 (64 KiB/thread) to 10 (16 KiB/thread).
+
+--- a/include/gdbstub/user.h
++++ b/include/gdbstub/user.h
+@@ -22,6 +22,13 @@
+  */
+ bool gdb_may_set_breakpoints(void);
+
++/**
++ * gdbstub_user_enabled() - whether -g / QEMU_GDB was requested on startup.
++ * Reads the parsed CLI flag because gdbserver_start() runs after CPU 0 is
++ * realized, when gdb_may_set_breakpoints() is still false.
++ */
++bool gdbstub_user_enabled(void);
++
+ /**
+  * gdb_handlesig() - yield control to gdb
+  * @cpu: CPU
+--- a/bsd-user/main.c
++++ b/bsd-user/main.c
+@@ -279,6 +279,13 @@ static void adjust_ssize(void)
+     setrlimit(RLIMIT_STACK, &rl);
+ }
+
++static const char *gdbstub;
++
++bool gdbstub_user_enabled(void)
++{
++    return gdbstub != NULL;
++}
++
+ int main(int argc, char **argv)
+ {
+     const char *filename;
+@@ -294,7 +301,6 @@ int main(int argc, char **argv)
+     CPUState *cpu;
+     int optind, rv;
+     const char *r;
+-    const char *gdbstub = NULL;
+     char **target_environ, **wrk;
+     envlist_t *envlist = NULL;
+     char *argv0 = NULL;
+--- a/linux-user/main.c
++++ b/linux-user/main.c
+@@ -26,6 +26,9 @@
+ #include <sys/resource.h>
+ #include <sys/shm.h>
+ #include <linux/binfmts.h>
++#ifdef __GLIBC__
++#include <malloc.h>
++#endif
+
+ #include "qapi/error.h"
+ #include "qemu.h"
+@@ -347,6 +350,11 @@ static void handle_arg_gdb(const char *arg)
+     gdbstub = g_strdup(arg);
+ }
+
++bool gdbstub_user_enabled(void)
++{
++    return gdbstub != NULL;
++}
++
+ static void handle_arg_uname(const char *arg)
+ {
+     qemu_uname_release = strdup(arg);
+@@ -697,6 +705,14 @@ int main(int argc, char **argv, char **envp)
+     unsigned long max_reserved_va;
+     bool preserve_argv0;
+
++#ifdef __GLIBC__
++    /* Cap per-thread glibc mmap arenas across many multi-threaded guests,
++     * honoring MALLOC_ARENA_MAX (note: overrides GLIBC_TUNABLES). */
++    if (!getenv("MALLOC_ARENA_MAX")) {
++        mallopt(M_ARENA_MAX, 2);
++    }
++#endif
++
+     error_init(argv[0]);
+     module_call_init(MODULE_INIT_TRACE);
+     qemu_init_cpu_list();
+--- a/target/arm/cpu.c
++++ b/target/arm/cpu.c
+@@ -43,6 +43,8 @@
+ #ifdef CONFIG_TCG
+ #include "hw/intc/armv7m_nvic.h"
+ #endif /* CONFIG_TCG */
++#else
++#include "gdbstub/user.h"
+ #endif /* !CONFIG_USER_ONLY */
+ #include "system/tcg.h"
+ #include "system/qtest.h"
+@@ -1753,7 +1755,11 @@ static void arm_cpu_finalizefn(Object *obj)
+     ARMELChangeHook *hook, *next;
+     ARMCPRegMigTolerance *t, *n;
+
++#ifdef CONFIG_USER_ONLY
++    g_hash_table_unref(cpu->cp_regs);
++#else
+     g_hash_table_destroy(cpu->cp_regs);
++#endif
+
+     if (cpu->host_cpu_probe_err) {
+         error_free(cpu->host_cpu_probe_err);
+@@ -2419,11 +2425,32 @@ static void arm_cpu_realizefn(DeviceState *dev, Error **errp)
+     }
+ #endif
+
++#ifdef CONFIG_USER_ONLY
++    {
++        /* Read-only cp_regs hash built once by CPU 0 and shared across clones. */
++        static GHashTable *user_cp_regs;
++
++        if (user_cp_regs) {
++            g_hash_table_unref(cpu->cp_regs);
++            cpu->cp_regs = g_hash_table_ref(user_cp_regs);
++        } else {
++            register_cp_regs_for_features(cpu);
++            user_cp_regs = g_hash_table_ref(cpu->cp_regs);
++        }
++    }
++    /* Dynamic gdbstub XML/keys and cpreg_indexes/values are unused without -g
++     * or KVM/migration, and are not freed on thread exit. */
++    if (gdbstub_user_enabled()) {
++        arm_cpu_register_gdb_regs_for_features(cpu);
++        arm_cpu_register_gdb_commands(cpu);
++    }
++#else
+     register_cp_regs_for_features(cpu);
+     arm_cpu_register_gdb_regs_for_features(cpu);
+     arm_cpu_register_gdb_commands(cpu);
+
+     arm_init_cpreg_list(cpu);
++#endif
+
+ #ifndef CONFIG_USER_ONLY
+     MachineState *ms = MACHINE(qdev_get_machine());
+--- a/accel/tcg/tb-context.h
++++ b/accel/tcg/tb-context.h
+@@ -23,7 +23,12 @@
+ #include "qemu/thread.h"
+ #include "qemu/qht.h"
+
++#ifdef CONFIG_USER_ONLY
++/* 64 KiB initial QHT instead of 512 KiB per process; QHT_MODE_AUTO_RESIZE grows hot ones. */
++#define CODE_GEN_HTABLE_BITS     12
++#else
+ #define CODE_GEN_HTABLE_BITS     15
++#endif
+ #define CODE_GEN_HTABLE_SIZE     (1 << CODE_GEN_HTABLE_BITS)
+
+ typedef struct TBContext TBContext;
+--- a/accel/tcg/tb-jmp-cache.h
++++ b/accel/tcg/tb-jmp-cache.h
+@@ -12,7 +12,12 @@
+ #include "qemu/rcu.h"
+ #include "exec/cpu-common.h"
+
++#ifdef CONFIG_USER_ONLY
++/* 16 KiB per thread instead of 64 KiB; misses fall through to the shared QHT. */
++#define TB_JMP_CACHE_BITS 10
++#else
+ #define TB_JMP_CACHE_BITS 12
++#endif
+ #define TB_JMP_CACHE_SIZE (1 << TB_JMP_CACHE_BITS)
+
+ /*
