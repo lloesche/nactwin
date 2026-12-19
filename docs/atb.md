@@ -32,6 +32,9 @@ product id) with values from persistence (`ERG_OVIP_ATB2_EU_I_PRODUCT_VALUE`, â€
 the table above when persistence has none. The firmware's registry gives the box's vendor id as
 `114f` (`ERG_OVIP_TBM_VENDOR_ID_VALUE`), a Wavecom/Sierra Wireless id, which nothing checks.
 
+At boot the pop-up can fail once if it tries to connect before the Wayland socket exists.
+The unit's own recovery service restarts it, and the emulator preserves this behaviour.
+
 Linux names a CDC Ethernet interface `usb0` (rather than `eth<n>`) when its MAC address is locally
 administered; the firmware expects `usb0` (connman ignores `eth0` and `eth1`, and the connection
 manager's fallback route names `usb0`).
