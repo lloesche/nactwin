@@ -782,7 +782,7 @@ mod tests {
     use std::thread;
 
     use eframe::egui::{Pos2, RawInput, Rect, ViewportEvent, ViewportId, ViewportInfo, pos2};
-    use nac_link::Traffic;
+    use nac_link::{Stop, Traffic};
 
     use super::*;
     use crate::dashboard::{UpperDisplay, Vehicle};
@@ -809,7 +809,7 @@ mod tests {
             _media: &MediaSet,
             cache: &CacheDirs,
             _progress: &mut dyn FnMut(Progress),
-            _cancel: &AtomicBool,
+            _cancel: &Stop,
         ) -> Result<BootImage, FirmwareError> {
             Ok(BootImage {
                 rootfs: cache.firmware.join("rootfs.img"),
@@ -884,6 +884,7 @@ mod tests {
             _image: &BootImage,
             _settings: &EffectiveSettings,
             _vuc_traffic: Arc<Traffic>,
+            _cancel: &Stop,
         ) -> Result<Box<dyn Machine>, MachineError> {
             Ok(Box::new(ControlledMachine {
                 endpoints: test_endpoints(),

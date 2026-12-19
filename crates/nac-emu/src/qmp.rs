@@ -1,10 +1,14 @@
 //! A small client for QMP, QEMU's JSON control protocol.
 
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::time::Duration;
 
+use nac_link::deadline::{Deadline, DeadlineIo};
 use serde_json::{Value, json};
+
+/// Maximum length of a single QMP JSON line (newline included). Even a large `query-blockstats`
+/// reply with many drives is a few kilobytes; 1 MiB leaves ample headroom while bounding memory.
+const MAX_LINE: usize = 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum QmpError {
@@ -51,37 +55,32 @@ impl BlockStats {
 
 /// A QMP session, past the capabilities negotiation.
 pub struct Qmp {
-    reader: BufReader<TcpStream>,
-    writer: TcpStream,
+    reader: BufReader<DeadlineIo<TcpStream>>,
 }
 
 impl Qmp {
-    /// Connects and negotiates. `timeout` bounds the connection attempt and every reply.
-    pub fn connect(addr: SocketAddr, timeout: Duration) -> Result<Self, QmpError> {
-        let stream = TcpStream::connect_timeout(&addr, timeout)?;
-        stream.set_read_timeout(Some(timeout))?;
-        stream.set_write_timeout(Some(timeout))?;
-        let mut qmp = Self { reader: BufReader::new(stream.try_clone()?), writer: stream };
+    /// Connects and negotiates within `deadline`.
+    pub fn connect(addr: SocketAddr, deadline: Deadline<'_>) -> Result<Self, QmpError> {
+        let stream = deadline.connect(addr)?;
+        let mut qmp = Self { reader: BufReader::new(deadline.io(stream)) };
         qmp.receive()?; // greeting
-        qmp.execute("qmp_capabilities", None)?;
+        qmp.execute("qmp_capabilities", None, deadline)?;
         Ok(qmp)
     }
 
-    /// Changes the read and write timeouts on an established QMP session (useful when callers
-    /// want a short connect timeout for shutdown responsiveness but a longer command timeout).
-    pub fn set_timeout(&self, timeout: Duration) -> Result<(), QmpError> {
-        self.reader.get_ref().set_read_timeout(Some(timeout))?;
-        self.writer.set_write_timeout(Some(timeout))?;
-        Ok(())
-    }
-
-    /// Runs `command` with optional arguments and returns its `return` value.
-    pub fn execute(&mut self, command: &str, arguments: Option<Value>) -> Result<Value, QmpError> {
+    /// Runs `command` with optional arguments within `deadline` and returns its `return` value.
+    pub fn execute(
+        &mut self,
+        command: &str,
+        arguments: Option<Value>,
+        deadline: Deadline<'_>,
+    ) -> Result<Value, QmpError> {
         let mut request = json!({ "execute": command });
         if let Some(arguments) = arguments {
             request["arguments"] = arguments;
         }
-        self.writer.write_all(format!("{request}\n").as_bytes())?;
+        self.reader.get_mut().set_deadline(deadline);
+        self.reader.get_mut().write_all(format!("{request}\n").as_bytes())?;
         let mut reply = self.receive()?;
         if let Some(error) = reply.get("error") {
             let description = error.get("desc").and_then(Value::as_str).unwrap_or("failed");
@@ -95,20 +94,24 @@ impl Qmp {
 
     /// Saves the display as a PNG. The path is resolved by the QEMU process (see
     /// [`crate::QemuBackend::qemu_path`]).
-    pub fn screendump(&mut self, qemu_path: &str) -> Result<(), QmpError> {
-        self.execute("screendump", Some(json!({ "filename": qemu_path, "format": "png" })))?;
+    pub fn screendump(&mut self, qemu_path: &str, deadline: Deadline<'_>) -> Result<(), QmpError> {
+        self.execute(
+            "screendump",
+            Some(json!({ "filename": qemu_path, "format": "png" })),
+            deadline,
+        )?;
         Ok(())
     }
 
     /// Starts the CPUs, e.g. of a QEMU started with `-S`. Nothing happens if they run.
-    pub fn resume(&mut self) -> Result<(), QmpError> {
-        self.execute("cont", None)?;
+    pub fn resume(&mut self, deadline: Deadline<'_>) -> Result<(), QmpError> {
+        self.execute("cont", None, deadline)?;
         Ok(())
     }
 
     /// What each drive has read and written since QEMU started (`query-blockstats`).
-    pub fn block_stats(&mut self) -> Result<Vec<BlockStats>, QmpError> {
-        let reply = self.execute("query-blockstats", None)?;
+    pub fn block_stats(&mut self, deadline: Deadline<'_>) -> Result<Vec<BlockStats>, QmpError> {
+        let reply = self.execute("query-blockstats", None, deadline)?;
         Ok(reply
             .as_array()
             .map(|drives| drives.iter().filter_map(BlockStats::parse).collect())
@@ -116,8 +119,8 @@ impl Qmp {
     }
 
     /// Stops QEMU at once.
-    pub fn quit(&mut self) -> Result<(), QmpError> {
-        self.execute("quit", None)?;
+    pub fn quit(&mut self, deadline: Deadline<'_>) -> Result<(), QmpError> {
+        self.execute("quit", None, deadline)?;
         Ok(())
     }
 
@@ -126,7 +129,12 @@ impl Qmp {
     ///
     /// If adding the USB device fails after creating the chardev, the chardev is removed before
     /// returning the error so no orphaned backend remains in QEMU.
-    pub fn attach_usb_redir(&mut self, id: &str, addr: SocketAddr) -> Result<(), QmpError> {
+    pub fn attach_usb_redir(
+        &mut self,
+        id: &str,
+        addr: SocketAddr,
+        deadline: Deadline<'_>,
+    ) -> Result<(), QmpError> {
         self.execute(
             "chardev-add",
             Some(json!({
@@ -145,6 +153,7 @@ impl Qmp {
                     }
                 }
             })),
+            deadline,
         )?;
         let added = self.execute(
             "device_add",
@@ -154,12 +163,13 @@ impl Qmp {
                 "bus": crate::usb::BUS,
                 "chardev": id,
             })),
+            deadline,
         );
         if let Err(err) = added {
             // Only remove the chardev when QEMU returned a clean QMP command error; on transport
             // or JSON errors the stream may already be desynced or closed.
             if matches!(err, QmpError::Command { .. }) {
-                let _ = self.execute("chardev-remove", Some(json!({ "id": id })));
+                let _ = self.execute("chardev-remove", Some(json!({ "id": id })), deadline);
             }
             return Err(err);
         }
@@ -171,17 +181,26 @@ impl Qmp {
     ///
     /// QEMU's `usb-redir` unrealize calls `qemu_chr_fe_deinit(&cs, true)`, which removes the
     /// backing socket chardev automatically once `device_del` completes.
-    pub fn detach_usb_redir(&mut self, id: &str) -> Result<(), QmpError> {
-        self.execute("device_del", Some(json!({ "id": id })))?;
+    pub fn detach_usb_redir(&mut self, id: &str, deadline: Deadline<'_>) -> Result<(), QmpError> {
+        self.execute("device_del", Some(json!({ "id": id })), deadline)?;
         Ok(())
     }
 
-    /// The next message that isn't an asynchronous event.
+    /// The next message that isn't an asynchronous event, within the reader's active deadline.
     fn receive(&mut self) -> Result<Value, QmpError> {
         loop {
+            self.reader.get_ref().deadline().check()?;
             let mut line = String::new();
-            if self.reader.read_line(&mut line)? == 0 {
+            let read = (&mut self.reader).take(MAX_LINE as u64 + 1).read_line(&mut line)?;
+            if read == 0 {
                 return Err(QmpError::Closed);
+            }
+            if line.len() > MAX_LINE {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("QMP reply exceeded {MAX_LINE} bytes"),
+                )
+                .into());
             }
             let message: Value = serde_json::from_str(&line)?;
             if message.get("event").is_none() {
@@ -195,6 +214,9 @@ impl Qmp {
 mod tests {
     use std::net::TcpListener;
     use std::thread;
+    use std::time::{Duration, Instant};
+
+    use nac_link::deadline::{Stop, stopped};
 
     use super::*;
 
@@ -227,9 +249,10 @@ mod tests {
             r#"{"return": {"running": true, "status": "running"}}"#,
             r#"{"error": {"class": "GenericError", "desc": "no such file"}}"#,
         ]);
-        let mut qmp = Qmp::connect(addr, Duration::from_secs(5)).unwrap();
-        assert_eq!(qmp.execute("query-status", None).unwrap()["running"], true);
-        let err = qmp.screendump("/x.png").unwrap_err();
+        let d = Deadline::after(Duration::from_secs(5));
+        let mut qmp = Qmp::connect(addr, d).unwrap();
+        assert_eq!(qmp.execute("query-status", None, d).unwrap()["running"], true);
+        let err = qmp.screendump("/x.png", d).unwrap_err();
         assert_eq!(err.to_string(), "screendump: no such file");
 
         let requests = server.join().unwrap();
@@ -253,8 +276,9 @@ mod tests {
                 r#"{"device": "emmc", "stats": {}}]}"#,
             ),
         ]);
-        let mut qmp = Qmp::connect(addr, Duration::from_secs(5)).unwrap();
-        let stats = qmp.block_stats().unwrap();
+        let d = Deadline::after(Duration::from_secs(5));
+        let mut qmp = Qmp::connect(addr, d).unwrap();
+        let stats = qmp.block_stats(d).unwrap();
         assert_eq!(
             stats,
             [
@@ -281,10 +305,11 @@ mod tests {
             r#"{"return": {}}"#, // device_add
             r#"{"return": {}}"#, // device_del
         ]);
-        let mut qmp = Qmp::connect(addr, Duration::from_secs(5)).unwrap();
+        let d = Deadline::after(Duration::from_secs(5));
+        let mut qmp = Qmp::connect(addr, d).unwrap();
         let target: SocketAddr = "127.0.0.1:41234".parse().unwrap();
-        qmp.attach_usb_redir("nac-usb-1", target).unwrap();
-        qmp.detach_usb_redir("nac-usb-1").unwrap();
+        qmp.attach_usb_redir("nac-usb-1", target, d).unwrap();
+        qmp.detach_usb_redir("nac-usb-1", d).unwrap();
 
         let requests = server.join().unwrap();
         let chardev: Value = serde_json::from_str(&requests[1]).unwrap();
@@ -312,13 +337,116 @@ mod tests {
             r#"{"error": {"class": "GenericError", "desc": "bus usb.0 full"}}"#,
             r#"{"return": {}}"#,
         ]);
-        let mut qmp = Qmp::connect(addr, Duration::from_secs(5)).unwrap();
+        let d = Deadline::after(Duration::from_secs(5));
+        let mut qmp = Qmp::connect(addr, d).unwrap();
         let target: SocketAddr = "127.0.0.1:41235".parse().unwrap();
-        let err = qmp.attach_usb_redir("nac-usb-2", target).unwrap_err();
+        let err = qmp.attach_usb_redir("nac-usb-2", target, d).unwrap_err();
         assert_eq!(err.to_string(), "device_add: bus usb.0 full");
         let requests = server.join().unwrap();
         let rm: Value = serde_json::from_str(&requests[3]).unwrap();
         assert_eq!(rm["execute"], "chardev-remove");
         assert_eq!(rm["arguments"]["id"], "nac-usb-2");
+    }
+
+    #[test]
+    fn a_silent_server_times_out_and_stops_promptly() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (s1, _) = listener.accept().unwrap();
+            let (s2, _) = listener.accept().unwrap();
+            (s1, s2)
+        });
+
+        let start = Instant::now();
+        let err = Qmp::connect(addr, Deadline::after(Duration::from_millis(250))).err().unwrap();
+        let QmpError::Io(io_err) = err else { panic!("expected Io, got {err:?}") };
+        assert_eq!(io_err.kind(), io::ErrorKind::TimedOut);
+        assert!(!stopped(&io_err));
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+
+        let stop = Stop::default();
+        let stopper = stop.clone();
+        let trigger = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            stopper.stop();
+        });
+        let start = Instant::now();
+        let err = Qmp::connect(addr, Deadline::after(Duration::from_secs(30)).with_stop(&stop))
+            .err()
+            .unwrap();
+        let QmpError::Io(io_err) = err else { panic!("expected Io, got {err:?}") };
+        assert!(stopped(&io_err), "expected stopped error, got {io_err:?}");
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+        trigger.join().unwrap();
+        drop(server.join().unwrap());
+    }
+
+    #[test]
+    fn continuous_events_cannot_extend_a_qmp_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let done = Stop::default();
+        let server_done = done.clone();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut writer = stream;
+            writer.write_all(b"{\"QMP\": {\"version\": {}}}\n").unwrap();
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            writer.write_all(b"{\"return\": {}}\n").unwrap();
+            // After negotiation, spam events forever without ever replying to the command.
+            line.clear();
+            let _ = reader.read_line(&mut line);
+            while !server_done.is_stopped() {
+                if writer.write_all(b"{\"event\": \"RESUME\"}\n").is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+        });
+
+        let mut qmp = Qmp::connect(addr, Deadline::after(Duration::from_secs(5))).unwrap();
+        let start = Instant::now();
+        let err = qmp
+            .execute("query-status", None, Deadline::after(Duration::from_millis(250)))
+            .unwrap_err();
+        let QmpError::Io(io_err) = err else { panic!("expected Io, got {err:?}") };
+        assert_eq!(io_err.kind(), io::ErrorKind::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+        done.stop();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn an_oversized_qmp_reply_is_rejected() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            // 1. Unterminated stream exceeding MAX_LINE.
+            let (mut writer, _) = listener.accept().unwrap();
+            let chunk = vec![b'x'; 64 * 1024];
+            for _ in 0..((MAX_LINE / chunk.len()) + 2) {
+                if writer.write_all(&chunk).is_err() {
+                    break;
+                }
+            }
+            drop(writer);
+            // 2. Single newline-terminated line whose length exceeds MAX_LINE by 1 byte.
+            let (mut writer, _) = listener.accept().unwrap();
+            let mut line = vec![b'y'; MAX_LINE];
+            line.push(b'\n');
+            let _ = writer.write_all(&line);
+        });
+
+        let err = Qmp::connect(addr, Deadline::after(Duration::from_secs(5))).err().unwrap();
+        let QmpError::Io(io_err) = err else { panic!("expected Io, got {err:?}") };
+        assert_eq!(io_err.kind(), io::ErrorKind::InvalidData);
+
+        let err = Qmp::connect(addr, Deadline::after(Duration::from_secs(5))).err().unwrap();
+        let QmpError::Io(io_err) = err else { panic!("expected Io, got {err:?}") };
+        assert_eq!(io_err.kind(), io::ErrorKind::InvalidData);
+        server.join().unwrap();
     }
 }

@@ -15,10 +15,10 @@ use std::time::{Duration, Instant};
 
 use nac_emu::{GuestFile, MachineConfig, QemuBackend, Sound, Update};
 use nac_image::boot::{DIRANA_DAEMON_PATH, GNSS_DAEMON_PATH, LVDS_DAEMON_PATH, VUC_DAEMON_PATH};
-use nac_link::Traffic;
+use nac_link::{Deadline, Stop, Traffic};
 use nac_vuc::config::VucConfig;
 use nac_vuc::controller::{SHUTDOWN_TIMEOUT, VISUAL_OFF_TIMEOUT};
-use nac_vuc::host::{Abort, SupplyFail, SwitchOff};
+use nac_vuc::host::{SupplyFail, SwitchOff};
 
 use super::{Endpoints, Launcher, Machine, MachineError, MachineState, embedded};
 use crate::car::{BroadcastSource, Car, CarLinks, CarSettings};
@@ -205,6 +205,7 @@ impl Launcher for QemuLauncher {
         image: &BootImage,
         settings: &EffectiveSettings,
         vuc_traffic: Arc<Traffic>,
+        cancel: &Stop,
     ) -> Result<Box<dyn Machine>, MachineError> {
         let mut config = self.config(image)?;
         config.vuc = VucConfig { watchdog: settings.watchdog };
@@ -214,18 +215,33 @@ impl Launcher for QemuLauncher {
         log::info!("starting QEMU ({:?}) for {}", self.runtime.qemu, image.rootfs.display());
         let launch_error = |err: nac_emu::Error| MachineError::Launch(error_chain(&err));
         let mut machine =
-            nac_emu::Machine::start(&config, &self.runtime.qemu).map_err(launch_error)?;
+            nac_emu::Machine::start(&config, &self.runtime.qemu, cancel).map_err(launch_error)?;
         if let Some(reason) = machine.silenced() {
             notices.push(format!("Sound is off: {reason}."));
         }
         if let Some(reason) = machine.gpu_fallback() {
             notices.push(format!("Using software graphics: {reason}."));
         }
-        let console = machine
-            .connect_console(CONSOLE_TIMEOUT)
-            .inspect_err(|err| log::warn!("the console misses the start: {}", error_chain(err)))
-            .ok();
-        machine.resume().map_err(launch_error)?;
+        let console =
+            match machine.connect_console(Deadline::after(CONSOLE_TIMEOUT).with_stop(cancel)) {
+                Ok(console) => Some(console),
+                Err(nac_emu::Error::Stopped) => {
+                    let _ = machine.kill();
+                    return Err(launch_error(nac_emu::Error::Stopped));
+                }
+                Err(err) => {
+                    log::warn!("the console misses the start: {}", error_chain(&err));
+                    None
+                }
+            };
+        if let Err(err) = machine.resume(Deadline::after(RESUME_TIMEOUT).with_stop(cancel)) {
+            let _ = machine.kill();
+            return Err(launch_error(err));
+        }
+        if cancel.is_stopped() {
+            let _ = machine.kill();
+            return Err(launch_error(nac_emu::Error::Stopped));
+        }
         let started = machine.endpoints();
         let endpoints = Endpoints {
             vnc: started.vnc,
@@ -289,6 +305,8 @@ fn renew_unusable_emmc(emmc: &nac_emu::Emmc) -> Result<Vec<String>, MachineError
 
 /// How long a starting QEMU may take to serve the console.
 const CONSOLE_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long resuming a paused QEMU over QMP may take.
+const RESUME_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often the machine's worker thread polls QEMU.
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// Bounded last-resort wait in [`QemuMachine::drop`] if the machine is dropped while still active.
@@ -301,6 +319,7 @@ trait EmuMachine: Send + 'static {
     fn system(&self) -> Option<System>;
     fn atb(&self) -> Option<nac_atb::Control>;
     fn qemu_log(&self) -> &Path;
+    fn stop_handle(&self) -> Stop;
     fn stop(&mut self) -> std::io::Result<nac_emu::End>;
     fn kill(&mut self) -> std::io::Result<nac_emu::End>;
 }
@@ -320,6 +339,10 @@ impl EmuMachine for nac_emu::Machine {
 
     fn qemu_log(&self) -> &Path {
         nac_emu::Machine::qemu_log(self)
+    }
+
+    fn stop_handle(&self) -> Stop {
+        nac_emu::Machine::stop_handle(self)
     }
 
     fn stop(&mut self) -> std::io::Result<nac_emu::End> {
@@ -361,13 +384,18 @@ struct WorkerState {
     /// Signals both stop requests (UI → worker) and worker completion (worker → `Drop`).
     changed: Condvar,
     /// Cuts a switch-off short (see [`Machine::stop`] and [`Machine::force_stop`]).
-    abort_switch_off: Abort,
-    /// Cuts the hold-up of a failing supply short (see [`Machine::force_stop`]).
-    abort_holdup: Abort,
+    cut_power: Stop,
+    /// Cuts a supply hold-up and the machine's own blocking steps short (see
+    /// [`Machine::force_stop`]).
+    force_kill: Stop,
 }
 
 impl WorkerState {
-    fn new(system: Option<System>, telematics_box: Option<nac_atb::Control>) -> Self {
+    fn new(
+        system: Option<System>,
+        telematics_box: Option<nac_atb::Control>,
+        force_kill: Stop,
+    ) -> Self {
         Self {
             shared: Mutex::new(Shared {
                 state: MachineState::Running,
@@ -376,8 +404,8 @@ impl WorkerState {
                 stop: None,
             }),
             changed: Condvar::new(),
-            abort_switch_off: Abort::default(),
-            abort_holdup: Abort::default(),
+            cut_power: Stop::default(),
+            force_kill,
         }
     }
 
@@ -385,9 +413,9 @@ impl WorkerState {
         self.shared.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Escalates the stop mode monotonically and fires the matching VUC aborts.
-    /// Records the new mode before aborting any link, and aborts the hold-up before the
-    /// switch-off so a worker woken out of `switch_off()` already sees `abort_holdup` set.
+    /// Escalates the stop mode monotonically and fires the matching stop flags.
+    /// Records the new mode before setting any flag, and sets `force_kill` before `cut_power` so
+    /// a worker woken out of `switch_off()` already sees `force_kill` set.
     fn request_stop(&self, mode: StopMode) {
         {
             let mut shared = self.lock();
@@ -395,10 +423,10 @@ impl WorkerState {
             self.changed.notify_all();
         }
         if mode >= StopMode::ForceKill {
-            self.abort_holdup.abort();
+            self.force_kill.stop();
         }
         if mode >= StopMode::CutPower {
-            self.abort_switch_off.abort();
+            self.cut_power.stop();
         }
     }
 
@@ -474,7 +502,8 @@ impl QemuMachine {
         console: Option<TcpStream>,
         notices: Vec<String>,
     ) -> Result<Self, MachineError> {
-        let worker_state = Arc::new(WorkerState::new(machine.system(), machine.atb()));
+        let worker_state =
+            Arc::new(WorkerState::new(machine.system(), machine.atb(), machine.stop_handle()));
         let vuc = endpoints.vuc.map(|addr| (addr, vuc_traffic));
         let worker = thread::Builder::new()
             .name("qemu-machine".into())
@@ -612,19 +641,32 @@ fn watch<M: EmuMachine>(machine: &mut M, state: &WorkerState) -> Watched {
                 shared.telematics_box = machine.atb();
             }
             Ok(Some(end)) => {
-                return Watched::Ended(match end {
-                    nac_emu::End::Exited(status) => {
-                        format!("QEMU exited ({status}); see {}", machine.qemu_log().display())
-                    }
-                    nac_emu::End::Failed(reason) => reason,
+                return Watched::Ended(match state.stop_mode() {
+                    Some(mode) => stop_reason(mode).into(),
+                    None => match end {
+                        nac_emu::End::Exited(status) => {
+                            format!("QEMU exited ({status}); see {}", machine.qemu_log().display())
+                        }
+                        nac_emu::End::Failed(reason) => reason,
+                    },
                 });
             }
             Err(err) => {
                 let _ = machine.kill();
-                return Watched::Ended(format!("lost track of QEMU: {err}"));
+                return Watched::Ended(match state.stop_mode() {
+                    Some(mode) => stop_reason(mode).into(),
+                    None => format!("lost track of QEMU: {err}"),
+                });
             }
         }
         let _ = state.wait_stop(POLL_INTERVAL);
+    }
+}
+
+fn stop_reason(mode: StopMode) -> &'static str {
+    match mode {
+        StopMode::SwitchOff => "switched off",
+        StopMode::CutPower | StopMode::ForceKill => "stopped",
     }
 }
 
@@ -640,10 +682,10 @@ fn power_down<M: EmuMachine>(
     if mode != StopMode::ForceKill
         && let Some((vuc, traffic)) = vuc
     {
-        let shut_down = mode == StopMode::SwitchOff
-            && switch_off(vuc, &state.abort_switch_off, Arc::clone(&traffic));
+        let shut_down =
+            mode == StopMode::SwitchOff && switch_off(vuc, &state.cut_power, Arc::clone(&traffic));
         if !shut_down {
-            fail_supply(vuc, &state.abort_holdup, traffic);
+            fail_supply(vuc, &state.force_kill, traffic);
         }
     }
     let mode = state.stop_mode().map_or(mode, |next| mode.max(next));
@@ -651,10 +693,9 @@ fn power_down<M: EmuMachine>(
     if let Err(err) = stopped {
         log::warn!("stopping QEMU: {err}");
     }
-    match mode {
-        StopMode::SwitchOff => "switched off",
-        StopMode::CutPower | StopMode::ForceKill => "stopped",
-    }
+    // Re-read once more so a ForceKill that escalated during `machine.stop()` reports "stopped".
+    let mode = state.stop_mode().map_or(mode, |next| mode.max(next));
+    stop_reason(mode)
 }
 
 /// How long the firmware may take to shut down once the ignition is off: as long as the VUC
@@ -668,9 +709,9 @@ const SWITCH_OFF_TIMEOUT: Duration =
 const SUPPLY_HOLDUP: Duration = Duration::from_secs(2);
 
 /// Switches off the ignition of the VUC at `vuc` and waits for the firmware to shut down, unless
-/// `abort` cuts it short: whether it did. Whatever happens, the power is cut next.
-fn switch_off(vuc: SocketAddr, abort: &Abort, traffic: Arc<Traffic>) -> bool {
-    let outcome = nac_vuc::host::switch_off(vuc, SWITCH_OFF_TIMEOUT, abort, traffic);
+/// `stop` cuts it short: whether it did. Whatever happens, the power is cut next.
+fn switch_off(vuc: SocketAddr, stop: &Stop, traffic: Arc<Traffic>) -> bool {
+    let outcome = nac_vuc::host::switch_off(vuc, SWITCH_OFF_TIMEOUT, stop, traffic);
     match &outcome {
         Ok(SwitchOff::PoweredOff) => log::info!("the head unit has shut down"),
         Ok(SwitchOff::TimedOut) => log::warn!("the head unit didn't shut down in time"),
@@ -681,11 +722,11 @@ fn switch_off(vuc: SocketAddr, abort: &Abort, traffic: Arc<Traffic>) -> bool {
 }
 
 /// Lets the supply of the machine whose VUC is at `vuc` fail: its low-voltage detector reports
-/// undervoltage, and the firmware has [`SUPPLY_HOLDUP`] before the power is cut, unless `abort`
+/// undervoltage, and the firmware has [`SUPPLY_HOLDUP`] before the power is cut, unless `stop`
 /// cuts it short. A VUC that doesn't answer (not running yet, or the machine gone) gets no
-/// hold-up. Logs only when undervoltage was actually announced, never when aborted beforehand.
-fn fail_supply(vuc: SocketAddr, abort: &Abort, traffic: Arc<Traffic>) {
-    match nac_vuc::host::supply_fails(vuc, SUPPLY_HOLDUP, abort, traffic) {
+/// hold-up. Logs only when undervoltage was actually announced, never when stopped beforehand.
+fn fail_supply(vuc: SocketAddr, stop: &Stop, traffic: Arc<Traffic>) {
+    match nac_vuc::host::supply_fails(vuc, SUPPLY_HOLDUP, stop, traffic) {
         Ok(SupplyFail::Announced) => log::info!("the supply failed: the head unit lost its power"),
         Ok(SupplyFail::Aborted) => {}
         Err(err) => log::warn!("reporting undervoltage through the VUC link: {err}"),
@@ -730,6 +771,10 @@ mod tests {
 
         fn qemu_log(&self) -> &Path {
             &self.log
+        }
+
+        fn stop_handle(&self) -> Stop {
+            Stop::default()
         }
 
         fn stop(&mut self) -> io::Result<nac_emu::End> {
@@ -879,6 +924,9 @@ mod tests {
             fn qemu_log(&self) -> &Path {
                 &self.log
             }
+            fn stop_handle(&self) -> Stop {
+                Stop::default()
+            }
             fn stop(&mut self) -> io::Result<nac_emu::End> {
                 Ok(nac_emu::End::Failed("stopped".into()))
             }
@@ -929,6 +977,127 @@ mod tests {
         assert!(dropping.elapsed() < Duration::from_secs(1), "drop hung: {:?}", dropping.elapsed());
         // Let the detached test worker exit cleanly.
         let _ = release_tx.send(());
+    }
+
+    #[test]
+    fn force_stop_during_stalled_stop_aborts_within_drop_timeout() {
+        struct BlockingStopEmu {
+            entered_stop: Option<mpsc::Sender<()>>,
+            force_kill: Stop,
+            log: PathBuf,
+        }
+        impl EmuMachine for BlockingStopEmu {
+            fn poll(&mut self) -> io::Result<Option<nac_emu::End>> {
+                Ok(None)
+            }
+            fn system(&self) -> Option<System> {
+                Some(System::Production)
+            }
+            fn atb(&self) -> Option<nac_atb::Control> {
+                None
+            }
+            fn qemu_log(&self) -> &Path {
+                &self.log
+            }
+            fn stop_handle(&self) -> Stop {
+                self.force_kill.clone()
+            }
+            fn stop(&mut self) -> io::Result<nac_emu::End> {
+                if let Some(tx) = self.entered_stop.take() {
+                    let _ = tx.send(());
+                }
+                let _ = Deadline::after(Duration::from_secs(30))
+                    .with_stop(&self.force_kill)
+                    .sleep(Duration::from_secs(30));
+                Ok(nac_emu::End::Failed("stopped".into()))
+            }
+            fn kill(&mut self) -> io::Result<nac_emu::End> {
+                Ok(nac_emu::End::Failed("killed".into()))
+            }
+        }
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let emu = BlockingStopEmu {
+            entered_stop: Some(entered_tx),
+            force_kill: Stop::default(),
+            log: PathBuf::from("qemu.log"),
+        };
+        let mut machine =
+            QemuMachine::spawn(emu, None, Arc::default(), test_endpoints(None), None, Vec::new())
+                .unwrap();
+
+        // Start from SwitchOff (no VUC port so it goes straight to `machine.stop()`), then
+        // escalate with `force_stop()` while `stop()` is blocked: must abort promptly and report
+        // "stopped" rather than stale "switched off".
+        machine.switch_off();
+        entered_rx.recv_timeout(Duration::from_secs(2)).expect("worker entered stop");
+
+        let start = Instant::now();
+        machine.force_stop();
+        let deadline = Instant::now() + DROP_TIMEOUT;
+        while machine.state() == MachineState::Running {
+            assert!(Instant::now() < deadline, "force_stop did not abort stalled stop in time");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(start.elapsed() < DROP_TIMEOUT, "{:?}", start.elapsed());
+        assert_eq!(machine.state(), MachineState::Exited { reason: "stopped".into() });
+    }
+
+    #[test]
+    fn aborted_restart_during_poll_reads_as_stopped() {
+        struct AbortedRestartEmu {
+            entered_poll: Option<mpsc::Sender<()>>,
+            force_kill: Stop,
+            log: PathBuf,
+        }
+        impl EmuMachine for AbortedRestartEmu {
+            fn poll(&mut self) -> io::Result<Option<nac_emu::End>> {
+                if let Some(tx) = self.entered_poll.take() {
+                    let _ = tx.send(());
+                }
+                let _ = Deadline::after(Duration::from_secs(30))
+                    .with_stop(&self.force_kill)
+                    .sleep(Duration::from_secs(30));
+                Ok(Some(nac_emu::End::Failed("restarting: the machine was stopped".into())))
+            }
+            fn system(&self) -> Option<System> {
+                None
+            }
+            fn atb(&self) -> Option<nac_atb::Control> {
+                None
+            }
+            fn qemu_log(&self) -> &Path {
+                &self.log
+            }
+            fn stop_handle(&self) -> Stop {
+                self.force_kill.clone()
+            }
+            fn stop(&mut self) -> io::Result<nac_emu::End> {
+                Ok(nac_emu::End::Failed("stopped".into()))
+            }
+            fn kill(&mut self) -> io::Result<nac_emu::End> {
+                Ok(nac_emu::End::Failed("killed".into()))
+            }
+        }
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let emu = AbortedRestartEmu {
+            entered_poll: Some(entered_tx),
+            force_kill: Stop::default(),
+            log: PathBuf::from("qemu.log"),
+        };
+        let mut machine =
+            QemuMachine::spawn(emu, None, Arc::default(), test_endpoints(None), None, Vec::new())
+                .unwrap();
+
+        entered_rx.recv_timeout(Duration::from_secs(2)).expect("worker entered poll");
+        machine.force_stop();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while machine.state() == MachineState::Running {
+            assert!(Instant::now() < deadline, "worker did not exit");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(machine.state(), MachineState::Exited { reason: "stopped".into() });
     }
 
     fn temp_dir(name: &str) -> PathBuf {

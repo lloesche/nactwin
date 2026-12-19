@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use nac_image::update::System;
-use nac_link::Traffic;
+use nac_link::{Stop, Traffic};
 use thiserror::Error;
 
 use crate::firmware::BootImage;
@@ -70,12 +70,13 @@ pub trait Launcher: Send + Sync {
     /// Starts the emulator for `image`, using `settings` for its vehicle controller and car.
     /// Returns once the process runs; the guest boots on. The machine counts its own connections
     /// to the VUC link (to switch the unit off) into `vuc_traffic`, which the app's controls on
-    /// the link count into too.
+    /// the link count into too. Setting `cancel` cuts a launch in progress short.
     fn launch(
         &self,
         image: &BootImage,
         settings: &EffectiveSettings,
         vuc_traffic: Arc<Traffic>,
+        cancel: &Stop,
     ) -> Result<Box<dyn Machine>, MachineError>;
 }
 
@@ -97,6 +98,7 @@ impl Launcher for UnavailableLauncher {
         _image: &BootImage,
         _settings: &EffectiveSettings,
         _vuc_traffic: Arc<Traffic>,
+        _cancel: &Stop,
     ) -> Result<Box<dyn Machine>, MachineError> {
         Err(MachineError::Launch(self.reason.clone()))
     }

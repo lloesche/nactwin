@@ -83,7 +83,7 @@ fn main() -> ExitCode {
 
 fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
     let (config, backend) = parse_args(args)?;
-    let mut machine = Machine::start(&config, &backend)?;
+    let mut machine = Machine::start(&config, &backend, &nac_link::Stop::default())?;
     machine.connect_qmp(Duration::from_secs(30))?;
 
     let endpoints = machine.endpoints();

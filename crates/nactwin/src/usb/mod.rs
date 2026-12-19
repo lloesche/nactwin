@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::Ui;
 use nac_emu::qmp::{Qmp, QmpError};
+use nac_link::Deadline;
 use nac_usb::{
     ActionOutcome, AttachedEndpoint, BackendStatus, BridgeStatus, HostDevice, UsbBackend,
 };
@@ -429,8 +430,8 @@ impl WorkerState {
         let qmp_id = format!("nac-usb-{}", self.next_slot_id);
         self.next_slot_id = self.next_slot_id.wrapping_add(1);
         let listen_addr = endpoint.listen_addr();
-        let attached = with_qmp_retry(qmp_addr, QMP_RETRY_WINDOW, shutdown, |qmp| {
-            qmp.attach_usb_redir(&qmp_id, listen_addr)
+        let attached = with_qmp_retry(qmp_addr, QMP_RETRY_WINDOW, shutdown, |qmp, deadline| {
+            qmp.attach_usb_redir(&qmp_id, listen_addr, deadline)
         });
         if let Err(err) = attached {
             drop(endpoint);
@@ -497,9 +498,10 @@ fn detach_slot(mut slot: AttachedSlot, qmp_addr: Option<SocketAddr>, shutdown: &
     slot.endpoint.stop();
     if let Some(qmp_addr) = qmp_addr
         && !shutdown.load(Ordering::SeqCst)
-        && let Err(err) = with_qmp_retry(qmp_addr, QMP_DETACH_RETRY_WINDOW, shutdown, |qmp| {
-            qmp.detach_usb_redir(&slot.qmp_id)
-        })
+        && let Err(err) =
+            with_qmp_retry(qmp_addr, QMP_DETACH_RETRY_WINDOW, shutdown, |qmp, deadline| {
+                qmp.detach_usb_redir(&slot.qmp_id, deadline)
+            })
     {
         log::debug!("usb: QMP detach {} ({}): {err}", slot.qmp_id, slot.device.id);
     }
@@ -510,18 +512,15 @@ fn with_qmp_retry<T>(
     addr: SocketAddr,
     retry_window: Duration,
     shutdown: &AtomicBool,
-    mut action: impl FnMut(&mut Qmp) -> Result<T, QmpError>,
+    mut action: impl FnMut(&mut Qmp, Deadline<'_>) -> Result<T, QmpError>,
 ) -> Result<T, QmpError> {
     let deadline = Instant::now() + retry_window;
     loop {
         if shutdown.load(Ordering::SeqCst) {
             return Err(QmpError::Io(io::Error::from(io::ErrorKind::Interrupted)));
         }
-        match Qmp::connect(addr, QMP_CONNECT_TIMEOUT) {
-            Ok(mut qmp) => {
-                qmp.set_timeout(QMP_COMMAND_TIMEOUT)?;
-                return action(&mut qmp);
-            }
+        match Qmp::connect(addr, Deadline::after(QMP_CONNECT_TIMEOUT)) {
+            Ok(mut qmp) => return action(&mut qmp, Deadline::after(QMP_COMMAND_TIMEOUT)),
             // ConnectionRefused means QEMU is gone; retrying would only stall.
             Err(QmpError::Io(err)) if err.kind() == io::ErrorKind::ConnectionRefused => {
                 return Err(QmpError::Io(err));

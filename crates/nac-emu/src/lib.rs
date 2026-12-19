@@ -18,7 +18,7 @@
 //! let config =
 //!     MachineConfig::new("zImage", "nac-init", "rootfs.fsn", "nand.img", update, "run");
 //! let backend = QemuBackend::Native { qemu_path: "qemu-system-arm".into() };
-//! let mut machine = Machine::start(&config, &backend)?;
+//! let mut machine = Machine::start(&config, &backend, &nac_link::Stop::default())?;
 //! machine.connect_qmp(Duration::from_secs(10))?;
 //! println!("VNC on {}", machine.endpoints().vnc);
 //! machine.wait()?;
@@ -71,7 +71,7 @@ use std::io;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use atb::AtbPorts;
 pub use backend::QemuBackend;
@@ -85,6 +85,7 @@ pub use machine::{Endpoints, MAX_CPUS, MachineConfig, Ports, UNIT_CPUS, Update};
 use nac_image::boot::VUC_CONFIG_PATH;
 use nac_image::bootloader::BootMode;
 use nac_image::update::System;
+use nac_link::deadline::{Deadline, SLICE, Stop, stopped};
 use nac_vuc::can::Language;
 pub use nac_vuc::config::{VucConfig, Watchdog};
 use qmp::{Qmp, QmpError};
@@ -111,11 +112,13 @@ pub enum Error {
     #[error("port {port} ({what}) is in use: another emulator may be running")]
     PortInUse { port: u16, what: &'static str },
     #[error(transparent)]
-    Qmp(#[from] QmpError),
+    Qmp(QmpError),
     #[error("QEMU exited ({status}); see {log}")]
     Exited { status: ExitStatus, log: PathBuf },
     #[error("{0}")]
     Failed(String),
+    #[error("the machine was stopped")]
+    Stopped,
     #[error(
         "the eMMC image {} can't be used ({reason}): delete it to give the unit a new eMMC",
         image.display()
@@ -123,15 +126,37 @@ pub enum Error {
     UnusableEmmc { image: PathBuf, reason: nac_image::emmc::EmmcError },
 }
 
-/// Attaches context to I/O errors.
+fn map_io(source: io::Error, other: impl FnOnce(io::Error) -> Error) -> Error {
+    if stopped(&source) { Error::Stopped } else { other(source) }
+}
+
+impl From<QmpError> for Error {
+    fn from(err: QmpError) -> Self {
+        match err {
+            QmpError::Io(source) => map_io(source, |source| Self::Qmp(QmpError::Io(source))),
+            other => Self::Qmp(other),
+        }
+    }
+}
+
+/// Attaches context to I/O errors, mapping a set [`Stop`] to [`Error::Stopped`].
 trait Context<T> {
     fn context(self, what: impl FnOnce() -> String) -> Result<T, Error>;
 }
 
 impl<T> Context<T> for io::Result<T> {
     fn context(self, what: impl FnOnce() -> String) -> Result<T, Error> {
-        self.map_err(|source| Error::Io { what: what(), source })
+        self.map_err(|source| map_io(source, |source| Error::Io { what: what(), source }))
     }
+}
+
+/// Maps a [`Deadline`] wait result: a set [`Stop`] becomes [`Error::Stopped`], any other failure
+/// (timeout) becomes `on_timeout`.
+pub(crate) fn or_timeout(
+    result: io::Result<()>,
+    on_timeout: impl FnOnce() -> Error,
+) -> Result<(), Error> {
+    result.map_err(|source| map_io(source, |_| on_timeout()))
 }
 
 /// How many update or factory starts in a row may end without having completed before the
@@ -214,8 +239,17 @@ impl Machine {
     /// [`Machine::gpu_fallback`] says why.
     ///
     /// The system it boots is the host's choice as the unit's bootloader (see [`bootloader`]);
-    /// the guest's restarts start QEMU again, each with its own choice.
-    pub fn start(config: &MachineConfig, backend: &QemuBackend) -> Result<Self, Error> {
+    /// the guest's restarts start QEMU again, each with its own choice. Setting `cancel` cuts
+    /// startup short at its next slice; once running, the machine owns its own [`Stop`] exposed
+    /// through [`stop_handle`](Self::stop_handle).
+    pub fn start(
+        config: &MachineConfig,
+        backend: &QemuBackend,
+        cancel: &Stop,
+    ) -> Result<Self, Error> {
+        if cancel.is_stopped() {
+            return Err(Error::Stopped);
+        }
         let resolved = config.gpu.check_supported(backend)?;
         let mut renderer = resolved.renderer;
         let mut driver = config.sound.audio_driver(backend);
@@ -223,7 +257,10 @@ impl Machine {
         let mut gpu_fallback = resolved.fallback;
 
         loop {
-            match Self::launch(config, backend, driver, renderer) {
+            if cancel.is_stopped() {
+                return Err(Error::Stopped);
+            }
+            match Self::launch(config, backend, driver, renderer, cancel) {
                 Ok(mut machine) => {
                     machine.silenced = silenced;
                     machine.gpu_fallback = gpu_fallback;
@@ -248,26 +285,39 @@ impl Machine {
         }
     }
 
+    /// A handle that cuts the running machine's blocking steps (restarts, QMP/console waits, and
+    /// [`stop`](Self::stop)) short at their next slice.
+    pub fn stop_handle(&self) -> Stop {
+        self.setup.stop.clone()
+    }
+
     /// Starts QEMU with the sound played through `driver` and graphics rendered via `renderer`.
     fn launch(
         config: &MachineConfig,
         backend: &QemuBackend,
         driver: AudioDriver,
         renderer: Renderer,
+        cancel: &Stop,
     ) -> Result<Self, Error> {
         let run_dir = &config.run_dir;
         fs::create_dir_all(run_dir).context(|| format!("creating {}", run_dir.display()))?;
         let lock = lock_run_dir(run_dir)?;
         let pid_file = config.pid_file_path();
         let qemu_path = |path: &Path| {
+            if cancel.is_stopped() {
+                return Err(Error::Stopped);
+            }
             backend.qemu_path(path).context(|| format!("translating {}", path.display()))
         };
         let qemu_pid_file = qemu_path(&pid_file)?;
         let ended_stale = end_stale_qemu(&pid_file, &qemu_pid_file, backend)?;
+        if cancel.is_stopped() {
+            return Err(Error::Stopped);
+        }
         let ports = match config.ports {
             Some(ports) => {
                 let settle = if ended_stale { Duration::from_secs(5) } else { Duration::ZERO };
-                ensure_ports_free(ports, settle)?;
+                ensure_ports_free(ports, settle, cancel)?;
                 ports
             }
             None => Ports::free().context(|| "finding free ports".into())?,
@@ -335,8 +385,9 @@ impl Machine {
             qemu_pid_file,
             audio_driver: driver,
             renderer,
+            stop: Stop::default(),
         };
-        let start = Start::spawn(&setup, config.paused)?;
+        let start = Start::spawn(&setup, config.paused, cancel)?;
         Ok(Self {
             setup,
             endpoints,
@@ -408,36 +459,48 @@ impl Machine {
     /// A QMP session, waiting up to `timeout` for QEMU to listen. Only this machine's QEMU
     /// counts: a session is returned only while it runs.
     pub fn connect_qmp(&mut self, timeout: Duration) -> Result<Qmp, Error> {
+        let stop = self.setup.stop.clone();
+        self.qmp(Deadline::after(timeout).with_stop(&stop))
+    }
+
+    fn qmp(&mut self, deadline: Deadline<'_>) -> Result<Qmp, Error> {
         let addr = self.endpoints.qmp;
-        self.retry_until(timeout, Duration::from_millis(200), || {
-            Ok(Qmp::connect(addr, Duration::from_secs(5))?)
+        self.retry_until(deadline, Duration::from_millis(200), |deadline| {
+            Ok(Qmp::connect(addr, deadline.cap(SLICE))?)
         })
     }
 
-    /// A connection to the system console (see [`Endpoints::serial`]), waiting up to `timeout`
+    /// A connection to the system console (see [`Endpoints::serial`]), waiting within `deadline`
     /// for QEMU to listen. QEMU serves one client at a time; a machine started
     /// [paused](MachineConfig::paused) prints nothing before it is [resumed](Self::resume), so
     /// a console connected in between receives the guest's output from its first byte.
-    pub fn connect_console(&mut self, timeout: Duration) -> Result<TcpStream, Error> {
+    pub fn connect_console(&mut self, deadline: Deadline<'_>) -> Result<TcpStream, Error> {
         let addr = self.endpoints.serial;
-        self.retry_until(timeout, Duration::from_millis(100), || {
-            TcpStream::connect_timeout(&addr, Duration::from_secs(2))
+        self.retry_until(deadline, Duration::from_millis(100), |deadline| {
+            deadline
+                .cap(SLICE)
+                .connect(addr)
                 .context(|| format!("connecting to the console at {addr}"))
         })
     }
 
-    /// Repeats `connect`, `pause` apart, until it succeeds or `timeout` has passed (then its
-    /// last error counts). Fails as soon as QEMU has exited: a server answering then is not
-    /// this machine's.
+    /// Repeats `connect`, `pause` apart, until it succeeds or `deadline` passes (then its last
+    /// error counts). Fails as soon as `deadline`'s [`Stop`] is set or QEMU has exited: a server
+    /// answering after QEMU exits is not this machine's.
     fn retry_until<T>(
         &mut self,
-        timeout: Duration,
+        deadline: Deadline<'_>,
         pause: Duration,
-        mut connect: impl FnMut() -> Result<T, Error>,
+        mut connect: impl FnMut(Deadline<'_>) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        let deadline = Instant::now() + timeout;
         loop {
-            let attempt = connect();
+            if deadline.is_stopped() {
+                return Err(Error::Stopped);
+            }
+            let attempt = connect(deadline);
+            if deadline.is_stopped() {
+                return Err(Error::Stopped);
+            }
             match self.qemu_exited().context(|| "checking on QEMU".into())? {
                 Some(End::Exited(status)) => {
                     return Err(Error::Exited { status, log: self.setup.qemu_log.clone() });
@@ -447,16 +510,15 @@ impl Machine {
             }
             match attempt {
                 Ok(connection) => return Ok(connection),
-                Err(err) if Instant::now() > deadline => return Err(err),
-                Err(_) => std::thread::sleep(pause),
+                Err(err) => or_timeout(deadline.sleep(pause), || err)?,
             }
         }
     }
 
-    /// Starts the CPUs of a machine started [paused](MachineConfig::paused); a running machine
-    /// is left as it is.
-    pub fn resume(&mut self) -> Result<(), Error> {
-        self.connect_qmp(Duration::from_secs(10))?.resume()?;
+    /// Starts the CPUs of a machine started [paused](MachineConfig::paused) within `deadline`; a
+    /// running machine is left as it is.
+    pub fn resume(&mut self, deadline: Deadline<'_>) -> Result<(), Error> {
+        self.qmp(deadline)?.resume(deadline)?;
         Ok(())
     }
 
@@ -467,7 +529,9 @@ impl Machine {
             .backend
             .qemu_path(path)
             .context(|| format!("translating {}", path.display()))?;
-        self.connect_qmp(Duration::from_secs(5))?.screendump(&target)?;
+        let stop = self.setup.stop.clone();
+        let deadline = Deadline::after(Duration::from_secs(5)).with_stop(&stop);
+        self.qmp(deadline)?.screendump(&target, deadline)?;
         Ok(())
     }
 
@@ -531,7 +595,7 @@ impl Machine {
         }
         self.said = Said::default();
         let qemu_len_before = fs::metadata(&self.setup.qemu_log).map(|m| m.len()).unwrap_or(0);
-        match Start::spawn(&self.setup, false) {
+        match Start::spawn(&self.setup, false, &self.setup.stop) {
             Ok(next) => {
                 self.record_ended(ended_said, 1, 1);
                 Ok(next)
@@ -630,18 +694,29 @@ impl Machine {
         if let Some(end) = self.qemu_exited()? {
             return Ok(self.end_with(end));
         }
-        let _ = shell::sync_filesystems(self.endpoints.shell, SYNC_TIMEOUT);
-        let quit_sent = Qmp::connect(self.endpoints.qmp, Duration::from_secs(2))
-            .and_then(|mut qmp| qmp.quit())
+        if self.setup.stop.is_stopped() {
+            return self.kill_now();
+        }
+        let _ = shell::sync_filesystems(
+            self.endpoints.shell,
+            Deadline::after(SYNC_TIMEOUT).with_stop(&self.setup.stop),
+        );
+        if let Some(end) = self.qemu_exited()? {
+            return Ok(self.end_with(end));
+        }
+        if self.setup.stop.is_stopped() {
+            return self.kill_now();
+        }
+        let quit_deadline = Deadline::after(Duration::from_secs(2)).with_stop(&self.setup.stop);
+        let quit_sent = Qmp::connect(self.endpoints.qmp, quit_deadline)
+            .and_then(|mut qmp| qmp.quit(quit_deadline))
             .is_ok();
-        if quit_sent {
-            let deadline = Instant::now() + QUIT_TIMEOUT;
-            while Instant::now() < deadline {
-                if let Some(end) = self.qemu_exited()? {
-                    return Ok(self.end_with(end));
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
+        if quit_sent
+            && let State::Running(start) = &mut self.state
+            && let Ok(status) =
+                Deadline::after(QUIT_TIMEOUT).with_stop(&self.setup.stop).wait(&mut start.child)
+        {
+            return Ok(self.end_with(End::Exited(status)));
         }
         self.kill_now()
     }
@@ -741,20 +816,20 @@ fn read_pid_file(pid_file: &Path, qemu_pid_file: &str) -> Result<Option<os::PidF
 /// Checks that the machine's ports can be listened on, waiting up to `settle` for them to be
 /// released. QEMU would otherwise fail to start, or the machine's clients reach another
 /// emulator.
-fn ensure_ports_free(ports: Ports, settle: Duration) -> Result<(), Error> {
+fn ensure_ports_free(ports: Ports, settle: Duration, stop: &Stop) -> Result<(), Error> {
     let named = ports.named();
     for (i, (port, what)) in named.iter().enumerate() {
         if let Some((_, other)) = named[i + 1..].iter().find(|(p, _)| p == port) {
             return Err(Error::Config(format!("port {port} is given for both {what} and {other}")));
         }
     }
-    let deadline = Instant::now() + settle;
+    let deadline = Deadline::after(settle).with_stop(stop);
     for (port, what) in named {
         while TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err() {
-            if Instant::now() >= deadline {
-                return Err(Error::PortInUse { port, what });
-            }
-            std::thread::sleep(Duration::from_millis(200));
+            or_timeout(deadline.sleep(Duration::from_millis(200)), || Error::PortInUse {
+                port,
+                what,
+            })?;
         }
     }
     Ok(())
@@ -769,17 +844,18 @@ mod tests {
         let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let busy = taken.local_addr().unwrap().port();
         let ports = Ports { qmp: busy, ..Ports::free().unwrap() };
-        let err = ensure_ports_free(ports, Duration::ZERO).unwrap_err();
+        let stop = Stop::default();
+        let err = ensure_ports_free(ports, Duration::ZERO, &stop).unwrap_err();
         assert!(matches!(err, Error::PortInUse { port, what: "QMP" } if port == busy), "{err}");
         drop(taken);
-        ensure_ports_free(ports, Duration::from_secs(2)).unwrap();
+        ensure_ports_free(ports, Duration::from_secs(2), &stop).unwrap();
     }
 
     #[test]
     fn a_port_given_twice_is_refused() {
         let free = Ports::free().unwrap();
         let ports = Ports { serial: free.shell, ..free };
-        let err = ensure_ports_free(ports, Duration::ZERO).unwrap_err();
+        let err = ensure_ports_free(ports, Duration::ZERO, &Stop::default()).unwrap_err();
         assert!(matches!(err, Error::Config(_)), "{err}");
         assert!(err.to_string().contains("shell and serial console"), "{err}");
     }

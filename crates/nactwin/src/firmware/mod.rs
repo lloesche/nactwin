@@ -9,8 +9,8 @@ mod package;
 use std::borrow::Cow;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 
+use nac_link::Stop;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -286,7 +286,7 @@ pub trait Firmware: Send + Sync {
         media: &MediaSet,
         cache: &CacheDirs,
         progress: &mut dyn FnMut(Progress),
-        cancel: &AtomicBool,
+        cancel: &Stop,
     ) -> Result<BootImage, FirmwareError>;
 
     /// The media the boot needs prepared whose prepared form isn't (all) in `cache`:

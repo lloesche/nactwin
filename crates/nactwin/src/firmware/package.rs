@@ -8,12 +8,12 @@ use std::fs::File;
 use std::io::{self, BufReader, Read};
 use std::ops::{ControlFlow, Range};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use nac_firmware::{
     Artifact, DecryptionKey, KeySource, PackageKind, Sha256Digest, UpdatePackage, smime,
 };
 use nac_image::maps::{image_file_name, is_image_file};
+use nac_link::Stop;
 
 use super::{
     BootImage, CacheDirs, FileKind, Firmware, FirmwareError, MediaFile, MediaSet, Progress,
@@ -76,7 +76,7 @@ impl Firmware for PackageFirmware {
         media: &MediaSet,
         cache: &CacheDirs,
         progress: &mut dyn FnMut(Progress),
-        cancel: &AtomicBool,
+        cancel: &Stop,
     ) -> Result<BootImage, FirmwareError> {
         let firmware = media.firmware.as_ref().ok_or(FirmwareError::NoFirmware)?;
         let image = boot_image(firmware, media.maps.as_ref(), cache);
@@ -175,7 +175,7 @@ impl PackageFirmware {
         artifacts: &[Artifact],
         cache: &CacheDirs,
         progress: &mut dyn FnMut(Progress),
-        cancel: &AtomicBool,
+        cancel: &Stop,
     ) -> Result<(), FirmwareError> {
         let stage = |stage: &str, fraction| Progress { stage: stage.into(), fraction };
         progress(stage("Reading the update package", 0.0));
@@ -218,7 +218,7 @@ fn prepare_maps(
     maps: &MediaFile,
     out: &Path,
     progress: &mut dyn FnMut(Progress),
-    cancel: &AtomicBool,
+    cancel: &Stop,
 ) -> Result<(), FirmwareError> {
     progress(Progress { stage: "Reading the map update".into(), fraction: 0.0 });
     let package = UpdatePackage::open(&maps.path).map_err(package_error("reading", &maps.path))?;
@@ -285,7 +285,7 @@ fn extraction_error(
 /// extraction once `cancel` is set.
 fn reporter<'a>(
     progress: &'a mut dyn FnMut(Progress),
-    cancel: &'a AtomicBool,
+    cancel: &'a Stop,
     stage: String,
     span: Range<f32>,
 ) -> impl FnMut(nac_firmware::Progress) -> ControlFlow<()> + 'a {
@@ -297,16 +297,12 @@ fn reporter<'a>(
             reported = fraction;
             progress(Progress { stage: stage.clone(), fraction });
         }
-        if cancel.load(Ordering::SeqCst) {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
-        }
+        if cancel.is_stopped() { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
     }
 }
 
-fn check(cancel: &AtomicBool) -> Result<(), FirmwareError> {
-    if cancel.load(Ordering::SeqCst) { Err(FirmwareError::Cancelled) } else { Ok(()) }
+fn check(cancel: &Stop) -> Result<(), FirmwareError> {
+    if cancel.is_stopped() { Err(FirmwareError::Cancelled) } else { Ok(()) }
 }
 
 /// Wraps an error of `nac-firmware` while doing `action` with the package at `path`.
@@ -425,8 +421,7 @@ mod tests {
         let fw = PackageFirmware::new(dir.0.join("keys"));
         let mut last = None;
         let media = absent_firmware(&dir.0);
-        let image =
-            fw.prepare(&media, &cache, &mut |p| last = Some(p), &AtomicBool::new(false)).unwrap();
+        let image = fw.prepare(&media, &cache, &mut |p| last = Some(p), &Stop::default()).unwrap();
         assert_eq!(image.rootfs, cache.firmware.join("rootfs.ubifs"));
         assert_eq!(image.medium, artifact_path(&cache, Artifact::Medium));
         assert_eq!(image.maps, None);
@@ -444,7 +439,7 @@ mod tests {
         fs::write(cache.firmware.join("medium-00000000.img"), "old medium").unwrap();
         let fw = PackageFirmware::new(dir.0.join("keys"));
         let media = absent_firmware(&dir.0);
-        let error = fw.prepare(&media, &cache, &mut |_| {}, &AtomicBool::new(false)).unwrap_err();
+        let error = fw.prepare(&media, &cache, &mut |_| {}, &Stop::default()).unwrap_err();
         assert!(
             matches!(&error, FirmwareError::Package { action, .. } if action == "reading"),
             "{error:?}"
@@ -474,7 +469,7 @@ mod tests {
         let other = cache.maps.join(image_file_name("0024"));
         fs::write(&other, "other").unwrap();
         let fw = PackageFirmware::new(dir.0.join("keys"));
-        let image = fw.prepare(&media, &cache, &mut |_| {}, &AtomicBool::new(false)).unwrap();
+        let image = fw.prepare(&media, &cache, &mut |_| {}, &Stop::default()).unwrap();
         assert_eq!(image.maps, Some(image_path));
         assert!(!other.exists());
     }
@@ -533,7 +528,7 @@ mod tests {
         let fw = PackageFirmware::new(dir.0.join("keys"));
         let mut stages = Vec::new();
         let error = fw
-            .prepare(&media, &cache, &mut |p| stages.push(p.stage), &AtomicBool::new(false))
+            .prepare(&media, &cache, &mut |p| stages.push(p.stage), &Stop::default())
             .unwrap_err();
         assert!(
             matches!(&error, FirmwareError::Package { action, path, .. }

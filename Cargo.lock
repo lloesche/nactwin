@@ -1823,6 +1823,7 @@ dependencies = [
  "nac-factory",
  "nac-iio",
  "nac-image",
+ "nac-link",
  "nac-vuc",
  "serde_json",
  "thiserror 2.0.21",

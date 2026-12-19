@@ -159,7 +159,8 @@ fn read_link(
 }
 
 fn poll_drives(qmp: SocketAddr) -> Result<Vec<BlockStats>, nac_emu::qmp::QmpError> {
-    Qmp::connect(qmp, QMP_TIMEOUT)?.block_stats()
+    let deadline = nac_link::Deadline::after(QMP_TIMEOUT);
+    Qmp::connect(qmp, deadline)?.block_stats(deadline)
 }
 
 /// A drive's readings, if it is one with a light.

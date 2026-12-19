@@ -12,13 +12,18 @@
 //!
 //! Emulated or passed-through USB devices (`nac-atb`, `nac-usb`) attach to QEMU's `usb-redir`
 //! device over a loopback TCP stream: [`usbredir`] implements that wire protocol.
+//!
+//! Blocking waits across the host crates share [`deadline::Stop`] and [`deadline::Deadline`] so
+//! every wait is bounded and ends promptly on shutdown.
 
 mod client;
+pub mod deadline;
 pub mod netdev;
 pub mod traffic;
 pub mod usbredir;
 
 pub use client::LinkClient;
+pub use deadline::{Deadline, Stop};
 pub use traffic::Traffic;
 
 /// The longest line, newline included.

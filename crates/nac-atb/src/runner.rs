@@ -17,13 +17,13 @@
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use nac_link::Traffic;
+use nac_link::deadline::{Deadline, Stop, stopped};
 
 use crate::device::{Identity, Output, UsbDevice};
 use crate::mqtt::{self, Incoming};
@@ -98,7 +98,7 @@ pub struct TelematicsBox {
 
 #[derive(Debug)]
 struct Shared {
-    stopped: AtomicBool,
+    stop: Stop,
     state: Mutex<State>,
     /// The USB side: the device, the protocol and QEMU's connection, together.
     usb: Mutex<Option<UsbLink>>,
@@ -131,7 +131,7 @@ impl TelematicsBox {
     /// up: it doesn't survive a client on a link before it has finished starting.
     pub fn start(links: Links, identity: Identity, log: Option<File>) -> io::Result<Self> {
         let shared = Arc::new(Shared {
-            stopped: AtomicBool::new(false),
+            stop: Stop::default(),
             state: Mutex::default(),
             usb: Mutex::new(None),
             network: Mutex::new(None),
@@ -162,7 +162,7 @@ impl TelematicsBox {
 
     /// Stops the box and waits for its threads.
     pub fn stop(&mut self) {
-        self.shared.stopped.store(true, Ordering::SeqCst);
+        self.shared.stop.stop();
         if let Some(link) = lock(&self.shared.usb).as_ref() {
             let _ = link.stream.shutdown(Shutdown::Both);
         }
@@ -183,7 +183,7 @@ impl Drop for TelematicsBox {
 
 impl Shared {
     fn stopped(&self) -> bool {
-        self.stopped.load(Ordering::SeqCst)
+        self.stop.is_stopped()
     }
 
     fn update(&self, change: impl FnOnce(&mut State)) {
@@ -193,8 +193,9 @@ impl Shared {
     /// Connects to `addr`, retrying until it answers or the box is stopped.
     fn connect(&self, addr: SocketAddr) -> Option<TcpStream> {
         while !self.stopped() {
-            if let Ok(stream) = TcpStream::connect_timeout(&addr, POLL) {
+            if let Ok(stream) = Deadline::after(POLL).with_stop(&self.stop).connect(addr) {
                 let _ = stream.set_nodelay(true);
+                let _ = stream.set_write_timeout(Some(POLL));
                 return Some(stream);
             }
             self.pause(RETRY);
@@ -204,10 +205,7 @@ impl Shared {
 
     /// Waits for `duration`, or until the box is stopped.
     fn pause(&self, duration: Duration) {
-        let until = Instant::now() + duration;
-        while !self.stopped() && Instant::now() < until {
-            thread::sleep(POLL.min(until.saturating_duration_since(Instant::now())));
-        }
+        let _ = Deadline::after(duration).with_stop(&self.stop).sleep(duration);
     }
 
     /// Sends what the USB device answered: packets to QEMU, frames through the gate to the
@@ -362,9 +360,14 @@ struct Broker {
 
 /// Connects to the broker and has it accept the box; `None` if the box is stopped meanwhile.
 fn handshake(shared: &Shared, addr: SocketAddr) -> io::Result<Option<Broker>> {
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
+    let mut stream = match Deadline::after(POLL).with_stop(&shared.stop).connect(addr) {
+        Ok(stream) => stream,
+        Err(err) if stopped(&err) => return Ok(None),
+        Err(err) => return Err(err),
+    };
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(POLL))?;
+    stream.set_write_timeout(Some(POLL))?;
     let counted = &shared.traffic.mqtt;
     counted.sent.write_all(&mut stream, &mqtt::connect(CLIENT_ID, KEEP_ALIVE.as_secs() as u16))?;
     let mut buffer = Vec::new();

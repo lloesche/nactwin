@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use nac_link::Traffic;
+use nac_link::{Stop, Traffic};
 
 use super::{Endpoints, Launcher, Machine, MachineError, MachineState};
 use crate::firmware::BootImage;
@@ -27,6 +27,7 @@ impl Launcher for ExternalLauncher {
         image: &BootImage,
         _settings: &EffectiveSettings,
         _vuc_traffic: Arc<Traffic>,
+        _cancel: &Stop,
     ) -> Result<Box<dyn Machine>, MachineError> {
         log::info!(
             "attaching to the emulator at {} (boot image {} is not started by this launcher)",

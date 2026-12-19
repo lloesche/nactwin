@@ -426,7 +426,7 @@ pub fn run_check(config: &CheckConfig, stop: &AtomicBool) -> Result<CheckOutcome
         format_duration(config.hold),
         machine_config.vuc.watchdog
     );
-    let mut machine = Machine::start(&machine_config, &config.backend)?;
+    let mut machine = Machine::start(&machine_config, &config.backend, &nac_link::Stop::default())?;
 
     let mut checkpoints = config.checkpoints.clone();
     checkpoints.sort();

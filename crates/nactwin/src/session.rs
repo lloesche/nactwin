@@ -4,12 +4,11 @@
 //! the UI calls [`Session::poll`] every frame and renders [`Session::phase`].
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use nac_link::Traffic;
+use nac_link::{Stop, Traffic};
 
 use crate::error_chain;
 use crate::firmware::{
@@ -139,7 +138,10 @@ pub struct Session {
     /// Files being inspected.
     inspecting: usize,
     /// Set to cancel the boot run; its news is then ignored.
-    cancel: Arc<AtomicBool>,
+    cancel: Stop,
+    /// Whether the active boot run's cancellation came from [`force_stop`](Self::force_stop), so
+    /// a late-arriving machine is force-stopped rather than gracefully stopped.
+    cancel_forced: bool,
     /// A boot run's worker is still going, possibly cancelled and winding down: cleared when
     /// its [`RunEvent::Finished`] is taken in, after everything it sent before. No new run
     /// starts before then: both would work in the same cache directory, and a machine the old
@@ -190,7 +192,8 @@ impl Session {
             tx,
             rx,
             inspecting: 0,
-            cancel: Arc::new(AtomicBool::new(false)),
+            cancel: Stop::default(),
+            cancel_forced: false,
             run_in_flight: false,
             unit: None,
             system: None,
@@ -238,7 +241,7 @@ impl Session {
     pub fn force_stop(&mut self) {
         self.powered = false;
         self.boot_due = false;
-        self.stop_with("closed", |machine| machine.force_stop());
+        self.stop_with("closed", true);
     }
 
     /// Whether a machine is running or stopping, or a boot run is still winding down.
@@ -343,12 +346,13 @@ impl Session {
         let Plan::Boot { media } = &self.plan else { return };
         let media = MediaSet::clone(media);
         let Some(cache_dir) = self.cache_dir(&media) else { return };
-        self.cancel = Arc::new(AtomicBool::new(false));
+        self.cancel = Stop::default();
+        self.cancel_forced = false;
         self.phase = Phase::Preparing(Progress { stage: "Starting".into(), fraction: 0.0 });
 
         let (firmware, launcher) = (Arc::clone(&self.firmware), Arc::clone(&self.launcher));
         let settings = self.settings.clone();
-        let cancel = Arc::clone(&self.cancel);
+        let cancel = self.cancel.clone();
         let (tx, notify) = (self.tx.clone(), Arc::clone(&self.notify));
         self.run_in_flight = true;
         let finished = Finished { tx: tx.clone(), notify: Arc::clone(&notify) };
@@ -365,10 +369,11 @@ impl Session {
                 Err(error) => return report(RunEvent::Prepared(Err(error))),
             };
             report(RunEvent::Prepared(Ok(image.clone())));
-            if !cancel.load(Ordering::SeqCst) {
+            if !cancel.is_stopped() {
                 let vuc_traffic = Arc::new(Traffic::default());
-                let launched =
-                    launcher.launch(&image, &settings, Arc::clone(&vuc_traffic)).map(|machine| {
+                let launched = launcher
+                    .launch(&image, &settings, Arc::clone(&vuc_traffic), &cancel)
+                    .map(|machine| {
                         Box::new(Launch { machine, vuc_traffic, version: image.version, media })
                     });
                 report(RunEvent::Launched(launched));
@@ -407,18 +412,24 @@ impl Session {
 
     /// Cancels preparation or starts stopping the machine; returns at once.
     fn stop(&mut self, reason: &str) {
-        self.stop_with(reason, |machine| machine.stop());
+        self.stop_with(reason, false);
     }
 
-    /// Cancels preparation, retires any active machine, and invokes `stop_machine` on every
-    /// stopping machine without passing through an intermediate stop mode; returns at once.
-    fn stop_with(&mut self, reason: &str, mut stop_machine: impl FnMut(&mut dyn Machine)) {
-        self.cancel.store(true, Ordering::SeqCst);
+    /// Cancels preparation, retires any active machine, and stops every stopping machine
+    /// (forcefully if `forced`, without passing through an intermediate stop mode); returns at
+    /// once.
+    fn stop_with(&mut self, reason: &str, forced: bool) {
+        self.cancel.stop();
+        self.cancel_forced |= forced;
         if let Some(unit) = self.unit.take() {
             self.stopping.push(unit.machine);
         }
         for machine in &mut self.stopping {
-            stop_machine(machine.as_mut());
+            if forced {
+                machine.force_stop();
+            } else {
+                machine.stop();
+            }
         }
         if self.phase.is_busy() {
             self.phase = Phase::Stopped { reason: reason.into() };
@@ -488,12 +499,16 @@ impl Session {
             WorkerMessage::Inspected(result) => self.inspected(result),
             WorkerMessage::Run(RunEvent::Finished) => self.run_in_flight = false,
             WorkerMessage::Run(event) => {
-                let cancelled = self.cancel.load(Ordering::SeqCst);
+                let cancelled = self.cancel.is_stopped();
                 match event {
                     _ if !cancelled => self.advance(event),
-                    // A machine from a cancelled run is stopped right away.
+                    // A machine from a cancelled run is stopped right away, matching force-stop.
                     RunEvent::Launched(Ok(mut launch)) => {
-                        launch.machine.stop();
+                        if self.cancel_forced {
+                            launch.machine.force_stop();
+                        } else {
+                            launch.machine.stop();
+                        }
                         self.stopping.push(launch.machine);
                     }
                     _ => {}
@@ -598,6 +613,7 @@ mod tests {
     use super::*;
     use crate::firmware::FileKind;
     use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
     /// Recognises files by their names: `fw*`, `map*`, anything else is unknown; a file's
@@ -631,12 +647,12 @@ mod tests {
             media: &MediaSet,
             cache: &CacheDirs,
             progress: &mut dyn FnMut(Progress),
-            cancel: &AtomicBool,
+            cancel: &Stop,
         ) -> Result<BootImage, FirmwareError> {
             progress(Progress { stage: "half".into(), fraction: 0.5 });
             let firmware = media.firmware.as_ref().ok_or(FirmwareError::NoFirmware)?;
             if firmware.file_name().starts_with("fw-slow") {
-                while !cancel.load(Ordering::SeqCst) {
+                while !cancel.is_stopped() {
                     thread::sleep(Duration::from_millis(1));
                 }
                 thread::sleep(Duration::from_millis(200));
@@ -707,6 +723,7 @@ mod tests {
             _image: &BootImage,
             _settings: &EffectiveSettings,
             _vuc_traffic: Arc<Traffic>,
+            _cancel: &Stop,
         ) -> Result<Box<dyn Machine>, MachineError> {
             Ok(Box::new(FakeMachine::new(Arc::default())))
         }
@@ -721,6 +738,7 @@ mod tests {
             _image: &BootImage,
             _settings: &EffectiveSettings,
             _vuc_traffic: Arc<Traffic>,
+            _cancel: &Stop,
         ) -> Result<Box<dyn Machine>, MachineError> {
             let mut machine = FakeMachine::new(Arc::default());
             machine.notices.push("The unit's eMMC was reset".into());
@@ -740,6 +758,7 @@ mod tests {
             _image: &BootImage,
             _settings: &EffectiveSettings,
             _vuc_traffic: Arc<Traffic>,
+            _cancel: &Stop,
         ) -> Result<Box<dyn Machine>, MachineError> {
             self.gate.lock().unwrap().recv().unwrap();
             Ok(Box::new(FakeMachine::new(Arc::clone(&self.stopped))))
@@ -1050,6 +1069,7 @@ mod tests {
                 _image: &BootImage,
                 settings: &EffectiveSettings,
                 _vuc_traffic: Arc<Traffic>,
+                _cancel: &Stop,
             ) -> Result<Box<dyn Machine>, MachineError> {
                 self.0.lock().unwrap().push(settings.clone());
                 Ok(Box::new(FakeMachine::new(Arc::default())))
@@ -1102,6 +1122,7 @@ mod tests {
                 _image: &BootImage,
                 _settings: &EffectiveSettings,
                 _vuc_traffic: Arc<Traffic>,
+                _cancel: &Stop,
             ) -> Result<Box<dyn Machine>, MachineError> {
                 Ok(Box::new(TrackingMachine {
                     endpoints: endpoints(),
@@ -1120,5 +1141,119 @@ mod tests {
         s.force_stop();
         assert!(force_stopped.load(Ordering::SeqCst));
         assert!(!stopped.load(Ordering::SeqCst), "force_stop must not go through stop()");
+    }
+
+    #[test]
+    fn dropping_session_cancels_a_stalled_launch_promptly() {
+        use nac_link::Deadline;
+
+        struct StalledLauncher {
+            entered: mpsc::Sender<()>,
+            cancelled: Arc<AtomicBool>,
+        }
+        impl Launcher for StalledLauncher {
+            fn launch(
+                &self,
+                _image: &BootImage,
+                _settings: &EffectiveSettings,
+                _vuc_traffic: Arc<Traffic>,
+                cancel: &Stop,
+            ) -> Result<Box<dyn Machine>, MachineError> {
+                let _ = self.entered.send(());
+                let _ = Deadline::after(Duration::from_secs(30))
+                    .with_stop(cancel)
+                    .sleep(Duration::from_secs(30));
+                self.cancelled.store(cancel.is_stopped(), Ordering::SeqCst);
+                Err(MachineError::Launch("cancelled".into()))
+            }
+        }
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut s = TestSession::new(StalledLauncher {
+            entered: entered_tx,
+            cancelled: Arc::clone(&cancelled),
+        });
+        boot_until_launching(&mut s);
+        entered_rx.recv_timeout(Duration::from_secs(2)).expect("launch started");
+
+        let dropping = Instant::now();
+        drop(s);
+        assert!(dropping.elapsed() < WIND_DOWN_TIMEOUT, "drop hung: {:?}", dropping.elapsed());
+        assert!(cancelled.load(Ordering::SeqCst), "launch should observe cancel Stop");
+    }
+
+    #[test]
+    fn force_stop_during_launch_calls_force_stop_on_late_machine() {
+        use std::sync::Mutex;
+
+        struct LateMachine {
+            endpoints: Endpoints,
+            stopped: Arc<AtomicBool>,
+            force_stopped: Arc<AtomicBool>,
+        }
+        impl Machine for LateMachine {
+            fn endpoints(&self) -> &Endpoints {
+                &self.endpoints
+            }
+            fn state(&mut self) -> MachineState {
+                if self.force_stopped.load(Ordering::SeqCst) {
+                    MachineState::Exited { reason: "closed".into() }
+                } else {
+                    MachineState::Running
+                }
+            }
+            fn stop(&mut self) {
+                self.stopped.store(true, Ordering::SeqCst);
+            }
+            fn force_stop(&mut self) {
+                self.force_stopped.store(true, Ordering::SeqCst);
+            }
+        }
+        struct LateLauncher {
+            entered: mpsc::Sender<()>,
+            release: Mutex<mpsc::Receiver<()>>,
+            stopped: Arc<AtomicBool>,
+            force_stopped: Arc<AtomicBool>,
+        }
+        impl Launcher for LateLauncher {
+            fn launch(
+                &self,
+                _image: &BootImage,
+                _settings: &EffectiveSettings,
+                _vuc_traffic: Arc<Traffic>,
+                _cancel: &Stop,
+            ) -> Result<Box<dyn Machine>, MachineError> {
+                let _ = self.entered.send(());
+                let _ = self.release.lock().unwrap().recv_timeout(Duration::from_secs(5));
+                Ok(Box::new(LateMachine {
+                    endpoints: endpoints(),
+                    stopped: Arc::clone(&self.stopped),
+                    force_stopped: Arc::clone(&self.force_stopped),
+                }))
+            }
+        }
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let force_stopped = Arc::new(AtomicBool::new(false));
+        let mut s = TestSession::new(LateLauncher {
+            entered: entered_tx,
+            release: Mutex::new(release_rx),
+            stopped: Arc::clone(&stopped),
+            force_stopped: Arc::clone(&force_stopped),
+        });
+        boot_until_launching(&mut s);
+        entered_rx.recv_timeout(Duration::from_secs(2)).expect("launch started");
+
+        // Escalate cut_power -> force_stop while the launch is finishing, then let the machine
+        // arrive: Session::handle must invoke force_stop(), not graceful stop().
+        s.cut_power();
+        s.force_stop();
+        let _ = release_tx.send(());
+        poll_until(&mut s, |s| !s.has_machine_work());
+        assert!(force_stopped.load(Ordering::SeqCst), "late machine must be force-stopped");
+        assert!(!stopped.load(Ordering::SeqCst), "late machine must not fall back to stop()");
     }
 }

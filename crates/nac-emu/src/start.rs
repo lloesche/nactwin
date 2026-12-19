@@ -6,10 +6,11 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use nac_factory::Station;
 use nac_image::bootloader::{Boot, BootMode};
+use nac_link::deadline::{Deadline, SLICE, Stop};
 
 use crate::atb::{self, AtbPorts};
 use crate::bootloader::{Choice, Installed};
@@ -21,7 +22,7 @@ use crate::qmp::Qmp;
 use crate::sound::AudioDriver;
 use crate::{
     Context, End, Error, QEMU_START_TIMEOUT, QemuBackend, bootloader, device_tree, end_stale_qemu,
-    factory, os,
+    factory, or_timeout, os,
 };
 
 /// What each of a machine's starts is made from: its configuration and how its QEMU runs.
@@ -38,6 +39,8 @@ pub(crate) struct Setup {
     pub qemu_pid_file: String,
     pub audio_driver: AudioDriver,
     pub renderer: Renderer,
+    /// Shared cancellation flag: once set, startup, restarts and shutdown end at the next slice.
+    pub stop: Stop,
 }
 
 /// A running start. Dropped, it ends its QEMU (where it still runs) and the programs on its
@@ -73,7 +76,10 @@ impl Start {
     /// Chooses the start's system, starts QEMU for it (`paused`, where asked) and the
     /// programs on its links: the factory station in a factory loading start, the telematics
     /// box where the car has one, and the Bluetooth and Wi-Fi chip.
-    pub fn spawn(setup: &Setup, paused: bool) -> Result<Self, Error> {
+    pub fn spawn(setup: &Setup, paused: bool, stop: &Stop) -> Result<Self, Error> {
+        if stop.is_stopped() {
+            return Err(Error::Stopped);
+        }
         let config = &setup.config;
         let Choice { mode, firmware } =
             bootloader::choose(config).context(|| "choosing the system to start".into())?;
@@ -101,7 +107,7 @@ impl Start {
         // can't be taken for this one's.
         create_log(&setup.serial_log)?;
         let (child, kill_on_exit) =
-            spawn_qemu(setup, boot, paused, atb_ports, factory_port, csr_port)?;
+            spawn_qemu(setup, boot, paused, atb_ports, factory_port, csr_port, stop)?;
         // From here on, a failure drops `start`, which ends its QEMU.
         let mut start = Self {
             boot,
@@ -123,7 +129,10 @@ impl Start {
             || setup.renderer == Renderer::Virgl
             || atb_ports.is_some()
         {
-            start.wait_for_qemu(setup)?;
+            start.wait_for_qemu(setup, stop)?;
+        }
+        if stop.is_stopped() {
+            return Err(Error::Stopped);
         }
         if let (Some(ports), Some(log)) = (atb_ports, atb_log) {
             let atb = atb::start(ports, log).context(|| "starting the telematics box".into())?;
@@ -136,20 +145,22 @@ impl Start {
 
     /// Waits until QEMU serves QMP: it has finished starting. A client on the box's USB
     /// redirection before that makes QEMU crash.
-    fn wait_for_qemu(&mut self, setup: &Setup) -> Result<(), Error> {
+    fn wait_for_qemu(&mut self, setup: &Setup, stop: &Stop) -> Result<(), Error> {
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], setup.ports.qmp));
-        let deadline = Instant::now() + QEMU_START_TIMEOUT;
+        let deadline = Deadline::after(QEMU_START_TIMEOUT).with_stop(stop);
         loop {
-            if Qmp::connect(addr, Duration::from_secs(5)).is_ok() {
+            if Qmp::connect(addr, deadline.cap(SLICE)).is_ok() {
                 return Ok(());
+            }
+            if stop.is_stopped() {
+                return Err(Error::Stopped);
             }
             if let Some(status) = self.child.try_wait().context(|| "checking on QEMU".into())? {
                 return Err(Error::Exited { status, log: setup.qemu_log.clone() });
             }
-            if Instant::now() > deadline {
-                return Err(Error::Config("QEMU didn't serve QMP in time".into()));
-            }
-            std::thread::sleep(Duration::from_millis(200));
+            or_timeout(deadline.sleep(Duration::from_millis(200)), || {
+                Error::Config("QEMU didn't serve QMP in time".into())
+            })?;
         }
     }
 
@@ -301,6 +312,7 @@ fn spawn_qemu(
     atb_ports: Option<AtbPorts>,
     factory_port: Option<u16>,
     csr_port: CsrPort,
+    stop: &Stop,
 ) -> Result<(Child, os::KillOnExit), Error> {
     let config = &MachineConfig { paused, ..setup.config.clone() };
     let Setup { backend, paths, .. } = setup;
@@ -321,13 +333,17 @@ fn spawn_qemu(
     let dump_args =
         machine::device_tree_dump_args(config, boot, paths, &paths.board_tree, setup.renderer)
             .map_err(Error::Config)?;
+    let dump_deadline = Deadline::after(QEMU_START_TIMEOUT).with_stop(stop);
     let board = backend
         .command(&dump_args)
-        .and_then(|command| device_tree::dump(command, &config.board_tree_path()))
+        .and_then(|command| device_tree::dump(command, &config.board_tree_path(), dump_deadline))
         .context(|| format!("making the board's device tree ({backend:?})"))?;
     let tree = device_tree::prepare(&board, boot).map_err(Error::Config)?;
     let device_tree = config.device_tree_path();
     fs::write(&device_tree, tree).context(|| format!("writing {}", device_tree.display()))?;
+    if stop.is_stopped() {
+        return Err(Error::Stopped);
+    }
 
     let log = create_log(&setup.qemu_log)?;
     let mut child = backend

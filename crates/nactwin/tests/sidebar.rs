@@ -5,11 +5,12 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape};
 use nac_broadcast::geo::Position;
+use nac_link::Stop;
 use nac_vuc::config::Watchdog;
 use nactwin::app::{Config, NactwinApp};
 use nactwin::firmware::{
@@ -39,7 +40,7 @@ impl Firmware for NullFirmware {
         _media: &MediaSet,
         _cache: &CacheDirs,
         _progress: &mut dyn FnMut(Progress),
-        _cancel: &AtomicBool,
+        _cancel: &Stop,
     ) -> Result<BootImage, FirmwareError> {
         Err(FirmwareError::NoFirmware)
     }
