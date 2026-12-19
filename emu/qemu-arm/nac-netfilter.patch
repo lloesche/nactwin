@@ -1,0 +1,149 @@
+diff --git a/linux-user/nac-netfilter.c.inc b/linux-user/nac-netfilter.c.inc
+new file mode 100644
+--- /dev/null
++++ b/linux-user/nac-netfilter.c.inc
+@@ -0,0 +1,106 @@
++/* IPv4 iptables used by ConnMan. ARM EABI and x86-64 both align xtables
++ * entries and counters to eight bytes, including MARK, CONNMARK and owner.
++ * Only the pointer to the old counters needs conversion. */
++#include <linux/netfilter_ipv4/ip_tables.h>
++
++G_STATIC_ASSERT(sizeof(struct ipt_getinfo) == 84);
++G_STATIC_ASSERT(sizeof(struct ipt_get_entries) == 40);
++G_STATIC_ASSERT(sizeof(struct xt_counters_info) == 40);
++G_STATIC_ASSERT(sizeof(struct ipt_entry) == 112);
++G_STATIC_ASSERT(sizeof(struct ipt_replace) == 96);
++G_STATIC_ASSERT(offsetof(struct ipt_replace, counters) == 88);
++
++/* Bound both the table and the old counters well above ConnMan's few rules. */
++#define NAC_TABLE_LIMIT (1024 * 1024)
++
++static abi_long nac_replace_table(int fd, abi_ulong addr, socklen_t len)
++{
++    g_autofree struct ipt_replace *table = NULL;
++    abi_ulong counters;
++    size_t bytes;
++    abi_long ret;
++
++    if (len < sizeof(*table) || len > NAC_TABLE_LIMIT) {
++        return -TARGET_EINVAL;
++    }
++    table = g_malloc(len);
++    if (copy_from_user(table, addr, len)) {
++        return -TARGET_EFAULT;
++    }
++    if (!table->num_counters || table->num_counters > NAC_TABLE_LIMIT / sizeof(struct xt_counters)) {
++        return -TARGET_EINVAL;
++    }
++
++    /* The high half is ARM padding. Never expose a host pointer in guest
++     * memory or let a concurrent guest write change the pointer we pass. */
++    memcpy(&counters, &table->counters, sizeof(counters));
++    bytes = table->num_counters * sizeof(struct xt_counters);
++    table->counters = lock_user(VERIFY_WRITE, counters, bytes, 0);
++    if (!table->counters) {
++        return -TARGET_EFAULT;
++    }
++    ret = get_errno(setsockopt(fd, SOL_IP, IPT_SO_SET_REPLACE, table, len));
++    unlock_user(table->counters, counters, ret == 0 ? bytes : 0);
++    return ret;
++}
++
++static abi_long nac_add_counters(int fd, abi_ulong addr, socklen_t len)
++{
++    void *buf;
++    abi_long ret;
++
++    if (len < sizeof(struct xt_counters_info) || len > NAC_TABLE_LIMIT) {
++        return -TARGET_EINVAL;
++    }
++    buf = lock_user(VERIFY_READ, addr, len, 1);
++    if (!buf) {
++        return -TARGET_EFAULT;
++    }
++    ret = get_errno(setsockopt(fd, SOL_IP, IPT_SO_SET_ADD_COUNTERS, buf, len));
++    unlock_user(buf, addr, 0);
++    return ret;
++}
++
++static abi_long nac_get_table(int fd, int option, abi_ulong addr, abi_ulong len_addr)
++{
++    socklen_t len;
++    int access = VERIFY_WRITE;
++    void *buf;
++    abi_long ret;
++
++    if (get_user_u32(len, len_addr)) {
++        return -TARGET_EFAULT;
++    }
++    switch (option) {
++    case IPT_SO_GET_INFO:
++        if (len != sizeof(struct ipt_getinfo)) {
++            return -TARGET_EINVAL;
++        }
++        break;
++    case IPT_SO_GET_ENTRIES:
++        if (len < sizeof(struct ipt_get_entries) || len > NAC_TABLE_LIMIT) {
++            return -TARGET_EINVAL;
++        }
++        break;
++    case IPT_SO_GET_REVISION_MATCH:
++    case IPT_SO_GET_REVISION_TARGET:
++        if (len != sizeof(struct xt_get_revision)) {
++            return -TARGET_EINVAL;
++        }
++        /* Linux reads the extension name and returns the revision as a result. */
++        access = VERIFY_READ;
++        break;
++    default:
++        return -TARGET_EINVAL;
++    }
++    buf = lock_user(access, addr, len, 1);
++    if (!buf) {
++        return -TARGET_EFAULT;
++    }
++    ret = get_errno(getsockopt(fd, SOL_IP, option, buf, &len));
++    unlock_user(buf, addr, ret >= 0 && access == VERIFY_WRITE ? len : 0);
++    if (ret >= 0 && put_user_u32(len, len_addr)) {
++        return -TARGET_EFAULT;
++    }
++    return ret;
++}
+diff --git a/linux-user/syscall.c b/linux-user/syscall.c
+--- a/linux-user/syscall.c
++++ b/linux-user/syscall.c
+@@ -2112,6 +2112,11 @@ static inline abi_long host_to_target_cmsg(struct target_msghdr *target_msgh,
+     return 0;
+ }
+
++#ifndef NAC_ARM_LP64
++#error "NAC iptables requires little-endian ARM EABI on a little-endian LP64 host"
++#endif
++#include "nac-netfilter.c.inc"
++
+ /* do_setsockopt() Must return target values and target errnos. */
+ static abi_long do_setsockopt(int sockfd, int level, int optname,
+                               abi_ulong optval_addr, socklen_t optlen)
+@@ -2141,6 +2146,10 @@ static abi_long do_setsockopt(int sockfd, int level, int optname,
+         break;
+     case SOL_IP:
+         switch(optname) {
++        case IPT_SO_SET_REPLACE:
++            return nac_replace_table(sockfd, optval_addr, optlen);
++        case IPT_SO_SET_ADD_COUNTERS:
++            return nac_add_counters(sockfd, optval_addr, optlen);
+         case IP_TOS:
+         case IP_TTL:
+         case IP_HDRINCL:
+@@ -2883,6 +2892,11 @@ get_timeout:
+         break;
+     case SOL_IP:
+         switch(optname) {
++        case IPT_SO_GET_INFO:
++        case IPT_SO_GET_ENTRIES:
++        case IPT_SO_GET_REVISION_MATCH:
++        case IPT_SO_GET_REVISION_TARGET:
++            return nac_get_table(sockfd, optname, optval_addr, optlen);
+         case IP_TOS:
+         case IP_TTL:
+         case IP_HDRINCL:

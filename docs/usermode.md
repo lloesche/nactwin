@@ -305,8 +305,16 @@ framebuffer request `0x803c462f` returns `ENOTTY`. ARM Mesa can submit virgl com
 back pixels. Playback and rendering through the firmware UI still need verification with the
 remaining drivers and daemons.
 
-Run `make qemu-arm-test` to build the interpreter and run the [ARM and native ioctl
+ConnMan uses IPv4 iptables to restore and save connection marks and mark packets by owner.
+ConnMan and `iptables-restore` use the same [netfilter path](../emu/qemu-arm/nac-netfilter.patch)
+to check match and target revisions, read and replace tables and update counters.
+ARM EABI and x86-64 align rule entries and counters identically. On replacement the interpreter
+widens the old counters pointer in a private copy and maps the output buffer. Each table and
+counter buffer is limited to 1 MiB, well above the size of the unit's rules. Linux checks
+permissions and validates the rules.
+
+Run `make qemu-arm-test` to build the interpreter and run the [ioctl and netfilter
 tests](../emu/qemu-arm/tests/). On x86-64 Linux (WSL on Windows), install the kernel and
 [static interpreter build dependencies](../emu/qemu-arm/build.sh), a native C compiler
 (`cc`) and `arm-linux-gnu-gcc` (Fedora package `gcc-arm-linux-gnu`). The target builds the
-x86-64 kernel headers. The freestanding ARM probe needs no ARM sysroot.
+x86-64 kernel headers. The freestanding ARM probes need no ARM sysroot.

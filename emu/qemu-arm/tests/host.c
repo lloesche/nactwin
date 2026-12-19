@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <mtd/ubi-user.h>
 #include <sys/socket.h>
+#include <netinet/in.h>
 #include <sys/uio.h>
 #include <linux/fs.h>
 #include <limits.h>
@@ -20,6 +21,7 @@
 #include <sys/sysmacros.h>
 #include <linux/uinput.h>
 #include <linux/wireless.h>
+#include <linux/netfilter_ipv4/ip_tables.h>
 #include <stdio.h>
 #include <unistd.h>
 #include <linux/i2c.h>
@@ -56,7 +58,7 @@ struct target_iovec {
 #define safe_ioctl(fd, cmd, arg) device((cmd), (void *)(uintptr_t)(arg))
 
 static unsigned char page[4096];
-static unsigned char shadow[4096];
+static _Alignas(8) unsigned char shadow[4096];
 static bool read_only;
 static bool copy_mapping;
 static int unsupported;
@@ -583,6 +585,106 @@ static void test_pcm(void)
     assert((int32_t)words[0] == -32);
 }
 
+/* The socket double returns a rule, then checks the same bytes on replace. */
+static const struct ipt_entry rule = { .next_offset = sizeof(struct ipt_entry), .nfcache = 42 };
+
+static int table_get(int fd, int level, int option, void *buf, socklen_t *len)
+{
+    assert(level == SOL_IP && buf == shadow);
+    if (option == IPT_SO_GET_REVISION_MATCH || option == IPT_SO_GET_REVISION_TARGET) {
+        const struct xt_get_revision *query = buf;
+        assert(*len == sizeof(*query) && !strcmp(query->name, "MARK"));
+        return query->revision;
+    }
+    assert(!strcmp(buf, "mangle"));
+    if (option == IPT_SO_GET_INFO) {
+        struct ipt_getinfo *info = buf;
+        assert(*len == sizeof(*info));
+        info->size = sizeof(rule);
+    } else {
+        struct ipt_get_entries *entries = buf;
+        assert(option == IPT_SO_GET_ENTRIES && entries->size == sizeof(rule));
+        assert(*len == sizeof(*entries) + sizeof(rule));
+        memcpy(entries->entrytable, &rule, sizeof(rule));
+    }
+    return 0;
+}
+
+static int table_set(int fd, int level, int option, const void *buf, socklen_t len)
+{
+    assert(level == SOL_IP && !strcmp(buf, "mangle"));
+    if (option == IPT_SO_SET_REPLACE) {
+        const struct ipt_replace *table = buf;
+        assert(buf != page && len == sizeof(*table) + sizeof(rule));
+        assert(!memcmp(table->entries, &rule, sizeof(rule)));
+        assert(table->num_counters == 1 && (void *)table->counters == shadow);
+        table->counters[0].bcnt = 1ULL << 40;
+    } else {
+        const struct xt_counters_info *info = buf;
+        assert(option == IPT_SO_SET_ADD_COUNTERS && buf == shadow);
+        assert(len == sizeof(*info) + sizeof(struct xt_counters));
+        assert(info->num_counters == 1 && info->counters[0].bcnt == 1ULL << 40);
+    }
+    return 0;
+}
+
+static void free_pointer(void *address)
+{
+    void *p;
+    memcpy(&p, address, sizeof(p));
+    free(p);
+}
+
+#define G_STATIC_ASSERT(cond) _Static_assert(cond, #cond)
+#define g_autofree __attribute__((cleanup(free_pointer)))
+#define g_malloc malloc
+#define get_user_u32(v, addr) copy_from_user(&(v), addr, sizeof(v))
+#define put_user_u32(v, addr) copy_to_user(addr, &(v), sizeof(v))
+#define getsockopt table_get
+#define setsockopt table_set
+#include "nac-netfilter.c.inc"
+#undef getsockopt
+#undef setsockopt
+
+static void test_netfilter(void)
+{
+    enum { base = 4096, length = base + 512, counters = base + 1024 };
+    struct ipt_getinfo info = { .name = "mangle" };
+    struct ipt_get_entries entries = { .name = "mangle", .size = sizeof(rule) };
+    struct ipt_replace table = { .name = "mangle", .size = sizeof(rule), .num_counters = 1 };
+    struct xt_counters_info add = { .name = "mangle", .num_counters = 1 };
+    struct xt_get_revision query = { .name = "MARK", .revision = 2 };
+    uint32_t len = sizeof(query);
+    uint32_t arm_pointer[2] = { counters, 0xdeadbeef };
+
+    copy_mapping = true;
+    copy_to_user(base, &query, len);
+    copy_to_user(length, &len, sizeof(len));
+    assert(nac_get_table(0, IPT_SO_GET_REVISION_TARGET, base, length) == 2);
+
+    len = sizeof(info);
+    copy_to_user(base, &info, len);
+    copy_to_user(length, &len, sizeof(len));
+    assert(nac_get_table(0, IPT_SO_GET_INFO, base, length) == 0);
+    copy_from_user(&info, base, sizeof(info));
+    assert(info.size == sizeof(rule));
+
+    len = sizeof(entries) + info.size;
+    copy_to_user(base, &entries, sizeof(entries));
+    copy_to_user(length, &len, sizeof(len));
+    assert(nac_get_table(0, IPT_SO_GET_ENTRIES, base, length) == 0);
+    memmove(page + sizeof(table), page + sizeof(entries), info.size);
+    memcpy(&table.counters, arm_pointer, sizeof(arm_pointer));
+    copy_to_user(base, &table, sizeof(table));
+    assert(nac_replace_table(0, base, sizeof(table) + info.size) == 0);
+    assert(!memcmp(page, &table, sizeof(table)));
+
+    copy_to_user(base, &add, sizeof(add));
+    copy_from_user(page + sizeof(add), counters, sizeof(struct xt_counters));
+    assert(nac_add_counters(0, base, sizeof(add) + sizeof(struct xt_counters)) == 0);
+    copy_mapping = false;
+}
+
 int main(void)
 {
     test_pcm();
@@ -600,6 +702,7 @@ int main(void)
     test_random();
     test_crypt();
     test_ubi();
+    test_netfilter();
     for (unsigned i = 0; i < target_fd_max; i++) {
         fd_trans_unregister(i);
     }
