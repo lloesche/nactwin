@@ -422,6 +422,8 @@ pub(crate) fn qemu_args(
         [
             "-monitor",
             "none",
+            "-nic",
+            "none",
             "-no-reboot",
             "-pidfile",
             &paths.pid_file,
@@ -804,8 +806,22 @@ mod tests {
     #[test]
     fn has_no_network_but_the_telematics_boxs() {
         let without = default_args(&config()).unwrap();
+        assert_eq!(values(&without, "-nic"), ["none"]);
         assert!(values(&without, "-netdev").is_empty());
         assert!(!values(&without, "-device").iter().any(|d| d.starts_with("virtio-net")));
+
+        let with_atb = qemu_args(
+            &config(),
+            Boot::default(),
+            PORTS,
+            Some(AtbPorts { usb: 4601, network: 4602, mqtt: 4603 }),
+            &paths(),
+            AudioDriver::None,
+            Renderer::Software,
+        )
+        .unwrap();
+        assert_eq!(values(&with_atb, "-nic"), ["none"]);
+        assert!(!values(&with_atb, "-device").iter().any(|d| d.starts_with("virtio-net")));
     }
 
     #[test]

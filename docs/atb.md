@@ -117,6 +117,10 @@ client on the USB redirection before QEMU has finished starting makes it crash:
 | network | a `stream` netdev, joined by a hub to a user-mode network (slirp) set up as the box's side: `172.31.254.0/24`, the box `.253`, DHCP handing out `.254`, DNS at `.252` | frames between the USB function and the network, through its gate ([`network`](../crates/nac-atb/src/network.rs)) |
 | MQTT | a port the user-mode network forwards to `172.31.254.254:1883` | an MQTT 3.1 client ([`mqtt`](../crates/nac-atb/src/mqtt.rs)) whose connection arrives from the box's own address, as in the car |
 
+Because the box's network link uses a QEMU hub between two host-side backends with no guest PCI
+NIC (the machine always passes `-nic none`), QEMU emits a harmless `hub 0 with no nics` warning at
+startup when the box is present.
+
 The user-mode network is the box's mobile network: the host's internet. It also answers a few
 services on the link itself, and hands any other connection to an address in its subnet
 (the box's included) to the host's loopback interface, where the emulator's control ports and
