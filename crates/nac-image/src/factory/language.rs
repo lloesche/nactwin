@@ -46,6 +46,9 @@ impl CalibrationEntry {
 
 /// Display defaults for the touchscreen and secondary 12" panoramic instrument cluster:
 /// - `ERG_DSN_BTEL_DATE_TIME_DISP_000`: show the clock in the touchscreen status bar.
+/// - `ERG_DSO_BTEL_DATE_TIME_MENU_000`: show the date and time settings.
+/// - `ERG_DTO_BTEL_DATE_TIME_SYNC_000`: offer GPS clock synchronization.
+/// - `ERG_DTP_BTEL_DATE_TIME_SYNC_INIT_000`: enable sync until the user chooses otherwise.
 /// - `ERG_OVIP_LOADING_SETUP_HWCONFIG` byte 2 bit 1 (`0x02`): hardware capability `VIDEO_OUT`
 ///   (LVDS2 output fitted).
 /// - `ERG_OVIP_DBZ_BTEL_ATT_DG_ECRAN_SECOND_000`: secondary cluster display fitted.
@@ -58,6 +61,9 @@ const DISPLAY_CALIBRATION: &[CalibrationEntry] = &[
         data: "00000200000000000000",
     },
     CalibrationEntry::flag("ERG_DSN_BTEL_DATE_TIME_DISP_000"),
+    CalibrationEntry::flag("ERG_DSO_BTEL_DATE_TIME_MENU_000"),
+    CalibrationEntry::flag("ERG_DTO_BTEL_DATE_TIME_SYNC_000"),
+    CalibrationEntry::flag("ERG_DTP_BTEL_DATE_TIME_SYNC_INIT_000"),
     CalibrationEntry::flag("ERG_OVIP_DBZ_BTEL_ATT_DG_ECRAN_SECOND_000"),
     CalibrationEntry::flag("ERG_OVIP_D9G_BTEL_ATT_DG_EXP_NAV_CSR_000"),
     CalibrationEntry::flag("ERG_OVIP_D9H_BTEL_ATT_DG_EXP_NAV_CAR_000"),
@@ -399,6 +405,9 @@ mod tests {
         }
         let resources = files[Path::new(DEFAULTS)]["resources"].as_object().unwrap();
         assert_eq!(resources["ERG_DSN_BTEL_DATE_TIME_DISP_000"]["data"], "01");
+        assert_eq!(resources["ERG_DSO_BTEL_DATE_TIME_MENU_000"]["data"], "01");
+        assert_eq!(resources["ERG_DTO_BTEL_DATE_TIME_SYNC_000"]["data"], "01");
+        assert_eq!(resources["ERG_DTP_BTEL_DATE_TIME_SYNC_INIT_000"]["data"], "01");
         assert_eq!(resources.len(), Language::SWITCHES.len() + DISPLAY_CALIBRATION.len());
         assert_eq!(resources["ERG_OVIP_DAT_DG_GERMAN"]["data"], "01");
         assert_eq!(resources["ERG_OVIP_LOADING_SETUP_HWCONFIG"]["data"], "00000200000000000000");
