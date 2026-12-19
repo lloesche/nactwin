@@ -164,6 +164,8 @@ WantedBy=local-fs.target
 const WAYLAND_DROP_IN: &str = "etc/systemd/system/wayland.service.d/wayland-patch.conf";
 /// The compositor's settings.
 const COMPOSITOR_CONF: &str = "etc/wayland/compositor.conf";
+/// The firmware's memory sysctl file (`vm.lowmem_reserve_ratio` and `fs.mqueue.msgsize_max`).
+const MEMORY_SYSCTL: &str = "etc/sysctl.d/00-memory.conf";
 
 /// The touchscreen output on the left half of the 1600×480 virtio-gpu framebuffer. The right
 /// half `(800, 0, 800, 480)` belongs to the cluster LVDS2 feed, which `GenKit` writes directly
@@ -205,6 +207,8 @@ pub fn overlay(rootfs: &Path, install_language: bool) -> Result<Layout, Emulatio
             media::software_video(&pristine(media::CINEMO_CLASSES)?)?,
             file.clone(),
         )
+        // Drop the ARM32 zone reserve ratio so x86-64 keeps the kernel's own defaults.
+        .file(MEMORY_SYSCTL, without_arm_lowmem_reserve(&pristine(MEMORY_SYSCTL)?)?, file.clone())
         // Root login without a password: the firmware's own "open" variant of the account
         // database, which the unit itself switches to for development access.
         .symlink("etc/passwd", "/etc/passwd-user-access-rights-inactive")
@@ -303,6 +307,35 @@ fn software_outputs(conf: &str) -> Result<String, EmulationError> {
     }
 }
 
+/// Drop `vm.lowmem_reserve_ratio` from [`MEMORY_SYSCTL`] so the guest kernel keeps its own
+/// compiled-in zone defaults (`256 32 0` on x86-64 without `CONFIG_ZONE_DMA`).
+///
+/// The firmware sets `4 1` for 32-bit ARM (`Normal` + `HighMem`). On x86-64 q35, RAM above
+/// 2 GiB sits above the PCI hole in `Normal` while 0–2 GiB is `DMA32`, so ratio `4` locks away a
+/// quarter of `Normal` (~494 MiB on a 4 GiB VM) inside `DMA32`. Editing `00-memory.conf` directly
+/// rather than adding a later `sysctl.d` drop-in also avoids systemd 204's first-wins parser
+/// ignoring later assignments and works on any architecture or `CONFIG_ZONE_DMA` setting.
+fn without_arm_lowmem_reserve(conf: &str) -> Result<String, EmulationError> {
+    let mut removed = false;
+    let mut edited = String::new();
+    for line in conf.lines() {
+        let key = line.split_once('=').map(|(k, _)| k.trim());
+        if key == Some("vm.lowmem_reserve_ratio") {
+            removed = true;
+            continue;
+        }
+        edited.push_str(line);
+        edited.push('\n');
+    }
+    if !removed {
+        return Err(EmulationError::Unexpected {
+            path: MEMORY_SYSCTL,
+            problem: "no vm.lowmem_reserve_ratio line",
+        });
+    }
+    Ok(edited)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -363,12 +396,16 @@ mod tests {
                            Nice=-5\n";
     const CONF: &str = "fb = /dev/fb0\n# comment\ninput[1] = /dev/input/localgestures0\n\
                         plugin = ivi, viv-output, xkb\n";
+    const MEMORY_CONF: &str = "# Copyright (C) 2014 Continental Automotive Systems, Inc.\n\
+                               vm.lowmem_reserve_ratio = 4 1\n\
+                               fs.mqueue.msgsize_max = 32768\n";
 
     /// The firmware files the overlay starts from, in their expected shape.
-    const FIRMWARE: [(&str, &str); 4] = [
+    const FIRMWARE: [(&str, &str); 5] = [
         (WAYLAND_DROP_IN, DROP_IN),
         (COMPOSITOR_CONF, CONF),
         (media::CINEMO_CLASSES, media::SAMPLE_CLASSES),
+        (MEMORY_SYSCTL, MEMORY_CONF),
         (SERIAL_GETTY, "[Unit]\n"),
     ];
 
@@ -421,6 +458,23 @@ mod tests {
     }
 
     #[test]
+    fn memory_sysctl_drops_arm_lowmem_reserve_and_keeps_other_settings() {
+        let input = "# comment mentioning vm.lowmem_reserve_ratio = 4 1\n\
+                     vm.lowmem_reserve_ratio = 4 1\n\
+                     fs.mqueue.msgsize_max = 32768\n";
+        let edited = without_arm_lowmem_reserve(input).unwrap();
+        assert_eq!(
+            edited,
+            "# comment mentioning vm.lowmem_reserve_ratio = 4 1\n\
+             fs.mqueue.msgsize_max = 32768\n"
+        );
+        assert!(matches!(
+            without_arm_lowmem_reserve("fs.mqueue.msgsize_max = 32768\n"),
+            Err(EmulationError::Unexpected { path: MEMORY_SYSCTL, .. })
+        ));
+    }
+
+    #[test]
     fn edits_start_from_the_pristine_files() {
         let layout = overlay();
         let Some(Node::File(conf)) = node(&layout, COMPOSITOR_CONF) else { panic!() };
@@ -429,6 +483,11 @@ mod tests {
         assert_eq!(
             String::from_utf8(cinemo).unwrap(),
             media::software_video(media::SAMPLE_CLASSES).unwrap()
+        );
+        let Some(Node::File(sysctl)) = node(&layout, MEMORY_SYSCTL) else { panic!() };
+        assert_eq!(
+            String::from_utf8(sysctl).unwrap(),
+            without_arm_lowmem_reserve(MEMORY_CONF).unwrap()
         );
         let missing = super::overlay(Path::new("/nonexistent"), false);
         assert!(matches!(missing, Err(EmulationError::Read { .. })));

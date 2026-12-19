@@ -265,7 +265,12 @@ processes under `qemu-arm`. None is known to change its behaviour:
   filesystem uses robust mutexes (only the C library's thread library names them), so the
   firmware's shared-memory users (the persistence, DLT) lose nothing when a service crashes and
   is restarted;
-- `/proc/version` names the x86-64 build.
+- `/proc/version` names the x86-64 build;
+- `/proc/sys/vm/lowmem_reserve_ratio` keeps the guest kernel's default (`256 32 0` on x86-64
+  without `CONFIG_ZONE_DMA`) instead of the firmware's `4 1`: the emulation overlay drops that
+  line from `/etc/sysctl.d/00-memory.conf` (leaving `fs.mqueue.msgsize_max`), because `4 1` is
+  tuned for 32-bit ARM `Normal` and `HighMem` zones and would otherwise lock away a quarter of
+  `Normal` (about 494 MiB on a 4 GiB VM) inside `DMA32`.
 
 The live share (`/mnt/host`, 9p) passes the host's 64-bit inode numbers, which a program
 without large-file support can't hold (`EOVERFLOW`); it is a development aid the firmware never
