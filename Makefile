@@ -3,8 +3,8 @@
 #   make          the nactwin app, ready to run: target/dist/nactwin.exe with the emulator's
 #                 runtime embedded (kernel, guest code, client graphics, QEMU)
 #   make code     build the host tools and guest code only (release)
-#   make guest    build the code that runs inside the head unit (needs data/guest-sysroot)
-#   make guest-x86 build the x86-64 static guest init for the user-mode VM
+#   make guest    build the ARM firmware-side code (needs data/guest-sysroot)
+#   make guest-x86 build the x86-64 static guest init and hardware daemons for the user-mode VM
 #   make bench    fetch/build CoreMark v1.02 and build nac-bench for the guest, printing its path
 #   make test     run all tests (guest libraries without FFI are tested on the host)
 #   make check    formatting, lints and tests — the gate before a merge
@@ -42,22 +42,22 @@ RADIO_STREAMS := $(RADIO_DATA_DIR)/streams.tsv
 # DSP) and nac-csrd (the Bluetooth and Wi-Fi chip's link and lines), with the library they share,
 # nac-vlow-test, the low-voltage detector's test, nac-gpio-test, the GPIOs' smoke test, and
 # nac-bench, the self-contained CPU/memory/system benchmark.
-GUEST_DAEMON_TARGET := armv7-unknown-linux-musleabi
-GUEST_INIT_TARGET := x86_64-unknown-linux-musl
-GUEST_STATIC_CRATES := nac-vucd nac-lvdsd nac-gnssd nac-diranad nac-csrd guest-daemon \
-  nac-vlow-test nac-gpio-test nac-bench
-GUEST_STATIC := $(addprefix -p ,$(GUEST_STATIC_CRATES))
-GUEST_LIBRARIES := --workspace --exclude nac-init $(addprefix --exclude ,$(GUEST_STATIC_CRATES))
-GUEST_INIT := $(TARGET_DIR)/$(GUEST_INIT_TARGET)/release/nac-init
-VUCD := $(TARGET_DIR)/$(GUEST_DAEMON_TARGET)/release/nac-vucd
-LVDSD := $(TARGET_DIR)/$(GUEST_DAEMON_TARGET)/release/nac-lvdsd
-GNSSD := $(TARGET_DIR)/$(GUEST_DAEMON_TARGET)/release/nac-gnssd
-DIRANAD := $(TARGET_DIR)/$(GUEST_DAEMON_TARGET)/release/nac-diranad
-CSRD := $(TARGET_DIR)/$(GUEST_DAEMON_TARGET)/release/nac-csrd
+GUEST_BENCH_TARGET := armv7-unknown-linux-musleabi
+GUEST_X86_TARGET := x86_64-unknown-linux-musl
+GUEST_X86_CRATES := nac-init nac-vucd nac-lvdsd nac-gnssd nac-diranad nac-csrd guest-daemon \
+  nac-vlow-test nac-gpio-test
+GUEST_X86_STATIC := $(addprefix -p ,$(GUEST_X86_CRATES))
+GUEST_LIBRARIES := --workspace --exclude nac-bench $(addprefix --exclude ,$(GUEST_X86_CRATES))
+GUEST_INIT := $(TARGET_DIR)/$(GUEST_X86_TARGET)/release/nac-init
+VUCD := $(TARGET_DIR)/$(GUEST_X86_TARGET)/release/nac-vucd
+LVDSD := $(TARGET_DIR)/$(GUEST_X86_TARGET)/release/nac-lvdsd
+GNSSD := $(TARGET_DIR)/$(GUEST_X86_TARGET)/release/nac-gnssd
+DIRANAD := $(TARGET_DIR)/$(GUEST_X86_TARGET)/release/nac-diranad
+CSRD := $(TARGET_DIR)/$(GUEST_X86_TARGET)/release/nac-csrd
 # Where the emulation overlay runs it (nac-image's boot::CSR_DAEMON_PATH).
 CSRD_GUEST := /usr/lib/nac-emu/csrd
 BENCH_COREMARK_DIR ?= data/bench/coremark
-BENCH_BIN := $(TARGET_DIR)/$(GUEST_DAEMON_TARGET)/release/nac-bench
+BENCH_BIN := $(TARGET_DIR)/$(GUEST_BENCH_TARGET)/release/nac-bench
 ifneq ($(wildcard $(BENCH_COREMARK_DIR)/libcoremark.a),)
 export NAC_BENCH_COREMARK_DIR := $(abspath $(BENCH_COREMARK_DIR))
 endif
@@ -172,15 +172,15 @@ build:
 
 guest:
 	cd guest && $(CARGO) build --release $(GUEST_LIBRARIES)
-	cd guest && $(CARGO) build --release $(GUEST_STATIC) --target $(GUEST_DAEMON_TARGET)
+	cd guest && $(CARGO) build --release -p nac-bench --target $(GUEST_BENCH_TARGET)
 
 guest-x86:
-	cd guest && $(CARGO) build --release -p nac-init --target $(GUEST_INIT_TARGET)
+	cd guest && $(CARGO) build --release $(GUEST_X86_STATIC) --target $(GUEST_X86_TARGET)
 
 bench: export NAC_BENCH_COREMARK_DIR := $(abspath $(BENCH_COREMARK_DIR))
 bench:
 	sh guest/crates/nac-bench/coremark/build.sh $(BENCH_COREMARK_DIR)
-	cd guest && $(CARGO) build --release -p nac-bench --target $(GUEST_DAEMON_TARGET)
+	cd guest && $(CARGO) build --release -p nac-bench --target $(GUEST_BENCH_TARGET)
 	@echo $(BENCH_BIN)
 
 test:
@@ -194,8 +194,8 @@ lint:
 	$(CARGO) clippy --release -p nactwin -- -D warnings
 	cd guest && $(CARGO) fmt --all --check
 	cd guest && $(CARGO) clippy --release $(GUEST_LIBRARIES) -- -D warnings
-	cd guest && $(CARGO) clippy --release $(GUEST_STATIC) --target $(GUEST_DAEMON_TARGET) -- -D warnings
-	cd guest && $(CARGO) clippy --release -p nac-init --target $(GUEST_INIT_TARGET) -- -D warnings
+	cd guest && $(CARGO) clippy --release -p nac-bench --target $(GUEST_BENCH_TARGET) -- -D warnings
+	cd guest && $(CARGO) clippy --release $(GUEST_X86_STATIC) --target $(GUEST_X86_TARGET) -- -D warnings
 	cd guest && $(CARGO) clippy --release -p blit -p nac-bench --all-targets --target host-tuple -- -D warnings
 
 check: lint test

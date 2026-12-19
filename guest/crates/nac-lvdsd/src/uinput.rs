@@ -1,7 +1,7 @@
 //! The thin unsafe layer: input devices created with uinput.
 //!
-//! The structures are Linux's `uinput.h` and `input.h` for this 32-bit guest: an event's time
-//! is two 32-bit words (the kernel fills it in; it is zero here).
+//! The structures are Linux's `uinput.h` and `input.h` for the guest kernel's native ABI: an
+//! event's timestamp is two `__kernel_ulong_t` words (filled in by the kernel; zero here).
 
 use std::ffi::c_ulong;
 use std::fs::{File, OpenOptions};
@@ -44,14 +44,31 @@ struct UinputAbsSetup {
     absinfo: AbsInfo,
 }
 
+/// Matches Linux's `struct input_event` (`include/uapi/linux/input.h`), whose timestamp fields are
+/// `__kernel_ulong_t` (`c_ulong`: 32 bits on ARM32 even under musl's 64-bit `time_t`, 64 bits on
+/// x86-64 and arm64). `nac-lvdsd` runs natively on the guest kernel, so `/dev/uinput` expects the
+/// kernel's native width (16 bytes on 32-bit, 24 bytes on 64-bit).
 #[repr(C)]
 struct InputEvent {
-    seconds: u32,
-    microseconds: u32,
+    seconds: c_ulong,
+    microseconds: c_ulong,
     kind: u16,
     code: u16,
     value: i32,
 }
+
+const _: () = {
+    const W: usize = size_of::<c_ulong>();
+    assert!(W == 4 || W == 8);
+    assert!(size_of::<UinputSetup>() == 92);
+    assert!(size_of::<UinputAbsSetup>() == 28);
+    assert!(size_of::<InputEvent>() == 2 * W + 8);
+    assert!(std::mem::offset_of!(InputEvent, seconds) == 0);
+    assert!(std::mem::offset_of!(InputEvent, microseconds) == W);
+    assert!(std::mem::offset_of!(InputEvent, kind) == 2 * W);
+    assert!(std::mem::offset_of!(InputEvent, code) == 2 * W + 2);
+    assert!(std::mem::offset_of!(InputEvent, value) == 2 * W + 4);
+};
 
 /// `_IO('U', nr)` and `_IOW('U', nr, size)`.
 const fn io(nr: u32) -> c_ulong {

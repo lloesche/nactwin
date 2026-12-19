@@ -137,7 +137,7 @@ did; menus they didn't visit and peripherals they didn't have may add requests.
 | eMMC | the same two `sdhci-pci` hosts and QEMU's `emmc` on the second one's bus | — |
 | Display, client graphics | the same `virtio-gpu-pci` (and `virtio-gpu-gl-pci` for `virgl`) | none in the kernel; `soft-gpu`, Mesa and the output plugin stay ARM libraries, their DRM and framebuffer ioctls translated by `qemu-arm` |
 | Sound | `virtio-sound-pci` | `nac-audio` uses explicit sync (see below) |
-| Key sealing | fw_cfg at q35's I/O ports `0x510`–`0x511` (its selector little-endian), the same `-fw_cfg` item | `caam-blob` reads the master key through those ports once the I/O-port path lands (`nac-7ow`), still privately rather than through the kernel's fw_cfg sysfs driver, which would let the firmware read it |
+| Key sealing | fw_cfg at q35's I/O ports `0x510`–`0x511` (its selector little-endian), the same `-fw_cfg` item | `caam-blob` reads the master key privately through those I/O ports rather than through the kernel's fw_cfg sysfs driver, which would let the firmware read it |
 | Low-voltage detector, image I/O, kernel trace buffer, USB supervision, SoC temperature, GPIOs, VUC bus | none: devices of the guest kernel alone | build for x86-64; `soc-thermal` stays thermal zone 0 (no ACPI or package thermal driver in the x86 configuration); the GPIO banks keep their numbers (no other GPIO chip) |
 | Watchdog | none: the guest kernel's | the standard requests reach `conti_wdog` through `qemu-arm` |
 | I2C buses and their devices | none: `nac-i2c`'s buses, the devices in the daemons | `nac-i2c` builds; no `i2c-i801` for q35's SMBus, which would take `/dev/i2c-0`; `I2C_RDWR` translated by `qemu-arm` |
@@ -157,6 +157,16 @@ control pages. Sample data stays mapped.
 The Bluetooth and Wi-Fi modules `hydra_core` and `unifi_sdio` build for x86-64. For wireless
 extensions (WEXT), `qemu-arm` repacks the pointer, length and flags of `iw_point` and checks
 the extra data against the command's limit. Fixed-width requests keep the ARM layout.
+
+**Module and keyring syscalls.** Upstream QEMU `linux-user` leaves `init_module`, `finit_module`,
+`delete_module`, `add_key`, `request_key` and `keyctl` unimplemented (`ENOSYS`). The firmware's
+ARM userland needs the module syscalls to load `cryptodev`, `snd-aloop`, `nac_csr_link` and the
+Bluetooth/Wi-Fi modules, and `add_key` for `keyprovider.service` to install the encrypted file
+store's key in root's user keyring (the firmware mounts eCryptfs directly with `/bin/mount -i`
+and has no `ecryptfs-utils`). `emu/qemu-arm/nac-syscalls.patch` forwards those syscalls (with
+`lock_user` / `lock_user_string` on guest buffers and strings, and only the link/unlink scalar
+family plus `KEYCTL_READ` in `keyctl`; any other `keyctl` command logs an unimplemented warning
+and returns `EOPNOTSUPP`).
 
 ## Boot
 
@@ -214,7 +224,7 @@ what the emulator presents in its place):
 
 | What | Read by (examples) | In user mode |
 |---|---|---|
-| `/proc/cpuinfo` | the lifecycle manager (counts `processor` lines), PulseAudio, the media engine and the navigation (NEON and VFP in `Features`), the build info script (`Hardware`), the VPU library (`Revision`) | `qemu-arm`'s own, which it serves for ARM programs: a Cortex-A9 per machine CPU (the unit's four by default) with the unit's features (from `-cpu cortex-a9`), and the board's `Hardware`, `Revision` and `Serial` lines, which a patch in `qemu-arm`'s series adds with the unit's values |
+| `/proc/cpuinfo` | the lifecycle manager (counts `processor` lines), PulseAudio, the media engine and the navigation (NEON and VFP in `Features`), the build info script (`Hardware`) | `qemu-arm`'s own, which it serves for ARM programs: a Cortex-A9 per machine CPU (the unit's four by default) with the unit's features (from `-cpu cortex-a9`), `Hardware` set unconditionally to `Freescale i.MX6 Quad/DualLite (Device Tree)` by `emu/qemu-arm/nac-cpuinfo.patch`, and `Revision` (`0000`) and `Serial` (`0000000000000000`) from `qemu-arm` |
 | `uname -m`, the auxiliary vector | the C library, scripts | `armv7l` and the Cortex-A9's capabilities, from `qemu-arm` |
 | `/proc/device-tree` | see [Boot](#boot) | the unit's identity, `/chosen` and our drivers' nodes |
 | `/sys/class/dmi/id` | systemd's machine id setup, the media engine | absent, as on the unit: no `CONFIG_DMIID` |
@@ -237,8 +247,7 @@ Apple's processors don't run 32-bit ARM code, so arm64 hosts run the firmware un
 too. Nothing in the design is x86-specific beyond the x86 machine's own parts (q35's board
 arguments, the 16550 console, fw_cfg's I/O ports, the x86 kernel configuration and its device
 tree patch): the guest set follows the host's architecture, the drivers' ARM32 rules hold on an
-arm64 kernel (where `qemu-arm` is a 64-bit process as well), `caam-blob`'s MMIO path serves
-`virt`, and `qemu-arm`'s patches are written for 64-bit little-endian Linux hosts rather than
+arm64 kernel (where `qemu-arm` is a 64-bit process as well), and `qemu-arm`'s patches are written for 64-bit little-endian Linux hosts rather than
 for x86-64.
 
 ## Deviations from the unit

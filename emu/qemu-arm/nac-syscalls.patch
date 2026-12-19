@@ -1,0 +1,231 @@
+SPDX-License-Identifier: GPL-2.0-or-later
+
+linux-user: forward kernel module and keyring syscalls for NAC
+
+Upstream QEMU linux-user leaves init_module, finit_module, delete_module,
+add_key, request_key, and keyctl unimplemented (ENOSYS). The NAC firmware's
+ARM userland relies on module syscalls to load cryptodev.ko, snd-aloop.ko,
+nac_csr_link.ko, and the CSR Bluetooth/Wi-Fi modules, and on add_key for
+keyprovider.service to install the eCryptfs auth token in root's user keyring
+(the firmware has no ecryptfs-utils and keyProvider imports only add_key from
+libkeyutils).
+
+Pass the module syscalls and add_key/request_key straight through with
+lock_user/lock_user_string. For keyctl, forward only the link/unlink scalar
+family plus KEYCTL_READ (with lock_user(VERIFY_WRITE)), and reject all other
+commands with EOPNOTSUPP and a LOG_UNIMP line.
+
+--- /dev/null
++++ b/linux-user/nac-syscalls.c.inc
+@@ -0,0 +1,177 @@
++/*
++ * Kernel module and keyring syscall forwarding for ARM32 NAC userland on
++ * 64-bit little-endian Linux hosts.
++ */
++#include <linux/keyctl.h>
++
++static abi_long nac_init_module(abi_ulong img_addr, abi_ulong len,
++                                abi_ulong params_addr)
++{
++    char *params;
++    void *img = NULL;
++    abi_long ret;
++
++    params = lock_user_string(params_addr);
++    if (!params) {
++        return -TARGET_EFAULT;
++    }
++    if (len) {
++        img = lock_user(VERIFY_READ, img_addr, len, 1);
++        if (!img) {
++            unlock_user(params, params_addr, 0);
++            return -TARGET_EFAULT;
++        }
++    }
++    ret = get_errno(syscall(__NR_init_module, img, (unsigned long)len, params));
++    if (img) {
++        unlock_user(img, img_addr, 0);
++    }
++    unlock_user(params, params_addr, 0);
++    return ret;
++}
++
++static abi_long nac_finit_module(abi_long fd, abi_ulong params_addr,
++                                 abi_long flags)
++{
++    char *params;
++    abi_long ret;
++
++    params = lock_user_string(params_addr);
++    if (!params) {
++        return -TARGET_EFAULT;
++    }
++    ret = get_errno(syscall(__NR_finit_module, (int)fd, params, (int)flags));
++    unlock_user(params, params_addr, 0);
++    return ret;
++}
++
++static abi_long nac_delete_module(abi_ulong name_addr, abi_ulong flags)
++{
++    char *name;
++    abi_long ret;
++
++    name = lock_user_string(name_addr);
++    if (!name) {
++        return -TARGET_EFAULT;
++    }
++    ret = get_errno(syscall(__NR_delete_module, name, (unsigned int)flags));
++    unlock_user(name, name_addr, 0);
++    return ret;
++}
++
++static abi_long nac_add_key(abi_ulong type_addr, abi_ulong desc_addr,
++                            abi_ulong payload_addr, abi_ulong plen,
++                            abi_long ringid)
++{
++    char *type, *desc = NULL;
++    void *payload = NULL;
++    abi_long ret;
++
++    type = lock_user_string(type_addr);
++    if (!type) {
++        return -TARGET_EFAULT;
++    }
++    if (desc_addr) {
++        desc = lock_user_string(desc_addr);
++        if (!desc) {
++            unlock_user(type, type_addr, 0);
++            return -TARGET_EFAULT;
++        }
++    }
++    if (plen) {
++        payload = lock_user(VERIFY_READ, payload_addr, plen, 1);
++        if (!payload) {
++            if (desc) {
++                unlock_user(desc, desc_addr, 0);
++            }
++            unlock_user(type, type_addr, 0);
++            return -TARGET_EFAULT;
++        }
++    }
++    ret = get_errno(syscall(__NR_add_key, type, desc, payload, (size_t)plen,
++                            (long)(int32_t)ringid));
++    if (payload) {
++        unlock_user(payload, payload_addr, 0);
++    }
++    if (desc) {
++        unlock_user(desc, desc_addr, 0);
++    }
++    unlock_user(type, type_addr, 0);
++    return ret;
++}
++
++static abi_long nac_request_key(abi_ulong type_addr, abi_ulong desc_addr,
++                                abi_ulong callout_addr, abi_long dest_ringid)
++{
++    char *type, *desc, *callout = NULL;
++    abi_long ret;
++
++    type = lock_user_string(type_addr);
++    if (!type) {
++        return -TARGET_EFAULT;
++    }
++    desc = lock_user_string(desc_addr);
++    if (!desc) {
++        unlock_user(type, type_addr, 0);
++        return -TARGET_EFAULT;
++    }
++    if (callout_addr) {
++        callout = lock_user_string(callout_addr);
++        if (!callout) {
++            unlock_user(desc, desc_addr, 0);
++            unlock_user(type, type_addr, 0);
++            return -TARGET_EFAULT;
++        }
++    }
++    ret = get_errno(syscall(__NR_request_key, type, desc, callout,
++                            (long)(int32_t)dest_ringid));
++    if (callout) {
++        unlock_user(callout, callout_addr, 0);
++    }
++    unlock_user(desc, desc_addr, 0);
++    unlock_user(type, type_addr, 0);
++    return ret;
++}
++
++/*
++ * Forward the link/unlink scalar family and KEYCTL_READ (locking guest output
++ * buffers so TCG write-protected pages are unprotected). Any other command
++ * logs an unimplemented warning and returns EOPNOTSUPP.
++ */
++static abi_long nac_keyctl(abi_long cmd, abi_ulong a2, abi_ulong a3,
++                           abi_ulong a4, abi_ulong a5)
++{
++    uint32_t op = (uint32_t)cmd;
++
++    switch (op) {
++    case KEYCTL_GET_KEYRING_ID:
++    case KEYCTL_REVOKE:
++    case KEYCTL_CLEAR:
++    case KEYCTL_LINK:
++    case KEYCTL_UNLINK:
++    case KEYCTL_INVALIDATE:
++        return get_errno(syscall(__NR_keyctl, (long)op, (unsigned long)a2,
++                                 (unsigned long)a3, (unsigned long)a4,
++                                 (unsigned long)a5));
++    case KEYCTL_READ: {
++        void *buf = NULL;
++        abi_long ret;
++
++        if (a3 && a4) {
++            buf = lock_user(VERIFY_WRITE, a3, a4, 0);
++            if (!buf) {
++                return -TARGET_EFAULT;
++            }
++        }
++        ret = get_errno(syscall(__NR_keyctl, (long)op, (unsigned long)a2,
++                                buf, (size_t)a4, 0L));
++        if (buf) {
++            unlock_user(buf, a3, ret > 0 ? MIN((size_t)ret, (size_t)a4) : 0);
++        }
++        return ret;
++    }
++    default:
++        qemu_log_mask(LOG_UNIMP, "Unsupported keyctl cmd %u\n", op);
++        return -TARGET_EOPNOTSUPP;
++    }
++}
+--- a/linux-user/syscall.c
++++ b/linux-user/syscall.c
+@@ -9765,6 +9765,10 @@
+ _syscall3(int, sys_fspick, int, dfd, const char *, path, unsigned int, flags)
+ #endif
+ 
++#ifdef NAC_ARM_LP64
++#include "nac-syscalls.c.inc"
++#endif
++
+ /* This is an internal helper for do_syscall so that it is easier
+  * to have a single return point, so that actions, such as logging
+  * of syscall results, can be performed.
+@@ -14652,6 +14656,20 @@
+         }
+         return ret;
+ #endif
++#ifdef NAC_ARM_LP64
++    case TARGET_NR_init_module:
++        return nac_init_module(arg1, arg2, arg3);
++    case TARGET_NR_finit_module:
++        return nac_finit_module(arg1, arg2, arg3);
++    case TARGET_NR_delete_module:
++        return nac_delete_module(arg1, arg2);
++    case TARGET_NR_add_key:
++        return nac_add_key(arg1, arg2, arg3, arg4, arg5);
++    case TARGET_NR_request_key:
++        return nac_request_key(arg1, arg2, arg3, arg4);
++    case TARGET_NR_keyctl:
++        return nac_keyctl(arg1, arg2, arg3, arg4, arg5);
++#endif
+     default:
+         qemu_log_mask(LOG_UNIMP, "Unsupported syscall: %d\n", num);
+         return -TARGET_ENOSYS;

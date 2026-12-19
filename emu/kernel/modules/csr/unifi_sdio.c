@@ -420,9 +420,22 @@ static int point_max(unsigned int command)
 }
 
 /*
+ * The host speaks the unit's 32-bit ARM layout for union iwreq_data (16 bytes). Every arm of the
+ * union is fixed-width except struct iw_point, whose user pointer is 4 bytes on ARM32 (length at
+ * offset 4, flags at offset 6) and 8 bytes on this 64-bit kernel (offsets 8 and 10). Pack and
+ * unpack iw_point at the ARM32 offsets.
+ */
+#define ARM_IW_POINT_LENGTH 4
+#define ARM_IW_POINT_FLAGS 6
+
+static_assert(sizeof(union iwreq_data) == 16);
+static_assert(sizeof(struct iw_range) == 568);
+static_assert(offsetof(struct iw_range, we_version_compiled) == 280);
+
+/*
  * Every wireless extension of the interfaces, run by the host: it gets the interface, the
- * command, the request as the kernel holds it and the extra data set; it returns the request and
- * the extra data got. Of an iw_point request only the length and the flags are the host's.
+ * command, the request in the unit's ARM32 layout and the extra data set; it returns the request
+ * and the extra data got. Of an iw_point request only the length and the flags are the host's.
  */
 static int interface_wireless(struct net_device *dev, struct iw_request_info *info,
 			      union iwreq_data *request, char *extra)
@@ -441,7 +454,13 @@ static int interface_wireless(struct net_device *dev, struct iw_request_info *in
 	in[0] = CALL_WIRELESS;
 	in[1] = index;
 	put_unaligned_le16(info->cmd, in + 2);
-	memcpy(in + 4, request, sizeof(*request));
+	if (max >= 0) {
+		memset(in + 4, 0, sizeof(*request));
+		put_unaligned_le16(request->data.length, in + 4 + ARM_IW_POINT_LENGTH);
+		put_unaligned_le16(request->data.flags, in + 4 + ARM_IW_POINT_FLAGS);
+	} else {
+		memcpy(in + 4, request, sizeof(*request));
+	}
 	memcpy(in + header, extra, extra_in);
 	status = ask_host(in, header + extra_in, WIRELESS_TIMEOUT, &reply, &reply_length);
 	kfree(in);
@@ -453,7 +472,7 @@ static int interface_wireless(struct net_device *dev, struct iw_request_info *in
 
 			memcpy(extra, reply + sizeof(*request), length);
 			request->data.length = length;
-			request->data.flags = get_unaligned_le16(reply + offsetof(struct iw_point, flags));
+			request->data.flags = get_unaligned_le16(reply + ARM_IW_POINT_FLAGS);
 		}
 	}
 	kfree(reply);

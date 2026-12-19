@@ -4,16 +4,46 @@
  */
 /* Linux ARM EABI syscall numbers and asm-generic errno values. Keep the
  * probe independent of a guest sysroot or a second kernel build. */
-enum { ARM_EXIT = 1, ARM_IOCTL = 54, EBADF = 9, EFAULT = 14, EINVAL = 22, ENOTTY = 25 };
+enum {
+    ARM_EXIT = 1,
+    ARM_IOCTL = 54,
+    ARM_INIT_MODULE = 128,
+    ARM_DELETE_MODULE = 129,
+    ARM_ADD_KEY = 309,
+    ARM_REQUEST_KEY = 310,
+    ARM_KEYCTL = 311,
+    ARM_FINIT_MODULE = 379,
+    EBADF = 9,
+    EFAULT = 14,
+    EINVAL = 22,
+    ENOTTY = 25,
+    ENOSYS = 38,
+    EOPNOTSUPP = 95,
+    KEY_SPEC_SESSION_KEYRING = -3,
+    KEYCTL_DESCRIBE = 6,
+    KEYCTL_UNLINK = 9,
+    KEYCTL_READ = 11,
+    KEYCTL_DH_COMPUTE = 23,
+};
+
+static int syscall5(int num, unsigned a0, unsigned a1, unsigned a2, unsigned a3, unsigned a4)
+{
+    register unsigned r0 asm("r0") = a0;
+    register unsigned r1 asm("r1") = a1;
+    register unsigned r2 asm("r2") = a2;
+    register unsigned r3 asm("r3") = a3;
+    register unsigned r4 asm("r4") = a4;
+    register int nr asm("r7") = num;
+    asm volatile("svc 0"
+                 : "+r"(r0)
+                 : "r"(r1), "r"(r2), "r"(r3), "r"(r4), "r"(nr)
+                 : "memory");
+    return (int)r0;
+}
 
 static int request(unsigned cmd, void *arg)
 {
-    register int r0 asm("r0") = -1;
-    register unsigned r1 asm("r1") = cmd;
-    register void *r2 asm("r2") = arg;
-    register int nr asm("r7") = ARM_IOCTL;
-    asm volatile("svc 0" : "+r"(r0) : "r"(r1), "r"(r2), "r"(nr) : "memory");
-    return r0;
+    return syscall5(ARM_IOCTL, (unsigned)-1, cmd, (unsigned)arg, 0, 0);
 }
 
 static unsigned record[1024] __attribute__((aligned(8)));
@@ -103,6 +133,55 @@ static int run(void)
     if (request(0xc0844123, (void *)-8) != -EFAULT ||
         request(0xc25c4110, 0) != -EFAULT) {
         return 101;
+    }
+
+    /* Module syscalls: must reach the host kernel (not ENOSYS) and validate pointers. */
+    if (syscall5(ARM_INIT_MODULE, 0, 0, (unsigned)"", 0, 0) == -ENOSYS ||
+        syscall5(ARM_INIT_MODULE, 0, 0, (unsigned)-8, 0, 0) != -EFAULT) {
+        return 120;
+    }
+    if (syscall5(ARM_FINIT_MODULE, (unsigned)-1, (unsigned)"", 0, 0, 0) == -ENOSYS ||
+        syscall5(ARM_FINIT_MODULE, (unsigned)-1, (unsigned)-8, 0, 0, 0) != -EFAULT) {
+        return 121;
+    }
+    if (syscall5(ARM_DELETE_MODULE, (unsigned)"", 0, 0, 0, 0) == -ENOSYS ||
+        syscall5(ARM_DELETE_MODULE, (unsigned)-8, 0, 0, 0, 0) != -EFAULT) {
+        return 122;
+    }
+
+    /* Keyring syscalls: bad pointer EFAULT, NULL description EINVAL, round-trip
+     * add/request/read/unlink, and unsupported keyctl command rejection. */
+    if (syscall5(ARM_ADD_KEY, (unsigned)-8, (unsigned)"k", 0, 0,
+                 (unsigned)KEY_SPEC_SESSION_KEYRING) != -EFAULT ||
+        syscall5(ARM_ADD_KEY, (unsigned)"keyring", 0, 0, 0,
+                 (unsigned)KEY_SPEC_SESSION_KEYRING) != -EINVAL) {
+        return 123;
+    }
+    {
+        int key = syscall5(ARM_ADD_KEY, (unsigned)"user", (unsigned)"nac-qemu-probe",
+                           (unsigned)"ok", 2, (unsigned)KEY_SPEC_SESSION_KEYRING);
+        char out[16] = { 0 };
+
+        if (key == -ENOSYS || key <= 0 ||
+            syscall5(ARM_REQUEST_KEY, (unsigned)"user", (unsigned)"nac-qemu-probe", 0, 0, 0) !=
+                key) {
+            return 124;
+        }
+        if (syscall5(ARM_KEYCTL, KEYCTL_READ, (unsigned)key, 0, 0, 0) != 2 ||
+            syscall5(ARM_KEYCTL, KEYCTL_READ, (unsigned)key, (unsigned)-8, 16, 0) != -EFAULT ||
+            syscall5(ARM_KEYCTL, KEYCTL_READ, (unsigned)key, (unsigned)out, sizeof(out), 0) != 2 ||
+            out[0] != 'o' || out[1] != 'k') {
+            return 125;
+        }
+        if (syscall5(ARM_KEYCTL, KEYCTL_UNLINK, (unsigned)key,
+                     (unsigned)KEY_SPEC_SESSION_KEYRING, 0, 0) != 0) {
+            return 126;
+        }
+    }
+    if (syscall5(ARM_KEYCTL, KEYCTL_DESCRIBE, 0, 0, 0, 0) != -EOPNOTSUPP ||
+        syscall5(ARM_KEYCTL, KEYCTL_DH_COMPUTE, 0, 0, 0, 0) != -EOPNOTSUPP ||
+        syscall5(ARM_KEYCTL, 99, 0, 0, 0, 0) != -EOPNOTSUPP) {
+        return 127;
     }
     return 0;
 }

@@ -6,3 +6,5 @@
 nac-defaults.patch
 arm-ioctl.patch
 arm-records.patch
+nac-cpuinfo.patch
+nac-syscalls.patch

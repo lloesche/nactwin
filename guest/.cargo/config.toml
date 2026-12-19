@@ -20,9 +20,9 @@ rustflags = [
   "-C", "link-arg=-Tlink/eglibc-2.11.ld",
 ]
 
-# Static std binaries linked with Rust's self-contained musl and rust-lld: `nac-init` targets
-# `x86_64-unknown-linux-musl` for the x86-64 user-mode VM, while the guest daemons target
-# `armv7-unknown-linux-musleabi` and run under `qemu-arm`.
+# Static std binaries linked with Rust's self-contained musl and rust-lld: `nac-init` and the
+# hardware daemons target `x86_64-unknown-linux-musl` to run natively on the user-mode VM's
+# kernel, while `nac-bench` targets `armv7-unknown-linux-musleabi` to benchmark ARM execution.
 [target.armv7-unknown-linux-musleabi]
 linker = "rust-lld"
 rustflags = ["-C", "linker-flavor=ld.lld", "-C", "link-self-contained=yes"]

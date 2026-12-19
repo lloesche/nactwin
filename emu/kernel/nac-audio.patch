@@ -49,7 +49,7 @@ diff --git a/sound/nac-audio/snd-imxesai-sdmamux.c b/sound/nac-audio/snd-imxesai
 new file mode 100644
 --- /dev/null
 +++ b/sound/nac-audio/snd-imxesai-sdmamux.c
-@@ -0,0 +1,940 @@
+@@ -0,0 +1,946 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * nac-audio: the head unit's sound cards, for the emulator.
@@ -134,9 +134,14 @@ new file mode 100644
 +#define ESAI_BUFFER_BYTES	(256 * 1024)
 +#define ESAI_PERIOD_BYTES_MIN	(48 * 2 * 2)
 +
++/*
++ * Explicit sync instructs alsa-lib to exchange hw_ptr/appl_ptr via SYNC_PTR rather than mapping
++ * the status/control pages, so 32-bit ARM user space under qemu-arm works on a 64-bit guest
++ * kernel while sample data remains memory-mapped.
++ */
 +static const struct snd_pcm_hardware esai_playback = {
 +	.info = SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_MMAP_VALID | SNDRV_PCM_INFO_INTERLEAVED |
-+		SNDRV_PCM_INFO_RESUME,
++		SNDRV_PCM_INFO_RESUME | SNDRV_PCM_INFO_EXPLICIT_SYNC,
 +	.formats = SNDRV_PCM_FMTBIT_S16_LE,
 +	.rates = ESAI_PLAYBACK_RATES,
 +	.rate_min = 8000,
@@ -153,7 +158,7 @@ new file mode 100644
 +
 +static const struct snd_pcm_hardware esai_capture = {
 +	.info = SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_MMAP_VALID | SNDRV_PCM_INFO_INTERLEAVED |
-+		SNDRV_PCM_INFO_RESUME,
++		SNDRV_PCM_INFO_RESUME | SNDRV_PCM_INFO_EXPLICIT_SYNC,
 +	.formats = SNDRV_PCM_FMTBIT_S16_LE,
 +	.rates = SNDRV_PCM_RATE_48000,
 +	.rate_min = 48000,
@@ -186,7 +191,8 @@ new file mode 100644
 +#define SSI_HW(rates_, min_, max_) {						\
 +	.info = SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_MMAP_VALID |		\
 +		SNDRV_PCM_INFO_INTERLEAVED | SNDRV_PCM_INFO_BLOCK_TRANSFER |	\
-+		SNDRV_PCM_INFO_PAUSE | SNDRV_PCM_INFO_RESUME,			\
++		SNDRV_PCM_INFO_PAUSE | SNDRV_PCM_INFO_RESUME |			\
++		SNDRV_PCM_INFO_EXPLICIT_SYNC,					\
 +	.formats = SNDRV_PCM_FMTBIT_S16_LE,					\
 +	.rates = (rates_),							\
 +	.rate_min = (min_),							\

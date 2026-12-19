@@ -76,7 +76,7 @@ jobs:
         run: cargo test --workspace --locked --no-fail-fast
 
   guest:
-    name: Guest (ARM, checked without linking)
+    name: Guest (ARM and x86-64, checked without linking)
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -89,12 +89,22 @@ jobs:
           rustup target add armv7-unknown-linux-gnueabi armv7-unknown-linux-musleabi x86_64-unknown-linux-musl --toolchain "$RUSTUP_TOOLCHAIN"
       - name: Check formatting
         run: cargo fmt --all --check
-      - name: Check lints
+      - name: Check lints of the ARM firmware libraries
         if: ${{ !cancelled() }}
-        run: cargo clippy --workspace --exclude nac-init --locked -- -D warnings
-      - name: Check lints of the initramfs init
+        run: >
+          cargo clippy --workspace --exclude nac-bench --exclude nac-init --exclude nac-vucd
+          --exclude nac-lvdsd --exclude nac-gnssd --exclude nac-diranad --exclude nac-csrd
+          --exclude guest-daemon --exclude nac-vlow-test --exclude nac-gpio-test
+          --locked -- -D warnings
+      - name: Check lints of the ARM benchmark
         if: ${{ !cancelled() }}
-        run: cargo clippy -p nac-init --target x86_64-unknown-linux-musl --locked -- -D warnings
-      - name: Test the pixel library on the host
+        run: cargo clippy -p nac-bench --target armv7-unknown-linux-musleabi --locked -- -D warnings
+      - name: Check lints of the x86-64 guest init and daemons
         if: ${{ !cancelled() }}
-        run: cargo test -p blit --locked --target host-tuple
+        run: >
+          cargo clippy -p nac-init -p nac-vucd -p nac-lvdsd -p nac-gnssd -p nac-diranad -p nac-csrd
+          -p guest-daemon -p nac-vlow-test -p nac-gpio-test
+          --target x86_64-unknown-linux-musl --locked -- -D warnings
+      - name: Test the pixel and benchmark libraries on the host
+        if: ${{ !cancelled() }}
+        run: cargo test -p blit -p nac-bench --locked --target host-tuple
