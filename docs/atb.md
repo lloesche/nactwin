@@ -32,7 +32,10 @@ product id) with values from persistence (`ERG_OVIP_ATB2_EU_I_PRODUCT_VALUE`, â€
 the table above when persistence has none. The firmware's registry gives the box's vendor id as
 `114f` (`ERG_OVIP_TBM_VENDOR_ID_VALUE`), a Wavecom/Sierra Wireless id, which nothing checks.
 
-At boot the pop-up can fail once if it tries to connect before the Wayland socket exists.
+The head unit powers port 3 for the box when the kernel sets up the [USB hub](usb.md).
+The emulated hub's feature controller exposes the interface class, subclass and protocol
+(`ff/ff/ff`) that the [USB supervision driver](conti-devices.md#the-usb-supervision) matches.
+The pop-up starts without waiting for the compositor and can fail if the Wayland socket is absent.
 The unit's own recovery service restarts it, and the emulator preserves this behaviour.
 
 Linux names a CDC Ethernet interface `usb0` (rather than `eth<n>`) when its MAC address is locally
