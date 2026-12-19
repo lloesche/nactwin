@@ -11,7 +11,7 @@ lacks a usable GPU path, reporting the fallback in the dashboard sidebar and in 
 | Layer | Software fallback | Default `virgl` path |
 |---|---|---|
 | QEMU display | `-display none` (+ `-vnc`) | `-display egl-headless` (+ `-vnc`) |
-| QEMU GPU devices | `virtio-gpu-pci,xres=1600,yres=480` | 2D `virtio-gpu-pci,xres=1600,yres=480` (scanout) + 3D `virtio-gpu-gl-pci,max_outputs=1,xres=640,yres=480` (render node) |
+| QEMU GPU devices | `virtio-gpu-pci,xres=1600,yres=480` | 2D `virtio-gpu-pci,xres=1600,yres=480` (scanout) + 3D `virtio-gpu-gl-pci,max_outputs=1,xres=640,yres=480` (render node only; its 640×480 output is a placeholder that is never displayed) |
 | Host renderer (Windows) | None (2D scanout only) | `libvirglrenderer-1.dll` + `libepoxy-0.dll` + bundled ANGLE (`libEGL.dll`, `libGLESv2.dll`) on Direct3D 11 |
 | Host renderer (Linux) | None (2D scanout only) | Native `virglrenderer` on host EGL/DRM render node (no ANGLE required) |
 | Guest kernel | `CONFIG_DRM_VIRTIO_GPU=y` (`/dev/fb0`) | Same kernel (`/dev/fb0` on 2D `card0`/`renderD128`, 3D `card1`/`renderD129`), `nac.gpu=virgl` |
