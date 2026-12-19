@@ -1,0 +1,13 @@
+flowchart TB
+    l_fw["ARMv7 firmware: winston -> Qt HMI (touch), DispMgrDaemon & NodeStateManager (/dev/lvds_ts)"]
+    l_qarm["qemu-arm: arm-records.patch (24-byte x86-64 to 16-byte ARM32 input_event) & arm-ioctl.patch"]
+    l_kern["x86-64 Linux 6.6 kernel: uinput/evdev (/dev/input/localgestures0) & CUSE (/dev/lvds_ts)"]
+    l_daemon["Native x86-64 guest daemon: nac-lvdsd (10 ms panel scan, 90 ms gesture look-ahead)"]
+    l_qemu["QEMU q35: virtio-serial-pci port (nac-lvds) & loopback TCP touch link"]
+    l_host["Host: nactwin cockpit pointer click on touchscreen"]
+
+    l_fw <-->|"ARM32 input_event reads & /dev/lvds_ts ioctls"| l_qarm
+    l_qarm <-->|"Native x86-64 read() / ioctl() syscalls"| l_kern
+    l_kern <-->|"uinput event writes & CUSE ioctl dispatch"| l_daemon
+    l_daemon <-->|"Virtio port handshake & touch lines"| l_qemu
+    l_qemu <-->|"Touch link handshake & output pixel messages"| l_host

@@ -1,0 +1,56 @@
+sequenceDiagram
+    participant App as nactwin / nac-emu + BSI
+    participant QEMU as QEMU q35 (WHPX/KVM)
+    participant Init as nac-init (x86-64)
+    participant FW as ARMv7 Firmware (qemu-arm)
+    participant VUC as nac-vucd (VUC)
+
+    App->>App: Probe hypervisor & GPU, prepare NAND/eMMC/DTB/initramfs
+
+    opt Stage 1: Fresh unit (FactoryLoad)
+        App->>QEMU: Start VM (BootMode::FactoryLoad) + nac-factory FTP station
+        QEMU->>Init: Boot x86-64 Linux 6.6 kernel
+        Init->>Init: Attach nac-nand/UBI, install rootfs/tsw volumes, unpack update system, register qemu-arm
+        Init->>FW: Exec update /init (oip-cpi-usbboot.target)
+        FW->>App: ups-loader fetches install.txt & installs persistence RCTs over usb0
+        FW-->>App: Report factory success
+        App->>App: Record factory-loaded
+        App->>QEMU: Stop VM for next stage
+    end
+
+    opt Stage 2: Blank eMMC or new firmware (Update)
+        App->>QEMU: Start VM (BootMode::Update) with update seed & medium
+        QEMU->>Init: Boot x86-64 Linux 6.6 kernel
+        Init->>Init: Update rootfs/tsw volumes if changed, unpack update system, register qemu-arm
+        Init->>FW: Exec update /init
+        FW->>FW: Partition/format eMMC (rebooting once if blank), unpack datastores, install opkg packages
+        FW-->>App: Announce update complete & reboot (exits QEMU)
+        App->>App: Write installed-firmware.stamp
+    end
+
+    Note over App,VUC: Stage 3: Production boot & VUC power lifecycle
+    App->>QEMU: Start VM (BootMode::Normal) & attach host links
+    QEMU->>Init: Boot x86-64 Linux 6.6 kernel
+    Init->>Init: Attach nac-nand/UBI, reconcile overlay manifest, mount rootfs + overlayfs
+    Init->>Init: Register qemu-arm in binfmt_misc (flag F), switch_root, run power-on programs, start avDiranaBoot
+    Init->>FW: Exec /sbin/init (early-init -> systemd)
+    FW->>VUC: Start native x86-64 daemons (nac-vucd, nac-lvdsd, nac-diranad, nac-gnssd, nac-csrd)
+    App->>VUC: Send BSI comfort-CAN snapshot (ignition, phase, economy, language)
+    Note over VUC: Power state: Booting
+    FW->>VUC: NodeStateManager opens /dev/vuc_sys & sends ready
+    VUC->>FW: Request UserOn (ignition on / knob) or VisualOff (door/unlock wake)
+    FW-->>VUC: Acknowledge UserOn (HMI & LVDS active) or VisualOff (blank & muted)
+    Note over VUC: Power state: UserOn (or VisualOff on silent wake)
+
+    App->>VUC: Ignition off (START/STOP)
+    VUC->>FW: Request VisualOff (or stay in UserOn when after-run option is on)
+    FW-->>VUC: Acknowledge VisualOff (Linux stays running for instant resume)
+    Note over VUC: Power state: VisualOff
+
+    App->>VUC: BSI bus sleep timer expires (switch-to-standby -> standby)
+    Note over VUC: Power state: Shutdown (normal 100 s + 13 s LVDS down, or fast 12 s)
+    VUC->>FW: Request normal Shutdown (or fast shutdown when closing app)
+    FW-->>VUC: Flush state, unmount writable volumes, acknowledge Shutdown
+    Note over VUC: Power state: PowerOff
+    VUC-->>App: Emit power off
+    App->>QEMU: Sync guest storage & stop VM

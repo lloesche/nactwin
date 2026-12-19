@@ -49,7 +49,9 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   emulator,
   `make check-lifecycle` runs the automated end-to-end lifecycle check from a fresh unit through
   factory loading, update and production HMI hold (`NAC_CHECK_OUT`, `NAC_CHECK_BUDGET`,
-  `NAC_CHECK_HOLD`, `NAC_CHECK_ARGS`), `make runtime` assembles the app's emulator runtime.
+  `NAC_CHECK_HOLD`, `NAC_CHECK_ARGS`), `make runtime` assembles the app's emulator runtime,
+  `make diagrams` re-renders `docs/diagrams/*.mmd` to SVG with a pinned `mermaid-cli` (keeping its
+  downloads and browser cache under git-ignored `data/`).
   Machine settings (rootfs, NAND, QEMU, overrides) go in an untracked `local.mk` that the
   Makefile includes.
 - Release builds only. Checks scale with the change: small edits get their touched tests plus

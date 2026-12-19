@@ -1,0 +1,52 @@
+flowchart TB
+    subgraph car["Real car (Citroën C4 Grand Picasso II)"]
+        direction TB
+        car_user["Driver: displays, panel & wheel keys, roof SOS/assistance"]
+        car_fw["ARMv7 NAC firmware (systemd, winston, Qt HMI, navigation, services)"]
+        car_kern["Linux 3.10 i.MX BSP + vendor kernel modules"]
+        car_soc["i.MX6 Quad SoC (4x Cortex-A9, Vivante GPU, CAAM, GPIOs, I2C, ESAI/SSI)"]
+        car_lvds["7-inch LVDS touchscreen & 12-inch panoramic cluster (LVDS1/2 + touch UART)"]
+        car_vuc["VUC (RH850 MCU, SPI + panel keys) <-> Car BSI (comfort CAN + wheel keys)"]
+        car_board["Board chips: Dirana3 tuner/DSP, CSR9300 BT/Wi-Fi, SiRFstarV GNSS & gyro"]
+        car_stor["Storage & USB: raw NAND (NBA/UBI), eMMC, USB4604 hub, ATB (roof buttons)"]
+
+        car_user <--> car_lvds
+        car_user --> car_vuc
+        car_user --> car_stor
+        car_fw <--> car_kern
+        car_kern <--> car_soc
+        car_soc <--> car_lvds
+        car_soc <--> car_vuc
+        car_vuc <--> car_lvds
+        car_soc <--> car_board
+        car_soc <--> car_stor
+    end
+
+    subgraph twin["nactwin (Host PC)"]
+        direction TB
+        subgraph twin_vm["QEMU q35 VM (WHPX on Windows / KVM on Linux)"]
+            direction TB
+            tfw["Unchanged ARMv7 NAC firmware (systemd, winston, Qt HMI, navigation, services)"]
+            qarm["qemu-arm (binfmt_misc) + ARM shims (sw-output, soft-gpu/Mesa)"]
+            gkern["Our x86-64 Linux 6.6 kernel & drivers (nac-nand, nac-audio, nac-i2c, nac-gpio, nac-positioning, caam-blob, vlow, CSR modules)"]
+            gdaemons["Native x86-64 daemons: nac-vucd, nac-lvdsd, nac-diranad, nac-gnssd, nac-csrd"]
+
+            tfw <--> qarm
+            qarm <--> gkern
+            gkern <--> gdaemons
+        end
+
+        subgraph twin_host["Host PC (Windows / Linux)"]
+            direction TB
+            h_io["QEMU devices: virtio-gpu (2D + virgl), virtio-sound, virtio-blk (NAND/maps), sdhci-pci (eMMC), qemu-xhci"]
+            h_app["nactwin (sidebar, both screens, controls, BSI model, nac-cluster, car position)"]
+            h_svcs["Host backends: nac-broadcast (FM/streams), nac-csr, nac-usb-hub, nac-atb, nac-usb"]
+
+            h_io <--> h_app
+            h_io <--> h_svcs
+        end
+
+        gdaemons <-->|"virtio-serial (vuc, lvds, position)"| h_app
+        gdaemons <-->|"virtio-serial (radio, csr)"| h_svcs
+        gkern <-->|"PCI / virtio / usb-redir"| h_io
+    end

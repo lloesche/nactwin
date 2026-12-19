@@ -7,7 +7,8 @@ nactwin's layers, traces one request across the stack, catalogues every emulated
 through the boot and power lifecycle, and shows what runs where.
 
 Each emulated subsystem has its own topic document in `docs/` with wire formats, protocols, and
-implementation details; this overview links to them rather than duplicating them.
+implementation details; this overview links to them rather than duplicating them. The diagrams below
+are pre-rendered from `docs/diagrams/*.mmd` by `make diagrams`.
 
 ## 1. The real car vs. nactwin
 
@@ -22,60 +23,9 @@ VM, while `qemu-arm` translates only the firmware's ARMv7 user-space processes. 
 subsystem is replaced by a matching guest kernel driver, a native x86-64 guest daemon, or a
 host-side Rust component.
 
-```mermaid
-flowchart TB
-    subgraph car["Real car (Citroën C4 Grand Picasso II)"]
-        direction TB
-        car_user["Driver: displays, panel & wheel keys, roof SOS/assistance"]
-        car_fw["ARMv7 NAC firmware (systemd, winston, Qt HMI, navigation, services)"]
-        car_kern["Linux 3.10 i.MX BSP + vendor kernel modules"]
-        car_soc["i.MX6 Quad SoC (4x Cortex-A9, Vivante GPU, CAAM, GPIOs, I2C, ESAI/SSI)"]
-        car_lvds["7-inch LVDS touchscreen & 12-inch panoramic cluster (LVDS1/2 + touch UART)"]
-        car_vuc["VUC (RH850 MCU, SPI + panel keys) <-> Car BSI (comfort CAN + wheel keys)"]
-        car_board["Board chips: Dirana3 tuner/DSP, CSR9300 BT/Wi-Fi, SiRFstarV GNSS & gyro"]
-        car_stor["Storage & USB: raw NAND (NBA/UBI), eMMC, USB4604 hub, ATB (roof buttons)"]
+![Architecture comparison of the real Citroën C4 Grand Picasso II NAC head unit stack (driver, ARMv7 firmware, Linux 3.10 BSP, i.MX6 Quad SoC, LVDS displays, VUC/BSI, board chips, and storage) alongside nactwin's QEMU q35 virtual machine, qemu-arm translator, x86-64 Linux 6.6 kernel, native guest daemons, and host PC app and backends](diagrams/real-car-vs-nactwin.svg)
 
-        car_user <--> car_lvds
-        car_user --> car_vuc
-        car_user --> car_stor
-        car_fw <--> car_kern
-        car_kern <--> car_soc
-        car_soc <--> car_lvds
-        car_soc <--> car_vuc
-        car_vuc <--> car_lvds
-        car_soc <--> car_board
-        car_soc <--> car_stor
-    end
-
-    subgraph twin["nactwin (Host PC)"]
-        direction TB
-        subgraph twin_vm["QEMU q35 VM (WHPX on Windows / KVM on Linux)"]
-            direction TB
-            tfw["Unchanged ARMv7 NAC firmware (systemd, winston, Qt HMI, navigation, services)"]
-            qarm["qemu-arm (binfmt_misc) + ARM shims (sw-output, soft-gpu/Mesa)"]
-            gkern["Our x86-64 Linux 6.6 kernel & drivers (nac-nand, nac-audio, nac-i2c, nac-gpio, nac-positioning, caam-blob, vlow, CSR modules)"]
-            gdaemons["Native x86-64 daemons: nac-vucd, nac-lvdsd, nac-diranad, nac-gnssd, nac-csrd"]
-
-            tfw <--> qarm
-            qarm <--> gkern
-            gkern <--> gdaemons
-        end
-
-        subgraph twin_host["Host PC (Windows / Linux)"]
-            direction TB
-            h_io["QEMU devices: virtio-gpu (2D + virgl), virtio-sound, virtio-blk (NAND/maps), sdhci-pci (eMMC), qemu-xhci"]
-            h_app["nactwin (sidebar, both screens, controls, BSI model, nac-cluster, car position)"]
-            h_svcs["Host backends: nac-broadcast (FM/streams), nac-csr, nac-usb-hub, nac-atb, nac-usb"]
-
-            h_io <--> h_app
-            h_io <--> h_svcs
-        end
-
-        gdaemons <-->|"virtio-serial (vuc, lvds, position)"| h_app
-        gdaemons <-->|"virtio-serial (radio, csr)"| h_svcs
-        gkern <-->|"PCI / virtio / usb-redir"| h_io
-    end
-```
+Source: [real-car-vs-nactwin.mmd](diagrams/real-car-vs-nactwin.mmd)
 
 Key architectural choices reflected in this layout:
 
@@ -106,21 +56,9 @@ The stack below traces a concrete interaction end to end: a finger touching the 
 in `nactwin` flowing up to `winston` and the Qt HMI, alongside `DispMgrDaemon` and
 `NodeStateManager` issuing display-control ioctls down to `/dev/lvds_ts`.
 
-```mermaid
-flowchart TB
-    l_fw["ARMv7 firmware: winston -> Qt HMI (touch), DispMgrDaemon & NodeStateManager (/dev/lvds_ts)"]
-    l_qarm["qemu-arm: arm-records.patch (24-byte x86-64 to 16-byte ARM32 input_event) & arm-ioctl.patch"]
-    l_kern["x86-64 Linux 6.6 kernel: uinput/evdev (/dev/input/localgestures0) & CUSE (/dev/lvds_ts)"]
-    l_daemon["Native x86-64 guest daemon: nac-lvdsd (10 ms panel scan, 90 ms gesture look-ahead)"]
-    l_qemu["QEMU q35: virtio-serial-pci port (nac-lvds) & loopback TCP touch link"]
-    l_host["Host: nactwin cockpit pointer click on touchscreen"]
+![Layer stack of one firmware process tracing a touchscreen click and /dev/lvds_ts ioctl across six layers: ARMv7 firmware (winston, Qt HMI, DispMgrDaemon, NodeStateManager), qemu-arm record and ioctl translation, x86-64 Linux 6.6 uinput and CUSE, native nac-lvdsd guest daemon, QEMU q35 virtio-serial and touch link, and the host nactwin cockpit](diagrams/process-layer-stack.svg)
 
-    l_fw <-->|"ARM32 input_event reads & /dev/lvds_ts ioctls"| l_qarm
-    l_qarm <-->|"Native x86-64 read() / ioctl() syscalls"| l_kern
-    l_kern <-->|"uinput event writes & CUSE ioctl dispatch"| l_daemon
-    l_daemon <-->|"Virtio port handshake & touch lines"| l_qemu
-    l_qemu <-->|"Touch link handshake & output pixel messages"| l_host
-```
+Source: [process-layer-stack.mmd](diagrams/process-layer-stack.mmd)
 
 Three translation patterns cover every interface the firmware uses (details in
 [usermode.md](usermode.md)):
@@ -183,64 +121,9 @@ Once production boots, the simulated BSI (`nactwin::bsi`) and the emulated VUC p
 `Shutdown` → `PowerOff`), matching the real vehicle's wake, ignition-off, economy-mode, and
 standby transitions.
 
-```mermaid
-sequenceDiagram
-    participant App as nactwin / nac-emu + BSI
-    participant QEMU as QEMU q35 (WHPX/KVM)
-    participant Init as nac-init (x86-64)
-    participant FW as ARMv7 Firmware (qemu-arm)
-    participant VUC as nac-vucd (VUC)
+![Sequence diagram of nactwin's boot modes and VUC power lifecycle across nactwin/BSI, QEMU q35, nac-init, ARMv7 firmware, and nac-vucd: optional Stage 1 FactoryLoad, optional Stage 2 Update, and Stage 3 production boot through Booting, UserOn, VisualOff, Shutdown, and PowerOff](diagrams/boot-and-lifecycle.svg)
 
-    App->>App: Probe hypervisor & GPU, prepare NAND/eMMC/DTB/initramfs
-
-    opt Stage 1: Fresh unit (FactoryLoad)
-        App->>QEMU: Start VM (BootMode::FactoryLoad) + nac-factory FTP station
-        QEMU->>Init: Boot x86-64 Linux 6.6 kernel
-        Init->>Init: Attach nac-nand/UBI, install rootfs/tsw volumes, unpack update system, register qemu-arm
-        Init->>FW: Exec update /init (oip-cpi-usbboot.target)
-        FW->>App: ups-loader fetches install.txt & installs persistence RCTs over usb0
-        FW-->>App: Report factory success
-        App->>App: Record factory-loaded
-        App->>QEMU: Stop VM for next stage
-    end
-
-    opt Stage 2: Blank eMMC or new firmware (Update)
-        App->>QEMU: Start VM (BootMode::Update) with update seed & medium
-        QEMU->>Init: Boot x86-64 Linux 6.6 kernel
-        Init->>Init: Update rootfs/tsw volumes if changed, unpack update system, register qemu-arm
-        Init->>FW: Exec update /init
-        FW->>FW: Partition/format eMMC (rebooting once if blank), unpack datastores, install opkg packages
-        FW-->>App: Announce update complete & reboot (exits QEMU)
-        App->>App: Write installed-firmware.stamp
-    end
-
-    Note over App,VUC: Stage 3: Production boot & VUC power lifecycle
-    App->>QEMU: Start VM (BootMode::Normal) & attach host links
-    QEMU->>Init: Boot x86-64 Linux 6.6 kernel
-    Init->>Init: Attach nac-nand/UBI, reconcile overlay manifest, mount rootfs + overlayfs
-    Init->>Init: Register qemu-arm in binfmt_misc (flag F), switch_root, run power-on programs, start avDiranaBoot
-    Init->>FW: Exec /sbin/init (early-init -> systemd)
-    FW->>VUC: Start native x86-64 daemons (nac-vucd, nac-lvdsd, nac-diranad, nac-gnssd, nac-csrd)
-    App->>VUC: Send BSI comfort-CAN snapshot (ignition, phase, economy, language)
-    Note over VUC: Power state: Booting
-    FW->>VUC: NodeStateManager opens /dev/vuc_sys & sends ready
-    VUC->>FW: Request UserOn (ignition on / knob) or VisualOff (door/unlock wake)
-    FW-->>VUC: Acknowledge UserOn (HMI & LVDS active) or VisualOff (blank & muted)
-    Note over VUC: Power state: UserOn (or VisualOff on silent wake)
-
-    App->>VUC: Ignition off (START/STOP)
-    VUC->>FW: Request VisualOff (or stay in UserOn when after-run option is on)
-    FW-->>VUC: Acknowledge VisualOff (Linux stays running for instant resume)
-    Note over VUC: Power state: VisualOff
-
-    App->>VUC: BSI bus sleep timer expires (switch-to-standby -> standby)
-    Note over VUC: Power state: Shutdown (normal 100 s + 13 s LVDS down, or fast 12 s)
-    VUC->>FW: Request normal Shutdown (or fast shutdown when closing app)
-    FW-->>VUC: Flush state, unmount writable volumes, acknowledge Shutdown
-    Note over VUC: Power state: PowerOff
-    VUC-->>App: Emit power off
-    App->>QEMU: Sync guest storage & stop VM
-```
+Source: [boot-and-lifecycle.mmd](diagrams/boot-and-lifecycle.mmd)
 
 Additional lifecycle details:
 
@@ -259,32 +142,9 @@ Additional lifecycle details:
 nactwin keeps a sharp boundary between what we build and what comes from the firmware update, and
 between native execution and ARM translation:
 
-```mermaid
-flowchart LR
-    subgraph host["Host PC (native Rust + QEMU)"]
-        h_ours["Ours: nactwin, nac-emu, nac-image, nac-firmware, nac-broadcast, nac-csr, nac-atb, nac-usb-hub, nac-usb, nac-factory, nac-check, QEMU + ANGLE"]
-    end
+![Execution boundary diagram showing what runs on the Host PC (nactwin, host crates, QEMU, ANGLE), inside the VM's native x86-64 zone (Linux 6.6 kernel, guest daemons, static qemu-arm), and inside the VM's ARMv7 user-space zone (our graphics shims and overlay alongside the unchanged NAC firmware), with the interfaces between them](diagrams/what-runs-where.svg)
 
-    subgraph vm_native["VM: x86-64 native (WHPX / KVM)"]
-        direction TB
-        k_ours["Ours (kernel): Linux 6.6 + custom drivers & CSR/cryptodev modules"]
-        d_ours["Ours (daemons & init): nac-init, nac-vucd, nac-lvdsd, nac-diranad, nac-gnssd, nac-csrd"]
-        q_ours["Ours (translator): static qemu-arm (ioctl, record, syscall & netfilter patches)"]
-    end
-
-    subgraph vm_arm["VM: ARMv7 user space (under qemu-arm)"]
-        direction TB
-        a_ours["Ours (shims & overlay): libwlxs-sw-output.so, soft-gpu + Mesa, systemd/udev overlay"]
-        a_fw["Firmware (unchanged): early-init, systemd 204, GENIVI stack, winston, Qt HMI, TomTom nav, Cinemo, brsCore, Synergy BT/Wi-Fi"]
-    end
-
-    h_ours <-->|"QMP, VNC, virtio-serial, usb-redir, virtio-blk/sound/gpu"| k_ours
-    k_ours <-->|"CUSE, uinput, nac-i2c, nac-gpio, virtio ports"| d_ours
-    k_ours <-->|"Native x86-64 syscalls"| q_ours
-    q_ours <-->|"ARMv7 syscalls, ioctls, evdev/ALSA, MTD"| a_fw
-    q_ours <-->|"ARMv7 DRM & fbdev ioctls"| a_ours
-    a_ours <-->|"EGL/GLES & Wayland output plugin ABI"| a_fw
-```
+Source: [what-runs-where.mmd](diagrams/what-runs-where.mmd)
 
 | Execution zone | Ours (nactwin) | Firmware's (unchanged) |
 |---|---|---|

@@ -1,0 +1,24 @@
+flowchart LR
+    subgraph host["Host PC (native Rust + QEMU)"]
+        h_ours["Ours: nactwin, nac-emu, nac-image, nac-firmware, nac-broadcast, nac-csr, nac-atb, nac-usb-hub, nac-usb, nac-factory, nac-check, QEMU + ANGLE"]
+    end
+
+    subgraph vm_native["VM: x86-64 native (WHPX / KVM)"]
+        direction TB
+        k_ours["Ours (kernel): Linux 6.6 + custom drivers & CSR/cryptodev modules"]
+        d_ours["Ours (daemons & init): nac-init, nac-vucd, nac-lvdsd, nac-diranad, nac-gnssd, nac-csrd"]
+        q_ours["Ours (translator): static qemu-arm (ioctl, record, syscall & netfilter patches)"]
+    end
+
+    subgraph vm_arm["VM: ARMv7 user space (under qemu-arm)"]
+        direction TB
+        a_ours["Ours (shims & overlay): libwlxs-sw-output.so, soft-gpu + Mesa, systemd/udev overlay"]
+        a_fw["Firmware (unchanged): early-init, systemd 204, GENIVI stack, winston, Qt HMI, TomTom nav, Cinemo, brsCore, Synergy BT/Wi-Fi"]
+    end
+
+    h_ours <-->|"QMP, VNC, virtio-serial, usb-redir, virtio-blk/sound/gpu"| k_ours
+    k_ours <-->|"CUSE, uinput, nac-i2c, nac-gpio, virtio ports"| d_ours
+    k_ours <-->|"Native x86-64 syscalls"| q_ours
+    q_ours <-->|"ARMv7 syscalls, ioctls, evdev/ALSA, MTD"| a_fw
+    q_ours <-->|"ARMv7 DRM & fbdev ioctls"| a_ours
+    a_ours <-->|"EGL/GLES & Wayland output plugin ABI"| a_fw

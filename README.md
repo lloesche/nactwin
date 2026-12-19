@@ -60,6 +60,7 @@ make check-lifecycle # automated headless lifecycle check from factory load to H
 make runtime         # the emulator runtime, next to the dashboard app's release build
 make dist            # the same as make: the dashboard app as one portable executable
 make radio-data      # refresh the bundled transmitter catalogue, attribution and stream table
+make diagrams        # re-render docs/diagrams/*.mmd to SVG (needs Node/npx; caches under data/)
 ```
 
 The dashboard app is `nactwin` (`nactwin --help`): drop the firmware and map update packages onto

@@ -16,6 +16,7 @@
 #   make runtime         assemble the folder the nactwin app starts machines from
 #   make dist            the nactwin app as one portable executable, runtime embedded
 #   make radio-data      refresh the bundled transmitter catalogue, attribution and stream table
+#   make diagrams        render docs/diagrams/*.mmd to SVG with a pinned mermaid-cli
 #   make clean           remove build output
 #
 # Machine-specific settings (toolchain, cache and temp paths, emulator files) go in an untracked
@@ -161,8 +162,15 @@ NAC_QEMU_DIR ?=
 # any third-party notices shipped alongside it) into the runtime's qemu/ folder.
 NAC_ANGLE_DIR ?=
 
+# make diagrams: render docs/diagrams/*.mmd to SVG with a pinned mermaid-cli.
+# Package and headless-browser caches stay inside git-ignored data/.
+MERMAID_CLI := @mermaid-js/mermaid-cli@12.2.0
+DIAGRAMS_DIR := docs/diagrams
+DIAGRAMS_CONFIG := $(DIAGRAMS_DIR)/mermaid.json
+DIAGRAMS_CACHE ?= data/mermaid-cache
+
 .PHONY: all code build guest guest-x86 bench test lint check kernel
-.PHONY: qemu-arm qemu-arm-test run check-lifecycle runtime dist radio-data clean
+.PHONY: qemu-arm qemu-arm-test run check-lifecycle runtime dist radio-data diagrams clean
 
 all: dist
 
@@ -298,6 +306,24 @@ radio-data:
 	$(CARGO) build --release -p nac-broadcast
 	$(TARGET_DIR)/release/nac-broadcast$(EXE) import --catalogue $(RADIO_TRANSMITTERS) --attribution $(RADIO_ATTRIBUTION)
 	$(TARGET_DIR)/release/nac-broadcast$(EXE) streams --catalogue $(RADIO_TRANSMITTERS) --output $(RADIO_STREAMS)
+
+diagrams:
+	@set -e; \
+	cache="$(abspath $(DIAGRAMS_CACHE))"; \
+	if command -v cygpath >/dev/null 2>&1; then cache="$$(cygpath -m "$$cache")"; fi; \
+	export npm_config_cache="$$cache/npm" \
+	       PUPPETEER_CACHE_DIR="$$cache/puppeteer" \
+	       XDG_CACHE_HOME="$$cache/xdg-cache" \
+	       TMPDIR="$$cache/tmp" TMP="$$cache/tmp" TEMP="$$cache/tmp" \
+	       npm_config_update_notifier=false; \
+	mkdir -p "$$npm_config_cache" "$$PUPPETEER_CACHE_DIR" "$$XDG_CACHE_HOME" "$$TMPDIR"; \
+	for src in $(DIAGRAMS_DIR)/*.mmd; do \
+	  [ -f "$$src" ] || { echo "diagrams: no .mmd sources in $(DIAGRAMS_DIR)" >&2; exit 1; }; \
+	  out="$${src%.mmd}.svg"; \
+	  echo "mmdc $$src -> $$out"; \
+	  npx --yes $(MERMAID_CLI) -q --no-font-embed \
+	    -c "$(DIAGRAMS_CONFIG)" -b white -i "$$src" -o "$$out"; \
+	done
 
 clean:
 	$(CARGO) clean
