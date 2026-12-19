@@ -235,6 +235,12 @@ maps loaded) never flush or retranslate during boot. The shipped default VM RAM 
 | Tier 2 with 64 MiB TB cap (with maps, 6 GiB test VM) | 6 GiB | 2,702 MiB | 3,200 / 3,222 MiB | 7 / +408k (+7.4%) | 66.9 s / 250.1 s | 0 |
 | **Shipped default (Tier 1 + Tier 2 reclaim, 128 MiB cache; measured at 6 GiB)** | **5 GiB** *(default)* | **3,049 MiB** | **2,856 / 2,857 MiB** *(at 6 GiB)* | **0 / 0** | **66.1 s / 245.8 s** | **0** |
 
+The `66.1–67.5 s` runup times in the 32 / 64 / 128 MiB rows above were all measured on fresh first
+production boots before the last-used application file had been persisted, so all three hit the
+firmware-native 50 s fallback race. On warm subsequent boots (the required baseline for boot-time
+comparisons), the shipped 5 GiB / 128 MiB cache defaults reach early HMI runup completion in
+**17.1–20.7 s** (`0/6` stalls; see [emulator.md#performance](emulator.md#performance)).
+
 Kernel KSM was also measured and left disabled: default KSM saved only 5.6 MiB net after 186 s,
 and aggressive KSM cost 25–46 CPU-seconds for 81–89 MiB without preventing OOM.
 
@@ -327,11 +333,13 @@ table above for fresh `0960679` vs `a297e85` `nac-init` timings):
 | Guest 1-min load average at boot | 22–46 peak | ~4 (`3.84`) | — | ~6×–10× lower |
 | `systemd-analyze` total boot | ~4m56s *(unfinished @ user-on)* | — | **32.7 s** *(0 failed units)* | ~9.0× |
 | Firmware `HMI ready` (`c1 0f 01`, guest monotonic) | 33.0 s *(42–166 s host)* | — | **23.1 s** | 1.4× |
-| HMI runup marker (`uifwk.internalapp.runup_complete`) | — | — | **31.5–34.3 s** | — |
+| HMI runup marker (warm boot: 5 GiB / 128 MiB defaults; earlier 3–4 GiB / 32 MiB) | — | — | **17.1–20.7 s** *(0/6 stalls)* / **31.5–34.3 s** | — |
 | Visual FM Radio screen visible (host elapsed) | ~2m02s–4m31s | — | **46.2 s** | **2.6×–5.9×** |
 | Fresh-unit `FactoryLoad` stage | 3m01s *(quiet `a297e85`; 3m53s–6m03s earlier)* | — | 2m32s–4m06s *(shared host)* | ~0.8×–1.2× |
 | Fresh-unit `Update` stage | 7m44s *(quiet `a297e85`; 8m08s–9m58s earlier)* | — | 6m15s–9m38s *(shared host)* | ~0.8×–1.2× |
 
 `FactoryLoad` and `Update` remain close between eras because `Update` is dominated by synchronous
 eMMC speech-bundle extraction (~6.6–7.7 MB/s) rather than guest CPU; production boot, service
-responsiveness, and watchdog margin are where the user-mode VM transforms the experience.
+responsiveness, and watchdog margin are where the user-mode VM transforms the experience. Boot-time
+comparisons should always use a warm subsequent production boot rather than the first boot after
+install (see [emulator.md#performance](emulator.md#performance)).

@@ -702,7 +702,10 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
    (timeline table per start, verdict, VUC events, failed units, active recovery handlers, guest
    and host load, linked screenshots), per-start raw logs under `logs/`, and split
    touchscreen/cluster PNGs at fixed production checkpoints (`1m,3m,10m` by default) under
-   `screenshots/`.
+   `screenshots/`. Because `nac-check` always boots a fresh unit through its first production start
+   (which exercises the firmware-native first-boot startup path described in
+   [Performance](#performance)), its production duration verifies fresh-unit lifecycle stability
+   rather than warm-boot startup speed.
 
 Each start needs only QEMU and host hardware virtualization (WHPX on Windows, KVM on Linux); no
 root rights, image tools or Linux host. The shared folder
@@ -816,6 +819,33 @@ tmpfs I/O by 167×–222× (with `fork`+`exec` at 2.28×, limited by static inte
 [architecture.md](architecture.md#6-why-this-architecture-measurements) for the full comparison
 including NAND/UBI throughput, VM memory footprint, GPU acceleration, and boot milestones, and
 [usermode.md](usermode.md) for the user-mode VM design.
+
+### Boot timing and warm-boot measurement
+
+Boot-time benchmarks and comparisons against the real unit must measure a **warm boot** (the second
+production boot or later, after the first boot has persisted the last-used application state), never
+the first production boot right after a fresh install or firmware update.
+
+- **First-boot startup race (firmware-native):** On the first production boot after a fresh install
+  or update, the firmware's early application launcher races to read its saved last-application file
+  before its companion seeding service finishes copying the factory default onto writable storage.
+  When the early launcher misses the file, it starts no HMI application and the system waits idle
+  until the firmware's 50 s fallback timer brings up the remaining user-mode services, pushing early
+  HMI runup completion from ~17–21 s to ~66–72 s. Across controlled runs with maps attached, that
+  stall hit **7 of 7** fresh first boots (four on the shipped 5 GiB / 128 MiB cache defaults and
+  three across the 6 GiB translation-cache comparison) and **0 of 6** warm subsequent boots on the
+  shipped defaults (**17.1–20.7 s** to early HMI runup completion, **65.9–71.9 s** to full user
+  mode, identical with or without the telematics box). Because the real head unit has the same
+  first-boot-after-update behaviour, the emulator keeps the firmware startup unmodified.
+- **Unclean-kill mismatch:** Switching the active HMI application updates the last-application file
+  on writable flash right away, whereas the matching last-application persistence key is held in the
+  low-voltage emergency store ([vlow.md](vlow.md)) and committed to flash only on a clean VUC
+  shutdown (normal or fast) or on undervoltage. An abrupt kill after switching applications leaves
+  the two records out of sync so the next boot starts the wrong early application and falls back to
+  the same 50 s timer (**3 of 3** observed, ~71–75 s). All normal `nactwin` power-off paths (window
+  close, ignition-off BSI sleep, power save, and a 3 s power-cut hold via undervoltage) commit the
+  emergency store cleanly; abrupt kills (forcing a second window close, process crash, watchdog
+  reset, or interrupting `nac-boot` with Ctrl+C without a VUC shutdown) do not.
 
 ## Status
 
