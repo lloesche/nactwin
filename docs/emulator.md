@@ -347,6 +347,9 @@ stored on its eMMC is lost).
 
 A blank eMMC (no GPT) makes the host start the update, as only the update sets it up. The guest kernel needs the MMC host driver for it
 (`CONFIG_MMC_SDHCI_PCI`, in [`emu/kernel/nac-x86.config`](../emu/kernel/nac-x86.config)).
+The kernel [probes the two controllers synchronously](../emu/kernel/nac-emmc-order.patch)
+because it assigns host numbers at probe time. With concurrent probes the second controller
+can get number zero, leaving early init waiting for a missing `/dev/mmcblk1p2`.
 
 Stopping the machine without a sync can leave the read-write datastore unclean, which the
 firmware's `fsck.ext4 -y` repairs at the next boot, as on the unit.
