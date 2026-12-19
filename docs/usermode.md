@@ -52,8 +52,7 @@ surfaces immediately.
 Guest files fall into two kinds. The firmware's side (the display output plugin, `soft-gpu`
 and Mesa) is ARMv7 code linked against the firmware's EGLIBC. The machine's side runs on the guest
 kernel's architecture: the kernel (`bzImage`), its modules, `nac-init`, `qemu-arm`, and the
-emulated parts' daemons. Once the x86-64 guest daemons and drivers are in place, the runtime ships
-only the user-mode VM's kernel, `qemu-arm`, daemons and `qemu-system-x86_64`.
+emulated parts' daemons. See [the dashboard runtime](dashboard.md) for what ships together.
 
 ## Devices on the x86-64 machine
 
@@ -286,21 +285,6 @@ The live share (`/mnt/host`, 9p) passes the host's 64-bit inode numbers, which a
 without large-file support can't hold (`EOVERFLOW`); it is a development aid the firmware never
 uses.
 
-## Roadmap
-
-1. **The machine:** the x86-64 kernel and its configuration, `nac-init` for x86-64 and the
-   handover, the `qemu-arm` build with its defaults, accelerator detection with its setup hint,
-   and `nac-emu` booting the x86-64 VM directly.
-2. **`qemu-arm`'s translations:** raw passthrough for the requests whose layouts match (our
-   drivers', most of ALSA's, DRM's, MTD's and the watchdog's), about a dozen converters for the
-   rest (see [The firmware's ioctls](#the-firmwares-ioctls)), the evdev and ALSA timer records.
-3. **The parts on x86-64:** the drivers and daemons, `caam-blob`'s port reader, `nac-audio`'s
-   explicit sync, the `cpuinfo` lines, the firmware-visible view in the x86 configuration, and
-   updating the app's embedded runtime to ship the x86-64 guest files.
-4. **Drop system emulation from `main`:** keep only the x86-64 VM path, build recipes and
-   documentation on `main` (the former ARM system-emulation path is preserved on the
-   `system-emulation` archive branch).
-
 ## Status
 
 `main` runs the x86-64 user-mode VM directly with no system-emulation path (archived on
@@ -313,9 +297,12 @@ coprocessor table across threads, shrinking `ARM_MAX_VQ` to 128-bit NEON, cappin
 two, shrinking the initial QHT and per-thread jump cache, capping the default translation cache at
 32 MiB and reclaiming discarded pages with `MADV_DONTNEED` and `malloc_trim` on flush), a 3 GiB
 default VM memory size, and WHPX/KVM detection as
-the sole `nac-emu` launch path (missing hypervisor returns an error with a setup hint). Update
-provisioning and production boot reach `basic.target` and D-Bus service activation before the
-remaining x86-64 drivers and daemons are installed.
+the sole `nac-emu` launch path (missing hypervisor returns an error with a setup hint). The guest
+drivers and daemons run on x86-64. Factory loading and update lead into production boot with a working
+FM radio screen ([measurements](architecture.md#6-why-this-architecture-measurements)).
+The dashboard plays FM streams on the host ([broadcast.md](broadcast.md)).
+`make check-lifecycle` checks the sequence and watches for HMI restarts
+([emulator.md](emulator.md)).
 
 The ARM ioctl patches translate the observed PCM and control requests, watchdog, standard
 framebuffer operations, virtio GPU, input, I2C, flash, cryptodev, autofs and network setup,
@@ -324,8 +311,7 @@ ALSA timer reads. The patch series also covers UniFi, the WEXT commands of `unif
 the `fanotify_init` and `fanotify_mark` calls used by persistence checks. The framebuffer
 request `0x803c462f` reads the display controller's colour-space conversion coefficients.
 It returns `ENOTTY` because virtio-gpu has no such registers. ARM Mesa can submit virgl
-commands and read back pixels. Playback and rendering through the firmware UI still need
-verification with the remaining drivers and daemons.
+commands and read back pixels.
 
 ConnMan uses IPv4 iptables to restore and save connection marks and mark packets by owner, and
 the firewall service restores IPv4 and IPv6 rule sets. ConnMan, `iptables-restore` and

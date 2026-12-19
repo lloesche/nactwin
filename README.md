@@ -7,9 +7,9 @@ The NAC is the infotainment head unit of many Peugeot, Citroën, DS and Opel car
 longer receive updates. nactwin documents what's inside and builds the tooling to run and modify
 the original software on a desk.
 
-The goal is a virtual dashboard: load the original update packages, boot them in an emulator, and
-work with both screens, the steering-wheel and panel buttons and the vehicle signals — with a fast
-edit-and-test loop for custom changes. See [Architecture](docs/architecture.md) for diagrams of how
+The virtual dashboard boots the original update packages in an emulator. You can use both
+screens, the steering-wheel and panel buttons and the vehicle signals, with a fast edit-and-test
+loop for custom changes. See [Architecture](docs/architecture.md) for diagrams of how
 nactwin compares with the real car, how each hardware part is emulated, and what runs where.
 
 ## Documentation
@@ -29,7 +29,7 @@ nactwin compares with the real car, how each hardware part is emulated, and what
 | [Broadcast](docs/broadcast.md) | What the radio receives where the car is: real transmitters, their reception, RDS, the stations' live streams |
 | [Bluetooth and Wi-Fi chip](docs/bluetooth-wifi-chip.md) | The CSR9300, its driver and bring-up, the firmware's Bluetooth stack, and the emulated chip |
 | [Vehicle controller](docs/vuc.md) | The VUC's channels to the firmware, the lifecycle, and the emulated VUC with its link to the vehicle |
-| [Instrument cluster](docs/cluster.md) | Outgoing CAN frames from the head unit (radio, media, phone, navigation guidance, speed limit, clock) and how the panoramic cluster displays them |
+| [Instrument cluster](docs/cluster.md) | How the panoramic cluster displays radio, media, phone, navigation guidance, speed limit and time from the head unit and the BSI |
 | [NAND](docs/nand.md) | The raw NAND: geometry, partitions, the firmware's block manager NBA, and the emulated chip |
 | [Image I/O](docs/imageio.md) | The firmware's images on raw flash: the hardware info, the bootloader's exchange data, `/proc/oip/ssw/shm_access` |
 | [Low-voltage detector](docs/vlow.md) | `/dev/vlow`: undervoltage and the persistence's emergency page, on the unit and in the emulator |
@@ -66,14 +66,15 @@ make diagrams        # re-render docs/diagrams/*.mmd to SVG (needs Node/npx; cac
 The dashboard app is `nactwin` (`nactwin --help`): drop the firmware and map update packages onto
 the executable or its window, then press START/STOP as in the car (or start it with `--start`): the
 head unit powers on, the firmware is decrypted and booted in the emulator, and the cockpit shows its
-two outputs; STOP switches it off. The cockpit shows only what the car would; the app's own messages
-are in its sidebar. Built with `make` it is a single portable file that carries the emulator
-runtime; it keeps its data in `nactwin-data` next to itself. Like the car, the emulated unit keeps
+two outputs. By default STOP blanks the screens and mutes audio. Before the bus sleeps, START
+resumes the session. The power/volume knob can also resume it unless power save is active.
+The app's own messages appear in the sidebar. `make` bundles the emulator runtime in the portable
+executable. The app keeps its data in `nactwin-data` alongside it. Like the car, the unit keeps
 what is installed on it: once the firmware (and maps) are installed, START boots them without the
-packages, and a package dropped later is an update, installed at the next start. Installing
-prepares the emulated NAND and eMMC (about three minutes), later boots take seconds. A laptop in
-the cockpit is a terminal on the unit's debug UART, as if it were plugged in with a serial
-cable: boot messages and a root shell. See [docs/emulator.md](docs/emulator.md) for the
+packages, and a package dropped later is an update, installed at the next start. A fresh unit
+goes through factory loading and update before the first production boot. Later starts reuse
+the NAND and eMMC. A laptop in the cockpit shows the debug UART's boot messages and
+provides a root shell. See [docs/emulator.md](docs/emulator.md) for the
 runtime and `--vnc` to show an emulator started separately.
 
 Machine-specific settings (toolchain, cache and temp paths) go in an untracked `local.mk`, which

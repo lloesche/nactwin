@@ -3,15 +3,15 @@
 The emulator boots the head unit's original root filesystem (firmware 21.08.90.52) in an x86-64
 QEMU `q35` virtual machine under host hardware virtualization (WHPX on Windows, KVM on Linux), with
 the ARMv7 userland running under static `qemu-arm` (`binfmt_misc`; see [usermode.md](usermode.md)),
-and the hardware it expects replaced piece by piece: the GPU by a software display output, the
-vehicle microcontroller by fake devices, the NAND and the eMMC by virtual disks. The goal is the
-full system with both screens and its inputs; the [virtual dashboard](dashboard.md) builds on it.
+and virtual devices for its hardware. The [virtual dashboard](dashboard.md) shows both outputs
+and handles touch, steering-wheel and panel input.
 
 ## Design
 
 | Area | On the unit | In the emulator |
 |---|---|---|
 | CPU and ABI | i.MX6 Quad; userland ARMv7, soft-float EABI (`/lib/ld-linux.so.3`) | QEMU `q35`, host CPU under WHPX (Windows) or KVM (Linux), 4 cores as the unit (see [Speed](#speed)); ARMv7 firmware processes run under static `qemu-arm` (`-cpu cortex-a9`, `-B 0`, user mappings below `0x3f000000`; see [usermode.md](usermode.md)) |
+| RAM | 2 GB DDR3 | 3 GiB by default (`--memory 3072`) for the [per-process overhead of `qemu-arm`](architecture.md#memory) |
 | Kernel | 3.10.17-rt12 i.MX BSP with Continental drivers | Linux 6.6 LTS (`6.6.165`, built by `make kernel`), the machine's own x86-64 configuration, [`emu/kernel/nac-x86.config`](../emu/kernel/nac-x86.config) (`CONFIG_PREEMPT`, `CONFIG_CGROUP_FAVOR_DYNMODS`, `CONFIG_BINFMT_MISC`, `CONFIG_OF`, legacy cgroups, virtio, 9p, uinput/CUSE, MTD/UBI/UBIFS, overlayfs, sound, I2C, eCryptfs, netfilter, USB device classes), `SETUP_DTB` support ([`x86-dtb.patch`](../emu/kernel/x86-dtb.patch) and [`qemu-setup-dtb.patch`](../emu/kernel/qemu-setup-dtb.patch), see [boot.md](boot.md)), and drivers of ours: the [low-voltage detector](../emu/kernel/nac-vlow.patch), the [NAND](../emu/kernel/nac-nand.patch), the [VUC bus](../emu/kernel/vuc-bus.patch) (see [vuc.md](vuc.md)), the [SoC temperature](../emu/kernel/soc-thermal.patch) (see [thermal.md](thermal.md)), the [SoC's GPIOs](../emu/kernel/nac-gpio.patch) (see [gpio.md](gpio.md)), the [bootloader exchange data](../emu/kernel/nac-shm-access.patch) (see [imageio.md](imageio.md)), the [sound cards](../emu/kernel/nac-audio.patch) (see [sound.md](sound.md)), the [I2C buses](../emu/kernel/nac-i2c.patch) (see [i2c.md](i2c.md)), the [CAAM](../emu/kernel/caam-blob.patch) with the unit's eCryptfs extension for it ([`blob_key`](../emu/kernel/ecryptfs-blob-key.patch)) (see [caam.md](caam.md)) and [Continental's devices](conti-devices.md) (the kernel trace buffer, the telematics box's USB supervision, the watchdog proxy), applied in the order of [`emu/kernel/series`](../emu/kernel/series) |
 | Boot | the bootloader's parameters (`root=`, `run_rsn=`, `boot_inf=`, `img_inf_raw=`), the kernel's initramfs starting the DSP's boot (`avDiranaBoot`) and switching to the root filesystem | the host appends the bootloader's parameters ([`nac-image::bootloader`](../crates/nac-image/src/bootloader.rs)); [`nac-init`](../guest/crates/nac-init) does what the initramfs does ([boot.md](boot.md)) |
 | Init | systemd 204 via `early-init` | unchanged, started by `nac-init` |
@@ -19,9 +19,9 @@ full system with both screens and its inputs; the [virtual dashboard](dashboard.
 | NAND | raw NAND, 1 GiB (4 KiB pages with 224 bytes OOB, 256 KiB eraseblocks): `mtd0` the raw partition of the firmware's block manager NBA, `mtd1` oops records, `mtd2` UBI | a disk image of the same chip, data and OOB, presented by the guest kernel's `nac-nand` driver with the unit's partitions and device tree node, written through like flash ([nand.md](nand.md)) |
 | Root filesystem | read-only UBIFS on NAND | the update's `rootfs.fsn` copied unchanged into a UBI volume, under an overlayfs whose writable layer holds the emulation overlay ([`nac-image::emulation`](../crates/nac-image/src/emulation.rs)) |
 | Writable state | UBI volumes `ubi0_17` (persistence) and `ubi0_60` (`/var`, `/opt`) | the same volumes, initial contents from [`nac-image`](../crates/nac-image) |
-| eMMC | `mmcblk1`: raw storage for the image I/O service (p1), the read-only datastore (p2: HMI resources, radio logos, speech, maps) and a read-write one (p3), ext4, mounted by the firmware's `early-init-emmc.sh` | a disk image with the same partitions and the update's datastore, ext2 (which the firmware's ext4 mounts read), under the unit's device names; see [eMMC](#emmc) |
+| eMMC | `mmcblk1`: raw storage for the image I/O service (p1), the read-only datastore (p2: HMI resources, radio logos, speech, maps) and a read-write one (p3), ext4, mounted by the firmware's `early-init-emmc.sh` | the update partitions and formats the blank image as on the unit. Synchronous SD host probing keeps it at `mmcblk1`; see [eMMC](#emmc) |
 | Maps | installed by the navigation from a map update into the datastore's navigation folder (`/media/datastore/nav`) | an ext2 image of that folder with the map update installed, built on the host and mounted over it read-only; see [Maps](#maps) |
-| Display | Vivante GPU, two LVDS outputs | virtio-gpu framebuffer 1600×480 holding both 800×480 outputs; the compositor draws through our software output plugin `libwlxs-sw-output.so` ([`guest/crates/sw-output`](../guest/crates/sw-output), pixel work in [`guest/crates/blit`](../guest/crates/blit); ABI in [winston-output-abi.md](winston-output-abi.md)); no text console on it, so the screens stay dark until the compositor draws, as on the unit |
+| Display | Vivante GPU, two LVDS outputs | virtio-gpu framebuffer 1600×480 holding both 800×480 outputs; the compositor draws through our software output plugin `libwlxs-sw-output.so` ([`guest/crates/sw-output`](../guest/crates/sw-output), pixel work in [`guest/crates/blit`](../guest/crates/blit); ABI in [winston-output-abi.md](winston-output-abi.md)); the [overlay](../crates/nac-image/src/emulation/splash.rs) pads each row of the touchscreen boot logo to 1600 pixels so the cluster half stays black |
 | Client graphics | Vivante's EGL and OpenGL ES 1 and 2 on the GPU (Qt Quick needs ES 2), with its direct textures for video | the `soft-gpu` component: our `libEGL.so.1` (EGL and the direct textures) over Mesa's OpenGL ES 1 and 2, rendering on the host GPU via `virgl` by default (`virtio-gpu-gl-pci`) with automatic fallback to `softpipe` in software (see [Client graphics](#client-graphics) and [gpu-acceleration.md](gpu-acceleration.md)) |
 | Video playback | Cinemo NME media engine (USB video, CarPlay, Android Auto): i.MX6 VPU hardware decoder (`libNmeVideoVPU.so`) and Vivante 2D/IPU video device (`NmeDeviceVIV`) | the emulation overlay edits `/usr/lib/cinemo/cinemo_classes.xml` ([`nac-image::emulation::media`](../crates/nac-image/src/emulation/media.rs)) to remove `NmeCodecVPU` (falling back to the firmware's own software decoder, `NmeCodecNvdecSW`) and remap `NmeDeviceVIV` to our thin shim `libNmeVideoSoftShm.so` ([`guest/crates/soft-video`](../guest/crates/soft-video)), which appends `swap-chain=Wayland-SHM` to the device URL when absent and forwards synchronously to `NmeCreateDeviceSoftVideo` (converting YUV in software and presenting over `wl_shm`); factory hardware info sets `MMS_VIDEO_ENABLED` (`0x8118 = 1`) so USB video indexing and playback stay enabled |
 | Image I/O | factory-written boot records (FCB/DBBT), hardware info, and secured coding on raw flash; the bootloader's exchange data in RAM, `/proc/oip/ssw/shm_access` | boot records, hardware info (`0x0606`), and secured coding (`0x0636`) filled in idempotently on the raw partition when the host prepares a NAND image; `nac-init` reading the exchange data's images from NBA as the bootloader does, for the guest kernel's `nac-shm-access` driver ([imageio.md](imageio.md)) |
@@ -29,7 +29,7 @@ full system with both screens and its inputs; the [virtual dashboard](dashboard.
 | Kernel trace buffer | Continental's `kmod_printk()` lines in `/dev/conti_kmod_tracing`, read by the trace router | the guest kernel's `conti_kmod_tracing` driver, fed by the USB supervision ([conti-devices.md](conti-devices.md)) |
 | Watchdog | `/dev/watchdog`, a proxy: the kernel toggles a lifesign for the VUC, which resets the SoC when it stops | the guest kernel's `conti_wdog` driver, the lifesign an attribute that `nac-vucd` watches ([conti-devices.md](conti-devices.md#the-watchdog-proxy)) |
 | Vehicle controller | the VUC, a microcontroller on SPI: `/dev/vuc_*` | `nac-vucd`, a guest daemon serving every `/dev/vuc_*` device the firmware opens with CUSE (lifecycle, keys, CAN, audio, diagnosis, software loading, trace), told the vehicle's state by the host over a virtio serial port; the driver's bus with the link's state (`sync_state`) from a kernel patch ([vuc.md](vuc.md)) |
-| Instrument cluster | an off-board ECU on the vehicle's comfort CAN bus (12" panoramic display: LVDS2 map pane plus CAN-fed header audio/clock, speed limit and guidance) | `nac-cluster`, a pure host-side decoder fed by outgoing CAN frames (`can <id> <hex>`) forwarded over the VUC link, rendered into the cockpit by `nactwin` ([cluster.md](cluster.md)) |
+| Instrument cluster | an off-board ECU on the vehicle's comfort CAN bus (12" panoramic display: LVDS2 map pane plus CAN-fed header audio/clock, speed limit and guidance) | `nac-cluster` decodes outgoing CAN frames (`can <id> <hex>`) from the VUC link and the clock broadcast (`0x276`) directly from the host BSI. `nactwin` renders the cluster ([cluster.md](cluster.md)) |
 | Sound | the ESAI and three SSI cards, all into the Dirana3 audio DSP on I²C, which drives the amplifier | the same ALSA cards from our guest driver [`nac-audio`](../emu/kernel/nac-audio.patch), played through a virtio sound device by QEMU on the host's speakers (or silently); the DSP is the emulated Dirana3, configured but not processing sound ([sound.md](sound.md), [dirana.md](dirana.md)) |
 | I2C | four i.MX I2C controllers, reached from user space through i2c-dev as the device tree's `i2c-config` node lists them | the same buses from our guest driver [`nac-i2c`](../emu/kernel/nac-i2c.patch), with that node; their devices emulated in user space ([i2c.md](i2c.md)): the gyroscope and the accelerometer on bus 0 ([positioning.md](positioning.md)), the Dirana3 on bus 2 ([dirana.md](dirana.md)) |
 | Radio, audio DSP | NXP Dirana3 on I²C bus 2 (two AM/FM tuners and the audio DSP), with a reset and a handshake GPIO, booted by the firmware's `avDiranaBoot` | `nac-diranad`, a guest daemon hosting the chip on the bus, its tuners receiving the stations the host puts on air where the car is, from real transmitters; the first tuner's station plays from its live stream on the host ([dirana.md](dirana.md), [broadcast.md](broadcast.md)) |
@@ -214,7 +214,7 @@ the `nac-boot` command) starts QEMU with:
 | disk `nac-update` (read-only) | the update system seed: the update kernel's initramfs, which completes an update (see [The firmware update](#the-firmware-update)) |
 | disk `nac-medium` (read-only) | the update medium: the update's steps for the update system, with the datastore and the packages they install |
 | fw_cfg `opt/nactwin/caam-otpmk` | the SoC's master key, 32 random bytes made at the machine's first start (`device-key.bin` next to the NAND image) and read by the emulated CAAM at boot, never by the firmware ([caam.md](caam.md)) |
-| kernel command line | `console=ttyS0 loglevel=6 printk.devkmsg=on net.ifnames=0 systemd.show_status=0 mtdoops.mtddev=1` (the last as on the unit: oops records on the NAND's `oops` partition), then the unit's bootloader's parameters for the start (`nac-boot --boot-mode`, `--run-reason`; see [boot.md](boot.md)), among them `ubi.fm_autoconvert` (UBI with a fastmap) |
+| kernel command line | `console=ttyS0 loglevel=6 printk.devkmsg=on net.ifnames=0 systemd.show_status=0 mtdoops.mtddev=1 scrID=screen1` (oops records on the NAND's `oops` partition and the monochrome Citroën boot logo), then the unit's bootloader's parameters for the start (`nac-boot --boot-mode`, `--run-reason`; see [boot.md](boot.md)), among them `ubi.fm_autoconvert` (UBI with a fastmap) |
 
 Disks are told apart by their virtio serial ([`nac-image::boot`](../crates/nac-image/src/boot.rs)
 holds this contract). The host creates a new NAND image in full, under a temporary name renamed
@@ -634,12 +634,11 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
    [`emu/qemu-arm/build.sh`](../emu/qemu-arm/build.sh) (on Linux directly, on Windows in WSL) with
    the patches in [`emu/qemu-arm/series`](../emu/qemu-arm/series) and the UAPI headers from
    `KERNEL_HEADERS` (running `make kernel` first when needed).
-3. **Guest code.** `make guest` builds the ARMv7 guest libraries (the display output plugin and the
-   EGL library for `armv7-unknown-linux-gnueabi`, needing the firmware's libraries in
-   `data/guest-sysroot/`) and the static ARMv7 daemons `nac-vucd`, `nac-lvdsd`, `nac-gnssd`,
-   `nac-diranad` and `nac-csrd` (`armv7-unknown-linux-musleabi`:
-   `rustup target add armv7-unknown-linux-musleabi`), which run under `qemu-arm`. `make guest-x86`
-   builds `nac-init` (`x86_64-unknown-linux-musl`: `rustup target add x86_64-unknown-linux-musl`).
+3. **Guest code.** `make guest` builds the ARMv7 display output plugin, EGL library and video
+   shim (`armv7-unknown-linux-gnueabi`, needing the firmware's libraries in `data/guest-sysroot/`)
+   and the static ARMv7 benchmark `nac-bench` (`rustup target add armv7-unknown-linux-musleabi`).
+   `make guest-x86` builds `nac-init`, the guest daemons and GPIO and low-voltage tests
+   (`rustup target add x86_64-unknown-linux-musl`). They run natively on the guest kernel.
    Mesa, for client graphics (on Linux; on Windows in WSL; needs meson, ninja, Mako, bison, flex
    and the ARM cross binutils):
    ```sh
@@ -746,8 +745,8 @@ KVM (Linux), while the firmware's ARMv7 userland processes are translated by `qe
 [`MachineConfig::cpus`](../crates/nac-emu/src/machine.rs)), and the firmware runs unchanged on
 them.
 
-More cores don't make up for work that only exists in the emulator. What kept the emulated CPU
-busy on a booted machine (measured from `/proc` every 15 s, DLT and the crash reports) was mostly
+More cores don't make up for work that only exists in the emulator. On the earlier ARM machine,
+what kept the CPU busy after boot (measured from `/proc` every 15 s, DLT and the crash reports) was mostly
 failure handling: services failing for data or devices the emulator doesn't provide yet, each
 failure running the crash handler (an lz4 core dump of up to 140 MB and a system report) and a
 recovery that waits five minutes for a readiness message systemd rejects (firmware behaviour:
@@ -850,11 +849,11 @@ including NAND/UBI throughput, VM memory footprint, GPU acceleration, and boot m
 
 - **Boots** the update's untouched `rootfs.fsn` to systemd's default target, with QEMU on Linux or
   natively on Windows; root shell, live share (where available), display and
-  screenshots work. A first boot formats the NAND's UBI partition and copies the root filesystem
-  into it: `nac-init` takes about 105 s with QEMU on Windows, and about three and a half
-  minutes more to fill the eMMC's datastore.
-  Later boots reuse the NAND and eMMC and are in the firmware's init after about 3 s; the
-  compositor runs about 30 s after a first boot's preparation.
+  screenshots work. Factory loading and update prepare the NAND and eMMC. Later
+  boots reuse them. See [measurements](architecture.md#6-why-this-architecture-measurements)
+  for boot times. On the archived ARM machine under Windows, `nac-init` took about 105 s
+  on first boot and filling the eMMC took another three and a half minutes. The compositor
+  started about 30 s after preparation. Later boots reached the firmware's init in about 3 s.
 - **Datastore:** the firmware mounts the eMMC's datastores itself (and binds the speech data
   over `/opt/oip/speech` at its first access), its eMMC units are satisfied,
   and the HMI processes find the display universe and register their screens from
@@ -866,17 +865,16 @@ including NAND/UBI throughput, VM memory footprint, GPU acceleration, and boot m
 - **NAND:** the unit's chip and partitions; the firmware's block manager NBA runs on its raw
   partition, and the persistence's VLow container keeps its emergency images there
   ([nand.md](nand.md)).
-- **Lifecycle:** the emulated VUC asks for user-on at boot, so the lifecycle reaches user-on and
-  the application framework starts the HMI applications; switching the ignition off walks the
-  firmware through visual-off into its shutdown ([vuc.md](vuc.md)). A failing service is
-  recovered as the firmware ships it, up to a restart of the unit ([Failures](#failures)).
-- **A fresh unit with the firmware's own recovery** (factory start, update start, production
-  starts; watchdog resetting): the factory and update starts complete and the update system
-  restarts the unit; from the first production start on the HMI shows the radio, without node
-  restarts or watchdog resets in two of three fresh units (on a lightly loaded host). Every start
-  still loses one AudioManager start to its 10 s timeout (it waits on PulseAudio, ready about
+- **Lifecycle:** with ignition on, the VUC asks for `UserOn` and the application framework starts
+  the HMI. By default switching off the ignition enters `VisualOff`. The unit can resume until
+  the BSI puts the bus to sleep and the VUC requests shutdown ([vuc.md](vuc.md#ignition)).
+  Service recovery can restart the unit ([Failures](#failures)).
+- **Earlier fresh-unit tests** (factory, update and production starts with watchdog resets
+  enabled) reached the radio screen on the first production start without node restarts or
+  watchdog resets in two of three fresh units on a lightly loaded host. Every start in that run
+  lost one AudioManager start to its 10 s timeout (it waits on PulseAudio, ready about
   11 s after its own start here) and the first production start one `keyProvider` start; both
-  are restarted at once. In the third, `ssw_efsck` found an EFS file whose key id wasn't the
+  were restarted at once. In the third, `ssw_efsck` found an EFS file whose key id wasn't the
   store's in the first production start; as on the unit, its recovery restarted the unit, and the
   next start ran cleanly. That mismatch comes from an uninitialised key-signature bug in the
   firmware's `keyProvider` that the emulator keeps as shipped ([caam.md](caam.md)).
@@ -891,15 +889,11 @@ including NAND/UBI throughput, VM memory footprint, GPU acceleration, and boot m
   x86-64 core dump of `qemu-arm` instead (see
   [usermode.md](usermode.md#deviations-from-the-unit)).
 - **Compositor:** `winston` runs on the software output plugin with both outputs (touchscreen
-  at x=0, cluster feed at x=800) and repaints them; its watchdog stays satisfied. Window drawing
-  (`draw_view`, buffer upload, blending) is implemented and unit-tested but hasn't drawn a real
-  client window yet: the firmware has no plain `wl_shm` client, and the HMI's clients need
-  OpenGL ES (next step).
-- **Still failing:** services missing data or
+  at x=0, cluster feed at x=800). The HMI's Qt clients draw through [EGL](#client-graphics).
+- **Failures seen on earlier boots:** services missing data or
   keys (MirrorLink's configuration) and the recovery handler itself, which aborts at the end of
-  each recovery. The speech service (`OVIPSpeechService`) finds its
-  data but doesn't report ready within its 120 s start timeout on a first boot's loaded machine:
-  it gets a few seconds of CPU in that time, and later needs the compositor.
+  each recovery. The speech service (`OVIPSpeechService`) also missed its 120 s start timeout
+  on a heavily loaded first boot.
 - **Maps:** a map update's map image is mounted where the navigation reads its maps.
 - **Persistence:** the update's package stage installs every application's resource table and
   default data in the update system, as on the unit (see [The firmware update](#the-firmware-update)).
@@ -909,14 +903,5 @@ including NAND/UBI throughput, VM memory footprint, GPU acceleration, and boot m
 
 ## Roadmap
 
-1. **Client graphics:** software EGL/GLES for Qt's Wayland clients (done: the `soft-gpu`
-   component loads in the firmware's clients; shown on screen once the HMI runs).
-2. **HMI:** satisfy the lifecycle, persistence and vehicle-signal dependencies until the HMI and
-   the cluster map render.
-3. **Input:** touch (done: the LVDS back-channel, [lvds.md](lvds.md)); steering-wheel and panel
-   keys; vehicle signals.
-4. **Virtual dashboard:** one portable executable per platform (Windows, macOS, Linux). It takes
-   the original update packages and boots the untouched root filesystem under an overlayfs
-   (done: `nactwin` as one executable with QEMU, the guest kernel and the guest components
-   embedded, verified on Windows; the map data from a dropped map update); left: builds for
-   macOS and Linux with their QEMU. QEMU (GPL-2) ships with its source offer.
+The [virtual dashboard](dashboard.md) ships as a single executable on Windows. Linux
+packaging with QEMU and the macOS port remain open. QEMU (GPL-2) ships with its source offer.

@@ -252,6 +252,7 @@ The host sends:
 | Line | Meaning |
 |---|---|
 | `language <name>` | the car's display language, e.g. `language german` |
+| `clock <hex>` | the host BSI's local date and time (eight bytes for CAN `0x276`) |
 | `cluster-display <mode>` | the cluster's LVDS2 display mode (`off`, `full`, `popup`, `window`), sent on CAN `0x2d7` |
 | `bsi <phase> <ignition> <shutdown-media> <economy> <radio-toggle>` | atomic BSI comfort-CAN snapshot sent on initial VUC link synchronization |
 | `ignition <off\|on\|starter\|undefined>` | `ETAT_PRINCIP_SEV` in CAN `0x0F6` |
@@ -337,8 +338,8 @@ Power management is split across two separate components, matching the car:
   keep-awake signal is modelled yet). With ignition on, the VUC ignores `CDE_M_A_RADIO` for power
   transitions and forwards the key event on `vuc_key`/`vuc_key2` (mute/standby in Linux).
 - **Power save (`ETAT_RESEAU_ELEC` = `1` or `2`, the BSI's energy economy mode):** the BSI enters
-  power save automatically after 30 cumulative minutes of accessory use with the ignition off (or
-  immediately when toggled in the sidebar for testing) and leaves it when the engine starts. In
+  power save after 30 cumulative minutes with the ignition off and the bus awake. Switching
+  the ignition on clears it and resets the timer. The sidebar can also toggle it for testing. In
   `UserOn`, the VUC waits for `c1 0f 01` (HMI ready, up to 30 s), shows `MODE_ECO` (`01 0b 81`) for
   7 s, closes it (`01 0b 01`), and enters `VisualOff`. Pressing the power knob in `VisualOff`
   during power save briefly enters `UserOn`, shows the 7 s `MODE_ECO` pop-up, and drops back to

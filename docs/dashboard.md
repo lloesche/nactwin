@@ -47,9 +47,11 @@ from `crates/nactwin/assets/fonts/Cluster-layout.json` with live text fitted in 
 OFL 1.1 fonts (`Cluster260-Regular.ttf` for figures and gear, `Questrial-Regular.ttf` for audio
 labels). Speed, speed-tape graduations, gear, outside temperature, trip and odometer use the same
 `nac_vuc::can::Vehicle` model and parked defaults as the emulated VUC (with ignition synchronized
-over the VUC link); audio/radio/media/phone, clock, speed limit and optional turn-by-turn guidance
-appear as the head unit transmits them over CAN ([cluster.md](cluster.md)). Unmodelled warning
-lamps and gauges stay hidden. Turning the left-lower `MODE` scroll wheel opens the cluster's
+over the VUC link). The head unit sends audio/radio/media/phone, speed limit and optional
+turn-by-turn guidance over CAN. The host BSI sends local time (`0x276`) directly to the cluster
+and via the VUC to the head unit, which can also report a time setting on `0x39b`
+([cluster.md](cluster.md)). Unmodelled warning lamps and gauges stay hidden.
+Turning the left-lower `MODE` scroll wheel opens the cluster's
 right-hand drawer (*Anzeigen, Minimal, Personal, Navigation, Fahrhilfen*; 770 ms staggered brick
 animation), moves the highlight bar with an interruptible 183 ms glide or 249 ms wrap, and switches
 views with the 1.05 s 6×10 mosaic transition on push or after a 4 s idle timeout. In *Navigation* when no
@@ -153,10 +155,9 @@ The sidebar's **Vehicle** section exposes the car-owned BSI inputs that have no 
 - **Central lock**: locking with the ignition off asserts `DMD_EXTINCTION_MEDIA` and shortens the
   BSI bus sleep delay from 3 minutes to 1 minute (inferred / emulator choice); unlocking while
   parked wakes the bus and boots silently into `VisualOff`.
-- **Power save**: the car switches accessories off to save the battery while the engine is off
-  (`ETAT_RESEAU_ELEC` in CAN `0x236`). Activates automatically after 30 cumulative minutes of
-  accessory use with the ignition off (leaving again when the engine starts), or toggle here to
-  enter or clear power save immediately for testing.
+- **Power save** (`ETAT_RESEAU_ELEC` in CAN `0x236`) activates after 30 cumulative minutes
+  with the ignition off and the bus awake. Bus sleep pauses the timer. Switching on the ignition
+  clears power save and resets the timer. Toggle here to enter or clear it immediately for testing.
 - **Sleep bus now**: shown while ignition is off and the bus is awake alongside the remaining
   sleep countdown, triggering `PHASE_VIE = switch-to-standby -> standby` at once.
 

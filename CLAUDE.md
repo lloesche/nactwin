@@ -1,7 +1,7 @@
 # nactwin
 
 A digital twin of the Continental NAC head unit (Wave 2, firmware 21.08.90.52): firmware
-analysis, an emulator that boots the original software, and — the goal — a portable "virtual
+analysis, an emulator that boots the original software, and a portable "virtual
 dashboard" app for running and modifying it with a fast edit-and-test loop. Start with
 `README.md`; the topic documents are in `docs/`.
 
@@ -27,13 +27,12 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
 - `guest/` — Rust that runs inside the head unit: `no_std` shared libraries for ARMv7 soft-float
   EABI, linked with rust-lld against the firmware's own EGLIBC 2.11 (`guest/.cargo/config.toml`,
   `guest/link/eglibc-2.11.ld` explains a loader quirk). Firmware libraries to link against are
-  extracted into the git-ignored `data/guest-sysroot/`. Exceptions: `nac-init`, the emulator's
-  initramfs init (static std binary for `x86_64-unknown-linux-musl`, built by `make guest-x86`),
-  and the emulated components' daemons `nac-vucd` (vehicle controller), `nac-lvdsd` (LVDS
-  back-channel), `nac-gnssd` (GNSS receiver), `nac-diranad` (Dirana3) and `nac-csrd`
-  (Bluetooth/Wi-Fi) with their shared `guest-daemon`, plus the guest test and benchmark binaries
-  (`nac-vlow-test`, `nac-gpio-test`, `nac-bench`), static std binaries for
-  `armv7-unknown-linux-musleabi`.
+  extracted into the git-ignored `data/guest-sysroot/`. The static binaries use musl.
+  `make guest` builds the libraries and the ARMv7 benchmark `nac-bench`
+  (`armv7-unknown-linux-musleabi`). `make guest-x86` builds the initramfs init `nac-init`,
+  the daemons `nac-vucd` (vehicle controller), `nac-lvdsd` (LVDS back-channel), `nac-gnssd`
+  (GNSS receiver), `nac-diranad` (Dirana3) and `nac-csrd` (Bluetooth/Wi-Fi) with their shared
+  `guest-daemon`, and the tests `nac-vlow-test` and `nac-gpio-test` for `x86_64-unknown-linux-musl`.
 - `emu/` — the x86-64 guest kernel (`emu/kernel/`: `build.sh`, run by `make kernel`;
   `nac-x86.config`; the patches in the order of `series`, where every kernel change goes), the
   static `qemu-arm` interpreter (`emu/qemu-arm/`: `build.sh`, run by `make qemu-arm`; patches in
@@ -45,8 +44,7 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   `make test` runs all tests, `make check` is formatting + lints (`clippy -D warnings`, both
   workspaces) + tests — the gate before a merge.
   `make kernel` builds the x86-64 guest kernel (in WSL on Windows), `make qemu-arm` builds the
-  patched static `qemu-arm` interpreter, `make guest-x86` builds `nac-init`, `make run` boots the
-  emulator,
+  patched static `qemu-arm` interpreter, `make run` boots the emulator,
   `make check-lifecycle` runs the automated end-to-end lifecycle check from a fresh unit through
   factory loading, update and production HMI hold (`NAC_CHECK_OUT`, `NAC_CHECK_BUDGET`,
   `NAC_CHECK_HOLD`, `NAC_CHECK_ARGS`), `make runtime` assembles the app's emulator runtime,
