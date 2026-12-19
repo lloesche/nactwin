@@ -186,6 +186,23 @@ the keyboard (a frame marks it), a press elsewhere in the cockpit takes it away;
 wheel scrolls back, a drag selects for copying. The app's "Serial console" button (or
 `--console`) enlarges it over the cockpit.
 
+## Standalone app (`make dist`)
+
+`make dist` builds a single portable `nactwin.exe` (or `nactwin`) with the emulator's runtime
+folder embedded as a compressed archive. The embedded runtime carries the x86-64 guest kernel
+(`bzImage`), its kernel modules and index under `payload/`, `nac-init`, the static `qemu-arm`
+interpreter, the emulated components' guest daemons and graphics libraries, and (when
+`NAC_QEMU_DIR` is set) `qemu-system-x86_64` with its Windows DLLs, licenses, x86 BIOS/boot
+ROMs (`share/bios-256k.bin`, `share/linuxboot_dma.bin`, option ROMs and keymaps), and ANGLE
+libraries (`NAC_ANGLE_DIR`).
+
+Copied to a clean folder on Windows with no `make` or WSL installed, `nactwin.exe` unpacks its
+embedded runtime once into `nactwin-data/runtime/<id>` beside the executable and boots the
+head unit's x86-64 VM under WHPX (or KVM on Linux). If host hardware virtualization is missing
+or disabled, the app logs and displays the platform setup hint in the sidebar on startup and
+when starting the head unit (on Windows, enabling the Windows Hypervisor Platform optional
+feature and restarting).
+
 ## What is installed
 
 Like the unit in the car, the emulated one keeps what is installed on it: the firmware, the

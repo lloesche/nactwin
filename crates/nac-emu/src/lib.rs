@@ -83,7 +83,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::Duration;
 
-pub use accel::HostAccel;
+pub use accel::{HostAccel, check_host_accel};
 use atb::AtbPorts;
 pub use backend::QemuBackend;
 pub use console::{Ending, Said};
@@ -116,6 +116,8 @@ pub enum Error {
     Io { what: String, source: io::Error },
     #[error("invalid machine configuration: {0}")]
     Config(String),
+    #[error("{0}")]
+    Accel(String),
     #[error("this machine is running in another program (it holds {})", run_dir.display())]
     MachineInUse { run_dir: PathBuf },
     #[error("port {port} ({what}) is in use: another emulator may be running")]

@@ -125,6 +125,11 @@ fn launcher(
         };
         return (Arc::new(ExternalLauncher::new(endpoints)), None, None);
     }
+    if let Err(error) = nac_emu::check_host_accel() {
+        let reason = error.to_string();
+        log::error!("{reason}");
+        return (Arc::new(UnavailableLauncher::new(reason.clone())), Some(reason), None);
+    }
     match Runtime::locate(options.runtime.as_deref(), data_dir) {
         Ok(runtime) => {
             let (broadcast, notice) = BroadcastSource::load(data_dir);

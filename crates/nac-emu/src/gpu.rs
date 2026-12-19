@@ -122,21 +122,26 @@ pub(crate) const fn kernel_arg(renderer: Renderer) -> Option<&'static str> {
 }
 
 /// The QEMU arguments setting the display backend and virtio-gpu device(s) for `renderer` at
-/// `width`×`height`.
+/// `width`×`height`. Disables q35's default VGA adapter (`-vga none`) so the 2D `virtio-gpu-pci`
+/// device is console 0 (driving `/dev/fb0`, VNC and QMP `screendump`).
 pub(crate) fn qemu_args(renderer: Renderer, (width, height): (u32, u32)) -> Vec<String> {
-    let scanout = format!("virtio-gpu-pci,xres={width},yres={height}");
-    match renderer {
-        Renderer::Virgl => vec![
-            "-display".into(),
-            "egl-headless".into(),
-            "-device".into(),
-            scanout,
-            // Minimal dummy scanout on the 3D device: display output stays on the 2D device above.
-            "-device".into(),
-            format!("{GL_DEVICE},max_outputs=1,xres=640,yres=480"),
-        ],
-        Renderer::Software => vec!["-display".into(), "none".into(), "-device".into(), scanout],
+    let display = match renderer {
+        Renderer::Virgl => "egl-headless",
+        Renderer::Software => "none",
+    };
+    let mut args = vec![
+        "-vga".into(),
+        "none".into(),
+        "-display".into(),
+        display.into(),
+        "-device".into(),
+        format!("virtio-gpu-pci,xres={width},yres={height}"),
+    ];
+    if renderer == Renderer::Virgl {
+        // Minimal dummy scanout on the 3D device: display output stays on the 2D device above.
+        args.extend(["-device".into(), format!("{GL_DEVICE},max_outputs=1,xres=640,yres=480")]);
     }
+    args
 }
 
 /// Returns `Ok(None)` when `backend` and the host libraries can run `virtio-gpu-gl-pci`, or
@@ -160,6 +165,8 @@ mod tests {
         assert_eq!(
             qemu_args(Renderer::Virgl, (1600, 480)),
             [
+                "-vga",
+                "none",
                 "-display",
                 "egl-headless",
                 "-device",
@@ -174,7 +181,7 @@ mod tests {
     fn software_renderer_uses_only_the_2d_virtio_gpu() {
         assert_eq!(
             qemu_args(Renderer::Software, (1600, 480)),
-            ["-display", "none", "-device", "virtio-gpu-pci,xres=1600,yres=480"]
+            ["-vga", "none", "-display", "none", "-device", "virtio-gpu-pci,xres=1600,yres=480"]
         );
     }
 

@@ -27,6 +27,20 @@ fn main() -> io::Result<()> {
             panic!("{RUNTIME_ENV}={}: the runtime folder has no {file}", dir.display());
         }
     }
+    let qemu_dir = dir.join("qemu");
+    if qemu_dir.exists() {
+        let exe_suffix =
+            if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") { ".exe" } else { "" };
+        for file in [
+            format!("qemu-system-x86_64{exe_suffix}"),
+            "share/bios-256k.bin".into(),
+            "share/linuxboot_dma.bin".into(),
+        ] {
+            if !qemu_dir.join(&file).is_file() {
+                panic!("{RUNTIME_ENV}={}: bundled qemu/ has no {file}", dir.display());
+            }
+        }
+    }
     watch(&dir)?;
 
     let archive = PathBuf::from(env::var_os("OUT_DIR").expect("set by cargo")).join("runtime.tgz");

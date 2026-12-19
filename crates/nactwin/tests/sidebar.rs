@@ -58,10 +58,24 @@ struct Harness {
 impl Harness {
     fn new(name: &str, settings: UserSettings, create_machine_run_dir: bool) -> Self {
         let data_dir = fresh_dir(name);
-        Self::in_dir(data_dir, settings, create_machine_run_dir)
+        Self::in_dir_with_error(data_dir, settings, create_machine_run_dir, None)
+    }
+
+    fn with_startup_error(name: &str, error: &str) -> Self {
+        let data_dir = fresh_dir(name);
+        Self::in_dir_with_error(data_dir, UserSettings::default(), false, Some(error))
     }
 
     fn in_dir(data_dir: PathBuf, settings: UserSettings, create_machine_run_dir: bool) -> Self {
+        Self::in_dir_with_error(data_dir, settings, create_machine_run_dir, None)
+    }
+
+    fn in_dir_with_error(
+        data_dir: PathBuf,
+        settings: UserSettings,
+        create_machine_run_dir: bool,
+        startup_error: Option<&str>,
+    ) -> Self {
         let machine_dir = data_dir.join("machines/default");
         let machine_logs_dir = machine_dir.join(machine::RUN_DIR);
         if create_machine_run_dir {
@@ -70,13 +84,16 @@ impl Harness {
         let opened = Arc::new(Mutex::new(Vec::new()));
         let record_opened = Arc::clone(&opened);
         let ctx = egui::Context::default();
-        let session = Session::new(
+        let mut session = Session::new(
             Arc::new(NullFirmware),
-            Arc::new(UnavailableLauncher::new("test")),
+            Arc::new(UnavailableLauncher::new(startup_error.unwrap_or("test"))),
             data_dir.clone(),
             Record::new(&machine_dir),
             || {},
         );
+        if let Some(error) = startup_error {
+            session.report_error(error);
+        }
         let config = Config {
             files: Vec::new(),
             attach: None,
@@ -115,6 +132,11 @@ impl Harness {
     /// Finds the screen center of the first drawn text matching `needle`.
     fn find_text(&self, needle: &str) -> Option<Pos2> {
         find_text_in(&self.last_shapes, needle)
+    }
+
+    /// Whether any drawn text contains `needle`.
+    fn has_text_containing(&self, needle: &str) -> bool {
+        has_text_containing_in(&self.last_shapes, needle)
     }
 
     fn click(&mut self, pos: Pos2) {
@@ -170,6 +192,14 @@ fn find_text_in(shapes: &[Shape], needle: &str) -> Option<Pos2> {
         }
     }
     None
+}
+
+fn has_text_containing_in(shapes: &[Shape], needle: &str) -> bool {
+    shapes.iter().any(|shape| match shape {
+        Shape::Text(text) => text.galley.text().contains(needle),
+        Shape::Vec(children) => has_text_containing_in(children, needle),
+        _ => false,
+    })
 }
 
 #[test]
@@ -335,5 +365,18 @@ fn sidebar_vehicle_controls_update_bsi_and_persist_after_run_setting() {
     assert!(
         Settings::load(&h.data_dir).unwrap().shutdown_media_evo,
         "OPTION_SHUTDOWN_MEDIA_EVO is persisted in settings.json"
+    );
+}
+
+#[test]
+fn sidebar_displays_missing_hypervisor_setup_hint() {
+    let hint = "Windows Hypervisor Platform (WHPX) is not active. Enable Windows Hypervisor \
+                Platform in \"Turn Windows features on or off\" (or run \
+                `dism /Online /Enable-Feature /FeatureName:HypervisorPlatform /All` as \
+                administrator) and restart Windows.";
+    let h = Harness::with_startup_error("missing-whpx", hint);
+    assert!(
+        h.has_text_containing("HypervisorPlatform"),
+        "sidebar should show the WHPX setup hint on startup when hypervisor is missing"
     );
 }

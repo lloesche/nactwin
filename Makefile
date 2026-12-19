@@ -148,7 +148,8 @@ NAC_CHECK_ARGS ?=
 
 # make runtime: the emulator's runtime for the nactwin app (its --runtime option): the x86-64 guest
 # kernel (bzImage), nac-init, qemu-arm, nac-vucd, nac-lvdsd, nac-gnssd, nac-diranad, the guest
-# files (payload/, by guest path) and, if NAC_QEMU_DIR names one, a QEMU build, copied as it is.
+# files (payload/, by guest path) and, if NAC_QEMU_DIR names one, qemu-system-x86_64 with its
+# Windows DLLs, licenses and x86 BIOS/boot ROMs/keymaps.
 # It goes next to the release build's executable, which finds it there by itself, so a plain build
 # of nactwin boots machines too.
 RUNTIME_DIR ?= $(TARGET_DIR)/release/runtime
@@ -228,37 +229,60 @@ check-lifecycle: build guest guest-x86
 	  $(NAC_CHECK_ARGS)
 
 # The runtime's x86-64 kernel and qemu-arm are built here unless local.mk names others.
+# Everything is staged into $(RUNTIME_DIR).staging and swapped into place only once every check
+# and copy succeeds, so a failed run never leaves a partial runtime folder behind.
 runtime: guest guest-x86 $(if $(filter $(KERNEL),$(NAC_KERNEL)),kernel) $(if $(filter $(QEMU_ARM),$(NAC_QEMU_ARM)),qemu-arm)
-	mkdir -p $(RUNTIME_DIR)/payload/usr/lib/nac-emu
-	cp $(NAC_KERNEL) $(RUNTIME_DIR)/bzImage
-	cp $(GUEST_INIT) $(RUNTIME_DIR)/nac-init
-	cp $(NAC_QEMU_ARM) $(RUNTIME_DIR)/qemu-arm
-	cp $(SW_OUTPUT) $(RUNTIME_DIR)/payload/usr/lib/libwlxs-sw-output.so
-	cp $(VUCD) $(RUNTIME_DIR)/nac-vucd
-	cp $(LVDSD) $(RUNTIME_DIR)/nac-lvdsd
-	cp $(GNSSD) $(RUNTIME_DIR)/nac-gnssd
-	cp $(DIRANAD) $(RUNTIME_DIR)/nac-diranad
-	mkdir -p $(RUNTIME_DIR)/payload$(dir $(CSRD_GUEST))
-	cp $(CSRD) $(RUNTIME_DIR)/payload$(CSRD_GUEST)
-	mkdir -p $(RUNTIME_DIR)/licenses/transmitters
-	cp $(RADIO_DATA_DIR)/transmitters/LICENSE $(RADIO_ATTRIBUTION) $(RUNTIME_DIR)/licenses/transmitters/
-	if [ -d "$(NAC_KERNEL_MODULES)" ]; then \
-	  cp -r "$(NAC_KERNEL_MODULES)/." "$(RUNTIME_DIR)/payload/"; \
-	fi
+	test -d "$(NAC_KERNEL_MODULES)" || { echo "runtime: missing kernel modules dir $(NAC_KERNEL_MODULES)" >&2; exit 1; }
+ifneq ($(NAC_QEMU_DIR),)
+	test -f "$(NAC_QEMU_DIR)/qemu-system-x86_64$(EXE)" || { \
+	  echo "runtime: $(NAC_QEMU_DIR) has no qemu-system-x86_64$(EXE)" >&2; exit 1; }
+	test -f "$(NAC_QEMU_DIR)/share/bios-256k.bin" || { \
+	  echo "runtime: $(NAC_QEMU_DIR)/share has no bios-256k.bin" >&2; exit 1; }
+	test -f "$(NAC_QEMU_DIR)/share/linuxboot_dma.bin" || { \
+	  echo "runtime: $(NAC_QEMU_DIR)/share has no linuxboot_dma.bin" >&2; exit 1; }
+endif
+	rm -rf "$(RUNTIME_DIR).staging"
+	mkdir -p "$(RUNTIME_DIR).staging/payload/usr/lib/nac-emu"
+	cp "$(NAC_KERNEL)" "$(RUNTIME_DIR).staging/bzImage"
+	cp "$(GUEST_INIT)" "$(RUNTIME_DIR).staging/nac-init"
+	cp "$(NAC_QEMU_ARM)" "$(RUNTIME_DIR).staging/qemu-arm"
+	cp "$(SW_OUTPUT)" "$(RUNTIME_DIR).staging/payload/usr/lib/libwlxs-sw-output.so"
+	cp "$(VUCD)" "$(RUNTIME_DIR).staging/nac-vucd"
+	cp "$(LVDSD)" "$(RUNTIME_DIR).staging/nac-lvdsd"
+	cp "$(GNSSD)" "$(RUNTIME_DIR).staging/nac-gnssd"
+	cp "$(DIRANAD)" "$(RUNTIME_DIR).staging/nac-diranad"
+	mkdir -p "$(RUNTIME_DIR).staging/payload$(dir $(CSRD_GUEST))"
+	cp "$(CSRD)" "$(RUNTIME_DIR).staging/payload$(CSRD_GUEST)"
+	mkdir -p "$(RUNTIME_DIR).staging/licenses/transmitters"
+	cp "$(RADIO_DATA_DIR)/transmitters/LICENSE" "$(RADIO_ATTRIBUTION)" "$(RUNTIME_DIR).staging/licenses/transmitters/"
+	cp -r "$(NAC_KERNEL_MODULES)/." "$(RUNTIME_DIR).staging/payload/"
 ifneq ($(SOFT_GPU_MESA),)
-	cp -r $(SOFT_GPU_PAYLOAD)/usr $(RUNTIME_DIR)/payload/
-	cp $(SOFT_GPU) $(RUNTIME_DIR)/payload/usr/lib/libEGL.so.1
+	cp -r "$(SOFT_GPU_PAYLOAD)/usr" "$(RUNTIME_DIR).staging/payload/"
+	cp "$(SOFT_GPU)" "$(RUNTIME_DIR).staging/payload/usr/lib/libEGL.so.1"
 endif
 ifneq ($(NAC_QEMU_DIR),)
-	rm -rf $(RUNTIME_DIR)/qemu
-	cp -r $(NAC_QEMU_DIR) $(RUNTIME_DIR)/qemu
+	mkdir -p "$(RUNTIME_DIR).staging/qemu/share"
+	cp "$(NAC_QEMU_DIR)/qemu-system-x86_64$(EXE)" "$(RUNTIME_DIR).staging/qemu/"
+	for f in "$(NAC_QEMU_DIR)"/*.dll "$(NAC_QEMU_DIR)"/COPYING* "$(NAC_QEMU_DIR)"/LICENSE*; do \
+	  if [ -f "$$f" ]; then cp "$$f" "$(RUNTIME_DIR).staging/qemu/" || exit 1; fi; \
+	done
+	if [ -d "$(NAC_QEMU_DIR)/licenses" ]; then \
+	  cp -r "$(NAC_QEMU_DIR)/licenses" "$(RUNTIME_DIR).staging/qemu/"; \
+	fi
+	for rom in bios-256k.bin linuxboot_dma.bin kvmvapic.bin efi-virtio.rom vgabios-virtio.bin; do \
+	  if [ -f "$(NAC_QEMU_DIR)/share/$$rom" ]; then cp "$(NAC_QEMU_DIR)/share/$$rom" "$(RUNTIME_DIR).staging/qemu/share/" || exit 1; fi; \
+	done
+	if [ -d "$(NAC_QEMU_DIR)/share/keymaps" ]; then \
+	  cp -r "$(NAC_QEMU_DIR)/share/keymaps" "$(RUNTIME_DIR).staging/qemu/share/"; \
+	fi
 ifneq ($(NAC_ANGLE_DIR),)
-	cp "$(NAC_ANGLE_DIR)/bin/libEGL.dll" "$(NAC_ANGLE_DIR)/bin/libGLESv2.dll" "$(RUNTIME_DIR)/qemu/"
-	mkdir -p "$(RUNTIME_DIR)/qemu/licenses"
-	rm -rf "$(RUNTIME_DIR)/qemu/licenses/angle"
-	cp -r "$(NAC_ANGLE_DIR)/share/licenses/angleproject" "$(RUNTIME_DIR)/qemu/licenses/angle"
+	cp "$(NAC_ANGLE_DIR)/bin/libEGL.dll" "$(NAC_ANGLE_DIR)/bin/libGLESv2.dll" "$(RUNTIME_DIR).staging/qemu/"
+	mkdir -p "$(RUNTIME_DIR).staging/qemu/licenses"
+	cp -r "$(NAC_ANGLE_DIR)/share/licenses/angleproject" "$(RUNTIME_DIR).staging/qemu/licenses/angle"
 endif
 endif
+	rm -rf "$(RUNTIME_DIR)"
+	mv "$(RUNTIME_DIR).staging" "$(RUNTIME_DIR)"
 
 # make dist: nactwin with the runtime folder embedded (it unpacks itself into its data folder on
 # first start), copied to DIST_DIR.

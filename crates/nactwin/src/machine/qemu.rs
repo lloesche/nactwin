@@ -81,9 +81,19 @@ impl Runtime {
                 )));
             }
         }
-        let bundled =
-            dir.join("qemu").join(format!("qemu-system-x86_64{}", std::env::consts::EXE_SUFFIX));
-        let qemu_path = if bundled.is_file() { bundled } else { "qemu-system-x86_64".into() };
+        let qemu_dir = dir.join("qemu");
+        let bundled = qemu_dir.join(format!("qemu-system-x86_64{}", std::env::consts::EXE_SUFFIX));
+        let qemu_path = if bundled.is_file() {
+            bundled
+        } else if qemu_dir.exists() {
+            return Err(MachineError::NotFound(format!(
+                "{} has no qemu-system-x86_64{}",
+                qemu_dir.display(),
+                std::env::consts::EXE_SUFFIX
+            )));
+        } else {
+            "qemu-system-x86_64".into()
+        };
         Ok(Self { qemu: QemuBackend::new(qemu_path), dir, _in_use: in_use })
     }
 
@@ -1127,6 +1137,15 @@ mod tests {
         assert_eq!(runtime.qemu, QemuBackend::new("qemu-system-x86_64"));
         let payload = runtime.payload().unwrap();
         assert_eq!(payload, [GuestFile::new("/usr/lib/plugin.so", b"so".to_vec(), 0o755)]);
+
+        // A bundled qemu/ folder without qemu-system-x86_64 is rejected instead of falling back.
+        let qemu_dir = dir.join("qemu");
+        std::fs::create_dir_all(&qemu_dir).unwrap();
+        assert!(matches!(Runtime::locate(Some(&dir), &dir), Err(MachineError::NotFound(_))));
+        let bundled = qemu_dir.join(format!("qemu-system-x86_64{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&bundled, b"q").unwrap();
+        assert_eq!(Runtime::locate(Some(&dir), &dir).unwrap().qemu, QemuBackend::new(bundled));
+
         std::fs::remove_dir_all(dir).unwrap();
     }
 

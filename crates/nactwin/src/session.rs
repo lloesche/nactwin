@@ -589,12 +589,16 @@ impl Session {
             RunEvent::Prepared(Err(error)) => {
                 self.powered = false;
                 self.boot_due = false;
-                Phase::Failed { error: error_chain(&error) }
+                let error = error_chain(&error);
+                log::error!("preparing firmware: {error}");
+                Phase::Failed { error }
             }
             RunEvent::Launched(Err(error)) => {
                 self.powered = false;
                 self.boot_due = false;
-                Phase::Failed { error: error_chain(&error) }
+                let error = error_chain(&error);
+                log::error!("launching head unit: {error}");
+                Phase::Failed { error }
             }
             RunEvent::Finished => unreachable!("taken in by `handle`"),
         };

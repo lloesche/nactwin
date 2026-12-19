@@ -74,12 +74,18 @@ fn probe_qemu_accel(backend: &QemuBackend, accel: HostAccel) -> Result<bool, Err
     Ok(parse_accel_help(&listing, accel.qemu_name()))
 }
 
+/// Probes whether this host has a usable hardware virtualization accelerator (WHPX on Windows,
+/// KVM on Linux), returning [`Error::Accel`] with platform setup instructions when unavailable.
+pub fn check_host_accel() -> Result<HostAccel, Error> {
+    os::probe_host_accel().map_err(|err| Error::Accel(err.to_string()))
+}
+
 /// Resolves the hardware accelerator for a user-mode VM launch on `backend`, returning an
-/// actionable configuration error (including setup hints) if either the host or QEMU lacks it.
+/// actionable error (including setup hints) if either the host or QEMU lacks it.
 pub(crate) fn resolve_usermode_accel(backend: &QemuBackend) -> Result<HostAccel, Error> {
-    let accel = os::probe_host_accel().map_err(|err| Error::Config(err.to_string()))?;
+    let accel = check_host_accel()?;
     if !probe_qemu_accel(backend, accel)? {
-        return Err(Error::Config(format!(
+        return Err(Error::Accel(format!(
             "the selected QEMU binary does not support {} (`-accel {}`)",
             accel,
             accel.qemu_name()
