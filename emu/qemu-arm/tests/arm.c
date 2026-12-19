@@ -46,6 +46,8 @@ static int run(void)
         0x40046367, 0x8004636a, 0xc01c6366, 0xc01c6368, 0xc10c636b,
         /* Miscellaneous services, failures 75..79. */
         0x00005331, 0x00005437, 0x00008923, 0x00008983, 0x40085203,
+        /* Watchdog and shared memory, failures 80..83. */
+        0x80045701, 0x80045702, 0x80045707, 0x5f01,
     };
 
     void *buf = record;
@@ -56,6 +58,17 @@ static int run(void)
             return i + 1;
         }
     }
+    /* ARM iw_point packs length and flags just after its 32-bit pointer. */
+    record[4] = (unsigned)&record[32];
+    record[5] = 4;
+    if (request(0x8b1b, buf) != -EBADF || request(0x8b06, buf) != -EBADF) {
+        return 104;
+    }
+    record[4] = -2;
+    if (request(0x8b19, buf) != -EFAULT) {
+        return 105;
+    }
+    record[4] = record[5] = 0;
     /* Different event family, lengths and axis from the observed calls. */
     if (request(0x80044522, buf) != -EBADF || request(0x80404506, buf) != -EBADF ||
         request(0x8024450a, buf) != -EBADF || request(0x8018457f, buf) != -EBADF) {

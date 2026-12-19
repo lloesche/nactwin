@@ -145,7 +145,7 @@ did; menus they didn't visit and peripherals they didn't have may add requests.
 | Positioning | the position link | `nac-positioning` with its gyroscope's and time pulse's own requests in ARM32 layout, passed through raw; `nac-gnssd` for x86-64 |
 | Touch, display control | the touch link | `nac-lvdsd` for x86-64; its input devices read through `qemu-arm`'s evdev conversion |
 | Vehicle controller, keys, cluster | the VUC link | `nac-vucd` for x86-64 |
-| Bluetooth and Wi-Fi chip | serial port | x86-64 modules, WEXT translation pending (see below) |
+| Bluetooth and Wi-Fi chip | serial port | x86-64 modules and WEXT translation (see below) |
 | `/dev/crypto` | — | cryptodev builds for x86-64; its requests carry pointers and are translated by `qemu-arm` |
 | USB host, telematics box, host USB devices | the same `qemu-xhci`, `usb-redir` and hot-plug | — |
 | Factory link, entropy, live share | the same `virtio-net-pci`, `virtio-rng-pci`, `virtio-9p-pci` | — |
@@ -154,8 +154,9 @@ did; menus they didn't visit and peripherals they didn't have may add requests.
 position through `SYNC_PTR`, which `qemu-arm` translates, instead of mapping the status and
 control pages. Sample data stays mapped.
 
-The Bluetooth and Wi-Fi modules `hydra_core` and `unifi_sdio` build for x86-64. The firmware's
-wireless extensions (WEXT) requests beyond `SIOCGIWNAME` still need translation in `qemu-arm`.
+The Bluetooth and Wi-Fi modules `hydra_core` and `unifi_sdio` build for x86-64. For wireless
+extensions (WEXT), `qemu-arm` repacks the pointer, length and flags of `iw_point` and checks
+the extra data against the command's limit. Fixed-width requests keep the ARM layout.
 
 ## Boot
 
@@ -289,9 +290,11 @@ remaining x86-64 drivers and daemons are installed.
 The ARM ioctl patches translate the observed PCM and control requests, watchdog, standard
 framebuffer operations, virtio GPU, input, I2C, flash, cryptodev, autofs and network setup,
 plus the unit commands. The record patch converts evdev and uinput events and timestamped
-ALSA timer reads. WEXT beyond `SIOCGIWNAME` remains open. The unidentified framebuffer
-request `0x803c462f` returns `ENOTTY`. Playback and rendering through the firmware UI still
-need verification with the remaining drivers and daemons.
+ALSA timer reads. The patch series also covers UniFi, the WEXT commands of `unifi_sdio` and
+the `fanotify_init` and `fanotify_mark` calls used by persistence checks. The unidentified
+framebuffer request `0x803c462f` returns `ENOTTY`. ARM Mesa can submit virgl commands and read
+back pixels. Playback and rendering through the firmware UI still need verification with the
+remaining drivers and daemons.
 
 Run `make qemu-arm-test` to build the interpreter and run the [ARM and native ioctl
 tests](../emu/qemu-arm/tests/). On x86-64 Linux (WSL on Windows), install the kernel and

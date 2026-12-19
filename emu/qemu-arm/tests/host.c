@@ -1,11 +1,15 @@
 /* Exercise the patched converters against a native LP64 device double.
  * Only one page at guest address 0x1000 exists in this fixture.
  */
+#define _GNU_SOURCE
 #include <assert.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <mtd/ubi-user.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
+#include <linux/fs.h>
+#include <limits.h>
 #include <sys/stat.h>
 #include <net/if.h>
 #include <linux/random.h>
@@ -15,6 +19,7 @@
 #include <linux/auto_dev-ioctl.h>
 #include <sys/sysmacros.h>
 #include <linux/uinput.h>
+#include <linux/wireless.h>
 #include <stdio.h>
 #include <unistd.h>
 #include <linux/i2c.h>
@@ -32,8 +37,13 @@
 
 typedef int32_t abi_long;
 typedef uint32_t abi_ulong;
+struct target_iovec {
+    abi_ulong iov_base, iov_len;
+};
+#define tswapal(x) (x)
 #define VERIFY_READ 0
 #define VERIFY_WRITE 1
+#define TARGET_E2BIG E2BIG
 #define TARGET_EINVAL EINVAL
 #define TARGET_EOPNOTSUPP EOPNOTSUPP
 #define g2h_untagged(addr) (page + ((addr) - 4096))
@@ -123,7 +133,19 @@ unsigned int target_fd_max;
 static int test_stat(int fd, struct stat *st)
 {
     st->st_mode = S_IFCHR;
-    st->st_rdev = fd == 9 ? makedev(13, 65) : makedev(116, 1);
+    switch (fd) {
+    case 1:
+        st->st_rdev = makedev(10, 223);
+        break;
+    case 2:
+        st->st_rdev = makedev(116, 33);
+        break;
+    case 9:
+        st->st_rdev = makedev(13, 65);
+        break;
+    default:
+        st->st_rdev = makedev(116, 1);
+    }
     return 0;
 }
 #define fstat test_stat
@@ -161,6 +183,32 @@ static long delay;
 static int device(unsigned cmd, void *p)
 {
     switch (cmd) {
+    case SIOCGIWESSID: {
+        struct iwreq *req = p;
+
+        assert(!strcmp(req->ifr_name, "wlan0"));
+        assert(req->u.data.pointer == page + 128);
+        assert(req->u.data.length == 33 && req->u.data.flags == 7);
+        memcpy(req->u.data.pointer, "wifi", 4);
+        req->u.data.length = 4;
+        req->u.data.flags = 3;
+        break;
+    }
+    case SIOCSIWSCAN:
+        assert(!((struct iwreq *)p)->u.data.pointer);
+        break;
+    case 0x7511:
+        assert((uintptr_t)p == 42);
+        break;
+    case 0x80017513:
+    case 0x800c7518:
+        assert(!p);
+        break;
+    case 0x80047501:
+    case 0xc0240004:
+    case 1:
+        assert(p == page);
+        break;
     case UBI_IOCATT:
     case UBI_IOCMKVOL:
         *(unsigned char *)p = 13;
@@ -201,6 +249,13 @@ static int device(unsigned cmd, void *p)
         assert(data->msgs[0].len == 4 && data->msgs[0].buf == page + 4092);
         break;
     }
+    case MEMWRITEOOB: {
+        struct mtd_oob_buf *oob = p;
+
+        assert(oob->ptr == page + 4092 && oob->length == 4);
+        oob->length = 2;
+        break;
+    }
     case MEMREADOOB: {
         struct mtd_oob_buf *oob = p;
         assert(oob->ptr == page + 4092);
@@ -213,6 +268,7 @@ static int device(unsigned cmd, void *p)
         e->fence_fd = 7;
         break;
     }
+    case SNDRV_PCM_IOCTL_HW_REFINE:
     case SNDRV_PCM_IOCTL_HW_PARAMS: {
         struct snd_pcm_hw_params *hw = p;
         assert(hw->flags == 3 && hw->rate_num == 48000);
@@ -267,6 +323,9 @@ static void test_oob(void)
     assert(nac_ioctl(0, 0xc00c4d04, 4096) == 0);
     memcpy(&oob, page, sizeof(oob));
     assert(oob.start == 4 && oob.ptr == 8188);
+    assert(nac_ioctl(0, 0xc00c4d03, 4096) == 0);
+    memcpy(&oob, page, sizeof(oob));
+    assert(oob.length == 2 && oob.ptr == 8188);
 }
 
 static void test_gpu(void)
@@ -286,9 +345,41 @@ static void test_gpu(void)
     assert(nac_ioctl(0, 0xc0406442, 4096) == -EFAULT);
 }
 
+/* The gyro driver's command is a register byte and a transfer length,
+ * see gyro_ioctl in emu/kernel/nac-positioning.patch. Emit the LVDS
+ * entries for comparison with the driver's Rust table in commands.py. */
+static void test_commands(void)
+{
+    for (size_t i = 0; i < ARRAY_SIZE(arm_ioctls); i++) {
+        const ArmIoctl *op = &arm_ioctls[i];
+
+        for (size_t j = 0; j < i; j++) {
+            assert(op->cmd != arm_ioctls[j].cmd);
+        }
+        if (!op->device) {
+            continue;
+        }
+        if (!strcmp(op->device, "/dev/gyro")) {
+            assert(op->cmd <= UINT16_MAX && op->kind == ARM_BUFFER);
+            assert(op->access == VERIFY_WRITE && op->size == (op->cmd & 0xff));
+            assert(op->size > 0 && op->size <= I2C_SMBUS_BLOCK_MAX);
+        } else if (!strcmp(op->device, "/dev/lvds_ts")) {
+            assert(op->kind == ARM_BUFFER || op->kind == ARM_VALUE);
+            printf("%x %s %u\n", op->cmd, op->kind == ARM_VALUE ? "value" :
+                   op->access == VERIFY_READ ? "reads" : "writes", op->size);
+        }
+    }
+}
+
 static void test_unit(void)
 {
     assert(nac_ioctl(0, 0x803c462f, 4096) == -ENOTTY && unsupported == 1);
+    path = "/dev/pps_timestamp";
+    assert(nac_ioctl(0, 1, 4096) == 0);
+    assert(nac_ioctl(0, 1, 8189) == -EFAULT);
+    path = "/dev/vlow";
+    assert(nac_ioctl(0, 0xc0240004, 4096) == 0);
+    assert(nac_ioctl(0, 0xc0240004, 8157) == -EFAULT);
     path = "/dev/gyro";
     assert(nac_ioctl(0, 0xaa06, 4096) == 0);
     assert(nac_ioctl(0, 0xaa06, 8187) == -EFAULT);
@@ -299,41 +390,97 @@ static void test_unit(void)
     assert(nac_ioctl(0, 0x800474a0, 4600) == -EFAULT);
 }
 
+static void test_wireless(void)
+{
+    struct arm_iwreq req = { .name = "wlan0", .ptr = 4224, .length = 256, .flags = 7 };
+
+    memcpy(page, &req, sizeof(req));
+    assert(nac_ioctl(0, SIOCGIWESSID, 4096) == 0);
+    memcpy(&req, page, sizeof(req));
+    assert(req.ptr == 4224 && req.flags == 3 && req.length == 4);
+    assert(!memcmp(page + 128, "wifi", 4));
+    req.ptr = 8190;
+    memcpy(page, &req, sizeof(req));
+    assert(nac_ioctl(0, SIOCGIWSCAN, 4096) == -EFAULT);
+    req.length = 34;
+    memcpy(page, &req, sizeof(req));
+    assert(nac_ioctl(0, SIOCSIWESSID, 4096) == -E2BIG);
+    memset(page, 0, sizeof(req));
+    assert(nac_ioctl(0, SIOCSIWSCAN, 4096) == 0);
+    assert(nac_ioctl(0, SIOCGIWAPLIST, 4096) == -ENOTTY);
+}
+
+static void test_unifi(void)
+{
+    path = "/dev/vlow";
+    assert(nac_ioctl(0, 0x7511, 42) == -ENOTTY);
+    path = "/dev/unifi0";
+    assert(nac_ioctl(0, 0x7511, 42) == 0);
+    assert(nac_ioctl(0, 0x80017513, 0) == 0);
+    assert(nac_ioctl(0, 0x800c7518, 0) == 0);
+    path = "/dev/unifiudi0";
+    assert(nac_ioctl(0, 0x80047501, 4096) == 0);
+    assert(nac_ioctl(0, 0x80047501, 8189) == -EFAULT);
+}
+
 static void test_input(void)
 {
+    struct target_iovec vec[] = { { 4097, 32 }, { 8180, 16 } };
+
+    path = "/dev/snd/controlC0";
+    arm_opened(8);
+    assert(!arm_file_locked(8, false));
+    assert(!fd_trans_records(8, false));
     arm_opened(9);
-    assert(arm_state(9).mode == ARM_INPUT);
+    assert(fd_trans_records(9, false) == arm_input_read);
     arm_opened(1);
     fd_trans_dup(1, 3);
     assert(nac_ioctl(3, UI_DEV_CREATE, 0) == 0);
     fd_trans_unregister(3);
-    assert(arm_state(1).mode == ARM_INPUT);
+    assert(fd_trans_records(1, false) == arm_input_read);
+    assert(fd_trans_records_v2(1, false, -1, -1) == arm_input_read);
+    assert(!fd_trans_records_v2(1, false, -1, 0));
+    assert(!fd_trans_records_v2(1, true, 0, -1));
     page[17] = 0xff;
-    assert(arm_events(1, 4097, 32, false) == 16);
+    assert(fd_trans_records(1, false)(1, 4097, 32) == 16);
     assert(page[17] == 0xff);
-    assert(arm_events(1, 4097, 16, true) == 16);
-    assert(arm_events(1, 4096, 15, false) == -EINVAL);
-    assert(arm_events(1, 8180, 16, false) == -EFAULT);
+    assert(fd_trans_records(1, true)(1, 4097, 16) == 16);
+    memcpy(page + 128, vec, sizeof(vec));
+    assert(record_vector(arm_input_read, 1, 4224, 2, 0) == 16);
+    assert(record_vector(arm_input_read, 1, 4224, 2, RWF_NOWAIT) == -EOPNOTSUPP);
+    assert(record_vector(arm_input_write, 1, 8188, 1, 0) == -EFAULT);
+    assert(arm_input_read(1, 4096, 15) == -EINVAL);
+    assert(arm_input_read(1, 8180, 16) == -EFAULT);
 }
 
 static void test_timer(void)
 {
     struct arm_tread t;
+    struct target_iovec vec[] = { { 4224, 16 }, { 4256, 16 } };
+    abi_long ret;
 
     arm_opened(2);
     fd_trans_dup(2, 4);
     memset(page, 1, 4);
     assert(nac_ioctl(2, 0x40045402, 4096) == 0);
-    assert(arm_state(4).mode == ARM_TIMER);
+    assert(fd_trans_records(4, false) == arm_timer_read);
     fd_trans_dup(4, 5);
+    /* The first result overwrites both vector entries. */
+    memcpy(page + 128, vec, sizeof(vec));
+    ret = record_vector(fd_trans_records(4, false), 4, 4224, 2, 0);
+    assert(ret == 32 && page[160] == 3);
+    vec[1].iov_len = UINT32_MAX;
+    memcpy(page + 128, vec, sizeof(vec));
+    ret = record_vector(fd_trans_records(4, false), 4, 4224, 2, 0);
+    assert(ret == -EINVAL && !memcmp(page + 128, vec, sizeof(vec)));
     assert(arm_timer_read(4, 4096, 16) == 16);
     memcpy(&t, page, sizeof(t));
     assert(t.event == 3 && t.sec == 12 && t.nsec == 42 && t.val == 5);
     memset(page, 0, 4);
     assert(nac_ioctl(5, 0x40045402, 4096) == 0);
-    assert(arm_state(2).mode == ARM_RAW && arm_state(4).mode == ARM_RAW);
+    assert(fd_trans_records(2, false) == NULL && fd_trans_records(4, false) == NULL);
     fd_trans_dup(9, 4);
-    assert(arm_state(4).mode == ARM_INPUT && arm_state(5).mode == ARM_RAW);
+    assert(fd_trans_records(4, false) == arm_input_read && fd_trans_records(5, false) == NULL);
 }
 
 static void test_ethtool(void)
@@ -400,8 +547,13 @@ static void test_ubi(void)
 static void test_pcm(void)
 {
     uint32_t words[151] = { [0] = 3, [132] = 48000 };
+    path = "/dev/snd/pcmC0D0p";
+    arm_opened(0);
+    fd_trans_dup(0, 6);
     memcpy(page, words, sizeof(words));
     page[604] = 0xff;
+    assert(nac_ioctl(0, ARM_HW_REFINE, 4096) == 0);
+    assert(arm_pcm_frames(6) == 0);
     assert(nac_ioctl(0, 0xc25c4111, 4096) == 0);
     memcpy(words, page, sizeof(words));
     assert(words[134] == 512 && page[604] == 0xff);
@@ -412,7 +564,7 @@ static void test_pcm(void)
     words[9] = 1U << 29; /* stale, must use HW_PARAMS instead */
     assert(arm_pcm_boundary(3000, INT32_MAX) == (3000U << 19));
     memcpy(page, words, 104);
-    assert(nac_ioctl(0, 0xc0684113, 4096) == 0);
+    assert(nac_ioctl(6, 0xc0684113, 4096) == 0);
     memcpy(words, page, 104);
     assert(words[9] == 1U << 30);
 
@@ -437,7 +589,10 @@ int main(void)
     test_i2c();
     test_oob();
     test_gpu();
+    test_commands();
     test_unit();
+    test_wireless();
+    test_unifi();
     test_input();
     test_timer();
     test_ethtool();
