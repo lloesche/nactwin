@@ -91,7 +91,9 @@ pub use emmc::Emmc;
 pub use gpu::Gpu;
 use gpu::Renderer;
 pub use initramfs::GuestFile;
-pub use machine::{Endpoints, MAX_CPUS, MachineConfig, Ports, UNIT_CPUS, Update};
+pub use machine::{
+    DEFAULT_MEMORY_MIB, Endpoints, MAX_CPUS, MachineConfig, Ports, UNIT_CPUS, Update,
+};
 use nac_image::boot::VUC_CONFIG_PATH;
 use nac_image::bootloader::BootMode;
 use nac_image::update::System;

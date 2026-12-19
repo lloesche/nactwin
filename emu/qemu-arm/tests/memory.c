@@ -9,11 +9,13 @@ enum {
     CLONE_SIGHAND = 0x800, CLONE_THREAD = 0x10000, CLONE_SYSVSEM = 0x40000,
     CLONE_SETTLS = 0x80000, CLONE_CHILD_CLEARTID = 0x200000,
     FUTEX_WAIT = 0, FUTEX_WAKE = 1,
-    NTHREADS = 32,
-    /* Unpatched qemu-arm uses ~740 KiB/thread (~5900 pages for 32 threads);
-     * shared cp_regs + smaller jump cache stays well below 256 KiB/thread. */
-    MAX_PAGES_PER_THREAD = 64,
-    /* Slack above Wave 1 high-water mark after 2 more waves (64 thread exits). */
+    /* 64 threads gives > 1 THP (512 pages) of slack above the ~20 pages/thread
+     * patched footprint while still catching an ARM_MAX_VQ=16 regression (~38 pages/thread). */
+    NTHREADS = 64,
+    /* Unpatched qemu-arm uses ~740 KiB/thread; shared cp_regs + ARM_MAX_VQ=1 +
+     * smaller jump cache stays well below 128 KiB/thread. */
+    MAX_PAGES_PER_THREAD = 32,
+    /* Slack above Wave 1 high-water mark after 2 more waves (128 thread exits). */
     MAX_CHURN_GROWTH_PAGES = 512,
 };
 

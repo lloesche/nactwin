@@ -87,6 +87,9 @@ pub const MAX_CPUS: u32 = 8;
 /// built for.
 pub const UNIT_CPUS: u32 = 4;
 
+/// Default guest RAM in MiB (3 GiB): room for the full install's ~150 interpreter processes.
+pub const DEFAULT_MEMORY_MIB: u32 = 3072;
+
 /// QEMU serves VNC display `n` on this port plus `n`.
 pub const VNC_BASE_PORT: u16 = 5900;
 
@@ -197,6 +200,7 @@ pub struct MachineConfig {
     /// CPU cores, 1 to [`MAX_CPUS`]; by default the unit's [`UNIT_CPUS`]. Each core runs on a
     /// host vCPU thread (WHPX/KVM); the firmware runs on more cores as well.
     pub cpus: u32,
+    /// Guest RAM in MiB; defaults to [`DEFAULT_MEMORY_MIB`].
     pub memory_mib: u32,
     /// Fixed ports, or `None` (the default) for free ones chosen at every start; the started
     /// machine's [`Machine::endpoints`](crate::Machine::endpoints) gives the ports in use.
@@ -222,7 +226,8 @@ pub struct MachineConfig {
 
 impl MachineConfig {
     /// A configuration with the defaults: the unit's NAND, its eMMC and the master key
-    /// (`device-key.bin`) next to it, a telematics box, [`UNIT_CPUS`] CPUs, 2 GiB RAM, free ports,
+    /// (`device-key.bin`) next to it, a telematics box, [`UNIT_CPUS`] CPUs,
+    /// [`DEFAULT_MEMORY_MIB`] MiB RAM, free ports,
     /// no payload, no share, no sound and [`Gpu::Auto`] graphics.
     pub fn new(
         kernel: impl Into<PathBuf>,
@@ -249,7 +254,7 @@ impl MachineConfig {
             share: None,
             run_dir: run_dir.into(),
             cpus: UNIT_CPUS,
-            memory_mib: 2048,
+            memory_mib: DEFAULT_MEMORY_MIB,
             ports: None,
             boot_mode: None,
             run_reason: RunReason::default(),
@@ -593,6 +598,7 @@ mod tests {
         let expected = format!("{KERNEL_COMMAND_LINE} {}", Boot::default().parameters().join(" "));
         assert_eq!(values(&args, "-append"), [expected]);
         assert_eq!(values(&args, "-smp"), ["4"]);
+        assert_eq!(values(&args, "-m"), [DEFAULT_MEMORY_MIB.to_string()]);
         assert_eq!(values(&args, "-dtb"), [config.device_tree_path().to_string_lossy()]);
         assert!(args.contains(&"-no-reboot".to_owned()), "each start goes through the host");
         assert_eq!(values(&args, "-M"), ["q35"]);

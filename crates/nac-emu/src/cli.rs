@@ -37,7 +37,7 @@ pub const SHARED_FLAGS_HELP: &str = "\
                              automatic software fallback (default: auto), forced virgl, or
                              software rendering only
   --cpus <n>                 CPU cores, 1 to 8 (default 4, as the unit)
-  --memory <MiB>             (default 2048)";
+  --memory <MiB>             (default 3072)";
 
 /// Accumulated machine configuration flags parsed from command-line arguments.
 #[derive(Debug, Default)]
@@ -384,7 +384,9 @@ mod tests {
         while let Some(flag) = iter.next() {
             assert!(flags.take(&flag, &mut iter).unwrap());
         }
-        let (_, backend) = flags.into_config_unplaced().unwrap();
+        let (config, backend) = flags.into_config_unplaced().unwrap();
+        assert_eq!(config.memory_mib, crate::DEFAULT_MEMORY_MIB);
+        assert!(SHARED_FLAGS_HELP.contains(&format!("default {}", crate::DEFAULT_MEMORY_MIB)));
         assert_eq!(backend, QemuBackend::new("qemu-system-x86_64"));
     }
 

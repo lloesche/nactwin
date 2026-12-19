@@ -3,8 +3,8 @@ SPDX-License-Identifier: GPL-2.0-or-later
 linux-user/arm: cut per-thread and per-process interpreter memory overhead
 
 The firmware runs ~150 processes and ~1,000 threads under static-pie qemu-arm.
-Four upstream defaults sized for system emulation or single-process runs account
-for ~1 GiB of guest-external overhead:
+Upstream defaults sized for system emulation or single-process runs account
+for ~3.0 GiB of guest-external overhead:
 
 1. Shared read-only ARM cp_regs + skipping dead per-thread tables (target/arm):
    Every clone(CLONE_THREAD) runs cpu_copy() -> cpu_create() -> arm_cpu_realizefn(),
@@ -33,6 +33,25 @@ for ~1 GiB of guest-external overhead:
    Lower CODE_GEN_HTABLE_BITS from 15 (512 KiB eager floor per process) to 12
    (64 KiB; QHT_MODE_AUTO_RESIZE still grows hot processes), and TB_JMP_CACHE_BITS
    from 12 (64 KiB/thread) to 10 (16 KiB/thread).
+4. Pure AArch32 vector width (target/arm/vector-type.h):
+   Set ARM_MAX_VQ to 1 (128-bit NEON) instead of 16 (2048-bit SVE/SME2).
+   Without it, CPUARMState embeds 64 KiB of SME2 za_state and 8 KiB of SVE
+   zregs per thread (~72 MiB across ~1,000 threads) even in arm-linux-user.
+   TARGET_AARCH64 is poisoned in target-independent libcommon_arm.a, and our
+   build targets arm-linux-user only.
+5. Smaller user-mode translation cache + page reclamation on flush
+   (tcg/region.c, accel/tcg/tb-maint.c):
+   Lower DEFAULT_CODE_GEN_BUFFER_SIZE_1 from 128 MiB to 32 MiB (largest size
+   that keeps boot runup and AudioManager/nav healthy with 3 GiB default VM
+   RAM; -tb-size / QEMU_TB_SIZE still overrides it). On tb_flush(), release
+   discarded TB pages back to Linux with madvise(MADV_DONTNEED) strictly past
+   the page containing region.after_prologue (preserving the TCG prologue and
+   leaving the trailing guard page untouched), and call malloc_trim(0) so
+   freed QTreeNode (and previously freed) heap pages return to the OS.
+   Trade-off: malloc_trim(0) walks glibc's arenas (at most 2) while guest
+   threads are paused in tb_flush(); measured at 1.9-2.9 ms per 32 MiB flush,
+   with 0-1 flushes during the 34 s runup and ~23 across a full 200 s boot
+   (~50-65 ms cumulative), which is negligible against the RAM saved.
 
 --- a/include/gdbstub/user.h
 +++ b/include/gdbstub/user.h
@@ -199,3 +218,75 @@ for ~1 GiB of guest-external overhead:
  #define TB_JMP_CACHE_SIZE (1 << TB_JMP_CACHE_BITS)
 
  /*
+--- a/tcg/region.c
++++ b/tcg/region.c
+@@ -440,6 +440,22 @@ void tcg_region_reset_all(void)
+     qemu_mutex_unlock(&region.lock);
+ 
+     tcg_region_tree_reset_all();
++#if defined(CONFIG_USER_ONLY) && defined(CONFIG_LINUX)
++    /*
++     * Release physical pages of discarded translations back to the OS,
++     * starting on the first page strictly past the TCG prologue so the
++     * prologue itself stays intact.
++     */
++    if (!tcg_splitwx_diff) {
++        const size_t page_size = qemu_real_host_page_size();
++        void *start, *end;
++        tcg_region_bounds(0, &start, &end);
++        start = QEMU_ALIGN_PTR_UP(start, page_size);
++        if (start < end) {
++            qemu_madvise(start, end - start, QEMU_MADV_DONTNEED);
++        }
++    }
++#endif
+ }
+ 
+ static size_t tcg_n_regions(size_t tb_size, unsigned max_threads)
+@@ -490,7 +506,7 @@ static size_t tcg_n_regions(size_t tb_size, unsigned max_threads)
+  * of the translator don't go too nuts with our default code gen
+  * buffer lest we make things too hard for the OS.
+  */
+-#define DEFAULT_CODE_GEN_BUFFER_SIZE_1 (128 * MiB)
++#define DEFAULT_CODE_GEN_BUFFER_SIZE_1 (32 * MiB)
+ #else
+ /*
+  * We expect most system emulation to run one or two guests per host.
+--- a/accel/tcg/tb-maint.c
++++ b/accel/tcg/tb-maint.c
+@@ -18,6 +18,9 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#if defined(CONFIG_USER_ONLY) && defined(__GLIBC__)
++#include <malloc.h>
++#endif
+ #include "qemu/interval-tree.h"
+ #include "qemu/qtree.h"
+ #include "exec/cputlb.h"
+@@ -789,6 +792,10 @@ void tb_flush__exclusive_or_serial(void)
+     /* XXX: flush processor icache at this point if cache flush is expensive */
+     qatomic_inc(&tb_ctx.tb_flush_count);
+     qemu_plugin_flush_cb();
++#if defined(CONFIG_USER_ONLY) && defined(__GLIBC__)
++    /* Return freed QTreeNode (and previously freed) heap pages to the OS after a flush. */
++    malloc_trim(0);
++#endif
+ }
+ 
+ static void do_tb_flush(CPUState *cpu, run_on_cpu_data tb_flush_count)
+--- a/target/arm/vector-type.h
++++ b/target/arm/vector-type.h
+@@ -30,7 +30,11 @@
+  * Align the data for use with TCG host vector operations.
+  */
+ 
+-#define ARM_MAX_VQ    16
++/*
++ * Pure AArch32 arm-linux-user has 128-bit NEON only (no SVE/SME2); TARGET_AARCH64
++ * is poisoned in target-independent libcommon_arm.a. Saves ~72 KiB per thread.
++ */
++#define ARM_MAX_VQ    1
+ 
+ typedef struct ARMVectorReg {
+     uint64_t d[2 * ARM_MAX_VQ] QEMU_ALIGNED(16);
