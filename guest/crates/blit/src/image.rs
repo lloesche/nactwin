@@ -66,6 +66,15 @@ impl Image {
         (y < self.height).then(|| &mut self.pixels[y * self.width..][..self.width])
     }
 
+    /// Zeroes the part of `rect` inside the image.
+    pub fn clear(&mut self, rect: Rect) {
+        let Some(rect) = self.bounds().intersect(&rect) else { return };
+        for y in rect.y1..rect.y2 {
+            let row = self.row_mut(y as usize).expect("clipped");
+            row[rect.x1 as usize..rect.x2 as usize].fill(0);
+        }
+    }
+
     /// Copies `src_rect` of `src` unchanged to `(x, y)`, clipped to both images.
     pub fn load(&mut self, (x, y): (i32, i32), src: &Pixels, src_rect: Rect) {
         let Some(((x, y), src_rect)) = clip_copy(&src.bounds(), &src_rect, &self.bounds(), (x, y))
@@ -247,6 +256,15 @@ mod tests {
         );
         assert_eq!(image.pixel(0, 0), Some(0xff12_3456));
         assert_eq!(image.format(), PixelFormat::XRGB);
+    }
+
+    #[test]
+    fn clear_restores_black_only_inside_clipped_damage() {
+        let mut image = Image::new(3, 2, PixelFormat::XRGB);
+        image.pixels.fill(7);
+        image.clear(Rect::new(1, -1, 3, 2));
+        assert_eq!(image.pixels, [7, 0, 0, 7, 7, 7]);
+        assert_eq!(image.pixel(1, 0), Some(0xff00_0000));
     }
 
     #[test]

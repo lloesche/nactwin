@@ -695,6 +695,11 @@ physical address. A software plugin needs at least these two formats:
 * **RGB565** (16 bpp, `green.length = 6`)
 
 Note that viv's fb-snapshot background (step 12) always assumes 4 bytes per pixel.
+The firmware's `EarlyDisplayConfiguration` writes packed 800-pixel rows to `/dev/fb0`. On the
+emulator's 1600-wide framebuffer, two consecutive stock pages would appear stacked in one frame.
+The temporary overlay pads each row of the selected monochrome splash with a black cluster half.
+At handoff, `sw-output` clears the visible screen and all viewports so the splash cannot persist
+behind clients. Uncovered areas stay black unless a background image is configured.
 
 ### 6.3 Config keys (**[C]** for the names; how lists are parsed is **[I]**)
 

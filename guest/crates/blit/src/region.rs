@@ -107,6 +107,18 @@ mod tests {
     }
 
     #[test]
+    fn shared_viewports_extend_the_visible_area_only_where_needed() {
+        let visible = Rect::new(0, 100, 1600, 480);
+        let mut region = Region::from(visible);
+        region.union_rect(Rect::new(0, 100, 800, 480));
+        assert_eq!(region.rects(), [visible]);
+        region.union_rect(Rect::new(800, 0, 800, 480));
+        assert_eq!(area(&region), 1600 * 480 + 800 * 100);
+        assert!(covers(&region, 800, 0) && covers(&region, 1599, 579));
+        assert!(!covers(&region, 799, 99));
+    }
+
+    #[test]
     fn union_absorbs_covered_rects() {
         let mut region = Region::new();
         for i in 0..8 {

@@ -10,7 +10,7 @@
 //! | `output-N-origin = <x>, <y>` | output N's position in the global compositor space (default: 0, 0) |
 //! | `output-N-geometry = <width>, <height>` | output N's physical size in mm (default: from the fbdev) |
 //! | `output-N-vsync = <n>` | output N repaints at most every n-th refresh (default: 1) |
-//! | `background = <png>` | image tiled behind all outputs (default: what the framebuffer showed) |
+//! | `background = <png>` | image tiled behind all outputs (default: black) |
 //!
 //! `N` counts the outputs set up successfully, in `fb` order. Except for `viewport`, the keys
 //! are those of the original `viv-output` plugin.

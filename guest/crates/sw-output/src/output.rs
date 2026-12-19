@@ -29,12 +29,6 @@ use crate::ffi::wayland::{self, EventLoop, Idle, Timer, WlResource, wl_output};
 use crate::ffi::winston::{self, OutputBase};
 use crate::implementation::IMPLEMENTATION;
 
-/// An image tiled behind everything, with one copy's top-left corner at `anchor` (global).
-pub struct Background {
-    pub image: Rc<Image>,
-    pub anchor: (i32, i32),
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RepaintState {
     /// Nothing to do.
@@ -62,7 +56,7 @@ pub struct Output {
     physical_size: (i32, i32),
     refresh_mhz: i32,
     frame_interval_ms: u32,
-    background: Background,
+    background: Option<Rc<Image>>,
     /// The frame as composited, in output coordinates.
     shadow: RefCell<Image>,
     /// What needs repainting, in global coordinates, within the output.
@@ -104,7 +98,7 @@ impl Drop for OutputHandle {
 
 impl Output {
     /// Sets up output `id` on the framebuffer at `path` and registers it with winston. Without
-    /// a `background`, the framebuffer's current content becomes the output's background.
+    /// a `background`, the output starts black and uncovered areas stay black.
     /// Failures are logged.
     ///
     /// # Safety
@@ -126,14 +120,6 @@ impl Output {
         }
         let origin = config.origin;
         let (width, height) = (viewport.width() as usize, viewport.height() as usize);
-        let background = match background {
-            Some(image) => Background { image: Rc::clone(image), anchor: (0, 0) },
-            None => {
-                let mut snapshot = Image::new(width, height, PixelFormat::XRGB);
-                snapshot.load((0, 0), &framebuffer.pixels(), viewport);
-                Background { image: Rc::new(snapshot), anchor: origin }
-            }
-        };
         // Without data from the config or the fbdev, assume about 85 dpi like the original.
         let physical_size = config
             .physical_size
@@ -152,7 +138,7 @@ impl Output {
             physical_size,
             refresh_mhz,
             frame_interval_ms,
-            background,
+            background: background.cloned(),
             shadow: RefCell::new(Image::new(width, height, PixelFormat::XRGB)),
             damage: RefCell::new(Region::new()),
             state: Cell::new(RepaintState::Idle),
@@ -273,10 +259,13 @@ impl Output {
 
     fn paint_background(&self) {
         let (ox, oy) = self.origin;
-        let Background { image, anchor } = &self.background;
         let mut shadow = self.shadow.borrow_mut();
         for rect in self.damage.borrow().rects() {
-            tile(&mut shadow, rect.translate(-ox, -oy), image, (anchor.0 - ox, anchor.1 - oy));
+            let local = rect.translate(-ox, -oy);
+            match &self.background {
+                Some(image) => tile(&mut shadow, local, image, (-ox, -oy)),
+                None => shadow.clear(local),
+            }
         }
     }
 

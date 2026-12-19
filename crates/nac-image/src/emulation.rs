@@ -26,6 +26,7 @@ mod lvds;
 mod maps;
 mod media;
 mod positioning;
+mod splash;
 pub mod update_system;
 
 pub use language::{LANGUAGE_ARCHIVE, language_pending};
@@ -169,13 +170,11 @@ const MEMORY_SYSCTL: &str = "etc/sysctl.d/00-memory.conf";
 
 /// The touchscreen output on the left half of the 1600×480 virtio-gpu framebuffer. The right
 /// half `(800, 0, 800, 480)` belongs to the cluster LVDS2 feed, which `GenKit` writes directly
-/// via Vivante fbdev-EGL (`soft-gpu`) without going through the Wayland compositor. The
-/// background is the welcome screen from the root filesystem (its `wallpaper.png` is fully
-/// transparent).
+/// via Vivante fbdev-EGL (`soft-gpu`) without going through the Wayland compositor. Leave
+/// the background to the firmware so the HMI controls the welcome screen.
 const COMPOSITOR_OUTPUTS: &str = "
 # nac-emu: touchscreen on the left half of /dev/fb0; right half is LVDS2 (fbdev-EGL)
 output-0-viewport = 0, 0, 800, 480
-background = /usr/share/wayland/welcome_CI.png
 ";
 
 /// A firmware file the emulation can't apply its changes to.
@@ -183,6 +182,8 @@ background = /usr/share/wayland/welcome_CI.png
 pub enum EmulationError {
     #[error("reading {path:?} from the root filesystem")]
     Read { path: PathBuf, source: io::Error },
+    #[error("repacking {path}")]
+    Splash { path: &'static str, source: lzo1x::lzop::FileError },
     #[error("{path}: {problem}")]
     Unexpected { path: &'static str, problem: &'static str },
 }
@@ -197,6 +198,7 @@ pub fn overlay(rootfs: &Path, install_language: bool) -> Result<Layout, Emulatio
     };
     let file = Attr::root(0o644);
     let mut layout = Layout::new()
+        .file(splash::SCREEN, splash::for_framebuffer(rootfs)?, file.clone())
         // The compositor composites in software: no GPU to wait for, and the software output
         // plugin (from nac-init's payload) driving the touchscreen output.
         .file(WAYLAND_DROP_IN, without_gpu_wait(&pristine(WAYLAND_DROP_IN)?)?, file.clone())
@@ -422,6 +424,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         }
+        splash::write_sample(&dir);
         let layout = super::overlay(&dir, install_language);
         std::fs::remove_dir_all(dir).unwrap();
         layout
@@ -455,6 +458,13 @@ mod tests {
         assert!(!edited.contains("output-1-"));
         assert!(software_outputs("fb = /dev/fb0\nplugin = ivi\n").is_err());
         assert!(software_outputs("plugin = viv-output\n").is_err());
+    }
+
+    #[test]
+    fn the_compositor_preserves_the_commented_background() {
+        let edited = software_outputs(&format!("{CONF}#background = wallpaper.png\n")).unwrap();
+        assert!(edited.contains("#background = wallpaper.png\n"));
+        assert!(!edited.lines().any(|line| line.trim_start().starts_with("background")));
     }
 
     #[test]

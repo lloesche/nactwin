@@ -1892,6 +1892,7 @@ dependencies = [
  "nac-iio",
  "nac-vuc",
  "roxmltree",
+ "rust-lzo1x",
  "serde_json",
  "sha2",
  "tar",

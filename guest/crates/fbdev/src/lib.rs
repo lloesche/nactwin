@@ -7,7 +7,7 @@ use core::ffi::{CStr, c_char, c_int, c_ulong, c_void};
 use core::fmt;
 use core::ptr::NonNull;
 
-use blit::{Pixels, PixelsMut, Rect, Region, span};
+use blit::{PixelsMut, Rect, Region, span};
 
 /// Refresh rate assumed when the fbdev reports no timings (virtual framebuffers), in mHz.
 const DEFAULT_REFRESH_MHZ: i32 = 60_000;
@@ -252,13 +252,6 @@ impl Framebuffer {
         };
         (v.width > 0 && v.height > 0 && v.xres > 0 && v.yres > 0)
             .then(|| (scale(v.width, area.width(), v.xres), scale(v.height, area.height(), v.yres)))
-    }
-
-    pub fn pixels(&self) -> Pixels<'_> {
-        // SAFETY: the mapping is `len` bytes, alive as long as `self`.
-        let bytes = unsafe { core::slice::from_raw_parts(self.mem.as_ptr(), self.len) };
-        let (width, height) = (self.var.xres_virtual as usize, self.var.yres_virtual as usize);
-        Pixels::new(bytes, width, height, self.stride).expect("layout checked in open")
     }
 
     pub fn pixels_mut(&mut self) -> PixelsMut<'_> {

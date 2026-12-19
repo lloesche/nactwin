@@ -19,5 +19,6 @@ tar = { workspace = true, optional = true }
 nac-iio = { path = "../nac-iio" }
 nac-vuc = { path = "../nac-vuc", optional = true }
 roxmltree.workspace = true
+rust-lzo1x = { version = "0.5", default-features = false }
 sha2 = { version = "0.10", default-features = false }
 thiserror.workspace = true

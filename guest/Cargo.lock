@@ -222,6 +222,7 @@ version = "0.1.0"
 dependencies = [
  "nac-iio",
  "roxmltree",
+ "rust-lzo1x",
  "sha2",
  "thiserror",
 ]
@@ -325,6 +326,12 @@ checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
 dependencies = [
  "memchr",
 ]
+
+[[package]]
+name = "rust-lzo1x"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c3370b82fff528e845c5dda4cb6ffc50db9a0a7dd52fb95066df74d242ac75a"
 
 [[package]]
 name = "sha2"

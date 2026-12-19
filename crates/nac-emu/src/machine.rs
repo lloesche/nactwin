@@ -54,7 +54,10 @@ pub const DISPLAY_SIZE: (u32, u32) = (1600, 480);
 /// The kernel command line before the bootloader's parameters (see [`nac_image::bootloader`],
 /// which also bring UBI's fastmap, `ubi.fm_autoconvert`). As on the unit, the kernel keeps its
 /// oops records on the NAND's second partition (`mtdoops.mtddev=1`).
-pub const KERNEL_COMMAND_LINE: &str = "console=ttyS0 loglevel=6 printk.devkmsg=on net.ifnames=0 systemd.show_status=0 mtdoops.mtddev=1";
+/// Select the plain monochrome Citroën logo observed on the unit via the bootloader's
+/// `scrID` parameter.
+pub const KERNEL_COMMAND_LINE: &str = "console=ttyS0 loglevel=6 printk.devkmsg=on net.ifnames=0 \
+    systemd.show_status=0 mtdoops.mtddev=1 scrID=screen1";
 
 /// Builds the full kernel command line for `boot`, `renderer` and any extra arguments.
 fn kernel_command_line(boot: Boot, renderer: Renderer, extra: &[String]) -> String {

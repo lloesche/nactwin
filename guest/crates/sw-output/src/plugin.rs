@@ -78,21 +78,19 @@ pub unsafe extern "C" fn wlxs_sw_output_plugin_init(
         log!(Error, "no output (see the fb key)");
         return core::ptr::null_mut();
     }
-    // Clear any visible framebuffer area not claimed by any configured output on the same device
-    // (such as early boot splash pixels on the LVDS2 half of `/dev/fb0`).
+    // The overlay pads the early splash to the framebuffer stride. Clear it at handoff
+    // so boot pixels cannot linger behind clients or on LVDS2. Include off-screen viewports.
     for (idx, (path, output)) in outputs.iter().enumerate() {
         if outputs[..idx].iter().any(|(prev, _)| prev == path) {
             continue;
         }
-        let viewports: Vec<Rect> = outputs[idx..]
-            .iter()
-            .filter(|(other_path, _)| other_path == path)
-            .map(|(_, other)| other.viewport())
-            .collect();
-        let unused = Region::from(output.framebuffer_visible()).subtract(&viewports);
-        if !unused.is_empty() {
-            output.clear_framebuffer_region(&unused);
+        let mut area = Region::from(output.framebuffer_visible());
+        for (device, other) in &outputs[idx..] {
+            if device == path {
+                area.union_rect(other.viewport());
+            }
         }
+        output.clear_framebuffer_region(&area);
     }
     let outputs: Vec<OutputHandle> = outputs.into_iter().map(|(_, output)| output).collect();
     log!(Info, "{} output(s)", outputs.len());
