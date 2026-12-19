@@ -3,7 +3,7 @@
 //! - [`firmware`]: recognising dropped files and preparing a boot image (seam to `nac-firmware`).
 //! - [`installed`]: what a machine has installed, and what its next boot does.
 //! - [`machine`]: starting and watching the emulator (seam to `nac-emu`).
-//! - [`bsi`]: simulated vehicle body controller (ignition, doors, lock, economy mode, bus sleep).
+//! - [`bsi`]: simulated vehicle body controller (ignition, doors, lock, power save, bus sleep).
 //! - [`car`]: the car around a running machine: its place and its radio's surroundings.
 //! - [`session`]: the way from dropped files to a running head unit.
 //! - [`net`]: connections to the emulator's servers that keep themselves up.

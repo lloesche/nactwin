@@ -1,6 +1,6 @@
 //! The simulated vehicle body controller (BSI): ignition (`START/STOP`), driver's door, central
-//! locking, Energy Economy Mode (30-minute cumulative budget with ignition off), and BSI bus-sleep
-//! scheduling.
+//! locking, power save (30-minute cumulative engine-off budget for `ETAT_RESEAU_ELEC`), and BSI
+//! bus-sleep scheduling.
 //!
 //! Unlike the emulated VUC in `nac-vuc`, which reacts exclusively to comfort-CAN signals and SoC
 //! `/dev/vuc_sys` reports, the BSI owns the car's physical switches and timers and synthesizes
@@ -19,8 +19,8 @@ use crate::events::{InputEvent, Key, KeyAction, PanelKey};
 /// Holding START/STOP this long after switching the ignition off cuts the unit's power, as a
 /// disconnected battery does (without a shutdown).
 pub const POWER_CUT_HOLD: Duration = Duration::from_secs(3);
-/// Cumulative Energy Economy Mode allowance with the ignition off (30 minutes, PSA owner's
-/// manual). Reset when the ignition is switched on.
+/// Cumulative power-save allowance with the ignition off (30 minutes). Reset when the ignition is
+/// switched on.
 pub const ECONOMY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// BSI bus-sleep delay with ignition off and car unlocked (inferred / emulator choice: ~3 minutes
 /// from PSA workshop BSI sleep guidance).
@@ -68,7 +68,7 @@ pub struct Bsi {
     wakeup_at: Option<Instant>,
     /// End of the `PHASE_VIE = SwitchToStandby` pulse -> `Standby`.
     standby_at: Option<Instant>,
-    /// Remaining cumulative Energy Economy Mode budget while ignition is off.
+    /// Remaining cumulative power-save budget while ignition is off.
     economy_budget: Duration,
     /// When the cumulative economy budget began ticking in the current ignition-off awake window.
     economy_started_at: Option<Instant>,
@@ -146,7 +146,7 @@ impl Bsi {
         }
     }
 
-    /// Remaining cumulative time until Energy Economy Mode activates automatically, if ticking.
+    /// Remaining cumulative time until power save activates automatically, if ticking.
     pub fn economy_remaining(&self, now: Instant) -> Option<Duration> {
         let started = self.economy_started_at?;
         Some(self.economy_budget.saturating_sub(now.saturating_duration_since(started)))
@@ -243,7 +243,7 @@ impl Bsi {
         update
     }
 
-    /// Manually activates or clears Energy Economy Mode (`ETAT_RESEAU_ELEC`) at `now`.
+    /// Manually activates or clears power save (`ETAT_RESEAU_ELEC`) at `now`.
     pub fn set_economy_mode(&mut self, on: bool, now: Instant) -> BsiUpdate {
         let mut update = BsiUpdate::default();
         if on {
@@ -638,6 +638,107 @@ mod tests {
         let t_off2 = t_eco + Duration::from_secs(10);
         bsi.switch_ignition(false, t_off2);
         assert_eq!(bsi.economy_remaining(t_off2), Some(ECONOMY_TIMEOUT));
+    }
+
+    #[test]
+    fn power_save_triggers_after_thirty_minutes_of_accessory_use_and_clears_on_ignition() {
+        use nac_vuc::controller::{Action, Vuc};
+        use nac_vuc::cuse_device::DeviceEvent;
+        use nac_vuc::devices::VucDevice;
+        use nac_vuc::power::POPUP_DURATION;
+        use nac_vuc::protocol::GuestMessage;
+        use nac_vuc::sys::{AppMode, Popup};
+
+        let t0 = Instant::now();
+        let mut bsi = Bsi::default();
+        let mut vuc = Vuc::new(t0);
+        let ready = DeviceEvent::Wrote { handle: 1, frame: vec![0xc1, 0x00, 0, 0, 0, 0] };
+        let reached =
+            |mode: AppMode| DeviceEvent::Wrote { handle: 1, frame: vec![0xc1, 0x03, mode.code()] };
+        let hmi_ready = DeviceEvent::Wrote { handle: 1, frame: vec![0xc1, 0x0f, 0x01] };
+
+        // Start engine and bring VUC into UserOn with HMI ready.
+        bsi.switch_ignition(true, t0);
+        vuc.host_message(&bsi.sync_message(), t0);
+        vuc.device_event(VucDevice::Sys, &ready, t0);
+        vuc.device_event(VucDevice::Sys, &reached(AppMode::UserOn), t0);
+        vuc.device_event(VucDevice::Sys, &hmi_ready, t0);
+
+        // Switch ignition off and keep radio active via knob/after-run while re-arming bus sleep
+        // periodically so the bus stays awake for the full 30-minute accessory window.
+        for msg in bsi.switch_ignition(false, t0).messages {
+            vuc.host_message(&msg, t0);
+        }
+        vuc.device_event(VucDevice::Sys, &reached(AppMode::VisualOff), t0);
+        for msg in bsi.press_power_knob(t0).messages {
+            vuc.host_message(&msg, t0);
+        }
+        vuc.device_event(VucDevice::Sys, &reached(AppMode::UserOn), t0);
+
+        for step in 1..15u64 {
+            let t = t0 + Duration::from_secs(step * 120);
+            assert!(bsi.tick(t).messages.is_empty());
+            // Re-arm the bus sleep timer so the bus stays awake across the full 30-minute window.
+            for msg in bsi.set_locked(true, t).messages {
+                vuc.host_message(&msg, t);
+            }
+            for msg in bsi.set_locked(false, t).messages {
+                vuc.host_message(&msg, t);
+            }
+            assert!(!bsi.can().electrical_network.is_economy());
+        }
+
+        // One second before 30 minutes: still normal.
+        let t_before = t0 + ECONOMY_TIMEOUT - Duration::from_secs(1);
+        assert!(bsi.tick(t_before).messages.is_empty());
+        assert!(!bsi.can().electrical_network.is_economy());
+        assert_eq!(bsi.economy_remaining(t_before), Some(Duration::from_secs(1)));
+
+        // At 30 minutes: BSI enters power save automatically, VUC shows pop-up then VisualOff.
+        let t_limit = t0 + ECONOMY_TIMEOUT;
+        let msgs = bsi.tick(t_limit).messages;
+        assert_eq!(msgs, [HostMessage::ElectricalNetwork(ElectricalNetwork::Economy)]);
+        assert!(bsi.can().electrical_network.is_economy());
+        assert_eq!(bsi.economy_remaining(t_limit), None);
+
+        let actions = vuc.host_message(&msgs[0], t_limit);
+        assert!(
+            actions
+                .contains(&Action::Host(GuestMessage::Popup { popup: Popup::ModeEco, open: true }))
+        );
+        let after_popup = vuc.timer(t_limit + POPUP_DURATION, std::time::UNIX_EPOCH);
+        assert!(
+            after_popup.contains(&Action::Host(GuestMessage::Popup {
+                popup: Popup::ModeEco,
+                open: false,
+            }))
+        );
+        assert!(after_popup.contains(&Action::Host(GuestMessage::Mode(AppMode::VisualOff))));
+        vuc.device_event(VucDevice::Sys, &reached(AppMode::VisualOff), t_limit + POPUP_DURATION);
+
+        // Starting the engine leaves power save, resets the 30-minute budget, and wakes UserOn.
+        let t_start = t_limit + POPUP_DURATION + Duration::from_secs(5);
+        let wake_msgs = bsi.switch_ignition(true, t_start).messages;
+        assert!(wake_msgs.contains(&HostMessage::ElectricalNetwork(ElectricalNetwork::Normal)));
+        assert!(!bsi.can().electrical_network.is_economy());
+        let mut wake_actions = Vec::new();
+        for msg in wake_msgs {
+            wake_actions.extend(vuc.host_message(&msg, t_start));
+        }
+        assert!(wake_actions.contains(&Action::Host(GuestMessage::Mode(AppMode::UserOn))));
+
+        // Manual override still enters and clears power save immediately for testing.
+        let t_manual = t_start + Duration::from_secs(1);
+        assert_eq!(
+            bsi.set_economy_mode(true, t_manual).messages,
+            [HostMessage::ElectricalNetwork(ElectricalNetwork::Economy)]
+        );
+        assert!(bsi.can().electrical_network.is_economy());
+        assert_eq!(
+            bsi.set_economy_mode(false, t_manual).messages,
+            [HostMessage::ElectricalNetwork(ElectricalNetwork::Normal)]
+        );
+        assert!(!bsi.can().electrical_network.is_economy());
     }
 
     #[test]

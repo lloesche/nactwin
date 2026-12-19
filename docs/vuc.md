@@ -122,7 +122,7 @@ car's clock (`0x276`) is broadcast once a second using the guest RTC (host UTC) 
 |---|---|
 | 0x036 | the body controller (`COMMANDES_BSI`): night (`ETAT_JN`, bit 26), brightness (`LUMINOSITE`, bits 28–31), life phase (`PHASE_VIE`, bits 37–39: 0 standby, 1 normal, 2 switch-to-standby, 3 wakeup, 4 com-off), media shutoff request (`DMD_EXTINCTION_MEDIA`, bit 48), facade ON/OFF button toggle (`CDE_M_A_RADIO`, bit 54) and its inhibit flag (bit 55) |
 | 0x0F6 | slow BSI data (`DONNEES_BSI_LENTES`): ignition (`ETAT_PRINCIP_SEV`, bits 3–4: 0 off, 1 on, 2 starter, 3 undefined), coolant temperature (`TEAU`, 8–15), odometer (`KM_TOTAL`, 16–39, 0.1 km), outside temperature (`T_EXT_FILT`, 48–55), reverse gear (`ETAT_MA`, bit 56) |
-| 0x236 | electrical network (`INFOS_BSI_236`): economy mode (`ETAT_RESEAU_ELEC`, bits 0–3: 0 normal, 1 or 2 energy economy mode active) |
+| 0x236 | electrical network (`INFOS_BSI_236`): power save (`ETAT_RESEAU_ELEC`, bits 0–3: 0 normal, 1 or 2 power save / energy economy mode active) |
 | 0x0B6 | speed (`VITV`, bits 16–31, 0.01 km/h) |
 | 0x128 | the cluster's lamps: lights, indicators, parking brake (`FRPK`, bit 30) |
 | 0x260 | the body controller's units and language, availability at bit 0 and language at bits 1–5 |
@@ -294,7 +294,7 @@ Power management is split across two separate components, matching the car:
 
 1. **The car's BSI** ([`nactwin::bsi`](../crates/nactwin/src/bsi.rs) on the host): owns ignition
    (`START/STOP`), driver's door open/close, central locking, the 30-minute cumulative engine-off
-   Energy Economy Mode budget, and the BSI bus-sleep delay (inferred / emulator choice: 180 s
+   power-save budget, and the BSI bus-sleep delay (inferred / emulator choice: 180 s
    unlocked, 60 s once centrally locked; 1 s `wakeup` and `switch-to-standby` pulses). It shares
    [`nac_vuc::can::Vehicle`](../crates/nac-vuc/src/can.rs) with the instrument cluster and
    translates vehicle events into comfort-CAN signals (`PHASE_VIE`, `ETAT_PRINCIP_SEV`,
@@ -320,12 +320,12 @@ Power management is split across two separate components, matching the car:
   - With **`OPTION_SHUTDOWN_MEDIA_EVO` on** (persisted in `settings.json` as `shutdown_media_evo`
     and synced over the VUC link from the sidebar's Settings section), the unit stays in `UserOn`
     until a rising edge on `DMD_EXTINCTION_MEDIA` (driver's door opened or central lock; latched
-    until the next ignition on), Energy Economy Mode, or the simulated BSI's 3-minute bus sleep
+    until the next ignition on), power save, or the simulated BSI's 3-minute bus sleep
     timer moves it to `VisualOff` / `Shutdown` (emulator limit: the VUC's CAN keep-awake request
     to the BSI is not yet identified, so the BSI sleeps after 3 minutes unlocked / 1 minute locked
     regardless of the head unit's mode, capping both after-run and ignition-off knob playback to 3
-    minutes; the 30-minute cumulative economy budget is therefore normally tested via the
-    sidebar's Economy mode control or across multiple parked wakes).
+    minutes; the 30-minute cumulative power-save budget is therefore normally tested via the
+    sidebar's **Power save** control or across multiple parked wakes).
   - Emulator choice: ignition-off and `CDE_M_A_RADIO` toggle edges arriving mid-transition
     (`UserOnEntering` / `VisualOffEntering`) are buffered until the target mode is reached.
 - **Power/volume knob (`CDE_M_A_RADIO`):** with ignition off and the bus awake, pressing the knob
@@ -333,11 +333,13 @@ Power management is split across two separate components, matching the car:
   playback is capped by the simulated BSI's 3-minute sleep timer because no VUC-to-BSI CAN
   keep-awake signal is modelled yet). With ignition on, the VUC ignores `CDE_M_A_RADIO` for power
   transitions and forwards the key event on `vuc_key`/`vuc_key2` (mute/standby in Linux).
-- **Energy Economy Mode (`ETAT_RESEAU_ELEC` = `1` or `2`):** in `UserOn`, the VUC waits for
-  `c1 0f 01` (HMI ready, up to 30 s), shows `MODE_ECO` (`01 0b 81`) for 7 s, closes it
-  (`01 0b 01`), and enters `VisualOff`. Pressing the power knob in `VisualOff` during economy mode
-  briefly enters `UserOn`, shows the 7 s `MODE_ECO` pop-up, and drops back to `VisualOff`. Clearing
-  economy mode cancels the HMI wait and closes any open `MODE_ECO` pop-up.
+- **Power save (`ETAT_RESEAU_ELEC` = `1` or `2`, the BSI's energy economy mode):** the BSI enters
+  power save automatically after 30 cumulative minutes of accessory use with the ignition off (or
+  immediately when toggled in the sidebar for testing) and leaves it when the engine starts. In
+  `UserOn`, the VUC waits for `c1 0f 01` (HMI ready, up to 30 s), shows `MODE_ECO` (`01 0b 81`) for
+  7 s, closes it (`01 0b 01`), and enters `VisualOff`. Pressing the power knob in `VisualOff`
+  during power save briefly enters `UserOn`, shows the 7 s `MODE_ECO` pop-up, and drops back to
+  `VisualOff`. Clearing power save cancels the HMI wait and closes any open `MODE_ECO` pop-up.
 - **BSI sleep (normal shutdown):** after ignition off (or a parked door/unlock/knob wake), the BSI
   runs its sleep delay (inferred / emulator choice: 180 s unlocked, 60 s locked), then broadcasts
   `PHASE_VIE = switch-to-standby` (2) for 1 s (emulator choice; 15 s internal VUC silence

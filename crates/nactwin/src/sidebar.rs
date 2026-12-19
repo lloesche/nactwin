@@ -42,7 +42,7 @@ pub(crate) struct DisplayInfo {
 pub(crate) enum SidebarAction {
     DriverDoor(bool),
     Locked(bool),
-    EconomyMode(bool),
+    PowerSave(bool),
     SleepBusNow,
     Language(Language),
     ShutdownMediaEvo(bool),
@@ -279,7 +279,7 @@ impl Sidebar {
             None,
             "VUC option OPTION_SHUTDOWN_MEDIA_EVO (off by default, matching the car this \
              emulation follows): keeps the head unit in user-on after ignition off until the \
-             driver's door opens, the car locks, economy mode activates, or the simulated BSI's \
+             driver's door opens, the car locks, power save activates, or the simulated BSI's \
              3-minute bus sleep timer expires (emulator limit: the VUC's CAN keep-awake request \
              to the BSI is not yet identified). Saved in settings.json and applied immediately.",
         ) && self.settings.set_shutdown_media_evo(after_run)
@@ -473,18 +473,17 @@ fn vehicle_section(ui: &mut Ui, vehicle: &Bsi, now: Instant) -> Vec<SidebarActio
     });
 
     ui.horizontal(|ui| {
-        let mut eco = vehicle.can().electrical_network.is_economy();
+        let mut power_save = vehicle.can().electrical_network.is_economy();
         if ui
-            .checkbox(&mut eco, "Economy mode")
+            .checkbox(&mut power_save, "Power save")
             .on_hover_text(
-                "Energy Economy Mode (ETAT_RESEAU_ELEC in CAN 0x236). Activates after 30 \
-                 cumulative minutes with the ignition off, or toggle here to test immediately.",
+                "The car switches accessories off to save the battery while the engine is off.",
             )
             .changed()
         {
-            out.push(SidebarAction::EconomyMode(eco));
+            out.push(SidebarAction::PowerSave(power_save));
         }
-        if !eco && let Some(left) = vehicle.economy_remaining(now) {
+        if !power_save && let Some(left) = vehicle.economy_remaining(now) {
             ui.label(RichText::new(format!("({})", format_mm_ss(left))).small().weak());
         }
     });
@@ -647,9 +646,9 @@ fn display_status(display: Option<DisplayInfo>, vuc: VucStatus, status: &mut Uni
     }
     if let Some(popup) = vuc.popup {
         let label = match popup {
-            Popup::ModeEco => "Economy mode pop-up shown",
-            Popup::PhoneEco => "Phone economy-mode pop-up shown",
-            Popup::PhoneStop => "Phone economy-mode warning shown",
+            Popup::ModeEco => "Power save pop-up shown",
+            Popup::PhoneEco => "Phone power-save pop-up shown",
+            Popup::PhoneStop => "Phone power-save warning shown",
             Popup::PhoneOngoing => "Active phone call hold notice shown",
             Popup::ComLost => "CAN communication lost pop-up shown",
             Popup::OverTemp => "Over-temperature pop-up shown",

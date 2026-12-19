@@ -27,7 +27,7 @@
 //! - `shutdown_media_evo`: VUC telecoding `OPTION_SHUTDOWN_MEDIA_EVO` (default: `false`, matching
 //!   the car this emulation follows where the radio goes off at ignition off). When `true`, the
 //!   head unit stays in `UserOn` after ignition off until the driver's door opens, the car locks,
-//!   Energy Economy Mode activates, or the simulated BSI's 3-minute bus sleep timer expires
+//!   power save activates, or the simulated BSI's 3-minute bus sleep timer expires
 //!   (emulator limit: the VUC's CAN keep-awake request to the BSI is not yet identified).
 
 use std::fs;

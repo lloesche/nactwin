@@ -125,8 +125,8 @@ nothing like it.
 Pressing the power/volume knob flips `CDE_M_A_RADIO` in CAN `0x036`: with the
 ignition on it reaches Linux on `/dev/vuc_key*` (mute/standby); while parked and asleep it wakes
 the bus and boots the unit into `UserOn`; with the ignition off and the bus awake it toggles the
-head unit between `VisualOff` and `UserOn` (or shows the 7 s economy-mode pop-up and returns to
-`VisualOff` while Energy Economy Mode is active). Emulator limit: because the real VUC's CAN
+head unit between `VisualOff` and `UserOn` (or shows the 7 s power-save pop-up and returns to
+`VisualOff` while power save is active). Emulator limit: because the real VUC's CAN
 keep-awake request to the BSI is not yet identified, the simulated BSI still sleeps the bus after
 3 minutes unlocked (1 minute locked), capping both after-run and ignition-off knob playback at 3
 minutes.
@@ -153,8 +153,10 @@ The sidebar's **Vehicle** section exposes the car-owned BSI inputs that have no 
 - **Central lock**: locking with the ignition off asserts `DMD_EXTINCTION_MEDIA` and shortens the
   BSI bus sleep delay from 3 minutes to 1 minute (inferred / emulator choice); unlocking while
   parked wakes the bus and boots silently into `VisualOff`.
-- **Economy mode**: shows the 30-minute cumulative engine-off budget and toggles Energy Economy
-  Mode (`ETAT_RESEAU_ELEC` in CAN `0x236`) immediately for testing.
+- **Power save**: the car switches accessories off to save the battery while the engine is off
+  (`ETAT_RESEAU_ELEC` in CAN `0x236`). Activates automatically after 30 cumulative minutes of
+  accessory use with the ignition off (leaving again when the engine starts), or toggle here to
+  enter or clear power save immediately for testing.
 - **Sleep bus now**: shown while ignition is off and the bus is awake alongside the remaining
   sleep countdown, triggering `PHASE_VIE = switch-to-standby -> standby` at once.
 
@@ -260,7 +262,7 @@ as an error so typos aren't silently ignored.
 | `place` | Hamburg, Jungfernstieg (`53.5531`, `9.9925`, `8` m; omitted when default) | Where the car is parked: the emulated GNSS receiver reports it, and the radio receives what is on air there from the bundled transmitter catalogue (overridden by `nactwin-data/broadcast/transmitters.tsv` if present) | `--place <lat>,<lon>` |
 | `radio_sound` | `true` | Play the tuned station's live stream on the PC's default output device at the unit's volume ([broadcast.md](broadcast.md)) | `--radio-sound speakers\|off\|<file.wav>` |
 | `watchdog` | `"reset"` | What the emulated VUC does when the unit's lifesign stops or a VUC power timeout expires: `"reset"` resets the unit as in the car, `"log"` only reports it | `--watchdog reset\|log` |
-| `shutdown_media_evo` | `false` | VUC option `OPTION_SHUTDOWN_MEDIA_EVO`: keeps the head unit in `UserOn` after ignition off until the driver's door opens, the car locks, Energy Economy Mode activates, or the simulated BSI's 3-minute bus sleep timer expires (emulator limit: the VUC's CAN keep-awake request to the BSI is not yet identified; applies immediately over the VUC link) | — |
+| `shutdown_media_evo` | `false` | VUC option `OPTION_SHUTDOWN_MEDIA_EVO`: keeps the head unit in `UserOn` after ignition off until the driver's door opens, the car locks, power save activates, or the simulated BSI's 3-minute bus sleep timer expires (emulator limit: the VUC's CAN keep-awake request to the BSI is not yet identified; applies immediately over the VUC link) | — |
 
 Command-line overrides apply only to the current run and are never saved back to `settings.json`;
 `--quiet` silences the unit's own sound cards for that run too. Changes to `place`, `radio_sound`,
@@ -306,7 +308,7 @@ of the rate window shows the rates falling to nothing.
 
 ## Vehicle state the dashboard simulates
 
-Ignition/wake, driver's door, central lock, Energy Economy Mode, BSI after-run sleep, speed, gear,
+Ignition/wake, driver's door, central lock, power save, BSI after-run sleep, speed, gear,
 reverse (rear camera and park assist), outside temperature, climate state, lights/brightness, plus
 the cluster's display-mode requests. These go to the NAC as the vehicle signals it expects from
 the VUC.

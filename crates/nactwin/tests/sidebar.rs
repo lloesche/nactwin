@@ -357,7 +357,7 @@ fn sidebar_vehicle_controls_update_bsi_and_persist_after_run_setting() {
     h.click_text("Central lock");
     assert!(h.app.vehicle().locked());
 
-    h.click_text("Economy mode");
+    h.click_text("Power save");
     assert!(h.app.vehicle().can().electrical_network.is_economy());
 
     h.click_text("Keep radio on until door opens");

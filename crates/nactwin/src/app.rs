@@ -84,7 +84,7 @@ pub struct NactwinApp {
     /// words stay readable.
     console: Option<SerialLink>,
     dashboard: Dashboard,
-    /// Simulated vehicle / BSI (ignition, doors, central lock, economy mode, comfort CAN sleep).
+    /// Simulated vehicle / BSI (ignition, doors, central lock, power save, comfort CAN sleep).
     vehicle: Bsi,
     input: InputSender,
     input_rx: InputReceiver,
@@ -323,7 +323,7 @@ impl NactwinApp {
                 SidebarAction::Locked(locked) => {
                     self.drive_vehicle(ctx, now, |v| v.set_locked(locked, now));
                 }
-                SidebarAction::EconomyMode(on) => {
+                SidebarAction::PowerSave(on) => {
                     self.drive_vehicle(ctx, now, |v| v.set_economy_mode(on, now));
                 }
                 SidebarAction::SleepBusNow => {
