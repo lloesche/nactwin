@@ -14,4 +14,3 @@ thiserror.workspace = true
 
 [dev-dependencies]
 nac-cuse = { path = "../nac-cuse", features = ["testing"] }
-nac-link = { path = "../nac-link", features = ["testing"] }

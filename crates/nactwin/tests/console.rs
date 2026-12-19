@@ -7,8 +7,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect};
+use nactwin::bsi::Bsi;
 use nactwin::console::{GridSize, SerialLink, Terminal};
-use nactwin::dashboard::{Dashboard, Displays, Fit};
+use nactwin::dashboard::{Dashboard, Displays, Fit, UpperDisplay};
 use nactwin::events;
 
 /// What a console prints while the unit boots, in the shape of the real thing: kernel lines,
@@ -56,12 +57,23 @@ fn typing_on_the_laptop_reaches_the_guest() {
     let ctx = egui::Context::default();
     let mut dashboard = Dashboard::new(&ctx, true);
     let (input, _) = events::channel();
+    let vehicle = Bsi::default();
     let displays = Displays { touchscreen: None, cluster_map: None };
     let screen = Rect::from_min_max(Pos2::ZERO, Pos2::new(1600.0, 900.0));
     let mut frame = |events: Vec<Event>| {
         let raw = RawInput { screen_rect: Some(screen), events, ..Default::default() };
         let mut output = ctx.run_ui(raw, |ui| {
-            dashboard.show(ui, screen, &displays, None, true, &input, Some(&link), Instant::now())
+            dashboard.show(
+                ui,
+                screen,
+                &displays,
+                vehicle.can(),
+                None,
+                UpperDisplay::PreStart,
+                &input,
+                Some(&link),
+                Instant::now(),
+            )
         });
         // Nothing renders here, so the frame's texture uploads are dropped on purpose.
         output.textures_delta.clear();

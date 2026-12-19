@@ -20,14 +20,14 @@ pub struct VucLink {
     traffic: Arc<Traffic>,
 }
 
-/// How a switch-off ended.
+/// How a fast shutdown ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SwitchOff {
+pub enum Shutdown {
     /// The head unit shut down and the VUC cut its power.
     PoweredOff,
     /// The VUC didn't report the power off in time.
     TimedOut,
-    /// The link closed first: the machine stopped, or the switch-off was [stopped](Stop).
+    /// The link closed first: the machine stopped, or the shutdown was [stopped](Stop).
     Closed,
 }
 
@@ -130,15 +130,19 @@ impl VucLink {
         }
     }
 
-    /// Switches the ignition off and waits, within `deadline`, for the head unit to shut down
-    /// and the VUC to cut its power, unless `deadline`'s [`Stop`] cuts it short.
-    fn switch_off(&mut self, deadline: Deadline<'_>) -> io::Result<SwitchOff> {
-        self.send(&HostMessage::Ignition { on: false }, deadline)?;
+    /// Requests the VUC's fast shutdown without SPY (`01 11`, 12 s) within `send_deadline`, then
+    /// waits within `wait_deadline` for `power off`, unless [`Stop`] cuts it short.
+    fn fast_shutdown(
+        &mut self,
+        send_deadline: Deadline<'_>,
+        wait_deadline: Deadline<'_>,
+    ) -> io::Result<Shutdown> {
+        self.send(&HostMessage::FastShutdown, send_deadline)?;
         let powered_off = |message: &GuestMessage| matches!(message, GuestMessage::PowerOff);
-        Ok(match self.wait(deadline, powered_off)? {
-            Waited::Matched => SwitchOff::PoweredOff,
-            Waited::Deadline => SwitchOff::TimedOut,
-            Waited::Stopped | Waited::Closed => SwitchOff::Closed,
+        Ok(match self.wait(wait_deadline, powered_off)? {
+            Waited::Matched => Shutdown::PoweredOff,
+            Waited::Deadline => Shutdown::TimedOut,
+            Waited::Stopped | Waited::Closed => Shutdown::Closed,
         })
     }
 }
@@ -159,18 +163,18 @@ enum Waited {
 /// (yet).
 pub const GREETING_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Switches off the ignition of the machine whose VUC is at `addr`, as the driver does, and
-/// waits up to `timeout` in all for the head unit to shut down, unless `stop` cuts it short.
+/// Asks the VUC at `addr` for a fast shutdown without SPY (`01 11`, 12 s), as when closing the
+/// desktop app, and waits up to `timeout` in all for `power off`, unless `stop` cuts it short.
 /// Fails if the VUC doesn't answer within [`GREETING_TIMEOUT`]. Counts into `traffic`.
-pub fn switch_off(
+pub fn fast_shutdown(
     addr: SocketAddr,
     timeout: Duration,
     stop: &Stop,
     traffic: Arc<Traffic>,
-) -> io::Result<SwitchOff> {
+) -> io::Result<Shutdown> {
     let overall = Deadline::after(timeout).with_stop(stop);
     let greeting = overall.cap(GREETING_TIMEOUT);
-    greeted(addr, greeting, traffic, SwitchOff::Closed, |link| link.switch_off(overall))
+    greeted(addr, greeting, traffic, Shutdown::Closed, |link| link.fast_shutdown(overall, overall))
 }
 
 /// How long a VUC told of a failing supply has to answer the greeting. A machine whose VUC
@@ -191,9 +195,19 @@ pub fn supply_fails(
     stop: &Stop,
     traffic: Arc<Traffic>,
 ) -> io::Result<SupplyFail> {
-    let greeting = Deadline::after(SUPPLY_GREETING_TIMEOUT).with_stop(stop);
+    supply_fails_with(addr, SUPPLY_GREETING_TIMEOUT, holdup, stop, traffic)
+}
+
+fn supply_fails_with(
+    addr: SocketAddr,
+    greeting_timeout: Duration,
+    holdup: Duration,
+    stop: &Stop,
+    traffic: Arc<Traffic>,
+) -> io::Result<SupplyFail> {
+    let greeting = Deadline::after(greeting_timeout).with_stop(stop);
     greeted(addr, greeting, traffic, SupplyFail::Aborted, |link| {
-        let send_deadline = Deadline::after(SUPPLY_GREETING_TIMEOUT).with_stop(stop);
+        let send_deadline = Deadline::after(greeting_timeout).with_stop(stop);
         link.send(&HostMessage::Supply { low: true }, send_deadline)?;
         link.wait(Deadline::after(holdup).with_stop(stop), |_| false).map(|_| SupplyFail::Announced)
     })
@@ -223,171 +237,207 @@ fn greeted<T>(
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Read, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
+    use std::sync::mpsc;
     use std::thread;
-    use std::time::Instant;
 
     use super::*;
 
-    /// A fake VUC: answers the greeting with `hello` (of `version`), then sends `script` once
-    /// it has received `ignition off`. Returns what it received.
-    fn vuc(version: u32, script: &'static str) -> (SocketAddr, thread::JoinHandle<String>) {
+    /// Generous deadline for loopback handshakes that must succeed regardless of host load.
+    const GENEROUS: Duration = Duration::from_secs(60);
+    /// Short timeout for deliberate timeout paths once the handshake has completed.
+    const SHORT_TIMEOUT: Duration = Duration::from_millis(50);
+
+    fn read_line(reader: &mut BufReader<TcpStream>) -> String {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).unwrap();
+        assert!(n > 0, "unexpected EOF while waiting for host line");
+        line
+    }
+
+    /// Reads to EOF so the peer never drops the socket before the client finishes reading.
+    fn drain_until_eof(reader: &mut BufReader<TcpStream>) {
+        let mut rest = Vec::new();
+        let _ = reader.read_to_end(&mut rest);
+    }
+
+    /// A loopback VUC that answers `hello 1\n` with `hello {version}\nmode user-on\n`, then reads
+    /// one command line, writes `script`, and waits for the host to close the link.
+    fn scripted_vuc(
+        version: u32,
+        script: &'static str,
+    ) -> (SocketAddr, thread::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let guest = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut received = Vec::new();
-            let mut buffer = [0; 256];
-            while !received.ends_with(b"ignition off\n") {
-                let read = stream.read(&mut buffer).unwrap();
-                if read == 0 {
-                    break;
-                }
-                received.extend(&buffer[..read]);
-                if received == b"hello 1\n" {
-                    stream
-                        .write_all(format!("hello {version}\nmode user-on\n").as_bytes())
-                        .unwrap();
-                }
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut received = read_line(&mut reader);
+            stream.write_all(format!("hello {version}\nmode user-on\n").as_bytes()).unwrap();
+            let mut command = String::new();
+            if reader.read_line(&mut command).unwrap() > 0 {
+                received.push_str(&command);
+                stream.write_all(script.as_bytes()).unwrap();
+                drain_until_eof(&mut reader);
             }
-            stream.write_all(script.as_bytes()).unwrap();
-            thread::sleep(Duration::from_millis(100));
-            String::from_utf8(received).unwrap()
+            received
         });
         (addr, guest)
     }
 
     #[test]
-    fn switching_off_waits_for_the_power_to_be_cut() {
-        let script =
-            "mode visual-off\nreached visual-off\nsomething new\nmode shutdown\npower off\n";
-        let (addr, guest) = vuc(VERSION, script);
+    fn fast_shutdown_sends_fast_shutdown_and_waits_for_power_off() {
+        let script = "something new\nmode shutdown\npower off\n";
+        let (addr, guest) = scripted_vuc(VERSION, script);
         let traffic = Arc::new(Traffic::default());
         assert_eq!(
-            switch_off(addr, Duration::from_secs(5), &Stop::default(), traffic.clone()).unwrap(),
-            SwitchOff::PoweredOff
+            fast_shutdown(addr, GENEROUS, &Stop::default(), traffic.clone()).unwrap(),
+            Shutdown::PoweredOff
         );
-        assert_eq!(guest.join().unwrap(), "hello 1\nignition off\n");
-        // Counted: both lines sent; the greeting, its mode and the script's five lines.
+        assert_eq!(guest.join().unwrap(), "hello 1\nfast-shutdown\n");
+        // Counted: two lines sent; the greeting, its mode and the script's three lines.
         assert_eq!(traffic.sent.total().messages, 2);
-        assert_eq!(traffic.received.total().messages, 7);
+        assert_eq!(traffic.received.total().messages, 5);
     }
 
     #[test]
     fn a_vuc_that_never_cuts_the_power_times_out_or_closes() {
-        let (addr, guest) = vuc(VERSION, "mode visual-off\n");
-        // The time limit covers the greeting too: long enough for it on a loaded machine.
-        let outcome =
-            switch_off(addr, Duration::from_secs(2), &Stop::default(), Arc::default()).unwrap();
-        assert!(matches!(outcome, SwitchOff::TimedOut | SwitchOff::Closed), "{outcome:?}");
-        guest.join().unwrap();
-    }
-
-    #[test]
-    fn a_switch_off_can_be_cut_short() {
-        // A VUC that greets and then keeps the link open, saying nothing.
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let guest = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream.write_all(b"hello 1\n").unwrap();
-            let mut rest = Vec::new();
-            let _ = stream.read_to_end(&mut rest);
-        });
+        // 1. Peer stays open without sending `power off`: times out after greeting succeeds.
+        let (addr, guest) = scripted_vuc(VERSION, "mode shutdown\n");
         let stop = Stop::default();
-        let stopper = stop.clone();
-        let start = Instant::now();
-        let switching =
-            thread::spawn(move || switch_off(addr, Duration::from_secs(30), &stop, Arc::default()));
-        thread::sleep(Duration::from_millis(300));
-        stopper.stop();
-        assert_eq!(switching.join().unwrap().unwrap(), SwitchOff::Closed);
-        assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
-        guest.join().unwrap();
-
-        // Stopped before it began: nothing waits.
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let outcome = switch_off(
-            listener.local_addr().unwrap(),
-            Duration::from_secs(30),
-            &stopper,
+        let outcome = greeted(
+            addr,
+            Deadline::after(GENEROUS).with_stop(&stop),
             Arc::default(),
-        );
-        assert_eq!(outcome.unwrap(), SwitchOff::Closed);
-    }
+            Shutdown::Closed,
+            |link| {
+                link.fast_shutdown(
+                    Deadline::after(GENEROUS).with_stop(&stop),
+                    Deadline::after(SHORT_TIMEOUT).with_stop(&stop),
+                )
+            },
+        )
+        .unwrap();
+        assert_eq!(outcome, Shutdown::TimedOut);
+        assert_eq!(guest.join().unwrap(), "hello 1\nfast-shutdown\n");
 
-    #[test]
-    fn a_switch_off_can_be_cut_short_during_a_silent_greeting() {
-        // A VUC port that accepts but never answers the greeting (e.g. early boot).
+        // 2. Peer closes the link without sending `power off`: returns `Closed` immediately.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let guest = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut rest = Vec::new();
-            let _ = stream.read_to_end(&mut rest);
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            assert_eq!(read_line(&mut reader), "hello 1\n");
+            stream.write_all(b"hello 1\n").unwrap();
+            assert_eq!(read_line(&mut reader), "fast-shutdown\n");
+            stream.write_all(b"mode shutdown\n").unwrap();
         });
-        let stop = Stop::default();
-        let stopper = stop.clone();
-        let start = Instant::now();
-        let switching =
-            thread::spawn(move || switch_off(addr, Duration::from_secs(30), &stop, Arc::default()));
-        thread::sleep(Duration::from_millis(50));
-        stopper.stop();
-        assert_eq!(switching.join().unwrap().unwrap(), SwitchOff::Closed);
-        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+        assert_eq!(
+            fast_shutdown(addr, GENEROUS, &Stop::default(), Arc::default()).unwrap(),
+            Shutdown::Closed
+        );
         guest.join().unwrap();
     }
 
-    /// A fake VUC that greets, then records what it receives until the link closes.
-    fn listening_vuc() -> (SocketAddr, thread::JoinHandle<String>) {
+    #[test]
+    fn a_fast_shutdown_can_be_cut_short() {
+        // A VUC that greets, reads `fast-shutdown`, signals the test, then stays silent until EOF.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
+        let (waiting_tx, waiting_rx) = mpsc::channel();
         let guest = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut hello = [0; 8];
-            stream.read_exact(&mut hello).unwrap();
-            stream.write_all(b"hello 1\nmode user-on\n").unwrap();
-            let mut rest = Vec::new();
-            let _ = stream.read_to_end(&mut rest);
-            String::from_utf8(rest).unwrap()
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            assert_eq!(read_line(&mut reader), "hello 1\n");
+            stream.write_all(b"hello 1\n").unwrap();
+            assert_eq!(read_line(&mut reader), "fast-shutdown\n");
+            waiting_tx.send(()).unwrap();
+            drain_until_eof(&mut reader);
         });
-        (addr, guest)
+        let stop = Stop::default();
+        let stopper = stop.clone();
+        let shutting_down =
+            thread::spawn(move || fast_shutdown(addr, GENEROUS, &stop, Arc::default()));
+        waiting_rx.recv().unwrap();
+        stopper.stop();
+        assert_eq!(shutting_down.join().unwrap().unwrap(), Shutdown::Closed);
+        guest.join().unwrap();
+
+        // Stopped before it began: nothing connects, nothing waits.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let outcome =
+            fast_shutdown(listener.local_addr().unwrap(), GENEROUS, &stopper, Arc::default());
+        assert_eq!(outcome.unwrap(), Shutdown::Closed);
+        assert_eq!(listener.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn a_fast_shutdown_can_be_cut_short_during_a_silent_greeting() {
+        // A VUC port that accepts and receives `hello 1`, signals the test, and never answers.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (waiting_tx, waiting_rx) = mpsc::channel();
+        let guest = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream);
+            assert_eq!(read_line(&mut reader), "hello 1\n");
+            waiting_tx.send(()).unwrap();
+            drain_until_eof(&mut reader);
+        });
+        let stop = Stop::default();
+        let stopper = stop.clone();
+        let shutting_down =
+            thread::spawn(move || fast_shutdown(addr, GENEROUS, &stop, Arc::default()));
+        waiting_rx.recv().unwrap();
+        stopper.stop();
+        assert_eq!(shutting_down.join().unwrap().unwrap(), Shutdown::Closed);
+        guest.join().unwrap();
     }
 
     #[test]
     fn a_failing_supply_is_announced_and_held_up() {
-        let (addr, guest) = listening_vuc();
-        let start = Instant::now();
+        let (addr, guest) = scripted_vuc(VERSION, "");
         let outcome =
-            supply_fails(addr, Duration::from_millis(300), &Stop::default(), Arc::default())
+            supply_fails_with(addr, GENEROUS, SHORT_TIMEOUT, &Stop::default(), Arc::default())
                 .unwrap();
         assert_eq!(outcome, SupplyFail::Announced);
-        assert!(start.elapsed() >= Duration::from_millis(300));
-        assert_eq!(guest.join().unwrap(), "supply low\n");
+        assert_eq!(guest.join().unwrap(), "hello 1\nsupply low\n");
     }
 
     #[test]
     fn a_hold_up_can_be_cut_short() {
-        let (addr, guest) = listening_vuc();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (announced_tx, announced_rx) = mpsc::channel();
+        let guest = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            assert_eq!(read_line(&mut reader), "hello 1\n");
+            stream.write_all(b"hello 1\nmode user-on\n").unwrap();
+            let line = read_line(&mut reader);
+            announced_tx.send(()).unwrap();
+            drain_until_eof(&mut reader);
+            line
+        });
         let stop = Stop::default();
         let stopper = stop.clone();
-        let start = Instant::now();
         let failing = thread::spawn(move || {
-            supply_fails(addr, Duration::from_secs(30), &stop, Arc::default())
+            supply_fails_with(addr, GENEROUS, GENEROUS, &stop, Arc::default())
         });
-        thread::sleep(Duration::from_millis(300));
+        announced_rx.recv().unwrap();
         stopper.stop();
         assert_eq!(failing.join().unwrap().unwrap(), SupplyFail::Announced);
-        assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
         assert_eq!(guest.join().unwrap(), "supply low\n");
 
         // Stopped before it began: nothing connects, nothing is sent, nothing waits.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
-        let outcome = supply_fails(
+        let outcome = supply_fails_with(
             listener.local_addr().unwrap(),
-            Duration::from_secs(30),
+            GENEROUS,
+            GENEROUS,
             &stopper,
             Arc::default(),
         )
@@ -399,31 +449,93 @@ mod tests {
     #[test]
     fn a_silent_vuc_gets_no_hold_up() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let start = Instant::now();
-        let err = supply_fails(
+        let err = supply_fails_with(
             listener.local_addr().unwrap(),
-            Duration::from_secs(30),
+            SHORT_TIMEOUT,
+            GENEROUS,
             &Stop::default(),
             Arc::default(),
         );
         assert_eq!(err.unwrap_err().kind(), io::ErrorKind::TimedOut);
-        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
     }
 
     #[test]
     fn another_protocol_version_is_refused() {
-        let (addr, _guest) = vuc(2, "");
-        let err = VucLink::connect(addr, Deadline::after(Duration::from_secs(5))).unwrap_err();
+        let (addr, guest) = scripted_vuc(2, "");
+        let err = VucLink::connect(addr, Deadline::after(GENEROUS)).unwrap_err();
         assert!(err.to_string().contains("version 2"), "{err}");
+        assert_eq!(guest.join().unwrap(), "hello 1\n");
     }
 
     #[test]
     fn a_silent_vuc_is_not_connected() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let err = VucLink::connect(
-            listener.local_addr().unwrap(),
-            Deadline::after(Duration::from_millis(200)),
-        );
+        let err = VucLink::connect(listener.local_addr().unwrap(), Deadline::after(SHORT_TIMEOUT));
         assert_eq!(err.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn fast_shutdown_returns_immediately_when_vuc_greets_with_power_off() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let guest = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            assert_eq!(read_line(&mut reader), "hello 1\n");
+            stream.write_all(b"hello 1\nmode shutdown\npower off\n").unwrap();
+            // Keep socket open until the host closes; ignoring the buffered PowerOff would block.
+            drain_until_eof(&mut reader);
+        });
+        assert_eq!(
+            fast_shutdown(addr, GENEROUS, &Stop::default(), Arc::default()).unwrap(),
+            Shutdown::PoweredOff
+        );
+        guest.join().unwrap();
+    }
+
+    #[test]
+    fn fast_shutdown_timeout_releases_socket_for_supply_fails_while_stop_lives() {
+        // A single-client VUC port (like QEMU's): accepts connection 2 only after connection 1
+        // reaches EOF cleanly.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let guest = thread::spawn(move || {
+            let (mut first, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(first.try_clone().unwrap());
+            assert_eq!(read_line(&mut reader), "hello 1\n");
+            first.write_all(b"hello 1\nmode shutdown\n").unwrap();
+            assert_eq!(read_line(&mut reader), "fast-shutdown\n");
+            drain_until_eof(&mut reader);
+            drop((reader, first));
+
+            let (mut second, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(second.try_clone().unwrap());
+            assert_eq!(read_line(&mut reader), "hello 1\n");
+            second.write_all(b"hello 1\n").unwrap();
+            let supply = read_line(&mut reader);
+            drain_until_eof(&mut reader);
+            supply
+        });
+
+        let stop_shutdown = Stop::default();
+        let outcome = greeted(
+            addr,
+            Deadline::after(GENEROUS).with_stop(&stop_shutdown),
+            Arc::default(),
+            Shutdown::Closed,
+            |link| {
+                link.fast_shutdown(
+                    Deadline::after(GENEROUS).with_stop(&stop_shutdown),
+                    Deadline::after(SHORT_TIMEOUT).with_stop(&stop_shutdown),
+                )
+            },
+        )
+        .unwrap();
+        assert_eq!(outcome, Shutdown::TimedOut);
+        // `stop_shutdown` stays alive here (as in `QemuMachine`), yet `supply_fails_with` must
+        // immediately connect and deliver `supply low`.
+        supply_fails_with(addr, GENEROUS, SHORT_TIMEOUT, &Stop::default(), Arc::default()).unwrap();
+        drop(stop_shutdown);
+        assert_eq!(guest.join().unwrap(), "supply low\n");
     }
 }

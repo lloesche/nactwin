@@ -1,16 +1,11 @@
-//! What the emulated VUC does: it turns the vehicle's state into what the firmware reads from
-//! its devices, and answers what the firmware writes.
+//! What the emulated VUC does: it turns the vehicle's CAN signals and keys into what the firmware
+//! reads from its devices, runs the power state machine ([`crate::power`]), and answers what
+//! the firmware writes.
 //!
-//! **The lifecycle** (`vuc_sys`) follows the ignition:
-//!
-//! - **on**: the head unit runs fully ([`AppMode::UserOn`]). The vehicle powers the unit only
-//!   with the ignition on, so that is also the state at boot, before the vehicle has said
-//!   anything.
-//! - **off**: the VUC asks for [`AppMode::VisualOff`] (screens and sound off: the firmware
-//!   plays its goodbye), then, once the unit has got there, for [`AppMode::Shutdown`]. When the
-//!   unit reports it has shut down, the VUC cuts the power ([`GuestMessage::PowerOff`]). The
-//!   real VUC doesn't wait forever either: each step has a time limit.
-//! - **on again** before the power is cut: back to [`AppMode::UserOn`].
+//! **The lifecycle** (`vuc_sys`) is decided by [`PowerMachine`] solely from the BSI's comfort-CAN
+//! signals (`PHASE_VIE`, `ETAT_PRINCIP_SEV`, `DMD_EXTINCTION_MEDIA`, `CDE_M_A_RADIO`,
+//! `ETAT_RESEAU_ELEC`) and the SoC's `vuc_sys` reports (`c1 00` ready, `c1 03` mode reached,
+//! `c1 0f` HMI ready, `c1 12` fast shutdown acknowledgement).
 //!
 //! **The other channels**: keys and rotary encoders become frames on the key channel
 //! ([`crate::keys`]); the vehicle's CAN frames go to the sensor framework once it is ready
@@ -28,24 +23,18 @@
 //! [`Vuc`] is a pure state machine: events in, [`Action`]s out, and a [`deadline`](Vuc::deadline)
 //! for the caller to wake it at.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::audio;
 use crate::can::{self, Vehicle};
 use crate::cuse_device::DeviceEvent;
 use crate::devices::{self, VucDevice};
 use crate::keys::{Keypad, rotary_frames};
+use crate::lifesign::SocState;
+use crate::power::{PowerEvent, PowerMachine, PowerOutput};
 use crate::protocol::{GuestMessage, HostMessage, VERSION};
 use crate::sys::{self, AppMode};
 use crate::{swl, tra};
-
-/// How long the head unit may take to reach visual-off before the VUC asks for shutdown anyway
-/// (the firmware gets there at once).
-pub const VISUAL_OFF_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long the head unit may take to shut down before the VUC cuts the power anyway: the
-/// emulated unit's own shutdown takes minutes and may end unacknowledged, which isn't worth
-/// waiting for (see docs/vuc.md).
-pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The devices that carry the key channel: the HMI reads one, the audio adapter the other.
 const KEY_DEVICES: [VucDevice; 2] = [VucDevice::Key, VucDevice::Key2];
@@ -62,6 +51,9 @@ pub enum Action {
     /// Set the line of the board's low-voltage detector (`low`: undervoltage). The VUC link
     /// carries the vehicle's supply, but the detector is no part of the VUC: it is passed on.
     Supply { low: bool },
+    /// Reset the SoC because a VUC power/lifecycle watchdog expired (becomes a log entry under
+    /// `--watchdog log`).
+    Reset { reason: &'static str },
 }
 
 impl Action {
@@ -75,14 +67,8 @@ impl Action {
 pub struct Vuc {
     /// When the VUC started: its clock counts from here.
     started: Instant,
-
-    /// The mode asked of the head unit.
-    mode: AppMode,
-    /// When the current step of a shutdown runs out.
-    deadline: Option<Instant>,
-    /// The power has been cut: nothing more happens.
-    powered_off: bool,
-
+    power: PowerMachine,
+    /// Last BSI CAN state received from the host (mirrored directly to `/dev/vuc_can`).
     vehicle: Vehicle,
     /// The sensor framework's CAN plug-in has announced itself.
     can_ready: bool,
@@ -90,27 +76,45 @@ pub struct Vuc {
 }
 
 impl Vuc {
-    /// A VUC powered up at `now`, with the ignition on: it is what powers the unit.
+    /// A VUC powered up at `now` (`OPTION_SHUTDOWN_MEDIA_EVO` off, parked with ignition on).
     pub fn new(now: Instant) -> Self {
         Self {
             started: now,
-            mode: AppMode::UserOn,
-            deadline: None,
-            powered_off: false,
+            power: PowerMachine::new(false),
             vehicle: Vehicle::default(),
             can_ready: false,
             keypad: Keypad::default(),
         }
     }
 
-    /// The mode the VUC asks of the head unit.
+    /// The application mode the VUC currently asks of (or targets for) the head unit.
     pub fn mode(&self) -> AppMode {
-        self.mode
+        self.power.mode()
+    }
+
+    /// Returns `true` when the VUC has asked the SoC to shut down or already cut power.
+    pub fn is_shutting_down(&self) -> bool {
+        self.power.is_shutting_down()
+    }
+
+    /// Last BSI CAN vehicle state received from the host.
+    pub fn vehicle(&self) -> &Vehicle {
+        &self.vehicle
+    }
+
+    /// The SoC's GPIO state lines changed (e.g. `OS_BASE_RUNNING` starts `SOC_READY_TIMEOUT`).
+    pub fn soc_state(&mut self, state: SocState, now: Instant) -> Vec<Action> {
+        match state {
+            SocState::BaseRunning => {
+                power_actions(self.power.handle(&self.vehicle, PowerEvent::SocBaseRunning, now))
+            }
+            SocState::KernelStarted => Vec::new(),
+        }
     }
 
     /// When [`timer`](Self::timer) wants to be called.
     pub fn deadline(&self) -> Option<Instant> {
-        [self.deadline, self.keypad.deadline()].into_iter().flatten().min()
+        [self.power.deadline(), self.keypad.deadline()].into_iter().flatten().min()
     }
 
     /// The firmware did something with one of the VUC's devices.
@@ -121,11 +125,15 @@ impl Vuc {
         now: Instant,
     ) -> Vec<Action> {
         match event {
-            // A new reader of the lifecycle learns the mode, as the firmware reads it only at
-            // its start.
-            &DeviceEvent::Opened { handle } if device == VucDevice::Sys => {
-                vec![Action::SendTo { device, handle, frame: self.mode.frame() }]
-            }
+            // Once past `Booting`, a new reader of `/dev/vuc_sys` learns the active mode at once.
+            // During `Booting`, the VUC waits for `c1 00` (which NodeStateManager writes right
+            // after opening `/dev/vuc_sys`) before sending the first mode frame.
+            &DeviceEvent::Opened { handle } if device == VucDevice::Sys => self
+                .power
+                .active_mode_frame()
+                .map(|frame| Action::SendTo { device, handle, frame })
+                .into_iter()
+                .collect(),
             DeviceEvent::Wrote { frame, .. } => self.firmware_wrote(device, frame, now),
             DeviceEvent::Created | DeviceEvent::Opened { .. } | DeviceEvent::Released { .. } => {
                 Vec::new()
@@ -133,13 +141,22 @@ impl Vuc {
         }
     }
 
-    /// A message from the host.
+    /// A message from the host (the vehicle / BSI).
     pub fn host_message(&mut self, message: &HostMessage, now: Instant) -> Vec<Action> {
         match *message {
-            HostMessage::Hello { .. } => vec![
-                Action::Host(GuestMessage::Hello { version: VERSION }),
-                Action::Host(GuestMessage::Mode(self.mode)),
-            ],
+            HostMessage::Hello { .. } => {
+                let mut actions = vec![
+                    Action::Host(GuestMessage::Hello { version: VERSION }),
+                    Action::Host(GuestMessage::Mode(self.power.mode())),
+                ];
+                if let Some(popup) = self.power.active_popup() {
+                    actions.push(Action::Host(GuestMessage::Popup { popup, open: true }));
+                }
+                if self.power.is_powered_off() {
+                    actions.push(Action::Host(GuestMessage::PowerOff));
+                }
+                actions
+            }
             HostMessage::Language(language) => {
                 self.vehicle.language = language;
                 self.vehicle_frames()
@@ -148,7 +165,40 @@ impl Vuc {
                 self.vehicle.cluster_display = mode;
                 self.vehicle_frames()
             }
-            HostMessage::Ignition { on } => self.switch_ignition(on, now),
+            HostMessage::Bsi {
+                life_phase,
+                ignition,
+                shutdown_media,
+                electrical_network,
+                radio_toggle,
+            } => self.update_vehicle(now, |v| {
+                v.life_phase = life_phase;
+                v.ignition = ignition;
+                v.shutdown_media = shutdown_media;
+                v.electrical_network = electrical_network;
+                v.radio_toggle = radio_toggle;
+            }),
+            HostMessage::Ignition(ignition) => self.update_vehicle(now, |v| v.ignition = ignition),
+            HostMessage::LifePhase(phase) => self.update_vehicle(now, |v| v.life_phase = phase),
+            HostMessage::ShutdownMedia { active } => {
+                self.update_vehicle(now, |v| v.shutdown_media = active)
+            }
+            HostMessage::ElectricalNetwork(net) => {
+                self.update_vehicle(now, |v| v.electrical_network = net)
+            }
+            HostMessage::RadioToggle { active } => {
+                self.update_vehicle(now, |v| v.radio_toggle = active)
+            }
+            HostMessage::ShutdownMediaEvo { enabled } => power_actions(self.power.handle(
+                &self.vehicle,
+                PowerEvent::ShutdownMediaEvo(enabled),
+                now,
+            )),
+            HostMessage::FastShutdown => power_actions(self.power.handle(
+                &self.vehicle,
+                PowerEvent::RequestFastShutdown,
+                now,
+            )),
             HostMessage::Supply { low } => vec![Action::Supply { low }],
             HostMessage::Key { key, down } => to_key_devices(self.keypad.switch(key, down, now)),
             HostMessage::Turn { rotary, steps } => to_key_devices(rotary_frames(rotary, steps)),
@@ -160,26 +210,27 @@ impl Vuc {
         to_key_devices(self.keypad.release_all())
     }
 
-    /// Time has passed: acts on a [`deadline`](Self::deadline) that has run out.
+    /// Time has passed: acts on any [`deadline`](Self::deadline) that has run out.
     pub fn timer(&mut self, now: Instant) -> Vec<Action> {
         let mut actions = to_key_devices(self.keypad.timer(now));
-        match self.deadline {
-            Some(deadline) if now >= deadline => match self.mode {
-                AppMode::VisualOff => actions.extend(self.ask(AppMode::Shutdown, now)),
-                AppMode::Shutdown => actions.extend(self.power_off()),
-                _ => self.deadline = None,
-            },
-            _ => {}
-        }
+        actions.extend(power_actions(self.power.timer(now)));
         actions
     }
 
-    fn switch_ignition(&mut self, on: bool, now: Instant) -> Vec<Action> {
-        if on == self.vehicle.ignition || self.powered_off {
+    fn update_vehicle(&mut self, now: Instant, update: impl FnOnce(&mut Vehicle)) -> Vec<Action> {
+        if self.power.is_powered_off() {
             return Vec::new();
         }
-        self.vehicle.ignition = on;
-        let mut actions = self.ask(if on { AppMode::UserOn } else { AppMode::VisualOff }, now);
+        let prev = self.vehicle;
+        update(&mut self.vehicle);
+        if self.vehicle == prev {
+            return Vec::new();
+        }
+        let mut actions = power_actions(self.power.handle(
+            &self.vehicle,
+            PowerEvent::VehicleChanged { prev: &prev },
+            now,
+        ));
         actions.extend(self.vehicle_frames());
         actions
     }
@@ -199,18 +250,35 @@ impl Vuc {
         vec![answered.unwrap_or_else(|| wrote(device, frame))]
     }
 
-    /// The firmware wrote on the lifecycle channel.
+    /// The firmware wrote on the lifecycle channel (`/dev/vuc_sys`).
     fn lifecycle_frame(&mut self, device: VucDevice, frame: &[u8], now: Instant) -> Vec<Action> {
-        let Some(mode) = sys::reached(frame) else { return vec![wrote(device, frame)] };
-        let mut actions = vec![Action::Host(GuestMessage::Reached(mode))];
-        if mode == self.mode {
-            match mode {
-                AppMode::VisualOff => actions.extend(self.ask(AppMode::Shutdown, now)),
-                AppMode::Shutdown => actions.extend(self.power_off()),
-                _ => {}
+        match sys::FirmwareFrame::parse(frame) {
+            Some(sys::FirmwareFrame::Ready) => {
+                power_actions(self.power.handle(&self.vehicle, PowerEvent::SocReady, now))
             }
+            Some(sys::FirmwareFrame::Reached(mode)) => {
+                let mut actions = vec![Action::Host(GuestMessage::Reached(mode))];
+                actions.extend(power_actions(self.power.handle(
+                    &self.vehicle,
+                    PowerEvent::ModeReached(mode),
+                    now,
+                )));
+                actions
+            }
+            Some(sys::FirmwareFrame::HmiReady) => {
+                power_actions(self.power.handle(&self.vehicle, PowerEvent::HmiReady, now))
+            }
+            Some(sys::FirmwareFrame::FastShutdownAck) => {
+                power_actions(self.power.handle(&self.vehicle, PowerEvent::FastShutdownAck, now))
+            }
+            Some(
+                sys::FirmwareFrame::PhoneActive(_)
+                | sys::FirmwareFrame::SwlCriticalSection(_)
+                | sys::FirmwareFrame::EmergencyShutdownAck
+                | sys::FirmwareFrame::Temperature(_),
+            )
+            | None => vec![wrote(device, frame)],
         }
-        actions
     }
 
     /// The firmware wrote on the CAN channel.
@@ -239,29 +307,37 @@ impl Vuc {
         self.vehicle.frames().into_iter().map(|frame| Action::send(VucDevice::Can, frame)).collect()
     }
 
-    /// Asks the head unit for `mode`, with the time limit of that step.
-    fn ask(&mut self, mode: AppMode, now: Instant) -> Vec<Action> {
-        self.mode = mode;
-        self.deadline = match mode {
-            AppMode::VisualOff => Some(now + VISUAL_OFF_TIMEOUT),
-            AppMode::Shutdown => Some(now + SHUTDOWN_TIMEOUT),
-            AppMode::UserOn | AppMode::SoftwareLoading => None,
-        };
-        vec![Action::send(VucDevice::Sys, mode.frame()), Action::Host(GuestMessage::Mode(mode))]
-    }
-
-    fn power_off(&mut self) -> Vec<Action> {
-        self.deadline = None;
-        if std::mem::replace(&mut self.powered_off, true) {
-            return Vec::new();
-        }
-        vec![Action::Host(GuestMessage::PowerOff)]
-    }
-
     /// The VUC's clock in milliseconds (it wraps after 49 days, as a 32-bit counter does).
     fn clock(&self, now: Instant) -> u32 {
         now.saturating_duration_since(self.started).as_millis() as u32
     }
+}
+
+fn power_actions(outputs: Vec<PowerOutput>) -> Vec<Action> {
+    let mut actions = Vec::new();
+    for output in outputs {
+        match output {
+            PowerOutput::AskMode(mode) => {
+                actions.push(Action::send(VucDevice::Sys, mode.frame()));
+                actions.push(Action::Host(GuestMessage::Mode(mode)));
+            }
+            PowerOutput::FastShutdown => {
+                actions.push(Action::send(VucDevice::Sys, sys::fast_shutdown_frame()));
+                actions.push(Action::Host(GuestMessage::Mode(AppMode::Shutdown)));
+            }
+            PowerOutput::Popup { popup, open } => {
+                actions.push(Action::send(VucDevice::Sys, popup.frame(open)));
+                actions.push(Action::Host(GuestMessage::Popup { popup, open }));
+            }
+            PowerOutput::PowerOff => {
+                actions.push(Action::Host(GuestMessage::PowerOff));
+            }
+            PowerOutput::Reset { reason } => {
+                actions.push(Action::Reset { reason });
+            }
+        }
+    }
+    actions
 }
 
 /// Key channel frames, for each device that carries them.
@@ -282,13 +358,25 @@ fn wrote(device: VucDevice, frame: &[u8]) -> Action {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
+    use crate::can::{ElectricalNetwork, Ignition, LifePhase};
     use crate::keys::{Key, LONG_PRESS, Press, Rotary, key_frame};
+    use crate::power::{
+        FAST_SHUTDOWN_TIMEOUT, LVDS_DOWN_TIMEOUT, NORMAL_SHUTDOWN_TIMEOUT, POPUP_DURATION,
+        SOC_READY_TIMEOUT,
+    };
+    use crate::sys::Popup;
 
     const OPENED: DeviceEvent = DeviceEvent::Opened { handle: 1 };
 
     fn wrote_frame(frame: &[u8]) -> DeviceEvent {
         DeviceEvent::Wrote { handle: 1, frame: frame.to_vec() }
+    }
+
+    fn soc_ready() -> DeviceEvent {
+        wrote_frame(&[0xc1, 0x00, 0x00, 0x00, 0x00, 0x00])
     }
 
     fn reached(mode: AppMode) -> DeviceEvent {
@@ -307,22 +395,33 @@ mod tests {
         vec![Action::send(VucDevice::Sys, mode.frame()), Action::Host(GuestMessage::Mode(mode))]
     }
 
-    const OFF: HostMessage = HostMessage::Ignition { on: false };
-    const ON: HostMessage = HostMessage::Ignition { on: true };
+    const OFF: HostMessage = HostMessage::Ignition(Ignition::Off);
+    const ON: HostMessage = HostMessage::Ignition(Ignition::On);
+
+    fn booted(now: Instant) -> Vuc {
+        let mut vuc = Vuc::new(now);
+        assert_eq!(sys(&mut vuc, &OPENED, now), [], "waits for c1 00 before asking first mode");
+        assert_eq!(sys(&mut vuc, &soc_ready(), now), asked(AppMode::UserOn));
+        assert_eq!(
+            sys(&mut vuc, &reached(AppMode::UserOn), now),
+            [Action::Host(GuestMessage::Reached(AppMode::UserOn))]
+        );
+        vuc
+    }
 
     #[test]
     fn the_supply_is_passed_on_to_the_low_voltage_detector() {
         let now = Instant::now();
-        let mut vuc = Vuc::new(now);
+        let mut vuc = booted(now);
         let low = HostMessage::Supply { low: true };
         assert_eq!(vuc.host_message(&low, now), [Action::Supply { low: true }]);
         assert_eq!(vuc.mode(), AppMode::UserOn, "the VUC itself carries on");
     }
 
     #[test]
-    fn the_unit_boots_into_user_on() {
+    fn the_unit_boots_into_user_on_and_greets_later_sys_readers() {
         let now = Instant::now();
-        let mut vuc = Vuc::new(now);
+        let mut vuc = booted(now);
         assert_eq!(sys(&mut vuc, &OPENED, now), [greeting(AppMode::UserOn)]);
         assert_eq!(vuc.host_message(&ON, now), [], "already on");
         assert_eq!(vuc.deadline(), None);
@@ -343,60 +442,116 @@ mod tests {
     }
 
     #[test]
-    fn ignition_off_leads_through_visual_off_and_shutdown_to_power_off() {
+    fn ignition_off_enters_visual_off_and_bsi_standby_runs_normal_shutdown() {
         let now = Instant::now();
-        let mut vuc = Vuc::new(now);
+        let mut vuc = booted(now);
+
         assert_eq!(vuc.host_message(&OFF, now), asked(AppMode::VisualOff));
-        assert_eq!(vuc.deadline(), Some(now + VISUAL_OFF_TIMEOUT));
-
-        let mut actions = vec![Action::Host(GuestMessage::Reached(AppMode::VisualOff))];
-        actions.extend(asked(AppMode::Shutdown));
-        assert_eq!(sys(&mut vuc, &reached(AppMode::VisualOff), now), actions);
-        assert_eq!(vuc.deadline(), Some(now + SHUTDOWN_TIMEOUT));
-
         assert_eq!(
-            sys(&mut vuc, &reached(AppMode::Shutdown), now),
+            sys(&mut vuc, &reached(AppMode::VisualOff), now),
+            [Action::Host(GuestMessage::Reached(AppMode::VisualOff))]
+        );
+        assert_eq!(vuc.mode(), AppMode::VisualOff, "stays in VisualOff until BSI standby");
+
+        // BSI transitions PHASE_VIE to Standby -> normal shutdown (01 02 01).
+        assert_eq!(
+            vuc.host_message(&HostMessage::LifePhase(LifePhase::Standby), now),
+            asked(AppMode::Shutdown)
+        );
+        assert!(vuc.is_shutting_down());
+
+        // SoC acknowledges shutdown at +15 s (past the 13 s LVDS down window) -> PowerOff.
+        let t_lvds = now + LVDS_DOWN_TIMEOUT;
+        assert_eq!(vuc.timer(t_lvds), []);
+        assert_eq!(
+            sys(&mut vuc, &reached(AppMode::Shutdown), t_lvds + Duration::from_secs(2)),
             [
                 Action::Host(GuestMessage::Reached(AppMode::Shutdown)),
                 Action::Host(GuestMessage::PowerOff),
             ]
         );
-        assert_eq!(vuc.deadline(), None);
-        assert_eq!(vuc.host_message(&ON, now), [], "the power is gone");
+        assert_eq!(vuc.host_message(&ON, t_lvds), [], "the power is gone");
     }
 
     #[test]
-    fn a_unit_that_doesnt_answer_is_shut_down_by_the_clock() {
-        let start = Instant::now();
-        let mut vuc = Vuc::new(start);
-        vuc.host_message(&OFF, start);
-        assert_eq!(vuc.timer(start + Duration::from_secs(1)), [], "not yet");
-        let late = start + VISUAL_OFF_TIMEOUT;
-        assert_eq!(vuc.timer(late), asked(AppMode::Shutdown));
-        assert_eq!(vuc.timer(late + SHUTDOWN_TIMEOUT), [Action::Host(GuestMessage::PowerOff)]);
-        assert_eq!(vuc.timer(late + SHUTDOWN_TIMEOUT * 2), []);
-    }
-
-    #[test]
-    fn ignition_back_on_before_the_power_is_cut_resumes() {
+    fn fast_shutdown_sends_01_11_and_honors_c1_12_00_or_twelve_second_timeout() {
         let now = Instant::now();
-        let mut vuc = Vuc::new(now);
-        vuc.host_message(&OFF, now);
-        assert_eq!(vuc.host_message(&ON, now), asked(AppMode::UserOn));
-        assert_eq!(vuc.deadline(), None);
+        let mut vuc = booted(now);
         assert_eq!(
-            sys(&mut vuc, &reached(AppMode::VisualOff), now),
-            [Action::Host(GuestMessage::Reached(AppMode::VisualOff))]
+            vuc.host_message(&HostMessage::FastShutdown, now),
+            [
+                Action::send(VucDevice::Sys, sys::fast_shutdown_frame()),
+                Action::Host(GuestMessage::Mode(AppMode::Shutdown)),
+            ]
         );
+        assert_eq!(
+            sys(&mut vuc, &wrote_frame(&[0xc1, 0x12, 0x00]), now + Duration::from_secs(3)),
+            [Action::Host(GuestMessage::PowerOff)]
+        );
+
+        let mut vuc2 = booted(now);
+        vuc2.host_message(&HostMessage::FastShutdown, now);
+        assert_eq!(vuc2.timer(now + FAST_SHUTDOWN_TIMEOUT), [Action::Host(GuestMessage::PowerOff)]);
+    }
+
+    #[test]
+    fn economy_mode_emits_01_0b_popup_and_guest_messages() {
+        let now = Instant::now();
+        let mut vuc = booted(now);
+        assert_eq!(sys(&mut vuc, &wrote_frame(&[0xc1, 0x0f, 0x01]), now), []);
+        assert_eq!(
+            vuc.host_message(&HostMessage::ElectricalNetwork(ElectricalNetwork::Economy), now),
+            [
+                Action::send(VucDevice::Sys, Popup::ModeEco.frame(true)),
+                Action::Host(GuestMessage::Popup { popup: Popup::ModeEco, open: true }),
+            ]
+        );
+        assert_eq!(
+            vuc.timer(now + POPUP_DURATION),
+            [
+                Action::send(VucDevice::Sys, Popup::ModeEco.frame(false)),
+                Action::Host(GuestMessage::Popup { popup: Popup::ModeEco, open: false }),
+                Action::send(VucDevice::Sys, AppMode::VisualOff.frame()),
+                Action::Host(GuestMessage::Mode(AppMode::VisualOff)),
+            ]
+        );
+    }
+
+    #[test]
+    fn unacknowledged_normal_shutdown_escalates_to_fast_shutdown_then_power_off() {
+        let start = Instant::now();
+        let mut vuc = booted(start);
+        vuc.host_message(&HostMessage::LifePhase(LifePhase::Standby), start);
+        let at_100 = start + NORMAL_SHUTDOWN_TIMEOUT;
+        assert_eq!(
+            vuc.timer(at_100),
+            [
+                Action::send(VucDevice::Sys, sys::fast_shutdown_frame()),
+                Action::Host(GuestMessage::Mode(AppMode::Shutdown)),
+            ]
+        );
+        assert_eq!(
+            vuc.timer(at_100 + FAST_SHUTDOWN_TIMEOUT),
+            [Action::Host(GuestMessage::PowerOff)]
+        );
+    }
+
+    #[test]
+    fn ignition_back_on_in_visual_off_resumes_user_on() {
+        let now = Instant::now();
+        let mut vuc = booted(now);
+        vuc.host_message(&OFF, now);
+        sys(&mut vuc, &reached(AppMode::VisualOff), now);
+        assert_eq!(vuc.host_message(&ON, now), asked(AppMode::UserOn));
     }
 
     #[test]
     fn frames_the_vuc_doesnt_answer_go_to_the_host_by_device() {
         let now = Instant::now();
-        let mut vuc = Vuc::new(now);
+        let mut vuc = booted(now);
         assert_eq!(
-            sys(&mut vuc, &wrote_frame(&[0xc1, 0x0f, 0x01]), now),
-            [wrote(VucDevice::Sys, &[0xc1, 0x0f, 0x01])]
+            sys(&mut vuc, &wrote_frame(&[0xc1, 0x0c, 42]), now),
+            [wrote(VucDevice::Sys, &[0xc1, 0x0c, 42])]
         );
         // The software loader's fault code, on the diagnosis channel through its own device.
         let fault = [0x50, 0x03, 0x09, 0x01];
@@ -436,7 +591,7 @@ mod tests {
     #[test]
     fn the_vehicle_is_sent_once_the_can_plug_in_listens() {
         let now = Instant::now();
-        let mut vuc = Vuc::new(now);
+        let mut vuc = booted(now);
         let can_frames = |actions: &[Action]| {
             actions
                 .iter()
@@ -495,7 +650,7 @@ mod tests {
     #[test]
     fn keys_reach_both_key_devices() {
         let now = Instant::now();
-        let mut vuc = Vuc::new(now);
+        let mut vuc = booted(now);
         let press = key_frame(Key::WheelMute, Press::Press);
         assert_eq!(
             vuc.host_message(&HostMessage::Key { key: Key::WheelMute, down: true }, now),
@@ -510,7 +665,7 @@ mod tests {
     #[test]
     fn keys_held_by_a_host_that_goes_are_released() {
         let now = Instant::now();
-        let mut vuc = Vuc::new(now);
+        let mut vuc = booted(now);
         vuc.host_message(&HostMessage::Key { key: Key::Menu, down: true }, now);
         vuc.host_message(&HostMessage::Key { key: Key::Phone, down: true }, now);
         vuc.timer(now + LONG_PRESS);
@@ -524,5 +679,129 @@ mod tests {
         assert_eq!(vuc.deadline(), None);
         assert_eq!(vuc.host_gone(), [], "nothing held any more");
         assert_eq!(vuc.mode(), AppMode::UserOn, "the ignition stays as it was");
+    }
+
+    #[test]
+    fn soc_ready_timeout_starts_at_base_running_and_resets_on_expiry() {
+        let now = Instant::now();
+        let mut vuc = Vuc::new(now);
+        assert_eq!(vuc.deadline(), None);
+        assert!(vuc.soc_state(SocState::BaseRunning, now).is_empty());
+        assert_eq!(vuc.deadline(), Some(now + SOC_READY_TIMEOUT));
+        assert!(matches!(vuc.timer(now + SOC_READY_TIMEOUT).as_slice(), [Action::Reset { .. }]));
+    }
+
+    #[test]
+    fn network_silence_does_not_fabricate_bsi_phase_vie_on_can() {
+        let now = Instant::now();
+        let mut vuc = booted(now);
+        let ready = [0x42, 0x00, 0x00, 0x00, 0x00, 0x01];
+        vuc.device_event(VucDevice::Can, &wrote_frame(&ready), now);
+
+        vuc.host_message(&HostMessage::LifePhase(LifePhase::SwitchToStandby), now);
+        sys(&mut vuc, &reached(AppMode::VisualOff), now);
+        let actions = vuc.timer(now + crate::power::NTW_SILENCE_TIMEOUT);
+        assert_eq!(actions, asked(AppMode::Shutdown));
+        assert_eq!(vuc.vehicle().life_phase, LifePhase::SwitchToStandby);
+    }
+
+    #[test]
+    fn greeting_an_already_powered_off_vuc_reports_power_off_immediately() {
+        let now = Instant::now();
+        let mut vuc = booted(now);
+        vuc.host_message(&HostMessage::FastShutdown, now);
+        assert_eq!(
+            sys(&mut vuc, &wrote_frame(&[0xc1, 0x12]), now),
+            [Action::Host(GuestMessage::PowerOff)]
+        );
+        assert_eq!(
+            vuc.host_message(&HostMessage::Hello { version: VERSION }, now),
+            [
+                Action::Host(GuestMessage::Hello { version: VERSION }),
+                Action::Host(GuestMessage::Mode(AppMode::Shutdown)),
+                Action::Host(GuestMessage::PowerOff),
+            ]
+        );
+    }
+
+    #[test]
+    fn radio_toggle_edge_is_detected_by_level_comparison_so_resync_is_idempotent() {
+        let now = Instant::now();
+        let mut vuc = booted(now);
+        vuc.host_message(&OFF, now);
+        sys(&mut vuc, &reached(AppMode::VisualOff), now);
+
+        // Resending the same level (false -> false) is a no-op.
+        assert_eq!(vuc.host_message(&HostMessage::RadioToggle { active: false }, now), []);
+        // Level change (false -> true) wakes VisualOff -> UserOn.
+        assert_eq!(
+            vuc.host_message(&HostMessage::RadioToggle { active: true }, now),
+            asked(AppMode::UserOn)
+        );
+        sys(&mut vuc, &reached(AppMode::UserOn), now);
+        // Resyncing the same level (true -> true) does not toggle back to VisualOff.
+        assert_eq!(vuc.host_message(&HostMessage::RadioToggle { active: true }, now), []);
+        // Next press flips true -> false and returns to VisualOff.
+        assert_eq!(
+            vuc.host_message(&HostMessage::RadioToggle { active: false }, now),
+            asked(AppMode::VisualOff)
+        );
+    }
+
+    #[test]
+    fn bsi_snapshot_applies_all_signals_in_one_vehicle_change() {
+        let now = Instant::now();
+
+        // Parked knob wake: single snapshot transitions from Vehicle::default() into UserOn.
+        let mut knob_vuc = Vuc::new(now);
+        assert!(
+            knob_vuc
+                .host_message(
+                    &HostMessage::Bsi {
+                        life_phase: LifePhase::Wakeup,
+                        ignition: Ignition::Off,
+                        shutdown_media: false,
+                        electrical_network: ElectricalNetwork::Normal,
+                        radio_toggle: true,
+                    },
+                    now,
+                )
+                .is_empty()
+        );
+        assert_eq!(sys(&mut knob_vuc, &soc_ready(), now), asked(AppMode::UserOn));
+        sys(&mut knob_vuc, &reached(AppMode::UserOn), now);
+        // Re-sending the identical snapshot on link reconnect is a no-op.
+        assert!(
+            knob_vuc
+                .host_message(
+                    &HostMessage::Bsi {
+                        life_phase: LifePhase::Wakeup,
+                        ignition: Ignition::Off,
+                        shutdown_media: false,
+                        electrical_network: ElectricalNetwork::Normal,
+                        radio_toggle: true,
+                    },
+                    now,
+                )
+                .is_empty()
+        );
+
+        // Parked door wake: single snapshot boots silently into VisualOff.
+        let mut door_vuc = Vuc::new(now);
+        assert!(
+            door_vuc
+                .host_message(
+                    &HostMessage::Bsi {
+                        life_phase: LifePhase::Wakeup,
+                        ignition: Ignition::Off,
+                        shutdown_media: false,
+                        electrical_network: ElectricalNetwork::Normal,
+                        radio_toggle: false,
+                    },
+                    now,
+                )
+                .is_empty()
+        );
+        assert_eq!(sys(&mut door_vuc, &soc_ready(), now), asked(AppMode::VisualOff));
     }
 }

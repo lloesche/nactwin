@@ -47,25 +47,38 @@ From the root filesystem of firmware 21.08.90.52 (strings and disassembly of the
 
 NodeStateManager opens `/dev/vuc_sys` read-write once, at its start, and never again. A thread
 reads it in a loop, one frame per `read` of up to 251 bytes; it ignores frames shorter than three
-bytes. The frames are listed in [`nac-vuc`'s `sys` module](../crates/nac-vuc/src/sys.rs); the
-one that matters is the **application mode** (type 2) the VUC asks for:
+bytes. The full bidirectional protocol is implemented in
+[`nac-vuc`'s `sys` module](../crates/nac-vuc/src/sys.rs).
 
-| Mode | Code | The firmware |
+From the VUC (`byte 0 = 0x01`):
+
+| Frame | Meaning | The firmware |
 |---|---|---|
-| shutdown | 1 | stops its applications, runs its shutdown scripts (unmounting the writable filesystems), acknowledges with `c1 03 01` and waits for the power to go |
-| user-on | 2 | runs fully: the session `ProductLcSession` becomes 32 (user on), the application framework starts the HMI applications (`APS_START`), the backlight goes on |
-| visual-off | 3 | switches screens and sound off, applications keep running |
-| software loading | `0x30` | update mode |
+| `01 02 01` | `AppMode::Shutdown` | waits up to 70 s for `FullyOperational`, stores last user context, stops shutdown groups (up to 88 s), unmounts writable filesystems (up to 9.9 s), acknowledges with `c1 03 01` |
+| `01 02 02` | `AppMode::UserOn` | sets `ProductLcSession = 32`, starts HMI applications, switches LVDS display on, acknowledges with `c1 03 02` |
+| `01 02 03` | `AppMode::VisualOff` | sets `ProductLcSession = 48`, blanks screens and mutes audio while applications stay in memory, acknowledges with `c1 03 03` |
+| `01 02 30` | `AppMode::SoftwareLoading` | enters update mode (`ProductLcSession = 80`), acknowledges with `c1 03 30` |
+| `01 04 <flags>` | diagnosis session | updates `DiagnosisSessionType` (`flags & 0x38`) |
+| `01 07 00` | emergency shutdown (with SPY) | runs the emergency shutdown script (21.7 s limit), acknowledges with `c1 08` |
+| `01 0b <byte>` | system pop-up | `bit 7` opens (`1`) or closes (`0`) pop-up id `1..=7` (`1` `MODE_ECO`, `2` `PHONE_ECO`, `3` `PHONE_STOP`, `4` `PHONECOM_ONGOING`, `5` `PERTE_COM_OR_INTERNAL_ERROR`, `6` `OVER_TEMP`, `7` `INFO_DIAG_STATUS`); updates `PopupLcSession` |
+| `01 10 <bits>` | degraded communication | updates `FMUXComLostState` (`bit 0`) and `HDCComLostState` (`bits 1..2`) |
+| `01 11 00` | fast shutdown (without SPY) | shuts down the display, runs the fast shutdown script (11.7 s limit), acknowledges with `c1 12` |
 
-It acknowledges every mode it reaches with `c1 03 <mode>`. Without a mode the lifecycle stays at
-its start (`ProductLcSession` 1), and the application framework tells every HMI application to
-stop.
+From the firmware (`byte 0 = 0xc1`):
 
-A unit asked to shut down before it is *fully operational* waits up to 70 s for that first.
+| Frame | Meaning |
+|---|---|
+| `c1 00 00 00 00 00` | lifecycle manager ready (sent right after opening `/dev/vuc_sys`) |
+| `c1 03 <mode>` | reached the requested `AppMode` |
+| `c1 05 02` / `c1 05 01` | phone call active / inactive |
+| `c1 08` | emergency shutdown (with SPY) completed |
+| `c1 0c <°C>` | SoC temperature from its thermal zone (every 30 s below 50 °C, 5 s at 50–69 °C, 1 s at 70 °C+; see [thermal.md](thermal.md)) |
+| `c1 0e 01` / `c1 0e 00` | software-loading uninterruptible critical section start / end |
+| `c1 0f 01` | HMI is ready to display system pop-ups |
+| `c1 12` | fast shutdown (without SPY) completed |
 
-NodeStateManager also reports the SoC's temperature to the VUC (`c1 0c <°C>`, every 30 s while
-below 50 °C); it reads it from the i.MX thermal driver, not from the VUC (see
-[thermal.md](thermal.md)). The emulated VUC takes the reports without an answer.
+Without a mode the lifecycle stays at its start (`ProductLcSession` 1), and the application
+framework tells every HMI application to stop.
 
 ### `vuc_key`, `vuc_key2`: keys
 
@@ -105,10 +118,11 @@ sends:
 
 | Id | Signals |
 |---|---|
-| 0x036 | the body controller: night (ETAT_JN, bit 26), brightness (LUMINOSITE, bits 28–31), life phase (PHASE_VIE, bits 37–39) |
-| 0x0F6 | ignition (ETAT_PRINCIP_SEV, bits 3–4), coolant temperature (TEAU, 8–15), odometer (KM_TOTAL, 16–39, 0.1 km), outside temperature (T_EXT_FILT, 48–55), reverse gear (ETAT_MA, bit 56) |
-| 0x0B6 | speed (VITV, bits 16–31, 0.01 km/h) |
-| 0x128 | the cluster's lamps: lights, indicators, parking brake (FRPK, bit 30) |
+| 0x036 | the body controller (`COMMANDES_BSI`): night (`ETAT_JN`, bit 26), brightness (`LUMINOSITE`, bits 28–31), life phase (`PHASE_VIE`, bits 37–39: 0 standby, 1 normal, 2 switch-to-standby, 3 wakeup, 4 com-off), media shutoff request (`DMD_EXTINCTION_MEDIA`, bit 48), facade ON/OFF button toggle (`CDE_M_A_RADIO`, bit 54) and its inhibit flag (bit 55) |
+| 0x0F6 | slow BSI data (`DONNEES_BSI_LENTES`): ignition (`ETAT_PRINCIP_SEV`, bits 3–4: 0 off, 1 on, 2 starter, 3 undefined), coolant temperature (`TEAU`, 8–15), odometer (`KM_TOTAL`, 16–39, 0.1 km), outside temperature (`T_EXT_FILT`, 48–55), reverse gear (`ETAT_MA`, bit 56) |
+| 0x236 | electrical network (`INFOS_BSI_236`): economy mode (`ETAT_RESEAU_ELEC`, bits 0–3: 0 normal, 1 or 2 energy economy mode active) |
+| 0x0B6 | speed (`VITV`, bits 16–31, 0.01 km/h) |
+| 0x128 | the cluster's lamps: lights, indicators, parking brake (`FRPK`, bit 30) |
 | 0x260 | the body controller's units and language, availability at bit 0 and language at bits 1–5 |
 | 0x2D7 | the instrument cluster's LVDS2 display mode (`NoVideo`, `FullScreen`, `PopUp`, `Window`) at bits 4–5 |
 | 0x0E6 | the rear wheels' tick counters (dead reckoning) |
@@ -230,17 +244,25 @@ The host sends:
 
 | Line | Meaning |
 |---|---|
-| `ignition on`, `ignition off` | the ignition was switched |
 | `language <name>` | the car's display language, e.g. `language german` |
 | `cluster-display <mode>` | the cluster's LVDS2 display mode (`off`, `full`, `popup`, `window`), sent on CAN `0x2d7` |
+| `bsi <phase> <ignition> <shutdown-media> <economy> <radio-toggle>` | atomic BSI comfort-CAN snapshot sent on initial VUC link synchronization |
+| `ignition <off\|on\|starter\|undefined>` | `ETAT_PRINCIP_SEV` in CAN `0x0F6` |
+| `phase <standby\|normal\|switch-to-standby\|wakeup\|com-off>` | `PHASE_VIE` in CAN `0x036` |
+| `shutdown-media <on\|off>` | `DMD_EXTINCTION_MEDIA` in CAN `0x036` bit 48 |
+| `economy <off\|on\|secondary>` | `ETAT_RESEAU_ELEC` in CAN `0x236` bits 0–3 |
+| `radio-toggle <on\|off>` | `CDE_M_A_RADIO` level in CAN `0x036` bit 54 (flipped on each power/volume knob press) |
+| `option shutdown-media-evo <on\|off>` | VUC telecoding `OPTION_SHUTDOWN_MEDIA_EVO` (default off) |
+| `fast-shutdown` | asks the VUC for a fast shutdown without SPY (`01 11`, 12 s) |
 | `supply low`, `supply normal` | the supply voltage, for the board's [low-voltage detector](vlow.md) rather than the VUC |
 | `key <key> down`, `key <key> up` | a key went down or up: `key wheel-volume-up down`; the names are in [`nac_vuc::keys::Key`](../crates/nac-vuc/src/keys.rs) |
 | `turn <rotary> <steps>` | a rotary encoder turned, positive clockwise: `turn volume -2` (`volume`, `wheel-audio`, `wheel-menu`, `wheel-volume`) |
 
 The VUC reports the mode it asks for (`mode user-on`), the modes the firmware reaches
-(`reached visual-off`), outgoing CAN frames transmitted by the head unit (`can 328 30`), other
-frames the firmware wrote (`wrote sys c10f01`) and, at the end of a shutdown, `power off`. Any
-raw TCP client can drive it (`nac-boot` prints the port):
+(`reached visual-off`), system pop-ups it opens or closes (`popup mode-eco open`), outgoing CAN
+frames transmitted by the head unit (`can 328 30`), unhandled frames the firmware wrote
+(`wrote sys c10c2d`), and, at the end of a shutdown, `power off`. Any raw TCP client can drive
+it (`nac-boot` prints the port):
 
 ```text
 $ ncat 127.0.0.1 <VUC port>
@@ -252,33 +274,82 @@ key menu up
 ignition off
 mode visual-off
 reached visual-off
+phase standby
 mode shutdown
 power off
 ```
 
 The dashboard app is one such host; a bridge to a real car's CAN bus could be another. The app
-sends its cockpit's keys and wheels while the ignition is on ([`nac_vuc::controls`](../crates/nac-vuc/src/controls.rs)):
-the head unit's panel keys and volume knob, the steering wheel's right pod and its thumbwheels.
-It closes that connection when the ignition goes off, as the switch-off needs the link. Vehicle
-signals (speed, reverse gear, lights) will be further messages for the CAN channel.
+keeps the VUC link open for the whole time the head unit is running (including visual-off and
+after-run), sending BSI CAN updates as well as the cockpit's keys and wheels
+([`nac_vuc::controls`](../crates/nac-vuc/src/controls.rs)).
 
 ### Ignition
 
-- **Boot:** the ignition is on — it is what powers the unit — so the VUC asks for user-on from the
-  start, with or without a host.
-- **Off:** visual-off; once the firmware has reached it (at once), shutdown; once the firmware
-  acknowledges the shutdown, `power off`, and the host cuts the power (it syncs the guest's
-  filesystems and stops QEMU). Each step has a time limit (10 s, 20 s): today's emulated unit
-  never becomes fully operational, so its shutdown would take two minutes and more, and its
-  unmount script overruns its time, after which it doesn't acknowledge. The CAN channel reports
-  the ignition off as well.
-- **On again** before the power is cut: user-on.
+Power management is split across two separate components, matching the car:
 
-The dashboard's START/STOP is the ignition: STOP switches it off over the link and waits for the
-`power off` (at most 35 s) before it stops the machine; a machine without a running VUC is
-stopped at once. Without that shutdown (it timed out, or START/STOP was held to cut the power:
-[dashboard.md](dashboard.md)) the supply fails: the firmware sees the undervoltage first
-([vlow.md](vlow.md#when-the-power-goes)), then the power goes.
+1. **The car's BSI** ([`nactwin::bsi`](../crates/nactwin/src/bsi.rs) on the host): owns ignition
+   (`START/STOP`), driver's door open/close, central locking, the 30-minute cumulative engine-off
+   Energy Economy Mode budget, and the BSI bus-sleep delay (inferred / emulator choice: 180 s
+   unlocked, 60 s once centrally locked; 1 s `wakeup` and `switch-to-standby` pulses). It shares
+   [`nac_vuc::can::Vehicle`](../crates/nac-vuc/src/can.rs) with the instrument cluster and
+   translates vehicle events into comfort-CAN signals (`PHASE_VIE`, `ETAT_PRINCIP_SEV`,
+   `DMD_EXTINCTION_MEDIA`, `CDE_M_A_RADIO`, `ETAT_RESEAU_ELEC`). It does not read the head unit's
+   application mode.
+2. **The head unit's VUC** ([`nac_vuc::power`](../crates/nac-vuc/src/power/mod.rs)): implements the
+   VUC's power state machine purely from those BSI CAN signals, the SoC's `OS_BASE_RUNNING` state
+   line, and `/dev/vuc_sys` reports, keeping received CAN signals separate from internal network
+   timers so the VUC never fabricates a CAN signal the BSI did not send:
+
+- **Boot and silent wake:** waking a parked car by opening the driver's door or unlocking starts
+  the head unit with ignition off (`target_on = false`), booting silently into `VisualOff`;
+  pressing the power/volume knob while parked flips `CDE_M_A_RADIO` in the BSI snapshot
+  (`target_on = true`) to boot into `UserOn`; switching ignition on boots into `UserOn`. Once the
+  SoC's state lines report `OS_BASE_RUNNING`, the 10 s `SOC_READY_TIMEOUT` starts; expiry resets
+  the SoC (or logs under `--watchdog log`, as the lifesign does). When `c1 00` arrives, the VUC
+  requests `UserOn` (`01 02 02`) or `VisualOff` (`01 02 03`) with a 10 s acknowledgement limit
+  (expiry resets the SoC, or logs under `--watchdog log`). If `PHASE_VIE = standby` arrives during
+  `Booting`, the VUC waits while booting and enters normal shutdown once `c1 00` arrives.
+- **Ignition off (`ETAT_PRINCIP_SEV` → `0`):**
+  - By default, **`OPTION_SHUTDOWN_MEDIA_EVO` is off**, matching the car this emulation follows
+    (radio off at ignition off): the VUC moves straight to `VisualOff` (`01 02 03`).
+  - With **`OPTION_SHUTDOWN_MEDIA_EVO` on** (persisted in `settings.json` as `shutdown_media_evo`
+    and synced over the VUC link from the sidebar's Settings section), the unit stays in `UserOn`
+    until a rising edge on `DMD_EXTINCTION_MEDIA` (driver's door opened or central lock; latched
+    until the next ignition on), Energy Economy Mode, or the simulated BSI's 3-minute bus sleep
+    timer moves it to `VisualOff` / `Shutdown` (emulator limit: the VUC's CAN keep-awake request
+    to the BSI is not yet identified, so the BSI sleeps after 3 minutes unlocked / 1 minute locked
+    regardless of the head unit's mode, capping both after-run and ignition-off knob playback to 3
+    minutes; the 30-minute cumulative economy budget is therefore normally tested via the
+    sidebar's Economy mode control or across multiple parked wakes).
+  - Emulator choice: ignition-off and `CDE_M_A_RADIO` toggle edges arriving mid-transition
+    (`UserOnEntering` / `VisualOffEntering`) are buffered until the target mode is reached.
+- **Power/volume knob (`CDE_M_A_RADIO`):** with ignition off and the bus awake, pressing the knob
+  flips `CDE_M_A_RADIO` and toggles between `VisualOff` and `UserOn` (as noted above, ignition-off
+  playback is capped by the simulated BSI's 3-minute sleep timer because no VUC-to-BSI CAN
+  keep-awake signal is modelled yet). With ignition on, the VUC ignores `CDE_M_A_RADIO` for power
+  transitions and forwards the key event on `vuc_key`/`vuc_key2` (mute/standby in Linux).
+- **Energy Economy Mode (`ETAT_RESEAU_ELEC` = `1` or `2`):** in `UserOn`, the VUC waits for
+  `c1 0f 01` (HMI ready, up to 30 s), shows `MODE_ECO` (`01 0b 81`) for 7 s, closes it
+  (`01 0b 01`), and enters `VisualOff`. Pressing the power knob in `VisualOff` during economy mode
+  briefly enters `UserOn`, shows the 7 s `MODE_ECO` pop-up, and drops back to `VisualOff`. Clearing
+  economy mode cancels the HMI wait and closes any open `MODE_ECO` pop-up.
+- **BSI sleep (normal shutdown):** after ignition off (or a parked door/unlock/knob wake), the BSI
+  runs its sleep delay (inferred / emulator choice: 180 s unlocked, 60 s locked), then broadcasts
+  `PHASE_VIE = switch-to-standby` (2) for 1 s (emulator choice; 15 s internal VUC silence
+  fallback) followed by `PHASE_VIE = standby` (0). The VUC sends `AppMode::Shutdown` (`01 02 01`)
+  with the 100 s down timer and 13 s LVDS-down window (plus a 180 s standby watchdog that resets
+  the SoC, or logs under `--watchdog log`). Once both `c1 03 01` and the 13 s window complete, it
+  emits `power off` and the host stops QEMU cleanly. If normal shutdown times out at 100 s, the VUC
+  escalates to fast shutdown (`01 11`, 12 s) before emitting `power off`.
+- **Closing the app window (fast shutdown):** closing `nactwin` while a machine is running asks
+  the VUC for its real fast shutdown without SPY (`01 11`, 12 s limit, acknowledged by
+  `c1 12`), then flushes guest storage and stops QEMU. Clicking close a second time cuts power
+  immediately.
+- **Hard power cut:** holding START/STOP for 3 s after switching ignition off cuts power without
+  a shutdown; the firmware sees undervoltage first ([vlow.md](vlow.md#when-the-power-goes)), then
+  QEMU stops. (Emergency shutdown `01 07` is decoded in `sys.rs` for protocol completeness, but
+  nothing in the emulator triggers it.)
 
 The firmware's node health monitor restarts the whole unit when a service fails for good, as
 the recovery handler asks it to; the emulation leaves its configuration as shipped (see
@@ -298,9 +369,10 @@ machine ([`nac_vuc::lifesign`](../crates/nac-vuc/src/lifesign.rs),
 The reset can be switched off: the host gives the VUC its settings
 ([`nac_vuc::config`](../crates/nac-vuc/src/config.rs)) as a file it writes into the guest before
 the machine starts (`/usr/lib/nac-emu/vucd.conf`, read by `nac-vucd` at its start), `watchdog
-reset` (the default) or `watchdog log`. With `log` the VUC logs what it would have done, with the
-state lines (`the lifesign stopped (base running): the VUC would reset the SoC now`, in the
-journal and on the console), tells the host `watchdog logged` and carries on, watching anew from
-the next edge. `nac-boot --watchdog <reset|log>` sets it; in the app it is the sidebar's
-"Watchdog resets the unit" (on by default), which applies from the next start, and the app shows
-a notice when the watchdog fires or would have.
+reset` (the default) or `watchdog log`. The same policy applies to the power state machine's
+timeout resets (10 s `SOC_READY_TIMEOUT` after `OS_BASE_RUNNING`, 10 s `MODE_ACK_TIMEOUT`, and
+180 s standby watchdog). With `log` the VUC logs what it would have done (in the journal and on
+the console), tells the host `watchdog logged` and carries on, watching anew from the next edge.
+`nac-boot --watchdog <reset|log>` sets it; in the app it is the sidebar's "Watchdog resets the
+unit" (on by default), which applies from the next start, and the app shows a notice when the
+watchdog fires or would have.

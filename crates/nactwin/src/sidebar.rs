@@ -5,10 +5,14 @@ use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, RichText, Ui};
+use nac_vuc::can::LifePhase;
 use nac_vuc::config::Watchdog;
+use nac_vuc::sys::{AppMode, Popup};
 
+use crate::bsi::Bsi;
 use crate::error_chain;
 use crate::events::{EventLog, Unit};
 use crate::firmware::FileKind;
@@ -20,7 +24,7 @@ use crate::session::{Phase, Session};
 use crate::settings::{Language, Place, RadioSound, SettingsError, UserSettings};
 use crate::ui::{ChipState, ERROR_TEXT, Mark, chip_state, console_toggle};
 use crate::usb::UsbPassthrough;
-use crate::vuc::VucSession;
+use crate::vuc::VucStatus;
 
 /// Callback that opens a folder in the platform's file manager.
 pub type FolderOpener = Arc<dyn Fn(&Path) -> io::Result<()> + Send + Sync>;
@@ -32,10 +36,24 @@ pub(crate) struct DisplayInfo {
     pub has_picture: bool,
 }
 
+/// Typed user action emitted by the sidebar so [`crate::app::NactwinApp`] stays the sole owner
+/// of [`Bsi`] mutations and VUC protocol sends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SidebarAction {
+    DriverDoor(bool),
+    Locked(bool),
+    EconomyMode(bool),
+    SleepBusNow,
+    Language(Language),
+    ShutdownMediaEvo(bool),
+}
+
 /// Borrowed state the sidebar renders and updates during one frame.
 pub(crate) struct SidebarView<'a> {
     pub session: &'a mut Session,
-    pub controls: Option<&'a VucSession>,
+    pub vehicle: &'a Bsi,
+    pub vuc_status: VucStatus,
+    pub now: Instant,
     pub attached: bool,
     pub display: Option<DisplayInfo>,
     pub console_enlarged: &'a mut bool,
@@ -79,10 +97,12 @@ impl Sidebar {
         &self.settings
     }
 
-    pub(crate) fn show(&mut self, ui: &mut Ui, view: SidebarView<'_>) {
+    pub(crate) fn show(&mut self, ui: &mut Ui, view: SidebarView<'_>) -> Vec<SidebarAction> {
         let SidebarView {
             session,
-            controls,
+            vehicle,
+            vuc_status,
+            now,
             attached,
             display,
             console_enlarged,
@@ -93,14 +113,19 @@ impl Sidebar {
         } = view;
         ui.add_space(6.0);
         ui.heading("Head unit");
-        unit_status(session, attached, display).show(ui);
+        unit_status(session, vehicle.can().is_ignition_on(), attached, display, vuc_status)
+            .show(ui);
+
+        ui.separator();
+        ui.heading("Vehicle");
+        let mut actions = vehicle_section(ui, vehicle, now);
 
         ui.separator();
         usb.show_sidebar(ui, machine_running);
 
         ui.separator();
         ui.heading("Settings");
-        self.settings_section(ui, session, controls);
+        self.settings_section(ui, session, &mut actions);
 
         ui.separator();
         ui.heading("Logs");
@@ -171,13 +196,14 @@ impl Sidebar {
                 }
             }
         });
+        actions
     }
 
     fn settings_section(
         &mut self,
         ui: &mut Ui,
         session: &mut Session,
-        controls: Option<&VucSession>,
+        actions: &mut Vec<SidebarAction>,
     ) {
         if let Some(error) = self.settings.read_error() {
             ui.label(
@@ -203,8 +229,9 @@ impl Sidebar {
             "Watchdog resets the unit",
             effective.watchdog == Watchdog::Reset,
             self.settings.overrides().watchdog.map(|_| "--watchdog"),
-            "On, as in the car: when the unit's lifesign stops, its vehicle controller resets it. \
-             Off, it only reports it. Applies from the next start.",
+            "On, as in the car: when the unit's lifesign stops or a VUC power timeout expires, \
+             its vehicle controller resets it. Off, it only reports it. Applies from the next \
+             start.",
         ) {
             let watchdog = if resets { Watchdog::Reset } else { Watchdog::Log };
             if self.settings.set_watchdog(watchdog) {
@@ -240,12 +267,26 @@ impl Sidebar {
                 },
             );
             if self.settings.set_language(language) {
-                if let Some(controls) = controls {
-                    controls.set_language(language);
-                }
                 self.apply_and_save_settings(session);
+                actions.push(SidebarAction::Language(language));
             }
         });
+
+        if let Some(after_run) = setting_checkbox(
+            ui,
+            "Keep radio on until door opens",
+            self.settings.saved().shutdown_media_evo,
+            None,
+            "VUC option OPTION_SHUTDOWN_MEDIA_EVO (off by default, matching the car this \
+             emulation follows): keeps the head unit in user-on after ignition off until the \
+             driver's door opens, the car locks, economy mode activates, or the simulated BSI's \
+             3-minute bus sleep timer expires (emulator limit: the VUC's CAN keep-awake request \
+             to the BSI is not yet identified). Saved in settings.json and applied immediately.",
+        ) && self.settings.set_shutdown_media_evo(after_run)
+        {
+            self.apply_and_save_settings(session);
+            actions.push(SidebarAction::ShutdownMediaEvo(after_run));
+        }
 
         let place_overridden = self.settings.overrides().place.is_some();
         let place_hover = if place_overridden {
@@ -403,9 +444,90 @@ fn setting_checkbox(
     response.changed().then_some(value)
 }
 
+/// Renders the sidebar's BSI / vehicle controls and returns any user actions triggered.
+fn vehicle_section(ui: &mut Ui, vehicle: &Bsi, now: Instant) -> Vec<SidebarAction> {
+    let mut out = Vec::new();
+    ui.horizontal(|ui| {
+        let mut door_open = vehicle.driver_door_open();
+        if ui
+            .checkbox(&mut door_open, "Driver's door open")
+            .on_hover_text(
+                "Opening the driver's door with the ignition off asserts DMD_EXTINCTION_MEDIA on \
+                 CAN 0x036.",
+            )
+            .changed()
+        {
+            out.push(SidebarAction::DriverDoor(door_open));
+        }
+        let mut locked = vehicle.locked();
+        if ui
+            .checkbox(&mut locked, "Central lock")
+            .on_hover_text(
+                "Locking with the ignition off asserts DMD_EXTINCTION_MEDIA and shortens the BSI \
+                 bus sleep delay from 3 min to 1 min.",
+            )
+            .changed()
+        {
+            out.push(SidebarAction::Locked(locked));
+        }
+    });
+
+    ui.horizontal(|ui| {
+        let mut eco = vehicle.can().electrical_network.is_economy();
+        if ui
+            .checkbox(&mut eco, "Economy mode")
+            .on_hover_text(
+                "Energy Economy Mode (ETAT_RESEAU_ELEC in CAN 0x236). Activates after 30 \
+                 cumulative minutes with the ignition off, or toggle here to test immediately.",
+            )
+            .changed()
+        {
+            out.push(SidebarAction::EconomyMode(eco));
+        }
+        if !eco && let Some(left) = vehicle.economy_remaining(now) {
+            ui.label(RichText::new(format!("({})", format_mm_ss(left))).small().weak());
+        }
+    });
+
+    if !vehicle.can().is_ignition_on() && vehicle.can().life_phase.is_awake() {
+        ui.horizontal(|ui| {
+            let label = match vehicle.can().life_phase {
+                LifePhase::SwitchToStandby => "Bus entering standby…".into(),
+                _ => match vehicle.sleep_remaining(now) {
+                    Some(left) => format!("Bus sleeps in {}", format_mm_ss(left)),
+                    None => "Bus awake".into(),
+                },
+            };
+            ui.label(RichText::new(label).small().weak());
+            if vehicle.can().life_phase != LifePhase::SwitchToStandby
+                && ui
+                    .small_button("Sleep bus now")
+                    .on_hover_text(
+                        "Send PHASE_VIE = switch-to-standby then standby so the head unit runs \
+                         its normal shutdown now.",
+                    )
+                    .clicked()
+            {
+                out.push(SidebarAction::SleepBusNow);
+            }
+        });
+    }
+    out
+}
+
+fn format_mm_ss(duration: Duration) -> String {
+    let secs = duration.as_secs();
+    format!("{}:{:02}", secs / 60, secs % 60)
+}
+
 /// The head unit's state in words, for the sidebar.
-fn unit_status(session: &Session, attached: bool, display: Option<DisplayInfo>) -> UnitStatus {
-    let powered = session.is_powered();
+fn unit_status(
+    session: &Session,
+    ignition: bool,
+    attached: bool,
+    display: Option<DisplayInfo>,
+    vuc_status: VucStatus,
+) -> UnitStatus {
     let restart = || line("Press START/STOP twice to start it again".into(), Mark::Info);
     let mut status = UnitStatus::default();
     match session.phase() {
@@ -413,9 +535,9 @@ fn unit_status(session: &Session, attached: bool, display: Option<DisplayInfo>) 
             status.title = "Reading files…".into();
             status.busy = true;
         }
-        Phase::Collecting if attached => display_status(display, &mut status),
+        Phase::Collecting if attached => display_status(display, vuc_status, &mut status),
         Phase::Collecting => {
-            status.title = match (session.plan(), powered) {
+            status.title = match (session.plan(), ignition) {
                 (Plan::NoFirmware, true) => {
                     "On, waiting for a firmware update: drop it onto the window"
                 }
@@ -438,21 +560,21 @@ fn unit_status(session: &Session, attached: bool, display: Option<DisplayInfo>) 
             status.title = "Starting the head unit".into();
             status.busy = true;
         }
-        Phase::Running { .. } => display_status(display, &mut status),
+        Phase::Running { .. } => display_status(display, vuc_status, &mut status),
         Phase::SwitchingOff { .. } => {
             status.title = "Switching off: the head unit shuts down".into();
             status.busy = true;
         }
         Phase::Stopped { reason } => {
-            status.title = if powered { "Shut down" } else { "Off" }.into();
+            status.title = if ignition { "Shut down" } else { "Off" }.into();
             status.lines = vec![line(format!("Last run: {reason}"), Mark::Info)];
-            status.lines.extend(powered.then(restart));
+            status.lines.extend(ignition.then(restart));
             status.lines.extend(media_lines(session));
         }
         Phase::Failed { error } => {
             status.title = "Could not start the head unit".into();
             status.lines = vec![line(error.clone(), Mark::Error)];
-            status.lines.extend(powered.then(restart));
+            status.lines.extend(ignition.then(restart));
             status.lines.extend(media_lines(session));
         }
     }
@@ -505,8 +627,36 @@ fn media_lines(session: &Session) -> Vec<StatusLine> {
     lines
 }
 
-/// A running head unit, as its display connection shows it.
-fn display_status(display: Option<DisplayInfo>, status: &mut UnitStatus) {
+/// A running head unit, as its display connection and VUC lifecycle show it.
+fn display_status(display: Option<DisplayInfo>, vuc: VucStatus, status: &mut UnitStatus) {
+    match vuc.mode {
+        Some(AppMode::Shutdown) => {
+            status.title = "Shutting down".into();
+            status.busy = true;
+            return;
+        }
+        Some(AppMode::VisualOff) => {
+            status.title = "Visual off (standby)".into();
+            status.lines.push(line(
+                "Screens and audio off; press START/STOP or the volume knob to wake".into(),
+                Mark::Info,
+            ));
+            return;
+        }
+        _ => {}
+    }
+    if let Some(popup) = vuc.popup {
+        let label = match popup {
+            Popup::ModeEco => "Economy mode pop-up shown",
+            Popup::PhoneEco => "Phone economy-mode pop-up shown",
+            Popup::PhoneStop => "Phone economy-mode warning shown",
+            Popup::PhoneOngoing => "Active phone call hold notice shown",
+            Popup::ComLost => "CAN communication lost pop-up shown",
+            Popup::OverTemp => "Over-temperature pop-up shown",
+            Popup::DiagStatus => "Diagnostic status pop-up shown",
+        };
+        status.lines.push(line(label.into(), Mark::Info));
+    }
     let Some(display) = display else {
         status.title = "Waiting for the head unit's display".into();
         status.busy = true;

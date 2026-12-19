@@ -17,10 +17,10 @@ use nac_emu::{GuestFile, MachineConfig, QemuBackend, Sound, Update};
 use nac_image::boot::{DIRANA_DAEMON_PATH, GNSS_DAEMON_PATH, LVDS_DAEMON_PATH, VUC_DAEMON_PATH};
 use nac_link::{Deadline, Stop, Traffic};
 use nac_vuc::config::VucConfig;
-use nac_vuc::controller::{SHUTDOWN_TIMEOUT, VISUAL_OFF_TIMEOUT};
-use nac_vuc::host::{SupplyFail, SwitchOff};
+use nac_vuc::host::{Shutdown, SupplyFail};
+use nac_vuc::power::FAST_SHUTDOWN_TIMEOUT;
 
-use super::{Endpoints, Launcher, Machine, MachineError, MachineState, embedded};
+use super::{Endpoints, Launcher, Machine, MachineError, MachineState, ShutdownMode, embedded};
 use crate::car::{BroadcastSource, Car, CarLinks, CarSettings};
 use crate::error_chain;
 use crate::firmware::BootImage;
@@ -353,9 +353,13 @@ impl EmuMachine for nac_emu::Machine {
 /// Shutdown urgency, ordered so a more urgent request always supersedes an earlier one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum StopMode {
-    /// Ignition off: VUC fast shutdown, then `fail_supply` if it didn't power off, then `stop()`.
-    SwitchOff,
-    /// Power cut: abort switch-off, `fail_supply`, then `stop()`.
+    /// BSI sleep already completed (`power off` received): stop QEMU directly without a VUC
+    /// shutdown or `fail_supply`.
+    PoweredOff,
+    /// App close: VUC fast shutdown (`01 11`, 12 s), then `fail_supply` if it didn't power off,
+    /// then `stop()`.
+    FastShutdown,
+    /// Power cut: abort fast shutdown, `fail_supply`, then `stop()`.
     CutPower,
     /// Second close request or `Drop`: abort VUC waits, skip guest sync/QMP, call `kill()`.
     ForceKill,
@@ -379,7 +383,7 @@ struct WorkerState {
     shared: Mutex<Shared>,
     /// Signals both stop requests (UI → worker) and worker completion (worker → `Drop`).
     changed: Condvar,
-    /// Cuts a switch-off short (see [`Machine::stop`] and [`Machine::force_stop`]).
+    /// Cuts a fast shutdown short (see [`Machine::stop`] and [`Machine::force_stop`]).
     cut_power: Stop,
     /// Cuts a supply hold-up and the machine's own blocking steps short (see
     /// [`Machine::force_stop`]).
@@ -411,7 +415,7 @@ impl WorkerState {
 
     /// Escalates the stop mode monotonically and fires the matching stop flags.
     /// Records the new mode before setting any flag, and sets `force_kill` before `cut_power` so
-    /// a worker woken out of `switch_off()` already sees `force_kill` set.
+    /// a worker woken out of `fast_shutdown()` already sees `force_kill` set.
     fn request_stop(&self, mode: StopMode) {
         {
             let mut shared = self.lock();
@@ -567,16 +571,19 @@ impl Machine for QemuMachine {
         state
     }
 
-    /// Stops QEMU without a shutdown, as a supply that fails does; a switch-off in progress is
+    /// Stops QEMU without a shutdown, as a supply that fails does; a fast shutdown in progress is
     /// cut short, and the supply fails then.
     fn stop(&mut self) {
         self.worker_state.request_stop(StopMode::CutPower);
     }
 
-    /// Switches the ignition off through the VUC link and waits for the firmware to shut down
-    /// before the power is cut (stopping QEMU), as the car does.
-    fn switch_off(&mut self) {
-        self.worker_state.request_stop(StopMode::SwitchOff);
+    /// Shuts down the firmware according to `mode` and cuts power (stops QEMU).
+    fn shutdown(&mut self, mode: ShutdownMode) {
+        let stop = match mode {
+            ShutdownMode::Fast => StopMode::FastShutdown,
+            ShutdownMode::PoweredOff => StopMode::PoweredOff,
+        };
+        self.worker_state.request_stop(stop);
     }
 
     /// Forces QEMU to stop right away, cutting any VUC shutdown or hold-up short and skipping
@@ -661,13 +668,13 @@ fn watch<M: EmuMachine>(machine: &mut M, state: &WorkerState) -> Watched {
 
 fn stop_reason(mode: StopMode) -> &'static str {
     match mode {
-        StopMode::SwitchOff => "switched off",
+        StopMode::PoweredOff | StopMode::FastShutdown => "switched off",
         StopMode::CutPower | StopMode::ForceKill => "stopped",
     }
 }
 
-/// Runs the requested shutdown sequence (VUC switch-off / supply failure, then stopping or killing
-/// QEMU), re-reading `stop_mode` once after the VUC phase for escalation.
+/// Runs the requested shutdown sequence (VUC fast shutdown / supply failure, then stopping or
+/// killing QEMU), re-reading `stop_mode` once after the VUC phase for escalation.
 fn power_down<M: EmuMachine>(
     machine: &mut M,
     vuc: Option<(SocketAddr, Arc<Traffic>)>,
@@ -675,11 +682,11 @@ fn power_down<M: EmuMachine>(
     state: &WorkerState,
 ) -> &'static str {
     state.lock().system = None;
-    if mode != StopMode::ForceKill
+    if !matches!(mode, StopMode::ForceKill | StopMode::PoweredOff)
         && let Some((vuc, traffic)) = vuc
     {
-        let shut_down =
-            mode == StopMode::SwitchOff && switch_off(vuc, &state.cut_power, Arc::clone(&traffic));
+        let shut_down = mode == StopMode::FastShutdown
+            && fast_shutdown(vuc, &state.cut_power, Arc::clone(&traffic));
         if !shut_down {
             fail_supply(vuc, &state.force_kill, traffic);
         }
@@ -694,27 +701,26 @@ fn power_down<M: EmuMachine>(
     stop_reason(mode)
 }
 
-/// How long the firmware may take to shut down once the ignition is off: as long as the VUC
-/// gives it (see `nac_vuc::controller`), and a margin.
-const SWITCH_OFF_TIMEOUT: Duration =
-    VISUAL_OFF_TIMEOUT.saturating_add(SHUTDOWN_TIMEOUT).saturating_add(Duration::from_secs(5));
+/// How long the firmware may take for a fast shutdown without SPY (`01 11`, 12 s + margin).
+const FAST_SHUTDOWN_HOST_TIMEOUT: Duration =
+    FAST_SHUTDOWN_TIMEOUT.saturating_add(Duration::from_secs(3));
 
 /// How long the supply holds up below the head unit's low-voltage threshold before the power is
 /// gone. On the unit that is milliseconds; the emulated firmware needs longer to tell its
 /// lifecycle manager.
 const SUPPLY_HOLDUP: Duration = Duration::from_secs(2);
 
-/// Switches off the ignition of the VUC at `vuc` and waits for the firmware to shut down, unless
+/// Asks the VUC at `vuc` for a fast shutdown (`01 11`, 12 s), waiting for `power off`, unless
 /// `stop` cuts it short: whether it did. Whatever happens, the power is cut next.
-fn switch_off(vuc: SocketAddr, stop: &Stop, traffic: Arc<Traffic>) -> bool {
-    let outcome = nac_vuc::host::switch_off(vuc, SWITCH_OFF_TIMEOUT, stop, traffic);
+fn fast_shutdown(vuc: SocketAddr, stop: &Stop, traffic: Arc<Traffic>) -> bool {
+    let outcome = nac_vuc::host::fast_shutdown(vuc, FAST_SHUTDOWN_HOST_TIMEOUT, stop, traffic);
     match &outcome {
-        Ok(SwitchOff::PoweredOff) => log::info!("the head unit has shut down"),
-        Ok(SwitchOff::TimedOut) => log::warn!("the head unit didn't shut down in time"),
-        Ok(SwitchOff::Closed) => log::warn!("the VUC link closed before the shutdown ended"),
-        Err(err) => log::warn!("switching off through the VUC link: {err}"),
+        Ok(Shutdown::PoweredOff) => log::info!("the head unit has shut down"),
+        Ok(Shutdown::TimedOut) => log::warn!("the head unit didn't shut down in time"),
+        Ok(Shutdown::Closed) => log::warn!("the VUC link closed before the shutdown ended"),
+        Err(err) => log::warn!("shutting down through the VUC link: {err}"),
     }
-    matches!(outcome, Ok(SwitchOff::PoweredOff))
+    matches!(outcome, Ok(Shutdown::PoweredOff))
 }
 
 /// Lets the supply of the machine whose VUC is at `vuc` fail: its low-voltage detector reports
@@ -830,7 +836,7 @@ mod tests {
         assert_eq!(machine.system(), Some(System::Production));
         assert!(machine.install_complete());
         assert!(machine.telematics_box().is_none());
-        machine.switch_off();
+        machine.shutdown(ShutdownMode::Fast);
         machine.force_stop();
         assert!(start.elapsed() < Duration::from_millis(200), "UI blocked: {:?}", start.elapsed());
 
@@ -852,7 +858,7 @@ mod tests {
 
     #[test]
     fn force_stop_while_switching_off_calls_kill_and_skips_stop() {
-        // Fake VUC that greets and holds the link open so `switch_off` is actively waiting.
+        // Fake VUC that greets and holds the link open so `fast_shutdown` is actively waiting.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let (greeted_tx, greeted_rx) = mpsc::channel();
@@ -881,8 +887,8 @@ mod tests {
             QemuMachine::spawn(emu, None, Arc::default(), test_endpoints(Some(addr)), None, vec![])
                 .unwrap();
 
-        machine.switch_off();
-        greeted_rx.recv_timeout(Duration::from_secs(2)).expect("switch_off greeted VUC");
+        machine.shutdown(ShutdownMode::Fast);
+        greeted_rx.recv_timeout(Duration::from_secs(2)).expect("fast_shutdown greeted VUC");
         machine.force_stop();
 
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -890,8 +896,11 @@ mod tests {
             assert!(Instant::now() < deadline, "worker did not exit after force_stop");
             thread::sleep(Duration::from_millis(10));
         }
-        assert!(killed.load(Ordering::SeqCst), "force_stop during switch_off must call kill()");
-        assert!(!stopped.load(Ordering::SeqCst), "force_stop during switch_off must skip stop()");
+        assert!(killed.load(Ordering::SeqCst), "force_stop during fast_shutdown must call kill()");
+        assert!(
+            !stopped.load(Ordering::SeqCst),
+            "force_stop during fast_shutdown must skip stop()"
+        );
         let (listener, received) = guest.join().unwrap();
         assert!(!received.contains("supply low"), "force_stop must not announce supply low");
         assert_eq!(
@@ -1022,10 +1031,10 @@ mod tests {
             QemuMachine::spawn(emu, None, Arc::default(), test_endpoints(None), None, Vec::new())
                 .unwrap();
 
-        // Start from SwitchOff (no VUC port so it goes straight to `machine.stop()`), then
+        // Start from FastShutdown (no VUC port so it goes straight to `machine.stop()`), then
         // escalate with `force_stop()` while `stop()` is blocked: must abort promptly and report
         // "stopped" rather than stale "switched off".
-        machine.switch_off();
+        machine.shutdown(ShutdownMode::Fast);
         entered_rx.recv_timeout(Duration::from_secs(2)).expect("worker entered stop");
 
         let start = Instant::now();

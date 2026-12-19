@@ -1,0 +1,783 @@
+//! The simulated vehicle body controller (BSI): ignition (`START/STOP`), driver's door, central
+//! locking, Energy Economy Mode (30-minute cumulative budget with ignition off), and BSI bus-sleep
+//! scheduling.
+//!
+//! Unlike the emulated VUC in `nac-vuc`, which reacts exclusively to comfort-CAN signals and SoC
+//! `/dev/vuc_sys` reports, the BSI owns the car's physical switches and timers and synthesizes
+//! them into [`nac_vuc::can::Vehicle`] (the single source of truth shared with the panoramic
+//! instrument cluster) and [`HostMessage`] updates for the VUC link. It does not read the head
+//! unit's application mode or own VUC options.
+
+use std::time::{Duration, Instant};
+
+use nac_vuc::can::{ElectricalNetwork, Ignition, LifePhase, Vehicle as CanVehicle};
+use nac_vuc::protocol::HostMessage;
+
+use crate::dashboard::UpperDisplay;
+use crate::events::{InputEvent, Key, KeyAction, PanelKey};
+
+/// Holding START/STOP this long after switching the ignition off cuts the unit's power, as a
+/// disconnected battery does (without a shutdown).
+pub const POWER_CUT_HOLD: Duration = Duration::from_secs(3);
+/// Cumulative Energy Economy Mode allowance with the ignition off (30 minutes, PSA owner's
+/// manual). Reset when the ignition is switched on.
+pub const ECONOMY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// BSI bus-sleep delay with ignition off and car unlocked (inferred / emulator choice: ~3 minutes
+/// from PSA workshop BSI sleep guidance).
+pub const SLEEP_DELAY_UNLOCKED: Duration = Duration::from_secs(3 * 60);
+/// BSI bus-sleep delay with ignition off and car centrally locked (inferred / emulator choice:
+/// ~1 minute from PSA locking sleep guidance).
+pub const SLEEP_DELAY_LOCKED: Duration = Duration::from_secs(60);
+/// Duration of `PHASE_VIE = Wakeup` before transitioning to `Normal` (emulator choice: 1 s).
+pub const WAKEUP_PULSE: Duration = Duration::from_secs(1);
+/// Duration of `PHASE_VIE = SwitchToStandby` before `Standby` (emulator choice: 1 s).
+pub const SWITCH_TO_STANDBY_PULSE: Duration = Duration::from_secs(1);
+
+/// Host-side power reaction emitted by a [`Bsi`] transition or timer tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PowerDemand {
+    /// Ignition switched on or the parked comfort CAN bus woke up: power on / boot the unit.
+    Boot,
+    /// Ignition switched off or the comfort CAN bus entered standby: cancel any queued boot if
+    /// the unit is not yet running (leaving a running unit to handle the CAN messages).
+    CancelUnstarted { sleep_bus: bool },
+    /// START/STOP was held past [`POWER_CUT_HOLD`] after switching off: hard-cut the unit's power.
+    CutPower,
+}
+
+/// Outputs produced by a [`Bsi`] interaction or timer tick.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BsiUpdate {
+    /// Comfort-CAN signal updates to forward over the VUC link.
+    pub messages: Vec<HostMessage>,
+    /// Power reaction for the host emulator session, if an edge occurred.
+    pub demand: Option<PowerDemand>,
+}
+
+/// The simulated vehicle's BSI state.
+#[derive(Debug)]
+pub struct Bsi {
+    /// Canonical vehicle CAN state shared with the instrument cluster and CAN frames.
+    can: CanVehicle,
+    hazard: bool,
+    driver_door_open: bool,
+    locked: bool,
+    /// When START/STOP has been held long enough after switching off to cut the unit's power.
+    power_cut_at: Option<Instant>,
+    /// End of the `PHASE_VIE = Wakeup` pulse -> `Normal`.
+    wakeup_at: Option<Instant>,
+    /// End of the `PHASE_VIE = SwitchToStandby` pulse -> `Standby`.
+    standby_at: Option<Instant>,
+    /// Remaining cumulative Energy Economy Mode budget while ignition is off.
+    economy_budget: Duration,
+    /// When the cumulative economy budget began ticking in the current ignition-off awake window.
+    economy_started_at: Option<Instant>,
+    /// When the BSI will transition `Normal -> SwitchToStandby -> Standby`.
+    sleep_at: Option<Instant>,
+}
+
+impl Default for Bsi {
+    fn default() -> Self {
+        Self {
+            can: CanVehicle {
+                ignition: Ignition::Off,
+                life_phase: LifePhase::Standby,
+                ..CanVehicle::default()
+            },
+            hazard: false,
+            driver_door_open: false,
+            locked: false,
+            power_cut_at: None,
+            wakeup_at: None,
+            standby_at: None,
+            economy_budget: ECONOMY_TIMEOUT,
+            economy_started_at: None,
+            sleep_at: None,
+        }
+    }
+}
+
+impl Bsi {
+    /// Canonical vehicle CAN state shared with the instrument cluster and CAN frames.
+    pub const fn can(&self) -> &CanVehicle {
+        &self.can
+    }
+
+    /// Sets the parking brake lamp (`FRPK`) on the CAN state.
+    pub fn set_handbrake(&mut self, engaged: bool) {
+        self.can.handbrake = engaged;
+    }
+
+    /// Whether the hazard warning lights switch is active.
+    pub const fn hazard(&self) -> bool {
+        self.hazard
+    }
+
+    /// Whether the driver's door is open.
+    pub const fn driver_door_open(&self) -> bool {
+        self.driver_door_open
+    }
+
+    /// Whether the car is centrally locked.
+    pub const fn locked(&self) -> bool {
+        self.locked
+    }
+
+    /// Whether the car wants the head unit powered on (ignition on, or the comfort CAN bus is in
+    /// `Wakeup` or `Normal` — excluding `SwitchToStandby` and `Standby`).
+    pub const fn wants_unit(&self) -> bool {
+        self.can.is_ignition_on()
+            || matches!(self.can.life_phase, LifePhase::Wakeup | LifePhase::Normal)
+    }
+
+    /// Which view the 12" upper instrument panel currently shows.
+    ///
+    /// Ignition ON shows the full instrument cluster. With ignition off, the pre-start prompt is
+    /// shown while the comfort CAN bus is awake (after-run, door/unlock wake, shutting down) or
+    /// while the car is unlocked and awake (e.g. before first start or attached externally); once
+    /// the bus sleeps and the car is locked or stopped, the upper panel is dark.
+    pub const fn upper_display(&self, car_awake: bool) -> UpperDisplay {
+        if self.can.is_ignition_on() {
+            UpperDisplay::Cluster
+        } else if self.can.life_phase.is_awake() || (!self.locked && car_awake) {
+            UpperDisplay::PreStart
+        } else {
+            UpperDisplay::Dark
+        }
+    }
+
+    /// Remaining cumulative time until Energy Economy Mode activates automatically, if ticking.
+    pub fn economy_remaining(&self, now: Instant) -> Option<Duration> {
+        let started = self.economy_started_at?;
+        Some(self.economy_budget.saturating_sub(now.saturating_duration_since(started)))
+    }
+
+    /// Remaining time until the BSI puts the comfort CAN bus to sleep, if armed.
+    pub fn sleep_remaining(&self, now: Instant) -> Option<Duration> {
+        self.sleep_at.map(|at| at.saturating_duration_since(now))
+    }
+
+    /// Sets the initial ignition state directly (e.g., at startup or `--attach`) without
+    /// emitting link messages.
+    pub fn set_ignition(&mut self, on: bool) {
+        self.can.ignition = if on { Ignition::On } else { Ignition::Off };
+        self.can.life_phase = if on { LifePhase::Normal } else { LifePhase::Standby };
+        self.can.shutdown_media = false;
+        self.power_cut_at = None;
+        self.wakeup_at = None;
+        self.standby_at = None;
+        self.sleep_at = None;
+        self.economy_started_at = None;
+        if on {
+            self.can.electrical_network = ElectricalNetwork::Normal;
+            self.economy_budget = ECONOMY_TIMEOUT;
+        }
+    }
+
+    /// Switches ignition on or off at `now`, returning VUC-link messages and any power demand.
+    pub fn switch_ignition(&mut self, on: bool, now: Instant) -> BsiUpdate {
+        let mut update = BsiUpdate::default();
+        if on {
+            let needs_boot = !self.can.is_ignition_on() || !self.can.life_phase.is_awake();
+            self.wakeup_at = None;
+            self.standby_at = None;
+            self.sleep_at = None;
+            self.economy_started_at = None;
+            self.economy_budget = ECONOMY_TIMEOUT;
+            self.set_life_phase(LifePhase::Normal, &mut update.messages);
+            self.set_shutdown_media(false, &mut update.messages);
+            self.set_electrical_network(ElectricalNetwork::Normal, &mut update.messages);
+            self.set_can_ignition(Ignition::On, &mut update.messages);
+            // Reset `radio_toggle` after `Ignition::On` so a running VUC updates its level
+            // without treating it as an ignition-off toggle, and any fresh VUC boot starts
+            // aligned with `Vehicle::default()` (`radio_toggle == false`).
+            self.set_radio_toggle(false, &mut update.messages);
+            if needs_boot {
+                update.demand = Some(PowerDemand::Boot);
+            }
+        } else {
+            let was_on = self.can.is_ignition_on();
+            self.set_can_ignition(Ignition::Off, &mut update.messages);
+            if self.can.life_phase.is_awake() {
+                self.resume_economy_budget(now, &mut update.messages);
+                self.arm_sleep_timer(now);
+            }
+            if was_on {
+                update.demand = Some(PowerDemand::CancelUnstarted { sleep_bus: true });
+            }
+        }
+        update
+    }
+
+    /// Opens or closes the driver's door at `now`, returning VUC-link messages and any power demand.
+    ///
+    /// Asserting `DMD_EXTINCTION_MEDIA` on door open stays latched until the next ignition on.
+    pub fn set_driver_door(&mut self, open: bool, now: Instant) -> BsiUpdate {
+        if open == self.driver_door_open {
+            return BsiUpdate::default();
+        }
+        self.driver_door_open = open;
+        let mut update = BsiUpdate::default();
+        if open && !self.wake_or_cancel_standby(now, &mut update) && !self.can.is_ignition_on() {
+            self.set_shutdown_media(true, &mut update.messages);
+            self.arm_sleep_timer(now);
+        }
+        update
+    }
+
+    /// Centrally locks or unlocks the car at `now`, returning VUC-link messages and any power demand.
+    pub fn set_locked(&mut self, locked: bool, now: Instant) -> BsiUpdate {
+        if locked == self.locked {
+            return BsiUpdate::default();
+        }
+        self.locked = locked;
+        let mut update = BsiUpdate::default();
+        if locked {
+            if !self.can.is_ignition_on() && self.can.life_phase.is_awake() {
+                self.set_shutdown_media(true, &mut update.messages);
+                self.arm_sleep_timer(now);
+            }
+        } else if !self.wake_or_cancel_standby(now, &mut update) && !self.can.is_ignition_on() {
+            self.arm_sleep_timer(now);
+        }
+        update
+    }
+
+    /// Manually activates or clears Energy Economy Mode (`ETAT_RESEAU_ELEC`) at `now`.
+    pub fn set_economy_mode(&mut self, on: bool, now: Instant) -> BsiUpdate {
+        let mut update = BsiUpdate::default();
+        if on {
+            self.economy_started_at = None;
+            self.economy_budget = Duration::ZERO;
+            self.set_electrical_network(ElectricalNetwork::Economy, &mut update.messages);
+        } else {
+            self.set_electrical_network(ElectricalNetwork::Normal, &mut update.messages);
+            self.economy_budget = ECONOMY_TIMEOUT;
+            self.economy_started_at = None;
+            if !self.can.is_ignition_on() && self.can.life_phase.is_awake() {
+                self.economy_started_at = Some(now);
+            }
+        }
+        update
+    }
+
+    /// Handles a press of the head unit's power/volume knob. With ignition off, flips
+    /// `CDE_M_A_RADIO` (waking a parked bus if asleep); with ignition on, the knob is a Linux
+    /// key event (`Key::Standby`) and does not flip `CDE_M_A_RADIO`.
+    pub fn press_power_knob(&mut self, now: Instant) -> BsiUpdate {
+        if self.can.is_ignition_on() {
+            return BsiUpdate::default();
+        }
+        let mut update = BsiUpdate::default();
+        if !self.wake_or_cancel_standby(now, &mut update) {
+            self.arm_sleep_timer(now);
+        }
+        self.set_radio_toggle(!self.can.radio_toggle, &mut update.messages);
+        update
+    }
+
+    /// Triggers BSI sleep immediately (`PHASE_VIE = SwitchToStandby` for 1 s, then `Standby`)
+    /// when ignition is off and the bus is awake.
+    pub fn sleep_bus_now(&mut self, now: Instant) -> BsiUpdate {
+        if self.can.is_ignition_on()
+            || matches!(self.can.life_phase, LifePhase::Standby | LifePhase::SwitchToStandby)
+        {
+            return BsiUpdate::default();
+        }
+        let mut update = BsiUpdate::default();
+        self.wakeup_at = None;
+        self.sleep_at = None;
+        self.standby_at = Some(now + SWITCH_TO_STANDBY_PULSE);
+        self.set_life_phase(LifePhase::SwitchToStandby, &mut update.messages);
+        update
+    }
+
+    /// Resets transient bus/sleep state after the head unit has powered off cleanly, pausing the
+    /// cumulative economy budget until the next parked wake.
+    pub fn on_power_off(&mut self, now: Instant) {
+        self.pause_economy_budget(now);
+        self.can.life_phase = LifePhase::Standby;
+        self.can.radio_toggle = false;
+        self.power_cut_at = None;
+        self.wakeup_at = None;
+        self.standby_at = None;
+        self.sleep_at = None;
+    }
+
+    /// Handles the emulator machine stopping without a restart: puts the comfort CAN bus to sleep
+    /// when ignition is off so door/knob wakes can boot again and the upper display goes Dark.
+    pub fn on_machine_stopped(&mut self, now: Instant) -> BsiUpdate {
+        if !self.can.is_ignition_on() {
+            self.on_power_off(now);
+        }
+        BsiUpdate::default()
+    }
+
+    /// Complete BSI comfort-CAN snapshot to synchronize a freshly connected VUC link in one
+    /// message.
+    pub const fn sync_message(&self) -> HostMessage {
+        HostMessage::Bsi {
+            life_phase: self.can.life_phase,
+            ignition: self.can.ignition,
+            shutdown_media: self.can.shutdown_media,
+            electrical_network: self.can.electrical_network,
+            radio_toggle: self.can.radio_toggle,
+        }
+    }
+
+    /// Reacts to cockpit controls owned by the vehicle (`START/STOP`, `Hazard`) at `now`,
+    /// returning any VUC-link messages and power demand produced.
+    pub fn apply(&mut self, event: &InputEvent, now: Instant) -> BsiUpdate {
+        let InputEvent::Key { key: Key::Panel(key), action } = event else {
+            return BsiUpdate::default();
+        };
+        match (key, action) {
+            (PanelKey::StartStop, KeyAction::Press) => {
+                let next_on = !self.can.is_ignition_on();
+                let update = self.switch_ignition(next_on, now);
+                self.power_cut_at = (!next_on).then(|| now + POWER_CUT_HOLD);
+                update
+            }
+            (PanelKey::StartStop, KeyAction::Release) => {
+                self.power_cut_at = None;
+                BsiUpdate::default()
+            }
+            (PanelKey::Hazard, KeyAction::Press) => {
+                self.hazard = !self.hazard;
+                BsiUpdate::default()
+            }
+            _ => BsiUpdate::default(),
+        }
+    }
+
+    /// When the START/STOP hard power-cut hold is next due, while held.
+    pub const fn power_cut_at(&self) -> Option<Instant> {
+        self.power_cut_at
+    }
+
+    /// Next instant at which [`tick`](Self::tick) wants to be called.
+    pub fn deadline(&self) -> Option<Instant> {
+        let economy_at = self.economy_started_at.map(|started| started + self.economy_budget);
+        [self.power_cut_at, self.wakeup_at, self.standby_at, economy_at, self.sleep_at]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// Advances BSI timers to `now`, returning any CAN signal updates and host power demand.
+    pub fn tick(&mut self, now: Instant) -> BsiUpdate {
+        if self.power_cut_at.is_some_and(|at| now >= at) {
+            self.power_cut_at = None;
+            return BsiUpdate { messages: Vec::new(), demand: Some(PowerDemand::CutPower) };
+        }
+        let mut update = BsiUpdate::default();
+        if self.wakeup_at.is_some_and(|at| now >= at) {
+            self.wakeup_at = None;
+            if self.can.life_phase == LifePhase::Wakeup {
+                self.set_life_phase(LifePhase::Normal, &mut update.messages);
+            }
+        }
+        if let Some(started) = self.economy_started_at
+            && now >= started + self.economy_budget
+        {
+            self.economy_started_at = None;
+            self.economy_budget = Duration::ZERO;
+            if self.can.life_phase.is_awake() && !self.can.is_ignition_on() {
+                self.set_electrical_network(ElectricalNetwork::Economy, &mut update.messages);
+            }
+        }
+        if self.sleep_at.is_some_and(|at| now >= at) {
+            self.sleep_at = None;
+            if !self.can.is_ignition_on() && self.can.life_phase == LifePhase::Normal {
+                self.standby_at = Some(now + SWITCH_TO_STANDBY_PULSE);
+                self.set_life_phase(LifePhase::SwitchToStandby, &mut update.messages);
+            }
+        }
+        if self.standby_at.is_some_and(|at| now >= at) {
+            self.standby_at = None;
+            if self.can.life_phase == LifePhase::SwitchToStandby {
+                self.pause_economy_budget(now);
+                self.set_life_phase(LifePhase::Standby, &mut update.messages);
+                self.set_radio_toggle(false, &mut update.messages);
+                update.demand = Some(PowerDemand::CancelUnstarted { sleep_bus: false });
+            }
+        }
+        update
+    }
+
+    fn sleep_delay(&self) -> Duration {
+        if self.locked { SLEEP_DELAY_LOCKED } else { SLEEP_DELAY_UNLOCKED }
+    }
+
+    fn arm_sleep_timer(&mut self, now: Instant) {
+        if !self.can.is_ignition_on()
+            && !matches!(self.can.life_phase, LifePhase::Standby | LifePhase::SwitchToStandby)
+        {
+            self.sleep_at = Some(now + self.sleep_delay());
+        }
+    }
+
+    /// Wakes a sleeping bus (`Standby -> Wakeup`) or aborts an imminent sleep
+    /// (`SwitchToStandby -> Normal`). Returns `true` if a state transition occurred.
+    fn wake_or_cancel_standby(&mut self, now: Instant, update: &mut BsiUpdate) -> bool {
+        match self.can.life_phase {
+            LifePhase::Standby => {
+                self.wake_bus_idle(now, update);
+                true
+            }
+            LifePhase::SwitchToStandby => {
+                self.standby_at = None;
+                self.set_life_phase(LifePhase::Normal, &mut update.messages);
+                self.resume_economy_budget(now, &mut update.messages);
+                self.arm_sleep_timer(now);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn wake_bus_idle(&mut self, now: Instant, update: &mut BsiUpdate) {
+        self.standby_at = None;
+        self.wakeup_at = Some(now + WAKEUP_PULSE);
+        self.sleep_at = Some(now + self.sleep_delay());
+        self.set_life_phase(LifePhase::Wakeup, &mut update.messages);
+        self.resume_economy_budget(now, &mut update.messages);
+        update.demand = Some(PowerDemand::Boot);
+    }
+
+    fn resume_economy_budget(&mut self, now: Instant, out: &mut Vec<HostMessage>) {
+        if self.can.is_ignition_on()
+            || self.can.electrical_network.is_economy()
+            || self.economy_started_at.is_some()
+        {
+            return;
+        }
+        if self.economy_budget.is_zero() {
+            self.set_electrical_network(ElectricalNetwork::Economy, out);
+        } else {
+            self.economy_started_at = Some(now);
+        }
+    }
+
+    fn pause_economy_budget(&mut self, now: Instant) {
+        if let Some(started) = self.economy_started_at.take() {
+            let elapsed = now.saturating_duration_since(started);
+            self.economy_budget = self.economy_budget.saturating_sub(elapsed);
+        }
+    }
+
+    fn set_life_phase(&mut self, phase: LifePhase, out: &mut Vec<HostMessage>) {
+        if self.can.life_phase != phase {
+            self.can.life_phase = phase;
+            out.push(HostMessage::LifePhase(phase));
+        }
+    }
+
+    fn set_can_ignition(&mut self, ignition: Ignition, out: &mut Vec<HostMessage>) {
+        if self.can.ignition != ignition {
+            self.can.ignition = ignition;
+            out.push(HostMessage::Ignition(ignition));
+        }
+    }
+
+    fn set_shutdown_media(&mut self, active: bool, out: &mut Vec<HostMessage>) {
+        if self.can.shutdown_media != active {
+            self.can.shutdown_media = active;
+            out.push(HostMessage::ShutdownMedia { active });
+        }
+    }
+
+    fn set_electrical_network(&mut self, net: ElectricalNetwork, out: &mut Vec<HostMessage>) {
+        if self.can.electrical_network != net {
+            self.can.electrical_network = net;
+            out.push(HostMessage::ElectricalNetwork(net));
+        }
+    }
+
+    fn set_radio_toggle(&mut self, active: bool, out: &mut Vec<HostMessage>) {
+        if self.can.radio_toggle != active {
+            self.can.radio_toggle = active;
+            out.push(HostMessage::RadioToggle { active });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn panel(key: PanelKey, action: KeyAction) -> InputEvent {
+        InputEvent::Key { key: Key::Panel(key), action }
+    }
+
+    #[test]
+    fn ignition_off_arms_sleep_timer_from_bsi_inputs_alone() {
+        let t0 = Instant::now();
+        let mut bsi = Bsi::default();
+        assert!(!bsi.can().is_ignition_on());
+        assert!(!bsi.can().life_phase.is_awake());
+
+        assert_eq!(
+            bsi.switch_ignition(true, t0),
+            BsiUpdate {
+                messages: vec![
+                    HostMessage::LifePhase(LifePhase::Normal),
+                    HostMessage::Ignition(Ignition::On),
+                ],
+                demand: Some(PowerDemand::Boot),
+            }
+        );
+        assert!(bsi.can().is_ignition_on() && bsi.can().life_phase.is_awake());
+
+        assert_eq!(
+            bsi.switch_ignition(false, t0),
+            BsiUpdate {
+                messages: vec![HostMessage::Ignition(Ignition::Off)],
+                demand: Some(PowerDemand::CancelUnstarted { sleep_bus: true }),
+            }
+        );
+        assert_eq!(bsi.sleep_remaining(t0), Some(SLEEP_DELAY_UNLOCKED));
+        assert_eq!(bsi.economy_remaining(t0), Some(ECONOMY_TIMEOUT));
+
+        let t_sleep = t0 + SLEEP_DELAY_UNLOCKED;
+        assert!(bsi.wants_unit());
+        assert_eq!(
+            bsi.tick(t_sleep),
+            BsiUpdate {
+                messages: vec![HostMessage::LifePhase(LifePhase::SwitchToStandby)],
+                demand: None,
+            }
+        );
+        assert!(bsi.can().life_phase.is_awake());
+        assert!(!bsi.wants_unit());
+        assert_eq!(
+            bsi.tick(t_sleep + SWITCH_TO_STANDBY_PULSE),
+            BsiUpdate {
+                messages: vec![HostMessage::LifePhase(LifePhase::Standby)],
+                demand: Some(PowerDemand::CancelUnstarted { sleep_bus: false }),
+            }
+        );
+        assert!(!bsi.wants_unit());
+    }
+
+    #[test]
+    fn door_and_central_lock_assert_dmd_extinction_media_and_shorten_sleep_delay() {
+        let t0 = Instant::now();
+        let mut bsi = Bsi::default();
+        bsi.switch_ignition(true, t0);
+        bsi.switch_ignition(false, t0);
+
+        assert_eq!(
+            bsi.set_driver_door(true, t0 + Duration::from_secs(5)).messages,
+            [HostMessage::ShutdownMedia { active: true }]
+        );
+        assert!(bsi.set_driver_door(false, t0 + Duration::from_secs(10)).messages.is_empty());
+        assert!(bsi.can().shutdown_media);
+
+        let t_lock = t0 + Duration::from_secs(15);
+        assert!(bsi.set_locked(true, t_lock).messages.is_empty());
+        assert!(bsi.can().shutdown_media);
+        assert_eq!(bsi.sleep_remaining(t_lock), Some(SLEEP_DELAY_LOCKED));
+
+        let t_asleep = t_lock + SLEEP_DELAY_LOCKED + SWITCH_TO_STANDBY_PULSE;
+        bsi.tick(t_lock + SLEEP_DELAY_LOCKED);
+        bsi.tick(t_asleep);
+        assert!(!bsi.can().life_phase.is_awake());
+        assert_eq!(
+            bsi.set_driver_door(true, t_asleep),
+            BsiUpdate {
+                messages: vec![HostMessage::LifePhase(LifePhase::Wakeup)],
+                demand: Some(PowerDemand::Boot),
+            }
+        );
+        assert_eq!(
+            bsi.tick(t_asleep + WAKEUP_PULSE).messages,
+            [HostMessage::LifePhase(LifePhase::Normal)]
+        );
+        assert_eq!(
+            bsi.switch_ignition(true, t_asleep + Duration::from_secs(2)).messages,
+            [HostMessage::ShutdownMedia { active: false }, HostMessage::Ignition(Ignition::On)]
+        );
+        assert!(!bsi.can().shutdown_media);
+    }
+
+    #[test]
+    fn economy_budget_is_cumulative_across_parked_wakes_and_resets_on_ignition() {
+        let t0 = Instant::now();
+        let mut bsi = Bsi::default();
+        bsi.switch_ignition(true, t0);
+        bsi.switch_ignition(false, t0);
+
+        let t_sleep = t0 + Duration::from_secs(28 * 60);
+        bsi.on_power_off(t_sleep);
+        assert_eq!(bsi.economy_remaining(t_sleep), None);
+        assert!(bsi.tick(t_sleep + ECONOMY_TIMEOUT).messages.is_empty());
+
+        let t_wake = t_sleep + Duration::from_secs(3600);
+        bsi.set_driver_door(true, t_wake);
+        assert_eq!(bsi.economy_remaining(t_wake), Some(Duration::from_secs(2 * 60)));
+
+        let t_eco = t_wake + Duration::from_secs(2 * 60);
+        assert_eq!(
+            bsi.tick(t_eco).messages,
+            [
+                HostMessage::LifePhase(LifePhase::Normal),
+                HostMessage::ElectricalNetwork(ElectricalNetwork::Economy),
+            ]
+        );
+        assert!(bsi.can().electrical_network.is_economy());
+
+        assert_eq!(
+            bsi.switch_ignition(true, t_eco + Duration::from_secs(5)).messages,
+            [
+                HostMessage::ElectricalNetwork(ElectricalNetwork::Normal),
+                HostMessage::Ignition(Ignition::On),
+            ]
+        );
+        assert!(!bsi.can().electrical_network.is_economy());
+        let t_off2 = t_eco + Duration::from_secs(10);
+        bsi.switch_ignition(false, t_off2);
+        assert_eq!(bsi.economy_remaining(t_off2), Some(ECONOMY_TIMEOUT));
+    }
+
+    #[test]
+    fn power_knob_wakes_parked_bus_and_carries_radio_toggle_level_in_snapshot() {
+        let t0 = Instant::now();
+        let mut bsi = Bsi::default();
+        assert!(!bsi.can().radio_toggle);
+        assert_eq!(
+            bsi.press_power_knob(t0),
+            BsiUpdate {
+                messages: vec![
+                    HostMessage::LifePhase(LifePhase::Wakeup),
+                    HostMessage::RadioToggle { active: true },
+                ],
+                demand: Some(PowerDemand::Boot),
+            }
+        );
+        assert!(bsi.can().radio_toggle);
+        assert_eq!(bsi.can().life_phase, LifePhase::Wakeup);
+        assert_eq!(bsi.sleep_remaining(t0), Some(SLEEP_DELAY_UNLOCKED));
+        assert_eq!(bsi.economy_remaining(t0), Some(ECONOMY_TIMEOUT));
+
+        assert_eq!(
+            bsi.sync_message(),
+            HostMessage::Bsi {
+                life_phase: LifePhase::Wakeup,
+                ignition: Ignition::Off,
+                shutdown_media: false,
+                electrical_network: ElectricalNetwork::Normal,
+                radio_toggle: true,
+            }
+        );
+        assert_eq!(
+            bsi.press_power_knob(t0),
+            BsiUpdate { messages: vec![HostMessage::RadioToggle { active: false }], demand: None }
+        );
+        assert_eq!(
+            bsi.tick(t0 + WAKEUP_PULSE).messages,
+            [HostMessage::LifePhase(LifePhase::Normal)]
+        );
+    }
+
+    #[test]
+    fn radio_toggle_ignores_ignition_on_presses_and_resets_after_ignition_on() {
+        let t0 = Instant::now();
+        let mut bsi = Bsi::default();
+
+        // Parked knob wake flips radio_toggle to true.
+        bsi.press_power_knob(t0);
+        assert!(bsi.can().radio_toggle);
+
+        // Turning ignition ON clears radio_toggle after Ignition::On.
+        assert_eq!(
+            bsi.switch_ignition(true, t0).messages,
+            [
+                HostMessage::LifePhase(LifePhase::Normal),
+                HostMessage::Ignition(Ignition::On),
+                HostMessage::RadioToggle { active: false },
+            ]
+        );
+        assert!(!bsi.can().radio_toggle);
+
+        // Pressing the power knob while ignition is ON does not flip radio_toggle.
+        assert_eq!(bsi.press_power_knob(t0), BsiUpdate::default());
+        assert!(!bsi.can().radio_toggle);
+    }
+
+    #[test]
+    fn parked_wake_polarity_survives_sleep_and_power_off_cycles() {
+        use nac_vuc::controller::{Action, Vuc};
+        use nac_vuc::cuse_device::DeviceEvent;
+        use nac_vuc::devices::VucDevice;
+        use nac_vuc::protocol::GuestMessage;
+        use nac_vuc::sys::AppMode;
+
+        let boot_mode = |snapshot: HostMessage, now: Instant| {
+            let mut vuc = Vuc::new(now);
+            vuc.host_message(&snapshot, now);
+            let ready = DeviceEvent::Wrote { handle: 1, frame: vec![0xc1, 0x00, 0, 0, 0, 0] };
+            vuc.device_event(VucDevice::Sys, &ready, now)
+                .into_iter()
+                .find_map(|action| match action {
+                    Action::Host(GuestMessage::Mode(mode)) => Some(mode),
+                    _ => None,
+                })
+                .expect("VUC must request a mode on SocReady")
+        };
+
+        let t0 = Instant::now();
+        let mut bsi = Bsi::default();
+
+        // 1. Parked knob wake -> boots UserOn, then bus sleeps -> radio_toggle clears at Standby.
+        bsi.press_power_knob(t0);
+        assert_eq!(boot_mode(bsi.sync_message(), t0), AppMode::UserOn);
+        let t1 = t0 + WAKEUP_PULSE;
+        bsi.tick(t1);
+        let t_sleep = t0 + SLEEP_DELAY_UNLOCKED;
+        bsi.tick(t_sleep);
+        let t_standby = t_sleep + SWITCH_TO_STANDBY_PULSE;
+        bsi.tick(t_standby);
+        assert!(!bsi.can().radio_toggle);
+
+        // 2. Next parked door wake -> boots silently into VisualOff (not UserOn).
+        bsi.set_driver_door(true, t_standby);
+        assert_eq!(boot_mode(bsi.sync_message(), t_standby), AppMode::VisualOff);
+        bsi.on_power_off(t_standby + Duration::from_secs(5));
+
+        // 3. Another parked knob wake -> boots into UserOn, then hard power-off -> next knob wake
+        //    still boots into UserOn (not VisualOff).
+        let t2 = t_standby + Duration::from_secs(10);
+        bsi.press_power_knob(t2);
+        assert_eq!(boot_mode(bsi.sync_message(), t2), AppMode::UserOn);
+        bsi.on_power_off(t2 + Duration::from_secs(5));
+        let t3 = t2 + Duration::from_secs(10);
+        bsi.press_power_knob(t3);
+        assert_eq!(boot_mode(bsi.sync_message(), t3), AppMode::UserOn);
+    }
+
+    #[test]
+    fn holding_start_stop_after_switching_off_emits_cut_power_once() {
+        let (mut bsi, now) = (Bsi::default(), Instant::now());
+        let later = |secs| now + Duration::from_secs(secs);
+        let start_stop = |action| panel(PanelKey::StartStop, action);
+
+        bsi.apply(&start_stop(KeyAction::Press), now);
+        assert_eq!(bsi.tick(later(10)).demand, None);
+        bsi.apply(&start_stop(KeyAction::Release), later(10));
+
+        bsi.apply(&start_stop(KeyAction::Press), later(20));
+        assert!(!bsi.can().is_ignition_on());
+        bsi.apply(&start_stop(KeyAction::Release), later(21));
+        assert_eq!(bsi.tick(later(30)).demand, None);
+
+        bsi.apply(&start_stop(KeyAction::Press), later(40));
+        bsi.apply(&start_stop(KeyAction::Release), later(41));
+        assert!(bsi.can().is_ignition_on());
+        bsi.apply(&start_stop(KeyAction::Press), later(50));
+        assert_eq!(bsi.tick(later(52)).demand, None);
+        assert_eq!(bsi.power_cut_at(), Some(later(50) + POWER_CUT_HOLD));
+        assert_eq!(bsi.tick(later(53)).demand, Some(PowerDemand::CutPower));
+        assert_eq!(bsi.tick(later(54)).demand, None);
+    }
+}

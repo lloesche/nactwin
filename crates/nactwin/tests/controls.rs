@@ -5,7 +5,8 @@ use eframe::egui::{
     self, Event, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, RawInput, Rect,
     TouchPhase, pos2, vec2,
 };
-use nactwin::dashboard::{Dashboard, Displays, Fit};
+use nactwin::bsi::Bsi;
+use nactwin::dashboard::{Dashboard, Displays, Fit, UpperDisplay};
 use nactwin::events::{
     self, InputEvent, Key, KeyAction, LimitCruise, PanelKey, Rotary, WheelButton,
 };
@@ -15,6 +16,7 @@ const SCREEN: Rect = Rect { min: Pos2::ZERO, max: Pos2 { x: 1600.0, y: 900.0 } }
 struct Harness {
     ctx: egui::Context,
     dashboard: Dashboard,
+    vehicle: Bsi,
     displays: Displays,
 }
 
@@ -23,16 +25,26 @@ impl Harness {
         let ctx = egui::Context::default();
         let displays = Displays { touchscreen: None, cluster_map: None };
         let dashboard = Dashboard::new(&ctx, true);
-        Harness { ctx, dashboard, displays }
+        Harness { ctx, dashboard, vehicle: Bsi::default(), displays }
     }
 
     /// Runs one frame with the given events; returns what the controls reported.
     fn frame(&mut self, events: Vec<Event>) -> Vec<InputEvent> {
         let (tx, rx) = events::channel();
         let raw = RawInput { screen_rect: Some(SCREEN), events, ..Default::default() };
-        let (dashboard, displays) = (&mut self.dashboard, &self.displays);
+        let (dashboard, vehicle, displays) = (&mut self.dashboard, &self.vehicle, &self.displays);
         let mut output = self.ctx.run_ui(raw, |ui| {
-            dashboard.show(ui, SCREEN, displays, None, true, &tx, None, std::time::Instant::now())
+            dashboard.show(
+                ui,
+                SCREEN,
+                displays,
+                vehicle.can(),
+                None,
+                UpperDisplay::PreStart,
+                &tx,
+                None,
+                std::time::Instant::now(),
+            )
         });
         // Nothing renders here, so the frame's texture uploads are dropped on purpose.
         output.textures_delta.clear();
@@ -93,13 +105,13 @@ fn a_tap_within_one_frame_still_presses_the_key() {
 #[test]
 fn start_stop_toggles_the_ignition() {
     let mut h = Harness::new();
-    assert!(!h.dashboard.vehicle.ignition(), "the car starts switched off");
+    assert!(!h.vehicle.can().is_ignition_on(), "the car starts switched off");
     let got = h.click(at(START.0, START.1));
     assert_eq!(got, press_release(Key::Panel(PanelKey::StartStop)));
     for event in &got {
-        h.dashboard.vehicle.apply(event, std::time::Instant::now());
+        h.vehicle.apply(event, std::time::Instant::now());
     }
-    assert!(h.dashboard.vehicle.ignition());
+    assert!(h.vehicle.can().is_ignition_on());
 }
 
 #[test]

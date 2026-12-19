@@ -15,7 +15,7 @@ use crate::firmware::{
     BootImage, CacheDirs, FileKind, Firmware, FirmwareError, MediaFile, MediaSet, Progress,
 };
 use crate::installed::{self, Plan, Record};
-use crate::machine::{Endpoints, Launcher, Machine, MachineError, MachineState};
+use crate::machine::{Endpoints, Launcher, Machine, MachineError, MachineState, ShutdownMode};
 use crate::settings::EffectiveSettings;
 use nac_image::update::System;
 
@@ -212,22 +212,19 @@ impl Session {
         self.settings = settings;
     }
 
-    /// Switches the head unit's power, as the car's ignition does: on, it boots the firmware
-    /// (as soon as there is one and nothing else is in the way, once per switching on); off,
-    /// it shuts the unit down: a running firmware first shuts itself down (see
-    /// [`Machine::switch_off`]), anything earlier is cancelled.
-    pub fn set_power(&mut self, on: bool) {
-        if on == self.powered {
+    /// Powers the head unit on (boots the firmware as soon as there is one and nothing else is in
+    /// the way, once per wake). Normal BSI-driven shutdown ends via `GuestMessage::PowerOff` ->
+    /// [`shutdown(ShutdownMode::PoweredOff)`](Self::shutdown), and window close uses
+    /// [`shutdown(ShutdownMode::Fast)`](Self::shutdown).
+    pub fn power_on(&mut self) {
+        if self.powered {
             return;
         }
-        self.powered = on;
-        self.boot_due = on;
-        if !on {
-            self.switch_off();
-        }
+        self.powered = true;
+        self.boot_due = true;
     }
 
-    /// Cuts the power as a disconnected battery does: a switch-off in progress is cut short,
+    /// Cuts the power as a disconnected battery does: a shutdown in progress is cut short,
     /// and a running firmware gets only the supply's hold-up (it sees the voltage drop) before
     /// the machine stops.
     pub fn cut_power(&mut self) {
@@ -247,6 +244,49 @@ impl Session {
     /// Whether a machine is running or stopping, or a boot run is still winding down.
     pub fn has_machine_work(&self) -> bool {
         self.unit.is_some() || !self.stopping.is_empty() || self.run_in_flight
+    }
+
+    /// Shuts down a running machine according to `mode`, leaving a shutdown already in progress
+    /// alone and cancelling anything earlier.
+    pub fn shutdown(&mut self, mode: ShutdownMode) {
+        self.powered = false;
+        self.boot_due = false;
+        let reason = match mode {
+            ShutdownMode::Fast => "closed",
+            ShutdownMode::PoweredOff => "switched off",
+        };
+        match (&mut self.unit, &self.phase) {
+            (Some(unit), Phase::Running { endpoints, version }) => {
+                unit.machine.shutdown(mode);
+                let (endpoints, version) = (endpoints.clone(), version.clone());
+                self.phase = Phase::SwitchingOff { endpoints, version };
+            }
+            (Some(_), Phase::SwitchingOff { .. }) => {}
+            _ => self.stop(reason),
+        }
+    }
+
+    /// Cancels a pending boot that has not yet launched a running machine: leaves a running
+    /// machine alive (BSI owns its lifecycle), clears a queued reboot while `SwitchingOff`
+    /// without cutting the clean shutdown short, and cancels anything earlier.
+    pub fn cancel_launch(&mut self) {
+        match self.phase {
+            Phase::Running { .. } => {}
+            Phase::SwitchingOff { .. } => {
+                self.powered = false;
+                self.boot_due = false;
+            }
+            _ => {
+                self.powered = false;
+                self.boot_due = false;
+                self.stop("switched off");
+            }
+        }
+    }
+
+    /// Returns `true` when a machine is currently running (not switching off).
+    pub fn is_running(&self) -> bool {
+        matches!(self.phase, Phase::Running { .. })
     }
 
     pub fn is_powered(&self) -> bool {
@@ -387,7 +427,7 @@ impl Session {
     }
 
     /// What the running machine's VUC link carries: the app's controls count into it, and the
-    /// machine its switch-off.
+    /// machine its fast shutdown.
     pub fn vuc_traffic(&self) -> Option<&Arc<Traffic>> {
         self.unit.as_ref().map(|unit| &unit.vuc_traffic)
     }
@@ -396,18 +436,6 @@ impl Session {
     /// [`Machine::take_console`]), once.
     pub fn take_console(&mut self) -> Option<std::net::TcpStream> {
         self.unit.as_mut()?.machine.take_console()
-    }
-
-    /// Has a running machine's firmware shut down before it stops; stops anything else.
-    fn switch_off(&mut self) {
-        match (&mut self.unit, &self.phase) {
-            (Some(unit), Phase::Running { endpoints, version }) => {
-                unit.machine.switch_off();
-                let (endpoints, version) = (endpoints.clone(), version.clone());
-                self.phase = Phase::SwitchingOff { endpoints, version };
-            }
-            _ => self.stop("switched off"),
-        }
     }
 
     /// Cancels preparation or starts stopping the machine; returns at once.
@@ -436,8 +464,11 @@ impl Session {
         }
     }
 
-    /// Takes in what the workers did and watches the machine. Call every frame.
-    pub fn poll(&mut self) {
+    /// Takes in what the workers did and watches the machine, returning `true` on the edge when
+    /// active machine work finishes unpowered (e.g. an unexpected exit or a completed stop with
+    /// no pending reboot). Call every frame.
+    pub fn poll(&mut self) -> bool {
+        let was_active = self.has_machine_work();
         while let Ok(message) = self.rx.try_recv() {
             self.handle(message);
         }
@@ -445,6 +476,9 @@ impl Session {
             && let MachineState::Exited { reason } = unit.machine.state()
         {
             self.unit = None;
+            if !self.boot_due {
+                self.powered = false;
+            }
             self.phase = Phase::Stopped { reason };
         }
         self.system = self.unit.as_mut().and_then(|unit| unit.machine.system());
@@ -461,6 +495,7 @@ impl Session {
             self.boot_due = false;
             self.boot();
         }
+        was_active && !self.has_machine_work() && !self.powered
     }
 
     /// Records `media` as installed, once the running machine has installed them. The dropped
@@ -551,8 +586,16 @@ impl Session {
                 self.unit = Some(Unit { machine, vuc_traffic, installing: Some(media) });
                 Phase::Running { endpoints, version }
             }
-            RunEvent::Prepared(Err(error)) => Phase::Failed { error: error_chain(&error) },
-            RunEvent::Launched(Err(error)) => Phase::Failed { error: error_chain(&error) },
+            RunEvent::Prepared(Err(error)) => {
+                self.powered = false;
+                self.boot_due = false;
+                Phase::Failed { error: error_chain(&error) }
+            }
+            RunEvent::Launched(Err(error)) => {
+                self.powered = false;
+                self.boot_due = false;
+                Phase::Failed { error: error_chain(&error) }
+            }
             RunEvent::Finished => unreachable!("taken in by `handle`"),
         };
     }
@@ -678,13 +721,22 @@ mod tests {
         reason: &'static str,
         /// Set when told to stop.
         stopped: Arc<AtomicBool>,
+        /// Shutdown modes requested via [`Machine::shutdown`].
+        shutdowns: Arc<std::sync::Mutex<Vec<ShutdownMode>>>,
         notices: Vec<String>,
     }
 
     impl FakeMachine {
         fn new(stopped: Arc<AtomicBool>) -> Self {
+            Self::recording(stopped, Arc::default())
+        }
+
+        fn recording(
+            stopped: Arc<AtomicBool>,
+            shutdowns: Arc<std::sync::Mutex<Vec<ShutdownMode>>>,
+        ) -> Self {
             let (endpoints, notices) = (endpoints(), Vec::new());
-            Self { endpoints, stopping_polls: None, reason: "stopped", stopped, notices }
+            Self { endpoints, stopping_polls: None, reason: "stopped", stopped, shutdowns, notices }
         }
     }
 
@@ -709,7 +761,8 @@ mod tests {
             self.stopped.store(true, Ordering::SeqCst);
             self.stopping_polls.get_or_insert(3);
         }
-        fn switch_off(&mut self) {
+        fn shutdown(&mut self, mode: ShutdownMode) {
+            self.shutdowns.lock().unwrap().push(mode);
             self.reason = "switched off";
             self.stop();
         }
@@ -866,7 +919,7 @@ mod tests {
         poll_until(&mut s, Session::can_boot);
         assert_eq!(s.phase(), &Phase::Collecting, "files alone don't boot");
 
-        s.set_power(true);
+        s.power_on();
         poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
         assert_eq!(
             s.phase(),
@@ -875,7 +928,7 @@ mod tests {
         assert_eq!(s.notices().iter().filter(|n| n.is_error).count(), 1);
         assert!(!s.can_boot());
 
-        s.set_power(false);
+        s.shutdown(ShutdownMode::PoweredOff);
         assert!(matches!(s.phase(), Phase::SwitchingOff { .. }), "the firmware shuts down");
         assert!(s.phase().endpoints().is_some(), "its screens still show");
         assert!(!s.can_boot(), "the machine is still stopping");
@@ -887,7 +940,7 @@ mod tests {
     fn what_the_launch_reports_is_shown_once() {
         let mut s = TestSession::new(NoticingLauncher);
         s.add_files(["fw.tar".into()]);
-        s.set_power(true);
+        s.power_on();
         poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
         let reset = Notice { text: "The unit's eMMC was reset".into(), is_error: false };
         assert_eq!(s.notices().iter().filter(|n| **n == reset).count(), 1);
@@ -896,7 +949,7 @@ mod tests {
     #[test]
     fn firmware_arriving_with_the_power_on_boots() {
         let mut s = session();
-        s.set_power(true);
+        s.power_on();
         s.poll();
         assert_eq!(s.phase(), &Phase::Collecting, "nothing to boot yet");
         s.add_files(["fw.tar".into()]);
@@ -908,10 +961,10 @@ mod tests {
         let mut s = session();
         s.add_files(["fw.tar".into()]);
         poll_until(&mut s, Session::can_boot);
-        s.set_power(true);
+        s.power_on();
         poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
-        s.set_power(false);
-        s.set_power(true);
+        s.shutdown(ShutdownMode::PoweredOff);
+        s.power_on();
         assert!(matches!(s.phase(), Phase::SwitchingOff { .. }), "the old machine still stops");
         poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
     }
@@ -972,9 +1025,9 @@ mod tests {
 
     /// Boots what the session has, until the machine has installed it, and switches it off.
     fn install(s: &mut Session) {
-        s.set_power(true);
+        s.power_on();
         poll_until(s, |s| s.unit.as_ref().is_some_and(|unit| unit.installing.is_none()));
-        s.set_power(false);
+        s.shutdown(ShutdownMode::PoweredOff);
         poll_until(s, Session::can_boot);
     }
 
@@ -994,7 +1047,7 @@ mod tests {
         let mut again = TestSession::open(&firmware, FakeLauncher, &s.machine_dir);
         assert_eq!(again.installed(), &installed);
         assert!(again.can_boot());
-        again.set_power(true);
+        again.power_on();
         poll_until(&mut again, |s| matches!(s.phase(), Phase::Running { .. }));
         let Phase::Running { version, .. } = again.phase() else { unreachable!() };
         assert_eq!(version.as_deref(), Some("fw.tar"));
@@ -1028,7 +1081,7 @@ mod tests {
         let mut s = TestSession::new(crate::machine::ExternalLauncher::new(endpoints()));
         s.add_files(["fw.tar".into()]);
         poll_until(&mut s, Session::can_boot);
-        s.set_power(true);
+        s.power_on();
         poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
         s.poll();
         assert_eq!(s.installed(), &MediaSet::default());
@@ -1083,7 +1136,7 @@ mod tests {
         };
         s.set_settings(custom.clone());
         s.add_files(["fw.tar".into()]);
-        s.set_power(true);
+        s.power_on();
         poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
         assert_eq!(seen.lock().unwrap().as_slice(), &[custom]);
     }
@@ -1135,7 +1188,7 @@ mod tests {
         let mut s =
             TestSession::new(TrackingLauncher(Arc::clone(&stopped), Arc::clone(&force_stopped)));
         s.add_files(["fw.tar".into()]);
-        s.set_power(true);
+        s.power_on();
         poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
 
         s.force_stop();
@@ -1255,5 +1308,178 @@ mod tests {
         poll_until(&mut s, |s| !s.has_machine_work());
         assert!(force_stopped.load(Ordering::SeqCst), "late machine must be force-stopped");
         assert!(!stopped.load(Ordering::SeqCst), "late machine must not fall back to stop()");
+    }
+
+    #[test]
+    fn shutdown_modes_and_cancel_launch_behave_consistently() {
+        let shutdowns = Arc::new(std::sync::Mutex::new(Vec::<ShutdownMode>::new()));
+        struct ShutdownLauncher(Arc<std::sync::Mutex<Vec<ShutdownMode>>>);
+        impl Launcher for ShutdownLauncher {
+            fn launch(
+                &self,
+                _image: &BootImage,
+                _settings: &EffectiveSettings,
+                _vuc_traffic: Arc<Traffic>,
+                _cancel: &Stop,
+            ) -> Result<Box<dyn Machine>, MachineError> {
+                Ok(Box::new(FakeMachine::recording(Arc::default(), Arc::clone(&self.0))))
+            }
+        }
+
+        // Fast shutdown transitions Running -> SwitchingOff and ignores duplicate PoweredOff.
+        let mut s = TestSession::new(ShutdownLauncher(Arc::clone(&shutdowns)));
+        s.add_files(["fw.tar".into()]);
+        s.power_on();
+        poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
+        assert!(s.has_machine_work());
+
+        // cancel_launch leaves a running machine alive.
+        s.cancel_launch();
+        assert!(matches!(s.phase(), Phase::Running { .. }));
+        assert!(s.has_machine_work());
+
+        s.shutdown(ShutdownMode::Fast);
+        assert!(matches!(s.phase(), Phase::SwitchingOff { .. }));
+        // A second shutdown (e.g. PoweredOff arriving while SwitchingOff) does not force-stop.
+        s.shutdown(ShutdownMode::PoweredOff);
+        assert!(matches!(s.phase(), Phase::SwitchingOff { .. }));
+        assert_eq!(shutdowns.lock().unwrap().as_slice(), &[ShutdownMode::Fast]);
+        poll_until(&mut s, |s| matches!(s.phase(), Phase::Stopped { .. }));
+        assert!(!s.has_machine_work());
+
+        // PoweredOff from Running forwards ShutdownMode::PoweredOff cleanly.
+        s.power_on();
+        poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
+        s.shutdown(ShutdownMode::PoweredOff);
+        assert!(matches!(s.phase(), Phase::SwitchingOff { .. }));
+        assert_eq!(
+            shutdowns.lock().unwrap().as_slice(),
+            &[ShutdownMode::Fast, ShutdownMode::PoweredOff]
+        );
+        poll_until(&mut s, |s| matches!(s.phase(), Phase::Stopped { .. }));
+
+        // cancel_launch stops a Preparing session before it launches.
+        let mut slow = TestSession::new(FakeLauncher);
+        slow.add_files(["fw-slow.tar".into()]);
+        slow.power_on();
+        poll_until(&mut slow, |s| matches!(s.phase(), Phase::Preparing(_)));
+        slow.cancel_launch();
+        assert!(!slow.is_powered());
+        assert!(matches!(slow.phase(), Phase::Stopped { .. }));
+
+        // cancel_launch while SwitchingOff cancels a queued power_on without force-stopping.
+        let mut s2 = TestSession::new(ShutdownLauncher(Arc::clone(&shutdowns)));
+        s2.add_files(["fw.tar".into()]);
+        s2.power_on();
+        poll_until(&mut s2, |s| matches!(s.phase(), Phase::Running { .. }));
+        s2.shutdown(ShutdownMode::PoweredOff);
+        assert!(matches!(s2.phase(), Phase::SwitchingOff { .. }));
+        s2.power_on();
+        assert!(s2.is_powered());
+        s2.cancel_launch();
+        assert!(!s2.is_powered());
+        assert!(matches!(s2.phase(), Phase::SwitchingOff { .. }));
+        poll_until(&mut s2, |s| matches!(s.phase(), Phase::Stopped { .. }));
+        s2.poll();
+        assert!(matches!(s2.phase(), Phase::Stopped { .. }), "must not reboot after cancel_launch");
+    }
+
+    #[test]
+    fn power_on_reboots_after_unexpected_exit_or_launch_failure() {
+        let exit_flag = Arc::new(AtomicBool::new(false));
+        let fail_launch = Arc::new(AtomicBool::new(true));
+
+        struct ControllableMachine {
+            exited: Arc<AtomicBool>,
+        }
+        impl Machine for ControllableMachine {
+            fn endpoints(&self) -> &Endpoints {
+                static ENDPOINTS: std::sync::OnceLock<Endpoints> = std::sync::OnceLock::new();
+                ENDPOINTS.get_or_init(|| Endpoints {
+                    vnc: "127.0.0.1:1".parse().unwrap(),
+                    qmp: None,
+                    shell: None,
+                    serial: None,
+                    serial_log: None,
+                    vuc: None,
+                    touch: None,
+                    position: None,
+                })
+            }
+            fn take_console(&mut self) -> Option<std::net::TcpStream> {
+                None
+            }
+            fn take_notices(&mut self) -> Vec<String> {
+                Vec::new()
+            }
+            fn telematics_box(&self) -> Option<nac_atb::Control> {
+                None
+            }
+            fn install_complete(&mut self) -> bool {
+                false
+            }
+            fn system(&mut self) -> Option<System> {
+                Some(System::Production)
+            }
+            fn state(&mut self) -> MachineState {
+                if self.exited.load(Ordering::SeqCst) {
+                    MachineState::Exited { reason: "crashed".into() }
+                } else {
+                    MachineState::Running
+                }
+            }
+            fn shutdown(&mut self, _mode: ShutdownMode) {
+                self.exited.store(true, Ordering::SeqCst);
+            }
+            fn stop(&mut self) {
+                self.exited.store(true, Ordering::SeqCst);
+            }
+        }
+        struct FlakyLauncher {
+            fail: Arc<AtomicBool>,
+            exited: Arc<AtomicBool>,
+        }
+        impl Launcher for FlakyLauncher {
+            fn launch(
+                &self,
+                _image: &BootImage,
+                _settings: &EffectiveSettings,
+                _vuc_traffic: Arc<Traffic>,
+                _cancel: &Stop,
+            ) -> Result<Box<dyn Machine>, MachineError> {
+                if self.fail.swap(false, Ordering::SeqCst) {
+                    return Err(MachineError::Launch("boom".into()));
+                }
+                self.exited.store(false, Ordering::SeqCst);
+                Ok(Box::new(ControllableMachine { exited: Arc::clone(&self.exited) }))
+            }
+        }
+
+        let mut s = TestSession::new(FlakyLauncher {
+            fail: Arc::clone(&fail_launch),
+            exited: Arc::clone(&exit_flag),
+        });
+        s.add_files(["fw.tar".into()]);
+        s.power_on();
+        poll_until(&mut s, |s| matches!(s.phase(), Phase::Failed { .. }));
+        assert!(!s.is_powered(), "Failed clears powered so next power_on boots");
+
+        s.power_on();
+        poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
+
+        // Unexpected exit while still powered (e.g. QEMU exits in VisualOff).
+        exit_flag.store(true, Ordering::SeqCst);
+        poll_until(&mut s, |s| matches!(s.phase(), Phase::Stopped { .. }));
+        assert!(!s.is_powered(), "Exited clears powered so next power_on boots");
+
+        s.power_on();
+        poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
+
+        // Queued shutdown-then-wake reboot preserves `is_powered() == true` across Exited.
+        s.shutdown(ShutdownMode::PoweredOff);
+        s.power_on();
+        assert!(s.is_powered());
+        poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
+        assert!(s.is_powered(), "queued reboot must stay powered into the restarted session");
     }
 }

@@ -103,7 +103,7 @@ the app's [machine](../crates/nactwin/src/machine/qemu.rs)):
   `supply low` and waits a hold-up (2 s, for the emulated firmware to tell its lifecycle
   manager) before the power is cut;
 - only on a link the VUC has greeted: one that doesn't answer gets no hold-up either;
-- the wait is cut short like a switch-off, through `Abort` (it closes the link) instead of a
+- the wait is cut short like a fast shutdown, through `Abort` (it closes the link) instead of a
   plain sleep, and an app that closes (`Drop`) doesn't wait at all.
 
 ### Testing the device

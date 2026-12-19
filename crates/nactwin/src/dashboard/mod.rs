@@ -24,7 +24,7 @@ mod motion;
 mod raster;
 mod upper;
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Event, MouseWheelUnit, PointerButton, Pos2, Rect,
@@ -42,7 +42,7 @@ pub use self::fit::Fit;
 use self::motion::{ClusterMotion, Scene};
 use self::raster::Sprites;
 use crate::console::{ConsoleView, SerialLink};
-use crate::events::{InputEvent, InputSender, Key, KeyAction, PanelKey};
+use crate::events::{InputEvent, InputSender, Key};
 
 /// The first cluster layer in `cockpit.json`, where `Step::UpperPanel` is drawn.
 const CLUSTER_HEADER: &str = "cl-header-art";
@@ -93,10 +93,6 @@ pub struct Displays {
 /// live LVDS2 feed is present.
 pub const DEFAULT_CLUSTER_GUIDANCE: bool = true;
 
-/// How long START/STOP is held, once its press has switched the ignition off, before the
-/// power is cut as if the battery were disconnected.
-pub const POWER_CUT_HOLD: Duration = Duration::from_secs(3);
-
 /// Which view the 12" upper instrument panel shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpperDisplay {
@@ -107,93 +103,6 @@ pub enum UpperDisplay {
     /// Ignition on: full instrument cluster and LVDS2 navigation pane.
     Cluster,
 }
-
-/// The vehicle as far as the dashboard simulates it.
-///
-/// Ignition and car-owned instrument readings (`speed`, `gear`, `outside_temperature`, `trip`,
-/// `odometer`) live in `can` ([`nac_vuc::can::Vehicle`]), the same model and parked defaults the
-/// emulated VUC uses over CAN.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Vehicle {
-    pub hazard: bool,
-    /// Shared vehicle state (`ignition`, `speed`, `gear`, `outside_temperature`, `trip`,
-    /// `odometer`) from `nac-vuc`.
-    pub can: CarState,
-    /// When the power is to be cut: START/STOP is held since its press switched the ignition
-    /// off.
-    power_cut_at: Option<Instant>,
-}
-
-impl Default for Vehicle {
-    fn default() -> Self {
-        Self {
-            hazard: false,
-            can: CarState { ignition: false, ..CarState::default() },
-            power_cut_at: None,
-        }
-    }
-}
-
-impl Vehicle {
-    /// Returns whether the vehicle's ignition is on.
-    pub fn ignition(&self) -> bool {
-        self.can.ignition
-    }
-
-    /// Sets the vehicle's ignition state directly (e.g. on `--start` or `--vnc`).
-    pub fn set_ignition(&mut self, on: bool) {
-        self.can.ignition = on;
-    }
-
-    /// Which view the 12" upper instrument panel currently shows.
-    ///
-    /// While the ignition is off, the pre-start prompt is shown only while the car is awake
-    /// (`car_awake`: before starting, or while the unit is still running or shutting down); once
-    /// the unit has stopped and the car sleeps, the upper panel is dark. This single function will
-    /// read the BSI's lock/door/sleep state, once modelled.
-    pub fn upper_display(&self, car_awake: bool) -> UpperDisplay {
-        if self.can.ignition {
-            UpperDisplay::Cluster
-        } else if car_awake {
-            UpperDisplay::PreStart
-        } else {
-            UpperDisplay::Dark
-        }
-    }
-
-    /// Reacts to the controls the vehicle owns, at `now`.
-    pub fn apply(&mut self, event: &InputEvent, now: Instant) {
-        let InputEvent::Key { key: Key::Panel(key), action } = event else {
-            return;
-        };
-        match (key, action) {
-            (PanelKey::StartStop, KeyAction::Press) => {
-                let on = !self.can.ignition;
-                self.set_ignition(on);
-                self.power_cut_at = (!on).then(|| now + POWER_CUT_HOLD);
-            }
-            (PanelKey::StartStop, KeyAction::Release) => self.power_cut_at = None,
-            (PanelKey::Hazard, KeyAction::Press) => self.hazard = !self.hazard,
-            _ => {}
-        }
-    }
-
-    /// Whether the power is to be cut at `now`: START/STOP has been held for [`POWER_CUT_HOLD`]
-    /// since it switched the ignition off. True once per such hold.
-    pub fn take_power_cut(&mut self, now: Instant) -> bool {
-        let due = self.power_cut_at.is_some_and(|at| now >= at);
-        if due {
-            self.power_cut_at = None;
-        }
-        due
-    }
-
-    /// When [`take_power_cut`](Self::take_power_cut) is next due, while START/STOP is held.
-    pub fn power_cut_at(&self) -> Option<Instant> {
-        self.power_cut_at
-    }
-}
-
 /// A step of drawing the scene.
 #[derive(Debug)]
 enum Step {
@@ -218,7 +127,6 @@ enum SpriteKey {
 
 /// The cockpit and its interaction state.
 pub struct Dashboard {
-    pub vehicle: Vehicle,
     /// Draw CAN turn-by-turn guidance in the cluster's map pane when no live LVDS2 picture is shown.
     pub cluster_guidance: bool,
     /// The telematics box's call in progress, which lights its roof button.
@@ -246,7 +154,6 @@ impl Dashboard {
         let cluster_slots = ClusterSlots::from_artwork(art);
         let layout = Layout::new(art, roof_panel);
         Dashboard {
-            vehicle: Vehicle::default(),
             cluster_guidance: DEFAULT_CLUSTER_GUIDANCE,
             roof_call: None,
             art,
@@ -271,9 +178,8 @@ impl Dashboard {
 
     /// Desired LVDS2 video mode for the head unit's cluster display (`0x2d7`): `FullScreen` while
     /// the cluster is lit (not Dark / asleep) and showing `Navigation`, `NoVideo` otherwise.
-    pub fn cluster_display_mode(&self, car_awake: bool) -> ClusterDisplayMode {
-        let lit = self.vehicle.upper_display(car_awake) == UpperDisplay::Cluster;
-        if lit
+    pub fn cluster_display_mode(&self, upper: UpperDisplay) -> ClusterDisplayMode {
+        if upper == UpperDisplay::Cluster
             && !self.motion.is_blackout()
             && self.motion.view() == motion::ClusterView::Navigation
         {
@@ -289,23 +195,23 @@ impl Dashboard {
         self.motion.is_blackout()
     }
 
-    /// Draws the cockpit into `rect` at `now` and reports control input to `input`. The `cluster`
-    /// state (while the VUC link is up) supplies head-unit readings for the instrument cluster;
-    /// `car_awake` selects between [`UpperDisplay::PreStart`] and [`UpperDisplay::Dark`] while the
-    /// ignition is off; the serial `console`, while there is one, is on the laptop.
+    /// Draws the cockpit into `rect` at `now` and reports control input to `input`. The `vehicle`
+    /// CAN state and `upper` display mode drive the instrument cluster; the `cluster` state (while
+    /// the VUC link is up) supplies head-unit readings; the serial `console`, while there is one,
+    /// is on the laptop.
     #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         ui: &mut Ui,
         rect: Rect,
         displays: &Displays,
+        vehicle: &CarState,
         cluster: Option<&Cluster>,
-        car_awake: bool,
+        upper: UpperDisplay,
         input: &InputSender,
         console: Option<&SerialLink>,
         now: Instant,
     ) {
-        let upper = self.vehicle.upper_display(car_awake);
         self.motion.observe(upper, now);
         if self.console_enlarged
             && let Some(link) = console
@@ -325,7 +231,7 @@ impl Dashboard {
         self.sprites.begin(ui.ctx(), &fit);
         let art = self.art;
         let scene = Scene {
-            handbrake: self.vehicle.can.handbrake,
+            handbrake: vehicle.handbrake,
             feed: displays.cluster_map.is_some(),
             guidance: self.cluster_guidance && cluster::has_guidance(cluster),
         };
@@ -333,7 +239,7 @@ impl Dashboard {
         let upper_ctx = upper::UpperContext {
             art,
             slots: &self.cluster_slots,
-            vehicle: &self.vehicle.can,
+            vehicle,
             cluster,
             map: displays.cluster_map,
         };
@@ -506,7 +412,10 @@ fn is_upper_panel_layer(layer: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
+    use crate::events::KeyAction;
 
     #[test]
     fn the_scene_draws_in_order_with_one_upper_panel_step() {
@@ -592,10 +501,12 @@ mod tests {
 
     #[test]
     fn dashboard_draws_pre_start_reveal_cluster_drawer_dark_and_asleep_views() {
+        use crate::bsi::Bsi;
         use crate::events::{Rotary, WheelButton};
 
         let ctx = egui::Context::default();
         let mut dashboard = Dashboard::new(&ctx, true);
+        let mut vehicle = Bsi::default();
         let (input, _) = crate::events::channel();
         let touch_tex = TextureId::User(1);
         let map_tex = TextureId::User(2);
@@ -613,45 +524,63 @@ mod tests {
         };
         let screen = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 900.0));
         let t0 = Instant::now();
-        let draw_frame = |dashboard: &mut Dashboard, car_awake: bool, now: Instant| {
-            let mut out = ctx.run_ui(
-                egui::RawInput { screen_rect: Some(screen), ..Default::default() },
-                |ui| {
-                    dashboard.show(ui, screen, &displays, None, car_awake, &input, None, now);
-                },
-            );
-            out.textures_delta.clear();
-            collect_painted_shapes(&out.shapes)
-        };
+        let draw_frame =
+            |dashboard: &mut Dashboard, vehicle: &Bsi, car_awake: bool, now: Instant| {
+                let upper = vehicle.upper_display(car_awake);
+                let mut out = ctx.run_ui(
+                    egui::RawInput { screen_rect: Some(screen), ..Default::default() },
+                    |ui| {
+                        dashboard.show(
+                            ui,
+                            screen,
+                            &displays,
+                            vehicle.can(),
+                            None,
+                            upper,
+                            &input,
+                            None,
+                            now,
+                        );
+                    },
+                );
+                out.textures_delta.clear();
+                collect_painted_shapes(&out.shapes)
+            };
 
         // 1. Fresh cockpit (ignition off, car awake, handbrake on): PreStart shows live trip and
         //    odometer and the parking-brake layer, suppresses cluster_map, keeps touchscreen.
-        assert_eq!(dashboard.vehicle.upper_display(true), UpperDisplay::PreStart);
-        assert_eq!(dashboard.cluster_display_mode(true), ClusterDisplayMode::NoVideo);
-        let (pre_texts, pre_tex_brake) = draw_frame(&mut dashboard, true, t0);
+        assert_eq!(vehicle.upper_display(true), UpperDisplay::PreStart);
+        assert_eq!(
+            dashboard.cluster_display_mode(vehicle.upper_display(true)),
+            ClusterDisplayMode::NoVideo
+        );
+        let (pre_texts, pre_tex_brake) = draw_frame(&mut dashboard, &vehicle, true, t0);
         assert_eq!(pre_texts, ["0.0", "10000"]);
         assert!(pre_tex_brake.contains(&touch_tex));
         assert!(!pre_tex_brake.contains(&map_tex));
 
         // Releasing the parking brake drops the parking-brake sprite while keeping the readings.
-        dashboard.vehicle.can.handbrake = false;
+        vehicle.set_handbrake(false);
         let (pre_texts_no_brake, pre_tex_no_brake) =
-            draw_frame(&mut dashboard, true, t0 + Duration::from_millis(10));
+            draw_frame(&mut dashboard, &vehicle, true, t0 + Duration::from_millis(10));
         assert_eq!(pre_texts_no_brake, ["0.0", "10000"]);
         assert_eq!(pre_tex_brake.len(), pre_tex_no_brake.len() + 1);
 
         // 2. Ignition on: starts the 2050 ms reveal (map absent at t = 0, steady at t = 2050 ms).
-        dashboard.vehicle.set_ignition(true);
-        assert_eq!(dashboard.vehicle.upper_display(true), UpperDisplay::Cluster);
-        assert_eq!(dashboard.cluster_display_mode(true), ClusterDisplayMode::FullScreen);
+        vehicle.set_ignition(true);
+        assert_eq!(vehicle.upper_display(true), UpperDisplay::Cluster);
+        assert_eq!(
+            dashboard.cluster_display_mode(vehicle.upper_display(true)),
+            ClusterDisplayMode::FullScreen
+        );
         let t_ign = t0 + Duration::from_millis(20);
-        let (rev_texts, rev_tex) = draw_frame(&mut dashboard, true, t_ign);
+        let (rev_texts, rev_tex) = draw_frame(&mut dashboard, &vehicle, true, t_ign);
         assert_eq!(rev_texts, ["0.0", "10000"]);
         assert!(rev_tex.contains(&touch_tex));
         assert!(!rev_tex.contains(&map_tex));
 
         let t_steady = t_ign + Duration::from_millis(2050);
-        let (cluster_texts, cluster_tex) = draw_frame(&mut dashboard, true, t_steady);
+        let (cluster_texts, cluster_tex) = draw_frame(&mut dashboard, &vehicle, true, t_steady);
         assert_eq!(cluster_texts, ["20", "0.0", "10000", "P", "20", "10", "0", "0"]);
         assert!(cluster_tex.contains(&touch_tex));
         assert!(cluster_tex.contains(&map_tex));
@@ -673,8 +602,11 @@ mod tests {
             t_steady + Duration::from_millis(30),
         ));
         let t_assist = t_steady + Duration::from_millis(30 + 1050);
-        let (_, assist_tex) = draw_frame(&mut dashboard, true, t_assist);
-        assert_eq!(dashboard.cluster_display_mode(true), ClusterDisplayMode::NoVideo);
+        let (_, assist_tex) = draw_frame(&mut dashboard, &vehicle, true, t_assist);
+        assert_eq!(
+            dashboard.cluster_display_mode(vehicle.upper_display(true)),
+            ClusterDisplayMode::NoVideo
+        );
         assert!(assist_tex.contains(&touch_tex));
         assert!(!assist_tex.contains(&map_tex));
 
@@ -685,18 +617,24 @@ mod tests {
             t_assist + Duration::from_millis(10),
         ));
         let (blackout_texts, blackout_tex) =
-            draw_frame(&mut dashboard, true, t_assist + Duration::from_millis(10));
-        assert_eq!(dashboard.cluster_display_mode(true), ClusterDisplayMode::NoVideo);
+            draw_frame(&mut dashboard, &vehicle, true, t_assist + Duration::from_millis(10));
+        assert_eq!(
+            dashboard.cluster_display_mode(vehicle.upper_display(true)),
+            ClusterDisplayMode::NoVideo
+        );
         assert_eq!(blackout_texts, ["20", "0.0", "10000", "P", "0"]);
         assert!(blackout_tex.contains(&touch_tex));
         assert!(!blackout_tex.contains(&map_tex));
 
         // 5. Ignition off while the car is asleep: asleep upper panel draws no text or cluster_map.
-        dashboard.vehicle.set_ignition(false);
-        assert_eq!(dashboard.vehicle.upper_display(false), UpperDisplay::Dark);
-        assert_eq!(dashboard.cluster_display_mode(false), ClusterDisplayMode::NoVideo);
+        vehicle.set_ignition(false);
+        assert_eq!(vehicle.upper_display(false), UpperDisplay::Dark);
+        assert_eq!(
+            dashboard.cluster_display_mode(vehicle.upper_display(false)),
+            ClusterDisplayMode::NoVideo
+        );
         let (dark_texts, dark_tex) =
-            draw_frame(&mut dashboard, false, t_assist + Duration::from_millis(20));
+            draw_frame(&mut dashboard, &vehicle, false, t_assist + Duration::from_millis(20));
         assert!(
             dark_texts.is_empty(),
             "asleep view must not paint upper-display text: {dark_texts:?}"
@@ -709,9 +647,12 @@ mod tests {
 
     #[test]
     fn dashboard_draws_with_ignition_on_without_explicit_font_registration() {
+        use crate::bsi::Bsi;
+
         let ctx = egui::Context::default();
         let mut dashboard = Dashboard::new(&ctx, true);
-        dashboard.vehicle.set_ignition(true);
+        let mut vehicle = Bsi::default();
+        vehicle.set_ignition(true);
         dashboard.cluster_guidance = true;
 
         let mut cluster = Cluster::default();
@@ -733,8 +674,9 @@ mod tests {
                     ui,
                     screen,
                     &displays,
+                    vehicle.can(),
                     Some(&cluster),
-                    true,
+                    UpperDisplay::Cluster,
                     &input,
                     None,
                     Instant::now(),
@@ -744,57 +686,39 @@ mod tests {
         assert!(!output.shapes.is_empty());
     }
 
-    fn panel(key: PanelKey, action: KeyAction) -> InputEvent {
-        InputEvent::Key { key: Key::Panel(key), action }
+    fn panel(
+        key: crate::events::PanelKey,
+        action: crate::events::KeyAction,
+    ) -> crate::events::InputEvent {
+        crate::events::InputEvent::Key { key: Key::Panel(key), action }
     }
 
     #[test]
     fn vehicle_keys() {
-        let (mut vehicle, now) = (Vehicle::default(), Instant::now());
-        assert!(!vehicle.ignition(), "the car starts switched off");
+        use crate::bsi::Bsi;
+        use crate::events::{KeyAction, PanelKey};
+        let (mut vehicle, now) = (Bsi::default(), std::time::Instant::now());
+        assert!(!vehicle.can().is_ignition_on(), "the car starts switched off");
         assert_eq!(vehicle.upper_display(true), UpperDisplay::PreStart);
         assert_eq!(vehicle.upper_display(false), UpperDisplay::Dark);
         vehicle.apply(&panel(PanelKey::StartStop, KeyAction::Press), now);
-        assert!(vehicle.ignition());
+        assert!(vehicle.can().is_ignition_on());
         assert_eq!(vehicle.upper_display(true), UpperDisplay::Cluster);
         assert_eq!(vehicle.upper_display(false), UpperDisplay::Cluster);
         vehicle.apply(&panel(PanelKey::Hazard, KeyAction::Press), now);
-        assert!(vehicle.hazard);
+        assert!(vehicle.hazard());
         vehicle.apply(&panel(PanelKey::Media, KeyAction::Press), now);
         vehicle.apply(&panel(PanelKey::Hazard, KeyAction::Release), now);
-        assert!(vehicle.hazard);
-        // Switching ignition off leaves upper-display selection driven by car_awake (power state).
+        assert!(vehicle.hazard());
+        // Switching ignition off keeps PreStart while the BSI bus is awake, then Dark once
+        // asleep and the unit has stopped (or when locked).
         vehicle.apply(&panel(PanelKey::StartStop, KeyAction::Press), now);
-        assert!(!vehicle.ignition());
+        assert!(!vehicle.can().is_ignition_on());
         assert_eq!(vehicle.upper_display(true), UpperDisplay::PreStart);
+        assert_eq!(vehicle.upper_display(false), UpperDisplay::PreStart);
+        vehicle.on_power_off(now);
         assert_eq!(vehicle.upper_display(false), UpperDisplay::Dark);
-    }
-
-    #[test]
-    fn holding_start_stop_after_switching_off_cuts_the_power_once() {
-        let (mut vehicle, now) = (Vehicle::default(), Instant::now());
-        let later = |secs| now + Duration::from_secs(secs);
-        let start_stop = |action| panel(PanelKey::StartStop, action);
-
-        // Switching on, however long the press, cuts nothing.
-        vehicle.apply(&start_stop(KeyAction::Press), now);
-        assert!(!vehicle.take_power_cut(later(10)));
-        vehicle.apply(&start_stop(KeyAction::Release), later(10));
-
-        // A short press switches off.
-        vehicle.apply(&start_stop(KeyAction::Press), later(20));
-        assert!(!vehicle.ignition());
-        vehicle.apply(&start_stop(KeyAction::Release), later(21));
-        assert!(!vehicle.take_power_cut(later(30)));
-
-        // A held one cuts the power once the hold is long enough, and only once.
-        vehicle.apply(&start_stop(KeyAction::Press), later(40));
-        vehicle.apply(&start_stop(KeyAction::Release), later(41));
-        assert!(vehicle.ignition(), "switched on again");
-        vehicle.apply(&start_stop(KeyAction::Press), later(50));
-        assert!(!vehicle.take_power_cut(later(52)));
-        assert_eq!(vehicle.power_cut_at(), Some(later(50) + POWER_CUT_HOLD));
-        assert!(vehicle.take_power_cut(later(53)));
-        assert!(!vehicle.take_power_cut(later(54)));
+        vehicle.set_locked(true, now);
+        assert_eq!(vehicle.upper_display(true), UpperDisplay::Dark);
     }
 }

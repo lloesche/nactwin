@@ -29,11 +29,19 @@ pub fn sent(device: VucDevice, frame: &[u8], handle: Option<u64>) -> String {
 
 /// What a frame from the firmware means, where that is known and worth saying.
 fn meaning(frame: &[u8]) -> Option<String> {
-    if let Some(mode) = sys::reached(frame) {
-        return Some(format!("reached {}", mode.name()));
-    }
-    if let Some(celsius) = sys::temperature(frame) {
-        return Some(format!("{celsius} °C"));
+    if let Some(sys_frame) = sys::FirmwareFrame::parse(frame) {
+        return Some(match sys_frame {
+            sys::FirmwareFrame::Ready => "SoC ready".into(),
+            sys::FirmwareFrame::Reached(mode) => format!("reached {}", mode.name()),
+            sys::FirmwareFrame::PhoneActive(true) => "phone active".into(),
+            sys::FirmwareFrame::PhoneActive(false) => "phone inactive".into(),
+            sys::FirmwareFrame::EmergencyShutdownAck => "emergency shutdown ack".into(),
+            sys::FirmwareFrame::Temperature(celsius) => format!("{celsius} °C"),
+            sys::FirmwareFrame::SwlCriticalSection(true) => "SWL critical section start".into(),
+            sys::FirmwareFrame::SwlCriticalSection(false) => "SWL critical section end".into(),
+            sys::FirmwareFrame::HmiReady => "HMI ready".into(),
+            sys::FirmwareFrame::FastShutdownAck => "fast shutdown ack".into(),
+        });
     }
     if let Some(can::FirmwareFrame::Transmit { id, data }) = can::FirmwareFrame::parse(frame) {
         return Some(format!("CAN tx 0x{id:03x} ({} B)", data.len()));
@@ -53,8 +61,21 @@ mod tests {
     fn frames_are_described_with_their_meaning() {
         let line = |device, frame: &[u8]| device_event(device, &wrote(frame)).unwrap();
         assert_eq!(
+            line(VucDevice::Sys, &[0xc1, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            "/dev/vuc_sys > c10000000000 (SoC ready)"
+        );
+        assert_eq!(
             line(VucDevice::Sys, &[0xc1, 0x03, 0x02]),
             "/dev/vuc_sys > c10302 (reached user-on)"
+        );
+        assert_eq!(
+            line(VucDevice::Sys, &[0xc1, 0x05, 0x02]),
+            "/dev/vuc_sys > c10502 (phone active)"
+        );
+        assert_eq!(line(VucDevice::Sys, &[0xc1, 0x0f, 0x01]), "/dev/vuc_sys > c10f01 (HMI ready)");
+        assert_eq!(
+            line(VucDevice::Sys, &[0xc1, 0x12, 0x00]),
+            "/dev/vuc_sys > c11200 (fast shutdown ack)"
         );
         assert_eq!(line(VucDevice::Sys, &[0xc1, 0x0c, 45]), "/dev/vuc_sys > c10c2d (45 °C)");
         assert_eq!(

@@ -9,9 +9,9 @@
 //!
 //! - [`devices`]: the devices and their channels.
 //! - [`protocol`]: the VUC link's messages (shared by both ends).
-//! - [`host`], [`controls`]: the vehicle's end of the link (used by the dashboard app): the
-//!   switch-off, and the cockpit's keys.
-//! - [`controller`]: what the VUC does with the vehicle's state and the firmware's frames.
+//! - [`host`], [`controls`]: the vehicle's end of the link (used by the dashboard app): fast
+//!   shutdown, supply failure, and the cockpit's keys.
+//! - [`controller`], [`power`]: the VUC's channels and its power state machine.
 //! - The channels' frames: [`sys`] (the lifecycle), [`keys`], [`can`], [`audio`] (with the
 //!   radio and engine sound), [`dia`] (diagnosis), [`swl`] (software loading), [`tra`] (trace
 //!   and error memory).
@@ -35,6 +35,7 @@ pub mod dia;
 pub mod host;
 pub mod keys;
 pub mod lifesign;
+pub mod power;
 pub mod protocol;
 pub mod swl;
 pub mod sys;

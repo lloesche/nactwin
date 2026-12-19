@@ -311,3 +311,29 @@ fn sidebar_log_buttons_open_app_logs_and_machine_logs_folders() {
         &[with_machine.data_dir.join(logging::DIR), with_machine.machine_logs_dir.clone()]
     );
 }
+
+#[test]
+fn sidebar_vehicle_controls_update_bsi_and_persist_after_run_setting() {
+    let mut h = Harness::new("vehicle", UserSettings::default(), false);
+    assert!(!h.app.vehicle().driver_door_open());
+    assert!(!h.app.vehicle().locked());
+    assert!(!h.app.vehicle().can().electrical_network.is_economy());
+    assert!(!h.app.settings().saved().shutdown_media_evo, "OPTION_SHUTDOWN_MEDIA_EVO defaults off");
+
+    h.click_text("Driver's door open");
+    assert!(h.app.vehicle().driver_door_open());
+    assert!(h.app.vehicle().can().life_phase.is_awake(), "opening door wakes parked bus");
+
+    h.click_text("Central lock");
+    assert!(h.app.vehicle().locked());
+
+    h.click_text("Economy mode");
+    assert!(h.app.vehicle().can().electrical_network.is_economy());
+
+    h.click_text("Keep radio on until door opens");
+    assert!(h.app.settings().saved().shutdown_media_evo);
+    assert!(
+        Settings::load(&h.data_dir).unwrap().shutdown_media_evo,
+        "OPTION_SHUTDOWN_MEDIA_EVO is persisted in settings.json"
+    );
+}

@@ -104,6 +104,15 @@ impl Launcher for UnavailableLauncher {
     }
 }
 
+/// How a running machine's firmware is shut down before power is cut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShutdownMode {
+    /// App window closing: fast shutdown without SPY (`01 11`, 12 s), then cut power.
+    Fast,
+    /// The VUC already reported `power off` on the live link: flush and stop without `supply low`.
+    PoweredOff,
+}
+
 /// A started machine. Dropping it stops the emulator, and waits until it has stopped.
 pub trait Machine: Send {
     fn endpoints(&self) -> &Endpoints;
@@ -149,11 +158,10 @@ pub trait Machine: Send {
     /// is done.
     fn stop(&mut self);
 
-    /// Starts switching the head unit off as the car does when the ignition goes off: the
-    /// firmware shuts down, and only then is the power cut. Must not block, and is bounded in
-    /// time; [`stop`](Self::stop) cuts it short. A machine that has no way to tell the firmware
-    /// just stops.
-    fn switch_off(&mut self) {
+    /// Shuts down a running machine according to `mode`, and only then cuts the power. Must not
+    /// block, and is bounded in time; [`stop`](Self::stop) cuts it short. A machine that has no
+    /// way to tell the firmware just stops.
+    fn shutdown(&mut self, _mode: ShutdownMode) {
         self.stop();
     }
 

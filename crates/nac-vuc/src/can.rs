@@ -21,6 +21,7 @@
 //! value); value encodings marked "PSA" follow the manufacturer's common practice, which the
 //! firmware doesn't show.
 
+use std::fmt;
 use std::num::NonZeroU8;
 
 use crate::devices;
@@ -191,11 +192,203 @@ impl ClusterDisplayMode {
     }
 }
 
+/// The vehicle's network life phase from the BSI (`PHASE_VIE` in CAN `0x036`, bits 37–39).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LifePhase {
+    /// Bus asleep (`0`).
+    Standby,
+    /// Normal vehicle activity (`1`).
+    #[default]
+    Normal,
+    /// Preparing to enter standby (`2`).
+    SwitchToStandby,
+    /// Waking the comfort CAN bus (`3`).
+    Wakeup,
+    /// Communication off while still active (`4`).
+    ComOff,
+}
+
+impl LifePhase {
+    /// Every life phase the VUC recognises.
+    pub const ALL: [LifePhase; 5] = [
+        LifePhase::Standby,
+        LifePhase::Normal,
+        LifePhase::SwitchToStandby,
+        LifePhase::Wakeup,
+        LifePhase::ComOff,
+    ];
+
+    /// Wire value in `PHASE_VIE` (bits 37–39 of `0x036`).
+    pub const fn code(self) -> u8 {
+        match self {
+            LifePhase::Standby => 0,
+            LifePhase::Normal => 1,
+            LifePhase::SwitchToStandby => 2,
+            LifePhase::Wakeup => 3,
+            LifePhase::ComOff => 4,
+        }
+    }
+
+    /// Canonical name on the VUC link.
+    pub const fn name(self) -> &'static str {
+        match self {
+            LifePhase::Standby => "standby",
+            LifePhase::Normal => "normal",
+            LifePhase::SwitchToStandby => "switch-to-standby",
+            LifePhase::Wakeup => "wakeup",
+            LifePhase::ComOff => "com-off",
+        }
+    }
+
+    /// Parses a canonical VUC-link name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|phase| phase.name() == name)
+    }
+
+    /// Returns `true` when the network allows the head unit to enter or stay in `UserOn`
+    /// (`Normal` or `ComOff`, matching the VUC's network-active guard).
+    pub const fn is_active(self) -> bool {
+        matches!(self, LifePhase::Normal | LifePhase::ComOff)
+    }
+
+    /// Returns `true` when the bus is awake (any phase other than `Standby`).
+    pub const fn is_awake(self) -> bool {
+        !matches!(self, LifePhase::Standby)
+    }
+}
+
+impl fmt::Display for LifePhase {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// Main electrical / ignition state from the BSI (`ETAT_PRINCIP_SEV` in CAN `0x0F6`, bits 3–4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Ignition {
+    /// Ignition off (`0`, `Arret`).
+    Off,
+    /// Ignition on (`1`, `Contact`).
+    #[default]
+    On,
+    /// Starter / cranking (`2`, `DEM`).
+    Starter,
+    /// Undefined / reserved (`3`).
+    Undefined,
+}
+
+impl Ignition {
+    /// Every 2-bit `ETAT_PRINCIP_SEV` value.
+    pub const ALL: [Ignition; 4] =
+        [Ignition::Off, Ignition::On, Ignition::Starter, Ignition::Undefined];
+
+    /// Wire value in `ETAT_PRINCIP_SEV` (bits 3–4 of `0x0F6`).
+    pub const fn code(self) -> u8 {
+        match self {
+            Ignition::Off => 0,
+            Ignition::On => 1,
+            Ignition::Starter => 2,
+            Ignition::Undefined => 3,
+        }
+    }
+
+    /// Canonical name on the VUC link.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Ignition::Off => "off",
+            Ignition::On => "on",
+            Ignition::Starter => "starter",
+            Ignition::Undefined => "undefined",
+        }
+    }
+
+    /// Parses a canonical VUC-link name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|state| state.name() == name)
+    }
+
+    /// Returns `true` for any non-zero `ETAT_PRINCIP_SEV` value.
+    pub const fn is_on(self) -> bool {
+        !matches!(self, Ignition::Off)
+    }
+}
+
+impl fmt::Display for Ignition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// Electrical network / energy economy mode from the BSI (`ETAT_RESEAU_ELEC` in CAN `0x236`,
+/// bits 0–3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ElectricalNetwork {
+    /// Normal power budget (`0`, economy mode off).
+    #[default]
+    Normal,
+    /// Energy economy mode active (`1`).
+    Economy,
+    /// Secondary energy economy mode (`2`, treated identically to `1` by the VUC).
+    EconomySecondary,
+}
+
+impl ElectricalNetwork {
+    /// Every electrical-network value the VUC distinguishes.
+    pub const ALL: [ElectricalNetwork; 3] = [
+        ElectricalNetwork::Normal,
+        ElectricalNetwork::Economy,
+        ElectricalNetwork::EconomySecondary,
+    ];
+
+    /// Wire value in `ETAT_RESEAU_ELEC` (bits 0–3 of `0x236`).
+    pub const fn code(self) -> u8 {
+        match self {
+            ElectricalNetwork::Normal => 0,
+            ElectricalNetwork::Economy => 1,
+            ElectricalNetwork::EconomySecondary => 2,
+        }
+    }
+
+    /// Canonical name on the VUC link.
+    pub const fn name(self) -> &'static str {
+        match self {
+            ElectricalNetwork::Normal => "off",
+            ElectricalNetwork::Economy => "on",
+            ElectricalNetwork::EconomySecondary => "secondary",
+        }
+    }
+
+    /// Parses a canonical VUC-link name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.name() == name)
+    }
+
+    /// Returns `true` when Energy Economy Mode is active (`ETAT_RESEAU_ELEC` is `1` or `2`).
+    pub const fn is_economy(self) -> bool {
+        matches!(self, ElectricalNetwork::Economy | ElectricalNetwork::EconomySecondary)
+    }
+}
+
+impl fmt::Display for ElectricalNetwork {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
 /// The vehicle as the head unit's CAN frames and the instrument cluster describe it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Vehicle {
-    pub ignition: bool,
-    /// The display language the BSI broadcasts on the comfort bus.
+    /// Ignition state (`ETAT_PRINCIP_SEV` in `0x0F6`).
+    pub ignition: Ignition,
+    /// Comfort CAN life phase (`PHASE_VIE` in `0x036`).
+    pub life_phase: LifePhase,
+    /// BSI request to shut off media (`DMD_EXTINCTION_MEDIA`, bit 48 of `0x036`).
+    pub shutdown_media: bool,
+    /// Facade ON/OFF button toggle (`CDE_M_A_RADIO`, bit 54 of `0x036`; inhibit bit 55 stays 0).
+    pub radio_toggle: bool,
+    /// Electrical network / economy mode (`ETAT_RESEAU_ELEC` in `0x236`).
+    pub electrical_network: ElectricalNetwork,
+    /// The display language the BSI broadcasts on the comfort bus (`0x260`).
     pub language: Language,
     /// LVDS2 video output mode requested by the instrument cluster (`0x2d7`).
     pub cluster_display: ClusterDisplayMode,
@@ -216,7 +409,11 @@ impl Default for Vehicle {
     /// Parked with the ignition on: the state that powers the head unit.
     fn default() -> Self {
         Vehicle {
-            ignition: true,
+            ignition: Ignition::On,
+            life_phase: LifePhase::Normal,
+            shutdown_media: false,
+            radio_toggle: false,
+            electrical_network: ElectricalNetwork::Normal,
             language: Language::default(),
             cluster_display: ClusterDisplayMode::default(),
             speed: 0,
@@ -262,41 +459,50 @@ impl Signal {
     }
 }
 
-/// 0x036, the body controller.
-const BSI: u16 = 0x036;
-/// Day (0) or night (ETAT_JN).
+/// 0x036, the body controller (`COMMANDES_BSI`).
+pub const ID_BSI: u16 = 0x036;
+/// Day (0) or night (`ETAT_JN`).
 const NIGHT: Signal = Signal::new(26, 1);
-/// The dashboard's brightness, 0–15 (LUMINOSITE).
+/// The dashboard's brightness, 0–15 (`LUMINOSITE`).
 const BRIGHTNESS: Signal = Signal::new(28, 4);
-/// The vehicle's life phase (PHASE_VIE; PSA: 1 is normal use).
+/// The vehicle's life phase (`PHASE_VIE`, byte 4 `& 0x07`).
 const LIFE_PHASE: Signal = Signal::new(37, 3);
+/// BSI media shutoff request (`DMD_EXTINCTION_MEDIA`, byte 6 `& 0x80`).
+const SHUTDOWN_MEDIA: Signal = Signal::new(48, 1);
+/// Facade ON/OFF button toggle (`CDE_M_A_RADIO`, byte 6 `& 0x02`; inhibit bit 55 stays 0).
+const RADIO_TOGGLE: Signal = Signal::new(54, 1);
 
-/// The BSI's units and language. This car's read-only coding lets only the BSI choose.
+/// The BSI's units and language (`0x260`). This car's read-only coding lets only the BSI choose.
 const VEHICLE_SETTINGS: u16 = 0x260;
 const UNITS_AVAILABLE: Signal = Signal::new(0, 1);
 const LANGUAGE: Signal = Signal::new(1, 5);
 
-/// 0x0F6, the engine's status.
-const ENGINE_STATUS: u16 = 0x0f6;
-/// The ignition (ETAT_PRINCIP_SEV; PSA: 1 is on).
+/// 0x0F6, the slow BSI status frame (`DONNEES_BSI_LENTES`).
+pub const ID_ENGINE_STATUS: u16 = 0x0f6;
+/// The ignition (`ETAT_PRINCIP_SEV`, `(byte 0 & 0x18) >> 3`).
 const IGNITION: Signal = Signal::new(3, 2);
-/// Coolant temperature (TEAU; PSA: °C + 39).
+/// Coolant temperature (`TEAU`; PSA: °C + 39).
 const COOLANT: Signal = Signal::new(8, 8);
-/// Odometer in 0.1 km (KM_TOTAL).
+/// Odometer in 0.1 km (`KM_TOTAL`).
 const ODOMETER: Signal = Signal::new(16, 24);
-/// Outside temperature (T_EXT_FILT; PSA: (°C + 40) × 2).
+/// Outside temperature (`T_EXT_FILT`; PSA: (°C + 40) × 2).
 const OUTSIDE: Signal = Signal::new(48, 8);
-/// Reverse gear engaged (ETAT_MA).
+/// Reverse gear engaged (`ETAT_MA`).
 const REVERSE: Signal = Signal::new(56, 1);
+
+/// 0x236, electrical network status (`INFOS_BSI_236`).
+pub const ID_ELECTRICAL_NETWORK: u16 = 0x236;
+/// Electrical network / economy mode (`ETAT_RESEAU_ELEC`, `(byte 0 & 0xF0) >> 4`).
+const ELECTRICAL_NETWORK: Signal = Signal::new(0, 4);
 
 /// 0x0B6: the vehicle's speed.
 const SPEED_FRAME: u16 = 0x0b6;
-/// Speed in 0.01 km/h (VITV).
+/// Speed in 0.01 km/h (`VITV`).
 const SPEED: Signal = Signal::new(16, 16);
 
 /// 0x128, the instrument cluster's lamps.
 const CLUSTER: u16 = 0x128;
-/// The parking brake (FRPK).
+/// The parking brake (`FRPK`).
 const PARKING_BRAKE: Signal = Signal::new(30, 1);
 
 /// 0x2D7, the instrument cluster's video-output display mode request.
@@ -319,6 +525,11 @@ fn frame(signals: &[(Signal, u64)]) -> [u8; 8] {
 }
 
 impl Vehicle {
+    /// Returns `true` when the ignition is on (`ETAT_PRINCIP_SEV != 0`).
+    pub const fn is_ignition_on(&self) -> bool {
+        self.ignition.is_on()
+    }
+
     /// Returns `true` when reverse gear is engaged.
     pub fn is_reverse(&self) -> bool {
         self.gear == Gear::Reverse
@@ -334,11 +545,20 @@ impl Vehicle {
     pub fn frames(&self) -> Vec<Vec<u8>> {
         let outside = ((i64::from(self.outside_temperature) + 40) * 2).clamp(0, 255) as u64;
         [
-            (BSI, frame(&[(NIGHT, 0), (BRIGHTNESS, 15), (LIFE_PHASE, 1)])),
             (
-                ENGINE_STATUS,
+                ID_BSI,
                 frame(&[
-                    (IGNITION, u64::from(self.ignition)),
+                    (NIGHT, 0),
+                    (BRIGHTNESS, 15),
+                    (LIFE_PHASE, u64::from(self.life_phase.code())),
+                    (SHUTDOWN_MEDIA, u64::from(self.shutdown_media)),
+                    (RADIO_TOGGLE, u64::from(self.radio_toggle)),
+                ]),
+            ),
+            (
+                ID_ENGINE_STATUS,
+                frame(&[
+                    (IGNITION, u64::from(self.ignition.code())),
                     (COOLANT, (COOLANT_TEMPERATURE + 39) as u64),
                     (ODOMETER, u64::from(self.odometer)),
                     (OUTSIDE, outside),
@@ -346,6 +566,10 @@ impl Vehicle {
                 ]),
             ),
             (VEHICLE_SETTINGS, frame(&[(UNITS_AVAILABLE, 1), (LANGUAGE, self.language as u64)])),
+            (
+                ID_ELECTRICAL_NETWORK,
+                frame(&[(ELECTRICAL_NETWORK, u64::from(self.electrical_network.code()))]),
+            ),
             (SPEED_FRAME, frame(&[(SPEED, u64::from(self.speed))])),
             (CLUSTER, frame(&[(PARKING_BRAKE, u64::from(self.handbrake))])),
             (CLUSTER_DISPLAY, frame(&[(CLUSTER_DISPLAY_MODE, self.cluster_display as u64)])),
@@ -384,9 +608,20 @@ mod tests {
             FirmwareFrame::parse(&usdt),
             Some(FirmwareFrame::Transmit { id: 0x328, data: usdt[5..].to_vec() })
         );
-        assert_eq!(FirmwareFrame::parse(&[0x42, 0x01, 0x01, 0xe5, 3, 0xaa]), None);
-        assert_eq!(FirmwareFrame::parse(&[0x42, 0x01, 0x08, 0x00, 1, 0xaa]), None, "not 11-bit");
-        assert_eq!(FirmwareFrame::parse(&[0x02, 0x00]), None, "the VUC's own");
+        // Malformed / truncated / out-of-range frames are rejected without panicking.
+        for bad in [
+            &[][..],
+            &[0x42],
+            &[0x02, 0x00],
+            &[0x42, 0x01],
+            &[0x42, 0x01, 0x01, 0xe5],
+            &[0x42, 0x01, 0x01, 0xe5, 3, 0xaa],
+            &[0x42, 0x01, 0x01, 0xe5, 1, 0xaa, 0xbb],
+            &[0x42, 0x01, 0x08, 0x00, 1, 0xaa],
+            &[0x42, 0x99, 0x00],
+        ] {
+            assert_eq!(FirmwareFrame::parse(bad), None, "{bad:02x?}");
+        }
     }
 
     /// The data of the frame with `id` among `frames`.
@@ -411,10 +646,10 @@ mod tests {
     #[test]
     fn a_parked_vehicle_reports_ignition_on_and_no_speed() {
         let frames = Vehicle::default().frames();
-        assert_eq!(frames.len(), 8);
+        assert_eq!(frames.len(), 9);
         assert!(frames.iter().all(|frame| frame[..2] == [0x02, 0x01] && frame[4] == 8));
 
-        let engine = data(&frames, ENGINE_STATUS);
+        let engine = data(&frames, ID_ENGINE_STATUS);
         assert_eq!(IGNITION.get(&engine), 1, "ignition on");
         assert_eq!(ODOMETER.get(&engine), 100_000, "10 000.0 km");
         assert_eq!(OUTSIDE.get(&engine), 120, "20 °C outside");
@@ -428,12 +663,14 @@ mod tests {
         assert_eq!(REVERSE.get(&engine), 0);
         assert_eq!(SPEED.get(&data(&frames, SPEED_FRAME)), 0, "standing");
         assert_eq!(PARKING_BRAKE.get(&data(&frames, CLUSTER)), 1);
-        let bsi = data(&frames, BSI);
+        let bsi = data(&frames, ID_BSI);
         assert_eq!((NIGHT.get(&bsi), BRIGHTNESS.get(&bsi), LIFE_PHASE.get(&bsi)), (0, 15, 1));
         assert_eq!(bsi, [0, 0, 0, 0x0f, 0x01, 0, 0, 0], "nothing but the signals");
+        assert_eq!(data(&frames, ID_ELECTRICAL_NETWORK), [0; 8], "normal electrical network");
 
-        let off = Vehicle { ignition: false, gear: Gear::Reverse, ..Vehicle::default() }.frames();
-        let engine = data(&off, ENGINE_STATUS);
+        let off =
+            Vehicle { ignition: Ignition::Off, gear: Gear::Reverse, ..Vehicle::default() }.frames();
+        let engine = data(&off, ID_ENGINE_STATUS);
         assert_eq!((IGNITION.get(&engine), REVERSE.get(&engine)), (0, 1));
     }
 
@@ -447,6 +684,53 @@ mod tests {
             assert_eq!(UNITS_AVAILABLE.get(&settings), 1);
             assert_eq!(LANGUAGE.get(&settings), language as u64);
         }
+    }
+
+    #[test]
+    fn bsi_power_signals_sit_at_the_exact_vuc_wire_positions() {
+        let vehicle = Vehicle {
+            ignition: Ignition::Starter,
+            life_phase: LifePhase::SwitchToStandby,
+            shutdown_media: true,
+            radio_toggle: true,
+            electrical_network: ElectricalNetwork::Economy,
+            ..Vehicle::default()
+        };
+        let frames = vehicle.frames();
+        let bsi = data(&frames, ID_BSI);
+        assert_eq!(bsi[4] & 0x07, 2, "PHASE_VIE = SwitchToStandby");
+        assert_eq!(bsi[6], 0x80 | 0x02, "DMD_EXTINCTION_MEDIA | CDE_M_A_RADIO (inhibit bit 0)");
+        assert_eq!(SHUTDOWN_MEDIA.get(&bsi), 1);
+        assert_eq!(RADIO_TOGGLE.get(&bsi), 1);
+
+        let engine = data(&frames, ID_ENGINE_STATUS);
+        assert_eq!((engine[0] & 0x18) >> 3, 2, "ETAT_PRINCIP_SEV = DEM");
+
+        let net = data(&frames, ID_ELECTRICAL_NETWORK);
+        assert_eq!((net[0] & 0xf0) >> 4, 1, "ETAT_RESEAU_ELEC = Economy");
+        assert_eq!(net, [0x10, 0, 0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn bsi_enums_round_trip_names_and_predicates() {
+        for phase in LifePhase::ALL {
+            assert_eq!(LifePhase::from_name(phase.name()), Some(phase));
+        }
+        assert!(LifePhase::Normal.is_active() && LifePhase::ComOff.is_active());
+        assert!(!LifePhase::Standby.is_active() && !LifePhase::SwitchToStandby.is_active());
+
+        for ign in Ignition::ALL {
+            assert_eq!(Ignition::from_name(ign.name()), Some(ign));
+        }
+        assert!(!Ignition::Off.is_on());
+        assert!(Ignition::On.is_on() && Ignition::Starter.is_on() && Ignition::Undefined.is_on());
+
+        for net in ElectricalNetwork::ALL {
+            assert_eq!(ElectricalNetwork::from_name(net.name()), Some(net));
+        }
+        assert!(!ElectricalNetwork::Normal.is_economy());
+        assert!(ElectricalNetwork::Economy.is_economy());
+        assert!(ElectricalNetwork::EconomySecondary.is_economy());
     }
 
     #[test]

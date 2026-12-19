@@ -709,7 +709,7 @@ details panel:
 | `emu/nacsh.py --port <shell port> -- <command>` | run a command in the guest (root shell on a dedicated virtio console), with clean output and exit status |
 | `emu/screenshot.py --port <QMP port> <file.png>` | save the display (the path is resolved by QEMU) |
 | VNC | watch the display |
-| VUC link | the vehicle's side of the emulated vehicle controller, a line protocol (`ignition off`, `can <id> <hex>`, …; see [vuc.md](vuc.md), [cluster.md](cluster.md)); one client at a time: the `nactwin` app's controls and cluster display while the ignition is on, then its switch-off |
+| VUC link | the vehicle's side of the emulated vehicle controller, a line protocol (`ignition off`, `can <id> <hex>`, …; see [vuc.md](vuc.md), [cluster.md](cluster.md)); one client at a time: the `nactwin` app's controls and cluster display while the unit runs, then its fast shutdown |
 | touch link | the fingers on the touchscreen, a line protocol (`touch 0:400,240`, …; see [lvds.md](lvds.md)); one client at a time, the `nactwin` app while the machine runs |
 | position link | where the car is, for the emulated GNSS receiver, a line protocol (`fix 48.1374 11.5755 519 13.9 90`, …; see [positioning.md](positioning.md)); one client at a time; without one the car is parked in Hamburg |
 | radio link | what is on air where the car is, for the emulated Dirana3's tuners, and what they are on, a line protocol (see [broadcast.md](broadcast.md)); one client at a time, the `nactwin` app or `nac-broadcast serve`; without one the tuners receive a built-in test list |

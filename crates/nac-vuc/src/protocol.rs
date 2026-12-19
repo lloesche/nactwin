@@ -13,9 +13,16 @@
 //! | Line | Meaning |
 //! |---|---|
 //! | `hello 1` | the vehicle is connected; the VUC answers with `hello` and the mode it asks for |
-//! | `ignition on`, `ignition off` | the ignition was switched |
 //! | `language <name>` | the BSI's display language |
 //! | `cluster-display <mode>` | the cluster's LVDS2 mode request (`off`, `full`, `popup`, `window`) |
+//! | `bsi <phase> <ignition> <shutdown-media> <economy> <radio-toggle>` | atomic BSI comfort-CAN snapshot sent on initial VUC link synchronization |
+//! | `ignition <off\|on\|starter\|undefined>` | `ETAT_PRINCIP_SEV` in CAN `0x0F6` |
+//! | `phase <standby\|normal\|switch-to-standby\|wakeup\|com-off>` | `PHASE_VIE` in CAN `0x036` |
+//! | `shutdown-media <on\|off>` | `DMD_EXTINCTION_MEDIA` in CAN `0x036` bit 48 |
+//! | `economy <off\|on\|secondary>` | `ETAT_RESEAU_ELEC` in CAN `0x236` bits 0–3 |
+//! | `radio-toggle <on\|off>` | `CDE_M_A_RADIO` level in CAN `0x036` bit 54 (flipped on each power/volume knob press) |
+//! | `option shutdown-media-evo <on\|off>` | VUC telecoding `OPTION_SHUTDOWN_MEDIA_EVO` (default off) |
+//! | `fast-shutdown` | asks the VUC for a fast shutdown without SPY (`01 11`, 12 s) |
 //! | `supply low`, `supply normal` | the vehicle's supply voltage fell below the head unit's low-voltage threshold, or is back: for the board's low-voltage detector, not the VUC |
 //! | `key <key> down`, `key <key> up` | a key went down or up, e.g. `key wheel-volume-up down` (names in [`Key`]) |
 //! | `turn <rotary> <steps>` | a rotary encoder turned, positive clockwise: `turn volume -2` (names in [`Rotary`]) |
@@ -27,16 +34,19 @@
 //! | `hello 1` | the answer to the host's `hello` |
 //! | `mode <mode>` | the application mode the VUC asks of the head unit: `user-on`, `visual-off`, `shutdown` or `software-loading` |
 //! | `reached <mode>` | the head unit reports that it has reached that mode |
+//! | `popup <name> <open\|close>` | a system pop-up (`01 0b`) the VUC asked the HMI to show or hide |
 //! | `power off` | the head unit has shut down: the vehicle cuts its power |
-//! | `watchdog reset`, `watchdog logged` | the head unit's lifesign stopped: the VUC resets its SoC now (the link drops), or, with the reset switched off ([`crate::config`]), only logged it |
+//! | `watchdog reset`, `watchdog logged` | a VUC watchdog expired (stopped lifesign or power-FSM ready/ack/standby timeout): the VUC resets its SoC now (the link drops), or, with `--watchdog log` ([`crate::config`]), only logged it |
 //! | `can <id> [<hex>]` | a CAN frame the firmware transmitted on `/dev/vuc_can`: 11-bit hex ID and payload bytes (standard or reassembled USDT) |
-//! | `wrote <device> <hex>` | a frame the firmware wrote that the VUC doesn't handle, by the device it was written to, e.g. `wrote sys c10f01` |
+//! | `wrote <device> <hex>` | a frame the firmware wrote that the VUC doesn't handle, by the device it was written to, e.g. `wrote sys c10d04` |
 
 use std::fmt;
 
-use crate::can::{ClusterDisplayMode, Language, MAX_CAN_ID};
+use crate::can::{
+    ClusterDisplayMode, ElectricalNetwork, Ignition, Language, LifePhase, MAX_CAN_ID,
+};
 use crate::keys::{Key, Rotary};
-use crate::sys::AppMode;
+use crate::sys::{AppMode, Popup};
 
 /// The protocol version this crate speaks.
 pub const VERSION: u32 = 1;
@@ -44,7 +54,7 @@ pub const VERSION: u32 = 1;
 /// Maximum CAN payload length carried in one `/dev/vuc_can` frame (the length byte is `u8`).
 pub const MAX_CAN_DATA_LEN: usize = u8::MAX as usize;
 
-/// A message from the host (the vehicle) to the VUC.
+/// A message from the host (the vehicle / BSI) to the VUC.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostMessage {
     Hello {
@@ -54,9 +64,34 @@ pub enum HostMessage {
     Language(Language),
     /// The instrument cluster requested a secondary LVDS2 display mode (`0x2d7`).
     ClusterDisplay(ClusterDisplayMode),
-    Ignition {
-        on: bool,
+    /// Atomic BSI comfort-CAN snapshot sent on initial VUC link synchronization.
+    Bsi {
+        life_phase: LifePhase,
+        ignition: Ignition,
+        shutdown_media: bool,
+        electrical_network: ElectricalNetwork,
+        radio_toggle: bool,
     },
+    /// Main ignition state (`ETAT_PRINCIP_SEV` in CAN `0x0F6`).
+    Ignition(Ignition),
+    /// Comfort CAN life phase (`PHASE_VIE` in CAN `0x036`).
+    LifePhase(LifePhase),
+    /// BSI media shutoff request (`DMD_EXTINCTION_MEDIA` in CAN `0x036` bit 48).
+    ShutdownMedia {
+        active: bool,
+    },
+    /// Electrical network / economy mode (`ETAT_RESEAU_ELEC` in CAN `0x236` bits 0–3).
+    ElectricalNetwork(ElectricalNetwork),
+    /// Facade ON/OFF button toggle level (`CDE_M_A_RADIO` in CAN `0x036` bit 54).
+    RadioToggle {
+        active: bool,
+    },
+    /// Vehicle telecoding `OPTION_SHUTDOWN_MEDIA_EVO`.
+    ShutdownMediaEvo {
+        enabled: bool,
+    },
+    /// Requests the VUC's fast shutdown without SPY (`01 11`, 12 s).
+    FastShutdown,
     /// The supply voltage is below the low-voltage detector's threshold (`low`), or back above.
     Supply {
         low: bool,
@@ -81,9 +116,14 @@ pub enum GuestMessage {
     Mode(AppMode),
     /// The head unit has reached an application mode.
     Reached(AppMode),
+    /// A system pop-up (`01 0b`) opened or closed by the VUC.
+    Popup {
+        popup: Popup,
+        open: bool,
+    },
     /// The head unit has shut down and is to lose power.
     PowerOff,
-    /// The head unit's lifesign stopped: the VUC resets its SoC (`reset`), or only logged it.
+    /// A VUC watchdog expired (lifesign or power-FSM timeout): resets the SoC (`reset`) or logs.
     Watchdog {
         reset: bool,
     },
@@ -112,10 +152,33 @@ impl fmt::Display for HostMessage {
             HostMessage::Hello { version } => write!(f, "hello {version}"),
             HostMessage::Language(language) => write!(f, "language {}", language.name()),
             HostMessage::ClusterDisplay(mode) => write!(f, "cluster-display {}", mode.name()),
-            HostMessage::Ignition { on: true } => write!(f, "ignition on"),
-            HostMessage::Ignition { on: false } => write!(f, "ignition off"),
-            HostMessage::Supply { low: true } => write!(f, "supply low"),
-            HostMessage::Supply { low: false } => write!(f, "supply normal"),
+            HostMessage::Bsi {
+                life_phase,
+                ignition,
+                shutdown_media,
+                electrical_network,
+                radio_toggle,
+            } => write!(
+                f,
+                "bsi {life_phase} {ignition} {} {electrical_network} {}",
+                on_off(*shutdown_media),
+                on_off(*radio_toggle),
+            ),
+            HostMessage::Ignition(state) => write!(f, "ignition {state}"),
+            HostMessage::LifePhase(phase) => write!(f, "phase {phase}"),
+            HostMessage::ShutdownMedia { active } => {
+                write!(f, "shutdown-media {}", on_off(*active))
+            }
+            HostMessage::ElectricalNetwork(mode) => write!(f, "economy {mode}"),
+            HostMessage::RadioToggle { active } => {
+                write!(f, "radio-toggle {}", on_off(*active))
+            }
+            HostMessage::ShutdownMediaEvo { enabled } => {
+                write!(f, "option shutdown-media-evo {}", on_off(*enabled))
+            }
+            HostMessage::FastShutdown => f.write_str("fast-shutdown"),
+            HostMessage::Supply { low: true } => f.write_str("supply low"),
+            HostMessage::Supply { low: false } => f.write_str("supply normal"),
             HostMessage::Key { key, down } => {
                 write!(f, "key {} {}", key.name(), if *down { "down" } else { "up" })
             }
@@ -130,15 +193,38 @@ impl fmt::Display for GuestMessage {
             GuestMessage::Hello { version } => write!(f, "hello {version}"),
             GuestMessage::Mode(mode) => write!(f, "mode {}", mode.name()),
             GuestMessage::Reached(mode) => write!(f, "reached {}", mode.name()),
-            GuestMessage::PowerOff => write!(f, "power off"),
-            GuestMessage::Watchdog { reset: true } => write!(f, "watchdog reset"),
-            GuestMessage::Watchdog { reset: false } => write!(f, "watchdog logged"),
+            GuestMessage::Popup { popup, open } => {
+                write!(f, "popup {} {}", popup.name(), if *open { "open" } else { "close" })
+            }
+            GuestMessage::PowerOff => f.write_str("power off"),
+            GuestMessage::Watchdog { reset: true } => f.write_str("watchdog reset"),
+            GuestMessage::Watchdog { reset: false } => f.write_str("watchdog logged"),
             GuestMessage::Can { id, data } if data.is_empty() => write!(f, "can {id:03x}"),
             GuestMessage::Can { id, data } => write!(f, "can {id:03x} {}", hex(data)),
             GuestMessage::Wrote { device, frame } => write!(f, "wrote {device} {}", hex(frame)),
         }
     }
 }
+
+const HOST_KEYWORDS: [&str; 14] = [
+    "hello",
+    "language",
+    "cluster-display",
+    "bsi",
+    "ignition",
+    "phase",
+    "shutdown-media",
+    "economy",
+    "radio-toggle",
+    "option",
+    "fast-shutdown",
+    "supply",
+    "key",
+    "turn",
+];
+
+const GUEST_KEYWORDS: [&str; 8] =
+    ["hello", "mode", "reached", "popup", "power", "watchdog", "can", "wrote"];
 
 impl HostMessage {
     /// The message on `line` (without its newline), or `None` for one this version doesn't
@@ -153,8 +239,45 @@ impl HostMessage {
             ["cluster-display", mode] => {
                 ClusterDisplayMode::from_name(mode).map(HostMessage::ClusterDisplay)
             }
-            ["ignition", "on"] => Some(HostMessage::Ignition { on: true }),
-            ["ignition", "off"] => Some(HostMessage::Ignition { on: false }),
+            ["bsi", phase, ignition, shutdown_media, economy, radio_toggle] => {
+                match (
+                    LifePhase::from_name(phase),
+                    Ignition::from_name(ignition),
+                    parse_on_off(shutdown_media),
+                    ElectricalNetwork::from_name(economy),
+                    parse_on_off(radio_toggle),
+                ) {
+                    (
+                        Some(life_phase),
+                        Some(ignition),
+                        Some(shutdown_media),
+                        Some(electrical_network),
+                        Some(radio_toggle),
+                    ) => Some(HostMessage::Bsi {
+                        life_phase,
+                        ignition,
+                        shutdown_media,
+                        electrical_network,
+                        radio_toggle,
+                    }),
+                    _ => None,
+                }
+            }
+            ["ignition", state] => Ignition::from_name(state).map(HostMessage::Ignition),
+            ["phase", phase] => LifePhase::from_name(phase).map(HostMessage::LifePhase),
+            ["shutdown-media", state] => {
+                parse_on_off(state).map(|active| HostMessage::ShutdownMedia { active })
+            }
+            ["economy", mode] => {
+                ElectricalNetwork::from_name(mode).map(HostMessage::ElectricalNetwork)
+            }
+            ["radio-toggle", state] => {
+                parse_on_off(state).map(|active| HostMessage::RadioToggle { active })
+            }
+            ["option", "shutdown-media-evo", state] => {
+                parse_on_off(state).map(|enabled| HostMessage::ShutdownMediaEvo { enabled })
+            }
+            ["fast-shutdown"] => Some(HostMessage::FastShutdown),
             ["supply", "low"] => Some(HostMessage::Supply { low: true }),
             ["supply", "normal"] => Some(HostMessage::Supply { low: false }),
             ["key", key, direction] => Key::from_name(key).and_then(|key| match direction {
@@ -165,20 +288,7 @@ impl HostMessage {
             ["turn", rotary, steps] => Rotary::from_name(rotary)
                 .zip(steps.parse().ok())
                 .map(|(rotary, steps)| HostMessage::Turn { rotary, steps }),
-            [keyword, ..]
-                if [
-                    "hello",
-                    "ignition",
-                    "supply",
-                    "key",
-                    "turn",
-                    "language",
-                    "cluster-display",
-                ]
-                .contains(&keyword) =>
-            {
-                None
-            }
+            [keyword, ..] if HOST_KEYWORDS.contains(&keyword) => None,
             _ => return Ok(None),
         };
         message.map(Some).ok_or_else(|| MalformedMessage { line: line.to_owned() })
@@ -201,6 +311,11 @@ impl GuestMessage {
             }
             ["mode", mode] => AppMode::from_name(mode).map(GuestMessage::Mode),
             ["reached", mode] => AppMode::from_name(mode).map(GuestMessage::Reached),
+            ["popup", popup, action] => Popup::from_name(popup).and_then(|popup| match action {
+                "open" => Some(GuestMessage::Popup { popup, open: true }),
+                "close" => Some(GuestMessage::Popup { popup, open: false }),
+                _ => None,
+            }),
             ["power", "off"] => Some(GuestMessage::PowerOff),
             ["watchdog", "reset"] => Some(GuestMessage::Watchdog { reset: true }),
             ["watchdog", "logged"] => Some(GuestMessage::Watchdog { reset: false }),
@@ -211,12 +326,7 @@ impl GuestMessage {
             ["wrote", device, frame] if !device.is_empty() => {
                 unhex(frame).map(|frame| GuestMessage::Wrote { device: device.to_owned(), frame })
             }
-            [keyword, ..]
-                if ["hello", "mode", "reached", "power", "watchdog", "can", "wrote"]
-                    .contains(&keyword) =>
-            {
-                None
-            }
+            [keyword, ..] if GUEST_KEYWORDS.contains(&keyword) => None,
             _ => return Ok(None),
         };
         message.map(Some).ok_or_else(|| MalformedMessage { line: line.to_owned() })
@@ -225,6 +335,18 @@ impl GuestMessage {
     /// The message as a line, newline included.
     pub fn line(&self) -> String {
         format!("{self}\n")
+    }
+}
+
+const fn on_off(value: bool) -> &'static str {
+    if value { "on" } else { "off" }
+}
+
+fn parse_on_off(word: &str) -> Option<bool> {
+    match word {
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => None,
     }
 }
 
@@ -263,8 +385,32 @@ mod tests {
             HostMessage::ClusterDisplay(ClusterDisplayMode::FullScreen),
             HostMessage::ClusterDisplay(ClusterDisplayMode::PopUp),
             HostMessage::ClusterDisplay(ClusterDisplayMode::Window),
-            HostMessage::Ignition { on: true },
-            HostMessage::Ignition { on: false },
+            HostMessage::Bsi {
+                life_phase: LifePhase::Wakeup,
+                ignition: Ignition::Off,
+                shutdown_media: true,
+                electrical_network: ElectricalNetwork::Economy,
+                radio_toggle: true,
+            },
+            HostMessage::Ignition(Ignition::Off),
+            HostMessage::Ignition(Ignition::On),
+            HostMessage::Ignition(Ignition::Starter),
+            HostMessage::Ignition(Ignition::Undefined),
+            HostMessage::LifePhase(LifePhase::Standby),
+            HostMessage::LifePhase(LifePhase::Normal),
+            HostMessage::LifePhase(LifePhase::SwitchToStandby),
+            HostMessage::LifePhase(LifePhase::Wakeup),
+            HostMessage::LifePhase(LifePhase::ComOff),
+            HostMessage::ShutdownMedia { active: true },
+            HostMessage::ShutdownMedia { active: false },
+            HostMessage::ElectricalNetwork(ElectricalNetwork::Normal),
+            HostMessage::ElectricalNetwork(ElectricalNetwork::Economy),
+            HostMessage::ElectricalNetwork(ElectricalNetwork::EconomySecondary),
+            HostMessage::RadioToggle { active: true },
+            HostMessage::RadioToggle { active: false },
+            HostMessage::ShutdownMediaEvo { enabled: true },
+            HostMessage::ShutdownMediaEvo { enabled: false },
+            HostMessage::FastShutdown,
             HostMessage::Supply { low: true },
             HostMessage::Supply { low: false },
             HostMessage::Key { key: Key::WheelVolumeUp, down: true },
@@ -275,7 +421,7 @@ mod tests {
             assert!(line.ends_with('\n'));
             assert_eq!(HostMessage::parse(line.trim_end()), Ok(Some(message)));
         }
-        assert_eq!(HostMessage::Ignition { on: false }.to_string(), "ignition off");
+        assert_eq!(HostMessage::Ignition(Ignition::Off).to_string(), "ignition off");
         assert_eq!(HostMessage::Supply { low: true }.to_string(), "supply low");
     }
 
@@ -285,6 +431,8 @@ mod tests {
             GuestMessage::Hello { version: 7 },
             GuestMessage::Mode(AppMode::UserOn),
             GuestMessage::Reached(AppMode::VisualOff),
+            GuestMessage::Popup { popup: Popup::ModeEco, open: true },
+            GuestMessage::Popup { popup: Popup::PhoneOngoing, open: false },
             GuestMessage::PowerOff,
             GuestMessage::Watchdog { reset: true },
             GuestMessage::Watchdog { reset: false },
@@ -296,6 +444,10 @@ mod tests {
             assert_eq!(GuestMessage::parse(line.trim_end()), Ok(Some(message)));
         }
         assert_eq!(GuestMessage::Mode(AppMode::VisualOff).to_string(), "mode visual-off");
+        assert_eq!(
+            GuestMessage::Popup { popup: Popup::ModeEco, open: true }.to_string(),
+            "popup mode-eco open"
+        );
         assert_eq!(
             GuestMessage::Can { id: 0x0a9, data: vec![0x18, 0x80] }.to_string(),
             "can 0a9 1880"
@@ -313,6 +465,10 @@ mod tests {
         assert_eq!(HostMessage::parse(""), Ok(None));
         assert_eq!(GuestMessage::parse("signal speed 50"), Ok(None));
         for line in [
+            "bsi",
+            "bsi normal on off off",
+            "bsi normal on off off maybe",
+            "bsi sleeping on off off off",
             "ignition",
             "ignition maybe",
             "language",
@@ -321,6 +477,18 @@ mod tests {
             "cluster-display",
             "cluster-display invalid",
             "cluster-display full extra",
+            "phase",
+            "phase sleeping",
+            "shutdown-media",
+            "shutdown-media yes",
+            "economy",
+            "economy turbo",
+            "radio-toggle",
+            "radio-toggle maybe",
+            "option",
+            "option shutdown-media-evo maybe",
+            "option unknown on",
+            "fast-shutdown now",
             "hello x",
             "hello 1 2",
             "supply",
@@ -335,6 +503,10 @@ mod tests {
         let oversized = format!("can 328 {}", "aa".repeat(MAX_CAN_DATA_LEN + 1));
         for line in [
             "mode fast",
+            "popup",
+            "popup mode-eco",
+            "popup unknown open",
+            "popup mode-eco show",
             "power on",
             "can",
             "can 800 aa",

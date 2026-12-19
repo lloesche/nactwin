@@ -100,25 +100,63 @@ control keeps its place relative to the driver. The German (left-hand-drive) lay
 | far right | power/volume knob (press = on/off/mute, turn = volume) |
 | above the screen | hazard switch: vehicle, not the NAC |
 
-START/STOP switches the ignition, and with it the head unit, as in the car: switched on, the unit
-boots its installed firmware (or the one dropped next), once per switching on; switched off, it
-shuts down. As on the unit, the VUC reports the ignition going off: the firmware switches its screens
-off and shuts down, and then the power is cut — once the firmware acknowledges, or after a time
-limit ([vuc.md](vuc.md)); the app flushes the guest's filesystems before it stops the emulator.
-The cockpit shows the unit's screens until the power is cut. While the unit is off or hasn't
-switched its outputs on, its screens are dark; the app's own messages are in its sidebar.
+START/STOP drives the simulated BSI's ignition ([`nactwin::bsi`](../crates/nactwin/src/bsi.rs)):
+switched on, the unit boots its installed firmware (or the one dropped next) and lights the
+cluster; switched off, the upper panel returns to the pre-start prompt while the car stays awake
+(going dark once the bus sleeps or power is cut) and the BSI reports `ETAT_PRINCIP_SEV = 0` over the
+VUC link. By default (`OPTION_SHUTDOWN_MEDIA_EVO` off, matching the car this emulation follows,
+where the radio goes off at ignition off), the VUC moves the head unit straight to `VisualOff`
+(screens blank, audio muted, Linux still running in memory) while the BSI keeps the comfort CAN
+bus awake for its sleep delay (inferred / emulator choice: 3 minutes unlocked, 1 minute once
+centrally locked). Switching START/STOP back on before the bus sleeps resumes instantaneously
+without rebooting; once the BSI sleep timer expires (or **Sleep bus now** is clicked in the
+sidebar), the BSI sends `PHASE_VIE = switch-to-standby` (1 s, emulator choice) then `standby`, the
+VUC runs the normal shutdown (`01 02 01`, 100 s + 13 s LVDS down), and the app flushes guest
+storage and stops QEMU once `power off` arrives ([vuc.md](vuc.md#ignition)). While the unit is off
+or hasn't switched its outputs on, its screens are dark; the app's own messages are in its
+sidebar.
 
 Holding START/STOP for three seconds after its press has switched the ignition off cuts the
-power, as disconnecting the battery would: a switch-off in progress ends there, and the firmware
+power, as disconnecting the battery would: a shutdown in progress ends there, and the firmware
 only sees its supply's voltage drop ([vlow.md](vlow.md#when-the-power-goes)) before the emulator
 stops. This is the emulator's way out of a unit that doesn't shut down; the car's button does
 nothing like it.
+
+Pressing the power/volume knob flips `CDE_M_A_RADIO` in CAN `0x036`: with the
+ignition on it reaches Linux on `/dev/vuc_key*` (mute/standby); while parked and asleep it wakes
+the bus and boots the unit into `UserOn`; with the ignition off and the bus awake it toggles the
+head unit between `VisualOff` and `UserOn` (or shows the 7 s economy-mode pop-up and returns to
+`VisualOff` while Energy Economy Mode is active). Emulator limit: because the real VUC's CAN
+keep-awake request to the BSI is not yet identified, the simulated BSI still sleeps the bus after
+3 minutes unlocked (1 minute locked), capping both after-run and ignition-off knob playback at 3
+minutes.
+
+Closing the app window while a machine is running asks the VUC for its real fast shutdown without
+SPY (`01 11`, 12 s limit) and waits for `power off` before flushing guest storage and stopping
+QEMU. Clicking close a second time cuts the power immediately.
 
 Panel keys and the knob reach the NAC through the VUC's key channel, `/dev/vuc_key` (the HMI)
 and `/dev/vuc_key2` (the audio system adapter: volume, mute, standby): key events with the key's
 HNet code and the kind of press, and rotary steps. The app sends its head-unit controls to the
 emulated VUC ([vuc.md](vuc.md)); the key a control maps to is our reading of the panel, and the
 VUC's long-press timing an assumption **(verify on the unit)**.
+
+## Vehicle controls (sidebar)
+
+The sidebar's **Vehicle** section exposes the car-owned BSI inputs that have no cockpit artwork
+(all backed by the same `nac_vuc::can::Vehicle` state shared with the cluster and VUC):
+
+- **Driver's door open**: opening the door while parked wakes the bus and boots the unit silently
+  into `VisualOff`; opening it with the ignition off while awake asserts `DMD_EXTINCTION_MEDIA` on
+  CAN `0x036` (latched until the next ignition on, ending radio after-run when
+  `OPTION_SHUTDOWN_MEDIA_EVO` is enabled).
+- **Central lock**: locking with the ignition off asserts `DMD_EXTINCTION_MEDIA` and shortens the
+  BSI bus sleep delay from 3 minutes to 1 minute (inferred / emulator choice); unlocking while
+  parked wakes the bus and boots silently into `VisualOff`.
+- **Economy mode**: shows the 30-minute cumulative engine-off budget and toggles Energy Economy
+  Mode (`ETAT_RESEAU_ELEC` in CAN `0x236`) immediately for testing.
+- **Sleep bus now**: shown while ignition is off and the bus is awake alongside the remaining
+  sleep countdown, triggering `PHASE_VIE = switch-to-standby -> standby` at once.
 
 ## Steering wheel
 
@@ -195,7 +233,8 @@ as an error so typos aren't silently ignored.
     "altitude": 112
   },
   "radio_sound": true,
-  "watchdog": "reset"
+  "watchdog": "reset",
+  "shutdown_media_evo": false
 }
 ```
 
@@ -203,11 +242,13 @@ as an error so typos aren't silently ignored.
 |---|---|---|---|
 | `place` | Hamburg, Jungfernstieg (`53.5531`, `9.9925`, `8` m; omitted when default) | Where the car is parked: the emulated GNSS receiver reports it, and the radio receives what is on air there from the bundled transmitter catalogue (overridden by `nactwin-data/broadcast/transmitters.tsv` if present) | `--place <lat>,<lon>` |
 | `radio_sound` | `true` | Play the tuned station's live stream on the PC's default output device at the unit's volume ([broadcast.md](broadcast.md)) | `--radio-sound speakers\|off\|<file.wav>` |
-| `watchdog` | `"reset"` | What the emulated VUC does when the unit's lifesign stops: `"reset"` resets the unit as in the car, `"log"` only reports it | `--watchdog reset\|log` |
+| `watchdog` | `"reset"` | What the emulated VUC does when the unit's lifesign stops or a VUC power timeout expires: `"reset"` resets the unit as in the car, `"log"` only reports it | `--watchdog reset\|log` |
+| `shutdown_media_evo` | `false` | VUC option `OPTION_SHUTDOWN_MEDIA_EVO`: keeps the head unit in `UserOn` after ignition off until the driver's door opens, the car locks, Energy Economy Mode activates, or the simulated BSI's 3-minute bus sleep timer expires (emulator limit: the VUC's CAN keep-awake request to the BSI is not yet identified; applies immediately over the VUC link) | — |
 
 Command-line overrides apply only to the current run and are never saved back to `settings.json`;
-`--quiet` silences the unit's own sound cards for that run too. Changes made in the sidebar apply
-from the next start.
+`--quiet` silences the unit's own sound cards for that run too. Changes to `place`, `radio_sound`,
+and `watchdog` apply from the next start; `language` and `shutdown_media_evo` apply immediately
+over the live VUC link.
 
 ## Logs
 
@@ -235,7 +276,7 @@ and both fade within 0.4 s. A tooltip shows each way's rate and total.
 |---|---|---|
 | NAND | the NAND drive (UBI: the root filesystem and the unit's state) | QEMU's block statistics (`query-blockstats` over QMP, every 250 ms): requests and bytes |
 | eMMC | the eMMC drive, where the machine has one | the same |
-| VUC | the VUC link ([vuc.md](vuc.md)) | the app's connections to it, counted together: the controls' while the ignition is on, then the switch-off's: messages and bytes |
+| VUC | the VUC link ([vuc.md](vuc.md)) | the app's connections to it, counted together: the controls' while the unit runs, then the fast shutdown's: messages and bytes |
 | Touch | the touch link ([lvds.md](lvds.md)) | the app's touch link (the same link client as the controls'): messages and bytes |
 | ATB | the telematics box ([atb.md](atb.md)): USB, its network, MQTT | the box's links: packets, frames and bytes each |
 | UART | the serial console | the app's console link: bytes |
@@ -248,6 +289,7 @@ of the rate window shows the rates falling to nothing.
 
 ## Vehicle state the dashboard simulates
 
-Ignition/wake, speed, gear, reverse (rear camera and park assist), outside temperature,
-climate state, lights/brightness, plus the cluster's display-mode requests. These go to the
-NAC as the vehicle signals it expects from the VUC.
+Ignition/wake, driver's door, central lock, Energy Economy Mode, BSI after-run sleep, speed, gear,
+reverse (rear camera and park assist), outside temperature, climate state, lights/brightness, plus
+the cluster's display-mode requests. These go to the NAC as the vehicle signals it expects from
+the VUC.

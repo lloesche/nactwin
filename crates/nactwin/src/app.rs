@@ -18,23 +18,27 @@ use eframe::egui::{
 };
 
 use crate::activity::{self, Board, Monitor, Sources};
+use crate::bsi::{Bsi, BsiUpdate, PowerDemand};
 use crate::console::SerialLink;
 use crate::dashboard::{Dashboard, Displays, Video};
 use crate::events::{
-    self, EventLog, InputEvent, InputReceiver, InputSender, Key, KeyAction, Touch, TouchPhase, Unit,
+    self, EventLog, InputEvent, InputReceiver, InputSender, Key, KeyAction, PanelKey, Touch,
+    TouchPhase, Unit,
 };
 use crate::firmware::FileKind;
+use crate::machine::ShutdownMode;
 use crate::net::Status;
 use crate::screenshot::Screenshot;
 use crate::session::{Phase, Session};
 use crate::settings::UserSettings;
-use crate::sidebar::{DisplayInfo, Sidebar, SidebarView};
+use crate::sidebar::{DisplayInfo, Sidebar, SidebarAction, SidebarView};
 use crate::ui::{ChipState, GOOD, MUTED, chip_state, console_toggle};
 use crate::usb::UsbPassthrough;
 use crate::vnc::{self, Area, OutputAreas, VncClient};
 use crate::vuc::VucSession;
 use nac_image::update::System;
 use nac_vuc::can::ClusterDisplayMode;
+use nac_vuc::protocol::HostMessage;
 
 pub use crate::sidebar::FolderOpener;
 
@@ -80,14 +84,16 @@ pub struct NactwinApp {
     /// words stay readable.
     console: Option<SerialLink>,
     dashboard: Dashboard,
+    /// Simulated vehicle / BSI (ignition, doors, central lock, economy mode, comfort CAN sleep).
+    vehicle: Bsi,
     input: InputSender,
     input_rx: InputReceiver,
     log: EventLog,
     /// The touchscreen's link to the machine: touches on the cockpit's screen go to the unit.
     touchscreen: Option<TouchLink>,
-    /// The live VUC session (keys, wheels, cluster CAN state and watchdog reports) while the
-    /// ignition is on: the switch-off needs the VUC link to itself.
-    controls: Option<VucSession>,
+    /// The live VUC session (BSI power signals, keys, wheels, cluster CAN state, lifecycle mode,
+    /// and watchdog reports) while the machine runs.
+    controls: VucSession,
     /// The devices' activity: what reads it, and the lights it makes.
     activity: Monitor,
     lights: Board,
@@ -97,14 +103,6 @@ pub struct NactwinApp {
     screenshot: Option<Screenshot>,
     /// Tracks window-close interception: first close runs the VUC fast shutdown, second forces kill.
     closing: Closing,
-}
-
-/// How a change to the vehicle's ignition affects the head unit's power.
-#[derive(Clone, Copy)]
-enum Power {
-    On,
-    SwitchOff,
-    Cut,
 }
 
 /// How often the window repaints while waiting for the emulator worker to finish shutting down.
@@ -145,11 +143,12 @@ impl NactwinApp {
         let sidebar = Sidebar::new(config.data_dir, config.machine_dir, config.settings);
         let mut dashboard = Dashboard::new(ctx, config.telematics_box);
         dashboard.cluster_guidance = config.cluster_guidance;
+        let mut vehicle = Bsi::default();
         // A unit attached to is running, so the car is on; the ignition powers only a unit
         // started here.
-        dashboard.vehicle.set_ignition(config.start || config.attach.is_some());
-        if config.attach.is_none() {
-            session.set_power(config.start);
+        vehicle.set_ignition(config.start || config.attach.is_some());
+        if config.attach.is_none() && config.start {
+            session.power_on();
         }
         dashboard.console_enlarged = config.enlarge_console;
         let (input, input_rx) = events::channel();
@@ -163,11 +162,12 @@ impl NactwinApp {
             display: None,
             console: None,
             dashboard,
+            vehicle,
             input,
             input_rx,
             log: EventLog::new(200),
             touchscreen: None,
-            controls: None,
+            controls: VucSession::default(),
             activity: {
                 let ctx = ctx.clone();
                 Monitor::spawn(move || ctx.request_repaint())
@@ -194,6 +194,11 @@ impl NactwinApp {
         self.sidebar.settings()
     }
 
+    /// The simulated vehicle / BSI state (shared with the cluster and VUC link).
+    pub fn vehicle(&self) -> &crate::bsi::Bsi {
+        &self.vehicle
+    }
+
     /// The display to show: the running machine's, or the one given to attach to.
     fn display_target(&self) -> Option<SocketAddr> {
         match self.session.phase().endpoints() {
@@ -202,9 +207,13 @@ impl NactwinApp {
         }
     }
 
+    fn cluster_display_mode(&self) -> ClusterDisplayMode {
+        self.dashboard.cluster_display_mode(self.vehicle.upper_display(self.car_awake()))
+    }
+
     fn update_display(&mut self, ctx: &Context) {
         let target = self.display_target();
-        let cluster_mode = self.dashboard.cluster_display_mode(self.car_awake());
+        let cluster_mode = self.cluster_display_mode();
         if self.display.as_ref().map(|d| d.client.addr()) != target {
             self.display = target.map(|addr| {
                 let ctx = ctx.clone();
@@ -259,12 +268,11 @@ impl NactwinApp {
         }
     }
 
-    /// The VUC link to feed: the running machine's (not while switching off, which needs the link
-    /// to itself), or the one given to attach to, while the ignition is on.
+    /// The VUC link to feed: the running machine's (kept open across visual-off and BSI sleep so
+    /// vehicle signals, the power knob, and cluster frames keep flowing), or the one given to
+    /// attach to. Dropped while `SwitchingOff` so a one-shot fast shutdown or supply failure can
+    /// take the link.
     fn controls_target(&self) -> Option<SocketAddr> {
-        if !self.dashboard.vehicle.ignition() {
-            return None;
-        }
         match self.session.phase() {
             Phase::Running { endpoints, .. } => endpoints.vuc,
             Phase::SwitchingOff { .. } => None,
@@ -272,72 +280,112 @@ impl NactwinApp {
         }
     }
 
-    /// Keeps the VUC session on the machine's VUC while it runs with the ignition on (not while
-    /// it switches off: the switch-off needs the link).
-    fn update_controls(&mut self, ctx: &Context) {
-        let target = self.controls_target();
-        let cluster_display = self.dashboard.cluster_display_mode(self.car_awake());
-        if self.controls.as_ref().map(|v| v.link().addr()) != target {
-            // Counting into the unit's VUC traffic, which its switch-off adds to.
-            let traffic = self.session.vuc_traffic().cloned().unwrap_or_default();
-            self.controls = target.map(|addr| {
-                let ctx = ctx.clone();
-                VucSession::spawn(
-                    addr,
-                    traffic,
-                    self.settings().saved().language,
-                    cluster_display,
-                    move || ctx.request_repaint(),
-                )
-            });
+    /// Runs a vehicle/BSI interaction `f`, forwards any emitted CAN updates through the VUC
+    /// session, and applies the resulting [`PowerDemand`] to `Session`.
+    fn drive_vehicle(
+        &mut self,
+        ctx: &Context,
+        now: Instant,
+        f: impl FnOnce(&mut Bsi) -> BsiUpdate,
+    ) {
+        let update = f(&mut self.vehicle);
+        self.controls.send(&update.messages);
+        if self.attach.is_some() {
+            return;
         }
-        let reports = self.controls.as_ref().map(VucSession::drain_watchdog_reports);
-        for reset in reports.into_iter().flatten() {
-            if reset {
-                self.session.report_error(
-                    "The unit's watchdog fired: its lifesign stopped, and the VUC reset it.",
-                );
-            } else {
-                self.session.report_info(
-                    "The unit's lifesign stopped: its watchdog would have reset it (reset is off).",
-                );
+        match update.demand {
+            Some(PowerDemand::Boot) => self.session.power_on(),
+            Some(PowerDemand::CancelUnstarted { sleep_bus }) if !self.session.is_running() => {
+                self.session.cancel_launch();
+                if sleep_bus {
+                    self.vehicle.on_power_off(now);
+                }
             }
-        }
-    }
-
-    /// Cuts the power once START/STOP has been held long enough after switching the ignition
-    /// off (a unit attached to runs elsewhere and keeps its power), and wakes the frame loop
-    /// when that is due.
-    fn watch_power_cut(&mut self, ctx: &Context) {
-        let vehicle = &mut self.dashboard.vehicle;
-        let now = Instant::now();
-        if vehicle.take_power_cut(now) {
-            if self.attach.is_none() {
+            Some(PowerDemand::CutPower) => {
+                self.controls.disconnect();
+                self.vehicle.on_power_off(now);
                 self.session.cut_power();
+                self.update_usb();
                 ctx.request_repaint();
             }
-        } else if let Some(at) = vehicle.power_cut_at() {
-            ctx.request_repaint_after(at.saturating_duration_since(now));
+            _ => {}
         }
     }
 
-    /// Sets the vehicle's ignition and the head unit's power, freeing the single-client VUC link
-    /// before switching off or cutting power and keeping USB passthrough in sync.
-    fn set_power(&mut self, ctx: &Context, power: Power) {
-        let on = matches!(power, Power::On);
-        self.dashboard.vehicle.set_ignition(on);
-        // The ignition switched off frees the VUC link before the switch-off or supply failure
-        // needs it.
-        self.update_controls(ctx);
-        // The ignition powers the head unit, unless it runs elsewhere (attached to).
-        if self.attach.is_none() {
-            match power {
-                Power::On => self.session.set_power(true),
-                Power::SwitchOff => self.session.set_power(false),
-                Power::Cut => self.session.cut_power(),
+    /// Applies typed actions returned by the sidebar: BSI interactions go through
+    /// [`Self::drive_vehicle`], while settings changes go straight to the VUC session.
+    fn apply_sidebar_actions(&mut self, ctx: &Context, actions: Vec<SidebarAction>, now: Instant) {
+        for action in actions {
+            match action {
+                SidebarAction::DriverDoor(open) => {
+                    self.drive_vehicle(ctx, now, |v| v.set_driver_door(open, now));
+                }
+                SidebarAction::Locked(locked) => {
+                    self.drive_vehicle(ctx, now, |v| v.set_locked(locked, now));
+                }
+                SidebarAction::EconomyMode(on) => {
+                    self.drive_vehicle(ctx, now, |v| v.set_economy_mode(on, now));
+                }
+                SidebarAction::SleepBusNow => {
+                    self.drive_vehicle(ctx, now, |v| v.sleep_bus_now(now));
+                }
+                SidebarAction::Language(language) => {
+                    self.controls.send(&[HostMessage::Language(language)]);
+                }
+                SidebarAction::ShutdownMediaEvo(enabled) => {
+                    self.controls.send(&[HostMessage::ShutdownMediaEvo { enabled }]);
+                }
             }
         }
-        self.update_usb();
+    }
+
+    /// Keeps the VUC session on the machine's VUC while it runs, syncs VUC settings and BSI CAN
+    /// state on fresh connections, and reacts to `power off` and watchdog reports.
+    fn update_controls(&mut self, ctx: &Context, now: Instant) {
+        let target = self.controls_target();
+        if self.controls.target() != target {
+            // Counting into the unit's VUC traffic, which its shutdown adds to.
+            let traffic = self.session.vuc_traffic().cloned().unwrap_or_default();
+            let repaint_ctx = ctx.clone();
+            self.controls.set_target(target, traffic, move || repaint_ctx.request_repaint());
+        }
+        let saved = self.sidebar.settings().saved();
+        let (enabled, language) = (saved.shutdown_media_evo, saved.language);
+        let cluster_display = self.cluster_display_mode();
+        self.controls.sync_if_needed(
+            enabled,
+            language,
+            cluster_display,
+            self.vehicle.sync_message(),
+        );
+        for reset in self.controls.drain_watchdog_reports() {
+            if reset {
+                self.session.report_error("The unit's watchdog fired: the VUC reset the SoC.");
+            } else {
+                self.session.report_info(
+                    "The unit's watchdog triggered: the VUC would have reset it (reset is off).",
+                );
+            }
+        }
+        if self.controls.take_power_off() {
+            if self.attach.is_none() {
+                self.controls.disconnect();
+                // If ignition or a parked door/unlock/knob wake re-woke the bus during shutdown,
+                // let QEMU finish stopping cleanly and immediately re-arm the boot.
+                let restart = self.vehicle.wants_unit();
+                if !restart {
+                    self.vehicle.on_power_off(now);
+                }
+                self.session.shutdown(ShutdownMode::PoweredOff);
+                if restart {
+                    self.session.power_on();
+                }
+            } else {
+                // Attached to an external emulator: keep the link open (disconnecting would
+                // immediately reconnect and re-receive `power off` in a loop).
+                self.vehicle.on_power_off(now);
+            }
+        }
     }
 
     /// Whether the car is currently awake (attached to an external unit, or session active).
@@ -345,19 +393,15 @@ impl NactwinApp {
         self.attach.is_some() || self.session.phase().unit_awake()
     }
 
-    fn handle_input(&mut self, ctx: &Context) {
-        let now = Instant::now();
+    fn handle_input(&mut self, ctx: &Context, now: Instant) {
         let events: Vec<_> = self.input_rx.drain().collect();
         for event in events {
             self.log.push(event);
             if event.owner() == Unit::Vehicle {
-                self.dashboard.vehicle.apply(&event, now);
-                let power =
-                    if self.dashboard.vehicle.ignition() { Power::On } else { Power::SwitchOff };
-                self.set_power(ctx, power);
+                self.drive_vehicle(ctx, now, |v| v.apply(&event, now));
                 ctx.request_repaint();
             }
-            let upper = self.dashboard.vehicle.upper_display(self.car_awake());
+            let upper = self.vehicle.upper_display(self.car_awake());
             if self.dashboard.apply_input(&event, upper, now) {
                 ctx.request_repaint();
             }
@@ -374,21 +418,39 @@ impl NactwinApp {
                 };
                 link.touch(fingers);
             }
-            if let Some(link) = self.controls.as_ref().map(VucSession::link) {
-                match event {
-                    InputEvent::Key { key, action } => {
-                        if let Some(key) = key.vuc_key() {
-                            link.key(key, action == KeyAction::Press);
-                        }
+            match event {
+                InputEvent::Key { key: Key::Panel(PanelKey::Power), action } => {
+                    self.handle_power_knob(ctx, action, now);
+                }
+                InputEvent::Key { key, action } => {
+                    if let (Some(key), Some(link)) = (key.vuc_key(), self.controls.link()) {
+                        link.key(key, action == KeyAction::Press);
                     }
-                    InputEvent::Rotate { rotary, steps } => {
-                        if let Some(rotary) = rotary.vuc_rotary() {
-                            link.turn(rotary, steps);
-                        }
+                }
+                InputEvent::Rotate { rotary, steps } => {
+                    if let (Some(rotary), Some(link)) = (rotary.vuc_rotary(), self.controls.link())
+                    {
+                        link.turn(rotary, steps);
                     }
-                    InputEvent::LimitCruise(_) | InputEvent::Touch(_) => {}
+                }
+                InputEvent::LimitCruise(_) | InputEvent::Touch(_) => {}
+            }
+        }
+    }
+
+    /// Handles the head unit's power/volume knob press & release in one place: pressing toggles
+    /// `CDE_M_A_RADIO` on the BSI (waking and booting a parked car into `UserOn`) and with
+    /// ignition on forwards `Key::Standby` to Linux, while releasing always clears any pressed
+    /// `Key::Standby` even if ignition changed while held.
+    fn handle_power_knob(&mut self, ctx: &Context, action: KeyAction, now: Instant) {
+        match action {
+            KeyAction::Press => {
+                self.drive_vehicle(ctx, now, |v| v.press_power_knob(now));
+                if self.vehicle.can().is_ignition_on() {
+                    self.controls.set_power_standby(true);
                 }
             }
+            KeyAction::Release => self.controls.set_power_standby(false),
         }
     }
 
@@ -431,7 +493,7 @@ impl NactwinApp {
                 .session
                 .vuc_traffic()
                 .cloned()
-                .or_else(|| self.controls.as_ref().map(|v| Arc::clone(v.link().traffic()))),
+                .or_else(|| self.controls.link().map(|link| Arc::clone(link.traffic()))),
             telematics_box: self.session.telematics_box(),
             touch: self.touchscreen.as_ref().map(|link| Arc::clone(link.traffic())),
             // A closed console stays readable, but is no longer the machine's.
@@ -467,12 +529,27 @@ impl NactwinApp {
         })
     }
 
-    /// Advances session state and intercepts window close requests. Runs once per tick from
-    /// [`eframe::App::logic`] (covering both visible frames and minimized/occluded ticks) and
-    /// from [`Self::show`] in headless tests.
+    /// Advances session, VUC, and BSI timers and intercepts window close requests. Runs once per
+    /// tick from [`eframe::App::logic`] (covering both visible frames and minimized/occluded
+    /// ticks) and from [`Self::show`] in headless tests.
     fn step_logic(&mut self, ctx: &Context) {
-        self.session.poll();
+        let now = Instant::now();
+        let machine_stopped = self.session.poll();
         self.handle_close(ctx);
+        if self.closing != Closing::Open {
+            self.update_usb();
+            return;
+        }
+        if self.attach.is_none() && machine_stopped {
+            self.drive_vehicle(ctx, now, |v| v.on_machine_stopped(now));
+        }
+        self.update_controls(ctx, now);
+        self.drive_vehicle(ctx, now, |v| v.tick(now));
+        self.sync_cluster_display();
+        self.update_usb();
+        if let Some(at) = self.vehicle.deadline() {
+            ctx.request_repaint_after(at.saturating_duration_since(now));
+        }
     }
 
     /// Allows the window to close, sending `ViewportCommand::Close` unless a close request is
@@ -486,30 +563,35 @@ impl NactwinApp {
     }
 
     /// Starts the non-blocking shutdown after `--screenshot` finishes: plain quick `stop()` with
-    /// no VUC switch-off and no force kill, or closes right away if nothing is running.
+    /// no VUC fast shutdown and no force kill, or closes right away if nothing is running.
     fn finish_screenshot(&mut self, ctx: &Context) {
-        if self.session.has_machine_work() {
+        if self.attach.is_none() && self.session.has_machine_work() {
             self.closing = Closing::ShuttingDown;
-            self.set_power(ctx, Power::Cut);
+            self.controls.disconnect();
+            self.session.cut_power();
+            self.update_usb();
             ctx.request_repaint_after(CLOSE_POLL_INTERVAL);
         } else {
             self.allow_close(ctx, false);
         }
     }
 
-    /// Intercepts window close requests so the first close runs the VUC fast shutdown on the
-    /// worker thread while keeping the window responsive, closing automatically once the machine
-    /// has stopped. A second close request forces an immediate kill and lets the window close.
+    /// Intercepts window close requests so the first close runs the VUC fast shutdown (`01 11`,
+    /// 12 s) on the worker thread while keeping the window responsive, closing automatically once
+    /// the machine has stopped. A second close request forces an immediate kill and lets the
+    /// window close.
     fn handle_close(&mut self, ctx: &Context) {
         let close_requested = ctx.input(|i| i.viewport().close_requested());
         match self.closing {
             Closing::Open => {
-                if !close_requested || !self.session.has_machine_work() {
+                if !close_requested || self.attach.is_some() || !self.session.has_machine_work() {
                     return;
                 }
                 self.closing = Closing::ShuttingDown;
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                self.set_power(ctx, Power::SwitchOff);
+                self.controls.disconnect();
+                self.session.shutdown(ShutdownMode::Fast);
+                self.update_usb();
                 ctx.request_repaint_after(CLOSE_POLL_INTERVAL);
             }
             Closing::ShuttingDown => {
@@ -570,21 +652,37 @@ impl NactwinApp {
         self.show_ui(ui);
     }
 
+    /// Dispatches interactive inputs (dropped files, sidebar actions, cockpit controls, and
+    /// screenshot completion) only while the window is open.
+    fn dispatch_open(&mut self, ctx: &Context, actions: Vec<SidebarAction>, now: Instant) {
+        if self.closing != Closing::Open {
+            self.input_rx.drain().for_each(drop);
+            return;
+        }
+        let dropped: Vec<PathBuf> =
+            ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
+        if !dropped.is_empty() {
+            self.session.add_files(dropped);
+        }
+        self.apply_sidebar_actions(ctx, actions, now);
+        self.handle_input(ctx, now);
+        if let Some(screenshot) = &mut self.screenshot
+            && screenshot.update(ctx)
+        {
+            self.screenshot = None;
+            self.finish_screenshot(ctx);
+        }
+    }
+
     /// Renders one frame of the app UI after [`Self::step_logic`] has advanced the session.
     fn show_ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        if self.closing == Closing::Open {
-            let dropped: Vec<PathBuf> =
-                ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
-            if !dropped.is_empty() {
-                self.session.add_files(dropped);
-            }
-        }
+        let now = Instant::now();
+        let open = self.closing == Closing::Open;
         self.update_display(&ctx);
         self.update_console(&ctx);
         self.update_touchscreen();
         self.update_telematics_box();
-        self.update_controls(&ctx);
         self.update_usb();
         self.update_activity(&ctx);
 
@@ -593,20 +691,27 @@ impl NactwinApp {
             .inner_margin(egui::Margin::symmetric(10, 6))
             .stroke(Stroke::new(1.0, Color32::from_rgb(34, 36, 40)));
         Panel::bottom("status").frame(bar).show(ui, |ui| self.status_bar(ui));
+        let mut sidebar_actions = Vec::new();
         if self.show_sidebar {
             let side = egui::Frame::new().fill(Color32::from_rgb(14, 15, 18)).inner_margin(10);
             let display = self.display_info();
+            let vuc_status = self.controls.status();
             let attached = self.attach.is_some();
             let console_available = self.console.is_some();
             let machine_running = self.usb_target().is_some();
             Panel::right("sidebar").frame(side).resizable(true).default_size(300.0).show(
                 ui,
                 |ui| {
-                    self.sidebar.show(
+                    if !open {
+                        ui.disable();
+                    }
+                    sidebar_actions = self.sidebar.show(
                         ui,
                         SidebarView {
                             session: &mut self.session,
-                            controls: self.controls.as_ref(),
+                            vehicle: &self.vehicle,
+                            vuc_status,
+                            now,
                             attached,
                             display,
                             console_enlarged: &mut self.dashboard.console_enlarged,
@@ -620,46 +725,44 @@ impl NactwinApp {
             );
         }
         let displays = self.displays();
-        let cluster = self.controls.as_ref().map(VucSession::cluster);
-        let car_awake = self.car_awake();
+        let cluster = self.controls.cluster();
+        let upper = self.vehicle.upper_display(self.car_awake());
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let rect = ui.max_rect();
             self.dashboard.show(
                 ui,
                 rect,
                 &displays,
+                self.vehicle.can(),
                 cluster.as_ref(),
-                car_awake,
+                upper,
                 &self.input,
                 self.console.as_ref(),
-                Instant::now(),
+                now,
             );
-            if self.closing == Closing::Open {
+            if open {
                 drop_overlay(ui);
             }
         });
-        if self.closing == Closing::Open {
-            self.handle_input(&ctx);
-            self.watch_power_cut(&ctx);
-            if let Some(screenshot) = &mut self.screenshot
-                && screenshot.update(&ctx)
-            {
-                self.screenshot = None;
-                self.finish_screenshot(&ctx);
-            }
-        }
+        self.dispatch_open(&ctx, sidebar_actions, now);
         self.sync_cluster_display();
         // Spinners, the clock and machine state need an occasional frame even when idle.
         ctx.request_repaint_after(Duration::from_millis(500));
     }
+
     fn sync_cluster_display(&mut self) {
-        let mode = self.dashboard.cluster_display_mode(self.car_awake());
-        if let Some(controls) = &self.controls {
-            controls.set_cluster_display(mode);
-        }
+        let mode = self.cluster_display_mode();
+        self.controls.set_cluster_display(mode);
         if let Some(display) = &mut self.display {
             display.outputs.set_cluster_mode(mode);
         }
+    }
+}
+
+impl Drop for NactwinApp {
+    fn drop(&mut self) {
+        // Release the VUC link before `Session::drop` stops the machine.
+        self.controls.disconnect();
     }
 }
 
@@ -830,7 +933,7 @@ mod tests {
     use nac_link::{Stop, Traffic};
 
     use super::*;
-    use crate::dashboard::{UpperDisplay, Vehicle};
+    use crate::dashboard::UpperDisplay;
     use crate::firmware::{
         BootImage, CacheDirs, Firmware, FirmwareError, MediaFile, MediaSet, Progress,
     };
@@ -893,8 +996,10 @@ mod tests {
             self.stopped.store(true, Ordering::SeqCst);
         }
 
-        fn switch_off(&mut self) {
-            self.switched_off.store(true, Ordering::SeqCst);
+        fn shutdown(&mut self, mode: ShutdownMode) {
+            if mode == ShutdownMode::Fast {
+                self.switched_off.store(true, Ordering::SeqCst);
+            }
         }
 
         fn force_stop(&mut self) {
@@ -1141,7 +1246,7 @@ mod tests {
         let _ = frame_at(0.0);
         let commands = frame_at(100.0);
         assert!(t.stopped.load(Ordering::SeqCst), "screenshot run must use plain stop()");
-        assert!(!t.switched_off.load(Ordering::SeqCst), "must not run VUC switch-off");
+        assert!(!t.switched_off.load(Ordering::SeqCst), "must not run VUC fast shutdown");
         assert!(!t.force_stopped.load(Ordering::SeqCst), "must not force-kill");
         assert!(!commands.contains(&ViewportCommand::Close), "waits for quick stop to finish");
 
@@ -1155,8 +1260,8 @@ mod tests {
     #[test]
     fn upper_display_follows_unit_power_state_and_ignition() {
         let awake = |phase: &Phase, attached: bool| attached || phase.unit_awake();
-        let mut vehicle = Vehicle::default();
-        // Before first start: Collecting + ignition off -> PreStart.
+        let mut vehicle = Bsi::default();
+        // Before first start: Collecting + ignition off + unlocked -> PreStart.
         assert_eq!(vehicle.upper_display(awake(&Phase::Collecting, false)), UpperDisplay::PreStart);
 
         // Ignition on -> Cluster regardless of session phase.
@@ -1164,7 +1269,7 @@ mod tests {
         let running = Phase::Running { endpoints: test_endpoints(), version: None };
         assert_eq!(vehicle.upper_display(awake(&running, false)), UpperDisplay::Cluster);
 
-        // START -> off while the unit is still running its graceful switch-off (SwitchingOff,
+        // START -> off while the unit is still running its graceful shutdown (SwitchingOff,
         // before POWER_CUT_HOLD elapses): stays PreStart, NOT Dark.
         vehicle.set_ignition(false);
         let switching_off = Phase::SwitchingOff { endpoints: test_endpoints(), version: None };
@@ -1182,11 +1287,11 @@ mod tests {
         // cut_power() transitions Session to Phase::Stopped at once (while the machine is still
         // retiring through supply hold-up), so the upper panel goes Dark immediately.
         let mut t = TestApp::new("cut-power-dark", true);
-        t.app.dashboard.vehicle.set_ignition(false);
+        t.app.vehicle.set_ignition(false);
         t.app.session.cut_power();
         assert!(matches!(t.app.session.phase(), Phase::Stopped { .. }));
         assert_eq!(
-            t.app.dashboard.vehicle.upper_display(t.app.session.phase().unit_awake()),
+            t.app.vehicle.upper_display(t.app.session.phase().unit_awake()),
             UpperDisplay::Dark
         );
 
@@ -1206,12 +1311,12 @@ mod tests {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
             let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
             assert_eq!(lines.next().unwrap().unwrap(), "hello 1");
             stream.write_all(GuestMessage::Hello { version: VERSION }.line().as_bytes()).unwrap();
             stream.flush().unwrap();
-            // Receiving the initial language line proves ControlLink finished its handshake.
+            // Receiving the initial sync lines proves VucSession finished its handshake.
+            assert_eq!(lines.next().unwrap().unwrap(), "option shutdown-media-evo off");
             assert_eq!(lines.next().unwrap().unwrap(), "language german");
             let _ = ready_tx.send(());
             for line in lines {
@@ -1228,13 +1333,21 @@ mod tests {
 
         let mut t = TestApp::new("dark-key-vuc", false);
         t.app.attach_vuc = Some(addr);
-        t.app.dashboard.vehicle.set_ignition(true);
-        // Frame 1 connects VucSession and establishes Cluster as the baseline upper display.
-        t.frame(false);
-        ready_rx.recv_timeout(Duration::from_secs(3)).expect("VUC handshake must complete");
+        t.app.vehicle.set_ignition(true);
+        // Pump frames until VucSession connects, greets, and sends its initial sync.
+        loop {
+            t.frame(false);
+            match ready_rx.recv_timeout(Duration::from_millis(5)) {
+                Ok(()) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    panic!("VUC test server exited before completing handshake");
+                }
+            }
+        }
         assert!(!t.app.dashboard.is_cluster_blackout());
 
-        // Frame 2 dispatches WheelButton::Display: toggles cluster Dark AND forwards `dark` to VUC.
+        // Dispatch WheelButton::Display: toggles cluster Dark AND forwards `dark` to VUC.
         t.app.input.send(InputEvent::Key {
             key: Key::Wheel(WheelButton::Display),
             action: KeyAction::Press,
@@ -1275,5 +1388,102 @@ mod tests {
         // Leaving FullScreen clears cluster immediately.
         outputs.set_cluster_mode(ClusterDisplayMode::NoVideo);
         assert!(outputs.cluster.is_none());
+    }
+
+    #[test]
+    fn unexpected_exit_while_ignition_off_sleeps_bsi_so_door_wake_can_reboot() {
+        let mut t = TestApp::new("unexpected-exit-bsi", true);
+        // Switch ignition off via START/STOP: unit stays running in after-run (bus awake).
+        t.app.input.send(InputEvent::Key {
+            key: Key::Panel(PanelKey::StartStop),
+            action: KeyAction::Press,
+        });
+        t.frame(false);
+        assert!(!t.app.vehicle.can().is_ignition_on());
+        assert!(t.app.vehicle.can().life_phase.is_awake());
+
+        // Machine exits unexpectedly while ignition is off: BSI goes to sleep and upper panel Dark.
+        t.done.store(true, Ordering::SeqCst);
+        t.frame(false);
+        assert!(matches!(t.app.session.phase(), Phase::Stopped { .. }));
+        assert!(!t.app.vehicle.can().life_phase.is_awake());
+        assert_eq!(t.app.vehicle.upper_display(t.app.car_awake()), UpperDisplay::Dark);
+
+        // Opening the driver's door wakes the BSI and re-boots the unit.
+        t.done.store(false, Ordering::SeqCst);
+        t.app.apply_sidebar_actions(&t.ctx, vec![SidebarAction::DriverDoor(true)], Instant::now());
+        assert!(t.app.vehicle.can().life_phase.is_awake());
+        assert!(t.app.session.is_powered());
+    }
+
+    #[test]
+    fn attached_power_off_keeps_vuc_link_open_without_reconnect_spin() {
+        use nac_vuc::protocol::{GuestMessage, VERSION};
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (sent_tx, sent_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            assert_eq!(line.trim_end(), "hello 1");
+            stream
+                .write_all(
+                    format!("{}power off\n", GuestMessage::Hello { version: VERSION }.line())
+                        .as_bytes(),
+                )
+                .unwrap();
+            stream.flush().unwrap();
+            let _ = sent_tx.send(());
+            done_rx.recv().unwrap();
+            stream.set_nonblocking(true).unwrap();
+            let mut probe = [0u8; 64];
+            let closed = loop {
+                match stream.read(&mut probe) {
+                    Ok(0) => break true,
+                    Ok(_) => continue,
+                    Err(_) => break false,
+                }
+            };
+            listener.set_nonblocking(true).unwrap();
+            let reconnected = listener.accept().is_ok();
+            drop(reader);
+            drop(stream);
+            (closed, reconnected)
+        });
+
+        let mut t = TestApp::new("attach-power-off", false);
+        t.app.attach = Some("127.0.0.1:5900".parse().unwrap());
+        t.app.attach_vuc = Some(addr);
+        t.app.vehicle.set_ignition(true);
+        loop {
+            t.frame(false);
+            match sent_rx.recv_timeout(Duration::from_millis(5)) {
+                Ok(()) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    panic!("VUC test server exited before sending power off");
+                }
+            }
+        }
+        while t.app.vehicle.can().life_phase.is_awake() {
+            assert!(!server.is_finished(), "VUC test server exited unexpectedly");
+            t.frame(false);
+            thread::sleep(Duration::from_millis(5));
+        }
+        // Pump several more frames: the link must stay on the single original connection.
+        for _ in 0..10 {
+            t.frame(false);
+        }
+        assert_eq!(t.app.controls.target(), Some(addr));
+        let _ = done_tx.send(());
+        let (closed, reconnected) = server.join().unwrap();
+        assert!(!closed, "original VUC link must remain open on attached power off");
+        assert!(!reconnected, "must not reconnect-spin on power off");
     }
 }

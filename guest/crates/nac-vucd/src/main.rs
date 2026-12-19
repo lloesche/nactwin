@@ -38,7 +38,6 @@ use nac_vuc::describe;
 use nac_vuc::devices::VucDevice;
 use nac_vuc::lifesign::{Lifesign, SocState};
 use nac_vuc::protocol::{GuestMessage, HostMessage};
-use nac_vuc::sys::AppMode;
 
 use crate::lifesign::LineEvent;
 
@@ -105,7 +104,7 @@ fn run() -> io::Result<()> {
     let mut lifesign = Lifesign::new();
     let mut soc: Option<SocState> = None;
     log!("watchdog: {}", config.watchdog);
-    log!("{} devices ready, asking for {}", servers.len(), vuc.mode().name());
+    log!("{} devices ready, targeting {}", servers.len(), vuc.mode().name());
     loop {
         let deadline = [vuc.deadline(), lifesign.deadline()].into_iter().flatten().min();
         let event = match deadline {
@@ -119,7 +118,7 @@ fn run() -> io::Result<()> {
             None => Some(inbox.recv().map_err(|_| sources_ended())?),
         };
         let now = Instant::now();
-        let actions = match event {
+        let mut actions = match event {
             Some(Event::Device(device, event)) => {
                 if let Some(line) = describe::device_event(device, &event) {
                     log!("{line}");
@@ -141,12 +140,15 @@ fn run() -> io::Result<()> {
             Some(Event::Lines(LineEvent::State(state))) => {
                 log!("SoC: {state}");
                 soc = Some(state);
-                Vec::new()
+                vuc.soc_state(state, now)
             }
-            None => vuc.timer(now),
+            None => Vec::new(),
         };
+        if vuc.deadline().is_some_and(|at| now >= at) {
+            actions.extend(vuc.timer(now));
+        }
         // A unit asked to shut down has closed its watchdog: the VUC leaves it alone.
-        lifesign.supervise(vuc.mode() != AppMode::Shutdown, now);
+        lifesign.supervise(!vuc.is_shutting_down(), now);
         if lifesign.check(now, lifesign::last_rise) {
             lifesign_stopped(config.watchdog, soc, link.as_ref())?;
         }
@@ -167,12 +169,18 @@ fn run() -> io::Result<()> {
                 }
                 Action::Host(message) => {
                     // What the firmware wrote is logged as it arrives.
-                    if let GuestMessage::Mode(_) | GuestMessage::PowerOff = message {
+                    if let GuestMessage::Mode(_)
+                    | GuestMessage::Popup { .. }
+                    | GuestMessage::PowerOff = message
+                    {
                         log!("{message}");
                     }
                     if let Some(link) = &link {
                         link.send(&message.line());
                     }
+                }
+                Action::Reset { reason } => {
+                    watchdog_reset(config.watchdog, reason, link.as_ref())?;
                 }
             }
         }
@@ -187,17 +195,21 @@ fn lifesign_stopped(
     link: Option<&HostPort>,
 ) -> io::Result<()> {
     let state = soc.map_or_else(|| "unknown".to_owned(), |soc| soc.to_string());
+    watchdog_reset(watchdog, &format!("the lifesign stopped ({state})"), link)
+}
+
+/// Resets the SoC on a watchdog/timeout expiry, or logs under `--watchdog log`, telling the host
+/// either way. Returns only when it carries on.
+fn watchdog_reset(watchdog: Watchdog, reason: &str, link: Option<&HostPort>) -> io::Result<()> {
     let reset = watchdog == Watchdog::Reset;
     if let Some(link) = link {
         link.send(&GuestMessage::Watchdog { reset }.line());
     }
     if reset {
-        let why = format!("nac-vucd: the lifesign stopped ({state}): resetting the SoC");
+        let why = format!("nac-vucd: {reason}: resetting the SoC");
         return reset_machine(&why).map(|never| match never {});
     }
-    log_to_console(&format!(
-        "nac-vucd: the lifesign stopped ({state}): the VUC would reset the SoC now"
-    ));
+    log_to_console(&format!("nac-vucd: {reason}: the VUC would reset the SoC now"));
     Ok(())
 }
 

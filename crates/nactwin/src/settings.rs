@@ -10,7 +10,8 @@
 //!   },
 //!   "language": "german",
 //!   "radio_sound": true,
-//!   "watchdog": "reset"
+//!   "watchdog": "reset",
+//!   "shutdown_media_evo": false
 //! }
 //! ```
 //!
@@ -20,9 +21,14 @@
 //! - `language`: the car's display language (`"german"` by default). See [`Language::ALL`].
 //! - `radio_sound`: whether the radio's station plays on the PC (default: `true`, as in the car);
 //!   `--radio-sound` overrides it for one run without saving.
-//! - `watchdog`: what the vehicle controller does when the unit's lifesign stops — `"reset"` (the
-//!   default, as in the car) or `"log"` (reports it without resetting); `--watchdog` overrides it
-//!   for one run without saving.
+//! - `watchdog`: what the vehicle controller does when the unit's lifesign stops or a VUC power
+//!   timeout expires — `"reset"` (the default, as in the car) or `"log"` (reports it without
+//!   resetting); `--watchdog` overrides it for one run without saving.
+//! - `shutdown_media_evo`: VUC telecoding `OPTION_SHUTDOWN_MEDIA_EVO` (default: `false`, matching
+//!   the car this emulation follows where the radio goes off at ignition off). When `true`, the
+//!   head unit stays in `UserOn` after ignition off until the driver's door opens, the car locks,
+//!   Energy Economy Mode activates, or the simulated BSI's 3-minute bus sleep timer expires
+//!   (emulator limit: the VUC's CAN keep-awake request to the BSI is not yet identified).
 
 use std::fs;
 use std::io::{self, Write};
@@ -81,6 +87,7 @@ pub struct Settings {
     pub radio_sound: bool,
     #[serde(with = "watchdog_serde")]
     pub watchdog: Watchdog,
+    pub shutdown_media_evo: bool,
 }
 
 impl Default for Settings {
@@ -90,6 +97,7 @@ impl Default for Settings {
             language: Language::default(),
             radio_sound: true,
             watchdog: Watchdog::Reset,
+            shutdown_media_evo: false,
         }
     }
 }
@@ -180,6 +188,16 @@ impl UserSettings {
             return false;
         }
         self.saved.language = language;
+        true
+    }
+
+    /// Updates the persisted `OPTION_SHUTDOWN_MEDIA_EVO` telecoding flag. Returns `true` if the
+    /// persisted setting changed.
+    pub fn set_shutdown_media_evo(&mut self, enabled: bool) -> bool {
+        if self.saved.shutdown_media_evo == enabled {
+            return false;
+        }
+        self.saved.shutdown_media_evo = enabled;
         true
     }
 
@@ -491,6 +509,7 @@ mod tests {
             language: Language::English,
             radio_sound: false,
             watchdog: Watchdog::Log,
+            shutdown_media_evo: true,
         };
         first.save(&dir).unwrap();
         assert_eq!(Settings::load(&dir).unwrap(), first);
@@ -537,10 +556,12 @@ mod tests {
         assert!(!user.set_radio_sound(false));
         assert!(!user.set_place(None));
         assert!(user.set_watchdog(Watchdog::Log));
+        assert!(user.set_shutdown_media_evo(true));
         user.save(&dir).unwrap();
 
         let reloaded = Settings::load(&dir).unwrap();
         assert_eq!(reloaded.watchdog, Watchdog::Log);
+        assert!(reloaded.shutdown_media_evo);
         assert_eq!(reloaded.place, saved.place, "CLI --place was not saved");
         assert!(reloaded.radio_sound, "CLI --radio-sound was not saved");
         fs::remove_dir_all(dir).unwrap();

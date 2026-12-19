@@ -1,91 +1,203 @@
 //! Live host-side session on the emulated VUC link.
 //!
-//! Owns the [`ControlLink`] together with the [`Cluster`] state and watchdog reports it feeds.
-//! Replacing or dropping a [`VucSession`] discards its state atomically, so a previous link's
-//! reader thread can never race with a freshly connected session.
+//! Owns the [`ControlLink`] together with the [`Cluster`] state, VUC lifecycle mode/pop-up state,
+//! and watchdog reports it feeds. Replacing or dropping a [`VucSession`] discards its state
+//! atomically, so a previous link's reader thread can never race with a freshly connected session.
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 
 use nac_cluster::Cluster;
 use nac_link::Traffic;
 use nac_vuc::can::{ClusterDisplayMode, Language};
 use nac_vuc::controls::{ControlLink, Event};
+use nac_vuc::protocol::HostMessage;
+use nac_vuc::sys::{AppMode, Popup};
 
 /// Maximum queued watchdog reports kept between UI frames.
 const MAX_WATCHDOG_REPORTS: usize = 64;
+
+/// Snapshot of the VUC's reported lifecycle state for the sidebar UI.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VucStatus {
+    /// Latest application mode requested or reached by the head unit.
+    pub mode: Option<AppMode>,
+    /// Active system pop-up (`01 0b`), if any.
+    pub popup: Option<Popup>,
+}
 
 #[derive(Default)]
 struct Shared {
     cluster: Cluster,
     watchdog: VecDeque<bool>,
-    language: Language,
+    status: VucStatus,
     cluster_display: ClusterDisplayMode,
-    // The link owns its reader callback. A strong reference here would keep it alive.
-    link: Weak<ControlLink>,
+    needs_sync: bool,
+    synced: bool,
+    powered_off: bool,
 }
 
-/// One live VUC link together with its cluster state and watchdog queue.
-pub struct VucSession {
-    link: Arc<ControlLink>,
+struct ActiveLink {
+    link: ControlLink,
     state: Arc<Mutex<Shared>>,
+    /// Whether `PanelKey::Power` pressed `Key::Standby` on this link (so its release always goes
+    /// out even if ignition changed while held, and replacing/disconnecting the link clears it).
+    power_standby_held: bool,
 }
 
-impl VucSession {
-    /// Connects to the VUC at `addr`, counting into `traffic`, and calls `wake` whenever visible
-    /// cluster state changes or a watchdog report arrives.
-    pub fn spawn(
+impl ActiveLink {
+    fn spawn(
         addr: SocketAddr,
         traffic: Arc<Traffic>,
-        language: Language,
-        cluster_display: ClusterDisplayMode,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
-        let state = Arc::new(Mutex::new(Shared { language, cluster_display, ..Shared::default() }));
-        // Publish the link before the reader can process its first greeting.
-        let mut initial = state.lock().unwrap_or_else(|e| e.into_inner());
+        let state = Arc::new(Mutex::new(Shared::default()));
         let shared = Arc::clone(&state);
-        let link = Arc::new(ControlLink::spawn(addr, traffic, move |event| {
+        let link = ControlLink::spawn(addr, traffic, move |event| {
             if apply_event(&shared, event) {
                 wake();
             }
-        }));
-        initial.link = Arc::downgrade(&link);
-        drop(initial);
-        Self { link, state }
+        });
+        Self { link, state, power_standby_held: false }
     }
 
-    /// Returns the underlying [`ControlLink`] for sending controls and reading address/traffic.
-    pub fn link(&self) -> &ControlLink {
-        &self.link
+    fn lock(&self) -> std::sync::MutexGuard<'_, Shared> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Returns a snapshot of the decoded instrument-cluster state.
-    pub fn cluster(&self) -> Cluster {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).cluster.clone()
+    fn is_synced(&self) -> bool {
+        self.lock().synced
     }
 
-    /// Updates the car's language immediately and remembers it across reconnects.
-    pub fn set_language(&self, language: Language) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.language = language;
-        self.link.language(language);
+    fn take_needs_sync(&self, cluster_display: ClusterDisplayMode) -> bool {
+        let mut guard = self.lock();
+        if std::mem::take(&mut guard.needs_sync) {
+            guard.synced = true;
+            guard.cluster_display = cluster_display;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Host-side VUC session: manages the active [`ControlLink`] together with its cluster state,
+/// lifecycle status, and watchdog queue.
+#[derive(Default)]
+pub struct VucSession {
+    active: Option<ActiveLink>,
+}
+
+impl VucSession {
+    /// Returns the socket address of the currently connected VUC link, if any.
+    pub fn target(&self) -> Option<SocketAddr> {
+        self.active.as_ref().map(|a| a.link.addr())
     }
 
-    /// Updates the cluster LVDS2 display mode request (`0x2d7`) when it changes and remembers it
-    /// across reconnects.
+    /// Points the session at `target`, replacing any previous link atomically.
+    pub fn set_target(
+        &mut self,
+        target: Option<SocketAddr>,
+        traffic: Arc<Traffic>,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) {
+        if self.target() == target {
+            return;
+        }
+        self.active = target.map(|addr| ActiveLink::spawn(addr, traffic, wake));
+    }
+
+    /// Drops the active link, if any.
+    pub fn disconnect(&mut self) {
+        self.active = None;
+    }
+
+    /// Returns the underlying [`ControlLink`] while connected, for sending keys/rotaries or
+    /// reading traffic/address.
+    pub fn link(&self) -> Option<&ControlLink> {
+        self.active.as_ref().map(|a| &a.link)
+    }
+
+    /// Sends `messages` over the link once initial sync has completed (earlier changes are
+    /// carried in the BSI snapshot sent by [`sync_if_needed`](Self::sync_if_needed)).
+    pub fn send(&self, messages: &[HostMessage]) {
+        if let Some(active) = &self.active
+            && active.is_synced()
+        {
+            for message in messages {
+                active.link.send(message);
+            }
+        }
+    }
+
+    /// Presses or releases `Key::Standby` on the active VUC link, tracking hold state on the link
+    /// so releasing always clears a held key even if ignition changed, and disconnecting resets it.
+    pub fn set_power_standby(&mut self, down: bool) {
+        let Some(active) = &mut self.active else {
+            return;
+        };
+        if down {
+            active.link.key(nac_vuc::keys::Key::Standby, true);
+            active.power_standby_held = true;
+        } else if std::mem::take(&mut active.power_standby_held) {
+            active.link.key(nac_vuc::keys::Key::Standby, false);
+        }
+    }
+
+    /// Synchronizes a freshly greeted VUC link with `shutdown_media_evo`, `language`,
+    /// `cluster_display`, and the atomic BSI CAN `snapshot`.
+    pub fn sync_if_needed(
+        &self,
+        shutdown_media_evo: bool,
+        language: Language,
+        cluster_display: ClusterDisplayMode,
+        snapshot: HostMessage,
+    ) {
+        let Some(active) = &self.active else {
+            return;
+        };
+        if !active.take_needs_sync(cluster_display) {
+            return;
+        }
+        active.link.send(&HostMessage::ShutdownMediaEvo { enabled: shutdown_media_evo });
+        active.link.language(language);
+        active.link.cluster_display(cluster_display);
+        active.link.send(&snapshot);
+    }
+
+    /// Returns `true` once when the active VUC reports `power off` after completing a shutdown.
+    pub fn take_power_off(&self) -> bool {
+        self.active.as_ref().is_some_and(|a| std::mem::take(&mut a.lock().powered_off))
+    }
+
+    /// Returns the VUC's latest reported lifecycle mode and active pop-up.
+    pub fn status(&self) -> VucStatus {
+        self.active.as_ref().map(|a| a.lock().status).unwrap_or_default()
+    }
+
+    /// Returns a snapshot of the decoded instrument-cluster state while connected.
+    pub fn cluster(&self) -> Option<Cluster> {
+        self.active.as_ref().map(|a| a.lock().cluster.clone())
+    }
+
+    /// Updates the cluster LVDS2 display mode request (`0x2d7`) when it changes.
     pub fn set_cluster_display(&self, mode: ClusterDisplayMode) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(active) = &self.active else {
+            return;
+        };
+        let mut state = active.lock();
         if state.cluster_display != mode {
             state.cluster_display = mode;
-            self.link.cluster_display(mode);
+            if state.synced {
+                active.link.cluster_display(mode);
+            }
         }
     }
 
     /// Drains all watchdog reports received since the last call.
     pub fn drain_watchdog_reports(&self) -> Vec<bool> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).watchdog.drain(..).collect()
+        self.active.as_ref().map(|a| a.lock().watchdog.drain(..).collect()).unwrap_or_default()
     }
 }
 
@@ -94,20 +206,33 @@ fn apply_event(shared: &Mutex<Shared>, event: Event) -> bool {
     let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
     match event {
         Event::Connected => {
-            if let Some(link) = guard.link.upgrade() {
-                link.language(guard.language);
-                link.cluster_display(guard.cluster_display);
-            }
-            if guard.cluster == Cluster::default() {
-                false
-            } else {
-                guard.cluster.clear();
-                true
-            }
+            guard.synced = false;
+            guard.needs_sync = true;
+            guard.status = VucStatus::default();
+            guard.cluster.clear();
+            true
+        }
+        Event::Mode(mode) | Event::Reached(mode) => {
+            let changed = guard.status.mode != Some(mode);
+            guard.status.mode = Some(mode);
+            changed
+        }
+        Event::Popup { popup, open } => {
+            let next = if open { Some(popup) } else { None };
+            let changed = guard.status.popup != next;
+            guard.status.popup = next;
+            changed
+        }
+        Event::PowerOff => {
+            guard.powered_off = true;
+            guard.status.mode = Some(AppMode::Shutdown);
+            guard.status.popup = None;
+            true
         }
         Event::Watchdog { reset } => {
             if reset {
                 guard.cluster.clear();
+                guard.status = VucStatus::default();
             }
             if guard.watchdog.len() >= MAX_WATCHDOG_REPORTS {
                 guard.watchdog.pop_front();
@@ -121,10 +246,12 @@ fn apply_event(shared: &Mutex<Shared>, event: Event) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use nac_vuc::can::{ElectricalNetwork, Ignition, LifePhase};
+
     use super::*;
 
     #[test]
-    fn wakes_only_on_visible_cluster_change_and_clears_on_reconnect_or_reset() {
+    fn wakes_on_cluster_lifecycle_and_reconnect_and_caps_watchdog_queue() {
         let shared = Mutex::new(Shared::default());
 
         assert!(!apply_event(&shared, Event::Can { id: 0x224, data: vec![1, 2, 3] }));
@@ -137,12 +264,25 @@ mod tests {
             Event::Can { id: nac_cluster::can_id::INFO_NAV2, data: vec![50, 0xff, 0x08, 0] }
         ));
 
-        // Reconnect clears non-empty cluster and wakes once; a second connect is a no-op.
+        assert!(apply_event(&shared, Event::Mode(AppMode::Shutdown)));
         assert!(apply_event(&shared, Event::Connected));
-        assert_eq!(shared.lock().unwrap().cluster, Cluster::default());
-        assert!(!apply_event(&shared, Event::Connected));
+        {
+            let guard = shared.lock().unwrap();
+            assert_eq!(guard.cluster, Cluster::default());
+            assert_eq!(guard.status, VucStatus::default());
+            assert!(guard.needs_sync);
+        }
 
-        // Watchdog reset clears cluster and caps the watchdog queue.
+        assert!(apply_event(&shared, Event::Mode(AppMode::UserOn)));
+        assert!(!apply_event(&shared, Event::Reached(AppMode::UserOn)));
+        assert!(apply_event(&shared, Event::Popup { popup: Popup::ModeEco, open: true }));
+        assert_eq!(
+            shared.lock().unwrap().status,
+            VucStatus { mode: Some(AppMode::UserOn), popup: Some(Popup::ModeEco) }
+        );
+        assert!(apply_event(&shared, Event::PowerOff));
+        assert!(shared.lock().unwrap().powered_off);
+
         assert!(apply_event(
             &shared,
             Event::Can { id: nac_cluster::can_id::CLOCK, data: vec![26, 4, 15, 10, 5] }
@@ -162,53 +302,87 @@ mod tests {
             let data = vec![byte, 0x18, 0, 0, 0, 0x40, 0, 0];
             assert!(!apply_event(&shared, Event::Can { id: 0x15b, data }));
         }
-        assert_eq!(shared.lock().unwrap().language, Language::German);
     }
 
     #[test]
-    fn spawned_session_decodes_can_and_watchdog_over_loopback() {
+    fn spawned_session_decodes_can_lifecycle_watchdog_and_syncs_snapshot() {
         use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::time::{Duration, Instant};
+        use std::sync::mpsc;
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let wakes = Arc::new(AtomicUsize::new(0));
-        let wakes_cb = Arc::clone(&wakes);
-        let session = VucSession::spawn(
-            listener.local_addr().unwrap(),
-            Arc::default(),
-            Language::German,
-            ClusterDisplayMode::FullScreen,
-            move || {
-                wakes_cb.fetch_add(1, Ordering::Relaxed);
-            },
-        );
+        let (wake_tx, wake_rx) = mpsc::channel();
+        let mut session = VucSession::default();
+        let addr = listener.local_addr().unwrap();
+        session.set_target(Some(addr), Arc::default(), move || {
+            let _ = wake_tx.send(());
+        });
+        assert_eq!(session.target(), Some(addr));
         let (mut vuc, _) = listener.accept().unwrap();
         let mut lines = BufReader::new(vuc.try_clone().unwrap()).lines();
         assert_eq!(lines.next().unwrap().unwrap(), "hello 1");
 
-        vuc.write_all(b"hello 1\ncan 1e9 50ff0800\nwatchdog logged\n").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while wakes.load(Ordering::Relaxed) < 2 {
-            assert!(Instant::now() < deadline, "timed out waiting for VucSession events");
-            std::thread::sleep(Duration::from_millis(10));
+        vuc.write_all(
+            b"hello 1\nmode user-on\npopup mode-eco open\ncan 1e9 50ff0800\nwatchdog logged\n",
+        )
+        .unwrap();
+        for _ in 0..5 {
+            wake_rx.recv().unwrap();
         }
 
-        assert_eq!(session.cluster().nav.displayed_speed_limit(), Some(80));
-        assert_eq!(session.drain_watchdog_reports(), vec![false]);
-        assert!(session.drain_watchdog_reports().is_empty());
-        vuc.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        session.set_language(Language::English);
-        session.set_cluster_display(ClusterDisplayMode::NoVideo);
-        session.set_cluster_display(ClusterDisplayMode::NoVideo);
+        let snapshot = HostMessage::Bsi {
+            life_phase: LifePhase::Wakeup,
+            ignition: Ignition::Off,
+            shutdown_media: false,
+            electrical_network: ElectricalNetwork::Normal,
+            radio_toggle: true,
+        };
+        session.sync_if_needed(
+            false,
+            Language::German,
+            ClusterDisplayMode::FullScreen,
+            snapshot.clone(),
+        );
+        assert_eq!(lines.next().unwrap().unwrap(), "option shutdown-media-evo off");
         assert_eq!(lines.next().unwrap().unwrap(), "language german");
         assert_eq!(lines.next().unwrap().unwrap(), "cluster-display full");
+        assert_eq!(lines.next().unwrap().unwrap(), "bsi wakeup off off off on");
+        session.sync_if_needed(false, Language::German, ClusterDisplayMode::FullScreen, snapshot);
+
+        session.send(&[HostMessage::Language(Language::English)]);
+        session.set_cluster_display(ClusterDisplayMode::NoVideo);
+        session.set_cluster_display(ClusterDisplayMode::NoVideo);
         assert_eq!(lines.next().unwrap().unwrap(), "language english");
         assert_eq!(lines.next().unwrap().unwrap(), "cluster-display off");
+
+        assert_eq!(
+            session.status(),
+            VucStatus { mode: Some(AppMode::UserOn), popup: Some(Popup::ModeEco) }
+        );
+        assert_eq!(session.cluster().unwrap().nav.displayed_speed_limit(), Some(80));
+        assert_eq!(session.drain_watchdog_reports(), vec![false]);
+        assert!(session.drain_watchdog_reports().is_empty());
+
         vuc.write_all(b"hello 1\n").unwrap();
+        wake_rx.recv().unwrap();
+        session.sync_if_needed(
+            false,
+            Language::English,
+            ClusterDisplayMode::NoVideo,
+            HostMessage::Bsi {
+                life_phase: LifePhase::Normal,
+                ignition: Ignition::On,
+                shutdown_media: false,
+                electrical_network: ElectricalNetwork::Normal,
+                radio_toggle: false,
+            },
+        );
+        assert_eq!(lines.next().unwrap().unwrap(), "option shutdown-media-evo off");
         assert_eq!(lines.next().unwrap().unwrap(), "language english");
         assert_eq!(lines.next().unwrap().unwrap(), "cluster-display off");
-        drop(session);
+        assert_eq!(lines.next().unwrap().unwrap(), "bsi normal on off off off");
+
+        session.disconnect();
+        assert!(session.cluster().is_none());
     }
 }
