@@ -90,8 +90,8 @@ pub const MAX_CPUS: u32 = 8;
 /// built for.
 pub const UNIT_CPUS: u32 = 4;
 
-/// Default guest RAM in MiB (3 GiB): room for the full install's ~150 interpreter processes.
-pub const DEFAULT_MEMORY_MIB: u32 = 3072;
+/// Default guest RAM in MiB (5 GiB): the unit's 2 GB plus the emulation's overhead.
+pub const DEFAULT_MEMORY_MIB: u32 = 5120;
 
 /// QEMU serves VNC display `n` on this port plus `n`.
 pub const VNC_BASE_PORT: u16 = 5900;

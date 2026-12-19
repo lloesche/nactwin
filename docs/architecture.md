@@ -218,17 +218,22 @@ introduced a second architectural trade-off: per-process JIT and QOM memory over
 unit has **2 GB DDR3** ([hardware.md](hardware.md)), whereas unpatched `qemu-arm` consumed
 3,286 MiB PSS (90% interpreter overhead) and OOM-killed the HMI even on a 4 GiB VM. Sharing
 read-only `cp_regs` across threads (`-83%` per-thread heap: 725 → 121 KiB/thread), removing the
-firmware's ARM32 `vm.lowmem_reserve_ratio` (which locked 494 MiB of x86-64 `DMA32`), capping the
-translation buffer at 32 MiB with `MADV_DONTNEED` + `malloc_trim(0)` on flush (~7–17 ms per flush,
-~2–3 ms in `malloc_trim(0)`), and setting `ARM_MAX_VQ=1` cut steady-state PSS by 990 MiB so the
-full install holds comfortably within the default **3 GiB** VM RAM:
+firmware's ARM32 `vm.lowmem_reserve_ratio` (which locked 494 MiB of x86-64 `DMA32`), capping glibc
+arenas at two, shrinking the initial QHT and jump cache, setting `ARM_MAX_VQ=1`, and keeping
+`MADV_DONTNEED` + `malloc_trim(0)` reclamation on flush cut interpreter overhead while keeping
+upstream's **128 MiB** translation cache so heavy processes (up to 109 MiB in `NavigationApp` with
+maps loaded) never flush or retranslate during boot. The shipped default VM RAM is **5 GiB**
+(`--memory 5120`: the unit's 2 GB plus the emulation's overhead, leaving >1 GiB headroom above the
+3,096 MiB peak guest working set and ~3,978 MiB peak host QEMU RSS):
 
-| VM memory configuration (full install, `t = 200 s`) | VM RAM | Total PSS | `MemAvailable` (min / end) | Runup marker | OOM kills |
-|---|---:|---:|---:|---:|---:|
-| Unpatched `qemu-arm` 11.2.0 (`t = 140 s`, pre-OOM) | 4 GiB | 3,286 MiB | 11 MiB | — | **Yes** (`RadioApp` @ 141 s) |
-| Tier 1 (shared `cp_regs`, `M_ARENA_MAX=2`, dropped ARM reserve) | 4 GiB | 3,137 MiB | 777 MiB *(end)* | — | 0 (still OOM at 2 GiB) |
-| Tier 2 with 16 MiB TB cap (tested & rejected: `AudioManager`/nav timeouts) | 2 GiB | 1,746 MiB | 105 / 147 MiB | 45.6 s | 0 |
-| **Shipped default (Tier 1 + Tier 2, 32 MiB TB cap)** | **3 GiB** | **2,296 MiB** | **505 / 603 MiB** | **34.3 s** | **0** |
+| VM memory configuration (complete media, `t = 200 s`) | VM RAM | Total PSS | `MemAvailable` (min / end) | TB flushes / retrans. | Runup / Busy CPU | OOM kills |
+|---|---:|---:|---:|---:|---:|---:|
+| Unpatched `qemu-arm` 11.2.0 (`t = 140 s`, pre-OOM, no maps) | 4 GiB | 3,286 MiB | 11 MiB | 0 / 0 | — | **Yes** (`RadioApp` @ 141 s) |
+| Tier 1 (shared `cp_regs`, `M_ARENA_MAX=2`, dropped ARM reserve, no maps) | 4 GiB | 3,137 MiB | 777 MiB *(end)* | 0 / 0 | — | 0 (OOM at 2 GiB) |
+| Tier 2 with 16 MiB TB cap (rejected: `AudioManager`/nav timeouts, no maps) | 2 GiB | 1,746 MiB | 105 / 147 MiB | — | 45.6 s / 545.0 s | 0 |
+| Tier 2 with 32 MiB TB cap (with maps, 6 GiB test VM) | 6 GiB | 2,315 MiB | 3,591 / 3,628 MiB | 40 / +1.72M (+31%) | 67.5 s / 252.6 s | 0 |
+| Tier 2 with 64 MiB TB cap (with maps, 6 GiB test VM) | 6 GiB | 2,702 MiB | 3,200 / 3,222 MiB | 7 / +408k (+7.4%) | 66.9 s / 250.1 s | 0 |
+| **Shipped default (Tier 1 + Tier 2 reclaim, 128 MiB cache; measured at 6 GiB)** | **5 GiB** *(default)* | **3,049 MiB** | **2,856 / 2,857 MiB** *(at 6 GiB)* | **0 / 0** | **66.1 s / 245.8 s** | **0** |
 
 Kernel KSM was also measured and left disabled: default KSM saved only 5.6 MiB net after 186 s,
 and aggressive KSM cost 25–46 CPU-seconds for 81–89 MiB without preventing OOM.

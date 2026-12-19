@@ -4,7 +4,8 @@ linux-user/arm: cut per-thread and per-process interpreter memory overhead
 
 The firmware runs ~150 processes and ~1,000 threads under static-pie qemu-arm.
 Upstream defaults sized for system emulation or single-process runs account
-for ~3.0 GiB of guest-external overhead:
+for ~3.0 GiB of guest-external overhead; items 1-4 cut per-thread and
+per-process interpreter footprint, and item 5 reclaims pages on flush:
 
 1. Shared read-only ARM cp_regs + skipping dead per-thread tables (target/arm):
    Every clone(CLONE_THREAD) runs cpu_copy() -> cpu_create() -> arm_cpu_realizefn(),
@@ -39,19 +40,18 @@ for ~3.0 GiB of guest-external overhead:
    zregs per thread (~72 MiB across ~1,000 threads) even in arm-linux-user.
    TARGET_AARCH64 is poisoned in target-independent libcommon_arm.a, and our
    build targets arm-linux-user only.
-5. Smaller user-mode translation cache + page reclamation on flush
-   (tcg/region.c, accel/tcg/tb-maint.c):
-   Lower DEFAULT_CODE_GEN_BUFFER_SIZE_1 from 128 MiB to 32 MiB (largest size
-   that keeps boot runup and AudioManager/nav healthy with 3 GiB default VM
-   RAM; -tb-size / QEMU_TB_SIZE still overrides it). On tb_flush(), release
-   discarded TB pages back to Linux with madvise(MADV_DONTNEED) strictly past
-   the page containing region.after_prologue (preserving the TCG prologue and
-   leaving the trailing guard page untouched), and call malloc_trim(0) so
-   freed QTreeNode (and previously freed) heap pages return to the OS.
-   Trade-off: malloc_trim(0) walks glibc's arenas (at most 2) while guest
-   threads are paused in tb_flush(); measured at 1.9-2.9 ms per 32 MiB flush,
-   with 0-1 flushes during the 34 s runup and ~23 across a full 200 s boot
-   (~50-65 ms cumulative), which is negligible against the RAM saved.
+5. Page reclamation on translation-cache flush (tcg/region.c, accel/tcg/tb-maint.c):
+   Keep upstream's 128 MiB DEFAULT_CODE_GEN_BUFFER_SIZE_1 so none of the firmware's
+   heavy processes (up to ~109 MiB in NavigationApp with maps loaded) flush or
+   retranslate during boot (-tb-size / QEMU_TB_SIZE still overrides it). When a
+   process does flush (e.g. long-running sessions or an explicit -tb-size cap),
+   release discarded TB pages back to Linux with madvise(MADV_DONTNEED) strictly
+   past the page containing region.after_prologue (preserving the TCG prologue and
+   leaving the trailing guard page untouched), and call malloc_trim(0) so freed
+   QTreeNode (and previously freed) heap pages return to the OS. Trade-off:
+   malloc_trim(0) walks glibc's arenas (at most 2) while guest threads are paused
+   in tb_flush(), paying that stop-the-world pause only when a flush actually
+   occurs (zero boot-time flushes at the 128 MiB default).
 
 --- a/include/gdbstub/user.h
 +++ b/include/gdbstub/user.h
@@ -243,15 +243,6 @@ for ~3.0 GiB of guest-external overhead:
  }
  
  static size_t tcg_n_regions(size_t tb_size, unsigned max_threads)
-@@ -490,7 +506,7 @@ static size_t tcg_n_regions(size_t tb_size, unsigned max_threads)
-  * of the translator don't go too nuts with our default code gen
-  * buffer lest we make things too hard for the OS.
-  */
--#define DEFAULT_CODE_GEN_BUFFER_SIZE_1 (128 * MiB)
-+#define DEFAULT_CODE_GEN_BUFFER_SIZE_1 (32 * MiB)
- #else
- /*
-  * We expect most system emulation to run one or two guests per host.
 --- a/accel/tcg/tb-maint.c
 +++ b/accel/tcg/tb-maint.c
 @@ -18,6 +18,9 @@

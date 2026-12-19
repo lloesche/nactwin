@@ -37,7 +37,7 @@ pub const SHARED_FLAGS_HELP: &str = "\
                              automatic software fallback (default: auto), forced virgl, or
                              software rendering only
   --cpus <n>                 CPU cores, 1 to 8 (default 4, as the unit)
-  --memory <MiB>             (default 3072)";
+  --memory <MiB>             (default 5120)";
 
 /// Accumulated machine configuration flags parsed from command-line arguments.
 #[derive(Debug, Default)]

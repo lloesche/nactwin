@@ -294,12 +294,13 @@ uses.
 `< 0x3f000000` user address space with the `0xffff0000` helper page, plus
 [memory reductions](../emu/qemu-arm/nac-memory.patch) sharing the read-only ARM
 coprocessor table across threads, shrinking `ARM_MAX_VQ` to 128-bit NEON, capping glibc arenas at
-two, shrinking the initial QHT and per-thread jump cache, capping the default translation cache at
-32 MiB and reclaiming discarded pages with `MADV_DONTNEED` and `malloc_trim` on flush), a 3 GiB
-default VM memory size, and WHPX/KVM detection as
-the sole `nac-emu` launch path (missing hypervisor returns an error with a setup hint). The guest
-drivers and daemons run on x86-64. Factory loading and update lead into production boot with a working
-FM radio screen ([measurements](architecture.md#6-why-this-architecture-measurements)).
+two, shrinking the initial QHT and per-thread jump cache, and reclaiming discarded translation-cache
+pages with `MADV_DONTNEED` and `malloc_trim` on flush while keeping the upstream 128 MiB default
+cache size), a 5 GiB default VM memory size (the unit's 2 GB plus the emulation's overhead), and
+WHPX/KVM detection as the sole `nac-emu` launch path (missing hypervisor returns an error with a
+setup hint). The guest drivers and daemons run on x86-64. Factory loading and update lead into
+production boot with a working FM radio screen
+([measurements](architecture.md#6-why-this-architecture-measurements)).
 The dashboard plays FM streams on the host ([broadcast.md](broadcast.md)).
 `make check-lifecycle` checks the sequence and watches for HMI restarts
 ([emulator.md](emulator.md)).
