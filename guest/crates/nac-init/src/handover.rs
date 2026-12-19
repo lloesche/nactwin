@@ -96,12 +96,49 @@ pub fn mount_filesystems() -> io::Result<()> {
     Ok(())
 }
 
+/// The static `qemu-arm` interpreter embedded in the initramfs on the x86-64 user-mode VM.
+const QEMU_ARM: &str = "/qemu-arm";
+
+/// The `binfmt_misc` mount point inside `/proc`.
+const BINFMT_MISC: &str = "/proc/sys/fs/binfmt_misc";
+
+/// Registers little-endian ARMv7 ELF executables (`ET_EXEC` and `ET_DYN`, `EM_ARM`) with
+/// `/qemu-arm` using flags `FPC` (`C` implies `O`):
+/// - `F` pins the interpreter's open file descriptor in the kernel so it survives `switch_root`
+///   without living inside the firmware rootfs;
+/// - `P` preserves `argv[0]` (`AT_FLAGS_PRESERVE_ARGV0`) so login shells (`-sh`) and `exec -a`
+///   work unchanged;
+/// - `C` (and implied `O`) passes the target executable's credentials and open fd so setuid
+///   helpers (such as `dbus-daemon-launch-helper`) retain root privileges for D-Bus activation.
+const BINFMT_ARM_RULE: &str = concat!(
+    ":qemu-arm:M::",
+    r"\x7fELF\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x28\x00",
+    ":",
+    r"\xff\xff\xff\xff\xff\xff\xff\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff",
+    ":/qemu-arm:FPC"
+);
+
+/// Registers the initramfs' static `qemu-arm` interpreter in `binfmt_misc`.
+pub fn register_binfmt() -> io::Result<()> {
+    if !Path::new(QEMU_ARM).exists() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("missing {QEMU_ARM} interpreter in initramfs"),
+        ));
+    }
+    sys::mount("binfmt_misc", Path::new(BINFMT_MISC), Some("binfmt_misc"), 0, None)?;
+    fs::write(Path::new(BINFMT_MISC).join("register"), BINFMT_ARM_RULE)?;
+    log!("binfmt_misc: registered {QEMU_ARM} (FPC)");
+    Ok(())
+}
+
 /// Makes `root` the root filesystem, like busybox's `switch_root` after the unit's initramfs
 /// moved its mounts into it: `/tmp`, `/sys`, `/proc`, `/dev` (with `/dev/shm`) and `/run` move
-/// along. The initramfs' `init` and payload folder are freed; the running binary stays mapped
-/// until the exec.
+/// along. The initramfs' `init`, `qemu-arm` (pinned by `binfmt_misc`'s `F` flag) and payload
+/// folder are freed; the running binary stays mapped until the exec.
 pub fn switch_root(root: &Path, init: &Path, payload_dir: &Path) -> io::Result<()> {
     let _ = fs::remove_file(init);
+    let _ = fs::remove_file(QEMU_ARM);
     let _ = fs::remove_dir_all(payload_dir);
     for mount in ["/tmp", "/sys", "/proc", "/dev", "/run"] {
         let target = root.join(mount.trim_start_matches('/'));

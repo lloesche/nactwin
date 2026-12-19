@@ -1,5 +1,6 @@
-//! The machine's initramfs: `nac-init` as `/init`, and the payload of guest files it installs
-//! into the firmware's root filesystem at every boot.
+//! The machine's initramfs: `nac-init` as `/init`, the static `qemu-arm` interpreter at
+//! `/qemu-arm`, and the payload of guest files `nac-init` installs into the firmware's root
+//! filesystem at every boot.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -47,11 +48,16 @@ impl GuestFile {
     }
 }
 
-/// Builds the initramfs image (an uncompressed newc cpio archive).
-pub fn build(init: &[u8], payload: &[GuestFile]) -> io::Result<Vec<u8>> {
+/// Builds the initramfs image (an uncompressed newc cpio archive), embedding `init` at `/init`,
+/// the static user-mode interpreter `qemu_arm` at `/qemu-arm` (registered with `binfmt_misc` by
+/// `nac-init` before `switch_root`), and `payload` under `/payload`.
+pub fn build(init: &[u8], qemu_arm: &[u8], payload: &[GuestFile]) -> io::Result<Vec<u8>> {
     let mut cpio = cpio::Writer::new();
     // The kernel opens /dev/console as init's stdin, stdout and stderr before running it.
-    cpio.dir("dev", 0o755).char_device("dev/console", 0o600, 5, 1).file("init", 0o755, init);
+    cpio.dir("dev", 0o755)
+        .char_device("dev/console", 0o600, 5, 1)
+        .file("init", 0o755, init)
+        .file("qemu-arm", 0o755, qemu_arm);
 
     let mut dirs = BTreeSet::new();
     let mut files = Vec::new();
@@ -86,19 +92,20 @@ mod tests {
     }
 
     #[test]
-    fn carries_init_console_and_payload_with_parents() {
+    fn carries_init_qemu_arm_console_and_payload_with_parents() {
         let payload = [
             GuestFile::new("/usr/lib/libplugin.so", b"so".to_vec(), 0o755),
             GuestFile::new("/usr/lib/other.so", b"so".to_vec(), 0o644),
             GuestFile::new("/etc/x.conf", b"x".to_vec(), 0o644),
         ];
-        let names = names(&build(b"elf", &payload).unwrap());
+        let names = names(&build(b"elf", b"qemu", &payload).unwrap());
         assert_eq!(
             names,
             [
                 "dev",
                 "dev/console",
                 "init",
+                "qemu-arm",
                 "payload",
                 "payload/etc",
                 "payload/usr",
@@ -115,7 +122,7 @@ mod tests {
     fn rejects_paths_that_are_not_plain_and_absolute() {
         for path in ["usr/lib/x", "/usr/../etc/x", "/usr//x", "/"] {
             let file = GuestFile::new(path, Vec::new(), 0o644);
-            assert!(build(b"", &[file]).is_err(), "{path}");
+            assert!(build(b"", b"qemu", &[file]).is_err(), "{path}");
         }
     }
 }

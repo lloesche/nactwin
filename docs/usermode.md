@@ -1,12 +1,12 @@
 # User mode
 
-The emulator's second way of running the firmware. The firmware's ARM processes run under
-`qemu-arm`, QEMU's user-mode emulator, inside a virtual machine of the host's own architecture
-with our own Linux kernel, accelerated by the host's hypervisor (WHPX on Windows, KVM on Linux).
-System emulation, the whole unit in `qemu-system-arm` ([emulator.md](emulator.md)), stays as the
-fallback for hosts without one. This document is the design: the boundary between the two
-backends, how each emulated part attaches in the virtual machine, the boot, what the firmware
-sees, and the hosts. See [Status](#status) for what exists.
+How the emulator runs the firmware. The firmware's ARM processes run under `qemu-arm`, QEMU's
+user-mode emulator, inside a virtual machine of the host's own architecture with our own Linux
+kernel, accelerated by the host's hypervisor (WHPX on Windows, KVM on Linux, later HVF on arm64
+macOS). There is no system-emulation fallback: a host without a usable hypervisor fails at start
+with an actionable setup hint. This document describes the machine, how each emulated part attaches
+in the virtual machine, the boot, what the firmware sees, and the hosts. See [Status](#status) for
+what exists.
 
 ## Why
 
@@ -20,98 +20,40 @@ faults 183×, tmpfs I/O 200× to 250×; the firmware's heavy services start 3.4�
 (the HMI's application framework in 3.3 s instead of 20.7 s), with a guest load of about 4
 instead of 22 to 46.
 
-## The backend boundary
+## The machine
 
-`nac-emu` starts a machine in one of two backends. Everything outside the backend stays as it is:
-the machine's inputs (NAND, eMMC, firmware images), its loopback ports and links, the QMP control,
-the console log, the start sequence through the host's bootloader, the run folder's lock and pid
-file. The `nactwin` app and `nac-check` see the same [`Machine`](../crates/nac-emu/src/lib.rs)
-either way.
+`nac-emu` boots a single virtual machine of the host's architecture under its hardware hypervisor
+(`HostAccel`: WHPX on Windows, KVM on Linux, later HVF on macOS arm64). Everything outside the
+board stays as it was: the machine's inputs (NAND, eMMC, firmware images), its loopback ports and
+links, the QMP control, the console log, the start sequence through the host's bootloader, and the
+run folder's lock and pid file.
 
-### The interface
-
-```rust
-/// How the firmware's ARM code runs (`nac-boot --emulation system|user`, the app's settings).
-pub enum Emulation { System, User }
-
-/// What runs, resolved from the preference when the machine starts (crate-private).
-enum Backend {
-    /// The whole unit emulated: `qemu-system-arm`, QEMU's `virt` board, TCG.
-    System,
-    /// A virtual machine of the host's architecture under its hypervisor, running our kernel;
-    /// the firmware's processes run under `qemu-arm`.
-    User(HostAccel),
-}
-```
-
-The pair mirrors [`Gpu`](../crates/nac-emu/src/gpu.rs) and its crate-private `Renderer`: the
-preference is public, what it resolves to is not. `HostAccel` (WHPX, KVM, later HVF) and its
-detection come from `nac-emu`'s accelerator module, the one place with platform code for it.
-`Backend` is a closed enum, not a trait: there are two backends, and later arm64 hosts are
-parameters of the second (the host's architecture and accelerator), not a third. All that is
-backend-specific lives in its methods:
-
-| Method | `System` | `User` on an x86-64 host | `User` on an arm64 host (later) |
+| Host architecture | QEMU program | Board, CPU, accelerator and console | Base device tree |
 |---|---|---|---|
-| `resolve(preference, host)`: the backend, or why it can't run | always | QEMU on the host itself (not in WSL), the runtime's guest set for the host's architecture, the accelerator usable (the Windows Hypervisor Platform present, `/dev/kvm` openable) and QEMU built with it; otherwise an error with the accelerator's setup hint | the same with HVF or KVM |
-| `guest_arch()`: the guest set it boots, and QEMU's `qemu-system-<arch>` | `arm` | `x86_64` | `aarch64` |
-| `board_args()`: board, CPU, accelerator, kernel and command line | `-M virt,highmem=off -cpu cortex-a15 -accel tcg,thread=multi`, `console=ttyAMA0` (PL011) | `-M q35 -cpu host -accel whpx` or `kvm`, `console=ttyS0` (16550) | `-M virt -cpu host -accel hvf` or `kvm`, `console=ttyAMA0` |
-| `board_tree()`: the device tree before the unit's additions | the board's, as QEMU makes it (the `dumpdtb` run a start already makes) | an empty root with an empty `/chosen` (see [Boot](#boot)) | the same |
+| x86-64 (Windows, Linux) | `qemu-system-x86_64` | `-M q35 -cpu host -accel whpx` or `kvm`, `console=ttyS0` (16550) | an empty root with an empty `/chosen` (see [Boot](#boot)) |
+| arm64 (macOS, Linux — later) | `qemu-system-aarch64` | `-M virt -cpu host -accel hvf` or `kvm`, `console=ttyAMA0` | the same |
 
-`device_tree::prepare` then adds the unit's root `model` and `compatible` and the bootloader's
-`/chosen` to either base, unchanged, and the result reaches the kernel with `-dtb`. Every device
-below the board is the same QEMU device in both backends, and
-[`machine.rs`](../crates/nac-emu/src/machine.rs) keeps building them without asking which one
-runs. The one board-specific device argument today, the eMMC's SD bus path
-(`/gpex-pcihost/pcie.0/mmc1/sd-bus`), becomes `pcie.0/mmc1/sd-bus`, which QEMU resolves on both
-boards. The CPU limit stays `MAX_CPUS` (8): the `virt` board's interrupt controller serves no
-more, and the x86 kernel's configuration is built for as many.
+`device_tree::boot_tree` builds the tree with the unit's root `model` and `compatible` and the
+bootloader's `/chosen` directly, and the result reaches the kernel with `-dtb`. Every emulated device below
+the board is the same PCI/virtio device (`emmc` uses the relative SD bus path `pcie.0/mmc1/sd-bus`).
+The CPU limit is `MAX_CPUS` (8).
 
 ### Starting
 
-`Machine::start` resolves the backend first, once per machine (the guest's restarts through the
-host's bootloader keep it), and then probes the host's GPU and sound support for the backend's
-QEMU program, as both probes ask that program. `Emulation::System` is the default until user mode
-passes the automated lifecycle check (factory loading, update, a 15-minute HMI hold);
-`Emulation::User` is chosen explicitly and fails with the setup hint where it can't run.
-
-Once user mode passes, the default becomes an `Auto` preference that falls back to system
-emulation where user mode can't run, or where QEMU exits at start with the accelerator's failure
-in its log. That fallback joins the two `Machine::start` already has (sound, then GPU, each a
-field, an accessor and a branch of its retry loop) as one model rather than a third copy:
-`Machine::fallbacks()` lists `Fallback { what: Backend | Gpu | Sound, reason }`, the retry loop
-asks each resolution whether the log shows its failure and downgrades that one (re-probing GPU
-and sound after a backend fallback), and the app's sidebar shows the list.
+`Machine::start` probes host virtualization (`HostAccel`) and verifies that the selected QEMU
+executable supports it. If either check fails, start returns an error carrying a platform setup
+hint (for example enabling the Windows Hypervisor Platform feature or granting `/dev/kvm` access)
+rather than falling back to TCG. It then probes GPU and sound support for that QEMU binary, embeds
+`qemu-arm` into `/qemu-arm` of the initramfs, and waits for QMP so any accelerator startup failure
+surfaces immediately.
 
 ### What the runtime holds
 
 Guest files fall into two kinds. The firmware's side (the display output plugin, `soft-gpu`
-and Mesa) is ARMv7 code linked against the firmware's EGLIBC, which runs under either backend.
-The machine's side runs on the guest kernel's architecture: the kernel, its modules, `nac-init`,
-the emulated parts' daemons and, in user mode, `qemu-arm`. A guest set is a folder of a fixed
-layout, one per architecture:
-
-```text
-runtime/
-  qemu/              qemu-system-arm, qemu-system-x86_64 (and their libraries)
-  payload/           the firmware's side, by guest path (shared)
-  guest-arm/         kernel (zImage), nac-init, files/ (the daemons, modules/, by guest path)
-  guest-x86_64/      kernel (bzImage), nac-init, files/ (the same, and /qemu-arm)
-```
-
-`MachineConfig` takes the guest folders by architecture in place of its single kernel and init;
-`payload` stays the firmware's side. `qemu-arm` is a file of the x86-64 set like any other, at the
-initramfs path the x86-64 `nac-init` registers. `nac-boot` takes a set with
-`--guest <arch>=<folder>` in place of `--kernel`, `--init` and the daemon options. QEMU is named
-by its folder (`--qemu-dir`, in place of `--qemu <executable>`), from which the backend takes its
-program; a preparatory change of its own. Nothing else changes: the pid-file check already knows
-every `qemu-system*` program; `nac-check`'s host load counts them all instead of
-`qemu-system-arm` only.
-
-A machine can change backends from one run to the next (each `Machine::start`): its disks are
-the same, and the machine-side files installed into the firmware's root (the kernel modules)
-follow the guest set, the [overlay manifest](emulator.md#overlay-manifest) taking back the other
-set's.
+and Mesa) is ARMv7 code linked against the firmware's EGLIBC. The machine's side runs on the guest
+kernel's architecture: the kernel (`bzImage`), its modules, `nac-init`, `qemu-arm`, and the
+emulated parts' daemons. Once the x86-64 guest daemons and drivers are in place, the runtime ships
+only the user-mode VM's kernel, `qemu-arm`, daemons and `qemu-system-x86_64`.
 
 ## Devices on the x86-64 machine
 
@@ -223,9 +165,12 @@ nothing else, and the drivers' overlays complete it at boot as on ARM. The unit'
 (from the bootloader fragments) is not used: the firmware reads nothing more from it, it would
 describe an i.MX6's CPUs, interrupt controller and buses to an x86 kernel whose device tree code
 acts on such nodes, and it would have to be extracted from each firmware at the prepare step. The
-x86 kernel needs two small fixes to take a tree on an ACPI machine (`emu/kernel/x86-dtb.patch`):
-early flattened trees selectable on x86-64, and no CE4100 interrupt controller or HPET setup from
-the tree when ACPI has done it.
+x86 kernel needs three small fixes to take a tree on an ACPI machine (`emu/kernel/x86-dtb.patch`):
+early flattened trees selectable on x86-64, passing the DTB's physical address instead of its
+fixmap virtual address to `early_init_dt_verify`, and skipping CE4100 interrupt controller and
+HPET setup when ACPI is active. A separate workaround (`emu/kernel/qemu-setup-dtb.patch`) repairs
+an offset bug in QEMU's `x86_load_linux` (11.1.94 / 11.2.0), where `hdr.setup_data` omits the
+`setup_size` bytes stripped from `FW_CFG_KERNEL_DATA`.
 
 **`nac-init`** is built for x86-64 and does what it does today (the NAND, UBI, the volumes, the
 overlay with `xino=off`, as 64-bit inode numbers overflow EGLIBC 2.11's), and before the handover
@@ -270,13 +215,13 @@ shows, or what system emulation shows today:
 
 ## Hosts
 
-| Host | Backend, once user mode is the default | Machine | Status |
+| Host | Accelerator | Machine | Status |
 |---|---|---|---|
-| Windows, x86-64 | user, WHPX (the Windows Hypervisor Platform feature) | q35, x86-64 kernel | first |
-| Linux, x86-64 | user, KVM | q35, x86-64 kernel | first |
-| macOS, arm64 | user, HVF | `virt`, arm64 kernel, `qemu-arm` built for arm64 | later |
-| Linux, arm64 | user, KVM | the same | later |
-| any host without a usable accelerator | system | `virt`, ARM kernel | as today |
+| Windows, x86-64 | WHPX (the Windows Hypervisor Platform feature) | q35, x86-64 kernel | first |
+| Linux, x86-64 | KVM | q35, x86-64 kernel | first |
+| macOS, arm64 | HVF | `virt`, arm64 kernel, `qemu-arm` built for arm64 | later |
+| Linux, arm64 | KVM | the same | later |
+| any host without a usable accelerator | — | fails at start with the platform setup hint (no fallback) | by design |
 
 Apple's processors don't run 32-bit ARM code, so arm64 hosts run the firmware under `qemu-arm`
 too. Nothing in the design is x86-specific beyond the x86 machine's own parts (q35's board
@@ -309,18 +254,26 @@ uses.
 ## Roadmap
 
 1. **The machine:** the x86-64 kernel and its configuration, `nac-init` for x86-64 and the
-   handover, the `qemu-arm` build with its defaults, accelerator detection with its setup hint.
+   handover, the `qemu-arm` build with its defaults, accelerator detection with its setup hint,
+   and `nac-emu` booting the x86-64 VM directly.
 2. **`qemu-arm`'s translations:** raw passthrough for the requests whose layouts match (our
    drivers', most of ALSA's, DRM's, MTD's and the watchdog's), about a dozen converters for the
    rest (see [The firmware's ioctls](#the-firmwares-ioctls)), the evdev and ALSA timer records.
-3. **The boundary in `nac-emu`:** `Emulation` and `Backend`, the guest sets in the runtime and in
-   `nac-boot`, QEMU named by its folder.
-4. **The parts on x86-64:** the drivers and daemons, `caam-blob`'s port reader, `nac-audio`'s
-   explicit sync, the `cpuinfo` lines, the firmware-visible view in the x86 configuration.
-5. **The default:** `Auto` with its fallbacks, once the lifecycle check passes in user mode.
+3. **The parts on x86-64:** the drivers and daemons, `caam-blob`'s port reader, `nac-audio`'s
+   explicit sync, the `cpuinfo` lines, the firmware-visible view in the x86 configuration, and
+   updating the app's embedded runtime to ship the x86-64 guest files.
+4. **Retire system emulation:** remove the ARM `virt` kernel config/build, TCG paths, and legacy
+   system-emulation docs from `main` once the VM reaches the HMI (system emulation remains
+   archived on its own branch).
 
 ## Status
 
-Designed, not implemented. A feasibility run booted the firmware's untouched userland under a
-static `qemu-arm` in a WHPX machine to systemd's default target, without emulated devices; the
-numbers above are from it.
+Step 1 (the machine) is implemented and verified on Windows under WHPX: the x86-64 6.6 kernel
+(`make kernel-x86`), `nac-init` for `x86_64-unknown-linux-musl` (`make guest-x86`, `binfmt_misc`
+flags `FPC`), the static-pie `qemu-arm` 11.2.0 build (`make qemu-arm`, defaulting to guest base 0,
+`cortex-a9` and the `< 0x3f000000` user address space with the `0xffff0000` helper page), and
+WHPX/KVM detection as the sole `nac-emu` launch path (missing hypervisor returns an error with a
+setup hint). Update provisioning and production boot reach `basic.target` and D-Bus service
+activation without the emulated devices or ioctl translations; Steps 2–4 (`qemu-arm`'s ioctl and
+record translations, x86-64 guest daemons/drivers and runtime packaging, and deleting system
+emulation from `main`) are next.

@@ -145,10 +145,7 @@ fn probe_virgl(backend: &QemuBackend) -> Result<Option<String>, Error> {
     if !backend.has_device(GL_DEVICE).context(|| format!("checking QEMU for {GL_DEVICE}"))? {
         return Ok(Some(format!("QEMU lacks {GL_DEVICE}")));
     }
-    Ok(match backend {
-        QemuBackend::Native { qemu_path } => os::check_host_gl_libraries(qemu_path),
-        QemuBackend::Wsl { .. } => None,
-    })
+    Ok(os::check_host_gl_libraries(&backend.qemu_path))
 }
 
 #[cfg(test)]
@@ -192,23 +189,23 @@ mod tests {
 
     #[test]
     fn failed_in_matches_gpu_startup_errors_and_ignores_unrelated_failures() {
-        let egl_log = "qemu-system-arm: egl: no drm render node available\n";
+        let egl_log = "qemu-system-x86_64: egl: no drm render node available\n";
         assert_eq!(
             Renderer::Virgl.failed_in(egl_log),
-            Some("qemu-system-arm: egl: no drm render node available")
+            Some("qemu-system-x86_64: egl: no drm render node available")
         );
         assert_eq!(Renderer::Software.failed_in(egl_log), None);
 
-        let display_log = "qemu-system-arm: Display 'egl-headless' is not available.\n";
+        let display_log = "qemu-system-x86_64: Display 'egl-headless' is not available.\n";
         assert_eq!(
             Renderer::Virgl.failed_in(display_log),
-            Some("qemu-system-arm: Display 'egl-headless' is not available.")
+            Some("qemu-system-x86_64: Display 'egl-headless' is not available.")
         );
 
-        let angle_log = "qemu-system-arm: Failed to initialize EGL display\n";
+        let angle_log = "qemu-system-x86_64: Failed to initialize EGL display\n";
         assert_eq!(
             Renderer::Virgl.failed_in(angle_log),
-            Some("qemu-system-arm: Failed to initialize EGL display")
+            Some("qemu-system-x86_64: Failed to initialize EGL display")
         );
 
         let gles_log = "Couldn't open libGLESv2.dll\n";
@@ -220,7 +217,7 @@ mod tests {
             Some("No provider of eglGetPlatformDisplay found")
         );
 
-        let unrelated = "qemu-system-arm: could not load kernel '/tmp/EGL/zImage'\n\
+        let unrelated = "qemu-system-x86_64: could not load kernel '/tmp/EGL/bzImage'\n\
                          virtio_gpu_virgl_process_cmd: ctrl 0x103, error 0x1203\n";
         assert_eq!(Renderer::Virgl.failed_in(unrelated), None);
     }

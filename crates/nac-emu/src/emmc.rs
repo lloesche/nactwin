@@ -75,7 +75,7 @@ pub(crate) fn create_image(path: &Path) -> io::Result<()> {
     })
 }
 
-/// The eMMC's files as the QEMU process sees them (see [`crate::QemuBackend::qemu_path`]).
+/// The eMMC's files as absolute host paths passed to QEMU.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EmmcPaths {
     pub image: String,
@@ -95,7 +95,7 @@ impl EmmcPaths {
             "-drive",
             &format!("if=none,id=emmc,format=raw,file={}", escape(&self.image)),
             "-device",
-            "emmc,drive=emmc,bus=/gpex-pcihost/pcie.0/mmc1/sd-bus",
+            "emmc,drive=emmc,bus=pcie.0/mmc1/sd-bus",
         ]
         .map(str::to_owned)
         .into();
@@ -162,7 +162,7 @@ mod tests {
                 "-drive",
                 "if=none,id=emmc,format=raw,file=/m/emmc,,1.img",
                 "-device",
-                "emmc,drive=emmc,bus=/gpex-pcihost/pcie.0/mmc1/sd-bus"
+                "emmc,drive=emmc,bus=pcie.0/mmc1/sd-bus"
             ]
         );
         let paths = EmmcPaths { maps: Some("/maps/maps.img".into()), ..paths };

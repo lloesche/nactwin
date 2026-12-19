@@ -15,9 +15,16 @@
 //!     medium: "medium.img".into(),
 //!     resources: "ResourceInstallation.tar.gz".into(),
 //! };
-//! let config =
-//!     MachineConfig::new("zImage", "nac-init", "rootfs.fsn", "nand.img", update, "run");
-//! let backend = QemuBackend::Native { qemu_path: "qemu-system-arm".into() };
+//! let config = MachineConfig::new(
+//!     "bzImage",
+//!     "nac-init",
+//!     "qemu-arm",
+//!     "rootfs.fsn",
+//!     "nand.img",
+//!     update,
+//!     "run",
+//! );
+//! let backend = QemuBackend::new("qemu-system-x86_64");
 //! let mut machine = Machine::start(&config, &backend, &nac_link::Stop::default())?;
 //! machine.connect_qmp(Duration::from_secs(10))?;
 //! println!("VNC on {}", machine.endpoints().vnc);
@@ -38,10 +45,11 @@
 //!   an existing one can't be used);
 //! - [`Sound`]: where the unit's sound goes;
 //! - [`Gpu`]: whether virtio-gpu uses the 2D software path or host-accelerated `virgl`;
-//! - [`QemuBackend`]: QEMU on this host or in WSL;
+//! - [`QemuBackend`]: how QEMU is started on this host;
 //! - [`qmp::Qmp`]: QEMU's control protocol (screenshots, resuming, shutdown, block statistics);
 //! - [`initramfs`], [`cpio`]: the boot image, including the payload of guest files.
 
+mod accel;
 mod atb;
 pub mod backend;
 pub mod bootloader;
@@ -73,6 +81,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::Duration;
 
+pub use accel::HostAccel;
 use atb::AtbPorts;
 pub use backend::QemuBackend;
 pub use console::{Ending, Said};
@@ -250,9 +259,10 @@ impl Machine {
         if cancel.is_stopped() {
             return Err(Error::Stopped);
         }
+        let accel = accel::resolve_usermode_accel(backend)?;
         let resolved = config.gpu.check_supported(backend)?;
         let mut renderer = resolved.renderer;
-        let mut driver = config.sound.audio_driver(backend);
+        let mut driver = config.sound.audio_driver();
         let mut silenced = None;
         let mut gpu_fallback = resolved.fallback;
 
@@ -260,7 +270,7 @@ impl Machine {
             if cancel.is_stopped() {
                 return Err(Error::Stopped);
             }
-            match Self::launch(config, backend, driver, renderer, cancel) {
+            match Self::launch(config, backend, accel, driver, renderer, cancel) {
                 Ok(mut machine) => {
                     machine.silenced = silenced;
                     machine.gpu_fallback = gpu_fallback;
@@ -295,6 +305,7 @@ impl Machine {
     fn launch(
         config: &MachineConfig,
         backend: &QemuBackend,
+        accel: HostAccel,
         driver: AudioDriver,
         renderer: Renderer,
         cancel: &Stop,
@@ -303,14 +314,9 @@ impl Machine {
         fs::create_dir_all(run_dir).context(|| format!("creating {}", run_dir.display()))?;
         let lock = lock_run_dir(run_dir)?;
         let pid_file = config.pid_file_path();
-        let qemu_path = |path: &Path| {
-            if cancel.is_stopped() {
-                return Err(Error::Stopped);
-            }
-            backend.qemu_path(path).context(|| format!("translating {}", path.display()))
-        };
+        let qemu_path = absolute_path;
         let qemu_pid_file = qemu_path(&pid_file)?;
-        let ended_stale = end_stale_qemu(&pid_file, &qemu_pid_file, backend)?;
+        let ended_stale = end_stale_qemu(&pid_file, &qemu_pid_file)?;
         if cancel.is_stopped() {
             return Err(Error::Stopped);
         }
@@ -325,6 +331,8 @@ impl Machine {
 
         let init =
             fs::read(&config.init).context(|| format!("reading {}", config.init.display()))?;
+        let qemu_arm = fs::read(&config.qemu_arm)
+            .context(|| format!("reading {}", config.qemu_arm.display()))?;
         let mut payload = config.payload.clone();
         payload.push(GuestFile::new(VUC_CONFIG_PATH, config.vuc.text().into_bytes(), 0o644));
         let resources = &config.update.resources;
@@ -334,8 +342,8 @@ impl Machine {
                 format!("preparing the language calibration from {}", resources.display())
             })?;
         payload.push(GuestFile::new(nac_image::emulation::LANGUAGE_ARCHIVE, archive, 0o644));
-        let initramfs =
-            initramfs::build(&init, &payload).map_err(|err| Error::Config(err.to_string()))?;
+        let initramfs = initramfs::build(&init, &qemu_arm, &payload)
+            .map_err(|err| Error::Config(err.to_string()))?;
         let initramfs_path = config.initramfs_path();
         fs::write(&initramfs_path, initramfs)
             .context(|| format!("writing {}", initramfs_path.display()))?;
@@ -362,7 +370,6 @@ impl Machine {
         let paths = QemuPaths {
             kernel: qemu_path(&config.kernel)?,
             initramfs: qemu_path(&initramfs_path)?,
-            board_tree: qemu_path(&config.board_tree_path())?,
             device_tree: qemu_path(&config.device_tree_path())?,
             rootfs: qemu_path(&config.rootfs)?,
             nand: qemu_path(&config.nand)?,
@@ -382,7 +389,7 @@ impl Machine {
             qemu_log: run_dir.join("qemu.log"),
             serial_log: endpoints.serial_log.clone(),
             pid_file,
-            qemu_pid_file,
+            accel,
             audio_driver: driver,
             renderer,
             stop: Stop::default(),
@@ -399,6 +406,11 @@ impl Machine {
             gpu_fallback: None,
             _lock: lock,
         })
+    }
+
+    /// The hardware accelerator backing the x86-64 user-mode VM.
+    pub fn accel(&self) -> HostAccel {
+        self.setup.accel
     }
 
     /// The system the current start boots.
@@ -448,7 +460,7 @@ impl Machine {
         &self.setup.qemu_log
     }
 
-    /// The process id of QEMU, or of `wsl.exe` running it.
+    /// The process id of QEMU.
     pub fn pid(&self) -> Option<u32> {
         match &self.state {
             State::Running(start) => Some(start.child.id()),
@@ -524,11 +536,7 @@ impl Machine {
 
     /// Saves the display as a PNG at `path` on the host.
     pub fn screenshot(&mut self, path: &Path) -> Result<(), Error> {
-        let target = self
-            .setup
-            .backend
-            .qemu_path(path)
-            .context(|| format!("translating {}", path.display()))?;
+        let target = absolute_path(path)?;
         let stop = self.setup.stop.clone();
         let deadline = Deadline::after(Duration::from_secs(5)).with_stop(&stop);
         self.qmp(deadline)?.screendump(&target, deadline)?;
@@ -648,9 +656,8 @@ impl Machine {
 
     /// Stops the machine the way one would switch off a computer with care: has the guest
     /// flush its filesystems through its root shell (best effort; a guest that is still
-    /// booting doesn't answer), then asks QEMU to quit over QMP (which also reaches a QEMU
-    /// inside WSL), and kills it if that doesn't work. Takes up to about ten seconds. The
-    /// telematics box stops with it.
+    /// booting doesn't answer), then asks QEMU to quit over QMP, and kills it if that doesn't
+    /// work. Takes up to about ten seconds. The telematics box stops with it.
     ///
     /// The flush only saves the latest changes: the emulated flash is written through to the
     /// disk image, so even a hard stop leaves UBI and UBIFS consistent (see `docs/emulator.md`).
@@ -770,16 +777,19 @@ fn lock_run_dir(run_dir: &Path) -> Result<File, Error> {
     }
 }
 
+/// Resolves `path` to an absolute host path string for QEMU.
+fn absolute_path(path: &Path) -> Result<String, Error> {
+    std::path::absolute(path)
+        .map(|absolute| absolute.to_string_lossy().into_owned())
+        .context(|| format!("resolving {}", path.display()))
+}
+
 /// Ends the QEMU that wrote `pid_file` (given to it as `qemu_pid_file`), if it still runs, and
 /// removes the file. Returns whether there was one. The pid file is in the machine's run
 /// directory, which the caller holds (see [`lock_run_dir`]), so such a QEMU was started for
 /// this machine and outlived its host program, or is the caller's own. Only that very process
 /// is ended (see [`os::PidFile`]), never one that has since been given its number.
-pub(crate) fn end_stale_qemu(
-    pid_file: &Path,
-    qemu_pid_file: &str,
-    backend: &QemuBackend,
-) -> Result<bool, Error> {
+fn end_stale_qemu(pid_file: &Path, qemu_pid_file: &str) -> Result<bool, Error> {
     let Some(recorded) = read_pid_file(pid_file, qemu_pid_file)? else {
         // Missing, or naming no process.
         return match fs::remove_file(pid_file) {
@@ -789,7 +799,7 @@ pub(crate) fn end_stale_qemu(
             _ => Ok(false),
         };
     };
-    let ended = backend.kill_qemu(&recorded).context(|| {
+    let ended = os::kill_qemu(&recorded).context(|| {
         format!("ending the QEMU (pid {}) left running from {}", recorded.pid, pid_file.display())
     })?;
     fs::remove_file(pid_file).context(|| format!("removing {}", pid_file.display()))?;
@@ -877,20 +887,19 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nac-emu-pid-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let pid_file = dir.join("qemu.pid");
-        let backend = QemuBackend::Native { qemu_path: "qemu-system-arm".into() };
         let qemu_pid_file = pid_file.to_string_lossy();
-        assert!(!end_stale_qemu(&pid_file, &qemu_pid_file, &backend).unwrap(), "no file");
+        assert!(!end_stale_qemu(&pid_file, &qemu_pid_file).unwrap(), "no file");
 
         // This test process is no QEMU; the trailing line is what Windows QEMU leaves behind.
         fs::write(&pid_file, format!("{}\n99\n", std::process::id())).unwrap();
         let recorded = read_pid_file(&pid_file, &qemu_pid_file).unwrap().unwrap();
         assert_eq!(recorded.pid, std::process::id());
-        assert!(!end_stale_qemu(&pid_file, &qemu_pid_file, &backend).unwrap());
+        assert!(!end_stale_qemu(&pid_file, &qemu_pid_file).unwrap());
         assert!(!pid_file.exists());
 
         fs::write(&pid_file, "garbage").unwrap();
         assert!(read_pid_file(&pid_file, &qemu_pid_file).unwrap().is_none());
-        assert!(!end_stale_qemu(&pid_file, &qemu_pid_file, &backend).unwrap());
+        assert!(!end_stale_qemu(&pid_file, &qemu_pid_file).unwrap());
         assert!(!pid_file.exists());
         fs::remove_dir_all(dir).unwrap();
     }

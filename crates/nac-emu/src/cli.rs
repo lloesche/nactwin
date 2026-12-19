@@ -21,8 +21,7 @@ pub const SHARED_FLAGS_HELP: &str = "\
   --gnssd <file>             the emulated GNSS receiver (nac-gnssd) to install
   --diranad <file>           the emulated Dirana3, AM/FM tuners and audio DSP (nac-diranad),
                              to install
-  --qemu <path>              QEMU executable (default: qemu-system-arm)
-  --wsl <distro>             run qemu-system-arm in WSL instead (Windows)
+  --qemu <path>              QEMU executable (default: qemu-system-x86_64)
   --maps <maps.img>          give the unit maps: the map image of a map update
                              (`nac-unpack maps`)
   --atb present|absent       whether the car has a telematics box (default present); its log
@@ -45,6 +44,7 @@ pub const SHARED_FLAGS_HELP: &str = "\
 pub struct MachineFlags {
     kernel: Option<PathBuf>,
     init: Option<PathBuf>,
+    qemu_arm: Option<PathBuf>,
     rootfs: Option<PathBuf>,
     nand: Option<PathBuf>,
     run_dir: Option<PathBuf>,
@@ -109,19 +109,14 @@ impl MachineFlags {
         match flag {
             "--kernel" => self.kernel = Some(PathBuf::from(next()?)),
             "--init" => self.init = Some(PathBuf::from(next()?)),
+            "--qemu-arm" => self.qemu_arm = Some(PathBuf::from(next()?)),
             "--rootfs" => self.rootfs = Some(PathBuf::from(next()?)),
             "--maps" => self.maps = Some(PathBuf::from(next()?)),
             "--tsw" => self.tsw = Some(PathBuf::from(next()?)),
             "--update-system" => self.update_system = Some(PathBuf::from(next()?)),
             "--medium" => self.medium = Some(PathBuf::from(next()?)),
             "--resources" => self.resources = Some(PathBuf::from(next()?)),
-            "--qemu" => self.backend = Some(QemuBackend::Native { qemu_path: next()?.into() }),
-            "--wsl" => {
-                if !QemuBackend::WSL_AVAILABLE {
-                    return Err("--wsl is only available on Windows".into());
-                }
-                self.backend = Some(QemuBackend::Wsl { distro: next()? });
-            }
+            "--qemu" => self.backend = Some(QemuBackend::new(next()?)),
             "--payload" => {
                 let value = next()?;
                 let (guest, host) =
@@ -240,6 +235,7 @@ impl MachineFlags {
         let missing: Vec<&str> = [
             ("--kernel", self.kernel.is_none()),
             ("--init", self.init.is_none()),
+            ("--qemu-arm", self.qemu_arm.is_none()),
             ("--rootfs", self.rootfs.is_none()),
             ("--tsw", self.tsw.is_none()),
             ("--update-system", self.update_system.is_none()),
@@ -255,6 +251,7 @@ impl MachineFlags {
         }
         let kernel = self.kernel.expect("checked above");
         let init = self.init.expect("checked above");
+        let qemu_arm = self.qemu_arm.expect("checked above");
         let rootfs = self.rootfs.expect("checked above");
         let update = Update {
             test_software: self.tsw.expect("checked above"),
@@ -262,7 +259,7 @@ impl MachineFlags {
             medium: self.medium.expect("checked above"),
             resources: self.resources.expect("checked above"),
         };
-        let mut config = MachineConfig::new(kernel, init, rootfs, nand, update, run_dir);
+        let mut config = MachineConfig::new(kernel, init, qemu_arm, rootfs, nand, update, run_dir);
         config.payload = self.payload;
         config.share = self.share;
         config.atb = self.atb.unwrap_or(config.atb);
@@ -292,9 +289,7 @@ impl MachineFlags {
                 radio: radio.unwrap_or(free.radio),
             });
         }
-        let backend = self
-            .backend
-            .unwrap_or_else(|| QemuBackend::Native { qemu_path: "qemu-system-arm".into() });
+        let backend = self.backend.unwrap_or_else(|| QemuBackend::new("qemu-system-x86_64"));
         Ok((config, backend))
     }
 }
@@ -311,9 +306,11 @@ mod tests {
     fn base_args() -> Vec<String> {
         [
             "--kernel",
-            "zImage",
+            "bzImage",
             "--init",
             "nac-init",
+            "--qemu-arm",
+            "qemu-arm",
             "--rootfs",
             "rootfs.fsn",
             "--tsw",
@@ -347,8 +344,10 @@ mod tests {
                 "host",
                 "--gpu",
                 "software",
+                "--qemu-arm",
+                "/opt/qemu-arm",
                 "--qemu",
-                "/opt/qemu-system-arm",
+                "/opt/qemu-system-x86_64",
                 "--cpus",
                 "6",
                 "--memory",
@@ -372,32 +371,35 @@ mod tests {
         assert_eq!(config.run_reason, RunReason::RestartUser);
         assert_eq!(config.sound, Sound::Host);
         assert_eq!(config.gpu, Gpu::Software);
+        assert_eq!(config.qemu_arm, PathBuf::from("/opt/qemu-arm"));
         assert_eq!(config.cpus, 6);
         assert_eq!(config.memory_mib, 1024);
-        assert_eq!(backend, QemuBackend::Native { qemu_path: "/opt/qemu-system-arm".into() });
+        assert_eq!(backend, QemuBackend::new("/opt/qemu-system-x86_64"));
     }
 
     #[test]
-    fn wsl_flag_is_accepted_on_windows_and_rejected_elsewhere() {
+    fn defaults_to_x86_64_qemu() {
+        let mut flags = MachineFlags::default();
+        let mut iter = base_args().into_iter();
+        while let Some(flag) = iter.next() {
+            assert!(flags.take(&flag, &mut iter).unwrap());
+        }
+        let (_, backend) = flags.into_config_unplaced().unwrap();
+        assert_eq!(backend, QemuBackend::new("qemu-system-x86_64"));
+    }
+
+    #[test]
+    fn requires_qemu_arm() {
         let mut flags = MachineFlags::default();
         let mut args = base_args();
-        args.extend(["--wsl".to_owned(), "Fedora".to_owned()]);
+        let pos = args.iter().position(|arg| arg == "--qemu-arm").unwrap();
+        args.drain(pos..pos + 2);
         let mut iter = args.into_iter();
-        let mut result = Ok(());
         while let Some(flag) = iter.next() {
-            if let Err(err) = flags.take(&flag, &mut iter) {
-                result = Err(err);
-                break;
-            }
+            assert!(flags.take(&flag, &mut iter).unwrap());
         }
-        if QemuBackend::WSL_AVAILABLE {
-            result.unwrap();
-            let (_, backend) = flags.into_config_unplaced().unwrap();
-            assert!(matches!(backend, QemuBackend::Wsl { ref distro } if distro == "Fedora"));
-        } else {
-            let err = result.unwrap_err();
-            assert!(err.contains("Windows"), "{err}");
-        }
+        let err = flags.into_config_unplaced().unwrap_err();
+        assert_eq!(err, "--qemu-arm is required");
     }
 
     #[test]

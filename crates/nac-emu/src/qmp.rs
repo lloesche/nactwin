@@ -92,8 +92,7 @@ impl Qmp {
         Ok(reply["return"].take())
     }
 
-    /// Saves the display as a PNG. The path is resolved by the QEMU process (see
-    /// [`crate::QemuBackend::qemu_path`]).
+    /// Saves the display as a PNG at the absolute host path `qemu_path`.
     pub fn screendump(&mut self, qemu_path: &str, deadline: Deadline<'_>) -> Result<(), QmpError> {
         self.execute(
             "screendump",

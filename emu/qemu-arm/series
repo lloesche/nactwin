@@ -1,0 +1,6 @@
+# Patches applied in order by emu/qemu-arm/build.sh to the pinned QEMU release (-p1, applying
+# cleanly with git apply and zero fuzz).
+#
+# Ownership: nac-defaults.patch sets the binfmt_misc defaults (guest_base=0, cortex-a9); ARM32
+# ioctl translation patches and firmware-visible /proc/cpuinfo patches append below.
+nac-defaults.patch

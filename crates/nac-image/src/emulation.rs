@@ -84,12 +84,12 @@ SUBSYSTEM==\"drm\", KERNEL==\"renderD*\", MODE=\"0666\"
 
 /// The unit's debug console is its first UART, `ttymxc0`: the firmware's debug target starts a
 /// getty there (`serial-getty@ttymxc0.service`, 20 s after boot) and some tools write to it. The
-/// emulated board's first UART is `ttyAMA0`, the system console; udev gives it the unit's name
-/// as well, so the firmware's console services work unchanged.
+/// emulated board's first UART is `ttyS0`; udev gives it the unit's name as well, so the
+/// firmware's console services work unchanged.
 const CONSOLE_UDEV_RULE: &str = "etc/udev/rules.d/60-nac-emu-console.rules";
 const CONSOLE_ALIAS: &str = "\
 # nac-emu: the emulated board's system console is the unit's debug UART
-SUBSYSTEM==\"tty\", KERNEL==\"ttyAMA0\", SYMLINK+=\"ttymxc0\"
+SUBSYSTEM==\"tty\", KERNEL==\"ttyS0\", SYMLINK+=\"ttymxc0\"
 ";
 
 /// The firmware's template for serial consoles; its `ttymxc0` instance is the debug console.
@@ -447,9 +447,9 @@ mod tests {
     fn the_debug_console_is_the_system_console_with_a_root_login() {
         let layout = overlay();
         let Some(Node::File(rule)) = node(&layout, CONSOLE_UDEV_RULE) else { panic!() };
-        assert!(
-            String::from_utf8(rule).unwrap().contains(r#"KERNEL=="ttyAMA0", SYMLINK+="ttymxc0""#)
-        );
+        let rule = String::from_utf8(rule).unwrap();
+        assert!(rule.contains(r#"KERNEL=="ttyS0", SYMLINK+="ttymxc0""#));
+        assert!(!rule.contains("ttyAMA0"));
         let drop_in = Path::new(UNITS).join(format!("{CONSOLE_GETTY}.d/nac-emu.conf"));
         let Some(Node::File(drop_in)) = node(&layout, drop_in) else { panic!() };
         let drop_in = String::from_utf8(drop_in).unwrap();

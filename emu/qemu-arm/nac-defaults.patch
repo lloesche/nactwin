@@ -1,0 +1,159 @@
+SPDX-License-Identifier: GPL-2.0-or-later
+
+linux-user/arm: default to guest_base=0, cortex-a9 and < 0x3f000000 VA
+
+When qemu-arm is registered as a binfmt_misc interpreter (flags FPC), Linux
+passes no extra CLI flags to the interpreter and systemd scrubs environment
+variables for spawned services. Build the unit's three defaults into ARM
+user mode while keeping explicit -B/-cpu/-R overrides working:
+
+1. guest_base=0 (matching -B 0) so guest pointers inside driver ioctl structs
+   remain valid host lower-4 GiB addresses.
+2. CPU model cortex-a9 (matching the unit's i.MX6 Quad rather than QEMU's
+   "max" CPU, which advertises idiv/LPAE/crypto features absent on the unit).
+3. User address-space ceiling below 0x3f000000 (matching the unit's 1G/3G
+   split) while keeping guest_addr_max at UINT32_MAX so the ARM kuser helper
+   page at 0xffff0000 stays mapped and valid. Upstream -R below 0xffff0000
+   aborts in init_guest_commpage() -> page_set_flags() because guest_addr_max
+   is lowered to reserved_va; capping guest mmap/mremap/mprotect/munmap/
+   madvise/shmat against reserved_va keeps all firmware mappings below
+   0x3f000000 without breaking the helper page.
+
+--- a/linux-user/main.c
++++ b/linux-user/main.c
+@@ -790,6 +790,15 @@ int main(int argc, char **argv, char **envp)
+         optind++;
+     }
+ 
++#if defined(TARGET_ARM) && !defined(TARGET_AARCH64)
++    if (!have_guest_base) {
++        guest_base = 0;
++        have_guest_base = true;
++    }
++    if (cpu_model == NULL) {
++        cpu_model = "cortex-a9";
++    }
++#endif
+     if (cpu_model == NULL) {
+         cpu_model = get_elf_cpu_model(get_elf_eflags(execfd));
+     }
+@@ -841,11 +850,24 @@ int main(int argc, char **argv, char **envp)
+             exit(EXIT_FAILURE);
+         }
+     } else if (HOST_LONG_BITS == 64 && TARGET_VIRT_ADDR_SPACE_BITS <= 32) {
++#if defined(TARGET_ARM) && !defined(TARGET_AARCH64)
++        /*
++         * Match the unit's 1G/3G split: user mappings stay below 0x3f000000,
++         * while guest_addr_max remains UINT32_MAX so the ARM kuser helper
++         * page at 0xffff0000 stays valid.
++         */
++        reserved_va = MIN(max_reserved_va, 0x3f000000ul - 1);
++#else
+         /* MAX_RESERVED_VA + 1 is a large power of 2, so is aligned. */
+         reserved_va = max_reserved_va;
++#endif
+     }
+     if (reserved_va != 0) {
++#if defined(TARGET_ARM) && !defined(TARGET_AARCH64)
++        guest_addr_max = UINT32_MAX;
++#else
+         guest_addr_max = reserved_va;
++#endif
+     } else if (MIN(TARGET_VIRT_ADDR_SPACE_BITS, TARGET_ABI_BITS) <= 32) {
+         guest_addr_max = UINT32_MAX;
+     } else {
+--- a/linux-user/mmap.c
++++ b/linux-user/mmap.c
+@@ -173,6 +173,17 @@ static int target_to_host_prot(int prot)
+ #define TARGET_PAGE_NOTSTICKY  0
+ #endif
+ 
++/*
++ * Check that [start, start + len) fits within the guest's mappable VA space
++ * (reserved_va when set, which may lie below guest_addr_max on ARM32 so the
++ * kuser helper page at 0xffff0000 stays addressable).
++ */
++static inline bool guest_mmap_range_valid(abi_ulong start, abi_ulong len)
++{
++    unsigned long limit = reserved_va ? reserved_va : guest_addr_max;
++    return len > 0 && len - 1 <= limit && start <= limit - len + 1;
++}
++
+ /* NOTE: all the constants are the HOST ones, but addresses are target. */
+ int target_mprotect(abi_ulong start, abi_ulong len, int target_prot)
+ {
+@@ -196,7 +207,7 @@ int target_mprotect(abi_ulong start, abi_ulong len, int target_prot)
+         return 0;
+     }
+     len = TARGET_PAGE_ALIGN(len);
+-    if (!guest_range_valid_untagged(start, len)) {
++    if (!guest_mmap_range_valid(start, len)) {
+         return -TARGET_ENOMEM;
+     }
+ 
+@@ -996,7 +1007,7 @@ abi_long target_mmap(abi_ulong start, abi_ulong len, int target_prot,
+             errno = EINVAL;
+             return -1;
+         }
+-        if (!guest_range_valid_untagged(start, len)) {
++        if (!guest_mmap_range_valid(start, len)) {
+             errno = ENOMEM;
+             return -1;
+         }
+@@ -1091,7 +1102,7 @@ int target_munmap(abi_ulong start, abi_ulong len)
+         return -1;
+     }
+     len = TARGET_PAGE_ALIGN(len);
+-    if (len == 0 || !guest_range_valid_untagged(start, len)) {
++    if (len == 0 || !guest_mmap_range_valid(start, len)) {
+         errno = EINVAL;
+         return -1;
+     }
+@@ -1115,9 +1126,9 @@ abi_long target_mremap(abi_ulong old_addr, abi_ulong old_size,
+     void *host_addr;
+ 
+     if (((flags & MREMAP_FIXED) &&
+-         !guest_range_valid_untagged(new_addr, new_size)) ||
++         !guest_mmap_range_valid(new_addr, new_size)) ||
+         ((flags & MREMAP_MAYMOVE) == 0 &&
+-         !guest_range_valid_untagged(old_addr, new_size))) {
++         !guest_mmap_range_valid(old_addr, new_size))) {
+         errno = EINVAL;
+         return -1;
+     }
+@@ -1173,7 +1184,7 @@ abi_long target_mremap(abi_ulong old_addr, abi_ulong old_size,
+         return new_addr;
+     }
+ 
+-    if (!guest_range_valid_untagged(old_addr, old_size)) {
++    if (!guest_mmap_range_valid(old_addr, old_size)) {
+         errno = EFAULT;
+         return -1;
+     }
+@@ -1223,7 +1234,7 @@ abi_long target_mremap(abi_ulong old_addr, abi_ulong old_size,
+ 
+             if (host_addr != MAP_FAILED) {
+                 /* Check if address fits target address space */
+-                if (!guest_range_valid_untagged(h2g(host_addr), new_size)) {
++                if (!guest_mmap_range_valid(h2g(host_addr), new_size)) {
+                     /* Revert mremap() changes */
+                     host_addr = mremap(g2h_untagged(old_addr),
+                                        new_size, old_size, flags);
+@@ -1268,7 +1279,7 @@ abi_long target_madvise(abi_ulong start, abi_ulong len_in, int advice)
+         return 0;
+     }
+     len = TARGET_PAGE_ALIGN(len_in);
+-    if (len == 0 || !guest_range_valid_untagged(start, len)) {
++    if (len == 0 || !guest_mmap_range_valid(start, len)) {
+         return -TARGET_EINVAL;
+     }
+ 
+@@ -1470,7 +1481,7 @@ abi_long target_shmat(CPUArchState *cpu_env, int shmid,
+     h_len = ROUND_UP(shm_info.shm_segsz, h_pagesize);
+     m_len = MAX(t_len, h_len);
+ 
+-    if (!guest_range_valid_untagged(shmaddr, m_len)) {
++    if (!guest_mmap_range_valid(shmaddr, m_len)) {
+         return -TARGET_EINVAL;
+     }
+ 

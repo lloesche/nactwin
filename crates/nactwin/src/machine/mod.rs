@@ -2,9 +2,9 @@
 //! it, watch it, stop it.
 //!
 //! [`Launcher`] and [`Machine`] are the seam to the `nac-emu` crate: [`QemuLauncher`] runs
-//! QEMU natively (`qemu-system-arm`) or inside WSL, [`ExternalLauncher`] attaches to an
-//! emulator started separately (e.g. with `make run`), and [`UnavailableLauncher`] stands in
-//! when neither is possible, failing every launch with the reason.
+//! QEMU natively (`qemu-system-x86_64`), [`ExternalLauncher`] attaches to an emulator started
+//! separately (e.g. with `make run`), and [`UnavailableLauncher`] stands in when neither is
+//! possible, failing every launch with the reason.
 
 mod embedded;
 mod external;

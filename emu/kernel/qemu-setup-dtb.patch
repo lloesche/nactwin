@@ -1,0 +1,90 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+x86/setup: work around QEMU x86_load_linux() SETUP_DTB offset bug
+
+In QEMU's x86_load_linux() (hw/i386/x86-common.c, observed in QEMU 11.1.94
+and 11.2.0), passing -dtb appends a struct setup_data (SETUP_DTB) plus the
+DTB blob to the full bzImage buffer at setup_data_offset and writes
+prot_addr + setup_data_offset into boot_params.hdr.setup_data, then strips
+setup_size bytes when handing FW_CFG_KERNEL_DATA (kernel + setup_size) to
+linuxboot_dma. The SETUP_DTB header therefore lands in guest RAM at
+hdr.setup_data - setup_size while hdr.setup_data points into zeroed memory.
+
+Detect that exact QEMU bootloader offset (type_of_loader 0xb*, empty header
+at hdr.setup_data, valid SETUP_DTB with OF_DT_HEADER magic at
+hdr.setup_data - setup_size) and repair hdr.setup_data before memblock,
+e820 and OF consume the setup_data list. If a fixed QEMU sets the right
+address, hdr.setup_data is non-empty and this fixup does nothing.
+
+--- a/arch/x86/kernel/setup.c
++++ b/arch/x86/kernel/setup.c
+@@ -15,6 +15,7 @@
+ #include <linux/initrd.h>
+ #include <linux/iscsi_ibft.h>
+ #include <linux/memblock.h>
++#include <linux/of_fdt.h>
+ #include <linux/panic_notifier.h>
+ #include <linux/pci.h>
+ #include <linux/root_dev.h>
+@@ -432,6 +433,53 @@ static void __init parse_setup_data(void)
+ 	}
+ }
+ 
++#ifdef CONFIG_OF_EARLY_FLATTREE
++/*
++ * QEMU's x86_load_linux() (hw/i386/x86-common.c, QEMU 11.1.94 / 11.2.0) sets
++ * hdr.setup_data = prot_addr + setup_data_offset without subtracting
++ * setup_size even though FW_CFG_KERNEL_DATA starts at kernel + setup_size.
++ * Detect that exact offset and repair hdr.setup_data before memblock/e820/OF
++ * inspect the setup_data list.
++ */
++static void __init fixup_qemu_setup_dtb(void)
++{
++	struct setup_data *data;
++	u64 pa_data, setup_size, pa_fixed;
++	bool empty;
++	__be32 magic;
++
++	pa_data = boot_params.hdr.setup_data;
++	if (!pa_data || (boot_params.hdr.type_of_loader & 0xf0) != 0xb0)
++		return;
++
++	setup_size = (u64)((boot_params.hdr.setup_sects ?: 4) + 1) * 512;
++	if (pa_data <= setup_size)
++		return;
++
++	data = early_memremap(pa_data, sizeof(*data));
++	if (!data)
++		return;
++	empty = data->next == 0 && data->type == 0 && data->len == 0;
++	early_memunmap(data, sizeof(*data));
++	if (!empty)
++		return;
++
++	pa_fixed = pa_data - setup_size;
++	data = early_memremap(pa_fixed, sizeof(*data) + sizeof(magic));
++	if (!data)
++		return;
++	if (data->next == 0 && data->type == SETUP_DTB &&
++	    data->len >= sizeof(magic)) {
++		memcpy(&magic, data->data, sizeof(magic));
++		if (be32_to_cpu(magic) == OF_DT_HEADER)
++			boot_params.hdr.setup_data = pa_fixed;
++	}
++	early_memunmap(data, sizeof(*data) + sizeof(magic));
++}
++#else
++static inline void fixup_qemu_setup_dtb(void) { }
++#endif
++
+ static void __init memblock_x86_reserve_range_setup_data(void)
+ {
+ 	struct setup_indirect *indirect;
+@@ -795,6 +843,7 @@ static void __init early_reserve_memory(void)
+ 
+ 	early_reserve_initrd();
+ 
++	fixup_qemu_setup_dtb();
+ 	memblock_x86_reserve_range_setup_data();
+ 
+ 	reserve_bios_regions();

@@ -56,7 +56,7 @@ pub enum Error {
 pub struct CheckConfig {
     /// Emulated machine configuration (kernel, init, rootfs, update files, payloads, watchdog).
     pub machine: MachineConfig,
-    /// How QEMU is invoked (native executable or WSL).
+    /// The host QEMU executable.
     pub backend: QemuBackend,
     /// Directory where `report.md`, `logs/` and `screenshots/` are written.
     pub output_dir: PathBuf,

@@ -156,7 +156,15 @@ mod tests {
             medium: dir.join("medium.img"),
             resources: dir.join("resources.tar.gz"),
         };
-        MachineConfig::new("k", "i", dir.join("rootfs.fsn"), dir.join("nand.img"), update, "run")
+        MachineConfig::new(
+            "k",
+            "i",
+            "q",
+            dir.join("rootfs.fsn"),
+            dir.join("nand.img"),
+            update,
+            "run",
+        )
     }
 
     fn partition(emmc: &Path) {

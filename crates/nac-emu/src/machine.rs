@@ -7,7 +7,7 @@
 //!   created blank, and, where it has maps, the map image (read-only), see [`Emmc`]; where it
 //!   has the rest of the firmware update, the test software's root filesystem image, the update
 //!   system seed and the update medium (all read-only), see [`Update`];
-//! - the system console on the first serial port (ttyAMA0, which the guest also knows by the
+//! - the system console on the first serial port (ttyS0, which the guest also knows by the
 //!   unit's name for its debug UART, ttymxc0), served on a TCP port and logged to a file; a root
 //!   shell for tools on a virtio console (hvc0); the VUC link, the touch link, the position
 //!   link and the radio link on virtio serial ports named [`VUC_PORT_NAME`],
@@ -36,6 +36,7 @@ use nac_image::boot::{
 use nac_image::bootloader::{Boot, BootMode, RunReason};
 use nac_vuc::config::VucConfig;
 
+use crate::accel::HostAccel;
 use crate::atb::{self, AtbPorts};
 use crate::device_key;
 use crate::emmc::{Emmc, EmmcPaths};
@@ -47,17 +48,36 @@ use crate::usb;
 /// Both 800×480 NAC outputs side by side: the touchscreen at x = 0, the cluster feed at x = 800.
 pub const DISPLAY_SIZE: (u32, u32) = (1600, 480);
 
-/// The kernel command line before the bootloader's parameters (see
-/// [`nac_image::bootloader`], which also bring UBI's fastmap, `ubi.fm_autoconvert`). As on the
-/// unit, the kernel keeps its oops records on the NAND's second partition (`mtdoops.mtddev=1`).
-pub const KERNEL_COMMAND_LINE: &str = "console=ttyAMA0 loglevel=6 printk.devkmsg=on net.ifnames=0 \
-                                        systemd.show_status=0 mtdoops.mtddev=1";
+/// The kernel command line before the bootloader's parameters (see [`nac_image::bootloader`],
+/// which also bring UBI's fastmap, `ubi.fm_autoconvert`). As on the unit, the kernel keeps its
+/// oops records on the NAND's second partition (`mtdoops.mtddev=1`).
+pub const KERNEL_COMMAND_LINE: &str = "console=ttyS0 loglevel=6 printk.devkmsg=on net.ifnames=0 systemd.show_status=0 mtdoops.mtddev=1";
 
-/// QEMU's generic ARM board, with its memory below 4 GiB as a 32-bit system has it.
-const MACHINE: &str = "virt,highmem=off";
+/// Builds the full kernel command line for `boot`, `renderer` and any extra arguments.
+fn kernel_command_line(boot: Boot, renderer: Renderer, extra: &[String]) -> String {
+    let mut append = String::from(KERNEL_COMMAND_LINE);
+    for arg in boot.parameters() {
+        append.push(' ');
+        append.push_str(&arg);
+    }
+    if let Some(arg) = gpu::kernel_arg(renderer) {
+        append.push(' ');
+        append.push_str(arg);
+    }
+    for arg in extra {
+        append.push(' ');
+        append.push_str(arg);
+    }
+    append
+}
 
-/// The most CPUs the machine can have: the interrupt controller of QEMU's `virt` board, a GICv2,
-/// serves at most eight.
+/// QEMU's x86-64 PCIe board for the user-mode VM.
+const MACHINE: &str = "q35";
+
+/// Host CPU pass-through for hardware-accelerated VMs (WHPX/KVM).
+const CPU: &str = "host";
+
+/// The most CPUs the machine can have (matches `CONFIG_NR_CPUS=8` in `emu/kernel/nac-x86.config`).
 pub const MAX_CPUS: u32 = 8;
 
 /// The unit's CPU cores (an i.MX6 Quad): the default, so the firmware sees the machine it was
@@ -139,10 +159,12 @@ impl Ports {
 /// Everything a machine is started from. Paths are on the host running `nac-emu`.
 #[derive(Debug, Clone)]
 pub struct MachineConfig {
-    /// The guest kernel (zImage).
+    /// The guest kernel (bzImage).
     pub kernel: PathBuf,
     /// The `nac-init` binary.
     pub init: PathBuf,
+    /// The static-pie `qemu-arm` interpreter embedded into `/qemu-arm` in the initramfs.
+    pub qemu_arm: PathBuf,
     /// The firmware's decrypted production root filesystem image (`rootfs.fsn`), used read-only.
     pub rootfs: PathBuf,
     /// The emulated NAND's image: the unit's chip, created as erased flash if missing (see
@@ -169,9 +191,8 @@ pub struct MachineConfig {
     /// Where the machine's working files go: the initramfs, the device tree, the logs and QEMU's
     /// pid file.
     pub run_dir: PathBuf,
-    /// CPU cores, 1 to [`MAX_CPUS`]; by default the unit's [`UNIT_CPUS`]. Each core is emulated
-    /// on a host thread of its own (QEMU's multi-threaded TCG); the firmware runs on more cores
-    /// as well.
+    /// CPU cores, 1 to [`MAX_CPUS`]; by default the unit's [`UNIT_CPUS`]. Each core runs on a
+    /// host vCPU thread (WHPX/KVM); the firmware runs on more cores as well.
     pub cpus: u32,
     pub memory_mib: u32,
     /// Fixed ports, or `None` (the default) for free ones chosen at every start; the started
@@ -203,6 +224,7 @@ impl MachineConfig {
     pub fn new(
         kernel: impl Into<PathBuf>,
         init: impl Into<PathBuf>,
+        qemu_arm: impl Into<PathBuf>,
         rootfs: impl Into<PathBuf>,
         nand: impl Into<PathBuf>,
         update: Update,
@@ -212,6 +234,7 @@ impl MachineConfig {
         Self {
             kernel: kernel.into(),
             init: init.into(),
+            qemu_arm: qemu_arm.into(),
             rootfs: rootfs.into(),
             device_key: nand.with_file_name("device-key.bin"),
             emmc: Emmc::new(nand.with_file_name("emmc.img")),
@@ -274,11 +297,6 @@ impl MachineConfig {
         self.run_dir.join("factory.log")
     }
 
-    /// The board's device tree, as QEMU makes it.
-    pub(crate) fn board_tree_path(&self) -> PathBuf {
-        self.run_dir.join("board.dtb")
-    }
-
     /// The device tree the machine boots with.
     pub(crate) fn device_tree_path(&self) -> PathBuf {
         self.run_dir.join("device-tree.dtb")
@@ -306,14 +324,12 @@ pub struct Endpoints {
     pub radio: SocketAddr,
 }
 
-/// Host paths as the QEMU process sees them (see [`crate::QemuBackend::qemu_path`]).
+/// Absolute host paths passed to QEMU.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct QemuPaths {
     pub kernel: String,
     pub initramfs: String,
-    /// The board's device tree as QEMU makes it (see [`device_tree_dump_args`]).
-    pub board_tree: String,
-    /// The device tree the machine boots with: the board's with the bootloader's additions.
+    /// The device tree the machine boots with (`SETUP_DTB`).
     pub device_tree: String,
     pub rootfs: String,
     pub nand: String,
@@ -325,40 +341,43 @@ pub(crate) struct QemuPaths {
     pub share: Option<String>,
 }
 
-/// The arguments that make the board and boot it, for a start that boots `boot`: its device
-/// tree follows from them.
-fn board_args(
+/// Resolved per-launch host backends passed into [`qemu_args`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LaunchBackends {
+    pub accel: HostAccel,
+    pub audio_driver: AudioDriver,
+    pub renderer: Renderer,
+}
+
+/// The QEMU command line (without the executable) for a start that boots `boot`; `atb_ports`
+/// are the telematics box's links where the machine has one, and `backends` selects the host
+/// hypervisor accelerator, sound driver and virtio-gpu setup. The guest's restarts end QEMU
+/// (`-no-reboot`): each start goes through the host, as the unit's goes through its bootloader.
+pub(crate) fn qemu_args(
     config: &MachineConfig,
     boot: Boot,
+    ports: Ports,
+    atb_ports: Option<AtbPorts>,
     paths: &QemuPaths,
-    machine: &str,
-    renderer: Renderer,
+    backends: LaunchBackends,
 ) -> Result<Vec<String>, String> {
     if !(1..=MAX_CPUS).contains(&config.cpus) {
         return Err(format!("{} CPUs: the machine has 1 to {MAX_CPUS}", config.cpus));
     }
-    let mut append = KERNEL_COMMAND_LINE.to_owned();
-    for arg in boot.parameters() {
-        append.push(' ');
-        append.push_str(&arg);
-    }
-    if let Some(arg) = gpu::kernel_arg(renderer) {
-        append.push(' ');
-        append.push_str(arg);
-    }
-    for arg in &config.kernel_args {
-        append.push(' ');
-        append.push_str(arg);
-    }
-    Ok([
+    let vnc_display = ports
+        .vnc
+        .checked_sub(VNC_BASE_PORT)
+        .ok_or_else(|| format!("VNC port {} is below {VNC_BASE_PORT}", ports.vnc))?;
+    let opt = escape_option;
+    let append = kernel_command_line(boot, backends.renderer, &config.kernel_args);
+
+    let mut args: Vec<String> = [
         "-M",
-        machine,
+        MACHINE,
         "-cpu",
-        "cortex-a15",
-        // one host thread per emulated core (QEMU's default for this guest on common hosts;
-        // stated, so a host where it isn't says so instead of running the cores in turn)
+        CPU,
         "-accel",
-        "tcg,thread=multi",
+        backends.accel.qemu_name(),
         "-smp",
         &config.cpus.to_string(),
         "-m",
@@ -371,53 +390,9 @@ fn board_args(
         &append,
     ]
     .map(str::to_owned)
-    .into())
-}
-
-/// The QEMU command line that writes the board's device tree, as QEMU makes it for this
-/// configuration, to `out` (a path as QEMU sees it) and exits: the tree the unit's bootloader
-/// stand-in adds its properties to.
-pub(crate) fn device_tree_dump_args(
-    config: &MachineConfig,
-    boot: Boot,
-    paths: &QemuPaths,
-    out: &str,
-    renderer: Renderer,
-) -> Result<Vec<String>, String> {
-    let mut args = board_args(
-        config,
-        boot,
-        paths,
-        &format!("{MACHINE},dumpdtb={}", escape_option(out)),
-        renderer,
-    )?;
-    args.extend(["-display", "none", "-monitor", "none"].map(str::to_owned));
-    Ok(args)
-}
-
-/// The QEMU command line (without the executable) for a start that boots `boot`; `atb_ports`
-/// are the telematics box's links where the machine has one, `audio_driver` plays the sound and
-/// `renderer` selects the virtio-gpu setup (the sound and GPU devices are on PCI, so only the
-/// kernel command line depends on `renderer`). The guest's restarts end QEMU (`-no-reboot`): each
-/// start goes through the host, as the unit's goes through its bootloader.
-pub(crate) fn qemu_args(
-    config: &MachineConfig,
-    boot: Boot,
-    ports: Ports,
-    atb_ports: Option<AtbPorts>,
-    paths: &QemuPaths,
-    audio_driver: AudioDriver,
-    renderer: Renderer,
-) -> Result<Vec<String>, String> {
-    let vnc_display = ports
-        .vnc
-        .checked_sub(VNC_BASE_PORT)
-        .ok_or_else(|| format!("VNC port {} is below {VNC_BASE_PORT}", ports.vnc))?;
-    let opt = escape_option;
-
-    let mut args = board_args(config, boot, paths, MACHINE, renderer)?;
+    .into();
     args.extend(["-dtb", &paths.device_tree].map(str::to_owned));
-    args.extend(gpu::qemu_args(renderer, DISPLAY_SIZE));
+    args.extend(gpu::qemu_args(backends.renderer, DISPLAY_SIZE));
     args.extend(
         [
             "-monitor",
@@ -427,7 +402,7 @@ pub(crate) fn qemu_args(
             "-no-reboot",
             "-pidfile",
             &paths.pid_file,
-            // system console: ttyAMA0 served on a port and logged to a file
+            // system console (ttyS0) served on a port and logged
             "-chardev",
             &format!(
                 "socket,id=console,host=127.0.0.1,port={},server=on,wait=off,logfile={}",
@@ -488,7 +463,7 @@ pub(crate) fn qemu_args(
         .map(str::to_owned),
     );
 
-    args.extend(sound::qemu_args(audio_driver));
+    args.extend(sound::qemu_args(backends.audio_driver));
     args.extend(device_key::qemu_args(&opt(&paths.device_key)));
     args.extend(paths.emmc.qemu_args(opt));
     args.extend(paths.update.qemu_args(opt));
@@ -582,9 +557,8 @@ mod tests {
 
     fn paths() -> QemuPaths {
         QemuPaths {
-            kernel: "/k/zImage".into(),
+            kernel: "/k/bzImage".into(),
             initramfs: "/run/initramfs.cpio".into(),
-            board_tree: "/run/board.dtb".into(),
             device_tree: "/run/device-tree.dtb".into(),
             rootfs: "/fw/rootfs,1.fsn".into(),
             nand: "/nand.img".into(),
@@ -619,7 +593,7 @@ mod tests {
             medium: "m".into(),
             resources: "rct".into(),
         };
-        MachineConfig::new("k", "i", "r", "n", update, "run")
+        MachineConfig::new("k", "i", "q", "r", "n", update, "run")
     }
 
     /// The value following `flag`, for each occurrence.
@@ -627,51 +601,34 @@ mod tests {
         args.windows(2).filter(|w| w[0] == flag).map(|w| w[1].as_str()).collect()
     }
 
+    const SOFTWARE: LaunchBackends = LaunchBackends {
+        accel: HostAccel::Whpx,
+        audio_driver: AudioDriver::None,
+        renderer: Renderer::Software,
+    };
+
     fn default_args(config: &MachineConfig) -> Result<Vec<String>, String> {
-        qemu_args(
-            config,
-            Boot::default(),
-            PORTS,
-            None,
-            &paths(),
-            AudioDriver::None,
-            Renderer::Software,
-        )
+        qemu_args(config, Boot::default(), PORTS, None, &paths(), SOFTWARE)
     }
 
     #[test]
     fn boots_the_kernel_with_the_initramfs() {
         let args = default_args(&config()).unwrap();
-        assert_eq!(values(&args, "-kernel"), ["/k/zImage"]);
+        assert_eq!(values(&args, "-kernel"), ["/k/bzImage"]);
         assert_eq!(values(&args, "-initrd"), ["/run/initramfs.cpio"]);
         let expected = format!("{KERNEL_COMMAND_LINE} {}", Boot::default().parameters().join(" "));
         assert_eq!(values(&args, "-append"), [expected]);
         assert_eq!(values(&args, "-smp"), ["4"]);
         assert_eq!(values(&args, "-dtb"), ["/run/device-tree.dtb"]);
         assert!(args.contains(&"-no-reboot".to_owned()), "each start goes through the host");
-        assert_eq!(values(&args, "-M"), ["virt,highmem=off"]);
-        assert_eq!(values(&args, "-accel"), ["tcg,thread=multi"]);
+        assert_eq!(values(&args, "-M"), ["q35"]);
+        assert_eq!(values(&args, "-cpu"), ["host"]);
+        assert_eq!(values(&args, "-accel"), ["whpx"]);
         assert_eq!(values(&args, "-pidfile"), ["/run/qemu.pid"]);
     }
 
     #[test]
-    fn the_device_tree_comes_from_the_same_board() {
-        let config = config();
-        let boot = Boot { mode: BootMode::Update, ..Boot::default() };
-        let dump = device_tree_dump_args(&config, boot, &paths(), "/run/x,y.dtb", Renderer::Virgl)
-            .unwrap();
-        let args =
-            qemu_args(&config, boot, PORTS, None, &paths(), AudioDriver::None, Renderer::Virgl)
-                .unwrap();
-        assert_eq!(values(&dump, "-M"), ["virt,highmem=off,dumpdtb=/run/x,,y.dtb"]);
-        for flag in ["-cpu", "-smp", "-m", "-kernel", "-initrd", "-append"] {
-            assert_eq!(values(&dump, flag), values(&args, flag), "{flag}");
-        }
-        assert!(values(&dump, "-dtb").is_empty() && values(&dump, "-chardev").is_empty());
-    }
-
-    #[test]
-    fn cpus_stay_within_what_the_interrupt_controller_serves() {
+    fn cpus_stay_within_the_configured_limit() {
         let mut config = config();
         for cpus in [1, MAX_CPUS] {
             config.cpus = cpus;
@@ -699,7 +656,7 @@ mod tests {
             ["name=opt/nactwin/caam-otpmk,file=/m/device-key,,1.bin"]
         );
         assert_eq!(config().device_key, Path::new("device-key.bin"));
-        let config = MachineConfig::new("k", "i", "r", "/m/nand.img", config().update, "run");
+        let config = MachineConfig::new("k", "i", "q", "r", "/m/nand.img", config().update, "run");
         assert_eq!(config.device_key, Path::new("/m/device-key.bin"));
     }
 
@@ -748,18 +705,7 @@ mod tests {
         assert_eq!(config.endpoints(PORTS).radio.port(), 4550);
 
         let low_vnc = Ports { vnc: 5000, ..PORTS };
-        assert!(
-            qemu_args(
-                &config,
-                Boot::default(),
-                low_vnc,
-                None,
-                &paths(),
-                AudioDriver::None,
-                Renderer::Software,
-            )
-            .is_err()
-        );
+        assert!(qemu_args(&config, Boot::default(), low_vnc, None, &paths(), SOFTWARE).is_err());
     }
 
     #[test]
@@ -770,8 +716,7 @@ mod tests {
             PORTS,
             None,
             &paths(),
-            AudioDriver::DirectSound,
-            Renderer::Software,
+            LaunchBackends { audio_driver: AudioDriver::DirectSound, ..SOFTWARE },
         )
         .unwrap();
         assert!(values(&args, "-audiodev").contains(&"dsound,id=nac-sound"));
@@ -816,8 +761,7 @@ mod tests {
             PORTS,
             Some(AtbPorts { usb: 4601, network: 4602, mqtt: 4603 }),
             &paths(),
-            AudioDriver::None,
-            Renderer::Software,
+            SOFTWARE,
         )
         .unwrap();
         assert_eq!(values(&with_atb, "-nic"), ["none"]);
@@ -826,18 +770,8 @@ mod tests {
 
     #[test]
     fn has_a_usb_controller_and_the_telematics_box_where_given_its_links() {
-        let devices = |atb| {
-            qemu_args(
-                &config(),
-                Boot::default(),
-                PORTS,
-                atb,
-                &paths(),
-                AudioDriver::None,
-                Renderer::Software,
-            )
-            .unwrap()
-        };
+        let devices =
+            |atb| qemu_args(&config(), Boot::default(), PORTS, atb, &paths(), SOFTWARE).unwrap();
         let without = devices(None);
         assert!(values(&without, "-device").contains(&"qemu-xhci,id=usb"));
         assert!(!values(&without, "-device").iter().any(|d| d.starts_with("usb-redir")));
@@ -856,8 +790,7 @@ mod tests {
             PORTS,
             None,
             &paths(),
-            AudioDriver::None,
-            Renderer::Virgl,
+            LaunchBackends { renderer: Renderer::Virgl, ..SOFTWARE },
         )
         .unwrap();
         assert_eq!(values(&virgl_args, "-display"), ["egl-headless"]);
@@ -899,12 +832,33 @@ mod tests {
             PORTS,
             None,
             &paths,
-            AudioDriver::None,
-            Renderer::Virgl,
+            LaunchBackends { renderer: Renderer::Virgl, ..SOFTWARE },
         )
         .unwrap();
         assert_eq!(values(&args, "-fsdev"), ["local,id=share,path=/repo,security_model=none"]);
         assert!(values(&args, "-append")[0].ends_with(" systemd.log_level=debug"));
         assert_eq!(args.last().unwrap(), "-S");
+    }
+
+    #[test]
+    fn selects_kvm_accelerator_and_shared_devices_on_q35() {
+        let kvm_args = qemu_args(
+            &config(),
+            Boot::default(),
+            PORTS,
+            None,
+            &paths(),
+            LaunchBackends { accel: HostAccel::Kvm, renderer: Renderer::Virgl, ..SOFTWARE },
+        )
+        .unwrap();
+        assert_eq!(values(&kvm_args, "-M"), ["q35"]);
+        assert_eq!(values(&kvm_args, "-cpu"), ["host"]);
+        assert_eq!(values(&kvm_args, "-accel"), ["kvm"]);
+        assert!(values(&kvm_args, "-append")[0].starts_with("console=ttyS0 "));
+        assert!(values(&kvm_args, "-append")[0].contains("nac.gpu=virgl"));
+        let devices = values(&kvm_args, "-device");
+        assert!(devices.contains(&"virtio-blk-pci,drive=rootfs,serial=nac-rootfs"));
+        assert!(devices.contains(&"virtio-blk-pci,drive=nand,serial=nac-nand"));
+        assert!(devices.contains(&"emmc,drive=emmc,bus=pcie.0/mmc1/sd-bus"));
     }
 }

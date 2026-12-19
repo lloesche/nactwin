@@ -38,9 +38,8 @@ options:
   --watchdog <mode>    what the VUC does when the unit's lifesign stops, for this run:
                        reset or log (default: as settings.json says, else reset)
   --quiet              the head unit's own sound (its sound cards) plays nowhere
-  --runtime <dir>      the emulator's runtime: QEMU, guest kernel, nac-init, guest files
+  --runtime <dir>      the emulator's runtime: QEMU, guest kernel, nac-init, qemu-arm, guest files
                        (default: $NACTWIN_RUNTIME, else runtime next to the program)
-  --wsl <distro>       run QEMU in this WSL distribution (Windows)
   --data-dir <dir>     where prepared firmware is kept (default: nactwin-data next to the program)
   --screenshot <png>   save a picture of the window and quit
   --after <seconds>    wait this long before the screenshot (default 3)
@@ -76,7 +75,6 @@ pub struct Options {
     pub start: bool,
     pub data_dir: Option<PathBuf>,
     pub runtime: Option<PathBuf>,
-    pub wsl: Option<String>,
     pub screenshot: Option<Screenshot>,
     pub size: Option<[f32; 2]>,
 }
@@ -122,7 +120,6 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         start: false,
         data_dir: None,
         runtime: None,
-        wsl: None,
         screenshot: None,
         size: None,
     };
@@ -177,12 +174,6 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
             "--start" => options.start = true,
             "--data-dir" => options.data_dir = Some(value()?.into()),
             "--runtime" => options.runtime = Some(value()?.into()),
-            "--wsl" => {
-                if !nac_emu::QemuBackend::WSL_AVAILABLE {
-                    return Err("--wsl is only available on Windows".into());
-                }
-                options.wsl = Some(value()?.to_string_lossy().into_owned());
-            }
             "--screenshot" => screenshot = Some(PathBuf::from(value()?)),
             "--after" => {
                 let secs = value()?;
@@ -273,7 +264,7 @@ mod tests {
         assert_eq!(o.vnc, Some("127.0.0.1:5940".parse().unwrap()));
         assert_eq!(o.screenshot, Some(Screenshot { path: "out.png".into(), after_secs: 1.5 }));
         assert_eq!(o.size, Some([1280.0, 720.0]));
-        assert_eq!((o.runtime, o.wsl), (Some("rt".into()), None));
+        assert_eq!(o.runtime, Some("rt".into()));
         assert_eq!((o.serial, o.enlarge_console), (Some("127.0.0.1:4646".parse().unwrap()), true));
         assert_eq!(o.touch, Some("127.0.0.1:4648".parse().unwrap()));
         assert_eq!(o.vuc, Some("127.0.0.1:4647".parse().unwrap()));
@@ -305,17 +296,5 @@ mod tests {
         let Command::Run(o) = run(&["fw.tar", "--start"]).unwrap() else { panic!() };
         assert!(o.start);
         assert!(run(&["--start", "--vnc", "127.0.0.1:5940"]).is_err(), "nothing to power");
-    }
-
-    #[test]
-    fn wsl_option_is_accepted_on_windows_and_rejected_elsewhere() {
-        let result = run(&["--wsl", "Fedora"]);
-        if nac_emu::QemuBackend::WSL_AVAILABLE {
-            let Command::Run(o) = result.unwrap() else { panic!() };
-            assert_eq!(o.wsl.as_deref(), Some("Fedora"));
-        } else {
-            let err = result.unwrap_err();
-            assert!(err.contains("Windows"), "{err}");
-        }
     }
 }

@@ -1,0 +1,57 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+x86/of: allow SETUP_DTB on x86_64 ACPI machines
+
+QEMU's x86 direct Linux boot passes a device tree via -dtb as a SETUP_DTB
+entry in boot_params.hdr.setup_data. On Linux 6.6 x86_64 three upstream
+CE4100-era assumptions prevent using that DTB alongside ACPI on q35:
+
+1. OF_EARLY_FLATTREE is promptless and selected on x86 only by X86_INTEL_CE
+   (X86_32), so x86_flattree_get_config() compiles to a no-op on x86_64.
+2. x86_flattree_get_config() passes __pa(dt) to early_init_dt_verify(), even
+   though dt is an early_memremap() fixmap address rather than a direct map.
+3. x86_dtb_init() runs after acpi_boot_init() and unconditionally invokes
+   CE4100's HPET/LAPIC/CPU/IO-APIC DT setup, clobbering ACPI configuration.
+
+--- a/arch/x86/Kconfig
++++ b/arch/x86/Kconfig
+@@ -34,6 +34,8 @@ config X86_64
+ 	select SWIOTLB
+ 	select ARCH_HAS_ELFCORE_COMPAT
+ 	select ZONE_DMA32
++	# Unflatten SETUP_DTB passed by QEMU -dtb when CONFIG_OF is enabled.
++	select OF_EARLY_FLATTREE if OF
+ 
+ config FORCE_DYNAMIC_FTRACE
+ 	def_bool y
+--- a/arch/x86/kernel/devicetree.c
++++ b/arch/x86/kernel/devicetree.c
+@@ -2,6 +2,7 @@
+ /*
+  * Architecture specific OF callbacks.
+  */
++#include <linux/acpi.h>
+ #include <linux/export.h>
+ #include <linux/io.h>
+ #include <linux/interrupt.h>
+@@ -295,7 +296,8 @@ static void __init x86_flattree_get_config(void)
+ 			map_len = size;
+ 		}
+ 
+-		early_init_dt_verify(dt, __pa(dt));
++		/* dt is an early_memremap() fixmap VA; initial_dtb holds its physical address. */
++		early_init_dt_verify(dt, initial_dtb);
+ 	}
+ 
+ 	unflatten_and_copy_device_tree();
+@@ -314,6 +316,10 @@ void __init x86_dtb_init(void)
+ 	if (!of_have_populated_dt())
+ 		return;
+ 
++	/* When ACPI is active (e.g. QEMU q35), ACPI owns HPET/APIC/CPU/IO-APIC setup. */
++	if (!acpi_disabled)
++		return;
++
+ 	dtb_setup_hpet();
+ 	dtb_apic_setup();
+ }

@@ -599,6 +599,7 @@ fn validate_config(config: &CheckConfig) -> Result<(), Error> {
     for (label, path) in [
         ("kernel", &m.kernel),
         ("init", &m.init),
+        ("qemu-arm", &m.qemu_arm),
         ("rootfs", &m.rootfs),
         ("tsw", &m.update.test_software),
         ("update-system", &m.update.system),
@@ -712,8 +713,9 @@ mod tests {
     fn temp_config(dir: &Path) -> CheckConfig {
         fs::create_dir_all(dir).unwrap();
         for name in [
-            "zImage",
+            "bzImage",
             "nac-init",
+            "qemu-arm",
             "rootfs.fsn",
             "tsw.fsn",
             "update.tar",
@@ -729,14 +731,15 @@ mod tests {
             resources: dir.join("rct.tar.gz"),
         };
         let machine = MachineConfig::new(
-            dir.join("zImage"),
+            dir.join("bzImage"),
             dir.join("nac-init"),
+            dir.join("qemu-arm"),
             dir.join("rootfs.fsn"),
             dir.join("nand.img"),
             update,
             dir,
         );
-        let backend = QemuBackend::Native { qemu_path: "qemu-system-arm".into() };
+        let backend = QemuBackend::new("qemu-system-x86_64");
         CheckConfig::new(machine, backend, dir.join("out"))
     }
 
@@ -760,6 +763,10 @@ mod tests {
         let mut bad_mem = base.clone();
         bad_mem.machine.memory_mib = 0;
         assert!(validate_config(&bad_mem).is_err());
+
+        let mut missing_qemu_arm = base.clone();
+        missing_qemu_arm.machine.qemu_arm = dir.join("missing-qemu-arm");
+        assert!(validate_config(&missing_qemu_arm).is_err());
 
         let mut missing_maps = base.clone();
         missing_maps.machine.emmc.maps = Some(dir.join("missing-maps.img"));

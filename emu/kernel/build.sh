@@ -1,10 +1,12 @@
 #!/bin/sh
-# Builds the emulator's guest kernel: Linux for ARM (QEMU "virt"), configured with exactly what
-# nac-virt.config lists (on top of allnoconfig), and every patch the series file lists, applied
-# in its order; and the guest's module files: the kernel's own modules with their index, and the
-# module sets in modules/.
+# Builds the emulator's guest kernel: Linux for ARM (QEMU "virt", nac-virt.config) or x86-64
+# (QEMU "q35", nac-x86.config), configured with exactly what the architecture's config lists (on
+# top of allnoconfig), and every patch the series file lists, applied in its order; and the
+# guest's module files: the kernel's own modules with their index, and the module sets in
+# modules/.
 #
-#   build.sh <work dir> <output zImage> <output module tree>
+#   build.sh [--arch arm|x86_64] [--headers <output headers dir>] \
+#     <work dir> <output image> <output module tree>
 #
 # The module tree holds guest files by their path (lib/modules/...), installed into the guest
 # with the kernel:
@@ -27,28 +29,96 @@
 # whenever the configuration changes: the series, a patch, the options, this script or the
 # compiler.
 set -eu
+export LC_ALL=C
 
-[ $# -eq 3 ] || { echo "usage: build.sh <work dir> <output zImage> <output module tree>" >&2; exit 2; }
+TARGET_ARCH=arm
+HEADERS_OUT=
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --arch)
+            [ $# -ge 2 ] || { echo "build.sh: --arch requires a value" >&2; exit 2; }
+            TARGET_ARCH=$2
+            shift 2
+            ;;
+        --headers)
+            [ $# -ge 2 ] || { echo "build.sh: --headers requires a value" >&2; exit 2; }
+            HEADERS_OUT=$(realpath -m "$2")
+            shift 2
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            echo "build.sh: unknown option $1" >&2
+            exit 2
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+[ $# -eq 3 ] || {
+    echo "usage: build.sh [--arch arm|x86_64] [--headers <dir>] <work dir> <output image> <output module tree>" >&2
+    exit 2
+}
 WORK=$(mkdir -p "$1" && realpath "$1")
 OUT=$(realpath -m "$2")
 MODULES_OUT=$(realpath -m "$3")
 HERE=$(cd "$(dirname "$0")" && pwd)
 case "$WORK" in /|"${HOME:-/}"|"$HERE"|"$HERE"/*) echo "build.sh: unsafe work dir $WORK" >&2; exit 2 ;; esac
+case "$HERE" in "$WORK"|"$WORK"/*) echo "build.sh: unsafe work dir $WORK" >&2; exit 2 ;; esac
 case "$OUT" in "$WORK"/*) echo "build.sh: output $OUT inside the work dir" >&2; exit 2 ;; esac
 [ -d "$OUT" ] && { echo "build.sh: output $OUT is a directory" >&2; exit 2; }
-case "$MODULES_OUT" in "$WORK"|"$WORK"/*|/|"${HOME:-/}"|"$HERE"|"$HERE"/*)
-    echo "build.sh: unsafe module tree $MODULES_OUT" >&2; exit 2 ;; esac
+check_output_dir() {
+    dir=$1
+    label=$2
+    case "$dir" in "$WORK"|"$WORK"/*|/|"${HOME:-/}"|"$HERE"|"$HERE"/*)
+        echo "build.sh: unsafe $label $dir" >&2; exit 2 ;; esac
+    case "$WORK" in "$dir"|"$dir"/*)
+        echo "build.sh: $label $dir is a parent of work dir $WORK" >&2; exit 2 ;; esac
+    case "$HERE" in "$dir"|"$dir"/*)
+        echo "build.sh: $label $dir is a parent of $HERE" >&2; exit 2 ;; esac
+    if [ "$dir" = "$OUT" ]; then
+        echo "build.sh: $label $dir collides with output image $OUT" >&2; exit 2
+    fi
+}
+check_output_dir "$MODULES_OUT" "module tree"
+if [ -n "$HEADERS_OUT" ]; then
+    check_output_dir "$HEADERS_OUT" "headers dir"
+    if [ "$HEADERS_OUT" = "$MODULES_OUT" ]; then
+        echo "build.sh: headers dir $HEADERS_OUT collides with module tree" >&2; exit 2
+    fi
+fi
 
 LINUX=linux-6.6.165
 LINUX_URL=https://cdn.kernel.org/pub/linux/kernel/v6.x/$LINUX.tar.xz
 LINUX_SHA256=d843e7bf83dda952fd3630f3eca90130898c96727af8801eaf12b5b27d6b4d08
 
-export ARCH=arm
-export CROSS_COMPILE=${CROSS_COMPILE:-arm-linux-gnu-}
+case "$TARGET_ARCH" in
+    arm)
+        export ARCH=arm
+        export CROSS_COMPILE=${CROSS_COMPILE:-arm-linux-gnu-}
+        OPTIONS=$HERE/nac-virt.config
+        IMAGE_TARGET=zImage
+        IMAGE_PATH=arch/arm/boot/zImage
+        ;;
+    x86_64)
+        export ARCH=x86_64
+        export CROSS_COMPILE=${CROSS_COMPILE:-}
+        OPTIONS=$HERE/nac-x86.config
+        IMAGE_TARGET=bzImage
+        IMAGE_PATH=arch/x86/boot/bzImage
+        ;;
+    *)
+        echo "build.sh: unsupported architecture $TARGET_ARCH (expected arm or x86_64)" >&2
+        exit 2
+        ;;
+esac
 # The same sources and configuration give the same image, wherever and whenever it is built
 # (the build time is the release's, below).
 export KBUILD_BUILD_USER=nactwin KBUILD_BUILD_HOST=nactwin KBUILD_BUILD_VERSION=1
-OPTIONS=$HERE/nac-virt.config
 SERIES=$HERE/series
 TREE=$WORK/linux
 
@@ -62,13 +132,19 @@ patches | while read -r patch; do
 done
 
 # Everything the tree depends on besides the release: when any of it changes, the tree is made
-# anew and built from scratch.
+# anew and built from scratch. Write inputs to a file before hashing so errors aren't masked by
+# the pipe.
 configuration() {
+    "${CROSS_COMPILE}gcc" --version >/dev/null
+    stamp_in=$WORK/configuration.in
     {
+        printf 'arch=%s\n' "$TARGET_ARCH"
         cat "$0" "$SERIES" "$OPTIONS"
         patches | while read -r patch; do cat "$HERE/$patch"; done
         "${CROSS_COMPILE}gcc" --version
-    } | sha256sum
+    } >"$stamp_in"
+    sha256sum <"$stamp_in"
+    rm -f "$stamp_in"
 }
 
 # Kernel trees need a case-sensitive filesystem; a case-insensitive one silently merges files.
@@ -121,11 +197,26 @@ fi
 
 KBUILD_BUILD_TIMESTAMP=$(date -u -r "$TREE/Makefile")
 export KBUILD_BUILD_TIMESTAMP
-make -C "$TREE" -s -j"$(nproc)" zImage modules
+make -C "$TREE" -s -j"$(nproc)" "$IMAGE_TARGET" modules
 mkdir -p "$(dirname "$OUT")"
-cp "$TREE/arch/arm/boot/zImage" "$OUT.part"
+cp "$TREE/$IMAGE_PATH" "$OUT.part"
 mv "$OUT.part" "$OUT"
-echo "build.sh: $OUT ($LINUX)"
+echo "build.sh: $OUT ($LINUX, $TARGET_ARCH)"
+
+if [ -n "$HEADERS_OUT" ]; then
+    hdr_parent=$(dirname "$HEADERS_OUT")
+    mkdir -p "$hdr_parent"
+    hdr_new="$HEADERS_OUT.new.$$"
+    hdr_old="$HEADERS_OUT.old.$$"
+    rm -rf "$hdr_new" "$hdr_old"
+    make -C "$TREE" -s headers_install INSTALL_HDR_PATH="$hdr_new"
+    if [ -e "$HEADERS_OUT" ]; then
+        mv "$HEADERS_OUT" "$hdr_old"
+    fi
+    mv "$hdr_new" "$HEADERS_OUT"
+    rm -rf "$hdr_old"
+    echo "build.sh: $HEADERS_OUT"
+fi
 
 # The module tree, made aside and moved into place whole.
 release=$(cat "$TREE/include/config/kernel.release")
@@ -136,6 +227,14 @@ rm -rf "$tree" "$WORK/module-sets"
 make -C "$TREE" -s modules_install DEPMOD=true INSTALL_MOD_PATH="$tree" INSTALL_MOD_STRIP=1
 rm -f "$tree/lib/modules/$release/build"
 for set in "$HERE"/modules/*/; do
+    [ -d "$set" ] || continue
+    # External module sets default to ARM until ported to other architectures (an `arches` file
+    # lists additional architectures, one per line).
+    if [ "$TARGET_ARCH" != arm ]; then
+        if [ ! -f "$set/arches" ] || ! grep -qx "$TARGET_ARCH" "$set/arches"; then
+            continue
+        fi
+    fi
     name=$(basename "$set")
     build=$WORK/module-sets/$name
     mkdir -p "$build"

@@ -35,13 +35,13 @@ pub const RUN_DIR: &str = "run";
 
 /// Where QEMU, the guest kernel and the guest components are.
 ///
-/// The folder holds `zImage`, `nac-init`, `payload/` (files for the guest, by their guest
-/// path, e.g. `payload/usr/lib/libwlxs-sw-output.so`), the emulated components' daemons
+/// The folder holds `bzImage`, `nac-init`, `qemu-arm`, `payload/` (files for the guest, by their
+/// guest path, e.g. `payload/usr/lib/libwlxs-sw-output.so`), the emulated components' daemons
 /// `nac-vucd` (the vehicle controller), `nac-lvdsd` (the touchscreen's LVDS back-channel),
 /// `nac-gnssd` (the GNSS receiver) and `nac-diranad` (the Dirana3: AM/FM tuners and audio DSP),
 /// installed where the emulation overlay runs them, and optionally `qemu/` with a QEMU
-/// build (`qemu-system-arm`, `.exe` on Windows). Without one, `qemu-system-arm` is taken from
-/// `PATH`.
+/// build (`qemu-system-x86_64`, `.exe` on Windows). Without one, `qemu-system-x86_64` is taken
+/// from `PATH`.
 #[derive(Clone, Debug)]
 pub struct Runtime {
     pub dir: PathBuf,
@@ -73,7 +73,7 @@ impl Runtime {
                 (unpacked.dir, Some(Arc::new(unpacked.lock)))
             }
         };
-        for file in ["zImage", "nac-init"] {
+        for file in ["bzImage", "nac-init", "qemu-arm"] {
             if !dir.join(file).is_file() {
                 return Err(MachineError::NotFound(format!(
                     "{} has no {file} (see --runtime)",
@@ -82,14 +82,9 @@ impl Runtime {
             }
         }
         let bundled =
-            dir.join("qemu").join(format!("qemu-system-arm{}", std::env::consts::EXE_SUFFIX));
-        let qemu_path = if bundled.is_file() { bundled } else { "qemu-system-arm".into() };
-        Ok(Self { qemu: QemuBackend::Native { qemu_path }, dir, _in_use: in_use })
-    }
-
-    /// Runs QEMU in a WSL distribution instead of the bundled or installed one.
-    pub fn with_wsl(self, distro: impl Into<String>) -> Self {
-        Self { qemu: QemuBackend::Wsl { distro: distro.into() }, ..self }
+            dir.join("qemu").join(format!("qemu-system-x86_64{}", std::env::consts::EXE_SUFFIX));
+        let qemu_path = if bundled.is_file() { bundled } else { "qemu-system-x86_64".into() };
+        Ok(Self { qemu: QemuBackend::new(qemu_path), dir, _in_use: in_use })
     }
 
     /// The guest files: those below `payload/` and the daemons, all installed with mode 0755.
@@ -178,8 +173,9 @@ impl QemuLauncher {
             resources: image.resources.clone(),
         };
         let mut config = MachineConfig::new(
-            self.runtime.dir.join("zImage"),
+            self.runtime.dir.join("bzImage"),
             self.runtime.dir.join("nac-init"),
+            self.runtime.dir.join("qemu-arm"),
             &image.rootfs,
             dir.join("nand.img"),
             update,
@@ -1112,13 +1108,14 @@ mod tests {
         let dir = temp_dir("runtime");
         assert!(matches!(Runtime::locate(Some(&dir), &dir), Err(MachineError::NotFound(_))));
 
-        std::fs::write(dir.join("zImage"), b"k").unwrap();
+        std::fs::write(dir.join("bzImage"), b"k").unwrap();
         std::fs::write(dir.join("nac-init"), b"i").unwrap();
+        std::fs::write(dir.join("qemu-arm"), b"q").unwrap();
         std::fs::create_dir_all(dir.join("payload/usr/lib")).unwrap();
         std::fs::write(dir.join("payload/usr/lib/plugin.so"), b"so").unwrap();
 
         let runtime = Runtime::locate(Some(&dir), &dir).unwrap();
-        assert_eq!(runtime.qemu, QemuBackend::Native { qemu_path: "qemu-system-arm".into() });
+        assert_eq!(runtime.qemu, QemuBackend::new("qemu-system-x86_64"));
         let payload = runtime.payload().unwrap();
         assert_eq!(payload, [GuestFile::new("/usr/lib/plugin.so", b"so".to_vec(), 0o755)]);
         std::fs::remove_dir_all(dir).unwrap();
@@ -1127,8 +1124,9 @@ mod tests {
     #[test]
     fn the_machine_keeps_its_nand_and_emmc_in_its_folder_across_versions() {
         let dir = temp_dir("versions");
-        std::fs::write(dir.join("zImage"), b"k").unwrap();
+        std::fs::write(dir.join("bzImage"), b"k").unwrap();
         std::fs::write(dir.join("nac-init"), b"i").unwrap();
+        std::fs::write(dir.join("qemu-arm"), b"q").unwrap();
         let launcher =
             QemuLauncher::new(Runtime::locate(Some(&dir), &dir).unwrap(), "machine", None);
         let image = |version: Option<&str>| BootImage {

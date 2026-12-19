@@ -166,6 +166,7 @@ fn boot() -> Result<Handover, Box<dyn Error>> {
         prepare_production(state, &accounts).context("preparing the production system")?
     }
     eprintln!("{ANNOUNCEMENT}{}", system.name());
+    handover::register_binfmt().context("registering qemu-arm with binfmt_misc")?;
     let payload_dir = Path::new("/").join(PAYLOAD_DIR);
     handover::switch_root(Path::new(NEW_ROOT), Path::new("/init"), &payload_dir)
         .context("switching to the new root")?;
@@ -237,7 +238,9 @@ fn prepare_production(state: &Path, accounts: &Accounts) -> Result<(), Box<dyn E
 
     let root = Path::new(NEW_ROOT);
     fs::create_dir_all(root).context(format!("creating {NEW_ROOT}"))?;
-    let layers = format!("lowerdir={LOWER},upperdir={STATE}/upper,workdir={STATE}/work");
+    // Disable overlayfs xino so 64-bit kernels do not shift layer numbers into the upper 32 bits
+    // of st_ino, which would overflow 32-bit ino_t in the firmware's EGLIBC 2.11 userland.
+    let layers = format!("lowerdir={LOWER},upperdir={STATE}/upper,workdir={STATE}/work,xino=off");
     sys::mount("overlay", root, Some("overlay"), 0, Some(&layers))
         .context("mounting the overlay root")?;
     let mut tree = Directory::new(root);

@@ -10,7 +10,7 @@
 //! - [`restrict_to_owner`]: limits a newly created secret file to owner-only access where supported;
 //! - [`check_host_gl_libraries`]: checks platform-specific host GL libraries for `egl-headless`;
 //! - [`NATIVE_AUDIO_DRIVER`]: QEMU's native audio driver for this host operating system;
-//! - [`WSL_AVAILABLE`]: whether the Windows-only WSL backend is available on this host.
+//! - [`probe_host_accel`]: checks whether host hardware virtualization (WHPX / KVM) is usable.
 
 #[cfg(any(windows, test))]
 use std::env;
@@ -22,11 +22,15 @@ use std::process::Child;
 use std::time::SystemTime;
 
 /// A pid file as QEMU wrote it, with what tells the process that wrote it from others that
-/// have since been given its number (after a reboot, or a restart of WSL).
+/// have since been given its number (after a reboot).
 #[derive(Clone, Debug)]
 pub struct PidFile {
     pub pid: u32,
     /// The path QEMU was given with `-pidfile`, as it sees it.
+    #[cfg_attr(
+        windows,
+        expect(dead_code, reason = "processes are told by executable and start time")
+    )]
     pub path: String,
     /// When QEMU wrote the file (Windows tells processes apart by their start).
     #[cfg_attr(not(windows), expect(dead_code, reason = "processes are told by command line"))]
@@ -195,7 +199,7 @@ pub fn kill_qemu(pid_file: &PidFile) -> io::Result<bool> {
     Ok(std::process::Command::new("kill").args(["-KILL", &pid]).status()?.success())
 }
 
-/// A command for a console program run in the background (QEMU, `wsl.exe`).
+/// A command for a console program run in the background (QEMU).
 ///
 /// On Windows a console program started by a windowed one, such as the `nactwin` app, would
 /// get a console window of its own: an empty terminal next to the app, and closing it would
@@ -221,8 +225,8 @@ fn hide_console_window(_command: &mut std::process::Command) {}
 /// On Windows the child joins a job object that kills its processes when its last handle is
 /// closed, which the system does when this process exits. Elsewhere this does nothing: Linux's
 /// `PR_SET_PDEATHSIG` fires when the spawning *thread* ends, and machines are started from
-/// short-lived worker threads. There, as for QEMU inside WSL, a QEMU outliving a crashed host
-/// is found through its pid file at the next start instead.
+/// short-lived worker threads. There, a QEMU outliving a crashed host is found through its pid
+/// file at the next start instead.
 pub struct KillOnExit {
     #[cfg(windows)]
     _job: std::os::windows::io::OwnedHandle,
@@ -312,8 +316,8 @@ pub(crate) fn restrict_to_owner(options: &mut std::fs::OpenOptions) {
 #[cfg(not(unix))]
 pub(crate) fn restrict_to_owner(_options: &mut std::fs::OpenOptions) {}
 
-/// ANGLE libraries required beside `qemu-system-arm.exe` (or on `PATH`) for `-display egl-headless`
-/// on Windows.
+/// ANGLE libraries required beside `qemu-system-x86_64.exe` (or on `PATH`) for
+/// `-display egl-headless` on Windows.
 #[cfg(any(windows, test))]
 const WINDOWS_ANGLE_DLLS: &[&str] = &["libEGL.dll", "libGLESv2.dll"];
 
@@ -346,9 +350,6 @@ fn missing_angle_dlls(qemu_dir: Option<&Path>, path_env: Option<&OsStr>) -> Vec<
         .collect()
 }
 
-/// Whether running QEMU inside a WSL distribution is available on this host operating system.
-pub(crate) const WSL_AVAILABLE: bool = cfg!(windows);
-
 /// QEMU's default audio driver for native playback on this host operating system.
 pub(crate) const NATIVE_AUDIO_DRIVER: crate::sound::AudioDriver = {
     #[cfg(windows)]
@@ -365,35 +366,227 @@ pub(crate) const NATIVE_AUDIO_DRIVER: crate::sound::AudioDriver = {
     }
 };
 
+/// Actionable setup hint when Windows Hypervisor Platform is not enabled.
+#[cfg(any(windows, test))]
+const WHPX_SETUP_HINT: &str = "\
+Enable Windows Hypervisor Platform in \"Turn Windows features on or off\" \
+(or run `dism /Online /Enable-Feature /FeatureName:HypervisorPlatform /All` as administrator) \
+and restart Windows. If it is already enabled, ensure hardware virtualization (Intel VT-x / AMD-V) \
+is enabled in BIOS/UEFI.";
+
+/// Actionable setup hint when `/dev/kvm` exists on Linux but cannot be opened by the current user.
+#[cfg(any(target_os = "linux", test))]
+const KVM_PERMISSION_HINT: &str = "\
+Grant read/write access to /dev/kvm (for example `sudo usermod -aG kvm \"$USER\"` and log back in).";
+
+/// Actionable setup hint when `/dev/kvm` is absent or has no loaded driver on Linux.
+#[cfg(any(target_os = "linux", test))]
+const KVM_MISSING_HINT: &str = "\
+Ensure hardware virtualization (Intel VT-x / AMD-V) is enabled in BIOS/UEFI and the `kvm` kernel \
+module is loaded.";
+
+/// Linux `ENODEV`: returned for static `/dev/kvm` nodes when no KVM module is loaded.
+#[cfg(any(target_os = "linux", test))]
+const LINUX_ENODEV: i32 = 19;
+
+/// Maps a [`WhpxProbe`] outcome to a [`crate::accel::HostAccel`] or actionable setup hint.
+#[cfg(any(windows, test))]
+fn map_whpx_probe(
+    probe: WhpxProbe,
+) -> Result<crate::accel::HostAccel, crate::accel::AccelUnavailable> {
+    use crate::accel::{AccelUnavailable, HostAccel};
+
+    match probe {
+        WhpxProbe::Available => Ok(HostAccel::Whpx),
+        WhpxProbe::NotInstalled => Err(AccelUnavailable {
+            reason: "Windows Hypervisor Platform (WHPX) is not installed".into(),
+            hint: Some(WHPX_SETUP_HINT.into()),
+        }),
+        WhpxProbe::MissingEntryPoint => Err(AccelUnavailable {
+            reason: "WinHvPlatform.dll does not export WHvGetCapability".into(),
+            hint: Some(WHPX_SETUP_HINT.into()),
+        }),
+        WhpxProbe::Inactive => Err(AccelUnavailable {
+            reason: "Windows Hypervisor Platform (WHPX) is not active".into(),
+            hint: Some(WHPX_SETUP_HINT.into()),
+        }),
+        WhpxProbe::ApiError(hr) => Err(AccelUnavailable {
+            reason: format!("Windows Hypervisor Platform query failed (HRESULT 0x{hr:08x})"),
+            hint: Some(WHPX_SETUP_HINT.into()),
+        }),
+    }
+}
+
+/// Maps a `/dev/kvm` open failure on Linux to an actionable [`crate::accel::AccelUnavailable`].
+#[cfg(any(target_os = "linux", test))]
+fn map_kvm_open_error(
+    kind: io::ErrorKind,
+    raw_os_error: Option<i32>,
+    detail: &str,
+) -> crate::accel::AccelUnavailable {
+    use crate::accel::AccelUnavailable;
+
+    if kind == io::ErrorKind::PermissionDenied {
+        AccelUnavailable {
+            reason: "KVM (/dev/kvm) is present but permission was denied".into(),
+            hint: Some(KVM_PERMISSION_HINT.into()),
+        }
+    } else if kind == io::ErrorKind::NotFound || raw_os_error == Some(LINUX_ENODEV) {
+        AccelUnavailable {
+            reason: "KVM (/dev/kvm) is not available".into(),
+            hint: Some(KVM_MISSING_HINT.into()),
+        }
+    } else {
+        AccelUnavailable {
+            reason: format!("KVM (/dev/kvm) could not be opened: {detail}"),
+            hint: None,
+        }
+    }
+}
+
+/// Probes whether this host can run hardware-accelerated x86-64 VMs.
+#[cfg(windows)]
+pub(crate) fn probe_host_accel() -> Result<crate::accel::HostAccel, crate::accel::AccelUnavailable>
+{
+    map_whpx_probe(probe_whpx())
+}
+
+/// Probes whether this host can run hardware-accelerated x86-64 VMs.
+#[cfg(target_os = "linux")]
+pub(crate) fn probe_host_accel() -> Result<crate::accel::HostAccel, crate::accel::AccelUnavailable>
+{
+    use std::fs::OpenOptions;
+
+    match OpenOptions::new().read(true).write(true).open("/dev/kvm") {
+        Ok(_) => Ok(crate::accel::HostAccel::Kvm),
+        Err(err) => Err(map_kvm_open_error(err.kind(), err.raw_os_error(), &err.to_string())),
+    }
+}
+
+/// Probes whether this host can run hardware-accelerated x86-64 VMs.
+#[cfg(not(any(windows, target_os = "linux")))]
+pub(crate) fn probe_host_accel() -> Result<crate::accel::HostAccel, crate::accel::AccelUnavailable>
+{
+    Err(crate::accel::AccelUnavailable {
+        reason: format!(
+            "user-mode VM hardware acceleration is not yet supported on {}",
+            std::env::consts::OS
+        ),
+        hint: None,
+    })
+}
+
+/// Result of probing Windows Hypervisor Platform via `WinHvPlatform.dll`.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WhpxProbe {
+    /// WHPX is installed and a hypervisor is present.
+    Available,
+    /// `WinHvPlatform.dll` is not installed in `System32`.
+    NotInstalled,
+    /// `WinHvPlatform.dll` exists but does not export `WHvGetCapability`.
+    MissingEntryPoint,
+    /// `WHvGetCapability` reported `HypervisorPresent == 0`.
+    Inactive,
+    /// `WHvGetCapability` failed with the given `HRESULT`.
+    ApiError(u32),
+}
+
+/// Checks whether Windows Hypervisor Platform (WHPX) is active without linking against
+/// `WinHvPlatform.dll` at load time, loading exclusively from `System32`.
+#[cfg(windows)]
+fn probe_whpx() -> WhpxProbe {
+    use std::ffi::c_void;
+    use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
+    use windows_sys::core::w;
+
+    /// `WHvCapabilityCodeHypervisorPresent` from `<WinHvPlatformDefs.h>`.
+    const WHV_CAPABILITY_CODE_HYPERVISOR_PRESENT: u32 = 0;
+
+    struct LoadedLibrary(HMODULE);
+
+    impl Drop for LoadedLibrary {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` is a valid module handle returned by `LoadLibraryExW`.
+            unsafe {
+                FreeLibrary(self.0);
+            }
+        }
+    }
+
+    // Load exclusively from System32 so a stale or untrusted DLL beside the executable cannot
+    // shadow the OS hypervisor library, and the binary still starts when WHPX is absent.
+    // SAFETY: `w!("WinHvPlatform.dll")` is a static NUL-terminated UTF-16 string; `hFile` must be null.
+    let module = unsafe {
+        LoadLibraryExW(w!("WinHvPlatform.dll"), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32)
+    };
+    if module.is_null() {
+        return WhpxProbe::NotInstalled;
+    }
+    let _lib = LoadedLibrary(module);
+
+    // SAFETY: `module` is valid while `_lib` lives; symbol name is NUL-terminated ASCII.
+    let Some(proc) = (unsafe { GetProcAddress(module, c"WHvGetCapability".as_ptr().cast()) })
+    else {
+        return WhpxProbe::MissingEntryPoint;
+    };
+
+    type WhvGetCapabilityFn = unsafe extern "system" fn(u32, *mut c_void, u32, *mut u32) -> i32;
+    // SAFETY: `WHvGetCapability` has the documented Win32 ABI signature above.
+    let get_capability: WhvGetCapabilityFn = unsafe { std::mem::transmute(proc) };
+
+    let mut present: i32 = 0;
+    let mut written: u32 = 0;
+    // SAFETY: `present` (Win32 `BOOL`) and `written` are valid writable 4-byte out-buffers.
+    let hr = unsafe {
+        get_capability(
+            WHV_CAPABILITY_CODE_HYPERVISOR_PRESENT,
+            (&raw mut present).cast(),
+            size_of::<i32>() as u32,
+            &raw mut written,
+        )
+    };
+    if hr < 0 {
+        return WhpxProbe::ApiError(hr as u32);
+    }
+    if written >= size_of::<i32>() as u32 && present != 0 {
+        WhpxProbe::Available
+    } else {
+        WhpxProbe::Inactive
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn recognises_qemu_executables() {
-        assert!(is_qemu("qemu-system-arm.exe"));
-        assert!(is_qemu("QEMU-System-ARM.EXE"));
-        assert!(is_qemu("qemu-system-arm"));
+        assert!(is_qemu("qemu-system-x86_64.exe"));
+        assert!(is_qemu("QEMU-System-X86_64.EXE"));
+        assert!(is_qemu("qemu-system-x86_64"));
         assert!(!is_qemu("nactwin.exe"));
         assert!(!is_qemu("qemu-img"));
     }
 
     #[test]
     fn a_qemu_is_known_by_the_pid_file_on_its_command_line() {
-        let cmdline = b"/usr/bin/qemu-system-arm\0-M\0virt\0-pidfile\0/run/a/qemu.pid\0";
+        let cmdline = b"/usr/bin/qemu-system-x86_64\0-M\0q35\0-pidfile\0/run/a/qemu.pid\0";
         assert!(writes_pid_file(cmdline, "/run/a/qemu.pid"));
         assert!(!writes_pid_file(cmdline, "/run/b/qemu.pid"), "another machine's");
         assert!(!writes_pid_file(cmdline, "/run/a/qemu"), "a prefix");
         assert!(!writes_pid_file(b"/usr/bin/vim\0-pidfile\0/run/a/qemu.pid\0", "/run/a/qemu.pid"));
-        assert!(!writes_pid_file(b"qemu-system-arm\0/run/a/qemu.pid\0", "/run/a/qemu.pid"));
+        assert!(!writes_pid_file(b"qemu-system-x86_64\0/run/a/qemu.pid\0", "/run/a/qemu.pid"));
         assert!(!writes_pid_file(b"", "/run/a/qemu.pid"));
     }
 
     #[test]
     fn a_qemu_is_known_by_the_pid_file_in_its_arguments() {
-        let args = "/opt/bin/qemu-system-arm -M virt -pidfile /run/a b/qemu.pid -S";
+        let args = "/opt/bin/qemu-system-x86_64 -M q35 -pidfile /run/a b/qemu.pid -S";
         assert!(args_write_pid_file(args, "/run/a b/qemu.pid"));
-        assert!(args_write_pid_file("qemu-system-arm -pidfile /run/qemu.pid", "/run/qemu.pid"));
+        assert!(args_write_pid_file("qemu-system-x86_64 -pidfile /run/qemu.pid", "/run/qemu.pid"));
         assert!(!args_write_pid_file(args, "/run/a b/qemu"), "a prefix");
         assert!(!args_write_pid_file(args, "/run/b/qemu.pid"), "another machine's");
         assert!(!args_write_pid_file("vim -pidfile /run/qemu.pid", "/run/qemu.pid"));
@@ -451,5 +644,38 @@ mod tests {
         std::fs::write(path_dir.join("libGLESv2.dll"), b"").unwrap();
         let path_env = env::join_paths([&path_dir]).unwrap();
         assert!(missing_angle_dlls(Some(&qemu_dir), Some(&path_env)).is_empty());
+    }
+
+    #[test]
+    fn maps_whpx_probe_outcomes_and_setup_hints() {
+        assert_eq!(map_whpx_probe(WhpxProbe::Available), Ok(crate::accel::HostAccel::Whpx));
+        for (probe, snippet) in [
+            (WhpxProbe::NotInstalled, "not installed"),
+            (WhpxProbe::MissingEntryPoint, "WHvGetCapability"),
+            (WhpxProbe::Inactive, "not active"),
+            (WhpxProbe::ApiError(0x8007_0005), "0x80070005"),
+        ] {
+            let err = map_whpx_probe(probe).unwrap_err();
+            assert!(err.reason.contains(snippet), "{err}");
+            assert!(err.hint.as_deref().is_some_and(|h| h.contains("HypervisorPlatform")));
+        }
+    }
+
+    #[test]
+    fn maps_linux_kvm_open_errors_to_actionable_hints() {
+        let denied = map_kvm_open_error(io::ErrorKind::PermissionDenied, Some(13), "denied");
+        assert!(denied.reason.contains("permission"));
+        assert!(denied.hint.as_deref().is_some_and(|h| h.contains("usermod")));
+
+        let missing = map_kvm_open_error(io::ErrorKind::NotFound, Some(2), "not found");
+        assert!(missing.reason.contains("not available"));
+        assert!(missing.hint.as_deref().is_some_and(|h| h.contains("kvm")));
+
+        let enodev = map_kvm_open_error(io::ErrorKind::Other, Some(LINUX_ENODEV), "no device");
+        assert_eq!(enodev.hint.as_deref(), Some(KVM_MISSING_HINT));
+
+        let other = map_kvm_open_error(io::ErrorKind::Other, Some(5), "I/O error");
+        assert!(other.reason.contains("I/O error"));
+        assert_eq!(other.hint, None);
     }
 }

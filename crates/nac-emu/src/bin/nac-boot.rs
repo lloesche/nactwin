@@ -1,7 +1,7 @@
 //! Boots the emulated head unit and keeps it running until QEMU exits.
 //!
 //! ```text
-//! nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand <nand.img> [options]
+//! nac-boot --kernel <bzImage> --init <nac-init> --qemu-arm <qemu-arm> --rootfs <rootfs.fsn> --nand <nand.img> [options]
 //! ```
 //!
 //! See `usage()` (`--help`) for the options.
@@ -16,8 +16,8 @@ use nac_emu::{End, Machine, MachineConfig, QemuBackend};
 fn usage() -> String {
     format!(
         "\
-usage: nac-boot --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn> --nand <nand.img>
-         --tsw <tsw.fsn> --update-system <seed.tar> --medium <medium.img>
+usage: nac-boot --kernel <bzImage> --init <nac-init> --qemu-arm <qemu-arm> --rootfs <rootfs.fsn>
+         --nand <nand.img> --tsw <tsw.fsn> --update-system <seed.tar> --medium <medium.img>
          --resources <rct.tar.gz> [options]
 
 The firmware update, besides the production root filesystem image: the test software's root
@@ -88,7 +88,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
 
     let endpoints = machine.endpoints();
     if let Some(pid) = machine.pid() {
-        println!("nac-boot: QEMU running (pid {pid})");
+        println!("nac-boot: QEMU running (pid {pid}, {})", machine.accel());
     }
     if let Some(reason) = machine.gpu_fallback() {
         println!("nac-boot: using software graphics ({reason})");

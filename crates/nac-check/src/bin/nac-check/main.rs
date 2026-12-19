@@ -15,9 +15,9 @@ use nac_emu::cli::{MachineFlags, SHARED_FLAGS_HELP};
 fn usage() -> String {
     format!(
         "\
-usage: nac-check --kernel <zImage> --init <nac-init> --rootfs <rootfs.fsn>
-         --tsw <tsw.fsn> --update-system <seed.tar> --medium <medium.img>
-         --resources <rct.tar.gz> --output <dir> [options]
+usage: nac-check --kernel <bzImage> --init <nac-init> --qemu-arm <qemu-arm>
+         --rootfs <rootfs.fsn> --tsw <tsw.fsn> --update-system <seed.tar>
+         --medium <medium.img> --resources <rct.tar.gz> --output <dir> [options]
 
 Boots a brand-new emulated unit from a fresh temporary machine directory through factory initial
 loading, firmware update and production start, recording per-start outcomes, VUC watchdog events,
@@ -148,9 +148,11 @@ mod tests {
     fn required_args() -> Vec<String> {
         [
             "--kernel",
-            "zImage",
+            "bzImage",
             "--init",
             "nac-init",
+            "--qemu-arm",
+            "qemu-arm",
             "--rootfs",
             "rootfs.fsn",
             "--tsw",

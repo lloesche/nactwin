@@ -20,8 +20,13 @@ rustflags = [
   "-C", "link-arg=-Tlink/eglibc-2.11.ld",
 ]
 
-# The emulator's initramfs init (crates/nac-init) is a static std binary instead, built with
-# `--target armv7-unknown-linux-musleabi`: Rust's self-contained musl, linked by rust-lld.
+# Static std binaries linked with Rust's self-contained musl and rust-lld: `nac-init` targets
+# `x86_64-unknown-linux-musl` for the x86-64 user-mode VM, while the guest daemons target
+# `armv7-unknown-linux-musleabi` and run under `qemu-arm`.
 [target.armv7-unknown-linux-musleabi]
+linker = "rust-lld"
+rustflags = ["-C", "linker-flavor=ld.lld", "-C", "link-self-contained=yes"]
+
+[target.x86_64-unknown-linux-musl]
 linker = "rust-lld"
 rustflags = ["-C", "linker-flavor=ld.lld", "-C", "link-self-contained=yes"]

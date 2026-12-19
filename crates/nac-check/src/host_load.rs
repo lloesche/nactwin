@@ -1,7 +1,7 @@
-//! Host load sampler: counts running `qemu-system-arm` processes and estimates overall host CPU
-//! utilisation without spawning external commands.
+//! Host load sampler: counts running `qemu-system-x86_64` processes and estimates overall host
+//! CPU utilisation without spawning external commands.
 //!
-//! Because TCG emulation speed depends directly on host contention (e.g. other emulators running
+//! Because emulation speed can depend on host contention (e.g. other emulators running
 //! concurrently), the lifecycle report records these readings alongside every start.
 
 use crate::verdict::HostLoad;
@@ -33,7 +33,8 @@ impl HostLoadSampler {
         Self { logical_cpus, previous }
     }
 
-    /// Samples current `qemu-system-arm` process count and host CPU percentage since the last call.
+    /// Samples current `qemu-system-x86_64` process count and host CPU percentage since the last
+    /// call.
     pub fn sample(&mut self) -> HostLoad {
         let current = read_cpu_ticks();
         let cpu_percent = match (self.previous, current) {
@@ -44,7 +45,7 @@ impl HostLoadSampler {
             self.previous = current;
         }
         HostLoad {
-            qemu_processes: count_qemu_arm_processes(),
+            qemu_processes: count_qemu_processes(),
             logical_cpus: self.logical_cpus,
             cpu_percent,
         }
@@ -63,11 +64,24 @@ fn cpu_percent_delta(prev: CpuTicks, curr: CpuTicks) -> Option<f64> {
     pct.is_finite().then_some(pct.clamp(0.0, 100.0))
 }
 
-/// Whether an executable name refers to `qemu-system-arm` (case-insensitive, with or without
+/// Whether an executable name refers to `qemu-system-x86_64` (case-insensitive, with or without
 /// `.exe`).
-fn is_qemu_system_arm(name: &str) -> bool {
+fn is_qemu_system_x86_64(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower == "qemu-system-arm" || lower == "qemu-system-arm.exe"
+    lower == "qemu-system-x86_64" || lower == "qemu-system-x86_64.exe"
+}
+
+/// Extracts the executable basename from Linux `/proc/<pid>/cmdline` (NUL-separated argv).
+///
+/// `/proc/<pid>/comm` is truncated by the kernel to 15 bytes (`TASK_COMM_LEN - 1`), which cuts
+/// `"qemu-system-x86_64"` to `"qemu-system-x86"`, so Linux process matching reads `cmdline`
+/// instead.
+#[cfg(any(target_os = "linux", test))]
+fn parse_proc_cmdline_exe(cmdline: &[u8]) -> Option<&str> {
+    let argv0 = cmdline.split(|&b| b == 0).next()?;
+    let path = std::str::from_utf8(argv0).ok()?;
+    let base = path.rsplit('/').next().unwrap_or(path);
+    (!base.is_empty()).then_some(base)
 }
 
 /// Parses the aggregate `cpu ...` line of Linux `/proc/stat` into [`CpuTicks`].
@@ -110,7 +124,7 @@ fn read_cpu_ticks() -> Option<CpuTicks> {
 }
 
 #[cfg(windows)]
-fn count_qemu_arm_processes() -> usize {
+fn count_qemu_processes() -> usize {
     use std::os::windows::io::{FromRawHandle, OwnedHandle};
 
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
@@ -134,7 +148,7 @@ fn count_qemu_arm_processes() -> usize {
     while has_entry {
         let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
         let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
-        if is_qemu_system_arm(&name) {
+        if is_qemu_system_x86_64(&name) {
             count += 1;
         }
         // SAFETY: `snap` is valid and `entry` remains initialised.
@@ -150,7 +164,7 @@ fn read_cpu_ticks() -> Option<CpuTicks> {
 }
 
 #[cfg(target_os = "linux")]
-fn count_qemu_arm_processes() -> usize {
+fn count_qemu_processes() -> usize {
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return 0;
     };
@@ -160,8 +174,9 @@ fn count_qemu_arm_processes() -> usize {
         if !name.to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
             continue;
         }
-        if let Ok(comm) = std::fs::read_to_string(entry.path().join("comm"))
-            && is_qemu_system_arm(comm.trim())
+        if let Ok(cmdline) = std::fs::read(entry.path().join("cmdline"))
+            && let Some(exe) = parse_proc_cmdline_exe(&cmdline)
+            && is_qemu_system_x86_64(exe)
         {
             count += 1;
         }
@@ -175,7 +190,7 @@ fn read_cpu_ticks() -> Option<CpuTicks> {
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-fn count_qemu_arm_processes() -> usize {
+fn count_qemu_processes() -> usize {
     0
 }
 
@@ -203,11 +218,27 @@ mod tests {
     }
 
     #[test]
-    fn matches_only_qemu_system_arm_executables() {
-        assert!(is_qemu_system_arm("qemu-system-arm"));
-        assert!(is_qemu_system_arm("qemu-system-arm.exe"));
-        assert!(is_qemu_system_arm("QEMU-SYSTEM-ARM.EXE"));
-        assert!(!is_qemu_system_arm("qemu-system-x86_64.exe"));
-        assert!(!is_qemu_system_arm("qemu-img.exe"));
+    fn extracts_executable_basename_from_linux_proc_cmdline() {
+        assert_eq!(
+            parse_proc_cmdline_exe(b"/usr/bin/qemu-system-x86_64\0-M\0q35\0"),
+            Some("qemu-system-x86_64")
+        );
+        assert_eq!(parse_proc_cmdline_exe(b"qemu-system-x86_64\0"), Some("qemu-system-x86_64"));
+        assert_eq!(parse_proc_cmdline_exe(b"/usr/bin/qemu-system-arm\0"), Some("qemu-system-arm"));
+        assert_eq!(parse_proc_cmdline_exe(b""), None);
+        assert_eq!(parse_proc_cmdline_exe(b"\0-M\0q35\0"), None);
+        assert!(
+            parse_proc_cmdline_exe(b"/usr/bin/qemu-system-x86_64\0-M\0q35\0")
+                .is_some_and(is_qemu_system_x86_64)
+        );
+    }
+
+    #[test]
+    fn matches_only_qemu_system_x86_64_executables() {
+        assert!(is_qemu_system_x86_64("qemu-system-x86_64"));
+        assert!(is_qemu_system_x86_64("qemu-system-x86_64.exe"));
+        assert!(is_qemu_system_x86_64("QEMU-SYSTEM-X86_64.EXE"));
+        assert!(!is_qemu_system_x86_64("qemu-system-arm.exe"));
+        assert!(!is_qemu_system_x86_64("qemu-img.exe"));
     }
 }

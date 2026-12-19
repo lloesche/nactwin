@@ -127,10 +127,6 @@ fn launcher(
     }
     match Runtime::locate(options.runtime.as_deref(), data_dir) {
         Ok(runtime) => {
-            let runtime = match &options.wsl {
-                Some(distro) => runtime.with_wsl(distro.clone()),
-                None => runtime,
-            };
             let (broadcast, notice) = BroadcastSource::load(data_dir);
             let launcher = QemuLauncher::new(runtime, machine_dir, Some(broadcast));
             let launcher =

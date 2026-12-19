@@ -1,11 +1,8 @@
-//! A flattened device tree (FDT, "DTB"): read, change properties, write back.
+//! A flattened device tree (FDT, "DTB") writer.
 //!
-//! Just what the bootloader stand-in needs: QEMU builds the `virt` board's device tree, and the
-//! host sets the unit's root `model` and `compatible` properties and the bootloader's `/chosen`
-//! properties before the kernel starts (see [`nac_image::bootloader`]). The tree is read into
-//! nodes and written anew, with the memory reservations kept and the strings block rebuilt.
-
-use std::fmt;
+//! Just what the bootloader stand-in needs: builds the minimal DTB carrying the unit's root
+//! `model` and `compatible` properties and the bootloader's `/chosen` properties before the
+//! kernel starts (see [`nac_image::bootloader`]).
 
 const MAGIC: u32 = 0xd00d_feed;
 const HEADER_SIZE: usize = 40;
@@ -15,20 +12,7 @@ const LAST_COMPATIBLE_VERSION: u32 = 16;
 const BEGIN_NODE: u32 = 1;
 const END_NODE: u32 = 2;
 const PROP: u32 = 3;
-const NOP: u32 = 4;
 const END: u32 = 9;
-
-/// Why a blob isn't a device tree this module reads.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Malformed(&'static str);
-
-impl fmt::Display for Malformed {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "not a device tree blob: {}", self.0)
-    }
-}
-
-impl std::error::Error for Malformed {}
 
 /// A device tree node: its properties in order, and its children.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -39,13 +23,6 @@ pub struct Node {
 }
 
 impl Node {
-    /// The descendant at `path` (`/chosen`, `/soc/uart`), if there is one.
-    pub fn find_mut(&mut self, path: &str) -> Option<&mut Node> {
-        path.split('/')
-            .filter(|part| !part.is_empty())
-            .try_fold(self, |node, part| node.children.iter_mut().find(|child| child.name == part))
-    }
-
     /// Sets property `name` to `value`, replacing one of that name.
     pub fn set_property(&mut self, name: &str, value: Vec<u8>) {
         match self.properties.iter_mut().find(|(known, _)| known == name) {
@@ -61,11 +38,6 @@ impl Node {
             values.iter().flat_map(|value| value.as_bytes().iter().copied().chain([0])).collect();
         self.set_property(name, bytes);
     }
-
-    #[cfg(test)]
-    pub fn property(&self, name: &str) -> Option<&[u8]> {
-        self.properties.iter().find(|(known, _)| known == name).map(|(_, value)| value.as_slice())
-    }
 }
 
 /// A device tree: its memory reservations and its root node.
@@ -78,50 +50,6 @@ pub struct DeviceTree {
 }
 
 impl DeviceTree {
-    pub fn parse(blob: &[u8]) -> Result<Self, Malformed> {
-        let word = |offset: usize| -> Result<u32, Malformed> {
-            blob.get(offset..offset + 4)
-                .map(|bytes| u32::from_be_bytes(bytes.try_into().expect("four bytes")))
-                .ok_or(Malformed("truncated"))
-        };
-        if blob.len() < HEADER_SIZE || word(0)? != MAGIC {
-            return Err(Malformed("no magic"));
-        }
-        let field = |index: usize| word(4 * index).map(|value| value as usize);
-        let (total, structs, strings, reservations) = (field(1)?, field(2)?, field(3)?, field(4)?);
-        if total > blob.len() {
-            return Err(Malformed("truncated"));
-        }
-        // Readable as version 17 (what this module writes) if it says it is compatible with it.
-        if field(6)? > VERSION as usize {
-            return Err(Malformed("unsupported version"));
-        }
-        let strings_end = strings.checked_add(field(8)?).ok_or(Malformed("strings size"))?;
-        let strings = blob.get(strings..strings_end).ok_or(Malformed("strings block"))?;
-
-        let mut reserved = Vec::new();
-        for offset in (reservations..).step_by(16) {
-            let pair =
-                |at| Ok::<_, Malformed>(u64::from(word(at)?) << 32 | u64::from(word(at + 4)?));
-            let (address, size) = (pair(offset)?, pair(offset + 8)?);
-            if (address, size) == (0, 0) {
-                break;
-            }
-            reserved.push((address, size));
-        }
-
-        let mut reader = Structure { blob, strings, offset: structs };
-        let root = match reader.token()? {
-            BEGIN_NODE => reader.node()?,
-            _ => return Err(Malformed("no root node")),
-        };
-        match reader.token()? {
-            END => {}
-            _ => return Err(Malformed("data after the root node")),
-        }
-        Ok(Self { reservations: reserved, boot_cpu: word(28)?, root })
-    }
-
     /// The blob, version 17.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut strings = Strings::default();
@@ -160,65 +88,6 @@ impl DeviceTree {
         blob.extend(strings.bytes);
         blob
     }
-}
-
-/// Reads the structure block.
-struct Structure<'a> {
-    blob: &'a [u8],
-    strings: &'a [u8],
-    offset: usize,
-}
-
-impl Structure<'_> {
-    fn word(&mut self) -> Result<u32, Malformed> {
-        let bytes = self.blob.get(self.offset..self.offset + 4).ok_or(Malformed("truncated"))?;
-        self.offset += 4;
-        Ok(u32::from_be_bytes(bytes.try_into().expect("four bytes")))
-    }
-
-    /// The next token other than a NOP.
-    fn token(&mut self) -> Result<u32, Malformed> {
-        loop {
-            match self.word()? {
-                NOP => {}
-                token => return Ok(token),
-            }
-        }
-    }
-
-    /// `len` bytes, and the padding to the next word.
-    fn bytes(&mut self, len: usize) -> Result<&[u8], Malformed> {
-        let bytes = self.blob.get(self.offset..self.offset + len).ok_or(Malformed("truncated"))?;
-        self.offset = (self.offset + len).next_multiple_of(4);
-        Ok(bytes)
-    }
-
-    /// A node, after its BEGIN_NODE token.
-    fn node(&mut self) -> Result<Node, Malformed> {
-        let rest = self.blob.get(self.offset..).ok_or(Malformed("truncated"))?;
-        let len = rest.iter().position(|&byte| byte == 0).ok_or(Malformed("node name"))?;
-        let name = String::from_utf8_lossy(self.bytes(len + 1)?.split_last().expect("NUL").1);
-        let mut node = Node { name: name.into_owned(), ..Node::default() };
-        loop {
-            match self.token()? {
-                PROP => {
-                    let len = self.word()? as usize;
-                    let name = string_at(self.strings, self.word()? as usize)?;
-                    let value = self.bytes(len)?.to_vec();
-                    node.properties.push((name, value));
-                }
-                BEGIN_NODE => node.children.push(self.node()?),
-                END_NODE => return Ok(node),
-                _ => return Err(Malformed("unknown token")),
-            }
-        }
-    }
-}
-
-fn string_at(strings: &[u8], offset: usize) -> Result<String, Malformed> {
-    let rest = strings.get(offset..).ok_or(Malformed("property name"))?;
-    let len = rest.iter().position(|&byte| byte == 0).ok_or(Malformed("property name"))?;
-    Ok(String::from_utf8_lossy(&rest[..len]).into_owned())
 }
 
 /// The strings block being built, each name once.
@@ -268,6 +137,151 @@ fn write_node(node: &Node, out: &mut Vec<u8>, strings: &mut Strings) {
 }
 
 #[cfg(test)]
+mod parse {
+    use std::fmt;
+
+    use super::{BEGIN_NODE, DeviceTree, END, END_NODE, HEADER_SIZE, MAGIC, Node, PROP, VERSION};
+
+    const NOP: u32 = 4;
+
+    /// Why a blob isn't a device tree this parser reads.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Malformed(&'static str);
+
+    impl fmt::Display for Malformed {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "not a device tree blob: {}", self.0)
+        }
+    }
+
+    impl std::error::Error for Malformed {}
+
+    impl Node {
+        /// The descendant at `path` (`/chosen`, `/soc/uart`), if there is one.
+        pub fn find_mut(&mut self, path: &str) -> Option<&mut Node> {
+            path.split('/').filter(|part| !part.is_empty()).try_fold(self, |node, part| {
+                node.children.iter_mut().find(|child| child.name == part)
+            })
+        }
+
+        pub fn property(&self, name: &str) -> Option<&[u8]> {
+            self.properties
+                .iter()
+                .find(|(known, _)| known == name)
+                .map(|(_, value)| value.as_slice())
+        }
+    }
+
+    impl DeviceTree {
+        pub fn parse(blob: &[u8]) -> Result<Self, Malformed> {
+            let word = |offset: usize| -> Result<u32, Malformed> {
+                blob.get(offset..offset + 4)
+                    .map(|bytes| u32::from_be_bytes(bytes.try_into().expect("four bytes")))
+                    .ok_or(Malformed("truncated"))
+            };
+            if blob.len() < HEADER_SIZE || word(0)? != MAGIC {
+                return Err(Malformed("no magic"));
+            }
+            let field = |index: usize| word(4 * index).map(|value| value as usize);
+            let (total, structs, strings, reservations) =
+                (field(1)?, field(2)?, field(3)?, field(4)?);
+            if total > blob.len() {
+                return Err(Malformed("truncated"));
+            }
+            // Readable as version 17 (what this module writes) if it says it is compatible with it.
+            if field(6)? > VERSION as usize {
+                return Err(Malformed("unsupported version"));
+            }
+            let strings_end = strings.checked_add(field(8)?).ok_or(Malformed("strings size"))?;
+            let strings = blob.get(strings..strings_end).ok_or(Malformed("strings block"))?;
+
+            let mut reserved = Vec::new();
+            for offset in (reservations..).step_by(16) {
+                let pair =
+                    |at| Ok::<_, Malformed>(u64::from(word(at)?) << 32 | u64::from(word(at + 4)?));
+                let (address, size) = (pair(offset)?, pair(offset + 8)?);
+                if (address, size) == (0, 0) {
+                    break;
+                }
+                reserved.push((address, size));
+            }
+
+            let mut reader = Structure { blob, strings, offset: structs };
+            let root = match reader.token()? {
+                BEGIN_NODE => reader.node()?,
+                _ => return Err(Malformed("no root node")),
+            };
+            match reader.token()? {
+                END => {}
+                _ => return Err(Malformed("data after the root node")),
+            }
+            Ok(Self { reservations: reserved, boot_cpu: word(28)?, root })
+        }
+    }
+
+    /// Reads the structure block.
+    struct Structure<'a> {
+        blob: &'a [u8],
+        strings: &'a [u8],
+        offset: usize,
+    }
+
+    impl Structure<'_> {
+        fn word(&mut self) -> Result<u32, Malformed> {
+            let bytes =
+                self.blob.get(self.offset..self.offset + 4).ok_or(Malformed("truncated"))?;
+            self.offset += 4;
+            Ok(u32::from_be_bytes(bytes.try_into().expect("four bytes")))
+        }
+
+        /// The next token other than a NOP.
+        fn token(&mut self) -> Result<u32, Malformed> {
+            loop {
+                match self.word()? {
+                    NOP => {}
+                    token => return Ok(token),
+                }
+            }
+        }
+
+        /// `len` bytes, and the padding to the next word.
+        fn bytes(&mut self, len: usize) -> Result<&[u8], Malformed> {
+            let bytes =
+                self.blob.get(self.offset..self.offset + len).ok_or(Malformed("truncated"))?;
+            self.offset = (self.offset + len).next_multiple_of(4);
+            Ok(bytes)
+        }
+
+        /// A node, after its BEGIN_NODE token.
+        fn node(&mut self) -> Result<Node, Malformed> {
+            let rest = self.blob.get(self.offset..).ok_or(Malformed("truncated"))?;
+            let len = rest.iter().position(|&byte| byte == 0).ok_or(Malformed("node name"))?;
+            let name = String::from_utf8_lossy(self.bytes(len + 1)?.split_last().expect("NUL").1);
+            let mut node = Node { name: name.into_owned(), ..Node::default() };
+            loop {
+                match self.token()? {
+                    PROP => {
+                        let len = self.word()? as usize;
+                        let name = string_at(self.strings, self.word()? as usize)?;
+                        let value = self.bytes(len)?.to_vec();
+                        node.properties.push((name, value));
+                    }
+                    BEGIN_NODE => node.children.push(self.node()?),
+                    END_NODE => return Ok(node),
+                    _ => return Err(Malformed("unknown token")),
+                }
+            }
+        }
+    }
+
+    fn string_at(strings: &[u8], offset: usize) -> Result<String, Malformed> {
+        let rest = strings.get(offset..).ok_or(Malformed("property name"))?;
+        let len = rest.iter().position(|&byte| byte == 0).ok_or(Malformed("property name"))?;
+        Ok(String::from_utf8_lossy(&rest[..len]).into_owned())
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -279,16 +293,16 @@ mod tests {
             root: Node {
                 name: String::new(),
                 properties: vec![
-                    ("#address-cells".into(), vec![0, 0, 0, 2]),
-                    ("compatible".into(), b"linux,dummy-virt\0".to_vec()),
+                    ("#address-cells".into(), vec![0, 0, 0, 1]),
+                    ("compatible".into(), b"vendor,board\0".to_vec()),
                 ],
                 children: vec![
                     Node {
                         name: "chosen".into(),
-                        properties: vec![("bootargs".into(), b"console=ttyAMA0\0".to_vec())],
+                        properties: vec![("bootargs".into(), b"console=ttyS0\0".to_vec())],
                         children: vec![],
                     },
-                    Node { name: "soc".into(), children: vec![leaf("uart@9000000")], ..leaf("") },
+                    Node { name: "soc".into(), children: vec![leaf("uart@3f8")], ..leaf("") },
                 ],
             },
         }
@@ -309,7 +323,7 @@ mod tests {
         let chosen = tree.root.find_mut("/chosen").unwrap();
         chosen.set_property("secure-boot_info", b"HAB\0".to_vec());
         chosen.set_property("bootargs", b"root=ubi0_51\0".to_vec());
-        assert!(tree.root.find_mut("/soc/uart@9000000").is_some());
+        assert!(tree.root.find_mut("/soc/uart@3f8").is_some());
         assert!(tree.root.find_mut("/nothing").is_none());
 
         let tree = DeviceTree::parse(&tree.to_bytes()).unwrap();

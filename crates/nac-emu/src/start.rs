@@ -12,17 +12,18 @@ use nac_factory::Station;
 use nac_image::bootloader::{Boot, BootMode};
 use nac_link::deadline::{Deadline, SLICE, Stop};
 
+use crate::accel::HostAccel;
 use crate::atb::{self, AtbPorts};
 use crate::bootloader::{Choice, Installed};
 use crate::console::{ConsoleWatch, Ending, Said};
 use crate::csr::{self, CsrPort};
 use crate::gpu::Renderer;
-use crate::machine::{self, MachineConfig, Ports, QemuPaths};
+use crate::machine::{self, LaunchBackends, MachineConfig, Ports, QemuPaths};
 use crate::qmp::Qmp;
 use crate::sound::AudioDriver;
 use crate::{
-    Context, End, Error, QEMU_START_TIMEOUT, QemuBackend, bootloader, device_tree, end_stale_qemu,
-    factory, or_timeout, os,
+    Context, End, Error, QEMU_START_TIMEOUT, QemuBackend, bootloader, device_tree, factory,
+    or_timeout, os,
 };
 
 /// What each of a machine's starts is made from: its configuration and how its QEMU runs.
@@ -34,9 +35,9 @@ pub(crate) struct Setup {
     pub paths: QemuPaths,
     pub qemu_log: PathBuf,
     pub serial_log: PathBuf,
-    /// QEMU's pid file, on the host and as QEMU names it: how a QEMU in WSL is ended.
+    /// QEMU's pid file on the host.
     pub pid_file: PathBuf,
-    pub qemu_pid_file: String,
+    pub accel: HostAccel,
     pub audio_driver: AudioDriver,
     pub renderer: Renderer,
     /// Shared cancellation flag: once set, startup, restarts and shutdown end at the next slice.
@@ -56,9 +57,6 @@ pub(crate) struct Start {
     factory: Option<Station>,
     /// How the factory station failed, once it has.
     station_failure: Option<String>,
-    backend: QemuBackend,
-    pid_file: PathBuf,
-    qemu_pid_file: String,
     _kill_on_exit: os::KillOnExit,
 }
 
@@ -117,20 +115,12 @@ impl Start {
             atb: None,
             factory,
             station_failure: None,
-            backend: setup.backend.clone(),
-            pid_file: setup.pid_file.clone(),
-            qemu_pid_file: setup.qemu_pid_file.clone(),
             _kill_on_exit: kill_on_exit,
         };
-        // An audio driver or host-GPU backend (`egl-headless` / `virgl`) that fails ends QEMU
-        // before it serves QMP; a client on the box's USB redirection before QEMU has finished
-        // starting makes it crash.
-        if setup.audio_driver != AudioDriver::None
-            || setup.renderer == Renderer::Virgl
-            || atb_ports.is_some()
-        {
-            start.wait_for_qemu(setup, stop)?;
-        }
+        // Wait until QEMU serves QMP: a failing hardware accelerator (`whpx` / `kvm`), audio
+        // driver or host-GPU backend (`egl-headless` / `virgl`) ends QEMU before QMP comes up,
+        // and attaching the telematics box before QEMU finishes starting makes it crash.
+        start.wait_for_qemu(setup, stop)?;
         if stop.is_stopped() {
             return Err(Error::Stopped);
         }
@@ -196,23 +186,11 @@ impl Start {
         }
     }
 
-    /// Ends the start: its QEMU, where it still runs (one in WSL through its pid file, as
-    /// killing `wsl.exe` would leave it behind), and the programs on its links.
+    /// Ends the start: its QEMU, where it still runs, and the programs on its links.
     pub fn kill(&mut self) -> io::Result<ExitStatus> {
         let ended = match self.child.try_wait()? {
             Some(_) => Ok(()),
-            None => {
-                let ended = match self.backend {
-                    QemuBackend::Wsl { .. } => {
-                        end_stale_qemu(&self.pid_file, &self.qemu_pid_file, &self.backend)
-                            .map(drop)
-                            .map_err(io::Error::other)
-                    }
-                    QemuBackend::Native { .. } => Ok(()),
-                };
-                let killed = self.child.kill();
-                ended.and(killed)
-            }
+            None => self.child.kill(),
         };
         let status = self.child.wait();
         self.stop_peers();
@@ -322,23 +300,19 @@ fn spawn_qemu(
         setup.ports,
         atb_ports,
         paths,
-        setup.audio_driver,
-        setup.renderer,
+        LaunchBackends {
+            accel: setup.accel,
+            audio_driver: setup.audio_driver,
+            renderer: setup.renderer,
+        },
     )
     .map_err(Error::Config)?;
     args.extend(factory_port.into_iter().flat_map(factory::qemu_args));
     args.extend(csr::qemu_args(csr_port));
 
-    // The unit's board identity and the bootloader's `/chosen` properties on the board's tree.
-    let dump_args =
-        machine::device_tree_dump_args(config, boot, paths, &paths.board_tree, setup.renderer)
-            .map_err(Error::Config)?;
-    let dump_deadline = Deadline::after(QEMU_START_TIMEOUT).with_stop(stop);
-    let board = backend
-        .command(&dump_args)
-        .and_then(|command| device_tree::dump(command, &config.board_tree_path(), dump_deadline))
-        .context(|| format!("making the board's device tree ({backend:?})"))?;
-    let tree = device_tree::prepare(&board, boot).map_err(Error::Config)?;
+    // The unit's board identity and the bootloader's `/chosen` properties (handed to Linux via
+    // `-dtb` / `SETUP_DTB`).
+    let tree = device_tree::boot_tree(boot);
     let device_tree = config.device_tree_path();
     fs::write(&device_tree, tree).context(|| format!("writing {}", device_tree.display()))?;
     if stop.is_stopped() {
@@ -348,7 +322,6 @@ fn spawn_qemu(
     let log = create_log(&setup.qemu_log)?;
     let mut child = backend
         .command(&args)
-        .context(|| format!("starting QEMU ({backend:?})"))?
         .stdin(Stdio::null())
         .stdout(log.try_clone().context(|| "duplicating the log handle".into())?)
         .stderr(log)

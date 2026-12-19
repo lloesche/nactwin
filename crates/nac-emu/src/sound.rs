@@ -8,7 +8,7 @@
 
 use std::fmt;
 
-use crate::{QemuBackend, os};
+use crate::os;
 
 /// Where the unit's sound goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -27,7 +27,7 @@ pub enum AudioDriver {
     None,
     /// Windows' DirectSound.
     DirectSound,
-    /// PulseAudio (on Linux, and in WSL through WSLg's server).
+    /// PulseAudio (on Linux).
     PulseAudio,
     /// macOS' Core Audio.
     CoreAudio,
@@ -74,13 +74,11 @@ pub const SOUND_STREAMS: u32 = 9;
 const AUDIODEV_ID: &str = "nac-sound";
 
 impl Sound {
-    /// The audio driver for this choice where QEMU runs as `backend`: none for silence, else the
-    /// platform's own sound system.
-    pub fn audio_driver(self, backend: &QemuBackend) -> AudioDriver {
-        match (self, backend) {
-            (Self::Silent, _) => AudioDriver::None,
-            (Self::Host, QemuBackend::Wsl { .. }) => AudioDriver::PulseAudio,
-            (Self::Host, QemuBackend::Native { .. }) => os::NATIVE_AUDIO_DRIVER,
+    /// The audio driver for this choice: none for silence, else the platform's own sound system.
+    pub fn audio_driver(self) -> AudioDriver {
+        match self {
+            Self::Silent => AudioDriver::None,
+            Self::Host => os::NATIVE_AUDIO_DRIVER,
         }
     }
 }
@@ -101,12 +99,8 @@ mod tests {
 
     #[test]
     fn silence_needs_no_sound_system() {
-        let native = QemuBackend::Native { qemu_path: "qemu".into() };
-        let wsl = QemuBackend::Wsl { distro: "Fedora".into() };
-        assert_eq!(Sound::Silent.audio_driver(&native), AudioDriver::None);
-        assert_eq!(Sound::Silent.audio_driver(&wsl), AudioDriver::None);
-        assert_eq!(Sound::Host.audio_driver(&wsl), AudioDriver::PulseAudio);
-        assert_eq!(Sound::Host.audio_driver(&native), os::NATIVE_AUDIO_DRIVER);
+        assert_eq!(Sound::Silent.audio_driver(), AudioDriver::None);
+        assert_eq!(Sound::Host.audio_driver(), os::NATIVE_AUDIO_DRIVER);
     }
 
     #[test]
@@ -120,7 +114,8 @@ mod tests {
 
     #[test]
     fn a_failed_driver_is_told_by_qemus_log() {
-        let log = "qemu-system-arm: Could not initialize DirectSound: No sound driver available\n";
+        let log =
+            "qemu-system-x86_64: Could not initialize DirectSound: No sound driver available\n";
         assert!(AudioDriver::DirectSound.failed_in(log));
         assert!(!AudioDriver::PulseAudio.failed_in(log));
         assert!(!AudioDriver::None.failed_in(log));
