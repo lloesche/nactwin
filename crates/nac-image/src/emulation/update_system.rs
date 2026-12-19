@@ -76,7 +76,8 @@ ExecStartPre=/sbin/ifconfig usb0 up ${UPS_LOCAL_IP}
 /// The steps need the persistence's administration (the package stage installs through it),
 /// the eMMC's datastores and the map folder. They start where `swl-manager` starts the unit's: once
 /// the lifecycle's focussed start is through and the security framework's installer has run on
-/// the file store.
+/// the file store. Order this oneshot before `swl-manager` because its startup opkg query
+/// takes the same lock as the package steps, even after it has claimed its D-Bus name.
 fn service() -> String {
     format!(
         "\
@@ -85,6 +86,7 @@ Description=nac-emu: the firmware update's steps
 Requires=pas-daemon.service {EMMC_MOUNTS}
 Wants={SFI}
 After=pas-daemon.service {EMMC_MOUNTS} {maps} {FOCUSSED_TARGET} {SFI}
+Before=swl-manager.service
 [Service]
 Type=oneshot
 ExecStart=/{PROGRAM}
@@ -210,6 +212,8 @@ mod tests {
         assert!(service.contains(&format!("Wants={sfi}\n")));
         let after = format!("After={needs} nac-emu-maps.service focussed.target {sfi}\n");
         assert!(service.contains(&after));
+        assert!(service.contains("Before=swl-manager.service\n"));
+        assert!(service.contains("Type=oneshot\n"));
         assert!(service.contains("WantedBy=unfocussed.target\n"));
     }
 

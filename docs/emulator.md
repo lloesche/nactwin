@@ -568,7 +568,10 @@ The emulated unit goes through the same update ([`nac-image::update`](../crates/
 `swl-manager` itself doesn't run the steps: it drives a whole update from a medium it has
 validated as a whole, installing the images through the image I/O service and NBA, which the
 host does for the emulated unit. The steps it would run are the update's own, from the update's
-script, with the same tools.
+script, with the same tools. But `swl-manager` still calls
+`opkg status` at startup. That query takes the same lock as a package install or removal.
+In the update system, systemd orders `nac-emu-update.service` before `swl-manager.service`
+so the steps can finish and request a reboot without racing that query.
 
 The first boot of a new unit or after a new production image takes longer by the update boot:
 formatting the eMMC, unpacking 1.6 GB of datastore and installing the persistence's several
