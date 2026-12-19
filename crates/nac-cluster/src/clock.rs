@@ -1,13 +1,9 @@
-//! Date and time transmitted on CAN ID `0x39b` (`HORLOGE_REP`).
-//!
-//! From the firmware's code, `0x39b` carries calendar date and wall-clock time packed in
-//! big-endian bit fields. The year epoch (`+2000`) and whether the panoramic cluster renders
-//! `0x39b` directly (rather than receiving its clock from the BSI) are inferred (see
-//! `docs/cluster.md`).
+//! The BSI broadcast (`0x276`) and the head unit's `HORLOGE_REP` (`0x39b`)
+//! share the same big-endian date and time fields. See `docs/cluster.md`.
 
 use crate::bits::read_bits;
 
-/// Date and time decoded from CAN ID `0x39b`.
+/// Date and time shown on the instrument cluster.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Clock {
     /// Calendar year (inferred as `2000 + B0.1(7b)`).
@@ -23,9 +19,16 @@ pub struct Clock {
 }
 
 impl Clock {
-    /// Decodes a `0x39b` frame (`B0.1` 7b year, `B1.4` 4b month, `B2.2` 6b day, `B3.3` 5b hour,
-    /// `B4.2` 6b minute). Returns `None` when the frame is too short or any field holds an
-    /// invalid or uninitialized sentinel.
+    /// The BSI sends eight bytes. Bit 11 marks an unset clock and years stop at 2125.
+    pub(crate) fn from_bsi(data: &[u8]) -> Option<Self> {
+        if data.len() != 8 || data[1] & 0x10 != 0 {
+            return None;
+        }
+        Self::decode(data).filter(|clock| clock.year <= 2125)
+    }
+
+    /// Both frames use the same year, month, day, hour and minute fields.
+    /// Invalid or uninitialized values leave the last valid time on screen.
     pub(crate) fn decode(data: &[u8]) -> Option<Self> {
         let year_offset = read_bits(data, 0, 1, 7)? as u16;
         let month = read_bits(data, 1, 4, 4)? as u8;

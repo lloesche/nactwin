@@ -66,10 +66,6 @@ impl ActiveLink {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn is_synced(&self) -> bool {
-        self.lock().synced
-    }
-
     fn take_needs_sync(&self, cluster_display: ClusterDisplayMode) -> bool {
         let mut guard = self.lock();
         if std::mem::take(&mut guard.needs_sync) {
@@ -119,13 +115,17 @@ impl VucSession {
         self.active.as_ref().map(|a| &a.link)
     }
 
-    /// Sends `messages` over the link once initial sync has completed (earlier changes are
-    /// carried in the BSI snapshot sent by [`sync_if_needed`](Self::sync_if_needed)).
+    /// The local cluster sees the BSI clock even before VUC sync. State changes before
+    /// sync reach the VUC through its initial BSI snapshot.
     pub fn send(&self, messages: &[HostMessage]) {
-        if let Some(active) = &self.active
-            && active.is_synced()
-        {
-            for message in messages {
+        let Some(active) = &self.active else { return };
+        for message in messages {
+            let mut state = active.lock();
+            if let HostMessage::Clock(bytes) = message {
+                state.cluster.apply(nac_vuc::can::CLOCK_FRAME, bytes);
+            }
+            if state.synced {
+                drop(state);
                 active.link.send(message);
             }
         }
@@ -304,12 +304,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn spawned_session_decodes_can_lifecycle_watchdog_and_syncs_snapshot() {
-        use std::io::{BufRead, BufReader, Write};
-        use std::net::TcpListener;
-        use std::sync::mpsc;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant, UNIX_EPOCH};
 
+    const TIMEOUT: Duration = Duration::from_secs(5);
+
+    fn connected_session() -> (VucSession, TcpStream, mpsc::Receiver<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let (wake_tx, wake_rx) = mpsc::channel();
         let mut session = VucSession::default();
@@ -318,7 +320,48 @@ mod tests {
             let _ = wake_tx.send(());
         });
         assert_eq!(session.target(), Some(addr));
-        let (mut vuc, _) = listener.accept().unwrap();
+        let (vuc, _) = listener.accept().unwrap();
+        vuc.set_read_timeout(Some(TIMEOUT)).unwrap();
+        vuc.set_write_timeout(Some(TIMEOUT)).unwrap();
+        (session, vuc, wake_rx)
+    }
+
+    #[test]
+    fn wrong_guest_time_cannot_shift_the_next_bsi_broadcast() {
+        let (session, mut vuc, wake_rx) = connected_session();
+        let mut lines = BufReader::new(vuc.try_clone().unwrap()).lines();
+        assert_eq!(lines.next().unwrap().unwrap(), "hello 1");
+        vuc.write_all(b"hello 1\n").unwrap();
+        wake_rx.recv_timeout(TIMEOUT).unwrap();
+        let mut bsi = crate::bsi::Bsi::default();
+        bsi.set_ignition(true);
+        session.sync_if_needed(
+            false,
+            Language::English,
+            ClusterDisplayMode::NoVideo,
+            bsi.sync_message(),
+        );
+        assert_eq!(lines.next().unwrap().unwrap(), "option shutdown-media-evo off");
+        assert_eq!(lines.next().unwrap().unwrap(), "language english");
+        assert_eq!(lines.next().unwrap().unwrap(), "cluster-display off");
+        assert_eq!(lines.next().unwrap().unwrap(), bsi.sync_message().to_string());
+        // The guest reports 2125. Its clock must never feed the next host UTC+1 broadcast.
+        vuc.write_all(b"can 39b 7d01010000000000\n").unwrap();
+        wake_rx.recv_timeout(TIMEOUT).unwrap();
+        assert_eq!(session.cluster().unwrap().clock.unwrap().year, 2125);
+        let now = Instant::now();
+        let utc = UNIX_EPOCH + Duration::from_secs(1_798_761_599);
+        for (elapsed, expected) in [(0, "clock 9b0101003b000000"), (1, "clock 9b01010100000000")] {
+            let delta = Duration::from_secs(elapsed);
+            session.send(&[bsi.clock(now + delta, || (utc + delta, 3600)).unwrap()]);
+            assert_eq!(lines.next().unwrap().unwrap(), expected);
+            assert_eq!(session.cluster().unwrap().clock.unwrap().year, 2027);
+        }
+    }
+
+    #[test]
+    fn spawned_session_decodes_can_lifecycle_watchdog_and_syncs_snapshot() {
+        let (mut session, mut vuc, wake_rx) = connected_session();
         let mut lines = BufReader::new(vuc.try_clone().unwrap()).lines();
         assert_eq!(lines.next().unwrap().unwrap(), "hello 1");
 
@@ -327,7 +370,7 @@ mod tests {
         )
         .unwrap();
         for _ in 0..5 {
-            wake_rx.recv().unwrap();
+            wake_rx.recv_timeout(TIMEOUT).unwrap();
         }
 
         let snapshot = HostMessage::Bsi {
@@ -364,7 +407,7 @@ mod tests {
         assert!(session.drain_watchdog_reports().is_empty());
 
         vuc.write_all(b"hello 1\n").unwrap();
-        wake_rx.recv().unwrap();
+        wake_rx.recv_timeout(TIMEOUT).unwrap();
         session.sync_if_needed(
             false,
             Language::English,

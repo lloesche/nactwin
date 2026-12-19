@@ -23,10 +23,10 @@
 //! [`Vuc`] is a pure state machine: events in, [`Action`]s out, and a [`deadline`](Vuc::deadline)
 //! for the caller to wake it at.
 
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 
 use crate::audio;
-use crate::can::{self, DateTime, Vehicle};
+use crate::can::{self, Vehicle};
 use crate::cuse_device::DeviceEvent;
 use crate::devices::{self, VucDevice};
 use crate::keys::{Keypad, rotary_frames};
@@ -64,68 +64,6 @@ impl Action {
     }
 }
 
-/// Schedule state of the periodic CAN `0x276` car-clock broadcast.
-#[derive(Clone, Copy, Debug)]
-enum ClockState {
-    /// Not broadcasting (CAN plug-in hasn't announced itself, shut down, or powered off).
-    Stopped,
-    /// Armed at `at`: the first valid broadcast is emitted via [`Action::Send`] (logged once),
-    /// then transitions to [`Self::Running`].
-    Armed(Instant),
-    /// Broadcasting every [`can::CLOCK_PERIOD`] via [`Action::SendPeriodic`].
-    Running(Instant),
-}
-
-/// Periodic CAN `0x276` car-clock broadcast state.
-#[derive(Debug)]
-struct CarClock {
-    /// Signed offset in seconds from UTC to the car's local wall-clock time.
-    utc_offset_secs: i32,
-    state: ClockState,
-}
-
-impl CarClock {
-    fn new(utc_offset_secs: i32) -> Self {
-        Self { utc_offset_secs, state: ClockState::Stopped }
-    }
-
-    fn arm(&mut self, at: Instant) {
-        self.state = ClockState::Armed(at);
-    }
-
-    fn stop(&mut self) {
-        self.state = ClockState::Stopped;
-    }
-
-    fn deadline(&self) -> Option<Instant> {
-        match self.state {
-            ClockState::Stopped => None,
-            ClockState::Armed(due) | ClockState::Running(due) => Some(due),
-        }
-    }
-
-    /// Emits `0x276` if due at `now` and schedules the next tick without bursting after pauses.
-    fn tick(&mut self, now: Instant, utc: SystemTime) -> Option<Action> {
-        let next = now + can::CLOCK_PERIOD;
-        match self.state {
-            ClockState::Armed(due) if now >= due => {
-                self.state = ClockState::Armed(next);
-                let frame = DateTime::from_utc(utc, self.utc_offset_secs, true)
-                    .and_then(can::clock_frame)?;
-                self.state = ClockState::Running(next);
-                Some(Action::send(VucDevice::Can, frame))
-            }
-            ClockState::Running(due) if now >= due => {
-                self.state = ClockState::Running(next);
-                let frame = DateTime::from_utc(utc, self.utc_offset_secs, true)
-                    .and_then(can::clock_frame)?;
-                Some(Action::SendPeriodic { device: VucDevice::Can, frame })
-            }
-            _ => None,
-        }
-    }
-}
-
 /// The VUC's state.
 #[derive(Debug)]
 pub struct Vuc {
@@ -136,8 +74,6 @@ pub struct Vuc {
     vehicle: Vehicle,
     /// The sensor framework's CAN plug-in has announced itself.
     can_ready: bool,
-    /// Periodic car date/time broadcast on CAN `0x276`.
-    car_clock: CarClock,
     keypad: Keypad,
 }
 
@@ -149,16 +85,8 @@ impl Vuc {
             power: PowerMachine::new(false),
             vehicle: Vehicle::default(),
             can_ready: false,
-            car_clock: CarClock::new(0),
             keypad: Keypad::default(),
         }
-    }
-
-    /// Sets the signed UTC offset in seconds (within `±crate::config::MAX_UTC_OFFSET_SECS`) used
-    /// to derive the car's local clock on CAN `0x276`.
-    pub fn with_utc_offset(mut self, utc_offset_secs: i32) -> Self {
-        self.car_clock.utc_offset_secs = utc_offset_secs;
-        self
     }
 
     /// The application mode the VUC currently asks of (or targets for) the head unit.
@@ -186,10 +114,7 @@ impl Vuc {
 
     /// When [`timer`](Self::timer) wants to be called.
     pub fn deadline(&self) -> Option<Instant> {
-        [self.power.deadline(), self.keypad.deadline(), self.car_clock.deadline()]
-            .into_iter()
-            .flatten()
-            .min()
+        [self.power.deadline(), self.keypad.deadline()].into_iter().flatten().min()
     }
 
     /// The firmware did something with one of the VUC's devices.
@@ -231,6 +156,15 @@ impl Vuc {
                     actions.push(Action::Host(GuestMessage::PowerOff));
                 }
                 actions
+            }
+            HostMessage::Clock(bytes) => {
+                if !self.can_ready || self.power.is_powered_off() {
+                    return Vec::new();
+                }
+                vec![Action::SendPeriodic {
+                    device: VucDevice::Can,
+                    frame: can::bus_frame(can::CLOCK_FRAME, &bytes),
+                }]
             }
             HostMessage::Language(language) => {
                 self.vehicle.language = language;
@@ -279,13 +213,11 @@ impl Vuc {
         to_key_devices(self.keypad.release_all())
     }
 
-    /// Time has passed: acts on any [`deadline`](Self::deadline) that has run out, using `utc`
-    /// for periodic car-clock (`0x276`) broadcasts.
-    pub fn timer(&mut self, now: Instant, utc: SystemTime) -> Vec<Action> {
+    /// Acts on any expired deadlines.
+    pub fn timer(&mut self, now: Instant) -> Vec<Action> {
         let mut actions = to_key_devices(self.keypad.timer(now));
         let power = self.power.timer(now);
         actions.extend(self.apply_power(power));
-        actions.extend(self.car_clock.tick(now, utc));
         actions
     }
 
@@ -307,7 +239,7 @@ impl Vuc {
         let channel = frame.first().map_or(0, |first| first & devices::CHANNEL_BITS);
         let answered = match channel {
             sys::CHANNEL => return self.lifecycle_frame(device, frame, now),
-            can::CHANNEL => return self.can_frame(device, frame, now),
+            can::CHANNEL => return self.can_frame(device, frame),
             swl::CHANNEL => swl::answer(frame).map(|answer| Action::send(VucDevice::Swl, answer)),
             tra::CHANNEL => tra::answer(frame, self.clock(now))
                 .map(|answer| Action::send(VucDevice::Tra, answer)),
@@ -342,18 +274,14 @@ impl Vuc {
     }
 
     /// The firmware wrote on the CAN channel.
-    fn can_frame(&mut self, device: VucDevice, frame: &[u8], now: Instant) -> Vec<Action> {
+    fn can_frame(&mut self, device: VucDevice, frame: &[u8]) -> Vec<Action> {
         match can::FirmwareFrame::parse(frame) {
             Some(can::FirmwareFrame::Ready) => {
                 self.can_ready = true;
-                if !self.power.is_powered_off() {
-                    self.car_clock.arm(now);
-                }
                 self.vehicle_frames()
             }
             Some(can::FirmwareFrame::Shutdown) => {
                 self.can_ready = false;
-                self.car_clock.stop();
                 Vec::new()
             }
             Some(can::FirmwareFrame::Transmit { id, data }) => {
@@ -393,7 +321,6 @@ impl Vuc {
                     actions.push(Action::Host(GuestMessage::Popup { popup, open }));
                 }
                 PowerOutput::PowerOff => {
-                    self.car_clock.stop();
                     actions.push(Action::Host(GuestMessage::PowerOff));
                 }
                 PowerOutput::Reset { reason } => {
@@ -532,7 +459,7 @@ mod tests {
 
         // SoC acknowledges shutdown at +15 s (past the 13 s LVDS down window) -> PowerOff.
         let t_lvds = now + LVDS_DOWN_TIMEOUT;
-        assert_eq!(vuc.timer(t_lvds, SystemTime::UNIX_EPOCH), []);
+        assert_eq!(vuc.timer(t_lvds), []);
         assert_eq!(
             sys(&mut vuc, &reached(AppMode::Shutdown), t_lvds + Duration::from_secs(2)),
             [
@@ -561,10 +488,7 @@ mod tests {
 
         let mut vuc2 = booted(now);
         vuc2.host_message(&HostMessage::FastShutdown, now);
-        assert_eq!(
-            vuc2.timer(now + FAST_SHUTDOWN_TIMEOUT, SystemTime::UNIX_EPOCH),
-            [Action::Host(GuestMessage::PowerOff)]
-        );
+        assert_eq!(vuc2.timer(now + FAST_SHUTDOWN_TIMEOUT), [Action::Host(GuestMessage::PowerOff)]);
     }
 
     #[test]
@@ -580,7 +504,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            vuc.timer(now + POPUP_DURATION, SystemTime::UNIX_EPOCH),
+            vuc.timer(now + POPUP_DURATION),
             [
                 Action::send(VucDevice::Sys, Popup::ModeEco.frame(false)),
                 Action::Host(GuestMessage::Popup { popup: Popup::ModeEco, open: false }),
@@ -597,14 +521,14 @@ mod tests {
         vuc.host_message(&HostMessage::LifePhase(LifePhase::Standby), start);
         let at_100 = start + NORMAL_SHUTDOWN_TIMEOUT;
         assert_eq!(
-            vuc.timer(at_100, SystemTime::UNIX_EPOCH),
+            vuc.timer(at_100),
             [
                 Action::send(VucDevice::Sys, sys::fast_shutdown_frame()),
                 Action::Host(GuestMessage::Mode(AppMode::Shutdown)),
             ]
         );
         assert_eq!(
-            vuc.timer(at_100 + FAST_SHUTDOWN_TIMEOUT, SystemTime::UNIX_EPOCH),
+            vuc.timer(at_100 + FAST_SHUTDOWN_TIMEOUT),
             [Action::Host(GuestMessage::PowerOff)]
         );
     }
@@ -730,7 +654,7 @@ mod tests {
             [Action::send(VucDevice::Key, press.clone()), Action::send(VucDevice::Key2, press)]
         );
         assert_eq!(vuc.deadline(), Some(now + LONG_PRESS));
-        assert_eq!(vuc.timer(now + LONG_PRESS, SystemTime::UNIX_EPOCH).len(), 2, "the long press");
+        assert_eq!(vuc.timer(now + LONG_PRESS).len(), 2, "the long press");
         let turn = HostMessage::Turn { rotary: Rotary::Volume, steps: 1 };
         assert_eq!(vuc.host_message(&turn, now).len(), 2);
     }
@@ -741,7 +665,7 @@ mod tests {
         let mut vuc = booted(now);
         vuc.host_message(&HostMessage::Key { key: Key::Menu, down: true }, now);
         vuc.host_message(&HostMessage::Key { key: Key::Phone, down: true }, now);
-        vuc.timer(now + LONG_PRESS, SystemTime::UNIX_EPOCH);
+        vuc.timer(now + LONG_PRESS);
         vuc.host_message(&HostMessage::Key { key: Key::Menu, down: false }, now + LONG_PRESS);
         let release = key_frame(Key::Phone, Press::Release);
         assert_eq!(
@@ -761,10 +685,7 @@ mod tests {
         assert_eq!(vuc.deadline(), None);
         assert!(vuc.soc_state(SocState::BaseRunning, now).is_empty());
         assert_eq!(vuc.deadline(), Some(now + SOC_READY_TIMEOUT));
-        assert!(matches!(
-            vuc.timer(now + SOC_READY_TIMEOUT, SystemTime::UNIX_EPOCH).as_slice(),
-            [Action::Reset { .. }]
-        ));
+        assert!(matches!(vuc.timer(now + SOC_READY_TIMEOUT).as_slice(), [Action::Reset { .. }]));
     }
 
     #[test]
@@ -776,7 +697,7 @@ mod tests {
 
         vuc.host_message(&HostMessage::LifePhase(LifePhase::SwitchToStandby), now);
         sys(&mut vuc, &reached(AppMode::VisualOff), now);
-        let actions = vuc.timer(now + crate::power::NTW_SILENCE_TIMEOUT, SystemTime::UNIX_EPOCH);
+        let actions = vuc.timer(now + crate::power::NTW_SILENCE_TIMEOUT);
         assert_eq!(actions, asked(AppMode::Shutdown));
         assert_eq!(vuc.vehicle().life_phase, LifePhase::SwitchToStandby);
     }
@@ -882,104 +803,27 @@ mod tests {
     }
 
     #[test]
-    fn car_clock_broadcasts_on_ready_and_ticks_at_one_hz_until_shutdown_or_power_off() {
-        use std::time::UNIX_EPOCH;
-
-        // 2026-12-31 23:59:59 UTC (+01:00 -> 2027-01-01 00:59)
-        let utc = UNIX_EPOCH + Duration::from_secs(1_798_761_599);
-        let start = Instant::now();
-        let mut vuc = booted(start).with_utc_offset(3600);
-        assert_eq!(vuc.deadline(), None, "quiet until CAN plug-in announces itself");
-
+    fn clock_only_reaches_a_ready_powered_can_plugin() {
+        let now = Instant::now();
+        let mut vuc = booted(now);
+        let payload = [0x9a, 12, 31, 23, 59, 0, 0, 0];
+        let clock = HostMessage::Clock(payload);
+        assert!(vuc.host_message(&clock, now).is_empty());
         let ready = wrote_frame(&[0x42, 0, 0, 0, 0, 1]);
-        assert_eq!(
-            vuc.device_event(VucDevice::Can, &ready, start).len(),
-            Vehicle::default().frames().len()
-        );
-        assert_eq!(vuc.deadline(), Some(start), "initial clock tick is immediately due");
-
-        let expected_initial = can::clock_frame(DateTime {
-            year: 2027,
-            month: 1,
-            day: 1,
-            hour: 0,
-            minute: 59,
-            hour_24: true,
-        })
-        .unwrap();
-        assert_eq!(
-            vuc.timer(start, utc),
-            [Action::send(VucDevice::Can, expected_initial)],
-            "first broadcast uses Action::Send so it is logged once when armed"
-        );
-        assert_eq!(vuc.deadline(), Some(start + can::CLOCK_PERIOD));
-
-        // Before 1 s elapses, timer emits nothing.
-        assert!(vuc.timer(start + Duration::from_millis(500), utc).is_empty());
-
-        // Advance wall clock by 60 s across 01:00 and simulate a 5 s pause (must not burst).
-        let later = start + Duration::from_secs(5);
-        let expected_later = can::clock_frame(DateTime {
-            year: 2027,
-            month: 1,
-            day: 1,
-            hour: 1,
-            minute: 0,
-            hour_24: true,
-        })
-        .unwrap();
-        assert_eq!(
-            vuc.timer(later, utc + Duration::from_secs(60)),
-            [Action::SendPeriodic { device: VucDevice::Can, frame: expected_later }],
-            "subsequent ticks use Action::SendPeriodic"
-        );
-        assert_eq!(vuc.deadline(), Some(later + can::CLOCK_PERIOD), "scheduled from now, no burst");
-
-        // CAN plug-in shutdown stops the clock broadcast.
-        vuc.device_event(VucDevice::Can, &wrote_frame(&[0x42, 0x0d]), later);
+        vuc.device_event(VucDevice::Can, &ready, now);
         assert_eq!(vuc.deadline(), None);
-        assert!(vuc.timer(later + Duration::from_secs(10), utc).is_empty());
-
-        // Re-readying re-arms it (logging once again), and PowerMachine power-off stops it permanently.
-        assert!(!vuc.device_event(VucDevice::Can, &ready, later).is_empty());
-        assert_eq!(vuc.deadline(), Some(later));
-        assert!(matches!(vuc.timer(later, utc)[..], [Action::Send { device: VucDevice::Can, .. }]));
-        vuc.host_message(&HostMessage::FastShutdown, later);
         assert_eq!(
-            sys(&mut vuc, &wrote_frame(&[0xc1, 0x12]), later),
-            [Action::Host(GuestMessage::PowerOff)]
+            vuc.host_message(&clock, now),
+            [Action::SendPeriodic {
+                device: VucDevice::Can,
+                frame: can::bus_frame(0x276, &payload),
+            }]
         );
-        assert_eq!(vuc.deadline(), None);
-        assert!(vuc.timer(later + Duration::from_secs(10), utc).is_empty());
-
-        // Ready arriving after power-off does not re-arm the clock.
-        vuc.device_event(VucDevice::Can, &ready, later);
-        assert_eq!(vuc.deadline(), None);
-    }
-
-    #[test]
-    fn car_clock_retries_without_spinning_on_invalid_utc_and_stops_on_shutdown_timeout() {
-        use std::time::UNIX_EPOCH;
-
-        let valid_utc = UNIX_EPOCH + Duration::from_secs(1_798_761_599);
-        let start = Instant::now();
-        let mut vuc = booted(start);
-        let ready = wrote_frame(&[0x42, 0, 0, 0, 0, 1]);
-        vuc.device_event(VucDevice::Can, &ready, start);
-
-        // Pre-2000 wall clock emits nothing, advances deadline (no spin), and keeps Armed state.
-        assert!(vuc.timer(start, UNIX_EPOCH).is_empty());
-        let second = start + can::CLOCK_PERIOD;
-        assert_eq!(vuc.deadline(), Some(second));
-        assert!(matches!(
-            vuc.timer(second, valid_utc)[..],
-            [Action::Send { device: VucDevice::Can, .. }]
-        ));
-
-        // Fast-shutdown timeout expiring at the exact same instant as a clock tick emits PowerOff only.
-        vuc.host_message(&HostMessage::FastShutdown, second);
-        let shutdown_due = second + FAST_SHUTDOWN_TIMEOUT;
-        assert_eq!(vuc.timer(shutdown_due, valid_utc), [Action::Host(GuestMessage::PowerOff)]);
-        assert_eq!(vuc.deadline(), None);
+        vuc.device_event(VucDevice::Can, &wrote_frame(&[0x42, 0x0d]), now);
+        assert!(vuc.host_message(&clock, now).is_empty());
+        vuc.host_message(&HostMessage::FastShutdown, now);
+        sys(&mut vuc, &wrote_frame(&[0xc1, 0x12]), now);
+        vuc.device_event(VucDevice::Can, &ready, now);
+        assert!(vuc.host_message(&clock, now).is_empty());
     }
 }

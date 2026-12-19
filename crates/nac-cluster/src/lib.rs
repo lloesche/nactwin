@@ -38,6 +38,8 @@ pub mod can_id {
     pub const NAV_MATT_GEN2: u16 = 0x229;
     /// Audio, radio, media, phone and smartphone projection export (USDT segmented).
     pub const AUDIO_EXPORT: u16 = 0x328;
+    /// Local time broadcast by the BSI.
+    pub const BSI_CLOCK: u16 = 0x276;
     /// Date and time (`HORLOGE_REP`).
     pub const CLOCK: u16 = 0x39b;
     /// Compact navigation guidance (`NavRosace`).
@@ -51,7 +53,7 @@ pub struct Cluster {
     pub audio: Option<AudioSource>,
     /// Navigation guidance and road speed limit (`0x169`, `0x1e9`, `0x3a1`, `0x229`, `0x0a9`).
     pub nav: Navigation,
-    /// Date and time (`0x39b`), once a valid frame has been received.
+    /// Date and time (`0x276` or `0x39b`), once a valid frame has been received.
     pub clock: Option<Clock>,
 }
 
@@ -72,6 +74,9 @@ impl Cluster {
             can_id::NAV_ROSACE => self.nav.apply_rosace(data),
             can_id::NAV_MATT_GEN2 => self.nav.apply_matt_gen2(data),
             can_id::NAV_MATT_GEN3 => self.nav.apply_matt_gen3(data),
+            can_id::BSI_CLOCK => {
+                Clock::from_bsi(data).is_some_and(|clock| set(&mut self.clock, Some(clock)))
+            }
             can_id::CLOCK => {
                 Clock::decode(data).is_some_and(|clock| set(&mut self.clock, Some(clock)))
             }
@@ -88,6 +93,17 @@ impl Cluster {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bsi_clock_ignores_short_flashing_and_reserved_dates() {
+        let mut cluster = Cluster::default();
+        let data = [0x9a, 4, 12, 9, 45, 0, 0, 0];
+        assert!(cluster.apply(0x276, &data));
+        assert!(!cluster.apply(0x276, &[0x9b, 4, 12, 9, 45, 0, 0]));
+        assert!(!cluster.apply(0x276, &[0x9b, 0x14, 1, 0, 0, 0, 0, 0]));
+        assert!(!cluster.apply(0x276, &[0xfe, 4, 1, 0, 0, 0, 0, 0]));
+        assert_eq!(cluster.clock.unwrap().year, 2026);
+    }
 
     #[test]
     fn applies_frames_reports_changes_and_clears() {
@@ -125,6 +141,7 @@ mod tests {
             can_id::INFO_NAV2,
             can_id::NAV_MATT_GEN2,
             can_id::AUDIO_EXPORT,
+            can_id::BSI_CLOCK,
             can_id::CLOCK,
             can_id::NAV_ROSACE,
             0x000,

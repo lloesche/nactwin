@@ -214,10 +214,7 @@ impl Launcher for QemuLauncher {
         cancel: &Stop,
     ) -> Result<Box<dyn Machine>, MachineError> {
         let mut config = self.config(image)?;
-        config.vuc = VucConfig {
-            watchdog: settings.watchdog,
-            utc_offset: crate::os::local_utc_offset_secs(),
-        };
+        config.vuc = VucConfig { watchdog: settings.watchdog };
         config.paused = true;
         let mut notices = renew_unusable_nand(&config.nand)?;
         notices.extend(renew_unusable_emmc(&config.emmc)?);

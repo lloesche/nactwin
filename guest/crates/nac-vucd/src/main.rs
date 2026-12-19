@@ -17,7 +17,7 @@
 //!   and resets the machine when the lifesign stops ([`nac_vuc::lifesign`]), or only logs it
 //!   when the host's settings say so ([`nac_vuc::config`]).
 //!
-//! Every message from the firmware and the host is logged (`journalctl -u nac-emu-vuc`).
+//! Messages other than periodic clock ticks are logged (`journalctl -u nac-emu-vuc`).
 
 mod lifesign;
 mod vlow;
@@ -25,7 +25,7 @@ mod vlow;
 use std::io;
 use std::process::ExitCode;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 
 use guest_daemon::{
     CuseServer, HostEvent, HostPort, log, log_to_console, notify_ready, reset_machine,
@@ -100,10 +100,10 @@ fn run() -> io::Result<()> {
     notify_ready();
 
     let config = read_config();
-    let mut vuc = Vuc::new(Instant::now()).with_utc_offset(config.utc_offset);
+    let mut vuc = Vuc::new(Instant::now());
     let mut lifesign = Lifesign::new();
     let mut soc: Option<SocState> = None;
-    log!("watchdog: {}, utc-offset: {} s", config.watchdog, config.utc_offset);
+    log!("watchdog: {}", config.watchdog);
     log!("{} devices ready, targeting {}", servers.len(), vuc.mode().name());
     loop {
         let deadline = [vuc.deadline(), lifesign.deadline()].into_iter().flatten().min();
@@ -126,7 +126,9 @@ fn run() -> io::Result<()> {
                 vuc.device_event(device, &event, now)
             }
             Some(Event::Host(message)) => {
-                log!("host: {message}");
+                if !matches!(message, HostMessage::Clock(_)) {
+                    log!("host: {message}");
+                }
                 vuc.host_message(&message, now)
             }
             Some(Event::HostGone) => {
@@ -145,7 +147,7 @@ fn run() -> io::Result<()> {
             None => Vec::new(),
         };
         if vuc.deadline().is_some_and(|at| now >= at) {
-            actions.extend(vuc.timer(now, SystemTime::now()));
+            actions.extend(vuc.timer(now));
         }
         // A unit asked to shut down has closed its watchdog: the VUC leaves it alone.
         lifesign.supervise(!vuc.is_shutting_down(), now);

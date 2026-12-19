@@ -98,7 +98,12 @@ guessed turn arrow. Most individual codes outside `7` have not yet been observed
 eight raw 4-bit codes, but the per-lane direction and highlight bit encoding is **unknown**, so
 the dashboard does not draw lane arrows.
 
-### Clock (`0x39b`, standard)
+### Clock (`0x276` and `0x39b`, standard)
+
+The awake host BSI sends the cluster its `0x276` broadcast directly each second
+([vuc.md](vuc.md)). It uses the same fields as `0x39b` below. The cluster ignores
+incomplete broadcasts, flashing time and year offsets above 125. The head unit
+can also report a time setting on `0x39b`.
 
 | CAN ID | Fields |
 |---|---|
@@ -115,9 +120,8 @@ and BSI/climate/park-aid/CDC messages (`0x224`, `0x1a9`, `0x19b`, `0x364`, `0x1d
 
 - **Top cyan header bar (from reference photos):** ambient temperature on the left (vehicle
   sensor, not sent by the head unit), active audio/radio/media/phone source icon and label in the
-  centre-right slot (`cl-radio`), and `HH:MM` clock on the far right (`cl-clock`). Displaying
-  `0x39b` in the clock slot is **inferred** — on PSA CAN networks the cluster's clock normally
-  comes from the BSI, and `0x39b` may serve as the head unit's time-setting frame to the BSI.
+  centre-right slot (`cl-radio`), and `HH:MM` clock on the far right (`cl-clock`). The real
+  cluster's use of the BSI clock is **inferred** from PSA bus behaviour.
 - **Speed-limit sign (from reference photos; display gate from firmware code):** circular
   ice-white sign with red border and dark digits in the lower-right of the left instruments pane
   (`cl-speed-limit`), gated by `0x1e9`'s speed-display authorization bit.
@@ -136,7 +140,7 @@ and BSI/climate/park-aid/CDC messages (`0x224`, `0x1a9`, `0x19b`, `0x364`, `0x1d
 
 ## In the emulator
 
-- **Pure decoding (`crates/nac-cluster`):** `Cluster::apply(id, data)` decodes `0x328`, `0x39b`,
+- **Pure decoding (`crates/nac-cluster`):** `Cluster::apply(id, data)` decodes `0x328`, `0x276`, `0x39b`,
   `0x169`, `0x1e9`, `0x3a1`, `0x229` and `0x0a9` into typed Rust structs with uniform MSB-first
   bit extraction (`read_bits`), bounds checks, text-length caps, control-character sanitization
   and zero panics on arbitrary inputs. Complementary zoom and lane/JV frames for the same
@@ -161,7 +165,7 @@ and BSI/climate/park-aid/CDC messages (`0x224`, `0x1a9`, `0x19b`, `0x364`, `0x1d
   so right-aligned figures grow left and the station name grows right. Car-owned readings
   (speed, derived speed-tape scale, gear, outside temperature, trip, odometer) share the
   `nac_vuc::can::Vehicle` model and parked defaults with the emulated VUC (with ignition
-  synchronized over the VUC link); head-unit fields (`0x328` audio, `0x39b` clock, `0x1e9` speed
+  synchronized over the VUC link); head-unit fields (`0x328` audio, `0x1e9` speed
   limit) render nothing when absent or cleared. On-screen wording such as `Calculating...`,
   `[TA]`, `(MUTE)`, `ETA`, `...`, `Call` and `#n` are emulator placeholders rather than verified
   cluster strings.

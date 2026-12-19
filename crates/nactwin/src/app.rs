@@ -7,7 +7,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use nac_lvds::host::TouchLink;
 use nac_lvds::panel::Finger;
@@ -545,6 +545,11 @@ impl NactwinApp {
         }
         self.update_controls(ctx, now);
         self.drive_vehicle(ctx, now, |v| v.tick(now));
+        if let Some(clock) =
+            self.vehicle.clock(now, || (SystemTime::now(), crate::os::local_utc_offset_secs()))
+        {
+            self.controls.send(&[clock]);
+        }
         self.sync_cluster_display();
         self.update_usb();
         if let Some(at) = self.vehicle.deadline() {

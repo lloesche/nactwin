@@ -95,11 +95,14 @@ fn windows_tz_offset_secs(
     bias.checked_add(active_bias)?.checked_neg()?.checked_mul(60)
 }
 
+/// Maximum plausible host time zone displacement, one day in seconds.
+const MAX_UTC_OFFSET_SECS: i32 = 86_400;
+
 /// Current signed offset in seconds from UTC to this host's local wall-clock time, including any
 /// active daylight saving time. Falls back to `0` (UTC) if the OS query fails or reports an
 /// out-of-range offset.
 pub fn local_utc_offset_secs() -> i32 {
-    let bound = nac_vuc::config::MAX_UTC_OFFSET_SECS;
+    let bound = MAX_UTC_OFFSET_SECS;
     raw_local_utc_offset_secs().filter(|offset| (-bound..=bound).contains(offset)).unwrap_or(0)
 }
 
@@ -156,7 +159,7 @@ mod tests {
 
     #[test]
     fn host_local_utc_offset_is_within_valid_bounds() {
-        let bound = nac_vuc::config::MAX_UTC_OFFSET_SECS;
+        let bound = MAX_UTC_OFFSET_SECS;
         let offset = local_utc_offset_secs();
         assert!((-bound..=bound).contains(&offset), "unexpected host UTC offset {offset}");
     }

@@ -14,6 +14,7 @@
 //! |---|---|
 //! | `hello 1` | the vehicle is connected; the VUC answers with `hello` and the mode it asks for |
 //! | `language <name>` | the BSI's display language |
+//! | `clock <hex>` | the BSI clock broadcast (`0x276`, eight bytes) |
 //! | `cluster-display <mode>` | the cluster's LVDS2 mode request (`off`, `full`, `popup`, `window`) |
 //! | `bsi <phase> <ignition> <shutdown-media> <economy> <radio-toggle>` | atomic BSI comfort-CAN snapshot sent on initial VUC link synchronization |
 //! | `ignition <off\|on\|starter\|undefined>` | `ETAT_PRINCIP_SEV` in CAN `0x0F6` |
@@ -64,6 +65,8 @@ pub enum HostMessage {
     Language(Language),
     /// The instrument cluster requested a secondary LVDS2 display mode (`0x2d7`).
     ClusterDisplay(ClusterDisplayMode),
+    /// Eight-byte date and time broadcast from the BSI.
+    Clock([u8; 8]),
     /// Atomic BSI comfort-CAN snapshot sent on initial VUC link synchronization.
     Bsi {
         life_phase: LifePhase,
@@ -151,6 +154,7 @@ impl fmt::Display for HostMessage {
         match self {
             HostMessage::Hello { version } => write!(f, "hello {version}"),
             HostMessage::Language(language) => write!(f, "language {}", language.name()),
+            HostMessage::Clock(bytes) => write!(f, "clock {}", hex(bytes)),
             HostMessage::ClusterDisplay(mode) => write!(f, "cluster-display {}", mode.name()),
             HostMessage::Bsi {
                 life_phase,
@@ -206,10 +210,11 @@ impl fmt::Display for GuestMessage {
     }
 }
 
-const HOST_KEYWORDS: [&str; 14] = [
+const HOST_KEYWORDS: [&str; 15] = [
     "hello",
     "language",
     "cluster-display",
+    "clock",
     "bsi",
     "ignition",
     "phase",
@@ -236,6 +241,9 @@ impl HostMessage {
                 version.parse().ok().map(|version| HostMessage::Hello { version })
             }
             ["language", name] => Language::from_name(name).map(HostMessage::Language),
+            ["clock", data] if data.len() == 16 => {
+                unhex(data).and_then(|bytes| bytes.try_into().ok()).map(HostMessage::Clock)
+            }
             ["cluster-display", mode] => {
                 ClusterDisplayMode::from_name(mode).map(HostMessage::ClusterDisplay)
             }
@@ -381,6 +389,7 @@ mod tests {
         for message in [
             HostMessage::Hello { version: VERSION },
             HostMessage::Language(Language::English),
+            HostMessage::Clock([0x9a, 12, 31, 23, 59, 0, 0, 0]),
             HostMessage::ClusterDisplay(ClusterDisplayMode::NoVideo),
             HostMessage::ClusterDisplay(ClusterDisplayMode::FullScreen),
             HostMessage::ClusterDisplay(ClusterDisplayMode::PopUp),
@@ -475,6 +484,9 @@ mod tests {
             "language unknown",
             "language german extra",
             "cluster-display",
+            "clock 00",
+            "clock 000000000000000z",
+            "clock 000000000000000000",
             "cluster-display invalid",
             "cluster-display full extra",
             "phase",

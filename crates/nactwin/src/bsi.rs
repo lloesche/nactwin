@@ -8,9 +8,11 @@
 //! instrument cluster) and [`HostMessage`] updates for the VUC link. It does not read the head
 //! unit's application mode or own VUC options.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
-use nac_vuc::can::{ElectricalNetwork, Ignition, LifePhase, Vehicle as CanVehicle};
+use nac_vuc::can::{
+    CLOCK_PERIOD, DateTime, ElectricalNetwork, Ignition, LifePhase, Vehicle as CanVehicle,
+};
 use nac_vuc::protocol::HostMessage;
 
 use crate::dashboard::UpperDisplay;
@@ -74,6 +76,8 @@ pub struct Bsi {
     economy_started_at: Option<Instant>,
     /// When the BSI will transition `Normal -> SwitchToStandby -> Standby`.
     sleep_at: Option<Instant>,
+    /// Next clock broadcast on the awake comfort bus.
+    clock_at: Option<Instant>,
 }
 
 impl Default for Bsi {
@@ -93,6 +97,7 @@ impl Default for Bsi {
             economy_budget: ECONOMY_TIMEOUT,
             economy_started_at: None,
             sleep_at: None,
+            clock_at: None,
         }
     }
 }
@@ -163,6 +168,7 @@ impl Bsi {
         self.can.ignition = if on { Ignition::On } else { Ignition::Off };
         self.can.life_phase = if on { LifePhase::Normal } else { LifePhase::Standby };
         self.can.shutdown_media = false;
+        self.clock_at = None;
         self.power_cut_at = None;
         self.wakeup_at = None;
         self.standby_at = None;
@@ -298,6 +304,7 @@ impl Bsi {
         self.pause_economy_budget(now);
         self.can.life_phase = LifePhase::Standby;
         self.can.radio_toggle = false;
+        self.clock_at = None;
         self.power_cut_at = None;
         self.wakeup_at = None;
         self.standby_at = None;
@@ -355,13 +362,35 @@ impl Bsi {
         self.power_cut_at
     }
 
-    /// Next instant at which [`tick`](Self::tick) wants to be called.
+    /// Next deadline for vehicle state or the periodic clock.
     pub fn deadline(&self) -> Option<Instant> {
         let economy_at = self.economy_started_at.map(|started| started + self.economy_budget);
-        [self.power_cut_at, self.wakeup_at, self.standby_at, economy_at, self.sleep_at]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            self.power_cut_at,
+            self.wakeup_at,
+            self.standby_at,
+            economy_at,
+            self.sleep_at,
+            self.clock_at,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    /// Broadcasts the local time at 1 Hz. Sample the wall clock only when due, skipping
+    /// missed ticks after a pause or an unrepresentable date.
+    pub fn clock(
+        &mut self,
+        now: Instant,
+        sample: impl FnOnce() -> (SystemTime, i32),
+    ) -> Option<HostMessage> {
+        if !self.can.life_phase.is_awake() || self.clock_at.is_some_and(|at| now < at) {
+            return None;
+        }
+        self.clock_at = Some(now + CLOCK_PERIOD);
+        let (utc, offset) = sample();
+        DateTime::from_utc(utc, offset, true)?.encode().map(HostMessage::Clock)
     }
 
     /// Advances BSI timers to `now`, returning any CAN signal updates and host power demand.
@@ -469,6 +498,9 @@ impl Bsi {
     fn set_life_phase(&mut self, phase: LifePhase, out: &mut Vec<HostMessage>) {
         if self.can.life_phase != phase {
             self.can.life_phase = phase;
+            if !phase.is_awake() {
+                self.clock_at = None;
+            }
             out.push(HostMessage::LifePhase(phase));
         }
     }
@@ -505,6 +537,37 @@ impl Bsi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clock_follows_bus_wake_and_sleep_without_replaying_missed_ticks() {
+        let mut bsi = Bsi::default();
+        let now = Instant::now();
+        let utc = SystemTime::UNIX_EPOCH + Duration::from_secs(1_798_761_599);
+        let sample = || (utc, 3600);
+        assert_eq!(bsi.clock(now, sample), None);
+        bsi.switch_ignition(true, now);
+        assert_eq!(bsi.clock(now, sample), Some(HostMessage::Clock([0x9b, 1, 1, 0, 59, 0, 0, 0])));
+        assert_eq!(bsi.deadline(), Some(now + CLOCK_PERIOD));
+        assert_eq!(bsi.clock(now, sample), None);
+        let later = now + Duration::from_secs(5);
+        assert_eq!(
+            bsi.clock(later, || (utc + CLOCK_PERIOD, 3600)),
+            Some(HostMessage::Clock([0x9b, 1, 1, 1, 0, 0, 0, 0]))
+        );
+        assert_eq!(bsi.deadline(), Some(later + CLOCK_PERIOD));
+        bsi.on_power_off(later);
+        assert_eq!(bsi.deadline(), None);
+        assert_eq!(bsi.clock(later + CLOCK_PERIOD, sample), None);
+    }
+
+    #[test]
+    fn invalid_clock_retries_on_the_next_second() {
+        let mut bsi = Bsi::default();
+        bsi.set_ignition(true);
+        let now = Instant::now();
+        assert_eq!(bsi.clock(now, || (SystemTime::UNIX_EPOCH, 0)), None);
+        assert_eq!(bsi.deadline(), Some(now + CLOCK_PERIOD));
+    }
 
     fn panel(key: PanelKey, action: KeyAction) -> InputEvent {
         InputEvent::Key { key: Key::Panel(key), action }
@@ -706,11 +769,11 @@ mod tests {
             actions
                 .contains(&Action::Host(GuestMessage::Popup { popup: Popup::ModeEco, open: true }))
         );
-        let after_popup = vuc.timer(t_limit + POPUP_DURATION, std::time::UNIX_EPOCH);
+        let after_popup = vuc.timer(t_limit + POPUP_DURATION);
         assert!(
             after_popup.contains(&Action::Host(GuestMessage::Popup {
                 popup: Popup::ModeEco,
-                open: false,
+                open: false
             }))
         );
         assert!(after_popup.contains(&Action::Host(GuestMessage::Mode(AppMode::VisualOff))));

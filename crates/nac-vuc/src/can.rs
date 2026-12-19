@@ -518,7 +518,7 @@ const WHEEL_TICKS: u16 = 0x0e6;
 const ENGINE: u16 = 0x3f0;
 
 /// 0x276, the body controller's date and time broadcast.
-const CLOCK_FRAME: u16 = 0x276;
+pub const CLOCK_FRAME: u16 = 0x276;
 /// How often the body controller broadcasts `0x276` on the comfort CAN bus (1 Hz).
 pub const CLOCK_PERIOD: Duration = Duration::from_secs(1);
 /// Time format: `0` = 12-hour, `1` = 24-hour.
@@ -715,11 +715,6 @@ pub fn bus_frame(id: u16, data: &[u8]) -> Vec<u8> {
     devices::to_head_unit(CHANNEL, TYPE_FRAME, &parameters)
 }
 
-/// A CAN `0x276` date/time frame from the body controller, if `clock` is valid.
-pub fn clock_frame(clock: DateTime) -> Option<Vec<u8>> {
-    clock.encode().map(|payload| bus_frame(CLOCK_FRAME, &payload))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -901,7 +896,7 @@ mod tests {
         assert_eq!(payload_12h, [0x1a, 0x0c, 0x13, 0x06, 0x23, 0, 0, 0]);
         assert_eq!(TIME_FORMAT.get(&payload_12h), 0);
 
-        let framed = clock_frame(dt).unwrap();
+        let framed = bus_frame(CLOCK_FRAME, &payload);
         assert_eq!(&framed[..5], &[0x02, 0x01, 0x02, 0x76, 8]);
         assert_eq!(&framed[5..], &payload);
     }
@@ -959,7 +954,6 @@ mod tests {
         ] {
             assert!(!invalid.is_valid(), "{invalid:?}");
             assert_eq!(invalid.encode(), None, "{invalid:?}");
-            assert_eq!(clock_frame(invalid), None, "{invalid:?}");
         }
     }
 

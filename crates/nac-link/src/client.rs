@@ -8,11 +8,13 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
-use crate::{Line, LineBuffer, Traffic};
+use crate::{Deadline, Line, LineBuffer, Traffic};
 
 /// How long a connection attempt may take, and how long to wait before the next.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 const RETRY_INTERVAL: Duration = Duration::from_millis(500);
+/// Emulator limit for one local line. Reconnect a stalled peer before the next 1 Hz update.
+const WRITE_TIMEOUT: Duration = Duration::from_millis(750);
 
 /// A link the host feeds: it connects (again when the connection is lost), greets the guest and
 /// passes lines on once the guest has greeted back. Lines before that are dropped, as the
@@ -190,7 +192,8 @@ impl Link {
 
     /// Writes a line, counting it.
     fn write(&self, stream: &mut TcpStream, line: &str) -> std::io::Result<()> {
-        self.traffic.sent.write_all(stream, line.as_bytes())
+        let mut writer = Deadline::after(WRITE_TIMEOUT).io(stream);
+        self.traffic.sent.write_all(&mut writer, line.as_bytes())
     }
 }
 

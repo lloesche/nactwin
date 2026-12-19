@@ -114,9 +114,12 @@ The sensor framework's plug-in opens the device, then waits (polling every 200 m
 
 The sensor framework decodes each frame as a big-endian 64-bit value (bit 0 the top bit of byte
 0) into signals it keeps until they change; it expects no repetition for static vehicle state. The
-car's clock (`0x276`) is broadcast once a second using the guest RTC (host UTC) shifted by
-`utc-offset` in `vucd.conf` (`nactwin` populates it from the host's local timezone; standalone
-`nac-boot` defaults to `0`, UTC). The frames the emulated VUC sends:
+host BSI samples local time once a second while the bus is awake. It sends the same
+`0x276` payload directly to the cluster and over the VUC link as `clock <hex>`. The VUC
+forwards it once the CAN plug-in is ready and drops ticks while powered off. Standalone
+`nac-boot` without a host BSI receives no clock broadcasts.
+
+The frames the emulated VUC sends:
 
 | Id | Signals |
 |---|---|
@@ -222,8 +225,8 @@ The emulated VUC has four parts, each replaceable on its own:
 | the vehicle | the host, over the **VUC link** | a virtio serial port (`nac-vuc`) served by QEMU on a loopback TCP port, carrying a line protocol ([`nac_vuc::protocol`](../crates/nac-vuc/src/protocol.rs)) |
 
 The daemon is a static Rust binary (musl), like `nac-init`: it shares nothing with the firmware's
-processes. It logs every frame and message (`journalctl -u nac-emu-vuc`), logging the periodic
-`0x276` clock broadcast once when armed rather than every second: `/dev/vuc_tra > 470301` for a
+processes. It logs frames and messages except periodic clock broadcasts
+(`journalctl -u nac-emu-vuc`). Examples include `/dev/vuc_tra > 470301` for a
 frame the firmware wrote, `/dev/vuc_tra < 0703…` for one the VUC sent.
 
 What the emulated VUC does on each channel:
@@ -232,7 +235,7 @@ What the emulated VUC does on each channel:
 |---|---|
 | `vuc_sys` | asks for the application mode the ignition implies (see [Ignition](#ignition)) |
 | `vuc_key`, `vuc_key2` | sends the host's keys and turns to both. A key going down is a press (0); held for a second (an assumption: the firmware doesn't show the VUC's threshold) a long press (6); its release a short press (5), or after a long press a release (9). A host that goes away releases the keys it held |
-| `vuc_can` | once the plug-in announces itself, and whenever the vehicle changes, sends the state frames above: parked with the ignition on, standing, not in reverse, parking brake on, lights off, daylight, 20 °C, 10 000 km; plus the car's local date and time on `0x276` every second (24-hour format, derived from the guest RTC plus `utc-offset` in `vucd.conf`). Encodings the firmware doesn't show (the ignition state's values, the temperatures' offsets) follow PSA practice. Outgoing frames the firmware writes (`op` 1 standard and `op` 2 segmented USDT) are forwarded to the host as `can <id> <hex>` ([cluster.md](cluster.md)) |
+| `vuc_can` | once the plug-in announces itself, and whenever the vehicle changes, sends the state frames above: parked with the ignition on, standing, not in reverse, parking brake on, lights off, daylight, 20 °C, 10 000 km; plus the car's local date and time on `0x276` every second (24-hour format, supplied by the host BSI). Encodings the firmware doesn't show (the ignition state's values, the temperatures' offsets) follow PSA practice. Outgoing frames the firmware writes (`op` 1 standard and `op` 2 segmented USDT) are forwarded to the host as `can <id> <hex>` ([cluster.md](cluster.md)) |
 | `vuc_aud`, `vuc_engsnd`, `vuc_rad` | confirms every request |
 | `vuc_swl` | reports its versions (1.0.0.0, the emulator's own) and refuses updates (`09 2a 00`): a VUC update fails at once, cleanly |
 | `vuc_tra` | completes the timestamp synchronisation with its clock (milliseconds since it started) and accepts the trace configuration; sends no log lines or values |
@@ -375,8 +378,7 @@ machine ([`nac_vuc::lifesign`](../crates/nac-vuc/src/lifesign.rs),
 The reset can be switched off: the host gives the VUC its settings
 ([`nac_vuc::config`](../crates/nac-vuc/src/config.rs)) as a file it writes into the guest before
 the machine starts (`/usr/lib/nac-emu/vucd.conf`, read by `nac-vucd` at its start): `watchdog
-reset` (the default) or `watchdog log`, plus `utc-offset <seconds>` for the car's local clock on
-`0x276` (`0`/UTC when omitted; `nactwin` writes the host's local UTC offset). The same watchdog
+reset` (the default) or `watchdog log`. The same watchdog
 policy applies to the power state machine's timeout resets (10 s `SOC_READY_TIMEOUT` after
 `OS_BASE_RUNNING`, 10 s `MODE_ACK_TIMEOUT`, and 180 s standby watchdog). With `log` the VUC logs
 what it would have done (in the journal and on the console), tells the host `watchdog logged` and
