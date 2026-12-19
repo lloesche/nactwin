@@ -3,7 +3,7 @@
 //! firmware's own scripts load; they reach the chip on the host through the chip link, a module
 //! of ours that stays loaded, which `nac-csrd` joins to the chip's virtio serial port.
 
-use super::UNITS;
+use super::{UNITS, hardware_unit};
 use crate::boot::{CSR_DAEMON_PATH, CSR_LINK_MODULE_PATH};
 use crate::layout::{Attr, Layout};
 
@@ -15,17 +15,14 @@ const CSR_UNIT: &str = "nac-emu-csr.service";
 /// needing only devtmpfs, for as long as the machine runs, like the bus the chip sits on. The
 /// module stays loaded when the daemon restarts (its load then fails, which is fine).
 fn csr_service() -> String {
-    format!(
-        "\
-[Unit]
-Description=nac-emu Bluetooth and Wi-Fi chip: the driver's link to the chip on the host
-DefaultDependencies=no
-Before={POWER_UP}
-[Service]
-ExecStartPre=-/sbin/insmod {CSR_LINK_MODULE_PATH}
-ExecStart={CSR_DAEMON_PATH}
-Restart=always
-"
+    hardware_unit(
+        "nac-emu Bluetooth and Wi-Fi chip: the driver's link to the chip on the host",
+        &format!("Before={POWER_UP}\n"),
+        &format!(
+            "ExecStartPre=-/sbin/insmod {CSR_LINK_MODULE_PATH}\n\
+             ExecStart={CSR_DAEMON_PATH}\n\
+             Restart=always\n"
+        ),
     )
 }
 
@@ -44,6 +41,7 @@ mod tests {
     fn the_link_runs_whenever_the_firmware_powers_the_chip() {
         let unit = csr_service();
         assert!(unit.contains("Before=csr_powerup.service\n"));
+        assert!(unit.contains("ControlGroup=cpu:/\nNice=-10\n"));
         assert!(unit.contains(
             "ExecStartPre=-/sbin/insmod /usr/lib/nac-emu/nac_csr_link.ko\n\
              ExecStart=/usr/lib/nac-emu/csrd\nRestart=always\n"

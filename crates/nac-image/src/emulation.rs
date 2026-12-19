@@ -37,24 +37,40 @@ use crate::layout::{Attr, Layout};
 
 /// systemd's directory for local units and enablement links.
 const UNITS: &str = "etc/systemd/system";
+/// Nice value for emulated hardware daemon units so LUC's cgroup policy cannot starve them.
+const HARDWARE_NICE: i32 = -10;
 
-/// The unit of an emulated part's guest daemon, `exec`: it starts outside systemd's default
-/// dependencies, ordered by `order` (`Before=`/`After=` lines), and tells systemd when it is
-/// ready. A daemon that fails, its device host or link gone, exits with an error and is started
-/// again, as the part comes back on the unit after a glitch; a second apart, so a part that
-/// can't come up doesn't spin.
-fn daemon_unit(description: &str, order: &str, exec: &str) -> String {
+/// The systemd unit of an emulated hardware component: starts outside systemd's default
+/// dependencies, ordered by `order` (`Before=`/`After=` lines), in the root CPU cgroup at
+/// elevated priority ([`HARDWARE_NICE`]), with `service` as the rest of its `[Service]` section.
+///
+/// The firmware's LUC boot cgroup policy puts boot-critical services into `cpu:/luc` (10,000
+/// shares, nice -4 to -9) and cuts the default `cpu:/system` cgroup to 4 shares (a 2,500:1 ratio)
+/// until the system goes idle. On the real unit these peripherals are separate silicon that never
+/// waits on the SoC's scheduler; keeping their guest daemons out of `cpu:/system` prevents
+/// priority inversion when a `cpu:/luc` service blocks on an I2C, VUC, LVDS or chip-link
+/// transfer.
+fn hardware_unit(description: &str, order: &str, service: &str) -> String {
     format!(
         "\
 [Unit]
 Description={description}
 DefaultDependencies=no
 {order}[Service]
-Type=notify
-ExecStart={exec}
-Restart=on-failure
-RestartSec=1
-"
+ControlGroup=cpu:/
+Nice={HARDWARE_NICE}
+{service}"
+    )
+}
+
+/// The unit of an emulated part's guest daemon, `exec`: a [`hardware_unit`] that tells systemd
+/// when it is ready (`Type=notify`), and is restarted on failure a second apart so a part that
+/// can't come up doesn't spin.
+fn daemon_unit(description: &str, order: &str, exec: &str) -> String {
+    hardware_unit(
+        description,
+        order,
+        &format!("Type=notify\nExecStart={exec}\nRestart=on-failure\nRestartSec=1\n"),
     )
 }
 
@@ -305,8 +321,44 @@ mod tests {
         assert_eq!(
             unit,
             "[Unit]\nDescription=a part\nDefaultDependencies=no\nBefore=b.service\n\
-             [Service]\nType=notify\nExecStart=/usr/lib/nac-emu/partd\n\
-             Restart=on-failure\nRestartSec=1\n"
+             [Service]\nControlGroup=cpu:/\nNice=-10\nType=notify\n\
+             ExecStart=/usr/lib/nac-emu/partd\nRestart=on-failure\nRestartSec=1\n"
+        );
+    }
+
+    #[test]
+    fn every_hardware_daemon_runs_in_the_root_cpu_cgroup_at_elevated_priority() {
+        let non_hardware =
+            ["nac-emu-shell.service", "nac-emu-maps.service", "nac-emu-language.service"];
+        let layout = overlay();
+        let mut checked = Vec::new();
+        for (path, node, _) in layout.iter() {
+            let Some(name) = path.strip_prefix(UNITS).ok().and_then(|p| p.to_str()) else {
+                continue;
+            };
+            if !name.starts_with("nac-emu-")
+                || !name.ends_with(".service")
+                || non_hardware.contains(&name)
+            {
+                continue;
+            }
+            let Node::File(bytes) = node else {
+                panic!("{name} is not a regular file");
+            };
+            let text = String::from_utf8(bytes.clone()).unwrap();
+            assert!(text.contains("[Service]\nControlGroup=cpu:/\nNice=-10\n"), "{name}:\n{text}");
+            checked.push(name.to_owned());
+        }
+        checked.sort();
+        assert_eq!(
+            checked,
+            [
+                "nac-emu-csr.service",
+                "nac-emu-dirana.service",
+                "nac-emu-gnss.service",
+                "nac-emu-lvds.service",
+                "nac-emu-vuc.service",
+            ]
         );
     }
 

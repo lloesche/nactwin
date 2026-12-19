@@ -147,7 +147,7 @@ decodes for that PI.
 - Audio: the chip has no audio path of its own; what plays of the sound cards goes to QEMU
   ([sound.md](sound.md)), the first tuner's station from its live stream on the host, as the
   tuner's mute and the primary channel's source, mute and volume say ([broadcast.md](broadcast.md)).
-- Under the emulator's load (25–35) the bus host sometimes answers a transfer after the
-  kernel's timeout; with a long station list the AM/FM core's station learner then times out
-  and the core crashes on that path (a null pointer in `CRecLearner::__hndDataUpdateTimeout`),
-  and systemd restarts it, muting the primary channel meanwhile.
+- `nac-diranad` runs in the root CPU cgroup (`ControlGroup=cpu:/`, `Nice=-10`; see
+  [emulator.md](emulator.md)) so the firmware's LUC boot cgroup policy cannot starve the I2C bus
+  host behind `brsCore`, and defers tuner logging and host-link reports until after each I2C
+  transfer is answered.

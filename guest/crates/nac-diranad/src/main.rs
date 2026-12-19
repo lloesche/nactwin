@@ -44,8 +44,12 @@ const WIRE_WAIT: Duration = Duration::from_secs(60);
 const SNR_REPORT_STEP: f32 = 1.0;
 
 fn main() -> ExitCode {
-    let power_on = std::env::args().nth(1).is_some_and(|arg| arg == "power-on");
-    let result = if power_on { power_up() } else { run() };
+    let mut args = std::env::args().skip(1);
+    let result = match (args.next().as_deref(), args.next()) {
+        (None, None) => run(),
+        (Some("power-on"), None) => power_up(),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "usage: nac-diranad [power-on]")),
+    };
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
@@ -62,47 +66,59 @@ fn power_up() -> io::Result<()> {
 }
 
 fn run() -> io::Result<()> {
+    let stations = on_air()?;
     let wire = GpioWire::open().map_err(context("the GPIO wire"))?;
+    // Open the reset watcher's wire before spawning its thread and before hosting the bus, so no
+    // reset edge can be missed while the thread starts up.
+    let reset_wire = GpioWire::open().map_err(context("the GPIO wire"))?;
     let state = State {
-        dirana: Dirana::new(on_air()?),
+        dirana: Dirana::new(stations),
         wire,
+        last_ready: None,
         link: None,
         reported: [None; 2],
         primary: None,
         stations_from_host: false,
     };
     let chip = Chip(Arc::new(Mutex::new(state)));
-    chip.lock().drive_ready()?;
+    chip.lock().sync_ready()?;
     let link = open_link(&chip)?;
     {
         let mut state = chip.lock();
         state.link = link;
         state.say_hello();
     }
-    let mut host = I2cHost::open(board::BUS)?;
     let mut bus = Bus::new();
     bus.attach(board::ADDRESS, Box::new(chip.clone()));
-    notify_ready();
-    log!("hosting the Dirana3 on I2C bus {} at {:#04x}", board::BUS, board::ADDRESS);
 
     let reset_chip = chip.clone();
     thread::Builder::new().name("reset".into()).spawn(move || {
-        if let Err(err) = follow_reset(&reset_chip) {
+        if let Err(err) = follow_reset(&reset_chip, reset_wire) {
             log!("the reset line: {err}");
             std::process::exit(1);
         }
     })?;
 
+    // Open the I2C bus host last so the kernel does not accept transfers until every wire, host
+    // link and watcher thread is ready.
+    let mut host = I2cHost::open(board::BUS)?;
+    notify_ready();
+    log!("hosting the Dirana3 on I2C bus {} at {:#04x}", board::BUS, board::ADDRESS);
+
     loop {
         let transfer = host.next_transfer()?;
         let answer = bus.transfer(&transfer);
-        // A control message makes the chip busy: its line is low as the firmware's transfer
-        // returns, and high again right after.
-        chip.lock().report()?;
+        // Only the handshake line must drop before the I2C transfer returns (a control message
+        // makes the chip busy); defer logging and host-link reports until after `host.answer()`
+        // so they do not delay the current I2C reply.
+        chip.lock().sync_ready()?;
         host.answer(&answer)?;
-        let mut state = chip.lock();
-        state.dirana.settle();
-        state.report()?;
+        let events = {
+            let mut state = chip.lock();
+            state.dirana.settle();
+            state.report()?
+        };
+        log_events(events);
     }
 }
 
@@ -129,30 +145,37 @@ fn open_link(chip: &Chip) -> io::Result<Option<HostPort>> {
         };
         let hello = matches!(message, HostMessage::Hello { .. });
         let set = reception.take(message);
-        let mut state = chip.lock();
-        if hello {
-            state.say_hello();
-        }
-        if let Some(stations) = set {
-            state.put_on_air(stations);
+        let first_from_host = {
+            let mut state = chip.lock();
+            if hello {
+                state.say_hello();
+            }
+            set.and_then(|stations| state.put_on_air(stations))
+        };
+        if let Some(count) = first_from_host {
+            log!("{count} stations on air (from the host; it updates them as the car moves)");
         }
     })
 }
 
 /// Follows the SoC's reset line: low holds the chip in reset, high lets it start afresh.
-fn follow_reset(chip: &Chip) -> io::Result<()> {
+fn follow_reset(chip: &Chip, mut wire: GpioWire) -> io::Result<()> {
     let reset = board::reset_line();
-    let mut wire = GpioWire::open().map_err(context("the GPIO wire"))?;
     loop {
         let Some(record) = wire.next(WIRE_WAIT)? else { continue };
         // Only the SoC drives the line, once it has made it an output.
         if record.line == reset && record.output {
-            let mut state = chip.lock();
-            if state.dirana.held() == record.level {
+            let (changed, events) = {
+                let mut state = chip.lock();
+                let changed = state.dirana.held() == record.level;
+                state.dirana.hold_reset(!record.level);
+                let events = state.report()?;
+                (changed, events)
+            };
+            if changed {
                 log!("{}", if record.level { "out of reset" } else { "held in reset" });
             }
-            state.dirana.hold_reset(!record.level);
-            state.report()?;
+            log_events(events);
         }
     }
 }
@@ -162,6 +185,8 @@ fn follow_reset(chip: &Chip) -> io::Result<()> {
 struct State {
     dirana: Dirana,
     wire: GpioWire,
+    /// The last handshake level driven onto the GPIO wire.
+    last_ready: Option<bool>,
     link: Option<HostPort>,
     /// What the host was last told of each tuner, and of the primary channel.
     reported: [Option<TunerState>; 2],
@@ -171,36 +196,36 @@ struct State {
 }
 
 impl State {
-    /// Drives what the chip's events say, logs the rest, and tells the host of a change of the
-    /// primary channel.
-    fn report(&mut self) -> io::Result<()> {
-        self.tell_primary();
-        for event in self.dirana.take_events() {
-            match event {
-                ChipEvent::Ready => self.drive_ready()?,
-                ChipEvent::Tuned { tuner, channel, station } => {
-                    log_tuned(tuner, channel, station);
-                    self.tell_tuners();
-                }
-            }
+    /// Drives the handshake line whenever the chip's ready state changed.
+    fn sync_ready(&mut self) -> io::Result<()> {
+        let ready = self.dirana.ready();
+        if self.last_ready != Some(ready) {
+            self.wire.drive(board::ready_line(), ready)?;
+            self.last_ready = Some(ready);
         }
         Ok(())
     }
 
-    fn drive_ready(&mut self) -> io::Result<()> {
-        self.wire.drive(board::ready_line(), self.dirana.ready())
+    /// Drives the handshake line, tells the host of primary and tuner changes, and returns the
+    /// chip events so the caller can log tuner changes outside the lock.
+    fn report(&mut self) -> io::Result<Vec<ChipEvent>> {
+        self.sync_ready()?;
+        self.tell_primary();
+        let events = self.dirana.take_events();
+        if events.iter().any(|event| matches!(event, ChipEvent::Tuned { .. })) {
+            self.tell_tuners();
+        }
+        Ok(events)
     }
 
-    /// The host's stations go on air.
-    fn put_on_air(&mut self, stations: Vec<Station>) {
-        if !std::mem::replace(&mut self.stations_from_host, true) {
-            log!(
-                "{} stations on air (from the host; it updates them as the car moves)",
-                stations.len()
-            );
-        }
+    /// The host's stations go on air; returns their count the first time after a greeting so the
+    /// caller can log outside the lock.
+    fn put_on_air(&mut self, stations: Vec<Station>) -> Option<usize> {
+        let count =
+            (!std::mem::replace(&mut self.stations_from_host, true)).then_some(stations.len());
         self.dirana.set_stations(stations);
         self.tell_tuners();
+        count
     }
 
     fn say_hello(&mut self) {
@@ -272,6 +297,16 @@ impl Device for Chip {
 
     fn read(&mut self, buf: &mut [u8]) -> Result<(), Nack> {
         self.lock().dirana.read(buf)
+    }
+}
+
+fn log_events(events: Vec<ChipEvent>) {
+    for event in events {
+        // `ChipEvent::Ready` is handled by `sync_ready()` so the busy edge is driven before
+        // `host.answer()`.
+        if let ChipEvent::Tuned { tuner, channel, station } = event {
+            log_tuned(tuner, channel, station);
+        }
     }
 }
 

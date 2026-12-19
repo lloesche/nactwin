@@ -48,8 +48,13 @@ device of class `gyro`, root's alone:
 
 At probe it requests GPIO 53 (`PWR_PIN`), drives it high, exports it to user space and waits
 100 ms. `libgyro3d` checks WHO_AM_I (0xD3), writes and reads back the control, threshold and
-FIFO registers, and reads the FIFO every 100 ms (the samples of a 100 ms period); it toggles the
-supply to reset a part that stops answering.
+FIFO registers, and reads the FIFO every 100 ms (the samples of a 100 ms period). When a bus
+transfer fails, the library attempts to power-cycle the sensor through GPIO 53, but in firmware
+21.08.90.52 that recovery path is broken in `libgyro3d` itself: its initialisation creates the
+sysfs GPIO helper for GPIO 53 without ever opening the GPIO directory, so recovery attempts to
+open `value` against an invalid directory descriptor (`-1`), fails immediately with `EBADF`
+before touching sysfs, and leaves the gyroscope permanently failed. Keeping the sensor's I2C
+bus responsive avoids entering that recovery path.
 
 ### `/dev/pps_timestamp`
 
@@ -166,9 +171,10 @@ drivers are there from boot, as the unit's modules are once loaded.
   comes, and missed seconds aren't made up for.
 
 It is started by `nac-emu-gnss.service` before the sensor framework
-([`nac-image::emulation`](../crates/nac-image/src/emulation/positioning.rs)) and logs the
-module's power states, the SoC's levels on the module's lines and the SoC's commands
-(`journalctl -u nac-emu-gnss`).
+([`nac-image::emulation`](../crates/nac-image/src/emulation/positioning.rs)), in the root CPU
+cgroup at elevated priority (`ControlGroup=cpu:/`, `Nice=-10`) so the firmware's LUC boot cgroup
+policy cannot starve the sensor bus, and logs the module's power states, the SoC's levels on the
+module's lines and the SoC's commands (`journalctl -u nac-emu-gnss`).
 
 ### The position link
 

@@ -42,9 +42,12 @@ disks. The goal is the full system with both screens and its inputs; the
 | Bluetooth and Wi-Fi | a CSR9300 (Hydra) on SDIO and UART2, Qualcomm's Hydra driver modules, CSR's Synergy stacks in user space | the chip on the host (`nac-csr`, run by `nac-emu`) behind our modules under the Hydra driver's names (`emu/kernel/modules/csr`), which the firmware's scripts load: `hydra_core` gives `/dev/ptap` and relays it to the chip, carried over a virtio serial port by `nac-csrd`, and `unifi_sdio` gives `/dev/unifi0`, the Wi-Fi interfaces and `/proc/driver/unifi0` and relays them the same way; an idle chip: nobody in range, a hotspot nobody joins ([bluetooth-wifi-chip.md](bluetooth-wifi-chip.md)) |
 | Debug console | UART1, `/dev/ttymxc0`: kernel console, and a login 20 s after boot (`ovip-sys-debug.timer` wants `serial-getty@ttymxc0.service`) | the board's PL011 `ttyAMA0`, also named `/dev/ttymxc0` by a udev rule, so the firmware's own getty runs on it, logging root in without a password; served on a TCP port (see below) |
 
-The emulated parts' guest daemons (`nac-vucd`, `nac-lvdsd`, `nac-gnssd`, `nac-diranad`) are
-systemd services of the emulation overlay; one that fails exits with an error and systemd starts
-it again a second later (`Restart=on-failure`), as the part comes back after a glitch on the unit.
+The emulated parts' guest daemons (`nac-vucd`, `nac-lvdsd`, `nac-gnssd`, `nac-diranad`,
+`nac-csrd`) are systemd services of the emulation overlay running in the root CPU control group
+(`cpu:/`) at elevated priority (`Nice=-10`) so the firmware's boot cgroup policy cannot starve
+them behind the services waiting on them. One that fails exits with an error and systemd starts
+it again (`Restart=on-failure` a second later, or `Restart=always` for `nac-csrd`), as the part
+comes back after a glitch on the unit.
 
 Every change to the firmware's files is described in
 [`crates/nac-image/src/emulation.rs`](../crates/nac-image/src/emulation.rs), which documents why
