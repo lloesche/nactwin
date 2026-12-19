@@ -13,9 +13,10 @@
 //!
 //! The plug-in only starts once the driver reports the link synchronised
 //! (`/sys/bus/vuc/drivers/vuc_rtp/sync_state` reads `1`), and then announces itself. The
-//! sensor framework keeps every signal's last value and expects no repetition, so the emulated
-//! VUC sends the vehicle's frames when the plug-in announces itself and whenever the vehicle
-//! changes, not at the bus's own rates.
+//! sensor framework keeps every signal's last value and expects no repetition for static vehicle
+//! state, so the emulated VUC sends the vehicle's state frames when the plug-in announces itself
+//! and whenever the vehicle changes. The body controller's date/time frame (`0x276`) is broadcast
+//! periodically at the car's 1 Hz rate ([`CLOCK_PERIOD`]).
 //!
 //! The frames' layouts are the sensor framework's (it decodes each frame as a big-endian 64-bit
 //! value); value encodings marked "PSA" follow the manufacturer's common practice, which the
@@ -23,6 +24,7 @@
 
 use std::fmt;
 use std::num::NonZeroU8;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::devices;
 
@@ -515,6 +517,129 @@ const CLUSTER_DISPLAY_MODE: Signal = Signal::new(4, 2);
 const WHEEL_TICKS: u16 = 0x0e6;
 const ENGINE: u16 = 0x3f0;
 
+/// 0x276, the body controller's date and time broadcast.
+const CLOCK_FRAME: u16 = 0x276;
+/// How often the body controller broadcasts `0x276` on the comfort CAN bus (1 Hz).
+pub const CLOCK_PERIOD: Duration = Duration::from_secs(1);
+/// Time format: `0` = 12-hour, `1` = 24-hour.
+const TIME_FORMAT: Signal = Signal::new(0, 1);
+/// Year offset from [`DateTime::MIN_YEAR`] (`0..=125`).
+const CLOCK_YEAR: Signal = Signal::new(1, 7);
+/// Display mode: `0` = steady, `1` = flashing (unset clock).
+const CLOCK_FLASHING: Signal = Signal::new(11, 1);
+/// Month (`1..=12`).
+const CLOCK_MONTH: Signal = Signal::new(12, 4);
+/// Day of month (`1..=31`).
+const CLOCK_DAY: Signal = Signal::new(18, 6);
+/// Hour (`0..=23`).
+const CLOCK_HOUR: Signal = Signal::new(27, 5);
+/// Minute (`0..=59`).
+const CLOCK_MINUTE: Signal = Signal::new(34, 6);
+
+/// Local wall-clock date and time as the body controller broadcasts it on CAN `0x276`.
+///
+/// The car's comfort bus carries local time with no timezone field and minute resolution.
+/// Valid years run from [`Self::MIN_YEAR`] (`2000`) to [`Self::MAX_YEAR`] (`2125`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DateTime {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    /// `true` for 24-hour display (`1` on the bus), `false` for 12-hour (`0`).
+    pub hour_24: bool,
+}
+
+impl DateTime {
+    /// Earliest calendar year representable on CAN `0x276`.
+    pub const MIN_YEAR: u16 = 2000;
+    /// Latest calendar year accepted by the head unit on CAN `0x276` (`year - 2000 == 125`).
+    pub const MAX_YEAR: u16 = 2125;
+
+    /// Whether every field is within the bus's valid range and the date exists on the Gregorian
+    /// calendar.
+    pub fn is_valid(&self) -> bool {
+        (Self::MIN_YEAR..=Self::MAX_YEAR).contains(&self.year)
+            && (1..=12).contains(&self.month)
+            && (1..=days_in_month(self.year, self.month)).contains(&self.day)
+            && self.hour <= 23
+            && self.minute <= 59
+    }
+
+    /// Converts signed seconds since `1970-01-01 00:00:00` (already shifted to local wall-clock
+    /// time) into a valid [`DateTime`], returning `None` if the year falls outside
+    /// `2000..=2125`.
+    pub fn from_unix_seconds(local_secs: i64, hour_24: bool) -> Option<Self> {
+        let days = local_secs.div_euclid(86_400);
+        let of_day = local_secs.rem_euclid(86_400) as u32;
+        let (year, month, day) = civil_from_days(days);
+        let year = u16::try_from(year).ok()?;
+        let date_time = Self {
+            year,
+            month,
+            day,
+            hour: (of_day / 3600) as u8,
+            minute: ((of_day / 60) % 60) as u8,
+            hour_24,
+        };
+        date_time.is_valid().then_some(date_time)
+    }
+
+    /// Converts a UTC [`SystemTime`] shifted by `utc_offset_secs` into a valid local [`DateTime`].
+    pub fn from_utc(utc: SystemTime, utc_offset_secs: i32, hour_24: bool) -> Option<Self> {
+        let unix_secs = i64::try_from(utc.duration_since(UNIX_EPOCH).ok()?.as_secs()).ok()?;
+        Self::from_unix_seconds(unix_secs.checked_add(i64::from(utc_offset_secs))?, hour_24)
+    }
+
+    /// Encodes this date/time into an 8-byte CAN `0x276` payload (steady display, bytes `5..8`
+    /// zeroed), or `None` if invalid.
+    pub fn encode(&self) -> Option<[u8; 8]> {
+        if !self.is_valid() {
+            return None;
+        }
+        Some(frame(&[
+            (TIME_FORMAT, u64::from(self.hour_24)),
+            (CLOCK_YEAR, u64::from(self.year - Self::MIN_YEAR)),
+            (CLOCK_FLASHING, 0),
+            (CLOCK_MONTH, u64::from(self.month)),
+            (CLOCK_DAY, u64::from(self.day)),
+            (CLOCK_HOUR, u64::from(self.hour)),
+            (CLOCK_MINUTE, u64::from(self.minute)),
+        ]))
+    }
+}
+
+/// Whether `year` is a Gregorian leap year.
+fn is_leap_year(year: u16) -> bool {
+    year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
+}
+
+/// Number of days in `month` (`1..=12`) of `year`, or `0` if `month` is out of range.
+fn days_in_month(year: u16, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+
+/// Proleptic Gregorian calendar date from days since `1970-01-01` (Howard Hinnant's algorithm).
+fn civil_from_days(days: i64) -> (i64, u8, u8) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u8;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u8;
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    (year, month, day)
+}
+
 /// A frame with `signals` set and every other bit clear.
 fn frame(signals: &[(Signal, u64)]) -> [u8; 8] {
     let mut frame = [0; 8];
@@ -588,6 +713,11 @@ pub fn bus_frame(id: u16, data: &[u8]) -> Vec<u8> {
     parameters.push(data.len() as u8);
     parameters.extend(data);
     devices::to_head_unit(CHANNEL, TYPE_FRAME, &parameters)
+}
+
+/// A CAN `0x276` date/time frame from the body controller, if `clock` is valid.
+pub fn clock_frame(clock: DateTime) -> Option<Vec<u8>> {
+    clock.encode().map(|payload| bus_frame(CLOCK_FRAME, &payload))
 }
 
 #[cfg(test)]
@@ -746,5 +876,123 @@ mod tests {
         assert_eq!(at(7_400).speed_kmh(), 74);
         assert_eq!(at(12_800).speed_kmh(), 128);
         assert_eq!(at(u16::MAX).speed_kmh(), 655);
+    }
+
+    #[test]
+    fn clock_frame_encodes_all_seven_fields_at_their_bus_bit_positions() {
+        let dt = DateTime { year: 2026, month: 12, day: 19, hour: 6, minute: 35, hour_24: true };
+        let payload = dt.encode().unwrap();
+        // B0: bit 0 = 1 (24h), bits 1..7 = 26 (0x1a) -> 0x9a
+        // B1: bit 3 = 0 (steady), bits 4..7 = 12 (0x0c) -> 0x0c
+        // B2: bits 2..7 = 19 (0x13) -> 0x13
+        // B3: bits 3..7 = 6 (0x06) -> 0x06
+        // B4: bits 2..7 = 35 (0x23) -> 0x23
+        assert_eq!(payload, [0x9a, 0x0c, 0x13, 0x06, 0x23, 0, 0, 0]);
+        assert_eq!(TIME_FORMAT.get(&payload), 1);
+        assert_eq!(CLOCK_YEAR.get(&payload), 26);
+        assert_eq!(CLOCK_FLASHING.get(&payload), 0);
+        assert_eq!(CLOCK_MONTH.get(&payload), 12);
+        assert_eq!(CLOCK_DAY.get(&payload), 19);
+        assert_eq!(CLOCK_HOUR.get(&payload), 6);
+        assert_eq!(CLOCK_MINUTE.get(&payload), 35);
+
+        let dt_12h = DateTime { hour_24: false, ..dt };
+        let payload_12h = dt_12h.encode().unwrap();
+        assert_eq!(payload_12h, [0x1a, 0x0c, 0x13, 0x06, 0x23, 0, 0, 0]);
+        assert_eq!(TIME_FORMAT.get(&payload_12h), 0);
+
+        let framed = clock_frame(dt).unwrap();
+        assert_eq!(&framed[..5], &[0x02, 0x01, 0x02, 0x76, 8]);
+        assert_eq!(&framed[5..], &payload);
+    }
+
+    #[test]
+    fn clock_encodes_boundary_and_leap_dates() {
+        for (dt, expected) in [
+            (
+                DateTime { year: 2000, month: 1, day: 1, hour: 0, minute: 0, hour_24: true },
+                [0x80, 1, 1, 0, 0, 0, 0, 0],
+            ),
+            (
+                DateTime { year: 2000, month: 2, day: 29, hour: 23, minute: 59, hour_24: true },
+                [0x80, 2, 29, 23, 59, 0, 0, 0],
+            ),
+            (
+                DateTime { year: 2024, month: 2, day: 29, hour: 12, minute: 30, hour_24: false },
+                [24, 2, 29, 12, 30, 0, 0, 0],
+            ),
+            (
+                DateTime { year: 2026, month: 12, day: 31, hour: 23, minute: 59, hour_24: true },
+                [0x80 | 26, 12, 31, 23, 59, 0, 0, 0],
+            ),
+            (
+                DateTime { year: 2027, month: 1, day: 1, hour: 0, minute: 0, hour_24: true },
+                [0x80 | 27, 1, 1, 0, 0, 0, 0, 0],
+            ),
+            (
+                DateTime { year: 2100, month: 2, day: 28, hour: 0, minute: 0, hour_24: true },
+                [0x80 | 100, 2, 28, 0, 0, 0, 0, 0],
+            ),
+            (
+                DateTime { year: 2125, month: 12, day: 31, hour: 23, minute: 59, hour_24: true },
+                [0x80 | 125, 12, 31, 23, 59, 0, 0, 0],
+            ),
+        ] {
+            assert_eq!(dt.encode(), Some(expected), "{dt:?}");
+        }
+    }
+
+    #[test]
+    fn clock_rejects_invalid_and_nonexistent_dates() {
+        for invalid in [
+            DateTime { year: 1999, month: 12, day: 31, hour: 23, minute: 59, hour_24: true },
+            DateTime { year: 2126, month: 1, day: 1, hour: 0, minute: 0, hour_24: true },
+            DateTime { year: 2026, month: 0, day: 1, hour: 0, minute: 0, hour_24: true },
+            DateTime { year: 2026, month: 13, day: 1, hour: 0, minute: 0, hour_24: true },
+            DateTime { year: 2026, month: 1, day: 0, hour: 0, minute: 0, hour_24: true },
+            DateTime { year: 2026, month: 1, day: 32, hour: 0, minute: 0, hour_24: true },
+            DateTime { year: 2026, month: 4, day: 31, hour: 0, minute: 0, hour_24: true },
+            DateTime { year: 2026, month: 2, day: 29, hour: 0, minute: 0, hour_24: true },
+            DateTime { year: 2100, month: 2, day: 29, hour: 0, minute: 0, hour_24: true },
+            DateTime { year: 2026, month: 6, day: 15, hour: 24, minute: 0, hour_24: true },
+            DateTime { year: 2026, month: 6, day: 15, hour: 0, minute: 60, hour_24: true },
+        ] {
+            assert!(!invalid.is_valid(), "{invalid:?}");
+            assert_eq!(invalid.encode(), None, "{invalid:?}");
+            assert_eq!(clock_frame(invalid), None, "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn clock_converts_utc_and_local_offsets_across_rollovers() {
+        // 2026-12-31 23:30:00 UTC
+        let nye_utc = UNIX_EPOCH + Duration::from_secs(1_798_759_800);
+        assert_eq!(
+            DateTime::from_utc(nye_utc, 0, true),
+            Some(DateTime { year: 2026, month: 12, day: 31, hour: 23, minute: 30, hour_24: true })
+        );
+        // CET (+01:00) rolls into 2027-01-01 00:30
+        assert_eq!(
+            DateTime::from_utc(nye_utc, 3600, true),
+            Some(DateTime { year: 2027, month: 1, day: 1, hour: 0, minute: 30, hour_24: true })
+        );
+        // EST (-05:00) is 2026-12-31 18:30
+        assert_eq!(
+            DateTime::from_utc(nye_utc, -5 * 3600, false),
+            Some(DateTime { year: 2026, month: 12, day: 31, hour: 18, minute: 30, hour_24: false })
+        );
+        // 2000-02-29 00:00:00 (century leap day)
+        assert_eq!(
+            DateTime::from_unix_seconds(951_782_400, true),
+            Some(DateTime { year: 2000, month: 2, day: 29, hour: 0, minute: 0, hour_24: true })
+        );
+        // Pre-2000 and post-2125 return None instead of encoding invalid years.
+        assert_eq!(DateTime::from_unix_seconds(946_684_799, true), None); // 1999-12-31 23:59:59
+        assert_eq!(DateTime::from_unix_seconds(946_684_800, true).unwrap().year, 2000);
+        assert_eq!(DateTime::from_unix_seconds(4_922_899_200, true), None); // 2126-01-01 00:00:00
+        // Extreme timestamps never overflow or panic.
+        assert_eq!(DateTime::from_unix_seconds(i64::MIN, true), None);
+        assert_eq!(DateTime::from_unix_seconds(i64::MAX, true), None);
+        assert_eq!(DateTime::from_utc(UNIX_EPOCH - Duration::from_secs(1), 0, true), None);
     }
 }

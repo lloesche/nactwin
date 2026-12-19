@@ -25,7 +25,7 @@ mod vlow;
 use std::io;
 use std::process::ExitCode;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use guest_daemon::{
     CuseServer, HostEvent, HostPort, log, log_to_console, notify_ready, reset_machine,
@@ -100,10 +100,10 @@ fn run() -> io::Result<()> {
     notify_ready();
 
     let config = read_config();
-    let mut vuc = Vuc::new(Instant::now());
+    let mut vuc = Vuc::new(Instant::now()).with_utc_offset(config.utc_offset);
     let mut lifesign = Lifesign::new();
     let mut soc: Option<SocState> = None;
-    log!("watchdog: {}", config.watchdog);
+    log!("watchdog: {}, utc-offset: {} s", config.watchdog, config.utc_offset);
     log!("{} devices ready, targeting {}", servers.len(), vuc.mode().name());
     loop {
         let deadline = [vuc.deadline(), lifesign.deadline()].into_iter().flatten().min();
@@ -145,7 +145,7 @@ fn run() -> io::Result<()> {
             None => Vec::new(),
         };
         if vuc.deadline().is_some_and(|at| now >= at) {
-            actions.extend(vuc.timer(now));
+            actions.extend(vuc.timer(now, SystemTime::now()));
         }
         // A unit asked to shut down has closed its watchdog: the VUC leaves it alone.
         lifesign.supervise(!vuc.is_shutting_down(), now);
@@ -156,6 +156,9 @@ fn run() -> io::Result<()> {
             match action {
                 Action::Send { device, frame } => {
                     log!("{}", describe::sent(device, &frame, None));
+                    servers[device.index()].with(|server| server.send(&frame))?;
+                }
+                Action::SendPeriodic { device, frame } => {
                     servers[device.index()].with(|server| server.send(&frame))?;
                 }
                 Action::SendTo { device, handle, frame } => {
