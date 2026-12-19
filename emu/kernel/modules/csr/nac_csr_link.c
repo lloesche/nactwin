@@ -10,16 +10,22 @@
  *
  * The link is its own module, loaded with the daemon and never unloaded, while the functions
  * load and unload with the firmware's scripts (which power-cycle the chip by unloading its
- * driver). Without a holder of the link nothing reaches the chip: sending fails at once rather
- * than piling up, and when the holder goes, or the chip starts afresh (NAC_CSR_CHIP_RESET), the
- * functions are told: what they had with the chip is gone.
+ * driver). It also registers the persistent SDIO host rescan attribute
+ * (/sys/devices/platform/sdhci-esdhc-imx.0/scan) that csr_chip_power.sh writes on both power-up
+ * and power-down (after unload_hydra.sh has removed csr_sdio_mmc). Without a holder of the link
+ * nothing reaches the chip: sending fails at once rather than piling up, and when the holder
+ * goes, or the chip starts afresh (NAC_CSR_CHIP_RESET), the functions are told: what they had
+ * with the chip is gone.
  */
 #include <linux/atomic.h>
+#include <linux/device.h>
+#include <linux/err.h>
 #include <linux/fs.h>
 #include <linux/init.h>
 #include <linux/miscdevice.h>
 #include <linux/mm.h>
 #include <linux/module.h>
+#include <linux/platform_device.h>
 #include <linux/poll.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
@@ -414,6 +420,55 @@ void nac_csr_reads_free(struct nac_csr_reads *reads)
 }
 EXPORT_SYMBOL_GPL(nac_csr_reads_free);
 
-module_misc_device(chip_link);
+/*
+ * On the unit the chip's Wi-Fi sits on the i.MX6's first eSDHC, which stays registered across
+ * Hydra driver unloads. On a kernel whose minor version is below 10, csr_chip_power.sh writes
+ * to /sys/devices/platform/sdhci-esdhc-imx.0/scan on both power-up and power-down (after
+ * unload_hydra.sh has removed csr_sdio_mmc). Keep this attribute on the persistent chip link.
+ */
+static ssize_t scan_store(struct device *dev, struct device_attribute *attr, const char *buf,
+			  size_t count)
+{
+	return count;
+}
+static DEVICE_ATTR_WO(scan);
+
+static struct attribute *sdio_host_attrs[] = {
+	&dev_attr_scan.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(sdio_host);
+
+static struct platform_device *sdio_host;
+
+static int __init nac_csr_link_init(void)
+{
+	int err;
+
+	sdio_host = platform_device_alloc("sdhci-esdhc-imx", 0);
+	if (!sdio_host)
+		return -ENOMEM;
+	sdio_host->dev.groups = sdio_host_groups;
+	err = platform_device_add(sdio_host);
+	if (err) {
+		platform_device_put(sdio_host);
+		return err;
+	}
+	err = misc_register(&chip_link);
+	if (err) {
+		platform_device_unregister(sdio_host);
+		return err;
+	}
+	return 0;
+}
+
+static void __exit nac_csr_link_exit(void)
+{
+	misc_deregister(&chip_link);
+	platform_device_unregister(sdio_host);
+}
+
+module_init(nac_csr_link_init);
+module_exit(nac_csr_link_exit);
 MODULE_DESCRIPTION("The chip link of the emulated CSR9300: its functions in the guest to the host");
 MODULE_LICENSE("GPL");
