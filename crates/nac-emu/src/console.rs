@@ -26,7 +26,7 @@ pub struct Said {
     pub system: Option<System>,
     /// The update system completed the update's steps ([`COMPLETE`]).
     pub update_complete: bool,
-    /// The update system's steps failed ([`FAILED`]): what failed.
+    /// What failed during the update, from the script or its systemd unit.
     pub update_failed: Option<String>,
     /// `ups-loader` ran the factory's script ([`nac_factory::SUCCESS`]).
     pub factory_succeeded: bool,
@@ -44,12 +44,18 @@ impl Said {
             self.system = Some(system);
         }
         self.update_complete |= line.contains(COMPLETE);
+        let kernel = kernel_message(line);
         if let Some((_, what)) = line.split_once(FAILED) {
             self.update_failed = Some(what.trim_end().to_owned());
+        } else if self.update_failed.is_none()
+            && kernel == Some("systemd[1]: Unit nac-emu-update.service entered failed state.")
+        {
+            // Kernel output on the same UART can interrupt the script's failure marker.
+            self.update_failed = Some("nac-emu-update.service failed (see the console)".into());
         }
         self.factory_succeeded |= line.contains(nac_factory::SUCCESS);
         self.factory_failed |= line.contains(nac_factory::FAILED);
-        self.vuc_reset |= announces_vuc_reset(line);
+        self.vuc_reset |= announces_vuc_reset(kernel.unwrap_or(line));
         if line.contains(KERNEL_RESTART) {
             self.ending = Some(Ending::Restart);
         } else if line.contains(KERNEL_POWER_OFF) {
@@ -58,20 +64,14 @@ impl Said {
     }
 }
 
-fn announces_vuc_reset(line: &str) -> bool {
-    let message =
-        if let Some((stamp, text)) = line.strip_prefix('[').and_then(|s| s.split_once("] ")) {
-            let Some((seconds, fraction)) = stamp.trim_start().split_once('.') else {
-                return false;
-            };
-            let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-            if !digits(seconds) || !digits(fraction) {
-                return false;
-            }
-            text
-        } else {
-            line
-        };
+fn kernel_message(line: &str) -> Option<&str> {
+    let (stamp, text) = line.strip_prefix('[')?.split_once("] ")?;
+    let (seconds, fraction) = stamp.trim_start().split_once('.')?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    (digits(seconds) && digits(fraction)).then_some(text.trim_end())
+}
+
+fn announces_vuc_reset(message: &str) -> bool {
     message.starts_with("nac-vucd: ") && message.trim_end().ends_with(": resetting the SoC")
 }
 
@@ -121,6 +121,27 @@ mod tests {
     use nac_image::update::ANNOUNCEMENT;
 
     use super::*;
+
+    #[test]
+    fn a_kernel_message_can_split_the_update_failure_marker() {
+        let mut said = Said::default();
+        said.take("update[7]: nac-emu: the updat[  22.50] systemd[1]: process exited");
+        said.take("e failed: remove example");
+        said.take("[  22.51] systemd[1]: Unit other.service entered failed state.");
+        said.take("other[7]: systemd[1]: Unit nac-emu-update.service entered failed state.");
+        assert_eq!(said.update_failed, None);
+
+        let failure = "[  22.52] systemd[1]: Unit nac-emu-update.service entered failed state.\r";
+        said.take(failure);
+        assert_eq!(
+            said.update_failed.as_deref(),
+            Some("nac-emu-update.service failed (see the console)")
+        );
+
+        said.take(&format!("{FAILED}remove example"));
+        said.take(failure);
+        assert_eq!(said.update_failed.as_deref(), Some("remove example"));
+    }
 
     #[test]
     fn only_a_reset_announcement_confirms_a_vuc_reset() {
