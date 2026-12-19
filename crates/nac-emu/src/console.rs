@@ -32,6 +32,8 @@ pub struct Said {
     pub factory_succeeded: bool,
     /// A command of the factory's script failed ([`nac_factory::FAILED`]).
     pub factory_failed: bool,
+    /// Whether nac-vucd announced a watchdog reset on the console.
+    pub vuc_reset: bool,
     /// The kernel's last words.
     pub ending: Option<Ending>,
 }
@@ -47,12 +49,30 @@ impl Said {
         }
         self.factory_succeeded |= line.contains(nac_factory::SUCCESS);
         self.factory_failed |= line.contains(nac_factory::FAILED);
+        self.vuc_reset |= announces_vuc_reset(line);
         if line.contains(KERNEL_RESTART) {
             self.ending = Some(Ending::Restart);
         } else if line.contains(KERNEL_POWER_OFF) {
             self.ending = Some(Ending::PowerOff);
         }
     }
+}
+
+fn announces_vuc_reset(line: &str) -> bool {
+    let message =
+        if let Some((stamp, text)) = line.strip_prefix('[').and_then(|s| s.split_once("] ")) {
+            let Some((seconds, fraction)) = stamp.trim_start().split_once('.') else {
+                return false;
+            };
+            let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+            if !digits(seconds) || !digits(fraction) {
+                return false;
+            }
+            text
+        } else {
+            line
+        };
+    message.starts_with("nac-vucd: ") && message.trim_end().ends_with(": resetting the SoC")
 }
 
 /// Follows one start's console log (QEMU writes it afresh at every start).
@@ -101,6 +121,24 @@ mod tests {
     use nac_image::update::ANNOUNCEMENT;
 
     use super::*;
+
+    #[test]
+    fn only_a_reset_announcement_confirms_a_vuc_reset() {
+        let mut said = Said::default();
+        said.take("conti-wdog-proxy: keepalive missed: the lifesign stops");
+        said.take("nac-vucd: timeout: the VUC would reset the SoC now");
+        said.take("another device: resetting the SoC");
+        said.take("other: nac-vucd: timeout: resetting the SoC");
+        said.take("other[7] nac-vucd: timeout: resetting the SoC");
+        said.take("[other] nac-vucd: timeout: resetting the SoC");
+        said.take("[ 42.x] nac-vucd: timeout: resetting the SoC");
+        assert!(!said.vuc_reset);
+
+        assert!(announces_vuc_reset("nac-vucd: timeout: resetting the SoC"));
+        said.take("[ 42.0] nac-vucd: timeout: resetting the SoC\r");
+        said.take(KERNEL_RESTART);
+        assert!(said.vuc_reset);
+    }
 
     #[test]
     fn follows_the_log_line_by_line() {

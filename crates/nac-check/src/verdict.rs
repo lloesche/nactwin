@@ -75,7 +75,7 @@ pub enum StartEnding {
     UpdateComplete,
     /// The firmware update failed with the update program's reported reason.
     UpdateFailed(String),
-    /// The emulated VUC reset the SoC because the lifesign stopped (reported over the VUC link).
+    /// The emulated VUC reset the SoC after a watchdog expired.
     WatchdogReset,
     /// The guest restarted cleanly without completing factory loading or update.
     PowerCycle,
@@ -172,7 +172,7 @@ pub struct StartRecord {
     pub kind: StartKind,
     pub duration: Duration,
     pub ending: StartEnding,
-    /// Count of `watchdog reset` events reported over the VUC link during this start.
+    /// VUC reset count from the link, falling back to the console announcement.
     pub vuc_watchdog_resets: u32,
     /// Count of `watchdog logged` events reported over the VUC link during this start.
     pub vuc_watchdog_logged: u32,
@@ -373,7 +373,7 @@ pub fn classify_machine_end(
 /// recovery handlers observed in start #3).
 ///
 /// Every other missing stage, extra start, failure or VUC watchdog reset (whether it ended the
-/// start or was reported over the VUC link during any start, including the final one) is a
+/// start or was recorded during any start, including the final one) is a
 /// [`Verdict::Fail`]. Under `--watchdog log`, logged lifesign stops produce a warning on pass.
 pub fn evaluate_verdict(
     starts: &[StartRecord],

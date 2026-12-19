@@ -365,12 +365,13 @@ impl ActiveStart {
 
         self.record.duration = self.started_at.elapsed();
         self.record.max_hmi_hold = self.record.max_hmi_hold.max(self.hold.max_hold());
-        self.record.vuc_watchdog_resets = vuc_obs.watchdog_resets;
+        let resets = watchdog_resets(vuc_obs.watchdog_resets, ended.said.vuc_reset);
+        self.record.vuc_watchdog_resets = resets;
         self.record.vuc_watchdog_logged = vuc_obs.watchdog_logged;
         self.record.vuc_modes_reached = vuc_obs.modes_reached;
         self.record.ending = match mode {
             FinishMode::Transition => {
-                classify_transition_ending(self.record.kind, &ended.said, vuc_obs.watchdog_resets)
+                classify_transition_ending(self.record.kind, &ended.said, resets)
             }
             FinishMode::MachineEnd(end) => {
                 let (failure_reason, exit_detail) = match end {
@@ -380,7 +381,7 @@ impl ActiveStart {
                 classify_machine_end(
                     self.record.kind,
                     &ended.said,
-                    vuc_obs.watchdog_resets,
+                    resets,
                     failure_reason,
                     &exit_detail,
                 )
@@ -396,6 +397,12 @@ impl ActiveStart {
         );
         self.record
     }
+}
+
+// A reset can drop the link before the final notification arrives. The console
+// confirms the same reset, so it only contributes when the link recorded none.
+fn watchdog_resets(link_count: u32, announced: bool) -> u32 {
+    link_count.max(u32::from(announced))
 }
 
 /// Runs the full lifecycle check described by `config` until the HMI holds for `config.hold`,
@@ -741,6 +748,14 @@ mod tests {
         );
         let backend = QemuBackend::new("qemu-system-x86_64");
         CheckConfig::new(machine, backend, dir.join("out"))
+    }
+
+    #[test]
+    fn the_console_only_supplies_a_missing_watchdog_reset() {
+        assert_eq!(watchdog_resets(0, false), 0);
+        assert_eq!(watchdog_resets(0, true), 1);
+        assert_eq!(watchdog_resets(1, true), 1);
+        assert_eq!(watchdog_resets(2, true), 2);
     }
 
     #[test]
