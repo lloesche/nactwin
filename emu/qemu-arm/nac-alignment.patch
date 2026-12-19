@@ -1,0 +1,36 @@
+SPDX-License-Identifier: GPL-2.0-or-later
+
+arm-linux-user: allow the multiple-register transfers fixed up by the unit's kernel
+
+The navigation library reads a message with an LDM from a halfword boundary.
+The unit's kernel fixes up the fault. In linux-user, allow the individual
+word accesses so the existing transfer order and writeback still apply.
+
+--- a/target/arm/tcg/translate.c
++++ b/target/arm/tcg/translate.c
+@@ -5183,5 +5183,11 @@
+     }
+ }
+
++#ifdef CONFIG_USER_ONLY
++#define LDST_BLOCK_MOP (MO_UL | MO_UNALN)
++#else
++#define LDST_BLOCK_MOP (MO_UL | MO_ALIGN)
++#endif
++
+ static bool op_stm(DisasContext *s, arg_ldst_block *a)
+ {
+@@ -5229,6 +5235,6 @@
+             tmp = load_reg(s, i);
+         }
+-        gen_aa32_st_i32(s, tmp, addr, mem_idx, MO_UL | MO_ALIGN);
++        gen_aa32_st_i32(s, tmp, addr, mem_idx, LDST_BLOCK_MOP);
+
+         /* No need to add after the last transfer.  */
+         if (++j != n) {
+@@ -5312,4 +5318,4 @@
+         tmp = tcg_temp_new_i32();
+-        gen_aa32_ld_i32(s, tmp, addr, mem_idx, MO_UL | MO_ALIGN);
++        gen_aa32_ld_i32(s, tmp, addr, mem_idx, LDST_BLOCK_MOP);
+         if (user) {
+             gen_helper_set_user_reg(tcg_env, tcg_constant_i32(i), tmp);

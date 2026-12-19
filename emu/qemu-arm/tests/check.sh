@@ -7,15 +7,30 @@ set -eu
 tests=$(dirname "$0")
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-for probe in arm fanotify netfilter memory tbflush; do
+interpreter=$2
+
+compile_probe() {
+    probe=$1
+    shift
     arm-linux-gnu-gcc -O2 -Wall -Werror -fno-stack-protector \
-        -nostdlib -static -ffreestanding "$tests/$probe.c" -o "$tmp/$probe"
-done
+        -nostdlib -static -ffreestanding "$@" "$tests/$probe.c" -o "$tmp/$probe"
+}
+
+run_probe() {
+    compile_probe "$@"
+    "$interpreter" -B 0 "$tmp/$1"
+}
+
 for probe in arm fanotify netfilter memory; do
-    "$2" -B 0 "$tmp/$probe"
+    run_probe "$probe"
 done
+# The alignment probe deliberately faults a child process in each instruction set.
+ulimit -c 0
+run_probe alignment -march=armv7-a -marm
+run_probe alignment -march=armv7-a -mthumb
 # Force repeated buffer-overflow flushes and confirm translated code still runs.
-"$2" -B 0 -tb-size 1 -d trace:tb_gen_code_buffer_overflow -D "$tmp/flush.log" "$tmp/tbflush"
+compile_probe tbflush
+"$interpreter" -B 0 -tb-size 1 -d trace:tb_gen_code_buffer_overflow -D "$tmp/flush.log" "$tmp/tbflush"
 grep -q tb_gen_code_buffer_overflow "$tmp/flush.log"
 ln -s "$(realpath "$3/include/drm")" "$tmp/libdrm"
 mkdir "$tmp/qemu"

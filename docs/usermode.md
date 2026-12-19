@@ -234,6 +234,16 @@ what the emulator presents in its place):
 | `/sys/devices/virtual/ubi/ubi0` | ImageIO (`libssw-imageio`) | restored by [`emu/kernel/nac-ubi-sysfs.patch`](../emu/kernel/nac-ubi-sysfs.patch) (`CONFIG_MTD_UBI_VIRTUAL_SYSFS`), leaving `ubi->dev.parent` unset as in pre-6.3 Linux while keeping `/sys/class/ubi` intact |
 | `/sys/devices/soc0` | the VPU library | absent |
 
+### ARM alignment faults
+
+The unit's Linux kernel has alignment fixups for halfword (`LDRH/STRH`), word (`LDR/STR`),
+doubleword (`LDRD/STRD`) and multiple-register (`LDM/STM`) transfers. The navigation library
+loads several words from a message at an address two bytes off a word boundary. The x86-64
+kernel cannot fix up that ARM instruction, so [the interpreter](../emu/qemu-arm/nac-alignment.patch)
+relaxes alignment only for ordinary `LDM/STM`, the transfers that fault in the firmware.
+Without this, the positioning logger and GenKit receive `SIGBUS`. Misaligned `LDRD/STRD`,
+VFP transfers and exclusive accesses still fault.
+
 ## Hosts
 
 | Host | Accelerator | Machine | Status |
@@ -326,8 +336,10 @@ interpreter widens the old counters pointer in a private copy and maps the outpu
 table and counter buffer is limited to 1 MiB, well above the size of the unit's rules. Linux
 checks permissions and validates the rules.
 
-Run `make qemu-arm-test` to build the interpreter and run the [ioctl and netfilter
-tests](../emu/qemu-arm/tests/). On x86-64 Linux (WSL on Windows), install the kernel and
+Run `make qemu-arm-test` to run the [interpreter tests](../emu/qemu-arm/tests/).
+The alignment probe checks copied bytes and base register writeback in ARM and Thumb code.
+A child process must still receive `SIGBUS` on a misaligned `LDREX`.
+On x86-64 Linux (WSL on Windows), install the kernel and
 [static interpreter build dependencies](../emu/qemu-arm/build.sh), a native C compiler
 (`cc`) and `arm-linux-gnu-gcc` (Fedora package `gcc-arm-linux-gnu`). The target builds the
 x86-64 kernel headers. The freestanding ARM probes need no ARM sysroot.

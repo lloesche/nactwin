@@ -1,10 +1,12 @@
 # Patches applied in order by emu/qemu-arm/build.sh to the pinned QEMU release (-p1, applying
 # cleanly with git apply and zero fuzz).
 #
-# Ownership: nac-defaults.patch sets the binfmt_misc defaults (guest_base=0, cortex-a9); ARM32
-# ioctl translation patches and firmware-visible /proc/cpuinfo patches append below.
+# nac-defaults.patch sets the binfmt_misc defaults, nac-memory.patch limits per-process
+# memory and nac-alignment.patch handles the ARM kernel's LDM/STM fixups. Device and
+# syscall translations follow.
 nac-defaults.patch
 nac-memory.patch
+nac-alignment.patch
 arm-ioctl.patch
 arm-records.patch
 nac-cpuinfo.patch
