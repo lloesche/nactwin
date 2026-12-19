@@ -102,12 +102,7 @@ pub fn read<F: Flash>(
 ) -> Result<Vec<(Cached, Vec<u8>)>, F::Error> {
     let mut images = Vec::new();
     for cached in WAVE2 {
-        let standard = nba::read_image(flash, layout, map, cached.id)?;
-        let alternative = nba::read_image(flash, layout, map, cached.alt)?;
-        let newest = match (standard, alternative) {
-            (Some(a), Some(b)) => Some(if b.0.writes.newer_than(&a.0.writes) { b } else { a }),
-            (one, other) => one.or(other),
-        };
+        let newest = nba::read_pair(flash, layout, map, cached.id, cached.alt)?;
         images.extend(newest.map(|(_, image)| (cached, image)));
     }
     Ok(images)

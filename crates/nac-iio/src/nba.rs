@@ -234,7 +234,12 @@ impl Map {
 
     /// The PEB holding `leb`.
     pub fn peb(&self, leb: u32) -> Option<u32> {
-        self.blocks.get(&leb).map(|(header, _)| header.peb)
+        self.block(leb).map(|header| header.peb)
+    }
+
+    /// The header of the active PEB holding `leb`.
+    pub fn block(&self, leb: u32) -> Option<BlockHeader> {
+        self.blocks.get(&leb).map(|(header, _)| *header)
     }
 
     /// Highest block sequence number seen across the volume's PEBs, or `0` if empty.
@@ -287,6 +292,22 @@ pub fn read_image<F: Flash>(
     Ok(None)
 }
 
+/// Reads the newer copy of an image pair (`standard` and `alternative`), or the only copy present.
+pub fn read_pair<F: Flash>(
+    flash: &mut F,
+    layout: Layout,
+    map: &Map,
+    standard: ImageId,
+    alternative: ImageId,
+) -> Result<Option<(Header, Vec<u8>)>, F::Error> {
+    let std_img = read_image(flash, layout, map, standard)?;
+    let alt_img = read_image(flash, layout, map, alternative)?;
+    Ok(match (std_img, alt_img) {
+        (Some(a), Some(b)) => Some(if b.0.writes.newer_than(&a.0.writes) { b } else { a }),
+        (one, other) => one.or(other),
+    })
+}
+
 /// The data of the LEB in `peb`.
 pub fn read_leb<F: Flash>(flash: &mut F, layout: Layout, peb: u32) -> Result<Vec<u8>, F::Error> {
     let mut data = vec![0; layout.leb_size()];
@@ -334,9 +355,30 @@ pub fn write_leb<F: FlashWrite>(
         page[..chunk.len()].copy_from_slice(chunk);
         flash.program_page(first + HEADER_PAGES + index as u32, &page)?;
     }
+    program_state(flash, layout, header, BlockState::InUse)
+}
+
+/// Marks `header`'s PEB as [`BlockState::Discarded`] in its state page's OOB so NBA stops mapping
+/// it and can reclaim it.
+pub fn discard_peb<F: FlashWrite>(
+    flash: &mut F,
+    layout: Layout,
+    header: BlockHeader,
+) -> Result<(), F::Error> {
+    program_state(flash, layout, header, BlockState::Discarded)
+}
+
+fn program_state<F: FlashWrite>(
+    flash: &mut F,
+    layout: Layout,
+    header: BlockHeader,
+    state: BlockState,
+) -> Result<(), F::Error> {
+    debug_assert!(header.state_page < layout.pages_per_block, "state page outside PEB");
+    debug_assert!(layout.oob >= STATE_SIZE, "OOB smaller than block state code");
     let mut oob = vec![0xff; layout.oob];
-    oob[layout.oob - STATE_SIZE..].copy_from_slice(&BlockState::InUse.code());
-    flash.program_oob(first + header.state_page, &oob)
+    oob[layout.oob - STATE_SIZE..].copy_from_slice(&state.code());
+    flash.program_oob(layout.first_page(header.peb) + header.state_page, &oob)
 }
 
 #[cfg(test)]
@@ -449,9 +491,9 @@ pub(crate) mod tests {
         assert!(leb[10..].iter().all(|&b| b == 0xff));
 
         // A copy discarded: the older one counts again.
-        let state_oob = (5 * layout.pages_per_block + HEADER_PAGES) as usize * layout.oob;
-        flash.oob[state_oob + layout.oob - 8..state_oob + layout.oob]
-            .copy_from_slice(&BlockState::Discarded.code());
+        let active = map.block(1).unwrap();
+        assert_eq!((active.peb, active.update), (5, 2));
+        discard_peb(&mut flash, layout, active).unwrap();
         let after_discard = Map::scan(&mut flash, layout, volume).unwrap();
         assert_eq!(after_discard.peb(1), Some(2));
         assert_eq!(after_discard.max_sequence(), 3);

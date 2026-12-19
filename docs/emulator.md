@@ -23,6 +23,7 @@ full system with both screens and its inputs; the [virtual dashboard](dashboard.
 | Maps | installed by the navigation from a map update into the datastore's navigation folder (`/media/datastore/nav`) | an ext2 image of that folder with the map update installed, built on the host and mounted over it read-only; see [Maps](#maps) |
 | Display | Vivante GPU, two LVDS outputs | virtio-gpu framebuffer 1600×480 holding both 800×480 outputs; the compositor draws through our software output plugin `libwlxs-sw-output.so` ([`guest/crates/sw-output`](../guest/crates/sw-output), pixel work in [`guest/crates/blit`](../guest/crates/blit); ABI in [winston-output-abi.md](winston-output-abi.md)); no text console on it, so the screens stay dark until the compositor draws, as on the unit |
 | Client graphics | Vivante's EGL and OpenGL ES 1 and 2 on the GPU (Qt Quick needs ES 2), with its direct textures for video | the `soft-gpu` component: our `libEGL.so.1` (EGL and the direct textures) over Mesa's OpenGL ES 1 and 2, rendering on the host GPU via `virgl` by default (`virtio-gpu-gl-pci`) with automatic fallback to `softpipe` in software (see [Client graphics](#client-graphics) and [gpu-acceleration.md](gpu-acceleration.md)) |
+| Video playback | Cinemo NME media engine (USB video, CarPlay, Android Auto): i.MX6 VPU hardware decoder (`libNmeVideoVPU.so`) and Vivante 2D/IPU video device (`NmeDeviceVIV`) | the emulation overlay edits `/usr/lib/cinemo/cinemo_classes.xml` ([`nac-image::emulation::media`](../crates/nac-image/src/emulation/media.rs)) to remove `NmeCodecVPU` (falling back to the firmware's own software decoder, `NmeCodecNvdecSW`) and remap `NmeDeviceVIV` to `NmeCreateDeviceSoftVideo` (converting YUV in software and presenting over `wl_shm`); factory hardware info sets `MMS_VIDEO_ENABLED` (`0x8118 = 1`) so USB video indexing and playback stay enabled |
 | Image I/O | factory-written boot records (FCB/DBBT), hardware info, and secured coding on raw flash; the bootloader's exchange data in RAM, `/proc/oip/ssw/shm_access` | boot records, hardware info (`0x0606`), and secured coding (`0x0636`) filled in idempotently on the raw partition when the host prepares a NAND image; `nac-init` reading the exchange data's images from NBA as the bootloader does, for the guest kernel's `nac-shm-access` driver ([imageio.md](imageio.md)) |
 | Low-voltage detector | a supply monitor on GPIOs, `vlow_handler.ko`: `/dev/vlow`, the persistence's emergency page on flash | the guest kernel's `vlow_handler` driver, its supply line set from the host's power supply ([vlow.md](vlow.md)) |
 | Kernel trace buffer | Continental's `kmod_printk()` lines in `/dev/conti_kmod_tracing`, read by the trace router | the guest kernel's `conti_kmod_tracing` driver, fed by the USB supervision ([conti-devices.md](conti-devices.md)) |
@@ -153,8 +154,12 @@ the client writes, from `glTexDirectVIV` (MirrorLink draws the phone's screen in
 RGB565) or the client's own with `glTexDirectVIVMap` (the video framework and `v4lcapture`
 map each camera frame, UYVY). `glTexDirectInvalidateVIV` uploads that memory into Mesa's
 texture, converting YUV to RGB (BT.601, video range), where the unit's GPU samples it
-directly. The Cinemo media engine's video device (`libNmeVideoDevice.so`) looks the calls up
-at run time; the planar formats its code names (YV12, NV12, I420) aren't served yet.
+directly. The Cinemo media engine's EGL video device (`NmeDeviceEGL` in `libNmeVideoDevice.so`)
+names planar YUV formats (`YV12`, `NV12`, `I420`) and allocates through `/dev/mxc_ipu`, but the
+emulator instead routes Cinemo's default `NmeDeviceVIV` class to `NmeCreateDeviceSoftVideo`
+(`Wayland-SHM`, `XRGB8888`) and removes `NmeCodecVPU` in `/usr/lib/cinemo/cinemo_classes.xml` so
+Cinemo uses its own software decoder (`NmeCodecNvdecSW`) and software YUV-to-RGB path without
+needing `/dev/mxc_ipu`, `/dev/mxc_vpu`, or planar YUV direct textures in `soft-gpu`.
 
 Mesa is built for the unit's ABI (ARMv7 soft-float, EGLIBC 2.11) by
 [`mesa/build.sh`](../guest/crates/soft-gpu/mesa/build.sh) with Zig as the cross compiler, which

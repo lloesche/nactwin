@@ -45,6 +45,9 @@ pub fn hwinfo() -> HwInfo {
         .with(key::WIFI_MACADDR, &[0x10, 0x53, 0x00, 0x5e, 0x00, 0x00])
         .with(key::CONN_CONFIG, &conn_config)
         .with(key::DIRANA_HERO_CONFIG, &dirana_hero_config())
+        // Enable video indexing, playback and DivX in the multimedia service: without this key
+        // `MMS_CONF_get_persistency_settings` disables all USB video support.
+        .with(key::MMS_VIDEO_ENABLED, &[1])
         // Format version 1, no DAB module: the emulator has none.
         .with(key::DAB, &[1, 0, 0])
 }
@@ -82,6 +85,7 @@ fn dirana_hero_config() -> [u8; 33] {
 }
 
 /// The hardware info's image, as the image I/O library leaves it after writing it once.
+#[cfg(test)]
 fn hwinfo_image() -> Vec<u8> {
     hwinfo().image([0, 0, 0, 1], Writes::FIRST)
 }
@@ -96,8 +100,12 @@ fn secured_image() -> Vec<u8> {
 ///
 /// - the i.MX6 FCB copies in PEBs `0..4`, only if all four PEBs are erased;
 /// - the empty DBBT copies in PEBs `4..8`, only if all four PEBs are erased;
-/// - the hardware info (`0x0606`) and secured container (`0x0636`) in NBA's volume, each only if
-///   neither its standard nor its alternative LEB is already mapped.
+/// - the hardware info (`0x0606`) in NBA's volume: written fresh if neither `0x0606` nor `0x0635`
+///   is mapped, or upgraded in place (writing a new LEB copy and discarding the old PEB) if the
+///   newest mapped copy is missing any factory keys from [`hwinfo`], without overwriting existing
+///   keys;
+/// - the secured container (`0x0636`) in NBA's volume, only if neither `0x0636` nor `0x0637` is
+///   already mapped.
 ///
 /// Returns `Ok(true)` if any bytes were written, or `Ok(false)` when everything was already
 /// present (so running this again on an already-provisioned image writes nothing).
@@ -123,7 +131,7 @@ pub fn provision(image: &mut (impl Read + Write + Seek), chip: Chip) -> io::Resu
 
     let map = nba::Map::scan(&mut flash, layout, volume)?;
     let mut alloc = BlockAllocator::new(layout, volume, &map);
-    wrote |= alloc.ensure_image(&mut flash, ImageId::HWINFO, &hwinfo_image())?;
+    wrote |= alloc.ensure_hwinfo(&mut flash)?;
     wrote |= alloc.ensure_image(&mut flash, ImageId::SECURED, &secured_image())?;
     Ok(wrote)
 }
@@ -140,6 +148,64 @@ impl<'a> BlockAllocator<'a> {
         Self { layout, map, pebs: volume.usable(), max_sequence: map.max_sequence() }
     }
 
+    fn ensure_hwinfo(
+        &mut self,
+        flash: &mut impl nba::FlashWrite<Error = io::Error>,
+    ) -> io::Result<bool> {
+        let (std_leb, _) = nba::place(ImageId::HWINFO).expect("HWINFO has a place in flash table");
+        let (alt_leb, _) =
+            nba::place(ImageId::HWINFO_ALT).expect("HWINFO_ALT has a place in flash table");
+        let mapped = self.map.peb(std_leb).is_some() || self.map.peb(alt_leb).is_some();
+
+        let (id, version, writes, old_block, mut info) = match nba::read_pair(
+            flash,
+            self.layout,
+            self.map,
+            ImageId::HWINFO,
+            ImageId::HWINFO_ALT,
+        )? {
+            Some((header, bytes)) => {
+                // An unparseable hardware info image is owned by NBA and left untouched.
+                let Some(info) = header.data(&bytes).and_then(HwInfo::parse) else {
+                    return Ok(false);
+                };
+                let (leb, _) = nba::place(header.id).expect("active HWINFO id in flash table");
+                let old_block = self.map.block(leb).expect("active HWINFO LEB is mapped");
+                // Keep the active copy's generation unchanged so updating it in place can never
+                // wrap past its sibling's generation under `Writes::newer_than`.
+                let writes = Writes { count: header.writes.count.wrapping_add(1), ..header.writes };
+                (header.id, header.version, writes, Some(old_block), info)
+            }
+            // A mapped LEB with a non-FLI payload is owned by NBA and left untouched.
+            None if mapped => return Ok(false),
+            None => (ImageId::HWINFO, [0, 0, 0, 1], Writes::FIRST, None, HwInfo::new()),
+        };
+
+        if !info.merge_missing(&hwinfo()) {
+            return Ok(false);
+        }
+
+        let (leb, _) = nba::place(id).expect("HWINFO id has a place in flash table");
+        let update = match old_block {
+            Some(old) => old.update.checked_add(1).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "NBA LEB update counter exhausted")
+            })?,
+            None => 1,
+        };
+        let image = nac_iio::image::fli(id, version, writes, &info.container());
+        if image.len() > self.layout.leb_size() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "hardware info exceeds one NBA LEB",
+            ));
+        }
+        self.write_leb_data(flash, leb, update, &image)?;
+        if let Some(old) = old_block {
+            nba::discard_peb(flash, self.layout, old)?;
+        }
+        Ok(true)
+    }
+
     fn ensure_image(
         &mut self,
         flash: &mut impl nba::FlashWrite<Error = io::Error>,
@@ -152,15 +218,25 @@ impl<'a> BlockAllocator<'a> {
         if self.map.peb(leb).is_some() || alt_mapped {
             return Ok(false);
         }
+        self.write_leb_data(flash, leb, 1, bytes)?;
+        Ok(true)
+    }
+
+    fn write_leb_data(
+        &mut self,
+        flash: &mut impl nba::FlashWrite<Error = io::Error>,
+        leb: u32,
+        update: u32,
+        bytes: &[u8],
+    ) -> io::Result<()> {
         let peb = self.next_erased_peb(flash)?;
         let sequence = self.max_sequence.checked_add(1).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidData, "NBA sequence counter exhausted")
         })?;
-        let header =
-            nba::BlockHeader { peb, leb, sequence, state_page: nba::HEADER_PAGES, update: 1 };
+        let header = nba::BlockHeader { peb, leb, sequence, state_page: nba::HEADER_PAGES, update };
         nba::write_leb(flash, self.layout, header, bytes)?;
         self.max_sequence = sequence;
-        Ok(true)
+        Ok(())
     }
 
     fn next_erased_peb(
@@ -226,6 +302,7 @@ mod tests {
         }
         let serial = info.get(key::SERIAL_NUMBER_DEVICE).unwrap();
         assert!(serial.len() <= 16 && serial.is_ascii());
+        assert_eq!(info.get(key::MMS_VIDEO_ENABLED), Some(&[1][..]));
     }
 
     #[test]
@@ -285,6 +362,7 @@ mod tests {
             (hwi_hdr.id, hwi_hdr.kind, hwi_hdr.writes),
             (ImageId::HWINFO, Kind::Fli, Writes::FIRST)
         );
+        assert_eq!(hwi_bytes, hwinfo_image());
         assert_eq!(HwInfo::parse(&hwi_bytes[64..]), Some(hwinfo()));
 
         let (sec_hdr, sec_bytes) =
@@ -420,5 +498,164 @@ mod tests {
         let snapshot = mapped.get_ref().clone();
         assert!(!provision(&mut mapped, chip).unwrap());
         assert_eq!(mapped.get_ref(), &snapshot, "mapped LEB never leaks PEBs on repeat provision");
+    }
+
+    fn write_test_leb(
+        image: &mut Cursor<Vec<u8>>,
+        chip: Chip,
+        peb: u32,
+        leb: u32,
+        sequence: u32,
+        update: u32,
+        bytes: &[u8],
+    ) {
+        let mut flash = ImageFlash::new(chip, image);
+        nba::write_leb(
+            &mut flash,
+            Layout::UNIT,
+            nba::BlockHeader { peb, leb, sequence, state_page: nba::HEADER_PAGES, update },
+            bytes,
+        )
+        .unwrap();
+    }
+
+    fn peb_state(image: &mut Cursor<Vec<u8>>, chip: Chip, peb: u32) -> nba::BlockState {
+        let mut flash = ImageFlash::new(chip, image);
+        let mut oob = vec![0u8; Layout::UNIT.oob];
+        flash.read_oob(Layout::UNIT.first_page(peb) + nba::HEADER_PAGES, &mut oob).unwrap();
+        nba::BlockState::of(oob[Layout::UNIT.oob - 8..].try_into().unwrap())
+    }
+
+    fn legacy_hwinfo_without_video() -> HwInfo {
+        HwInfo::new()
+            .with(key::SERIAL_NUMBER_DEVICE, b"CUSTOM0000000001")
+            .with(key::BT_MACADDR, &[0x02, 0x4e, 0x41, 0x43, 0x01, 0x02])
+            .with(key::WIFI_MACADDR, &[0x10, 0x53, 0x00, 0x5e, 0x00, 0x00])
+            .with(key::CONN_CONFIG, hwinfo().get(key::CONN_CONFIG).unwrap())
+            .with(key::DIRANA_HERO_CONFIG, hwinfo().get(key::DIRANA_HERO_CONFIG).unwrap())
+            .with(key::DAB, &[1, 0, 0])
+    }
+
+    #[test]
+    fn existing_hwinfo_gains_missing_factory_keys_idempotently() {
+        let chip = Chip { blocks: 96, ..Chip::UNIT };
+        let (hwi_leb, _) = nba::place(ImageId::HWINFO).unwrap();
+
+        let mut image = erased_raw_partition(chip);
+        let legacy_bytes = legacy_hwinfo_without_video().image([0, 0, 0, 2], Writes::FIRST);
+        write_test_leb(&mut image, chip, 16, hwi_leb, 1, 1, &legacy_bytes);
+
+        assert!(provision(&mut image, chip).unwrap());
+        let after_upgrade = image.get_ref().clone();
+        assert!(!provision(&mut image, chip).unwrap());
+        assert_eq!(image.get_ref(), &after_upgrade, "second provision is a no-op");
+
+        assert_eq!(peb_state(&mut image, chip, 16), nba::BlockState::Discarded);
+        assert_eq!(peb_state(&mut image, chip, 17), nba::BlockState::InUse);
+
+        let mut flash = ImageFlash::new(chip, &mut image);
+        let map = Map::scan(&mut flash, Layout::UNIT, Volume::UNIT).unwrap();
+        assert_eq!(map.peb(hwi_leb), Some(17));
+        assert_eq!(map.block(hwi_leb).unwrap().update, 2);
+        let (hdr, bytes) =
+            nba::read_image(&mut flash, Layout::UNIT, &map, ImageId::HWINFO).unwrap().unwrap();
+        assert_eq!(hdr.version, [0, 0, 0, 2]);
+        assert_eq!(hdr.writes, Writes { count: 2, generation: 1 });
+        let parsed = HwInfo::parse(&bytes[nac_iio::image::HEADER_SIZE..]).unwrap();
+        assert_eq!(parsed.get(key::SERIAL_NUMBER_DEVICE), Some(&b"CUSTOM0000000001"[..]));
+        assert_eq!(parsed.get(key::MMS_VIDEO_ENABLED), Some(&[1][..]));
+
+        // Explicit user/firmware override (MMS_VIDEO_ENABLED = 0) is never overwritten.
+        let mut disabled = erased_raw_partition(chip);
+        let disabled_hwi = legacy_hwinfo_without_video().with(key::MMS_VIDEO_ENABLED, &[0]);
+        write_test_leb(
+            &mut disabled,
+            chip,
+            16,
+            hwi_leb,
+            1,
+            1,
+            &disabled_hwi.image([0, 0, 0, 1], Writes::FIRST),
+        );
+        provision(&mut disabled, chip).unwrap();
+        assert_eq!(peb_state(&mut disabled, chip, 16), nba::BlockState::InUse);
+        let mut flash = ImageFlash::new(chip, &mut disabled);
+        let map = Map::scan(&mut flash, Layout::UNIT, Volume::UNIT).unwrap();
+        assert_eq!(map.peb(hwi_leb), Some(16), "HWINFO with all keys present was not rewritten");
+        let (_, bytes) =
+            nba::read_image(&mut flash, Layout::UNIT, &map, ImageId::HWINFO).unwrap().unwrap();
+        let parsed = HwInfo::parse(&bytes[nac_iio::image::HEADER_SIZE..]).unwrap();
+        assert_eq!(parsed.get(key::MMS_VIDEO_ENABLED), Some(&[0][..]));
+    }
+
+    #[test]
+    fn paired_hwinfo_alt_upgrade_preserves_generation_ordering_and_is_idempotent() {
+        let chip = Chip { blocks: 96, ..Chip::UNIT };
+        let (std_leb, _) = nba::place(ImageId::HWINFO).unwrap();
+        let (alt_leb, _) = nba::place(ImageId::HWINFO_ALT).unwrap();
+
+        // Put HWINFO_ALT at the maximum positive distance (0x7FFF) ahead of HWINFO so bumping
+        // generation on an in-place rewrite would invert `Writes::newer_than`.
+        let mut paired = erased_raw_partition(chip);
+        let legacy = legacy_hwinfo_without_video();
+        let std_bytes = legacy.image([0, 0, 0, 1], Writes { count: 1, generation: 1 });
+        let alt_bytes = nac_iio::image::fli(
+            ImageId::HWINFO_ALT,
+            [0, 0, 0, 1],
+            Writes { count: 2, generation: 0x8000 },
+            &legacy.container(),
+        );
+        write_test_leb(&mut paired, chip, 16, std_leb, 1, 1, &std_bytes);
+        write_test_leb(&mut paired, chip, 17, alt_leb, 2, 1, &alt_bytes);
+
+        assert!(provision(&mut paired, chip).unwrap());
+        let snapshot = paired.get_ref().clone();
+        assert!(!provision(&mut paired, chip).unwrap());
+        assert_eq!(paired.get_ref(), &snapshot, "repeat provision on paired HWINFO is a no-op");
+        assert_eq!(peb_state(&mut paired, chip, 17), nba::BlockState::Discarded);
+        assert_eq!(peb_state(&mut paired, chip, 18), nba::BlockState::InUse);
+
+        let mut flash = ImageFlash::new(chip, &mut paired);
+        let map = Map::scan(&mut flash, Layout::UNIT, Volume::UNIT).unwrap();
+        let cached = exchange::read(&mut flash, Layout::UNIT, &map).unwrap();
+        let (_, hwi_cached) = cached.iter().find(|(c, _)| c.name() == "iio_0606").unwrap();
+        let hdr = Header::of(hwi_cached).unwrap();
+        assert_eq!(
+            (hdr.id, hdr.writes),
+            (ImageId::HWINFO_ALT, Writes { count: 3, generation: 0x8000 })
+        );
+        let parsed = HwInfo::parse(&hwi_cached[nac_iio::image::HEADER_SIZE..]).unwrap();
+        assert_eq!(parsed.get(key::SERIAL_NUMBER_DEVICE), Some(&b"CUSTOM0000000001"[..]));
+        assert_eq!(parsed.get(key::MMS_VIDEO_ENABLED), Some(&[1][..]));
+    }
+
+    #[test]
+    fn corrupt_or_full_flash_hwinfo_upgrade_fails_safely_without_discarding_active_peb() {
+        let chip = Chip { blocks: 96, ..Chip::UNIT };
+        let (hwi_leb, _) = nba::place(ImageId::HWINFO).unwrap();
+
+        // Corrupt HwInfo CRC inside a valid FLI wrapper: left untouched without leaking PEBs.
+        let mut corrupt = erased_raw_partition(chip);
+        let mut bad_container = legacy_hwinfo_without_video().container();
+        bad_container[8] ^= 1;
+        let bad_fli =
+            nac_iio::image::fli(ImageId::HWINFO, [0, 0, 0, 1], Writes::FIRST, &bad_container);
+        write_test_leb(&mut corrupt, chip, 16, hwi_leb, 1, 1, &bad_fli);
+        assert!(provision(&mut corrupt, chip).unwrap());
+        let snapshot = corrupt.get_ref().clone();
+        assert!(!provision(&mut corrupt, chip).unwrap());
+        assert_eq!(corrupt.get_ref(), &snapshot);
+        assert_eq!(peb_state(&mut corrupt, chip, 16), nba::BlockState::InUse);
+
+        // Full NBA volume (0 erased PEBs left): upgrade fails with StorageFull and leaves PEB 16 InUse.
+        let mut full = erased_raw_partition(chip);
+        let legacy_bytes = legacy_hwinfo_without_video().image([0, 0, 0, 1], Writes::FIRST);
+        write_test_leb(&mut full, chip, 16, hwi_leb, 1, 1, &legacy_bytes);
+        for (i, peb) in (17..Volume::UNIT.usable().end).enumerate() {
+            write_test_leb(&mut full, chip, peb, 20 + (i as u32 % 30), 2 + i as u32, 1, b"fill");
+        }
+        let err = provision(&mut full, chip).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::StorageFull);
+        assert_eq!(peb_state(&mut full, chip, 16), nba::BlockState::InUse);
     }
 }

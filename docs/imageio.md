@@ -103,7 +103,8 @@ The keys of the resource table, with what reads them:
 | `0x8107`, `0x8108`, `0x811C` | `APPLE_AUTH_GPIO`, `_DEVICE`, `_REV` | 1, 32, 3 | |
 | `0x8116` | `DIRANA_HERO_CONFIG` | 32/33 | the radio (`brsCore`): byte 0 format version (1: 32 bytes, 2: 33), 1 chip type (logged only), 6 antennas (phase diversity needs 2), then fields its log names `agc1`, `agc2`, `ab`, `agpio1`, `agpio2` (bytes 7–11; the GPIOs `0xFF` when unused) and `co` (byte 32), 13–14 and 16–17 the tuner's interrupt GPIOs (bank, pin; `0xFF` unused). Without it the radio skips identifying its Dirana3 chip |
 | `0x8117` | `CONN_CONFIG` | 32 | `csr_chip_power`, the Bluetooth service: board type (byte 1), sub-variant (2), Wi-Fi crystal trim (3), a trim of the test mode (4) |
-| `0x8118`, `0x8119` | `MMS_VIDEO_ENABLED`, `MEDIA_GN_CLIENT_ID` | 1, 44 | media |
+| `0x8118` | `MMS_VIDEO_ENABLED` | 1 | media: `0x00` disables USB video indexing and playback, `0x01` enables all video features, `0x11` enables without DivX |
+| `0x8119` | `MEDIA_GN_CLIENT_ID` | 44 | media |
 | `0x811A` | `DAB` | 3 | the radio: version 1, byte 1 whether a DAB module is fitted |
 | `0x811B` | `TEF` | 6 | the radio's tuner |
 
@@ -211,8 +212,8 @@ the blocks it writes ([`nac_iio::nba`](../crates/nac-iio/src/nba.rs)):
 ### The factory and the bootloader
 
 - **Factory.** When `nac-emu` prepares a NAND image — whether newly created or pre-existing — it
-  idempotently fills in whatever factory state is still missing on the raw partition, leaving any
-  existing boot records, hardware info, or secured data untouched:
+  idempotently fills in whatever factory state is still missing on the raw partition, leaving
+  existing boot records, hardware info keys, and secured data untouched:
   - **Boot records** ([`nac_iio::fcb`](../crates/nac-iio/src/fcb.rs)): four redundant i.MX6 GPMI
     Firmware Configuration Block (FCB) copies in PEBs `0..4` (Hamming(13,8)-protected, with the
     unit's 4 KiB + 224 B NAND geometry, 16-bit GF13 BCH layout, 1 metadata byte, and bootloader
@@ -220,7 +221,11 @@ the blocks it writes ([`nac_iio::nba`](../crates/nac-iio/src/nba.rs)):
     `4..8`, each written only when all four PEBs of its search area are still erased (`0xFF`).
     This satisfies the image I/O service's boot-record sync at boot.
   - **Hardware info** (`0x0606`, LEB 3): written into the first erased usable PEB (PEB 16 on a
-    fresh NAND, sequence 1), in use, byte for byte as the image I/O library writes it.
+    fresh NAND, sequence 1), in use, byte for byte as the image I/O library writes it. If an
+    existing NAND already holds `0x0606` or `0x0635` without a newly added factory key (such as
+    `MMS_VIDEO_ENABLED`), provisioning merges only the missing keys into the newest copy, writes it
+    as the next LEB update, and marks the superseded PEB discarded without overwriting existing
+    keys.
   - **Secured container** (`0x0636`, LEB 5, [`nac_iio::secured`](../crates/nac-iio/src/secured.rs)):
     an FLI image (version `[1, 0, 0, 0]`) carrying the 16-byte `LILI` header, the 256-slot key
     directory, and grouped coding objects (`0x01000000` group header and `'['`-tagged records
@@ -243,6 +248,7 @@ The emulated unit's hardware info ([`factory::hwinfo`](../crates/nac-image/src/f
 | `SERIAL_NUMBER_DEVICE` | `NACTWIN000000001`: the machine id `4e41435457494e303030303030303031` |
 | `BT_MACADDR`, `WIFI_MACADDR` | `02:4E:41:43:01:02`, locally administered, and `00:00:5E:00:53:10`, universal, from the block for documentation (RFC 7042; CSR's Wi-Fi SME refuses a locally administered address), each unicast in either byte order |
 | `DIRANA_HERO_CONFIG` | version 2 (33 bytes): two antennas (phase diversity), `agc1`, `agc2`, `ab`, `co` 0, the GPIOs unused (`0xFF`: the tuner is polled) |
+| `MMS_VIDEO_ENABLED` | `1`: enables USB video indexing, rendering, and DivX in the multimedia service |
 | `DAB` | version 1, no DAB module (the emulator has none) |
 
 Keys of hardware the emulator lacks (the TEF tuner, Apple authentication, the touchscreen

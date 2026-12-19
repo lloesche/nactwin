@@ -20,7 +20,7 @@ cms = "0.2"
 der = { version = "0.7", features = ["oid"] }
 flate2 = "1"
 nac-image = { path = "../nac-image" }
-roxmltree = "0.21"
+roxmltree.workspace = true
 rsa = "0.9"
 rust-lzo1x = { version = "0.5", default-features = false }
 sha2 = "0.10"

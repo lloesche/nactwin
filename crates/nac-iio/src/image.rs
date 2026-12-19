@@ -115,6 +115,8 @@ pub struct Header {
     pub size: u32,
     /// The data's size.
     pub data_size: u32,
+    /// The image's version, four bytes.
+    pub version: [u8; 4],
     pub writes: Writes,
 }
 
@@ -131,7 +133,22 @@ impl Header {
             kind,
             size: u32_at(bytes, 8),
             data_size: u32_at(bytes, 20),
+            version: bytes[28..32].try_into().unwrap(),
             writes: Writes { count: u32_at(bytes, 24), generation: u32_at(bytes, 48) },
+        })
+    }
+
+    /// The data bytes of `image` described by this header, or `None` if `image` is shorter than
+    /// the header plus [`Self::data_size`].
+    pub fn data<'a>(&self, image: &'a [u8]) -> Option<&'a [u8]> {
+        let size = self.data_size as usize;
+        let total = HEADER_SIZE.checked_add(size)?;
+        if image.len() < total {
+            return None;
+        }
+        Some(match self.kind {
+            Kind::Fli => &image[HEADER_SIZE..total],
+            Kind::Nbx => &image[..size],
         })
     }
 }
@@ -182,15 +199,19 @@ mod tests {
         assert_eq!(&image[8..12], &68u32.to_le_bytes());
         assert_eq!(&image[18..20], &crc16(b"data").to_le_bytes());
         assert_eq!(&image[28..32], &[1, 2, 3, 4]);
+        let header = Header::of(&image).unwrap();
+        assert_eq!(header.data(&image), Some(&b"data"[..]));
+        assert_eq!(header.data(&image[..image.len() - 1]), None);
         assert_eq!(
-            Header::of(&image),
-            Some(Header {
+            header,
+            Header {
                 id: ImageId::HWINFO,
                 kind: Kind::Fli,
                 size: 68,
                 data_size: 4,
+                version: [1, 2, 3, 4],
                 writes: Writes { count: 5, generation: 7 },
-            })
+            }
         );
     }
 

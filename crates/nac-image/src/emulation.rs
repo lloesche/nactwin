@@ -24,6 +24,7 @@ mod language;
 mod lifecycle;
 mod lvds;
 mod maps;
+mod media;
 mod positioning;
 pub mod update_system;
 
@@ -198,6 +199,12 @@ pub fn overlay(rootfs: &Path, install_language: bool) -> Result<Layout, Emulatio
         // plugin (from nac-init's payload) driving the touchscreen output.
         .file(WAYLAND_DROP_IN, without_gpu_wait(&pristine(WAYLAND_DROP_IN)?)?, file.clone())
         .file(COMPOSITOR_CONF, software_outputs(&pristine(COMPOSITOR_CONF)?)?, file.clone())
+        // Software video decoding and Wayland-SHM presentation in the Cinemo media engine.
+        .file(
+            media::CINEMO_CLASSES,
+            media::software_video(&pristine(media::CINEMO_CLASSES)?)?,
+            file.clone(),
+        )
         // Root login without a password: the firmware's own "open" variant of the account
         // database, which the unit itself switches to for development access.
         .symlink("etc/passwd", "/etc/passwd-user-access-rights-inactive")
@@ -358,8 +365,12 @@ mod tests {
                         plugin = ivi, viv-output, xkb\n";
 
     /// The firmware files the overlay starts from, in their expected shape.
-    const FIRMWARE: [(&str, &str); 3] =
-        [(WAYLAND_DROP_IN, DROP_IN), (COMPOSITOR_CONF, CONF), (SERIAL_GETTY, "[Unit]\n")];
+    const FIRMWARE: [(&str, &str); 4] = [
+        (WAYLAND_DROP_IN, DROP_IN),
+        (COMPOSITOR_CONF, CONF),
+        (media::CINEMO_CLASSES, media::SAMPLE_CLASSES),
+        (SERIAL_GETTY, "[Unit]\n"),
+    ];
 
     /// The overlay for a root filesystem holding `files`.
     fn overlay_of(
@@ -411,8 +422,14 @@ mod tests {
 
     #[test]
     fn edits_start_from_the_pristine_files() {
-        let Some(Node::File(conf)) = node(&overlay(), COMPOSITOR_CONF) else { panic!() };
+        let layout = overlay();
+        let Some(Node::File(conf)) = node(&layout, COMPOSITOR_CONF) else { panic!() };
         assert_eq!(String::from_utf8(conf).unwrap(), software_outputs(CONF).unwrap());
+        let Some(Node::File(cinemo)) = node(&layout, media::CINEMO_CLASSES) else { panic!() };
+        assert_eq!(
+            String::from_utf8(cinemo).unwrap(),
+            media::software_video(media::SAMPLE_CLASSES).unwrap()
+        );
         let missing = super::overlay(Path::new("/nonexistent"), false);
         assert!(matches!(missing, Err(EmulationError::Read { .. })));
     }

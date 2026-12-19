@@ -36,6 +36,9 @@ pub mod key {
     pub const DIRANA_HERO_CONFIG: u16 = 0x8116;
     /// `ERG_OIP_HWI_CONN_CONFIG`, 32 bytes: the board and the connectivity chip's settings.
     pub const CONN_CONFIG: u16 = 0x8117;
+    /// `ERG_OIP_HWI_MMS_VIDEO_ENABLED`, 1 byte: whether the media stack indexes and plays video
+    /// (`0x00` off, `0x01` video and DivX enabled, `0x11` video without DivX).
+    pub const MMS_VIDEO_ENABLED: u16 = 0x8118;
     /// `ERG_OIP_HWI_DAB`, 3 bytes: whether the unit has a DAB module.
     pub const DAB: u16 = 0x811a;
 }
@@ -60,6 +63,19 @@ impl HwInfo {
 
     pub fn get(&self, key: u16) -> Option<&[u8]> {
         self.entries.iter().find(|(k, _)| *k == key).map(|(_, v)| v.as_slice())
+    }
+
+    /// Appends every key from `defaults` that is not already present, preserving existing keys and
+    /// values. Returns `true` if any key was added.
+    pub fn merge_missing(&mut self, defaults: &Self) -> bool {
+        let mut changed = false;
+        for (key, value) in &defaults.entries {
+            if self.get(*key).is_none() {
+                self.entries.push((*key, value.clone()));
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// The container: the image's data.
@@ -87,12 +103,13 @@ impl HwInfo {
             let key = u16::from_le_bytes(data.get(0..2)?.try_into().unwrap());
             let crc = u16::from_le_bytes(data.get(2..4)?.try_into().unwrap());
             let size = u32::from_le_bytes(data.get(4..8)?.try_into().unwrap()) as usize;
-            let value = data.get(8..8 + size)?;
+            let end = 8usize.checked_add(size)?;
+            let value = data.get(8..end)?;
             if crc16(value) != crc {
                 return None;
             }
             info.entries.push((key, value.to_vec()));
-            data = data.get((8 + size).next_multiple_of(4)..)?;
+            data = data.get(end.checked_next_multiple_of(4)?..)?;
         }
         Some(info)
     }
@@ -121,6 +138,7 @@ mod tests {
         data[8] ^= 1;
         assert_eq!(HwInfo::parse(&data), None);
         assert_eq!(HwInfo::parse(&[0x17, 0x81, 0, 0, 9, 0, 0, 0]), None);
+        assert_eq!(HwInfo::parse(&[0x17, 0x81, 0, 0, 0xff, 0xff, 0xff, 0xff]), None);
     }
 
     #[test]
@@ -137,5 +155,19 @@ mod tests {
     #[should_panic(expected = "twice")]
     fn a_key_is_stored_once() {
         let _ = HwInfo::new().with(key::DAB, &[0]).with(key::DAB, &[1]);
+    }
+
+    #[test]
+    fn merge_missing_appends_only_absent_keys() {
+        let defaults = HwInfo::new()
+            .with(key::DAB, &[1, 0, 0])
+            .with(key::MMS_VIDEO_ENABLED, &[1])
+            .with(key::BT_MACADDR, &[2; 6]);
+        let mut existing = HwInfo::new().with(key::DAB, &[9, 9, 9]);
+        assert!(existing.merge_missing(&defaults));
+        assert_eq!(existing.get(key::DAB), Some(&[9, 9, 9][..]));
+        assert_eq!(existing.get(key::MMS_VIDEO_ENABLED), Some(&[1][..]));
+        assert_eq!(existing.get(key::BT_MACADDR), Some(&[2; 6][..]));
+        assert!(!existing.merge_missing(&defaults));
     }
 }
