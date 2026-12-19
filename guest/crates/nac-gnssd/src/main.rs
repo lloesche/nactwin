@@ -111,7 +111,7 @@ fn run() -> io::Result<()> {
     let mut deframer = Deframer::default();
     let mut schedule = Schedule::new(Instant::now(), SystemTime::now());
     loop {
-        while let Some(due) = schedule.due(Instant::now(), SystemTime::now()) {
+        while let Some(due) = schedule.due(Instant::now()) {
             match due {
                 Due::TimePulse(_) => {
                     if module.receiver.time_pulse() {
@@ -142,6 +142,9 @@ fn run() -> io::Result<()> {
                 }
             }
             Event::Host(HostMessage::Hello { .. }) => module.say_hello(),
+            Event::Host(HostMessage::Time(host_utc)) => {
+                schedule.sync_utc(Instant::now(), host_utc);
+            }
             Event::Host(HostMessage::Fix(new)) => {
                 if !std::mem::replace(&mut sky_open, true) {
                     log!("satellites in view");

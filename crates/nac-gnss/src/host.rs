@@ -1,23 +1,24 @@
-//! The host's end of the position link: where the car is, told to the emulated receiver.
+//! The host's end of the position link: where the car is and the host's true UTC wall clock, told
+//! to the emulated receiver.
 //!
 //! [`PositionLink`] keeps the link to a machine's position port connected
-//! ([`nac_link::LinkClient`]) and tells the receiver the car's current fix whenever it greets
-//! (it started, or the link came back) and when the car moves; and again every
-//! [`REPEAT`], for a receiver that missed it. Without the link the receiver reports its default,
-//! a car parked in Hamburg ([`Fix::PARKED`]).
+//! ([`nac_link::LinkClient`]), sends the car's fix and the host's UTC time whenever the receiver
+//! greets (it started, or the link came back), sends the fix when the car moves, and repeats both
+//! at least every [`REPEAT`]. Without the link the receiver reports its default, a car parked in
+//! Hamburg ([`Fix::PARKED`]).
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use nac_link::{LinkClient, Traffic};
 
 use crate::fix::Fix;
 use crate::protocol::{GuestMessage, HostMessage, VERSION};
 
-/// How often the fix is told again while the car stands still.
+/// How often the fix and host UTC time are repeated (at least every `REPEAT`, even while moving).
 pub const REPEAT: Duration = Duration::from_secs(10);
 
 /// Tells a machine's receiver where the car is, on a thread of its own until dropped.
@@ -50,12 +51,20 @@ impl PositionLink {
         );
         thread::spawn(move || {
             let mut fix = fix;
+            let mut last_time: Option<Instant> = None;
             loop {
-                match inbox.recv_timeout(REPEAT) {
-                    Ok(Command::Moved(moved)) => fix = moved,
-                    Ok(Command::Greeted) | Err(RecvTimeoutError::Timeout) => {}
+                let due_time = match inbox.recv_timeout(REPEAT) {
+                    Ok(Command::Moved(moved)) => {
+                        fix = moved;
+                        last_time.is_some_and(|sent| sent.elapsed() >= REPEAT)
+                    }
+                    Ok(Command::Greeted) | Err(RecvTimeoutError::Timeout) => true,
                     // dropping the link closes its connection
                     Ok(Command::Close) | Err(RecvTimeoutError::Disconnected) => return,
+                };
+                if due_time {
+                    link.send(HostMessage::Time(SystemTime::now()).line());
+                    last_time = Some(Instant::now());
                 }
                 link.send(HostMessage::Fix(fix).line());
             }
@@ -94,7 +103,17 @@ mod tests {
         let (mut guest, _) = listener.accept().unwrap();
         let mut lines = BufReader::new(guest.try_clone().unwrap()).lines();
         assert_eq!(lines.next().unwrap().unwrap(), "hello 1");
+        let before = SystemTime::now();
         guest.write_all(b"hello 1\n").unwrap();
+        let time_line = lines.next().unwrap().unwrap();
+        let after = SystemTime::now();
+        let Ok(Some(HostMessage::Time(sent_utc))) = HostMessage::parse(&time_line) else {
+            panic!("expected host UTC time on greet, got {time_line:?}");
+        };
+        assert!(
+            sent_utc + Duration::from_millis(1) > before && sent_utc <= after,
+            "sent {sent_utc:?} outside host clock ({before:?}..={after:?})"
+        );
         assert_eq!(lines.next().unwrap().unwrap(), HostMessage::Fix(Fix::PARKED).to_string());
         let moved = Fix { latitude: 53.55, longitude: 9.99, ..Fix::PARKED };
         link.move_to(moved);

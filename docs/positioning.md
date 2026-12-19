@@ -168,7 +168,9 @@ drivers are there from boot, as the unit's modules are once loaded.
   tunnel.
 - **Timing:** a timetable on the steady clock, aligned to UTC seconds
   ([`schedule`](../crates/nac-gnss/src/schedule.rs)); after a stall the late epoch still
-  comes, and missed seconds aren't made up for.
+  comes, and missed seconds aren't made up for. UTC is anchored to the steady clock at startup and
+  re-anchored from the host's `time` message on the position link so firmware `stime()` updates to
+  the guest's local-time wall clock never shift GPS UTC.
 
 It is started by `nac-emu-gnss.service` before the sensor framework
 ([`nac-image::emulation`](../crates/nac-image/src/emulation/positioning.rs)), in the root CPU
@@ -178,11 +180,13 @@ module's lines and the SoC's commands (`journalctl -u nac-emu-gnss`).
 
 ### The position link
 
-Text lines; both sides start with `hello 1`. The host sends `fix <lat> <lon> <alt> <speed>
+Text lines; both sides start with `hello 1`. The host sends `time <seconds> <milliseconds>` (its
+true UTC wall clock since the Unix epoch, on greet and every 10 s), `fix <lat> <lon> <alt> <speed>
 <course>` (degrees, metres above sea level, m/s, degrees from north) whenever the car moves, or
-`nofix` under a hidden sky (the car moving on as it last did); the guest reports the module's state (`receiver running`). Without
-a host the car is parked at Hamburg's Jungfernstieg (`Fix::PARKED`); a host that goes away leaves the
-car where it was. Any raw TCP client can drive it (`nac-boot` prints the port):
+`nofix` under a hidden sky (the car moving on as it last did); the guest reports the module's
+state (`receiver running`). Without a host the car is parked at Hamburg's Jungfernstieg
+(`Fix::PARKED`); a host that goes away leaves the car where it was. Any raw TCP client can drive
+it (`nac-boot` prints the port):
 
 ```text
 $ ncat 127.0.0.1 <position port>
@@ -195,8 +199,9 @@ fix 48.1374000 11.5755000 519.00 13.90 90.00
 This is the seam for the dashboard app to drive a route: a route player connects to the port
 and sends a fix as the car moves along ([`HostMessage::line`](../crates/nac-gnss/src/protocol.rs)),
 and the receiver and the inertial sensors follow. The host's end is
-[`nac_gnss::host::PositionLink`](../crates/nac-gnss/src/host.rs): it tells the receiver the fix
-whenever it greets, when the car moves, and every 10 s. The `nactwin` app's car connects it
+[`nac_gnss::host::PositionLink`](../crates/nac-gnss/src/host.rs): it tells the receiver the host's
+UTC time and the fix whenever it greets, sends the fix when the car moves, and repeats both at
+least every 10 s. The `nactwin` app's car connects it
 ([broadcast.md](broadcast.md)) and puts the car at the place the user set, where the radio
 receives what is on air; `nac-broadcast serve --position` does the same for a machine started
 otherwise, and drives a straight route with `--drive-to`.

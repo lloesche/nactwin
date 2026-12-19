@@ -7,6 +7,7 @@
 //! | From | Line | Meaning |
 //! |---|---|---|
 //! | both | `hello 1` | the link is up |
+//! | host | `time <seconds> <milliseconds>` | the host's true UTC wall clock since the Unix epoch, so GPS time stays on UTC even when the firmware adjusts the guest's clock to local time |
 //! | host | `fix <lat> <lon> <alt> <speed> <course>` | the car is here: degrees north and east, metres above sea level, m/s over ground, degrees from north |
 //! | host | `nofix` | the sky is hidden (a tunnel, a car park): the receiver tracks nothing, the car moves on as it last did |
 //! | guest | `receiver <state>` | the receiver module is in `reset`, in its `boot-loader`, `hibernating` or `running` |
@@ -17,9 +18,17 @@
 //! sky is hidden (the dead reckoning's case).
 
 use std::fmt;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::fix::Fix;
 use crate::receiver::Power;
+
+/// Sub-second millisecond limit (`10^3`).
+const MILLIS_PER_SEC: u32 = 1_000;
+/// Latest Unix timestamp accepted on the position link (`9999-12-31T23:59:59Z`), keeping wire
+/// parsing identical across Windows (`FILETIME`) and Linux (`timespec`) and leaving ample headroom
+/// for schedule arithmetic and four-digit UTC years.
+const MAX_TIME_SECS: u64 = 253_402_300_799;
 
 /// The protocol version this crate speaks.
 pub const VERSION: u32 = 1;
@@ -30,6 +39,8 @@ pub enum HostMessage {
     Hello {
         version: u32,
     },
+    /// The host's true UTC wall clock.
+    Time(SystemTime),
     /// Where the car is, under an open sky.
     Fix(Fix),
     /// The sky is hidden.
@@ -54,6 +65,10 @@ impl fmt::Display for HostMessage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             HostMessage::Hello { version } => write!(f, "hello {version}"),
+            HostMessage::Time(utc) => {
+                let since = utc.duration_since(UNIX_EPOCH).unwrap_or_default();
+                write!(f, "time {} {}", since.as_secs(), since.subsec_millis())
+            }
             HostMessage::Fix(Fix { latitude, longitude, altitude, speed, course }) => {
                 write!(f, "fix {latitude:.7} {longitude:.7} {altitude:.2} {speed:.2} {course:.2}")
             }
@@ -81,6 +96,17 @@ impl HostMessage {
             ["hello", version] => {
                 Ok(Some(HostMessage::Hello { version: version.parse().map_err(|_| malformed())? }))
             }
+            ["time", seconds, millis] => {
+                let seconds: u64 = seconds.parse().map_err(|_| malformed())?;
+                let millis: u32 = millis.parse().map_err(|_| malformed())?;
+                if seconds > MAX_TIME_SECS || millis >= MILLIS_PER_SEC {
+                    return Err(malformed());
+                }
+                let utc = UNIX_EPOCH
+                    .checked_add(Duration::new(seconds, millis * 1_000_000))
+                    .ok_or_else(malformed)?;
+                Ok(Some(HostMessage::Time(utc)))
+            }
             ["fix", latitude, longitude, altitude, speed, course] => {
                 let number = |word: &str| word.parse::<f64>().map_err(|_| malformed());
                 let fix = Fix {
@@ -93,7 +119,7 @@ impl HostMessage {
                 if fix.is_valid() { Ok(Some(HostMessage::Fix(fix))) } else { Err(malformed()) }
             }
             ["nofix"] => Ok(Some(HostMessage::NoFix)),
-            ["hello" | "fix" | "nofix", ..] => Err(malformed()),
+            ["hello" | "time" | "fix" | "nofix", ..] => Err(malformed()),
             _ => Ok(None),
         }
     }
@@ -135,11 +161,18 @@ mod tests {
     #[test]
     fn messages_round_trip() {
         let moving = Fix { speed: 13.89, course: 271.5, ..Fix::PARKED };
-        for message in
-            [HostMessage::Hello { version: VERSION }, HostMessage::Fix(moving), HostMessage::NoFix]
-        {
+        let sample_time = UNIX_EPOCH + Duration::from_millis(1_797_700_000_123);
+        let max_time = UNIX_EPOCH + Duration::new(MAX_TIME_SECS, 999 * 1_000_000);
+        for message in [
+            HostMessage::Hello { version: VERSION },
+            HostMessage::Time(sample_time),
+            HostMessage::Time(max_time),
+            HostMessage::Fix(moving),
+            HostMessage::NoFix,
+        ] {
             assert_eq!(HostMessage::parse(message.line().trim_end()), Ok(Some(message)));
         }
+        assert_eq!(HostMessage::Time(sample_time).to_string(), "time 1797700000 123");
         assert_eq!(
             HostMessage::Fix(Fix::PARKED).to_string(),
             "fix 53.5531000 9.9925000 8.00 0.00 0.00"
@@ -164,6 +197,14 @@ mod tests {
             "fix north 8 100 0 0",
             "nofix now",
             "hello",
+            "time",
+            "time 100",
+            "time 100 1000",
+            "time -1 0",
+            "time 253402300800 0",
+            "time 9223372036854775807 0",
+            "time 18446744073709551615 0",
+            "time 100 0 extra",
         ] {
             assert!(HostMessage::parse(line).is_err(), "{line}");
         }
