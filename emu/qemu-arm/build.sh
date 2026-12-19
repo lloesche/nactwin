@@ -3,10 +3,10 @@
 # QEMU arm-linux-user from the pinned release matching our bundled QEMU, with every patch in
 # emu/qemu-arm/series applied in order.
 #
-#   build.sh [--headers <kernel headers dir>] <work dir> <output qemu-arm>
+#   build.sh --headers <kernel headers dir> <work dir> <output qemu-arm>
 #
-# When --headers is given (the directory populated by `make headers_install` from our 6.6 guest
-# kernel tree), its `include/drm/` directory is exposed as `<libdrm/...>` (`drm.h`, `i915_drm.h`,
+# --headers names the directory populated by `make headers_install` from the guest kernel.
+# Its `include/drm/` directory is exposed as `<libdrm/...>` (`drm.h`, `i915_drm.h`,
 # `virtgpu_drm.h`, etc., header-only, no link dependency) so QEMU enables HAVE_DRM_H and upstream
 # DRM_IOCTL_VERSION translation as well as our virtgpu/DRM ioctl patches.
 #
@@ -21,32 +21,12 @@
 set -eu
 export LC_ALL=C
 
-HEADERS_DIR=
-while [ $# -gt 0 ]; do
-    case "$1" in
-        --headers)
-            [ $# -ge 2 ] || { echo "build.sh: --headers requires a value" >&2; exit 2; }
-            HEADERS_DIR=$(realpath -m "$2")
-            shift 2
-            ;;
-        --)
-            shift
-            break
-            ;;
-        -*)
-            echo "build.sh: unknown option $1" >&2
-            exit 2
-            ;;
-        *)
-            break
-            ;;
-    esac
-done
-
-[ $# -eq 2 ] || {
-    echo "usage: build.sh [--headers <kernel headers dir>] <work dir> <output qemu-arm>" >&2
+[ "$#" -eq 4 ] && [ "$1" = --headers ] && [ -n "$2" ] || {
+    echo "usage: build.sh --headers <kernel headers dir> <work dir> <output qemu-arm>" >&2
     exit 2
 }
+HEADERS_DIR=$(realpath -m "$2")
+shift 2
 WORK=$(mkdir -p "$1" && realpath "$1")
 OUT=$(realpath -m "$2")
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -97,11 +77,8 @@ configuration() {
     {
         cat "$0" "$SERIES"
         patches | while read -r patch; do cat "$HERE/$patch"; done
-        printf 'headers=%s\n' "${HEADERS_DIR:+1}"
-        if [ -n "$HEADERS_DIR" ]; then
-            find "$HEADERS_DIR/include/drm" -maxdepth 1 -type f -name '*.h' | sort | \
-                xargs sha256sum
-        fi
+        find "$HEADERS_DIR/include/drm" -maxdepth 1 -type f -name '*.h' -print0 | \
+            sort -z | xargs -0 sha256sum
         gcc --version
     } >"$stamp_in"
     sha256sum <"$stamp_in"
@@ -117,26 +94,22 @@ check_static_deps
 
 # Stage <libdrm/...> from our kernel's uapi headers so QEMU's configure sets HAVE_DRM_H without
 # requiring host libdrm-devel.
-EXTRA_CFLAGS=
-if [ -n "$HEADERS_DIR" ]; then
-    for hdr in drm.h i915_drm.h virtgpu_drm.h; do
-        [ -f "$HEADERS_DIR/include/drm/$hdr" ] || {
-            echo "build.sh: $HEADERS_DIR/include/drm/$hdr not found (run make kernel-x86 first)" >&2
-            exit 2
-        }
-    done
-    case "$WORK" in
-        *[[:space:]]*)
-            echo "build.sh: work dir $WORK must not contain whitespace when --headers is used" >&2
-            exit 2
-            ;;
-    esac
-    UAPI_INC=$WORK/uapi-include
-    rm -rf "$UAPI_INC"
-    mkdir -p "$UAPI_INC"
-    ln -s "$HEADERS_DIR/include/drm" "$UAPI_INC/libdrm"
-    EXTRA_CFLAGS="-I$UAPI_INC"
-fi
+for hdr in drm.h i915_drm.h virtgpu_drm.h; do
+    [ -f "$HEADERS_DIR/include/drm/$hdr" ] || {
+        echo "build.sh: $HEADERS_DIR/include/drm/$hdr not found (run make kernel-x86 first)" >&2
+        exit 2
+    }
+done
+case "$WORK" in
+    *[[:space:]]*)
+        echo "build.sh: work dir $WORK must not contain whitespace" >&2
+        exit 2
+        ;;
+esac
+UAPI_INC=$WORK/uapi-include
+rm -rf "$UAPI_INC"
+mkdir -p "$UAPI_INC"
+ln -s "$HEADERS_DIR/include/drm" "$UAPI_INC/libdrm"
 
 fetch() {
     if [ -f "$3" ] && echo "$2  $3" | sha256sum -c --status -; then
@@ -176,14 +149,12 @@ if [ "$config" != "$(cat "$WORK/configuration" 2>/dev/null)" ]; then
             --disable-capstone \
             --disable-plugins \
             --disable-selinux \
-            --disable-werror
-        if [ -n "$EXTRA_CFLAGS" ]; then
-            set -- "$@" "--extra-cflags=$EXTRA_CFLAGS"
-        fi
+            --disable-werror \
+            "--extra-cflags=-I$UAPI_INC"
         "$TREE/configure" "$@"
     )
-    if [ -n "$HEADERS_DIR" ] && ! grep -qE '^#define HAVE_DRM_H([[:space:]]|$)' "$BUILD/config-host.h"; then
-        echo "build.sh: HAVE_DRM_H was not enabled despite --headers $HEADERS_DIR" >&2
+    if ! grep -qE '^#define HAVE_DRM_H([[:space:]]|$)' "$BUILD/config-host.h"; then
+        echo "build.sh: QEMU failed to detect DRM headers in $HEADERS_DIR/include/drm" >&2
         exit 1
     fi
     echo "$config" >"$WORK/configuration"

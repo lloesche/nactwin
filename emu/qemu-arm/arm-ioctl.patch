@@ -1,0 +1,1043 @@
+diff --git a/linux-user/fd-trans.h b/linux-user/fd-trans.h
+index 3bbc15f..d579462 100644
+--- a/linux-user/fd-trans.h
++++ b/linux-user/fd-trans.h
+@@ -21,6 +21,7 @@
+ typedef abi_long (*TargetFdDataFunc)(void *, size_t);
+ typedef abi_long (*TargetFdAddrFunc)(void *, abi_ulong, socklen_t);
+ typedef struct TargetFdTrans {
++    unsigned refs; /* Zero for static translators, otherwise one per fd. */
+     TargetFdDataFunc host_to_target_data;
+     TargetFdDataFunc target_to_host_data;
+     TargetFdAddrFunc target_to_host_addr;
+@@ -85,6 +86,18 @@ static inline TargetFdAddrFunc fd_trans_target_to_host_addr(int fd)
+     return NULL;
+ }
+
++static inline void internal_fd_trans_unregister_unsafe(int fd)
++{
++    if (fd >= 0 && fd < target_fd_max) {
++        TargetFdTrans *old = target_fd_trans[fd];
++
++        if (old && old->refs && --old->refs == 0) {
++            g_free(old);
++        }
++        target_fd_trans[fd] = NULL;
++    }
++}
++
+ static inline void internal_fd_trans_register_unsafe(int fd,
+                                                      TargetFdTrans *trans)
+ {
+@@ -98,6 +111,7 @@ static inline void internal_fd_trans_register_unsafe(int fd,
+         memset((void *)(target_fd_trans + oldmax), 0,
+                (target_fd_max - oldmax) * sizeof(TargetFdTrans *));
+     }
++    internal_fd_trans_unregister_unsafe(fd);
+     target_fd_trans[fd] = trans;
+ }
+
+@@ -107,13 +121,6 @@ static inline void fd_trans_register(int fd, TargetFdTrans *trans)
+     internal_fd_trans_register_unsafe(fd, trans);
+ }
+
+-static inline void internal_fd_trans_unregister_unsafe(int fd)
+-{
+-    if (fd >= 0 && fd < target_fd_max) {
+-        target_fd_trans[fd] = NULL;
+-    }
+-}
+-
+ static inline void fd_trans_unregister(int fd)
+ {
+     if (fd < 0) {
+@@ -127,9 +134,15 @@ static inline void fd_trans_unregister(int fd)
+ static inline void fd_trans_dup(int oldfd, int newfd)
+ {
+     QEMU_LOCK_GUARD(&target_fd_trans_lock);
+-    internal_fd_trans_unregister_unsafe(newfd);
+-    if (oldfd < target_fd_max && target_fd_trans[oldfd]) {
+-        internal_fd_trans_register_unsafe(newfd, target_fd_trans[oldfd]);
++    TargetFdTrans *trans = oldfd < target_fd_max ? target_fd_trans[oldfd] : NULL;
++
++    if (trans) {
++        if (trans->refs) {
++            trans->refs++;
++        }
++        internal_fd_trans_register_unsafe(newfd, trans);
++    } else {
++        internal_fd_trans_unregister_unsafe(newfd);
+     }
+ }
+
+diff --git a/linux-user/nac-devices.c.inc b/linux-user/nac-devices.c.inc
+new file mode 100644
+index 0000000..2fc3cab
+--- /dev/null
++++ b/linux-user/nac-devices.c.inc
+@@ -0,0 +1,287 @@
++/* Snapshot descriptors containing guest pointers before translating them.
++ * In particular, never put a native pointer back in guest memory. */
++#include <linux/i2c.h>
++#include <linux/i2c-dev.h>
++#include <libdrm/virtgpu_drm.h>
++
++static void *arm_buffer(uint64_t addr, uint64_t len, int access)
++{
++    if (!addr || addr > UINT32_MAX || len > UINT32_MAX ||
++        len > (1ULL << 32) - addr ||
++        !access_ok(thread_cpu, access, addr, len)) {
++        return NULL;
++    }
++    return g2h_untagged(addr);
++}
++
++/* drivers/i2c/i2c-dev.c i2cdev_ioctl_rdwr() */
++#define ARM_I2C_MAX_LEN 8192
++
++static abi_long arm_i2c(int fd, abi_ulong addr)
++{
++    struct {
++        uint32_t msgs, count;
++    } rdwr;
++    struct {
++        uint16_t addr, flags, len, pad;
++        uint32_t buf;
++    } arm[I2C_RDWR_IOCTL_MAX_MSGS];
++    struct i2c_msg msgs[I2C_RDWR_IOCTL_MAX_MSGS];
++    struct i2c_rdwr_ioctl_data data = { .msgs = msgs };
++
++    if (copy_from_user(&rdwr, addr, sizeof(rdwr))) {
++        return -TARGET_EFAULT;
++    }
++    if (!rdwr.count || rdwr.count > I2C_RDWR_IOCTL_MAX_MSGS) {
++        return -TARGET_EINVAL;
++    }
++    if (copy_from_user(arm, rdwr.msgs, rdwr.count * sizeof(*arm))) {
++        return -TARGET_EFAULT;
++    }
++    data.nmsgs = rdwr.count;
++    for (unsigned i = 0; i < rdwr.count; i++) {
++        int access = arm[i].flags & I2C_M_RD ? VERIFY_WRITE : VERIFY_READ;
++
++        if (arm[i].len > ARM_I2C_MAX_LEN) {
++            return -TARGET_EINVAL;
++        }
++        msgs[i].addr = arm[i].addr;
++        msgs[i].flags = arm[i].flags;
++        msgs[i].len = arm[i].len;
++        msgs[i].buf = arm_buffer(arm[i].buf, arm[i].len, access);
++        if (!msgs[i].buf && msgs[i].len) {
++            return -TARGET_EFAULT;
++        }
++    }
++    return get_errno(safe_ioctl(fd, I2C_RDWR, &data));
++}
++
++struct arm_oob {
++    uint32_t start, length, ptr;
++};
++
++#define ARM_WRITEOOB _IOWR('M', 3, struct arm_oob)
++#define ARM_READOOB _IOWR('M', 4, struct arm_oob)
++
++static abi_long arm_oob_ioctl(int fd, unsigned cmd, abi_ulong addr)
++{
++    struct arm_oob arm;
++    struct mtd_oob_buf native;
++    bool read = cmd == ARM_READOOB;
++    abi_long ret;
++
++    if (!access_ok(thread_cpu, VERIFY_WRITE, addr, sizeof(arm)) ||
++        copy_from_user(&arm, addr, sizeof(arm))) {
++        return -TARGET_EFAULT;
++    }
++    native.start = arm.start;
++    native.length = arm.length;
++    native.ptr = arm_buffer(arm.ptr, arm.length,
++                            read ? VERIFY_WRITE : VERIFY_READ);
++    if (!native.ptr) {
++        return -TARGET_EFAULT;
++    }
++    ret = get_errno(safe_ioctl(fd, read ? MEMREADOOB : MEMWRITEOOB, &native));
++    if (ret < 0) {
++        return ret;
++    }
++    /* Legacy reads return the length in start, writes in length. */
++    arm.start = native.start;
++    arm.length = native.length;
++    return copy_to_user(addr, &arm, sizeof(arm)) ? -TARGET_EFAULT : ret;
++}
++
++/* DRM and MTD use aligned u64 slots even in ARM EABI. */
++static bool arm_pointer(__u64 *slot, uint64_t len, int access)
++{
++    void *p;
++
++    if (!len) {
++        *slot = 0;
++        return true;
++    }
++    p = arm_buffer(*slot, len, access);
++    *slot = (uintptr_t)p;
++    return p != NULL;
++}
++
++static abi_long arm_u64_ioctl(int fd, unsigned cmd, abi_ulong addr)
++{
++    union {
++        struct drm_virtgpu_getparam param;
++        struct drm_virtgpu_get_caps caps;
++        struct drm_virtgpu_execbuffer exec;
++        struct drm_virtgpu_context_init ctx;
++        struct mtd_oob_buf64 oob;
++    } u;
++    size_t size = _IOC_SIZE(cmd);
++    abi_long ret;
++
++    if (size > sizeof(u) || !access_ok(thread_cpu, VERIFY_WRITE, addr, size) ||
++        copy_from_user(&u, addr, size)) {
++        return -TARGET_EFAULT;
++    }
++    switch (cmd) {
++    case MEMREADOOB64:
++        if (!arm_pointer(&u.oob.usr_ptr, u.oob.length, VERIFY_WRITE)) {
++            return -TARGET_EFAULT;
++        }
++        break;
++    case DRM_IOCTL_VIRTGPU_GETPARAM:
++        if (!arm_pointer(&u.param.value, sizeof(int), VERIFY_WRITE)) {
++            return -TARGET_EFAULT;
++        }
++        break;
++    case DRM_IOCTL_VIRTGPU_GET_CAPS:
++        if (!arm_pointer(&u.caps.addr, u.caps.size, VERIFY_WRITE)) {
++            return -TARGET_EFAULT;
++        }
++        break;
++    case DRM_IOCTL_VIRTGPU_CONTEXT_INIT:
++        if (!arm_pointer(&u.ctx.ctx_set_params,
++                         sizeof(struct drm_virtgpu_context_set_param) *
++                         u.ctx.num_params, VERIFY_READ)) {
++            return -TARGET_EFAULT;
++        }
++        break;
++    case DRM_IOCTL_VIRTGPU_EXECBUFFER: {
++        struct drm_virtgpu_execbuffer *e = &u.exec;
++        uint64_t stride = e->syncobj_stride;
++
++        if (!stride && (e->num_in_syncobjs || e->num_out_syncobjs)) {
++            return -TARGET_EINVAL;
++        }
++        if (!arm_pointer(&e->command, e->size, VERIFY_READ) ||
++            !arm_pointer(&e->bo_handles, sizeof(uint32_t) * e->num_bo_handles,
++                         VERIFY_READ) ||
++            !arm_pointer(&e->in_syncobjs, stride * e->num_in_syncobjs,
++                         VERIFY_READ) ||
++            !arm_pointer(&e->out_syncobjs, stride * e->num_out_syncobjs,
++                         VERIFY_READ)) {
++            return -TARGET_EFAULT;
++        }
++        break;
++    }
++    default:
++        return -TARGET_ENOTTY;
++    }
++
++    ret = get_errno(safe_ioctl(fd, cmd, &u));
++    if (ret >= 0 && cmd == MEMREADOOB64) {
++        addr += offsetof(struct mtd_oob_buf64, length);
++        if (copy_to_user(addr, &u.oob.length, sizeof(u.oob.length))) {
++            return -TARGET_EFAULT;
++        }
++    }
++    if (ret >= 0 && cmd == DRM_IOCTL_VIRTGPU_EXECBUFFER) {
++        addr += offsetof(struct drm_virtgpu_execbuffer, fence_fd);
++        if (copy_to_user(addr, &u.exec.fence_fd, sizeof(u.exec.fence_fd))) {
++            return -TARGET_EFAULT;
++        }
++    }
++    return ret;
++}
++
++/* These commands overlap unrelated Linux ioctls, and LVDS often encodes
++ * neither the true argument size nor the direction. Check the device too. */
++static bool arm_device(int fd, const char *path)
++{
++    char link[64], name[64];
++    ssize_t len;
++
++    snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
++    len = readlink(link, name, sizeof(name));
++    return len >= 0 && (size_t)len == strlen(path) &&
++           !memcmp(name, path, len);
++}
++
++/* crates/nac-lvds/src/device/command.rs and nac-positioning.patch */
++#define LVDS_TRACE_ENTRY_SIZE 24
++#define LVDS_ERROR_ARRAY_SIZE 3600
++
++static abi_long arm_unit_ioctl(int fd, unsigned cmd, abi_ulong arg)
++{
++    size_t size = 4;
++    int access = VERIFY_WRITE;
++    const char *path = "/dev/lvds_ts";
++    void *p;
++
++    switch (cmd) {
++    case 0x0f01:
++    case 0x2101:
++    case 0x2201:
++    case 0x2301:
++    case 0x2401:
++    case 0x2501:
++    case 0x2601:
++    case 0x2801:
++    case 0x2e01:
++    case 0x2f01:
++    case 0x3001:
++    case 0x3201:
++    case 0x3301:
++    case 0x3401:
++    case 0x3501:
++    case 0x3601:
++    case 0x3701:
++    case 0x3801:
++    case 0xaa06:
++        path = "/dev/gyro";
++        size = cmd & 0xff;
++        break;
++    case 0xc01c0001:
++    case 0xc0380000:
++        path = "/dev/vlow";
++        size = _IOC_SIZE(cmd);
++        break;
++    case 0x7419: /* StartLineFaultCheck */
++    case 0x40017400: /* SetBrightness */
++    case 0x40017404: /* SetLifecyclePhase */
++    case 0x40017405: /* ClearDefects */
++    case 0x40017406: /* StoreDefects */
++    case 0x40017407: /* SetComOff */
++    case 0x40017410: /* SetMuxSupervision */
++    case 0x40047401: /* SetDisplayMode */
++        size = 0; /* direct value */
++        break;
++    case 0x40047412: /* GetVideoTimingDefect */
++    case 0x40047413: /* GetInfoTactileDefect */
++    case 0x40047418: /* GetMissingSlave */
++    case 0x800474b4: /* GetDriverAlive */
++        size = 1;
++        break;
++    case 0x400474ac: /* SetAbsentCount */
++    case 0x400474ad: /* SetLineFaults1 */
++        access = VERIFY_READ;
++        break;
++    case 0x800474a0: /* GetErrorArray */
++        size = LVDS_ERROR_ARRAY_SIZE;
++        break;
++    case 0x800474a4: /* ReadTrace */
++        size = LVDS_TRACE_ENTRY_SIZE;
++        break;
++    case 0x4004741b: /* GetLineFaults1 */
++    case 0x4004742c: /* WaitDisplayState */
++    case 0x400474c4: /* GetLineFaults2 */
++    case 0x8004740b: /* GetProduct */
++    case 0x80047432: /* GetSchedulerState */
++    case 0x800474aa: /* GetNetworkLinked */
++    case 0x800474ae: /* WaitLineFault */
++    case 0x800474b1: /* GetSlotIndex */
++    case 0x800474c1: /* GetLifecycleState */
++    case 0x800474c2: /* GetLineFaultBlocked */
++    case 0x800474c3: /* GetFirstConnection */
++        break;
++    default:
++        qemu_log_mask(LOG_UNIMP, "Unsupported ioctl: cmd=0x%04x\n", cmd);
++        return -TARGET_ENOTTY;
++    }
++    if (!arm_device(fd, path)) {
++        return -TARGET_ENOTTY;
++    }
++    if (!size) {
++        return get_errno(safe_ioctl(fd, cmd, arg));
++    }
++    p = arm_buffer(arg, size, access);
++    return p ? get_errno(safe_ioctl(fd, cmd, p)) : -TARGET_EFAULT;
++}
+diff --git a/linux-user/nac-fd.c.inc b/linux-user/nac-fd.c.inc
+new file mode 100644
+index 0000000..ae561e5
+--- /dev/null
++++ b/linux-user/nac-fd.c.inc
+@@ -0,0 +1,66 @@
++/* Dynamic entries in QEMU's descriptor table represent one open character
++ * device. Duplicates share its negotiated PCM ring or its record mode. */
++#include <linux/major.h>
++
++enum ArmRecordMode {
++    ARM_RAW,
++    ARM_INPUT,
++    ARM_TIMER,
++};
++
++typedef struct ArmFileState {
++    uint32_t frames;
++    enum ArmRecordMode mode;
++} ArmFileState;
++
++typedef struct ArmFile {
++    TargetFdTrans parent;
++    ArmFileState state;
++} ArmFile;
++
++/* All accesses to the shared object stay under target_fd_trans_lock. */
++static ArmFile *arm_file_locked(int fd)
++{
++    if (fd < 0 || fd >= target_fd_max || !target_fd_trans[fd] ||
++        !target_fd_trans[fd]->refs) {
++        return NULL;
++    }
++    return (ArmFile *)target_fd_trans[fd];
++}
++
++static ArmFileState arm_state(int fd)
++{
++    QEMU_LOCK_GUARD(&target_fd_trans_lock);
++    ArmFile *file = arm_file_locked(fd);
++
++    return file ? file->state : (ArmFileState){ 0 };
++}
++
++static void arm_set_state(int fd, ArmFileState state)
++{
++    QEMU_LOCK_GUARD(&target_fd_trans_lock);
++    ArmFile *file = arm_file_locked(fd);
++
++    if (!file) {
++        file = g_new0(ArmFile, 1);
++        file->parent.refs = 1;
++        internal_fd_trans_register_unsafe(fd, &file->parent);
++    }
++    file->state = state;
++}
++
++/* Linux drivers/input/evdev.c assigns minor 64..95 and then dynamic
++ * input minors starting at 256. Identify the opened node, not its name. */
++static void arm_opened(int fd)
++{
++    struct stat st;
++
++    fd_trans_unregister(fd);
++    if (fd >= 0 && !fstat(fd, &st) && S_ISCHR(st.st_mode)) {
++        unsigned n = minor(st.st_rdev);
++        bool event = major(st.st_rdev) == INPUT_MAJOR &&
++                     ((n >= 64 && n < 96) || n >= 256);
++
++        arm_set_state(fd, (ArmFileState){ .mode = event ? ARM_INPUT : ARM_RAW });
++    }
++}
+diff --git a/linux-user/nac-ioctl.c.inc b/linux-user/nac-ioctl.c.inc
+new file mode 100644
+index 0000000..3ff0d20
+--- /dev/null
++++ b/linux-user/nac-ioctl.c.inc
+@@ -0,0 +1,303 @@
++/* ARM EABI requests used by the NAC on a little-endian LP64 kernel. */
++#include "nac-fd.c.inc"
++#include <linux/watchdog.h>
++#include <linux/uinput.h>
++#include <mtd/mtd-user.h>
++#include <mtd/ubi-user.h>
++
++/* emu/kernel/nac-shm-access.patch */
++#define SHM_ACCESS_IOCTL_GET_SIZE _IOR(0x5f, 2, uint32_t)
++
++/* The masks, intervals and rate are all 32-bit up to the first long. */
++struct arm_hw_params {
++    uint8_t prefix[536];
++    uint32_t fifo_size;
++    uint8_t tail[64];
++};
++
++struct arm_sw_params {
++    int32_t tstamp_mode;
++    uint32_t period_step, sleep_min;
++    uint32_t avail_min, xfer_align, start_threshold, stop_threshold;
++    uint32_t silence_threshold, silence_size, boundary;
++    uint32_t proto, tstamp_type;
++    uint8_t reserved[56];
++};
++
++struct arm_channel_info {
++    uint32_t channel;
++    int32_t offset;
++    uint32_t first, step;
++};
++
++#define ARM_HW_REFINE _IOWR('A', 0x10, struct arm_hw_params)
++#define ARM_HW_PARAMS _IOWR('A', 0x11, struct arm_hw_params)
++#define ARM_SW_PARAMS _IOWR('A', 0x13, struct arm_sw_params)
++#define ARM_DELAY _IOR('A', 0x21, int32_t)
++#define ARM_CHANNEL_INFO _IOR('A', 0x32, struct arm_channel_info)
++
++/* Linux 6.6 handles these two time32 records even on its native ioctl path. */
++#define ARM_STATUS _IOR('A', 0x20, uint8_t[108])
++#define ARM_SYNC_PTR _IOWR('A', 0x23, uint8_t[132])
++
++/* Match recalculate_boundary() in Linux sound/core/pcm_native.c. */
++static uint64_t arm_pcm_boundary(uint32_t frames, uint64_t limit)
++{
++    uint64_t boundary = frames;
++
++    while (frames && frames <= limit && boundary <= (limit - frames) / 2) {
++        boundary *= 2;
++    }
++    return boundary;
++}
++
++static abi_long arm_pcm_ioctl(int fd, unsigned cmd, abi_ulong addr)
++{
++    union {
++        struct arm_hw_params hw;
++        struct arm_sw_params sw;
++        struct arm_channel_info channel;
++        int32_t delay;
++    } arm = { 0 };
++    size_t size = _IOC_SIZE(cmd);
++    abi_long ret;
++
++    if (size > sizeof(arm) || !access_ok(thread_cpu, VERIFY_WRITE, addr, size) ||
++        (cmd != ARM_DELAY && copy_from_user(&arm, addr, size))) {
++        return -TARGET_EFAULT;
++    }
++
++    switch (cmd) {
++    case ARM_HW_REFINE:
++    case ARM_HW_PARAMS: {
++        struct snd_pcm_hw_params hw = { 0 };
++        unsigned op = cmd == ARM_HW_REFINE ? SNDRV_PCM_IOCTL_HW_REFINE
++                                            : SNDRV_PCM_IOCTL_HW_PARAMS;
++
++        QEMU_BUILD_BUG_ON(offsetof(struct snd_pcm_hw_params, fifo_size) !=
++                          sizeof(arm.hw.prefix));
++        memcpy(&hw, arm.hw.prefix, sizeof(arm.hw.prefix));
++        ret = get_errno(safe_ioctl(fd, op, &hw));
++        if (ret < 0) {
++            return ret;
++        }
++        if (cmd == ARM_HW_PARAMS) {
++            unsigned index = SNDRV_PCM_HW_PARAM_BUFFER_SIZE -
++                             SNDRV_PCM_HW_PARAM_FIRST_INTERVAL;
++
++            arm_set_state(fd, (ArmFileState){ .frames = hw.intervals[index].min });
++        }
++        if (hw.fifo_size > UINT32_MAX) {
++            return -TARGET_EOVERFLOW;
++        }
++        memcpy(arm.hw.prefix, &hw, sizeof(arm.hw.prefix));
++        arm.hw.fifo_size = hw.fifo_size;
++        QEMU_BUILD_BUG_ON(sizeof(hw) != 608);
++        memcpy(arm.hw.tail, (uint8_t *)&hw + sizeof(hw) - sizeof(arm.hw.tail),
++               sizeof(arm.hw.tail));
++        break;
++    }
++    case ARM_SW_PARAMS: {
++        uint32_t frames = arm_state(fd).frames;
++        uint32_t boundary = arm_pcm_boundary(frames, INT32_MAX);
++        struct snd_pcm_sw_params sw = {
++            .tstamp_mode = arm.sw.tstamp_mode,
++            .period_step = arm.sw.period_step,
++            .sleep_min = arm.sw.sleep_min,
++            .avail_min = arm.sw.avail_min,
++            .xfer_align = arm.sw.xfer_align,
++            .start_threshold = arm.sw.start_threshold,
++            .stop_threshold = arm.sw.stop_threshold,
++            .silence_threshold = arm.sw.silence_threshold,
++            .silence_size = arm.sw.silence_size,
++            .proto = arm.sw.proto,
++            .tstamp_type = arm.sw.tstamp_type,
++        };
++
++        /* alsa-lib uses the negotiated boundary as a sentinel for
++         * immediate silence. Native PCM compares against its LP64 ring. */
++        if (boundary && arm.sw.silence_size >= boundary) {
++            sw.silence_size = arm_pcm_boundary(frames, INT64_MAX);
++        }
++        ret = get_errno(safe_ioctl(fd, SNDRV_PCM_IOCTL_SW_PARAMS, &sw));
++        if (ret < 0) {
++            return ret;
++        }
++        if (!boundary) {
++            /* An inherited PCM descriptor may predate this process. */
++            while (sw.boundary > INT32_MAX) {
++                sw.boundary >>= 1;
++            }
++            boundary = sw.boundary;
++        }
++        arm.sw.boundary = boundary;
++        break;
++    }
++    case ARM_CHANNEL_INFO: {
++        struct snd_pcm_channel_info channel = { .channel = arm.channel.channel };
++
++        ret = get_errno(safe_ioctl(fd, SNDRV_PCM_IOCTL_CHANNEL_INFO, &channel));
++        if (ret < 0) {
++            return ret;
++        }
++        if (channel.offset < INT32_MIN || channel.offset > INT32_MAX) {
++            return -TARGET_EOVERFLOW;
++        }
++        arm.channel.offset = channel.offset;
++        arm.channel.first = channel.first;
++        arm.channel.step = channel.step;
++        break;
++    }
++    case ARM_DELAY: {
++        snd_pcm_sframes_t delay = 0;
++
++        ret = get_errno(safe_ioctl(fd, SNDRV_PCM_IOCTL_DELAY, &delay));
++        if (ret < 0) {
++            return ret;
++        }
++        if (delay < INT32_MIN || delay > INT32_MAX) {
++            return -TARGET_EOVERFLOW;
++        }
++        arm.delay = delay;
++        break;
++    }
++    default:
++        return -TARGET_ENOTTY;
++    }
++    return copy_to_user(addr, &arm, size) ? -TARGET_EFAULT : ret;
++}
++
++#include "nac-devices.c.inc"
++#include "nac-services.c.inc"
++
++static abi_long nac_ioctl(int fd, unsigned cmd, abi_ulong arg)
++{
++    size_t size = _IOC_SIZE(cmd);
++    bool write = _IOC_DIR(cmd) & _IOC_READ;
++    abi_long ret;
++    void *p;
++
++    switch (cmd) {
++    case ARM_HW_REFINE:
++    case ARM_HW_PARAMS:
++    case ARM_SW_PARAMS:
++    case ARM_DELAY:
++    case ARM_CHANNEL_INFO:
++        return arm_pcm_ioctl(fd, cmd, arg);
++
++    case I2C_RDWR:
++        return arm_i2c(fd, arg);
++    case ARM_WRITEOOB:
++    case ARM_READOOB:
++        return arm_oob_ioctl(fd, cmd, arg);
++    case MEMREADOOB64:
++    case DRM_IOCTL_VIRTGPU_GETPARAM:
++    case DRM_IOCTL_VIRTGPU_GET_CAPS:
++    case DRM_IOCTL_VIRTGPU_CONTEXT_INIT:
++    case DRM_IOCTL_VIRTGPU_EXECBUFFER:
++        return arm_u64_ioctl(fd, cmd, arg);
++
++    case ARM_CIOCGSESSION:
++        return arm_session_open(fd, arg);
++    case ARM_CIOCCRYPT:
++        return arm_crypt_op(fd, arg);
++    case SIOCETHTOOL:
++    case SIOCSIFNAME:
++        return arm_ifreq(fd, cmd, arg);
++    case SIOCSIFVLAN:
++        size = sizeof(struct vlan_ioctl_args);
++        write = true;
++        break;
++    case RNDADDENTROPY:
++    case AUTOFS_DEV_IOCTL_VERSION:
++    case AUTOFS_DEV_IOCTL_PROTOVER:
++    case AUTOFS_DEV_IOCTL_PROTOSUBVER:
++    case AUTOFS_DEV_IOCTL_OPENMOUNT:
++    case AUTOFS_DEV_IOCTL_READY:
++    case AUTOFS_DEV_IOCTL_FAIL:
++    case AUTOFS_DEV_IOCTL_TIMEOUT:
++        return arm_variable_ioctl(fd, cmd, arg);
++
++    case CDROM_GET_CAPABILITY:
++    case TIOCVHANGUP:
++    case SNDRV_PCM_IOCTL_HW_FREE:
++    case SNDRV_PCM_IOCTL_PREPARE:
++    case SNDRV_PCM_IOCTL_START:
++    case SNDRV_PCM_IOCTL_DROP:
++    case UI_DEV_CREATE:
++    case WDIOC_KEEPALIVE: /* Linux ignores the nominal output pointer. */
++        return get_errno(safe_ioctl(fd, cmd, 0));
++
++    case FBIOBLANK:
++    case MTDFILEMODE:
++    case UI_SET_EVBIT:
++    case UI_SET_KEYBIT:
++    case UI_SET_ABSBIT:
++    case UI_SET_PROPBIT:
++        return get_errno(safe_ioctl(fd, cmd, arg));
++
++    case UBI_IOCATT:
++    case UBI_IOCMKVOL:
++        /* Both _IOW operations return the assigned ID through arg. */
++        write = true;
++        break;
++    case WDIOC_SETOPTIONS: /* Encoded as a read, actually an input. */
++        write = false;
++        break;
++    case _IOW('c', 103, uint32_t): /* CIOCFSESSION */
++    case _IOR('c', 106, uint32_t): /* CIOCASYMFEAT */
++    case _IOWR('c', 107, uint8_t[268]): /* CIOCGSESSINFO */
++    case SHM_ACCESS_IOCTL_GET_SIZE:
++    case DRM_IOCTL_GET_CAP:
++    case DRM_IOCTL_GEM_CLOSE:
++    case DRM_IOCTL_VIRTGPU_WAIT:
++    case DRM_IOCTL_VIRTGPU_MAP:
++    case DRM_IOCTL_VIRTGPU_RESOURCE_CREATE:
++    case ARM_STATUS:
++    case ARM_SYNC_PTR:
++    case SNDRV_PCM_IOCTL_TTSTAMP:
++    case SNDRV_PCM_IOCTL_PVERSION:
++    case SNDRV_PCM_IOCTL_INFO:
++    case SNDRV_CTL_IOCTL_PCM_PREFER_SUBDEVICE:
++    case SNDRV_CTL_IOCTL_PVERSION:
++    case SNDRV_CTL_IOCTL_PCM_NEXT_DEVICE:
++    case SNDRV_CTL_IOCTL_CARD_INFO:
++    case SNDRV_CTL_IOCTL_PCM_INFO:
++    case WDIOC_GETSUPPORT:
++    case WDIOC_SETTIMEOUT:
++    case MEMERASE:
++    case MEMGETBADBLOCK:
++    case ECCGETSTATS:
++    case MEMGETINFO:
++    case UBI_IOCVOLUP:
++    case UI_ABS_SETUP:
++    case UI_DEV_SETUP:
++        break;
++    default: {
++        unsigned family = cmd & ~IOCSIZE_MASK;
++
++        /* evdev accepts arbitrary bitmap and name lengths. The slot
++         * query always reads a u32 axis selector before writing data. */
++        if (cmd >= EVIOCGABS(0) && cmd <= EVIOCGABS(ABS_MAX)) {
++            break;
++        }
++        if (family == EVIOCGMTSLOTS(0)) {
++            if (size < sizeof(uint32_t)) {
++                return -TARGET_EINVAL;
++            }
++        } else if (family != EVIOCGNAME(0) &&
++                   (family < EVIOCGBIT(0, 0) || family > EVIOCGBIT(EV_MAX, 0))) {
++            return arm_unit_ioctl(fd, cmd, arg);
++        }
++    }
++    }
++
++    /* Some output commands consume selectors or return partial records. */
++    p = lock_user(write ? VERIFY_WRITE : VERIFY_READ, arg, size, true);
++    if (!p) {
++        return -TARGET_EFAULT;
++    }
++    ret = get_errno(safe_ioctl(fd, cmd, p));
++    unlock_user(p, arg, write && ret >= 0 ? size : 0);
++    return ret;
++}
+diff --git a/linux-user/nac-services.c.inc b/linux-user/nac-services.c.inc
+new file mode 100644
+index 0000000..ca08715
+--- /dev/null
++++ b/linux-user/nac-services.c.inc
+@@ -0,0 +1,191 @@
++#include <linux/auto_dev-ioctl.h>
++#include <linux/cdrom.h>
++#include <linux/ethtool.h>
++#include <linux/if_vlan.h>
++#include <linux/sockios.h>
++
++/* Copy the variable-length records in two pieces. The size the kernel
++ * consumes must be the same one we checked even if guest memory changes. */
++static abi_long arm_variable_ioctl(int fd, unsigned cmd, abi_ulong addr)
++{
++    union {
++        struct autofs_dev_ioctl fs;
++        struct rand_pool_info pool;
++        uint8_t bytes[sizeof(struct autofs_dev_ioctl) + PATH_MAX];
++    } u;
++    bool random = cmd == RNDADDENTROPY;
++    size_t header = random ? sizeof(u.pool) : sizeof(u.fs);
++    size_t total;
++    abi_long ret;
++
++    if (copy_from_user(&u, addr, header)) {
++        return -TARGET_EFAULT;
++    }
++    total = random ? header + (uint32_t)u.pool.buf_size : u.fs.size;
++    if (total < header || total > sizeof(u.bytes)) {
++        return -TARGET_EINVAL;
++    }
++    if (!access_ok(thread_cpu, VERIFY_READ, addr, total) ||
++        (!random && !access_ok(thread_cpu, VERIFY_WRITE, addr, header)) ||
++        (total > header &&
++         copy_from_user(u.bytes + header, addr + header, total - header))) {
++        return -TARGET_EFAULT;
++    }
++    ret = get_errno(safe_ioctl(fd, cmd, &u));
++    if (ret >= 0 && !random && copy_to_user(addr, &u, header)) {
++        return -TARGET_EFAULT;
++    }
++    return ret;
++}
++
++/* Linux include/linux/netdevice.h MAX_ADDR_LEN */
++#define ARM_MAX_ADDR_LEN 32
++
++/* Linux reads the full native ifreq even for a pair of IFNAMSIZ names.
++ * Only implement ethtool queries with known, fixed payloads. */
++static abi_long arm_ifreq(int fd, unsigned cmd, abi_ulong addr)
++{
++    struct ifreq req = { 0 };
++    union {
++        struct ethtool_cmd settings;
++        struct ethtool_drvinfo driver;
++        struct ethtool_value value;
++        struct ethtool_perm_addr perm;
++        uint8_t bytes[sizeof(struct ethtool_perm_addr) + ARM_MAX_ADDR_LEN];
++    } data;
++    uint32_t ptr;
++    size_t size;
++    abi_long ret;
++
++    if (copy_from_user(&req, addr, 2 * IFNAMSIZ)) {
++        return -TARGET_EFAULT;
++    }
++    if (cmd == SIOCSIFNAME) {
++        return get_errno(safe_ioctl(fd, cmd, &req));
++    }
++    memcpy(&ptr, &req.ifr_data, sizeof(ptr));
++    if (copy_from_user(&data.value, ptr, sizeof(data.value))) {
++        return -TARGET_EFAULT;
++    }
++    switch (data.value.cmd) {
++    case ETHTOOL_GLINK:
++        size = sizeof(data.value);
++        break;
++    case ETHTOOL_GSET:
++        size = sizeof(data.settings);
++        break;
++    case ETHTOOL_GDRVINFO:
++        size = sizeof(data.driver);
++        break;
++    case ETHTOOL_GPERMADDR:
++        if (data.perm.size > ARM_MAX_ADDR_LEN) {
++            return -TARGET_EINVAL;
++        }
++        size = sizeof(data.perm) + data.perm.size;
++        break;
++    default:
++        return -TARGET_EOPNOTSUPP;
++    }
++    if (!access_ok(thread_cpu, VERIFY_WRITE, ptr, size) ||
++        (size > sizeof(data.value) &&
++         copy_from_user((uint8_t *)&data + sizeof(data.value),
++                        ptr + sizeof(data.value), size - sizeof(data.value)))) {
++        return -TARGET_EFAULT;
++    }
++    req.ifr_data = (void *)&data;
++    ret = get_errno(safe_ioctl(fd, cmd, &req));
++    if (ret < 0) {
++        return ret;
++    }
++    return copy_to_user(ptr, &data, size) ? -TARGET_EFAULT : ret;
++}
++
++/* cryptodev-linux 1.14 UAPI. Native session_op and crypt_op have LP64
++ * pointer alignment. Session creation returns only the session id. */
++#define ARM_COP_WRITE_IV (1 << 2)
++#define ARM_AALG_MAX_RESULT_LEN 64
++#define ARM_EALG_MAX_BLOCK_LEN 16
++
++struct arm_session {
++    uint32_t cipher, mac, keylen, key, mackeylen, mackey, ses;
++};
++
++struct native_session {
++    uint32_t cipher, mac, keylen;
++    void *key;
++    uint32_t mackeylen;
++    void *mackey;
++    uint32_t ses;
++};
++
++struct arm_crypt {
++    uint32_t ses;
++    uint16_t op, flags;
++    uint32_t len, src, dst, mac, iv;
++};
++
++struct native_crypt {
++    uint32_t ses;
++    uint16_t op, flags;
++    uint32_t len;
++    void *src, *dst, *mac, *iv;
++};
++
++#define ARM_CIOCGSESSION _IOWR('c', 102, struct arm_session)
++#define ARM_CIOCCRYPT _IOWR('c', 104, struct arm_crypt)
++
++static abi_long arm_session_open(int fd, abi_ulong addr)
++{
++    struct arm_session arm;
++    struct native_session native = { 0 };
++    abi_long ret;
++
++    if (!access_ok(thread_cpu, VERIFY_WRITE, addr, sizeof(arm)) ||
++        copy_from_user(&arm, addr, sizeof(arm))) {
++        return -TARGET_EFAULT;
++    }
++    native.cipher = arm.cipher;
++    native.mac = arm.mac;
++    native.keylen = arm.keylen;
++    native.mackeylen = arm.mackeylen;
++    native.key = arm_buffer(arm.key, arm.keylen, VERIFY_READ);
++    native.mackey = arm_buffer(arm.mackey, arm.mackeylen, VERIFY_READ);
++    if ((arm.keylen && !native.key) || (arm.mackeylen && !native.mackey)) {
++        return -TARGET_EFAULT;
++    }
++    ret = get_errno(safe_ioctl(fd, _IOWR('c', 102, struct native_session),
++                               &native));
++    if (ret < 0) {
++        return ret;
++    }
++    addr += offsetof(struct arm_session, ses);
++    return copy_to_user(addr, &native.ses, sizeof(native.ses)) ?
++           -TARGET_EFAULT : ret;
++}
++
++static abi_long arm_crypt_op(int fd, abi_ulong addr)
++{
++    struct arm_crypt arm;
++    struct native_crypt native = { 0 };
++
++    if (copy_from_user(&arm, addr, sizeof(arm))) {
++        return -TARGET_EFAULT;
++    }
++    native.ses = arm.ses;
++    native.op = arm.op;
++    native.flags = arm.flags;
++    native.len = arm.len;
++    native.src = arm_buffer(arm.src, arm.len, VERIFY_READ);
++    native.dst = arm_buffer(arm.dst, arm.len, VERIFY_WRITE);
++    /* AALG_MAX_RESULT_LEN and EALG_MAX_BLOCK_LEN are upper bounds.
++     * COP_FLAG_WRITE_IV asks the driver to return the updated IV. */
++    native.mac = arm_buffer(arm.mac, ARM_AALG_MAX_RESULT_LEN, VERIFY_WRITE);
++    native.iv = arm_buffer(arm.iv, ARM_EALG_MAX_BLOCK_LEN,
++                           arm.flags & ARM_COP_WRITE_IV ? VERIFY_WRITE : VERIFY_READ);
++    if ((arm.len && !native.src) || (arm.dst && !native.dst) ||
++        (arm.mac && !native.mac) || (arm.iv && !native.iv)) {
++        return -TARGET_EFAULT;
++    }
++    return get_errno(safe_ioctl(fd, _IOWR('c', 104, struct native_crypt),
++                                &native));
++}
+diff --git a/linux-user/syscall.c b/linux-user/syscall.c
+index d2a6cfb..335e985 100644
+--- a/linux-user/syscall.c
++++ b/linux-user/syscall.c
+@@ -5695,6 +5695,12 @@ static abi_long do_ioctl_TUNSETTXFILTER(const IOCTLEntry *ie, uint8_t *buf_temp,
+     return get_errno(safe_ioctl(fd, ie->host_cmd, filter));
+ }
+
++#if defined(TARGET_ARM) && TARGET_ABI_BITS == 32 && !TARGET_BIG_ENDIAN && \
++    HOST_LONG_BITS == 64 && !HOST_BIG_ENDIAN
++#define NAC_ARM_IOCTL
++#include "nac-ioctl.c.inc"
++#endif
++
+ IOCTLEntry ioctl_entries[] = {
+ #define IOCTL(cmd, access, ...) \
+     { TARGET_ ## cmd, cmd, #cmd, access, 0, {  __VA_ARGS__ } },
+@@ -5720,6 +5726,9 @@ static abi_long do_ioctl(int fd, int cmd, abi_long arg)
+     ie = ioctl_entries;
+     for(;;) {
+         if (ie->target_cmd == 0) {
++#ifdef NAC_ARM_IOCTL
++            return nac_ioctl(fd, cmd, arg);
++#endif
+             qemu_log_mask(
+                 LOG_UNIMP, "Unsupported ioctl: cmd=0x%04lx\n", (long)cmd);
+             return -TARGET_ENOTTY;
+@@ -7511,6 +7520,16 @@ static abi_long do_fcntl(int fd, int cmd, abi_ulong arg)
+         ret = get_errno(safe_fcntl(fd, host_cmd, &fl));
+         break;
+
++    case TARGET_F_DUPFD:
++#ifdef F_DUPFD_CLOEXEC
++    case TARGET_F_DUPFD_CLOEXEC:
++#endif
++        ret = get_errno(safe_fcntl(fd, host_cmd, arg));
++        if (ret >= 0) {
++            fd_trans_dup(fd, ret);
++        }
++        break;
++
+     case TARGET_F_GETFL:
+         ret = get_errno(safe_fcntl(fd, host_cmd, arg));
+         if (ret >= 0) {
+@@ -8946,6 +8965,15 @@ int do_guest_openat(CPUArchState *cpu_env, int dirfd, const char *pathname,
+ }
+
+
++static void fd_trans_opened(int fd)
++{
++#ifdef NAC_ARM_IOCTL
++    arm_opened(fd);
++#else
++    fd_trans_unregister(fd);
++#endif
++}
++
+ static int do_openat2(CPUArchState *cpu_env, abi_long dirfd,
+                       abi_ptr guest_pathname, abi_ptr guest_open_how,
+                       abi_ulong guest_size)
+@@ -8996,7 +9024,7 @@ static int do_openat2(CPUArchState *cpu_env, abi_long dirfd,
+                                      sizeof(struct open_how_ver0)));
+     }
+
+-    fd_trans_unregister(ret);
++    fd_trans_opened(ret);
+     unlock_user(pathname, guest_pathname, 0);
+     return ret;
+ }
+@@ -9878,7 +9906,7 @@ static abi_long do_syscall1(CPUArchState *cpu_env, int num, abi_long arg1,
+         ret = get_errno(do_guest_openat(cpu_env, AT_FDCWD, p,
+                                   target_to_host_bitmask(arg2, fcntl_flags_tbl),
+                                   arg3, true));
+-        fd_trans_unregister(ret);
++        fd_trans_opened(ret);
+         unlock_user(p, arg1, 0);
+         return ret;
+ #endif
+@@ -9888,7 +9916,7 @@ static abi_long do_syscall1(CPUArchState *cpu_env, int num, abi_long arg1,
+         ret = get_errno(do_guest_openat(cpu_env, arg1, p,
+                                   target_to_host_bitmask(arg3, fcntl_flags_tbl),
+                                   arg4, true));
+-        fd_trans_unregister(ret);
++        fd_trans_opened(ret);
+         unlock_user(p, arg2, 0);
+         return ret;
+     case TARGET_NR_openat2:
+diff --git a/linux-user/syscall_types.h b/linux-user/syscall_types.h
+index ac45705..dcfc36b 100644
+--- a/linux-user/syscall_types.h
++++ b/linux-user/syscall_types.h
+@@ -230,7 +230,7 @@ STRUCT(fb_fix_screeninfo,
+        TYPE_ULONG, /* mmio_start */
+        TYPE_INT, /* mmio_len */
+        TYPE_INT, /* accel */
+-       MK_ARRAY(TYPE_CHAR, 3)) /* reserved */
++       MK_ARRAY(TYPE_SHORT, 3)) /* capabilities and reserved */
+
+ STRUCT(fb_var_screeninfo,
+        TYPE_INT, /* xres */

@@ -10,6 +10,7 @@
 #   make check    formatting, lints and tests — the gate before a merge
 #   make kernel   build the emulator's ARM guest kernel (on Windows in WSL)
 #   make kernel-x86 build the user-mode VM's x86-64 guest kernel and uapi headers (on Windows in WSL)
+#   make qemu-arm-test build qemu-arm and run the ARM and native ioctl probes
 #   make qemu-arm build the patched static-pie qemu-arm interpreter (on Windows in WSL)
 #   make run             boot the emulator (settings below, see docs/emulator.md)
 #   make check-lifecycle headless end-to-end check from factory loading through HMI hold
@@ -101,6 +102,8 @@ KERNEL_X86_BUILD = $(WSL) --cd '~' --exec sh $(call wsl_path,emu/kernel/build.sh
   $(call wsl_path,$(KERNEL_X86)) $(call wsl_path,$(KERNEL_X86_MODULES))
 QEMU_ARM_BUILD = $(WSL) --cd '~' --exec sh $(call wsl_path,emu/qemu-arm/build.sh) \
   --headers "$(KERNEL_X86_HEADERS)" "$(QEMU_ARM_WORK)" $(call wsl_path,$(QEMU_ARM))
+QEMU_ARM_TEST = $(WSL) --cd '~' --exec sh $(call wsl_path,emu/qemu-arm/tests/check.sh) \
+  "$(QEMU_ARM_WORK)/qemu" $(call wsl_path,$(QEMU_ARM)) "$(KERNEL_X86_HEADERS)"
 else
 KERNEL_WORK ?= data/kernel-build
 KERNEL_X86_WORK ?= data/kernel-x86-build
@@ -111,6 +114,8 @@ KERNEL_X86_BUILD = sh emu/kernel/build.sh --arch x86_64 --headers "$(KERNEL_X86_
   "$(KERNEL_X86_WORK)" "$(KERNEL_X86)" "$(KERNEL_X86_MODULES)"
 QEMU_ARM_BUILD = sh emu/qemu-arm/build.sh --headers "$(KERNEL_X86_HEADERS)" \
   "$(QEMU_ARM_WORK)" "$(QEMU_ARM)"
+QEMU_ARM_TEST = sh emu/qemu-arm/tests/check.sh "$(QEMU_ARM_WORK)/qemu" "$(QEMU_ARM)" \
+  "$(KERNEL_X86_HEADERS)"
 endif
 
 # make run: the guest kernel and its module tree (docs/emulator.md), the firmware's decrypted
@@ -162,7 +167,8 @@ NAC_QEMU_DIR ?=
 # any third-party notices shipped alongside it) into the runtime's qemu/ folder.
 NAC_ANGLE_DIR ?=
 
-.PHONY: all code build guest guest-x86 bench test lint check kernel kernel-x86 qemu-arm run check-lifecycle runtime dist radio-data clean
+.PHONY: all code build guest guest-x86 bench test lint check kernel kernel-x86
+.PHONY: qemu-arm qemu-arm-test run check-lifecycle runtime dist radio-data clean
 
 all: dist
 
@@ -209,6 +215,9 @@ kernel-x86:
 
 qemu-arm: kernel-x86
 	$(QEMU_ARM_BUILD)
+
+qemu-arm-test: qemu-arm
+	$(QEMU_ARM_TEST)
 
 # Shared firmware, daemon, payload, kernel module and QEMU flags passed to nac-boot and nac-check.
 NAC_COMMON_ARGS = --kernel $(NAC_KERNEL) --init $(GUEST_INIT) --qemu-arm $(NAC_QEMU_ARM) \

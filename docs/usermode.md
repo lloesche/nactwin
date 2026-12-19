@@ -95,14 +95,17 @@ file descriptor translators).
 
 The firmware's requests, by family, from a census of the requests in a factory loading, an update
 and two production starts in system emulation (the counts are its calls). *Upstream*: QEMU's
-`linux-user` translates it. *Raw*: the layout is the same on ARM32 and x86-64, so a patch passes
-it through. *Patch*: the layout differs (a `long`, pointer or `time_t` field) and a patch
-converts it.
+`linux-user` translates it. *Raw* means the kernel accepts the ARM bytes unchanged, either
+because the layouts match or because Linux 6.6 has a 32-bit handler on its native ioctl path.
+The latter handles the 132-byte `SYNC_PTR` and 108-byte `STATUS` requests. With
+`SNDRV_PCM_INFO_EXPLICIT_SYNC`, alsa-lib uses `SYNC_PTR` for stream position while keeping
+sample data mapped. *Patch* means `qemu-arm` translates the record or resolves nested pointers
+before calling the kernel.
 
 | Family | Requests (calls) | Translation |
 |---|---|---|
 | Block devices, terminals, sockets' interface queries, `tun`, `FIEMAP`, USB file system, DRM version, ALSA timer setup | `BLK*`, `TC*`, `TIOC*`, `SIOCGIF*`, `TUNSET*`, `USBDEVFS_*`, … (about 10,800) | upstream (USB and DRM need QEMU built with their headers) |
-| ALSA PCM position and state | `SYNC_PTR` (585,093), `STATUS` (17,110) | raw: 6.6's native ioctl path hands the 32-bit `SYNC_PTR` to the kernel's own 32-bit handler, and has one for the 32-bit `STATUS` too, whose layout against ARM's is still to check |
+| ALSA PCM position and state | `SYNC_PTR` (585,093), `STATUS` (17,110) | raw |
 | ALSA PCM and control, fixed layouts | `INFO`, `PVERSION`, `TTSTAMP`, `PREPARE`, `START`, `DROP`, `HW_FREE`; the control device's card, device and PCM info | raw |
 | ALSA PCM, layouts with `long` fields | `DELAY` (17,110), `HW_REFINE`, `HW_PARAMS`, `SW_PARAMS`, `CHANNEL_INFO` | patch |
 | ALSA timer records | `TREAD`, then the records it reads | raw; the records patched |
@@ -117,7 +120,7 @@ converts it.
 | evdev records | the events the firmware reads | patched |
 | `/dev/crypto` | `CIOCGSESSION`, `CIOCCRYPT`, `CIOCFSESSION`, `CIOCGSESSINFO`, `CIOCASYMFEAT` (348): nested pointers | patch |
 | autofs | `AUTOFS_DEV_IOCTL_*` (96) | raw |
-| Network configuration | `SIOCSIFNAME`, `SIOCETHTOOL`, `SIOCSIFVLAN`, wireless extensions beyond `SIOCGIWNAME` | patch |
+| Network configuration | `SIOCSIFNAME`, `SIOCETHTOOL`, `SIOCSIFVLAN` | patch |
 | Others | `RNDADDENTROPY`, `CDROM_GET_CAPABILITY`, `TIOCVHANGUP` | raw |
 
 The converters are about a dozen: five ALSA requests, I2C, MTD's two out-of-band requests,
@@ -135,7 +138,7 @@ did; menus they didn't visit and peripherals they didn't have may add requests.
 | NAND, root filesystems, update system, medium, maps | the same `virtio-blk-pci` disks | `nac-nand` builds as is |
 | eMMC | the same two `sdhci-pci` hosts and QEMU's `emmc` on the second one's bus | — |
 | Display, client graphics | the same `virtio-gpu-pci` (and `virtio-gpu-gl-pci` for `virgl`) | none in the kernel; `soft-gpu`, Mesa and the output plugin stay ARM libraries, their DRM and framebuffer ioctls translated by `qemu-arm` |
-| Sound | the same `virtio-sound-pci` | `nac-audio` declares explicit sync (`SNDRV_PCM_INFO_EXPLICIT_SYNC`) on both backends, so alsa-lib updates the stream position with `SYNC_PTR`, which `qemu-arm` translates, instead of mapping the status and control pages; sample data stays mapped |
+| Sound | `virtio-sound-pci` | `nac-audio` uses explicit sync on both backends (see below) |
 | Key sealing | fw_cfg at q35's I/O ports `0x510`–`0x511` (its selector little-endian), the same `-fw_cfg` item | `caam-blob` reads the master key through those ports on x86, through the device tree's MMIO device on ARM; still privately, not through the kernel's fw_cfg sysfs driver, which would let the firmware read it |
 | Low-voltage detector, image I/O, kernel trace buffer, USB supervision, SoC temperature, GPIOs, VUC bus | none: devices of the guest kernel alone | build for x86-64; `soc-thermal` stays thermal zone 0 (no ACPI or package thermal driver in the x86 configuration); the GPIO banks keep their numbers (no other GPIO chip) |
 | Watchdog | none: the guest kernel's | the standard requests reach `conti_wdog` through `qemu-arm` |
@@ -144,10 +147,17 @@ did; menus they didn't visit and peripherals they didn't have may add requests.
 | Positioning | the position link | `nac-positioning` with its gyroscope's and time pulse's own requests in ARM32 layout, passed through raw; `nac-gnssd` for x86-64 |
 | Touch, display control | the touch link | `nac-lvdsd` for x86-64; its input devices read through `qemu-arm`'s evdev conversion |
 | Vehicle controller, keys, cluster | the VUC link | `nac-vucd` for x86-64 |
-| Bluetooth and Wi-Fi chip | its serial port | `hydra_core` and `unifi_sdio` build for x86-64; the wireless extensions' requests translated by `qemu-arm` |
+| Bluetooth and Wi-Fi chip | serial port | x86-64 modules, WEXT translation pending (see below) |
 | `/dev/crypto` | — | cryptodev builds for x86-64; its requests carry pointers and are translated by `qemu-arm` |
 | USB host, telematics box, host USB devices | the same `qemu-xhci`, `usb-redir` and hot-plug | — |
 | Factory link, entropy, live share | the same `virtio-net-pci`, `virtio-rng-pci`, `virtio-9p-pci` | — |
+
+On both sound backends, `nac-audio` advertises `SNDRV_PCM_INFO_EXPLICIT_SYNC`. This tells
+alsa-lib to update the stream position through `SYNC_PTR`, which `qemu-arm` translates, instead
+of mapping the status and control pages. Sample data stays mapped.
+
+The Bluetooth and Wi-Fi modules `hydra_core` and `unifi_sdio` build for x86-64. The firmware's
+wireless extensions (WEXT) requests beyond `SIOCGIWNAME` still need translation in `qemu-arm`.
 
 ## Boot
 
@@ -274,6 +284,17 @@ flags `FPC`), the static-pie `qemu-arm` 11.2.0 build (`make qemu-arm`, defaultin
 `cortex-a9` and the `< 0x3f000000` user address space with the `0xffff0000` helper page), and
 WHPX/KVM detection as the sole `nac-emu` launch path (missing hypervisor returns an error with a
 setup hint). Update provisioning and production boot reach `basic.target` and D-Bus service
-activation without the emulated devices or ioctl translations; Steps 2–4 (`qemu-arm`'s ioctl and
-record translations, x86-64 guest daemons/drivers and runtime packaging, and deleting system
-emulation from `main`) are next.
+activation before the remaining drivers and daemons are installed.
+
+The ARM ioctl patches translate the observed PCM and control requests, watchdog, standard
+framebuffer operations, virtio GPU, input, I2C, flash, cryptodev, autofs and network setup,
+plus the unit commands. The record patch converts evdev and uinput events and timestamped
+ALSA timer reads. WEXT beyond `SIOCGIWNAME` remains open. The unidentified framebuffer
+request `0x803c462f` returns `ENOTTY`. Playback and rendering through the firmware UI still
+need verification with the remaining drivers and daemons.
+
+Run `make qemu-arm-test` to build the interpreter and run the [ARM and native ioctl
+tests](../emu/qemu-arm/tests/). On x86-64 Linux (WSL on Windows), install the kernel and
+[static interpreter build dependencies](../emu/qemu-arm/build.sh), a native C compiler
+(`cc`) and `arm-linux-gnu-gcc` (Fedora package `gcc-arm-linux-gnu`). The target builds the
+x86-64 kernel headers. The freestanding ARM probe needs no ARM sysroot.

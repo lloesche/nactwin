@@ -1,0 +1,174 @@
+diff --git a/linux-user/nac-ioctl.c.inc b/linux-user/nac-ioctl.c.inc
+index 3ff0d20..3f4594e 100644
+--- a/linux-user/nac-ioctl.c.inc
++++ b/linux-user/nac-ioctl.c.inc
+@@ -168,6 +168,7 @@ static abi_long arm_pcm_ioctl(int fd, unsigned cmd, abi_ulong addr)
+ }
+
+ #include "nac-devices.c.inc"
++#include "nac-records.c.inc"
+ #include "nac-services.c.inc"
+
+ static abi_long nac_ioctl(int fd, unsigned cmd, abi_ulong arg)
+@@ -224,10 +225,18 @@ static abi_long nac_ioctl(int fd, unsigned cmd, abi_ulong arg)
+     case SNDRV_PCM_IOCTL_PREPARE:
+     case SNDRV_PCM_IOCTL_START:
+     case SNDRV_PCM_IOCTL_DROP:
+-    case UI_DEV_CREATE:
+     case WDIOC_KEEPALIVE: /* Linux ignores the nominal output pointer. */
+         return get_errno(safe_ioctl(fd, cmd, 0));
+
++    case SNDRV_TIMER_IOCTL_TREAD_OLD:
++        return arm_timer_mode(fd, arg);
++    case UI_DEV_CREATE:
++        ret = get_errno(safe_ioctl(fd, cmd, 0));
++        if (ret >= 0) {
++            arm_set_state(fd, (ArmFileState){ .mode = ARM_INPUT });
++        }
++        return ret;
++
+     case FBIOBLANK:
+     case MTDFILEMODE:
+     case UI_SET_EVBIT:
+diff --git a/linux-user/nac-records.c.inc b/linux-user/nac-records.c.inc
+new file mode 100644
+index 0000000..0e89c61
+--- /dev/null
++++ b/linux-user/nac-records.c.inc
+@@ -0,0 +1,103 @@
++/* ARM time32 input and timer records both occupy sixteen bytes. */
++struct QEMU_PACKED arm_event {
++    int32_t sec, usec;
++    uint16_t type, code;
++    int32_t value;
++};
++
++struct QEMU_PACKED arm_tread {
++    int32_t event, sec, nsec;
++    uint32_t val;
++};
++
++#define ARM_RECORD_BATCH 128
++
++/* Permit short transfers to bound the native buffer independently of the
++ * requested byte count. Return byte counts in units of guest records. */
++static abi_long arm_events(int fd, abi_ulong addr, abi_ulong len, bool write)
++{
++    struct input_event native[ARM_RECORD_BATCH];
++    struct arm_event *arm;
++    size_t n = MIN(len / sizeof(*arm), ARRAY_SIZE(native));
++    abi_long ret;
++
++    if (!n) {
++        return len ? -TARGET_EINVAL : 0;
++    }
++    arm = lock_user(write ? VERIFY_READ : VERIFY_WRITE,
++                    addr, n * sizeof(*arm), write);
++    if (!arm) {
++        return -TARGET_EFAULT;
++    }
++    if (write) {
++        for (size_t i = 0; i < n; i++) {
++            native[i].input_event_sec = arm[i].sec;
++            native[i].input_event_usec = arm[i].usec;
++            native[i].type = arm[i].type;
++            native[i].code = arm[i].code;
++            native[i].value = arm[i].value;
++        }
++        ret = get_errno(safe_write(fd, native, n * sizeof(*native)));
++    } else {
++        ret = get_errno(safe_read(fd, native, n * sizeof(*native)));
++    }
++    if (ret > 0) {
++        n = ret / sizeof(*native);
++        if (!write) {
++            for (size_t i = 0; i < n; i++) {
++                arm[i].sec = native[i].input_event_sec;
++                arm[i].usec = native[i].input_event_usec;
++                arm[i].type = native[i].type;
++                arm[i].code = native[i].code;
++                arm[i].value = native[i].value;
++            }
++        }
++        ret = n * sizeof(*arm);
++    }
++    unlock_user(arm, addr, !write && ret > 0 ? ret : 0);
++    return ret;
++}
++
++static abi_long arm_timer_read(int fd, abi_ulong addr, abi_ulong len)
++{
++    struct snd_timer_tread native[ARM_RECORD_BATCH];
++    struct arm_tread *arm;
++    size_t n = MIN(len / sizeof(*arm), ARRAY_SIZE(native));
++    abi_long ret;
++
++    if (!n) {
++        return 0;
++    }
++    arm = lock_user(VERIFY_WRITE, addr, n * sizeof(*arm), false);
++    if (!arm) {
++        return -TARGET_EFAULT;
++    }
++    ret = get_errno(safe_read(fd, native, n * sizeof(*native)));
++    if (ret > 0) {
++        n = ret / sizeof(*native);
++        for (size_t i = 0; i < n; i++) {
++            arm[i].event = native[i].event;
++            arm[i].sec = native[i].tstamp.tv_sec;
++            arm[i].nsec = native[i].tstamp.tv_nsec;
++            arm[i].val = native[i].val;
++        }
++        ret = n * sizeof(*arm);
++    }
++    unlock_user(arm, addr, ret > 0 ? ret : 0);
++    return ret;
++}
++
++static abi_long arm_timer_mode(int fd, abi_ulong addr)
++{
++    int enable;
++    abi_long ret;
++
++    if (copy_from_user(&enable, addr, sizeof(enable))) {
++        return -TARGET_EFAULT;
++    }
++    ret = get_errno(safe_ioctl(fd, SNDRV_TIMER_IOCTL_TREAD_OLD, &enable));
++    if (ret >= 0) {
++        arm_set_state(fd, (ArmFileState){ .mode = enable ? ARM_TIMER : ARM_RAW });
++    }
++    return ret;
++}
+diff --git a/linux-user/syscall.c b/linux-user/syscall.c
+index 335e985..ee09d51 100644
+--- a/linux-user/syscall.c
++++ b/linux-user/syscall.c
+@@ -9866,6 +9866,16 @@ static abi_long do_syscall1(CPUArchState *cpu_env, int num, abi_long arg1,
+         _exit(arg1);
+         return 0; /* avoid warning */
+     case TARGET_NR_read:
++#ifdef NAC_ARM_IOCTL
++        switch (arm_state(arg1).mode) {
++        case ARM_INPUT:
++            return arm_events(arg1, arg2, arg3, false);
++        case ARM_TIMER:
++            return arm_timer_read(arg1, arg2, arg3);
++        case ARM_RAW:
++            break;
++        }
++#endif
+         if (arg2 == 0 && arg3 == 0) {
+             return get_errno(safe_read(arg1, 0, 0));
+         } else {
+@@ -9880,6 +9890,11 @@ static abi_long do_syscall1(CPUArchState *cpu_env, int num, abi_long arg1,
+         }
+         return ret;
+     case TARGET_NR_write:
++#ifdef NAC_ARM_IOCTL
++        if (arm_state(arg1).mode == ARM_INPUT) {
++            return arm_events(arg1, arg2, arg3, true);
++        }
++#endif
+         if (arg2 == 0 && arg3 == 0) {
+             return get_errno(safe_write(arg1, 0, 0));
+         }
