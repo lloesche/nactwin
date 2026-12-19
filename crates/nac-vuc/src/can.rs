@@ -81,10 +81,85 @@ pub enum Gear {
     Drive(Option<NonZeroU8>),
 }
 
+/// Each row gives a BSI code, link and settings name, English label and calibration suffix.
+/// The firmware uses some unexpected spellings for its public resource switches.
+macro_rules! languages {
+    ($($(#[$attr:meta])* $language:ident = $code:literal, $name:literal, $label:literal,
+        $switch:literal;)*) => {
+        /// The display languages enabled by the emulated car's calibration.
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        pub enum Language {
+            $($(#[$attr])* $language = $code,)*
+        }
+
+        impl Language {
+            /// The installed translations in English alphabetical order.
+            pub const ALL: &[Self] = &[$(Self::$language,)*];
+
+            /// The public calibration switches for the car's installed translations.
+            pub const SWITCHES: &[&str] = &[$(concat!("ERG_OVIP_DAT_DG_", $switch),)*];
+
+            /// The language's name in the car settings and VUC protocol.
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$language => $name,)*
+                }
+            }
+
+            /// The English name of the language in the car's settings panel.
+            pub const fn label(self) -> &'static str {
+                match self {
+                    $(Self::$language => $label,)*
+                }
+            }
+        }
+    };
+}
+
+languages! {
+    Arabic = 18, "arabic", "Arabic", "ARAB";
+    BrazilianPortuguese = 8, "brazilian_portuguese", "Brazilian Portuguese", "BRAZILIAN";
+    Bulgarian = 19, "bulgarian", "Bulgarian", "BULGARIAN";
+    Croatian = 16, "croatian", "Croatian", "CROAT";
+    Czech = 15, "czech", "Czech", "CZECH";
+    Danish = 21, "danish", "Danish", "DANE";
+    Dutch = 6, "dutch", "Dutch", "DUTCH";
+    English = 1, "english", "English", "ENGLISH";
+    Estonian = 22, "estonian", "Estonian", "ESTONIAN";
+    Finnish = 24, "finnish", "Finnish", "FINOIS";
+    French = 0, "french", "French", "FRENCH";
+    #[default]
+    German = 2, "german", "German", "GERMAN";
+    Greek = 7, "greek", "Greek", "GREEK";
+    Hungarian = 17, "hungarian", "Hungarian", "HUNGARIAN";
+    Italian = 4, "italian", "Italian", "ITALIAN";
+    Norwegian = 26, "norwegian", "Norwegian", "NORWEGIAN";
+    Polish = 9, "polish", "Polish", "POLISH";
+    Portuguese = 5, "portuguese", "Portuguese", "PORTUGUESE";
+    Romanian = 27, "romanian", "Romanian", "ROUMANIAN";
+    Russian = 14, "russian", "Russian", "RUSSIAN";
+    Serbian = 28, "serbian", "Serbian", "SERB";
+    SimplifiedChinese = 11, "simplified_chinese", "Simplified Chinese", "SIMPLIFIED_CHINESE";
+    Spanish = 3, "spanish", "Spanish", "SPANISH";
+    Swedish = 29, "swedish", "Swedish", "SWEDE";
+    Turkish = 12, "turkish", "Turkish", "TURKISH";
+    Ukrainian = 30, "ukrainian", "Ukrainian", "UKRANIAN";
+    Vietnamese = 31, "vietnamese", "Vietnamese", "VIETNAMESE";
+}
+
+impl Language {
+    /// Reads the name used in the car settings and VUC protocol.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|language| language.name() == name)
+    }
+}
+
 /// The vehicle as the head unit's CAN frames and the instrument cluster describe it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Vehicle {
     pub ignition: bool,
+    /// The display language the BSI broadcasts on the comfort bus.
+    pub language: Language,
     /// Speed in 0.01 km/h.
     pub speed: u16,
     /// Selected transmission gear (source of truth for CAN reverse-gear state).
@@ -103,6 +178,7 @@ impl Default for Vehicle {
     fn default() -> Self {
         Vehicle {
             ignition: true,
+            language: Language::default(),
             speed: 0,
             gear: Gear::Park,
             handbrake: true,
@@ -154,6 +230,11 @@ const NIGHT: Signal = Signal::new(26, 1);
 const BRIGHTNESS: Signal = Signal::new(28, 4);
 /// The vehicle's life phase (PHASE_VIE; PSA: 1 is normal use).
 const LIFE_PHASE: Signal = Signal::new(37, 3);
+
+/// The BSI's units and language. This car's read-only coding lets only the BSI choose.
+const VEHICLE_SETTINGS: u16 = 0x260;
+const UNITS_AVAILABLE: Signal = Signal::new(0, 1);
+const LANGUAGE: Signal = Signal::new(1, 5);
 
 /// 0x0F6, the engine's status.
 const ENGINE_STATUS: u16 = 0x0f6;
@@ -219,6 +300,7 @@ impl Vehicle {
                     (REVERSE, u64::from(self.is_reverse())),
                 ]),
             ),
+            (VEHICLE_SETTINGS, frame(&[(UNITS_AVAILABLE, 1), (LANGUAGE, self.language as u64)])),
             (SPEED_FRAME, frame(&[(SPEED, u64::from(self.speed))])),
             (CLUSTER, frame(&[(PARKING_BRAKE, u64::from(self.handbrake))])),
             (WHEEL_TICKS, [0; 8]),
@@ -283,7 +365,7 @@ mod tests {
     #[test]
     fn a_parked_vehicle_reports_ignition_on_and_no_speed() {
         let frames = Vehicle::default().frames();
-        assert_eq!(frames.len(), 6);
+        assert_eq!(frames.len(), 7);
         assert!(frames.iter().all(|frame| frame[..2] == [0x02, 0x01] && frame[4] == 8));
 
         let engine = data(&frames, ENGINE_STATUS);
@@ -301,6 +383,18 @@ mod tests {
         let off = Vehicle { ignition: false, gear: Gear::Reverse, ..Vehicle::default() }.frames();
         let engine = data(&off, ENGINE_STATUS);
         assert_eq!((IGNITION.get(&engine), REVERSE.get(&engine)), (0, 1));
+    }
+
+    #[test]
+    fn the_bsi_reports_german_by_default_and_encodes_every_installed_language() {
+        assert_eq!(data(&Vehicle::default().frames(), 0x260), [0x88, 0, 0, 0, 0, 0, 0, 0]);
+        for &language in Language::ALL {
+            assert_eq!(Language::from_name(language.name()), Some(language));
+            let car = Vehicle { language, ..Vehicle::default() };
+            let settings = data(&car.frames(), 0x260);
+            assert_eq!(UNITS_AVAILABLE.get(&settings), 1);
+            assert_eq!(LANGUAGE.get(&settings), language as u64);
+        }
     }
 
     #[test]

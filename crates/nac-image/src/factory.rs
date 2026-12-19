@@ -4,6 +4,11 @@
 //! docs/imageio.md). The emulator writes the same blocks when it makes a new NAND image, so the
 //! unit has its hardware info from the bootloader's first read on.
 
+#[cfg(feature = "language")]
+mod language;
+#[cfg(feature = "language")]
+pub use language::language;
+
 use std::io::{self, Read, Seek, Write};
 
 use nac_iio::hwinfo::{HwInfo, key};

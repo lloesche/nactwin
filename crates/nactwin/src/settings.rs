@@ -8,6 +8,7 @@
 //!     "longitude": 9.9925,
 //!     "altitude": 8
 //!   },
+//!   "language": "german",
 //!   "radio_sound": true,
 //!   "watchdog": "reset"
 //! }
@@ -16,6 +17,7 @@
 //! - `place`: where the car is parked. The emulated GNSS receiver reports it, and the radio
 //!   receives the stations on air there. Without it the car is parked in Frankfurt am Main
 //!   ([`Place::DEFAULT`]); `--place` on the command line overrides it for one run without saving.
+//! - `language`: the car's display language (`"german"` by default). See [`Language::ALL`].
 //! - `radio_sound`: whether the radio's station plays on the PC (default: `true`, as in the car);
 //!   `--radio-sound` overrides it for one run without saving.
 //! - `watchdog`: what the vehicle controller does when the unit's lifesign stops — `"reset"` (the
@@ -28,6 +30,7 @@ use std::path::{Path, PathBuf};
 
 use nac_broadcast::geo::Position;
 use nac_gnss::fix::Fix;
+pub use nac_vuc::can::Language;
 use nac_vuc::config::Watchdog;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -72,6 +75,9 @@ pub enum SettingsError {
 pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub place: Option<Place>,
+    /// The display language selected for the car.
+    #[serde(with = "language_serde")]
+    pub language: Language,
     pub radio_sound: bool,
     #[serde(with = "watchdog_serde")]
     pub watchdog: Watchdog,
@@ -79,7 +85,12 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { place: None, radio_sound: true, watchdog: Watchdog::Reset }
+        Settings {
+            place: None,
+            language: Language::default(),
+            radio_sound: true,
+            watchdog: Watchdog::Reset,
+        }
     }
 }
 
@@ -161,6 +172,15 @@ impl UserSettings {
         });
         let watchdog = self.overrides.watchdog.unwrap_or(self.saved.watchdog);
         EffectiveSettings { place, radio_sound, watchdog }
+    }
+
+    /// Sets the car's language and returns whether it changed.
+    pub fn set_language(&mut self, language: Language) -> bool {
+        if self.saved.language == language {
+            return false;
+        }
+        self.saved.language = language;
+        true
     }
 
     /// Updates the persisted watchdog setting unless overridden on the command line.
@@ -352,6 +372,22 @@ impl Settings {
     }
 }
 
+/// Stores the display language by its canonical VUC name.
+mod language_serde {
+    use nac_vuc::can::Language;
+    use serde::{Deserialize, Deserializer, Serializer, de};
+
+    pub fn serialize<S: Serializer>(language: &Language, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(language.name())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Language, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        Language::from_name(&name)
+            .ok_or_else(|| de::Error::custom(format!("unknown display language {name:?}")))
+    }
+}
+
 /// Serializes and deserializes [`Watchdog`] using its canonical names (`"reset"`, `"log"`).
 mod watchdog_serde {
     use nac_vuc::config::Watchdog;
@@ -392,16 +428,38 @@ mod tests {
         let loaded = Settings::load(&dir).unwrap();
         let place = loaded.place.unwrap();
         assert_eq!((place.latitude(), place.longitude(), place.altitude()), (53.55, 9.99, 0.0));
+        assert_eq!(loaded.language, Language::German);
         assert!(loaded.radio_sound);
         assert_eq!(loaded.watchdog, Watchdog::Reset);
 
         fs::write(dir.join(FILE), r#"{ "radio_sound": false, "watchdog": "log" }"#).unwrap();
         assert_eq!(
             Settings::load(&dir).unwrap(),
-            Settings { place: None, radio_sound: false, watchdog: Watchdog::Log }
+            Settings { radio_sound: false, watchdog: Watchdog::Log, ..Settings::default() }
         );
         fs::remove_dir_all(dir).unwrap();
         assert!(Place::DEFAULT.parked().is_valid());
+    }
+
+    #[test]
+    fn language_changes_survive_a_restart() {
+        let dir = temp_dir("language");
+        let mut user = UserSettings::default();
+        assert!(!user.set_language(Language::German));
+        for (language, name) in [
+            (Language::English, "english"),
+            (Language::French, "french"),
+            (Language::German, "german"),
+        ] {
+            assert!(user.set_language(language));
+            user.save(&dir).unwrap();
+            let text = fs::read_to_string(dir.join(FILE)).unwrap();
+            assert!(text.contains(&format!(r#""language": "{name}""#)));
+            user = UserSettings::load(&dir, Overrides::default());
+            assert!(user.read_error().is_none());
+            assert_eq!(user.saved().language, language);
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -412,6 +470,7 @@ mod tests {
             r#"{ "place": { "latitude": 50, "longitude": 8, "altitude": 50000 } }"#,
             r#"{ "plaec": {} }"#,
             r#"{ "place": { "latitude": 50, "longitude": 8, "extra": 1 } }"#,
+            r#"{ "language": "unknown" }"#,
             r#"{ "watchdog": "maybe" }"#,
             r#"{ not valid json"#,
         ] {
@@ -429,6 +488,7 @@ mod tests {
         let dir = temp_dir("save");
         let first = Settings {
             place: Some(Place::new(53.5511, 9.9937, 12.0).unwrap()),
+            language: Language::English,
             radio_sound: false,
             watchdog: Watchdog::Log,
         };
@@ -440,7 +500,7 @@ mod tests {
 
         // Overwriting an existing settings.json must succeed cleanly (including on Windows)
         // and leave no temporary files behind.
-        let second = Settings { place: None, radio_sound: true, watchdog: Watchdog::Reset };
+        let second = Settings::default();
         second.save(&dir).unwrap();
         assert_eq!(Settings::load(&dir).unwrap(), second);
         let text = fs::read_to_string(dir.join(FILE)).unwrap();
@@ -456,8 +516,7 @@ mod tests {
         let dir = temp_dir("overrides");
         let saved = Settings {
             place: Some(Place::new(48.137, 11.576, 519.0).unwrap()),
-            radio_sound: true,
-            watchdog: Watchdog::Reset,
+            ..Settings::default()
         };
         saved.save(&dir).unwrap();
 

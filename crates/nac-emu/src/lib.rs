@@ -85,6 +85,7 @@ pub use machine::{Endpoints, MAX_CPUS, MachineConfig, Ports, UNIT_CPUS, Update};
 use nac_image::boot::VUC_CONFIG_PATH;
 use nac_image::bootloader::BootMode;
 use nac_image::update::System;
+use nac_vuc::can::Language;
 pub use nac_vuc::config::{VucConfig, Watchdog};
 use qmp::{Qmp, QmpError};
 pub use sound::{AudioDriver, Sound};
@@ -276,6 +277,13 @@ impl Machine {
             fs::read(&config.init).context(|| format!("reading {}", config.init.display()))?;
         let mut payload = config.payload.clone();
         payload.push(GuestFile::new(VUC_CONFIG_PATH, config.vuc.text().into_bytes(), 0o644));
+        let resources = &config.update.resources;
+        let archive = File::open(resources)
+            .and_then(|file| nac_image::factory::language(file, Language::SWITCHES))
+            .context(|| {
+                format!("preparing the language calibration from {}", resources.display())
+            })?;
+        payload.push(GuestFile::new(nac_image::emulation::LANGUAGE_ARCHIVE, archive, 0o644));
         let initramfs =
             initramfs::build(&init, &payload).map_err(|err| Error::Config(err.to_string()))?;
         let initramfs_path = config.initramfs_path();

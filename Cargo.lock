@@ -1886,7 +1886,10 @@ version = "0.1.0"
 name = "nac-image"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "nac-iio",
+ "serde_json",
+ "tar",
  "thiserror 2.0.21",
 ]
 

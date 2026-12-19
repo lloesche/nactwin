@@ -140,6 +140,10 @@ impl Vuc {
                 Action::Host(GuestMessage::Hello { version: VERSION }),
                 Action::Host(GuestMessage::Mode(self.mode)),
             ],
+            HostMessage::Language(language) => {
+                self.vehicle.language = language;
+                self.vehicle_frames()
+            }
             HostMessage::Ignition { on } => self.switch_ignition(on, now),
             HostMessage::Supply { low } => vec![Action::Supply { low }],
             HostMessage::Key { key, down } => to_key_devices(self.keypad.switch(key, down, now)),
@@ -452,6 +456,21 @@ mod tests {
             vuc.device_event(VucDevice::Can, &wrote_frame(&tx_usdt), now),
             [Action::Host(GuestMessage::Can { id: 0x328, data: vec![0x30] })]
         );
+    }
+
+    #[test]
+    fn language_changes_reach_the_can_plugin_as_soon_as_it_listens() {
+        let now = Instant::now();
+        let mut vuc = Vuc::new(now);
+        let english = HostMessage::Language(can::Language::English);
+        assert!(vuc.host_message(&english, now).is_empty());
+        let ready = wrote_frame(&[0x42, 0, 0, 0, 0, 1]);
+        let settings = |byte| {
+            Action::send(VucDevice::Can, can::bus_frame(0x260, &[byte, 0, 0, 0, 0, 0, 0, 0]))
+        };
+        assert!(vuc.device_event(VucDevice::Can, &ready, now).contains(&settings(0x84)));
+        let french = HostMessage::Language(can::Language::French);
+        assert!(vuc.host_message(&french, now).contains(&settings(0x80)));
     }
 
     #[test]

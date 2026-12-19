@@ -20,11 +20,14 @@
 
 mod connectivity;
 mod dirana;
+mod language;
 mod lifecycle;
 mod lvds;
 mod maps;
 mod positioning;
 pub mod update_system;
+
+pub use language::LANGUAGE_ARCHIVE;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -214,7 +217,8 @@ pub fn overlay(rootfs: &Path) -> Result<Layout, EmulationError> {
     layout = lifecycle::overlay(layout);
     // The touchscreen's LVDS back-channel: /dev/lvds_ts and the touch input devices.
     layout = lvds::overlay(layout);
-    // The images the factory and the bootloader provide.
+    // The production unit's language calibration, installed by persistence administration.
+    layout = language::overlay(layout);
     // The GNSS receiver at the far end of its wires, and the inertial sensors' motion.
     layout = positioning::overlay(layout);
     // The Dirana3 (AM/FM tuners, audio DSP) on its I2C bus.

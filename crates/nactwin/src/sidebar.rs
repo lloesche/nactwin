@@ -17,9 +17,10 @@ use crate::logging;
 use crate::machine;
 use crate::net::Status;
 use crate::session::{Phase, Session};
-use crate::settings::{Place, RadioSound, SettingsError, UserSettings};
+use crate::settings::{Language, Place, RadioSound, SettingsError, UserSettings};
 use crate::ui::{ChipState, ERROR_TEXT, Mark, chip_state, console_toggle};
 use crate::usb::UsbPassthrough;
+use crate::vuc::VucSession;
 
 /// Callback that opens a folder in the platform's file manager.
 pub type FolderOpener = Arc<dyn Fn(&Path) -> io::Result<()> + Send + Sync>;
@@ -34,6 +35,7 @@ pub(crate) struct DisplayInfo {
 /// Borrowed state the sidebar renders and updates during one frame.
 pub(crate) struct SidebarView<'a> {
     pub session: &'a mut Session,
+    pub controls: Option<&'a VucSession>,
     pub attached: bool,
     pub display: Option<DisplayInfo>,
     pub console_enlarged: &'a mut bool,
@@ -80,6 +82,7 @@ impl Sidebar {
     pub(crate) fn show(&mut self, ui: &mut Ui, view: SidebarView<'_>) {
         let SidebarView {
             session,
+            controls,
             attached,
             display,
             console_enlarged,
@@ -97,7 +100,7 @@ impl Sidebar {
 
         ui.separator();
         ui.heading("Settings");
-        self.settings_section(ui, session);
+        self.settings_section(ui, session, controls);
 
         ui.separator();
         ui.heading("Logs");
@@ -170,7 +173,12 @@ impl Sidebar {
         });
     }
 
-    fn settings_section(&mut self, ui: &mut Ui, session: &mut Session) {
+    fn settings_section(
+        &mut self,
+        ui: &mut Ui,
+        session: &mut Session,
+        controls: Option<&VucSession>,
+    ) {
         if let Some(error) = self.settings.read_error() {
             ui.label(
                 RichText::new(format!(
@@ -219,6 +227,25 @@ impl Sidebar {
         {
             self.apply_and_save_settings(session);
         }
+
+        ui.horizontal(|ui| {
+            ui.label("Language").on_hover_text("The car's display language. Applies immediately.");
+            let mut language = self.settings.saved().language;
+            egui::ComboBox::from_id_salt("language").selected_text(language.label()).show_ui(
+                ui,
+                |ui| {
+                    for &choice in Language::ALL {
+                        ui.selectable_value(&mut language, choice, choice.label());
+                    }
+                },
+            );
+            if self.settings.set_language(language) {
+                if let Some(controls) = controls {
+                    controls.set_language(language);
+                }
+                self.apply_and_save_settings(session);
+            }
+        });
 
         let place_overridden = self.settings.overrides().place.is_some();
         let place_hover = if place_overridden {

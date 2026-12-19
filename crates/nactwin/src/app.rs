@@ -271,7 +271,9 @@ impl NactwinApp {
             let traffic = self.session.vuc_traffic().cloned().unwrap_or_default();
             self.controls = target.map(|addr| {
                 let ctx = ctx.clone();
-                VucSession::spawn(addr, traffic, move || ctx.request_repaint())
+                VucSession::spawn(addr, traffic, self.settings().saved().language, move || {
+                    ctx.request_repaint()
+                })
             });
         }
         let reports = self.controls.as_ref().map(VucSession::drain_watchdog_reports);
@@ -580,6 +582,7 @@ impl NactwinApp {
                         ui,
                         SidebarView {
                             session: &mut self.session,
+                            controls: self.controls.as_ref(),
                             attached,
                             display,
                             console_enlarged: &mut self.dashboard.console_enlarged,

@@ -6,10 +6,11 @@
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use nac_cluster::Cluster;
 use nac_link::Traffic;
+use nac_vuc::can::Language;
 use nac_vuc::controls::{ControlLink, Event};
 
 /// Maximum queued watchdog reports kept between UI frames.
@@ -19,11 +20,14 @@ const MAX_WATCHDOG_REPORTS: usize = 64;
 struct Shared {
     cluster: Cluster,
     watchdog: VecDeque<bool>,
+    language: Language,
+    // The link owns its reader callback. A strong reference here would keep it alive.
+    link: Weak<ControlLink>,
 }
 
 /// One live VUC link together with its cluster state and watchdog queue.
 pub struct VucSession {
-    link: ControlLink,
+    link: Arc<ControlLink>,
     state: Arc<Mutex<Shared>>,
 }
 
@@ -33,15 +37,20 @@ impl VucSession {
     pub fn spawn(
         addr: SocketAddr,
         traffic: Arc<Traffic>,
+        language: Language,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
-        let state = Arc::new(Mutex::new(Shared::default()));
+        let state = Arc::new(Mutex::new(Shared { language, ..Shared::default() }));
+        // Publish the link before the reader can process its first greeting.
+        let mut initial = state.lock().unwrap_or_else(|e| e.into_inner());
         let shared = Arc::clone(&state);
-        let link = ControlLink::spawn(addr, traffic, move |event| {
+        let link = Arc::new(ControlLink::spawn(addr, traffic, move |event| {
             if apply_event(&shared, event) {
                 wake();
             }
-        });
+        }));
+        initial.link = Arc::downgrade(&link);
+        drop(initial);
         Self { link, state }
     }
 
@@ -55,6 +64,13 @@ impl VucSession {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).cluster.clone()
     }
 
+    /// Updates the car's language immediately and remembers it across reconnects.
+    pub fn set_language(&self, language: Language) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.language = language;
+        self.link.language(language);
+    }
+
     /// Drains all watchdog reports received since the last call.
     pub fn drain_watchdog_reports(&self) -> Vec<bool> {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).watchdog.drain(..).collect()
@@ -66,6 +82,9 @@ fn apply_event(shared: &Mutex<Shared>, event: Event) -> bool {
     let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
     match event {
         Event::Connected => {
+            if let Some(link) = guard.link.upgrade() {
+                link.language(guard.language);
+            }
             if guard.cluster == Cluster::default() {
                 false
             } else {
@@ -124,6 +143,16 @@ mod tests {
     }
 
     #[test]
+    fn the_car_ignores_startup_language_frames() {
+        let shared = Mutex::new(Shared::default());
+        for byte in [0x00, 0x04, 0x08, 0x80] {
+            let data = vec![byte, 0x18, 0, 0, 0, 0x40, 0, 0];
+            assert!(!apply_event(&shared, Event::Can { id: 0x15b, data }));
+        }
+        assert_eq!(shared.lock().unwrap().language, Language::German);
+    }
+
+    #[test]
     fn spawned_session_decodes_can_and_watchdog_over_loopback() {
         use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
@@ -133,10 +162,14 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let wakes = Arc::new(AtomicUsize::new(0));
         let wakes_cb = Arc::clone(&wakes);
-        let session =
-            VucSession::spawn(listener.local_addr().unwrap(), Arc::default(), move || {
+        let session = VucSession::spawn(
+            listener.local_addr().unwrap(),
+            Arc::default(),
+            Language::German,
+            move || {
                 wakes_cb.fetch_add(1, Ordering::Relaxed);
-            });
+            },
+        );
         let (mut vuc, _) = listener.accept().unwrap();
         let mut lines = BufReader::new(vuc.try_clone().unwrap()).lines();
         assert_eq!(lines.next().unwrap().unwrap(), "hello 1");
@@ -151,6 +184,12 @@ mod tests {
         assert_eq!(session.cluster().nav.displayed_speed_limit(), Some(80));
         assert_eq!(session.drain_watchdog_reports(), vec![false]);
         assert!(session.drain_watchdog_reports().is_empty());
+        vuc.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        session.set_language(Language::English);
+        assert_eq!(lines.next().unwrap().unwrap(), "language german");
+        assert_eq!(lines.next().unwrap().unwrap(), "language english");
+        vuc.write_all(b"hello 1\n").unwrap();
+        assert_eq!(lines.next().unwrap().unwrap(), "language english");
         drop(session);
     }
 }

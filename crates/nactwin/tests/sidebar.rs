@@ -19,7 +19,7 @@ use nactwin::installed::Record;
 use nactwin::logging;
 use nactwin::machine::{self, UnavailableLauncher};
 use nactwin::session::Session;
-use nactwin::settings::{Overrides, Place, RadioSound, Settings, UserSettings};
+use nactwin::settings::{Language, Overrides, Place, RadioSound, Settings, UserSettings};
 
 const SCREEN: Rect = Rect { min: Pos2::ZERO, max: Pos2 { x: 1600.0, y: 940.0 } };
 
@@ -254,12 +254,18 @@ fn broken_settings_json_is_not_overwritten_until_the_user_explicitly_overwrites(
 }
 
 #[test]
+fn the_language_picker_saves_the_selection() {
+    let mut h = Harness::new("language", UserSettings::default(), false);
+    h.click_text("German");
+    h.click_text("Bulgarian");
+    assert_eq!(h.app.settings().saved().language, Language::Bulgarian);
+    assert_eq!(Settings::load(&h.data_dir).unwrap().language, Language::Bulgarian);
+}
+
+#[test]
 fn cli_overrides_stay_locked_in_the_sidebar_and_never_save_to_settings_json() {
-    let saved = Settings {
-        place: Some(Place::new(48.137, 11.576, 519.0).unwrap()),
-        radio_sound: true,
-        watchdog: Watchdog::Reset,
-    };
+    let saved =
+        Settings { place: Some(Place::new(48.137, 11.576, 519.0).unwrap()), ..Settings::default() };
     let overrides = Overrides {
         place: Some(Place::at(Position::new(53.55, 9.99)).unwrap()),
         radio_sound: Some(RadioSound::Off),

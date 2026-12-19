@@ -14,6 +14,7 @@
 //! |---|---|
 //! | `hello 1` | the vehicle is connected; the VUC answers with `hello` and the mode it asks for |
 //! | `ignition on`, `ignition off` | the ignition was switched |
+//! | `language <name>` | the BSI's display language |
 //! | `supply low`, `supply normal` | the vehicle's supply voltage fell below the head unit's low-voltage threshold, or is back: for the board's low-voltage detector, not the VUC |
 //! | `key <key> down`, `key <key> up` | a key went down or up, e.g. `key wheel-volume-up down` (names in [`Key`]) |
 //! | `turn <rotary> <steps>` | a rotary encoder turned, positive clockwise: `turn volume -2` (names in [`Rotary`]) |
@@ -32,7 +33,7 @@
 
 use std::fmt;
 
-use crate::can::MAX_CAN_ID;
+use crate::can::{Language, MAX_CAN_ID};
 use crate::keys::{Key, Rotary};
 use crate::sys::AppMode;
 
@@ -48,6 +49,8 @@ pub enum HostMessage {
     Hello {
         version: u32,
     },
+    /// The car selected a display language.
+    Language(Language),
     Ignition {
         on: bool,
     },
@@ -104,6 +107,7 @@ impl fmt::Display for HostMessage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             HostMessage::Hello { version } => write!(f, "hello {version}"),
+            HostMessage::Language(language) => write!(f, "language {}", language.name()),
             HostMessage::Ignition { on: true } => write!(f, "ignition on"),
             HostMessage::Ignition { on: false } => write!(f, "ignition off"),
             HostMessage::Supply { low: true } => write!(f, "supply low"),
@@ -141,6 +145,7 @@ impl HostMessage {
             ["hello", version] => {
                 version.parse().ok().map(|version| HostMessage::Hello { version })
             }
+            ["language", name] => Language::from_name(name).map(HostMessage::Language),
             ["ignition", "on"] => Some(HostMessage::Ignition { on: true }),
             ["ignition", "off"] => Some(HostMessage::Ignition { on: false }),
             ["supply", "low"] => Some(HostMessage::Supply { low: true }),
@@ -153,7 +158,10 @@ impl HostMessage {
             ["turn", rotary, steps] => Rotary::from_name(rotary)
                 .zip(steps.parse().ok())
                 .map(|(rotary, steps)| HostMessage::Turn { rotary, steps }),
-            [keyword, ..] if ["hello", "ignition", "supply", "key", "turn"].contains(&keyword) => {
+            [keyword, ..]
+                if ["hello", "ignition", "supply", "key", "turn", "language"]
+                    .contains(&keyword) =>
+            {
                 None
             }
             _ => return Ok(None),
@@ -235,6 +243,7 @@ mod tests {
     fn host_messages_round_trip() {
         for message in [
             HostMessage::Hello { version: VERSION },
+            HostMessage::Language(Language::English),
             HostMessage::Ignition { on: true },
             HostMessage::Ignition { on: false },
             HostMessage::Supply { low: true },
@@ -287,6 +296,9 @@ mod tests {
         for line in [
             "ignition",
             "ignition maybe",
+            "language",
+            "language unknown",
+            "language german extra",
             "hello x",
             "hello 1 2",
             "supply",

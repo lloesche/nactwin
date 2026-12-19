@@ -12,7 +12,7 @@ nac-atb = { path = "../nac-atb" }
 nac-csr = { path = "../nac-csr" }
 nac-factory = { path = "../nac-factory" }
 nac-iio = { path = "../nac-iio" }
-nac-image = { path = "../nac-image" }
+nac-image = { path = "../nac-image", features = ["language"] }
 nac-vuc = { path = "../nac-vuc" }
 serde_json.workspace = true
 thiserror.workspace = true

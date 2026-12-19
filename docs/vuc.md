@@ -109,8 +109,37 @@ sends:
 | 0x0F6 | ignition (ETAT_PRINCIP_SEV, bits 3–4), coolant temperature (TEAU, 8–15), odometer (KM_TOTAL, 16–39, 0.1 km), outside temperature (T_EXT_FILT, 48–55), reverse gear (ETAT_MA, bit 56) |
 | 0x0B6 | speed (VITV, bits 16–31, 0.01 km/h) |
 | 0x128 | the cluster's lamps: lights, indicators, parking brake (FRPK, bit 30) |
+| 0x260 | the body controller's units and language, availability at bit 0 and language at bits 1–5 |
 | 0x0E6 | the rear wheels' tick counters (dead reckoning) |
 | 0x3F0 | engine speed, brake switch |
+
+### Display language
+
+The body controller (BSI) remembers the car's language. In the app, the language picker
+beside Place saves it as `language` in `settings.json`. The default is `"german"`. The
+head unit transmits language on 0x15B with the same bit layout. Even during startup it
+can briefly assert availability. The car ignores these frames because its coding gives
+the BSI sole control over language. Codes 0, 1 and 2 mean French, English and German.
+The remaining supported codes are in [`Language`](../crates/nac-vuc/src/can.rs).
+
+The head unit filters the BSI's choice against its calibrated list of languages. The
+calibration and the presence of the translation files are separate. On a unit with an
+empty list the UI falls back to English. A valid BSI change updates the live display
+and the active user's language in the unit's own settings. The keyboard can follow the
+display language. Temperature, distance and date format have their own settings.
+
+On the production image a startup service gives the persistence administrator a public
+resource package before the UI starts. The package adds missing configurable defaults
+for 27 display languages. Existing choices and the factory defaults remain intact. The
+first installation can take a minute or more. A checksum on the persistent volume lets
+later starts skip installation until the package changes. If installation fails, the UI
+can still start and the service retries on the next boot.
+
+The picker offers only translations with an exact match between the UI's locale names
+and the installed files. That leaves out `ja-JA.qm`, `kr-KR.qm`, `fa-FA.qm` and `il-IL.qm`.
+The Chinese translation matches simplified Chinese. The datastore has no match for
+traditional Chinese. With the standard read-only coding the unit takes the language
+from the car and hides the language entry in its own Settings menu.
 
 ### `vuc_aud`, `vuc_engsnd`, `vuc_rad`: requests the VUC confirms
 
@@ -196,6 +225,7 @@ The host sends:
 | Line | Meaning |
 |---|---|
 | `ignition on`, `ignition off` | the ignition was switched |
+| `language <name>` | the car's display language, e.g. `language german` |
 | `supply low`, `supply normal` | the supply voltage, for the board's [low-voltage detector](vlow.md) rather than the VUC |
 | `key <key> down`, `key <key> up` | a key went down or up: `key wheel-volume-up down`; the names are in [`nac_vuc::keys::Key`](../crates/nac-vuc/src/keys.rs) |
 | `turn <rotary> <steps>` | a rotary encoder turned, positive clockwise: `turn volume -2` (`volume`, `wheel-audio`, `wheel-menu`, `wheel-volume`) |

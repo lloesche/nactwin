@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use nac_link::{LinkClient, Traffic};
 
+use crate::can::Language;
 use crate::keys::{Key, Rotary};
 use crate::protocol::{GuestMessage, HostMessage, VERSION};
 
@@ -64,6 +65,11 @@ impl ControlLink {
     /// Returns the shared traffic counter for this VUC link.
     pub fn traffic(&self) -> &Arc<Traffic> {
         self.link.traffic()
+    }
+
+    /// Sends the car's display language to the VUC.
+    pub fn language(&self, language: Language) {
+        self.link.send(HostMessage::Language(language).line());
     }
 
     /// Sends a key press (`down == true`) or release.
