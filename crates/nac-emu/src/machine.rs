@@ -18,8 +18,10 @@
 //! - one 2D virtio-gpu framebuffer of [`DISPLAY_SIZE`] holding both NAC outputs side by side,
 //!   paired with a 3D `virtio-gpu-gl-pci` render node when host-GPU acceleration is active (see
 //!   [`crate::gpu`]);
-//! - the USB host controller ([`crate::usb`]) and, where the car has one, the telematics box on
-//!   it ([`crate::atb`]);
+//! - the USB host controllers: the primary xHCI controller (`usb.0`, carrying the telematics box
+//!   on port 1 where the car has one, [`crate::atb`], and host USB passthrough) and a dedicated
+//!   onboard-hub xHCI controller (`usb-onboard.0`, Bus 3) carrying the emulated Microchip USB4604
+//!   hub and Hub Feature Controller ([`crate::usb`], [`nac_usb_hub`]);
 //! - a virtio sound device carrying the unit's sound output, see [`crate::sound`];
 //! - the Bluetooth and Wi-Fi chip's link, a virtio serial port to the chip on the host
 //!   ([`crate::csr`], added by each start).
@@ -34,6 +36,7 @@ use nac_image::boot::{
     VUC_PORT_NAME,
 };
 use nac_image::bootloader::{Boot, BootMode, RunReason};
+use nac_usb_hub::HubLinks;
 use nac_vuc::config::VucConfig;
 
 use crate::accel::HostAccel;
@@ -336,16 +339,24 @@ pub(crate) struct LaunchBackends {
     pub renderer: Renderer,
 }
 
-/// The QEMU command line (without the executable) for a start that boots `boot`; `atb_ports`
-/// are the telematics box's links where the machine has one, and `backends` selects the host
-/// hypervisor accelerator, sound driver and virtio-gpu setup. The guest's restarts end QEMU
-/// (`-no-reboot`): each start goes through the host, as the unit's goes through its bootloader.
+/// Host-side loopback links for the machine's USB devices (the onboard hub and optional ATB).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct UsbLinks {
+    pub hub: HubLinks,
+    pub atb: Option<AtbPorts>,
+}
+
+/// The QEMU command line (without the executable) for a start that boots `boot`; `usb_links`
+/// carries the onboard USB4604 hub and HFC ports and the telematics box's links where the machine
+/// has one, and `backends` selects the host hypervisor accelerator, sound driver and virtio-gpu
+/// setup. The guest's restarts end QEMU (`-no-reboot`): each start goes through the host, as the
+/// unit's goes through its bootloader.
 pub(crate) fn qemu_args(
     config: &MachineConfig,
     boot: Boot,
     paused: bool,
     ports: Ports,
-    atb_ports: Option<AtbPorts>,
+    usb_links: UsbLinks,
     backends: LaunchBackends,
 ) -> Result<Vec<String>, String> {
     if !(1..=MAX_CPUS).contains(&config.cpus) {
@@ -455,8 +466,8 @@ pub(crate) fn qemu_args(
     args.extend(device_key::qemu_args(&config.device_key));
     args.extend(config.emmc.qemu_args());
     args.extend(config.update.qemu_args());
-    args.extend(usb::qemu_args());
-    if let Some(atb_ports) = atb_ports {
+    args.extend(usb::qemu_args(usb_links.hub));
+    if let Some(atb_ports) = usb_links.atb {
         args.extend(atb::qemu_args(atb_ports));
     }
     if paused {
@@ -563,9 +574,14 @@ mod tests {
         audio_driver: AudioDriver::None,
         renderer: Renderer::Software,
     };
+    const HUB_LINKS: HubLinks = HubLinks {
+        hub: SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 4551)),
+        hfc: SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 4552)),
+    };
+    const NO_ATB: UsbLinks = UsbLinks { hub: HUB_LINKS, atb: None };
 
     fn default_args(config: &MachineConfig) -> Result<Vec<String>, String> {
-        qemu_args(config, Boot::default(), false, PORTS, None, SOFTWARE)
+        qemu_args(config, Boot::default(), false, PORTS, NO_ATB, SOFTWARE)
     }
 
     #[test]
@@ -664,7 +680,7 @@ mod tests {
         assert_eq!(config.endpoints(PORTS).radio.port(), 4550);
 
         let low_vnc = Ports { vnc: 5000, ..PORTS };
-        assert!(qemu_args(&config, Boot::default(), false, low_vnc, None, SOFTWARE).is_err());
+        assert!(qemu_args(&config, Boot::default(), false, low_vnc, NO_ATB, SOFTWARE).is_err());
     }
 
     #[test]
@@ -674,7 +690,7 @@ mod tests {
             Boot::default(),
             false,
             PORTS,
-            None,
+            NO_ATB,
             LaunchBackends { audio_driver: AudioDriver::DirectSound, ..SOFTWARE },
         )
         .unwrap();
@@ -722,7 +738,10 @@ mod tests {
             Boot::default(),
             false,
             PORTS,
-            Some(AtbPorts { usb: 4601, network: 4602, mqtt: 4603 }),
+            UsbLinks {
+                hub: HUB_LINKS,
+                atb: Some(AtbPorts { usb: 4601, network: 4602, mqtt: 4603 }),
+            },
             SOFTWARE,
         )
         .unwrap();
@@ -731,15 +750,40 @@ mod tests {
     }
 
     #[test]
-    fn has_a_usb_controller_and_the_telematics_box_where_given_its_links() {
-        let devices =
-            |atb| qemu_args(&config(), Boot::default(), false, PORTS, atb, SOFTWARE).unwrap();
-        let without = devices(None);
-        assert!(values(&without, "-device").contains(&"qemu-xhci,id=usb"));
-        assert!(!values(&without, "-device").iter().any(|d| d.starts_with("usb-redir")));
+    fn has_a_usb_controller_onboard_hub_and_optional_telematics_box_in_order() {
+        let args = |atb| {
+            qemu_args(
+                &config(),
+                Boot::default(),
+                false,
+                PORTS,
+                UsbLinks { hub: HUB_LINKS, atb },
+                SOFTWARE,
+            )
+            .unwrap()
+        };
+        let without = args(None);
+        let without_devs = values(&without, "-device");
+        assert!(without_devs.contains(&"qemu-xhci,id=usb,p2=5,p3=4,addr=0x18"));
+        assert!(without_devs.contains(&"qemu-xhci,id=usb-onboard,p2=2,p3=1,addr=0x19"));
+        assert_eq!(
+            without_devs.iter().copied().filter(|d| d.starts_with("usb-redir")).collect::<Vec<_>>(),
+            [
+                "usb-redir,chardev=usb-hub,bus=usb-onboard.0,port=1,id=usb-hub",
+                "usb-redir,chardev=usb-hub-hfc,bus=usb-onboard.0,port=2,id=usb-hub-hfc",
+            ]
+        );
         let ports = AtbPorts { usb: 4601, network: 4602, mqtt: 4603 };
-        let with = devices(Some(ports));
-        assert!(values(&with, "-device").iter().any(|d| d.starts_with("usb-redir")));
+        let with = args(Some(ports));
+        let with_devs = values(&with, "-device");
+        assert_eq!(
+            with_devs.iter().copied().filter(|d| d.starts_with("usb-redir")).collect::<Vec<_>>(),
+            [
+                "usb-redir,chardev=usb-hub,bus=usb-onboard.0,port=1,id=usb-hub",
+                "usb-redir,chardev=usb-hub-hfc,bus=usb-onboard.0,port=2,id=usb-hub-hfc",
+                "usb-redir,chardev=atb-usb,bus=usb.0,port=1,id=atb",
+            ]
+        );
     }
 
     #[test]
@@ -751,7 +795,7 @@ mod tests {
             Boot::default(),
             false,
             PORTS,
-            None,
+            NO_ATB,
             LaunchBackends { renderer: Renderer::Virgl, ..SOFTWARE },
         )
         .unwrap();
@@ -776,12 +820,12 @@ mod tests {
     fn starts_paused_only_when_asked() {
         let config = config();
         assert!(
-            !qemu_args(&config, Boot::default(), false, PORTS, None, SOFTWARE)
+            !qemu_args(&config, Boot::default(), false, PORTS, NO_ATB, SOFTWARE)
                 .unwrap()
                 .contains(&"-S".to_owned())
         );
         assert!(
-            qemu_args(&config, Boot::default(), true, PORTS, None, SOFTWARE)
+            qemu_args(&config, Boot::default(), true, PORTS, NO_ATB, SOFTWARE)
                 .unwrap()
                 .contains(&"-S".to_owned())
         );
@@ -800,7 +844,7 @@ mod tests {
             Boot::default(),
             false,
             PORTS,
-            None,
+            NO_ATB,
             LaunchBackends { renderer: Renderer::Virgl, ..SOFTWARE },
         )
         .unwrap();
@@ -816,7 +860,7 @@ mod tests {
             Boot::default(),
             false,
             PORTS,
-            None,
+            NO_ATB,
             LaunchBackends { accel: HostAccel::Kvm, renderer: Renderer::Virgl, ..SOFTWARE },
         )
         .unwrap();

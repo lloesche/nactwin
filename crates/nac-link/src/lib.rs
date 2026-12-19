@@ -21,6 +21,7 @@ pub mod deadline;
 pub mod netdev;
 pub mod traffic;
 pub mod usbredir;
+mod usbredir_link;
 
 pub use client::LinkClient;
 pub use deadline::{Deadline, Stop};

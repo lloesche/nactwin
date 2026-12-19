@@ -37,8 +37,10 @@
 //!   is stopped when it is dropped, and a QEMU left behind by a crashed host program is ended at
 //!   the next start);
 //! - [`Emmc`]: the emulated eMMC, which the update system sets up, and the map image;
-//! - the USB host controller, and the telematics box on it ([`nac_atb`]), run by the machine
-//!   where the car has one ([`MachineConfig::atb`], [`Machine::atb`]);
+//! - the USB host controllers: the primary controller (`usb.0`, carrying the telematics box
+//!   [`nac_atb`] where the car has one, [`MachineConfig::atb`], [`Machine::atb`], and host USB
+//!   passthrough) and the onboard hub controller (`usb-onboard.0`, Bus 3, carrying the emulated
+//!   Microchip USB4604 hub [`nac_usb_hub`]);
 //! - the factory station ([`nac_factory`]), run by the machine while the unit is loaded in the
 //!   factory (see [`bootloader`]);
 //! - [`nand`]: the emulated NAND's image (created when missing; [`nand::unusable`] tells why

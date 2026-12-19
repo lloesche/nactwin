@@ -4,6 +4,7 @@
 
 use std::fs::{self, File};
 use std::io;
+use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus, Stdio};
 use std::time::Duration;
@@ -11,6 +12,7 @@ use std::time::Duration;
 use nac_factory::Station;
 use nac_image::bootloader::{Boot, BootMode};
 use nac_link::deadline::{Deadline, SLICE, Stop};
+use nac_usb_hub::{HubLinks, Usb4604};
 
 use crate::accel::HostAccel;
 use crate::atb::{self, AtbPorts};
@@ -18,7 +20,7 @@ use crate::bootloader::{Choice, Installed};
 use crate::console::{ConsoleWatch, Ending, Said};
 use crate::csr::{self, CsrPort};
 use crate::gpu::Renderer;
-use crate::machine::{self, LaunchBackends, MachineConfig, Ports};
+use crate::machine::{self, LaunchBackends, MachineConfig, Ports, UsbLinks};
 use crate::qmp::Qmp;
 use crate::sound::AudioDriver;
 use crate::{
@@ -52,6 +54,7 @@ pub(crate) struct Start {
     pub child: Child,
     /// What the guest said on its console during this start.
     pub console: ConsoleWatch,
+    usb_hub: Option<Usb4604>,
     pub atb: Option<nac_atb::TelematicsBox>,
     factory: Option<Station>,
     /// How the factory station failed, once it has.
@@ -83,17 +86,15 @@ impl Start {
         let boot = Boot { mode, reason: config.run_reason };
         // The factory loads the unit outside a car: no telematics box.
         let atb_ports = setup.atb_ports.filter(|_| mode != BootMode::FactoryLoad);
-        let factory_port = (mode == BootMode::FactoryLoad)
-            .then(factory::free_port)
-            .transpose()
-            .context(|| "finding a free port".into())?;
-        let csr_port = CsrPort::free().context(|| "finding a free port".into())?;
+        let start_ports = StartPorts::free(mode == BootMode::FactoryLoad)
+            .context(|| "finding free ports".into())?;
 
         // Whatever can fail before QEMU runs does so first. The station connects to the link
         // once QEMU serves it.
         let atb_log = atb_ports.map(|_| create(&config.atb_log_path())).transpose()?;
         let csr_log = create_log(&config.csr_log_path())?;
-        let factory = factory_port
+        let factory = start_ports
+            .factory
             .map(|port| {
                 let log = create(&config.factory_log_path())?;
                 factory::start(port, &config.update.resources, log)
@@ -103,32 +104,42 @@ impl Start {
         // QEMU writes the console log afresh; begun before it starts, an earlier start's words
         // can't be taken for this one's.
         create_log(&setup.serial_log)?;
-        let (child, kill_on_exit) =
-            spawn_qemu(setup, boot, paused, atb_ports, factory_port, csr_port, stop)?;
+        let (child, kill_on_exit) = spawn_qemu(setup, boot, paused, atb_ports, start_ports, stop)?;
         // From here on, a failure drops `start`, which ends its QEMU.
         let mut start = Self {
             boot,
             firmware,
             child,
             console: ConsoleWatch::new(&setup.serial_log),
+            usb_hub: None,
             atb: None,
             factory,
             station_failure: None,
             _kill_on_exit: kill_on_exit,
         };
-        // Wait until QEMU serves QMP: a failing hardware accelerator (`whpx` / `kvm`), audio
-        // driver or host-GPU backend (`egl-headless` / `virgl`) ends QEMU before QMP comes up,
-        // and attaching the telematics box before QEMU finishes starting makes it crash.
+        // Wait until QEMU serves QMP before attaching any `usb-redir` peer (onboard hub or
+        // telematics box): a failing hardware accelerator (`whpx` / `kvm`), audio driver or
+        // host-GPU backend (`egl-headless` / `virgl`) ends QEMU before QMP comes up, and a client
+        // connecting before QEMU finishes starting can crash QEMU.
         start.wait_for_qemu(setup, stop)?;
         if stop.is_stopped() {
             return Err(Error::Stopped);
         }
+        // Attach the onboard USB4604 hub and its HFC synchronously before starting sibling peers
+        // so Linux enumerates them on `usb-onboard.0` at Bus 3, device addresses 2 and 3.
+        let usb_hub = Usb4604::start(
+            start_ports.hub,
+            Deadline::after(nac_usb_hub::START_TIMEOUT).with_stop(stop),
+        )
+        .context(|| "starting the emulated onboard USB hub".into())?;
+        start.usb_hub = Some(usb_hub);
         if let (Some(ports), Some(log)) = (atb_ports, atb_log) {
             let atb = atb::start(ports, log).context(|| "starting the telematics box".into())?;
             start.atb = Some(atb);
         }
         // The chip serves its link until this start's QEMU ends it.
-        csr::start(csr_port, csr_log).context(|| "starting the Bluetooth and Wi-Fi chip".into())?;
+        csr::start(start_ports.csr, csr_log)
+            .context(|| "starting the Bluetooth and Wi-Fi chip".into())?;
         Ok(start)
     }
 
@@ -201,6 +212,7 @@ impl Start {
         if let Some(atb) = &mut self.atb {
             atb.stop();
         }
+        self.usb_hub.take();
         if let Some(mut station) = self.factory.take() {
             let _ = station.stop();
         }
@@ -279,16 +291,41 @@ pub(crate) fn earlier_log(path: &Path, age: u32) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// Loopback ports allocated per start. [`StartPorts::free`] keeps all probe listeners bound until
+/// every port number is chosen so the OS hands out distinct numbers, then drops them so QEMU can
+/// bind those ports.
+#[derive(Debug, Clone, Copy)]
+struct StartPorts {
+    factory: Option<u16>,
+    hub: HubLinks,
+    csr: CsrPort,
+}
+
+impl StartPorts {
+    fn free(with_factory: bool) -> io::Result<Self> {
+        let bind = || TcpListener::bind((Ipv4Addr::LOCALHOST, 0));
+        let factory = with_factory.then(bind).transpose()?;
+        let hub = bind()?;
+        let hfc = bind()?;
+        let csr = bind()?;
+        let ports = Self {
+            factory: factory.as_ref().map(|l| l.local_addr().map(|a| a.port())).transpose()?,
+            hub: HubLinks { hub: hub.local_addr()?, hfc: hfc.local_addr()? },
+            csr: CsrPort(csr.local_addr()?.port()),
+        };
+        drop((factory, hub, hfc, csr));
+        Ok(ports)
+    }
+}
+
 /// Starts QEMU for a start that boots `boot`, with the telematics box's links at `atb_ports`
-/// and the factory link at `factory_port` where it has them, and the chip's link at `csr_port`,
-/// tied to this process.
+/// where it has them and this start's per-start ports in `start_ports`, tied to this process.
 fn spawn_qemu(
     setup: &Setup,
     boot: Boot,
     paused: bool,
     atb_ports: Option<AtbPorts>,
-    factory_port: Option<u16>,
-    csr_port: CsrPort,
+    start_ports: StartPorts,
     stop: &Stop,
 ) -> Result<(Child, os::KillOnExit), Error> {
     let config = &setup.config;
@@ -298,7 +335,7 @@ fn spawn_qemu(
         boot,
         paused,
         setup.ports,
-        atb_ports,
+        UsbLinks { hub: start_ports.hub, atb: atb_ports },
         LaunchBackends {
             accel: setup.accel,
             audio_driver: setup.audio_driver,
@@ -306,8 +343,8 @@ fn spawn_qemu(
         },
     )
     .map_err(Error::Config)?;
-    args.extend(factory_port.into_iter().flat_map(factory::qemu_args));
-    args.extend(csr::qemu_args(csr_port));
+    args.extend(start_ports.factory.into_iter().flat_map(factory::qemu_args));
+    args.extend(csr::qemu_args(start_ports.csr));
 
     // The unit's board identity and the bootloader's `/chosen` properties (handed to Linux via
     // `-dtb` / `SETUP_DTB`).
@@ -389,6 +426,21 @@ mod tests {
         let off = Said { ending: Some(Ending::PowerOff), ..Said::default() };
         let end = ended(outcome(BootMode::Normal, &off, Some(status), None));
         assert_eq!(end, Some(End::Exited(status)));
+    }
+
+    #[test]
+    fn start_ports_differ() {
+        let ports = StartPorts::free(true).unwrap();
+        let all = [ports.factory.unwrap(), ports.hub.hub.port(), ports.hub.hfc.port(), ports.csr.0];
+        let unique: std::collections::BTreeSet<u16> = all.into_iter().collect();
+        assert_eq!(unique.len(), all.len());
+
+        let without_factory = StartPorts::free(false).unwrap();
+        assert!(without_factory.factory.is_none());
+        let all =
+            [without_factory.hub.hub.port(), without_factory.hub.hfc.port(), without_factory.csr.0];
+        let unique: std::collections::BTreeSet<u16> = all.into_iter().collect();
+        assert_eq!(unique.len(), all.len());
     }
 
     /// The status of a process that has exited.

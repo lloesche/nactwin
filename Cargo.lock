@@ -1824,6 +1824,7 @@ dependencies = [
  "nac-iio",
  "nac-image",
  "nac-link",
+ "nac-usb-hub",
  "nac-vuc",
  "serde_json",
  "thiserror 2.0.21",
@@ -1923,6 +1924,14 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "nac-usb-hub"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "nac-link",
 ]
 
 [[package]]

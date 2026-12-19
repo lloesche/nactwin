@@ -9,16 +9,11 @@
 
 use std::fs::{self, File};
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 
 use nac_factory::{Files, Station};
 use nac_image::boot::FACTORY_LINK_MAC;
-
-/// A free port for the link, picked at every factory start: only the station uses it.
-pub(crate) fn free_port() -> io::Result<u16> {
-    Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()?.port())
-}
 
 /// The QEMU arguments giving the unit its factory link, served at `port`.
 pub(crate) fn qemu_args(port: u16) -> Vec<String> {

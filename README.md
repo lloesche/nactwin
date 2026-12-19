@@ -35,14 +35,14 @@ edit-and-test loop for custom changes.
 | [Compositor output ABI](docs/winston-output-abi.md) | The interface between the Wayland compositor and its display output plugin |
 | [GPU acceleration](docs/gpu-acceleration.md) | Host GPU rendering over `virgl`, Windows ANGLE bundling, readback stall fix and measured frame times |
 | [Telematics box](docs/atb.md) | How the head unit sees the ATB (USB identity, link, MQTT topics, call pop-ups), and the emulated box |
-| [USB passthrough](docs/usb.md) | Passing physical host USB devices from Windows to the emulated unit without replacing Windows drivers |
+| [USB](docs/usb.md) | The unit's emulated onboard USB 2.0 hub and passing physical host USB devices from Windows to the emulated unit without replacing Windows drivers |
 | [Virtual dashboard](docs/dashboard.md) | What the front end recreates and which unit owns each control |
 
 ## Repository
 
 | Path | Contents |
 |---|---|
-| `crates/` | Host-side Rust: `nac-firmware` reads update packages and decrypts their payloads (CLI `nac-unpack`); `nac-image` describes the emulated unit's filesystems; `nac-emu` runs it in QEMU (CLI `nac-boot`); `nac-check` runs an automated end-to-end lifecycle check from a fresh unit through factory loading, update and HMI hold; `nac-vuc`, `nac-cluster`, `nac-lvds`, `nac-atb`, `nac-gnss`, `nac-dirana` and `nac-usb` are emulated and host-bridged components (the vehicle controller, the instrument cluster, the touchscreen's LVDS back-channel, the telematics box, the positioning hardware, the tuners and audio DSP, physical USB passthrough); `nac-broadcast` is what is on air around the car (CLI `nac-broadcast`); `nactwin` is the virtual dashboard app |
+| `crates/` | Host-side Rust: `nac-firmware` reads update packages and decrypts their payloads (CLI `nac-unpack`); `nac-image` describes the emulated unit's filesystems; `nac-emu` runs it in QEMU (CLI `nac-boot`); `nac-check` runs an automated end-to-end lifecycle check from a fresh unit through factory loading, update and HMI hold; `nac-vuc`, `nac-cluster`, `nac-lvds`, `nac-atb`, `nac-gnss`, `nac-dirana`, `nac-usb-hub` and `nac-usb` are emulated and host-bridged components (the vehicle controller, the instrument cluster, the touchscreen's LVDS back-channel, the telematics box, the positioning hardware, the tuners and audio DSP, the onboard USB 2.0 hub, physical USB passthrough); `nac-broadcast` is what is on air around the car (CLI `nac-broadcast`); `nactwin` is the virtual dashboard app |
 | `guest/` | Rust that runs inside the head unit: `no_std` libraries for its ARMv7 soft-float userland, the emulator's initramfs init, guest daemons, and standalone test/benchmark tools (`nac-bench`) |
 | `emu/` | Emulator: the x86-64 guest kernel's build (`make kernel`, `emu/kernel/nac-x86.config`, patches and drivers), the static `qemu-arm` interpreter build (`emu/qemu-arm/`, `make qemu-arm`), and guest tools |
 

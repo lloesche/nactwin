@@ -49,6 +49,7 @@ impl AtbPorts {
 /// The QEMU arguments giving the box its links.
 pub(crate) fn qemu_args(ports: AtbPorts) -> Vec<String> {
     let bus = usb::BUS;
+    let port = usb::ATB_PORT;
     let user = format!(
         "user,id=atb-net,ipv6=off,net={SUBNET}/{PREFIX},host={BOX_ADDRESS},\
          dhcpstart={HEAD_UNIT_ADDRESS},dns={DNS_ADDRESS},\
@@ -59,7 +60,7 @@ pub(crate) fn qemu_args(ports: AtbPorts) -> Vec<String> {
         "-chardev",
         &format!("socket,id=atb-usb,host=127.0.0.1,port={},server=on,wait=off", ports.usb),
         "-device",
-        &format!("usb-redir,chardev=atb-usb,bus={bus},id=atb"),
+        &format!("usb-redir,chardev=atb-usb,bus={bus},port={port},id=atb"),
         "-netdev",
         &user,
         "-netdev",
@@ -95,7 +96,7 @@ mod tests {
     #[test]
     fn the_box_is_a_redirected_usb_device_on_the_controller() {
         let args = qemu_args(PORTS);
-        assert_eq!(values(&args, "-device"), ["usb-redir,chardev=atb-usb,bus=usb.0,id=atb"]);
+        assert_eq!(values(&args, "-device"), ["usb-redir,chardev=atb-usb,bus=usb.0,port=1,id=atb"]);
         assert_eq!(
             values(&args, "-chardev"),
             ["socket,id=atb-usb,host=127.0.0.1,port=4601,server=on,wait=off"]

@@ -38,7 +38,7 @@ full system with both screens and its inputs; the [virtual dashboard](dashboard.
 | Positioning | a SiRF GNSS receiver on UART3 (`/dev/ttymxc2`) with its time pulse (`pps_gpio_irq.ko`: `/dev/pps_timestamp`) and power lines on GPIOs; a gyroscope (`positioning.ko`: `/dev/gyro`) and an accelerometer on I2C1 | the guest kernel's `nac-positioning` drivers (the unit's devices, the UART) on the emulated GPIO controller and I2C buses, and `nac-gnssd`, the receiver at the wires' far end and the sensors on the bus; the host says where the car is over a virtio serial port ([positioning.md](positioning.md)) |
 | Keys | VUC | the VUC's key channel, from the host's `key` and `turn` messages ([vuc.md](vuc.md)) |
 | Ethernet | the SoC's, unconnected in the car | none (`-nic none` keeps QEMU from attaching a default PCI NIC and user-mode network that would reach the host's loopback services) |
-| USB host | the i.MX6's USB host ports behind Continental's hub driver | an xHCI controller (`qemu-xhci`) where emulated and passed-through USB devices attach, see [USB](#usb) and [usb.md](usb.md) |
+| USB host | the i.MX6's USB host ports behind an onboard four-port Microchip USB4604 compound hub (`0x0424:0x4604` hub and `0x0424:0x2530` Hub Feature Controller on Bus 3) | two PCI xHCI controllers (`qemu-xhci`): primary `usb.0` (PCI slot `0x18`, five USB 2.0 and four SuperSpeed USB 3.0 ports, carrying the telematics box on port 1 and physical host USB passthrough on the remaining ports) and `usb-onboard.0` (PCI slot `0x19`, two USB 2.0 ports on Bus 3 carrying the emulated USB4604 hub on port 1 and its HFC on port 2, plus one unused USB 3.0 root port on Bus 4); see [USB](#usb) and [usb.md](usb.md) |
 | Telematics box | a separate unit with its own SIM on USB (a network device), talking MQTT to the head unit | `nac-atb`, a host-side program that QEMU puts on the USB bus with `usb-redir`, its network side QEMU's user-mode network; present by default, see [atb.md](atb.md) |
 | SoC temperature | the i.MX6's sensor, thermal zone 0 (`imx_thermal_zone`), read by the lifecycle manager and passed on to the VUC | a thermal zone of that type from a small kernel driver, reporting a steady 45 °C ([thermal.md](thermal.md)) |
 | Bluetooth and Wi-Fi | a CSR9300 (Hydra) on SDIO and UART2, Qualcomm's Hydra driver modules, CSR's Synergy stacks in user space | the chip on the host (`nac-csr`, run by `nac-emu`) behind our modules under the Hydra driver's names (`emu/kernel/modules/csr`), which the firmware's scripts load: `hydra_core` gives `/dev/ptap` and relays it to the chip, carried over a virtio serial port by `nac-csrd`, and `unifi_sdio` gives `/dev/unifi0`, the Wi-Fi interfaces and `/proc/driver/unifi0` and relays them the same way; an idle chip: nobody in range, a hotspot nobody joins ([bluetooth-wifi-chip.md](bluetooth-wifi-chip.md)) |
@@ -102,14 +102,24 @@ the emulator retires are thus left out of the overlay rather than masked for goo
 
 ## USB
 
-The unit's USB host ports are run by the firmware's USB manager (`usbmgr`, through udev and
-libusb), and USB devices attach to them: the telematics box, a phone, a memory stick. The
-emulated machine has one xHCI controller on PCI (QEMU's `qemu-xhci`, which the guest kernel's
-`xhci-pci` drives) with its root hub, on bus `usb.0` ([`nac-emu`'s `usb`](../crates/nac-emu/src/usb.rs)):
-shared hardware, where every emulated or passed-through device is plugged in. With it the USB
-manager finds its root hub and runs; without it the manager failed and was restarted every
-second. The manager was masked before; a machine that has the
-mask loses it through the [overlay manifest](#overlay-manifest).
+The Wave 2 unit's USB host ports sit behind an onboard four-port Microchip USB4604 compound hub
+(hub function `0x0424:0x4604` at Bus 3, device address 2, and integrated Hub Feature Controller
+`0x0424:0x2530` at Bus 3, device address 3) watched by the firmware's USB manager (`usbmgr`,
+through udev and libusb) and the sensor framework's USB plug-in (`libUsbPlugIn`). The emulated
+machine attaches two PCI xHCI controllers (QEMU's `qemu-xhci`, driven by Linux's `xhci-pci`;
+[`nac-emu`'s `usb`](../crates/nac-emu/src/usb.rs)):
+
+- primary controller `usb.0` (PCI slot `0x18`, five USB 2.0 ports on Bus 1 and four SuperSpeed
+  USB 3.0 ports on Bus 2): port 1 carries the telematics box (`nac-atb`) when present, and the
+  remaining ports are free for physical USB passthrough;
+- onboard-hub controller `usb-onboard.0` (PCI slot `0x19`, two USB 2.0 ports on Bus 3 and one
+  unused USB 3.0 root port on Bus 4): port 1 carries the host-side emulated USB4604 hub
+  (`0x0424:0x4604`, Bus 3 device 2) and port 2 carries its Hub Feature Controller (`0x0424:0x2530`,
+  Bus 3 device 3) ([`nac-usb-hub`](../crates/nac-usb-hub)), answering standard USB 2.0 hub class
+  requests and the vendor register reads used for telematics-box VBUS and over-current monitoring.
+
+With the xHCI controllers present, `usbmgr` runs without restarting. The manager was masked before;
+a machine that has the mask loses it through the [overlay manifest](#overlay-manifest).
 
 Continental's kernel also supervises the telematics box on USB and reports its faults (a link
 at full speed, a disabled link, the error rate) to the box manager through `/dev/conti_usbdiag`;

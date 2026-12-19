@@ -14,6 +14,8 @@
 
 use std::fmt;
 
+pub use crate::usbredir_link::{UsbRedirDevice, UsbRedirHandle, UsbRedirLink, UsbRedirObserver};
+
 /// Capabilities of the protocol, by bit number in `hello`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]

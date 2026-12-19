@@ -8,7 +8,7 @@
 
 use std::fs::File;
 use std::io::{self, Write};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, TcpStream};
 use std::panic::{self, AssertUnwindSafe};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -24,12 +24,6 @@ const RECONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// The loopback port of the chip link, a free one picked at every start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CsrPort(pub u16);
-
-impl CsrPort {
-    pub fn free() -> io::Result<Self> {
-        Ok(Self(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()?.port()))
-    }
-}
 
 /// The QEMU arguments giving the chip its link (on the machine's virtio serial bus).
 pub(crate) fn qemu_args(port: CsrPort) -> Vec<String> {

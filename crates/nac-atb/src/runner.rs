@@ -24,14 +24,15 @@ use std::time::{Duration, Instant};
 
 use nac_link::Traffic;
 use nac_link::deadline::{Deadline, Stop, stopped};
+use nac_link::netdev::{FrameBuffer, stream_frame};
+use nac_link::usbredir::{
+    GuestPacket, HostPacket, UsbRedirDevice, UsbRedirHandle, UsbRedirLink, UsbRedirObserver,
+};
 
 use crate::device::{Identity, Output, UsbDevice};
 use crate::mqtt::{self, Incoming};
-use nac_link::netdev::{FrameBuffer, stream_frame};
-
 use crate::network::Gate;
 use crate::telematics::{Button, CLIENT_ID, Event, Network, Publication, SUBSCRIPTION, Telematics};
-use nac_link::usbredir::{Codec, GuestPacket, HostPacket};
 
 /// Where the box reaches the machine (all served by QEMU, on the loopback interface).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,21 +101,74 @@ pub struct TelematicsBox {
 struct Shared {
     stop: Stop,
     state: Mutex<State>,
-    /// The USB side: the device, the protocol and QEMU's connection, together.
-    usb: Mutex<Option<UsbLink>>,
+    /// Active USB link handle once [`serve_usb`] attaches.
+    usb: Mutex<Option<UsbRedirHandle<AtbUsb>>>,
     /// QEMU's netdev stream, once connected.
     network: Mutex<Option<TcpStream>>,
     traffic: BoxTraffic,
     log: Log,
 }
 
-#[derive(Debug)]
-struct UsbLink {
+/// The box's USB device coupled to [`Shared`] so outgoing Ethernet frames forward to the network
+/// link through the box's [`Gate`].
+struct AtbUsb {
     device: UsbDevice,
-    codec: Codec,
-    stream: TcpStream,
+    shared: Arc<Shared>,
 }
 
+impl AtbUsb {
+    fn dispatch(&self, output: Output) -> io::Result<Vec<HostPacket>> {
+        if !output.frames.is_empty() {
+            let gate = Gate { data_channel: lock(&self.shared.state).data_channel };
+            if let Some(stream) = lock(&self.shared.network).as_mut() {
+                for frame in output.frames.iter().filter(|frame| gate.passes(frame)) {
+                    self.shared.traffic.network.received.write_all(stream, &stream_frame(frame))?;
+                }
+            }
+        }
+        Ok(output.packets)
+    }
+}
+
+impl UsbRedirDevice for AtbUsb {
+    fn connect(&mut self) -> Vec<HostPacket> {
+        self.device.connect()
+    }
+
+    fn handle(&mut self, packet: GuestPacket) -> io::Result<Vec<HostPacket>> {
+        let output = self.device.handle(packet);
+        self.dispatch(output)
+    }
+}
+
+struct AtbUsbObserver(Arc<Shared>);
+
+impl UsbRedirObserver for AtbUsbObserver {
+    fn traffic(&self) -> Option<&Traffic> {
+        Some(&self.0.traffic.usb)
+    }
+
+    fn on_attached(&self, peer_version: &str) {
+        self.0.log.line(&format!("USB: attached to {peer_version}"));
+        self.0.update(|state| state.attached = true);
+    }
+
+    fn on_ignored(&self, kind: u32, id: u64) {
+        self.0.log.line(&format!("USB: ignored packet type {kind} (id {id})"));
+    }
+
+    fn on_error(&self, err: &io::Error) {
+        self.0.log.line(&format!("USB: link failed: {err}"));
+    }
+
+    fn on_detached(&self) {
+        self.0.log.line("USB: detached");
+        self.0.update(|state| state.attached = false);
+    }
+}
+
+/// How long a single USB attach attempt (TCP connect + `usbredir` handshake) may wait.
+const USB_ATTACH_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often a link that isn't up is tried again.
 const RETRY: Duration = Duration::from_millis(500);
 /// How long a wait for data lasts before the thread checks whether it is to stop.
@@ -124,7 +178,7 @@ const KEEP_ALIVE: Duration = Duration::from_secs(60);
 const PING: Duration = Duration::from_secs(20);
 
 /// What a link's thread runs.
-type LinkThread = Box<dyn FnOnce(&Shared) + Send>;
+type LinkThread = Box<dyn FnOnce(&Arc<Shared>) + Send>;
 
 impl TelematicsBox {
     /// Starts the box on QEMU's links, each served by a thread, logging to `log`. QEMU must be
@@ -163,9 +217,6 @@ impl TelematicsBox {
     /// Stops the box and waits for its threads.
     pub fn stop(&mut self) {
         self.shared.stop.stop();
-        if let Some(link) = lock(&self.shared.usb).as_ref() {
-            let _ = link.stream.shutdown(Shutdown::Both);
-        }
         if let Some(stream) = lock(&self.shared.network).as_ref() {
             let _ = stream.shutdown(Shutdown::Both);
         }
@@ -207,81 +258,42 @@ impl Shared {
     fn pause(&self, duration: Duration) {
         let _ = Deadline::after(duration).with_stop(&self.stop).sleep(duration);
     }
-
-    /// Sends what the USB device answered: packets to QEMU, frames through the gate to the
-    /// network.
-    fn dispatch(&self, link: &mut UsbLink, output: Output) -> io::Result<()> {
-        for packet in &output.packets {
-            self.traffic.usb.sent.write_all(&mut link.stream, &link.codec.encode(packet))?;
-        }
-        let gate = Gate { data_channel: lock(&self.state).data_channel };
-        if let Some(stream) = lock(&self.network).as_mut() {
-            for frame in output.frames.iter().filter(|frame| gate.passes(frame)) {
-                self.traffic.network.received.write_all(stream, &stream_frame(frame))?;
-            }
-        }
-        Ok(())
-    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The USB link: hellos, the device's announcement, then every packet from QEMU.
-fn serve_usb(shared: &Shared, addr: SocketAddr, identity: Identity) {
+/// The USB link: connects once QEMU serves the port, then serves until EOF or stop.
+fn serve_usb(shared: &Arc<Shared>, addr: SocketAddr, identity: Identity) {
     let Some(stream) = shared.connect(addr) else { return };
-    if let Err(err) = run_usb(shared, stream, identity) {
-        shared.log.line(&format!("USB: link failed: {err}"));
-    }
-    shared.log.line("USB: detached");
-    shared.update(|state| state.attached = false);
-    *lock(&shared.usb) = None;
-}
-
-fn run_usb(shared: &Shared, stream: TcpStream, identity: Identity) -> io::Result<()> {
-    let mut reader = stream.try_clone()?;
-    reader.set_read_timeout(Some(POLL))?;
-    let mut link = UsbLink { device: UsbDevice::new(identity), codec: Codec::default(), stream };
-    let hello = link.codec.encode(&HostPacket::Hello { version: "nactwin-atb 1" });
-    shared.traffic.usb.sent.write_all(&mut link.stream, &hello)?;
-    *lock(&shared.usb) = Some(link);
-
-    let mut buffer = Vec::new();
-    let mut chunk = vec![0; 64 * 1024];
-    while !shared.stopped() {
-        let Some(read) = read_some(&mut reader, &mut chunk)? else { continue };
-        if read == 0 {
-            return Ok(());
+    let deadline = Deadline::after(USB_ATTACH_TIMEOUT).with_stop(&shared.stop);
+    match UsbRedirLink::attach(
+        stream,
+        "nactwin-atb 1",
+        "atb-usb-io",
+        AtbUsb { device: UsbDevice::new(identity), shared: Arc::clone(shared) },
+        AtbUsbObserver(Arc::clone(shared)),
+        shared.stop.clone(),
+        deadline,
+    ) {
+        Ok(mut link) => {
+            *lock(&shared.usb) = Some(link.handle());
+            link.join();
+            *lock(&shared.usb) = None;
         }
-        buffer.extend_from_slice(&chunk[..read]);
-        shared.traffic.usb.received.arrived(read, 0);
-        let mut guard = lock(&shared.usb);
-        let link = guard.as_mut().expect("the link was set up above");
-        while let Some(packet) = link.codec.decode(&mut buffer).map_err(io::Error::other)? {
-            shared.traffic.usb.received.arrived(0, 1);
-            let output = match packet {
-                GuestPacket::Hello { version, .. } => {
-                    shared.log.line(&format!("USB: attached to {version}"));
-                    shared.update(|state| state.attached = true);
-                    Output { packets: link.device.connect(), frames: Vec::new() }
-                }
-                GuestPacket::Other { kind, id } => {
-                    shared.log.line(&format!("USB: ignored packet type {kind} (id {id})"));
-                    Output::default()
-                }
-                packet => link.device.handle(packet),
-            };
-            shared.dispatch(link, output)?;
-        }
+        Err(err) if shared.stopped() || stopped(&err) => {}
+        Err(err) => shared.log.line(&format!("USB: link failed: {err}")),
     }
-    Ok(())
 }
 
 /// The network link: frames from the box's network to the head unit.
 fn serve_network(shared: &Shared, addr: SocketAddr) {
     let Some(stream) = shared.connect(addr) else { return };
-    if let Err(err) = run_network(shared, stream) {
+    if let Err(err) = run_network(shared, stream)
+        && !shared.stopped()
+        && !stopped(&err)
+    {
         shared.log.line(&format!("network: link failed: {err}"));
     }
     *lock(&shared.network) = None;
@@ -302,10 +314,12 @@ fn run_network(shared: &Shared, stream: TcpStream) -> io::Result<()> {
         while let Some(frame) = frames.next_frame().map_err(io::Error::other)? {
             // On its way to the head unit, through the USB device.
             shared.traffic.network.sent.arrived(frame.len(), 1);
-            let mut guard = lock(&shared.usb);
-            if let Some(link) = guard.as_mut() {
-                let output = link.device.receive(frame);
-                shared.dispatch(link, output)?;
+            let usb = lock(&shared.usb).clone();
+            if let Some(usb) = usb {
+                usb.drive(|atb_usb| {
+                    let output = atb_usb.device.receive(frame);
+                    atb_usb.dispatch(output)
+                })?;
             }
         }
     }
