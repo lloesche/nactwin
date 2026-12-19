@@ -119,6 +119,13 @@ Physical host USB devices on Windows are bridged onto `usb.0` through [`nac-usb`
 using `usbipd-win` and QMP hot-plug (`usb-redir`), selectable from the `nactwin` sidebar without
 replacing Windows device drivers; see [usb.md](usb.md).
 
+The media device monitor (`mms-device-monitor`) also prepares USB device-mode FunctionFS for
+phone role-switching by loading `g_ffs` (using the unit's `carplay_ncm.conf` Ethernet parameters)
+and mounting `functionfs` on `/dev/ffs-conti`. The guest kernel
+([`emu/kernel/nac-x86.config`](../emu/kernel/nac-x86.config)) provides `CONFIG_USB_GADGET`,
+`CONFIG_USB_FUNCTIONFS=m` and `CONFIG_USB_FUNCTIONFS_ETH=y` without a UDC or `dummy_hcd`, which
+lets `g_ffs` load and mount `/dev/ffs-conti` cleanly without introducing a loopback host bus.
+
 ## Client graphics
 
 The firmware's Wayland clients (Qt Quick, WebKit, the navigation renderer) draw with OpenGL ES
@@ -781,7 +788,8 @@ accelerates context switches by 81×, `mmap`+page faults by 362×, and tmpfs I/O
 
 - **Kernel modules:** the firmware's names `vlow_handler`, `positioning`, `pps_gpio_irq`,
   `usbdiag`, `caam_blob` and `snd-imxesai-sdmamux` resolve to built-in drivers through
-  `modules.builtin`. `cryptodev` is a module. The loader still fails on requests
+  `modules.builtin`. `cryptodev` and `g_ffs` (with its gadget/FunctionFS dependencies) are
+  modules. The loader still fails on requests
   for hardware or separate drivers that the emulator lacks.
 
   | Names | Missing emulator support |
@@ -841,6 +849,13 @@ accelerates context switches by 81×, `mmap`+page faults by 362×, and tmpfs I/O
 - **Firewall:** `iptables.service` loads the factory's static rules (see
   [Factory content of `/var`](#factory-content-of-var)) from the first production start of a
   fresh unit on. Without them it failed at every start, and its recovery restarts the unit.
+  The guest kernel ([`emu/kernel/nac-x86.config`](../emu/kernel/nac-x86.config)) also builds the
+  `MARK`, `CONNMARK` and `owner` xtables extensions so ConnMan installs its `mangle` rules without
+  error.
+- **Crash reports:** the firmware's crash reporter (`/usr/bin/cortex`) can itself crash on some
+  ARM core dumps and is kept as shipped. Under user-mode emulation, process crashes leave an
+  x86-64 core dump of `qemu-arm` instead (see
+  [usermode.md](usermode.md#deviations-from-the-unit)).
 - **Compositor:** `winston` runs on the software output plugin with both outputs (touchscreen
   at x=0, cluster feed at x=800) and repaints them; its watchdog stays satisfied. Window drawing
   (`draw_view`, buffer upload, blending) is implemented and unit-tested but hasn't drawn a real

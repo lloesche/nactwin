@@ -219,6 +219,7 @@ what the emulator presents in its place):
 | `/sys/class/dmi/id` | systemd's machine id setup, the media engine | absent, as on the unit: no `CONFIG_DMIID` |
 | input devices | the HMI | only the unit's (ours): no ACPI buttons, PS/2 or PC speaker drivers |
 | `/sys/class/thermal/thermal_zone0`, `/dev/i2c-*`, GPIO numbers | see the table above | the unit's |
+| `/sys/devices/virtual/ubi/ubi0` | ImageIO (`libssw-imageio`) | restored by [`emu/kernel/nac-ubi-sysfs.patch`](../emu/kernel/nac-ubi-sysfs.patch) (`CONFIG_MTD_UBI_VIRTUAL_SYSFS`), leaving `ubi->dev.parent` unset as in pre-6.3 Linux while keeping `/sys/class/ubi` intact |
 | `/sys/devices/soc0` | the VPU library | absent |
 
 ## Hosts

@@ -1,0 +1,52 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+mtd: ubi: optional virtual sysfs placement for legacy userland
+
+In Linux 3.10 (the Continental NAC head unit's kernel), ubi_attach_mtd_dev()
+left ubi->dev.parent unset, so each UBI device registered under
+/sys/devices/virtual/ubi/ubi<N> with its volume devices underneath it.
+Upstream Linux 6.3 set ubi->dev.parent = &mtd->dev in ubi_attach_mtd_dev(),
+moving UBI devices beneath their parent MTD device in sysfs (e.g.
+/sys/devices/virtual/mtd/mtd2/ubi0), with /sys/class/ubi/ubi<N> as a symlink.
+
+The NAC firmware's ImageIO library (libssw-imageio) reads UBI device and
+volume attributes directly from /sys/devices/virtual/ubi/ubi<N>. This adds
+CONFIG_MTD_UBI_VIRTUAL_SYSFS to leave ubi->dev.parent unset and restore the
+Linux 3.10 sysfs layout while keeping /sys/class/ubi intact. See docs/usermode.md.
+
+diff --git a/drivers/mtd/ubi/Kconfig b/drivers/mtd/ubi/Kconfig
+--- a/drivers/mtd/ubi/Kconfig
++++ b/drivers/mtd/ubi/Kconfig
+@@ -104,4 +104,14 @@ config MTD_UBI_BLOCK
+ 
+ 	   If in doubt, say "N".
+ 
++config MTD_UBI_VIRTUAL_SYSFS
++	bool "Register UBI devices under /sys/devices/virtual/ubi"
++	help
++	   Leave ubi->dev.parent unset so UBI devices register under
++	   /sys/devices/virtual/ubi/ubiN (with their volumes beneath them),
++	   matching pre-6.3 Linux (such as Linux 3.10) before Linux 6.3
++	   parented UBI devices under their MTD device in ubi_attach_mtd_dev().
++
++	   If in doubt, say "N".
++
+ endif # MTD_UBI
+diff --git a/drivers/mtd/ubi/build.c b/drivers/mtd/ubi/build.c
+--- a/drivers/mtd/ubi/build.c
++++ b/drivers/mtd/ubi/build.c
+@@ -934,7 +934,13 @@ int ubi_attach_mtd_dev(struct mtd_info *mtd, int ubi_num,
+ 	ubi->dev.release = dev_release;
+ 	ubi->dev.class = &ubi_class;
+ 	ubi->dev.groups = ubi_dev_groups;
+-	ubi->dev.parent = &mtd->dev;
++	/*
++	 * Linux 6.3 began parenting UBI devices under their MTD device, moving
++	 * them out of /sys/devices/virtual/ubi. Legacy userland such as the
++	 * NAC firmware's ImageIO expects the pre-6.3 virtual sysfs path.
++	 */
++	if (!IS_ENABLED(CONFIG_MTD_UBI_VIRTUAL_SYSFS))
++		ubi->dev.parent = &mtd->dev;
+ 
+ 	ubi->mtd = mtd;
+ 	ubi->ubi_num = ubi_num;

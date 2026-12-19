@@ -18,3 +18,4 @@ conti-watchdog.patch
 nac-wext.patch
 x86-dtb.patch
 qemu-setup-dtb.patch
+nac-ubi-sysfs.patch
