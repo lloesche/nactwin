@@ -60,8 +60,9 @@ fn typing_on_the_laptop_reaches_the_guest() {
     let screen = Rect::from_min_max(Pos2::ZERO, Pos2::new(1600.0, 900.0));
     let mut frame = |events: Vec<Event>| {
         let raw = RawInput { screen_rect: Some(screen), events, ..Default::default() };
-        let mut output =
-            ctx.run_ui(raw, |ui| dashboard.show(ui, screen, &displays, None, &input, Some(&link)));
+        let mut output = ctx.run_ui(raw, |ui| {
+            dashboard.show(ui, screen, &displays, None, true, &input, Some(&link))
+        });
         // Nothing renders here, so the frame's texture uploads are dropped on purpose.
         output.textures_delta.clear();
     };

@@ -126,6 +126,25 @@ impl ClusterSlots {
     }
 }
 
+/// Draws the live trip and odometer readings on the pre-start upper screen using the cluster
+/// layout's shared [`FieldId::Trip`] and [`FieldId::Odometer`] boxes, returning their painted
+/// window-space ink rectangles `[trip, odometer]`.
+pub(super) fn draw_pre_start(
+    painter: &Painter,
+    fit: &Fit,
+    vehicle: &CarState,
+) -> [Option<Rect>; 2] {
+    let mut text = ClusterText::new(painter, fit);
+    draw_trip_and_odometer(&mut text, vehicle)
+}
+
+fn draw_trip_and_odometer(text: &mut ClusterText<'_>, vehicle: &CarState) -> [Option<Rect>; 2] {
+    [
+        text.draw_field(FieldId::Trip, &format_trip(vehicle.trip)),
+        text.draw_field(FieldId::Odometer, &(vehicle.odometer / 10).to_string()),
+    ]
+}
+
 /// Draws all active car-owned and head-unit-driven cluster readings into `painter`.
 ///
 /// Caller invokes this only while the vehicle ignition is on. `show_guidance` is true only when
@@ -149,8 +168,7 @@ pub(super) fn draw(
     text.draw_field(FieldId::ScaleBottom, &scale_bottom.to_string());
     text.draw_field(FieldId::Gear, &format_gear(vehicle.gear));
     text.draw_field(FieldId::Speed, &speed_kmh.to_string());
-    text.draw_field(FieldId::Trip, &format_trip(vehicle.trip));
-    text.draw_field(FieldId::Odometer, &(vehicle.odometer / 10).to_string());
+    draw_trip_and_odometer(&mut text, vehicle);
 
     // Head-unit-owned readings (only when the firmware has transmitted them).
     let Some(cluster) = cluster else {
@@ -407,6 +425,40 @@ mod tests {
         assert_eq!(RadioArtwork::None.paths(layout), 0..0);
         assert_eq!(RadioArtwork::Antenna.paths(layout), 0..1);
         assert_eq!(RadioArtwork::Fm.paths(layout), 0..3);
+    }
+
+    #[test]
+    fn pre_start_trip_and_odometer_fit_within_boxes_without_colliding_with_units() {
+        use crate::dashboard::cluster_fonts::register_fonts;
+        use eframe::egui::{self, RawInput};
+
+        let ctx = egui::Context::default();
+        register_fonts(&ctx);
+        let art = artwork();
+        let brake_max_x = art.layer_bounds("pre-parking-brake").max.x;
+        let trip_unit = art.layer_bounds("pre-trip-unit");
+        let odo_unit = art.layer_bounds("pre-odometer-unit");
+
+        for size in [vec2(1600.0, 900.0), vec2(960.0, 540.0)] {
+            let screen = Rect::from_min_size(Pos2::ZERO, size);
+            let fit = Fit::cockpit(screen, 1.0);
+            for (trip, odometer) in [(0, 100_000), (7_310, 767_380), (99_999, 1_234_560)] {
+                let vehicle = CarState { trip, odometer, ..CarState::default() };
+                let _ = ctx.run_ui(
+                    RawInput { screen_rect: Some(screen), ..Default::default() },
+                    |ui| {
+                        let [trip_bounds, odo_bounds] =
+                            draw_pre_start(ui.painter(), &fit, &vehicle);
+                        let trip_bounds = trip_bounds.expect("trip must paint");
+                        let odo_bounds = odo_bounds.expect("odometer must paint");
+                        assert!(trip_bounds.min.x > fit.pos(pos2(brake_max_x, 0.0)).x);
+                        assert!(trip_bounds.max.x < fit.pos(trip_unit.min).x);
+                        assert!(odo_bounds.min.x > fit.pos(trip_unit.max).x);
+                        assert!(odo_bounds.max.x < fit.pos(odo_unit.min).x);
+                    },
+                );
+            }
+        }
     }
 
     #[test]

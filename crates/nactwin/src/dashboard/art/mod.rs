@@ -2,13 +2,14 @@
 //! system, the scene's 2688 × 1512 canvas, and the controls whose layers change with their
 //! state.
 //!
-//! Four files make it up. The scene draws the whole cockpit at rest. The head unit's poses
-//! replace its START/STOP and volume-knob layers, and the steering-wheel kit replaces its
-//! steering wheel: a base drawing plus one pose per control, drawn in the wheel's own
-//! coordinates and placed by the scene's wheel matrix. The roof panel of the telematics box,
-//! with its buttons, is drawn over the scene, only where the car has the box. Loading maps the
-//! kit into scene coordinates, resolves every paint against its own file's gradients and folds
-//! opacities into the paints, so what is left to draw is plain shapes.
+//! Five files make it up. The scene draws the whole cockpit at rest. The head unit's poses
+//! replace its START/STOP and volume-knob layers, the steering-wheel kit replaces its steering
+//! wheel (a base drawing plus one pose per control, drawn in the wheel's own coordinates and
+//! placed by the scene's wheel matrix), `pre-start.json` supplies the alternate pre-start upper
+//! display in scene coordinates, and the roof panel of the telematics box, with its buttons, is
+//! drawn over the scene only where the car has the box. Loading maps the kit into scene
+//! coordinates, resolves every paint against its own file's gradients and folds opacities into
+//! the paints, so what is left to draw is plain shapes.
 
 mod format;
 pub mod geometry;
@@ -25,6 +26,7 @@ use self::geometry::{Affine, Outline, Path, Segment};
 const SCENE: &str = include_str!("../../../assets/cockpit/cockpit.json");
 const HEAD_UNIT: &str = include_str!("../../../assets/cockpit/head-unit.json");
 const WHEEL: &str = include_str!("../../../assets/cockpit/wheel.json");
+const PRE_START: &str = include_str!("../../../assets/cockpit/pre-start.json");
 const OVERHEAD: &str = include_str!("../../../assets/cockpit/overhead.json");
 
 /// The scene layer the steering-wheel kit replaces.
@@ -33,7 +35,7 @@ const STEERING_WHEEL: &str = "steering-wheel";
 /// The embedded artwork, read on first use.
 pub fn artwork() -> &'static Artwork {
     static ARTWORK: LazyLock<Artwork> = LazyLock::new(|| {
-        Artwork::parse(SCENE, HEAD_UNIT, WHEEL, OVERHEAD)
+        Artwork::parse(SCENE, HEAD_UNIT, WHEEL, PRE_START, OVERHEAD)
             .expect("the embedded artwork is valid (tested)")
     });
     &ARTWORK
@@ -47,6 +49,8 @@ pub struct Artwork {
     layers: HashMap<String, Layer>,
     /// The drawing, back to front: the scene's layers with the controls in their places.
     pub order: Vec<Item>,
+    /// The alternate pre-start upper screen's layers in `pre-start.json`'s `drawOrder`.
+    pub pre_start: Vec<String>,
     /// The telematics box's roof panel, drawn over the scene where the car has the box: its
     /// base, then its buttons.
     pub overhead: Vec<Item>,
@@ -279,15 +283,28 @@ impl Artwork {
         self.layer(id).iter().fold(Rect::NOTHING, |bounds, shape| bounds.union(shape.bounds()))
     }
 
-    fn parse(scene: &str, head_unit: &str, wheel: &str, overhead: &str) -> Result<Artwork, String> {
+    fn parse(
+        scene: &str,
+        head_unit: &str,
+        wheel: &str,
+        pre_start: &str,
+        overhead: &str,
+    ) -> Result<Artwork, String> {
         let scene: format::SceneFile = read("cockpit.json", scene)?;
         let head_unit: format::PosesFile = read("head-unit.json", head_unit)?;
         let wheel: format::WheelFile = read("wheel.json", wheel)?;
+        let pre_start: format::PreStartFile = read("pre-start.json", pre_start)?;
         let overhead: format::OverheadFile = read("overhead.json", overhead)?;
         for (file, phases) in [("head-unit.json", head_unit.phases), ("wheel.json", wheel.phases)] {
             if phases != PHASES {
                 return Err(format!("{file}: {phases} phases, expected {PHASES}"));
             }
+        }
+        if pre_start.view_box != scene.view_box {
+            return Err(format!(
+                "pre-start.json: viewBox {:?} does not match cockpit.json {:?}",
+                pre_start.view_box, scene.view_box
+            ));
         }
 
         let mut layers = HashMap::new();
@@ -297,6 +314,7 @@ impl Artwork {
             ("cockpit.json", scene.layers, &scene.gradients, &in_scene),
             ("head-unit.json", head_unit.layers, &head_unit.gradients, &in_scene),
             ("wheel.json", wheel.layers, &wheel.gradients, &wheel_matrix),
+            ("pre-start.json", pre_start.layers, &pre_start.gradients, &in_scene),
             ("overhead.json", overhead.layers, &overhead.gradients, &in_scene),
         ] {
             for (id, shapes) in defs {
@@ -337,6 +355,7 @@ impl Artwork {
             size: vec2(scene.view_box[2], scene.view_box[3]),
             layers,
             order,
+            pre_start: pre_start.draw_order,
             overhead: overhead_order,
             controls,
             boxes: scene
@@ -362,8 +381,9 @@ impl Artwork {
             Item::Layer(id) => Some(id.as_str()),
             Item::Control(_) => None,
         });
+        let pre_start = self.pre_start.iter().map(String::as_str);
         let posed = self.controls.iter().flat_map(|c| c.states.values().map(String::as_str));
-        match named.chain(posed).find(|id| !self.layers.contains_key(*id)) {
+        match named.chain(pre_start).chain(posed).find(|id| !self.layers.contains_key(*id)) {
             Some(id) => Err(format!("no layer {id}")),
             None => Ok(()),
         }
@@ -577,6 +597,23 @@ mod tests {
         assert_eq!(art.overhead.len(), 3);
         assert!(!art.order.iter().any(|item| art.overhead.contains(item)));
         assert!(!art.order.contains(&Item::Layer(STEERING_WHEEL.into())));
+        // 10 layers in pre-start.json, every one present and non-empty.
+        assert_eq!(art.pre_start.len(), 10);
+        for id in &art.pre_start {
+            assert!(!art.layer(id).is_empty(), "pre-start layer {id} is empty");
+        }
+        assert!(art.layer_bounds("pre-parking-brake").is_positive());
+        assert!(art.layer_bounds("pre-trip-unit").is_positive());
+        assert!(art.layer_bounds("pre-odometer-unit").is_positive());
+    }
+
+    #[test]
+    fn malformed_pre_start_artwork_is_rejected() {
+        let wrong_vb = PRE_START.replace("[0.0,0.0,2688.0,1512.0]", "[0.0,0.0,1000.0,500.0]");
+        assert!(Artwork::parse(SCENE, HEAD_UNIT, WHEEL, &wrong_vb, OVERHEAD).is_err());
+
+        let unknown_layer = PRE_START.replace("\"pre-parking-brake\",", "\"pre-nonexistent\",");
+        assert!(Artwork::parse(SCENE, HEAD_UNIT, WHEEL, &unknown_layer, OVERHEAD).is_err());
     }
 
     #[test]

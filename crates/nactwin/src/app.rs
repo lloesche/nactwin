@@ -297,6 +297,7 @@ impl NactwinApp {
         if vehicle.take_power_cut(now) {
             if self.attach.is_none() {
                 self.session.cut_power();
+                ctx.request_repaint();
             }
         } else if let Some(at) = vehicle.power_cut_at() {
             ctx.request_repaint_after(at.saturating_duration_since(now));
@@ -332,6 +333,7 @@ impl NactwinApp {
                 let power =
                     if self.dashboard.vehicle.ignition() { Power::On } else { Power::SwitchOff };
                 self.set_power(ctx, power);
+                ctx.request_repaint();
             }
             if let InputEvent::Key { key: Key::Roof(button), action: KeyAction::Press } = event {
                 self.press_roof_button(button);
@@ -358,7 +360,7 @@ impl NactwinApp {
                             link.turn(rotary, steps);
                         }
                     }
-                    InputEvent::Touch(_) => {}
+                    InputEvent::LimitCruise(_) | InputEvent::Touch(_) => {}
                 }
             }
         }
@@ -592,6 +594,7 @@ impl NactwinApp {
         }
         let displays = self.displays();
         let cluster = self.controls.as_ref().map(VucSession::cluster);
+        let car_awake = self.attach.is_some() || self.session.phase().unit_awake();
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let rect = ui.max_rect();
             self.dashboard.show(
@@ -599,6 +602,7 @@ impl NactwinApp {
                 rect,
                 &displays,
                 cluster.as_ref(),
+                car_awake,
                 &self.input,
                 self.console.as_ref(),
             );
@@ -768,6 +772,7 @@ mod tests {
     use nac_link::Traffic;
 
     use super::*;
+    use crate::dashboard::{UpperDisplay, Vehicle};
     use crate::firmware::{
         BootImage, CacheDirs, Firmware, FirmwareError, MediaFile, MediaSet, Progress,
     };
@@ -840,6 +845,19 @@ mod tests {
         }
     }
 
+    fn test_endpoints() -> Endpoints {
+        Endpoints {
+            vnc: "127.0.0.1:5900".parse().unwrap(),
+            qmp: None,
+            shell: None,
+            serial: None,
+            serial_log: None,
+            vuc: None,
+            touch: None,
+            position: None,
+        }
+    }
+
     struct ControlledLauncher {
         stopped: Arc<AtomicBool>,
         switched_off: Arc<AtomicBool>,
@@ -855,16 +873,7 @@ mod tests {
             _vuc_traffic: Arc<Traffic>,
         ) -> Result<Box<dyn Machine>, MachineError> {
             Ok(Box::new(ControlledMachine {
-                endpoints: Endpoints {
-                    vnc: "127.0.0.1:5900".parse().unwrap(),
-                    qmp: None,
-                    shell: None,
-                    serial: None,
-                    serial_log: None,
-                    vuc: None,
-                    touch: None,
-                    position: None,
-                },
+                endpoints: test_endpoints(),
                 stopped: Arc::clone(&self.stopped),
                 switched_off: Arc::clone(&self.switched_off),
                 force_stopped: Arc::clone(&self.force_stopped),
@@ -1082,5 +1091,47 @@ mod tests {
         let commands = t.frame(false);
         assert!(commands.contains(&ViewportCommand::Close));
         assert!(!t.force_stopped.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn upper_display_follows_unit_power_state_and_ignition() {
+        let awake = |phase: &Phase, attached: bool| attached || phase.unit_awake();
+        let mut vehicle = Vehicle::default();
+        // Before first start: Collecting + ignition off -> PreStart.
+        assert_eq!(vehicle.upper_display(awake(&Phase::Collecting, false)), UpperDisplay::PreStart);
+
+        // Ignition on -> Cluster regardless of session phase.
+        vehicle.set_ignition(true);
+        let running = Phase::Running { endpoints: test_endpoints(), version: None };
+        assert_eq!(vehicle.upper_display(awake(&running, false)), UpperDisplay::Cluster);
+
+        // START -> off while the unit is still running its graceful switch-off (SwitchingOff,
+        // before POWER_CUT_HOLD elapses): stays PreStart, NOT Dark.
+        vehicle.set_ignition(false);
+        let switching_off = Phase::SwitchingOff { endpoints: test_endpoints(), version: None };
+        assert_eq!(vehicle.upper_display(awake(&switching_off, false)), UpperDisplay::PreStart);
+        let preparing = Phase::Preparing(Progress { stage: "Starting".into(), fraction: 0.0 });
+        assert_eq!(vehicle.upper_display(awake(&preparing, false)), UpperDisplay::PreStart);
+        assert_eq!(vehicle.upper_display(awake(&Phase::Launching, false)), UpperDisplay::PreStart);
+
+        // Once the unit stops (graceful shutdown) or fails: Dark.
+        let stopped = Phase::Stopped { reason: "switched off".into() };
+        let failed = Phase::Failed { error: "boom".into() };
+        assert_eq!(vehicle.upper_display(awake(&stopped, false)), UpperDisplay::Dark);
+        assert_eq!(vehicle.upper_display(awake(&failed, false)), UpperDisplay::Dark);
+
+        // cut_power() transitions Session to Phase::Stopped at once (while the machine is still
+        // retiring through supply hold-up), so the upper panel goes Dark immediately.
+        let mut t = TestApp::new("cut-power-dark", true);
+        t.app.dashboard.vehicle.set_ignition(false);
+        t.app.session.cut_power();
+        assert!(matches!(t.app.session.phase(), Phase::Stopped { .. }));
+        assert_eq!(
+            t.app.dashboard.vehicle.upper_display(t.app.session.phase().unit_awake()),
+            UpperDisplay::Dark
+        );
+
+        // Attached to an external running unit: stays awake when ignition is toggled off.
+        assert_eq!(vehicle.upper_display(awake(&stopped, true)), UpperDisplay::PreStart);
     }
 }

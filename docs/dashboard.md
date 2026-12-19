@@ -33,16 +33,23 @@ button of a call in progress is lit. The panel's artwork is a placeholder
 (`overhead.json`) until the roof panel is drawn from photos.
 
 The artwork's cluster shows example readings from the photos (temperature, radio station,
-clock, speed, gear, fuel, trip and odometer, warning lamps). With the ignition on, the cluster's
-display and modelled layers light up: the app preserves each layer's units, icons and scale bars
-while replacing the ten lettering path ranges from `crates/nactwin/assets/fonts/Cluster-layout.json`
+clock, speed, gear, fuel, trip and odometer, warning lamps). While the car is awake with the
+ignition off (unlocked or doors open before starting), the upper panel shows the pre-start
+prompt (`pre-start.json`: *"Betätigung der Bremse + START drücken"*, passenger-airbag status,
+parking-brake lamp when engaged, and live trip and odometer rendered in `Cluster260-Regular.ttf`
+next to the vector `km` units), replacing all normal cluster layers and the LVDS2 navigation
+pane while leaving the lower touchscreen unchanged. With the ignition on, the cluster's display
+and modelled layers light up: the app preserves each layer's units, icons and scale bars while
+replacing the ten lettering path ranges from `crates/nactwin/assets/fonts/Cluster-layout.json`
 with live text fitted in the bundled SIL OFL 1.1 fonts (`Cluster260-Regular.ttf` for figures and
 gear, `Questrial-Regular.ttf` for audio labels). Speed, speed-tape graduations, gear, outside
 temperature, trip and odometer use the same `nac_vuc::can::Vehicle` model and parked defaults as
 the emulated VUC (with ignition synchronized over the VUC link); audio/radio/media/phone, clock,
 speed limit and optional turn-by-turn guidance appear as the head unit transmits them over CAN
-([cluster.md](cluster.md)). Unmodelled warning lamps and gauges stay hidden, and switching the
-ignition off leaves the whole cluster dark.
+([cluster.md](cluster.md)). Unmodelled warning lamps and gauges stay hidden. Switching the
+ignition off returns the upper panel to the pre-start prompt while the unit is still running or
+shutting down; once the unit has stopped (after shutdown completes or power is cut), the upper
+panel goes dark.
 
 ## Displays
 
@@ -102,21 +109,23 @@ VUC's long-press timing an assumption **(verify on the unit)**.
 
 ## Steering wheel
 
-Two control pods with buttons and four scroll wheels (positions from the reference photo):
+Two control pods with buttons, two rockers, three continuous detent scroll wheels and one
+three-position latching selector (positions and behaviour from the car):
 
-| Pod | Controls | Probable owner |
+| Pod | Controls | Owner |
 |---|---|---|
-| left, upper | speed limiter / cruise control: `+`, `−`, pause/resume, LIMIT/CRUISE selector wheel, MEM | engine ECU (not emulated, dashboard only) |
-| left, lower | driver-assistance key, MODE wheel, display/brightness key | cluster (dashboard) |
-| right, upper | voice control, volume `+`/`−` with wheel, LIST | NAC |
-| right, lower | SRC (source), wheel (skip/scroll), phone accept/hang up | NAC |
+| left, upper | speed limiter / cruise control: `+`/`−` rocker, `\|\|` pause/resume, `LIMIT`/`0`/`CRUISE` 3-position latching switch (plus push), `MEM` | engine ECU (not emulated; animates and logs only) |
+| left, lower | ACC following-distance button, `MODE` scroll wheel (turn + push), display blackout ("Dark") button | ACC distance & `MODE`: cluster (animates and logs only; cluster `MODE` drawer and blackout mosaic are not yet simulated); blackout sends `dark` to the NAC |
+| right, upper | voice command (`wheel-voice`), `+`/`−` volume rocker (`wheel-volume-up`/`wheel-volume-down` — sole wheel volume control), stored-stations scroll wheel (`wheel-audio` + push `wheel-audio-ok` for `SPEICHER RADIO`), `LIST` (`wheel-list`) | NAC |
+| right, lower | `SRC` (`wheel-source`), source-selection scroll wheel (`wheel-menu` + push `wheel-menu-ok`, active while the `SRC` list is open), phone (`wheel-phone`) | NAC |
 
 The `+`/`−` on each upper pod are one rocker, pressed at either end; the keys of the lower pods
-run along the pod's slanted outer edge.
+run along the pod's slanted outer edge. On all four thumbwheels, scrolling the mouse wheel or
+dragging vertically past the drag threshold turns the wheel (or steps the clamped `LIMIT`/`0`/
+`CRUISE` latch), while clicking without dragging pushes it inward (`push-*` pose while held,
+emitting its push key on release).
 
-The NAC-bound controls arrive like the panel keys: CAN → VUC → SPI → `/dev/vuc_key*`. Which
-wheel does what and which pod controls the cluster menus still need confirming on the real unit
-(a capture of `/dev/vuc_key` after rooting).
+The NAC-bound controls arrive like the panel keys: CAN → VUC → SPI → `/dev/vuc_key*`.
 
 ## Serial console
 

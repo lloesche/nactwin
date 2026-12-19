@@ -9,14 +9,16 @@ car; it is MIT licensed like the rest of the repository.
 | `cockpit.json` | The whole 16∶9 scene on a 2688 × 1512 canvas: dashboard, instrument cluster, vents, centre console, steering wheel at rest, and a laptop on a serial cable. Layers in drawing order, the two LVDS screen areas, the laptop's console area, hit boxes of the panel keys, and the matrix that places the steering wheel. |
 | `head-unit.json` | The START/STOP button (rest, pressed) and the volume knob (released and pushed, eight phases of its ridged grip each) in scene coordinates, replacing the scene's layers of the same name. |
 | `wheel.json` | The steering wheel in its own coordinates: a base drawing and the poses of its fourteen controls (rockers at rest or tilted either way, keys at rest or pressed, rollers released or pushed in eight phases), with their hit outlines. |
+| `pre-start.json` | The upper instrument panel's pre-start screen in scene coordinates ("Betätigung der Bremse + START drücken", passenger airbag status, parking-brake lamp, trip and odometer), drawn in place of the normal cluster layers while the car is awake with the ignition off. |
 | `overhead.json` | The telematics box's roof panel in scene coordinates, above the cluster: a base drawing and the SOS and assistance buttons, each at rest and pressed, with their hit ellipses. A placeholder drawn for the project until artwork of the car's roof panel exists; replacing this file replaces it. |
 
-All four share one format: layers are lists of paths with absolute `M`/`L`/`Q`/`C`/`Z`
+All five share one format: layers are lists of paths with absolute `M`/`L`/`Q`/`C`/`Z`
 commands, filled and stroked with colours or with linear and radial gradients from the file's
 own gradient table (each with a matrix into drawing coordinates), with opacity, dashes, caps,
-joins and fill rule. The cluster's layers include example readings (temperature, clock, radio
-station, speed, gear, fuel, trip and odometer, warning lamps). The app keeps the units, icons
-and scale bars from the modelled layers and replaces each value's path range with live text
-rendered in the bundled SIL OFL 1.1 fonts under `../fonts/` (`Cluster260-Regular.ttf` from
-Science Gothic and `Questrial-Regular.ttf`, see `../fonts/README.md`); unmodelled warning lamps
-and gauges stay hidden.
+joins and fill rule. The cluster's and pre-start screen's layers include example readings
+(temperature, clock, radio station, speed, gear, fuel, trip and odometer, warning lamps). The
+app keeps the units, icons and scale bars from the modelled layers and replaces each value's
+path range (or `pre-trip` / `pre-odometer` layer) with live text rendered in the bundled SIL
+OFL 1.1 fonts under `../fonts/` (`Cluster260-Regular.ttf` from Science Gothic and
+`Questrial-Regular.ttf`, see `../fonts/README.md`); unmodelled warning lamps and gauges stay
+hidden.

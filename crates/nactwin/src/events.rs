@@ -97,7 +97,7 @@ impl PanelKey {
     }
 }
 
-/// Buttons on the steering wheel's two pods.
+/// Buttons on the steering wheel's two pods, including inward pushes on its four thumbwheels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WheelButton {
     /// Left pod, upper: speed limiter and cruise control.
@@ -105,16 +105,25 @@ pub enum WheelButton {
     CruiseMinus,
     CruisePause,
     CruiseMemory,
-    /// Left pod, lower: cluster.
+    /// Pushing the left-upper LIMIT / 0 / CRUISE selector inward.
+    LimitCruisePush,
+    /// Left pod, lower: ACC following distance, MODE push, and display blackout.
     DriverAssist,
+    /// Pushing the left-lower MODE wheel inward to confirm a cluster mode.
+    ModeOk,
+    /// Display blackout ("Dark") toggle: blanks the 7" touchscreen and dims the cluster.
     Display,
-    /// Right pod, upper: head unit.
+    /// Right pod, upper: voice, volume rocker, stored radio stations push, and station list.
     Voice,
     VolumeUp,
     VolumeDown,
+    /// Pushing the right-upper wheel inward: opens or confirms `SPEICHER RADIO`.
+    AudioOk,
     List,
-    /// Right pod, lower: head unit.
+    /// Right pod, lower: source list, source wheel push, and phone.
     Source,
+    /// Pushing the right-lower wheel inward.
+    MenuOk,
     Call,
 }
 
@@ -125,13 +134,17 @@ impl WheelButton {
             WheelButton::CruiseMinus => "cruise −",
             WheelButton::CruisePause => "cruise pause/resume",
             WheelButton::CruiseMemory => "MEM",
-            WheelButton::DriverAssist => "driver assistance",
-            WheelButton::Display => "display",
+            WheelButton::LimitCruisePush => "LIMIT/0/CRUISE push",
+            WheelButton::DriverAssist => "ACC distance",
+            WheelButton::ModeOk => "MODE push",
+            WheelButton::Display => "display blackout",
             WheelButton::Voice => "voice",
             WheelButton::VolumeUp => "volume +",
             WheelButton::VolumeDown => "volume −",
+            WheelButton::AudioOk => "audio wheel push",
             WheelButton::List => "LIST",
             WheelButton::Source => "SRC",
+            WheelButton::MenuOk => "source wheel push",
             WheelButton::Call => "phone",
         }
     }
@@ -141,34 +154,85 @@ impl WheelButton {
             WheelButton::CruisePlus
             | WheelButton::CruiseMinus
             | WheelButton::CruisePause
-            | WheelButton::CruiseMemory => Unit::Engine,
-            WheelButton::DriverAssist | WheelButton::Display => Unit::Cluster,
-            WheelButton::Voice
+            | WheelButton::CruiseMemory
+            | WheelButton::LimitCruisePush => Unit::Engine,
+            WheelButton::DriverAssist | WheelButton::ModeOk => Unit::Cluster,
+            WheelButton::Display
+            | WheelButton::Voice
             | WheelButton::VolumeUp
             | WheelButton::VolumeDown
+            | WheelButton::AudioOk
             | WheelButton::List
             | WheelButton::Source
+            | WheelButton::MenuOk
             | WheelButton::Call => Unit::HeadUnit,
         }
     }
 
     /// The button as the head unit's vehicle controller reports it (its HNet code), for the
-    /// right pod's, the head unit's.
+    /// head unit's controls (the right pod and display blackout).
     pub fn vuc_key(self) -> Option<nac_vuc::keys::Key> {
         use nac_vuc::keys::Key as Vuc;
         match self {
+            WheelButton::Display => Some(Vuc::Dark),
             WheelButton::Voice => Some(Vuc::WheelVoice),
             WheelButton::VolumeUp => Some(Vuc::WheelVolumeUp),
             WheelButton::VolumeDown => Some(Vuc::WheelVolumeDown),
+            WheelButton::AudioOk => Some(Vuc::WheelAudioOk),
             WheelButton::List => Some(Vuc::WheelList),
             WheelButton::Source => Some(Vuc::WheelSource),
+            WheelButton::MenuOk => Some(Vuc::WheelMenuOk),
             WheelButton::Call => Some(Vuc::WheelPhone),
             WheelButton::CruisePlus
             | WheelButton::CruiseMinus
             | WheelButton::CruisePause
             | WheelButton::CruiseMemory
+            | WheelButton::LimitCruisePush
             | WheelButton::DriverAssist
-            | WheelButton::Display => None,
+            | WheelButton::ModeOk => None,
+        }
+    }
+}
+
+/// The three latched positions of the left-upper LIMIT / 0 / CRUISE selector switch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LimitCruise {
+    /// Latched up: speed limiter.
+    Limit,
+    /// Latched at the centre detent: off.
+    #[default]
+    Off,
+    /// Latched down: cruise control.
+    Cruise,
+}
+
+impl LimitCruise {
+    /// Label shown in the input log.
+    pub fn label(self) -> &'static str {
+        match self {
+            LimitCruise::Limit => "LIMIT",
+            LimitCruise::Off => "0",
+            LimitCruise::Cruise => "CRUISE",
+        }
+    }
+
+    /// The unit in the car that owns the speed limiter / cruise control selector.
+    pub fn owner(self) -> Unit {
+        Unit::Engine
+    }
+
+    /// Moves up (`delta > 0`, toward `LIMIT`) or down (`delta < 0`, toward `CRUISE`), clamping at
+    /// both end stops.
+    pub fn step(self, delta: i32) -> Self {
+        let index: i32 = match self {
+            LimitCruise::Cruise => -1,
+            LimitCruise::Off => 0,
+            LimitCruise::Limit => 1,
+        };
+        match index.saturating_add(delta).clamp(-1, 1) {
+            1 => LimitCruise::Limit,
+            0 => LimitCruise::Off,
+            _ => LimitCruise::Cruise,
         }
     }
 }
@@ -209,37 +273,35 @@ impl Key {
     }
 }
 
-/// Things that turn: the volume knob and the four steering-wheel scroll wheels.
+/// Continuous rotary encoders: the panel's volume knob and the three detent steering-wheel
+/// scroll wheels (the left-upper LIMIT / 0 / CRUISE selector is a 3-position latching switch,
+/// [`LimitCruise`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Rotary {
     /// The power/volume knob on the panel.
     VolumeKnob,
-    /// Left pod, upper: LIMIT/CRUISE selector.
-    LimitCruise,
-    /// Left pod, lower: cluster MODE.
+    /// Left pod, lower: cluster MODE wheel.
     Mode,
-    /// Right pod, upper: volume.
-    Volume,
-    /// Right pod, lower: skip/scroll.
-    Scroll,
+    /// Right pod, upper: opens and scrolls stored radio stations (`SPEICHER RADIO`).
+    Audio,
+    /// Right pod, lower: selects sources while the `SRC` list is open.
+    Menu,
 }
 
 impl Rotary {
     pub fn label(self) -> &'static str {
         match self {
             Rotary::VolumeKnob => "volume knob",
-            Rotary::LimitCruise => "LIMIT/CRUISE wheel",
             Rotary::Mode => "MODE wheel",
-            Rotary::Volume => "volume wheel",
-            Rotary::Scroll => "scroll wheel",
+            Rotary::Audio => "audio wheel",
+            Rotary::Menu => "source wheel",
         }
     }
 
     pub fn owner(self) -> Unit {
         match self {
-            Rotary::LimitCruise => Unit::Engine,
             Rotary::Mode => Unit::Cluster,
-            Rotary::VolumeKnob | Rotary::Volume | Rotary::Scroll => Unit::HeadUnit,
+            Rotary::VolumeKnob | Rotary::Audio | Rotary::Menu => Unit::HeadUnit,
         }
     }
 
@@ -248,9 +310,9 @@ impl Rotary {
         use nac_vuc::keys::Rotary as Vuc;
         match self {
             Rotary::VolumeKnob => Some(Vuc::Volume),
-            Rotary::Volume => Some(Vuc::WheelVolume),
-            Rotary::Scroll => Some(Vuc::WheelAudio),
-            Rotary::LimitCruise | Rotary::Mode => None,
+            Rotary::Audio => Some(Vuc::WheelAudio),
+            Rotary::Menu => Some(Vuc::WheelMenu),
+            Rotary::Mode => None,
         }
     }
 }
@@ -288,6 +350,8 @@ pub enum InputEvent {
         rotary: Rotary,
         steps: i32,
     },
+    /// The left-upper LIMIT / 0 / CRUISE selector latched into a new position.
+    LimitCruise(LimitCruise),
     Touch(Touch),
 }
 
@@ -296,6 +360,7 @@ impl InputEvent {
         match self {
             InputEvent::Key { key, .. } => key.owner(),
             InputEvent::Rotate { rotary, .. } => rotary.owner(),
+            InputEvent::LimitCruise(position) => position.owner(),
             InputEvent::Touch(_) => Unit::HeadUnit,
         }
     }
@@ -312,6 +377,9 @@ impl fmt::Display for InputEvent {
                 write!(f, "{} {action}", key.label())
             }
             InputEvent::Rotate { rotary, steps } => write!(f, "{} {steps:+}", rotary.label()),
+            InputEvent::LimitCruise(position) => {
+                write!(f, "LIMIT/0/CRUISE set to {}", position.label())
+            }
             InputEvent::Touch(Touch { phase, x, y }) => {
                 let phase = match phase {
                     TouchPhase::Down => "down",
@@ -406,10 +474,17 @@ mod tests {
         assert_eq!(Key::Panel(PanelKey::StartStop).owner(), Unit::Vehicle);
         assert_eq!(Key::Panel(PanelKey::Navigation).owner(), Unit::HeadUnit);
         assert_eq!(Key::Wheel(WheelButton::CruisePlus).owner(), Unit::Engine);
-        assert_eq!(Key::Wheel(WheelButton::Display).owner(), Unit::Cluster);
+        assert_eq!(Key::Wheel(WheelButton::LimitCruisePush).owner(), Unit::Engine);
+        assert_eq!(InputEvent::LimitCruise(LimitCruise::Limit).owner(), Unit::Engine);
+        assert_eq!(Key::Wheel(WheelButton::DriverAssist).owner(), Unit::Cluster);
+        assert_eq!(Key::Wheel(WheelButton::ModeOk).owner(), Unit::Cluster);
+        assert_eq!(Key::Wheel(WheelButton::Display).owner(), Unit::HeadUnit);
         assert_eq!(Key::Wheel(WheelButton::Source).owner(), Unit::HeadUnit);
+        assert_eq!(Key::Wheel(WheelButton::AudioOk).owner(), Unit::HeadUnit);
+        assert_eq!(Key::Wheel(WheelButton::MenuOk).owner(), Unit::HeadUnit);
         assert_eq!(Rotary::Mode.owner(), Unit::Cluster);
-        assert_eq!(Rotary::Scroll.owner(), Unit::HeadUnit);
+        assert_eq!(Rotary::Audio.owner(), Unit::HeadUnit);
+        assert_eq!(Rotary::Menu.owner(), Unit::HeadUnit);
         assert_eq!(Key::Roof(nac_atb::Button::Sos).owner(), Unit::TelematicsBox);
     }
 
@@ -436,13 +511,17 @@ mod tests {
             W::CruiseMinus,
             W::CruisePause,
             W::CruiseMemory,
+            W::LimitCruisePush,
             W::DriverAssist,
+            W::ModeOk,
             W::Display,
             W::Voice,
             W::VolumeUp,
             W::VolumeDown,
+            W::AudioOk,
             W::List,
             W::Source,
+            W::MenuOk,
             W::Call,
         ];
         for key in panel.map(Key::Panel).into_iter().chain(wheel.map(Key::Wheel)) {
@@ -451,10 +530,29 @@ mod tests {
         }
         assert_eq!(Key::Panel(P::DemistFront).owner(), Unit::Vehicle, "the climate control's");
         assert_eq!(Key::Wheel(WheelButton::VolumeUp).vuc_key(), Some(keys::Key::WheelVolumeUp));
+        assert_eq!(Key::Wheel(WheelButton::AudioOk).vuc_key(), Some(keys::Key::WheelAudioOk));
+        assert_eq!(Key::Wheel(WheelButton::MenuOk).vuc_key(), Some(keys::Key::WheelMenuOk));
+        assert_eq!(Key::Wheel(WheelButton::Display).vuc_key(), Some(keys::Key::Dark));
         assert_eq!(Key::Wheel(WheelButton::CruisePlus).vuc_key(), None, "the engine's");
+        assert_eq!(Key::Wheel(WheelButton::ModeOk).vuc_key(), None, "the cluster's");
         assert_eq!(Key::Panel(PanelKey::Hazard).vuc_key(), None, "the vehicle's");
         assert_eq!(Rotary::VolumeKnob.vuc_rotary(), Some(keys::Rotary::Volume));
+        assert_eq!(Rotary::Audio.vuc_rotary(), Some(keys::Rotary::WheelAudio));
+        assert_eq!(Rotary::Menu.vuc_rotary(), Some(keys::Rotary::WheelMenu));
         assert_eq!(Rotary::Mode.vuc_rotary(), None, "the cluster's");
+    }
+
+    #[test]
+    fn limit_cruise_clamps_at_both_end_stops() {
+        assert_eq!(LimitCruise::default(), LimitCruise::Off);
+        assert_eq!(LimitCruise::Off.step(1), LimitCruise::Limit);
+        assert_eq!(LimitCruise::Limit.step(5), LimitCruise::Limit);
+        assert_eq!(LimitCruise::Limit.step(-1), LimitCruise::Off);
+        assert_eq!(LimitCruise::Off.step(-1), LimitCruise::Cruise);
+        assert_eq!(LimitCruise::Cruise.step(-3), LimitCruise::Cruise);
+        assert_eq!(LimitCruise::Cruise.step(2), LimitCruise::Limit);
+        assert_eq!(LimitCruise::Limit.step(i32::MAX), LimitCruise::Limit);
+        assert_eq!(LimitCruise::Cruise.step(i32::MIN), LimitCruise::Cruise);
     }
 
     #[test]
@@ -489,5 +587,9 @@ mod tests {
         let event =
             InputEvent::Key { key: Key::Wheel(WheelButton::Source), action: KeyAction::Press };
         assert_eq!(event.to_string(), "SRC pressed");
+        assert_eq!(
+            InputEvent::LimitCruise(LimitCruise::Cruise).to_string(),
+            "LIMIT/0/CRUISE set to CRUISE"
+        );
     }
 }

@@ -12,7 +12,9 @@ use nac_atb::Button as RoofButton;
 
 use super::art::{Artwork, Control, Item, Pose};
 use super::fit::output_pixel;
-use crate::events::{InputEvent, Key, KeyAction, PanelKey, Rotary, Touch, TouchPhase, WheelButton};
+use crate::events::{
+    InputEvent, Key, KeyAction, LimitCruise, PanelKey, Rotary, Touch, TouchPhase, WheelButton,
+};
 
 /// What a control with poses does in the car.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,7 +25,11 @@ pub enum Binding {
         plus: Key,
         minus: Key,
     },
-    Rotary(Rotary),
+    /// A steering-wheel thumbwheel that pushes inward and turns or latches `axis`.
+    Roller {
+        push: Key,
+        axis: WheelTarget,
+    },
     /// Pushed in its middle, turned by its rim.
     Knob {
         push: Key,
@@ -39,15 +45,15 @@ const BINDINGS: [(&str, Binding); 18] = [
     ("mem", wheel_key(WheelButton::CruiseMemory)),
     ("distance", wheel_key(WheelButton::DriverAssist)),
     ("display", wheel_key(WheelButton::Display)),
-    ("cruise", Binding::Rotary(Rotary::LimitCruise)),
-    ("mode", Binding::Rotary(Rotary::Mode)),
+    ("cruise", roller(WheelButton::LimitCruisePush, WheelTarget::LimitCruise)),
+    ("mode", roller(WheelButton::ModeOk, WheelTarget::Rotary(Rotary::Mode))),
     ("volume", rocker(WheelButton::VolumeUp, WheelButton::VolumeDown)),
     ("voice", wheel_key(WheelButton::Voice)),
     ("list", wheel_key(WheelButton::List)),
     ("source", wheel_key(WheelButton::Source)),
     ("phone", wheel_key(WheelButton::Call)),
-    ("media", Binding::Rotary(Rotary::Volume)),
-    ("menu", Binding::Rotary(Rotary::Scroll)),
+    ("media", roller(WheelButton::AudioOk, WheelTarget::Rotary(Rotary::Audio))),
+    ("menu", roller(WheelButton::MenuOk, WheelTarget::Rotary(Rotary::Menu))),
     ("hu-start", Binding::Key(Key::Panel(PanelKey::StartStop))),
     ("hu-volume", Binding::Knob { push: Key::Panel(PanelKey::Power), turn: Rotary::VolumeKnob }),
     ("oh-sos", Binding::Key(Key::Roof(RoofButton::Sos))),
@@ -60,6 +66,10 @@ const fn wheel_key(button: WheelButton) -> Binding {
 
 const fn rocker(plus: WheelButton, minus: WheelButton) -> Binding {
     Binding::Rocker { plus: Key::Wheel(plus), minus: Key::Wheel(minus) }
+}
+
+const fn roller(push: WheelButton, axis: WheelTarget) -> Binding {
+    Binding::Roller { push: Key::Wheel(push), axis }
 }
 
 /// The panel keys drawn into the scene at rest, by the id of their hit box: the capacitive keys
@@ -76,16 +86,38 @@ const KEYS: [(&str, PanelKey); 9] = [
     ("vent-hazard", PanelKey::Hazard),
 ];
 
+/// Vertical pointer travel in scene units before a press on a steering-wheel roller becomes a
+/// drag-turn instead of a push click.
+pub const DRAG_THRESHOLD: f32 = 8.0;
 /// A vertical drag this long turns a rotary one step, in scene units.
 const DRAG_PER_STEP: f32 = 24.0;
+/// Maximum whole rotary steps extracted from one input event (prevents pathological float deltas
+/// from generating unbounded VUC frames).
+const MAX_STEPS_PER_EVENT: i32 = 1024;
+/// Wheel-kit pose phase offset per detent of the 3-position LIMIT / 0 / CRUISE switch (out of
+/// `art::PHASES` = 8): `LIMIT` = phase 2 (up), `0` = phase 0 (centre), `CRUISE` = phase 6
+/// (`-2 mod 8`, down).
+const LATCH_POSE_STEP: i32 = 2;
 /// The scene layer that covers the controls below it.
 const LAPTOP: &str = "laptop";
+
+/// What turning a steering-wheel roller or the dashboard volume knob drives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WheelTarget {
+    Rotary(Rotary),
+    LimitCruise,
+}
 
 /// What the pointer can act on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     Key(Key),
-    Rotary(Rotary),
+    /// A steering-wheel roller (`push: Some(_)`, click under [`DRAG_THRESHOLD`] pushes, drag turns
+    /// or latches `axis`) or the dashboard volume knob's outer rim (`push: None`, drags immediately).
+    Wheel {
+        axis: WheelTarget,
+        push: Option<Key>,
+    },
     Touchscreen,
 }
 
@@ -163,9 +195,11 @@ impl Layout {
                 Binding::Key(key) => Target::Key(key),
                 Binding::Rocker { plus, .. } if control.is_upper_end(p) => Target::Key(plus),
                 Binding::Rocker { minus, .. } => Target::Key(minus),
-                Binding::Rotary(rotary) => Target::Rotary(rotary),
+                Binding::Roller { push, axis } => Target::Wheel { axis, push: Some(push) },
                 Binding::Knob { push, .. } if control.is_cap(p) => Target::Key(push),
-                Binding::Knob { turn, .. } => Target::Rotary(turn),
+                Binding::Knob { turn, .. } => {
+                    Target::Wheel { axis: WheelTarget::Rotary(turn), push: None }
+                }
             });
         }
         if let Some(key) = self.keys.iter().find(|k| k.area.contains(p)) {
@@ -174,10 +208,12 @@ impl Layout {
         self.touchscreen.contains(p).then_some(Target::Touchscreen)
     }
 
-    /// The rotary the mouse wheel turns at `p`: a knob turns anywhere over it.
-    pub fn rotary_at(&self, p: Pos2) -> Option<Rotary> {
+    /// What the mouse wheel turns at `p`: a steering-wheel roller, the LIMIT / 0 / CRUISE
+    /// selector, or the dashboard knob (anywhere over it).
+    pub fn wheel_target_at(&self, p: Pos2) -> Option<WheelTarget> {
         match self.control_at(p)?.1 {
-            Binding::Rotary(rotary) | Binding::Knob { turn: rotary, .. } => Some(rotary),
+            Binding::Roller { axis, .. } => Some(axis),
+            Binding::Knob { turn, .. } => Some(WheelTarget::Rotary(turn)),
             Binding::Key(_) | Binding::Rocker { .. } => None,
         }
     }
@@ -211,10 +247,14 @@ pub enum Pointer {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Capture {
     Key(Key),
-    /// A rotary dragged; the pointer's height when last turned.
-    Rotary {
-        rotary: Rotary,
+    /// A steering-wheel roller or dashboard knob rim held down. While `pending_push` is `Some`,
+    /// `y` is the press origin and the roller shows its pushed pose until vertical travel reaches
+    /// [`DRAG_THRESHOLD`]; releasing before that emits a push click, dragging past it clears
+    /// `pending_push` and turns or steps `axis` with no push event.
+    Wheel {
+        axis: WheelTarget,
         y: f32,
+        pending_push: Option<Key>,
     },
     /// A finger on the touchscreen, at this output pixel.
     Touch((u16, u16)),
@@ -225,6 +265,7 @@ enum Capture {
 pub struct Controls {
     capture: Option<Capture>,
     rotaries: HashMap<Rotary, Turn>,
+    limit_cruise: LatchState,
     /// The size of the touchscreen's picture while there is one: without it the screen takes
     /// no touches.
     touchscreen: Option<Vec2>,
@@ -239,13 +280,21 @@ struct Turn {
     position: i32,
 }
 
+/// State of the 3-position latching LIMIT / 0 / CRUISE switch.
+#[derive(Clone, Copy, Debug, Default)]
+struct LatchState {
+    position: LimitCruise,
+    /// Wheel and drag input not yet worth a whole detent.
+    partial: f32,
+}
+
 impl Controls {
     /// Call every frame with the size of the touchscreen's picture, `None` while it is dark: a
     /// finger on the screen is lifted when the picture goes away.
     pub fn set_touchscreen(&mut self, picture: Option<Vec2>, out: &mut Vec<InputEvent>) {
         self.touchscreen = picture;
         if picture.is_none() && matches!(self.capture, Some(Capture::Touch(_))) {
-            self.release(out);
+            self.finish_capture(true, out);
         }
     }
 
@@ -254,13 +303,18 @@ impl Controls {
         let touch = self.touchscreen;
         match pointer {
             Pointer::Press(p) => {
-                self.release(out);
+                self.finish_capture(true, out);
+                if !(p.x.is_finite() && p.y.is_finite()) {
+                    return;
+                }
                 self.capture = match layout.press_target(p) {
                     Some(Target::Key(key)) => {
                         out.push(InputEvent::Key { key, action: KeyAction::Press });
                         Some(Capture::Key(key))
                     }
-                    Some(Target::Rotary(rotary)) => Some(Capture::Rotary { rotary, y: p.y }),
+                    Some(Target::Wheel { axis, push }) => {
+                        Some(Capture::Wheel { axis, y: p.y, pending_push: push })
+                    }
                     Some(Target::Touchscreen) => {
                         touch.and_then(|size| output_pixel(layout.touchscreen, size, p)).map(|at| {
                             out.push(touch_event(TouchPhase::Down, at));
@@ -271,11 +325,20 @@ impl Controls {
                 };
             }
             Pointer::Move(p) => match &mut self.capture {
-                Some(Capture::Rotary { rotary, y }) => {
+                Some(Capture::Wheel { axis, y, pending_push }) => {
+                    if !p.y.is_finite() {
+                        return;
+                    }
+                    if pending_push.is_some() {
+                        if (p.y - *y).abs() < DRAG_THRESHOLD {
+                            return;
+                        }
+                        *pending_push = None;
+                    }
                     let delta = (*y - p.y) / DRAG_PER_STEP;
                     *y = p.y;
-                    let rotary = *rotary;
-                    self.turn(rotary, delta, out);
+                    let axis = *axis;
+                    self.step_axis(axis, delta, out);
                 }
                 Some(Capture::Touch(last)) => {
                     let at = touch.and_then(|size| output_pixel(layout.touchscreen, size, p));
@@ -286,34 +349,66 @@ impl Controls {
                 }
                 Some(Capture::Key(_)) | None => {}
             },
-            Pointer::Release | Pointer::Cancel => self.release(out),
+            Pointer::Release => self.finish_capture(false, out),
+            Pointer::Cancel => self.finish_capture(true, out),
             Pointer::Wheel { at, steps } => {
-                if let Some(rotary) = layout.rotary_at(at) {
-                    self.turn(rotary, steps, out);
+                if let Some(axis) = layout.wheel_target_at(at) {
+                    self.step_axis(axis, steps, out);
                 }
             }
         }
     }
 
-    fn release(&mut self, out: &mut Vec<InputEvent>) {
+    /// Ends any active capture. A `cancelled` capture (focus loss or replacement) drops an
+    /// uncommitted roller push instead of clicking it, while still releasing any already-pressed
+    /// key or finger.
+    fn finish_capture(&mut self, cancelled: bool, out: &mut Vec<InputEvent>) {
         match self.capture.take() {
             Some(Capture::Key(key)) => {
-                out.push(InputEvent::Key { key, action: KeyAction::Release })
+                out.push(InputEvent::Key { key, action: KeyAction::Release });
+            }
+            Some(Capture::Wheel { pending_push: Some(push), .. }) if !cancelled => {
+                out.push(InputEvent::Key { key: push, action: KeyAction::Press });
+                out.push(InputEvent::Key { key: push, action: KeyAction::Release });
             }
             Some(Capture::Touch(at)) => out.push(touch_event(TouchPhase::Up, at)),
-            Some(Capture::Rotary { .. }) | None => {}
+            Some(Capture::Wheel { .. }) | None => {}
+        }
+    }
+
+    fn step_axis(&mut self, axis: WheelTarget, delta: f32, out: &mut Vec<InputEvent>) {
+        match axis {
+            WheelTarget::Rotary(rotary) => self.turn(rotary, delta, out),
+            WheelTarget::LimitCruise => self.step_latch(delta, out),
         }
     }
 
     /// Adds a (fractional) turn and reports the whole steps it completes.
     fn turn(&mut self, rotary: Rotary, delta: f32, out: &mut Vec<InputEvent>) {
         let turn = self.rotaries.entry(rotary).or_default();
-        turn.partial += delta;
-        let steps = turn.partial.trunc() as i32;
-        turn.partial -= steps as f32;
-        turn.position += steps;
+        let steps = take_steps(&mut turn.partial, delta);
+        turn.position = turn.position.wrapping_add(steps);
         if steps != 0 {
             out.push(InputEvent::Rotate { rotary, steps });
+        }
+    }
+
+    /// Steps the 3-position latching LIMIT / 0 / CRUISE switch, clamping at both ends so pushing
+    /// past an end stop emits nothing and leaves no sticky remainder against reversing.
+    fn step_latch(&mut self, delta: f32, out: &mut Vec<InputEvent>) {
+        let latch = &mut self.limit_cruise;
+        let steps = take_steps(&mut latch.partial, delta);
+        if steps != 0 {
+            let next = latch.position.step(steps);
+            if next != latch.position {
+                latch.position = next;
+                out.push(InputEvent::LimitCruise(next));
+            }
+        }
+        let pushed_past_stop = (latch.position == LimitCruise::Limit && latch.partial > 0.0)
+            || (latch.position == LimitCruise::Cruise && latch.partial < 0.0);
+        if pushed_past_stop {
+            latch.partial = 0.0;
         }
     }
 
@@ -321,24 +416,58 @@ impl Controls {
         self.capture == Some(Capture::Key(key))
     }
 
-    /// Whether a rotary is being dragged.
+    fn is_roller_pushed(&self, key: Key) -> bool {
+        matches!(self.capture, Some(Capture::Wheel { pending_push: Some(push), .. }) if push == key)
+    }
+
+    /// Whether a rotary or steering-wheel roller is being dragged.
     pub fn is_dragging(&self) -> bool {
-        matches!(self.capture, Some(Capture::Rotary { .. }))
+        matches!(self.capture, Some(Capture::Wheel { pending_push: None, .. }))
+    }
+
+    fn axis_position(&self, axis: WheelTarget) -> i32 {
+        match axis {
+            WheelTarget::Rotary(rotary) => self.rotaries.get(&rotary).map_or(0, |t| t.position),
+            WheelTarget::LimitCruise => match self.limit_cruise.position {
+                LimitCruise::Limit => LATCH_POSE_STEP,
+                LimitCruise::Off => 0,
+                LimitCruise::Cruise => -LATCH_POSE_STEP,
+            },
+        }
     }
 
     /// How a control looks.
     pub fn pose(&self, binding: Binding) -> Pose {
-        let position = |rotary| self.rotaries.get(&rotary).map_or(0, |t| t.position);
         match binding {
             Binding::Key(key) if self.is_held(key) => Pose::Pressed,
             Binding::Key(_) => Pose::Rest,
             Binding::Rocker { plus, .. } if self.is_held(plus) => Pose::Plus,
             Binding::Rocker { minus, .. } if self.is_held(minus) => Pose::Minus,
             Binding::Rocker { .. } => Pose::Rest,
-            Binding::Rotary(rotary) => Pose::turned(false, position(rotary)),
-            Binding::Knob { push, turn } => Pose::turned(self.is_held(push), position(turn)),
+            Binding::Roller { push, axis } => {
+                Pose::turned(self.is_roller_pushed(push), self.axis_position(axis))
+            }
+            Binding::Knob { push, turn } => {
+                Pose::turned(self.is_held(push), self.axis_position(WheelTarget::Rotary(turn)))
+            }
         }
     }
+}
+
+/// Accumulates a fractional turn `delta` into `partial` and extracts completed whole steps,
+/// ignoring non-finite input and capping pathological bursts so downstream frame builders stay
+/// bounded.
+fn take_steps(partial: &mut f32, delta: f32) -> i32 {
+    if !delta.is_finite() {
+        return 0;
+    }
+    let total = *partial + delta;
+    if !total.is_finite() {
+        return 0;
+    }
+    *partial = total.fract();
+    let max = MAX_STEPS_PER_EVENT as f32;
+    total.trunc().clamp(-max, max) as i32
 }
 
 fn touch_event(phase: TouchPhase, (x, y): (u16, u16)) -> InputEvent {
@@ -381,7 +510,7 @@ mod tests {
             let fits = match binding {
                 Binding::Key(_) => control.kind == ControlKind::Button,
                 Binding::Rocker { .. } => matches!(control.kind, ControlKind::Rocker { .. }),
-                Binding::Rotary(_) => control.kind == ControlKind::Roller,
+                Binding::Roller { .. } => control.kind == ControlKind::Roller,
                 Binding::Knob { .. } => control.kind == ControlKind::Knob,
             };
             assert!(fits, "{}: {binding:?} on a {:?}", control.id, control.kind);
@@ -397,7 +526,10 @@ mod tests {
         let wheel_key = |b| Some(Target::Key(Key::Wheel(b)));
         assert_eq!(at(pos2(1082.0, 1146.0)), panel(PanelKey::StartStop));
         assert_eq!(at(pos2(2555.0, 999.0)), panel(PanelKey::Power), "the knob's middle");
-        assert_eq!(at(pos2(2555.0 + 75.0, 999.0)), Some(Target::Rotary(Rotary::VolumeKnob)));
+        assert_eq!(
+            at(pos2(2555.0 + 75.0, 999.0)),
+            Some(Target::Wheel { axis: WheelTarget::Rotary(Rotary::VolumeKnob), push: None })
+        );
         assert_eq!(at(pos2(1265.0, 1095.0)), panel(PanelKey::Navigation));
         assert_eq!(at(pos2(1852.0, 785.0)), panel(PanelKey::Hazard));
         assert_eq!(at(pos2(1816.0, 1164.0)), Some(Target::Touchscreen));
@@ -407,13 +539,36 @@ mod tests {
         assert_eq!(at(wheel(305.0, 520.0)), wheel_key(WheelButton::CruisePlus));
         assert_eq!(at(wheel(250.0, 600.0)), wheel_key(WheelButton::CruiseMinus));
         assert_eq!(at(wheel(895.0, 520.0)), wheel_key(WheelButton::VolumeUp));
-        assert_eq!(at(wheel(348.0, 747.0)), Some(Target::Rotary(Rotary::Mode)));
+        assert_eq!(
+            at(wheel(348.0, 747.0)),
+            Some(Target::Wheel {
+                axis: WheelTarget::Rotary(Rotary::Mode),
+                push: Some(Key::Wheel(WheelButton::ModeOk)),
+            })
+        );
+        assert_eq!(
+            at(wheel(325.0, 562.0)),
+            Some(Target::Wheel {
+                axis: WheelTarget::LimitCruise,
+                push: Some(Key::Wheel(WheelButton::LimitCruisePush)),
+            })
+        );
         assert_eq!(at(wheel(600.0, 650.0)), None, "the airbag cover");
         assert_eq!(at(pos2(486.0, 1126.0)), None, "the laptop");
-        assert_eq!(layout.rotary_at(wheel(875.0, 562.0)), Some(Rotary::Volume));
-        assert_eq!(layout.rotary_at(wheel(852.0, 747.0)), Some(Rotary::Scroll));
-        assert_eq!(layout.rotary_at(pos2(2555.0, 999.0)), Some(Rotary::VolumeKnob));
-        assert_eq!(layout.rotary_at(wheel(354.0, 498.0)), None);
+        assert_eq!(
+            layout.wheel_target_at(wheel(875.0, 562.0)),
+            Some(WheelTarget::Rotary(Rotary::Audio))
+        );
+        assert_eq!(
+            layout.wheel_target_at(wheel(852.0, 747.0)),
+            Some(WheelTarget::Rotary(Rotary::Menu))
+        );
+        assert_eq!(layout.wheel_target_at(wheel(325.0, 562.0)), Some(WheelTarget::LimitCruise));
+        assert_eq!(
+            layout.wheel_target_at(pos2(2555.0, 999.0)),
+            Some(WheelTarget::Rotary(Rotary::VolumeKnob))
+        );
+        assert_eq!(layout.wheel_target_at(wheel(354.0, 498.0)), None);
     }
 
     #[test]
@@ -467,7 +622,6 @@ mod tests {
     #[test]
     fn rollers_take_presses_beside_them_only_where_nothing_else_does() {
         let layout = Layout::new(artwork(), true);
-        let roller = |rotary| Some(Target::Rotary(rotary));
         let (mut beside_roller, mut on_others) = (0, 0);
         for (cx, cy) in [(325.0, 562.0), (348.0, 747.0), (875.0, 562.0), (852.0, 747.0)] {
             for dx in -40..=40 {
@@ -479,11 +633,15 @@ mod tests {
                         (Some((control, _)), _) if control.kind != ControlKind::Roller => {
                             on_others += 1;
                             let target = layout.press_target(p);
-                            assert!(!matches!(target, Some(Target::Rotary(_))), "{p:?}");
+                            assert!(!matches!(target, Some(Target::Wheel { .. })), "{p:?}");
                         }
-                        (None, Some((_, Binding::Rotary(rotary)))) => {
+                        (None, Some((_, Binding::Roller { push, axis }))) => {
                             beside_roller += 1;
-                            assert_eq!(layout.press_target(p), roller(*rotary), "{p:?}");
+                            assert_eq!(
+                                layout.press_target(p),
+                                Some(Target::Wheel { axis: *axis, push: Some(*push) }),
+                                "{p:?}"
+                            );
                         }
                         _ => {}
                     }
@@ -497,11 +655,12 @@ mod tests {
     fn rotaries_turn_by_wheel_and_drag_and_advance_their_ridges() {
         let mut controls = Controls::default();
         let roller = wheel(348.0, 747.0);
+        let mode_binding = binding("mode");
         let got = run(&mut controls, &[Pointer::Wheel { at: roller, steps: 0.75 }], None);
         assert!(got.is_empty(), "less than a step");
         let got = run(&mut controls, &[Pointer::Wheel { at: roller, steps: 0.5 }], None);
         assert_eq!(got, [InputEvent::Rotate { rotary: Rotary::Mode, steps: 1 }]);
-        assert_eq!(controls.pose(Binding::Rotary(Rotary::Mode)), Pose::turned(false, 1));
+        assert_eq!(controls.pose(mode_binding), Pose::turned(false, 1));
 
         // Dragging the knob's rim down turns it back; pushing it shows while it turns.
         let rim = pos2(2555.0 + 75.0, 999.0);
@@ -515,6 +674,127 @@ mod tests {
         let got =
             run(&mut controls, &[Pointer::Wheel { at: pos2(2555.0, 999.0), steps: 1.0 }], None);
         assert_eq!(got, [InputEvent::Rotate { rotary: Rotary::VolumeKnob, steps: 1 }]);
+    }
+
+    #[test]
+    fn roller_click_pushes_while_drag_turns_and_cancel_drops_push() {
+        let mut controls = Controls::default();
+        let audio_pos = wheel(875.0, 562.0);
+        let audio_binding = binding("media");
+        let audio_ok = Key::Wheel(WheelButton::AudioOk);
+
+        // Press and small jitter under DRAG_THRESHOLD stays pushed and emits click on release.
+        assert!(run(&mut controls, &[Pointer::Press(audio_pos)], None).is_empty());
+        assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: true, phase: 0 });
+        assert!(!controls.is_dragging());
+        let jitter = audio_pos + vec2(0.0, DRAG_THRESHOLD - 1.0);
+        assert!(run(&mut controls, &[Pointer::Move(jitter)], None).is_empty());
+        assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: true, phase: 0 });
+        // Turning the mouse wheel while holding keeps the pushed pose and advances the phase.
+        let got = run(&mut controls, &[Pointer::Wheel { at: audio_pos, steps: 1.0 }], None);
+        assert_eq!(got, [InputEvent::Rotate { rotary: Rotary::Audio, steps: 1 }]);
+        assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: true, phase: 1 });
+        let got = run(&mut controls, &[Pointer::Release], None);
+        assert_eq!(got, [key(audio_ok, KeyAction::Press), key(audio_ok, KeyAction::Release)]);
+        assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: false, phase: 1 });
+
+        // Focus loss (Cancel) clears the push pose without emitting a click.
+        run(&mut controls, &[Pointer::Press(audio_pos)], None);
+        assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: true, phase: 1 });
+        assert!(run(&mut controls, &[Pointer::Cancel], None).is_empty());
+        assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: false, phase: 1 });
+
+        // Dragging past DRAG_THRESHOLD turns the roller without emitting any push key.
+        let dragged_up = audio_pos - vec2(0.0, DRAG_PER_STEP);
+        let got = run(
+            &mut controls,
+            &[Pointer::Press(audio_pos), Pointer::Move(dragged_up), Pointer::Release],
+            None,
+        );
+        assert_eq!(got, [InputEvent::Rotate { rotary: Rotary::Audio, steps: 1 }]);
+        assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: false, phase: 2 });
+    }
+
+    #[test]
+    fn limit_cruise_latches_across_three_clamped_positions_and_pushes() {
+        let mut controls = Controls::default();
+        let cruise_pos = wheel(325.0, 562.0);
+        let cruise_binding = binding("cruise");
+        assert_eq!(controls.pose(cruise_binding), Pose::Turned { pushed: false, phase: 0 });
+
+        // Scroll up to LIMIT; further upward scroll clamps and emits nothing.
+        let got = run(&mut controls, &[Pointer::Wheel { at: cruise_pos, steps: 1.0 }], None);
+        assert_eq!(got, [InputEvent::LimitCruise(LimitCruise::Limit)]);
+        assert_eq!(controls.pose(cruise_binding), Pose::Turned { pushed: false, phase: 2 });
+        assert!(
+            run(&mut controls, &[Pointer::Wheel { at: cruise_pos, steps: 2.5 }], None).is_empty()
+        );
+        assert_eq!(controls.pose(cruise_binding), Pose::Turned { pushed: false, phase: 2 });
+
+        // Reversing immediately returns to 0 (no sticky remainder) and then CRUISE.
+        let got = run(&mut controls, &[Pointer::Wheel { at: cruise_pos, steps: -1.0 }], None);
+        assert_eq!(got, [InputEvent::LimitCruise(LimitCruise::Off)]);
+        assert_eq!(controls.pose(cruise_binding), Pose::Turned { pushed: false, phase: 0 });
+        let got = run(&mut controls, &[Pointer::Wheel { at: cruise_pos, steps: -1.0 }], None);
+        assert_eq!(got, [InputEvent::LimitCruise(LimitCruise::Cruise)]);
+        assert_eq!(controls.pose(cruise_binding), Pose::Turned { pushed: false, phase: 6 });
+        assert!(
+            run(&mut controls, &[Pointer::Wheel { at: cruise_pos, steps: -1.0 }], None).is_empty()
+        );
+
+        // Clicking while latched in CRUISE shows push-6 and emits LimitCruisePush.
+        assert!(run(&mut controls, &[Pointer::Press(cruise_pos)], None).is_empty());
+        assert_eq!(controls.pose(cruise_binding), Pose::Turned { pushed: true, phase: 6 });
+        let got = run(&mut controls, &[Pointer::Release], None);
+        let push = Key::Wheel(WheelButton::LimitCruisePush);
+        assert_eq!(got, [key(push, KeyAction::Press), key(push, KeyAction::Release)]);
+        assert_eq!(controls.pose(cruise_binding), Pose::Turned { pushed: false, phase: 6 });
+
+        // Dragging up steps CRUISE -> 0 without emitting a push.
+        let dragged_up = cruise_pos - vec2(0.0, DRAG_PER_STEP);
+        let got = run(
+            &mut controls,
+            &[Pointer::Press(cruise_pos), Pointer::Move(dragged_up), Pointer::Release],
+            None,
+        );
+        assert_eq!(got, [InputEvent::LimitCruise(LimitCruise::Off)]);
+        assert_eq!(controls.pose(cruise_binding), Pose::Turned { pushed: false, phase: 0 });
+    }
+
+    #[test]
+    fn non_finite_and_extreme_wheel_inputs_do_not_poison_state() {
+        let mut controls = Controls::default();
+        let audio = wheel(875.0, 562.0);
+        // Non-finite wheel deltas and move coordinates are ignored cleanly.
+        assert!(
+            run(&mut controls, &[Pointer::Wheel { at: audio, steps: f32::NAN }], None).is_empty()
+        );
+        assert!(
+            run(&mut controls, &[Pointer::Wheel { at: audio, steps: f32::INFINITY }], None)
+                .is_empty()
+        );
+        assert!(
+            run(
+                &mut controls,
+                &[
+                    Pointer::Press(audio),
+                    Pointer::Move(pos2(audio.x, f32::NAN)),
+                    Pointer::Move(pos2(audio.x, f32::INFINITY)),
+                ],
+                None,
+            )
+            .is_empty()
+        );
+        // Non-finite moves did not flip the pending push into a drag.
+        let got = run(&mut controls, &[Pointer::Release], None);
+        let audio_ok = Key::Wheel(WheelButton::AudioOk);
+        assert_eq!(got, [key(audio_ok, KeyAction::Press), key(audio_ok, KeyAction::Release)]);
+
+        // Huge finite delta is capped and leaves partial fractional, so the next turn works.
+        let got = run(&mut controls, &[Pointer::Wheel { at: audio, steps: 3.0e9 }], None);
+        assert_eq!(got, [InputEvent::Rotate { rotary: Rotary::Audio, steps: MAX_STEPS_PER_EVENT }]);
+        let got = run(&mut controls, &[Pointer::Wheel { at: audio, steps: -1.0 }], None);
+        assert_eq!(got, [InputEvent::Rotate { rotary: Rotary::Audio, steps: -1 }]);
     }
 
     #[test]

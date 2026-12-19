@@ -6,7 +6,9 @@ use eframe::egui::{
     TouchPhase, pos2, vec2,
 };
 use nactwin::dashboard::{Dashboard, Displays, Fit};
-use nactwin::events::{self, InputEvent, Key, KeyAction, PanelKey, Rotary, WheelButton};
+use nactwin::events::{
+    self, InputEvent, Key, KeyAction, LimitCruise, PanelKey, Rotary, WheelButton,
+};
 
 const SCREEN: Rect = Rect { min: Pos2::ZERO, max: Pos2 { x: 1600.0, y: 900.0 } };
 
@@ -30,7 +32,7 @@ impl Harness {
         let raw = RawInput { screen_rect: Some(SCREEN), events, ..Default::default() };
         let (dashboard, displays) = (&mut self.dashboard, &self.displays);
         let mut output =
-            self.ctx.run_ui(raw, |ui| dashboard.show(ui, SCREEN, displays, None, &tx, None));
+            self.ctx.run_ui(raw, |ui| dashboard.show(ui, SCREEN, displays, None, true, &tx, None));
         // Nothing renders here, so the frame's texture uploads are dropped on purpose.
         output.textures_delta.clear();
         rx.drain().collect()
@@ -105,7 +107,7 @@ fn mouse_wheel_turns_rotaries() {
     let over = on_wheel(852.0, 747.0); // the right lower roller
     h.frame(vec![Event::PointerMoved(over)]);
     let got = h.frame(vec![line_wheel(2.0)]);
-    assert_eq!(got, [InputEvent::Rotate { rotary: Rotary::Scroll, steps: 2 }]);
+    assert_eq!(got, [InputEvent::Rotate { rotary: Rotary::Menu, steps: 2 }]);
     let got = h.frame(vec![Event::PointerMoved(at(2555.0, 999.0)), line_wheel(-1.0)]);
     assert_eq!(got, [InputEvent::Rotate { rotary: Rotary::VolumeKnob, steps: -1 }]);
 }
@@ -168,15 +170,22 @@ fn every_wheel_control_reports_itself() {
         assert_eq!(h.click(on_wheel(x, y)), press_release(Key::Wheel(button)), "{button:?}");
     }
     let rollers = [
-        (Rotary::LimitCruise, (325.0, 562.0)),
-        (Rotary::Mode, (348.0, 747.0)),
-        (Rotary::Volume, (875.0, 562.0)),
-        (Rotary::Scroll, (852.0, 747.0)),
+        (Rotary::Mode, WheelButton::ModeOk, (348.0, 747.0)),
+        (Rotary::Audio, WheelButton::AudioOk, (875.0, 562.0)),
+        (Rotary::Menu, WheelButton::MenuOk, (852.0, 747.0)),
     ];
-    for (rotary, (x, y)) in rollers {
+    for (rotary, push, (x, y)) in rollers {
         let got = h.frame(vec![Event::PointerMoved(on_wheel(x, y)), line_wheel(1.0)]);
         assert_eq!(got, [InputEvent::Rotate { rotary, steps: 1 }], "{rotary:?}");
+        assert_eq!(h.click(on_wheel(x, y)), press_release(Key::Wheel(push)), "{push:?}");
     }
+    // Left-upper LIMIT / 0 / CRUISE selector: 3-position latching switch + push.
+    let cruise = on_wheel(325.0, 562.0);
+    let got = h.frame(vec![Event::PointerMoved(cruise), line_wheel(1.0)]);
+    assert_eq!(got, [InputEvent::LimitCruise(LimitCruise::Limit)]);
+    let got = h.frame(vec![Event::PointerMoved(cruise), line_wheel(-2.0)]);
+    assert_eq!(got, [InputEvent::LimitCruise(LimitCruise::Cruise)]);
+    assert_eq!(h.click(cruise), press_release(Key::Wheel(WheelButton::LimitCruisePush)));
 }
 
 fn line_wheel(dy: f32) -> Event {

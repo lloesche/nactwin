@@ -1,6 +1,6 @@
 //! The artwork's files as written (`assets/cockpit/README.md`): the scene, the head unit's
-//! control poses, the steering-wheel kit and the telematics box's roof panel. Read with serde;
-//! `super` turns them into the typed artwork.
+//! control poses, the steering-wheel kit, the pre-start upper display and the telematics box's
+//! roof panel. Read with serde; `super` turns them into the typed artwork.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -57,6 +57,16 @@ pub struct PoseControlDef {
     pub states: HashMap<String, String>,
     pub center: [f32; 2],
     pub half_size: [f32; 2],
+}
+
+/// `pre-start.json`: the upper instrument panel's pre-start screen in scene coordinates.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreStartFile {
+    pub view_box: [f32; 4],
+    pub gradients: HashMap<String, GradientDef>,
+    pub layers: HashMap<String, Vec<ShapeDef>>,
+    pub draw_order: Vec<String>,
 }
 
 /// `overhead.json`: the telematics box's roof panel in scene coordinates: a base drawing and
