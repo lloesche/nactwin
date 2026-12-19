@@ -75,6 +75,26 @@ pub struct Output {
 /// Owns an [`Output`] that winston also points to.
 pub struct OutputHandle(NonNull<Output>);
 
+impl OutputHandle {
+    /// The viewport rectangle this output presents on its framebuffer.
+    pub fn viewport(&self) -> Rect {
+        // SAFETY: the handle keeps the output alive and in place.
+        unsafe { self.0.as_ref() }.viewport
+    }
+
+    /// The visible area of this output's framebuffer.
+    pub fn framebuffer_visible(&self) -> Rect {
+        // SAFETY: the handle keeps the output alive and in place.
+        unsafe { self.0.as_ref() }.framebuffer.borrow().visible()
+    }
+
+    /// Zeroes every pixel in `region` on this output's framebuffer.
+    pub fn clear_framebuffer_region(&self, region: &Region) {
+        // SAFETY: the handle keeps the output alive and in place.
+        unsafe { self.0.as_ref() }.framebuffer.borrow_mut().clear_region(region);
+    }
+}
+
 impl Drop for OutputHandle {
     fn drop(&mut self) {
         // SAFETY: the handle owns the allocation made in `Output::create`.
@@ -98,7 +118,7 @@ impl Output {
         config: OutputConfig,
         background: Option<&Rc<Image>>,
     ) -> Option<OutputHandle> {
-        let framebuffer = Framebuffer::open(path)?;
+        let framebuffer = crate::fbdev::open(path)?;
         let viewport = config.viewport.unwrap_or(framebuffer.visible());
         if viewport.is_empty() || !framebuffer.bounds().contains(&viewport) {
             log!(Error, "output {id}: viewport outside of {}", Lossy(path));

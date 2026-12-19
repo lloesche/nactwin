@@ -77,7 +77,7 @@ pub enum Paint {
     Brick { color: BrickColor, rect: Rect },
     /// Live LVDS2 navigation video texture in the right pane.
     Feed,
-    /// Opt-in CAN turn-by-turn guidance overlay in the right pane.
+    /// CAN turn-by-turn guidance overlay in the right pane (when no live LVDS2 feed is present).
     Guidance,
     /// Live lettering and icons for one cluster reading group.
     Readings(ReadingGroup),
@@ -112,7 +112,7 @@ pub struct Scene {
     pub handbrake: bool,
     /// Live LVDS2 video texture is available for the right pane.
     pub feed: bool,
-    /// Opt-in CAN turn-by-turn guidance has active content to show when no LVDS2 feed is present.
+    /// CAN turn-by-turn guidance has active content to show when no LVDS2 feed is present.
     pub guidance: bool,
 }
 

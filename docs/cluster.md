@@ -3,8 +3,9 @@
 The Citroën C4 Grand Picasso II (B78) has a 12-inch panoramic instrument cluster — a separate ECU
 on the vehicle's comfort CAN bus. The head unit drives two distinct inputs to it:
 
-1. **LVDS2 video (`800 × 480`)**: the right-hand configurable map pane, rendered by the head
-   unit's Wayland compositor (`winston`) and shown in the cockpit's `lvds-navigation` area
+1. **LVDS2 video (`800 × 480`)**: the right-hand configurable map pane, rendered directly by the
+   navigation engine (`GenKit`) via Vivante fbdev-EGL (not Wayland) into the right half
+   `(800, 0, 800, 480)` of `/dev/fb0` and shown in the cockpit's `lvds-navigation` area
    ([dashboard.md](dashboard.md)).
 2. **Outgoing CAN frames**: audio/radio/media/phone/projection info, turn-by-turn navigation
    guidance, road speed limits and clock frames written over `/dev/vuc_can`.
@@ -80,11 +81,18 @@ library's non-linear step table (**from firmware code**):
 | `0x229` | MATT Gen 1/2 (USDT, `B0.0` 2b type `1..=3`) | Type `1` (`NavZoom`): `B0.2` (1b) active, `B0.3` (5b) distance, `B1.0` (8b) bargraph, `B2.0` (30b) segment angles, `B5.6` (1b) roundabout, `B6.2` (6b) pictogram, `B7..` street name (≤71 B UTF-8). Type `2` (`NavNomRue`): `B0.7` (1b) mapped flag, `B1..` street name. Type `3` (`NavLane`): `B1.0..B4.7` eight 4-bit lane codes, `B5.0` (4b) crossroad type, `B5.4` (4b) junction-view type, `B6.0` (8b) bargraph, `B7.0` (5b) distance, `B7.5` (2b) junction pictogram, `B7.7` (1b) active, `B8..B23` exit street (≤15 B), `B24..` road panel (≤99 B) |
 | `0x0a9` | MATT Gen 3 (USDT, `B0.0` 4b type `1..=3`) | Type `1` (`Nav2Zoom`): `B0.4` (1b) active, `B1.0` (5b) distance, `B1.5` (8b) bargraph, `B3.0` (30b) segment angles, `B11.0` (1b) roundabout, `B11.2` (6b) pictogram, `B12.0..B15.7` eight 4-bit lane codes, `B23..` street name (≤71 B). Type `2` (`Nav2NomRue`) and Type `3` (`Nav2JV`): decoded with the same field layouts as `0x229` types 2 and 3 (**inferred** from matching setter structure in `libAfwNavExport.so`) |
 
-**Maneuver pictogram codes (`1..=62`, inferred):** `nac-cluster` groups raw 6-bit pictogram codes
-into coarse visual categories (proceeding straight, slight/90-degree/sharp turns left or right,
-U-turns, exits, roundabouts, and arrival flags); codes `39..=62` remain unmapped (`Other`) and
-render as a neutral non-directional marker rather than a guessed turn arrow. The exact numeric
-assignments have not been verified against live navigation frames yet.
+**Dynamic intersection rose (`0x3a1`, `0x229` type 1, `0x0a9` type 1, seen live):** for normal road
+junctions the navigation app leaves the 6-bit pictogram `0` and encodes the junction in the fifteen
+2-bit rays starting at `B2.0` (`0x3a1`, `0x229`) or `B3.0` (`0x0a9`): `0` = absent, `1` = passive
+road arm, `2` = active maneuver exit arm (`3` treated as absent). Segments `1..=15` step
+counter-clockwise in 22.5° increments from the implicit 6 o'clock approach stem (`4` = 3 o'clock
+right, `8` = 12 o'clock straight ahead, `12` = 9 o'clock left).
+
+**Maneuver pictogram codes (`1..=62`, inferred; `7` right turn seen live in `0x169`):**
+`nac-cluster` groups raw 6-bit pictogram codes into coarse visual categories (proceeding straight,
+slight/90-degree/sharp turns left or right, U-turns, exits, roundabouts, and arrival flags); codes
+`39..=62` remain unmapped (`Other`) and render as a neutral non-directional marker rather than a
+guessed turn arrow. Most individual codes outside `7` have not yet been observed live.
 
 **Lane guidance nibbles (`0x229` type 3, `0x0a9` types 1 and 3):** `nac-cluster` preserves the
 eight raw 4-bit codes, but the per-lane direction and highlight bit encoding is **unknown**, so
@@ -113,12 +121,15 @@ and BSI/climate/park-aid/CDC messages (`0x224`, `0x1a9`, `0x19b`, `0x364`, `0x1d
 - **Speed-limit sign (from reference photos; display gate from firmware code):** circular
   ice-white sign with red border and dark digits in the lower-right of the left instruments pane
   (`cl-speed-limit`), gated by `0x1e9`'s speed-display authorization bit.
-- **Right configurable zone (from reference photos and firmware code):** in Navigation view the
-  cluster displays the head unit's LVDS2 map video (`800 × 480`). Switching between LVDS2 map
-  mode and non-map views is driven by vehicle signals (`ORDRE_FIELD_NAV_FULL`, see
-  [dashboard.md](dashboard.md)). Whether this specific 12-inch cluster also renders CAN
-  turn-by-turn guidance (`0x169`/`0x229`/`0x0a9`/`0x3a1`) in non-map views — or whether those
-  frames target a head-up display or non-LVDS clusters — is **inferred**.
+- **Right configurable zone (from reference photos, firmware code and seen live):** in Navigation
+  view the cluster displays the head unit's LVDS2 map video (`800 × 480`), rendered directly by
+  `GenKit` via Vivante fbdev-EGL when enabled by vehicle coding (`VIDEO_OUT`, `ECRAN_SECOND`) and
+  requested over CAN `0x2d7` (`cluster-display`, see [vuc.md](vuc.md) and
+  [dashboard.md](dashboard.md)). The head unit acknowledges active video-out on `0x2e9` (**seen
+  live**). When navigation export coding keys are enabled, the navigation app simultaneously
+  transmits CAN turn-by-turn guidance (`0x169`, `0x1e9`, `0x129`, `0x3a1`, `0x229`, `0x0a9`, **seen
+  live**). Whether this specific 12-inch cluster also renders those CAN guidance frames in non-map
+  views — or whether they target a head-up display or non-LVDS clusters — is **inferred**.
 - **Audio volume (`0x1a5`), audio status (`0x165`) and road context (`0x129`):** whether the real
   cluster flashes transient volume pop-ups from `0x1a5` is **inferred** (not yet observed); none
   of these three frames are rendered in the cockpit.
@@ -154,23 +165,31 @@ and BSI/climate/park-aid/CDC messages (`0x224`, `0x1a9`, `0x19b`, `0x364`, `0x1d
   limit) render nothing when absent or cleared. On-screen wording such as `Calculating...`,
   `[TA]`, `(MUTE)`, `ETA`, `...`, `Call` and `#n` are emulator placeholders rather than verified
   cluster strings.
-- **Opt-in CAN guidance pane (`--cluster-guidance`, off by default):** by default, the right pane
-  shows only LVDS2 video (including an all-black LVDS2 frame if the guest outputs black). Passing
-  `--cluster-guidance` enables rendering CAN turn-by-turn guidance in the right pane when no
-  LVDS2 video is attached and at least one guidance element is present.
+- **Live LVDS2 video and CAN guidance fallback (on by default; `--no-cluster-guidance` to
+  disable):** `nactwin` enables the cluster's LVDS2 feed explicitly when the cluster is in
+  `FullScreen` mode (`0x2d7`) and the right half of `/dev/fb0` has received fresh damage since the
+  last mode change (dropping it immediately when leaving `FullScreen`). Until a live LVDS2 frame
+  arrives in `FullScreen`, the right pane shows the cluster's split driving-assist backdrop when
+  idle or CAN turn-by-turn guidance (maneuver pictogram or dynamic 15-segment intersection rose,
+  8-segment bargraph, distance, street name and ETA) when a route is active. Passing
+  `--no-cluster-guidance` disables the CAN guidance fallback.
 - **Attach mode (`--vnc <addr> --vuc <addr>`):** attaches `nactwin` to an externally running
   emulator's VUC link (for both controls and cluster CAN frames).
 
 ## Status
 
-- **Working:** `nac-cluster` decoders, `nac-vuc` `can <id> <hex>` forwarding and shared
-  `Vehicle` model, `VucSession`, `nactwin` ten-field cluster lettering with bundled open fonts
-  (`Cluster260-Regular.ttf` and `Questrial-Regular.ttf`), speed-limit rendering, opt-in
-  `--cluster-guidance` turn-by-turn rendering, and `--vnc --vuc` attach mode.
-- **Verified:** unit and fuzz tests in `nac-cluster`, `nac-vuc` and `nactwin` (`make check`);
-  end-to-end TCP VUC link → `nactwin --screenshot` rendering against synthetic CAN frames;
-  headless `nac-vucd` boot to `reached user-on` (**seen live**).
-- **Open:** zero live outgoing CAN frames have been captured from the running firmware yet
-  (pending a full HMI/radio/navigation boot on a current kernel with soft-GPU and maps). Live
-  captures are needed to verify `ManeuverPicto` codes, `0x328` CarPlay code, `0x39b` clock
-  behaviour, lane-guidance nibbles, and frame repetition rates for staleness timeouts.
+- **Working:** `nac-cluster` decoders (including the 15-segment dynamic intersection rose),
+  `nac-vuc` `can <id> <hex>` forwarding, CAN `0x2d7` (`cluster-display`) mode requests and shared
+  `Vehicle` model, `VucSession`, `soft-gpu` Vivante fbdev-EGL blitting into `/dev/fb0`
+  `(800, 0, 800, 480)`, `nactwin` ten-field cluster lettering with bundled open fonts
+  (`Cluster260-Regular.ttf` and `Questrial-Regular.ttf`), speed-limit rendering, default-on CAN
+  turn-by-turn guidance fallback (`--no-cluster-guidance` to disable), and `--vnc --vuc` attach
+  mode.
+- **Verified:** unit and fuzz tests in `nac-cluster`, `nac-vuc`, `nac-image`, `soft-gpu` and
+  `nactwin` (`make check`); live headless QEMU boot with maps and `soft-gpu` capturing live
+  800×480 dark-theme `GenKit` LVDS2 map frames alongside real outgoing `NavigationApp` CAN frames
+  (`0x129`, `0x169`, `0x1e9`, `0x229`, `0x0a9`, `0x2e9`, `0x3a1`) on an active route (**seen
+  live**); headless rendering of live LVDS2 frames and decoded live CAN guidance frames.
+- **Open:** live captures of the remaining `ManeuverPicto` codes (beyond `7`), `0x328` CarPlay
+  code, `0x39b` clock behaviour, per-lane nibble encoding in `0x229`/`0x0a9`, and periodic frame
+  repetition rates for staleness timeouts.

@@ -167,10 +167,12 @@ bottom, as the display does; the driver turns `y` back. Every pixel round-trips 
 driver and the compositor, and every reported position stays within `0..=799`: the panel's `y`
 is never 0, which the driver would report as 800.
 
-**The compositor's outputs.** The emulated compositor has a second output, the cluster feed,
-beside the touchscreen's. Left alone it would stretch the touch devices over both. The emulation
-overlay therefore gives each of its input devices the transform the unit's compositor computes
-for its single output (`input-transform[<device>] = 799, 0, 0, 479, 0, 0`).
+**The compositor's outputs.** The emulated compositor runs with a single Wayland output covering
+the touchscreen's left half (`0, 0, 800, 480`) of the 1600×480 `/dev/fb0` framebuffer, matching
+the unit's single-output compositor so touch devices map directly onto the touchscreen without an
+`input-transform` override. The navigation engine (`GenKit`) renders the cluster's LVDS2 feed
+directly into the right half (`800, 0, 800, 480`) of `/dev/fb0` through `soft-gpu`'s Vivante
+fbdev-EGL entry points.
 
 **Unknown.** The firmware doesn't reveal the display's own touch calibration. The emulated panel
 is linear and spans the screen exactly. A real panel may differ by its calibration.

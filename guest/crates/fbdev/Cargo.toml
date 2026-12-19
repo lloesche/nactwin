@@ -1,0 +1,9 @@
+[package]
+name = "fbdev"
+version = "0.1.0"
+description = "Linux XRGB8888 framebuffer device open, screen-info ioctls and mmap for guest libraries"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+blit = { path = "../blit" }

@@ -8,8 +8,10 @@ use crate::layout::{Attr, Layout};
 /// The host supplies the public resource archive as a guest payload.
 pub const LANGUAGE_ARCHIVE: &str = "/usr/lib/nac-emu/language.tar.gz";
 
-/// The firmware's UI master reads the calibrated list at startup.
+/// The firmware's UI master reads the calibrated language list at startup.
 const MASTER: &str = "ovip-sys-hmi-uifwkmasterprocess.service";
+/// The window manager checks the secondary display hardware & coding keys at startup.
+const WINDOW_MANAGER: &str = "ovip-core-ssw-window-manager.service";
 // The emulator's oneshot service and installer.
 const SERVICE: &str = "nac-emu-language.service";
 const PROGRAM: &str = "/usr/lib/nac-emu/language";
@@ -18,12 +20,12 @@ fn service() -> String {
     format!(
         "\
 [Unit]
-Description=Install the car's display language calibration
+Description=Install the car's display language and cluster calibration
 DefaultDependencies=no
 ConditionPathExists={LANGUAGE_ARCHIVE}
 Wants=pas-daemon.service
 After=pas-daemon.service
-Before={MASTER}
+Before={MASTER} {WINDOW_MANAGER}
 
 [Service]
 Type=oneshot
@@ -60,12 +62,14 @@ mv "$marker.tmp" "$marker"
     )
 }
 
-/// Make the UI master wait for the installation attempt, without requiring it to succeed.
+/// Make the UI master and window manager wait for the installation attempt, without requiring it
+/// to succeed.
 pub(super) fn overlay(layout: Layout) -> Layout {
     layout
         .file(format!("{UNITS}/{SERVICE}"), service(), Attr::root(0o644))
         .file(PROGRAM.trim_start_matches('/'), install(), Attr::root(0o755))
         .symlink(format!("{UNITS}/{MASTER}.wants/{SERVICE}"), format!("/{UNITS}/{SERVICE}"))
+        .symlink(format!("{UNITS}/{WINDOW_MANAGER}.wants/{SERVICE}"), format!("/{UNITS}/{SERVICE}"))
 }
 
 #[cfg(test)]
@@ -76,7 +80,7 @@ mod tests {
     fn the_ui_waits_for_calibration_and_only_a_successful_install_is_stamped() {
         let unit = service();
         assert!(unit.contains("After=pas-daemon.service\n"));
-        assert!(unit.contains(&format!("Before={MASTER}\n")));
+        assert!(unit.contains(&format!("Before={MASTER} {WINDOW_MANAGER}\n")));
         assert!(unit.contains("TimeoutStartSec=180\n"));
         let script = install();
         assert!(script.starts_with("#!/bin/sh\nset -e\n"));

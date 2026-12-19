@@ -171,6 +171,29 @@ impl<'a> PixelsMut<'a> {
         let start = y as usize * self.stride + x as usize * 4;
         &mut self.bytes[start..start + width * 4]
     }
+
+    /// Copies `src_rect` of `src` to `at` inside `self`, clipped to both buffers and `clip`.
+    pub fn copy_from(&mut self, at: (i32, i32), src: &Pixels<'_>, src_rect: Rect, clip: Rect) {
+        let Some(dst_clip) = self.bounds().intersect(&clip) else { return };
+        let Some(((x, y), src_rect)) = clip_copy(&src.bounds(), &src_rect, &dst_clip, at) else {
+            return;
+        };
+        let width = src_rect.width() as usize;
+        for row in 0..src_rect.height() {
+            let src_row = src.row(src_rect.y1 + row, src_rect.x1, width);
+            let dst_row = self.row_mut(y + row, x, width);
+            dst_row.copy_from_slice(src_row);
+        }
+    }
+
+    /// Zeroes `rect` inside `self`, clipped to `self`'s bounds.
+    pub fn clear(&mut self, rect: Rect) {
+        let Some(rect) = self.bounds().intersect(&rect) else { return };
+        let width = rect.width() as usize;
+        for y in rect.y1..rect.y2 {
+            self.row_mut(y, rect.x1, width).fill(0);
+        }
+    }
 }
 
 /// Clips a copy of `src_rect` of a source with `src_bounds` to position `at` in a destination
@@ -279,5 +302,36 @@ mod tests {
         let clipped = clip_copy(&bounds, &Rect::new(-2, 3, 5, 5), &bounds, (6, 0));
         assert_eq!(clipped, Some(((8, 0), Rect::new(0, 3, 2, 5))), "both sides clipped");
         assert_eq!(clip_copy(&bounds, &Rect::new(0, 0, 5, 5), &bounds, (10, 0)), None);
+    }
+
+    #[test]
+    fn pixels_mut_copy_from_clips_and_clear_zeroes_only_requested_rect() {
+        let src_bytes = bytes(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        let src = Pixels::new(&src_bytes, 4, 2, 16).unwrap();
+        // 6×3 destination with 4 bytes of row padding per row.
+        let mut out = [0xaa_u8; 3 * 28];
+        let mut dst = PixelsMut::new(&mut out, 6, 3, 28).unwrap();
+        // Clip restricts writes to columns 2..4, rows 1..3; placement starts at (0, 1) so
+        // columns 0..2 of src are clipped away and columns 2..4 land at dst x = 2..4.
+        let clip = Rect::new(2, 1, 2, 2);
+        dst.copy_from((0, 1), &src, Rect::new(0, 0, 4, 2), clip);
+
+        let pixel = |buf: &[u8], x: usize, y: usize| {
+            let off = y * 28 + x * 4;
+            u32::from_ne_bytes(buf[off..off + 4].try_into().unwrap())
+        };
+        assert_eq!(pixel(&out, 1, 1), 0xaaaa_aaaa, "left of clip untouched");
+        assert_eq!(pixel(&out, 2, 1), 3);
+        assert_eq!(pixel(&out, 3, 1), 4);
+        assert_eq!(pixel(&out, 4, 1), 0xaaaa_aaaa, "right of clip untouched");
+        assert_eq!(pixel(&out, 2, 2), 7);
+        assert_eq!(pixel(&out, 3, 2), 8);
+
+        let mut dst = PixelsMut::new(&mut out, 6, 3, 28).unwrap();
+        dst.clear(Rect::new(2, 1, 2, 1));
+        assert_eq!(pixel(&out, 2, 1), 0);
+        assert_eq!(pixel(&out, 3, 1), 0);
+        assert_eq!(pixel(&out, 2, 2), 7, "unmodified row preserved");
+        assert_eq!(pixel(&out, 1, 1), 0xaaaa_aaaa);
     }
 }

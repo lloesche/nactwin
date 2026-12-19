@@ -173,6 +173,42 @@ pub struct Navigation {
     pub guidance: Guidance,
 }
 
+/// State of one 22.5-degree ray in the 15-segment intersection rose (`0x3a1`, `0x229`, `0x0a9`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RoseSegment {
+    /// No road arm at this angle (`0`), or invalid/unavailable (`3`).
+    #[default]
+    Absent,
+    /// Passive road arm present at the junction (`1`).
+    Road,
+    /// Active maneuver exit arm (`2`).
+    Active,
+}
+
+/// Fifteen 22.5-degree rays around a junction decoded from `0x3a1` (`B2.0`), `0x229` type 1
+/// (`B2.0`), and `0x0a9` type 1 (`B3.0`).
+///
+/// Ray `0` (segment `1`) is 22.5 degrees counter-clockwise from the implicit 6 o'clock approach
+/// stem; ray `3` (segment `4`) points right (3 o'clock), ray `7` (segment `8`) points straight
+/// ahead (12 o'clock), and ray `11` (segment `12`) points left (9 o'clock).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IntersectionRose {
+    /// States of segments `1..=15` in counter-clockwise 22.5-degree steps from 6 o'clock.
+    pub segments: [RoseSegment; 15],
+}
+
+impl IntersectionRose {
+    /// Returns whether at least one segment is present (a passive road arm or an active exit).
+    pub fn has_any(self) -> bool {
+        self.segments.iter().any(|&seg| seg != RoseSegment::Absent)
+    }
+
+    /// Returns whether at least one segment carries an active maneuver exit arrow.
+    pub fn has_active(self) -> bool {
+        self.segments.contains(&RoseSegment::Active)
+    }
+}
+
 /// Detailed turn-by-turn instruction decoded from `0x229`, `0x0a9` or `0x3a1`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Guidance {
@@ -180,6 +216,8 @@ pub struct Guidance {
     pub instruction_active: bool,
     /// Maneuver pictogram for the immediate instruction.
     pub picto: Option<ManeuverPicto>,
+    /// Dynamic 15-segment intersection rose used for normal road turns when `picto` is absent.
+    pub rose: IntersectionRose,
     /// Distance to the immediate maneuver.
     pub distance: Option<Distance>,
     /// Lit segments in the 8-segment approach bargraph (`0..=8`).
@@ -194,6 +232,12 @@ pub struct Guidance {
     pub exit_street_name: String,
     /// Overhead road panel sign text from `NavLane` / `Nav2JV`.
     pub road_panel_name: String,
+}
+
+impl Guidance {
+    fn has_maneuver_graphic(&self) -> bool {
+        self.picto.is_some() || self.rose.has_any()
+    }
 }
 
 impl Navigation {
@@ -304,6 +348,7 @@ impl Navigation {
         let active = read_bits(data, 0, 4, 1)? != 0;
         let dist_code = read_bits(data, 1, 0, 5)? as u8;
         let bargraph_mask = read_bits(data, 1, 5, 8)?;
+        let rose = decode_rose(data, 3)?;
         let roundabout = read_bits(data, 11, 0, 1)? != 0;
         let picto_raw = read_bits(data, 11, 2, 6)? as u8;
         let lanes = decode_lanes(data, 12);
@@ -314,12 +359,15 @@ impl Navigation {
 
         let mut changed = apply_maneuver_update(
             &mut self.guidance,
-            active,
-            ManeuverPicto::from_raw(picto_raw),
-            roundabout,
-            Distance::from_5bit(dist_code),
-            bargraph_mask.count_ones() as u8,
-            street,
+            ManeuverUpdate {
+                active,
+                picto: ManeuverPicto::from_raw(picto_raw),
+                rose,
+                roundabout,
+                distance: Distance::from_5bit(dist_code),
+                bargraph: bargraph_mask.count_ones() as u8,
+                street,
+            },
         );
         if active && let Some(lanes) = lanes {
             changed |= set(&mut self.guidance.lane_guidance, lanes);
@@ -338,8 +386,8 @@ impl Navigation {
     /// Applies `NavLane` (`0x229` type 3) or `Nav2JV` (`0x0a9` type 3).
     ///
     /// When `B7.7` (`active`) is clear, stale payload bytes are ignored: if a zoom/rosace
-    /// maneuver is still active (`picto.is_some()`), only the complementary lane/exit/panel
-    /// overlay is cleared; otherwise the whole [`Guidance`] state is reset.
+    /// maneuver is still active (`picto` or `rose` present), only the complementary
+    /// lane/exit/panel overlay is cleared; otherwise the whole [`Guidance`] state is reset.
     fn apply_nav_lane(&mut self, data: &[u8]) -> bool {
         self.try_apply_nav_lane(data).unwrap_or(false)
     }
@@ -351,7 +399,7 @@ impl Navigation {
         let active = read_bits(data, 7, 7, 1)? != 0;
 
         if !active {
-            return Some(if self.guidance.picto.is_some() {
+            return Some(if self.guidance.has_maneuver_graphic() {
                 clear_complementary_fields(&mut self.guidance)
             } else {
                 set(&mut self.guidance, Guidance::default())
@@ -378,6 +426,16 @@ impl Navigation {
     }
 }
 
+struct ManeuverUpdate {
+    active: bool,
+    picto: Option<ManeuverPicto>,
+    rose: IntersectionRose,
+    roundabout: bool,
+    distance: Option<Distance>,
+    bargraph: u8,
+    street: Option<String>,
+}
+
 /// Shared 7-byte header of `0x3a1` (`NavRosace`) and `0x229` type 1 (`NavZoom`).
 fn apply_rosace_fields(
     guidance: &mut Guidance,
@@ -387,16 +445,20 @@ fn apply_rosace_fields(
     let active = read_bits(data, 0, 2, 1)? != 0;
     let dist_code = read_bits(data, 0, 3, 5)? as u8;
     let bargraph_mask = read_bits(data, 1, 0, 8)?;
+    let rose = decode_rose(data, 2)?;
     let roundabout = read_bits(data, 5, 6, 1)? != 0;
     let picto_raw = read_bits(data, 6, 2, 6)? as u8;
     Some(apply_maneuver_update(
         guidance,
-        active,
-        ManeuverPicto::from_raw(picto_raw),
-        roundabout,
-        Distance::from_5bit(dist_code),
-        bargraph_mask.count_ones() as u8,
-        street,
+        ManeuverUpdate {
+            active,
+            picto: ManeuverPicto::from_raw(picto_raw),
+            rose,
+            roundabout,
+            distance: Distance::from_5bit(dist_code),
+            bargraph: bargraph_mask.count_ones() as u8,
+            street,
+        },
     ))
 }
 
@@ -404,38 +466,49 @@ fn apply_rosace_fields(
 /// across repeated zoom/rosace frames of the *same* maneuver. Deactivation resets [`Guidance`]
 /// completely, ignoring any stale payload bytes in the inactive frame; transitioning to a new
 /// maneuver clears stale complementary fields and any street name not replaced by the new frame.
-fn apply_maneuver_update(
-    guidance: &mut Guidance,
-    active: bool,
-    picto: Option<ManeuverPicto>,
-    roundabout: bool,
-    distance: Option<Distance>,
-    bargraph: u8,
-    street: Option<String>,
-) -> bool {
-    if !active {
+fn apply_maneuver_update(guidance: &mut Guidance, update: ManeuverUpdate) -> bool {
+    if !update.active {
         return set(guidance, Guidance::default());
     }
     let maneuver_changed = !guidance.instruction_active
-        || (guidance.picto.is_some()
-            && (guidance.picto != picto || guidance.roundabout != roundabout));
+        || (guidance.has_maneuver_graphic()
+            && (guidance.picto != update.picto
+                || guidance.rose != update.rose
+                || guidance.roundabout != update.roundabout));
 
     let mut changed = false;
     changed |= set(&mut guidance.instruction_active, true);
-    changed |= set(&mut guidance.distance, distance);
-    changed |= set(&mut guidance.bargraph, bargraph);
-    changed |= set(&mut guidance.roundabout, roundabout);
-    changed |= set(&mut guidance.picto, picto);
+    changed |= set(&mut guidance.distance, update.distance);
+    changed |= set(&mut guidance.bargraph, update.bargraph);
+    changed |= set(&mut guidance.roundabout, update.roundabout);
+    changed |= set(&mut guidance.picto, update.picto);
+    changed |= set(&mut guidance.rose, update.rose);
     if maneuver_changed {
         changed |= clear_complementary_fields(guidance);
-        if street.is_none() {
+        if update.street.is_none() {
             changed |= clear_string(&mut guidance.street_name);
         }
     }
-    if let Some(name) = street {
+    if let Some(name) = update.street {
         changed |= set(&mut guidance.street_name, name);
     }
     changed
+}
+
+/// Decodes fifteen consecutive 2-bit intersection-rose segments starting at `B<start_byte>.0`.
+fn decode_rose(data: &[u8], start_byte: usize) -> Option<IntersectionRose> {
+    let mut segments = [RoseSegment::Absent; 15];
+    for (i, slot) in segments.iter_mut().enumerate() {
+        let bit_offset = i * 2;
+        let byte = start_byte + bit_offset / 8;
+        let bit = bit_offset % 8;
+        *slot = match read_bits(data, byte, bit, 2)? {
+            1 => RoseSegment::Road,
+            2 => RoseSegment::Active,
+            _ => RoseSegment::Absent,
+        };
+    }
+    Some(IntersectionRose { segments })
 }
 
 fn clear_complementary_fields(guidance: &mut Guidance) -> bool {
@@ -704,5 +777,59 @@ mod tests {
         assert!(lane_only.guidance.street_name.is_empty());
         assert!(lane_only.apply_matt_gen2(&[0xc0, 0x55, 0, 0, 0, 0, 0xff, 14 << 3]));
         assert_eq!(lane_only.guidance, Guidance::default());
+    }
+
+    #[test]
+    fn decodes_live_intersection_rose_across_rosace_gen2_and_gen3_frames() {
+        let mut nav = Navigation::default();
+
+        // Real firmware 0x169 (InfoNav): active=1, pre_picto=7, 1 km arrival, 20 m pre, ETA 07:25.
+        assert!(nav.apply_info_nav(&[0x87, 0x3f, 0xff, 0x00, 0x01, 0x00, 0x11, 0xd9]));
+        assert!(nav.active);
+        assert!(!nav.calculating);
+        assert_eq!(nav.pre_picto.map(ManeuverPicto::code), Some(7));
+        assert_eq!(nav.pre_distance, Some(Distance::Meters(20)));
+        assert_eq!(nav.arrival_distance_km, Some(1));
+        assert_eq!(nav.eta, Some(Eta { hour: 7, minute: 25 }));
+
+        // Real firmware 0x229 type 1 (NavZoom): active=1, 20 m, bargraph=8, rose=00 81 00 00
+        // (segment 5 active turn right-northeast, segment 8 passive road straight ahead), picto=0.
+        let mut gen2 = vec![0x62, 0xff, 0x00, 0x81, 0x00, 0x00, 0x00];
+        gen2.extend_from_slice(b"Neuer Jungfernstieg\0");
+        assert!(nav.apply_matt_gen2(&gen2));
+        assert!(nav.guidance.instruction_active);
+        assert_eq!(nav.guidance.picto, None);
+        assert_eq!(nav.guidance.distance, Some(Distance::Meters(20)));
+        assert_eq!(nav.guidance.bargraph, 8);
+        assert_eq!(nav.guidance.street_name, "Neuer Jungfernstieg");
+        assert_eq!(nav.guidance.rose.segments[4], RoseSegment::Active);
+        assert_eq!(nav.guidance.rose.segments[7], RoseSegment::Road);
+        assert!(nav.guidance.rose.has_active());
+
+        // Real firmware 0x0a9 type 1 (Nav2Zoom) for the same maneuver at 100 m carries the same
+        // rose shifted to B3..B6 and lane guidance nibbles.
+        let mut gen3 = vec![
+            0x18, 0x57, 0xf8, 0x00, 0x81, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x11, 0x1b,
+            0x81, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        gen3.extend_from_slice(b"Neuer Jungfernstieg\0");
+        assert!(nav.apply_matt_gen3(&gen3));
+        assert_eq!(nav.guidance.distance, Some(Distance::Meters(100)));
+        assert_eq!(nav.guidance.rose.segments[4], RoseSegment::Active);
+        assert_eq!(nav.guidance.rose.segments[7], RoseSegment::Road);
+        assert_eq!(nav.guidance.lane_guidance[3], 0x0b);
+
+        // Matching 0x3a1 (NavRosace, no street tail) for the same rose preserves street & lanes.
+        assert!(!nav.apply_rosace(&[0x2a, 0xff, 0x00, 0x81, 0x00, 0x00, 0x00, 0x00]));
+        assert_eq!(nav.guidance.street_name, "Neuer Jungfernstieg");
+        assert_eq!(nav.guidance.lane_guidance[3], 0x0b);
+
+        // Next maneuver with a different rose (segment 12 active left turn) clears stale street
+        // and lane guidance even though picto remains None.
+        assert!(nav.apply_rosace(&[0x2a, 0xf0, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00]));
+        assert_eq!(nav.guidance.rose.segments[11], RoseSegment::Active);
+        assert_eq!(nav.guidance.rose.segments[4], RoseSegment::Absent);
+        assert!(nav.guidance.street_name.is_empty());
+        assert_eq!(nav.guidance.lane_guidance, [0; 8]);
     }
 }

@@ -144,6 +144,10 @@ impl Vuc {
                 self.vehicle.language = language;
                 self.vehicle_frames()
             }
+            HostMessage::ClusterDisplay(mode) => {
+                self.vehicle.cluster_display = mode;
+                self.vehicle_frames()
+            }
             HostMessage::Ignition { on } => self.switch_ignition(on, now),
             HostMessage::Supply { low } => vec![Action::Supply { low }],
             HostMessage::Key { key, down } => to_key_devices(self.keypad.switch(key, down, now)),
@@ -471,6 +475,21 @@ mod tests {
         assert!(vuc.device_event(VucDevice::Can, &ready, now).contains(&settings(0x84)));
         let french = HostMessage::Language(can::Language::French);
         assert!(vuc.host_message(&french, now).contains(&settings(0x80)));
+    }
+
+    #[test]
+    fn cluster_display_changes_reach_the_can_plugin_as_soon_as_it_listens() {
+        let now = Instant::now();
+        let mut vuc = Vuc::new(now);
+        let full = HostMessage::ClusterDisplay(can::ClusterDisplayMode::FullScreen);
+        assert!(vuc.host_message(&full, now).is_empty());
+        let ready = wrote_frame(&[0x42, 0, 0, 0, 0, 1]);
+        let display = |byte| {
+            Action::send(VucDevice::Can, can::bus_frame(0x2d7, &[byte, 0, 0, 0, 0, 0, 0, 0]))
+        };
+        assert!(vuc.device_event(VucDevice::Can, &ready, now).contains(&display(0x04)));
+        let off = HostMessage::ClusterDisplay(can::ClusterDisplayMode::NoVideo);
+        assert!(vuc.host_message(&off, now).contains(&display(0x00)));
     }
 
     #[test]

@@ -32,6 +32,7 @@ use eframe::egui::{
 };
 use nac_atb::Button as RoofButton;
 use nac_cluster::Cluster;
+use nac_vuc::can::ClusterDisplayMode;
 use nac_vuc::can::Vehicle as CarState;
 
 use self::art::{Artwork, Control, Item, artwork};
@@ -87,6 +88,10 @@ pub struct Displays {
     /// The head unit's second output, for the cluster's map area.
     pub cluster_map: Option<Video>,
 }
+
+/// Default for showing CAN turn-by-turn navigation guidance in the cluster's map pane when no
+/// live LVDS2 feed is present.
+pub const DEFAULT_CLUSTER_GUIDANCE: bool = true;
 
 /// How long START/STOP is held, once its press has switched the ignition off, before the
 /// power is cut as if the battery were disconnected.
@@ -214,7 +219,7 @@ enum SpriteKey {
 /// The cockpit and its interaction state.
 pub struct Dashboard {
     pub vehicle: Vehicle,
-    /// Opt-in: draw CAN turn-by-turn guidance in the cluster's map pane when LVDS2 is absent.
+    /// Draw CAN turn-by-turn guidance in the cluster's map pane when no live LVDS2 picture is shown.
     pub cluster_guidance: bool,
     /// The telematics box's call in progress, which lights its roof button.
     pub roof_call: Option<RoofButton>,
@@ -242,7 +247,7 @@ impl Dashboard {
         let layout = Layout::new(art, roof_panel);
         Dashboard {
             vehicle: Vehicle::default(),
-            cluster_guidance: false,
+            cluster_guidance: DEFAULT_CLUSTER_GUIDANCE,
             roof_call: None,
             art,
             cluster_slots,
@@ -262,6 +267,20 @@ impl Dashboard {
     pub fn apply_input(&mut self, event: &InputEvent, upper: UpperDisplay, now: Instant) -> bool {
         self.motion.observe(upper, now);
         self.motion.apply(event, now, &self.art.motion_timing)
+    }
+
+    /// Desired LVDS2 video mode for the head unit's cluster display (`0x2d7`): `FullScreen` while
+    /// the cluster is lit (not Dark / asleep) and showing `Navigation`, `NoVideo` otherwise.
+    pub fn cluster_display_mode(&self, car_awake: bool) -> ClusterDisplayMode {
+        let lit = self.vehicle.upper_display(car_awake) == UpperDisplay::Cluster;
+        if lit
+            && !self.motion.is_blackout()
+            && self.motion.view() == motion::ClusterView::Navigation
+        {
+            ClusterDisplayMode::FullScreen
+        } else {
+            ClusterDisplayMode::NoVideo
+        }
     }
 
     /// Whether the cluster's Dark blackout endpoint is active (for integration tests).
@@ -608,6 +627,7 @@ mod tests {
         // 1. Fresh cockpit (ignition off, car awake, handbrake on): PreStart shows live trip and
         //    odometer and the parking-brake layer, suppresses cluster_map, keeps touchscreen.
         assert_eq!(dashboard.vehicle.upper_display(true), UpperDisplay::PreStart);
+        assert_eq!(dashboard.cluster_display_mode(true), ClusterDisplayMode::NoVideo);
         let (pre_texts, pre_tex_brake) = draw_frame(&mut dashboard, true, t0);
         assert_eq!(pre_texts, ["0.0", "10000"]);
         assert!(pre_tex_brake.contains(&touch_tex));
@@ -623,6 +643,7 @@ mod tests {
         // 2. Ignition on: starts the 2050 ms reveal (map absent at t = 0, steady at t = 2050 ms).
         dashboard.vehicle.set_ignition(true);
         assert_eq!(dashboard.vehicle.upper_display(true), UpperDisplay::Cluster);
+        assert_eq!(dashboard.cluster_display_mode(true), ClusterDisplayMode::FullScreen);
         let t_ign = t0 + Duration::from_millis(20);
         let (rev_texts, rev_tex) = draw_frame(&mut dashboard, true, t_ign);
         assert_eq!(rev_texts, ["0.0", "10000"]);
@@ -653,6 +674,7 @@ mod tests {
         ));
         let t_assist = t_steady + Duration::from_millis(30 + 1050);
         let (_, assist_tex) = draw_frame(&mut dashboard, true, t_assist);
+        assert_eq!(dashboard.cluster_display_mode(true), ClusterDisplayMode::NoVideo);
         assert!(assist_tex.contains(&touch_tex));
         assert!(!assist_tex.contains(&map_tex));
 
@@ -664,6 +686,7 @@ mod tests {
         ));
         let (blackout_texts, blackout_tex) =
             draw_frame(&mut dashboard, true, t_assist + Duration::from_millis(10));
+        assert_eq!(dashboard.cluster_display_mode(true), ClusterDisplayMode::NoVideo);
         assert_eq!(blackout_texts, ["20", "0.0", "10000", "P", "0"]);
         assert!(blackout_tex.contains(&touch_tex));
         assert!(!blackout_tex.contains(&map_tex));
@@ -671,6 +694,7 @@ mod tests {
         // 5. Ignition off while the car is asleep: asleep upper panel draws no text or cluster_map.
         dashboard.vehicle.set_ignition(false);
         assert_eq!(dashboard.vehicle.upper_display(false), UpperDisplay::Dark);
+        assert_eq!(dashboard.cluster_display_mode(false), ClusterDisplayMode::NoVideo);
         let (dark_texts, dark_tex) =
             draw_frame(&mut dashboard, false, t_assist + Duration::from_millis(20));
         assert!(

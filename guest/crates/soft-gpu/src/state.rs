@@ -11,27 +11,30 @@
 //! [`Surface`], shared by the handle table and every call using it, so a surface destroyed by
 //! one thread stays valid for another still using it.
 //!
-//! Locks are taken in one order: a surface's state, then the display's Wayland lock, then the
-//! window's. The handle table is never held while another lock is taken. Everything Wayland (the
-//! connection, every surface's buffers) is used and destroyed under the display's Wayland lock:
-//! the connection's event queue is shared by its windows.
+//! Locks are taken in one order: a surface's state, then the display's Wayland lock (or `FB0` /
+//! `FbWindow::last_present_ms` for fbdev surfaces), then the window's. Handle tables are never
+//! held while another lock is taken or while dropping objects. Everything Wayland (the connection,
+//! every surface's buffers) is used and destroyed under the display's Wayland lock: the
+//! connection's event queue is shared by its windows.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicPtr, Ordering};
 
+use crate::fbdev::{self, FbWindow};
 use crate::ffi::egl::*;
 use crate::ffi::log;
 use crate::ffi::wayland::WlDisplay;
 use crate::mesa::{self, Mesa};
 use crate::present::{Connection, Frame, Swapchain, Unavailable};
-use crate::sync::{Lock, Once};
+use crate::sync::{HandleTable, Lock, Once};
 use crate::window::{self, WlEglWindow};
 
-/// Mesa's display with the client's Wayland connection.
+/// Mesa's display with the client's Wayland connection and ref-counted initialisation.
 pub struct Display {
     pub mesa: EGLDisplay,
+    init_count: Lock<usize>,
     wayland: Lock<Wayland>,
 }
 
@@ -51,9 +54,9 @@ unsafe impl Send for Wayland {}
 
 static DISPLAY: Once<Display> = Once::new();
 
-/// The display, for a client's native display (a `wl_display`, or `EGL_DEFAULT_DISPLAY` for
-/// none); made on first use.
-pub fn display_for(mesa: &Mesa, native: *mut WlDisplay) -> Option<&'static Display> {
+/// The display, for a client's native display (a `wl_display`, a Vivante fbdev display, or
+/// `EGL_DEFAULT_DISPLAY` for none); made on first use.
+pub fn display_for(mesa: &Mesa, native: EGLNativeDisplayType) -> Option<&'static Display> {
     let display = DISPLAY.get_or_init(|| {
         // SAFETY: Mesa's own platform with its default display and no attributes.
         let handle = unsafe {
@@ -68,9 +71,12 @@ pub fn display_for(mesa: &Mesa, native: *mut WlDisplay) -> Option<&'static Displ
             return None;
         }
         let wayland = Wayland { native: null_mut(), connection: None };
-        Some(Display { mesa: handle, wayland: Lock::new(wayland) })
+        Some(Display { mesa: handle, init_count: Lock::new(0), wayland: Lock::new(wayland) })
     })?;
-    display.adopt(native).then_some(display)
+    if fbdev::is_display(native) {
+        return Some(display);
+    }
+    display.adopt(native.cast::<WlDisplay>()).then_some(display)
 }
 
 /// The display behind a client's handle.
@@ -91,9 +97,41 @@ impl Display {
         }
         true
     }
+
+    /// Ref-counted `eglInitialize` on Mesa's shared surfaceless display, so a process using both
+    /// Wayland (LVDS1) and fbdev-EGL (LVDS2) can initialise and tear down either side without
+    /// terminating the other.
+    pub fn initialize(&self, mesa: &Mesa) -> EGLBoolean {
+        let mut count = self.init_count.lock();
+        if *count == 0 {
+            let (mut mesa_major, mut mesa_minor) = (0, 0);
+            // SAFETY: Mesa's display; valid outputs.
+            let ok = unsafe { (mesa.initialize)(self.mesa, &mut mesa_major, &mut mesa_minor) };
+            if ok != EGL_TRUE {
+                return ok;
+            }
+        }
+        *count = count.saturating_add(1);
+        EGL_TRUE
+    }
+
+    /// Ref-counted `eglTerminate` on Mesa's shared surfaceless display.
+    pub fn terminate(&self, mesa: &Mesa) -> EGLBoolean {
+        let mut count = self.init_count.lock();
+        if *count == 0 {
+            return EGL_TRUE;
+        }
+        *count -= 1;
+        if *count == 0 {
+            // SAFETY: Mesa's display, no remaining active users.
+            unsafe { (mesa.terminate)(self.mesa) }
+        } else {
+            EGL_TRUE
+        }
+    }
 }
 
-/// A surface: a Mesa pbuffer, possibly standing for a window.
+/// A surface: a Mesa pbuffer, possibly standing for a Wayland or fbdev window.
 pub struct Surface {
     pub display: &'static Display,
     config: EGLConfig,
@@ -106,15 +144,26 @@ pub struct Surface {
 struct SurfaceState {
     /// The pbuffer's size.
     size: (i32, i32),
-    window: Option<WindowTarget>,
+    target: Option<SurfaceTarget>,
 }
 
-struct WindowTarget {
+enum SurfaceTarget {
+    Wayland(WaylandTarget),
+    Fbdev(FbdevTarget),
+}
+
+struct WaylandTarget {
     window: Arc<WlEglWindow>,
     swapchain: Swapchain,
 }
 
-// SAFETY: the window target is used under the surface's lock and the display's Wayland lock.
+struct FbdevTarget {
+    window: Arc<FbWindow>,
+    scratch: Vec<u8>,
+}
+
+// SAFETY: Wayland targets are used under the surface's lock and the display's Wayland lock;
+// fbdev targets are pure Rust state + `/dev/fb0` under `FB0`'s mutex.
 unsafe impl Send for SurfaceState {}
 // SAFETY: the config is an opaque Mesa handle, valid on any thread; everything that changes is
 // behind the state lock or atomic.
@@ -123,12 +172,11 @@ unsafe impl Send for Surface {}
 unsafe impl Sync for Surface {}
 
 /// The handle table: a handle is its surface's address.
-static SURFACES: Lock<Vec<Arc<Surface>>> = Lock::new(Vec::new());
+static SURFACES: HandleTable<Surface> = HandleTable::new();
 
 /// The surface behind a client's handle.
 pub fn surface(handle: EGLSurface) -> Option<Arc<Surface>> {
-    let surfaces = SURFACES.lock();
-    surfaces.iter().find(|s| Arc::as_ptr(s).cast_mut().cast() == handle).cloned()
+    SURFACES.get(handle)
 }
 
 /// The client's handle for one of Mesa's surfaces (Mesa reports the current surface).
@@ -136,15 +184,11 @@ pub fn handle_for_mesa_surface(mesa: EGLSurface) -> EGLSurface {
     if mesa.is_null() {
         return EGL_NO_SURFACE;
     }
-    let surfaces = SURFACES.lock();
-    surfaces
-        .iter()
-        .find(|surface| surface.mesa() == mesa)
-        .map_or(EGL_NO_SURFACE, |surface| Arc::as_ptr(surface).cast_mut().cast())
+    SURFACES.find_handle(|surface| surface.mesa() == mesa)
 }
 
 impl Surface {
-    /// A pbuffer surface of `size`, standing for `window` if given.
+    /// A pbuffer surface of `size`, standing for Wayland `window` if given.
     ///
     /// # Safety
     /// `window` must be NULL or a live window from `wl_egl_window_create`.
@@ -155,32 +199,49 @@ impl Surface {
         size: (i32, i32),
         window: *mut WlEglWindow,
     ) -> Result<EGLSurface, EGLint> {
-        let pbuffer = create_pbuffer(mesa, display, config, size)?;
-        let window = (!window.is_null()).then(|| WindowTarget {
-            // SAFETY: a live window per the caller.
-            window: unsafe { window::share(window) },
-            swapchain: Swapchain::default(),
+        let target = (!window.is_null()).then(|| {
+            SurfaceTarget::Wayland(WaylandTarget {
+                // SAFETY: a live window per the caller.
+                window: unsafe { window::share(window) },
+                swapchain: Swapchain::default(),
+            })
         });
+        Self::register(mesa, display, config, size, target)
+    }
+
+    /// A pbuffer surface standing for a Vivante fbdev window (`fbCreateWindow`).
+    pub fn create_fbdev(
+        mesa: &Mesa,
+        display: &'static Display,
+        config: EGLConfig,
+        window: Arc<FbWindow>,
+    ) -> Result<EGLSurface, EGLint> {
+        let size = window.size();
+        let target = Some(SurfaceTarget::Fbdev(FbdevTarget { window, scratch: Vec::new() }));
+        Self::register(mesa, display, config, size, target)
+    }
+
+    fn register(
+        mesa: &Mesa,
+        display: &'static Display,
+        config: EGLConfig,
+        size: (i32, i32),
+        target: Option<SurfaceTarget>,
+    ) -> Result<EGLSurface, EGLint> {
+        let pbuffer = create_pbuffer(mesa, display, config, size)?;
         let surface = Arc::new(Surface {
             display,
             config,
             mesa: AtomicPtr::new(pbuffer),
-            state: Lock::new(SurfaceState { size, window }),
+            state: Lock::new(SurfaceState { size, target }),
         });
-        let handle = Arc::as_ptr(&surface).cast_mut().cast();
-        SURFACES.lock().push(surface);
-        Ok(handle)
+        Ok(SURFACES.insert(surface))
     }
 
     /// Takes the surface out of the handle table; it goes once no call uses it any more (never
     /// while the table is locked: the table is never held while another lock is taken).
     pub fn destroy(handle: EGLSurface) -> bool {
-        let removed = {
-            let mut surfaces = SURFACES.lock();
-            let index = surfaces.iter().position(|s| Arc::as_ptr(s).cast_mut().cast() == handle);
-            index.map(|index| surfaces.swap_remove(index))
-        };
-        removed.is_some()
+        SURFACES.remove(handle).is_some()
     }
 
     /// The Mesa pbuffer currently standing for this surface.
@@ -197,7 +258,7 @@ impl Surface {
     /// if it was. Does nothing for plain pbuffers and dead windows.
     pub fn follow_window(&self, mesa: &Mesa) -> Result<(), EGLint> {
         let mut state = self.state.lock();
-        let Some(target) = &state.window else { return Ok(()) };
+        let Some(SurfaceTarget::Wayland(target)) = &state.target else { return Ok(()) };
         let size = {
             let window = target.window.state();
             if !window.is_alive() {
@@ -235,15 +296,44 @@ impl Surface {
         self.follow_window(mesa)
     }
 
+    fn check_current_draw(&self, mesa: &Mesa, pbuffer: EGLSurface) -> Result<(), EGLint> {
+        // SAFETY: plain Mesa query.
+        if unsafe { (mesa.get_current_surface)(EGL_DRAW) } != pbuffer {
+            Err(EGL_BAD_SURFACE)
+        } else {
+            Ok(())
+        }
+    }
+
     fn present(&self, mesa: &Mesa) -> Result<(), EGLint> {
         let mut state = self.state.lock();
         let size = state.size;
-        let Some(WindowTarget { window, swapchain }) = &mut state.window else { return Ok(()) };
         let pbuffer = self.mesa();
-        // SAFETY: plain Mesa query.
-        if unsafe { (mesa.get_current_surface)(EGL_DRAW) } != pbuffer {
-            return Err(EGL_BAD_SURFACE);
+        match state.target.as_mut() {
+            None => Ok(()),
+            Some(SurfaceTarget::Wayland(target)) => {
+                self.check_current_draw(mesa, pbuffer)?;
+                self.present_wayland(mesa, pbuffer, size, target)
+            }
+            Some(SurfaceTarget::Fbdev(target)) => {
+                self.check_current_draw(mesa, pbuffer)?;
+                let paced = self.present_fbdev(mesa, pbuffer, size, target)?;
+                drop(state);
+                if let Some(window) = paced {
+                    window.pace();
+                }
+                Ok(())
+            }
         }
+    }
+
+    fn present_wayland(
+        &self,
+        mesa: &Mesa,
+        pbuffer: EGLSurface,
+        size: (i32, i32),
+        WaylandTarget { window, swapchain }: &mut WaylandTarget,
+    ) -> Result<(), EGLint> {
         let mut wayland = self.display.wayland.lock();
         let connection = wayland.connection()?;
         if !window.state().is_alive() {
@@ -271,15 +361,46 @@ impl Surface {
         }
         Ok(())
     }
+
+    fn present_fbdev(
+        &self,
+        mesa: &Mesa,
+        pbuffer: EGLSurface,
+        size: (i32, i32),
+        FbdevTarget { window, scratch }: &mut FbdevTarget,
+    ) -> Result<Option<Arc<FbWindow>>, EGLint> {
+        if !window.is_alive() || size.0 <= 0 || size.1 <= 0 {
+            return Ok(None);
+        }
+        let Some(byte_len) =
+            (size.0 as usize).checked_mul(size.1 as usize).and_then(|n| n.checked_mul(4))
+        else {
+            return Err(EGL_BAD_ALLOC);
+        };
+        if scratch.len() != byte_len {
+            scratch.resize(byte_len, 0);
+        }
+        // SAFETY: the surface is current (checked above), of `size`; `scratch` holds that many
+        // RGBA pixels.
+        unsafe { read_frame(mesa, self.display, pbuffer, size, scratch) };
+        blit::gl_rgba_to_argb(scratch, size.0 as usize, size.1 as usize);
+        window.present(scratch);
+        Ok(Some(Arc::clone(window)))
+    }
 }
 
 impl Drop for Surface {
     fn drop(&mut self) {
-        // The buffers go under the Wayland lock: another window's frame may be dispatching
-        // their release on the shared queue.
-        if let Some(target) = self.state.lock().window.take() {
-            let _wayland = self.display.wayland.lock();
-            drop(target);
+        // Wayland buffers go under the Wayland lock: another window's frame may be dispatching
+        // their release on the shared queue. Fbdev surfaces clear the cluster pane back to black.
+        if let Some(target) = self.state.lock().target.take() {
+            match target {
+                SurfaceTarget::Wayland(wayland) => {
+                    let _lock = self.display.wayland.lock();
+                    drop(wayland);
+                }
+                SurfaceTarget::Fbdev(fbdev) => fbdev.window.clear_if_alive(),
+            }
         }
         if let Some(mesa) = mesa::get() {
             // SAFETY: the surface's own pbuffer on its display (Mesa defers the destruction

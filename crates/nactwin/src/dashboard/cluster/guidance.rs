@@ -1,14 +1,19 @@
-//! Opt-in CAN turn-by-turn navigation guidance pane for the cluster's right-hand `lvds-navigation`
-//! area (`--cluster-guidance`, off by default, shown only when no LVDS2 video is present).
+//! CAN turn-by-turn navigation guidance pane for the cluster's right-hand `lvds-navigation` area
+//! (shown by default when no live LVDS2 picture is present; disable with `--no-cluster-guidance`).
 //!
-//! Renders maneuver pictograms, the 8-segment approach bargraph, distance, street / road-panel /
-//! exit text and ETA from [`nac_cluster::Navigation`] using the cluster's bundled labels face.
+//! Renders maneuver pictograms, the dynamic 15-segment intersection rose, the 8-segment approach
+//! bargraph, distance, street / road-panel / exit text and ETA from [`nac_cluster::Navigation`]
+//! using the cluster's bundled labels face.
+
+use std::f32::consts::{FRAC_PI_2, PI};
 
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{
     self, Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, vec2,
 };
-use nac_cluster::{Distance, Eta, Guidance, ManeuverShape, Navigation, Side};
+use nac_cluster::{
+    Distance, Eta, Guidance, IntersectionRose, ManeuverShape, Navigation, RoseSegment, Side,
+};
 
 use super::{CYAN, CYAN_DIM, ICE, PANEL_BG, PANEL_DIVIDER, draw_arc, format_hm};
 use crate::dashboard::cluster_fonts::{MIN_PAINT_FONT_SIZE, labels_font};
@@ -27,14 +32,23 @@ pub(super) fn draw(painter: &Painter, fit: &Fit, nav: &Navigation, nav_rect: Rec
     }
 }
 
+/// Resolved maneuver graphic to draw in the left column of the guidance pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ManeuverGraphic {
+    /// Static 6-bit maneuver pictogram (`0x169` pre-instruction or `0x3a1`/`0x229`/`0x0a9` picto).
+    Picto(ManeuverShape),
+    /// Dynamic 15-segment intersection rose sent by `0x3a1`/`0x229`/`0x0a9` for normal junctions.
+    Rose { rose: IntersectionRose, roundabout: bool },
+}
+
 /// Resolved, single-source-of-truth view of what [`draw_guidance_pane`] will render.
 ///
-/// Immediate maneuver fields (`picto`, `roundabout`, `distance`, `bargraph`, street/panel/exit
-/// text) are read strictly while `guidance.instruction_active` is true; otherwise the pane falls
-/// back to `0x169`'s pre-instruction (`pre_picto` / `pre_distance`) without leaking `guidance`'s
-/// `roundabout` flag or drawing a stale bargraph.
+/// Immediate maneuver fields (`picto`, `rose`, `roundabout`, `distance`, `bargraph`,
+/// street/panel/exit text) are read strictly while `guidance.instruction_active` is true;
+/// otherwise the pane falls back to `0x169`'s pre-instruction (`pre_picto` / `pre_distance`)
+/// without leaking `guidance`'s `roundabout` flag or drawing a stale bargraph.
 struct GuidanceView<'a> {
-    shape: Option<ManeuverShape>,
+    graphic: Option<ManeuverGraphic>,
     calculating: bool,
     bargraph: Option<u8>,
     distance_text: String,
@@ -49,28 +63,36 @@ impl<'a> GuidanceView<'a> {
             return None;
         }
         let g = &nav.guidance;
-        let (shape, distance, bargraph, primary, secondary) = if g.instruction_active {
+        let (graphic, distance, bargraph, primary, secondary) = if g.instruction_active {
             let (primary, secondary) = guidance_lines(g);
-            (
-                g.picto.map(|picto| picto.shape(g.roundabout)),
-                g.distance,
-                Some(g.bargraph),
-                primary,
-                secondary,
-            )
+            let graphic = g
+                .picto
+                .map(|picto| ManeuverGraphic::Picto(picto.shape(g.roundabout)))
+                .or_else(|| {
+                    g.rose
+                        .has_any()
+                        .then_some(ManeuverGraphic::Rose { rose: g.rose, roundabout: g.roundabout })
+                });
+            (graphic, g.distance, Some(g.bargraph), primary, secondary)
         } else {
-            (nav.pre_picto.map(|picto| picto.shape(false)), nav.pre_distance, None, None, None)
+            (
+                nav.pre_picto.map(|picto| ManeuverGraphic::Picto(picto.shape(false))),
+                nav.pre_distance,
+                None,
+                None,
+                None,
+            )
         };
         let distance_text = distance_heading(distance, nav.calculating);
         let eta_summary = eta_summary(nav);
-        let has_content = shape.is_some()
+        let has_content = graphic.is_some()
             || nav.calculating
             || !distance_text.is_empty()
             || bargraph.is_some_and(|lit| lit > 0)
             || primary.is_some()
             || eta_summary.is_some();
         has_content.then_some(Self {
-            shape,
+            graphic,
             calculating: nav.calculating,
             bargraph,
             distance_text,
@@ -96,10 +118,17 @@ fn draw_guidance_pane(painter: &Painter, fit: &Fit, view: &GuidanceView<'_>, nav
 
     let arrow_center = pos2(nav_rect.min.x + w * 0.22, nav_rect.min.y + h * 0.41);
     let arrow_radius = h * 0.155;
-    if let Some(shape) = view.shape {
-        draw_maneuver_picto(&clipped, fit, arrow_center, arrow_radius, shape);
-    } else if view.calculating {
-        clipped.circle_stroke(fit.pos(arrow_center), h * 0.09 * s, Stroke::new(4.0 * s, CYAN));
+    match view.graphic {
+        Some(ManeuverGraphic::Picto(shape)) => {
+            draw_maneuver_picto(&clipped, fit, arrow_center, arrow_radius, shape);
+        }
+        Some(ManeuverGraphic::Rose { rose, roundabout }) => {
+            draw_intersection_rose(&clipped, fit, arrow_center, arrow_radius, rose, roundabout);
+        }
+        None if view.calculating => {
+            clipped.circle_stroke(fit.pos(arrow_center), h * 0.09 * s, Stroke::new(4.0 * s, CYAN));
+        }
+        None => {}
     }
     if let Some(bargraph) = view.bargraph {
         let bar_rect = Rect::from_min_size(
@@ -339,6 +368,71 @@ fn draw_maneuver_picto(
     }
 }
 
+fn draw_intersection_rose(
+    painter: &Painter,
+    fit: &Fit,
+    center_scene: Pos2,
+    radius_scene: f32,
+    rose: IntersectionRose,
+    roundabout: bool,
+) {
+    let s = fit.scale();
+    let c = fit.pos(center_scene);
+    let r = radius_scene * s;
+    let stroke = Stroke::new(10.0 * s, ICE);
+    let dim_stroke = Stroke::new(6.0 * s, CYAN_DIM);
+    let ring_r = r * 0.45;
+    let has_active = rose.has_active();
+
+    let ray_dir = |index: usize| {
+        let theta = FRAC_PI_2 - (index + 1) as f32 * (PI / 8.0);
+        vec2(theta.cos(), theta.sin())
+    };
+
+    // Passive junction arms first so active maneuver strokes always sit cleanly on top.
+    for (i, &seg) in rose.segments.iter().enumerate() {
+        if seg != RoseSegment::Road {
+            continue;
+        }
+        let dir = ray_dir(i);
+        let start = if roundabout { c + dir * ring_r } else { c };
+        let end = c + dir * (r * if roundabout { 0.78 } else { 0.72 });
+        painter.line_segment([start, end], dim_stroke);
+    }
+
+    if roundabout {
+        painter.circle_stroke(c, ring_r, Stroke::new(8.0 * s, CYAN));
+        painter.line_segment(
+            [c + vec2(0.0, r * 0.90), c + vec2(0.0, ring_r)],
+            if has_active { stroke } else { dim_stroke },
+        );
+        for (i, &seg) in rose.segments.iter().enumerate() {
+            if seg != RoseSegment::Active {
+                continue;
+            }
+            let dir = ray_dir(i);
+            let tip = c + dir * (r * 0.86);
+            painter.line_segment([c + dir * ring_r, tip], stroke);
+            draw_arrowhead(painter, tip, dir, 20.0 * s, ICE);
+        }
+    } else {
+        let approach = c + vec2(0.0, r * 0.85);
+        if has_active {
+            for (i, &seg) in rose.segments.iter().enumerate() {
+                if seg != RoseSegment::Active {
+                    continue;
+                }
+                let dir = ray_dir(i);
+                let tip = c + dir * (r * 0.78);
+                painter.add(Shape::line(vec![approach, c, tip], stroke));
+                draw_arrowhead(painter, tip, dir, 22.0 * s, ICE);
+            }
+        } else {
+            painter.line_segment([approach, c], dim_stroke);
+        }
+    }
+}
+
 fn draw_arrowhead(painter: &Painter, tip: Pos2, dir: egui::Vec2, size: f32, color: Color32) {
     let perp = vec2(-dir.y, dir.x);
     let back = tip - dir * size;
@@ -432,7 +526,7 @@ mod tests {
         nav.guidance.roundabout = true;
         nav.guidance.street_name = "Stale Street".into();
         let view = GuidanceView::from_nav(&nav).unwrap();
-        assert_eq!(view.shape, Some(ManeuverShape::Turn(Side::Right)));
+        assert_eq!(view.graphic, Some(ManeuverGraphic::Picto(ManeuverShape::Turn(Side::Right))));
         assert_eq!(view.distance_text, "800 m");
         assert_eq!(view.bargraph, None);
         assert_eq!(view.primary, None);
@@ -446,11 +540,29 @@ mod tests {
             ..Guidance::default()
         };
         let view = GuidanceView::from_nav(&nav).unwrap();
-        assert_eq!(view.shape, None);
+        assert_eq!(view.graphic, None);
         assert_eq!(view.distance_text, "200 m");
         assert_eq!(view.bargraph, Some(5));
         assert_eq!(view.primary, Some("Frankfurt West"));
         assert_eq!(view.secondary, None);
+
+        // Active dynamic intersection rose with picto=None resolves to ManeuverGraphic::Rose.
+        let mut rose = IntersectionRose::default();
+        rose.segments[4] = RoseSegment::Active;
+        rose.segments[7] = RoseSegment::Road;
+        nav.guidance = Guidance {
+            instruction_active: true,
+            rose,
+            distance: Some(Distance::Meters(20)),
+            bargraph: 8,
+            street_name: "Neuer Jungfernstieg".into(),
+            ..Guidance::default()
+        };
+        let view = GuidanceView::from_nav(&nav).unwrap();
+        assert_eq!(view.graphic, Some(ManeuverGraphic::Rose { rose, roundabout: false }));
+        assert_eq!(view.distance_text, "20 m");
+        assert_eq!(view.bargraph, Some(8));
+        assert_eq!(view.primary, Some("Neuer Jungfernstieg"));
     }
 
     #[test]

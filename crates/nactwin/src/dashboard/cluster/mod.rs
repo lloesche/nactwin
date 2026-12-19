@@ -7,8 +7,8 @@
 //!   - Head-unit-owned readings from [`nac_cluster::Cluster`]: active audio / radio / media /
 //!     phone / projection source (`0x328`) and clock (`0x39b`).
 //! - Left fixed-instruments pane: circular road speed-limit sign (`0x1e9`, only when authorized).
-//! - Right configurable pane ([`guidance`]): optional turn-by-turn navigation guidance when
-//!   `--cluster-guidance` is enabled and no LVDS2 picture is shown.
+//! - Right configurable pane ([`guidance`]): CAN turn-by-turn navigation guidance (on by default
+//!   when no live LVDS2 picture is shown; disable with `--no-cluster-guidance`).
 //!
 //! This module (with [`guidance`]) is the single home for cluster display text formatting.
 //! Placeholder strings (`Calculating...`, `[TA]`, `(MUTE)`, `ETA`, `...`, `Call`, `#n`) are
@@ -139,7 +139,7 @@ pub(super) fn has_guidance(cluster: Option<&Cluster>) -> bool {
     cluster.is_some_and(|c| guidance::has_content(&c.nav))
 }
 
-/// Draws the opt-in CAN turn-by-turn guidance overlay in `slots.nav_rect`.
+/// Draws the CAN turn-by-turn guidance overlay in `slots.nav_rect`.
 pub(super) fn draw_guidance(
     painter: &Painter,
     fit: &Fit,

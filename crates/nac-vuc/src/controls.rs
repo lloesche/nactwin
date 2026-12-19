@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use nac_link::{LinkClient, Traffic};
 
-use crate::can::Language;
+use crate::can::{ClusterDisplayMode, Language};
 use crate::keys::{Key, Rotary};
 use crate::protocol::{GuestMessage, HostMessage, VERSION};
 
@@ -70,6 +70,11 @@ impl ControlLink {
     /// Sends the car's display language to the VUC.
     pub fn language(&self, language: Language) {
         self.link.send(HostMessage::Language(language).line());
+    }
+
+    /// Sends the instrument cluster's LVDS2 display mode request (`0x2d7`) to the VUC.
+    pub fn cluster_display(&self, mode: ClusterDisplayMode) {
+        self.link.send(HostMessage::ClusterDisplay(mode).line());
     }
 
     /// Sends a key press (`down == true`) or release.

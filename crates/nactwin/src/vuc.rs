@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use nac_cluster::Cluster;
 use nac_link::Traffic;
-use nac_vuc::can::Language;
+use nac_vuc::can::{ClusterDisplayMode, Language};
 use nac_vuc::controls::{ControlLink, Event};
 
 /// Maximum queued watchdog reports kept between UI frames.
@@ -21,6 +21,7 @@ struct Shared {
     cluster: Cluster,
     watchdog: VecDeque<bool>,
     language: Language,
+    cluster_display: ClusterDisplayMode,
     // The link owns its reader callback. A strong reference here would keep it alive.
     link: Weak<ControlLink>,
 }
@@ -38,9 +39,10 @@ impl VucSession {
         addr: SocketAddr,
         traffic: Arc<Traffic>,
         language: Language,
+        cluster_display: ClusterDisplayMode,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
-        let state = Arc::new(Mutex::new(Shared { language, ..Shared::default() }));
+        let state = Arc::new(Mutex::new(Shared { language, cluster_display, ..Shared::default() }));
         // Publish the link before the reader can process its first greeting.
         let mut initial = state.lock().unwrap_or_else(|e| e.into_inner());
         let shared = Arc::clone(&state);
@@ -71,6 +73,16 @@ impl VucSession {
         self.link.language(language);
     }
 
+    /// Updates the cluster LVDS2 display mode request (`0x2d7`) when it changes and remembers it
+    /// across reconnects.
+    pub fn set_cluster_display(&self, mode: ClusterDisplayMode) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.cluster_display != mode {
+            state.cluster_display = mode;
+            self.link.cluster_display(mode);
+        }
+    }
+
     /// Drains all watchdog reports received since the last call.
     pub fn drain_watchdog_reports(&self) -> Vec<bool> {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).watchdog.drain(..).collect()
@@ -84,6 +96,7 @@ fn apply_event(shared: &Mutex<Shared>, event: Event) -> bool {
         Event::Connected => {
             if let Some(link) = guard.link.upgrade() {
                 link.language(guard.language);
+                link.cluster_display(guard.cluster_display);
             }
             if guard.cluster == Cluster::default() {
                 false
@@ -166,6 +179,7 @@ mod tests {
             listener.local_addr().unwrap(),
             Arc::default(),
             Language::German,
+            ClusterDisplayMode::FullScreen,
             move || {
                 wakes_cb.fetch_add(1, Ordering::Relaxed);
             },
@@ -186,10 +200,15 @@ mod tests {
         assert!(session.drain_watchdog_reports().is_empty());
         vuc.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         session.set_language(Language::English);
+        session.set_cluster_display(ClusterDisplayMode::NoVideo);
+        session.set_cluster_display(ClusterDisplayMode::NoVideo);
         assert_eq!(lines.next().unwrap().unwrap(), "language german");
+        assert_eq!(lines.next().unwrap().unwrap(), "cluster-display full");
         assert_eq!(lines.next().unwrap().unwrap(), "language english");
+        assert_eq!(lines.next().unwrap().unwrap(), "cluster-display off");
         vuc.write_all(b"hello 1\n").unwrap();
         assert_eq!(lines.next().unwrap().unwrap(), "language english");
+        assert_eq!(lines.next().unwrap().unwrap(), "cluster-display off");
         drop(session);
     }
 }

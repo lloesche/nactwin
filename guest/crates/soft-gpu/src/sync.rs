@@ -2,6 +2,8 @@
 //! library runs on any thread a client renders from).
 
 use alloc::boxed::Box;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::ffi::c_void;
 use core::ops::{Deref, DerefMut};
@@ -109,5 +111,57 @@ impl ThreadValue {
             // SAFETY: as above.
             unsafe { libc::pthread_setspecific(key, value as isize as *const c_void) };
         }
+    }
+}
+
+/// Thread-safe table mapping opaque C handle pointers (the `Arc` payload address) to shared Rust
+/// objects. `remove` returns the removed `Arc` outside the table lock so callers never drop objects
+/// while holding the table lock.
+pub struct HandleTable<T>(Lock<Vec<Arc<T>>>);
+
+impl<T: Send + Sync> HandleTable<T> {
+    pub const fn new() -> Self {
+        Self(Lock::new(Vec::new()))
+    }
+
+    pub fn insert(&self, value: Arc<T>) -> *mut c_void {
+        let handle = Arc::as_ptr(&value).cast_mut().cast();
+        self.0.lock().push(value);
+        handle
+    }
+
+    pub fn get(&self, handle: *mut c_void) -> Option<Arc<T>> {
+        if handle.is_null() {
+            return None;
+        }
+        self.0.lock().iter().find(|item| Arc::as_ptr(item).cast_mut().cast() == handle).cloned()
+    }
+
+    pub fn contains(&self, handle: *mut c_void) -> bool {
+        if handle.is_null() {
+            return false;
+        }
+        self.0.lock().iter().any(|item| Arc::as_ptr(item).cast_mut().cast() == handle)
+    }
+
+    pub fn find_handle(&self, mut predicate: impl FnMut(&T) -> bool) -> *mut c_void {
+        self.0
+            .lock()
+            .iter()
+            .find(|item| predicate(item))
+            .map_or(core::ptr::null_mut(), |item| Arc::as_ptr(item).cast_mut().cast())
+    }
+
+    pub fn remove(&self, handle: *mut c_void) -> Option<Arc<T>> {
+        if handle.is_null() {
+            return None;
+        }
+        let mut items = self.0.lock();
+        let pos = items.iter().position(|item| Arc::as_ptr(item).cast_mut().cast() == handle);
+        pos.map(|i| items.swap_remove(i))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.lock().is_empty()
     }
 }

@@ -95,7 +95,6 @@ use nac_image::boot::VUC_CONFIG_PATH;
 use nac_image::bootloader::BootMode;
 use nac_image::update::System;
 use nac_link::deadline::{Deadline, SLICE, Stop, stopped};
-use nac_vuc::can::Language;
 pub use nac_vuc::config::{VucConfig, Watchdog};
 use qmp::{Qmp, QmpError};
 pub use sound::{AudioDriver, Sound};
@@ -336,11 +335,10 @@ impl Machine {
         let mut payload = config.payload.clone();
         payload.push(GuestFile::new(VUC_CONFIG_PATH, config.vuc.text().into_bytes(), 0o644));
         let resources = &config.update.resources;
-        let archive = File::open(resources)
-            .and_then(|file| nac_image::factory::language(file, Language::SWITCHES))
-            .context(|| {
-                format!("preparing the language calibration from {}", resources.display())
-            })?;
+        let archive =
+            File::open(resources).and_then(nac_image::factory::vehicle_calibration).context(
+                || format!("preparing the vehicle calibration from {}", resources.display()),
+            )?;
         payload.push(GuestFile::new(nac_image::emulation::LANGUAGE_ARCHIVE, archive, 0o644));
         let initramfs = initramfs::build(&init, &qemu_arm, &payload)
             .map_err(|err| Error::Config(err.to_string()))?;

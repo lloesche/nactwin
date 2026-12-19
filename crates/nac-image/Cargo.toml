@@ -8,7 +8,7 @@ publish.workspace = true
 
 [features]
 # Factory resource archives are prepared by the host, never by the guest init.
-language = ["dep:flate2", "dep:tar", "dep:serde_json"]
+language = ["dep:flate2", "dep:tar", "dep:serde_json", "dep:nac-vuc"]
 # reading ext2 images back (`ext2::Ext2Reader`): for checking built images in tests
 reader = []
 
@@ -17,4 +17,5 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"],
 serde_json = { workspace = true, features = ["raw_value"], optional = true }
 tar = { workspace = true, optional = true }
 nac-iio = { path = "../nac-iio" }
+nac-vuc = { path = "../nac-vuc", optional = true }
 thiserror.workspace = true

@@ -52,10 +52,11 @@ appear as the head unit transmits them over CAN ([cluster.md](cluster.md)). Unmo
 lamps and gauges stay hidden. Turning the left-lower `MODE` scroll wheel opens the cluster's
 right-hand drawer (*Anzeigen, Minimal, Personal, Navigation, Fahrhilfen*; 770 ms staggered brick
 animation), moves the highlight bar with an interruptible 183 ms glide or 249 ms wrap, and switches
-views with the 1.05 s 6×10 mosaic transition on push or after a 4 s idle timeout. In *Navigation*
-without an LVDS2 picture (and without active `--cluster-guidance`), the right pane shows the
-cluster's split driving-assist backdrop; *Fahrhilfen* shows the full driving-assist road view; the
-other three modes show the night backdrop until artwork is added. Pressing the display-blackout key
+views with the 1.05 s 6×10 mosaic transition on push or after a 4 s idle timeout. In *Navigation* when no
+live LVDS2 picture is shown, active CAN turn-by-turn guidance renders by default (disable with
+`--no-cluster-guidance`), falling back to the cluster's split driving-assist backdrop when idle;
+*Fahrhilfen* shows the full driving-assist road view; the other three modes show the night backdrop
+until artwork is added. Pressing the display-blackout key
 switches the cluster immediately to its *Dark* endpoint (dark left backdrop without scale
 graduations, dark right texture) while still forwarding `dark` to the NAC. Switching the ignition
 off returns the upper panel to the pre-start prompt while the unit is still running or shutting
@@ -73,11 +74,12 @@ A separate ECU that composes its own picture:
 | left (driver side) | speed (digital; the analog dial belongs to the cluster's other view), speed-tape graduations, gear (`P`/`R`/`N`/`D`), speed-limit sign, warning and assistance icons | speed, scale numbers (derived from speed) and gear from `nac_vuc::can::Vehicle` rendered in `Cluster260-Regular.ttf`; speed-limit sign decoded from head-unit CAN `0x1e9` (`nac-cluster`, [cluster.md](cluster.md)); warning lamps unmodelled |
 | top bar | outside temperature (vehicle), audio/radio/media/phone source, clock | outside temperature from `nac_vuc::can::Vehicle` (`Cluster260-Regular.ttf`); audio/phone (`0x328` USDT, `Questrial-Regular.ttf` with `cl-radio`'s vector antenna/`FM` emblem for broadcast radio) and clock (`0x39b`, `Cluster260-Regular.ttf`) decoded from `/dev/vuc_can` via the VUC link (`nac-cluster`, [cluster.md](cluster.md)) |
 | bottom strip | trip distance, odometer, fuel gauge and warning icons | trip and odometer from `nac_vuc::can::Vehicle` (`Cluster260-Regular.ttf`); fuel gauge and warning icons unmodelled |
-| right | navigation map | the NAC's second LVDS output (800×480), rendered by `CClusterDisplayController` / GenKit `CMapViewer2AdapterCluster`; optional CAN turn-by-turn guidance (`--cluster-guidance`, off by default) when no LVDS2 picture is shown |
+| right | navigation map | the NAC's second LVDS output (800×480), rendered directly by `GenKit` via Vivante fbdev-EGL into the second half of `/dev/fb0`; CAN turn-by-turn guidance is shown by default when no live LVDS2 picture is present (`--no-cluster-guidance` to disable) |
 
 Whether and how large the map is shown is the cluster's decision: it requests display modes
-(`ORDRE_FIELD_NAV_FULL`, `FULL_SCREEN`) as vehicle signals, which reach the NAC through the
-VUC and `CClusterDisplay::onSensorUpdate`. The dashboard plays that role.
+(`NoVideo`, `FullScreen`, `PopUp`, `Window`) over CAN `0x2d7` (`cluster-display` on the VUC link,
+[vuc.md](vuc.md)), which reach the NAC through the VUC. The dashboard drives that mode from the
+cluster's active view (`FullScreen` in lit *Navigation*, `NoVideo` otherwise).
 
 ### Touchscreen (7", lower)
 

@@ -13,6 +13,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "fbdev"
+version = "0.1.0"
+dependencies = [
+ "blit",
+]
+
+[[package]]
 name = "filetime"
 version = "0.2.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -259,6 +266,7 @@ name = "soft-gpu"
 version = "0.1.0"
 dependencies = [
  "blit",
+ "fbdev",
  "guest-runtime",
 ]
 
@@ -267,6 +275,7 @@ name = "sw-output"
 version = "0.1.0"
 dependencies = [
  "blit",
+ "fbdev",
  "guest-runtime",
 ]
 

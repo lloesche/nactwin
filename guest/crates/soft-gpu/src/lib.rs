@@ -17,8 +17,9 @@
 //!
 //! Layout: [`api`] holds the exported EGL entry points, [`state`] the displays and surfaces
 //! behind the handles they return, [`mesa`] the loaded renderer, [`present`] the frames' way to
-//! the compositor, [`window`] the `wl_egl_window` object and [`direct`] the direct textures.
-//! [`ffi`] declares what is shared with C.
+//! the compositor, [`window`] the `wl_egl_window` object, [`fbdev`] and [`fb_blit`] the Vivante
+//! fbdev-EGL entry points and cluster-pane blitter, and [`direct`] the direct textures. [`ffi`]
+//! declares what is shared with C.
 //!
 //! Pure parts are tested on the host (`cargo test --target host-tuple`), where the parts that
 //! need the head unit's libraries are left out.
@@ -31,11 +32,14 @@ extern crate std;
 
 mod attribs;
 mod cmdline;
+mod fb_blit;
 
 #[cfg(not(test))]
 mod api;
 #[cfg(not(test))]
 mod direct;
+#[cfg(not(test))]
+mod fbdev;
 #[cfg(not(test))]
 mod ffi;
 #[cfg(not(test))]

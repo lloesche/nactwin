@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::ffi::{CStr, c_int};
 
-use blit::{Image, PixelFormat, Pixels, Rect};
+use blit::{Image, PixelFormat, Pixels, Rect, Region};
 
 use crate::config::Config;
 use crate::ffi::log;
@@ -62,7 +62,7 @@ pub unsafe extern "C" fn wlxs_sw_output_plugin_init(
         return core::ptr::null_mut();
     };
     let background = config.background().and_then(load_image).map(Rc::new);
-    let mut outputs = Vec::new();
+    let mut outputs: Vec<(&CStr, OutputHandle)> = Vec::new();
     for path in config.framebuffers() {
         let id = outputs.len() as u32;
         let output_config = config.output(id);
@@ -70,7 +70,7 @@ pub unsafe extern "C" fn wlxs_sw_output_plugin_init(
         match unsafe {
             Output::create(compositor, event_loop, id, path, output_config, background.as_ref())
         } {
-            Some(output) => outputs.push(output),
+            Some(output) => outputs.push((path, output)),
             None => log!(Error, "failed to set up an output on {}", Lossy(path)),
         }
     }
@@ -78,6 +78,23 @@ pub unsafe extern "C" fn wlxs_sw_output_plugin_init(
         log!(Error, "no output (see the fb key)");
         return core::ptr::null_mut();
     }
+    // Clear any visible framebuffer area not claimed by any configured output on the same device
+    // (such as early boot splash pixels on the LVDS2 half of `/dev/fb0`).
+    for (idx, (path, output)) in outputs.iter().enumerate() {
+        if outputs[..idx].iter().any(|(prev, _)| prev == path) {
+            continue;
+        }
+        let viewports: Vec<Rect> = outputs[idx..]
+            .iter()
+            .filter(|(other_path, _)| other_path == path)
+            .map(|(_, other)| other.viewport())
+            .collect();
+        let unused = Region::from(output.framebuffer_visible()).subtract(&viewports);
+        if !unused.is_empty() {
+            output.clear_framebuffer_region(&unused);
+        }
+    }
+    let outputs: Vec<OutputHandle> = outputs.into_iter().map(|(_, output)| output).collect();
     log!(Info, "{} output(s)", outputs.len());
     let header = winston::PluginHeader {
         destroy: Some(destroy),

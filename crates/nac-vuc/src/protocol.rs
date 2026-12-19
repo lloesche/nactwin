@@ -15,6 +15,7 @@
 //! | `hello 1` | the vehicle is connected; the VUC answers with `hello` and the mode it asks for |
 //! | `ignition on`, `ignition off` | the ignition was switched |
 //! | `language <name>` | the BSI's display language |
+//! | `cluster-display <mode>` | the cluster's LVDS2 mode request (`off`, `full`, `popup`, `window`) |
 //! | `supply low`, `supply normal` | the vehicle's supply voltage fell below the head unit's low-voltage threshold, or is back: for the board's low-voltage detector, not the VUC |
 //! | `key <key> down`, `key <key> up` | a key went down or up, e.g. `key wheel-volume-up down` (names in [`Key`]) |
 //! | `turn <rotary> <steps>` | a rotary encoder turned, positive clockwise: `turn volume -2` (names in [`Rotary`]) |
@@ -33,7 +34,7 @@
 
 use std::fmt;
 
-use crate::can::{Language, MAX_CAN_ID};
+use crate::can::{ClusterDisplayMode, Language, MAX_CAN_ID};
 use crate::keys::{Key, Rotary};
 use crate::sys::AppMode;
 
@@ -51,6 +52,8 @@ pub enum HostMessage {
     },
     /// The car selected a display language.
     Language(Language),
+    /// The instrument cluster requested a secondary LVDS2 display mode (`0x2d7`).
+    ClusterDisplay(ClusterDisplayMode),
     Ignition {
         on: bool,
     },
@@ -108,6 +111,7 @@ impl fmt::Display for HostMessage {
         match self {
             HostMessage::Hello { version } => write!(f, "hello {version}"),
             HostMessage::Language(language) => write!(f, "language {}", language.name()),
+            HostMessage::ClusterDisplay(mode) => write!(f, "cluster-display {}", mode.name()),
             HostMessage::Ignition { on: true } => write!(f, "ignition on"),
             HostMessage::Ignition { on: false } => write!(f, "ignition off"),
             HostMessage::Supply { low: true } => write!(f, "supply low"),
@@ -146,6 +150,9 @@ impl HostMessage {
                 version.parse().ok().map(|version| HostMessage::Hello { version })
             }
             ["language", name] => Language::from_name(name).map(HostMessage::Language),
+            ["cluster-display", mode] => {
+                ClusterDisplayMode::from_name(mode).map(HostMessage::ClusterDisplay)
+            }
             ["ignition", "on"] => Some(HostMessage::Ignition { on: true }),
             ["ignition", "off"] => Some(HostMessage::Ignition { on: false }),
             ["supply", "low"] => Some(HostMessage::Supply { low: true }),
@@ -159,8 +166,16 @@ impl HostMessage {
                 .zip(steps.parse().ok())
                 .map(|(rotary, steps)| HostMessage::Turn { rotary, steps }),
             [keyword, ..]
-                if ["hello", "ignition", "supply", "key", "turn", "language"]
-                    .contains(&keyword) =>
+                if [
+                    "hello",
+                    "ignition",
+                    "supply",
+                    "key",
+                    "turn",
+                    "language",
+                    "cluster-display",
+                ]
+                .contains(&keyword) =>
             {
                 None
             }
@@ -244,6 +259,10 @@ mod tests {
         for message in [
             HostMessage::Hello { version: VERSION },
             HostMessage::Language(Language::English),
+            HostMessage::ClusterDisplay(ClusterDisplayMode::NoVideo),
+            HostMessage::ClusterDisplay(ClusterDisplayMode::FullScreen),
+            HostMessage::ClusterDisplay(ClusterDisplayMode::PopUp),
+            HostMessage::ClusterDisplay(ClusterDisplayMode::Window),
             HostMessage::Ignition { on: true },
             HostMessage::Ignition { on: false },
             HostMessage::Supply { low: true },
@@ -299,6 +318,9 @@ mod tests {
             "language",
             "language unknown",
             "language german extra",
+            "cluster-display",
+            "cluster-display invalid",
+            "cluster-display full extra",
             "hello x",
             "hello 1 2",
             "supply",

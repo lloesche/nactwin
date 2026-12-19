@@ -8,10 +8,10 @@ use core::ffi::{CStr, c_char, c_void};
 
 use crate::attribs::{self, EGL_NONE, EGL_SURFACE_TYPE};
 use crate::direct::{self, glTexDirectInvalidateVIV, glTexDirectVIV, glTexDirectVIVMap};
+use crate::fbdev;
 use crate::ffi::egl::*;
 use crate::ffi::libc;
 use crate::ffi::log;
-use crate::ffi::wayland::WlDisplay;
 use crate::mesa::{self, Mesa};
 use crate::state::{self, Display, Surface};
 use crate::sync::{Once, ThreadValue};
@@ -126,8 +126,7 @@ pub extern "C" fn eglGetError() -> EGLint {
 #[unsafe(no_mangle)]
 pub extern "C" fn eglGetDisplay(native: EGLNativeDisplayType) -> EGLDisplay {
     let Ok(mesa) = forward() else { return EGL_NO_DISPLAY };
-    let display =
-        state::display_for(mesa, native.cast::<WlDisplay>()).map_or(EGL_NO_DISPLAY, |d| d.mesa);
+    let display = state::display_for(mesa, native).map_or(EGL_NO_DISPLAY, |d| d.mesa);
     traced(format_args!("eglGetDisplay({native:?})"), display)
 }
 
@@ -140,9 +139,7 @@ pub unsafe extern "C" fn eglInitialize(
     minor: *mut EGLint,
 ) -> EGLBoolean {
     let ok = with_display(display, |mesa, display| {
-        let (mut mesa_major, mut mesa_minor) = (0, 0);
-        // SAFETY: Mesa's display; valid outputs.
-        let ok = unsafe { (mesa.initialize)(display.mesa, &mut mesa_major, &mut mesa_minor) };
+        let ok = display.initialize(mesa);
         if ok != EGL_TRUE {
             return ok;
         }
@@ -164,8 +161,7 @@ pub unsafe extern "C" fn eglInitialize(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn eglTerminate(display: EGLDisplay) -> EGLBoolean {
-    // SAFETY: Mesa's display.
-    with_display(display, |mesa, display| unsafe { (mesa.terminate)(display.mesa) })
+    with_display(display, |mesa, display| display.terminate(mesa))
 }
 
 #[unsafe(no_mangle)]
@@ -240,7 +236,7 @@ pub unsafe extern "C" fn eglGetConfigAttrib(
 }
 
 /// # Safety
-/// `window` must be a live `wl_egl_window` from this library.
+/// `window` must be a live `wl_egl_window` or Vivante fbdev window from this library.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn eglCreateWindowSurface(
     display: EGLDisplay,
@@ -249,6 +245,9 @@ pub unsafe extern "C" fn eglCreateWindowSurface(
     _attribs: *const EGLint,
 ) -> EGLSurface {
     let surface = with_display(display, |mesa, display| {
+        if let Some(fb_window) = fbdev::window(window) {
+            return Surface::create_fbdev(mesa, display, config, fb_window).unwrap_or_else(fail);
+        }
         let window = window.cast::<WlEglWindow>();
         // SAFETY: a live window per the caller.
         let Some(native) = (unsafe { window.as_ref() }) else {

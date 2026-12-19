@@ -60,6 +60,7 @@ unsafe extern "C" {
     ) -> *mut c_void;
     pub fn munmap(addr: *mut c_void, len: usize) -> c_int;
     pub fn poll(fds: *mut PollFd, count: c_uint, timeout_ms: c_int) -> c_int;
+    fn nanosleep(req: *const Timespec, rem: *mut Timespec) -> c_int;
     fn __errno_location() -> *mut c_int;
     fn isatty(fd: c_int) -> c_int;
     fn syslog(priority: c_int, format: *const c_char, ...);
@@ -92,6 +93,20 @@ pub fn monotonic_ms() -> i64 {
     // SAFETY: writes the time to `time`; CLOCK_MONOTONIC always exists on Linux.
     unsafe { clock_gettime(CLOCK_MONOTONIC, &mut time) };
     i64::from(time.seconds) * 1000 + i64::from(time.nanoseconds) / 1_000_000
+}
+
+/// Sleeps for `ms` milliseconds (`0` returns immediately), standing in for fbdev vsync so
+/// `GenKit`'s cluster render thread doesn't spin unboundedly between `eglSwapBuffers` calls.
+pub fn sleep_ms(ms: u32) {
+    if ms == 0 {
+        return;
+    }
+    let req = Timespec {
+        seconds: (ms / 1000) as c_long,
+        nanoseconds: ((ms % 1000) * 1_000_000) as c_long,
+    };
+    // SAFETY: valid timespec, NULL remainder.
+    unsafe { nanosleep(&req, core::ptr::null_mut()) };
 }
 
 #[link(name = "dl")]

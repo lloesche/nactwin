@@ -154,12 +154,51 @@ impl Language {
     }
 }
 
+/// Video output mode requested by the instrument cluster on CAN `0x2d7` (`B0.4`, 2 bits).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ClusterDisplayMode {
+    /// No LVDS2 video requested (`0`).
+    #[default]
+    NoVideo = 0,
+    /// Full-screen 800×480 navigation map (`1`).
+    FullScreen = 1,
+    /// Pop-up map window (`2`).
+    PopUp = 2,
+    /// Embedded map window (`3`).
+    Window = 3,
+}
+
+impl ClusterDisplayMode {
+    /// The mode's name in the VUC link protocol.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::NoVideo => "off",
+            Self::FullScreen => "full",
+            Self::PopUp => "popup",
+            Self::Window => "window",
+        }
+    }
+
+    /// Reads the name used in the VUC link protocol.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "off" => Some(Self::NoVideo),
+            "full" => Some(Self::FullScreen),
+            "popup" => Some(Self::PopUp),
+            "window" => Some(Self::Window),
+            _ => None,
+        }
+    }
+}
+
 /// The vehicle as the head unit's CAN frames and the instrument cluster describe it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Vehicle {
     pub ignition: bool,
     /// The display language the BSI broadcasts on the comfort bus.
     pub language: Language,
+    /// LVDS2 video output mode requested by the instrument cluster (`0x2d7`).
+    pub cluster_display: ClusterDisplayMode,
     /// Speed in 0.01 km/h.
     pub speed: u16,
     /// Selected transmission gear (source of truth for CAN reverse-gear state).
@@ -179,6 +218,7 @@ impl Default for Vehicle {
         Vehicle {
             ignition: true,
             language: Language::default(),
+            cluster_display: ClusterDisplayMode::default(),
             speed: 0,
             gear: Gear::Park,
             handbrake: true,
@@ -259,6 +299,11 @@ const CLUSTER: u16 = 0x128;
 /// The parking brake (FRPK).
 const PARKING_BRAKE: Signal = Signal::new(30, 1);
 
+/// 0x2D7, the instrument cluster's video-output display mode request.
+const CLUSTER_DISPLAY: u16 = 0x2d7;
+/// Requested cluster LVDS2 mode (`0` none, `1` full-screen, `2` pop-up, `3` window).
+const CLUSTER_DISPLAY_MODE: Signal = Signal::new(4, 2);
+
 /// 0x0E6, the rear wheels' tick counters, and 0x3F0, the engine's speed and torque: all zero
 /// for a standing car with the engine off.
 const WHEEL_TICKS: u16 = 0x0e6;
@@ -303,6 +348,7 @@ impl Vehicle {
             (VEHICLE_SETTINGS, frame(&[(UNITS_AVAILABLE, 1), (LANGUAGE, self.language as u64)])),
             (SPEED_FRAME, frame(&[(SPEED, u64::from(self.speed))])),
             (CLUSTER, frame(&[(PARKING_BRAKE, u64::from(self.handbrake))])),
+            (CLUSTER_DISPLAY, frame(&[(CLUSTER_DISPLAY_MODE, self.cluster_display as u64)])),
             (WHEEL_TICKS, [0; 8]),
             (ENGINE, [0; 8]),
         ]
@@ -365,13 +411,19 @@ mod tests {
     #[test]
     fn a_parked_vehicle_reports_ignition_on_and_no_speed() {
         let frames = Vehicle::default().frames();
-        assert_eq!(frames.len(), 7);
+        assert_eq!(frames.len(), 8);
         assert!(frames.iter().all(|frame| frame[..2] == [0x02, 0x01] && frame[4] == 8));
 
         let engine = data(&frames, ENGINE_STATUS);
         assert_eq!(IGNITION.get(&engine), 1, "ignition on");
         assert_eq!(ODOMETER.get(&engine), 100_000, "10 000.0 km");
         assert_eq!(OUTSIDE.get(&engine), 120, "20 °C outside");
+        assert_eq!(CLUSTER_DISPLAY_MODE.get(&data(&frames, CLUSTER_DISPLAY)), 0, "no video");
+
+        let nav = Vehicle { cluster_display: ClusterDisplayMode::FullScreen, ..Vehicle::default() };
+        let nav_frame = data(&nav.frames(), CLUSTER_DISPLAY);
+        assert_eq!(nav_frame[0], 0x04, "B0.4 2-bit field set to FULL_SCREEN (1)");
+        assert_eq!(CLUSTER_DISPLAY_MODE.get(&nav_frame), 1);
         assert_eq!(COOLANT.get(&engine), 59, "20 °C coolant");
         assert_eq!(REVERSE.get(&engine), 0);
         assert_eq!(SPEED.get(&data(&frames, SPEED_FRAME)), 0, "standing");

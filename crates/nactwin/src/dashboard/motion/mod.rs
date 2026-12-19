@@ -97,13 +97,11 @@ impl Default for ClusterMotion {
 
 impl ClusterMotion {
     /// Currently active right-pane view.
-    #[cfg(test)]
     pub fn view(&self) -> ClusterView {
         self.view
     }
 
     /// Whether the cluster's Dark blackout endpoint is active.
-    #[cfg(test)]
     pub fn is_blackout(&self) -> bool {
         self.blackout
     }

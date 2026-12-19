@@ -34,6 +34,7 @@ use crate::usb::UsbPassthrough;
 use crate::vnc::{self, Area, OutputAreas, VncClient};
 use crate::vuc::VucSession;
 use nac_image::update::System;
+use nac_vuc::can::ClusterDisplayMode;
 
 pub use crate::sidebar::FolderOpener;
 
@@ -54,7 +55,7 @@ pub struct Config {
     /// The car has a telematics box: its roof panel is shown (machines started here get the
     /// box, see the launcher).
     pub telematics_box: bool,
-    /// Opt-in: show CAN turn-by-turn guidance in the cluster map pane when LVDS2 is absent.
+    /// Show CAN turn-by-turn guidance in the cluster map pane when no live LVDS2 picture is shown.
     pub cluster_guidance: bool,
     /// Press START at the start: the head unit boots once its firmware is read.
     pub start: bool,
@@ -120,12 +121,20 @@ enum Closing {
     AllowClose,
 }
 
-/// The connection to the machine's display and the textures made from it.
-struct Display {
-    client: VncClient,
+/// The textures made from the machine's dual-output framebuffer.
+struct Outputs {
     /// The outputs' pictures, while the guest has them switched on.
     touchscreen: Option<TextureHandle>,
     cluster: Option<TextureHandle>,
+    /// Last cluster display mode sent to the unit; leaving `FullScreen` drops `cluster` until the
+    /// right half receives fresh damage in `FullScreen`.
+    cluster_mode: ClusterDisplayMode,
+}
+
+/// The connection to the machine's display and the textures made from it.
+struct Display {
+    client: VncClient,
+    outputs: Outputs,
 }
 
 impl NactwinApp {
@@ -195,14 +204,15 @@ impl NactwinApp {
 
     fn update_display(&mut self, ctx: &Context) {
         let target = self.display_target();
+        let cluster_mode = self.dashboard.cluster_display_mode(self.car_awake());
         if self.display.as_ref().map(|d| d.client.addr()) != target {
             self.display = target.map(|addr| {
                 let ctx = ctx.clone();
-                Display::new(VncClient::spawn(addr, move || ctx.request_repaint()))
+                Display::new(VncClient::spawn(addr, move || ctx.request_repaint()), cluster_mode)
             });
         }
         if let Some(display) = &mut self.display {
-            display.refresh(ctx);
+            display.refresh(ctx, cluster_mode);
         }
     }
 
@@ -266,14 +276,19 @@ impl NactwinApp {
     /// it switches off: the switch-off needs the link).
     fn update_controls(&mut self, ctx: &Context) {
         let target = self.controls_target();
+        let cluster_display = self.dashboard.cluster_display_mode(self.car_awake());
         if self.controls.as_ref().map(|v| v.link().addr()) != target {
             // Counting into the unit's VUC traffic, which its switch-off adds to.
             let traffic = self.session.vuc_traffic().cloned().unwrap_or_default();
             self.controls = target.map(|addr| {
                 let ctx = ctx.clone();
-                VucSession::spawn(addr, traffic, self.settings().saved().language, move || {
-                    ctx.request_repaint()
-                })
+                VucSession::spawn(
+                    addr,
+                    traffic,
+                    self.settings().saved().language,
+                    cluster_display,
+                    move || ctx.request_repaint(),
+                )
             });
         }
         let reports = self.controls.as_ref().map(VucSession::drain_watchdog_reports);
@@ -437,10 +452,10 @@ impl NactwinApp {
         let output_size = vec2(vnc::OUTPUT_WIDTH as f32, vnc::OUTPUT_HEIGHT as f32);
         let video =
             |texture: &TextureHandle| Video { texture: texture.id(), size: output_size, live };
-        let outputs = self.display.as_ref();
+        let outputs = self.display.as_ref().map(|d| &d.outputs);
         Displays {
-            touchscreen: outputs.and_then(|d| d.touchscreen.as_ref()).map(video),
-            cluster_map: outputs.and_then(|d| d.cluster.as_ref()).map(video),
+            touchscreen: outputs.and_then(|o| o.touchscreen.as_ref()).map(video),
+            cluster_map: outputs.and_then(|o| o.cluster.as_ref()).map(video),
         }
     }
 
@@ -448,7 +463,7 @@ impl NactwinApp {
         self.display.as_ref().map(|d| DisplayInfo {
             addr: d.client.addr(),
             status: d.client.status(),
-            has_picture: d.touchscreen.is_some(),
+            has_picture: d.outputs.touchscreen.is_some(),
         })
     }
 
@@ -633,8 +648,18 @@ impl NactwinApp {
                 self.finish_screenshot(&ctx);
             }
         }
+        self.sync_cluster_display();
         // Spinners, the clock and machine state need an occasional frame even when idle.
         ctx.request_repaint_after(Duration::from_millis(500));
+    }
+    fn sync_cluster_display(&mut self) {
+        let mode = self.dashboard.cluster_display_mode(self.car_awake());
+        if let Some(controls) = &self.controls {
+            controls.set_cluster_display(mode);
+        }
+        if let Some(display) = &mut self.display {
+            display.outputs.set_cluster_mode(mode);
+        }
     }
 }
 
@@ -648,29 +673,49 @@ impl eframe::App for NactwinApp {
     }
 }
 
-impl Display {
-    fn new(client: VncClient) -> Self {
-        Display { client, touchscreen: None, cluster: None }
+impl Outputs {
+    fn new(cluster_mode: ClusterDisplayMode) -> Self {
+        Self { touchscreen: None, cluster: None, cluster_mode }
     }
 
-    /// Uploads the outputs whose part of the framebuffer changed.
-    fn refresh(&mut self, ctx: &Context) {
-        let mut fb = self.client.framebuffer();
-        let Some(damage) = fb.take_damage() else { return };
+    /// Tracks the cluster display mode requested over `0x2d7`; any mode transition drops the
+    /// cluster texture until the right half receives fresh damage in `FullScreen`.
+    fn set_cluster_mode(&mut self, mode: ClusterDisplayMode) {
+        if self.cluster_mode != mode {
+            self.cluster_mode = mode;
+            self.cluster = None;
+        }
+    }
+
+    fn apply_damage(&mut self, ctx: &Context, fb: &vnc::Framebuffer, damage: Area) {
         let Some(areas) = OutputAreas::for_size(fb.width(), fb.height()) else {
             self.touchscreen = None;
             self.cluster = None;
             return;
         };
-        for (slot, name, area) in [
-            (&mut self.touchscreen, "touchscreen", areas.touchscreen),
-            (&mut self.cluster, "cluster", areas.cluster),
-        ] {
-            if area.intersects(&damage) {
-                let (area, rgba) = fb.region(area);
-                upload(ctx, slot, name, area, &rgba);
-            }
+        if areas.touchscreen.intersects(&damage) {
+            let (area, rgba) = fb.region(areas.touchscreen);
+            upload(ctx, &mut self.touchscreen, "touchscreen", area, &rgba);
         }
+        if self.cluster_mode == ClusterDisplayMode::FullScreen && areas.cluster.intersects(&damage)
+        {
+            let (area, rgba) = fb.region(areas.cluster);
+            upload(ctx, &mut self.cluster, "cluster", area, &rgba);
+        }
+    }
+}
+
+impl Display {
+    fn new(client: VncClient, cluster_mode: ClusterDisplayMode) -> Self {
+        Display { client, outputs: Outputs::new(cluster_mode) }
+    }
+
+    /// Uploads the outputs whose part of the framebuffer changed.
+    fn refresh(&mut self, ctx: &Context, cluster_mode: ClusterDisplayMode) {
+        self.outputs.set_cluster_mode(cluster_mode);
+        let mut fb = self.client.framebuffer();
+        let Some(damage) = fb.take_damage() else { return };
+        self.outputs.apply_damage(ctx, &fb, damage);
     }
 }
 
@@ -938,7 +983,7 @@ mod tests {
                 attach_vuc: None,
                 enlarge_console: false,
                 telematics_box: false,
-                cluster_guidance: false,
+                cluster_guidance: crate::dashboard::DEFAULT_CLUSTER_GUIDANCE,
                 start: start_machine,
                 screenshot: None,
                 data_dir: dir.clone(),
@@ -1198,5 +1243,37 @@ mod tests {
         assert!(t.app.dashboard.is_cluster_blackout());
         assert!(server.join().unwrap(), "WheelButton::Display must still forward `dark` to VUC");
         drop(t);
+    }
+
+    #[test]
+    fn cluster_feed_tracks_display_mode_and_right_half_damage() {
+        let ctx = Context::default();
+        let fb = vnc::Framebuffer::new(1600, 480);
+        let mut outputs = Outputs::new(ClusterDisplayMode::NoVideo);
+
+        // Damage on both halves while NoVideo uploads only the touchscreen.
+        let full = Area::new(0, 0, 1600, 480);
+        outputs.apply_damage(&ctx, &fb, full);
+        assert!(outputs.touchscreen.is_some());
+        assert!(outputs.cluster.is_none());
+
+        // Switching to FullScreen keeps cluster absent until fresh right-half damage arrives.
+        outputs.set_cluster_mode(ClusterDisplayMode::FullScreen);
+        assert!(outputs.cluster.is_none());
+        // Touchscreen-only damage must not enable the cluster feed.
+        outputs.apply_damage(&ctx, &fb, Area::new(0, 0, 800, 480));
+        assert!(outputs.cluster.is_none());
+
+        // Fresh right-half damage in FullScreen enables cluster even if the frame is all-black.
+        outputs.apply_damage(&ctx, &fb, Area::new(800, 0, 800, 480));
+        assert!(outputs.cluster.is_some());
+
+        // Redundant FullScreen update preserves the active cluster texture.
+        outputs.set_cluster_mode(ClusterDisplayMode::FullScreen);
+        assert!(outputs.cluster.is_some());
+
+        // Leaving FullScreen clears cluster immediately.
+        outputs.set_cluster_mode(ClusterDisplayMode::NoVideo);
+        assert!(outputs.cluster.is_none());
     }
 }

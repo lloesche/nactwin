@@ -75,11 +75,13 @@ fn daemon_unit(description: &str, order: &str, exec: &str) -> String {
 }
 
 /// Allows non-root firmware clients (such as HMI and navigation services running as
-/// `stdOVIPuser`) to open the virtio-gpu DRM render node when host-GPU acceleration is active.
+/// `stdOVIPuser`) to open the virtio-gpu DRM render node when host-GPU acceleration is active,
+/// and `/dev/fb0` when `GenKit` presents LVDS2 frames via fbdev-EGL.
 const DRM_UDEV_RULE: &str = "etc/udev/rules.d/60-nac-emu-drm.rules";
 const DRM_ACCESS: &str = "\
-# nac-emu: allow client graphics (soft-gpu / Mesa virgl) to open DRM render nodes
+# nac-emu: allow client graphics (soft-gpu / Mesa virgl and fbdev-EGL LVDS2) to open GPU/fb nodes
 SUBSYSTEM==\"drm\", KERNEL==\"renderD*\", MODE=\"0666\"
+SUBSYSTEM==\"graphics\", KERNEL==\"fb0\", MODE=\"0666\"
 ";
 
 /// The unit's debug console is its first UART, `ttymxc0`: the firmware's debug target starts a
@@ -162,28 +164,16 @@ const WAYLAND_DROP_IN: &str = "etc/systemd/system/wayland.service.d/wayland-patc
 /// The compositor's settings.
 const COMPOSITOR_CONF: &str = "etc/wayland/compositor.conf";
 
-/// Both NAC outputs on the one virtio-gpu framebuffer (1600×480): output 0 (touchscreen) on its
-/// left half, output 1 (cluster map feed) on its right half, side by side in the compositor's
-/// global space as well. The background is the welcome screen from the root filesystem (its
-/// `wallpaper.png` is fully transparent).
+/// The touchscreen output on the left half of the 1600×480 virtio-gpu framebuffer. The right
+/// half `(800, 0, 800, 480)` belongs to the cluster LVDS2 feed, which `GenKit` writes directly
+/// via Vivante fbdev-EGL (`soft-gpu`) without going through the Wayland compositor. The
+/// background is the welcome screen from the root filesystem (its `wallpaper.png` is fully
+/// transparent).
 const COMPOSITOR_OUTPUTS: &str = "
-# nac-emu: both outputs on one framebuffer, side by side
+# nac-emu: touchscreen on the left half of /dev/fb0; right half is LVDS2 (fbdev-EGL)
 output-0-viewport = 0, 0, 800, 480
-output-1-viewport = 800, 0, 800, 480
-output-1-origin = 800, 0
-output-1-geometry = 160, 90
 background = /usr/share/wayland/welcome_CI.png
 ";
-
-/// The compositor maps an input device's range onto the box of all its outputs, unless an
-/// `input-transform[<device>]` says otherwise (`X = a·fx + c·fy + e`, `Y = b·fx + d·fy + f` for
-/// the six values `a, b, c, d, e, f` and the position's fractions `fx`, `fy` of the range). The
-/// unit's compositor has the touchscreen's output alone, so its touch devices span that; with
-/// the cluster feed beside it here they would span both. Each input device gets the transform
-/// the unit's compositor computes for it: the touchscreen's output, 800×480 at the origin.
-fn touchscreen_transform(device: &str) -> String {
-    format!("input-transform[{device}] = 799, 0, 0, 479, 0, 0\n")
-}
 
 /// A firmware file the emulation can't apply its changes to.
 #[derive(Debug, thiserror::Error)]
@@ -204,7 +194,7 @@ pub fn overlay(rootfs: &Path) -> Result<Layout, EmulationError> {
     let file = Attr::root(0o644);
     let mut layout = Layout::new()
         // The compositor composites in software: no GPU to wait for, and the software output
-        // plugin (from nac-init's payload) driving both outputs.
+        // plugin (from nac-init's payload) driving the touchscreen output.
         .file(WAYLAND_DROP_IN, without_gpu_wait(&pristine(WAYLAND_DROP_IN)?)?, file.clone())
         .file(COMPOSITOR_CONF, software_outputs(&pristine(COMPOSITOR_CONF)?)?, file.clone())
         // Root login without a password: the firmware's own "open" variant of the account
@@ -233,7 +223,8 @@ pub fn overlay(rootfs: &Path) -> Result<Layout, EmulationError> {
     layout = lifecycle::overlay(layout);
     // The touchscreen's LVDS back-channel: /dev/lvds_ts and the touch input devices.
     layout = lvds::overlay(layout);
-    // The production unit's language calibration, installed by persistence administration.
+    // The production unit's vehicle calibration (languages and cluster coding), installed by
+    // persistence administration.
     layout = language::overlay(layout);
     // The GNSS receiver at the far end of its wires, and the inertial sensors' motion.
     layout = positioning::overlay(layout);
@@ -276,27 +267,23 @@ fn without_gpu_wait(drop_in: &str) -> Result<String, EmulationError> {
     Ok(edited)
 }
 
-/// Software compositing (`sw-output` instead of `viv-output`) on two outputs sharing the
-/// framebuffer, arranged by [`COMPOSITOR_OUTPUTS`], with the input devices kept on the
-/// touchscreen's output ([`touchscreen_transform`]).
+/// Software compositing (`sw-output` instead of `viv-output`) on the touchscreen's single
+/// Wayland output, arranged by [`COMPOSITOR_OUTPUTS`]. The cluster LVDS2 feed uses the other
+/// half of `/dev/fb0` directly via fbdev-EGL.
 fn software_outputs(conf: &str) -> Result<String, EmulationError> {
     let unexpected = |problem| EmulationError::Unexpected { path: COMPOSITOR_CONF, problem };
     let (mut plugin, mut fb) = (false, false);
     let mut edited = String::new();
-    let mut transforms = String::new();
     for line in conf.lines() {
-        let (key, value) = line.split_once('=').unwrap_or((line, ""));
+        let (key, _) = line.split_once('=').unwrap_or((line, ""));
         let key = key.trim();
-        if key.starts_with("input[") {
-            transforms.extend(value.split(',').map(|device| touchscreen_transform(device.trim())));
-        }
         if key == "plugin" && line.contains("viv-output") {
             edited.push_str(&line.replace("viv-output", "sw-output"));
             plugin = true;
-        } else if key == "fb" {
-            edited.push_str("fb = /dev/fb0, /dev/fb0");
-            fb = true;
         } else {
+            if key == "fb" {
+                fb = true;
+            }
             edited.push_str(line);
         }
         edited.push('\n');
@@ -304,7 +291,7 @@ fn software_outputs(conf: &str) -> Result<String, EmulationError> {
     match (plugin, fb) {
         (false, _) => Err(unexpected("no plugin line loading viv-output")),
         (_, false) => Err(unexpected("no fb line")),
-        _ => Ok(edited + COMPOSITOR_OUTPUTS + &transforms),
+        _ => Ok(edited + COMPOSITOR_OUTPUTS),
     }
 }
 
@@ -407,15 +394,14 @@ mod tests {
     }
 
     #[test]
-    fn the_compositor_drives_both_outputs_in_software() {
+    fn the_compositor_drives_only_the_touchscreen_output_in_software() {
         let edited = software_outputs(CONF).unwrap();
         assert!(edited.starts_with(
-            "fb = /dev/fb0, /dev/fb0\n# comment\ninput[1] = /dev/input/localgestures0\n\
+            "fb = /dev/fb0\n# comment\ninput[1] = /dev/input/localgestures0\n\
              plugin = ivi, sw-output"
         ));
-        assert!(edited.ends_with(&format!(
-            "{COMPOSITOR_OUTPUTS}input-transform[/dev/input/localgestures0] = 799, 0, 0, 479, 0, 0\n"
-        )));
+        assert!(edited.ends_with(COMPOSITOR_OUTPUTS));
+        assert!(!edited.contains("output-1-"));
         assert!(software_outputs("fb = /dev/fb0\nplugin = ivi\n").is_err());
         assert!(software_outputs("plugin = viv-output\n").is_err());
     }
@@ -465,7 +451,9 @@ mod tests {
     fn drm_render_nodes_are_accessible_to_non_root_clients() {
         let layout = overlay();
         let Some(Node::File(drm)) = node(&layout, DRM_UDEV_RULE) else { panic!() };
-        assert!(String::from_utf8(drm).unwrap().contains(r#"KERNEL=="renderD*", MODE="0666""#));
+        let drm = String::from_utf8(drm).unwrap();
+        assert!(drm.contains(r#"KERNEL=="renderD*", MODE="0666""#));
+        assert!(drm.contains(r#"KERNEL=="fb0", MODE="0666""#));
     }
 
     #[test]

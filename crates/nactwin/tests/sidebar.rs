@@ -85,7 +85,7 @@ impl Harness {
             attach_vuc: None,
             enlarge_console: false,
             telematics_box: true,
-            cluster_guidance: false,
+            cluster_guidance: nactwin::dashboard::DEFAULT_CLUSTER_GUIDANCE,
             start: false,
             screenshot: None,
             data_dir: data_dir.clone(),

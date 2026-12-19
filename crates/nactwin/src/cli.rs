@@ -28,8 +28,9 @@ options:
   --console            start with the laptop's serial console enlarged over the cockpit
   --no-atb             the car has no telematics box (by default it has one: the SOS and
                        assistance buttons in the roof, and the head unit's mobile data)
-  --cluster-guidance   show CAN turn-by-turn navigation guidance in the cluster's map pane
-                       when no LVDS2 picture is shown (off by default)
+  --no-cluster-guidance
+                       do not show CAN turn-by-turn navigation guidance in the cluster's map
+                       pane when no live LVDS2 picture is shown (shown by default)
   --place <lat>,<lon>  where the car is parked, for this run (default: the place in
                        settings.json in the data folder, else Hamburg's Jungfernstieg)
   --radio-sound <to>   where the radio's station plays, for this run: speakers (the PC's
@@ -61,7 +62,7 @@ pub struct Options {
     pub enlarge_console: bool,
     /// The car has a telematics box.
     pub telematics_box: bool,
-    /// Opt-in: render CAN turn-by-turn guidance in the cluster map pane when LVDS2 is absent.
+    /// Render CAN turn-by-turn guidance in the cluster map pane when no live LVDS2 picture is shown.
     pub cluster_guidance: bool,
     /// Where the car is parked, if given.
     pub place: Option<Place>,
@@ -112,7 +113,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         vuc: None,
         enlarge_console: false,
         telematics_box: true,
-        cluster_guidance: false,
+        cluster_guidance: crate::dashboard::DEFAULT_CLUSTER_GUIDANCE,
         place: None,
         radio_sound: None,
         watchdog: None,
@@ -147,7 +148,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
             }
             "--console" => options.enlarge_console = true,
             "--no-atb" => options.telematics_box = false,
-            "--cluster-guidance" => options.cluster_guidance = true,
+            "--no-cluster-guidance" => options.cluster_guidance = false,
             "--place" => {
                 let place = value()?;
                 options.place = Some(
@@ -248,7 +249,7 @@ mod tests {
             "--vuc",
             "127.0.0.1:4647",
             "--console",
-            "--cluster-guidance",
+            "--no-cluster-guidance",
             "--place",
             "53.55,9.99",
             "--radio-sound",
@@ -268,7 +269,7 @@ mod tests {
         assert_eq!((o.serial, o.enlarge_console), (Some("127.0.0.1:4646".parse().unwrap()), true));
         assert_eq!(o.touch, Some("127.0.0.1:4648".parse().unwrap()));
         assert_eq!(o.vuc, Some("127.0.0.1:4647".parse().unwrap()));
-        assert!(o.cluster_guidance);
+        assert!(!o.cluster_guidance);
         assert_eq!(o.place, Some(Place::new(53.55, 9.99, 0.0).unwrap()));
         assert_eq!(o.radio_sound, Some(RadioSound::Record("radio.wav".into())));
         assert_eq!(o.watchdog, Some(Watchdog::Log));
@@ -292,7 +293,10 @@ mod tests {
         assert!(run(&["--touch", "127.0.0.1:4448"]).is_err(), "only with --vnc");
         assert!(run(&["--vuc", "127.0.0.1:4447"]).is_err(), "only with --vnc");
         assert!(!o.start, "the head unit waits for START");
-        assert!(!o.cluster_guidance, "CAN guidance fallback is opt-in");
+        assert_eq!(o.cluster_guidance, crate::dashboard::DEFAULT_CLUSTER_GUIDANCE);
+        let Command::Run(o) = run(&["--no-cluster-guidance"]).unwrap() else { panic!() };
+        assert!(!o.cluster_guidance);
+        assert!(run(&["--cluster-guidance"]).is_err());
         let Command::Run(o) = run(&["fw.tar", "--start"]).unwrap() else { panic!() };
         assert!(o.start);
         assert!(run(&["--start", "--vnc", "127.0.0.1:5940"]).is_err(), "nothing to power");

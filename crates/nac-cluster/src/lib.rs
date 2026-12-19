@@ -21,7 +21,10 @@ pub use audio::{
 };
 use bits::set;
 pub use clock::Clock;
-pub use nav::{Distance, Eta, Guidance, ManeuverPicto, ManeuverShape, Navigation, Side};
+pub use nav::{
+    Distance, Eta, Guidance, IntersectionRose, ManeuverPicto, ManeuverShape, Navigation,
+    RoseSegment, Side,
+};
 
 /// Standard 11-bit CAN IDs sent by the head unit that carry instrument-cluster display state.
 pub mod can_id {

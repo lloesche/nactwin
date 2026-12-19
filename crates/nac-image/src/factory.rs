@@ -10,7 +10,7 @@
 #[cfg(feature = "language")]
 mod language;
 #[cfg(feature = "language")]
-pub use language::language;
+pub use language::vehicle_calibration;
 
 use std::io::{self, Read, Seek, Write};
 

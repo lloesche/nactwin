@@ -110,6 +110,7 @@ sends:
 | 0x0B6 | speed (VITV, bits 16–31, 0.01 km/h) |
 | 0x128 | the cluster's lamps: lights, indicators, parking brake (FRPK, bit 30) |
 | 0x260 | the body controller's units and language, availability at bit 0 and language at bits 1–5 |
+| 0x2D7 | the instrument cluster's LVDS2 display mode (`NoVideo`, `FullScreen`, `PopUp`, `Window`) at bits 4–5 |
 | 0x0E6 | the rear wheels' tick counters (dead reckoning) |
 | 0x3F0 | engine speed, brake switch |
 
@@ -129,11 +130,12 @@ and the active user's language in the unit's own settings. The keyboard can foll
 display language. Temperature, distance and date format have their own settings.
 
 On the production image a startup service gives the persistence administrator a public
-resource package before the UI starts. The package adds missing configurable defaults
-for 27 display languages. Existing choices and the factory defaults remain intact. The
-first installation can take a minute or more. A checksum on the persistent volume lets
-later starts skip installation until the package changes. If installation fails, the UI
-can still start and the service retries on the next boot.
+resource package before the window manager and UI start. The package adds missing configurable
+defaults for 27 display languages together with the vehicle coding keys that enable the cluster's
+LVDS2 video output and CAN navigation guidance export. Existing choices and the factory defaults
+remain intact. The first installation can take a minute or more. A checksum on the persistent
+volume lets later starts skip installation until the package changes. If installation fails, the
+UI can still start and the service retries on the next boot.
 
 The picker offers only translations with an exact match between the UI's locale names
 and the installed files. That leaves out `ja-JA.qm`, `kr-KR.qm`, `fa-FA.qm` and `il-IL.qm`.
@@ -226,6 +228,7 @@ The host sends:
 |---|---|
 | `ignition on`, `ignition off` | the ignition was switched |
 | `language <name>` | the car's display language, e.g. `language german` |
+| `cluster-display <mode>` | the cluster's LVDS2 display mode (`off`, `full`, `popup`, `window`), sent on CAN `0x2d7` |
 | `supply low`, `supply normal` | the supply voltage, for the board's [low-voltage detector](vlow.md) rather than the VUC |
 | `key <key> down`, `key <key> up` | a key went down or up: `key wheel-volume-up down`; the names are in [`nac_vuc::keys::Key`](../crates/nac-vuc/src/keys.rs) |
 | `turn <rotary> <steps>` | a rotary encoder turned, positive clockwise: `turn volume -2` (`volume`, `wheel-audio`, `wheel-menu`, `wheel-volume`) |
