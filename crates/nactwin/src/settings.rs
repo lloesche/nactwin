@@ -19,7 +19,8 @@
 //!
 //! - `real_weather`: look up outside temperature for the GNSS location, rounded to 0.1°.
 //! - `fixed_temperature`: outside temperature in °C with weather off or before a reading.
-//! - `place`: where the car is parked. The emulated GNSS receiver reports it, and the radio
+//! - `place_city`: optional city name from an IP lookup.
+//! - `place`: the GPS position. The emulated GNSS receiver reports it, and the radio
 //!   receives the stations on air there. Without it the car is parked in Hamburg
 //!   ([`Place::DEFAULT`]); `--place` on the command line overrides it for one run without saving.
 //! - `climate`: the confirmed dual-zone climate controls.
@@ -93,7 +94,10 @@ pub struct Settings {
     pub show_sidebar: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub place: Option<Place>,
-    /// Use the parked car's location to request the current outside temperature.
+    /// Approximate city from the IP lookup, cleared by a manual edit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place_city: Option<String>,
+    /// Request the current outside temperature for the GPS position.
     pub real_weather: bool,
     /// Outside temperature while offline or before the first reading.
     #[serde(deserialize_with = "read_temperature")]
@@ -142,6 +146,7 @@ impl Default for Settings {
         Settings {
             show_sidebar: true,
             place: None,
+            place_city: None,
             real_weather: true,
             fixed_temperature: nac_vuc::can::Vehicle::default().outside_temperature,
             language: Language::default(),
@@ -343,18 +348,20 @@ impl UserSettings {
         true
     }
 
-    /// Updates the persisted car place unless overridden on the command line.
+    /// Updates the GPS position and optional city unless overridden on the command line.
     /// Canonicalizes [`Place::DEFAULT`] to `None` so the default place stays omitted in
     /// `settings.json`. Returns `true` if the persisted setting changed.
-    pub fn set_place(&mut self, place: Option<Place>) -> bool {
+    pub fn set_place(&mut self, place: Option<Place>, city: Option<String>) -> bool {
         if self.overrides.place.is_some() {
             return false;
         }
         let canonical = place.filter(|p| *p != Place::DEFAULT);
-        if self.saved.place.filter(|p| *p != Place::DEFAULT) == canonical {
+        let city = canonical.and(city);
+        if self.saved.place == canonical && self.saved.place_city == city {
             return false;
         }
         self.saved.place = canonical;
+        self.saved.place_city = city;
         true
     }
 
@@ -501,7 +508,13 @@ impl Settings {
             Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(source) => return Err(SettingsError::Io { path, source }),
         };
-        serde_json::from_str(&text).map_err(|source| SettingsError::Json { path, source })
+        let mut settings: Self =
+            serde_json::from_str(&text).map_err(|source| SettingsError::Json { path, source })?;
+        // A stale label in a hand-edited file must never describe Hamburg or hide a valid place.
+        settings.place_city = settings.place_city.filter(|city| {
+            settings.place.is_some_and(|p| p != Place::DEFAULT) && crate::location::valid_city(city)
+        });
+        Ok(settings)
     }
 
     /// Atomically writes `settings.json` into `data_dir` via a unique temporary file in the same
@@ -703,6 +716,7 @@ mod tests {
         let first = Settings {
             show_sidebar: false,
             place: Some(Place::new(53.5511, 9.9937, 12.0).unwrap()),
+            place_city: None,
             real_weather: false,
             fixed_temperature: -7,
             language: Language::English,
@@ -762,7 +776,7 @@ mod tests {
         // Editing an overridden setting is ignored; editing a non-overridden setting saves ONLY
         // the persisted settings without leaking CLI overrides to disk.
         assert!(!user.set_radio_sound(false));
-        assert!(!user.set_place(None));
+        assert!(!user.set_place(None, None));
         assert!(user.set_watchdog(Watchdog::Log));
         assert!(user.set_shutdown_media_evo(true));
         user.save(&dir).unwrap();
@@ -838,16 +852,66 @@ mod tests {
     }
 
     #[test]
+    fn orphan_or_invalid_city_labels_are_discarded_on_load() {
+        let dir = temp_dir("invalid-city");
+        let mut saved = Settings { place_city: Some("Munich".into()), ..Settings::default() };
+        saved.save(&dir).unwrap();
+        assert_eq!(Settings::load(&dir).unwrap().place_city, None);
+        saved.place = Some(Place::new(48.1, 11.6, 0.0).unwrap());
+        for city in [" ".into(), "X\nY".into(), "a".repeat(129)] {
+            saved.place_city = Some(city);
+            saved.save(&dir).unwrap();
+            let loaded = Settings::load(&dir).unwrap();
+            assert_eq!(loaded.place_city, None);
+            assert_eq!(loaded.place, saved.place);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_ip_location_survives_reload() {
+        let dir = temp_dir("ip-place");
+        let place = Place::new(48.1, 11.6, 0.0).unwrap();
+        let mut user = UserSettings::default();
+        assert!(user.set_place(Some(place), Some("Munich".into())));
+        user.save(&dir).unwrap();
+
+        let user = UserSettings::load(&dir, Overrides::default());
+        assert_eq!(user.effective().place, place);
+        assert_eq!(user.saved().place_city.as_deref(), Some("Munich"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn setting_the_same_position_manually_clears_the_city() {
+        let mut user = UserSettings::default();
+        let place = Place::new(48.1, 11.6, 0.0).unwrap();
+        user.set_place(Some(place), Some("Munich".into()));
+        assert!(user.set_place(Some(place), None));
+        assert_eq!(user.saved().place_city, None);
+    }
+
+    #[test]
+    fn resetting_the_ip_position_restores_hamburg_without_a_city_label() {
+        let mut user = UserSettings::default();
+        let place = Place::new(48.1, 11.6, 0.0).unwrap();
+        assert!(user.set_place(Some(place), Some("Munich".into())));
+        assert!(user.set_place(None, None));
+        assert_eq!(user.effective().place, Place::DEFAULT);
+        assert_eq!(user.saved().place_city, None);
+    }
+
+    #[test]
     fn setting_the_default_place_canonicalizes_to_none() {
         let mut user = UserSettings::default();
-        assert!(!user.set_place(Some(Place::DEFAULT)), "already default");
+        assert!(!user.set_place(Some(Place::DEFAULT), None), "already default");
         assert_eq!(user.saved().place, None);
 
         let hamburg = Place::at(Position::new(53.5511, 9.9937)).unwrap();
-        assert!(user.set_place(Some(hamburg)));
+        assert!(user.set_place(Some(hamburg), None));
         assert_eq!(user.saved().place, Some(hamburg));
 
-        assert!(user.set_place(Some(Place::DEFAULT)));
+        assert!(user.set_place(Some(Place::DEFAULT), None));
         assert_eq!(user.saved().place, None, "default place stays omitted when saved");
     }
 }

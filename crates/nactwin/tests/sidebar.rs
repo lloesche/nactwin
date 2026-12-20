@@ -249,6 +249,19 @@ fn switching_off_real_weather_restores_the_fixed_outside_temperature() {
 }
 
 #[test]
+fn a_saved_ip_location_shows_the_estimated_city_until_reset() {
+    let mut settings = UserSettings::default();
+    settings.set_place(Some(Place::new(48.1, 11.6, 0.0).unwrap()), Some("Munich".into()));
+    let mut h = Harness::new("ip-city", settings, false);
+    assert!(h.has_text_containing("≈ Munich (from IP)"));
+    assert!(h.has_text_containing("Use my IP-based location"));
+    h.click_text("Default");
+    let saved = Settings::load(&h.data_dir).unwrap();
+    assert_eq!(saved.place, None);
+    assert_eq!(saved.place_city, None);
+}
+
+#[test]
 fn editing_and_resetting_the_car_place_in_the_sidebar_validates_and_saves() {
     let mut h = Harness::new("place", UserSettings::default(), false);
 

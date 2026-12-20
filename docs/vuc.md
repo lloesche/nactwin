@@ -129,9 +129,11 @@ The BSI sends the filtered outside temperature (`T_EXT_FILT`) in byte 6 of `0x0F
 The Wave 2 sensor framework maps this to signal 330, starting at bit 48 with a width of 8.
 The [PSA comfort CAN database](https://github.com/krivospitsky/PSA-CANbus-reverse-engineering/blob/master/can_confort.dbc)
 identifies its offset and describes the conversion in the signal comment. Each step is half a
-degree above −40 °C. For example, −7 °C gives 66. The dashboard supplies whole degrees and
-shares the BSI's reading with the cluster. The VUC sends it on CAN when the plug-in opens
-and whenever it changes. With the default coding, the media and climate screens show
+degree above −40 °C. For example, −7 °C gives 66. The dashboard supplies whole degrees from
+[Open-Meteo](../README.md#dashboard-network-requests) for the GPS position rounded to 0.1°
+(about 10 km) or uses the fixed setting. The cluster shares the BSI's reading.
+The VUC sends it on CAN when the plug-in opens and whenever it changes.
+With the default coding, the media and climate screens show
 the cabin setpoints. Neither screen shows the outside reading.
 
 The frames the emulated VUC sends:

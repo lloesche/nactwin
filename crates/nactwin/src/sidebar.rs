@@ -19,6 +19,7 @@ use crate::error_chain;
 use crate::events::{EventLog, Unit};
 use crate::firmware::FileKind;
 use crate::installed::Plan;
+use crate::location;
 use crate::logging;
 use crate::machine;
 use crate::net::Status;
@@ -80,6 +81,7 @@ pub(crate) struct Sidebar {
     default_place_input: String,
     place_input: String,
     place_error: Option<String>,
+    lookup: Option<location::Lookup>,
     open_folder: FolderOpener,
 }
 
@@ -96,6 +98,7 @@ impl Sidebar {
             default_place_input,
             place_input,
             place_error: None,
+            lookup: None,
             open_folder: Arc::new(crate::os::open_folder),
         }
     }
@@ -369,18 +372,27 @@ impl Sidebar {
             report_save_result(self.settings.save(&self.data_dir), session);
         }
 
+        self.place_controls(ui, session);
+    }
+
+    fn place_controls(&mut self, ui: &mut Ui, session: &mut Session) {
         let place_overridden = self.settings.overrides().place.is_some();
+        let editable = !place_overridden && self.lookup.is_none();
         let place_hover = if place_overridden {
             "Overridden by --place for this run."
+        } else if self.lookup.is_some() {
+            "Looking up your approximate location…"
         } else {
-            "Where the car is parked: latitude, longitude[, altitude in m]. Applies from the \
-             next start."
+            "Latitude, longitude[, altitude in m]."
         };
         ui.horizontal(|ui| {
-            ui.label("Place").on_hover_text(place_hover);
+            ui.label("GPS position").on_hover_text(place_hover);
+            ui.small("Applies on the next boot.");
+        });
+        ui.horizontal(|ui| {
             let edit = ui
                 .add_enabled(
-                    !place_overridden,
+                    editable,
                     egui::TextEdit::singleline(&mut self.place_input)
                         .desired_width(135.0)
                         .hint_text("lat, lon[, alt]"),
@@ -392,34 +404,71 @@ impl Sidebar {
             }
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let set_clicked = ui
-                .add_enabled(!place_overridden, egui::Button::new("Set"))
+                .add_enabled(editable, egui::Button::new("Set"))
                 .on_hover_text("Save this place to settings.json")
                 .on_disabled_hover_text(place_hover)
                 .clicked();
-            if enter || set_clicked {
+            if editable && (enter || set_clicked) {
                 self.apply_place_input(session);
             }
             let is_custom = self.settings.saved().place.is_some_and(|p| p != Place::DEFAULT);
-            let can_reset = !place_overridden
+            let can_reset = editable
                 && (is_custom
                     || self.place_error.is_some()
                     || self.place_input != self.default_place_input);
-            let reset_disabled_hover = if place_overridden {
-                place_hover
-            } else {
-                "Already using the default place (Hamburg)"
-            };
+            let reset_disabled_hover =
+                if !editable { place_hover } else { "Already using the default place (Hamburg)" };
             if ui
                 .add_enabled(can_reset, egui::Button::new("Default"))
                 .on_hover_text("Reset to the default place (Hamburg)")
                 .on_disabled_hover_text(reset_disabled_hover)
                 .clicked()
             {
-                self.set_place(None, session);
+                self.set_manual_place(None, session);
             }
         });
+        self.location_button(ui, editable);
+        if !place_overridden && let Some(city) = &self.settings.saved().place_city {
+            ui.label(format!("≈ {city} (from IP)"));
+        }
         if let Some(error) = &self.place_error {
             ui.label(RichText::new(error).small().color(ERROR_TEXT));
+        }
+    }
+
+    fn location_button(&mut self, ui: &mut Ui, editable: bool) {
+        if self.lookup.is_some() {
+            ui.label("Looking up your approximate location…");
+        } else if ui
+            .add_enabled(editable, egui::Button::new("Use my IP-based location"))
+            .on_hover_text("Asks ipwho.is for your approximate location from your IP address.")
+            .clicked()
+        {
+            self.place_error = None;
+            match location::start() {
+                Ok(job) => self.lookup = Some(job),
+                Err(_) => self.place_error = Some("Could not start location lookup.".into()),
+            }
+        }
+    }
+
+    /// Apply a completed lookup even if the sidebar has since been collapsed.
+    pub(crate) fn poll_location(&mut self, session: &mut Session) {
+        if let Some(job) = self.lookup.take_if(|job| job.is_finished())
+            && self.finish_location(job)
+        {
+            self.apply_and_save_settings(session);
+        }
+    }
+
+    fn finish_location(&mut self, job: location::Lookup) -> bool {
+        match job.join().unwrap_or(Err("Location worker stopped.")) {
+            Ok((place, city)) => self.update_place(Some(place), Some(city)),
+            Err(message) => {
+                log::warn!("{message}");
+                self.place_error = Some(message.into());
+                false
+            }
         }
     }
 
@@ -488,18 +537,22 @@ impl Sidebar {
         let parsed =
             if trimmed.is_empty() { Ok(None) } else { Place::parse_input(trimmed).map(Some) };
         match parsed {
-            Ok(place) => self.set_place(place, session),
+            Ok(place) => self.set_manual_place(place, session),
             Err(err) => self.place_error = Some(err),
         }
     }
 
-    fn set_place(&mut self, place: Option<Place>, session: &mut Session) {
-        self.place_error = None;
-        let changed = self.settings.set_place(place);
-        self.place_input = self.settings.effective().place.format_input();
-        if changed {
+    fn set_manual_place(&mut self, place: Option<Place>, session: &mut Session) {
+        if self.update_place(place, None) {
             self.apply_and_save_settings(session);
         }
+    }
+
+    fn update_place(&mut self, place: Option<Place>, city: Option<String>) -> bool {
+        self.place_error = None;
+        let changed = self.settings.set_place(place, city);
+        self.place_input = self.settings.effective().place.format_input();
+        changed
     }
 
     fn open_app_logs(&self, session: &mut Session) {
@@ -559,11 +612,10 @@ fn weather_controls(
         }
     });
     if *real && !attached {
-        ui.hyperlink_to(
-            "Open-Meteo receives the car's position rounded to about 10 km.",
-            "https://open-meteo.com/",
+        ui.label(
+            "Outside temperature from Open-Meteo for the GPS position (rounded to about 10 km).",
         )
-        .on_hover_text("Checks the weather every 15 minutes.");
+        .on_hover_text("Updated every 15 minutes.");
     }
 }
 
@@ -895,6 +947,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_failed_lookup_keeps_the_saved_position_city_and_edit_buffer() {
+        let mut settings = UserSettings::default();
+        let place = Place::new(48.1, 11.6, 0.0).unwrap();
+        settings.set_place(Some(place), Some("Munich".into()));
+        let mut sidebar = Sidebar::new(PathBuf::new(), PathBuf::new(), settings);
+        sidebar.place_input = "48.15,".into();
+        let job = std::thread::spawn(|| Err("Invalid location response."));
+        assert!(!sidebar.finish_location(job));
+        assert_eq!(sidebar.settings.saved().place_city.as_deref(), Some("Munich"));
+        assert_eq!(sidebar.settings.effective().place, place);
+        assert_eq!(sidebar.place_input, "48.15,");
+        assert!(sidebar.place_error.is_some());
+    }
+
+    #[test]
+    fn showing_the_location_button_does_not_start_a_request() {
+        let mut sidebar = Sidebar::new(PathBuf::new(), PathBuf::new(), UserSettings::default());
+        let ctx = egui::Context::default();
+        for _ in 0..2 {
+            let _ = crate::ui::test_frame(&ctx, Default::default(), |ui| {
+                sidebar.location_button(ui, true);
+            });
+            assert!(sidebar.lookup.is_none());
+        }
+    }
+
+    #[test]
     fn the_fixed_fallback_is_visible_until_a_weather_reading_arrives() {
         let ctx = egui::Context::default();
         let mut real = true;
@@ -908,7 +987,9 @@ mod tests {
                     |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains(label)),
                 )
             };
-            assert!(shows("Open-Meteo"));
+            assert!(shows(
+                "Outside temperature from Open-Meteo for the GPS position (rounded to about 10 km)."
+            ));
             assert_eq!(shows("No reading. Using -17 °C"), !available);
         }
     }

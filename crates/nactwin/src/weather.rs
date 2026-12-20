@@ -8,10 +8,6 @@ use nac_vuc::can::OUTSIDE_TEMPERATURE;
 
 use crate::settings::Place;
 
-// Typical replies are 300 bytes. Leave room for metadata and keep a slow provider
-// from tying up the worker for more than five seconds.
-const MAX_REPLY: u64 = 4096;
-const TIMEOUT: Duration = Duration::from_secs(5);
 const INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 /// One outstanding request at most, with the last successful reading for this place.
@@ -70,15 +66,7 @@ fn url(place: Place) -> String {
 }
 
 fn fetch(place: Place) -> Option<i8> {
-    let result = ureq::get(url(place))
-        .config()
-        .max_redirects(0)
-        .timeout_global(Some(TIMEOUT))
-        .build()
-        .call()
-        .and_then(|mut response| response.body_mut().with_config().limit(MAX_REPLY).read_to_vec());
-    // HTTP errors may contain the request URL.
-    let reading = result.ok().and_then(|body| temperature(&body));
+    let reading = crate::http::get(&url(place)).and_then(|body| temperature(&body));
     if reading.is_none() {
         log::warn!("Open-Meteo outside temperature unavailable");
     }

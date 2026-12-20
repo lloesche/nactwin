@@ -77,14 +77,27 @@ the NAND and eMMC. A laptop in the cockpit shows the debug UART's boot messages 
 provides a root shell. See [docs/emulator.md](docs/emulator.md) for the
 runtime and `--vnc` to show an emulator started separately.
 
-**Real weather** is on by default for local machines. Every 15 minutes the app sends the
-car's GNSS latitude and longitude rounded to 0.1° to [Open-Meteo](https://open-meteo.com/).
+### Dashboard network requests
+
+**Use my IP-based location** asks [IPWhois](https://ipwhois.io/) once per click for an
+approximate GPS position based on your public IP address. The app saves the city and coordinates
+rounded to 0.1° in `settings.json` for the next start and later boots. Set a position manually
+or choose **Default** to return to Hamburg. The app never runs the lookup automatically.
+
+**Real weather** is on by default for local machines. Every 15 minutes the app fetches the
+outside temperature from [Open-Meteo](https://open-meteo.com/) for the GPS position rounded
+to 0.1° (about 10 km).
 The outside temperature uses its current air temperature at two metres, rounded to whole
 degrees Celsius. If a request fails, the app keeps the last reading for that place in memory
 or uses the fixed temperature (initially 20 °C). Turn off **Real weather** in the sidebar
 to set a fixed temperature and stop further weather requests. External machines use the
 fixed value. If settings cannot be read, weather requests stay off until you switch them
 back on or fix the settings file.
+
+With radio sound enabled, the app also connects to the tuned station's
+[live stream](docs/broadcast.md).
+
+### Vehicle coding
 
 Open **Vehicle coding** in the sidebar after starting a local unit to search its firmware's
 coding keys. A checkbox represents a known switch. Other values use a byte or fixed-length
@@ -119,6 +132,8 @@ Firmware, keys and anything derived from them are not part of this repository.
   Wikipedia articles on transmitter sites and licensed under
   [CC BY-SA 4.0](crates/nac-broadcast/data/transmitters/LICENSE) (see
   [ATTRIBUTION.md](crates/nac-broadcast/data/transmitters/ATTRIBUTION.md)).
+
+IP location estimates by [IPWhois](https://ipwhois.io/terms) via `ipwho.is`.
 
 Weather data by [Open-Meteo](https://open-meteo.com/) under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The

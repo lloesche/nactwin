@@ -616,6 +616,7 @@ impl NactwinApp {
     /// ticks) and from [`Self::show`] in headless tests.
     fn step_logic(&mut self, ctx: &Context) {
         let now = Instant::now();
+        self.sidebar.poll_location(&mut self.session);
         let machine_stopped = self.session.poll();
         self.handle_close(ctx);
         if self.closing != Closing::Open {
@@ -718,7 +719,7 @@ impl NactwinApp {
                 && self.sidebar.settings().saved().real_weather
                 && self.weather_available()
             {
-                ui.hyperlink_to("Open-Meteo", "https://open-meteo.com/");
+                ui.label("Open-Meteo");
             }
             console_toggle(
                 ui,
