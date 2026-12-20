@@ -13,8 +13,15 @@ const TO_UNIT: Color32 = Color32::from_rgb(244, 160, 40);
 const DARK: Color32 = Color32::from_gray(52);
 const LABEL: Color32 = Color32::from_gray(150);
 
+/// How much detail fits beside the unit status.
+#[derive(Clone, Copy)]
+pub enum Style {
+    Labeled,
+    Dots,
+}
+
 /// Draws the board's lights in a row.
-pub fn show(ui: &mut Ui, board: &Board, now: Instant) {
+pub fn show(ui: &mut Ui, board: &Board, now: Instant, style: Style) {
     for light in board.lights() {
         let response = ui
             .scope(|ui| {
@@ -24,7 +31,9 @@ pub fn show(ui: &mut Ui, board: &Board, now: Instant) {
                     let center = rect.left_center() + vec2(x, 0.0);
                     dot(ui.painter(), center, light.glow(direction, now), color(direction));
                 }
-                ui.label(RichText::new(light.device.label()).small().color(LABEL));
+                if matches!(style, Style::Labeled) {
+                    ui.label(RichText::new(light.device.label()).small().color(LABEL));
+                }
             })
             .response;
         response.on_hover_ui(|ui| tooltip(ui, light));

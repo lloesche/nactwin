@@ -630,41 +630,63 @@ impl NactwinApp {
     }
 
     fn status_bar(&mut self, ui: &mut Ui) {
-        ui.horizontal_centered(|ui| {
-            let (dot, text) = if self.closing == Closing::ShuttingDown {
-                (BUSY, "switching off (close again to force)".into())
-            } else {
-                phase_summary(self.session.phase(), self.session.startup(), self.attach.is_some())
-            };
-            let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
-            ui.painter().circle_filled(rect.center(), 4.5, dot);
-            ui.label(text);
-            if let Phase::Preparing(progress) = self.session.phase() {
-                ui.add(
-                    egui::ProgressBar::new(progress.fraction)
-                        .desired_width(160.0)
-                        .show_percentage(),
-                );
-            }
-            if !self.lights.lights().is_empty() {
-                ui.separator();
-                activity::lights::show(ui, &self.lights, Instant::now());
-            }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.toggle_value(&mut self.show_sidebar, "Sidebar");
+            console_toggle(ui, &mut self.dashboard.console_enlarged, self.console.is_some());
 
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.toggle_value(&mut self.show_sidebar, "Sidebar");
-                console_toggle(ui, &mut self.dashboard.console_enlarged, self.console.is_some());
-                ui.separator();
-                let (installed, dropped) = (self.session.installed(), self.session.media());
-                for kind in [FileKind::License, FileKind::Key, FileKind::Maps, FileKind::Firmware] {
-                    let state = chip_state(installed, dropped, kind);
-                    // The license is shown only where there is one.
-                    if kind != FileKind::License || !matches!(state, ChipState::Absent) {
-                        media_chip(ui, kind, state);
-                    }
-                }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                self.unit_status(ui);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    show_if_fits(ui, |ui| self.media_chips(ui));
+                });
             });
         });
+    }
+
+    fn unit_status(&self, ui: &mut Ui) {
+        let (dot, text) = if self.closing == Closing::ShuttingDown {
+            (BUSY, "switching off (close again to force)".into())
+        } else {
+            phase_summary(self.session.phase(), self.session.startup(), self.attach.is_some())
+        };
+        let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
+        ui.painter().circle_filled(rect.center(), 4.5, dot);
+        if let Phase::Preparing(progress) = self.session.phase() {
+            let available = (ui.available_width() - ui.spacing().item_spacing.x).max(0.0);
+            let width = available.min(160.0);
+            ui.scope(|ui| {
+                ui.set_max_width(available - width);
+                ui.add(egui::Label::new(text).truncate());
+            });
+            ui.add(
+                egui::ProgressBar::new(progress.fraction).desired_width(width).show_percentage(),
+            );
+        } else {
+            ui.add(egui::Label::new(text).truncate());
+        }
+        if !self.lights.lights().is_empty() {
+            use activity::lights::Style;
+            let now = Instant::now();
+            let mut show = |style| {
+                show_if_fits(ui, |ui| {
+                    ui.separator();
+                    activity::lights::show(ui, &self.lights, now, style);
+                })
+            };
+            let _ = show(Style::Labeled) || show(Style::Dots);
+        }
+    }
+
+    fn media_chips(&self, ui: &mut Ui) {
+        ui.separator();
+        let (installed, dropped) = (self.session.installed(), self.session.media());
+        for kind in [FileKind::License, FileKind::Key, FileKind::Maps, FileKind::Firmware] {
+            let state = chip_state(installed, dropped, kind);
+            // The license is shown only where there is one.
+            if kind != FileKind::License || !matches!(state, ChipState::Absent) {
+                media_chip(ui, kind, state);
+            }
+        }
     }
 
     /// Runs one complete frame of logic and UI (for headless UI tests).
@@ -880,22 +902,25 @@ fn phase_summary(phase: &Phase, startup: Option<Stage>, attached: bool) -> (Colo
     }
 }
 
+/// Measure a whole indicator group before drawing it. Font scaling and the current set of
+/// devices and files determine what fits between the two ends of the status bar.
+fn show_if_fits(ui: &mut Ui, group: impl Fn(&mut Ui)) -> bool {
+    let mut measure = ui.new_child(egui::UiBuilder::new().sizing_pass().invisible());
+    group(&mut measure);
+    if measure.min_size().x > ui.available_width() {
+        return false;
+    }
+    group(ui);
+    true
+}
+
 /// A file kind in the status bar: lit while installed, amber while an update waits for the
 /// next start.
 fn media_chip(ui: &mut Ui, kind: FileKind, state: ChipState) {
-    let (color, hover) = match state {
-        ChipState::Installed(file) => {
-            let hover = format!("Installed: {file}\nfrom {}", file.path.display());
-            (Color32::from_rgb(64, 190, 210), Some(hover))
-        }
-        ChipState::Given(key) => {
-            (Color32::from_rgb(64, 190, 210), Some(key.path.display().to_string()))
-        }
-        ChipState::Pending(file) => {
-            let hover = format!("{file}: installed at the next start\n{}", file.path.display());
-            (BUSY, Some(hover))
-        }
-        ChipState::Absent => (Color32::from_gray(90), None),
+    let color = match state {
+        ChipState::Installed(_) | ChipState::Given(_) => Color32::from_rgb(64, 190, 210),
+        ChipState::Pending(_) => BUSY,
+        ChipState::Absent => Color32::from_gray(90),
     };
     let text = kind.to_string();
     let chip = egui::Frame::new()
@@ -903,9 +928,18 @@ fn media_chip(ui: &mut Ui, kind: FileKind, state: ChipState) {
         .corner_radius(CornerRadius::same(9))
         .inner_margin(egui::Margin::symmetric(7, 1));
     let response = chip.show(ui, |ui| ui.label(RichText::new(text).small().color(color))).response;
-    if let Some(hover) = hover {
-        response.on_hover_text(hover);
+    if ui.is_sizing_pass() {
+        return;
     }
+    let hover = match state {
+        ChipState::Installed(file) => format!("Installed: {file}\nfrom {}", file.path.display()),
+        ChipState::Given(key) => key.path.display().to_string(),
+        ChipState::Pending(file) => {
+            format!("{file}: installed at the next start\n{}", file.path.display())
+        }
+        ChipState::Absent => return,
+    };
+    response.on_hover_text(hover);
 }
 
 /// A hint over the window while files are dragged over it.
@@ -1177,6 +1211,83 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    #[test]
+    fn media_chips_disappear_before_device_labels_then_dots_on_a_narrow_bar() {
+        use activity::{Device, Direction, Reading};
+        let mut t = TestApp::new("status-bar", false);
+        let devices = [
+            Device::Nand,
+            Device::Emmc,
+            Device::Vuc,
+            Device::Touch,
+            Device::TelematicsBox,
+            Device::Console,
+        ];
+        let readings = devices.map(|device| Reading {
+            device,
+            channel: None,
+            direction: Direction::FromUnit,
+            unit: None,
+            total: Default::default(),
+        });
+        t.app.lights.update(&readings, Instant::now());
+        for (width, chips, labels, dots) in [
+            (1600.0, true, true, 12),
+            (650.0, false, true, 12),
+            (430.0, false, false, 12),
+            (300.0, false, false, 0),
+            (1600.0, true, true, 12),
+        ] {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 32.0))),
+                ..Default::default()
+            };
+            let output = t.ctx.run_ui(input, |ui| t.app.status_bar(ui));
+            let visible = |label: &str| {
+                output.shapes.iter().any(|shape| {
+                    let egui::Shape::Text(text) = &shape.shape else { return false };
+                    text.galley.text() == label
+                        && text.pos.x >= 0.0
+                        && text.pos.x + text.galley.size().x <= width
+                })
+            };
+            assert!(visible("Sidebar"));
+            assert!(visible("Serial console"));
+            assert_eq!(visible("firmware update"), chips, "width {width}");
+            for device in devices {
+                assert_eq!(visible(device.label()), labels, "width {width}, {device:?}");
+            }
+            // The phase dot is always present alongside the two dots per visible device.
+            let circles = output
+                .shapes
+                .iter()
+                .filter(|shape| matches!(shape.shape, egui::Shape::Circle(_)))
+                .count();
+            assert_eq!(circles, dots + 1, "width {width}");
+        }
+    }
+
+    #[test]
+    fn an_indicator_group_fits_exactly_or_leaves_the_row_untouched() {
+        let ctx = Context::default();
+        let _ = ctx.run_ui(RawInput::default(), |ui| {
+            for layout in
+                [Layout::left_to_right(Align::Center), Layout::right_to_left(Align::Center)]
+            {
+                ui.with_layout(layout, |ui| {
+                    let width = ui.available_width();
+                    let group = |ui: &mut Ui, size| {
+                        ui.allocate_exact_size(vec2(size, 10.0), egui::Sense::hover());
+                    };
+                    assert!(!show_if_fits(ui, |ui| group(ui, width + 1.0)));
+                    assert_eq!(ui.available_width(), width);
+                    assert!(show_if_fits(ui, |ui| group(ui, width)));
+                    assert_eq!(ui.available_width(), 0.0);
+                });
+            }
+        });
     }
 
     #[test]
