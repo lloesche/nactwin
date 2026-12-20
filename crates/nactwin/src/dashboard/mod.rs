@@ -45,7 +45,7 @@ use self::motion::{ClusterMotion, Scene};
 use self::raster::Sprites;
 use self::theme::{ClusterPalette, ThemeColors};
 use crate::console::{ConsoleView, SerialLink};
-use crate::events::{InputEvent, InputSender, Key};
+use crate::events::{InputEvent, InputSender, Key, PanelKey};
 
 /// The first cluster layer in `cockpit.json`, where `Step::UpperPanel` is drawn.
 const CLUSTER_HEADER: &str = "cl-header-art";
@@ -387,6 +387,17 @@ impl Dashboard {
 
         let hover = hover.filter(|&pos| ours(pos)).map(|pos| fit.scene(pos));
         let target = hover.and_then(|at| self.layout.press_target(at));
+        if target == Some(Target::Key(Key::Panel(PanelKey::StartStop))) {
+            egui::Tooltip::always_open(
+                ctx.clone(),
+                ui.layer_id(),
+                ui.scope_id().with("start"),
+                egui::PopupAnchor::Pointer,
+            )
+            .show(|ui| {
+                ui.label("In the car, press the brake and START. Here, click START/STOP.");
+            });
+        }
         let cursor = match target {
             _ if self.controls.is_dragging() => Some(CursorIcon::ResizeVertical),
             Some(Target::Key(_)) => Some(CursorIcon::PointingHand),
@@ -518,6 +529,34 @@ mod tests {
         assert!(position("key-fob") < position("driver"));
         assert!(position("pause") < position("volume-emboss"));
         assert!(drawn.ends_with(&["laptop", "uart-console", "lvds-touch"]));
+    }
+
+    #[test]
+    fn hovering_start_explains_the_brake_prompt() {
+        let ctx = egui::Context::default();
+        let mut dashboard = Dashboard::new(&ctx, true);
+        let (input, _) = crate::events::channel();
+        let screen = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 900.0));
+        let fit = Fit::cockpit(screen, 1.0);
+        let start = artwork().controls.iter().find(|c| c.id == "hu-start").unwrap();
+        let art::Area::Ellipse { center, .. } = &start.area else {
+            panic!("expected an elliptical START target");
+        };
+        let hover = Event::PointerMoved(fit.pos(*center));
+        for _ in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![hover.clone()],
+                ..Default::default()
+            };
+            let output = crate::ui::test_frame(&ctx, raw, |ui| {
+                dashboard.pointer(ui, &fit, None, &input);
+            });
+            if output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("brake and START"))) {
+                return;
+            }
+        }
+        panic!("no START tooltip");
     }
 
     #[test]

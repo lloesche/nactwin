@@ -18,7 +18,7 @@
 //! ```
 //!
 //! - `place`: where the car is parked. The emulated GNSS receiver reports it, and the radio
-//!   receives the stations on air there. Without it the car is parked in Frankfurt am Main
+//!   receives the stations on air there. Without it the car is parked in Hamburg
 //!   ([`Place::DEFAULT`]); `--place` on the command line overrides it for one run without saving.
 //! - `climate`: the confirmed dual-zone climate controls.
 //! - `vehicle_settings`: lighting, access, comfort and safety preferences.
@@ -432,24 +432,30 @@ impl Place {
 
     /// Parses `<latitude>, <longitude>` or `<latitude>, <longitude>, <altitude>` from user text.
     pub fn parse_input(text: &str) -> Result<Self, String> {
-        let invalid = || {
-            format!("{text:?} is not <latitude>, <longitude>[, <altitude>] (e.g. 53.5531, 9.9925)")
-        };
         let mut parts = text.split(',').map(str::trim);
-        let (Some(lat_s), Some(lon_s)) = (parts.next(), parts.next()) else {
-            return Err(invalid());
+        let invalid = |field: &str| {
+            format!("Check {field}. For example, enter {}.", Self::DEFAULT.format_input())
         };
-        let alt_s = parts.next();
+        let mut coordinate =
+            |field| parts.next().ok_or_else(|| invalid(field))?.parse().map_err(|_| invalid(field));
+        let latitude = coordinate("latitude")?;
+        let longitude = coordinate("longitude")?;
+        let altitude = parts.next().unwrap_or("0").parse().map_err(|_| invalid("altitude"))?;
         if parts.next().is_some() {
-            return Err(invalid());
+            return Err(format!(
+                "Enter latitude, longitude and optional altitude. For example, enter {}.",
+                Self::DEFAULT.format_input()
+            ));
         }
-        let latitude: f64 = lat_s.parse().map_err(|_| invalid())?;
-        let longitude: f64 = lon_s.parse().map_err(|_| invalid())?;
-        let altitude: f64 = match alt_s {
-            Some(s) => s.parse().map_err(|_| invalid())?,
-            None => 0.0,
-        };
-        Place::new(latitude, longitude, altitude).map_err(|_| invalid())
+        Self::new(latitude, longitude, altitude).map_err(|_| {
+            if Self::new(latitude, 0.0, 0.0).is_err() {
+                invalid("latitude")
+            } else if Self::new(0.0, longitude, 0.0).is_err() {
+                invalid("longitude")
+            } else {
+                invalid("altitude")
+            }
+        })
     }
 }
 
@@ -763,6 +769,20 @@ mod tests {
             ["", "50.11", "95, 8", "50, 200", "50, 8, 99999", "NaN, 8", "50, 8, inf", "1,2,3,4"]
         {
             assert!(Place::parse_input(bad).is_err(), "expected error for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn place_errors_name_the_coordinate_and_give_an_example() {
+        for (text, field) in [
+            ("bad, 5", "latitude"),
+            ("NaN, 5", "latitude"),
+            ("53", "longitude"),
+            ("53, 200", "longitude"),
+            ("53, 9, inf", "altitude"),
+        ] {
+            let message = Place::parse_input(text).unwrap_err();
+            assert!(message.contains(field) && message.contains("53.5531, 9.9925"));
         }
     }
 

@@ -696,13 +696,18 @@ impl NactwinApp {
         }
     }
 
-    fn status_bar(&mut self, ui: &mut Ui) {
+    fn status_bar(&mut self, ui: &mut Ui, vuc: VucStatus) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.toggle_value(&mut self.show_sidebar, "Sidebar");
-            console_toggle(ui, &mut self.dashboard.console_enlarged, self.console.is_some());
+            console_toggle(
+                ui,
+                &mut self.dashboard.console_enlarged,
+                self.console.is_some(),
+                "Serial console",
+            );
 
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                self.unit_status(ui);
+                self.unit_status(ui, vuc);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     show_if_fits(ui, |ui| self.media_chips(ui));
                 });
@@ -710,11 +715,16 @@ impl NactwinApp {
         });
     }
 
-    fn unit_status(&self, ui: &mut Ui) {
+    fn unit_status(&self, ui: &mut Ui, vuc: VucStatus) {
         let (dot, text) = if self.closing == Closing::ShuttingDown {
             (BUSY, "switching off (close again to force)".into())
         } else {
-            phase_summary(self.session.phase(), self.session.startup(), self.attach.is_some())
+            phase_summary(
+                self.session.phase(),
+                self.session.startup(),
+                self.attach.is_some(),
+                vuc.mode,
+            )
         };
         let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
         ui.painter().circle_filled(rect.center(), 4.5, dot);
@@ -800,12 +810,12 @@ impl NactwinApp {
             .fill(Color32::from_rgb(16, 17, 20))
             .inner_margin(egui::Margin::symmetric(10, 6))
             .stroke(Stroke::new(1.0, Color32::from_rgb(34, 36, 40)));
-        Panel::bottom("status").frame(bar).show(ui, |ui| self.status_bar(ui));
+        let vuc_status = self.controls.status();
+        Panel::bottom("status").frame(bar).show(ui, |ui| self.status_bar(ui, vuc_status));
         let mut sidebar_actions = Vec::new();
         if self.show_sidebar {
             let side = egui::Frame::new().fill(Color32::from_rgb(14, 15, 18)).inner_margin(10);
             let display = self.display_info();
-            let vuc_status = self.controls.status();
             let attached = self.attach.is_some();
             let console_available = self.console.is_some();
             let machine_running = self.usb_target().is_some();
@@ -919,23 +929,32 @@ fn close_action(phase: &Phase, status: VucStatus) -> CloseAction {
 /// The status bar's summary line. While the unit runs its update system (see `nac_image::update`),
 /// for an update or the factory's initial loading, its screen is the update's, so the line says
 /// so.
-fn phase_summary(phase: &Phase, startup: Option<Stage>, attached: bool) -> (Color32, String) {
+fn phase_summary(
+    phase: &Phase,
+    startup: Option<Stage>,
+    attached: bool,
+    mode: Option<nac_vuc::sys::AppMode>,
+) -> (Color32, String) {
+    let controller = crate::ui::vuc_phase(mode)
+        .map(|(title, busy)| (if busy { BUSY } else { GOOD }, title.to_ascii_lowercase()));
     match phase {
-        Phase::Collecting if attached => {
+        Phase::Collecting if attached => controller.unwrap_or_else(|| {
             (Color32::from_rgb(64, 190, 210), "attached to a running emulator".into())
-        }
+        }),
         Phase::Collecting => (MUTED, "off".into()),
         Phase::Preparing(p) => (BUSY, format!("preparing: {}", p.stage)),
         Phase::Launching => (BUSY, "starting the emulator".into()),
         Phase::Running { version, .. } => match startup {
             Some(stage) => (BUSY, stage.label().into()),
-            None => (
-                GOOD,
-                match version {
-                    Some(v) => format!("running firmware {v}"),
-                    None => "running".into(),
-                },
-            ),
+            None => controller.unwrap_or_else(|| {
+                (
+                    GOOD,
+                    match version {
+                        Some(v) => format!("running firmware {v}"),
+                        None => "running".into(),
+                    },
+                )
+            }),
         },
         Phase::SwitchingOff { .. } => (BUSY, "switching off".into()),
         Phase::Stopped { reason } => (MUTED, format!("stopped: {reason}")),
@@ -976,7 +995,7 @@ fn media_chip(ui: &mut Ui, kind: FileKind, state: ChipState) {
         ChipState::Installed(file) => format!("Installed: {file}\nfrom {}", file.path.display()),
         ChipState::Given(key) => key.path.display().to_string(),
         ChipState::Pending(file) => {
-            format!("{file}: installed at the next start\n{}", file.path.display())
+            format!("Pending: {file}\n{}", file.path.display())
         }
         ChipState::Absent => return,
     };
@@ -1038,7 +1057,9 @@ mod tests {
 
     impl Firmware for TestFirmware {
         fn inspect(&self, path: &Path) -> Result<MediaFile, FirmwareError> {
-            Ok(MediaFile { version: Some("fw".into()), ..MediaFile::new(path, FileKind::Firmware) })
+            let kind =
+                if path == Path::new("maps.tar") { FileKind::Maps } else { FileKind::Firmware };
+            Ok(MediaFile { version: Some("fw".into()), ..MediaFile::new(path, kind) })
         }
 
         fn unprepared(&self, _media: &MediaSet, _cache: &CacheDirs) -> Vec<FileKind> {
@@ -1123,6 +1144,17 @@ mod tests {
     }
 
     #[test]
+    fn sleeping_the_bus_reports_shutdown_while_the_emulator_is_running() {
+        let phase = Phase::Running { endpoints: test_endpoints(), version: Some("21".into()) };
+        for (phase, attached) in [(&phase, false), (&Phase::Collecting, true)] {
+            assert_eq!(
+                phase_summary(phase, None, attached, Some(nac_vuc::sys::AppMode::Shutdown)),
+                (BUSY, "switching off".into())
+            );
+        }
+    }
+
+    #[test]
     fn a_local_boot_waits_for_production_before_reporting_running_firmware() {
         use nac_image::update::System;
 
@@ -1132,16 +1164,16 @@ mod tests {
             (Some(System::FactoryLoading), "loading the new unit in the factory"),
             (Some(System::Update), "installing the firmware update"),
         ] {
-            let (dot, message) = phase_summary(&phase, Stage::local(system), false);
+            let (dot, message) = phase_summary(&phase, Stage::local(system), false, None);
             assert_ne!(dot, GOOD);
             assert_eq!(message, expected);
         }
         assert_eq!(
-            phase_summary(&phase, Stage::local(Some(System::Production)), false),
+            phase_summary(&phase, Stage::local(Some(System::Production)), false, None),
             (GOOD, "running firmware 21".into())
         );
         assert_eq!(
-            phase_summary(&Phase::Collecting, None, true).1,
+            phase_summary(&Phase::Collecting, None, true, None).1,
             "attached to a running emulator"
         );
     }
@@ -1287,6 +1319,49 @@ mod tests {
     }
 
     #[test]
+    fn preparing_maps_does_not_tell_the_user_to_start_again() {
+        let mut t = TestApp::new("map-preparation", false);
+        t.app.session.add_files(["fw.tar".into(), "maps.tar".into()]);
+        t.app.session.power_on();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while t.app.session.is_inspecting() {
+            assert!(Instant::now() < deadline, "file inspection timed out");
+            thread::sleep(Duration::from_millis(5));
+            t.app.session.poll();
+        }
+        // Render without polling the worker again, while the packages are still pending.
+        assert!(matches!(t.app.session.phase(), Phase::Preparing(_)));
+        assert!(t.app.session.media().maps.is_some());
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_max(Pos2::ZERO, pos2(1280.0, 800.0))),
+            ..Default::default()
+        };
+        let output = crate::ui::test_frame(&t.ctx, raw, |ui| t.app.show_ui(ui));
+        let labels = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(labels.contains(&"Starting"));
+        assert!(!labels.iter().any(|label| label.contains("next start")));
+    }
+
+    #[test]
+    fn the_pending_map_chip_does_not_promise_another_start() {
+        let ctx = Context::default();
+        let file = MediaFile::new("map.tar", FileKind::Maps);
+        ctx.memory_mut(|m| m.set_everything_is_visible(true));
+        let draw = |ui: &mut Ui| media_chip(ui, FileKind::Maps, ChipState::Pending(&file));
+        let _ = crate::ui::test_frame(&ctx, Default::default(), draw);
+        let output = crate::ui::test_frame(&ctx, Default::default(), draw);
+        assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t)
+            if t.galley.text().contains("Pending: map update"))));
+    }
+
+    #[test]
     fn media_chips_disappear_before_device_labels_then_dots_on_a_narrow_bar() {
         use activity::{Device, Direction, Reading};
         let mut t = TestApp::new("status-bar", false);
@@ -1317,7 +1392,9 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 32.0))),
                 ..Default::default()
             };
-            let output = crate::ui::test_frame(&t.ctx, input, |ui| t.app.status_bar(ui));
+            let output = crate::ui::test_frame(&t.ctx, input, |ui| {
+                t.app.status_bar(ui, VucStatus::default())
+            });
             let visible = |label: &str| {
                 output.shapes.iter().any(|shape| {
                     let egui::Shape::Text(text) = &shape.shape else { return false };

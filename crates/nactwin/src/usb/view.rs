@@ -64,8 +64,12 @@ pub(super) fn show_sidebar(usb: &UsbPassthrough, ui: &mut Ui, machine_running: b
                 .filter(|d| !snap.attached.iter().any(|a| a.device.id == d.id))
                 .collect();
             if available.is_empty() {
-                if snap.attached.is_empty() && !snap.busy {
-                    ui.label(RichText::new("No physical USB devices found.").weak());
+                if snap.attached.is_empty() {
+                    ui.weak(if snap.busy {
+                        "Checking USB devices…"
+                    } else {
+                        "No physical USB devices found."
+                    });
                 }
                 return;
             }
@@ -96,19 +100,27 @@ fn show_security_notice(
 fn show_attached_row(usb: &UsbPassthrough, ui: &mut Ui, item: &AttachedSummary, busy: bool) {
     // Place the right-aligned action button first so long device names never push it off the
     // sidebar edge.
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        if ui.add_enabled(!busy, egui::Button::new("Detach").small()).clicked() {
-            usb.detach(&item.device.id);
-        }
-        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            let mark = match item.status {
-                BridgeStatus::Attached => Mark::Done,
-                BridgeStatus::Connecting => Mark::Info,
-                BridgeStatus::Detached(_) => Mark::Error,
-            };
-            mark.show(ui);
-            ui.add(egui::Label::new(RichText::new(&item.device.description).strong()).truncate())
-                .on_hover_text(format!("{} [{}]", item.device.vid_pid(), item.device.id));
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.add_enabled(!busy, egui::Button::new("Detach").small()).clicked() {
+                usb.detach(&item.device.id);
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let mark = match item.status {
+                    BridgeStatus::Attached => Mark::Done,
+                    BridgeStatus::Connecting => Mark::Info,
+                    BridgeStatus::Detached(_) => Mark::Error,
+                };
+                mark.show(ui);
+                ui.add(
+                    egui::Label::new(RichText::new(&item.device.description).strong()).truncate(),
+                )
+                .on_hover_text(format!(
+                    "{} [{}]",
+                    item.device.vid_pid(),
+                    item.device.id
+                ));
+            });
         });
     });
 }
@@ -137,10 +149,11 @@ fn show_available_row(
         format!("{} [{}]", device.vid_pid(), device.id)
     };
 
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        match &device.share {
-            ShareState::Shared { .. } => {
-                if ui
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            match &device.share {
+                ShareState::Shared { .. } => {
+                    if ui
                     .add_enabled(!busy, egui::Button::new("Stop sharing").small())
                     .on_hover_text(
                         "Stop sharing this device for passthrough (prompts once for permission).",
@@ -149,21 +162,21 @@ fn show_available_row(
                 {
                     usb.unshare(&device.id);
                 }
-                let disabled_hint = if !machine_running {
-                    "Start the head unit to attach a USB device."
-                } else {
-                    "USB operation in progress."
-                };
-                if ui
-                    .add_enabled(can_attach, egui::Button::new("Attach").small())
-                    .on_disabled_hover_text(disabled_hint)
-                    .clicked()
-                {
-                    usb.attach(device);
+                    let disabled_hint = if !machine_running {
+                        "Start the head unit to attach a USB device."
+                    } else {
+                        "USB operation in progress."
+                    };
+                    if ui
+                        .add_enabled(can_attach, egui::Button::new("Attach").small())
+                        .on_disabled_hover_text(disabled_hint)
+                        .clicked()
+                    {
+                        usb.attach(device);
+                    }
                 }
-            }
-            ShareState::NotShared => {
-                if ui
+                ShareState::NotShared => {
+                    if ui
                     .add_enabled(!busy, egui::Button::new("Share").small())
                     .on_hover_text(
                         "Share this device once so it can be attached on demand (prompts once for \
@@ -173,18 +186,21 @@ fn show_available_row(
                 {
                     usb.share(&device.id);
                 }
+                }
+                ShareState::Attached { by, .. } => {
+                    let text =
+                        if by.is_empty() { "in use".into() } else { format!("in use ({by})") };
+                    ui.label(RichText::new(text).weak().small());
+                }
             }
-            ShareState::Attached { by, .. } => {
-                let text = if by.is_empty() { "in use".into() } else { format!("in use ({by})") };
-                ui.label(RichText::new(text).weak().small());
+            if driver_replaced {
+                ui.label(RichText::new("driver replaced").color(WARN_TEXT).small()).on_hover_text(
+                    "Host driver replaced; stop sharing to restore normal host use.",
+                );
             }
-        }
-        if driver_replaced {
-            ui.label(RichText::new("driver replaced").color(WARN_TEXT).small())
-                .on_hover_text("Host driver replaced; stop sharing to restore normal host use.");
-        }
-        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            ui.add(egui::Label::new(&device.description).truncate()).on_hover_text(hover);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(egui::Label::new(&device.description).truncate()).on_hover_text(hover);
+            });
         });
     });
 }

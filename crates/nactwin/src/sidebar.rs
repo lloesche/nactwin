@@ -122,8 +122,7 @@ impl Sidebar {
         } = view;
         ui.add_space(6.0);
         ui.heading("Head unit");
-        unit_status(session, vehicle.can().is_ignition_on(), attached, display, vuc_status)
-            .show(ui);
+        unit_status(session, vehicle, attached, display, vuc_status).show(ui);
 
         ui.separator();
         if let Some(error) = self.settings.read_error() {
@@ -199,7 +198,7 @@ impl Sidebar {
                 ui.weak("Optional unit license saved");
             }
             ChipState::Pending(_) => {
-                ui.weak("Optional unit license will be saved at the next start");
+                ui.weak("Optional unit license pending");
             }
             ChipState::Absent | ChipState::Given(_) => {}
         }
@@ -227,10 +226,13 @@ impl Sidebar {
                     ui.label(format!("shell {shell}"));
                 }
                 if let Some(serial) = endpoints.serial {
-                    ui.horizontal(|ui| {
-                        ui.label(format!("serial console {serial}"));
-                        console_toggle(ui, console_enlarged, console_available);
-                    });
+                    ui.label(format!("serial console {serial}"));
+                    let action = if *console_enlarged {
+                        "Close serial console"
+                    } else {
+                        "Open serial console"
+                    };
+                    console_toggle(ui, console_enlarged, console_available, action);
                 }
                 if let Some(log) = &endpoints.serial_log {
                     ui.label(format!("console log {}", log.display()));
@@ -365,11 +367,11 @@ impl Sidebar {
             let reset_disabled_hover = if place_overridden {
                 place_hover
             } else {
-                "Already using the default place (Frankfurt am Main)"
+                "Already using the default place (Hamburg)"
             };
             if ui
                 .add_enabled(can_reset, egui::Button::new("Default"))
-                .on_hover_text("Reset to the default place (Frankfurt am Main)")
+                .on_hover_text("Reset to the default place (Hamburg)")
                 .on_disabled_hover_text(reset_disabled_hover)
                 .clicked()
             {
@@ -606,11 +608,13 @@ fn stage_title(stage: machine::Stage) -> String {
 /// The head unit's state in words, for the sidebar.
 fn unit_status(
     session: &Session,
-    ignition: bool,
+    vehicle: &Bsi,
     attached: bool,
     display: Option<DisplayInfo>,
     vuc_status: VucStatus,
 ) -> UnitStatus {
+    let ignition = vehicle.can().is_ignition_on();
+    let power_save = vehicle.can().electrical_network.is_economy();
     let restart = || line("Press START/STOP twice to start it again".into(), Mark::Info);
     let mut status = UnitStatus::default();
     match session.phase() {
@@ -618,11 +622,13 @@ fn unit_status(
             status.title = "Reading files…".into();
             status.busy = true;
         }
-        Phase::Collecting if attached => display_status(display, vuc_status, &mut status),
+        Phase::Collecting if attached => {
+            display_status(display, vuc_status, power_save, &mut status)
+        }
         Phase::Collecting => {
             status.title = match (session.plan(), ignition) {
                 (Plan::NoFirmware, true) => {
-                    "On, waiting for a firmware update: drop it onto the window"
+                    "Ignition on. Head unit off. Drop a firmware update onto the window."
                 }
                 (Plan::NoFirmware, false) => "Off: drop a firmware update onto the window",
                 (Plan::PackagesNeeded(_), _) => {
@@ -637,7 +643,6 @@ fn unit_status(
         Phase::Preparing(progress) => {
             status.title = progress.stage.clone();
             status.progress = Some(progress.fraction);
-            status.lines = media_lines(session);
         }
         Phase::Launching => {
             status.title = stage_title(machine::Stage::Starting);
@@ -653,11 +658,11 @@ fn unit_status(
                     Mark::Info,
                 ));
             } else {
-                display_status(display, vuc_status, &mut status);
+                display_status(display, vuc_status, power_save, &mut status);
             }
         }
         Phase::SwitchingOff { .. } => {
-            status.title = "Switching off: the head unit shuts down".into();
+            status.title = "Switching off".into();
             status.busy = true;
         }
         Phase::Stopped { reason } => {
@@ -698,7 +703,7 @@ fn media_lines(session: &Session) -> Vec<StatusLine> {
         }
         match chip_state(installed, dropped, kind) {
             ChipState::Pending(file) => {
-                lines.push(line(format!("{file}: installed at the next start"), Mark::Info));
+                lines.push(line(format!("{file}: will install at the next start"), Mark::Info));
             }
             ChipState::Absent => lines.push(line(format!("{kind}: {absent}"), Mark::Missing)),
             ChipState::Installed(_) | ChipState::Given(_) => {}
@@ -714,22 +719,24 @@ fn media_lines(session: &Session) -> Vec<StatusLine> {
 }
 
 /// A running head unit, as its display connection and VUC lifecycle show it.
-fn display_status(display: Option<DisplayInfo>, vuc: VucStatus, status: &mut UnitStatus) {
-    match vuc.mode {
-        Some(AppMode::Shutdown) => {
-            status.title = "Shutting down".into();
-            status.busy = true;
-            return;
+fn display_status(
+    display: Option<DisplayInfo>,
+    vuc: VucStatus,
+    power_save: bool,
+    status: &mut UnitStatus,
+) {
+    if let Some((title, busy)) = crate::ui::vuc_phase(vuc.mode) {
+        status.title = title.into();
+        status.busy = busy;
+        if vuc.mode == Some(AppMode::VisualOff) {
+            let wake = if power_save {
+                "Power save is on. Press START/STOP to wake the touchscreen."
+            } else {
+                "Press START/STOP or the volume knob to wake the touchscreen."
+            };
+            status.lines.push(line(wake.into(), Mark::Info));
         }
-        Some(AppMode::VisualOff) => {
-            status.title = "Visual off (standby)".into();
-            status.lines.push(line(
-                "Screens and audio off; press START/STOP or the volume knob to wake".into(),
-                Mark::Info,
-            ));
-            return;
-        }
-        _ => {}
+        return;
     }
     if let Some(popup) = vuc.popup {
         let label = match popup {
@@ -751,7 +758,7 @@ fn display_status(display: Option<DisplayInfo>, vuc: VucStatus, status: &mut Uni
     match display.status {
         Status::Connected if display.has_picture => status.title = "On".into(),
         Status::Connected => {
-            status.title = "On; its screens stay dark until the firmware draws".into();
+            status.title = "On. The touchscreen lights up when the firmware is ready.".into();
         }
         Status::Connecting { attempt, last_error } => {
             status.title = "Waiting for the head unit's display".into();
@@ -786,7 +793,7 @@ impl UnitStatus {
             if self.busy {
                 ui.spinner();
             }
-            ui.label(RichText::new(&self.title).strong());
+            ui.add(egui::Label::new(RichText::new(&self.title).strong()).wrap());
         });
         if let Some(fraction) = self.progress {
             ui.add(egui::ProgressBar::new(fraction).show_percentage());
@@ -811,5 +818,22 @@ fn unit_color(unit: Unit) -> Color32 {
         Unit::Engine => Color32::from_rgb(244, 160, 40),
         Unit::Vehicle => Color32::from_rgb(150, 200, 110),
         Unit::TelematicsBox => Color32::from_rgb(230, 90, 80),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standby_only_offers_the_knob_outside_power_save() {
+        let vuc = VucStatus { mode: Some(AppMode::VisualOff), ..Default::default() };
+        for power_save in [true, false] {
+            let mut status = UnitStatus::default();
+            display_status(None, vuc, power_save, &mut status);
+            let advice = &status.lines[0].text;
+            assert!(advice.contains("START/STOP"));
+            assert_eq!(advice.contains("knob"), !power_save);
+        }
     }
 }

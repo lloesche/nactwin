@@ -12,6 +12,16 @@ pub(crate) const ERROR_TEXT: Color32 = Color32::from_rgb(240, 120, 100);
 pub(crate) const MUTED: Color32 = Color32::from_gray(120);
 pub(crate) const BUSY: Color32 = Color32::from_rgb(244, 160, 40);
 
+/// Title and busy state when the controller overrides the running display status.
+pub(crate) fn vuc_phase(mode: Option<nac_vuc::sys::AppMode>) -> Option<(&'static str, bool)> {
+    use nac_vuc::sys::AppMode;
+    match mode {
+        Some(AppMode::Shutdown) => Some(("Switching off", true)),
+        Some(AppMode::VisualOff) => Some(("Standby", false)),
+        _ => None,
+    }
+}
+
 /// Small status disc used in sidebar status lines and attached USB entries.
 #[derive(Clone, Copy)]
 pub(crate) enum Mark {
@@ -62,8 +72,8 @@ pub(crate) fn chip_state<'a>(
 
 /// Enlarges the laptop's serial console over the cockpit, and back; `available` while there is
 /// a console.
-pub(crate) fn console_toggle(ui: &mut Ui, enlarged: &mut bool, available: bool) {
-    let toggle = ui.add_enabled(available, egui::Button::selectable(*enlarged, "Serial console"));
+pub(crate) fn console_toggle(ui: &mut Ui, enlarged: &mut bool, available: bool, label: &str) {
+    let toggle = ui.add_enabled(available, egui::Button::selectable(*enlarged, label));
     if toggle
         .on_hover_text(
             "The head unit's debug UART (ttymxc0), as over a serial cable: enlarge the laptop's \

@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape};
 use nac_broadcast::geo::Position;
@@ -125,6 +126,13 @@ impl Harness {
         // Two warm-up frames let egui lay out the panels.
         h.frame(vec![]);
         h.frame(vec![]);
+        // Discovery changes the position of Settings and Logs. Wait before locating controls.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while h.find_text("Checking USB devices…").is_some() {
+            assert!(Instant::now() < deadline, "USB discovery timed out");
+            std::thread::sleep(Duration::from_millis(20));
+            h.frame(vec![]);
+        }
         h
     }
 
@@ -228,11 +236,11 @@ fn toggling_watchdog_and_radio_sound_in_the_sidebar_saves_settings_json() {
 fn editing_and_resetting_the_car_place_in_the_sidebar_validates_and_saves() {
     let mut h = Harness::new("place", UserSettings::default(), false);
 
-    // Clicking Set on the unchanged default Frankfurt coordinates does not write settings.json.
+    // Clicking Set on the unchanged default coordinates does not write settings.json.
     h.click_text("Set");
     assert!(!h.data_dir.join(nactwin::settings::FILE).exists(), "default place is a no-op");
 
-    // Click inside the Place text field (showing Frankfurt's default coordinates), replace with
+    // Click inside the Place text field, replace the default coordinates with
     // invalid text, and click Set: settings.json must not be created and an error is shown.
     let default_text = Place::DEFAULT.format_input();
     h.click_text(&default_text);
@@ -245,6 +253,7 @@ fn editing_and_resetting_the_car_place_in_the_sidebar_validates_and_saves() {
     };
     h.frame(vec![select_all.clone(), Event::Text("not a place".into())]);
     h.click_text("Set");
+    assert!(h.has_text_containing("Check latitude"));
     assert!(!h.data_dir.join(nactwin::settings::FILE).exists(), "invalid place is never saved");
     assert_eq!(h.app.settings().saved().place, None);
 
@@ -256,7 +265,7 @@ fn editing_and_resetting_the_car_place_in_the_sidebar_validates_and_saves() {
     let loaded = Settings::load(&h.data_dir).unwrap();
     assert_eq!(loaded.place, Some(Place::new(53.5511, 9.9937, 15.0).unwrap()));
 
-    // Clicking Default clears the custom place back to Frankfurt am Main.
+    // Clicking Default clears the custom place.
     h.click_text("Default");
     let loaded = Settings::load(&h.data_dir).unwrap();
     assert_eq!(loaded.place, None);
@@ -401,6 +410,32 @@ fn sidebar_displays_missing_hypervisor_setup_hint() {
 }
 
 #[test]
+fn files_is_reachable_below_usb_with_vehicle_coding_open() {
+    let mut h = Harness::new("files", UserSettings::default(), false);
+    h.ctx.global_style_mut(|style| style.animation_time = 0.0);
+    h.click_text("Vehicle coding");
+    // Scroll over a heading outside the nested USB and input lists.
+    let heading = h.find_text("Vehicle").unwrap();
+    h.frame(vec![
+        Event::PointerMoved(heading),
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, -20.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        },
+    ]);
+    for _ in 0..30 {
+        h.frame(vec![]);
+        if h.find_text("Files").is_some() {
+            return;
+        }
+    }
+    panic!("Files was not reachable by scrolling the sidebar");
+}
+
+#[test]
 fn resetting_coding_requires_confirmation_and_preserves_other_settings() {
     let saved = Settings {
         coding: [("demo".into(), "02".into())].into(),
@@ -412,12 +447,13 @@ fn resetting_coding_requires_confirmation_and_preserves_other_settings() {
     h.ctx.global_style_mut(|style| style.animation_time = 0.0);
     h.click_text("Vehicle coding");
     assert!(h.find_text("Vehicle").is_some());
-    assert!(h.find_text("Files").is_some());
+    assert!(h.find_text("Coding overrides: 1").is_some());
     h.click_text("Reset to my car");
     h.click_text("Cancel");
     assert_eq!(h.app.settings().saved(), &saved);
     h.click_text("Reset to my car");
     h.click_text("Confirm reset");
+    assert!(h.find_text("My car selected for the next start.").is_some());
     let reset = Settings { radio_sound: false, ..Settings::default() };
     assert_eq!(Settings::load(&h.data_dir).unwrap(), reset);
 }

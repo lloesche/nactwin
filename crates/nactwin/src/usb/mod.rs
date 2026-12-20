@@ -784,6 +784,22 @@ mod tests {
     }
 
     #[test]
+    fn one_usb_device_does_not_fill_the_scroll_area() {
+        let backend = FakeBackend::new(BackendStatus::Ready {
+            devices: vec![sample_device(ShareState::NotShared)],
+            notice: None,
+        });
+        let usb = UsbPassthrough::spawn_with(backend, || {});
+        wait_for(&usb, |s| !s.busy && matches!(s.status, BackendStatus::Ready { .. }));
+        let ctx = eframe::egui::Context::default();
+        let _ = crate::ui::test_frame(&ctx, Default::default(), |ui| {
+            ui.set_width(280.0);
+            let height = ui.scope(|ui| usb.show_sidebar(ui, false)).response.rect.height();
+            assert!(height < 140.0, "heading and one device took {height} points");
+        });
+    }
+
+    #[test]
     fn unsupported_backend_publishes_unsupported_status() {
         let usb = UsbPassthrough::spawn_with(Arc::new(UnsupportedBackend), || {});
         let snap = wait_for(&usb, |s| !s.busy && s.status == BackendStatus::Unsupported);

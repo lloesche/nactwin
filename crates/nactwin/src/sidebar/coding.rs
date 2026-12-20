@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 
 use eframe::egui::{self, RichText, Ui};
 use nac_image::factory::{Catalogue, Coding, CodingEntry};
+use nac_vuc::can::Language;
 
 #[derive(Default)]
 pub(super) struct Editor {
@@ -10,6 +11,7 @@ pub(super) struct Editor {
     search: String,
     drag: Option<(String, u8)>,
     confirm: Option<Reset>,
+    applied: Option<Reset>,
     hex: Option<(String, String)>,
 }
 
@@ -26,6 +28,17 @@ impl Reset {
             Self::Firmware => "Firmware factory defaults",
         }
     }
+}
+
+fn display_name(key: &str, entry: &CodingEntry) -> &'static str {
+    if entry.group != "Languages" {
+        return entry.group;
+    }
+    Language::SWITCHES
+        .iter()
+        .zip(Language::ALL)
+        .find_map(|(&switch, language)| (switch == key).then(|| language.label()))
+        .unwrap_or(entry.group)
 }
 
 fn firmware_changes(catalogue: &Catalogue) -> Coding {
@@ -50,7 +63,14 @@ impl Editor {
         catalogue: Option<&Catalogue>,
         saved: &Coding,
     ) -> Option<Coding> {
-        ui.weak("Applies at next start.");
+        ui.weak(format!("Coding overrides: {}", saved.len()));
+        match self.applied {
+            Some(Reset::Car) => ui.label("My car selected for the next start."),
+            Some(Reset::Firmware) => {
+                ui.label("Firmware factory defaults selected for the next start.")
+            }
+            None => ui.weak("Applies at next start."),
+        };
         if let Some(reset) = self.confirm {
             ui.label(format!(
                 "{}? This replaces all coding changes. Unit data and profiles are kept.",
@@ -59,6 +79,7 @@ impl Editor {
             if ui.button("Confirm reset").clicked() {
                 self.confirm = None;
                 self.hex = None;
+                self.applied = Some(reset);
                 return match reset {
                     Reset::Car => Some(Coding::new()),
                     Reset::Firmware => catalogue.map(firmware_changes),
@@ -83,7 +104,10 @@ impl Editor {
         let query = self.search.trim().to_ascii_uppercase();
         let mut groups = BTreeMap::<_, Vec<_>>::new();
         for (key, entry) in catalogue {
-            if key.contains(&query) || entry.group.to_ascii_uppercase().contains(&query) {
+            if key.contains(&query)
+                || entry.group.to_ascii_uppercase().contains(&query)
+                || display_name(key, entry).to_ascii_uppercase().contains(&query)
+            {
                 groups.entry(entry.group).or_default().push((key, entry));
             }
         }
@@ -119,6 +143,10 @@ impl Editor {
         entry: &CodingEntry,
         saved: &Coding,
     ) -> Option<Coding> {
+        let name = display_name(key, entry);
+        if name != entry.group || !self.search.trim().is_empty() {
+            ui.label(name);
+        }
         let title = RichText::new(key).small();
         let title = if saved.contains_key(key) { title.strong() } else { title };
         ui.add(egui::Label::new(title).wrap());
@@ -130,6 +158,7 @@ impl Editor {
         }
         let current = saved.get(key).unwrap_or(&entry.car);
         let value = self.input(ui, key, entry, current)?;
+        self.applied = None;
         let mut next = saved.clone();
         if value == entry.car {
             next.remove(key);
@@ -166,9 +195,12 @@ impl Editor {
             };
             return ui
                 .horizontal(|ui| {
-                    let response =
-                        ui.add(egui::DragValue::new(&mut byte).update_while_editing(false));
-                    ui.weak(format!("0x{byte:02X}"));
+                    let response = ui.add(
+                        egui::DragValue::new(&mut byte)
+                            .hexadecimal(2, false, true)
+                            .update_while_editing(false),
+                    );
+                    ui.label("Value (hex)");
                     if response.dragged() {
                         self.drag = Some((key.to_owned(), byte));
                         return None;
@@ -204,6 +236,14 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn language_keys_use_the_name_in_the_language_menu() {
+        let entry =
+            CodingEntry { car: "01".into(), factory: "00".into(), group: "Languages", flag: true };
+        assert_eq!(display_name("ERG_OVIP_DAT_DG_DANE", &entry), "Danish");
+        assert_eq!(display_name("unknown", &entry), "Languages");
+    }
 
     #[test]
     fn firmware_reset_saves_only_differences_from_the_car() {
@@ -254,12 +294,13 @@ mod tests {
         let mut editor = Editor {
             search: "car".into(),
             confirm: Some(Reset::Firmware),
+            applied: Some(Reset::Car),
             hex: Some(("demo".into(), "ff".into())),
             ..Editor::default()
         };
         editor.set_revision(0);
         assert_eq!(editor.search, "car");
         editor.set_revision(1);
-        assert!(editor.confirm.is_none() && editor.hex.is_none());
+        assert!(editor.confirm.is_none() && editor.hex.is_none() && editor.applied.is_none());
     }
 }
