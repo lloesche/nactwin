@@ -18,7 +18,7 @@ use std::sync::{Arc, LazyLock};
 
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
 use eframe::egui::{
-    self, Color32, FontData, FontFamily, FontId, Galley, Painter, Pos2, Rect, pos2,
+    self, Align, Color32, FontData, FontFamily, FontId, Galley, Painter, Pos2, Rect, pos2,
 };
 use serde::Deserialize;
 
@@ -362,11 +362,13 @@ impl<'a> ClusterText<'a> {
         self.draw_in_box(field.box_rect, field.face, field.align, field.color, text)
     }
 
-    /// Draws `text` centred by visible ink bounds inside `center` (scene coordinates) using the
-    /// bundled figures face at `font_size_scene` scene units.
-    pub(super) fn draw_centered_figures(
+    /// Draws `text` vertically centred at `anchor` (scene coordinates) with horizontal alignment
+    /// `align` using `face` at `font_size_scene` scene units.
+    pub(super) fn draw_unboxed(
         &self,
-        center: Pos2,
+        face: FaceKey,
+        anchor: Pos2,
+        align: Align,
         font_size_scene: f32,
         color: Color32,
         text: &str,
@@ -375,13 +377,19 @@ impl<'a> ClusterText<'a> {
         if text.trim().is_empty() || !(size.is_finite() && size >= MIN_PAINT_FONT_SIZE) {
             return;
         }
-        let galley = layout_single_line(self.painter, FaceKey::Figures.family(), size, text, color);
+        let galley = layout_single_line(self.painter, face.family(), size, text, color);
         let mesh = galley.mesh_bounds;
         if !mesh.is_positive() {
             return;
         }
-        let pos = self.fit.pos(center) - mesh.center().to_vec2();
-        self.painter.galley(pos, galley, color);
+        let target = self.fit.pos(anchor);
+        let x = match align {
+            Align::Min => target.x - mesh.min.x,
+            Align::Center => target.x - mesh.center().x,
+            Align::Max => target.x - mesh.max.x,
+        };
+        let y = target.y - mesh.center().y;
+        self.painter.galley(pos2(x, y), galley, color);
     }
 
     fn draw_in_box(

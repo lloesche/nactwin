@@ -69,9 +69,12 @@ when no live LVDS2 picture is shown, active CAN turn-by-turn guidance renders by
 with `--no-cluster-guidance`), falling back to the cluster's split driving-assist backdrop when
 idle; *Fahrhilfen* shows the full driving-assist road view; *Minimal* hides the speed-tape
 graduations, left checkerboard and fuel gauge behind the plain dark left canvas and right-edge dark
-mosaic wallpaper; *Anzeigen* and *Personal* keep the night backdrop until their own artwork is
-added. The fuel gauge (`cl-fuel`) is shown as fixed artwork in the four non-*Minimal* views and
-hidden in *Minimal* and *Dark* blackout. Pressing the display-blackout key switches the cluster
+mosaic wallpaper; *Anzeigen* shows the themed checkerboard, `Sofortinformationen` trip-computer card
+(`440 km`, `--- L/100`, `00:00 min:s`) and far-right vertical `tr/minx100` rev tape (`~800 RPM`
+idle when ignition is on, `0` when off — fixed artwork for now, not live data from the car);
+*Personal* keeps the night backdrop until its own artwork is added. The fuel gauge (`cl-fuel`) is
+shown as fixed artwork in the four non-*Minimal* views and hidden in *Minimal* and *Dark* blackout.
+Pressing the display-blackout key switches the cluster
 immediately to its *Dark* endpoint (sharing *Minimal*'s dark layout) while still forwarding `dark`
 to the NAC. Switching the ignition off returns the upper panel straight to the pre-start prompt
 (without replaying the Citroën welcome splash) while the comfort CAN bus stays awake; once the bus

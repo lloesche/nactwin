@@ -15,12 +15,10 @@
 //! emulator wording rather than verified cluster strings (see `docs/cluster.md`). Nothing is
 //! drawn for any head-unit field the firmware has not transmitted or has cleared.
 
+mod dials;
 mod guidance;
-mod splash;
 
-pub(super) use self::splash::{
-    chevron_shapes as citroen_logo_shapes, draw_wordmark as draw_citroen_wordmark,
-};
+pub(super) use self::dials::draw_anzeigen;
 
 use std::ops::Range;
 
@@ -34,7 +32,7 @@ use nac_cluster::{
 use nac_vuc::can::{Gear, Vehicle as CarState};
 
 use super::art::Artwork;
-use super::cluster_fonts::{ClusterLayout, ClusterText, FieldId, cluster_layout};
+use super::cluster_fonts::{ClusterLayout, ClusterText, FaceKey, FieldId, cluster_layout};
 use super::fit::Fit;
 use super::motion::ReadingGroup;
 use super::theme::ClusterPalette;
@@ -265,8 +263,10 @@ fn draw_speed_limit(
     } else {
         slots.speed_limit_radius * 0.92
     };
-    text.draw_centered_figures(
+    text.draw_unboxed(
+        FaceKey::Figures,
         slots.speed_limit_center,
+        eframe::egui::Align::Center,
         font_size_scene,
         SPEED_SIGN_TEXT,
         &limit.to_string(),

@@ -4,14 +4,12 @@
 //! sprite cache) and the red-orange `CITROËN` wordmark in the bundled `Cluster260-Regular.ttf`
 //! face, centred on the cluster body (`cx = 1824.3`) in `2688 × 1512` scene coordinates.
 
-use eframe::egui::{Color32, Painter, pos2};
+use eframe::egui::{Align, Color32, Painter, pos2};
 
-use super::super::art::geometry::{Affine, Path, Segment};
-use super::super::art::{
-    Cap, Color, FillRule, Gradient, GradientShape, Join, Paint, Shape, Stroke,
-};
-use super::super::cluster_fonts::ClusterText;
-use super::super::fit::Fit;
+use super::art::geometry::{Affine, Path, Segment};
+use super::art::{Cap, Color, FillRule, Gradient, GradientShape, Join, Paint, Shape, Stroke};
+use super::cluster_fonts::{ClusterText, FaceKey};
+use super::fit::Fit;
 
 /// Horizontal centre of the 12-inch cluster display (`(1148.6 + 2500.0) / 2`).
 const LOGO_CENTER_X: f32 = 1824.3;
@@ -22,11 +20,11 @@ const CHEVRON_STEP_Y: f32 = 52.0;
 /// Vertical centre and height of the `CITROËN` wordmark below the chevrons.
 const WORDMARK_CENTER_Y: f32 = 418.0;
 const WORDMARK_FONT_SIZE: f32 = 34.0;
-/// Citroën red-orange wordmark colour lifted from the cluster splash.
+/// Citroën red-orange wordmark colour matched to the cluster splash.
 const WORDMARK_COLOR: Color32 = Color32::from_rgb(0xf2, 0x42, 0x2c);
 
 /// Builds the anti-aliased vector shapes for the two stacked silver-white double chevrons.
-pub(in crate::dashboard) fn chevron_shapes() -> Vec<Shape> {
+pub(super) fn chevron_shapes() -> Vec<Shape> {
     let mut shapes = Vec::with_capacity(4);
     for idx in 0..2 {
         let top_y = UPPER_CHEVRON_TOP_Y + CHEVRON_STEP_Y * idx as f32;
@@ -36,10 +34,12 @@ pub(in crate::dashboard) fn chevron_shapes() -> Vec<Shape> {
 }
 
 /// Draws the red-orange `CITROËN` wordmark centred below the double chevrons.
-pub(in crate::dashboard) fn draw_wordmark(painter: &Painter, fit: &Fit) {
+pub(super) fn draw_wordmark(painter: &Painter, fit: &Fit) {
     let text = ClusterText::new(painter, fit);
-    text.draw_centered_figures(
+    text.draw_unboxed(
+        FaceKey::Figures,
         pos2(LOGO_CENTER_X, WORDMARK_CENTER_Y),
+        Align::Center,
         WORDMARK_FONT_SIZE,
         WORDMARK_COLOR,
         "CITROËN",

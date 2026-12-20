@@ -91,6 +91,8 @@ pub enum Paint {
     Brick { color: BrickColor, rect: Rect },
     /// Pure-vector Citroën double-chevron emblem and `CITROËN` wordmark for the pre-start splash.
     CitroenLogo,
+    /// Pure-vector `"Anzeigen"` right pane (`Sofortinformationen` + vertical `tr/minx100` tape).
+    Anzeigen,
     /// Live LVDS2 navigation video texture in the right pane.
     Feed,
     /// CAN turn-by-turn guidance overlay in the right pane (when no live LVDS2 feed is present).
@@ -192,10 +194,9 @@ impl Fade {
 /// Resolved content of the right configurable pane for one `(ClusterView, Scene)` pair.
 #[derive(Clone, Copy)]
 enum ViewContent {
-    Feed,
-    Guidance,
-    /// Single artwork layer clipped to the right pane (e.g. `Minimal`'s dark mosaic wallpaper).
-    Layer(&'static str),
+    /// Single op clipped to the right pane; `reveal_with_road` selects the road fade window
+    /// (`1480..1800 ms`) instead of the texture window (`1390..1640 ms`) during ignition reveal.
+    Single { paint: Paint, reveal_with_road: bool },
     /// Two-layer backdrop `[texture, road]`, composited as one sprite when fully opaque or
     /// crossfading as a view.
     Backdrop(&'static [&'static str; 2]),
@@ -203,12 +204,22 @@ enum ViewContent {
 
 fn view_content(view: ClusterView, scene: Scene) -> Option<ViewContent> {
     match view {
-        ClusterView::Navigation if scene.feed => Some(ViewContent::Feed),
-        ClusterView::Navigation if scene.guidance => Some(ViewContent::Guidance),
+        ClusterView::Anzeigen => {
+            Some(ViewContent::Single { paint: Paint::Anzeigen, reveal_with_road: false })
+        }
+        ClusterView::Navigation if scene.feed => {
+            Some(ViewContent::Single { paint: Paint::Feed, reveal_with_road: true })
+        }
+        ClusterView::Navigation if scene.guidance => {
+            Some(ViewContent::Single { paint: Paint::Guidance, reveal_with_road: true })
+        }
         ClusterView::Navigation => Some(ViewContent::Backdrop(SPLIT_GROUP)),
         ClusterView::Fahrhilfen => Some(ViewContent::Backdrop(ASSIST_GROUP)),
-        ClusterView::Minimal => Some(ViewContent::Layer("dark-texture")),
-        ClusterView::Anzeigen | ClusterView::Personal => None,
+        ClusterView::Minimal => Some(ViewContent::Single {
+            paint: Paint::Layer("dark-texture"),
+            reveal_with_road: false,
+        }),
+        ClusterView::Personal => None,
     }
 }
 
@@ -315,20 +326,20 @@ const PRE_START_LAYERS: [PreStartLayer; 7] = [
 const PRE_START_SPLASH_HOLD_MS: u32 = 3000;
 /// Total duration of the pre-start Citroën splash (`3.0 s` hold + `1.2 s` header brick wipe).
 const PRE_START_SPLASH_MS: u32 = 4200;
+/// Splash logo fade-out end (`3.0..3.4 s`) and brake+START prompt fade-in end (`3.4..3.85 s`).
+const SPLASH_LOGO_OUT_END_MS: f32 = 3400.0;
+const SPLASH_PROMPT_IN_END_MS: f32 = 3850.0;
+/// Header wipe timings after `PRE_START_SPLASH_HOLD_MS`: hairline sweep, brick wave lead-in,
+/// per-column R→L stagger, row wake scaling, brick fade-in, and brick slide duration.
+const HEADER_LINE_SWEEP_MS: f32 = 450.0;
+const HEADER_WIPE_DELAY_MS: f32 = 200.0;
+const HEADER_WIPE_STAGGER_MS: f32 = 55.0;
+const HEADER_WIPE_WAKE_SCALE: f32 = 1.2;
+const HEADER_WIPE_FADE_MS: f32 = 140.0;
+const HEADER_WIPE_SLIDE_MS: f32 = 360.0;
 /// Timeline schedule for the pre-start splash (static during `0..3000 ms`, active `3000..4200 ms`).
 pub const PRE_START_SPLASH_SCHEDULE: Schedule =
     Schedule::windowed(PRE_START_SPLASH_MS, &[(PRE_START_SPLASH_HOLD_MS, PRE_START_SPLASH_MS)]);
-
-const SELF_TEST_SERVICE_IN: (u32, u32) = (900, 1150);
-const SELF_TEST_LAMPS_OUT: (u32, u32) = (3150, 3300);
-const SELF_TEST_COOLANT_OUT: (u32, u32) = (5350, 5500);
-const SELF_TEST_SERVICE_OUT: (u32, u32) = (6900, 7200);
-/// Timeline schedule for the ignition self-test: active only inside its four fade ramps so
-/// [`super::timing::Timeline::next_change`] sleeps across static holds.
-pub const SELF_TEST_SCHEDULE: Schedule = Schedule::windowed(
-    SELF_TEST_SERVICE_OUT.1,
-    &[SELF_TEST_SERVICE_IN, SELF_TEST_LAMPS_OUT, SELF_TEST_COOLANT_OUT, SELF_TEST_SERVICE_OUT],
-);
 
 /// `pre-background` shape slices (`[0]` slate canvas, `[1]` header fill, `[2]` header hairline).
 const PRE_BG_CANVAS: Paint = Paint::LayerSlice { id: "pre-background", start: 0, end: 1 };
@@ -346,15 +357,45 @@ struct SelfTestSlot {
 
 /// Ignition bulb-check lamps and oil/service status card timed from real-car startup footage.
 const SELF_TEST_SLOTS: [SelfTestSlot; 4] = [
-    SelfTestSlot { layer: "tell-tales", fade_in: None, fade_out: SELF_TEST_LAMPS_OUT },
-    SelfTestSlot { layer: "self-test", fade_in: None, fade_out: SELF_TEST_LAMPS_OUT },
-    SelfTestSlot { layer: "coolant", fade_in: None, fade_out: SELF_TEST_COOLANT_OUT },
-    SelfTestSlot {
-        layer: "service",
-        fade_in: Some(SELF_TEST_SERVICE_IN),
-        fade_out: SELF_TEST_SERVICE_OUT,
-    },
+    SelfTestSlot { layer: "tell-tales", fade_in: None, fade_out: (3150, 3300) },
+    SelfTestSlot { layer: "self-test", fade_in: None, fade_out: (3150, 3300) },
+    SelfTestSlot { layer: "coolant", fade_in: None, fade_out: (5350, 5500) },
+    SelfTestSlot { layer: "service", fade_in: Some((900, 1150)), fade_out: (6900, 7200) },
 ];
+
+/// Collects all fade-in/fade-out active windows and total duration directly from
+/// [`SELF_TEST_SLOTS`] so the self-test schedule has one source of truth.
+const fn self_test_windows() -> ([(u32, u32); SELF_TEST_SLOTS.len() * 2], usize, u32) {
+    let mut windows = [(0u32, 0u32); SELF_TEST_SLOTS.len() * 2];
+    let mut n = 0;
+    let mut max_end = 0;
+    let mut i = 0;
+    while i < SELF_TEST_SLOTS.len() {
+        let slot = SELF_TEST_SLOTS[i];
+        if let Some(w) = slot.fade_in {
+            windows[n] = w;
+            n += 1;
+            if w.1 > max_end {
+                max_end = w.1;
+            }
+        }
+        windows[n] = slot.fade_out;
+        n += 1;
+        if slot.fade_out.1 > max_end {
+            max_end = slot.fade_out.1;
+        }
+        i += 1;
+    }
+    (windows, n, max_end)
+}
+
+const SELF_TEST_WINDOWS: ([(u32, u32); SELF_TEST_SLOTS.len() * 2], usize, u32) =
+    self_test_windows();
+
+/// Timeline schedule for the ignition self-test, derived directly from [`SELF_TEST_SLOTS`]:
+/// active only inside fade ramps so [`super::timing::Timeline::next_change`] sleeps on plateaus.
+pub const SELF_TEST_SCHEDULE: Schedule =
+    Schedule::windowed(SELF_TEST_WINDOWS.2, SELF_TEST_WINDOWS.0.split_at(SELF_TEST_WINDOWS.1).0);
 
 /// Number of staggered horizontal brick columns across the pre-start header wipe.
 const HEADER_WIPE_COLS: usize = LEFT_SWEEP_COLS + MOSAIC_COLS;
@@ -432,13 +473,16 @@ pub fn steady_pre_start(handbrake: bool) -> Vec<Op> {
     ops
 }
 
-/// Splash-phase opacities `(logo_alpha, prompt_alpha)` at `splash_ms` (`0..=4200 ms`).
+/// Splash-phase opacities `(logo_alpha, prompt_alpha)` at `splash_ms`.
 fn splash_center_alphas(splash_ms: f32) -> (f32, f32) {
     let hold_ms = PRE_START_SPLASH_HOLD_MS as f32;
     if splash_ms >= PRE_START_SPLASH_MS as f32 {
         (0.0, 1.0)
     } else {
-        (1.0 - smooth(splash_ms, hold_ms, 3400.0), smooth(splash_ms, 3400.0, 3850.0))
+        (
+            1.0 - smooth(splash_ms, hold_ms, SPLASH_LOGO_OUT_END_MS),
+            smooth(splash_ms, SPLASH_LOGO_OUT_END_MS, SPLASH_PROMPT_IN_END_MS),
+        )
     }
 }
 
@@ -455,7 +499,7 @@ fn push_splash_backdrop(splash_ms: f32, timing: &Timing, ops: &mut Vec<Op>) {
         return;
     }
     let header = timing.header;
-    let line_u = smooth(splash_ms, hold_ms, hold_ms + 450.0);
+    let line_u = smooth(splash_ms, hold_ms, hold_ms + HEADER_LINE_SWEEP_MS);
     let line_x = header.max.x - header.width() * line_u;
     let line_clip = Rect::from_min_max(pos2(line_x, header.min.y), header.max);
     ops.push(Op::clipped(PRE_BG_HEADER_LINE, 1.0, line_clip));
@@ -463,10 +507,13 @@ fn push_splash_backdrop(splash_ms: f32, timing: &Timing, ops: &mut Vec<Op>) {
     let col_w = header.width() / HEADER_WIPE_COLS as f32;
     for c in 0..HEADER_WIPE_COLS {
         let rtl = (HEADER_WIPE_COLS - 1 - c) as f32;
-        let delay = hold_ms + 200.0 + rtl * 55.0 + timing.wake_offsets[c % DRAWER_ROWS] * 1.2;
-        let alpha = smooth(splash_ms, delay, delay + 140.0);
+        let delay = hold_ms
+            + HEADER_WIPE_DELAY_MS
+            + rtl * HEADER_WIPE_STAGGER_MS
+            + timing.wake_offsets[c % DRAWER_ROWS] * HEADER_WIPE_WAKE_SCALE;
+        let alpha = smooth(splash_ms, delay, delay + HEADER_WIPE_FADE_MS);
         if alpha > 0.0 {
-            let p = smooth(splash_ms, delay, delay + 360.0);
+            let p = smooth(splash_ms, delay, delay + HEADER_WIPE_SLIDE_MS);
             let col_x = header.min.x + col_w * c as f32;
             let rect = Rect::from_min_max(
                 pos2(col_x + col_w * (1.0 - p), header.min.y),
@@ -825,15 +872,19 @@ fn push_faded(ops: &mut Vec<Op>, paint: Paint, opacity: f32) {
     }
 }
 
+fn push_clipped(ops: &mut Vec<Op>, paint: Paint, opacity: f32, clip: Rect) {
+    if opacity > 0.0 {
+        ops.push(Op::clipped(paint, opacity, clip));
+    }
+}
+
 fn push_view_content(view: ClusterView, scene: Scene, opacity: f32, pane: Rect, ops: &mut Vec<Op>) {
     if opacity <= 0.0 {
         return;
     }
     let Some(content) = view_content(view, scene) else { return };
     let paint = match content {
-        ViewContent::Feed => Paint::Feed,
-        ViewContent::Guidance => Paint::Guidance,
-        ViewContent::Layer(id) => Paint::Layer(id),
+        ViewContent::Single { paint, .. } => paint,
         ViewContent::Backdrop(group) => Paint::Group(group.as_slice()),
     };
     ops.push(Op::clipped(paint, opacity, pane));
@@ -854,28 +905,13 @@ fn push_reveal_view_content(
     }
     let Some(content) = view_content(view, scene) else { return };
     match content {
-        ViewContent::Feed => {
-            if road_alpha > 0.0 {
-                ops.push(Op::clipped(Paint::Feed, road_alpha, pane));
-            }
-        }
-        ViewContent::Guidance => {
-            if road_alpha > 0.0 {
-                ops.push(Op::clipped(Paint::Guidance, road_alpha, pane));
-            }
-        }
-        ViewContent::Layer(id) => {
-            if tex_alpha > 0.0 {
-                ops.push(Op::clipped(Paint::Layer(id), tex_alpha, pane));
-            }
+        ViewContent::Single { paint, reveal_with_road } => {
+            let alpha = if reveal_with_road { road_alpha } else { tex_alpha };
+            push_clipped(ops, paint, alpha, pane);
         }
         ViewContent::Backdrop(group) => {
-            if tex_alpha > 0.0 {
-                ops.push(Op::clipped(Paint::Layer(group[0]), tex_alpha, pane));
-            }
-            if road_alpha > 0.0 {
-                ops.push(Op::clipped(Paint::Layer(group[1]), road_alpha, pane));
-            }
+            push_clipped(ops, Paint::Layer(group[0]), tex_alpha, pane);
+            push_clipped(ops, Paint::Layer(group[1]), road_alpha, pane);
         }
     }
 }
@@ -1134,6 +1170,7 @@ mod tests {
                     !view.shows_full_gauges(),
                     "{view:?}"
                 );
+                assert_eq!(has(Paint::Anzeigen), view == ClusterView::Anzeigen, "{view:?}");
                 for origin in [
                     RevealOrigin::Asleep,
                     RevealOrigin::STEADY_PRE_START,
@@ -1259,6 +1296,7 @@ mod tests {
 
     #[test]
     fn self_test_schedule_covers_every_ramp_and_clears_by_7200_ms() {
+        assert_eq!(SELF_TEST_SCHEDULE.duration, std::time::Duration::from_millis(7200));
         // Verify SELF_TEST_SCHEDULE.active covers every ramp declared in SELF_TEST_SLOTS.
         for slot in SELF_TEST_SLOTS {
             for (a, b) in slot.fade_in.into_iter().chain(std::iter::once(slot.fade_out)) {

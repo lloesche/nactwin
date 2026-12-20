@@ -180,8 +180,11 @@ and BSI/climate/park-aid/CDC messages (`0x224`, `0x1a9`, `0x19b`, `0x364`, `0x1d
   ignition synchronized over the VUC link); head-unit fields (`0x328` audio, `0x1e9` speed limit)
   render nothing when absent or cleared. The ignition self-test's `service` card (oil level and
   service due in km and weeks) is fixed artwork from `cluster-motion.json` rather than live car
-  data. On-screen wording such as `Calculating...`, `[TA]`, `(MUTE)`, `ETA`, `...`, `Call` and `#n`
-  are emulator placeholders rather than verified cluster strings.
+  data. Likewise, the *Anzeigen* view's `Sofortinformationen` trip-computer readings (`440 km`,
+  `--- L/100`, `00:00 min:s`) and vertical `tr/minx100` rev-tape idle position (`~800 RPM` when
+  ignition is on, `0` when off) are fixed artwork rather than live car data. On-screen wording
+  such as `Calculating...`, `[TA]`, `(MUTE)`, `ETA`, `...`, `Call` and `#n` are emulator
+  placeholders rather than verified cluster strings.
 - **Live LVDS2 video and CAN guidance fallback (on by default; `--no-cluster-guidance` to
   disable):** `nactwin` enables the cluster's LVDS2 feed explicitly when the cluster is in
   `FullScreen` mode (`0x2d7`) and the right half of `/dev/fb0` has received fresh damage since the

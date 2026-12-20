@@ -289,6 +289,8 @@ impl ClusterMotion {
     /// drawer motion is running, `Some(remaining)` while resting on a static plateau or open-drawer
     /// idle timeout, or `None` when completely idle.
     pub fn next_change(&self, now: Instant) -> Option<Duration> {
+        // A queued view change starts as soon as the active transition finishes, so never sleep
+        // past the transition boundary while `pending_view` is waiting to launch.
         let pending = self.pending_view.is_some().then_some(Duration::ZERO);
         let highlight = self.highlight.motion.and_then(|m| m.timeline.next_change(now));
         let drawer = match self.drawer {

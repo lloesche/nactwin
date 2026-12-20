@@ -15,6 +15,7 @@ use super::cluster_fonts::cluster_layout;
 use super::fit::Fit;
 use super::motion::{Op, Paint, ReadingGroup};
 use super::raster::Sprites;
+use super::splash;
 use super::theme::ClusterPalette;
 use super::{STALE_TINT, SpriteKey, Video};
 
@@ -85,8 +86,11 @@ pub(super) fn draw(
                 target.rect_filled(fit.snap_rect(rect), 0.0, ctx.palette.bricks[color.index()]);
             }
             Paint::CitroenLogo => {
-                sprites.draw(&target, fit, SpriteKey::CitroenLogo, cluster::citroen_logo_shapes);
-                cluster::draw_citroen_wordmark(&target, fit);
+                sprites.draw(&target, fit, SpriteKey::CitroenLogo, splash::chevron_shapes);
+                splash::draw_wordmark(&target, fit);
+            }
+            Paint::Anzeigen => {
+                cluster::draw_anzeigen(&target, fit, ctx.art.navigation, ctx.vehicle, ctx.palette);
             }
             Paint::Feed => {
                 if let Some(video) = ctx.map {

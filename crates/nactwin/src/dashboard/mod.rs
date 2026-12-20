@@ -22,6 +22,7 @@ mod controls;
 mod fit;
 mod motion;
 mod raster;
+mod splash;
 pub mod theme;
 mod upper;
 
@@ -921,5 +922,85 @@ mod tests {
         dashboard.set_theme_colors(None, UpperDisplay::Cluster, t2 + Duration::from_millis(50));
         assert!(dashboard.active_theme.is_none());
         assert_eq!(dashboard.palette, ClusterPalette::builtin(&dashboard.art.brick_colors));
+    }
+
+    #[test]
+    fn anzeigen_view_draws_full_gauges_trip_card_and_rev_tape_cleanly() {
+        let ctx = egui::Context::default();
+        let mut dashboard = Dashboard::new(&ctx, false);
+        let vehicle = CarState { ignition: nac_vuc::can::Ignition::On, ..Default::default() };
+        let displays = Displays { touchscreen: None, cluster_map: None };
+        let (input, _rx) = crate::events::channel();
+        let screen = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 900.0));
+        let t0 = Instant::now();
+
+        dashboard.motion.observe(UpperDisplay::Cluster, t0);
+        // Open MODE drawer on Navigation (3), roll up 3 notches to Anzeigen (0), and confirm.
+        assert!(dashboard.apply_input(
+            &InputEvent::Rotate { rotary: crate::events::Rotary::Mode, steps: 1 },
+            UpperDisplay::Cluster,
+            t0,
+        ));
+        assert!(dashboard.apply_input(
+            &InputEvent::Rotate { rotary: crate::events::Rotary::Mode, steps: 3 },
+            UpperDisplay::Cluster,
+            t0 + Duration::from_millis(50),
+        ));
+        assert!(dashboard.apply_input(
+            &InputEvent::Key {
+                key: Key::Wheel(crate::events::WheelButton::ModeOk),
+                action: crate::events::KeyAction::Press,
+            },
+            UpperDisplay::Cluster,
+            t0 + Duration::from_millis(100),
+        ));
+        assert_eq!(dashboard.motion.view(), motion::ClusterView::Anzeigen);
+        assert_eq!(
+            dashboard.cluster_display_mode(UpperDisplay::Cluster),
+            ClusterDisplayMode::NoVideo
+        );
+
+        // Paint steady Anzeigen after the 1050 ms mosaic finishes: verify full gauges stay present
+        // and the Sofortinformationen trip card + vertical rev-tape labels are actually painted.
+        let t_steady = t0 + Duration::from_millis(1200);
+        let mut out =
+            ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                dashboard.show(
+                    ui,
+                    screen,
+                    &displays,
+                    &vehicle,
+                    None,
+                    UpperDisplay::Cluster,
+                    &input,
+                    None,
+                    t_steady,
+                );
+            });
+        out.textures_delta.clear();
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-fuel"))));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-graduations"))));
+        let (texts, _) = collect_painted_shapes(&out.shapes);
+        for expected in [
+            "Sofortinformationen",
+            "440",
+            "km",
+            "---",
+            "L/100",
+            "00:00",
+            "min:s",
+            "A",
+            "tr/minx100",
+            "20",
+            "15",
+            "10",
+            "5",
+            "0",
+        ] {
+            assert!(
+                texts.iter().any(|t| t == expected),
+                "expected {expected:?} in Anzeigen painted texts: {texts:?}"
+            );
+        }
     }
 }

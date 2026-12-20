@@ -26,8 +26,8 @@ pub const CHANGE_DURATION: Duration = Duration::from_millis(1050);
 /// Duration of the ignition main reveal.
 pub const REVEAL_DURATION: Duration = Duration::from_millis(2050);
 
-/// Static description of a finite animation timeline: total duration and optional sorted, disjoint
-/// millisecond windows `[start_ms, end_ms)` during which visual state changes continuously.
+/// Static description of a finite animation timeline: total duration and optional millisecond
+/// windows `[start_ms, end_ms)` during which visual state changes continuously.
 ///
 /// An empty `active` slice marks a continuous animation across `0..duration`
 /// ([`Schedule::continuous`]). When `active` is non-empty ([`Schedule::windowed`]), time outside
@@ -45,7 +45,7 @@ impl Schedule {
         Self { duration, active: &[] }
     }
 
-    /// Piecewise animation active only inside the sorted, disjoint `[start_ms, end_ms)` windows.
+    /// Piecewise animation active only inside the given `[start_ms, end_ms)` windows.
     pub const fn windowed(duration_ms: u32, active: &'static [(u32, u32)]) -> Self {
         Self { duration: Duration::from_millis(duration_ms as u64), active }
     }
@@ -86,17 +86,21 @@ impl Timeline {
         if self.schedule.active.is_empty() {
             return Some(Duration::ZERO);
         }
+        let mut next_edge = self.schedule.duration;
         for &(start_ms, end_ms) in self.schedule.active {
-            let start = Duration::from_millis(u64::from(start_ms));
-            if elapsed < start {
-                return Some(start - elapsed);
+            if start_ms >= end_ms {
+                continue;
             }
+            let start = Duration::from_millis(u64::from(start_ms));
             let end = Duration::from_millis(u64::from(end_ms));
-            if elapsed < end {
+            if elapsed >= start && elapsed < end {
                 return Some(Duration::ZERO);
             }
+            if start > elapsed && start < next_edge {
+                next_edge = start;
+            }
         }
-        Some(self.schedule.duration - elapsed)
+        Some(next_edge - elapsed)
     }
 }
 
@@ -555,5 +559,28 @@ mod tests {
             windowed.ended_at(t0 + Duration::from_millis(4000)),
             Some(t0 + Duration::from_millis(4000))
         );
+
+        // Unsorted and overlapping windows sleep to the earliest upcoming start and stay active
+        // across the union of overlapping ranges.
+        let overlapping =
+            Timeline::start(t0, Schedule::windowed(500, &[(250, 350), (100, 200), (150, 220)]));
+        assert_eq!(overlapping.next_change(t0), Some(Duration::from_millis(100)));
+        assert_eq!(overlapping.next_change(t0 + Duration::from_millis(200)), Some(Duration::ZERO));
+        assert_eq!(
+            overlapping.next_change(t0 + Duration::from_millis(220)),
+            Some(Duration::from_millis(30))
+        );
+        assert_eq!(
+            overlapping.next_change(t0 + Duration::from_millis(350)),
+            Some(Duration::from_millis(150))
+        );
+
+        // Degenerate empty/inverted windows are ignored and windows extending past duration stay
+        // bounded by `schedule.duration`.
+        let edge_cases =
+            Timeline::start(t0, Schedule::windowed(300, &[(50, 50), (120, 80), (200, 900)]));
+        assert_eq!(edge_cases.next_change(t0), Some(Duration::from_millis(200)));
+        assert_eq!(edge_cases.next_change(t0 + Duration::from_millis(250)), Some(Duration::ZERO));
+        assert_eq!(edge_cases.next_change(t0 + Duration::from_millis(300)), None);
     }
 }
