@@ -18,7 +18,6 @@ use super::fit::Fit;
 use super::hatch;
 use super::motion::{Op, Paint};
 use super::raster::Sprites;
-use super::splash;
 use super::theme::ClusterPalette;
 use super::{ClusterVideo, STALE_TINT, SpriteKey};
 
@@ -106,10 +105,6 @@ pub(super) fn draw(
             }
             Paint::HeaderBrick { shade, rect } => {
                 target.rect_filled(fit.snap_rect(rect), 0.0, ctx.palette.header_brick(shade));
-            }
-            Paint::CitroenLogo => {
-                sprites.draw(&target, fit, SpriteKey::CitroenLogo, splash::chevron_shapes);
-                splash::draw_wordmark(&target, fit);
             }
             Paint::Anzeigen => {
                 cluster::draw_anzeigen(&target, fit, sprites, ctx);

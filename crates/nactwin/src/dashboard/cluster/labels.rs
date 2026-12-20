@@ -12,6 +12,7 @@ use crate::dashboard::motion::timing::VIEW_COUNT;
 /// Wording for the local cluster. The head unit supplies its own media and navigation text.
 pub(in crate::dashboard) struct Labels {
     brake: &'static str,
+    start: &'static str,
     modes: [&'static str; VIEW_COUNT],
     nav_waiting: &'static [&'static str],
     service: [&'static str; 3],
@@ -30,6 +31,7 @@ pub(in crate::dashboard) struct Labels {
 /// Best effort, to be checked against a real English cluster.
 pub(super) const ENGLISH: Labels = Labels {
     brake: "Press brake pedal + START",
+    start: "START",
     modes: ["Dials", "Minimal", "Personal", "Navigation", "Driving aids"],
     nav_waiting: &["Unmapped", "area"],
     service: ["Oil level correct", "Service in 14300 km", "or 6 weeks"],
@@ -134,6 +136,7 @@ impl Labels {
     pub(in crate::dashboard) fn lettering(&'static self, id: &str) -> Option<Lettering> {
         let (text, align, size) = match id {
             "pre-message" => (self.brake, Align::Center, 32.0),
+            "pre-start-text" => (self.start, Align::Center, 20.0),
             "service-oil" => (self.service[0], Align::Min, 29.0),
             "service-distance" => (self.service[1], Align::Min, 29.0),
             "service-weeks" => (self.service[2], Align::Min, 29.0),

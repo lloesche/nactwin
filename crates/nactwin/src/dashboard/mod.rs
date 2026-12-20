@@ -24,7 +24,6 @@ mod fit;
 mod hatch;
 mod motion;
 mod raster;
-mod splash;
 pub mod theme;
 mod upper;
 
@@ -130,7 +129,7 @@ enum Step {
 }
 
 /// What the sprites are made of: a static plate, one layer of a control's pose, an upper-panel
-/// layer, layer slice, composited layer group, the Citroën splash emblem, or the radio emblem.
+/// layer, layer slice, composited layer group or recipe, the radio emblem, or the idle needle.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum SpriteKey {
     Plate(usize),
@@ -142,7 +141,6 @@ enum SpriteKey {
     Recipe { backdrop: Option<&'static str>, recipe: MotionRecipe, translated: bool },
     AnzeigenBackdrop,
     AnzeigenRevScale,
-    CitroenLogo,
     ClusterRadio(RadioArtwork),
     IdleNeedle,
 }
@@ -229,7 +227,6 @@ impl Dashboard {
             | SpriteKey::Pose(_)
             | SpriteKey::PersonalLayer(_)
             | SpriteKey::AnzeigenRevScale
-            | SpriteKey::CitroenLogo
             | SpriteKey::IdleNeedle
             | SpriteKey::ClusterRadio(_) => true,
         });
@@ -670,9 +667,8 @@ mod tests {
 
     #[test]
     fn changing_language_reuses_only_sprites_without_the_replaced_letters() {
-        use motion::compose::{
-            ClusterView, drawer_pass, self_test_pass, steady_cluster, steady_pre_start,
-        };
+        use motion::compose::{ClusterView, drawer_pass, steady_cluster};
+        use motion::startup::{apply_self_test, steady_pre_start};
         use nac_vuc::can::Language;
 
         let ctx = egui::Context::default();
@@ -684,7 +680,7 @@ mod tests {
         // Share the same cache across prompt, navigation waiting, self-test and drawer.
         let mut ops = steady_pre_start(true);
         ops.extend(steady_cluster(ClusterView::Navigation, Scene::default(), timing));
-        self_test_pass(2100.0, &mut ops);
+        apply_self_test(2100.0, &mut ops);
         drawer_pass(770.0, &[], false, timing, &mut ops);
         let draw = |dashboard: &mut Dashboard, language| {
             let vehicle = CarState { language, ..Default::default() };
@@ -709,6 +705,7 @@ mod tests {
         let english = draw(&mut dashboard, Language::English);
         for label in [
             "Press brake pedal + START",
+            "START",
             "Unmapped",
             "area",
             "Oil level correct",
@@ -743,10 +740,13 @@ mod tests {
         for label in ["Nicht", "kartographierter", "Bereich"] {
             assert_eq!(german.0.iter().filter(|s| *s == label).count(), 1, "{label}");
         }
-        // English replaces 9 German vector outlines (`pre-message`, `service` ×3, `item-0..4`)
-        // with text and uses 2 notice lines instead of 3 (+9 + 2 - 3 = +8).
-        assert_eq!(english.0.len(), german.0.len() + 8);
+        // English replaces 10 German vector outlines (`pre-message`, `pre-start-text`,
+        // `service` ×3, `item-0..4`) with text and uses 2 notice lines instead of 3 (+10 + 2 - 3 = +9).
+        assert_eq!(english.0.len(), german.0.len() + 9);
         assert!(dashboard.sprites.keys().any(|key| matches!(key, SpriteKey::Layer("pre-message"))));
+        assert!(
+            dashboard.sprites.keys().any(|key| matches!(key, SpriteKey::Layer("pre-start-text")))
+        );
         assert_eq!(draw(&mut dashboard, Language::French), english);
         assert_eq!(draw(&mut dashboard, Language::German), german);
     }
@@ -890,7 +890,11 @@ mod tests {
             ClusterDisplayMode::NoVideo
         );
         let (splash_texts, splash_tex_brake) = draw_frame(&mut dashboard, &vehicle, t_unlock);
-        assert_eq!(splash_texts, ["CITROËN", "0.0", "10000"]);
+        assert_eq!(splash_texts, ["0.0", "10000"]);
+        assert!(dashboard.sprites.keys().any(|k| matches!(
+            k,
+            SpriteKey::Group(ids) if *ids == motion::startup::WELCOME_LAYERS
+        )));
         assert!(splash_tex_brake.contains(&touch_tex));
         assert!(!splash_tex_brake.contains(&map_tex));
 
@@ -898,7 +902,7 @@ mod tests {
         vehicle.set_handbrake(false);
         let (splash_texts_no_brake, splash_tex_no_brake) =
             draw_frame(&mut dashboard, &vehicle, t_unlock + Duration::from_millis(10));
-        assert_eq!(splash_texts_no_brake, ["CITROËN", "0.0", "10000"]);
+        assert_eq!(splash_texts_no_brake, ["0.0", "10000"]);
         assert_eq!(splash_tex_brake.len(), splash_tex_no_brake.len() + 1);
 
         // After 4200 ms the header brick wipe completes on the steady brake+START prompt.
@@ -923,13 +927,20 @@ mod tests {
         assert!(!rev_tex.contains(&map_tex));
         assert!(dashboard.sprites.keys().any(|k| matches!(
             k,
-            SpriteKey::Group(ids) if *ids == ["tell-tales", "tell-service"]
+            SpriteKey::Group(ids) if *ids == motion::startup::TELL_TALES_GROUP
         )));
         assert!(dashboard.sprites.keys().any(|k| matches!(
             k,
             SpriteKey::Recipe { backdrop: None, recipe: MotionRecipe::SelfTest, translated: false }
         )));
-        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("coolant"))));
+        assert!(dashboard.sprites.keys().any(|k| matches!(
+            k,
+            SpriteKey::Group(ids) if *ids == motion::startup::SHORT_BULBS_GROUP
+        )));
+        assert!(dashboard.sprites.keys().any(|k| matches!(
+            k,
+            SpriteKey::Layer(id) if *id == motion::startup::COOLANT_BULB_LAYER
+        )));
 
         let t_steady = t_ign + Duration::from_millis(2050);
         let (cluster_texts, cluster_tex) = draw_frame(&mut dashboard, &vehicle, t_steady);
@@ -949,9 +960,13 @@ mod tests {
             k,
             SpriteKey::Recipe { backdrop: None, recipe: MotionRecipe::Service, translated: false }
         )));
+        assert!(!dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("speed-unit"))));
+        assert!(!dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-speed-limit"))));
 
         let t_clear = t_ign + Duration::from_millis(7200);
         let (_, clear_tex) = draw_frame(&mut dashboard, &vehicle, t_clear);
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("speed-unit"))));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-speed-limit"))));
         assert!(clear_tex.len() < cluster_tex.len());
 
         // 3. MODE drawer + switch to Minimal hides speed-scale outlines/fuel and removes map.
@@ -1859,5 +1874,71 @@ mod tests {
                 "{layer} must stay off when its modelled signal is false"
             );
         }
+    }
+
+    #[test]
+    fn startup_welcome_and_start_medallion_render_cleanly_through_test_frame() {
+        use motion::startup::{WELCOME_LAYERS, pre_start_splash_frame, steady_pre_start};
+        use nac_vuc::can::Language;
+
+        let ctx = egui::Context::default();
+        let mut dashboard = Dashboard::new(&ctx, false);
+        let art = dashboard.art;
+        let timing = &art.motion_timing;
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0));
+        let fit = Fit::cockpit(screen, 1.0);
+
+        let draw = |dashboard: &mut Dashboard, language: Language, ops: &[motion::Op]| {
+            let vehicle = CarState { language, handbrake: true, ..Default::default() };
+            let out = crate::ui::test_frame(
+                &ctx,
+                egui::RawInput { screen_rect: Some(screen), ..Default::default() },
+                |ui| {
+                    dashboard.sprites.begin(&ctx, &fit);
+                    let frame = upper::UpperContext {
+                        art,
+                        slots: &dashboard.cluster_slots,
+                        vehicle: &vehicle,
+                        cluster: None,
+                        palette: &dashboard.palette,
+                        map: None,
+                    };
+                    upper::draw(ui.painter(), &fit, &mut dashboard.sprites, &frame, ops);
+                },
+            );
+            assert!(
+                out.textures_delta.is_empty(),
+                "test_frame must drain textures_delta after rasterising startup sprites"
+            );
+            collect_painted_shapes(&out.shapes)
+        };
+
+        // 1. Citroën welcome splash (`pre-start.json` `welcomeOrder`): cached as one Group sprite.
+        let welcome_ops = pre_start_splash_frame(0.0, true, timing);
+        let (welcome_texts, welcome_textures) =
+            draw(&mut dashboard, Language::German, &welcome_ops);
+        assert_eq!(welcome_texts, ["0.0", "10000"]);
+        assert!(!welcome_textures.is_empty());
+        assert!(dashboard.sprites.keys().any(|k| matches!(
+            k,
+            SpriteKey::Group(ids) if *ids == WELCOME_LAYERS
+        )));
+
+        // 2. Pre-start prompt & START medallion in German: preserves artwork vector outlines.
+        let pre_ops = steady_pre_start(true);
+        let (de_texts, _) = draw(&mut dashboard, Language::German, &pre_ops);
+        assert_eq!(de_texts, ["0.0", "10000"]);
+        for layer in ["pre-pedals", "pre-message", "pre-start-badge", "pre-start-text"] {
+            assert!(
+                dashboard.sprites.keys().any(|k| *k == SpriteKey::Layer(layer)),
+                "German pre-start must cache vector artwork layer {layer}"
+            );
+        }
+
+        // 3. Pre-start prompt & START medallion in English: draws translated prompt and START via
+        //    bundled Questrial `Labels` with zero missing glyphs alongside the frosted medallions.
+        let (en_texts, _) = draw(&mut dashboard, Language::English, &pre_ops);
+        assert!(en_texts.iter().any(|t| t == "Press brake pedal + START"));
+        assert!(en_texts.iter().any(|t| t == "START"));
     }
 }

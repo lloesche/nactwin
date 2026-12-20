@@ -38,19 +38,25 @@ The artwork's cluster shows example readings from the photos (temperature, radio
 clock, speed, gear, fuel, trip and odometer, warning lamps). Interactive sessions start parked
 and centrally locked with the upper panel dark (`--start` and `--vnc` open directly unlocked
 with the ignition on and the lit cluster). Waking the sleeping car with the ignition off (unlocking
-or opening the driver's door) first shows a 3 s Citroën double-chevron splash over the plain
+or opening the driver's door) first shows a 3 s Citroën welcome splash (`pre-start.json`
+`welcomeOrder`: chrome double-chevrons, warm glow, and outlined `CITROËN` wordmark) over the plain
 pre-start canvas (with passenger-airbag status, parking-brake lamp, and live trip/odometer), then
 wipes the themed header bar across right-to-left with staggered bricks (1.2 s) into the pre-start
-prompt (`pre-start.json`: *"Betätigung der Bremse + START drücken"*), replacing all normal cluster
+prompt (`pre-start.json`: equal frosted pedal and `START` medallions with separate `pre-start-text`
+and *"Betätigung der Bremse + START drücken"*), replacing all normal cluster
 layers and the LVDS2 navigation pane while leaving the lower touchscreen unchanged. Pressing
 START/STOP (interrupting the splash if still running) plays the 2.05 s ignition reveal (fading out
 the pre-start screen, sweeping its 10×10 mosaic bricks across the upper display, and fading in the
 header, instruments, night backdrop and live readings) together with the 7.2 s ignition self-test
-from `cluster-motion.json`: the left-bezel `STOP`/`SERVICE` lamps (`tell-tales`) and top-left
-bulb-check row (`self-test`) extinguish at 3.3 s, the bottom-left coolant lamp (`coolant`) at
-5.5 s, and the lower-left oil-level / service card (`service`: *"Korrekter Ölstand"* and *"Wartung
-in 14300 km / oder 6 Woche(n)"*) appears at 0.9 s and clears at 7.2 s. The service card's
-readings (oil level, distance and weeks until service) are fixed for now.
+from `cluster-motion.json`: the left-bezel `STOP`/`SERVICE` lamps (`tell-tales` and `tell-service`),
+top-left bulb-check row (`recipes.self-test`), and the remaining bottom-strip bulb-check layers in
+`recipes.bulbs` (the proximity, seatbelt, alert-ring/glyph, and park-ring/glyph lamps plus the
+amber fuel pump and red reserve block, suppressing duplicate normal lamps) extinguish at 3.3 s;
+the bottom-left coolant lamp (`bulb-coolant`) extinguishes at 5.5 s; and the transparent lower-left
+oil-level / service messages (`recipes.service`: *"Korrekter Ölstand"* and *"Wartung in 14300 km /
+oder 6 Woche(n)"*) appear at 0.9 s and clear at 7.2 s while hiding the `km/h` speed unit
+(`speed-unit`) and speed-limit sign. The service readings (oil level, distance and weeks until
+service) are fixed for now.
 `--start` and `--vnc` skip both the splash and the self-test and open directly on the steady lit
 cluster. The app preserves each layer's units, icons and scale bars while replacing the ten
 lettering path ranges
@@ -71,13 +77,14 @@ numeric limit from CAN `0x1e9` is displayed). The five unmodelled indicator laye
 
 The sidebar's language selection updates the BSI immediately. The cluster reads the same
 language the BSI sends to the head unit on CAN `0x260`, including on reconnect. German preserves
-the original artwork for the brake prompt, mode names, service messages and *Personal* widgets,
-while the *Navigation* waiting notice (*Nicht kartographierter Bereich* / *Unmapped area*) is drawn
-in Questrial in every language. For English, the cluster also draws the brake prompt, mode names
-and service messages in Questrial and switches the trip and engine-temperature labels. English
-wording is best effort, to be checked against a real English cluster. All other languages currently
-use these English labels. The lamps, START badge and source abbreviations stay fixed. Media
-metadata, road names and navigation video come from the head unit.
+the original artwork outlines for the brake prompt, `START` medallion label (`pre-start-text`),
+mode names, service messages and *Personal* widgets, while the *Navigation* waiting notice (*Nicht
+kartographierter Bereich* / *Unmapped area*) is drawn in Questrial in every language. For English,
+the cluster renders the brake prompt, `START` medallion label (`pre-start-text`), mode names and
+service messages in Questrial and switches the trip and engine-temperature labels. English wording
+is best effort, to be checked against a real English cluster. All other languages currently use
+these English labels. The lamps and source abbreviations stay fixed. Media metadata, road names
+and navigation video come from the head unit.
 
 Turning the left-lower `MODE` scroll wheel opens the cluster's
 right-hand drawer (*Anzeigen, Minimal, Personal, Navigation, Fahrhilfen*; 770 ms staggered brick
@@ -119,10 +126,10 @@ prepared medium image, without shipping theme tables or per-theme cluster artwor
 themes render a near-black header with an opaque bottom accent stripe while coloured top-bar themes
 tint the full header; themes with a chromatic touchscreen backdrop tint the left gauge canvas while
 keeping the right pane neutral dark charcoal, and themes with a near-black backdrop keep both halves
-dark. Tell-tales, warning lamps (including the ignition self-test's `tell-tales`, `self-test` and
-`coolant` layers), the Citroën splash emblem, the fuel gauge, graduations, live lettering, and the
-LVDS2 navigation video stay invariant; the `service` status card's backdrop recolours with the left
-pane while its icons and text stay white. Changing themes while the cluster is lit invalidates only
+dark. Tell-tales, warning lamps (including the ignition self-test's `tell-tales`, `tell-service`,
+`recipes.self-test`, `recipes.bulbs`, and transparent white `recipes.service`), the Citroën welcome
+emblem, the fuel gauge, graduations, live lettering, and the LVDS2 navigation video stay invariant.
+Changing themes while the cluster is lit invalidates only
 the themed cluster sprites and replays the 1.05 s 6×10 mosaic brick wipe. Themes 1–4 match real-car
 observations; themes 5–8 and recolouring of the pre-start backdrop (`pre-background`) are
 **inferred** from the same rule. When no local firmware package is loaded (such as `--vnc` attach

@@ -7,20 +7,23 @@
 
 pub mod compose;
 mod personal;
+pub mod startup;
 pub mod timing;
 
 use std::time::{Duration, Instant};
 
 use crate::dashboard::UpperDisplay;
-use crate::dashboard::art::Artwork;
+use crate::dashboard::art::{Artwork, MotionRecipe};
 use crate::events::{InputEvent, Key, KeyAction, Rotary, WheelButton};
 
 pub use self::compose::{ClusterView, HeaderBrickShade, Op, Paint, ReadingGroup, Scene, Telltales};
 use self::compose::{
-    PRE_START_SPLASH_SCHEDULE, RevealOrigin, SELF_TEST_SCHEDULE, SelectionBar,
-    check_pre_start_order, drawer_pass, personal_dissolve_frame, pre_start_splash_frame,
-    required_layers, reveal_frame, self_test_pass, steady_asleep, steady_cluster, steady_pre_start,
-    theme_change_frame, view_change_frame, wrap_bars,
+    RevealOrigin, SelectionBar, drawer_pass, personal_dissolve_frame, required_layers,
+    reveal_frame, steady_asleep, steady_cluster, theme_change_frame, view_change_frame, wrap_bars,
+};
+use self::startup::{
+    PRE_START_SPLASH_SCHEDULE, SELF_TEST_SCHEDULE, apply_self_test, check_bulbs_recipe,
+    check_pre_start_order, check_welcome_order, pre_start_splash_frame, steady_pre_start,
 };
 use self::timing::{
     CHANGE_DURATION, REVEAL_DURATION, Schedule, Timeline, Timing, VIEW_COUNT, duration_ms,
@@ -33,8 +36,9 @@ const PERSONAL_FADE: Duration = Duration::from_millis(250);
 pub const MENU_TIMEOUT: Duration = Duration::from_secs(4);
 
 /// Verifies that `art` supplies every layer the upper-panel composer emits, that `pre-start.json`
-/// `drawOrder` matches the composer's pre-start layer list, and that `timing.pane` matches
-/// `lvds-navigation`. Called from `Dashboard::new` so `art` stays independent of `motion::compose`.
+/// `drawOrder` and `welcomeOrder` plus `cluster-motion.json`'s `recipes.bulbs` match the startup
+/// composer, and that `timing.pane` matches `lvds-navigation`. Called from `Dashboard::new` so
+/// `art` stays independent of `motion::compose`.
 pub fn check(art: &Artwork) -> Result<(), String> {
     if art.motion_timing.pane != art.navigation {
         return Err(format!(
@@ -52,7 +56,9 @@ pub fn check(art: &Artwork) -> Result<(), String> {
     }
     crate::dashboard::cluster::check_artwork(art)?;
     crate::dashboard::hatch::check(art)?;
-    check_pre_start_order(&art.pre_start)
+    check_pre_start_order(&art.pre_start)?;
+    check_welcome_order(&art.welcome_order)?;
+    check_bulbs_recipe(art.recipe(MotionRecipe::Bulbs))
 }
 
 /// State of the upper cluster's animations and selected view.
@@ -323,7 +329,7 @@ impl ClusterMotion {
                     }
                 };
                 if let Some(self_test) = self.self_test {
-                    self_test_pass(self_test.elapsed_ms(now), &mut ops);
+                    apply_self_test(self_test.elapsed_ms(now), &mut ops);
                 }
                 if let Some(drawer) = self.drawer {
                     let u = duration_ms(drawer.progress(now, timing.drawer_duration()));
@@ -724,9 +730,7 @@ mod tests {
         // Mid-reveal includes sweep bricks, pre-start layers, and bulb-check lamps.
         let mid = m.frame(t_ign + Duration::from_millis(890), scene, t);
         assert!(mid.iter().any(|op| matches!(op.paint, Paint::Brick { .. })));
-        assert!(mid.iter().any(
-            |op| matches!(op.paint, Paint::Group(ids) if ids == ["tell-tales", "tell-service"])
-        ));
+        assert!(mid.iter().any(|op| op.paint == Paint::Group(startup::TELL_TALES_GROUP)));
         assert!(
             mid.iter()
                 .any(|op| op.paint == Paint::Recipe(crate::dashboard::art::MotionRecipe::SelfTest))
@@ -739,13 +743,22 @@ mod tests {
                 .iter()
                 .any(|op| op.paint == Paint::Recipe(crate::dashboard::art::MotionRecipe::Service))
         );
-        assert_eq!(m.next_change(end_reveal), Some(Duration::from_millis(1100)));
-        // At 7200 ms the self-test finishes too and equals steady Cluster.
-        let end_self_test = t_ign + SELF_TEST_SCHEDULE.duration;
-        assert_eq!(
-            m.frame(end_self_test, scene, t),
-            steady_cluster(ClusterView::Navigation, scene, t)
+        assert!(
+            at_reveal_end.iter().any(|op| op.paint == Paint::Group(startup::SHORT_BULBS_GROUP))
         );
+        assert!(
+            at_reveal_end.iter().any(|op| op.paint == Paint::Layer(startup::COOLANT_BULB_LAYER))
+        );
+        assert!(!at_reveal_end.iter().any(|op| op.paint == Paint::Layer("speed-unit")));
+        assert!(!at_reveal_end.iter().any(|op| op.paint == Paint::SpeedLimit));
+        assert_eq!(m.next_change(end_reveal), Some(Duration::from_millis(1100)));
+        // At 7200 ms the self-test finishes too, restoring `speed-unit` and `SpeedLimit` to match
+        // steady Cluster.
+        let end_self_test = t_ign + SELF_TEST_SCHEDULE.duration;
+        let steady = steady_cluster(ClusterView::Navigation, scene, t);
+        assert!(steady.iter().any(|op| op.paint == Paint::Layer("speed-unit")));
+        assert!(steady.iter().any(|op| op.paint == Paint::SpeedLimit));
+        assert_eq!(m.frame(end_self_test, scene, t), steady);
         assert_eq!(m.next_change(end_self_test), None);
 
         // Dark (asleep) -> Cluster also triggers reveal starting from lvds-navigation, not pre-start.
@@ -792,10 +805,15 @@ mod tests {
         }
 
         // At 2050 ms the reveal finishes and hands off smoothly to the queued Change at t = 0
-        // (self-test layers continue cleanly above the view change).
+        // (self-test layers continue cleanly above the view change and hide `speed-unit` and
+        // `SpeedLimit`).
         let t_handoff = t0 + REVEAL_DURATION;
         let handoff = m.frame(t_handoff, scene, t);
-        assert!(handoff.starts_with(&steady_cluster(ClusterView::Navigation, scene, t)));
+        let mut expected_handoff = steady_cluster(ClusterView::Navigation, scene, t);
+        apply_self_test(duration_ms(REVEAL_DURATION), &mut expected_handoff);
+        assert_eq!(handoff, expected_handoff);
+        assert!(!handoff.iter().any(|op| op.paint == Paint::Layer("speed-unit")));
+        assert!(!handoff.iter().any(|op| op.paint == Paint::SpeedLimit));
         assert_eq!(m.view(), ClusterView::Fahrhilfen);
         assert_eq!(m.next_change(t_handoff), Some(Duration::ZERO));
 
@@ -807,7 +825,9 @@ mod tests {
         // still resting on its plateau until 3150 ms, then finishing at 7200 ms).
         let t_done = t_handoff + CHANGE_DURATION;
         let done = m.frame(t_done, scene, t);
-        assert!(done.starts_with(&steady_cluster(ClusterView::Fahrhilfen, scene, t)));
+        let mut expected_done = steady_cluster(ClusterView::Fahrhilfen, scene, t);
+        apply_self_test(duration_ms(REVEAL_DURATION + CHANGE_DURATION), &mut expected_done);
+        assert_eq!(done, expected_done);
         assert_eq!(m.next_change(t_done), Some(Duration::from_millis(50)));
         assert_eq!(
             m.frame(t0 + SELF_TEST_SCHEDULE.duration, scene, t),
@@ -834,15 +854,16 @@ mod tests {
         assert_eq!(m.frame(t_off, scene, t), steady_pre_start(true));
         assert_eq!(m.next_change(t_off), None);
 
-        // Toggle ignition back on: starts a fresh 2050 ms reveal + 7200 ms self-test.
+        // Toggle ignition back on: starts a fresh 2050 ms reveal + 7200 ms self-test (suppressing
+        // `pre-parking-brake` so `bulb-park` never double-draws over it).
         let t_on = t_off + Duration::from_millis(100);
         m.observe(UpperDisplay::Cluster, t_on);
         let start = m.frame(t_on, scene, t);
-        assert!(start.starts_with(&steady_pre_start(true)));
-        assert!(start.iter().any(|op| matches!(
-            op.paint,
-            Paint::Group(ids) if ids == ["tell-tales", "tell-service"]
-        )));
+        let mut expected_start = steady_pre_start(true);
+        apply_self_test(0.0, &mut expected_start);
+        assert_eq!(start, expected_start);
+        assert!(!start.iter().any(|op| op.paint == Paint::Layer("pre-parking-brake")));
+        assert!(start.iter().any(|op| op.paint == Paint::Group(startup::TELL_TALES_GROUP)));
         assert_eq!(m.next_change(t_on), Some(Duration::ZERO));
         assert_eq!(
             m.frame(t_on + SELF_TEST_SCHEDULE.duration, scene, t),
@@ -868,7 +889,7 @@ mod tests {
         let hold = Duration::from_millis(u64::from(PRE_START_SPLASH_SCHEDULE.active[0].0));
         assert_eq!(m.next_change(t_wake), Some(hold));
         let splash = m.frame(t_wake, scene, t);
-        assert!(splash.iter().any(|op| op.paint == Paint::CitroenLogo));
+        assert!(splash.iter().any(|op| op.paint == Paint::Group(startup::WELCOME_LAYERS)));
         assert!(!splash.iter().any(|op| op.paint == Paint::Layer("pre-message")));
 
         // Header brick wipe runs during 3000..4200 ms, finishing on steady_pre_start.
@@ -877,24 +898,23 @@ mod tests {
         assert_eq!(m.frame(t_done, scene, t), steady_pre_start(true));
         assert_eq!(m.next_change(t_done), None);
 
-        // Pressing START at any point in the splash or header wipe preserves the exact prior frame
-        // prefix on the first reveal frame (no logo pop, no disappearing header wipe, no flash).
+        // Pressing START at any point in the splash or header wipe continues cleanly from the
+        // exact prior frame (plus self-test lamps, suppressing duplicate `pre-parking-brake`).
         for interrupt_ms in [1000_u64, 3200, 3500, 3650] {
             let mut interrupted = ClusterMotion::default();
             interrupted.observe(UpperDisplay::Dark, t0);
             interrupted.observe(UpperDisplay::PreStart, t_wake);
             let t_start = t_wake + Duration::from_millis(interrupt_ms);
-            let before = interrupted.frame(t_start, scene, t);
+            let mut expected = interrupted.frame(t_start, scene, t);
+            apply_self_test(0.0, &mut expected);
             interrupted.observe(UpperDisplay::Cluster, t_start);
             let first = interrupted.frame(t_start, scene, t);
-            assert!(
-                first.starts_with(&before),
+            assert_eq!(
+                first, expected,
                 "START at {interrupt_ms} ms must continue smoothly from the splash frame"
             );
-            assert!(first.iter().any(|op| matches!(
-                op.paint,
-                Paint::Group(ids) if ids == ["tell-tales", "tell-service"]
-            )));
+            assert!(!first.iter().any(|op| op.paint == Paint::Layer("pre-parking-brake")));
+            assert!(first.iter().any(|op| op.paint == Paint::Group(startup::TELL_TALES_GROUP)));
         }
 
         // Locking mid-splash clears the splash immediately.
