@@ -446,7 +446,8 @@ mod tests {
         assert!(position("<upper>") < position("vent-rake"));
         assert!(position("<upper>") < position("driver"));
         assert!(position("hu-car") < position("hu-start"));
-        assert!(position("hu-start") < position("driver"));
+        assert!(position("hu-start") < position("key-fob"));
+        assert!(position("key-fob") < position("driver"));
         assert!(position("pause") < position("volume-emboss"));
         assert!(drawn.ends_with(&["laptop", "uart-console", "lvds-touch"]));
     }
@@ -524,37 +525,44 @@ mod tests {
         };
         let screen = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 900.0));
         let t0 = Instant::now();
-        let draw_frame =
-            |dashboard: &mut Dashboard, vehicle: &Bsi, car_awake: bool, now: Instant| {
-                let upper = vehicle.upper_display(car_awake);
-                let mut out = ctx.run_ui(
-                    egui::RawInput { screen_rect: Some(screen), ..Default::default() },
-                    |ui| {
-                        dashboard.show(
-                            ui,
-                            screen,
-                            &displays,
-                            vehicle.can(),
-                            None,
-                            upper,
-                            &input,
-                            None,
-                            now,
-                        );
-                    },
-                );
-                out.textures_delta.clear();
-                collect_painted_shapes(&out.shapes)
-            };
+        let draw_frame = |dashboard: &mut Dashboard, vehicle: &Bsi, now: Instant| {
+            let upper = vehicle.upper_display();
+            let mut out = ctx.run_ui(
+                egui::RawInput { screen_rect: Some(screen), ..Default::default() },
+                |ui| {
+                    dashboard.show(
+                        ui,
+                        screen,
+                        &displays,
+                        vehicle.can(),
+                        None,
+                        upper,
+                        &input,
+                        None,
+                        now,
+                    );
+                },
+            );
+            out.textures_delta.clear();
+            collect_painted_shapes(&out.shapes)
+        };
 
-        // 1. Fresh cockpit (ignition off, car awake, handbrake on): PreStart shows live trip and
-        //    odometer and the parking-brake layer, suppresses cluster_map, keeps touchscreen.
-        assert_eq!(vehicle.upper_display(true), UpperDisplay::PreStart);
+        // 0. Default parked & locked cockpit: Dark upper panel, no cluster map.
+        assert_eq!(vehicle.upper_display(), UpperDisplay::Dark);
         assert_eq!(
-            dashboard.cluster_display_mode(vehicle.upper_display(true)),
+            dashboard.cluster_display_mode(vehicle.upper_display()),
             ClusterDisplayMode::NoVideo
         );
-        let (pre_texts, pre_tex_brake) = draw_frame(&mut dashboard, &vehicle, true, t0);
+
+        // 1. Unlocked (bus awake, ignition off, handbrake on): PreStart shows live trip and
+        //    odometer and the parking-brake layer, suppresses cluster_map, keeps touchscreen.
+        vehicle.set_locked(false, t0);
+        assert_eq!(vehicle.upper_display(), UpperDisplay::PreStart);
+        assert_eq!(
+            dashboard.cluster_display_mode(vehicle.upper_display()),
+            ClusterDisplayMode::NoVideo
+        );
+        let (pre_texts, pre_tex_brake) = draw_frame(&mut dashboard, &vehicle, t0);
         assert_eq!(pre_texts, ["0.0", "10000"]);
         assert!(pre_tex_brake.contains(&touch_tex));
         assert!(!pre_tex_brake.contains(&map_tex));
@@ -562,25 +570,25 @@ mod tests {
         // Releasing the parking brake drops the parking-brake sprite while keeping the readings.
         vehicle.set_handbrake(false);
         let (pre_texts_no_brake, pre_tex_no_brake) =
-            draw_frame(&mut dashboard, &vehicle, true, t0 + Duration::from_millis(10));
+            draw_frame(&mut dashboard, &vehicle, t0 + Duration::from_millis(10));
         assert_eq!(pre_texts_no_brake, ["0.0", "10000"]);
         assert_eq!(pre_tex_brake.len(), pre_tex_no_brake.len() + 1);
 
         // 2. Ignition on: starts the 2050 ms reveal (map absent at t = 0, steady at t = 2050 ms).
         vehicle.set_ignition(true);
-        assert_eq!(vehicle.upper_display(true), UpperDisplay::Cluster);
+        assert_eq!(vehicle.upper_display(), UpperDisplay::Cluster);
         assert_eq!(
-            dashboard.cluster_display_mode(vehicle.upper_display(true)),
+            dashboard.cluster_display_mode(vehicle.upper_display()),
             ClusterDisplayMode::FullScreen
         );
         let t_ign = t0 + Duration::from_millis(20);
-        let (rev_texts, rev_tex) = draw_frame(&mut dashboard, &vehicle, true, t_ign);
+        let (rev_texts, rev_tex) = draw_frame(&mut dashboard, &vehicle, t_ign);
         assert_eq!(rev_texts, ["0.0", "10000"]);
         assert!(rev_tex.contains(&touch_tex));
         assert!(!rev_tex.contains(&map_tex));
 
         let t_steady = t_ign + Duration::from_millis(2050);
-        let (cluster_texts, cluster_tex) = draw_frame(&mut dashboard, &vehicle, true, t_steady);
+        let (cluster_texts, cluster_tex) = draw_frame(&mut dashboard, &vehicle, t_steady);
         assert_eq!(cluster_texts, ["20", "0.0", "10000", "P", "20", "10", "0", "0"]);
         assert!(cluster_tex.contains(&touch_tex));
         assert!(cluster_tex.contains(&map_tex));
@@ -602,9 +610,9 @@ mod tests {
             t_steady + Duration::from_millis(30),
         ));
         let t_assist = t_steady + Duration::from_millis(30 + 1050);
-        let (_, assist_tex) = draw_frame(&mut dashboard, &vehicle, true, t_assist);
+        let (_, assist_tex) = draw_frame(&mut dashboard, &vehicle, t_assist);
         assert_eq!(
-            dashboard.cluster_display_mode(vehicle.upper_display(true)),
+            dashboard.cluster_display_mode(vehicle.upper_display()),
             ClusterDisplayMode::NoVideo
         );
         assert!(assist_tex.contains(&touch_tex));
@@ -617,9 +625,9 @@ mod tests {
             t_assist + Duration::from_millis(10),
         ));
         let (blackout_texts, blackout_tex) =
-            draw_frame(&mut dashboard, &vehicle, true, t_assist + Duration::from_millis(10));
+            draw_frame(&mut dashboard, &vehicle, t_assist + Duration::from_millis(10));
         assert_eq!(
-            dashboard.cluster_display_mode(vehicle.upper_display(true)),
+            dashboard.cluster_display_mode(vehicle.upper_display()),
             ClusterDisplayMode::NoVideo
         );
         assert_eq!(blackout_texts, ["20", "0.0", "10000", "P", "0"]);
@@ -628,13 +636,13 @@ mod tests {
 
         // 5. Ignition off while the car is asleep: asleep upper panel draws no text or cluster_map.
         vehicle.set_ignition(false);
-        assert_eq!(vehicle.upper_display(false), UpperDisplay::Dark);
+        assert_eq!(vehicle.upper_display(), UpperDisplay::Dark);
         assert_eq!(
-            dashboard.cluster_display_mode(vehicle.upper_display(false)),
+            dashboard.cluster_display_mode(vehicle.upper_display()),
             ClusterDisplayMode::NoVideo
         );
         let (dark_texts, dark_tex) =
-            draw_frame(&mut dashboard, &vehicle, false, t_assist + Duration::from_millis(20));
+            draw_frame(&mut dashboard, &vehicle, t_assist + Duration::from_millis(20));
         assert!(
             dark_texts.is_empty(),
             "asleep view must not paint upper-display text: {dark_texts:?}"
@@ -696,29 +704,31 @@ mod tests {
     #[test]
     fn vehicle_keys() {
         use crate::bsi::Bsi;
-        use crate::events::{KeyAction, PanelKey};
+        use crate::events::{KeyAction, KeyFobButton, PanelKey};
         let (mut vehicle, now) = (Bsi::default(), std::time::Instant::now());
         assert!(!vehicle.can().is_ignition_on(), "the car starts switched off");
-        assert_eq!(vehicle.upper_display(true), UpperDisplay::PreStart);
-        assert_eq!(vehicle.upper_display(false), UpperDisplay::Dark);
+        assert!(vehicle.locked(), "the car starts parked and locked");
+        assert_eq!(vehicle.upper_display(), UpperDisplay::Dark);
+        vehicle.apply(
+            &InputEvent::Key { key: Key::KeyFob(KeyFobButton::Unlock), action: KeyAction::Press },
+            now,
+        );
+        assert!(!vehicle.locked());
+        assert_eq!(vehicle.upper_display(), UpperDisplay::PreStart);
         vehicle.apply(&panel(PanelKey::StartStop, KeyAction::Press), now);
         assert!(vehicle.can().is_ignition_on());
-        assert_eq!(vehicle.upper_display(true), UpperDisplay::Cluster);
-        assert_eq!(vehicle.upper_display(false), UpperDisplay::Cluster);
+        assert_eq!(vehicle.upper_display(), UpperDisplay::Cluster);
         vehicle.apply(&panel(PanelKey::Hazard, KeyAction::Press), now);
         assert!(vehicle.hazard());
         vehicle.apply(&panel(PanelKey::Media, KeyAction::Press), now);
         vehicle.apply(&panel(PanelKey::Hazard, KeyAction::Release), now);
         assert!(vehicle.hazard());
         // Switching ignition off keeps PreStart while the BSI bus is awake, then Dark once
-        // asleep and the unit has stopped (or when locked).
+        // the bus sleeps (`on_power_off`).
         vehicle.apply(&panel(PanelKey::StartStop, KeyAction::Press), now);
         assert!(!vehicle.can().is_ignition_on());
-        assert_eq!(vehicle.upper_display(true), UpperDisplay::PreStart);
-        assert_eq!(vehicle.upper_display(false), UpperDisplay::PreStart);
+        assert_eq!(vehicle.upper_display(), UpperDisplay::PreStart);
         vehicle.on_power_off(now);
-        assert_eq!(vehicle.upper_display(false), UpperDisplay::Dark);
-        vehicle.set_locked(true, now);
-        assert_eq!(vehicle.upper_display(true), UpperDisplay::Dark);
+        assert_eq!(vehicle.upper_display(), UpperDisplay::Dark);
     }
 }

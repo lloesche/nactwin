@@ -487,12 +487,16 @@ fn vehicle_section(ui: &mut Ui, vehicle: &Bsi, now: Instant) -> Vec<SidebarActio
             out.push(SidebarAction::DriverDoor(door_open));
         }
         let mut locked = vehicle.locked();
+        let lock_hint = "Locking with the ignition off asserts DMD_EXTINCTION_MEDIA and shortens \
+                         the BSI bus sleep delay from 3 min to 1 min (also controlled by the key \
+                         fob in the cockpit; unavailable while the ignition is on).";
         if ui
-            .checkbox(&mut locked, "Central lock")
-            .on_hover_text(
-                "Locking with the ignition off asserts DMD_EXTINCTION_MEDIA and shortens the BSI \
-                 bus sleep delay from 3 min to 1 min.",
+            .add_enabled(
+                !vehicle.can().is_ignition_on(),
+                egui::Checkbox::new(&mut locked, "Central lock"),
             )
+            .on_hover_text(lock_hint)
+            .on_disabled_hover_text(lock_hint)
             .changed()
         {
             out.push(SidebarAction::Locked(locked));

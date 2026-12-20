@@ -1,7 +1,7 @@
 //! The artwork's files as written (`assets/cockpit/README.md`): the scene, the head unit's
 //! control poses, the steering-wheel kit, the pre-start upper display, the upper cluster's motion
-//! parts and the telematics box's roof panel. Read with serde; `super` turns them into the typed
-//! artwork.
+//! parts, the telematics box's roof panel and the smart key fob overlay. Read with serde; `super`
+//! turns them into the typed artwork.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -91,6 +91,26 @@ pub struct OverheadFile {
     pub gradients: HashMap<String, GradientDef>,
     pub layers: HashMap<String, Vec<ShapeDef>>,
     pub controls: Vec<PoseControlDef>,
+}
+
+/// `key-fob.json`: the smart key fob resting over the backup reader slot in scene coordinates:
+/// three complete overlay layers (`idle`, `lock-pressed`, `unlock-pressed`) and the closed hit
+/// outlines of its lock and unlock buttons.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyFobFile {
+    pub view_box: [f32; 4],
+    pub gradients: HashMap<String, GradientDef>,
+    pub layers: HashMap<String, Vec<ShapeDef>>,
+    pub controls: HashMap<String, KeyFobControlDef>,
+    pub draw_order: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyFobControlDef {
+    pub pressed: String,
+    pub outline: Vec<Command>,
 }
 
 /// `wheel.json`: the steering wheel in its own coordinates.

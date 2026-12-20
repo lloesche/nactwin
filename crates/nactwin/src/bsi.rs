@@ -16,7 +16,7 @@ use nac_vuc::can::{
 use nac_vuc::protocol::HostMessage;
 
 use crate::dashboard::UpperDisplay;
-use crate::events::{InputEvent, Key, KeyAction, PanelKey};
+use crate::events::{InputEvent, Key, KeyAction, KeyFobButton, PanelKey};
 
 /// Holding START/STOP this long after switching the ignition off cuts the unit's power, as a
 /// disconnected battery does (without a shutdown).
@@ -94,7 +94,7 @@ impl Default for Bsi {
             },
             hazard: false,
             driver_door_open: false,
-            locked: false,
+            locked: true,
             power_cut_at: None,
             wakeup_at: None,
             standby_at: None,
@@ -144,13 +144,12 @@ impl Bsi {
     /// Which view the 12" upper instrument panel currently shows.
     ///
     /// Ignition ON shows the full instrument cluster. With ignition off, the pre-start prompt is
-    /// shown while the comfort CAN bus is awake (after-run, door/unlock wake, shutting down) or
-    /// while the car is unlocked and awake (e.g. before first start or attached externally); once
-    /// the bus sleeps and the car is locked or stopped, the upper panel is dark.
-    pub const fn upper_display(&self, car_awake: bool) -> UpperDisplay {
+    /// shown while the comfort CAN bus is awake (`PHASE_VIE != Standby`: door/unlock wake,
+    /// after-run, entering standby); once the bus is in `Standby`, the upper panel is dark.
+    pub const fn upper_display(&self) -> UpperDisplay {
         if self.can.is_ignition_on() {
             UpperDisplay::Cluster
-        } else if self.can.life_phase.is_awake() || (!self.locked && car_awake) {
+        } else if self.can.life_phase.is_awake() {
             UpperDisplay::PreStart
         } else {
             UpperDisplay::Dark
@@ -168,7 +167,7 @@ impl Bsi {
         self.sleep_at.map(|at| at.saturating_duration_since(now))
     }
 
-    /// Sets the initial ignition state directly (e.g., at startup or `--attach`) without
+    /// Sets the initial ignition state directly (e.g., at startup or `--vnc` attach) without
     /// emitting link messages.
     pub fn set_ignition(&mut self, on: bool) {
         self.can.ignition = if on { Ignition::On } else { Ignition::Off };
@@ -181,6 +180,7 @@ impl Bsi {
         self.sleep_at = None;
         self.economy_started_at = None;
         if on {
+            self.locked = false;
             self.can.electrical_network = ElectricalNetwork::Normal;
             self.economy_budget = ECONOMY_TIMEOUT;
         }
@@ -191,6 +191,7 @@ impl Bsi {
         let mut update = BsiUpdate::default();
         if on {
             let needs_boot = !self.can.is_ignition_on() || !self.can.life_phase.is_awake();
+            self.locked = false;
             self.wakeup_at = None;
             self.standby_at = None;
             self.sleep_at = None;
@@ -238,19 +239,30 @@ impl Bsi {
     }
 
     /// Centrally locks or unlocks the car at `now`, returning VUC-link messages and any power demand.
+    ///
+    /// Locking while the ignition is on does nothing, as on the car. Unlocking an already-unlocked
+    /// car whose bus has fallen asleep (or is entering standby) still wakes the bus into silent
+    /// `VisualOff` pre-wake.
     pub fn set_locked(&mut self, locked: bool, now: Instant) -> BsiUpdate {
-        if locked == self.locked {
-            return BsiUpdate::default();
-        }
-        self.locked = locked;
         let mut update = BsiUpdate::default();
         if locked {
-            if !self.can.is_ignition_on() && self.can.life_phase.is_awake() {
+            if self.can.is_ignition_on() || self.locked {
+                return update;
+            }
+            self.locked = true;
+            if self.can.life_phase.is_awake() {
                 self.set_shutdown_media(true, &mut update.messages);
                 self.arm_sleep_timer(now);
             }
-        } else if !self.wake_or_cancel_standby(now, &mut update) && !self.can.is_ignition_on() {
-            self.arm_sleep_timer(now);
+        } else {
+            let was_locked = self.locked;
+            self.locked = false;
+            if !self.wake_or_cancel_standby(now, &mut update)
+                && was_locked
+                && !self.can.is_ignition_on()
+            {
+                self.arm_sleep_timer(now);
+            }
         }
         update
     }
@@ -338,27 +350,29 @@ impl Bsi {
         }
     }
 
-    /// Reacts to cockpit controls owned by the vehicle (`START/STOP`, `Hazard`) at `now`,
-    /// returning any VUC-link messages and power demand produced.
+    /// Reacts to cockpit controls owned by the vehicle (`START/STOP`, `Hazard`, key fob lock and
+    /// unlock) at `now`, returning any VUC-link messages and power demand produced.
     pub fn apply(&mut self, event: &InputEvent, now: Instant) -> BsiUpdate {
-        let InputEvent::Key { key: Key::Panel(key), action } = event else {
+        let InputEvent::Key { key, action } = event else {
             return BsiUpdate::default();
         };
         match (key, action) {
-            (PanelKey::StartStop, KeyAction::Press) => {
+            (Key::Panel(PanelKey::StartStop), KeyAction::Press) => {
                 let next_on = !self.can.is_ignition_on();
                 let update = self.switch_ignition(next_on, now);
                 self.power_cut_at = (!next_on).then(|| now + POWER_CUT_HOLD);
                 update
             }
-            (PanelKey::StartStop, KeyAction::Release) => {
+            (Key::Panel(PanelKey::StartStop), KeyAction::Release) => {
                 self.power_cut_at = None;
                 BsiUpdate::default()
             }
-            (PanelKey::Hazard, KeyAction::Press) => {
+            (Key::Panel(PanelKey::Hazard), KeyAction::Press) => {
                 self.hazard = !self.hazard;
                 BsiUpdate::default()
             }
+            (Key::KeyFob(KeyFobButton::Lock), KeyAction::Press) => self.set_locked(true, now),
+            (Key::KeyFob(KeyFobButton::Unlock), KeyAction::Press) => self.set_locked(false, now),
             _ => BsiUpdate::default(),
         }
     }
@@ -884,8 +898,11 @@ mod tests {
         );
         assert!(bsi.can().radio_toggle);
         assert_eq!(bsi.can().life_phase, LifePhase::Wakeup);
-        assert_eq!(bsi.sleep_remaining(t0), Some(SLEEP_DELAY_UNLOCKED));
+        assert_eq!(bsi.sleep_remaining(t0), Some(SLEEP_DELAY_LOCKED));
         assert_eq!(bsi.economy_remaining(t0), Some(ECONOMY_TIMEOUT));
+        // Unlocking extends the sleep delay from locked (60 s) to unlocked (180 s).
+        bsi.set_locked(false, t0);
+        assert_eq!(bsi.sleep_remaining(t0), Some(SLEEP_DELAY_UNLOCKED));
 
         assert_eq!(
             bsi.sync_message(),
@@ -956,12 +973,12 @@ mod tests {
         let t0 = Instant::now();
         let mut bsi = Bsi::default();
 
-        // 1. Parked knob wake -> boots UserOn, then bus sleeps -> radio_toggle clears at Standby.
+        // 1. Parked knob wake -> boots UserOn, then locked bus sleeps -> radio_toggle clears at Standby.
         bsi.press_power_knob(t0);
         assert_eq!(boot_mode(bsi.sync_message(), t0), AppMode::UserOn);
         let t1 = t0 + WAKEUP_PULSE;
         bsi.tick(t1);
-        let t_sleep = t0 + SLEEP_DELAY_UNLOCKED;
+        let t_sleep = t0 + SLEEP_DELAY_LOCKED;
         bsi.tick(t_sleep);
         let t_standby = t_sleep + SWITCH_TO_STANDBY_PULSE;
         bsi.tick(t_standby);
@@ -1006,5 +1023,85 @@ mod tests {
         assert_eq!(bsi.power_cut_at(), Some(later(50) + POWER_CUT_HOLD));
         assert_eq!(bsi.tick(later(53)).demand, Some(PowerDemand::CutPower));
         assert_eq!(bsi.tick(later(54)).demand, None);
+    }
+
+    #[test]
+    fn key_fob_unlock_prewakes_silently_and_lock_is_ignored_with_ignition_on() {
+        use nac_vuc::controller::{Action, Vuc};
+        use nac_vuc::cuse_device::DeviceEvent;
+        use nac_vuc::devices::VucDevice;
+        use nac_vuc::protocol::GuestMessage;
+        use nac_vuc::sys::AppMode;
+
+        let t0 = Instant::now();
+        let mut bsi = Bsi::default();
+        assert!(bsi.locked(), "default session starts parked and centrally locked");
+        assert!(!bsi.can().life_phase.is_awake());
+        assert_eq!(bsi.upper_display(), UpperDisplay::Dark);
+
+        let fob = |button, action| InputEvent::Key { key: Key::KeyFob(button), action };
+        // Unlock wakes the bus, requests a boot, shows PreStart, and boots the VUC in VisualOff.
+        let unlock = bsi.apply(&fob(KeyFobButton::Unlock, KeyAction::Press), t0);
+        assert!(!bsi.locked());
+        assert_eq!(unlock.demand, Some(PowerDemand::Boot));
+        assert_eq!(unlock.messages, [HostMessage::LifePhase(LifePhase::Wakeup)]);
+        assert_eq!(bsi.upper_display(), UpperDisplay::PreStart);
+
+        let mut vuc = Vuc::new(t0);
+        assert_eq!(
+            vuc.host_message(&bsi.sync_message(), t0),
+            [Action::Host(GuestMessage::Mode(AppMode::VisualOff))]
+        );
+        let ready = DeviceEvent::Wrote { handle: 1, frame: vec![0xc1, 0x00, 0, 0, 0, 0] };
+        assert!(
+            vuc.device_event(VucDevice::Sys, &ready, t0)
+                .contains(&Action::Host(GuestMessage::Mode(AppMode::VisualOff)))
+        );
+
+        // Pressing START transitions cleanly to UserOn; pressing Lock while ignition is on is a
+        // no-op (does not lock, emit CAN frames, or arm bus sleep).
+        let t1 = t0 + Duration::from_secs(5);
+        bsi.switch_ignition(true, t1);
+        assert!(!bsi.locked());
+        assert_eq!(bsi.apply(&fob(KeyFobButton::Lock, KeyAction::Press), t1), BsiUpdate::default());
+        assert!(!bsi.locked(), "locking while ignition is on must do nothing");
+        assert_eq!(bsi.sleep_remaining(t1), None);
+
+        // Switching ignition off then pressing Lock locks the car, asserts DMD_EXTINCTION_MEDIA,
+        // and schedules the 60 s locked bus sleep.
+        let t2 = t1 + Duration::from_secs(5);
+        bsi.switch_ignition(false, t2);
+        let lock = bsi.apply(&fob(KeyFobButton::Lock, KeyAction::Press), t2);
+        assert!(bsi.locked());
+        assert_eq!(lock.messages, [HostMessage::ShutdownMedia { active: true }]);
+        assert_eq!(bsi.sleep_remaining(t2), Some(SLEEP_DELAY_LOCKED));
+
+        // Unlocking during SwitchToStandby (even if already unlocked) cancels standby back to Normal.
+        let t_sw = t2 + SLEEP_DELAY_LOCKED;
+        bsi.tick(t_sw);
+        assert_eq!(bsi.can().life_phase, LifePhase::SwitchToStandby);
+        let cancel = bsi.apply(&fob(KeyFobButton::Unlock, KeyAction::Press), t_sw);
+        assert!(!bsi.locked());
+        assert_eq!(bsi.can().life_phase, LifePhase::Normal);
+        assert_eq!(cancel.messages, [HostMessage::LifePhase(LifePhase::Normal)]);
+        assert_eq!(bsi.sleep_remaining(t_sw), Some(SLEEP_DELAY_UNLOCKED));
+        let t_sw2 = t_sw + SLEEP_DELAY_UNLOCKED;
+        bsi.tick(t_sw2);
+        assert_eq!(bsi.can().life_phase, LifePhase::SwitchToStandby);
+        let cancel_unlocked = bsi.apply(&fob(KeyFobButton::Unlock, KeyAction::Press), t_sw2);
+        assert_eq!(bsi.can().life_phase, LifePhase::Normal);
+        assert_eq!(cancel_unlocked.messages, [HostMessage::LifePhase(LifePhase::Normal)]);
+
+        // After the bus sleeps while unlocked, pressing Unlock on the fob still wakes the sleeping
+        // bus into silent pre-wake.
+        let t_sleep2 = t_sw2 + SLEEP_DELAY_UNLOCKED + SWITCH_TO_STANDBY_PULSE;
+        bsi.tick(t_sw2 + SLEEP_DELAY_UNLOCKED);
+        bsi.tick(t_sleep2);
+        assert!(!bsi.locked());
+        assert!(!bsi.can().life_phase.is_awake());
+        assert_eq!(bsi.upper_display(), UpperDisplay::Dark);
+        let rewake = bsi.apply(&fob(KeyFobButton::Unlock, KeyAction::Press), t_sleep2);
+        assert_eq!(rewake.demand, Some(PowerDemand::Boot));
+        assert_eq!(rewake.messages, [HostMessage::LifePhase(LifePhase::Wakeup)]);
     }
 }

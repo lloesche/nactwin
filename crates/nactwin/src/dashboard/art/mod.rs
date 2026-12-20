@@ -2,15 +2,16 @@
 //! system, the scene's 2688 × 1512 canvas, and the controls whose layers change with their
 //! state.
 //!
-//! Six files make it up. The scene draws the whole cockpit at rest. The head unit's poses
+//! Seven files make it up. The scene draws the whole cockpit at rest. The head unit's poses
 //! replace its START/STOP and volume-knob layers, the steering-wheel kit replaces its steering
 //! wheel (a base drawing plus one pose per control, drawn in the wheel's own coordinates and
 //! placed by the scene's wheel matrix), `pre-start.json` supplies the alternate pre-start upper
 //! display in scene coordinates, `cluster-motion.json` supplies the upper-cluster animation parts
-//! and measured timing tables, and the roof panel of the telematics box, with its buttons, is
-//! drawn over the scene only where the car has the box. Loading maps the kit into scene
-//! coordinates, resolves every paint against its own file's gradients and folds opacities into
-//! the paints, so what is left to draw is plain shapes.
+//! and measured timing tables, `key-fob.json` draws the smart key fob overlay above the backup
+//! reader slot, and the roof panel of the telematics box, with its buttons, is drawn over the
+//! scene only where the car has the box. Loading maps the kit into scene coordinates, resolves
+//! every paint against its own file's gradients and folds opacities into the paints, so what is
+//! left to draw is plain shapes.
 
 mod format;
 pub mod geometry;
@@ -31,14 +32,17 @@ const WHEEL: &str = include_str!("../../../assets/cockpit/wheel.json");
 const PRE_START: &str = include_str!("../../../assets/cockpit/pre-start.json");
 const CLUSTER_MOTION: &str = include_str!("../../../assets/cockpit/cluster-motion.json");
 const OVERHEAD: &str = include_str!("../../../assets/cockpit/overhead.json");
+const KEY_FOB: &str = include_str!("../../../assets/cockpit/key-fob.json");
 
 /// The scene layer the steering-wheel kit replaces.
 const STEERING_WHEEL: &str = "steering-wheel";
+/// The head-unit START/STOP control, right after which the smart key fob overlay is drawn.
+const START_BUTTON: &str = "hu-start";
 
 /// The embedded artwork, read on first use.
 pub fn artwork() -> &'static Artwork {
     static ARTWORK: LazyLock<Artwork> = LazyLock::new(|| {
-        Artwork::parse(SCENE, HEAD_UNIT, WHEEL, PRE_START, CLUSTER_MOTION, OVERHEAD)
+        Artwork::parse(SCENE, HEAD_UNIT, WHEEL, PRE_START, CLUSTER_MOTION, OVERHEAD, KEY_FOB)
             .expect("the embedded artwork is valid (tested)")
     });
     &ARTWORK
@@ -142,10 +146,9 @@ pub struct Control {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ControlKind {
     Button,
-    /// Pressed at either end: `plus` above `split_y`, `minus` below.
-    Rocker {
-        split_y: f32,
-    },
+    /// Two-position control with a rest pose plus a first and second pressed pose (either a
+    /// steering-wheel rocker split horizontally, or two separate outlines sharing one overlay).
+    TwoWay,
     /// A scroll wheel: turns, and can be pushed.
     Roller,
     /// A rotary knob: turns, and can be pushed.
@@ -157,7 +160,7 @@ impl ControlKind {
     pub fn poses(self) -> Vec<Pose> {
         match self {
             ControlKind::Button => vec![Pose::Rest, Pose::Pressed],
-            ControlKind::Rocker { .. } => vec![Pose::Rest, Pose::Plus, Pose::Minus],
+            ControlKind::TwoWay => vec![Pose::Rest, Pose::First, Pose::Second],
             ControlKind::Roller | ControlKind::Knob => (0..PHASES)
                 .flat_map(|phase| [false, true].map(|pushed| Pose::Turned { pushed, phase }))
                 .collect(),
@@ -168,8 +171,18 @@ impl ControlKind {
 /// The part of the scene a control takes the pointer in.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Area {
-    Ellipse { center: Pos2, radii: Vec2 },
+    Ellipse {
+        center: Pos2,
+        radii: Vec2,
+    },
     Outline(Outline),
+    /// One outline split horizontally at `split_y` (`p.y < split_y` is the first end).
+    SplitOutline {
+        outline: Outline,
+        split_y: f32,
+    },
+    /// Two separate closed hit outlines sharing one drawn overlay (first, second).
+    Pair(Outline, Outline),
 }
 
 impl Area {
@@ -177,9 +190,21 @@ impl Area {
     pub fn contains(&self, p: Pos2, tolerance: f32) -> bool {
         match self {
             Area::Ellipse { center, radii } => ((p - *center) / *radii).length_sq() <= 1.0,
-            Area::Outline(outline) => outline.contains(p, tolerance),
+            Area::Outline(outline) | Area::SplitOutline { outline, .. } => {
+                outline.contains(p, tolerance)
+            }
+            Area::Pair(first, second) => {
+                first.contains(p, tolerance) || second.contains(p, tolerance)
+            }
         }
     }
+}
+
+/// Which end or button of a two-way control a point hits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    First,
+    Second,
 }
 
 /// How a control looks: the artwork's states.
@@ -187,9 +212,10 @@ impl Area {
 pub enum Pose {
     Rest,
     Pressed,
-    /// A rocker tilted to one end.
-    Plus,
-    Minus,
+    /// First end or button of a two-way control (`plus` on a rocker, `lock` on the key fob).
+    First,
+    /// Second end or button of a two-way control (`minus` on a rocker, `unlock` on the key fob).
+    Second,
     /// A roller or knob, released or pushed, in one of the phases of its grip's ridges.
     Turned {
         pushed: bool,
@@ -219,8 +245,8 @@ impl Pose {
         Some(match state {
             "rest" => Pose::Rest,
             "pressed" => Pose::Pressed,
-            "plus" => Pose::Plus,
-            "minus" => Pose::Minus,
+            "plus" => Pose::First,
+            "minus" => Pose::Second,
             _ => {
                 let (grip, phase) = state.split_once('-')?;
                 let pushed = match grip {
@@ -252,11 +278,24 @@ impl Control {
         self.area.contains(p, tolerance)
     }
 
-    /// Whether `p` presses a rocker's upper end (any other control counts as one end).
-    pub fn is_upper_end(&self, p: Pos2) -> bool {
-        match self.kind {
-            ControlKind::Rocker { split_y } => p.y < split_y,
-            _ => true,
+    /// Which end or button of a two-way control `p` hits (`p.y < split_y` on a split rocker
+    /// outline, or the matching outline of a two-button pair); `None` outside both or on other
+    /// control kinds.
+    pub fn two_way_end(&self, p: Pos2) -> Option<End> {
+        match &self.area {
+            Area::SplitOutline { outline, split_y } if outline.contains(p, 0.0) => {
+                Some(if p.y < *split_y { End::First } else { End::Second })
+            }
+            Area::Pair(first, second) => {
+                if first.contains(p, 0.0) {
+                    Some(End::First)
+                } else if second.contains(p, 0.0) {
+                    Some(End::Second)
+                } else {
+                    None
+                }
+            }
+            _ => None,
         }
     }
 
@@ -297,6 +336,7 @@ impl Artwork {
         pre_start: &str,
         cluster_motion: &str,
         overhead: &str,
+        key_fob: &str,
     ) -> Result<Artwork, String> {
         let scene: format::SceneFile = read("cockpit.json", scene)?;
         let head_unit: format::PosesFile = read("head-unit.json", head_unit)?;
@@ -304,6 +344,7 @@ impl Artwork {
         let pre_start: format::PreStartFile = read("pre-start.json", pre_start)?;
         let cluster_motion: format::MotionFile = read("cluster-motion.json", cluster_motion)?;
         let overhead: format::OverheadFile = read("overhead.json", overhead)?;
+        let key_fob: format::KeyFobFile = read("key-fob.json", key_fob)?;
         for (file, phases) in [("head-unit.json", head_unit.phases), ("wheel.json", wheel.phases)] {
             if phases != PHASES {
                 return Err(format!("{file}: {phases} phases, expected {PHASES}"));
@@ -312,6 +353,7 @@ impl Artwork {
         for (file, view_box) in [
             ("pre-start.json", pre_start.view_box),
             ("cluster-motion.json", cluster_motion.view_box),
+            ("key-fob.json", key_fob.view_box),
         ] {
             if view_box != scene.view_box {
                 return Err(format!(
@@ -331,6 +373,7 @@ impl Artwork {
             ("pre-start.json", pre_start.layers, &pre_start.gradients, &in_scene),
             ("cluster-motion.json", cluster_motion.layers, &cluster_motion.gradients, &in_scene),
             ("overhead.json", overhead.layers, &overhead.gradients, &in_scene),
+            ("key-fob.json", key_fob.layers, &key_fob.gradients, &in_scene),
         ] {
             for (id, shapes) in defs {
                 let shapes = shapes
@@ -353,6 +396,7 @@ impl Artwork {
 
         let mut controls = Vec::new();
         let mut order = Vec::new();
+        let mut key_fob_placed = false;
         for id in scene.draw_order {
             if id == STEERING_WHEEL {
                 order.push(Item::Layer(wheel.base.clone()));
@@ -363,9 +407,19 @@ impl Artwork {
             } else if let Some(def) = head_unit.controls.iter().find(|c| c.id == id) {
                 order.push(Item::Control(controls.len()));
                 controls.push(posed_control(def).map_err(|e| format!("head-unit.json: {e}"))?);
+                if def.id == START_BUTTON {
+                    order.push(Item::Control(controls.len()));
+                    controls.push(key_fob_control(&key_fob.draw_order, &key_fob.controls)?);
+                    key_fob_placed = true;
+                }
             } else {
                 order.push(Item::Layer(id));
             }
+        }
+        if !key_fob_placed {
+            return Err(format!(
+                "cockpit.json: drawOrder missing {START_BUTTON} for key-fob placement"
+            ));
         }
         let mut overhead_order = vec![Item::Layer(overhead.base)];
         for def in &overhead.controls {
@@ -399,8 +453,17 @@ impl Artwork {
         Ok(artwork)
     }
 
-    /// Every layer the drawing names exists.
+    /// Every layer the drawing names exists, and every control's kind matches its hit area.
     fn check(&self) -> Result<(), String> {
+        for control in &self.controls {
+            let two_way_area = matches!(control.area, Area::SplitOutline { .. } | Area::Pair(..));
+            if (control.kind == ControlKind::TwoWay) != two_way_area {
+                return Err(format!(
+                    "control {}: kind {:?} does not match area {:?}",
+                    control.id, control.kind, control.area
+                ));
+            }
+        }
         let named = self.order.iter().chain(&self.overhead).filter_map(|item| match item {
             Item::Layer(id) => Some(id.as_str()),
             Item::Control(_) => None,
@@ -446,20 +509,21 @@ fn screen(screens: &HashMap<String, [f32; 4]>, id: &str) -> Result<Rect, String>
     screens.get(id).copied().map(rect).ok_or_else(|| format!("no screen {id}"))
 }
 
-fn kind(kind: format::Kind, split_y: Option<f32>) -> Result<ControlKind, String> {
-    Ok(match kind {
+fn kind(kind: format::Kind) -> ControlKind {
+    match kind {
         format::Kind::Button => ControlKind::Button,
         format::Kind::Roller => ControlKind::Roller,
         format::Kind::Knob => ControlKind::Knob,
-        format::Kind::Rocker => {
-            ControlKind::Rocker { split_y: split_y.ok_or("a rocker without split_y")? }
-        }
-    })
+        format::Kind::Rocker => ControlKind::TwoWay,
+    }
 }
 
 /// A control drawn in scene coordinates, with an elliptic hit area.
 fn posed_control(def: &format::PoseControlDef) -> Result<Control, String> {
-    let kind = kind(def.kind, None)?;
+    if def.kind == format::Kind::Rocker {
+        return Err(format!("control {}: an elliptic control cannot be a rocker", def.id));
+    }
+    let kind = kind(def.kind);
     Ok(Control {
         id: def.id.clone(),
         kind,
@@ -471,16 +535,56 @@ fn posed_control(def: &format::PoseControlDef) -> Result<Control, String> {
     })
 }
 
+/// The smart key fob overlay: one drawn control with two closed button outlines (`lock`, `unlock`).
+fn key_fob_control(
+    draw_order: &[String],
+    controls: &HashMap<String, format::KeyFobControlDef>,
+) -> Result<Control, String> {
+    let [idle] = draw_order else {
+        return Err(format!(
+            "key-fob.json: expected one idle layer in drawOrder, got {draw_order:?}"
+        ));
+    };
+    let button = |id: &str| -> Result<(&format::KeyFobControlDef, Outline), String> {
+        let def =
+            controls.get(id).ok_or_else(|| format!("key-fob.json: missing control {id:?}"))?;
+        let outline = path(&def.outline).map_err(|e| format!("key-fob.json: control {id}: {e}"))?;
+        Ok((def, Outline::new(&outline)))
+    };
+    let (lock, lock_outline) = button("lock")?;
+    let (unlock, unlock_outline) = button("unlock")?;
+    let states = HashMap::from([
+        (Pose::Rest, idle.clone()),
+        (Pose::First, lock.pressed.clone()),
+        (Pose::Second, unlock.pressed.clone()),
+    ]);
+    Ok(Control {
+        id: "key-fob".into(),
+        kind: ControlKind::TwoWay,
+        area: Area::Pair(lock_outline, unlock_outline),
+        states,
+    })
+}
+
 /// A wheel control, mapped into the scene by `placement`.
 fn wheel_control(def: &format::WheelControlDef, placement: &Affine) -> Result<Control, String> {
     let hit = path(&def.hit).map_err(|e| format!("wheel.json: control {}: {e}", def.id))?;
     let hit = hit.transformed(placement);
-    let split_y = def.split_y.map(|y| placement.apply(pos2(hit.bounds().center().x, y)).y);
-    let kind = kind(def.kind, split_y)?;
+    let kind = kind(def.kind);
+    let area = match def.kind {
+        format::Kind::Rocker => {
+            let split_y = def
+                .split_y
+                .map(|y| placement.apply(pos2(hit.bounds().center().x, y)).y)
+                .ok_or("a rocker without split_y")?;
+            Area::SplitOutline { outline: Outline::new(&hit), split_y }
+        }
+        _ => Area::Outline(Outline::new(&hit)),
+    };
     Ok(Control {
         id: def.id.clone(),
         kind,
-        area: Area::Outline(Outline::new(&hit)),
+        area,
         states: states(&def.id, kind, &def.states).map_err(|e| format!("wheel.json: {e}"))?,
     })
 }
@@ -635,12 +739,22 @@ mod tests {
         assert_eq!(art.navigation.min, pos2(1700.0, 132.0));
         assert_eq!(art.console, Rect::from_min_size(pos2(38.0, 846.0), vec2(896.0, 560.0)));
         assert!(art.hit_box("hu-nav").is_some());
-        // The steering wheel's 14 controls, START/STOP and the volume knob, and the roof
-        // panel's two buttons.
-        assert_eq!(art.controls.len(), 18);
+        // The steering wheel's 14 controls, START/STOP and the volume knob, the smart key fob,
+        // and the roof panel's two buttons.
+        assert_eq!(art.controls.len(), 19);
         assert_eq!(art.overhead.len(), 3);
         assert!(!art.order.iter().any(|item| art.overhead.contains(item)));
         assert!(!art.order.contains(&Item::Layer(STEERING_WHEEL.into())));
+        let fob = art.controls.iter().find(|c| c.id == "key-fob").expect("key-fob control");
+        assert_eq!(fob.kind, ControlKind::TwoWay);
+        assert_eq!(fob.two_way_end(pos2(1090.0467, 1316.9947)), Some(End::First));
+        assert_eq!(fob.two_way_end(pos2(1136.7867, 1398.1747)), Some(End::Second));
+        assert_eq!(fob.two_way_end(pos2(1113.0, 1358.0)), None, "boot button is visual only");
+        assert_eq!(
+            fob.two_way_end(pos2(1156.0, 1456.0)),
+            None,
+            "mechanical release is visual only"
+        );
         assert_eq!(art.pre_start.len(), 10);
         for id in &art.pre_start {
             assert!(!art.layer(id).is_empty(), "pre-start layer {id} is empty");
@@ -658,47 +772,141 @@ mod tests {
     fn malformed_pre_start_and_motion_artwork_are_rejected() {
         let wrong_vb = PRE_START.replace("[0.0,0.0,2688.0,1512.0]", "[0.0,0.0,1000.0,500.0]");
         assert!(
-            Artwork::parse(SCENE, HEAD_UNIT, WHEEL, &wrong_vb, CLUSTER_MOTION, OVERHEAD).is_err()
+            Artwork::parse(SCENE, HEAD_UNIT, WHEEL, &wrong_vb, CLUSTER_MOTION, OVERHEAD, KEY_FOB)
+                .is_err()
         );
 
         let unknown_layer = PRE_START.replace("\"pre-parking-brake\",", "\"pre-nonexistent\",");
         assert!(
-            Artwork::parse(SCENE, HEAD_UNIT, WHEEL, &unknown_layer, CLUSTER_MOTION, OVERHEAD)
-                .is_err()
+            Artwork::parse(
+                SCENE,
+                HEAD_UNIT,
+                WHEEL,
+                &unknown_layer,
+                CLUSTER_MOTION,
+                OVERHEAD,
+                KEY_FOB,
+            )
+            .is_err()
         );
 
         let wrong_motion_vb =
             CLUSTER_MOTION.replace("[0.0,0.0,2688.0,1512.0]", "[0.0,0.0,1000.0,500.0]");
         assert_ne!(wrong_motion_vb, CLUSTER_MOTION);
         assert!(
-            Artwork::parse(SCENE, HEAD_UNIT, WHEEL, PRE_START, &wrong_motion_vb, OVERHEAD).is_err()
+            Artwork::parse(
+                SCENE,
+                HEAD_UNIT,
+                WHEEL,
+                PRE_START,
+                &wrong_motion_vb,
+                OVERHEAD,
+                KEY_FOB,
+            )
+            .is_err()
         );
 
         let missing_brick = CLUSTER_MOTION.replace("\"brick-7\"", "\"brick-99\"");
         assert_ne!(missing_brick, CLUSTER_MOTION);
         assert!(
-            Artwork::parse(SCENE, HEAD_UNIT, WHEEL, PRE_START, &missing_brick, OVERHEAD).is_err()
+            Artwork::parse(SCENE, HEAD_UNIT, WHEEL, PRE_START, &missing_brick, OVERHEAD, KEY_FOB)
+                .is_err()
         );
 
         let missing_layer = CLUSTER_MOTION.replace("\"pane-night\"", "\"pane-missing\"");
         assert_ne!(missing_layer, CLUSTER_MOTION);
-        let parsed = Artwork::parse(SCENE, HEAD_UNIT, WHEEL, PRE_START, &missing_layer, OVERHEAD)
-            .expect("art parses without motion::compose coupling");
+        let parsed =
+            Artwork::parse(SCENE, HEAD_UNIT, WHEEL, PRE_START, &missing_layer, OVERHEAD, KEY_FOB)
+                .expect("art parses without motion::compose coupling");
         assert!(crate::dashboard::motion::check(&parsed).is_err());
+
+        let wrong_fob_vb = KEY_FOB.replace("2688", "1000");
+        assert_ne!(wrong_fob_vb, KEY_FOB);
+        assert!(
+            Artwork::parse(
+                SCENE,
+                HEAD_UNIT,
+                WHEEL,
+                PRE_START,
+                CLUSTER_MOTION,
+                OVERHEAD,
+                &wrong_fob_vb,
+            )
+            .is_err()
+        );
+        let missing_unlock = KEY_FOB.replace("\"unlock\":{", "\"other\":{");
+        assert_ne!(missing_unlock, KEY_FOB);
+        assert!(
+            Artwork::parse(
+                SCENE,
+                HEAD_UNIT,
+                WHEEL,
+                PRE_START,
+                CLUSTER_MOTION,
+                OVERHEAD,
+                &missing_unlock,
+            )
+            .is_err()
+        );
+        let extra_draw_order = KEY_FOB.replace("\"drawOrder\":[\"idle\"]", "\"drawOrder\":[]");
+        assert_ne!(extra_draw_order, KEY_FOB);
+        assert!(
+            Artwork::parse(
+                SCENE,
+                HEAD_UNIT,
+                WHEEL,
+                PRE_START,
+                CLUSTER_MOTION,
+                OVERHEAD,
+                &extra_draw_order,
+            )
+            .is_err()
+        );
+        let missing_start_anchor = SCENE.replace("\"hu-start\",", "");
+        assert_ne!(missing_start_anchor, SCENE);
+        assert!(
+            Artwork::parse(
+                &missing_start_anchor,
+                HEAD_UNIT,
+                WHEEL,
+                PRE_START,
+                CLUSTER_MOTION,
+                OVERHEAD,
+                KEY_FOB,
+            )
+            .is_err()
+        );
+        let rocker_in_head_unit = HEAD_UNIT.replacen("\"button\"", "\"rocker\"", 1);
+        assert_ne!(rocker_in_head_unit, HEAD_UNIT);
+        assert!(
+            Artwork::parse(
+                SCENE,
+                &rocker_in_head_unit,
+                WHEEL,
+                PRE_START,
+                CLUSTER_MOTION,
+                OVERHEAD,
+                KEY_FOB,
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn every_control_has_every_pose_of_its_kind() {
         let art = artwork();
-        let wheel = art.controls.iter().filter(|c| matches!(c.area, Area::Outline(_)));
+        let wheel = art
+            .controls
+            .iter()
+            .filter(|c| matches!(c.area, Area::Outline(_) | Area::SplitOutline { .. }));
         let count = |controls: &mut dyn Iterator<Item = &Control>| {
             controls.map(|c| c.kind.poses().len()).sum::<usize>()
         };
         assert_eq!(count(&mut wheel.clone()), 86, "the steering wheel's 14 controls");
         assert_eq!(
             count(&mut art.controls.iter()),
-            86 + 18 + 4,
-            "and START/STOP, the knob and the roof panel's buttons"
+            86 + 18 + 4 + 3,
+            "and START/STOP, the knob, the roof panel's buttons, and the key fob"
         );
         for control in &art.controls {
             for pose in control.kind.poses() {
@@ -733,7 +941,7 @@ mod tests {
         // The pause key's centre on the wheel, through the scene's wheel matrix.
         assert!(pause.area.contains(pos2(354.0 * 0.98 - 40.0, 498.0 * 0.98 - 61.76), 0.0));
         let speed = control("speed");
-        let ControlKind::Rocker { split_y } = speed.kind else { panic!("{:?}", speed.kind) };
+        let Area::SplitOutline { split_y, .. } = speed.area else { panic!("{:?}", speed.area) };
         assert!((split_y - (558.0 * 0.98 - 61.76)).abs() < 1e-3);
         let knob = control("hu-volume");
         assert!(knob.area.contains(pos2(2555.0, 999.0), 0.0));
@@ -762,7 +970,7 @@ mod tests {
     #[test]
     fn poses_are_read_from_the_artworks_names() {
         assert_eq!(Pose::parse("rest"), Some(Pose::Rest));
-        assert_eq!(Pose::parse("minus"), Some(Pose::Minus));
+        assert_eq!(Pose::parse("minus"), Some(Pose::Second));
         assert_eq!(Pose::parse("free-3"), Some(Pose::turned(false, 3)));
         assert_eq!(Pose::parse("push-1"), Some(Pose::turned(true, 9)));
         assert_eq!(Pose::turned(false, -1), Pose::Turned { pushed: false, phase: 7 }, "backwards");

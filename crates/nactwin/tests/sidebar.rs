@@ -58,22 +58,28 @@ struct Harness {
 impl Harness {
     fn new(name: &str, settings: UserSettings, create_machine_run_dir: bool) -> Self {
         let data_dir = fresh_dir(name);
-        Self::in_dir_with_error(data_dir, settings, create_machine_run_dir, None)
+        Self::build(data_dir, settings, create_machine_run_dir, false, None)
+    }
+
+    fn with_start(name: &str) -> Self {
+        let data_dir = fresh_dir(name);
+        Self::build(data_dir, UserSettings::default(), false, true, None)
     }
 
     fn with_startup_error(name: &str, error: &str) -> Self {
         let data_dir = fresh_dir(name);
-        Self::in_dir_with_error(data_dir, UserSettings::default(), false, Some(error))
+        Self::build(data_dir, UserSettings::default(), false, false, Some(error))
     }
 
     fn in_dir(data_dir: PathBuf, settings: UserSettings, create_machine_run_dir: bool) -> Self {
-        Self::in_dir_with_error(data_dir, settings, create_machine_run_dir, None)
+        Self::build(data_dir, settings, create_machine_run_dir, false, None)
     }
 
-    fn in_dir_with_error(
+    fn build(
         data_dir: PathBuf,
         settings: UserSettings,
         create_machine_run_dir: bool,
+        start: bool,
         startup_error: Option<&str>,
     ) -> Self {
         let machine_dir = data_dir.join("machines/default");
@@ -103,7 +109,7 @@ impl Harness {
             enlarge_console: false,
             telematics_box: true,
             cluster_guidance: nactwin::dashboard::DEFAULT_CLUSTER_GUIDANCE,
-            start: false,
+            start,
             screenshot: None,
             data_dir: data_dir.clone(),
             machine_dir,
@@ -346,7 +352,7 @@ fn sidebar_log_buttons_open_app_logs_and_machine_logs_folders() {
 fn sidebar_vehicle_controls_update_bsi_and_persist_after_run_setting() {
     let mut h = Harness::new("vehicle", UserSettings::default(), false);
     assert!(!h.app.vehicle().driver_door_open());
-    assert!(!h.app.vehicle().locked());
+    assert!(h.app.vehicle().locked(), "interactive default starts centrally locked");
     assert!(!h.app.vehicle().can().electrical_network.is_economy());
     assert!(!h.app.settings().saved().shutdown_media_evo, "OPTION_SHUTDOWN_MEDIA_EVO defaults off");
 
@@ -355,7 +361,16 @@ fn sidebar_vehicle_controls_update_bsi_and_persist_after_run_setting() {
     assert!(h.app.vehicle().can().life_phase.is_awake(), "opening door wakes parked bus");
 
     h.click_text("Central lock");
+    assert!(!h.app.vehicle().locked());
+    h.click_text("Central lock");
     assert!(h.app.vehicle().locked());
+
+    // While ignition is on, "Central lock" is disabled and clicking it has no effect.
+    let mut on = Harness::with_start("vehicle-ignition-on");
+    assert!(on.app.vehicle().can().is_ignition_on());
+    assert!(!on.app.vehicle().locked());
+    on.click_text("Central lock");
+    assert!(!on.app.vehicle().locked(), "Central lock must stay disabled while ignition is on");
 
     h.click_text("Power save");
     assert!(h.app.vehicle().can().electrical_network.is_economy());

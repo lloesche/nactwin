@@ -23,8 +23,8 @@ options:
   --serial <addr>      with --vnc: the emulator's serial console is at <addr>
   --touch <addr>       with --vnc: the emulator's touch link is at <addr>
   --vuc <addr>         with --vnc: the emulator's VUC link is at <addr>
-  --start              press START right away: the head unit boots once its firmware is
-                       read (otherwise it waits for START/STOP in the cockpit)
+  --start              unlock and press START right away: the head unit boots once its firmware
+                       is read (otherwise the car starts parked and locked until Unlock or START)
   --console            start with the laptop's serial console enlarged over the cockpit
   --no-atb             the car has no telematics box (by default it has one: the SOS and
                        assistance buttons in the roof, and the head unit's mobile data)

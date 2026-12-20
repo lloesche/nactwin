@@ -237,6 +237,26 @@ impl LimitCruise {
     }
 }
 
+/// Buttons on the smart key fob resting over the backup reader slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum KeyFobButton {
+    Lock,
+    Unlock,
+}
+
+impl KeyFobButton {
+    pub fn label(self) -> &'static str {
+        match self {
+            KeyFobButton::Lock => "key fob lock",
+            KeyFobButton::Unlock => "key fob unlock",
+        }
+    }
+
+    pub fn owner(self) -> Unit {
+        Unit::Vehicle
+    }
+}
+
 /// A key anywhere in the cockpit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
@@ -244,6 +264,8 @@ pub enum Key {
     Wheel(WheelButton),
     /// The telematics box's buttons in the roof panel.
     Roof(nac_atb::Button),
+    /// The smart key fob's lock and unlock buttons.
+    KeyFob(KeyFobButton),
 }
 
 impl Key {
@@ -252,6 +274,7 @@ impl Key {
             Key::Panel(key) => key.label(),
             Key::Wheel(button) => button.label(),
             Key::Roof(button) => button.label(),
+            Key::KeyFob(button) => button.label(),
         }
     }
 
@@ -260,6 +283,7 @@ impl Key {
             Key::Panel(key) => key.owner(),
             Key::Wheel(button) => button.owner(),
             Key::Roof(_) => Unit::TelematicsBox,
+            Key::KeyFob(button) => button.owner(),
         }
     }
 
@@ -268,7 +292,7 @@ impl Key {
         match self {
             Key::Panel(key) => key.vuc_key(),
             Key::Wheel(button) => button.vuc_key(),
-            Key::Roof(_) => None,
+            Key::Roof(_) | Key::KeyFob(_) => None,
         }
     }
 }
@@ -486,6 +510,10 @@ mod tests {
         assert_eq!(Rotary::Audio.owner(), Unit::HeadUnit);
         assert_eq!(Rotary::Menu.owner(), Unit::HeadUnit);
         assert_eq!(Key::Roof(nac_atb::Button::Sos).owner(), Unit::TelematicsBox);
+        assert_eq!(Key::KeyFob(KeyFobButton::Lock).owner(), Unit::Vehicle);
+        assert_eq!(Key::KeyFob(KeyFobButton::Unlock).owner(), Unit::Vehicle);
+        assert_eq!(Key::KeyFob(KeyFobButton::Lock).vuc_key(), None);
+        assert_eq!(Key::KeyFob(KeyFobButton::Unlock).vuc_key(), None);
     }
 
     #[test]

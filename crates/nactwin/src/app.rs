@@ -134,9 +134,11 @@ impl NactwinApp {
         dashboard.cluster_guidance = config.cluster_guidance;
         let mut vehicle = Bsi::default();
         vehicle.set_clock_offset(sidebar.settings().saved().clock_offset_minutes);
-        // A unit attached to is running, so the car is on; the ignition powers only a unit
-        // started here.
-        vehicle.set_ignition(config.start || config.attach.is_some());
+        // A unit attached to or launched with `--start` is running, so the car is unlocked and
+        // ignition is on; interactive sessions otherwise start parked and centrally locked.
+        if config.start || config.attach.is_some() {
+            vehicle.set_ignition(true);
+        }
         if config.attach.is_none() && config.start {
             session.power_on();
         }
@@ -202,7 +204,7 @@ impl NactwinApp {
     }
 
     fn cluster_display_mode(&self) -> ClusterDisplayMode {
-        self.dashboard.cluster_display_mode(self.vehicle.upper_display(self.car_awake()))
+        self.dashboard.cluster_display_mode(self.vehicle.upper_display())
     }
 
     fn touchscreen_on(&self) -> bool {
@@ -428,11 +430,6 @@ impl NactwinApp {
         }
     }
 
-    /// Whether the car is currently awake (attached to an external unit, or session active).
-    fn car_awake(&self) -> bool {
-        self.attach.is_some() || self.session.phase().unit_awake()
-    }
-
     fn handle_input(&mut self, ctx: &Context, now: Instant) {
         let events: Vec<_> = self.input_rx.drain().collect();
         for event in events {
@@ -441,7 +438,7 @@ impl NactwinApp {
                 self.drive_vehicle(ctx, now, |v| v.apply(&event, now));
                 ctx.request_repaint();
             }
-            let upper = self.vehicle.upper_display(self.car_awake());
+            let upper = self.vehicle.upper_display();
             if self.dashboard.apply_input(&event, upper, now) {
                 ctx.request_repaint();
             }
@@ -796,7 +793,7 @@ impl NactwinApp {
         }
         let displays = self.displays();
         let cluster = self.controls.cluster();
-        let upper = self.vehicle.upper_display(self.car_awake());
+        let upper = self.vehicle.upper_display();
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let rect = ui.max_rect();
             self.dashboard.show(
@@ -1425,45 +1422,41 @@ mod tests {
     }
 
     #[test]
-    fn upper_display_follows_unit_power_state_and_ignition() {
-        let awake = |phase: &Phase, attached: bool| attached || phase.unit_awake();
+    fn upper_display_follows_bsi_life_phase_and_ignition() {
+        let now = Instant::now();
         let mut vehicle = Bsi::default();
-        // Before first start: Collecting + ignition off + unlocked -> PreStart.
-        assert_eq!(vehicle.upper_display(awake(&Phase::Collecting, false)), UpperDisplay::PreStart);
+        // Default interactive start: parked, locked, bus asleep -> Dark.
+        assert_eq!(vehicle.upper_display(), UpperDisplay::Dark);
+        // Unlocking wakes the bus -> PreStart.
+        vehicle.set_locked(false, now);
+        assert_eq!(vehicle.upper_display(), UpperDisplay::PreStart);
 
-        // Ignition on -> Cluster regardless of session phase.
-        vehicle.set_ignition(true);
-        let running = Phase::Running { endpoints: test_endpoints(), version: None };
-        assert_eq!(vehicle.upper_display(awake(&running, false)), UpperDisplay::Cluster);
+        // Ignition on -> Cluster.
+        vehicle.switch_ignition(true, now);
+        assert_eq!(vehicle.upper_display(), UpperDisplay::Cluster);
 
-        // START -> off while the unit is still running its graceful shutdown (SwitchingOff,
-        // before POWER_CUT_HOLD elapses): stays PreStart, NOT Dark.
-        vehicle.set_ignition(false);
-        let switching_off = Phase::SwitchingOff { endpoints: test_endpoints(), version: None };
-        assert_eq!(vehicle.upper_display(awake(&switching_off, false)), UpperDisplay::PreStart);
-        let preparing = Phase::Preparing(Progress { stage: "Starting".into(), fraction: 0.0 });
-        assert_eq!(vehicle.upper_display(awake(&preparing, false)), UpperDisplay::PreStart);
-        assert_eq!(vehicle.upper_display(awake(&Phase::Launching, false)), UpperDisplay::PreStart);
+        // START -> off keeps the comfort CAN bus awake in after-run -> PreStart.
+        vehicle.switch_ignition(false, now);
+        assert_eq!(vehicle.upper_display(), UpperDisplay::PreStart);
 
-        // Once the unit stops (graceful shutdown) or fails: Dark.
-        let stopped = Phase::Stopped { reason: "switched off".into() };
-        let failed = Phase::Failed { error: "boom".into() };
-        assert_eq!(vehicle.upper_display(awake(&stopped, false)), UpperDisplay::Dark);
-        assert_eq!(vehicle.upper_display(awake(&failed, false)), UpperDisplay::Dark);
+        // Once the bus sleeps or power is cut (`on_power_off`): Dark.
+        vehicle.on_power_off(now);
+        assert_eq!(vehicle.upper_display(), UpperDisplay::Dark);
 
-        // cut_power() transitions Session to Phase::Stopped at once (while the machine is still
-        // retiring through supply hold-up), so the upper panel goes Dark immediately.
+        // Hard power cut (holding START/STOP 3 s after switching off) drives CutPower -> Standby
+        // -> Dark at once.
         let mut t = TestApp::new("cut-power-dark", true);
-        t.app.vehicle.set_ignition(false);
-        t.app.session.cut_power();
+        t.app.drive_vehicle(&t.ctx, now, |v| {
+            v.apply(
+                &InputEvent::Key { key: Key::Panel(PanelKey::StartStop), action: KeyAction::Press },
+                now,
+            )
+        });
+        assert_eq!(t.app.vehicle.upper_display(), UpperDisplay::PreStart);
+        let cut_at = now + crate::bsi::POWER_CUT_HOLD;
+        t.app.drive_vehicle(&t.ctx, cut_at, |v| v.tick(cut_at));
         assert!(matches!(t.app.session.phase(), Phase::Stopped { .. }));
-        assert_eq!(
-            t.app.vehicle.upper_display(t.app.session.phase().unit_awake()),
-            UpperDisplay::Dark
-        );
-
-        // Attached to an external running unit: stays awake when ignition is toggled off.
-        assert_eq!(vehicle.upper_display(awake(&stopped, true)), UpperDisplay::PreStart);
+        assert_eq!(t.app.vehicle.upper_display(), UpperDisplay::Dark);
     }
 
     #[test]
@@ -1760,6 +1753,114 @@ mod tests {
     }
 
     #[test]
+    fn interactive_session_starts_parked_locked_and_fob_unlock_prewakes_silently() {
+        use crate::events::KeyFobButton;
+
+        // Interactive default (`start: false`): parked, centrally locked, dark upper panel, unit
+        // not powered until Unlock or START.
+        let mut parked = TestApp::new("key-fob-parked-default", false);
+        parked.app.session.add_files(vec![PathBuf::from("fw.tar")]);
+        parked.frame(false);
+        assert!(parked.app.vehicle.locked());
+        assert!(!parked.app.vehicle.can().is_ignition_on());
+        assert!(!parked.app.session.is_powered());
+        assert_eq!(parked.app.vehicle.upper_display(), UpperDisplay::Dark);
+
+        // Clicking Unlock on the key fob wakes the BSI and starts a silent VisualOff pre-wake.
+        parked.app.input.send(InputEvent::Key {
+            key: Key::KeyFob(KeyFobButton::Unlock),
+            action: KeyAction::Press,
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !matches!(parked.app.session.phase(), Phase::Running { .. }) {
+            assert!(Instant::now() < deadline, "fob unlock never booted machine");
+            parked.frame(false);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!parked.app.vehicle.locked());
+        assert!(!parked.app.vehicle.can().is_ignition_on());
+        assert_eq!(parked.app.vehicle.upper_display(), UpperDisplay::PreStart);
+        // `WAKEUP_PULSE` is 1 s, so under load `life_phase` may have advanced from Wakeup to Normal
+        // before the worker reaches `Running`; both boot silently into `VisualOff`.
+        assert!(matches!(
+            parked.app.vehicle.sync_message(),
+            nac_vuc::protocol::HostMessage::Bsi {
+                life_phase: nac_vuc::can::LifePhase::Wakeup | nac_vuc::can::LifePhase::Normal,
+                ignition: nac_vuc::can::Ignition::Off,
+                shutdown_media: false,
+                electrical_network: nac_vuc::can::ElectricalNetwork::Normal,
+                radio_toggle: false,
+            }
+        ));
+
+        // Pressing START moves to UserOn; pressing Lock on the fob while ignition is on is ignored.
+        parked.app.input.send(InputEvent::Key {
+            key: Key::Panel(PanelKey::StartStop),
+            action: KeyAction::Press,
+        });
+        parked.frame(false);
+        assert!(parked.app.vehicle.can().is_ignition_on());
+        assert_eq!(parked.app.vehicle.upper_display(), UpperDisplay::Cluster);
+        parked.app.input.send(InputEvent::Key {
+            key: Key::KeyFob(KeyFobButton::Lock),
+            action: KeyAction::Press,
+        });
+        parked.frame(false);
+        assert!(!parked.app.vehicle.locked(), "lock on fob must do nothing while ignition is on");
+
+        // `--start` keeps its immediate-on, unlocked behaviour.
+        let immediate = TestApp::new("key-fob-start-flag", true);
+        assert!(!immediate.app.vehicle.locked());
+        assert!(immediate.app.vehicle.can().is_ignition_on());
+        assert!(immediate.app.session.is_powered());
+        assert_eq!(immediate.app.vehicle.upper_display(), UpperDisplay::Cluster);
+
+        // `--vnc` attach starts unlocked with ignition on and Cluster, even without `--start`.
+        let attach_dir =
+            std::env::temp_dir().join(format!("nactwin-app-key-fob-attach-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&attach_dir);
+        std::fs::create_dir_all(&attach_dir).unwrap();
+        let attach_session = Session::new(
+            Arc::new(TestFirmware),
+            Arc::new(ControlledLauncher {
+                stopped: Arc::new(AtomicBool::new(false)),
+                switched_off: Arc::new(AtomicBool::new(false)),
+                force_stopped: Arc::new(AtomicBool::new(false)),
+                done: Arc::new(AtomicBool::new(false)),
+                startup: Arc::new(Mutex::new(None)),
+                touch: None,
+                vuc: None,
+            }),
+            attach_dir.join("cache"),
+            Record::new(&attach_dir),
+            || {},
+        );
+        let attached = NactwinApp::new(
+            &egui::Context::default(),
+            attach_session,
+            Config {
+                files: Vec::new(),
+                attach: Some("127.0.0.1:1".parse().unwrap()),
+                attach_console: None,
+                attach_touch: None,
+                attach_vuc: None,
+                enlarge_console: false,
+                telematics_box: false,
+                cluster_guidance: crate::dashboard::DEFAULT_CLUSTER_GUIDANCE,
+                start: false,
+                screenshot: None,
+                data_dir: attach_dir.clone(),
+                machine_dir: attach_dir.clone(),
+                settings: UserSettings::default(),
+            },
+        );
+        assert!(!attached.vehicle.locked());
+        assert!(attached.vehicle.can().is_ignition_on());
+        assert_eq!(attached.vehicle.upper_display(), UpperDisplay::Cluster);
+        let _ = std::fs::remove_dir_all(&attach_dir);
+    }
+
+    #[test]
     fn unexpected_exit_while_ignition_off_sleeps_bsi_so_door_wake_can_reboot() {
         let mut t = TestApp::new("unexpected-exit-bsi", true);
         // Switch ignition off via START/STOP: unit stays running in after-run (bus awake).
@@ -1776,7 +1877,7 @@ mod tests {
         t.frame(false);
         assert!(matches!(t.app.session.phase(), Phase::Stopped { .. }));
         assert!(!t.app.vehicle.can().life_phase.is_awake());
-        assert_eq!(t.app.vehicle.upper_display(t.app.car_awake()), UpperDisplay::Dark);
+        assert_eq!(t.app.vehicle.upper_display(), UpperDisplay::Dark);
 
         // Opening the driver's door wakes the BSI and re-boots the unit.
         t.done.store(false, Ordering::SeqCst);

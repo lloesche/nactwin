@@ -13,8 +13,9 @@ firmware; the cluster and the vehicle are simulated by the dashboard itself.
 The cockpit is drawn from vector artwork commissioned for this project after photos of the
 car (`crates/nactwin/assets/cockpit`, which describes the files). One 16∶9 scene of
 2688 × 1512 units holds the whole cockpit; the head unit's START/STOP button and volume knob,
-and the steering wheel's fourteen controls, come with a pose per state (pressed, a rocker
-tilted either way, a roller or the knob released or pushed in eight phases of its ridges).
+the smart key fob resting over the backup reader slot below START/STOP (`key-fob.json`,
+`key-fob.svg`), and the steering wheel's fourteen controls come with a pose per state (pressed,
+a rocker tilted either way, a roller or the knob released or pushed in eight phases of its ridges).
 
 The app reads the artwork once, renders runs of static layers into images at the window's
 pixel scale (anti-aliased, with the artwork's gradients) and draws, between them, the current
@@ -33,7 +34,9 @@ button of a call in progress is lit. The panel's artwork is a placeholder
 (`overhead.json`) until the roof panel is drawn from photos.
 
 The artwork's cluster shows example readings from the photos (temperature, radio station,
-clock, speed, gear, fuel, trip and odometer, warning lamps). While the car is awake with the
+clock, speed, gear, fuel, trip and odometer, warning lamps). Interactive sessions start parked
+and centrally locked with the upper panel dark (`--start` and `--vnc` open directly unlocked
+with the ignition on and the lit cluster). While the car is awake with the
 ignition off (unlocked or doors open before starting), the upper panel shows the pre-start
 prompt (`pre-start.json`: *"Betätigung der Bremse + START drücken"*, passenger-airbag status,
 parking-brake lamp when engaged, and live trip and odometer rendered in `Cluster260-Regular.ttf`
@@ -41,7 +44,7 @@ next to the vector `km` units), replacing all normal cluster layers and the LVDS
 while leaving the lower touchscreen unchanged. With the ignition on, the cluster plays its 2.05 s
 ignition reveal (fading out the pre-start prompt, sweeping its 10×10 mosaic bricks across the
 upper display, and fading in the header, instruments, night backdrop and live readings, omitting
-unmodelled startup lamps; `--start` and `--attach` open directly on the lit cluster). The app
+unmodelled startup lamps; `--start` and `--vnc` open directly on the lit cluster). The app
 preserves each layer's units, icons and scale bars while replacing the ten lettering path ranges
 from `crates/nactwin/assets/fonts/Cluster-layout.json` with live text fitted in the bundled SIL
 OFL 1.1 fonts (`Cluster260-Regular.ttf` for figures and gear, `Questrial-Regular.ttf` for audio
@@ -61,9 +64,8 @@ live LVDS2 picture is shown, active CAN turn-by-turn guidance renders by default
 until artwork is added. Pressing the display-blackout key
 switches the cluster immediately to its *Dark* endpoint (dark left backdrop without scale
 graduations, dark right texture) while still forwarding `dark` to the NAC. Switching the ignition
-off returns the upper panel to the pre-start prompt while the unit is still running or shutting
-down; once the unit has stopped (after shutdown completes or power is cut), the upper panel goes
-dark.
+off returns the upper panel to the pre-start prompt while the comfort CAN bus stays awake; once the
+bus enters standby or power is cut, the upper panel goes dark.
 
 ## Displays
 
@@ -96,15 +98,22 @@ control keeps its place relative to the driver. The German (left-hand-drive) lay
 
 | Position | Keys |
 |---|---|
-| far left (driver side) | START/STOP: vehicle, not the NAC; the ignition powers the head unit (see below) |
+| far left (driver side) | START/STOP: vehicle, not the NAC; the ignition powers the head unit (see below). Below it rests the smart key fob over the backup reader slot: **Lock** and **Unlock** drive the BSI's central lock (the boot button and mechanical key release are visual only) |
 | left column | front demist and rear demist (top), climate (fan/temperature), navigation, media/audio |
 | right column | phone, applications, vehicle settings |
 | far right | power/volume knob (press = on/off/mute, turn = volume) |
 | above the screen | hazard switch: vehicle, not the NAC |
 
 START/STOP drives the simulated BSI's ignition ([`nactwin::bsi`](../crates/nactwin/src/bsi.rs)):
-switched on, the unit boots its installed firmware (or the one dropped next) and lights the
-cluster; switched off, the upper panel returns to the pre-start prompt while the car stays awake
+interactive sessions start parked and locked (bus asleep, unit off, screens dark) while `--start`
+opens with the car unlocked and ignition on. Clicking **Unlock** on the key fob wakes the BSI and
+boots the unit silently in `VisualOff` (upper panel on the pre-start prompt, touchscreen dark) so
+pressing START/STOP afterwards brings up the live HMI in roughly a second once pre-wake completes;
+clicking **Lock** with the ignition off locks the car, asserts `DMD_EXTINCTION_MEDIA`, and sleeps
+the bus through the BSI lock-sleep delay (1 minute), while clicking **Lock** with the ignition on
+does nothing, as on the car. Switched on directly, START/STOP unlocks and boots the installed
+firmware (or the one dropped next) and lights the cluster; switched off, the upper panel returns to
+the pre-start prompt while the car stays awake
 (going dark once the bus sleeps or power is cut) and the BSI reports `ETAT_PRINCIP_SEV = 0` over the
 VUC link. By default (`OPTION_SHUTDOWN_MEDIA_EVO` off, matching the car this emulation follows,
 where the radio goes off at ignition off), the VUC moves the head unit straight to `VisualOff`
@@ -145,16 +154,17 @@ VUC's long-press timing an assumption **(verify on the unit)**.
 
 ## Vehicle controls (sidebar)
 
-The sidebar's **Vehicle** section exposes the car-owned BSI inputs that have no cockpit artwork
-(all backed by the same `nac_vuc::can::Vehicle` state shared with the cluster and VUC):
+The sidebar's **Vehicle** section exposes the car-owned BSI inputs (all backed by the same
+`nac_vuc::can::Vehicle` state shared with the cluster and VUC):
 
 - **Driver's door open**: opening the door while parked wakes the bus and boots the unit silently
   into `VisualOff`; opening it with the ignition off while awake asserts `DMD_EXTINCTION_MEDIA` on
   CAN `0x036` (latched until the next ignition on, ending radio after-run when
   `OPTION_SHUTDOWN_MEDIA_EVO` is enabled).
-- **Central lock**: locking with the ignition off asserts `DMD_EXTINCTION_MEDIA` and shortens the
-  BSI bus sleep delay from 3 minutes to 1 minute (inferred / emulator choice); unlocking while
-  parked wakes the bus and boots silently into `VisualOff`.
+- **Central lock**: mirrors the cockpit key fob's lock state; locking with the ignition off asserts
+  `DMD_EXTINCTION_MEDIA` and shortens the BSI bus sleep delay from 3 minutes to 1 minute (inferred
+  / emulator choice), while locking is unavailable with the ignition on; unlocking while parked
+  wakes the bus and boots silently into `VisualOff`.
 - **Power save** (`ETAT_RESEAU_ELEC` in CAN `0x236`) activates after 30 cumulative minutes
   with the ignition off and the bus awake. Bus sleep pauses the timer. Switching on the ignition
   clears power save and resets the timer. Toggle here to enter or clear it immediately for testing.

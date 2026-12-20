@@ -45,3 +45,7 @@ tar.workspace = true
 # window decorations on compositors that leave them to the client.
 [target.'cfg(target_os = "linux")'.dependencies]
 winit = { version = "0.30", default-features = false, features = ["wayland-dlopen", "wayland-csd-adwaita"] }
+
+[dev-dependencies]
+# The tests use the link test helpers, which only build with this feature.
+nac-link = { path = "../nac-link", features = ["testing"] }

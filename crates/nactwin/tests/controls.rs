@@ -8,7 +8,7 @@ use eframe::egui::{
 use nactwin::bsi::Bsi;
 use nactwin::dashboard::{Dashboard, Displays, Fit, UpperDisplay};
 use nactwin::events::{
-    self, InputEvent, Key, KeyAction, LimitCruise, PanelKey, Rotary, WheelButton,
+    self, InputEvent, Key, KeyAction, KeyFobButton, LimitCruise, PanelKey, Rotary, WheelButton,
 };
 
 const SCREEN: Rect = Rect { min: Pos2::ZERO, max: Pos2 { x: 1600.0, y: 900.0 } };
@@ -199,6 +199,33 @@ fn every_wheel_control_reports_itself() {
     let got = h.frame(vec![Event::PointerMoved(cruise), line_wheel(-2.0)]);
     assert_eq!(got, [InputEvent::LimitCruise(LimitCruise::Cruise)]);
     assert_eq!(h.click(cruise), press_release(Key::Wheel(WheelButton::LimitCruisePush)));
+}
+
+#[test]
+fn key_fob_unlock_and_lock_click_through_cockpit_and_drive_bsi() {
+    let mut h = Harness::new();
+    let now = std::time::Instant::now();
+    let lock = at(1090.0467, 1316.9947);
+    let unlock = at(1136.7867, 1398.1747);
+    let boot_button = at(1113.0, 1358.0);
+
+    assert!(h.vehicle.locked(), "starts parked and locked");
+    assert!(h.click(boot_button).is_empty(), "boot button is visual only");
+
+    let got = h.click(unlock);
+    assert_eq!(got, press_release(Key::KeyFob(KeyFobButton::Unlock)));
+    for event in &got {
+        h.vehicle.apply(event, now);
+    }
+    assert!(!h.vehicle.locked());
+    assert!(h.vehicle.can().life_phase.is_awake());
+
+    let got = h.click(lock);
+    assert_eq!(got, press_release(Key::KeyFob(KeyFobButton::Lock)));
+    for event in &got {
+        h.vehicle.apply(event, now);
+    }
+    assert!(h.vehicle.locked());
 }
 
 fn line_wheel(dy: f32) -> Event {

@@ -84,14 +84,6 @@ impl Phase {
         )
     }
 
-    /// Whether the car is awake while the ignition is off: true before the first boot
-    /// (`Collecting`) and while the unit is starting, running or shutting down (`Preparing`,
-    /// `Launching`, `Running`, `SwitchingOff`); false once the unit has stopped (`Stopped`,
-    /// including right after `cut_power`) or failed (`Failed`).
-    pub fn unit_awake(&self) -> bool {
-        !matches!(self, Phase::Stopped { .. } | Phase::Failed { .. })
-    }
-
     /// Where to reach the machine, while there is one.
     pub fn endpoints(&self) -> Option<&Endpoints> {
         match self {

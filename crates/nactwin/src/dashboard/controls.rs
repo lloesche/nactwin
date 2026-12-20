@@ -10,20 +10,21 @@ use std::collections::HashMap;
 use eframe::egui::{Pos2, Rect, Vec2};
 use nac_atb::Button as RoofButton;
 
-use super::art::{Artwork, Control, Item, Pose};
+use super::art::{Artwork, Control, End, Item, Pose};
 use super::fit::output_pixel;
 use crate::events::{
-    InputEvent, Key, KeyAction, LimitCruise, PanelKey, Rotary, Touch, TouchPhase, WheelButton,
+    InputEvent, Key, KeyAction, KeyFobButton, LimitCruise, PanelKey, Rotary, Touch, TouchPhase,
+    WheelButton,
 };
 
 /// What a control with poses does in the car.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Binding {
     Key(Key),
-    /// One key at each end.
-    Rocker {
-        plus: Key,
-        minus: Key,
+    /// Two keys sharing one control (rocker upper/lower end, or two-button overlay).
+    Pair {
+        first: Key,
+        second: Key,
     },
     /// A steering-wheel thumbwheel that pushes inward and turns or latches `axis`.
     Roller {
@@ -39,7 +40,7 @@ pub enum Binding {
 
 /// The artwork's controls with poses, by id. The right-hand rollers' ids are the artist's
 /// placeholders; they are matched by position.
-const BINDINGS: [(&str, Binding); 18] = [
+const BINDINGS: [(&str, Binding); 19] = [
     ("speed", rocker(WheelButton::CruisePlus, WheelButton::CruiseMinus)),
     ("pause", wheel_key(WheelButton::CruisePause)),
     ("mem", wheel_key(WheelButton::CruiseMemory)),
@@ -56,6 +57,13 @@ const BINDINGS: [(&str, Binding); 18] = [
     ("menu", roller(WheelButton::MenuOk, WheelTarget::Rotary(Rotary::Menu))),
     ("hu-start", Binding::Key(Key::Panel(PanelKey::StartStop))),
     ("hu-volume", Binding::Knob { push: Key::Panel(PanelKey::Power), turn: Rotary::VolumeKnob }),
+    (
+        "key-fob",
+        Binding::Pair {
+            first: Key::KeyFob(KeyFobButton::Lock),
+            second: Key::KeyFob(KeyFobButton::Unlock),
+        },
+    ),
     ("oh-sos", Binding::Key(Key::Roof(RoofButton::Sos))),
     ("oh-assistance", Binding::Key(Key::Roof(RoofButton::Assistance))),
 ];
@@ -65,7 +73,7 @@ const fn wheel_key(button: WheelButton) -> Binding {
 }
 
 const fn rocker(plus: WheelButton, minus: WheelButton) -> Binding {
-    Binding::Rocker { plus: Key::Wheel(plus), minus: Key::Wheel(minus) }
+    Binding::Pair { first: Key::Wheel(plus), second: Key::Wheel(minus) }
 }
 
 const fn roller(push: WheelButton, axis: WheelTarget) -> Binding {
@@ -191,16 +199,20 @@ impl Layout {
             return None;
         }
         if let Some((control, binding)) = self.control_at(p) {
-            return Some(match binding {
-                Binding::Key(key) => Target::Key(key),
-                Binding::Rocker { plus, .. } if control.is_upper_end(p) => Target::Key(plus),
-                Binding::Rocker { minus, .. } => Target::Key(minus),
-                Binding::Roller { push, axis } => Target::Wheel { axis, push: Some(push) },
-                Binding::Knob { push, .. } if control.is_cap(p) => Target::Key(push),
-                Binding::Knob { turn, .. } => {
-                    Target::Wheel { axis: WheelTarget::Rotary(turn), push: None }
+            return match binding {
+                Binding::Key(key) => Some(Target::Key(key)),
+                Binding::Pair { first, second } => {
+                    Some(Target::Key(match control.two_way_end(p)? {
+                        End::First => first,
+                        End::Second => second,
+                    }))
                 }
-            });
+                Binding::Roller { push, axis } => Some(Target::Wheel { axis, push: Some(push) }),
+                Binding::Knob { push, .. } if control.is_cap(p) => Some(Target::Key(push)),
+                Binding::Knob { turn, .. } => {
+                    Some(Target::Wheel { axis: WheelTarget::Rotary(turn), push: None })
+                }
+            };
         }
         if let Some(key) = self.keys.iter().find(|k| k.area.contains(p)) {
             return Some(Target::Key(Key::Panel(key.key)));
@@ -214,7 +226,7 @@ impl Layout {
         match self.control_at(p)?.1 {
             Binding::Roller { axis, .. } => Some(axis),
             Binding::Knob { turn, .. } => Some(WheelTarget::Rotary(turn)),
-            Binding::Key(_) | Binding::Rocker { .. } => None,
+            Binding::Key(_) | Binding::Pair { .. } => None,
         }
     }
 }
@@ -441,9 +453,9 @@ impl Controls {
         match binding {
             Binding::Key(key) if self.is_held(key) => Pose::Pressed,
             Binding::Key(_) => Pose::Rest,
-            Binding::Rocker { plus, .. } if self.is_held(plus) => Pose::Plus,
-            Binding::Rocker { minus, .. } if self.is_held(minus) => Pose::Minus,
-            Binding::Rocker { .. } => Pose::Rest,
+            Binding::Pair { first, .. } if self.is_held(first) => Pose::First,
+            Binding::Pair { second, .. } if self.is_held(second) => Pose::Second,
+            Binding::Pair { .. } => Pose::Rest,
             Binding::Roller { push, axis } => {
                 Pose::turned(self.is_roller_pushed(push), self.axis_position(axis))
             }
@@ -509,7 +521,7 @@ mod tests {
         for (control, binding) in &layout.posed {
             let fits = match binding {
                 Binding::Key(_) => control.kind == ControlKind::Button,
-                Binding::Rocker { .. } => matches!(control.kind, ControlKind::Rocker { .. }),
+                Binding::Pair { .. } => control.kind == ControlKind::TwoWay,
                 Binding::Roller { .. } => control.kind == ControlKind::Roller,
                 Binding::Knob { .. } => control.kind == ControlKind::Knob,
             };
@@ -825,9 +837,44 @@ mod tests {
         let speed = binding("speed");
         assert_eq!(controls.pose(speed), Pose::Rest);
         run(&mut controls, &[Pointer::Press(wheel(250.0, 600.0))], None);
-        assert_eq!(controls.pose(speed), Pose::Minus);
+        assert_eq!(controls.pose(speed), Pose::Second);
         run(&mut controls, &[Pointer::Release, Pointer::Press(wheel(305.0, 520.0))], None);
-        assert_eq!(controls.pose(speed), Pose::Plus);
+        assert_eq!(controls.pose(speed), Pose::First);
         assert_eq!(controls.pose(binding("pause")), Pose::Rest);
+    }
+
+    #[test]
+    fn key_fob_lock_and_unlock_hit_only_their_button_outlines_and_show_pressed_poses() {
+        let layout = Layout::new(artwork(), true);
+        let lock = pos2(1090.0467, 1316.9947);
+        let unlock = pos2(1136.7867, 1398.1747);
+        let boot_button = pos2(1113.0, 1358.0);
+        let key_release = pos2(1156.0, 1456.0);
+
+        assert_eq!(layout.press_target(lock), Some(Target::Key(Key::KeyFob(KeyFobButton::Lock))));
+        assert_eq!(
+            layout.press_target(unlock),
+            Some(Target::Key(Key::KeyFob(KeyFobButton::Unlock)))
+        );
+        assert_eq!(layout.press_target(boot_button), None, "boot button is visual only");
+        assert_eq!(layout.press_target(key_release), None, "mechanical release is visual only");
+
+        let mut controls = Controls::default();
+        let fob = binding("key-fob");
+        assert_eq!(controls.pose(fob), Pose::Rest);
+
+        let got = run(&mut controls, &[Pointer::Press(lock)], None);
+        assert_eq!(got, [key(Key::KeyFob(KeyFobButton::Lock), KeyAction::Press)]);
+        assert_eq!(controls.pose(fob), Pose::First);
+        let got = run(&mut controls, &[Pointer::Release], None);
+        assert_eq!(got, [key(Key::KeyFob(KeyFobButton::Lock), KeyAction::Release)]);
+        assert_eq!(controls.pose(fob), Pose::Rest);
+
+        let got = run(&mut controls, &[Pointer::Press(unlock)], None);
+        assert_eq!(got, [key(Key::KeyFob(KeyFobButton::Unlock), KeyAction::Press)]);
+        assert_eq!(controls.pose(fob), Pose::Second);
+        let got = run(&mut controls, &[Pointer::Cancel], None);
+        assert_eq!(got, [key(Key::KeyFob(KeyFobButton::Unlock), KeyAction::Release)]);
+        assert_eq!(controls.pose(fob), Pose::Rest);
     }
 }
