@@ -54,6 +54,20 @@ pub fn play(
     stream: &Stream,
     title: impl FnMut(String) + Send + 'static,
     cancelled: Cancelled,
+    deliver: impl FnMut(&[f32], u32) -> bool,
+) -> Result<(), StreamError> {
+    let still_cancelled = Arc::clone(&cancelled);
+    match decode_stream(agent, stream, title, cancelled, deliver) {
+        Err(_) if still_cancelled() => Ok(()),
+        other => other,
+    }
+}
+
+fn decode_stream(
+    agent: &ureq::Agent,
+    stream: &Stream,
+    title: impl FnMut(String) + Send + 'static,
+    cancelled: Cancelled,
     mut deliver: impl FnMut(&[f32], u32) -> bool,
 ) -> Result<(), StreamError> {
     let response = agent.get(&stream.url).header("Icy-MetaData", "1").call()?;
@@ -140,9 +154,17 @@ impl Feed {
 impl Read for Feed {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let waiting = Instant::now();
-        while self.at == self.chunk.len() {
+        loop {
             if (self.cancelled)() {
-                return Err(io::Error::new(io::ErrorKind::Interrupted, "the stream is not wanted"));
+                // Not ErrorKind::Interrupted: Read::read_exact and symphonia's
+                // MediaSourceStream::read_buf_exact retry Interrupted in a loop.
+                return Err(io::Error::new(
+                    io::ErrorKind::ConnectionAborted,
+                    "the stream is not wanted",
+                ));
+            }
+            if self.at < self.chunk.len() {
+                break;
             }
             match self.chunks.recv_timeout(CHECK) {
                 Ok(chunk) => {
@@ -178,6 +200,10 @@ impl<R: Read> Read for Shared<R> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use symphonia::core::io::ReadBytes;
+
     use super::*;
 
     fn wanted() -> Cancelled {
@@ -195,19 +221,58 @@ mod tests {
 
     #[test]
     fn a_feed_ends_when_unwanted_or_stalled() {
-        /// A server that sends nothing, ever.
-        struct Silent;
+        /// A server that sends nothing until the test releases it.
+        struct Silent(Receiver<()>);
         impl Read for Silent {
             fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-                thread::sleep(Duration::from_secs(3600));
+                let _ = self.0.recv();
                 Ok(0)
             }
         }
-        let mut feed = Feed::start(Silent, Arc::new(|| true)).unwrap();
+        let (_release, wait) = mpsc::channel();
+        let mut feed = Feed::start(Silent(wait), Arc::new(|| true)).unwrap();
         let started = Instant::now();
         let err = feed.read(&mut [0; 16]).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(err.kind(), io::ErrorKind::ConnectionAborted);
         assert!(started.elapsed() < Duration::from_secs(1), "at once");
+    }
+
+    #[test]
+    fn cancelling_during_read_buf_exact_ends_promptly() {
+        /// Delivers a short prefix so `read_buf_exact` loops for the rest, then ends cleanly.
+        struct ShortPrefix(bool);
+        impl Read for ShortPrefix {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if !self.0 {
+                    self.0 = true;
+                    let prefix = [0xff, 0xfb, 0x90, 0x00];
+                    let n = buf.len().min(prefix.len());
+                    buf[..n].copy_from_slice(&prefix[..n]);
+                    return Ok(n);
+                }
+                Ok(0)
+            }
+        }
+
+        let checks = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&checks);
+        // Check 0 lets the 4-byte prefix through; checks 1..100 cancel the follow-up read
+        // (capped at 100 so a regression to retryable Interrupted fails immediately instead
+        // of spinning forever).
+        let cancelled: Cancelled = Arc::new(move || {
+            let n = count.fetch_add(1, Ordering::Relaxed);
+            (1..100).contains(&n)
+        });
+        let feed = Feed::start(ShortPrefix(false), cancelled).unwrap();
+        let mut source = MediaSourceStream::new(
+            Box::new(ReadOnlySource::new(Shared(Mutex::new(feed)))),
+            MediaSourceStreamOptions::default(),
+        );
+
+        let mut buf = [0u8; 16];
+        let err = ReadBytes::read_buf_exact(&mut source, &mut buf).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::ConnectionAborted);
+        assert_eq!(checks.load(Ordering::Relaxed), 2);
     }
 
     #[test]
