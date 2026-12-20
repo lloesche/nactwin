@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use nac_link::{LinkClient, Traffic};
 
-use crate::can::{ClusterDisplayMode, Language};
+use crate::can::{ClusterDisplayMode, ClusterTheme, Language};
 use crate::keys::{Key, Rotary};
 use crate::protocol::{GuestMessage, HostMessage, VERSION};
 use crate::sys::{AppMode, Popup};
@@ -23,6 +23,8 @@ use crate::sys::{AppMode, Popup};
 pub enum Event {
     /// The VUC greeted on a fresh or reconnected link.
     Connected,
+    /// A confirmed change to the cluster theme.
+    ClusterTheme(ClusterTheme),
     /// The application mode the VUC asks of the head unit.
     Mode(AppMode),
     /// The head unit reached an application mode.
@@ -68,6 +70,7 @@ impl ControlLink {
             Ok(Some(GuestMessage::Popup { popup, open })) => {
                 on_event(Event::Popup { popup, open });
             }
+            Ok(Some(GuestMessage::ClusterTheme(theme))) => on_event(Event::ClusterTheme(theme)),
             Ok(Some(GuestMessage::PowerOff)) => on_event(Event::PowerOff),
             Ok(Some(GuestMessage::Watchdog { reset })) => on_event(Event::Watchdog { reset }),
             Ok(Some(GuestMessage::Can { id, data })) => on_event(Event::Can { id, data }),

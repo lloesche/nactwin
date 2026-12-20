@@ -9,6 +9,7 @@
 //!     "altitude": 8
 //!   },
 //!   "language": "german",
+//!   "cluster_theme": 3,
 //!   "radio_sound": true,
 //!   "watchdog": "reset",
 //!   "clock_offset_minutes": 0,
@@ -19,6 +20,7 @@
 //! - `place`: where the car is parked. The emulated GNSS receiver reports it, and the radio
 //!   receives the stations on air there. Without it the car is parked in Frankfurt am Main
 //!   ([`Place::DEFAULT`]); `--place` on the command line overrides it for one run without saving.
+//! - `cluster_theme`: active cluster theme (1..8, blue by default).
 //! - `language`: the car's display language (`"german"` by default). See [`Language::ALL`].
 //! - `radio_sound`: whether the radio's station plays on the PC (default: `true`, as in the car);
 //!   `--radio-sound` overrides it for one run without saving.
@@ -38,6 +40,7 @@ use std::path::{Path, PathBuf};
 
 use nac_broadcast::geo::Position;
 use nac_gnss::fix::Fix;
+use nac_vuc::can::ClusterTheme;
 pub use nac_vuc::can::Language;
 use nac_vuc::config::Watchdog;
 use serde::{Deserialize, Serialize};
@@ -86,6 +89,9 @@ pub struct Settings {
     /// The display language selected for the car.
     #[serde(with = "language_serde")]
     pub language: Language,
+    /// Last confirmed instrument cluster theme.
+    #[serde(with = "cluster_theme_serde")]
+    pub cluster_theme: ClusterTheme,
     pub radio_sound: bool,
     #[serde(with = "watchdog_serde")]
     pub watchdog: Watchdog,
@@ -102,6 +108,7 @@ impl Default for Settings {
         Settings {
             place: None,
             language: Language::default(),
+            cluster_theme: ClusterTheme::default(),
             radio_sound: true,
             watchdog: Watchdog::Reset,
             shutdown_media_evo: false,
@@ -200,6 +207,15 @@ impl UserSettings {
         });
         let watchdog = self.overrides.watchdog.unwrap_or(self.saved.watchdog);
         EffectiveSettings { place, radio_sound, watchdog, coding: self.saved.coding.clone() }
+    }
+
+    /// Records the latest confirmed change, skipping redundant writes.
+    pub fn set_cluster_theme(&mut self, theme: ClusterTheme) -> bool {
+        if self.saved.cluster_theme == theme {
+            return false;
+        }
+        self.saved.cluster_theme = theme;
+        true
     }
 
     /// Sets the car's language and returns whether it changed.
@@ -419,6 +435,25 @@ impl Settings {
     }
 }
 
+mod cluster_theme_serde {
+    use nac_vuc::can::ClusterTheme;
+    use serde::{Deserialize, Deserializer, Serializer, de};
+
+    pub fn serialize<S: Serializer>(
+        theme: &ClusterTheme,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u8(theme.index())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<ClusterTheme, D::Error> {
+        ClusterTheme::new(u8::deserialize(deserializer)?)
+            .ok_or_else(|| de::Error::custom("cluster theme must be in 1..=8"))
+    }
+}
+
 /// Stores the display language by its canonical VUC name.
 mod language_serde {
     use nac_vuc::can::Language;
@@ -476,6 +511,7 @@ mod tests {
         let place = loaded.place.unwrap();
         assert_eq!((place.latitude(), place.longitude(), place.altitude()), (53.55, 9.99, 0.0));
         assert_eq!(loaded.language, Language::German);
+        assert_eq!(loaded.cluster_theme.index(), 3);
         assert!(loaded.radio_sound);
         assert_eq!(loaded.watchdog, Watchdog::Reset);
 
@@ -531,6 +567,8 @@ mod tests {
             r#"{ "plaec": {} }"#,
             r#"{ "place": { "latitude": 50, "longitude": 8, "extra": 1 } }"#,
             r#"{ "language": "unknown" }"#,
+            r#"{ "cluster_theme": 0 }"#,
+            r#"{ "cluster_theme": 9 }"#,
             r#"{ "watchdog": "maybe" }"#,
             r#"{ not valid json"#,
         ] {
@@ -549,6 +587,7 @@ mod tests {
         let first = Settings {
             place: Some(Place::new(53.5511, 9.9937, 12.0).unwrap()),
             language: Language::English,
+            cluster_theme: ClusterTheme::new(4).unwrap(),
             radio_sound: false,
             watchdog: Watchdog::Log,
             shutdown_media_evo: true,

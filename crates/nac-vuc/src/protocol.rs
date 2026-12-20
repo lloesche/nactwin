@@ -15,6 +15,7 @@
 //! | `hello 1` | the vehicle is connected; the VUC answers with `hello`, plus `mode` once past booting (`soc_ready`) or `mode visual-off` during a silent pre-wake |
 //! | `language <name>` | the BSI's display language |
 //! | `clock <hex>` | the BSI clock broadcast (`0x276`, eight bytes) |
+//! | `cluster-theme <index>` | the cluster's stored theme (1..8) |
 //! | `cluster-display <mode>` | the cluster's LVDS2 mode request (`off`, `full`, `popup`, `window`) |
 //! | `bsi <phase> <ignition> <shutdown-media> <economy> <radio-toggle>` | atomic BSI comfort-CAN snapshot sent on initial VUC link synchronization |
 //! | `ignition <off\|on\|starter\|undefined>` | `ETAT_PRINCIP_SEV` in CAN `0x0F6` |
@@ -36,6 +37,7 @@
 //! | `mode <mode>` | the application mode the VUC asks of the head unit: `user-on`, `visual-off`, `shutdown` or `software-loading` |
 //! | `reached <mode>` | the head unit reports that it has reached that mode |
 //! | `popup <name> <open\|close>` | a system pop-up (`01 0b`) the VUC asked the HMI to show or hide |
+//! | `cluster-theme <index>` | a confirmed cluster theme change |
 //! | `power off` | the head unit has shut down: the vehicle cuts its power |
 //! | `watchdog reset`, `watchdog logged` | a VUC watchdog expired (stopped lifesign or power-FSM ready/ack/standby timeout): the VUC resets its SoC now (the link drops), or, with `--watchdog log` ([`crate::config`]), only logged it |
 //! | `can <id> [<hex>]` | a CAN frame the firmware transmitted on `/dev/vuc_can`: 11-bit hex ID and payload bytes (standard or reassembled USDT) |
@@ -44,7 +46,7 @@
 use std::fmt;
 
 use crate::can::{
-    ClusterDisplayMode, ElectricalNetwork, Ignition, Language, LifePhase, MAX_CAN_ID,
+    ClusterDisplayMode, ClusterTheme, ElectricalNetwork, Ignition, Language, LifePhase, MAX_CAN_ID,
 };
 use crate::keys::{Key, Rotary};
 use crate::sys::{AppMode, Popup};
@@ -65,6 +67,8 @@ pub enum HostMessage {
     Language(Language),
     /// The instrument cluster requested a secondary LVDS2 display mode (`0x2d7`).
     ClusterDisplay(ClusterDisplayMode),
+    /// Restore the cluster's stored theme on greeting.
+    ClusterTheme(ClusterTheme),
     /// Eight-byte date and time broadcast from the BSI.
     Clock([u8; 8]),
     /// Atomic BSI comfort-CAN snapshot sent on initial VUC link synchronization.
@@ -117,6 +121,8 @@ pub enum GuestMessage {
     },
     /// The application mode the VUC asks of the head unit.
     Mode(AppMode),
+    /// The cluster accepted the NAC's change command.
+    ClusterTheme(ClusterTheme),
     /// The head unit has reached an application mode.
     Reached(AppMode),
     /// A system pop-up (`01 0b`) opened or closed by the VUC.
@@ -155,6 +161,7 @@ impl fmt::Display for HostMessage {
             HostMessage::Hello { version } => write!(f, "hello {version}"),
             HostMessage::Language(language) => write!(f, "language {}", language.name()),
             HostMessage::Clock(bytes) => write!(f, "clock {}", hex(bytes)),
+            HostMessage::ClusterTheme(theme) => write!(f, "cluster-theme {}", theme.index()),
             HostMessage::ClusterDisplay(mode) => write!(f, "cluster-display {}", mode.name()),
             HostMessage::Bsi {
                 life_phase,
@@ -200,6 +207,7 @@ impl fmt::Display for GuestMessage {
             GuestMessage::Popup { popup, open } => {
                 write!(f, "popup {} {}", popup.name(), if *open { "open" } else { "close" })
             }
+            GuestMessage::ClusterTheme(theme) => write!(f, "cluster-theme {}", theme.index()),
             GuestMessage::PowerOff => f.write_str("power off"),
             GuestMessage::Watchdog { reset: true } => f.write_str("watchdog reset"),
             GuestMessage::Watchdog { reset: false } => f.write_str("watchdog logged"),
@@ -210,10 +218,11 @@ impl fmt::Display for GuestMessage {
     }
 }
 
-const HOST_KEYWORDS: [&str; 15] = [
+const HOST_KEYWORDS: [&str; 16] = [
     "hello",
     "language",
     "cluster-display",
+    "cluster-theme",
     "clock",
     "bsi",
     "ignition",
@@ -228,8 +237,8 @@ const HOST_KEYWORDS: [&str; 15] = [
     "turn",
 ];
 
-const GUEST_KEYWORDS: [&str; 8] =
-    ["hello", "mode", "reached", "popup", "power", "watchdog", "can", "wrote"];
+const GUEST_KEYWORDS: [&str; 9] =
+    ["hello", "cluster-theme", "mode", "reached", "popup", "power", "watchdog", "can", "wrote"];
 
 impl HostMessage {
     /// The message on `line` (without its newline), or `None` for one this version doesn't
@@ -239,6 +248,9 @@ impl HostMessage {
         let message = match words[..] {
             ["hello", version] => {
                 version.parse().ok().map(|version| HostMessage::Hello { version })
+            }
+            ["cluster-theme", index] => {
+                index.parse().ok().and_then(ClusterTheme::new).map(HostMessage::ClusterTheme)
             }
             ["language", name] => Language::from_name(name).map(HostMessage::Language),
             ["clock", data] if data.len() == 16 => {
@@ -325,6 +337,9 @@ impl GuestMessage {
                 _ => None,
             }),
             ["power", "off"] => Some(GuestMessage::PowerOff),
+            ["cluster-theme", index] => {
+                index.parse().ok().and_then(ClusterTheme::new).map(GuestMessage::ClusterTheme)
+            }
             ["watchdog", "reset"] => Some(GuestMessage::Watchdog { reset: true }),
             ["watchdog", "logged"] => Some(GuestMessage::Watchdog { reset: false }),
             ["can", id] => parse_can_id(id).map(|id| GuestMessage::Can { id, data: Vec::new() }),
@@ -391,6 +406,7 @@ mod tests {
             HostMessage::Language(Language::English),
             HostMessage::Clock([0x9a, 12, 31, 23, 59, 0, 0, 0]),
             HostMessage::ClusterDisplay(ClusterDisplayMode::NoVideo),
+            HostMessage::ClusterTheme(ClusterTheme::new(4).unwrap()),
             HostMessage::ClusterDisplay(ClusterDisplayMode::FullScreen),
             HostMessage::ClusterDisplay(ClusterDisplayMode::PopUp),
             HostMessage::ClusterDisplay(ClusterDisplayMode::Window),
@@ -438,6 +454,7 @@ mod tests {
     fn guest_messages_round_trip() {
         for message in [
             GuestMessage::Hello { version: 7 },
+            GuestMessage::ClusterTheme(ClusterTheme::new(4).unwrap()),
             GuestMessage::Mode(AppMode::UserOn),
             GuestMessage::Reached(AppMode::VisualOff),
             GuestMessage::Popup { popup: Popup::ModeEco, open: true },
@@ -488,6 +505,8 @@ mod tests {
             "clock 000000000000000z",
             "clock 000000000000000000",
             "cluster-display invalid",
+            "cluster-theme 0",
+            "cluster-theme 9",
             "cluster-display full extra",
             "phase",
             "phase sleeping",

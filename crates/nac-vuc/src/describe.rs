@@ -43,7 +43,7 @@ fn meaning(frame: &[u8]) -> Option<String> {
             sys::FirmwareFrame::FastShutdownAck => "fast shutdown ack".into(),
         });
     }
-    if let Some(can::FirmwareFrame::Transmit { id, data }) = can::FirmwareFrame::parse(frame) {
+    if let Some(can::FirmwareFrame::Transmit { id, data, .. }) = can::FirmwareFrame::parse(frame) {
         return Some(format!("CAN tx 0x{id:03x} ({} B)", data.len()));
     }
     dia::FirmwareFrame::parse(frame).map(|frame| frame.to_string())

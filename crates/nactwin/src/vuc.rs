@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use nac_cluster::Cluster;
 use nac_link::Traffic;
+use nac_vuc::can::ClusterTheme;
 use nac_vuc::controls::{ControlLink, Event};
 use nac_vuc::protocol::HostMessage;
 use nac_vuc::sys::{AppMode, Popup};
@@ -31,6 +32,7 @@ struct Shared {
     cluster: Cluster,
     /// Only the latest valid setting matters between BSI ticks.
     clock_request: Option<i64>,
+    cluster_theme: Option<ClusterTheme>,
     warned_bad_clock: bool,
     watchdog: VecDeque<bool>,
     status: VucStatus,
@@ -132,6 +134,11 @@ impl VucSession {
         }
     }
 
+    /// The latest confirmed theme, consumed once by the dashboard.
+    pub fn take_cluster_theme(&self) -> Option<ClusterTheme> {
+        self.active.as_ref()?.lock().cluster_theme.take()
+    }
+
     /// The latest `0x39b` setting in local minutes since 1970, consumed once by the BSI.
     pub fn take_clock_request(&self) -> Option<i64> {
         self.active.as_ref()?.lock().clock_request.take()
@@ -179,6 +186,10 @@ fn apply_event(shared: &Mutex<Shared>, event: Event) -> bool {
             let changed = guard.status.popup != next;
             guard.status.popup = next;
             changed
+        }
+        Event::ClusterTheme(theme) => {
+            guard.cluster_theme = Some(theme);
+            true
         }
         Event::PowerOff => {
             guard.powered_off = true;
@@ -295,6 +306,16 @@ mod tests {
         vuc.set_read_timeout(Some(TIMEOUT)).unwrap();
         vuc.set_write_timeout(Some(TIMEOUT)).unwrap();
         (session, vuc, wake_rx)
+    }
+
+    #[test]
+    fn a_confirmed_theme_is_consumed_once() {
+        let (session, mut vuc, wake) = connected_session(Vec::new);
+        vuc.write_all(b"hello 1\ncluster-theme 4\n").unwrap();
+        wake.recv_timeout(TIMEOUT).unwrap();
+        wake.recv_timeout(TIMEOUT).unwrap();
+        assert_eq!(session.take_cluster_theme(), ClusterTheme::new(4));
+        assert_eq!(session.take_cluster_theme(), None);
     }
 
     #[test]

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, RichText, Ui};
-use nac_vuc::can::LifePhase;
+use nac_vuc::can::{ClusterTheme, LifePhase};
 use nac_vuc::config::Watchdog;
 use nac_vuc::sys::{AppMode, Popup};
 
@@ -396,6 +396,12 @@ impl Sidebar {
                 self.open_machine_logs(session);
             }
         });
+    }
+
+    pub(crate) fn save_cluster_theme(&mut self, theme: ClusterTheme, session: &mut Session) {
+        if self.settings.set_cluster_theme(theme) {
+            report_save_result(self.settings.save(&self.data_dir), session);
+        }
     }
 
     pub(crate) fn save_clock_offset(&mut self, minutes: i32, session: &mut Session) {

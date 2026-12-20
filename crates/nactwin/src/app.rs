@@ -358,6 +358,7 @@ impl NactwinApp {
         vec![
             HostMessage::ShutdownMediaEvo { enabled: saved.shutdown_media_evo },
             HostMessage::Language(saved.language),
+            HostMessage::ClusterTheme(saved.cluster_theme),
             HostMessage::ClusterDisplay(self.cluster_display_mode()),
             self.vehicle.sync_message(),
         ]
@@ -390,6 +391,10 @@ impl NactwinApp {
                 move || sync.lock().unwrap_or_else(|e| e.into_inner()).clone(),
                 move || repaint_ctx.request_repaint(),
             );
+        }
+        if let Some(theme) = self.controls.take_cluster_theme() {
+            self.sidebar.save_cluster_theme(theme, &mut self.session);
+            self.send_vuc(&[HostMessage::ClusterTheme(theme)]);
         }
         if let Some(request) = self.controls.take_clock_request()
             && let Some(offset) = self.vehicle.requested_offset(
@@ -1561,6 +1566,50 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         panic!("VUC never received cluster-display {expected:?}");
+    }
+
+    #[test]
+    fn confirmed_cluster_theme_survives_a_restart() {
+        use crate::settings::Settings;
+        use nac_vuc::can::ClusterTheme;
+        use nac_vuc::protocol::{GuestMessage, VERSION};
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let brown = ClusterTheme::new(4).unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            assert_eq!(lines.next().unwrap().unwrap(), "hello 1");
+            stream.write_all(GuestMessage::Hello { version: VERSION }.line().as_bytes()).unwrap();
+            assert!(lines.any(|line| line.unwrap() == "cluster-theme 3"));
+            stream.write_all(GuestMessage::ClusterTheme(brown).line().as_bytes()).unwrap();
+            assert!(lines.any(|line| line.unwrap() == "cluster-theme 4"));
+        });
+        let mut t = TestApp::new("cluster-theme", false);
+        t.app.attach_vuc = Some(addr);
+        t.frame(false);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while t.app.sidebar.settings().saved().cluster_theme != brown {
+            t.frame(false);
+            assert!(Instant::now() < deadline, "confirmed theme never arrived");
+            thread::sleep(Duration::from_millis(5));
+        }
+        server.join().unwrap();
+        let restored = Settings::load(&t.dir).unwrap().cluster_theme;
+        assert_eq!(restored, brown);
+        let now = Instant::now();
+        let mut restarted = nac_vuc::controller::Vuc::new(now);
+        restarted.host_message(&HostMessage::ClusterTheme(restored), now);
+        assert!(
+            restarted
+                .vehicle()
+                .frames()
+                .contains(&nac_vuc::can::bus_frame(0x217, &[0, 0, 0, 0, 0, 0, 0, 4]))
+        );
     }
 
     #[test]

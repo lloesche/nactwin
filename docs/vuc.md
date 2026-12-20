@@ -136,9 +136,23 @@ The frames the emulated VUC sends:
 | 0x128 | the cluster's lamps: lights, indicators, parking brake (`FRPK`, bit 30) |
 | 0x260 | the body controller's units and language, availability at bit 0 and language at bits 1–5 |
 | 0x276 | the body controller's local date and time (1 Hz): 24-hour format (bit 0: 1 = 24 h, 0 = 12 h), year − 2000 (bits 1–7, 0–125), flashing flag (bit 11), month (bits 12–15, 1–12), day (bits 18–23, 1–31), hour (bits 27–31, 0–23), minute (bits 34–39, 0–59) |
-| 0x2D7 | the instrument cluster's LVDS2 display mode (`NoVideo`, `FullScreen`, `PopUp`, `Window`) at bits 4–5 |
+| 0x2D7 | the instrument cluster's LVDS2 display mode (`NoVideo`, `FullScreen`, `PopUp`, `Window`) at bits 4–5 and theme change acknowledgement at bit 2 |
+| 0x2E7 | the eight themes the cluster supports, one byte per theme (1 for available) |
+| 0x217 | the cluster's current theme in byte 7, initially 3 (blue) |
 | 0x0E6 | the rear wheels' tick counters (dead reckoning) |
 | 0x3F0 | engine speed, brake switch |
+
+### Cluster themes
+
+The NAC's menu coding determines which supported themes the touchscreen offers.
+When the driver selects one or switches profiles, the NAC sends its one-based
+index in byte 0 of 0x2E9. The next 0x1A9 confirms the change when bits 49–50
+hold 3. An idle command discards the startup index. The cluster reports the new
+index on 0x217 and pulses bit 2 of 0x2D7 while keeping the video mode unchanged.
+The NAC manages the individual profiles. The VUC sends a confirmed change to
+the host as `cluster-theme <index>`. The host saves that index as `cluster_theme`
+in `settings.json` and restores it on the next VUC greeting. A new car starts
+with theme 3 (blue).
 
 ### Display language
 
@@ -261,6 +275,7 @@ The host sends:
 |---|---|
 | `language <name>` | the car's display language, e.g. `language german` |
 | `clock <hex>` | the host BSI's local date and time (eight bytes for CAN `0x276`) |
+| `cluster-theme <index>` | the last confirmed cluster theme, 1 through 8 |
 | `cluster-display <mode>` | the cluster's LVDS2 display mode (`off`, `full`, `popup`, `window`), sent on CAN `0x2d7` |
 | `bsi <phase> <ignition> <shutdown-media> <economy> <radio-toggle>` | atomic BSI comfort-CAN snapshot sent on initial VUC link synchronization |
 | `ignition <off\|on\|starter\|undefined>` | `ETAT_PRINCIP_SEV` in CAN `0x0F6` |

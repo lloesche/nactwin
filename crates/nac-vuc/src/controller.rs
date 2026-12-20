@@ -170,6 +170,10 @@ impl Vuc {
                 self.vehicle.language = language;
                 self.vehicle_frames()
             }
+            HostMessage::ClusterTheme(theme) => {
+                self.vehicle.cluster_themes.current = theme;
+                self.vehicle_frames()
+            }
             HostMessage::ClusterDisplay(mode) => {
                 self.vehicle.cluster_display = mode;
                 self.vehicle_frames()
@@ -238,7 +242,7 @@ impl Vuc {
         let channel = frame.first().map_or(0, |first| first & devices::CHANNEL_BITS);
         let answered = match channel {
             sys::CHANNEL => return self.lifecycle_frame(device, frame, now),
-            can::CHANNEL => return self.can_frame(device, frame),
+            can::CHANNEL if device == VucDevice::Can => return self.can_frame(device, frame),
             swl::CHANNEL => swl::answer(frame).map(|answer| Action::send(VucDevice::Swl, answer)),
             tra::CHANNEL => tra::answer(frame, self.clock(now))
                 .map(|answer| Action::send(VucDevice::Tra, answer)),
@@ -276,6 +280,7 @@ impl Vuc {
     fn can_frame(&mut self, device: VucDevice, frame: &[u8]) -> Vec<Action> {
         match can::FirmwareFrame::parse(frame) {
             Some(can::FirmwareFrame::Ready) => {
+                self.vehicle.reset_cluster_request();
                 self.can_ready = true;
                 self.vehicle_frames()
             }
@@ -283,8 +288,19 @@ impl Vuc {
                 self.can_ready = false;
                 Vec::new()
             }
-            Some(can::FirmwareFrame::Transmit { id, data }) => {
-                vec![Action::Host(GuestMessage::Can { id, data })]
+            Some(can::FirmwareFrame::Transmit { kind, id, data }) => {
+                let mut actions = Vec::new();
+                if self.can_ready
+                    && kind == can::Transmission::Standard
+                    && let Some(reply) = self.vehicle.cluster_reply(id, &data)
+                {
+                    actions.extend(reply.map(|frame| Action::send(device, frame)));
+                    actions.push(Action::Host(GuestMessage::ClusterTheme(
+                        self.vehicle.cluster_themes.current,
+                    )));
+                }
+                actions.push(Action::Host(GuestMessage::Can { id, data }));
+                actions
             }
             None => vec![wrote(device, frame)],
         }
@@ -661,6 +677,100 @@ mod tests {
         assert!(vuc.device_event(VucDevice::Can, &ready, now).contains(&display(0x04)));
         let off = HostMessage::ClusterDisplay(can::ClusterDisplayMode::NoVideo);
         assert!(vuc.host_message(&off, now).contains(&display(0x00)));
+    }
+
+    fn theme_request(theme: u8) -> DeviceEvent {
+        wrote_frame(&[0x42, 1, 2, 0xe9, 8, theme, 4, 0x50, 0, 0, 0, 0, 0])
+    }
+
+    fn cluster_command(byte: u8) -> DeviceEvent {
+        wrote_frame(&[0x42, 1, 1, 0xa9, 8, 0, 0x7f, 0xff, 0, 0xff, 0, byte, 0])
+    }
+
+    #[test]
+    fn invalid_theme_messages_and_a_new_greeting_discard_pending_requests() {
+        let now = Instant::now();
+        let mut vuc = Vuc::new(now);
+        let ready = wrote_frame(&[0x42, 0, 0, 0, 0, 1]);
+        vuc.device_event(VucDevice::Can, &ready, now);
+        let mut send = |event| vuc.device_event(VucDevice::Can, &event, now);
+        for invalid in [
+            theme_request(0),
+            theme_request(9),
+            cluster_command(0x50),
+            wrote_frame(&[0x42, 1, 2, 0xe9, 1, 1]),
+            wrote_frame(&[0x42, 1, 1, 0xa9, 1, 0x70]),
+        ] {
+            assert_eq!(send(theme_request(1)).len(), 1);
+            assert_eq!(send(invalid).len(), 1);
+            assert_eq!(send(cluster_command(0x70)).len(), 1, "no pending request");
+        }
+        send(theme_request(1));
+        assert!(send(ready).contains(&Action::send(
+            VucDevice::Can,
+            can::bus_frame(0x217, &[0, 0, 0, 0, 0, 0, 0, 3])
+        )));
+        assert_eq!(send(cluster_command(0x70)).len(), 1);
+    }
+
+    #[test]
+    fn cluster_applies_only_a_confirmed_theme_and_preserves_video_mode() {
+        let now = Instant::now();
+        let mut vuc = Vuc::new(now);
+        let full = HostMessage::ClusterDisplay(can::ClusterDisplayMode::FullScreen);
+        vuc.host_message(&full, now);
+        let ready = wrote_frame(&[0x42, 0, 0, 0, 0, 1]);
+        vuc.device_event(VucDevice::Can, &ready, now);
+        let mut send = |event| vuc.device_event(VucDevice::Can, &event, now);
+        let reply = |id, bytes: [u8; 8]| Action::send(VucDevice::Can, can::bus_frame(id, &bytes));
+        for theme in [1, 8, 2] {
+            send(theme_request(theme));
+            assert_eq!(
+                send(cluster_command(0x70)),
+                [
+                    reply(0x217, [0, 0, 0, 0, 0, 0, 0, theme]),
+                    reply(0x2d7, [0x24, 0, 0, 0, 0, 0, 0, 0]),
+                    reply(0x2d7, [4, 0, 0, 0, 0, 0, 0, 0]),
+                    Action::Host(GuestMessage::ClusterTheme(
+                        can::ClusterTheme::new(theme).unwrap()
+                    )),
+                    Action::Host(GuestMessage::Can {
+                        id: 0x1a9,
+                        data: vec![0, 0x7f, 0xff, 0, 0xff, 0, 0x70, 0]
+                    }),
+                ]
+            );
+            assert_eq!(send(cluster_command(0x70)).len(), 1);
+        }
+    }
+
+    #[test]
+    fn restored_theme_is_in_the_first_cluster_announcement() {
+        let now = Instant::now();
+        let mut vuc = Vuc::new(now);
+        let restore = HostMessage::ClusterTheme(can::ClusterTheme::new(4).unwrap());
+        assert!(vuc.host_message(&restore, now).is_empty());
+        let ready = wrote_frame(&[0x42, 0, 0, 0, 0, 1]);
+        let announcement = vuc.device_event(VucDevice::Can, &ready, now);
+        assert!(announcement.contains(&Action::send(
+            VucDevice::Can,
+            can::bus_frame(0x217, &[0, 0, 0, 0, 0, 0, 0, 4]),
+        )));
+    }
+
+    #[test]
+    fn only_standard_can_commands_reach_the_cluster() {
+        let now = Instant::now();
+        let mut vuc = Vuc::new(now);
+        let mut send = |device, bytes: &[u8]| vuc.device_event(device, &wrote_frame(bytes), now);
+        send(VucDevice::Can, &[0x42, 0, 0, 0, 0, 1]);
+        send(VucDevice::Can, &[0x42, 1, 2, 0xe9, 8, 1, 0, 0, 0, 0, 0, 0, 0]);
+        let command = |op| [0x42, op, 1, 0xa9, 8, 0, 0, 0, 0, 0, 0, 0x60, 0];
+        send(VucDevice::Sys, &[0x42, 0, 0, 0, 0, 1]);
+        send(VucDevice::Sys, &[0x42, 0x0d]);
+        assert_eq!(send(VucDevice::Sys, &command(1)).len(), 1);
+        assert_eq!(send(VucDevice::Can, &command(2)).len(), 1);
+        assert_eq!(send(VucDevice::Can, &command(1)).len(), 5);
     }
 
     #[test]

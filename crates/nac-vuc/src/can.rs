@@ -42,6 +42,13 @@ const TYPE_USDT: u8 = 0x02;
 /// Message type of the plug-in's farewell.
 const TYPE_SHUTDOWN: u8 = 0x0d;
 
+/// The two kinds of transmission the head unit sends to the bus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transmission {
+    Standard,
+    Diagnostic,
+}
+
 /// What the firmware wrote on the CAN channel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FirmwareFrame {
@@ -49,6 +56,7 @@ pub enum FirmwareFrame {
     Shutdown,
     /// A frame for the bus.
     Transmit {
+        kind: Transmission,
         id: u16,
         data: Vec<u8>,
     },
@@ -60,11 +68,19 @@ impl FirmwareFrame {
         match devices::from_head_unit(frame, CHANNEL)? {
             (TYPE_READY, _) => Some(FirmwareFrame::Ready),
             (TYPE_SHUTDOWN, _) => Some(FirmwareFrame::Shutdown),
-            (TYPE_FRAME | TYPE_USDT, [high, low, len, data @ ..])
+            (op @ (TYPE_FRAME | TYPE_USDT), [high, low, len, data @ ..])
                 if data.len() == usize::from(*len) =>
             {
                 let id = u16::from_be_bytes([*high, *low]);
-                (id <= MAX_CAN_ID).then(|| FirmwareFrame::Transmit { id, data: data.to_vec() })
+                (id <= MAX_CAN_ID).then(|| FirmwareFrame::Transmit {
+                    kind: if op == TYPE_USDT {
+                        Transmission::Diagnostic
+                    } else {
+                        Transmission::Standard
+                    },
+                    id,
+                    data: data.to_vec(),
+                })
             }
             _ => None,
         }
@@ -377,6 +393,35 @@ impl fmt::Display for ElectricalNetwork {
     }
 }
 
+/// One-based instrument cluster theme index shared with the NAC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClusterTheme(u8);
+
+impl ClusterTheme {
+    /// Only the eight theme slots advertised on 0x2e7 are addressable.
+    pub fn new(index: u8) -> Option<Self> {
+        (1..=8).contains(&index).then_some(Self(index))
+    }
+
+    /// The active theme byte on 0x217.
+    pub fn index(self) -> u8 {
+        self.0
+    }
+}
+
+impl Default for ClusterTheme {
+    fn default() -> Self {
+        Self(3) // Blue on the reference vehicle.
+    }
+}
+
+/// The digital instrument cluster (DNH) shares the touchscreen's eight themes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClusterThemeState {
+    pub(crate) current: ClusterTheme,
+    requested: Option<ClusterTheme>,
+}
+
 /// The vehicle as the head unit's CAN frames and the instrument cluster describe it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Vehicle {
@@ -394,6 +439,8 @@ pub struct Vehicle {
     pub language: Language,
     /// LVDS2 video output mode requested by the instrument cluster (`0x2d7`).
     pub cluster_display: ClusterDisplayMode,
+    /// Theme shown on the instrument cluster.
+    pub cluster_themes: ClusterThemeState,
     /// Speed in 0.01 km/h.
     pub speed: u16,
     /// Selected transmission gear (source of truth for CAN reverse-gear state).
@@ -418,6 +465,7 @@ impl Default for Vehicle {
             electrical_network: ElectricalNetwork::Normal,
             language: Language::default(),
             cluster_display: ClusterDisplayMode::default(),
+            cluster_themes: ClusterThemeState::default(),
             speed: 0,
             gear: Gear::Park,
             handbrake: true,
@@ -510,6 +558,16 @@ const PARKING_BRAKE: Signal = Signal::new(30, 1);
 const CLUSTER_DISPLAY: u16 = 0x2d7;
 /// Requested cluster LVDS2 mode (`0` none, `1` full-screen, `2` pop-up, `3` window).
 const CLUSTER_DISPLAY_MODE: Signal = Signal::new(4, 2);
+// 0x2d7 acknowledges a change at bit 2. The cluster advertises one byte
+// per theme on 0x2e7 and the active index in byte 7 on 0x217. The head
+// unit requests an index in byte 0 on 0x2e9.
+const THEME_ACK: Signal = Signal::new(2, 1);
+const AVAILABLE_THEMES: u16 = 0x2e7;
+const ACTIVE_THEME: u16 = 0x217;
+const REQUESTED_THEME: u16 = 0x2e9;
+const CLUSTER_COMMAND: u16 = 0x1a9;
+/// 0x1a9 byte 6, mask 0x60. A value of three requests a theme change.
+const THEME_CHANGE: Signal = Signal::new(49, 2);
 
 /// 0x0E6, the rear wheels' tick counters, and 0x3F0, the engine's speed and torque: all zero
 /// for a standing car with the engine off.
@@ -672,6 +730,47 @@ fn frame(signals: &[(Signal, u64)]) -> [u8; 8] {
 }
 
 impl Vehicle {
+    fn active_theme(&self) -> [u8; 8] {
+        [0, 0, 0, 0, 0, 0, 0, self.cluster_themes.current.index()]
+    }
+
+    fn display_frame(&self, ack: bool) -> [u8; 8] {
+        frame(&[(CLUSTER_DISPLAY_MODE, self.cluster_display as u64), (THEME_ACK, u64::from(ack))])
+    }
+
+    /// The NAC also sends 0x2e9 at startup. Only a subsequent change command
+    /// applies the requested index. Report it before pulsing the acknowledgement.
+    pub(crate) fn cluster_reply(&mut self, id: u16, data: &[u8]) -> Option<[Vec<u8>; 3]> {
+        match id {
+            REQUESTED_THEME => {
+                self.cluster_themes.requested = match data {
+                    [theme, _, _, _, _, _, _, _] => ClusterTheme::new(*theme),
+                    _ => None,
+                };
+                None
+            }
+            CLUSTER_COMMAND => {
+                // Pair with the next command only. An idle command follows
+                // the startup index and must discard it without changing theme.
+                let theme = self.cluster_themes.requested.take()?;
+                if THEME_CHANGE.get(data.try_into().ok()?) != 3 {
+                    return None;
+                }
+                self.cluster_themes.current = theme;
+                Some([
+                    bus_frame(ACTIVE_THEME, &self.active_theme()),
+                    bus_frame(CLUSTER_DISPLAY, &self.display_frame(true)),
+                    bus_frame(CLUSTER_DISPLAY, &self.display_frame(false)),
+                ])
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn reset_cluster_request(&mut self) {
+        self.cluster_themes.requested = None;
+    }
+
     /// Returns `true` when the ignition is on (`ETAT_PRINCIP_SEV != 0`).
     pub const fn is_ignition_on(&self) -> bool {
         self.ignition.is_on()
@@ -719,7 +818,9 @@ impl Vehicle {
             ),
             (SPEED_FRAME, frame(&[(SPEED, u64::from(self.speed))])),
             (CLUSTER, frame(&[(PARKING_BRAKE, u64::from(self.handbrake))])),
-            (CLUSTER_DISPLAY, frame(&[(CLUSTER_DISPLAY_MODE, self.cluster_display as u64)])),
+            (AVAILABLE_THEMES, [1; 8]),
+            (ACTIVE_THEME, self.active_theme()),
+            (CLUSTER_DISPLAY, self.display_frame(false)),
             (WHEEL_TICKS, [0; 8]),
             (ENGINE, [0; 8]),
         ]
@@ -747,13 +848,21 @@ mod tests {
         assert_eq!(FirmwareFrame::parse(&[0x42, 0x0d]), Some(FirmwareFrame::Shutdown));
         assert_eq!(
             FirmwareFrame::parse(&[0x42, 0x01, 0x01, 0xe5, 2, 0xaa, 0xbb]),
-            Some(FirmwareFrame::Transmit { id: 0x1e5, data: vec![0xaa, 0xbb] })
+            Some(FirmwareFrame::Transmit {
+                kind: Transmission::Standard,
+                id: 0x1e5,
+                data: vec![0xaa, 0xbb]
+            })
         );
         let mut usdt = vec![0x42, 0x02, 0x03, 0x28, 12];
         usdt.extend_from_slice(&[0x00, 0x01, 0x24, 0x0a, b'S', b'W', b'R', b'3', 0, 0, 0, 0]);
         assert_eq!(
             FirmwareFrame::parse(&usdt),
-            Some(FirmwareFrame::Transmit { id: 0x328, data: usdt[5..].to_vec() })
+            Some(FirmwareFrame::Transmit {
+                kind: Transmission::Diagnostic,
+                id: 0x328,
+                data: usdt[5..].to_vec()
+            })
         );
         // Malformed / truncated / out-of-range frames are rejected without panicking.
         for bad in [
@@ -793,7 +902,9 @@ mod tests {
     #[test]
     fn a_parked_vehicle_reports_ignition_on_and_no_speed() {
         let frames = Vehicle::default().frames();
-        assert_eq!(frames.len(), 9);
+        assert_eq!(frames.len(), 11);
+        assert_eq!(data(&frames, AVAILABLE_THEMES), [1; 8]);
+        assert_eq!(data(&frames, ACTIVE_THEME), [0, 0, 0, 0, 0, 0, 0, 3]);
         assert!(frames.iter().all(|frame| frame[..2] == [0x02, 0x01] && frame[4] == 8));
 
         let engine = data(&frames, ID_ENGINE_STATUS);
