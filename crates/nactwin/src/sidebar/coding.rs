@@ -227,7 +227,7 @@ mod tests {
         let mut frame = |events| {
             let input = egui::RawInput { events, ..Default::default() };
             let mut change = None;
-            let _ = ctx.run_ui(input, |ui| {
+            crate::ui::test_frame(&ctx, input, |ui| {
                 change = editor.input(ui, "demo", &entry, &entry.car);
             });
             change

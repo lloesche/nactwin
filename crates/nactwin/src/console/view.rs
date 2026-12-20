@@ -265,8 +265,7 @@ mod tests {
         let console = Rect::from_min_max(Pos2::ZERO, pos2(800.0, 400.0));
         let mut frame = |events: Vec<Event>| {
             let raw = RawInput { screen_rect: Some(window), events, ..Default::default() };
-            let mut output = ctx.run_ui(raw, |ui| view.show(ui, console, &link, 14.0));
-            output.textures_delta.clear();
+            crate::ui::test_frame(&ctx, raw, |ui| view.show(ui, console, &link, 14.0));
             view.selection
         };
         let button = |pos, pressed| Event::PointerButton {

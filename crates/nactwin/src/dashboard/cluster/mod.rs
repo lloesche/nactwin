@@ -466,7 +466,8 @@ mod tests {
             let fit = Fit::cockpit(screen, 1.0);
             for (trip, odometer) in [(0, 100_000), (7_310, 767_380), (99_999, 1_234_560)] {
                 let vehicle = CarState { trip, odometer, ..CarState::default() };
-                let _ = ctx.run_ui(
+                crate::ui::test_frame(
+                    &ctx,
                     RawInput { screen_rect: Some(screen), ..Default::default() },
                     |ui| {
                         let mut text = ClusterText::new(ui.painter(), &fit);

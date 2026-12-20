@@ -1269,8 +1269,7 @@ mod tests {
                 ..Default::default()
             };
             input.viewports.insert(ViewportId::ROOT, info);
-            let mut output = self.ctx.run_ui(input, |ui| self.app.show(ui));
-            output.textures_delta.clear();
+            let mut output = crate::ui::test_frame(&self.ctx, input, |ui| self.app.show(ui));
             output.viewport_output.remove(&ViewportId::ROOT).map(|v| v.commands).unwrap_or_default()
         }
     }
@@ -1312,7 +1311,7 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 32.0))),
                 ..Default::default()
             };
-            let output = t.ctx.run_ui(input, |ui| t.app.status_bar(ui));
+            let output = crate::ui::test_frame(&t.ctx, input, |ui| t.app.status_bar(ui));
             let visible = |label: &str| {
                 output.shapes.iter().any(|shape| {
                     let egui::Shape::Text(text) = &shape.shape else { return false };
@@ -1340,7 +1339,7 @@ mod tests {
     #[test]
     fn an_indicator_group_fits_exactly_or_leaves_the_row_untouched() {
         let ctx = Context::default();
-        let _ = ctx.run_ui(RawInput::default(), |ui| {
+        crate::ui::test_frame(&ctx, RawInput::default(), |ui| {
             for layout in
                 [Layout::left_to_right(Align::Center), Layout::right_to_left(Align::Center)]
             {
@@ -1541,8 +1540,7 @@ mod tests {
                 ..Default::default()
             };
             input.viewports.insert(ViewportId::ROOT, ViewportInfo::default());
-            let mut output = t.ctx.run_ui(input, |ui| t.app.show(ui));
-            output.textures_delta.clear();
+            let mut output = crate::ui::test_frame(&t.ctx, input, |ui| t.app.show(ui));
             output.viewport_output.remove(&ViewportId::ROOT).map(|v| v.commands).unwrap_or_default()
         };
         let _ = frame_at(0.0);

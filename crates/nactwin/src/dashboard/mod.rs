@@ -571,7 +571,8 @@ mod tests {
         let t0 = Instant::now();
         let draw_frame = |dashboard: &mut Dashboard, vehicle: &Bsi, now: Instant| {
             let upper = vehicle.upper_display();
-            let mut out = ctx.run_ui(
+            let out = crate::ui::test_frame(
+                &ctx,
                 egui::RawInput { screen_rect: Some(screen), ..Default::default() },
                 |ui| {
                     dashboard.show(
@@ -587,7 +588,6 @@ mod tests {
                     );
                 },
             );
-            out.textures_delta.clear();
             collect_painted_shapes(&out.shapes)
         };
 
@@ -766,8 +766,10 @@ mod tests {
         let (input, _) = crate::events::channel();
         let displays = Displays { touchscreen: None, cluster_map: None };
         let screen = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 900.0));
-        let mut output =
-            ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+        let output = crate::ui::test_frame(
+            &ctx,
+            egui::RawInput { screen_rect: Some(screen), ..Default::default() },
+            |ui| {
                 dashboard.show(
                     ui,
                     screen,
@@ -779,8 +781,8 @@ mod tests {
                     None,
                     Instant::now(),
                 );
-            });
-        output.textures_delta.clear();
+            },
+        );
         assert!(!output.shapes.is_empty());
     }
 
@@ -842,7 +844,8 @@ mod tests {
         let t0 = Instant::now();
 
         let draw = |dashboard: &mut Dashboard, now: Instant| {
-            let mut out = ctx.run_ui(
+            crate::ui::test_frame(
+                &ctx,
                 egui::RawInput { screen_rect: Some(screen), ..Default::default() },
                 |ui| {
                     dashboard.show(
@@ -858,7 +861,6 @@ mod tests {
                     );
                 },
             );
-            out.textures_delta.clear();
         };
 
         // 1. No firmware themes (`None`): uses the built-in artwork palette and renders plates,
@@ -963,8 +965,10 @@ mod tests {
         // Paint steady Anzeigen after the 1050 ms mosaic finishes: verify full gauges stay present
         // and the Sofortinformationen trip card + vertical rev-tape labels are actually painted.
         let t_steady = t0 + Duration::from_millis(1200);
-        let mut out =
-            ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+        let out = crate::ui::test_frame(
+            &ctx,
+            egui::RawInput { screen_rect: Some(screen), ..Default::default() },
+            |ui| {
                 dashboard.show(
                     ui,
                     screen,
@@ -976,8 +980,8 @@ mod tests {
                     None,
                     t_steady,
                 );
-            });
-        out.textures_delta.clear();
+            },
+        );
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-fuel"))));
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-graduations"))));
         let (texts, _) = collect_painted_shapes(&out.shapes);

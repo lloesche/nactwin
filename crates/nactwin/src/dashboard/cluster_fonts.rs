@@ -658,8 +658,10 @@ mod tests {
         for size in [vec2(1600.0, 900.0), vec2(960.0, 540.0)] {
             let screen = Rect::from_min_size(pos2(0.0, 0.0), size);
             let fit = Fit::cockpit(screen, 1.0);
-            let _ =
-                ctx.run_ui(RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            crate::ui::test_frame(
+                &ctx,
+                RawInput { screen_rect: Some(screen), ..Default::default() },
+                |ui| {
                     let mut text_painter = ClusterText::new(ui.painter(), &fit);
                     for use_test in [false, true] {
                         let mut painted: std::collections::HashMap<FieldId, Rect> =
@@ -695,7 +697,8 @@ mod tests {
                             "station name collided with clock at {size:?}"
                         );
                     }
-                });
+                },
+            );
         }
     }
 
@@ -719,8 +722,10 @@ mod tests {
         for size in [vec2(800.0, 480.0), vec2(240.0, 135.0)] {
             let screen = Rect::from_min_size(pos2(0.0, 0.0), size);
             let fit = Fit::cockpit(screen, 1.0);
-            let _ =
-                ctx.run_ui(RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            crate::ui::test_frame(
+                &ctx,
+                RawInput { screen_rect: Some(screen), ..Default::default() },
+                |ui| {
                     let mut text = ClusterText::new(ui.painter(), &fit);
                     // Non-Latin Cyrillic text renders via proportional fallback without panicking.
                     let cyrillic = text.draw_field(FieldId::Radio, "Дорога FM");
@@ -740,7 +745,8 @@ mod tests {
                             assert!(radio.max.x < clock.min.x);
                         }
                     }
-                });
+                },
+            );
         }
     }
 }

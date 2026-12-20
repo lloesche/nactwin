@@ -74,3 +74,15 @@ pub(crate) fn console_toggle(ui: &mut Ui, enlarged: &mut bool, available: bool) 
         *enlarged = !*enlarged;
     }
 }
+
+/// Runs a headless egui frame. There is no renderer to consume the texture updates.
+#[cfg(test)]
+pub(crate) fn test_frame(
+    ctx: &egui::Context,
+    input: egui::RawInput,
+    draw: impl FnMut(&mut Ui),
+) -> egui::FullOutput {
+    let mut output = ctx.run_ui(input, draw);
+    output.textures_delta.clear();
+    output
+}
