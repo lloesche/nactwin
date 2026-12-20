@@ -155,15 +155,37 @@ pub struct MotionFile {
     pub timing: Timing,
 }
 
-/// `overhead.json`: the telematics box's roof panel in scene coordinates: a base drawing and
-/// its buttons' poses, drawn over the scene where the car has the box.
+/// `overhead.json`: the telematics box's roof panel in scene coordinates: a base drawing,
+/// its buttons' poses and posed lighting overlays, drawn over the scene where the car has the
+/// box.
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OverheadFile {
+    pub view_box: [f32; 4],
     /// The layer under the buttons' poses.
     pub base: String,
     pub gradients: HashMap<String, GradientDef>,
     pub layers: HashMap<String, Vec<ShapeDef>>,
     pub controls: Vec<PoseControlDef>,
+    pub lights: OverheadLights,
+}
+
+/// Posed lighting overlays for the overhead console: the two button backlights and the recessed
+/// SOS status indicator.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OverheadLights {
+    pub assistance: LightPoses,
+    pub sos: LightPoses,
+    pub indicator: LightPoses,
+}
+
+/// Rest and pressed overlay layer IDs for one overhead light.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LightPoses {
+    pub rest: String,
+    pub pressed: String,
 }
 
 /// `key-fob.json`: the smart key fob resting over the backup reader slot in scene coordinates:

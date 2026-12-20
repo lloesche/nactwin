@@ -151,7 +151,7 @@ fn every_panel_key_reports_itself() {
 fn the_roof_buttons_report_themselves_only_in_a_car_with_the_box() {
     let mut h = Harness::new();
     let buttons =
-        [(nac_atb::Button::Sos, (1772.0, 36.0)), (nac_atb::Button::Assistance, (1878.0, 36.0))];
+        [(nac_atb::Button::Assistance, (1772.0, 35.0)), (nac_atb::Button::Sos, (1878.0, 35.0))];
     for (button, (x, y)) in buttons {
         assert_eq!(h.click(at(x, y)), press_release(Key::Roof(button)), "{button:?}");
     }

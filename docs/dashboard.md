@@ -27,11 +27,12 @@ START/STOP and the knob (its inner 69 % pushes, its rim turns), boxes for the pa
 Rollers and the knob advance their ridges one phase per step turned. The capacitive keys glow
 faintly while touched.
 
-Where the car has a telematics box (the default; see [atb.md](atb.md)), its roof panel is drawn
-above the cluster: the red SOS button and the assistance button, wired in the car to the box,
-not to the head unit. A press goes to the emulated box, which places a simulated call; the
-button of a call in progress is lit. The panel's artwork is a placeholder
-(`overhead.json`) until the roof panel is drawn from photos.
+Where the car has a telematics box (the default; see [atb.md](atb.md)), its commissioned roof
+panel (`overhead.json`) is drawn centred above the cluster: the black assistance button on the
+left and the red SOS button on the right, wired in the car to the box, not to the head unit. Both
+caps press inward on click and forward the press to the emulated box, which places a simulated
+call. Whenever ignition is on, the app draws the matching rest or pressed backlighting overlays
+over both buttons and lights the SOS cap's recessed red status indicator.
 
 The artwork's cluster shows example readings from the photos (temperature, radio station,
 clock, speed, gear, fuel, trip and odometer, warning lamps). Interactive sessions start parked

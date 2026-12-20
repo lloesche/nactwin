@@ -813,21 +813,31 @@ mod tests {
     #[test]
     fn the_roof_buttons_press_while_the_panel_is_shown() {
         let layout = Layout::new(artwork(), true);
-        let sos = pos2(1772.0, 36.0);
-        let assistance = pos2(1878.0, 36.0);
-        assert_eq!(layout.press_target(sos), Some(Target::Key(Key::Roof(RoofButton::Sos))));
-        let assist = Some(Target::Key(Key::Roof(RoofButton::Assistance)));
-        assert_eq!(layout.press_target(assistance), assist);
-        assert_eq!(layout.press_target(pos2(1825.0, 36.0)), None, "between the buttons");
+        let assistance = pos2(1772.0, 35.0);
+        let sos = pos2(1878.0, 35.0);
+        let assist_target = Some(Target::Key(Key::Roof(RoofButton::Assistance)));
+        let sos_target = Some(Target::Key(Key::Roof(RoofButton::Sos)));
+        assert_eq!(layout.press_target(assistance), assist_target);
+        assert_eq!(layout.press_target(sos), sos_target);
+        assert_eq!(layout.press_target(pos2(1825.0, 35.0)), None, "between the buttons");
         let without = Layout::new(artwork(), false);
-        assert_eq!(without.press_target(sos), None);
         assert_eq!(without.press_target(assistance), None);
+        assert_eq!(without.press_target(sos), None);
 
         let mut controls = Controls::default();
-        let roof = Key::Roof(RoofButton::Sos);
+        let assist_key = Key::Roof(RoofButton::Assistance);
+        let got = run(&mut controls, &[Pointer::Press(assistance)], None);
+        assert_eq!(got, [key(assist_key, KeyAction::Press)]);
+        assert_eq!(controls.pose(binding("oh-assistance")), Pose::Pressed);
+        assert_eq!(controls.pose(binding("oh-sos")), Pose::Rest);
+        run(&mut controls, &[Pointer::Release], None);
+        assert_eq!(controls.pose(binding("oh-assistance")), Pose::Rest);
+
+        let sos_key = Key::Roof(RoofButton::Sos);
         let got = run(&mut controls, &[Pointer::Press(sos)], None);
-        assert_eq!(got, [key(roof, KeyAction::Press)]);
+        assert_eq!(got, [key(sos_key, KeyAction::Press)]);
         assert_eq!(controls.pose(binding("oh-sos")), Pose::Pressed);
+        assert_eq!(controls.pose(binding("oh-assistance")), Pose::Rest);
         run(&mut controls, &[Pointer::Release], None);
         assert_eq!(controls.pose(binding("oh-sos")), Pose::Rest);
     }

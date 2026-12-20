@@ -550,12 +550,6 @@ impl NactwinApp {
         telematics_box.press(button);
     }
 
-    /// The telematics box's call, which lights its roof button.
-    fn update_telematics_box(&mut self) {
-        let call = self.session.telematics_box().and_then(|control| control.state().call);
-        self.dashboard.roof_call = call;
-    }
-
     /// The running machine's QMP endpoint for physical USB passthrough; cleared as soon as the
     /// unit switches off or stops so attached devices return to the host at once.
     fn usb_target(&self) -> Option<SocketAddr> {
@@ -829,7 +823,6 @@ impl NactwinApp {
         self.update_touchscreen(&ctx);
         self.update_display(&ctx);
         self.update_console(&ctx);
-        self.update_telematics_box();
         self.update_usb();
         self.update_activity(&ctx);
 

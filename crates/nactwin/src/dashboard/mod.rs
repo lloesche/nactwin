@@ -63,10 +63,6 @@ const CONSOLE_FONT_ENLARGED: f32 = 12.0;
 const TOUCH_GLOW: Color32 = Color32::from_rgba_premultiplied(30, 30, 30, 30);
 const HOVER_GLOW: Color32 = Color32::from_rgba_premultiplied(10, 10, 10, 10);
 const KEY_GLOW_RADIUS: f32 = 14.0;
-/// The light in a roof button during its call, and how far it reaches past the button's cap.
-const SOS_LIGHT: Color32 = Color32::from_rgba_premultiplied(120, 16, 12, 110);
-const ASSISTANCE_LIGHT: Color32 = Color32::from_rgba_premultiplied(110, 84, 20, 110);
-const ROOF_LIGHT_WIDTH: f32 = 5.0;
 /// Round the scene where the window is wider or taller than it: the cabin's darkness.
 const SURROUNDINGS: Color32 = Color32::from_rgb(8, 10, 13);
 /// The tint of a picture that has gone stale (its display connection is down).
@@ -126,6 +122,8 @@ enum Step {
     UpperPanel,
     /// A control in its current pose.
     Control(&'static Control, Binding),
+    /// The overhead console's posed lighting overlays, drawn over its unlit button poses.
+    OverheadLights,
 }
 
 /// What the sprites are made of: a static plate, one layer of a control's pose, an upper-panel
@@ -146,8 +144,6 @@ enum SpriteKey {
 pub struct Dashboard {
     /// Draw CAN turn-by-turn guidance in the cluster's map pane when no live LVDS2 picture is shown.
     pub cluster_guidance: bool,
-    /// The telematics box's call in progress, which lights its roof button.
-    pub roof_call: Option<RoofButton>,
     art: &'static Artwork,
     cluster_slots: ClusterSlots,
     motion: ClusterMotion,
@@ -177,14 +173,13 @@ impl Dashboard {
         let layout = Layout::new(art, roof_panel);
         Dashboard {
             cluster_guidance: DEFAULT_CLUSTER_GUIDANCE,
-            roof_call: None,
             art,
             cluster_slots,
             motion: ClusterMotion::default(),
             last_window: None,
             active_theme: None,
             palette: ClusterPalette::builtin(&art.brick_colors),
-            steps: steps(art, art.drawing(roof_panel), &layout),
+            steps: steps(art, roof_panel, &layout),
             layout,
             controls: Controls::default(),
             sprites: Sprites::default(),
@@ -336,11 +331,20 @@ impl Dashboard {
                     let shapes = || art.layer(layer).iter().collect();
                     self.sprites.draw(&painter, &fit, SpriteKey::Pose(layer), shapes);
                 }
+                Step::OverheadLights => {
+                    draw_overhead_lights(
+                        &painter,
+                        &fit,
+                        &mut self.sprites,
+                        art,
+                        &self.controls,
+                        vehicle,
+                    );
+                }
             }
         }
 
         self.key_glow(&painter, &fit, hover);
-        self.roof_light(&painter, &fit);
         if let Some(video) = displays.touchscreen {
             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
             let tint = if video.live { Color32::WHITE } else { STALE_TINT };
@@ -427,25 +431,6 @@ impl Dashboard {
         hover
     }
 
-    /// The light in the roof button whose call is in progress: a ring round its cap.
-    fn roof_light(&self, painter: &egui::Painter, fit: &Fit) {
-        let Some(button) = self.roof_call else { return };
-        let light = match button {
-            RoofButton::Sos => SOS_LIGHT,
-            RoofButton::Assistance => ASSISTANCE_LIGHT,
-        };
-        let lit = Binding::Key(Key::Roof(button));
-        // The button among the drawing's controls: there is none in a car without the box.
-        let control = self.steps.iter().find_map(|step| match step {
-            Step::Control(control, binding) if *binding == lit => Some(*control),
-            _ => None,
-        });
-        let Some(control) = control else { return };
-        let cap = fit.rect(self.art.layer_bounds(control.layer(art::Pose::Rest)));
-        let stroke = egui::Stroke::new(ROOF_LIGHT_WIDTH * fit.scale(), light);
-        painter.circle_stroke(cap.center(), cap.width() / 2.0, stroke);
-    }
-
     /// A capacitive key's glow while it is touched or the pointer (`hover`, in the scene) is
     /// over it.
     fn key_glow(&self, painter: &egui::Painter, fit: &Fit, hover: Option<Pos2>) {
@@ -463,17 +448,14 @@ impl Dashboard {
     }
 }
 
-/// How to draw `items` of the artwork: static runs merged into plates, the 12" upper panel
-/// inserted once at `cl-header-art`'s position (owning all `cl-*`, `pre-*` and `lvds-navigation`
-/// layers), and the controls between them.
-fn steps(
-    art: &'static Artwork,
-    items: impl Iterator<Item = &'static Item>,
-    layout: &Layout,
-) -> Vec<Step> {
+/// How to draw the artwork's scene (and roof panel when `roof_panel` is true): static runs
+/// merged into plates, the 12" upper panel inserted once at `cl-header-art`'s position (owning
+/// all `cl-*`, `pre-*` and `lvds-navigation` layers), the controls between them, and the overhead
+/// console's lighting overlays on top when the roof panel is present.
+fn steps(art: &'static Artwork, roof_panel: bool, layout: &Layout) -> Vec<Step> {
     let mut steps: Vec<Step> = Vec::new();
     let mut plates = 0;
-    for item in items {
+    for item in art.drawing(roof_panel) {
         match item {
             Item::Control(index) => {
                 steps.push(Step::Control(&art.controls[*index], layout.binding(*index)));
@@ -491,12 +473,48 @@ fn steps(
             },
         }
     }
+    if roof_panel {
+        steps.push(Step::OverheadLights);
+    }
     steps
+}
+
+/// Draws the overhead console's backlighting (`assistance`, `sos`) and recessed SOS status LED
+/// (`indicator`) over the unlit button poses, matching each button's rest/pressed pose.
+fn draw_overhead_lights(
+    painter: &egui::Painter,
+    fit: &Fit,
+    sprites: &mut Sprites<SpriteKey>,
+    art: &'static Artwork,
+    controls: &Controls,
+    vehicle: &CarState,
+) {
+    let lights = &art.overhead_lights;
+    let assistance_pressed = controls.is_held(Key::Roof(RoofButton::Assistance));
+    let sos_pressed = controls.is_held(Key::Roof(RoofButton::Sos));
+    let mut draw = |layer: &'static str| {
+        sprites.draw(painter, fit, SpriteKey::Pose(layer), || art.layer(layer).iter().collect());
+    };
+    if vehicle.is_ignition_on() {
+        draw(lights.assistance.layer(assistance_pressed));
+        draw(lights.sos.layer(sos_pressed));
+    }
+    if sos_indicator(vehicle) {
+        draw(lights.indicator.layer(sos_pressed));
+    }
 }
 
 /// Layers owned by the upper-panel composer (`Step::UpperPanel`).
 fn is_upper_panel_layer(layer: &str) -> bool {
     layer.starts_with(CLUSTER) || layer == LVDS_NAVIGATION
+}
+
+/// Whether the overhead SOS button's recessed red status LED is lit.
+///
+/// Lit whenever ignition is on for now. Once the exact real-car LED pattern is known, this can
+/// follow the telematics box's state (OK / no network / fault / call).
+fn sos_indicator(vehicle: &CarState) -> bool {
+    vehicle.is_ignition_on()
 }
 
 /// Active `[left, right]` widget pair for `ClusterView::Personal`: honours CAN `0x2e9` verbatim
@@ -515,7 +533,7 @@ mod tests {
     #[test]
     fn the_scene_draws_in_order_with_one_upper_panel_step() {
         let art = artwork();
-        let steps = steps(art, art.drawing(false), &Layout::new(art, false));
+        let steps = steps(art, false, &Layout::new(art, false));
         let upper_count = steps.iter().filter(|s| matches!(s, Step::UpperPanel)).count();
         assert_eq!(upper_count, 1);
 
@@ -523,7 +541,7 @@ mod tests {
             .iter()
             .filter_map(|s| match s {
                 Step::Plate { layers, .. } => Some(layers),
-                Step::UpperPanel | Step::Control(..) => None,
+                Step::UpperPanel | Step::Control(..) | Step::OverheadLights => None,
             })
             .flat_map(|l| l.iter().copied())
             .collect();
@@ -535,6 +553,7 @@ mod tests {
                 Step::Plate { layers, .. } => layers.contains(&wanted),
                 Step::Control(control, _) => control.id == wanted,
                 Step::UpperPanel => wanted == "<upper>",
+                Step::OverheadLights => wanted == "<overhead-lights>",
             })
         };
         assert!(position("instrument-hood") < position("<upper>"));
@@ -585,23 +604,31 @@ mod tests {
                     Step::Plate { layers, .. } => layers.clone(),
                     Step::UpperPanel => vec!["<upper>"],
                     Step::Control(control, _) => vec![control.id.as_str()],
+                    Step::OverheadLights => vec!["<overhead-lights>"],
                 })
                 .collect()
         };
         let ctx = egui::Context::default();
         let with = Dashboard::new(&ctx, true);
-        assert!(ids(&with).ends_with(&["oh-panel", "oh-sos", "oh-assistance"]));
+        assert!(ids(&with).ends_with(&[
+            "oh-panel",
+            "oh-sos",
+            "oh-assistance",
+            "<overhead-lights>"
+        ]));
         let plates: Vec<usize> = with
             .steps
             .iter()
             .filter_map(|s| match s {
                 Step::Plate { index, .. } => Some(*index),
-                Step::UpperPanel | Step::Control(..) => None,
+                Step::UpperPanel | Step::Control(..) | Step::OverheadLights => None,
             })
             .collect();
         assert!(plates.iter().enumerate().all(|(i, index)| i == *index), "{plates:?}");
         let without = Dashboard::new(&ctx, false);
-        assert!(!ids(&without).iter().any(|id| id.starts_with("oh-")));
+        assert!(
+            !ids(&without).iter().any(|id| id.starts_with("oh-") || *id == "<overhead-lights>")
+        );
     }
 
     fn collect_painted_shapes(
@@ -1448,5 +1475,145 @@ mod tests {
         let (texts, _, _) = settled_frame(&mut dashboard, &english, &cluster);
         assert!(texts.iter().any(|t| t == "Current information"));
         assert!(texts.iter().any(|t| t == "Engine temp."));
+    }
+
+    #[test]
+    fn overhead_lights_follow_ignition_and_button_poses() {
+        const ALL_OVERHEAD: [&str; 10] = [
+            "oh-sos-rest",
+            "oh-sos-pressed",
+            "oh-assistance-rest",
+            "oh-assistance-pressed",
+            "oh-assistance-lit-rest",
+            "oh-assistance-lit-pressed",
+            "oh-sos-lit-rest",
+            "oh-sos-lit-pressed",
+            "oh-indicator-rest",
+            "oh-indicator-pressed",
+        ];
+
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 900.0));
+        let fit = Fit::cockpit(screen, 1.0);
+        let displays = Displays { touchscreen: None, cluster_map: None };
+        let (input, _) = crate::events::channel();
+        let now = Instant::now();
+        let off = CarState { ignition: nac_vuc::can::Ignition::Off, ..Default::default() };
+        let on = CarState { ignition: nac_vuc::can::Ignition::On, ..Default::default() };
+
+        assert!(!sos_indicator(&off));
+        assert!(sos_indicator(&on));
+
+        let assist_pos = fit.pos(pos2(1772.0, 35.0));
+        let sos_pos = fit.pos(pos2(1878.0, 35.0));
+        let press = |pos| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let release = |pos| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let draw_overhead = |dashboard: &mut Dashboard, vehicle: &CarState, upper, events| {
+            let raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let out = crate::ui::test_frame(&ctx, raw, |ui| {
+                dashboard.show(ui, screen, &displays, vehicle, None, upper, &input, None, now);
+            });
+            let (_, textures) = collect_painted_shapes(&out.shapes);
+            textures
+                .into_iter()
+                .filter_map(|tex| {
+                    ALL_OVERHEAD
+                        .into_iter()
+                        .find(|&id| dashboard.sprites.texture_id(&SpriteKey::Pose(id)) == Some(tex))
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // 1. Ignition off (at rest and pressed): unlit button poses only, zero light overlays.
+        let mut dash = Dashboard::new(&ctx, true);
+        assert_eq!(
+            draw_overhead(&mut dash, &off, UpperDisplay::PreStart, vec![]),
+            ["oh-sos-rest", "oh-assistance-rest"]
+        );
+        assert_eq!(
+            draw_overhead(&mut dash, &off, UpperDisplay::PreStart, vec![press(assist_pos)]),
+            ["oh-sos-rest", "oh-assistance-pressed"]
+        );
+        assert_eq!(
+            draw_overhead(
+                &mut dash,
+                &off,
+                UpperDisplay::PreStart,
+                vec![release(assist_pos), press(sos_pos)],
+            ),
+            ["oh-sos-pressed", "oh-assistance-rest"]
+        );
+        assert_eq!(
+            draw_overhead(&mut dash, &off, UpperDisplay::PreStart, vec![release(sos_pos)]),
+            ["oh-sos-rest", "oh-assistance-rest"]
+        );
+
+        // 2. Ignition on at rest: unlit caps strictly before rest backlights and SOS indicator.
+        assert_eq!(
+            draw_overhead(&mut dash, &on, UpperDisplay::Cluster, vec![]),
+            [
+                "oh-sos-rest",
+                "oh-assistance-rest",
+                "oh-assistance-lit-rest",
+                "oh-sos-lit-rest",
+                "oh-indicator-rest",
+            ]
+        );
+
+        // 3. Pressing Assistance switches only Assistance cap & backlight to pressed pose.
+        assert_eq!(
+            draw_overhead(&mut dash, &on, UpperDisplay::Cluster, vec![press(assist_pos)]),
+            [
+                "oh-sos-rest",
+                "oh-assistance-pressed",
+                "oh-assistance-lit-pressed",
+                "oh-sos-lit-rest",
+                "oh-indicator-rest",
+            ]
+        );
+
+        // 4. Releasing Assistance and pressing SOS returns Assistance to rest and presses SOS
+        //    cap, backlight, and recessed indicator together.
+        assert_eq!(
+            draw_overhead(
+                &mut dash,
+                &on,
+                UpperDisplay::Cluster,
+                vec![release(assist_pos), press(sos_pos)],
+            ),
+            [
+                "oh-sos-pressed",
+                "oh-assistance-rest",
+                "oh-assistance-lit-rest",
+                "oh-sos-lit-pressed",
+                "oh-indicator-pressed",
+            ]
+        );
+
+        // 5. Releasing SOS and switching ignition back off extinguishes all three light overlays.
+        assert_eq!(
+            draw_overhead(&mut dash, &off, UpperDisplay::PreStart, vec![release(sos_pos)]),
+            ["oh-sos-rest", "oh-assistance-rest"]
+        );
+
+        // 6. Without the telematics box (`roof_panel = false`): no overhead sprites even lit.
+        let mut without = Dashboard::new(&ctx, false);
+        assert!(draw_overhead(&mut without, &on, UpperDisplay::Cluster, vec![]).is_empty());
+        assert!(
+            !without
+                .sprites
+                .keys()
+                .any(|k| matches!(k, SpriteKey::Pose(id) if id.starts_with("oh-")))
+        );
     }
 }

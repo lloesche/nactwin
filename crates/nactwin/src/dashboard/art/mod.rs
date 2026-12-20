@@ -95,6 +95,27 @@ impl format::PersonalGeometry {
     }
 }
 
+impl format::LightPoses {
+    /// The overlay layer matching a button's `pressed` state.
+    pub fn layer(&self, pressed: bool) -> &str {
+        if pressed { &self.pressed } else { &self.rest }
+    }
+}
+
+impl format::OverheadLights {
+    /// All six overlay layer IDs referenced by `overhead.json`'s `lights` map.
+    fn layer_ids(&self) -> [&str; 6] {
+        [
+            self.assistance.rest.as_str(),
+            self.assistance.pressed.as_str(),
+            self.sos.rest.as_str(),
+            self.sos.pressed.as_str(),
+            self.indicator.rest.as_str(),
+            self.indicator.pressed.as_str(),
+        ]
+    }
+}
+
 /// The artwork, ready to draw.
 #[derive(Debug)]
 pub struct Artwork {
@@ -108,6 +129,8 @@ pub struct Artwork {
     /// The telematics box's roof panel, drawn over the scene where the car has the box: its
     /// base, then its buttons.
     pub overhead: Vec<Item>,
+    /// The roof panel's posed lighting overlays (backlights and recessed SOS status LED).
+    pub overhead_lights: format::OverheadLights,
     /// The controls with poses, as `Item::Control` names them.
     pub controls: Vec<Control>,
     /// The scene's hit boxes, by control.
@@ -414,6 +437,7 @@ impl Artwork {
             ("cluster-motion.json", cluster_motion.view_box),
             ("personal-widgets.json", personal.view_box),
             ("personal-background.json", background.view_box),
+            ("overhead.json", overhead.view_box),
             ("key-fob.json", key_fob.view_box),
         ] {
             if view_box != scene.view_box {
@@ -538,6 +562,7 @@ impl Artwork {
             order,
             pre_start: pre_start.draw_order,
             overhead: overhead_order,
+            overhead_lights: overhead.lights,
             controls,
             boxes: scene
                 .controls
@@ -567,6 +592,11 @@ impl Artwork {
                     "control {}: kind {:?} does not match area {:?}",
                     control.id, control.kind, control.area
                 ));
+            }
+        }
+        for id in self.overhead_lights.layer_ids() {
+            if self.layers.get(id).is_none_or(Vec::is_empty) {
+                return Err(format!("overhead.json: missing or empty light layer {id}"));
             }
         }
         let named = self.order.iter().chain(&self.overhead).filter_map(|item| match item {
@@ -937,6 +967,30 @@ mod tests {
         let extra_draw_order = KEY_FOB.replace("\"drawOrder\":[\"idle\"]", "\"drawOrder\":[]");
         assert_ne!(extra_draw_order, KEY_FOB);
         assert!(Artwork::parse(Files { key_fob: &extra_draw_order, ..EMBEDDED }).is_err());
+        let wrong_overhead_vb =
+            OVERHEAD.replace("[0.0,0.0,2688.0,1512.0]", "[0.0,0.0,1000.0,500.0]");
+        assert_ne!(wrong_overhead_vb, OVERHEAD);
+        assert!(Artwork::parse(Files { overhead: &wrong_overhead_vb, ..EMBEDDED }).is_err());
+        let missing_indicator = OVERHEAD.replace("\"indicator\":", "\"other\":");
+        assert_ne!(missing_indicator, OVERHEAD);
+        assert!(Artwork::parse(Files { overhead: &missing_indicator, ..EMBEDDED }).is_err());
+        let missing_light_layer = OVERHEAD.replace(
+            "\"pressed\":\"oh-indicator-pressed\"",
+            "\"pressed\":\"oh-indicator-missing\"",
+        );
+        assert_ne!(missing_light_layer, OVERHEAD);
+        assert!(Artwork::parse(Files { overhead: &missing_light_layer, ..EMBEDDED }).is_err());
+        let extra_light_pose = OVERHEAD.replace(
+            "\"pressed\":\"oh-indicator-pressed\"}",
+            "\"pressed\":\"oh-indicator-pressed\",\"blink\":\"oh-indicator-rest\"}",
+        );
+        assert_ne!(extra_light_pose, OVERHEAD);
+        assert!(Artwork::parse(Files { overhead: &extra_light_pose, ..EMBEDDED }).is_err());
+        let mut empty_light_value: serde_json::Value = serde_json::from_str(OVERHEAD).unwrap();
+        empty_light_value["layers"]["oh-sos-lit-rest"] = serde_json::json!([]);
+        let empty_light = serde_json::to_string(&empty_light_value).unwrap();
+        assert!(Artwork::parse(Files { overhead: &empty_light, ..EMBEDDED }).is_err());
+
         let rocker_in_head_unit = HEAD_UNIT.replacen("\"button\"", "\"rocker\"", 1);
         assert_ne!(rocker_in_head_unit, HEAD_UNIT);
         assert!(Artwork::parse(Files { head_unit: &rocker_in_head_unit, ..EMBEDDED }).is_err());
@@ -1023,15 +1077,38 @@ mod tests {
         let cluster = art.navigation.union(art.layer_bounds("cl-header-art"));
         assert!(panel.max.y <= cluster.min.y + 1.0, "{panel:?} over the cluster {cluster:?}");
         assert!(panel.min.x >= cluster.min.x && panel.max.x <= cluster.max.x);
-        for id in ["oh-sos", "oh-assistance"] {
-            let button = control(id);
+        let assistance = control("oh-assistance");
+        let sos = control("oh-sos");
+        let (Area::Ellipse { center: assist_c, .. }, Area::Ellipse { center: sos_c, .. }) =
+            (&assistance.area, &sos.area)
+        else {
+            panic!("expected elliptical overhead button areas");
+        };
+        assert_eq!(*assist_c, pos2(1772.0, 35.0), "Assistance is on the left");
+        assert_eq!(*sos_c, pos2(1878.0, 35.0), "SOS is on the right");
+        assert!(assist_c.x < sos_c.x);
+        for button in [assistance, sos] {
             assert_eq!(button.kind, ControlKind::Button);
-            let Area::Ellipse { center, .. } = button.area else { panic!("{id}") };
-            assert!(panel.contains(center), "{id} on the panel");
+            let Area::Ellipse { center, .. } = button.area else { panic!("{}", button.id) };
+            assert!(panel.contains(center), "{} on the panel", button.id);
             assert!(button.contains(center) && !button.contains(center + vec2(30.0, 0.0)));
             for pose in [Pose::Rest, Pose::Pressed] {
                 assert!(panel.contains_rect(art.layer_bounds(button.layer(pose)).shrink(1.0)));
             }
+        }
+        let lights = &art.overhead_lights;
+        assert_eq!(lights.assistance.layer(false), "oh-assistance-lit-rest");
+        assert_eq!(lights.assistance.layer(true), "oh-assistance-lit-pressed");
+        assert_eq!(lights.sos.layer(false), "oh-sos-lit-rest");
+        assert_eq!(lights.sos.layer(true), "oh-sos-lit-pressed");
+        assert_eq!(lights.indicator.layer(false), "oh-indicator-rest");
+        assert_eq!(lights.indicator.layer(true), "oh-indicator-pressed");
+        for id in lights.layer_ids() {
+            assert!(!art.layer(id).is_empty(), "light layer {id} is empty");
+            assert!(
+                panel.contains_rect(art.layer_bounds(id).shrink(1.0)),
+                "light layer {id} lies inside the roof panel"
+            );
         }
     }
 

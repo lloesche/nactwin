@@ -162,9 +162,10 @@ broker sessions, changes of the data channel, calls, the head unit's answers to 
 ### In the apps
 
 - `nac-boot --atb absent` starts a car without a box (default: present).
-- `nactwin --no-atb` likewise; with the box, the cockpit shows its roof panel above the cluster
-  (placeholder artwork, `overhead.json`), whose SOS and assistance buttons go to the box; the
-  button of a call in progress is lit.
+- `nactwin --no-atb` likewise; with the box, the cockpit shows its overhead roof panel above the
+  cluster (`overhead.json`), with the assistance button on the left and the red SOS button on the
+  right; both caps press inward and go to the box, with backlights and the recessed SOS indicator
+  lit while ignition is on.
 
 ### Verified on the emulator
 

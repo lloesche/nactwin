@@ -210,6 +210,11 @@ impl<K: Clone + Eq + std::hash::Hash + std::fmt::Debug> Sprites<K> {
         self.sprites.keys()
     }
 
+    #[cfg(test)]
+    pub(crate) fn texture_id(&self, key: &K) -> Option<eframe::egui::TextureId> {
+        self.sprites.get(key)?.as_ref().map(|sprite| sprite.texture.id())
+    }
+
     /// Draws the sprite `key`, rendering it from `shapes` (scene units) the first time.
     pub fn draw<S: Borrow<Shape>>(
         &mut self,
