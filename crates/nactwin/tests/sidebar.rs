@@ -291,12 +291,16 @@ fn broken_settings_json_is_not_overwritten_until_the_user_explicitly_overwrites(
 }
 
 #[test]
-fn the_language_picker_saves_the_selection() {
+fn the_language_picker_updates_the_bsi_and_restores_the_selection() {
     let mut h = Harness::new("language", UserSettings::default(), false);
     h.click_text("German");
     h.click_text("Bulgarian");
     assert_eq!(h.app.settings().saved().language, Language::Bulgarian);
-    assert_eq!(Settings::load(&h.data_dir).unwrap().language, Language::Bulgarian);
+    assert_eq!(h.app.vehicle().can().language, Language::Bulgarian);
+
+    let saved = UserSettings::load(&h.data_dir, Overrides::default());
+    let restored = Harness::new("language-restored", saved, false);
+    assert_eq!(restored.app.vehicle().can().language, Language::Bulgarian);
 }
 
 #[test]

@@ -48,8 +48,8 @@ header, instruments, night backdrop and live readings) together with the 7.2 s i
 from `cluster-motion.json`: the left-bezel `STOP`/`SERVICE` lamps (`tell-tales`) and top-left
 bulb-check row (`self-test`) extinguish at 3.3 s, the bottom-left coolant lamp (`coolant`) at
 5.5 s, and the lower-left oil-level / service card (`service`: *"Korrekter Ölstand"* and *"Wartung
-in 14300 km / oder 6 Woche(n)"*) appears at 0.9 s and clears at 7.2 s. That `service` card's message
-text (oil level, service due in km and weeks) is fixed artwork for now, not live data from the car.
+in 14300 km / oder 6 Woche(n)"*) appears at 0.9 s and clears at 7.2 s. The service card's
+readings (oil level, distance and weeks until service) are fixed for now.
 `--start` and `--vnc` skip both the splash and the self-test and open directly on the steady lit
 cluster. The app preserves each layer's units, icons and scale bars while replacing the ten
 lettering path ranges
@@ -61,6 +61,15 @@ over the VUC link). The head unit sends audio/radio/media/phone, speed limit and
 turn-by-turn guidance over CAN. The host BSI sends local time (`0x276`) directly to the cluster
 and via the VUC to the head unit; the head unit asks the BSI to set the time with `0x39b`
 ([cluster.md](cluster.md)). Unmodelled warning lamps stay hidden.
+
+The sidebar's language selection updates the BSI immediately. The cluster reads the same
+language the BSI sends to the head unit on CAN `0x260`, including on reconnect. German preserves
+the original artwork. For English, the cluster draws the brake prompt, mode names, cruise status
+and service messages in Questrial and switches the trip and engine-temperature labels. English
+wording is best effort, to be checked against a real English cluster. All other languages currently
+use these English labels. The lamps, START badge and source abbreviations stay fixed. Media
+metadata, road names and navigation video come from the head unit.
+
 Turning the left-lower `MODE` scroll wheel opens the cluster's
 right-hand drawer (*Anzeigen, Minimal, Personal, Navigation, Fahrhilfen*; 770 ms staggered brick
 animation), moves the highlight bar with an interruptible 183 ms glide or 249 ms wrap, and switches
@@ -310,7 +319,7 @@ as an error so typos aren't silently ignored.
 | Key | Default | Meaning | One-run override |
 |---|---|---|---|
 | `place` | Hamburg, Jungfernstieg (`53.5531`, `9.9925`, `8` m; omitted when default) | Where the car is parked: the emulated GNSS receiver reports it, and the radio receives what is on air there from the bundled transmitter catalogue (overridden by `nactwin-data/broadcast/transmitters.tsv` if present) | `--place <lat>,<lon>` |
-| `language` | `"german"` | Display language sent to the head unit over the vehicle link. Choose it in the sidebar. | — |
+| `language` | `"german"` | Display language shared by the cluster and the head unit. Choose it in the sidebar. | — |
 | `radio_sound` | `true` | Play the tuned station's live stream on the PC's default output device at the unit's volume ([broadcast.md](broadcast.md)) | `--radio-sound speakers\|off\|<file.wav>` |
 | `watchdog` | `"reset"` | What the emulated VUC does when the unit's lifesign stops or a VUC power timeout expires: `"reset"` resets the unit as in the car, `"log"` only reports it | `--watchdog reset\|log` |
 | `clock_offset_minutes` | `0` | Car clock adjustment relative to PC local time. The head unit sets it via `0x39b`. Use **Reset clock to PC time** in the sidebar to clear it. | — |

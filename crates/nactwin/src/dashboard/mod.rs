@@ -569,6 +569,73 @@ mod tests {
     }
 
     #[test]
+    fn changing_language_reuses_only_sprites_without_the_replaced_letters() {
+        use motion::compose::{
+            ClusterView, drawer_pass, self_test_pass, steady_cluster, steady_pre_start,
+        };
+        use nac_vuc::can::Language;
+
+        let ctx = egui::Context::default();
+        let mut dashboard = Dashboard::new(&ctx, false);
+        let art = dashboard.art;
+        let timing = &art.motion_timing;
+        let screen = Rect::from_min_size(Pos2::ZERO, art.size);
+        let fit = Fit::cockpit(screen, 1.0);
+        // Share the same cache across prompt, steady split-road, self-test and drawer.
+        let mut ops = steady_pre_start(true);
+        ops.extend(steady_cluster(ClusterView::Navigation, Scene::default(), timing));
+        self_test_pass(2100.0, &mut ops);
+        drawer_pass(770.0, &[], false, timing, &mut ops);
+        let draw = |dashboard: &mut Dashboard, language| {
+            let vehicle = CarState { language, ..Default::default() };
+            let out = crate::ui::test_frame(
+                &ctx,
+                egui::RawInput { screen_rect: Some(screen), ..Default::default() },
+                |ui| {
+                    dashboard.sprites.begin(&ctx, &fit);
+                    let frame = upper::UpperContext {
+                        art,
+                        slots: &dashboard.cluster_slots,
+                        vehicle: &vehicle,
+                        cluster: None,
+                        palette: &dashboard.palette,
+                        map: None,
+                    };
+                    upper::draw(ui.painter(), &fit, &mut dashboard.sprites, &frame, &ops);
+                },
+            );
+            collect_painted_shapes(&out.shapes)
+        };
+        let english = draw(&mut dashboard, Language::English);
+        for label in [
+            "Press brake pedal + START",
+            "Cruise control paused",
+            "Near",
+            "Oil level correct",
+            "Service in 14300 km",
+            "or 6 weeks",
+            "Dials",
+            "Minimal",
+            "Personal",
+            "Navigation",
+            "Driving aids",
+        ] {
+            assert_eq!(english.0.iter().filter(|s| *s == label).count(), 1, "{label}");
+        }
+        assert!(!dashboard.sprites.keys().any(|key| match key {
+            SpriteKey::Group(_) | SpriteKey::Layer("pre-message" | "service" | "split-road") =>
+                true,
+            SpriteKey::Layer(id) => motion::compose::ITEM_LAYERS.contains(id),
+            _ => false,
+        }));
+        let german = draw(&mut dashboard, Language::German);
+        assert_eq!(english.0.len(), german.0.len() + 11);
+        assert!(dashboard.sprites.keys().any(|key| matches!(key, SpriteKey::Layer("pre-message"))));
+        assert_eq!(draw(&mut dashboard, Language::French), english);
+        assert_eq!(draw(&mut dashboard, Language::German), german);
+    }
+
+    #[test]
     fn dashboard_draws_pre_start_reveal_cluster_drawer_dark_and_asleep_views() {
         use crate::bsi::Bsi;
         use crate::events::{Rotary, WheelButton};
@@ -1055,7 +1122,10 @@ mod tests {
         let (input, _rx) = crate::events::channel();
         let screen = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 900.0));
         let t0 = Instant::now();
-        let draw_frame = |dashboard: &mut Dashboard, cluster: Option<&Cluster>, now: Instant| {
+        let draw_frame = |dashboard: &mut Dashboard,
+                          vehicle: &CarState,
+                          cluster: Option<&Cluster>,
+                          now: Instant| {
             let out = crate::ui::test_frame(
                 &ctx,
                 egui::RawInput { screen_rect: Some(screen), ..Default::default() },
@@ -1064,7 +1134,7 @@ mod tests {
                         ui,
                         screen,
                         &displays,
-                        &vehicle,
+                        vehicle,
                         cluster,
                         UpperDisplay::Cluster,
                         &input,
@@ -1113,7 +1183,7 @@ mod tests {
             ClusterDisplayMode::Window
         );
         let t_steady = t0 + Duration::from_millis(1200);
-        let (texts, textures, max_u) = draw_frame(&mut dashboard, None, t_steady);
+        let (texts, textures, max_u) = draw_frame(&mut dashboard, &vehicle, None, t_steady);
         assert!(textures.contains(&map_handle.id()), "default Personal must paint Window map");
         assert_eq!(max_u, ClusterDisplayMode::Window.video_width_fraction());
         for expected in ["0", "1", "2", "3", "4", "5", "6", "7", "tr/min", "x1000"] {
@@ -1132,8 +1202,12 @@ mod tests {
             dashboard.cluster_display_mode(UpperDisplay::Cluster, Some(&cluster)),
             ClusterDisplayMode::NoVideo
         );
-        let (texts2, textures2, max_u2) =
-            draw_frame(&mut dashboard, Some(&cluster), t_steady + Duration::from_millis(50));
+        let (texts2, textures2, max_u2) = draw_frame(
+            &mut dashboard,
+            &vehicle,
+            Some(&cluster),
+            t_steady + Duration::from_millis(50),
+        );
         assert!(!textures2.contains(&map_handle.id()), "non-Nav Personal must not paint LVDS2 map");
         assert_eq!(max_u2, None);
         assert!(texts2.iter().any(|t| t == "Sofortinformationen"));
@@ -1149,8 +1223,12 @@ mod tests {
             dashboard.cluster_display_mode(UpperDisplay::Cluster, Some(&cluster)),
             ClusterDisplayMode::Window
         );
-        let (texts3, textures3, max_u3) =
-            draw_frame(&mut dashboard, Some(&cluster), t_steady + Duration::from_millis(100));
+        let (texts3, textures3, max_u3) = draw_frame(
+            &mut dashboard,
+            &vehicle,
+            Some(&cluster),
+            t_steady + Duration::from_millis(100),
+        );
         assert!(textures3.contains(&map_handle.id()));
         assert_eq!(max_u3, ClusterDisplayMode::Window.video_width_fraction());
         assert!(texts3.iter().any(|t| t == "Motortemperat."));
@@ -1166,9 +1244,28 @@ mod tests {
             dashboard.cluster_display_mode(UpperDisplay::Cluster, Some(&cluster)),
             ClusterDisplayMode::NoVideo
         );
-        let (_, textures4, _) =
-            draw_frame(&mut dashboard, Some(&cluster), t_steady + Duration::from_millis(150));
+        let (_, textures4, _) = draw_frame(
+            &mut dashboard,
+            &vehicle,
+            Some(&cluster),
+            t_steady + Duration::from_millis(150),
+        );
         assert!(!textures4.contains(&map_handle.id()));
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("assist-road"))));
+
+        // Switch language while Personal is open with both labelled widgets visible.
+        assert!(
+            cluster
+                .apply(nac_cluster::can_id::CLUSTER_PERSONAL, &[1, 5 << 1, 10 << 3, 0, 0, 0, 0, 0])
+        );
+        let english = CarState { language: nac_vuc::can::Language::English, ..vehicle };
+        let (texts, _, _) = draw_frame(
+            &mut dashboard,
+            &english,
+            Some(&cluster),
+            t_steady + Duration::from_millis(200),
+        );
+        assert!(texts.iter().any(|t| t == "Current information"));
+        assert!(texts.iter().any(|t| t == "Engine temp."));
     }
 }

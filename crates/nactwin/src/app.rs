@@ -137,6 +137,7 @@ impl NactwinApp {
         let saved = sidebar.settings().saved();
         vehicle.restore_switches(saved.driving_aids, saved.vehicle_settings);
         vehicle.set_clock_offset(saved.clock_offset_minutes);
+        vehicle.set_language(saved.language);
         // A unit attached to or launched with `--start` is running, so the car is unlocked and
         // ignition is on; interactive sessions otherwise start parked and centrally locked.
         if config.start || config.attach.is_some() {
@@ -342,7 +343,9 @@ impl NactwinApp {
                 }
                 SidebarAction::ResetClock => self.apply_clock_offset(0),
                 SidebarAction::Language(language) => {
+                    self.vehicle.set_language(language);
                     self.send_vuc(&[HostMessage::Language(language)]);
+                    ctx.request_repaint();
                 }
                 SidebarAction::ShutdownMediaEvo(enabled) => {
                     self.send_vuc(&[HostMessage::ShutdownMediaEvo { enabled }]);
@@ -361,7 +364,7 @@ impl NactwinApp {
         let saved = self.sidebar.settings().saved();
         vec![
             HostMessage::ShutdownMediaEvo { enabled: saved.shutdown_media_evo },
-            HostMessage::Language(saved.language),
+            HostMessage::Language(self.vehicle.can().language),
             HostMessage::ClusterTheme(saved.cluster_theme),
             HostMessage::ClusterDisplay(self.cluster_display_mode()),
             HostMessage::Climate(saved.climate),
@@ -1528,6 +1531,22 @@ mod tests {
         assert!(t2.force_stopped.load(Ordering::SeqCst));
         drop(t2);
         server2.join().unwrap();
+    }
+
+    #[test]
+    fn language_changes_reach_the_cluster_even_before_the_vuc_connects() {
+        use nac_vuc::can::Language;
+
+        let mut t = TestApp::new("language", false);
+        for language in [Language::English, Language::German] {
+            t.app.apply_sidebar_actions(
+                &t.ctx,
+                vec![SidebarAction::Language(language)],
+                Instant::now(),
+            );
+            assert_eq!(t.app.vehicle.can().language, language);
+            assert!(t.app.vuc_sync_messages().contains(&HostMessage::Language(language)));
+        }
     }
 
     #[test]

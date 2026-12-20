@@ -24,6 +24,7 @@ use eframe::egui::{
 use nac_vuc::can::Vehicle as CarState;
 
 use super::ICE;
+use super::labels::labels;
 use crate::dashboard::cluster_fonts::{ClusterText, FaceKey};
 use crate::dashboard::fit::Fit;
 use crate::dashboard::motion::timing::{DRAWER_ROWS, MOSAIC_COLS};
@@ -136,7 +137,7 @@ pub(in crate::dashboard) fn draw_anzeigen(
     let trip_rect = Rect::from_min_max(pane.min, pos2(split_x, pane.max.y));
     let rev_rect = Rect::from_min_max(pos2(split_x, pane.min.y), pane.max);
 
-    draw_trip_computer(painter, fit, trip_rect);
+    draw_trip_computer(painter, fit, trip_rect, vehicle);
     draw_rev_tape(painter, fit, rev_rect, displayed_rpm(vehicle));
 }
 
@@ -162,7 +163,7 @@ pub(in crate::dashboard) fn draw_personal_widget(
     match tile {
         PersonalTile::Blank => {}
         PersonalTile::Rpm => draw_tachometer(painter, fit, rect, displayed_rpm(vehicle)),
-        PersonalTile::TripComputer => draw_trip_computer(painter, fit, rect),
+        PersonalTile::TripComputer => draw_trip_computer(painter, fit, rect, vehicle),
         PersonalTile::EngineTemp => {
             // Not yet drawn (no real-car reference): render an empty slot with a short label.
             ClusterText::new(painter, fit).draw_unboxed(
@@ -171,7 +172,7 @@ pub(in crate::dashboard) fn draw_personal_widget(
                 Align::Center,
                 22.0,
                 ICE,
-                STATIC_DIALS.engine_temp_label,
+                labels(vehicle.language).map_or(STATIC_DIALS.engine_temp_label, |l| l.engine_temp),
             );
         }
     }
@@ -213,7 +214,7 @@ fn draw_checkerboard(
 
 /// Draws the `Sofortinformationen` trip-computer card (heading + 3 icon/value/unit columns)
 /// scaled uniformly to fit `area`.
-fn draw_trip_computer(painter: &Painter, fit: &Fit, area: Rect) {
+fn draw_trip_computer(painter: &Painter, fit: &Fit, area: Rect, vehicle: &CarState) {
     let text = ClusterText::new(painter, fit);
     let w = area.width();
     let h = area.height();
@@ -226,7 +227,7 @@ fn draw_trip_computer(painter: &Painter, fit: &Fit, area: Rect) {
         Align::Center,
         27.0 * k,
         ICE,
-        STATIC_DIALS.heading,
+        labels(vehicle.language).map_or(STATIC_DIALS.heading, |l| l.trip),
     );
 
     let col_span = 158.0 * k;

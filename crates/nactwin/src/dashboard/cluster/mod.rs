@@ -17,6 +17,7 @@
 
 mod dials;
 mod guidance;
+pub(super) mod labels;
 
 pub(super) use self::dials::{draw_anzeigen, draw_personal_widget};
 

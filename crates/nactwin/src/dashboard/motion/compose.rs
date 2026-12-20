@@ -264,7 +264,8 @@ impl ClusterSlot {
     }
 }
 
-const ITEM_LAYERS: [&str; VIEW_COUNT] = ["item-0", "item-1", "item-2", "item-3", "item-4"];
+pub(in crate::dashboard) const ITEM_LAYERS: [&str; VIEW_COUNT] =
+    ["item-0", "item-1", "item-2", "item-3", "item-4"];
 const SPLIT_GROUP: &[&str; 2] = &["split-texture", "split-road"];
 pub(super) const ASSIST_GROUP: &[&str; 2] = &["assist-texture", "assist-road"];
 const STATIC_BACKDROPS: [&str; 6] = [

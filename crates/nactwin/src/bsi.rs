@@ -14,7 +14,7 @@ pub(crate) use switches::ButtonInput;
 use std::time::{Duration, Instant, SystemTime};
 
 use nac_vuc::can::{
-    CLOCK_PERIOD, DateTime, ElectricalNetwork, Ignition, LifePhase, Vehicle as CanVehicle,
+    CLOCK_PERIOD, DateTime, ElectricalNetwork, Ignition, Language, LifePhase, Vehicle as CanVehicle,
 };
 use nac_vuc::protocol::HostMessage;
 
@@ -115,6 +115,11 @@ impl Bsi {
     /// Canonical vehicle CAN state shared with the instrument cluster and CAN frames.
     pub const fn can(&self) -> &CanVehicle {
         &self.can
+    }
+
+    /// Sets the display language shared by the instrument cluster and the head unit.
+    pub fn set_language(&mut self, language: Language) {
+        self.can.language = language;
     }
 
     /// Sets the parking brake lamp (`FRPK`) on the CAN state.

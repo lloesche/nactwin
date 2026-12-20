@@ -10,6 +10,7 @@ use nac_cluster::Cluster;
 use nac_vuc::can::Vehicle as CarState;
 
 use super::art::Artwork;
+use super::cluster::labels::{Lettering, labels};
 use super::cluster::{self, ClusterSlots};
 use super::cluster_fonts::cluster_layout;
 use super::fit::Fit;
@@ -27,6 +28,12 @@ pub(super) struct UpperContext<'a> {
     pub cluster: Option<&'a Cluster>,
     pub palette: &'a ClusterPalette,
     pub map: Option<ClusterVideo>,
+}
+
+impl UpperContext<'_> {
+    fn lettering(&self, id: &str) -> Option<Lettering> {
+        labels(self.vehicle.language)?.lettering(id)
+    }
 }
 
 /// Executes every display-list operation in `ops` back to front.
@@ -68,6 +75,13 @@ pub(super) fn draw(
             }
             Paint::TranslatedLayer { id, offset } => {
                 draw_layer(&target, fit, sprites, ctx, layout, id, offset);
+            }
+            // The steady navigation backdrop normally bakes its two layers into one sprite.
+            // Reuse the reveal layers when the road needs live lettering.
+            Paint::Group(ids) if ids.iter().any(|id| ctx.lettering(id).is_some()) => {
+                for &id in ids {
+                    draw_layer(&target, fit, sprites, ctx, layout, id, Vec2::ZERO);
+                }
             }
             Paint::Group(ids) => {
                 sprites.draw(&target, fit, SpriteKey::Group(ids), || {
@@ -148,13 +162,26 @@ fn draw_layer(
     id: &'static str,
     offset: Vec2,
 ) {
-    sprites.draw_offset(painter, fit, SpriteKey::Layer(id), offset, || {
-        ctx.art
-            .layer(id)
-            .iter()
-            .enumerate()
-            .filter(|&(path_idx, _)| !layout.is_replaced_path(id, path_idx))
-            .map(|(path_idx, shape)| ctx.palette.recolor_shape(id, path_idx, shape))
-            .collect()
-    });
+    let paths = ctx.art.layer(id);
+    let lettering = ctx.lettering(id);
+    let (background, outlines, key) = if let Some(text) = &lettering {
+        // Embedded artwork ends with one outline per line of text.
+        let (art, letters) = paths.split_at(paths.len() - text.lines.len());
+        (art, letters, SpriteKey::LayerSlice(id, 0, art.len()))
+    } else {
+        (paths, &[][..], SpriteKey::Layer(id))
+    };
+    if !background.is_empty() {
+        sprites.draw_offset(painter, fit, key, offset, || {
+            background
+                .iter()
+                .enumerate()
+                .filter(|&(path_idx, _)| !layout.is_replaced_path(id, path_idx))
+                .map(|(path_idx, shape)| ctx.palette.recolor_shape(id, path_idx, shape))
+                .collect()
+        });
+    }
+    if let Some(text) = lettering {
+        text.draw(painter, fit, outlines, offset);
+    }
 }
