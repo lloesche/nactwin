@@ -1730,37 +1730,78 @@ mod tests {
         assert_eq!(saved.vehicle_settings, settings);
     }
 
-    #[test]
-    fn confirmed_cluster_theme_survives_a_restart() {
-        use crate::settings::Settings;
-        use nac_vuc::can::ClusterTheme;
+    fn confirm_on_link(
+        name: &str,
+        before: &'static str,
+        event: nac_vuc::protocol::GuestMessage,
+        after: &'static str,
+    ) -> TestApp {
         use nac_vuc::protocol::{GuestMessage, VERSION};
         use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let brown = ClusterTheme::new(4).unwrap();
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
             assert_eq!(lines.next().unwrap().unwrap(), "hello 1");
             stream.write_all(GuestMessage::Hello { version: VERSION }.line().as_bytes()).unwrap();
-            assert!(lines.any(|line| line.unwrap() == "cluster-theme 3"));
-            stream.write_all(GuestMessage::ClusterTheme(brown).line().as_bytes()).unwrap();
-            assert!(lines.any(|line| line.unwrap() == "cluster-theme 4"));
+            assert!(lines.any(|line| line.unwrap() == before));
+            stream.write_all(event.line().as_bytes()).unwrap();
+            assert!(lines.any(|line| line.unwrap() == after));
         });
-        let mut t = TestApp::new("cluster-theme", false);
+        let mut t = TestApp::new(name, false);
+        t.app.vehicle.set_ignition(true);
         t.app.attach_vuc = Some(addr);
         t.frame(false);
         let deadline = Instant::now() + Duration::from_secs(5);
-        while t.app.sidebar.settings().saved().cluster_theme != brown {
+        while !server.is_finished() {
             t.frame(false);
-            assert!(Instant::now() < deadline, "confirmed theme never arrived");
+            assert!(Instant::now() < deadline, "missing confirmation: {after}");
             thread::sleep(Duration::from_millis(5));
         }
         server.join().unwrap();
+        t
+    }
+
+    #[test]
+    fn confirmed_climate_survives_a_restart() {
+        let rear = nac_vuc::protocol::GuestMessage::Can {
+            id: 0x364,
+            data: vec![0, 0, 0x3e, 0x78, 0, 0, 0, 0],
+        };
+        let t = confirm_on_link(
+            "climate",
+            "climate 0100000c0c000000 on",
+            rear,
+            "climate 0100000c0c000000 off",
+        );
+        let restored = crate::settings::Settings::load(&t.dir).unwrap().climate;
+        assert!(!restored.rear);
+        let now = Instant::now();
+        let mut restarted = nac_vuc::controller::Vuc::new(now);
+        restarted.host_message(&HostMessage::Climate(restored), now);
+        assert!(
+            restarted
+                .vehicle()
+                .frames()
+                .contains(&nac_vuc::can::bus_frame(0x3d0, &[0, 0, 0, 2, 0, 0, 0, 0]))
+        );
+    }
+
+    #[test]
+    fn confirmed_cluster_theme_survives_a_restart() {
+        use crate::settings::Settings;
+        use nac_vuc::can::ClusterTheme;
+        let brown = ClusterTheme::new(4).unwrap();
+        let t = confirm_on_link(
+            "cluster-theme",
+            "cluster-theme 3",
+            nac_vuc::protocol::GuestMessage::ClusterTheme(brown),
+            "cluster-theme 4",
+        );
         let restored = Settings::load(&t.dir).unwrap().cluster_theme;
         assert_eq!(restored, brown);
         let now = Instant::now();

@@ -239,8 +239,12 @@ impl UserSettings {
     }
 
     /// Record the changed panel once per confirmation.
-    pub(crate) fn set_climate(&mut self, climate: nac_vuc::can::climate::Climate) {
+    pub(crate) fn set_climate(&mut self, climate: nac_vuc::can::climate::Climate) -> bool {
+        if self.saved.climate == climate {
+            return false;
+        }
         self.saved.climate = climate;
+        true
     }
 
     /// Save both groups in a single transaction. Stop & Start is ignition-local.
@@ -562,6 +566,16 @@ mod tests {
         );
         fs::remove_dir_all(dir).unwrap();
         assert!(Place::DEFAULT.parked().is_valid());
+    }
+
+    #[test]
+    fn only_a_changed_climate_panel_needs_saving() {
+        let mut user = UserSettings::default();
+        let mut panel = user.saved().climate;
+        assert!(!user.set_climate(panel));
+        panel.rear = !panel.rear;
+        assert!(user.set_climate(panel));
+        assert!(!user.set_climate(panel));
     }
 
     #[test]

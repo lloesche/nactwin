@@ -24,6 +24,10 @@ impl Hvac {
         let Some(input) = Input::decode(data) else {
             return false;
         };
+        // A remaining button after an overlap is still held. Wait for a full release.
+        if self.held == Input::Multiple && input != Input::Released {
+            return false;
+        }
         if input == self.held {
             return false;
         }
@@ -117,12 +121,22 @@ mod tests {
     }
 
     #[test]
-    fn ambiguous_requests_leave_the_held_button_unchanged() {
+    fn an_overlap_does_not_repeat_a_held_button() {
         let mut hvac = Hvac::default();
         assert!(hvac.update(&MONO));
         assert!(!hvac.update(&[0xc0, 0, 0x1e, 0x78, 0, 0, 0, 0]));
         assert!(!hvac.update(&MONO));
         assert!(hvac.confirm(true).unwrap().mono);
+    }
+
+    #[test]
+    fn releasing_one_of_two_buttons_is_not_a_new_press() {
+        let mut hvac = Hvac::default();
+        assert!(!hvac.update(&[0, 0x18, 0x1e, 0x78, 0, 0, 0, 0]));
+        assert!(!hvac.update(&MONO));
+        assert_eq!(hvac.confirm(true), None);
+        hvac.update(&IDLE);
+        assert!(hvac.update(&MONO));
     }
 
     #[test]

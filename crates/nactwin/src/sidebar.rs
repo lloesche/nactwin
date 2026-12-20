@@ -403,8 +403,9 @@ impl Sidebar {
         climate: nac_vuc::can::climate::Climate,
         session: &mut Session,
     ) {
-        self.settings.set_climate(climate);
-        report_save_result(self.settings.save(&self.data_dir), session);
+        if self.settings.set_climate(climate) {
+            report_save_result(self.settings.save(&self.data_dir), session);
+        }
     }
 
     pub(crate) fn save_switches(

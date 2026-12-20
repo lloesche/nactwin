@@ -449,7 +449,8 @@ pub struct Vehicle {
     pub language: Language,
     /// Current driving aid settings.
     pub aids: DrivingAids,
-    /// Front and rear climate panel feedback.
+    /// Front and rear climate feedback. Only the VUC updates this field.
+    /// The dashboard keeps climate state in its HVAC controller, separate from the BSI.
     pub climate: climate::Climate,
     /// Lighting, access, comfort and safety preferences reported by the BSI.
     pub settings: VehicleSettings,

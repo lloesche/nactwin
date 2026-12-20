@@ -29,15 +29,16 @@ pub enum Button {
     Rear,
 }
 
-/// One unambiguous panel input.
+/// Button levels on the panel, including ambiguous overlaps.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Input {
     #[default]
     Released,
     Pressed(Button),
+    Multiple,
 }
 impl Input {
-    /// Ignore malformed or simultaneous requests. Unrelated signals can have nonzero idle codes.
+    /// Ignore malformed requests. Unrelated signals can have nonzero idle codes.
     pub fn decode(data: &[u8]) -> Option<Self> {
         use Button::*;
         let bytes = data.try_into().ok()?;
@@ -64,7 +65,7 @@ impl Input {
         for (bit, button) in buttons {
             if Signal::new(bit, 1).get(bytes) != 0 {
                 if input != Self::Released {
-                    return None;
+                    return Some(Self::Multiple);
                 }
                 input = Self::Pressed(button);
             }
@@ -107,7 +108,7 @@ pub enum Profile {
     Fast,
 }
 
-/// Front vent combinations in the order reported by the climate ECU.
+/// Front vent combinations. All three off selects automatic distribution.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(
     feature = "serde",

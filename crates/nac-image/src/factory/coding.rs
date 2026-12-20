@@ -135,7 +135,8 @@ const CAR: &[DefaultValue] = &[
     flag("Wi-Fi", "ERG_E2R_BTEL_OPTION_WIFI_000"),
     // Two independent temperature zones and the status bar readout.
     flag("Climate", "ERG_OVIP_DG5_BTEL_CLIM_ACTIVATION_000"),
-    value("Climate", "ERG_OVIP_DBD_BTEL_ATT_DG_TYPE_CLIM_001", "02"),
+    // Type 03, as in the car: the status bar summary also shows AUTO; the panel is unchanged.
+    value("Climate", "ERG_OVIP_DBD_BTEL_ATT_DG_TYPE_CLIM_001", "03"),
     value("Climate", "ERG_OVIP_BTEL_ATT_DG_TYPE_MIX_000", "01"),
     // The HMI registers the climate summary only with both recall and status line fitted.
     flag("Climate", "ERG_OVIP_E2I_BTEL_CLIM_RECALL_INFO_000"),
