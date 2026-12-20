@@ -44,7 +44,7 @@ See docs/nand.md.
  CFLAGS_docg3.o			+= -I$(src)
 --- /dev/null
 +++ b/drivers/mtd/devices/nac-nand.c
-@@ -0,0 +1,691 @@
+@@ -0,0 +1,707 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * The NAND of the emulated NAC head unit.
@@ -93,6 +93,7 @@ See docs/nand.md.
 +#include <linux/mutex.h>
 +#include <linux/of.h>
 +#include <linux/pagemap.h>
++#include <linux/sizes.h>
 +#include <linux/slab.h>
 +#include <linux/sort.h>
 +#include <linux/string.h>
@@ -166,10 +167,25 @@ See docs/nand.md.
 +	while (len) {
 +		size_t offset = offset_in_page(pos);
 +		size_t chunk = min_t(size_t, len, PAGE_SIZE - offset);
-+		struct page *page = read_mapping_page(mapping, pos >> PAGE_SHIFT, NULL);
++		pgoff_t index = pos >> PAGE_SHIFT;
++		struct page *page;
 +		u8 *cells;
 +		bool changed = false;
 +
++		/*
++		 * Each miss otherwise waits for a separate 4 KiB request to the virtual disk.
++		 * The emulator batches 64 KiB to cut sequential requests sixteenfold
++		 * while limiting extra reads on random faults. Stop before the OOB area.
++		 */
++		if (access == NAND_READ && index < (nand->oob_area >> PAGE_SHIFT) &&
++		    !filemap_range_has_page(mapping, pos, pos)) {
++			unsigned long pages = min_t(unsigned long, SZ_64K >> PAGE_SHIFT,
++						    (nand->oob_area >> PAGE_SHIFT) - index);
++			struct file_ra_state ra = { .ra_pages = pages };
++
++			page_cache_sync_readahead(mapping, &ra, NULL, index, pages);
++		}
++		page = read_mapping_page(mapping, index, NULL);
 +		if (IS_ERR(page))
 +			return PTR_ERR(page);
 +		cells = page_address(page) + offset;
