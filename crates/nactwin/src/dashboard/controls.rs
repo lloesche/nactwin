@@ -120,8 +120,9 @@ pub enum WheelTarget {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     Key(Key),
-    /// A steering-wheel roller (`push: Some(_)`, click under [`DRAG_THRESHOLD`] pushes, drag turns
-    /// or latches `axis`) or the dashboard volume knob's outer rim (`push: None`, drags immediately).
+    /// A steering-wheel roller (`push: Some(_)`, click inside the roller without dragging or
+    /// scrolling pushes on release, vertical drag turns or latches `axis`) or the dashboard volume
+    /// knob's outer rim (`push: None`, drags immediately).
     Wheel {
         axis: WheelTarget,
         push: Option<Key>,
@@ -246,7 +247,9 @@ fn binding(id: &str) -> Binding {
 pub enum Pointer {
     Press(Pos2),
     Move(Pos2),
-    Release,
+    /// Primary mouse button released at this scene point (`None` when released outside the cockpit
+    /// or over an overlay covering it).
+    Release(Option<Pos2>),
     /// The mouse wheel at `at`, in steps (positive: up, clockwise).
     Wheel {
         at: Pos2,
@@ -260,14 +263,20 @@ pub enum Pointer {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Capture {
     Key(Key),
-    /// A steering-wheel roller or dashboard knob rim held down. While `pending_push` is `Some`,
-    /// `y` is the press origin and the roller shows its pushed pose until vertical travel reaches
-    /// [`DRAG_THRESHOLD`]; releasing before that emits a push click, dragging past it clears
-    /// `pending_push` and turns or steps `axis` with no push event.
-    Wheel {
+    /// Steering-wheel roller held down and not yet dragged vertically or scrolled. `drag_origin`
+    /// is the press point while a vertical drag can still begin (cleared once the pointer leaves
+    /// sideways); `over` tracks whether the pointer is still on the roller for its pushed pose.
+    RollerPush {
+        axis: WheelTarget,
+        push: Key,
+        drag_origin: Option<Pos2>,
+        over: bool,
+    },
+    /// Dragging vertically to turn a roller or the dashboard knob's rim; `y` is the last drag
+    /// coordinate.
+    WheelDrag {
         axis: WheelTarget,
         y: f32,
-        pending_push: Option<Key>,
     },
     /// A finger on the touchscreen, at this output pixel.
     Touch((u16, u16)),
@@ -307,7 +316,7 @@ impl Controls {
     pub fn set_touchscreen(&mut self, picture: Option<Vec2>, out: &mut Vec<InputEvent>) {
         self.touchscreen = picture;
         if picture.is_none() && matches!(self.capture, Some(Capture::Touch(_))) {
-            self.finish_capture(true, out);
+            self.cancel_capture(out);
         }
     }
 
@@ -316,8 +325,8 @@ impl Controls {
         let touch = self.touchscreen;
         match pointer {
             Pointer::Press(p) => {
-                self.finish_capture(true, out);
-                if !(p.x.is_finite() && p.y.is_finite()) {
+                self.cancel_capture(out);
+                if !is_finite(p) {
                     return;
                 }
                 self.capture = match layout.press_target(p) {
@@ -325,8 +334,11 @@ impl Controls {
                         out.push(InputEvent::Key { key, action: KeyAction::Press });
                         Some(Capture::Key(key))
                     }
-                    Some(Target::Wheel { axis, push }) => {
-                        Some(Capture::Wheel { axis, y: p.y, pending_push: push })
+                    Some(Target::Wheel { axis, push: Some(push) }) => {
+                        Some(Capture::RollerPush { axis, push, drag_origin: Some(p), over: true })
+                    }
+                    Some(Target::Wheel { axis, push: None }) => {
+                        Some(Capture::WheelDrag { axis, y: p.y })
                     }
                     Some(Target::Touchscreen) => {
                         touch.and_then(|size| output_pixel(layout.touchscreen, size, p)).map(|at| {
@@ -338,15 +350,28 @@ impl Controls {
                 };
             }
             Pointer::Move(p) => match &mut self.capture {
-                Some(Capture::Wheel { axis, y, pending_push }) => {
-                    if !p.y.is_finite() {
+                Some(Capture::RollerPush { axis, drag_origin, over, .. }) => {
+                    if !is_finite(p) {
                         return;
                     }
-                    if pending_push.is_some() {
-                        if (p.y - *y).abs() < DRAG_THRESHOLD {
-                            return;
+                    let axis = *axis;
+                    let over_axis = layout.wheel_target_at(p) == Some(axis);
+                    *over = over_axis;
+                    if let Some(origin) = *drag_origin {
+                        let delta_x = (p.x - origin.x).abs();
+                        let delta_y = (p.y - origin.y).abs();
+                        if delta_y >= DRAG_THRESHOLD && delta_y >= delta_x {
+                            let delta = (origin.y - p.y) / DRAG_PER_STEP;
+                            self.capture = Some(Capture::WheelDrag { axis, y: p.y });
+                            self.step_axis(axis, delta, out);
+                        } else if !over_axis && delta_x > delta_y {
+                            *drag_origin = None;
                         }
-                        *pending_push = None;
+                    }
+                }
+                Some(Capture::WheelDrag { axis, y }) => {
+                    if !is_finite(p) {
+                        return;
                     }
                     let delta = (*y - p.y) / DRAG_PER_STEP;
                     *y = p.y;
@@ -362,30 +387,43 @@ impl Controls {
                 }
                 Some(Capture::Key(_)) | None => {}
             },
-            Pointer::Release => self.finish_capture(false, out),
-            Pointer::Cancel => self.finish_capture(true, out),
+            Pointer::Release(at) => {
+                if let Some(Capture::RollerPush { axis, push, .. }) = self.capture
+                    && at.is_some_and(|p| is_finite(p) && layout.wheel_target_at(p) == Some(axis))
+                {
+                    self.capture = None;
+                    out.push(InputEvent::Key { key: push, action: KeyAction::Press });
+                    out.push(InputEvent::Key { key: push, action: KeyAction::Release });
+                } else {
+                    self.cancel_capture(out);
+                }
+            }
+            Pointer::Cancel => self.cancel_capture(out),
             Pointer::Wheel { at, steps } => {
-                if let Some(axis) = layout.wheel_target_at(at) {
+                if is_finite(at)
+                    && let Some(axis) = layout.wheel_target_at(at)
+                {
+                    if steps.is_finite()
+                        && steps != 0.0
+                        && matches!(self.capture, Some(Capture::RollerPush { axis: a, .. }) if a == axis)
+                    {
+                        self.capture = None;
+                    }
                     self.step_axis(axis, steps, out);
                 }
             }
         }
     }
 
-    /// Ends any active capture. A `cancelled` capture (focus loss or replacement) drops an
-    /// uncommitted roller push instead of clicking it, while still releasing any already-pressed
-    /// key or finger.
-    fn finish_capture(&mut self, cancelled: bool, out: &mut Vec<InputEvent>) {
+    /// Ends any active capture without committing a pending roller push, while still releasing
+    /// any already-pressed key or finger.
+    fn cancel_capture(&mut self, out: &mut Vec<InputEvent>) {
         match self.capture.take() {
             Some(Capture::Key(key)) => {
                 out.push(InputEvent::Key { key, action: KeyAction::Release });
             }
-            Some(Capture::Wheel { pending_push: Some(push), .. }) if !cancelled => {
-                out.push(InputEvent::Key { key: push, action: KeyAction::Press });
-                out.push(InputEvent::Key { key: push, action: KeyAction::Release });
-            }
             Some(Capture::Touch(at)) => out.push(touch_event(TouchPhase::Up, at)),
-            Some(Capture::Wheel { .. }) | None => {}
+            Some(Capture::RollerPush { .. } | Capture::WheelDrag { .. }) | None => {}
         }
     }
 
@@ -430,12 +468,12 @@ impl Controls {
     }
 
     fn is_roller_pushed(&self, key: Key) -> bool {
-        matches!(self.capture, Some(Capture::Wheel { pending_push: Some(push), .. }) if push == key)
+        matches!(self.capture, Some(Capture::RollerPush { push, over: true, .. }) if push == key)
     }
 
     /// Whether a rotary or steering-wheel roller is being dragged.
     pub fn is_dragging(&self) -> bool {
-        matches!(self.capture, Some(Capture::Wheel { pending_push: None, .. }))
+        matches!(self.capture, Some(Capture::WheelDrag { .. }))
     }
 
     fn axis_position(&self, axis: WheelTarget) -> i32 {
@@ -481,6 +519,10 @@ fn take_steps(partial: &mut f32, delta: f32) -> i32 {
     *partial = total.fract();
     let max = MAX_STEPS_PER_EVENT as f32;
     total.trunc().clamp(-max, max) as i32
+}
+
+fn is_finite(p: Pos2) -> bool {
+    p.x.is_finite() && p.y.is_finite()
 }
 
 fn touch_event(phase: TouchPhase, (x, y): (u16, u16)) -> InputEvent {
@@ -594,7 +636,7 @@ mod tests {
         // Moving off the button keeps it held; moving over the screen is no touch.
         let got = run(&mut controls, &[Pointer::Move(pos2(1816.0, 1164.0))], SCREEN);
         assert!(got.is_empty());
-        let got = run(&mut controls, &[Pointer::Release], SCREEN);
+        let got = run(&mut controls, &[Pointer::Release(None)], SCREEN);
         assert_eq!(got, [key(start, KeyAction::Release)]);
         assert!(!controls.is_held(start));
         // Losing focus lets go too.
@@ -612,7 +654,7 @@ mod tests {
             Pointer::Move(pos2(1816.4, 1164.0)),
             Pointer::Move(pos2(1826.0, 1164.0)),
             Pointer::Move(pos2(3000.0, 1164.0)),
-            Pointer::Release,
+            Pointer::Release(None),
         ];
         let got = run(&mut controls, &pointers, SCREEN);
         assert_eq!(
@@ -629,7 +671,7 @@ mod tests {
         run(&mut controls, &pointers[..1], SCREEN);
         let got = run(&mut controls, &[], None);
         assert_eq!(got, [touch(TouchPhase::Up, 400, 240)]);
-        assert!(run(&mut controls, &[Pointer::Release], None).is_empty());
+        assert!(run(&mut controls, &[Pointer::Release(None)], None).is_empty());
     }
 
     #[test]
@@ -682,7 +724,7 @@ mod tests {
         assert_eq!(got, [InputEvent::Rotate { rotary: Rotary::VolumeKnob, steps: -2 }]);
         assert!(controls.is_dragging());
         let knob = Binding::Knob { push: Key::Panel(PanelKey::Power), turn: Rotary::VolumeKnob };
-        run(&mut controls, &[Pointer::Release, Pointer::Press(pos2(2555.0, 999.0))], None);
+        run(&mut controls, &[Pointer::Release(None), Pointer::Press(pos2(2555.0, 999.0))], None);
         assert_eq!(controls.pose(knob), Pose::Turned { pushed: true, phase: 6 });
         let got =
             run(&mut controls, &[Pointer::Wheel { at: pos2(2555.0, 999.0), steps: 1.0 }], None);
@@ -690,38 +732,158 @@ mod tests {
     }
 
     #[test]
-    fn roller_click_pushes_while_drag_turns_and_cancel_drops_push() {
+    fn roller_click_pushes_while_scroll_drag_and_release_outside_cancel_push() {
         let mut controls = Controls::default();
         let audio_pos = wheel(875.0, 562.0);
+        let mode_pos = wheel(348.0, 747.0);
         let audio_binding = binding("media");
         let audio_ok = Key::Wheel(WheelButton::AudioOk);
 
-        // Press and small jitter under DRAG_THRESHOLD stays pushed and emits click on release.
+        // Press and small jitter under DRAG_THRESHOLD stays pushed and emits click only on release.
         assert!(run(&mut controls, &[Pointer::Press(audio_pos)], None).is_empty());
         assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: true, phase: 0 });
         assert!(!controls.is_dragging());
         let jitter = audio_pos + vec2(0.0, DRAG_THRESHOLD - 1.0);
         assert!(run(&mut controls, &[Pointer::Move(jitter)], None).is_empty());
         assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: true, phase: 0 });
-        // Turning the mouse wheel while holding keeps the pushed pose and advances the phase.
+        // Zero and non-finite wheel deltas do not cancel a pending push.
+        assert!(
+            run(
+                &mut controls,
+                &[
+                    Pointer::Wheel { at: audio_pos, steps: 0.0 },
+                    Pointer::Wheel { at: audio_pos, steps: f32::NAN },
+                ],
+                None,
+            )
+            .is_empty()
+        );
+        // Scrolling a different thumbwheel does not cancel this thumbwheel's pending push.
+        let got = run(&mut controls, &[Pointer::Wheel { at: mode_pos, steps: 1.0 }], None);
+        assert_eq!(got, [InputEvent::Rotate { rotary: Rotary::Mode, steps: 1 }]);
+        assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: true, phase: 0 });
+        let got = run(&mut controls, &[Pointer::Release(Some(jitter))], None);
+        assert_eq!(got, [key(audio_ok, KeyAction::Press), key(audio_ok, KeyAction::Release)]);
+        assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: false, phase: 0 });
+
+        // Scrolling over the held thumbwheel sends scroll steps immediately and cancels the push.
+        assert!(run(&mut controls, &[Pointer::Press(audio_pos)], None).is_empty());
+        assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: true, phase: 0 });
         let got = run(&mut controls, &[Pointer::Wheel { at: audio_pos, steps: 1.0 }], None);
         assert_eq!(got, [InputEvent::Rotate { rotary: Rotary::Audio, steps: 1 }]);
-        assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: true, phase: 1 });
-        let got = run(&mut controls, &[Pointer::Release], None);
-        assert_eq!(got, [key(audio_ok, KeyAction::Press), key(audio_ok, KeyAction::Release)]);
+        assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: false, phase: 1 });
+        assert!(!controls.is_dragging());
+        // Movement and release after a wheel scroll emit neither drag steps nor a push key.
+        let got = run(
+            &mut controls,
+            &[
+                Pointer::Move(audio_pos - vec2(0.0, DRAG_PER_STEP)),
+                Pointer::Release(Some(audio_pos)),
+            ],
+            None,
+        );
+        assert!(got.is_empty());
         assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: false, phase: 1 });
 
-        // Focus loss (Cancel) clears the push pose without emitting a click.
+        // A subsequent normal click after scroll-cancel emits its push cleanly.
+        let got = run(
+            &mut controls,
+            &[Pointer::Press(audio_pos), Pointer::Release(Some(audio_pos))],
+            None,
+        );
+        assert_eq!(got, [key(audio_ok, KeyAction::Press), key(audio_ok, KeyAction::Release)]);
+
+        // Fractional scroll while held also cancels the push even before a full step completes.
+        let got = run(
+            &mut controls,
+            &[
+                Pointer::Press(audio_pos),
+                Pointer::Wheel { at: audio_pos, steps: 0.5 },
+                Pointer::Release(Some(audio_pos)),
+            ],
+            None,
+        );
+        assert!(got.is_empty());
+        // Consume the buffered half step so phase tracking stays clean below.
+        let got = run(&mut controls, &[Pointer::Wheel { at: audio_pos, steps: -0.5 }], None);
+        assert!(got.is_empty());
+
+        // Dragging sideways just off the roller pops it back out and disarms vertical dragging,
+        // so moving further downward before releasing still emits nothing.
+        let outside = audio_pos + vec2(40.0, 0.0);
+        let outside_down = outside + vec2(0.0, 2.0 * DRAG_PER_STEP);
+        assert!(
+            run(&mut controls, &[Pointer::Press(audio_pos), Pointer::Move(outside)], None)
+                .is_empty()
+        );
+        assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: false, phase: 1 });
+        assert!(
+            run(
+                &mut controls,
+                &[Pointer::Move(outside_down), Pointer::Release(Some(outside_down))],
+                None,
+            )
+            .is_empty()
+        );
+
+        // Dragging sideways out and back in before release restores the push.
+        let got = run(
+            &mut controls,
+            &[
+                Pointer::Press(audio_pos),
+                Pointer::Move(outside),
+                Pointer::Move(audio_pos),
+                Pointer::Release(Some(audio_pos)),
+            ],
+            None,
+        );
+        assert_eq!(got, [key(audio_ok, KeyAction::Press), key(audio_ok, KeyAction::Release)]);
+
+        // Releasing over another thumbwheel, outside the cockpit (`None`), replacing with a new
+        // press, or losing focus (`Cancel`) all drop the pending push without emitting it.
+        assert!(
+            run(
+                &mut controls,
+                &[Pointer::Press(audio_pos), Pointer::Release(Some(mode_pos))],
+                None,
+            )
+            .is_empty()
+        );
+        run(&mut controls, &[Pointer::Press(audio_pos)], None);
+        assert!(run(&mut controls, &[Pointer::Release(None)], None).is_empty());
+        assert_eq!(
+            run(
+                &mut controls,
+                &[
+                    Pointer::Press(audio_pos),
+                    Pointer::Press(mode_pos),
+                    Pointer::Release(Some(mode_pos)),
+                ],
+                None,
+            ),
+            [
+                key(Key::Wheel(WheelButton::ModeOk), KeyAction::Press),
+                key(Key::Wheel(WheelButton::ModeOk), KeyAction::Release),
+            ]
+        );
         run(&mut controls, &[Pointer::Press(audio_pos)], None);
         assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: true, phase: 1 });
         assert!(run(&mut controls, &[Pointer::Cancel], None).is_empty());
         assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: false, phase: 1 });
 
-        // Dragging past DRAG_THRESHOLD turns the roller without emitting any push key.
-        let dragged_up = audio_pos - vec2(0.0, DRAG_PER_STEP);
+        // Dragging vertically past DRAG_THRESHOLD turns the roller without emitting any push key,
+        // even when starting near the top edge and stepping out in small increments.
+        let near_top = wheel(875.0, 545.0);
+        let step_out = near_top - vec2(0.0, 5.0);
+        let dragged_up = near_top - vec2(0.0, DRAG_PER_STEP);
         let got = run(
             &mut controls,
-            &[Pointer::Press(audio_pos), Pointer::Move(dragged_up), Pointer::Release],
+            &[
+                Pointer::Press(near_top),
+                Pointer::Move(step_out),
+                Pointer::Move(dragged_up),
+                Pointer::Release(Some(dragged_up)),
+            ],
             None,
         );
         assert_eq!(got, [InputEvent::Rotate { rotary: Rotary::Audio, steps: 1 }]);
@@ -758,16 +920,33 @@ mod tests {
         // Clicking while latched in CRUISE shows push-6 and emits LimitCruisePush.
         assert!(run(&mut controls, &[Pointer::Press(cruise_pos)], None).is_empty());
         assert_eq!(controls.pose(cruise_binding), Pose::Turned { pushed: true, phase: 6 });
-        let got = run(&mut controls, &[Pointer::Release], None);
+        let got = run(&mut controls, &[Pointer::Release(Some(cruise_pos))], None);
         let push = Key::Wheel(WheelButton::LimitCruisePush);
         assert_eq!(got, [key(push, KeyAction::Press), key(push, KeyAction::Release)]);
+        assert_eq!(controls.pose(cruise_binding), Pose::Turned { pushed: false, phase: 6 });
+
+        // Scrolling against the CRUISE end stop while held still cancels the push.
+        let got = run(
+            &mut controls,
+            &[
+                Pointer::Press(cruise_pos),
+                Pointer::Wheel { at: cruise_pos, steps: -1.0 },
+                Pointer::Release(Some(cruise_pos)),
+            ],
+            None,
+        );
+        assert!(got.is_empty());
         assert_eq!(controls.pose(cruise_binding), Pose::Turned { pushed: false, phase: 6 });
 
         // Dragging up steps CRUISE -> 0 without emitting a push.
         let dragged_up = cruise_pos - vec2(0.0, DRAG_PER_STEP);
         let got = run(
             &mut controls,
-            &[Pointer::Press(cruise_pos), Pointer::Move(dragged_up), Pointer::Release],
+            &[
+                Pointer::Press(cruise_pos),
+                Pointer::Move(dragged_up),
+                Pointer::Release(Some(dragged_up)),
+            ],
             None,
         );
         assert_eq!(got, [InputEvent::LimitCruise(LimitCruise::Off)]);
@@ -778,7 +957,8 @@ mod tests {
     fn non_finite_and_extreme_wheel_inputs_do_not_poison_state() {
         let mut controls = Controls::default();
         let audio = wheel(875.0, 562.0);
-        // Non-finite wheel deltas and move coordinates are ignored cleanly.
+        // Non-finite press, wheel deltas, move and release coordinates are ignored cleanly.
+        assert!(run(&mut controls, &[Pointer::Press(pos2(f32::NAN, audio.y))], None).is_empty());
         assert!(
             run(&mut controls, &[Pointer::Wheel { at: audio, steps: f32::NAN }], None).is_empty()
         );
@@ -791,6 +971,7 @@ mod tests {
                 &mut controls,
                 &[
                     Pointer::Press(audio),
+                    Pointer::Move(pos2(f32::NAN, audio.y)),
                     Pointer::Move(pos2(audio.x, f32::NAN)),
                     Pointer::Move(pos2(audio.x, f32::INFINITY)),
                 ],
@@ -799,9 +980,18 @@ mod tests {
             .is_empty()
         );
         // Non-finite moves did not flip the pending push into a drag.
-        let got = run(&mut controls, &[Pointer::Release], None);
+        let got = run(&mut controls, &[Pointer::Release(Some(audio))], None);
         let audio_ok = Key::Wheel(WheelButton::AudioOk);
         assert_eq!(got, [key(audio_ok, KeyAction::Press), key(audio_ok, KeyAction::Release)]);
+        // Non-finite release coordinate cancels the pending push without poisoning state.
+        assert!(
+            run(
+                &mut controls,
+                &[Pointer::Press(audio), Pointer::Release(Some(pos2(f32::NAN, f32::NAN)))],
+                None,
+            )
+            .is_empty()
+        );
 
         // Huge finite delta is capped and leaves partial fractional, so the next turn works.
         let got = run(&mut controls, &[Pointer::Wheel { at: audio, steps: 3.0e9 }], None);
@@ -830,7 +1020,7 @@ mod tests {
         assert_eq!(got, [key(assist_key, KeyAction::Press)]);
         assert_eq!(controls.pose(binding("oh-assistance")), Pose::Pressed);
         assert_eq!(controls.pose(binding("oh-sos")), Pose::Rest);
-        run(&mut controls, &[Pointer::Release], None);
+        run(&mut controls, &[Pointer::Release(None)], None);
         assert_eq!(controls.pose(binding("oh-assistance")), Pose::Rest);
 
         let sos_key = Key::Roof(RoofButton::Sos);
@@ -838,7 +1028,7 @@ mod tests {
         assert_eq!(got, [key(sos_key, KeyAction::Press)]);
         assert_eq!(controls.pose(binding("oh-sos")), Pose::Pressed);
         assert_eq!(controls.pose(binding("oh-assistance")), Pose::Rest);
-        run(&mut controls, &[Pointer::Release], None);
+        run(&mut controls, &[Pointer::Release(None)], None);
         assert_eq!(controls.pose(binding("oh-sos")), Pose::Rest);
     }
 
@@ -849,7 +1039,7 @@ mod tests {
         assert_eq!(controls.pose(speed), Pose::Rest);
         run(&mut controls, &[Pointer::Press(wheel(250.0, 600.0))], None);
         assert_eq!(controls.pose(speed), Pose::Second);
-        run(&mut controls, &[Pointer::Release, Pointer::Press(wheel(305.0, 520.0))], None);
+        run(&mut controls, &[Pointer::Release(None), Pointer::Press(wheel(305.0, 520.0))], None);
         assert_eq!(controls.pose(speed), Pose::First);
         assert_eq!(controls.pose(binding("pause")), Pose::Rest);
     }
@@ -877,7 +1067,7 @@ mod tests {
         let got = run(&mut controls, &[Pointer::Press(lock)], None);
         assert_eq!(got, [key(Key::KeyFob(KeyFobButton::Lock), KeyAction::Press)]);
         assert_eq!(controls.pose(fob), Pose::First);
-        let got = run(&mut controls, &[Pointer::Release], None);
+        let got = run(&mut controls, &[Pointer::Release(None)], None);
         assert_eq!(got, [key(Key::KeyFob(KeyFobButton::Lock), KeyAction::Release)]);
         assert_eq!(controls.pose(fob), Pose::Rest);
 

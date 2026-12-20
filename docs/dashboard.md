@@ -255,8 +255,9 @@ three-position latching selector (positions and behaviour from the car):
 The `+`/`−` on each upper pod are one rocker, pressed at either end; the keys of the lower pods
 run along the pod's slanted outer edge. On all four thumbwheels, scrolling the mouse wheel or
 dragging vertically past the drag threshold turns the wheel (or steps the clamped `LIMIT`/`0`/
-`CRUISE` latch), while clicking without dragging pushes it inward (`push-*` pose while held,
-emitting its push key on release).
+`CRUISE` latch), while clicking without dragging or scrolling pushes it inward (`push-*` pose while
+held over the control, emitting its push key on mouse-up inside the control; scrolling while held
+or releasing outside cancels the push).
 
 The NAC-bound controls arrive like the panel keys: CAN → VUC → SPI → `/dev/vuc_key*`.
 

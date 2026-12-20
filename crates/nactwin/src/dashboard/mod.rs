@@ -399,9 +399,12 @@ impl Dashboard {
                 Event::PointerButton {
                     pos, button: PointerButton::Primary, pressed: true, ..
                 } if ours(pos) => Pointer::Press(fit.scene(pos)),
-                Event::PointerButton { button: PointerButton::Primary, pressed: false, .. } => {
-                    Pointer::Release
-                }
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    ..
+                } => Pointer::Release(ours(pos).then(|| fit.scene(pos))),
                 Event::PointerMoved(pos) => Pointer::Move(fit.scene(pos)),
                 Event::MouseWheel { unit, delta, .. } => match hover.filter(|&pos| ours(pos)) {
                     Some(pos) => Pointer::Wheel {
@@ -1940,5 +1943,319 @@ mod tests {
         let (en_texts, _) = draw(&mut dashboard, Language::English, &pre_ops);
         assert!(en_texts.iter().any(|t| t == "Press brake pedal + START"));
         assert!(en_texts.iter().any(|t| t == "START"));
+    }
+
+    /// Runs one headless cockpit frame through `crate::ui::test_frame` and returns emitted input.
+    fn thumbwheel_frame(
+        ctx: &egui::Context,
+        dashboard: &mut Dashboard,
+        screen: Rect,
+        events: Vec<Event>,
+        overlay: Option<Rect>,
+    ) -> Vec<InputEvent> {
+        let (tx, rx) = crate::events::channel();
+        let vehicle = Bsi::default();
+        let displays = Displays { touchscreen: None, cluster_map: None };
+        let raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+        crate::ui::test_frame(ctx, raw, |ui| {
+            dashboard.show(ui, screen, &displays, &vehicle, None, &tx, None, Instant::now());
+            if let Some(cover) = overlay {
+                egui::Area::new(ui.scope_id().with("overlay"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(cover.min)
+                    .show(ctx, |ui| {
+                        ui.allocate_exact_size(cover.size(), egui::Sense::hover());
+                    });
+            }
+        });
+        rx.drain().collect()
+    }
+
+    fn primary_button(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn wheel_event(unit: MouseWheelUnit, dy: f32) -> Event {
+        Event::MouseWheel {
+            unit,
+            delta: egui::vec2(0.0, dy),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }
+    }
+
+    /// All four steering-wheel thumbwheels (left and right pods): wheel-kit coordinates, push key,
+    /// and expected upward scroll event from rest.
+    fn all_thumbwheels() -> [(crate::events::WheelButton, InputEvent, (f32, f32)); 4] {
+        use crate::events::{LimitCruise, Rotary, WheelButton};
+        [
+            (
+                WheelButton::LimitCruisePush,
+                InputEvent::LimitCruise(LimitCruise::Limit),
+                (325.0, 562.0),
+            ),
+            (
+                WheelButton::ModeOk,
+                InputEvent::Rotate { rotary: Rotary::Mode, steps: 1 },
+                (348.0, 747.0),
+            ),
+            (
+                WheelButton::AudioOk,
+                InputEvent::Rotate { rotary: Rotary::Audio, steps: 1 },
+                (875.0, 562.0),
+            ),
+            (
+                WheelButton::MenuOk,
+                InputEvent::Rotate { rotary: Rotary::Menu, steps: 1 },
+                (852.0, 747.0),
+            ),
+        ]
+    }
+
+    fn wheel_window_pos(fit: &Fit, (x, y): (f32, f32)) -> Pos2 {
+        fit.pos(pos2(0.98 * x - 40.0, 0.98 * y - 61.76))
+    }
+
+    fn push_click(button: crate::events::WheelButton) -> [InputEvent; 2] {
+        [
+            InputEvent::Key { key: Key::Wheel(button), action: KeyAction::Press },
+            InputEvent::Key { key: Key::Wheel(button), action: KeyAction::Release },
+        ]
+    }
+
+    #[test]
+    fn thumbwheel_press_release_sends_press_only_on_mouse_up() {
+        let ctx = egui::Context::default();
+        let mut dashboard = Dashboard::new(&ctx, true);
+        let screen = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 900.0));
+        let fit = Fit::cockpit(screen, 1.0);
+        for (button, _, coords) in all_thumbwheels() {
+            let pos = wheel_window_pos(&fit, coords);
+            assert!(
+                thumbwheel_frame(
+                    &ctx,
+                    &mut dashboard,
+                    screen,
+                    vec![Event::PointerMoved(pos)],
+                    None
+                )
+                .is_empty()
+            );
+            assert!(
+                thumbwheel_frame(
+                    &ctx,
+                    &mut dashboard,
+                    screen,
+                    vec![primary_button(pos, true)],
+                    None,
+                )
+                .is_empty(),
+                "{button:?}: must not send press on mouse-down"
+            );
+            let got = thumbwheel_frame(
+                &ctx,
+                &mut dashboard,
+                screen,
+                vec![primary_button(pos, false)],
+                None,
+            );
+            assert_eq!(got, push_click(button), "{button:?}");
+        }
+    }
+
+    #[test]
+    fn thumbwheel_press_scroll_release_sends_only_scroll_steps() {
+        let ctx = egui::Context::default();
+        let mut dashboard = Dashboard::new(&ctx, true);
+        let screen = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 900.0));
+        let fit = Fit::cockpit(screen, 1.0);
+        for (button, expected_scroll, coords) in all_thumbwheels() {
+            let pos = wheel_window_pos(&fit, coords);
+            assert!(
+                thumbwheel_frame(
+                    &ctx,
+                    &mut dashboard,
+                    screen,
+                    vec![Event::PointerMoved(pos)],
+                    None
+                )
+                .is_empty()
+            );
+            assert!(
+                thumbwheel_frame(
+                    &ctx,
+                    &mut dashboard,
+                    screen,
+                    vec![primary_button(pos, true)],
+                    None,
+                )
+                .is_empty()
+            );
+            let scrolled = thumbwheel_frame(
+                &ctx,
+                &mut dashboard,
+                screen,
+                vec![wheel_event(MouseWheelUnit::Line, 1.0)],
+                None,
+            );
+            assert_eq!(scrolled, [expected_scroll], "{button:?}");
+            assert!(
+                thumbwheel_frame(
+                    &ctx,
+                    &mut dashboard,
+                    screen,
+                    vec![primary_button(pos, false)],
+                    None,
+                )
+                .is_empty(),
+                "{button:?}: mouse-up after scrolling while held must not send a press"
+            );
+
+            // A subsequent normal click on the same thumbwheel still sends its press.
+            assert!(
+                thumbwheel_frame(
+                    &ctx,
+                    &mut dashboard,
+                    screen,
+                    vec![primary_button(pos, true)],
+                    None,
+                )
+                .is_empty()
+            );
+            let clicked = thumbwheel_frame(
+                &ctx,
+                &mut dashboard,
+                screen,
+                vec![primary_button(pos, false)],
+                None,
+            );
+            assert_eq!(clicked, push_click(button), "{button:?}: click after scroll-cancel");
+
+            // Point-unit (touchpad) scroll in the same frame as press/release cancels push too.
+            let same_frame = thumbwheel_frame(
+                &ctx,
+                &mut dashboard,
+                screen,
+                vec![
+                    primary_button(pos, true),
+                    wheel_event(MouseWheelUnit::Point, -POINTS_PER_STEP),
+                    primary_button(pos, false),
+                ],
+                None,
+            );
+            assert_eq!(same_frame.len(), 1, "{button:?}: single-frame press+scroll+release");
+            assert!(
+                !matches!(same_frame[0], InputEvent::Key { .. }),
+                "{button:?}: must not emit push key"
+            );
+
+            // A normal scroll before pressing does not suppress a later click.
+            let _ = thumbwheel_frame(
+                &ctx,
+                &mut dashboard,
+                screen,
+                vec![wheel_event(MouseWheelUnit::Line, -1.0)],
+                None,
+            );
+            let clicked = thumbwheel_frame(
+                &ctx,
+                &mut dashboard,
+                screen,
+                vec![primary_button(pos, true), primary_button(pos, false)],
+                None,
+            );
+            assert_eq!(clicked, push_click(button), "{button:?}: click after prior scroll");
+        }
+    }
+
+    #[test]
+    fn thumbwheel_press_drag_out_release_sends_nothing() {
+        let ctx = egui::Context::default();
+        let mut dashboard = Dashboard::new(&ctx, true);
+        let screen = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 900.0));
+        let fit = Fit::cockpit(screen, 1.0);
+        for (button, _, (x, y)) in all_thumbwheels() {
+            let pos = wheel_window_pos(&fit, (x, y));
+            let dragged_out = wheel_window_pos(&fit, (x + 120.0, y));
+
+            // Drag sideways off the thumbwheel and release outside -> sends nothing.
+            assert!(
+                thumbwheel_frame(
+                    &ctx,
+                    &mut dashboard,
+                    screen,
+                    vec![Event::PointerMoved(pos)],
+                    None
+                )
+                .is_empty()
+            );
+            assert!(
+                thumbwheel_frame(
+                    &ctx,
+                    &mut dashboard,
+                    screen,
+                    vec![primary_button(pos, true)],
+                    None,
+                )
+                .is_empty()
+            );
+            assert!(
+                thumbwheel_frame(
+                    &ctx,
+                    &mut dashboard,
+                    screen,
+                    vec![Event::PointerMoved(dragged_out)],
+                    None,
+                )
+                .is_empty()
+            );
+            assert!(
+                thumbwheel_frame(
+                    &ctx,
+                    &mut dashboard,
+                    screen,
+                    vec![primary_button(dragged_out, false)],
+                    None,
+                )
+                .is_empty(),
+                "{button:?}: releasing outside thumbwheel must cancel"
+            );
+
+            // Releasing while a foreground overlay covers the thumbwheel cancels via `ours(pos)`.
+            let cover = Rect::from_center_size(pos, Vec2::splat(60.0));
+            assert!(
+                thumbwheel_frame(
+                    &ctx,
+                    &mut dashboard,
+                    screen,
+                    vec![Event::PointerMoved(pos), primary_button(pos, true)],
+                    None,
+                )
+                .is_empty()
+            );
+            // Draw the foreground overlay past its initial sizing pass so `ctx.layer_id_at` sees it.
+            for _ in 0..2 {
+                assert!(
+                    thumbwheel_frame(&ctx, &mut dashboard, screen, vec![], Some(cover)).is_empty()
+                );
+            }
+            assert!(
+                thumbwheel_frame(
+                    &ctx,
+                    &mut dashboard,
+                    screen,
+                    vec![primary_button(pos, false)],
+                    Some(cover),
+                )
+                .is_empty(),
+                "{button:?}: releasing over an overlay must cancel"
+            );
+        }
     }
 }
