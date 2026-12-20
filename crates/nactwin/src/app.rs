@@ -6,21 +6,22 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use nac_lvds::host::TouchLink;
 use nac_lvds::panel::Finger;
 
 use eframe::egui::{
-    self, Align, Color32, ColorImage, Context, CornerRadius, Layout, Panel, RichText, Stroke,
-    TextureHandle, TextureOptions, Ui, ViewportCommand, vec2,
+    self, Align, Color32, Context, CornerRadius, Layout, Panel, RichText, Stroke, TextureHandle,
+    Ui, ViewportCommand, vec2,
 };
 
 use crate::activity::{self, Board, Monitor, Sources};
 use crate::bsi::{Bsi, BsiUpdate, PowerDemand};
 use crate::console::SerialLink;
 use crate::dashboard::{Dashboard, Displays, Video};
+use crate::display::{self, Display};
 use crate::events::{
     self, EventLog, InputEvent, InputReceiver, InputSender, Key, KeyAction, PanelKey, Touch,
     TouchPhase, Unit,
@@ -34,7 +35,7 @@ use crate::settings::UserSettings;
 use crate::sidebar::{DisplayInfo, Sidebar, SidebarAction, SidebarView};
 use crate::ui::{BUSY, ChipState, GOOD, MUTED, chip_state, console_toggle};
 use crate::usb::UsbPassthrough;
-use crate::vnc::{self, Area, OutputAreas, VncClient};
+use crate::vnc::{self, VncClient};
 use crate::vuc::VucSession;
 
 use nac_vuc::can::ClusterDisplayMode;
@@ -94,6 +95,10 @@ pub struct NactwinApp {
     /// The live VUC session (BSI power signals, keys, wheels, cluster CAN state, lifecycle mode,
     /// and watchdog reports) while the machine runs.
     controls: VucSession,
+    /// Latest greet snapshot read by the VUC link thread whenever the guest connects or reconnects.
+    vuc_sync: Arc<Mutex<Vec<HostMessage>>>,
+    /// Last cluster display mode sent to the VUC and display outputs.
+    last_cluster_display: ClusterDisplayMode,
     /// The devices' activity: what reads it, and the lights it makes.
     activity: Monitor,
     lights: Board,
@@ -119,22 +124,6 @@ enum Closing {
     AllowClose,
 }
 
-/// The textures made from the machine's dual-output framebuffer.
-struct Outputs {
-    /// The outputs' pictures, while the guest has them switched on.
-    touchscreen: Option<TextureHandle>,
-    cluster: Option<TextureHandle>,
-    /// Last cluster display mode sent to the unit; leaving `FullScreen` drops `cluster` until the
-    /// right half receives fresh damage in `FullScreen`.
-    cluster_mode: ClusterDisplayMode,
-}
-
-/// The connection to the machine's display and the textures made from it.
-struct Display {
-    client: VncClient,
-    outputs: Outputs,
-}
-
 impl NactwinApp {
     pub fn new(ctx: &Context, mut session: Session, config: Config) -> Self {
         style(ctx);
@@ -153,7 +142,7 @@ impl NactwinApp {
         }
         dashboard.console_enlarged = config.enlarge_console;
         let (input, input_rx) = events::channel();
-        NactwinApp {
+        let mut app = NactwinApp {
             session,
             sidebar,
             attach: config.attach,
@@ -169,6 +158,8 @@ impl NactwinApp {
             log: EventLog::new(200),
             touchscreen: None,
             controls: VucSession::default(),
+            vuc_sync: Arc::new(Mutex::new(Vec::new())),
+            last_cluster_display: ClusterDisplayMode::default(),
             activity: {
                 let ctx = ctx.clone();
                 Monitor::spawn(move || ctx.request_repaint())
@@ -181,7 +172,9 @@ impl NactwinApp {
             show_sidebar: true,
             screenshot: config.screenshot.map(|s| Screenshot::new(s.path, s.after_secs)),
             closing: Closing::Open,
-        }
+        };
+        app.last_cluster_display = app.cluster_display_mode();
+        app
     }
 
     /// Replaces the default file-manager opener (for headless tests).
@@ -212,17 +205,25 @@ impl NactwinApp {
         self.dashboard.cluster_display_mode(self.vehicle.upper_display(self.car_awake()))
     }
 
+    fn touchscreen_on(&self) -> bool {
+        display::touchscreen_on(
+            self.touchscreen.as_ref().and_then(TouchLink::display_on),
+            self.controls.status().mode,
+        )
+    }
+
     fn update_display(&mut self, ctx: &Context) {
         let target = self.display_target();
-        let cluster_mode = self.cluster_display_mode();
+        let touchscreen_on = self.touchscreen_on();
         if self.display.as_ref().map(|d| d.client.addr()) != target {
+            let cluster_mode = self.cluster_display_mode();
             self.display = target.map(|addr| {
                 let ctx = ctx.clone();
                 Display::new(VncClient::spawn(addr, move || ctx.request_repaint()), cluster_mode)
             });
         }
         if let Some(display) = &mut self.display {
-            display.refresh(ctx, cluster_mode);
+            display.refresh(ctx, touchscreen_on);
         }
     }
 
@@ -262,10 +263,13 @@ impl NactwinApp {
     }
 
     /// Keeps the touch link on the machine's: a new machine gets a new link.
-    fn update_touchscreen(&mut self) {
+    fn update_touchscreen(&mut self, ctx: &Context) {
         let target = self.touch_target();
         if self.touchscreen.as_ref().map(TouchLink::addr) != target {
-            self.touchscreen = target.map(TouchLink::spawn);
+            self.touchscreen = target.map(|addr| {
+                let repaint_ctx = ctx.clone();
+                TouchLink::spawn(addr, move || repaint_ctx.request_repaint())
+            });
         }
     }
 
@@ -290,7 +294,7 @@ impl NactwinApp {
         f: impl FnOnce(&mut Bsi) -> BsiUpdate,
     ) {
         let update = f(&mut self.vehicle);
-        self.controls.send(&update.messages);
+        self.send_vuc(&update.messages);
         if self.attach.is_some() {
             return;
         }
@@ -332,10 +336,10 @@ impl NactwinApp {
                 }
                 SidebarAction::ResetClock => self.apply_clock_offset(0),
                 SidebarAction::Language(language) => {
-                    self.controls.send(&[HostMessage::Language(language)]);
+                    self.send_vuc(&[HostMessage::Language(language)]);
                 }
                 SidebarAction::ShutdownMediaEvo(enabled) => {
-                    self.controls.send(&[HostMessage::ShutdownMediaEvo { enabled }]);
+                    self.send_vuc(&[HostMessage::ShutdownMediaEvo { enabled }]);
                 }
             }
         }
@@ -346,25 +350,45 @@ impl NactwinApp {
         self.sidebar.save_clock_offset(offset, &mut self.session);
     }
 
+    /// Initial VUC-link messages synced eagerly on every greeting (reusing `Bsi::sync_message`).
+    fn vuc_sync_messages(&self) -> Vec<HostMessage> {
+        let saved = self.sidebar.settings().saved();
+        vec![
+            HostMessage::ShutdownMediaEvo { enabled: saved.shutdown_media_evo },
+            HostMessage::Language(saved.language),
+            HostMessage::ClusterDisplay(self.cluster_display_mode()),
+            self.vehicle.sync_message(),
+        ]
+    }
+
+    fn refresh_vuc_sync(&self) {
+        *self.vuc_sync.lock().unwrap_or_else(|e| e.into_inner()) = self.vuc_sync_messages();
+    }
+
+    /// Refreshes the greet snapshot strictly before sending `messages` so any pre-greet drop on
+    /// the link thread happens-before `on_greet` reads the snapshot.
+    fn send_vuc(&self, messages: &[HostMessage]) {
+        self.refresh_vuc_sync();
+        self.controls.send(messages);
+    }
+
     /// Keeps the VUC session on the machine's VUC while it runs, syncs VUC settings and BSI CAN
-    /// state on fresh connections, and reacts to `power off` and watchdog reports.
+    /// state eagerly on fresh connections, and reacts to `power off` and watchdog reports.
     fn update_controls(&mut self, ctx: &Context, now: Instant) {
         let target = self.controls_target();
         if self.controls.target() != target {
             // Counting into the unit's VUC traffic, which its shutdown adds to.
             let traffic = self.session.vuc_traffic().cloned().unwrap_or_default();
+            self.last_cluster_display = self.cluster_display_mode();
+            let sync = Arc::clone(&self.vuc_sync);
             let repaint_ctx = ctx.clone();
-            self.controls.set_target(target, traffic, move || repaint_ctx.request_repaint());
+            self.controls.set_target(
+                target,
+                traffic,
+                move || sync.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+                move || repaint_ctx.request_repaint(),
+            );
         }
-        let saved = self.sidebar.settings().saved();
-        let (enabled, language) = (saved.shutdown_media_evo, saved.language);
-        let cluster_display = self.cluster_display_mode();
-        self.controls.sync_if_needed(
-            enabled,
-            language,
-            cluster_display,
-            self.vehicle.sync_message(),
-        );
         if let Some(request) = self.controls.take_clock_request()
             && let Some(offset) = self.vehicle.requested_offset(
                 request,
@@ -559,14 +583,17 @@ impl NactwinApp {
         if self.attach.is_none() && machine_stopped {
             self.drive_vehicle(ctx, now, |v| v.on_machine_stopped(now));
         }
-        self.update_controls(ctx, now);
+        // Tick the BSI ahead of `update_controls` so `vuc_sync` is populated before any new link
+        // thread spawns and can greet.
         self.drive_vehicle(ctx, now, |v| v.tick(now));
+        self.update_controls(ctx, now);
         if let Some(clock) =
             self.vehicle.clock(now, || (SystemTime::now(), crate::os::local_utc_offset_secs()))
         {
-            self.controls.send(&[clock]);
+            self.send_vuc(&[clock]);
         }
         self.sync_cluster_display();
+        self.refresh_vuc_sync();
         self.update_usb();
         if let Some(at) = self.vehicle.deadline() {
             ctx.request_repaint_after(at.saturating_duration_since(now));
@@ -722,9 +749,9 @@ impl NactwinApp {
         let ctx = ui.ctx().clone();
         let now = Instant::now();
         let open = self.closing == Closing::Open;
+        self.update_touchscreen(&ctx);
         self.update_display(&ctx);
         self.update_console(&ctx);
-        self.update_touchscreen();
         self.update_telematics_box();
         self.update_usb();
         self.update_activity(&ctx);
@@ -795,7 +822,10 @@ impl NactwinApp {
 
     fn sync_cluster_display(&mut self) {
         let mode = self.cluster_display_mode();
-        self.controls.set_cluster_display(mode);
+        if mode != self.last_cluster_display {
+            self.last_cluster_display = mode;
+            self.send_vuc(&[HostMessage::ClusterDisplay(mode)]);
+        }
         if let Some(display) = &mut self.display {
             display.outputs.set_cluster_mode(mode);
         }
@@ -816,62 +846,6 @@ impl eframe::App for NactwinApp {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.show_ui(ui);
-    }
-}
-
-impl Outputs {
-    fn new(cluster_mode: ClusterDisplayMode) -> Self {
-        Self { touchscreen: None, cluster: None, cluster_mode }
-    }
-
-    /// Tracks the cluster display mode requested over `0x2d7`; any mode transition drops the
-    /// cluster texture until the right half receives fresh damage in `FullScreen`.
-    fn set_cluster_mode(&mut self, mode: ClusterDisplayMode) {
-        if self.cluster_mode != mode {
-            self.cluster_mode = mode;
-            self.cluster = None;
-        }
-    }
-
-    fn apply_damage(&mut self, ctx: &Context, fb: &vnc::Framebuffer, damage: Area) {
-        let Some(areas) = OutputAreas::for_size(fb.width(), fb.height()) else {
-            self.touchscreen = None;
-            self.cluster = None;
-            return;
-        };
-        if areas.touchscreen.intersects(&damage) {
-            let (area, rgba) = fb.region(areas.touchscreen);
-            upload(ctx, &mut self.touchscreen, "touchscreen", area, &rgba);
-        }
-        if self.cluster_mode == ClusterDisplayMode::FullScreen && areas.cluster.intersects(&damage)
-        {
-            let (area, rgba) = fb.region(areas.cluster);
-            upload(ctx, &mut self.cluster, "cluster", area, &rgba);
-        }
-    }
-}
-
-impl Display {
-    fn new(client: VncClient, cluster_mode: ClusterDisplayMode) -> Self {
-        Display { client, outputs: Outputs::new(cluster_mode) }
-    }
-
-    /// Uploads the outputs whose part of the framebuffer changed.
-    fn refresh(&mut self, ctx: &Context, cluster_mode: ClusterDisplayMode) {
-        self.outputs.set_cluster_mode(cluster_mode);
-        let mut fb = self.client.framebuffer();
-        let Some(damage) = fb.take_damage() else { return };
-        self.outputs.apply_damage(ctx, &fb, damage);
-    }
-}
-
-/// Puts pixels into a texture, creating it the first time.
-fn upload(ctx: &Context, slot: &mut Option<TextureHandle>, name: &str, area: Area, rgba: &[u8]) {
-    let image =
-        ColorImage::from_rgba_unmultiplied([area.width as usize, area.height as usize], rgba);
-    match slot {
-        Some(texture) => texture.set(image, TextureOptions::LINEAR),
-        None => *slot = Some(ctx.load_texture(name, image, TextureOptions::LINEAR)),
     }
 }
 
@@ -1029,11 +1003,16 @@ mod tests {
         switched_off: Arc<AtomicBool>,
         force_stopped: Arc<AtomicBool>,
         done: Arc<AtomicBool>,
+        startup: Arc<Mutex<Option<Stage>>>,
     }
 
     impl Machine for ControlledMachine {
         fn endpoints(&self) -> &Endpoints {
             &self.endpoints
+        }
+
+        fn startup(&self) -> Option<Stage> {
+            *self.startup.lock().unwrap()
         }
 
         fn state(&mut self) -> MachineState {
@@ -1102,6 +1081,9 @@ mod tests {
         switched_off: Arc<AtomicBool>,
         force_stopped: Arc<AtomicBool>,
         done: Arc<AtomicBool>,
+        startup: Arc<Mutex<Option<Stage>>>,
+        touch: Option<SocketAddr>,
+        vuc: Option<SocketAddr>,
     }
 
     impl Launcher for ControlledLauncher {
@@ -1113,11 +1095,12 @@ mod tests {
             _cancel: &Stop,
         ) -> Result<Box<dyn Machine>, MachineError> {
             Ok(Box::new(ControlledMachine {
-                endpoints: test_endpoints(),
+                endpoints: Endpoints { touch: self.touch, vuc: self.vuc, ..test_endpoints() },
                 stopped: Arc::clone(&self.stopped),
                 switched_off: Arc::clone(&self.switched_off),
                 force_stopped: Arc::clone(&self.force_stopped),
                 done: Arc::clone(&self.done),
+                startup: Arc::clone(&self.startup),
             }))
         }
     }
@@ -1130,10 +1113,20 @@ mod tests {
         switched_off: Arc<AtomicBool>,
         force_stopped: Arc<AtomicBool>,
         done: Arc<AtomicBool>,
+        startup: Arc<Mutex<Option<Stage>>>,
     }
 
     impl TestApp {
         fn new(name: &str, start_machine: bool) -> Self {
+            Self::new_with_links(name, start_machine, None, None)
+        }
+
+        fn new_with_links(
+            name: &str,
+            start_machine: bool,
+            touch: Option<SocketAddr>,
+            vuc: Option<SocketAddr>,
+        ) -> Self {
             let dir =
                 std::env::temp_dir().join(format!("nactwin-app-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
@@ -1142,11 +1135,15 @@ mod tests {
             let switched_off = Arc::new(AtomicBool::new(false));
             let force_stopped = Arc::new(AtomicBool::new(false));
             let done = Arc::new(AtomicBool::new(false));
+            let startup = Arc::new(Mutex::new(None));
             let launcher = Arc::new(ControlledLauncher {
                 stopped: Arc::clone(&stopped),
                 switched_off: Arc::clone(&switched_off),
                 force_stopped: Arc::clone(&force_stopped),
                 done: Arc::clone(&done),
+                startup: Arc::clone(&startup),
+                touch,
+                vuc,
             });
             let ctx = Context::default();
             let session = Session::new(
@@ -1179,6 +1176,7 @@ mod tests {
                 switched_off,
                 force_stopped,
                 done,
+                startup,
             };
             if start_machine {
                 let deadline = Instant::now() + Duration::from_secs(5);
@@ -1527,36 +1525,238 @@ mod tests {
         drop(t);
     }
 
+    /// Spawns a test VUC server that completes `hello 1` + eager initial sync, then forwards
+    /// received `ClusterDisplay` changes to a channel.
+    fn spawn_cluster_display_vuc()
+    -> (SocketAddr, std::sync::mpsc::Receiver<ClusterDisplayMode>, thread::JoinHandle<()>) {
+        use nac_vuc::protocol::{GuestMessage, HostMessage, VERSION};
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            assert_eq!(lines.next().unwrap().unwrap(), "hello 1");
+            stream.write_all(GuestMessage::Hello { version: VERSION }.line().as_bytes()).unwrap();
+            stream.flush().unwrap();
+            for line in lines {
+                let Ok(line) = line else { break };
+                if let Ok(Some(HostMessage::ClusterDisplay(mode))) = HostMessage::parse(&line) {
+                    let _ = tx.send(mode);
+                }
+            }
+        });
+        (addr, rx, server)
+    }
+
+    fn wait_for_cluster_mode(
+        t: &mut TestApp,
+        rx: &std::sync::mpsc::Receiver<ClusterDisplayMode>,
+        expected: ClusterDisplayMode,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            t.frame(false);
+            if rx.try_recv() == Ok(expected) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        panic!("VUC never received cluster-display {expected:?}");
+    }
+
     #[test]
-    fn cluster_feed_tracks_display_mode_and_right_half_damage() {
-        let ctx = Context::default();
-        let fb = vnc::Framebuffer::new(1600, 480);
-        let mut outputs = Outputs::new(ClusterDisplayMode::NoVideo);
+    fn cluster_display_start_reaches_vuc_through_real_frame_order() {
+        let (addr, rx, server) = spawn_cluster_display_vuc();
+        let mut t = TestApp::new("cluster-display-start", false);
+        t.app.attach_vuc = Some(addr);
+        wait_for_cluster_mode(&mut t, &rx, ClusterDisplayMode::NoVideo);
 
-        // Damage on both halves while NoVideo uploads only the touchscreen.
-        let full = Area::new(0, 0, 1600, 480);
-        outputs.apply_damage(&ctx, &fb, full);
-        assert!(outputs.touchscreen.is_some());
-        assert!(outputs.cluster.is_none());
+        t.app.input.send(InputEvent::Key {
+            key: Key::Panel(PanelKey::StartStop),
+            action: KeyAction::Press,
+        });
+        wait_for_cluster_mode(&mut t, &rx, ClusterDisplayMode::FullScreen);
+        assert_eq!(t.app.cluster_display_mode(), ClusterDisplayMode::FullScreen);
+        drop(t);
+        server.join().unwrap();
+    }
 
-        // Switching to FullScreen keeps cluster absent until fresh right-half damage arrives.
-        outputs.set_cluster_mode(ClusterDisplayMode::FullScreen);
-        assert!(outputs.cluster.is_none());
-        // Touchscreen-only damage must not enable the cluster feed.
-        outputs.apply_damage(&ctx, &fb, Area::new(0, 0, 800, 480));
-        assert!(outputs.cluster.is_none());
+    #[test]
+    fn cluster_display_blackout_reaches_vuc_through_real_frame_order() {
+        use crate::events::WheelButton;
 
-        // Fresh right-half damage in FullScreen enables cluster even if the frame is all-black.
-        outputs.apply_damage(&ctx, &fb, Area::new(800, 0, 800, 480));
-        assert!(outputs.cluster.is_some());
+        let (addr, rx, server) = spawn_cluster_display_vuc();
+        let mut t = TestApp::new("cluster-display-blackout", false);
+        t.app.attach_vuc = Some(addr);
+        t.app.vehicle.set_ignition(true);
+        wait_for_cluster_mode(&mut t, &rx, ClusterDisplayMode::FullScreen);
 
-        // Redundant FullScreen update preserves the active cluster texture.
-        outputs.set_cluster_mode(ClusterDisplayMode::FullScreen);
-        assert!(outputs.cluster.is_some());
+        t.app.input.send(InputEvent::Key {
+            key: Key::Wheel(WheelButton::Display),
+            action: KeyAction::Press,
+        });
+        wait_for_cluster_mode(&mut t, &rx, ClusterDisplayMode::NoVideo);
+        assert_eq!(t.app.cluster_display_mode(), ClusterDisplayMode::NoVideo);
+        drop(t);
+        server.join().unwrap();
+    }
 
-        // Leaving FullScreen clears cluster immediately.
-        outputs.set_cluster_mode(ClusterDisplayMode::NoVideo);
-        assert!(outputs.cluster.is_none());
+    #[test]
+    fn attach_without_links_and_economy_boot_keep_touchscreen_visible() {
+        let mut attached = TestApp::new("touchscreen-attach-vnc-only", false);
+        attached.app.attach = Some("127.0.0.1:5900".parse().unwrap());
+        attached.frame(false);
+        assert!(attached.app.touchscreen.is_none());
+        assert_eq!(attached.app.controls.status().mode, None);
+        assert!(attached.app.touchscreen_on(), "--vnc attach without links must stay visible");
+
+        let mut eco = TestApp::new("touchscreen-economy-boot", true);
+        eco.app.apply_sidebar_actions(
+            &eco.ctx,
+            vec![SidebarAction::PowerSave(true)],
+            Instant::now(),
+        );
+        eco.frame(false);
+        assert!(eco.app.vehicle.can().electrical_network.is_economy());
+        assert!(
+            eco.app.touchscreen_on(),
+            "economy boot must not hide the early logo before VUC/LVDS report"
+        );
+    }
+
+    #[test]
+    fn normal_boot_and_update_systems_show_touchscreen_before_lvds_sets_mode() {
+        use nac_link::testing::wait_for;
+        use nac_lvds::protocol::VERSION as LVDS_VERSION;
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut normal = TestApp::new_with_links("touchscreen-normal-boot", true, Some(addr), None);
+        *normal.startup.lock().unwrap() = None;
+        normal.frame(false);
+        assert!(normal.app.touchscreen.is_some());
+        assert_eq!(normal.app.touchscreen.as_ref().unwrap().display_on(), None);
+        assert!(normal.app.touchscreen_on(), "normal boot must show logo before LVDS greets");
+
+        for stage in [Stage::Starting, Stage::Updating, Stage::FactoryLoading] {
+            *normal.startup.lock().unwrap() = Some(stage);
+            normal.frame(false);
+            assert!(normal.app.touchscreen_on(), "{stage:?} stays visible without nac-lvdsd");
+        }
+
+        // Explicit LVDS off overrides; disconnect on production -> update restores visibility.
+        *normal.startup.lock().unwrap() = None;
+        let (mut guest, _) = listener.accept().unwrap();
+        let mut lines = BufReader::new(guest.try_clone().unwrap()).lines();
+        assert_eq!(lines.next().unwrap().unwrap(), format!("hello {LVDS_VERSION}"));
+        guest.write_all(format!("hello {LVDS_VERSION}\ndisplay off on\n").as_bytes()).unwrap();
+        wait_for(|| normal.app.touchscreen.as_ref().unwrap().display_on() == Some(false));
+        assert!(!normal.app.touchscreen_on());
+        drop((guest, lines));
+        wait_for(|| normal.app.touchscreen.as_ref().unwrap().display_on().is_none());
+        *normal.startup.lock().unwrap() = Some(Stage::Updating);
+        assert!(normal.app.touchscreen_on());
+    }
+
+    /// Runs a real `nac_vuc::controller::Vuc` over TCP, answering host messages and firing
+    /// `soc_ready` (`c1 00`) right after the eager `bsi` snapshot arrives.
+    fn spawn_real_vuc_boot_server() -> (SocketAddr, thread::JoinHandle<()>) {
+        use nac_vuc::controller::{Action, Vuc};
+        use nac_vuc::cuse_device::DeviceEvent;
+        use nac_vuc::devices::VucDevice;
+        use nac_vuc::protocol::HostMessage as VucHostMessage;
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            let now = Instant::now();
+            let mut vuc = Vuc::new(now);
+            for line in lines.by_ref() {
+                let Ok(line) = line else { break };
+                let Ok(Some(msg)) = VucHostMessage::parse(&line) else { continue };
+                let is_bsi = matches!(msg, VucHostMessage::Bsi { .. });
+                for action in vuc.host_message(&msg, now) {
+                    if let Action::Host(guest) = action {
+                        stream.write_all(guest.line().as_bytes()).unwrap();
+                    }
+                }
+                if is_bsi {
+                    let ready =
+                        DeviceEvent::Wrote { handle: 1, frame: vec![0xc1, 0x00, 0, 0, 0, 0] };
+                    for action in vuc.device_event(VucDevice::Sys, &ready, now) {
+                        if let Action::Host(guest) = action {
+                            stream.write_all(guest.line().as_bytes()).unwrap();
+                        }
+                    }
+                }
+                stream.flush().unwrap();
+            }
+        });
+        (addr, server)
+    }
+
+    #[test]
+    fn silent_prewake_goes_dark_on_vuc_visual_off_and_lights_on_lvds_on() {
+        use nac_link::testing::wait_for;
+        use nac_lvds::protocol::VERSION as LVDS_VERSION;
+        use nac_vuc::sys::AppMode;
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let lvds_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let lvds_addr = lvds_listener.local_addr().unwrap();
+        let (vuc_addr, vuc_server) = spawn_real_vuc_boot_server();
+
+        let mut prewake =
+            TestApp::new_with_links("touchscreen-prewake", false, Some(lvds_addr), Some(vuc_addr));
+        prewake.app.session.add_files(vec![PathBuf::from("fw.tar")]);
+        prewake.app.apply_sidebar_actions(
+            &prewake.ctx,
+            vec![SidebarAction::DriverDoor(true)],
+            Instant::now(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while prewake.app.controls.status().mode != Some(AppMode::VisualOff) {
+            assert!(Instant::now() < deadline, "real VUC never reported VisualOff");
+            prewake.frame(false);
+            assert_ne!(
+                prewake.app.controls.status().mode,
+                Some(AppMode::UserOn),
+                "real VUC must never report premature UserOn on pre-wake greeting"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!prewake.app.touchscreen_on(), "VUC VisualOff keeps touchscreen dark");
+
+        let (mut guest, _) = lvds_listener.accept().unwrap();
+        let mut lines = BufReader::new(guest.try_clone().unwrap()).lines();
+        assert_eq!(lines.next().unwrap().unwrap(), format!("hello {LVDS_VERSION}"));
+        guest
+            .write_all(
+                format!("hello {LVDS_VERSION}\ndisplay unset on\ndisplay off on\n").as_bytes(),
+            )
+            .unwrap();
+        wait_for(|| prewake.app.touchscreen.as_ref().unwrap().display_on() == Some(false));
+        assert!(!prewake.app.touchscreen_on(), "LVDS off keeps pre-wake dark");
+
+        guest.write_all(b"display on on\n").unwrap();
+        wait_for(|| prewake.app.touchscreen.as_ref().unwrap().display_on() == Some(true));
+        assert!(prewake.app.touchscreen_on(), "panel lights up when LVDS reports on");
+
+        drop((guest, lines, prewake));
+        vuc_server.join().unwrap();
     }
 
     #[test]

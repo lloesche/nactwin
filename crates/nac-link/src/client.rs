@@ -68,12 +68,27 @@ impl LinkClient {
         traffic: Arc<Traffic>,
         receive: impl Fn(&str) + Send + Sync + 'static,
     ) -> Self {
+        Self::spawn_with_greeting(addr, hello, greeted, traffic, Vec::new, receive)
+    }
+
+    /// The same, calling `on_greet` on the link thread whenever the guest greets and writing the
+    /// returned lines atomically as the link becomes ready, strictly ahead of any concurrent
+    /// [`Self::send`] calls (including on reconnect).
+    pub fn spawn_with_greeting(
+        addr: SocketAddr,
+        hello: String,
+        greeted: fn(&str) -> bool,
+        traffic: Arc<Traffic>,
+        on_greet: impl Fn() -> Vec<String> + Send + Sync + 'static,
+        receive: impl Fn(&str) + Send + Sync + 'static,
+    ) -> Self {
         let (commands, inbox) = mpsc::channel();
         let ready = Arc::new(AtomicBool::new(false));
         let link = Link {
             addr,
             hello,
             greeted,
+            on_greet: Box::new(on_greet),
             receive: Arc::new(receive),
             inbox,
             reader: commands.clone(),
@@ -90,7 +105,7 @@ impl LinkClient {
 
     /// The guest is listening.
     pub fn is_ready(&self) -> bool {
-        self.ready.load(Ordering::Relaxed)
+        self.ready.load(Ordering::Acquire)
     }
 
     /// What the link has carried each way.
@@ -110,6 +125,8 @@ impl Drop for LinkClient {
     }
 }
 
+/// Produces initial lines to send atomically whenever the guest greets.
+type OnGreet = dyn Fn() -> Vec<String> + Send + Sync;
 /// What takes the guest's lines.
 type Receive = dyn Fn(&str) + Send + Sync;
 
@@ -118,6 +135,7 @@ struct Link {
     addr: SocketAddr,
     hello: String,
     greeted: fn(&str) -> bool,
+    on_greet: Box<OnGreet>,
     receive: Arc<Receive>,
     inbox: Receiver<Command>,
     /// For the connections' readers.
@@ -131,7 +149,7 @@ impl Link {
         for connection in 1.. {
             let Some(mut stream) = self.connect(connection) else { return };
             let closed = self.serve(connection, &mut stream);
-            self.ready.store(false, Ordering::Relaxed);
+            self.ready.store(false, Ordering::Release);
             let _ = stream.shutdown(Shutdown::Both);
             if closed {
                 return;
@@ -144,14 +162,22 @@ impl Link {
     fn serve(&self, connection: u64, stream: &mut TcpStream) -> bool {
         loop {
             match self.inbox.recv() {
-                Ok(Command::Send(line)) if self.ready.load(Ordering::Relaxed) => {
+                Ok(Command::Send(line)) if self.ready.load(Ordering::Acquire) => {
                     if self.write(stream, &line).is_err() {
                         return false;
                     }
                 }
                 Ok(Command::Send(_)) => {}
                 Ok(Command::Greeted(greeted)) if greeted == connection => {
-                    self.ready.store(true, Ordering::Relaxed);
+                    // Sample `on_greet` on the link thread so any `Command::Send` dropped just
+                    // before `Greeted` strictly happens-before this snapshot, and flip `ready`
+                    // only once the initial sync has been written.
+                    for line in (self.on_greet)() {
+                        if self.write(stream, &line).is_err() {
+                            return false;
+                        }
+                    }
+                    self.ready.store(true, Ordering::Release);
                 }
                 Ok(Command::Lost(lost)) if lost == connection => return false,
                 Ok(Command::Greeted(_) | Command::Lost(_)) => {}
@@ -293,5 +319,34 @@ mod tests {
         assert_eq!(lines.next().unwrap().unwrap(), "state", "the answer passes");
         wait_for(|| heard.lock().unwrap().len() == 3);
         assert_eq!(*heard.lock().unwrap(), ["before", "hi", "after"]);
+    }
+
+    #[test]
+    fn greeting_replies_pass_atomically_on_connect_and_reconnect() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let link = LinkClient::spawn_with_greeting(
+            addr,
+            "hi\n".into(),
+            |line| line == "hi",
+            Arc::default(),
+            || vec!["sync-1\n".into(), "sync-2\n".into()],
+            |_| {},
+        );
+        for _ in 0..2 {
+            let (mut guest, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(guest.try_clone().unwrap()).lines();
+            assert_eq!(lines.next().unwrap().unwrap(), "hi");
+            // Sent before greeting: dropped, never interleaves ahead of `on_greet`.
+            link.send("dropped\n".into());
+            guest.write_all(b"hi\n").unwrap();
+            assert_eq!(lines.next().unwrap().unwrap(), "sync-1");
+            assert_eq!(lines.next().unwrap().unwrap(), "sync-2");
+            wait_for(|| link.is_ready());
+            link.send("after\n".into());
+            assert_eq!(lines.next().unwrap().unwrap(), "after");
+            drop((guest, lines));
+            wait_for(|| !link.is_ready());
+        }
     }
 }

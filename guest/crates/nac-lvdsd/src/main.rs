@@ -32,7 +32,7 @@ use nac_image::boot::LVDS_PORT_NAME;
 use nac_lvds::device::{DEVICE, LvdsDevice, LvdsEvent};
 use nac_lvds::input::{CAPABILITIES, InputDevice};
 use nac_lvds::panel::{Finger, Panel, SCAN_PERIOD};
-use nac_lvds::protocol::{GuestMessage, HostMessage, VERSION};
+use nac_lvds::protocol::{DisplayState, GuestMessage, HostMessage, VERSION};
 use nac_lvds::touch::{Reports, Source, TouchPath};
 
 use crate::uinput::UinputDevice;
@@ -83,8 +83,12 @@ fn run() -> io::Result<()> {
         };
         let _ = events.send(event);
     })?;
+    let mut display = DisplayState::default();
     match &link {
-        Some(link) => link.send(&hello),
+        Some(link) => {
+            link.send(&hello);
+            link.send(&display.message().line());
+        }
         None => log!("no virtio port {LVDS_PORT_NAME:?}: nothing touches the screen"),
     }
     inputs.wait_for_links()?;
@@ -108,6 +112,7 @@ fn run() -> io::Result<()> {
             Some(Event::Host(HostMessage::Hello { .. })) => {
                 if let Some(link) = &link {
                     link.send(&hello);
+                    link.send(&display.message().line());
                 }
             }
             Some(Event::Host(HostMessage::Touch(fingers))) => touch(&mut panel, &fingers),
@@ -115,7 +120,19 @@ fn run() -> io::Result<()> {
                 log!("the host went away");
                 touch(&mut panel, &[]);
             }
-            Some(Event::Device(event)) => inputs.send(&device_event(event, &mut path))?,
+            Some(Event::Device(event)) => {
+                let forward = match &event {
+                    LvdsEvent::DisplayMode(mode) => display.set_mode(*mode),
+                    LvdsEvent::DisplayPower(on) => display.set_power(*on),
+                    _ => None,
+                };
+                if let Some(message) = forward
+                    && let Some(link) = &link
+                {
+                    link.send(&message.line());
+                }
+                inputs.send(&device_event(event, &mut path))?;
+            }
             None => {
                 inputs.send(&path.frame(panel.scan(), Source::Display))?;
                 // A late scan is made up for once, not repeated.
@@ -146,6 +163,14 @@ fn device_event(event: LvdsEvent, path: &mut TouchPath) -> Reports {
         LvdsEvent::Created => Reports::new(),
         LvdsEvent::Display { setting, value } => {
             log!("display {setting}: {value}");
+            Reports::new()
+        }
+        LvdsEvent::DisplayMode(mode) => {
+            log!("display mode: {mode}");
+            Reports::new()
+        }
+        LvdsEvent::DisplayPower(on) => {
+            log!("display power: {}", if on { "on" } else { "off" });
             Reports::new()
         }
         LvdsEvent::TouchEnabled(enabled) => {

@@ -6,18 +6,20 @@
 //!
 //! | From | Line | Meaning |
 //! |---|---|---|
-//! | both | `hello 1` | the link is up |
+//! | both | `hello 2` | the link is up |
 //! | host | `touch [<finger>:<x>,<y> …]` | the fingers touching the screen now, in finger slots `0`–`4`, at output pixels (`x` below 800, `y` below 480); `touch` alone: none |
+//! | guest | `display <unset\|sleep\|on\|off> <on\|off>` | full touchscreen display state: mode (`unset`, `0` sleep, `1` on, `2` off) and power (`on` / `off`), sent atomically after `hello 2` and on every change |
 //!
 //! The host sends `touch` whenever the fingers change; the guest's display scans them every
-//! 10 ms, as the real display does.
+//! 10 ms, as the real display does. Version 2 requires the guest to report `display` so the host
+//! can keep the touchscreen dark while the panel is off.
 
 use std::fmt;
 
 use crate::panel::{FINGERS, Finger, OUTPUT_HEIGHT, OUTPUT_WIDTH};
 
 /// The protocol version this crate speaks.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// A message from the host.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,10 +31,114 @@ pub enum HostMessage {
     Touch(Vec<Finger>),
 }
 
+/// The touchscreen's display mode (`0` sleep, `1` on, `2` off).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayMode {
+    /// Panel sleeping (`0`).
+    Sleep = 0,
+    /// Panel active and visible (`1`).
+    On = 1,
+    /// Panel blanked / off (`2`, e.g. `VisualOff`).
+    Off = 2,
+}
+
+impl DisplayMode {
+    /// Parses the raw integer carried by the display-mode ioctl (`0`–`2`).
+    pub const fn from_raw(value: u32) -> Option<Self> {
+        match value {
+            0 => Some(Self::Sleep),
+            1 => Some(Self::On),
+            2 => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    /// Canonical name on the LVDS link.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Sleep => "sleep",
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+
+    /// Parses a canonical LVDS-link name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "sleep" => Some(Self::Sleep),
+            "on" => Some(Self::On),
+            "off" => Some(Self::Off),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for DisplayMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// Canonical LVDS1 display-mode and power state tracked by the guest daemon and carried
+/// atomically in [`GuestMessage::Display`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplayState {
+    mode: Option<DisplayMode>,
+    power: bool,
+}
+
+impl Default for DisplayState {
+    fn default() -> Self {
+        Self { mode: None, power: true }
+    }
+}
+
+impl DisplayState {
+    /// Constructs a state from wire fields.
+    pub const fn new(mode: Option<DisplayMode>, power: bool) -> Self {
+        Self { mode, power }
+    }
+
+    /// Panel visibility decided by LVDS1, or `None` while the firmware has not yet set a display
+    /// mode (and has not explicitly powered the panel off).
+    pub const fn visibility(self) -> Option<bool> {
+        if !self.power {
+            return Some(false);
+        }
+        match self.mode {
+            Some(DisplayMode::On) => Some(true),
+            Some(DisplayMode::Off | DisplayMode::Sleep) => Some(false),
+            None => None,
+        }
+    }
+
+    /// Atomic snapshot carrying both display mode and power on one line.
+    pub const fn message(self) -> GuestMessage {
+        GuestMessage::Display { mode: self.mode, power: self.power }
+    }
+
+    /// Records a firmware display-mode change, returning an updated snapshot when it changed.
+    pub fn set_mode(&mut self, mode: DisplayMode) -> Option<GuestMessage> {
+        (self.mode.replace(mode) != Some(mode)).then(|| self.message())
+    }
+
+    /// Records a firmware display-power change, returning an updated snapshot when it changed.
+    pub fn set_power(&mut self, on: bool) -> Option<GuestMessage> {
+        (std::mem::replace(&mut self.power, on) != on).then(|| self.message())
+    }
+}
+
 /// A message from the guest.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GuestMessage {
-    Hello { version: u32 },
+    Hello {
+        version: u32,
+    },
+    /// Full touchscreen display state (`display <unset|sleep|on|off> <on|off>`).
+    Display {
+        mode: Option<DisplayMode>,
+        power: bool,
+    },
 }
 
 /// A line that names a known message but doesn't fit it.
@@ -61,6 +167,12 @@ impl fmt::Display for GuestMessage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             GuestMessage::Hello { version } => write!(f, "hello {version}"),
+            GuestMessage::Display { mode, power } => write!(
+                f,
+                "display {} {}",
+                mode.map_or("unset", DisplayMode::name),
+                if *power { "on" } else { "off" }
+            ),
         }
     }
 }
@@ -109,12 +221,26 @@ impl GuestMessage {
     /// The message on `line` (without its newline), or `None` for one this version doesn't
     /// know.
     pub fn parse(line: &str) -> Result<Option<Self>, MalformedMessage> {
+        let malformed = || MalformedMessage { line: line.to_owned() };
         match line.split(' ').collect::<Vec<_>>()[..] {
             ["hello", version] => version
                 .parse()
                 .map(|version| Some(GuestMessage::Hello { version }))
-                .map_err(|_| MalformedMessage { line: line.to_owned() }),
-            ["hello", ..] => Err(MalformedMessage { line: line.to_owned() }),
+                .map_err(|_| malformed()),
+            ["hello", ..] => Err(malformed()),
+            ["display", mode, power] => {
+                let mode = match mode {
+                    "unset" => None,
+                    other => Some(DisplayMode::from_name(other).ok_or_else(malformed)?),
+                };
+                let power = match power {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(malformed()),
+                };
+                Ok(Some(GuestMessage::Display { mode, power }))
+            }
+            ["display", ..] => Err(malformed()),
             _ => Ok(None),
         }
     }
@@ -143,8 +269,67 @@ mod tests {
             HostMessage::Touch(vec![Finger { slot: 1, x: 5, y: 6 }]).to_string(),
             "touch 1:5,6"
         );
-        let hello = GuestMessage::Hello { version: VERSION };
-        assert_eq!(GuestMessage::parse(hello.line().trim_end()), Ok(Some(hello)));
+        for message in [
+            GuestMessage::Hello { version: VERSION },
+            GuestMessage::Display { mode: None, power: true },
+            GuestMessage::Display { mode: Some(DisplayMode::Sleep), power: true },
+            GuestMessage::Display { mode: Some(DisplayMode::On), power: true },
+            GuestMessage::Display { mode: Some(DisplayMode::Off), power: true },
+            GuestMessage::Display { mode: Some(DisplayMode::On), power: false },
+        ] {
+            assert_eq!(GuestMessage::parse(message.line().trim_end()), Ok(Some(message)));
+        }
+        assert_eq!(DisplayMode::from_raw(0), Some(DisplayMode::Sleep));
+        assert_eq!(DisplayMode::from_raw(1), Some(DisplayMode::On));
+        assert_eq!(DisplayMode::from_raw(2), Some(DisplayMode::Off));
+        assert_eq!(DisplayMode::from_raw(3), None);
+    }
+
+    #[test]
+    fn display_state_tracks_visibility_and_dedups_snapshots() {
+        let mut guest = DisplayState::default();
+        assert_eq!(guest.visibility(), None);
+        assert_eq!(guest.message(), GuestMessage::Display { mode: None, power: true });
+
+        assert_eq!(
+            guest.set_power(false),
+            Some(GuestMessage::Display { mode: None, power: false })
+        );
+        assert_eq!(guest.visibility(), Some(false));
+        assert_eq!(guest.set_power(true), Some(GuestMessage::Display { mode: None, power: true }));
+        assert_eq!(guest.visibility(), None);
+
+        assert_eq!(
+            guest.set_mode(DisplayMode::Off),
+            Some(GuestMessage::Display { mode: Some(DisplayMode::Off), power: true })
+        );
+        assert_eq!(guest.set_mode(DisplayMode::Off), None);
+        assert_eq!(guest.visibility(), Some(false));
+
+        assert_eq!(
+            guest.set_mode(DisplayMode::Sleep),
+            Some(GuestMessage::Display { mode: Some(DisplayMode::Sleep), power: true })
+        );
+        assert_eq!(guest.visibility(), Some(false));
+
+        assert_eq!(
+            guest.set_mode(DisplayMode::On),
+            Some(GuestMessage::Display { mode: Some(DisplayMode::On), power: true })
+        );
+        assert_eq!(guest.visibility(), Some(true));
+
+        assert_eq!(
+            guest.set_power(false),
+            Some(GuestMessage::Display { mode: Some(DisplayMode::On), power: false })
+        );
+        assert_eq!(guest.set_power(false), None);
+        assert_eq!(guest.visibility(), Some(false));
+
+        assert_eq!(
+            guest.set_power(true),
+            Some(GuestMessage::Display { mode: Some(DisplayMode::On), power: true })
+        );
+        assert_eq!(guest.visibility(), Some(true));
     }
 
     #[test]
@@ -162,6 +347,16 @@ mod tests {
         ] {
             assert!(HostMessage::parse(line).is_err(), "{line}");
         }
-        assert!(GuestMessage::parse("hello one").is_err());
+        for line in [
+            "hello",
+            "hello one",
+            "display",
+            "display on",
+            "display bright on",
+            "display on maybe",
+            "display on on extra",
+        ] {
+            assert!(GuestMessage::parse(line).is_err(), "{line}");
+        }
     }
 }

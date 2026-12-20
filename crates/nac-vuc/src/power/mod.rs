@@ -172,8 +172,9 @@ impl PowerMachine {
         self.phase
     }
 
-    /// The [`AppMode`] currently requested of the head unit (for host `mode` lines). During
-    /// `Booting`, reports the target mode (`UserOn` or `VisualOff`).
+    /// The [`AppMode`] currently requested of the head unit, or the pending boot target
+    /// (`UserOn` / `VisualOff`) while still in `Booting` (see [`Self::requested_mode`] for host
+    /// `hello` greetings).
     pub const fn mode(&self) -> AppMode {
         match self.phase {
             Phase::Booting { target_on, .. } => {
@@ -188,6 +189,24 @@ impl PowerMachine {
             Phase::ShuttingDownNormal { .. } | Phase::ShuttingDownFast { .. } | Phase::PowerOff => {
                 AppMode::Shutdown
             }
+        }
+    }
+
+    /// The pending boot target while still in `Booting`, or `None` once past `Booting`.
+    pub const fn boot_mode(&self) -> Option<AppMode> {
+        match self.phase {
+            Phase::Booting { .. } => Some(self.mode()),
+            _ => None,
+        }
+    }
+
+    /// The [`AppMode`] to report to a newly greeting host: the active mode once past `Booting`,
+    /// or `VisualOff` while still in `Booting` if host BSI signals already selected a silent wake.
+    pub const fn requested_mode(&self) -> Option<AppMode> {
+        match self.phase {
+            Phase::Booting { target_on: true, .. } => None,
+            Phase::Booting { target_on: false, .. } => Some(AppMode::VisualOff),
+            _ => Some(self.mode()),
         }
     }
 

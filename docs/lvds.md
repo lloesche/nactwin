@@ -199,9 +199,11 @@ manager would then stop feeding its own service watchdog.
 
 **Supervision waits.** They block until interrupted: a healthy display never changes their state.
 
-**Setters.** Settings for the display are kept and logged (`journalctl -u nac-emu-lvds`), as there
-is no display to send them to. "Display power" on and off starts and stops touch reporting, as in
-the driver. The simulation commands work as on the unit.
+**Setters.** Settings for the display are kept and logged (`journalctl -u nac-emu-lvds`). Display
+mode (`sleep`, `on`, `off`) and display power (`on`, `off`) are forwarded over the touch link so
+the host keeps the cockpit's touchscreen dark while the panel is off (e.g. during a silent
+`VisualOff` pre-wake) and replayed on reconnect. "Display power" on and off also starts and stops
+touch reporting, as in the driver. The simulation commands work as on the unit.
 
 **Unknown commands** get `EPERM`, the driver's answer while the link is up.
 
@@ -213,14 +215,17 @@ startup and exits that helper thread without affecting display output.
 
 ### The touch link
 
-Text lines, one message each. Both sides start with `hello 1`: the host when it connects, the
-guest when it starts and in answer to the host's. The host then sends the fingers on the screen
-whenever they change, in output pixels:
+Text lines, one message each. Both sides start with `hello 2`: the host when it connects, the
+guest when it starts and in answer to the host's. Immediately after `hello 2` and whenever the
+firmware changes display mode or power, the guest sends an atomic
+`display <unset|sleep|on|off> <on|off>` snapshot (mode, then power). The host sends the fingers on
+the screen whenever they change, in output pixels:
 
 ```text
 $ ncat 127.0.0.1 <touch port>
-hello 1
-hello 1
+hello 2
+hello 2
+display on on
 touch 0:400,240
 touch 0:410,240
 touch

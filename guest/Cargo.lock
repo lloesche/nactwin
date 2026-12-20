@@ -248,6 +248,7 @@ dependencies = [
 name = "nac-lvds"
 version = "0.1.0"
 dependencies = [
+ "log",
  "nac-cuse",
  "nac-link",
  "thiserror",

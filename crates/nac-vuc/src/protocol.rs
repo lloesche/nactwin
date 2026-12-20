@@ -12,7 +12,7 @@
 //!
 //! | Line | Meaning |
 //! |---|---|
-//! | `hello 1` | the vehicle is connected; the VUC answers with `hello` and the mode it asks for |
+//! | `hello 1` | the vehicle is connected; the VUC answers with `hello`, plus `mode` once past booting (`soc_ready`) or `mode visual-off` during a silent pre-wake |
 //! | `language <name>` | the BSI's display language |
 //! | `clock <hex>` | the BSI clock broadcast (`0x276`, eight bytes) |
 //! | `cluster-display <mode>` | the cluster's LVDS2 mode request (`off`, `full`, `popup`, `window`) |

@@ -274,7 +274,10 @@ The host sends:
 | `key <key> down`, `key <key> up` | a key went down or up: `key wheel-volume-up down`; the names are in [`nac_vuc::keys::Key`](../crates/nac-vuc/src/keys.rs) |
 | `turn <rotary> <steps>` | a rotary encoder turned, positive clockwise: `turn volume -2` (`volume`, `wheel-audio`, `wheel-menu`, `wheel-volume`) |
 
-The VUC reports the mode it asks for (`mode user-on`), the modes the firmware reaches
+The VUC answers `hello 1` with `hello 1`, plus its current `mode <mode>` once past booting (after
+`soc_ready`) or `mode visual-off` if host BSI signals already placed a booting unit into a silent
+pre-wake. It reports boot-target changes (`mode visual-off` / `mode user-on`) as soon as BSI signals
+select them, the mode it asks the SoC for (`mode user-on`), the modes the firmware reaches
 (`reached visual-off`), system pop-ups it opens or closes (`popup mode-eco open`), outgoing CAN
 frames transmitted by the head unit (`can 328 30`), unhandled frames the firmware wrote
 (`wrote sys c10c2d`), and, at the end of a shutdown, `power off`. Any raw TCP client can drive

@@ -145,10 +145,10 @@ impl Vuc {
     pub fn host_message(&mut self, message: &HostMessage, now: Instant) -> Vec<Action> {
         match *message {
             HostMessage::Hello { .. } => {
-                let mut actions = vec![
-                    Action::Host(GuestMessage::Hello { version: VERSION }),
-                    Action::Host(GuestMessage::Mode(self.power.mode())),
-                ];
+                let mut actions = vec![Action::Host(GuestMessage::Hello { version: VERSION })];
+                if let Some(mode) = self.power.requested_mode() {
+                    actions.push(Action::Host(GuestMessage::Mode(mode)));
+                }
                 if let Some(popup) = self.power.active_popup() {
                     actions.push(Action::Host(GuestMessage::Popup { popup, open: true }));
                 }
@@ -216,8 +216,7 @@ impl Vuc {
     /// Acts on any expired deadlines.
     pub fn timer(&mut self, now: Instant) -> Vec<Action> {
         let mut actions = to_key_devices(self.keypad.timer(now));
-        let power = self.power.timer(now);
-        actions.extend(self.apply_power(power));
+        actions.extend(self.step_power(|power, _| power.timer(now)));
         actions
     }
 
@@ -300,8 +299,22 @@ impl Vuc {
     }
 
     fn power_event(&mut self, event: PowerEvent<'_>, now: Instant) -> Vec<Action> {
-        let outputs = self.power.handle(&self.vehicle, event, now);
-        self.apply_power(outputs)
+        self.step_power(|power, vehicle| power.handle(vehicle, event, now))
+    }
+
+    fn step_power(
+        &mut self,
+        step: impl FnOnce(&mut PowerMachine, &Vehicle) -> Vec<PowerOutput>,
+    ) -> Vec<Action> {
+        let before = self.power.boot_mode();
+        let outputs = step(&mut self.power, &self.vehicle);
+        let mut actions = self.apply_power(outputs);
+        if let (Some(was), Some(now_mode)) = (before, self.power.boot_mode())
+            && now_mode != was
+        {
+            actions.push(Action::Host(GuestMessage::Mode(now_mode)));
+        }
+        actions
     }
 
     fn apply_power(&mut self, outputs: Vec<PowerOutput>) -> Vec<Action> {
@@ -426,9 +439,15 @@ mod tests {
     }
 
     #[test]
-    fn the_host_is_greeted_with_the_mode() {
+    fn the_host_is_greeted_with_the_mode_once_requested() {
         let now = Instant::now();
-        let mut vuc = Vuc::new(now);
+        let mut booting = Vuc::new(now);
+        assert_eq!(
+            booting.host_message(&HostMessage::Hello { version: 1 }, now),
+            [Action::Host(GuestMessage::Hello { version: VERSION })],
+            "no premature mode while Booting before soc_ready"
+        );
+        let mut vuc = booted(now);
         assert_eq!(
             vuc.host_message(&HostMessage::Hello { version: 1 }, now),
             [
@@ -783,23 +802,54 @@ mod tests {
                 .is_empty()
         );
 
-        // Parked door wake: single snapshot boots silently into VisualOff.
+        // Parked door wake: single snapshot switches the booting target to VisualOff and reports
+        // `mode visual-off` to the host immediately (keeping the display dark before early splash)
+        // without touching `/dev/vuc_sys` until `soc_ready`.
         let mut door_vuc = Vuc::new(now);
-        assert!(
-            door_vuc
-                .host_message(
-                    &HostMessage::Bsi {
-                        life_phase: LifePhase::Wakeup,
-                        ignition: Ignition::Off,
-                        shutdown_media: false,
-                        electrical_network: ElectricalNetwork::Normal,
-                        radio_toggle: false,
-                    },
-                    now,
-                )
-                .is_empty()
+        assert_eq!(
+            door_vuc.host_message(
+                &HostMessage::Bsi {
+                    life_phase: LifePhase::Wakeup,
+                    ignition: Ignition::Off,
+                    shutdown_media: false,
+                    electrical_network: ElectricalNetwork::Normal,
+                    radio_toggle: false,
+                },
+                now,
+            ),
+            [Action::Host(GuestMessage::Mode(AppMode::VisualOff))]
+        );
+        // A host reconnecting mid-silent-boot receives the pending `mode visual-off`.
+        assert_eq!(
+            door_vuc.host_message(&HostMessage::Hello { version: VERSION }, now),
+            [
+                Action::Host(GuestMessage::Hello { version: VERSION }),
+                Action::Host(GuestMessage::Mode(AppMode::VisualOff)),
+            ]
         );
         assert_eq!(sys(&mut door_vuc, &soc_ready(), now), asked(AppMode::VisualOff));
+
+        // Pressing START mid-silent-boot switches the boot target back to UserOn and notifies the
+        // host immediately so the early logo lights up before `soc_ready`.
+        let mut early_start_vuc = Vuc::new(now);
+        assert_eq!(
+            early_start_vuc.host_message(
+                &HostMessage::Bsi {
+                    life_phase: LifePhase::Wakeup,
+                    ignition: Ignition::Off,
+                    shutdown_media: false,
+                    electrical_network: ElectricalNetwork::Normal,
+                    radio_toggle: false,
+                },
+                now,
+            ),
+            [Action::Host(GuestMessage::Mode(AppMode::VisualOff))]
+        );
+        assert_eq!(
+            early_start_vuc.host_message(&HostMessage::Ignition(Ignition::On), now),
+            [Action::Host(GuestMessage::Mode(AppMode::UserOn))]
+        );
+        assert_eq!(sys(&mut early_start_vuc, &soc_ready(), now), asked(AppMode::UserOn));
     }
 
     #[test]

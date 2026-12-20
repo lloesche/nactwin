@@ -26,6 +26,7 @@ use nac_cuse::{self as cuse, Device, Operation, Request, errno};
 
 use self::command::{Command, ERROR_ARRAY_SIZE, TRACE_FILTERS};
 use crate::panel::{FINGERS, Frame, Point};
+use crate::protocol::DisplayMode;
 
 /// The device's name: `/dev/lvds_ts`.
 pub const DEVICE: &str = "lvds_ts";
@@ -37,6 +38,10 @@ pub enum LvdsEvent {
     Created,
     /// A command for the display changed one of its settings.
     Display { setting: &'static str, value: u32 },
+    /// Display mode changed (`SetDisplayMode`).
+    DisplayMode(DisplayMode),
+    /// Display power changed (`SetDisplayPower`).
+    DisplayPower(bool),
     /// Touches count (the display was switched on) or not (switched off).
     TouchEnabled(bool),
     /// Only simulated touches count, or the display's again.
@@ -136,11 +141,13 @@ impl LvdsDevice {
                 display("brightness", value & 0xff);
                 ok()
             }
-            SetDisplayMode if value > 2 => fail(errno::EINVAL),
-            SetDisplayMode => {
-                display("mode", value);
-                ok()
-            }
+            SetDisplayMode => match DisplayMode::from_raw(value) {
+                Some(mode) => {
+                    events.push(LvdsEvent::DisplayMode(mode));
+                    ok()
+                }
+                None => fail(errno::EINVAL),
+            },
             SetLifecyclePhase if value & 0xff == 0xff => fail(errno::EINVAL),
             SetLifecyclePhase => {
                 display("lifecycle phase", value & 0xff);
@@ -165,12 +172,12 @@ impl LvdsDevice {
                 match value {
                     0 => {
                         self.lifecycle = LIFECYCLE_OFF;
-                        display("power", 0);
+                        events.push(LvdsEvent::DisplayPower(false));
                         events.push(LvdsEvent::TouchEnabled(false));
                     }
                     1 => {
                         self.lifecycle = 0;
-                        display("power", 1);
+                        events.push(LvdsEvent::DisplayPower(true));
                         events.push(LvdsEvent::TouchEnabled(true));
                     }
                     _ => {}
@@ -524,6 +531,8 @@ mod tests {
             outcome(&ioctl(&mut device, Command::SetBrightness, 200, &[]).0).0,
             errno::EINVAL
         );
+        let (_, events) = ioctl(&mut device, Command::SetDisplayMode, 1, &[]);
+        assert_eq!(events, [LvdsEvent::DisplayMode(DisplayMode::On)]);
         assert_eq!(
             outcome(&ioctl(&mut device, Command::SetDisplayMode, 3, &[]).0).0,
             errno::EINVAL
@@ -534,11 +543,11 @@ mod tests {
     fn switching_the_display_off_stops_touch() {
         let mut device = LvdsDevice::new();
         let (_, events) = ioctl(&mut device, Command::SetDisplayPower, 0, &[]);
-        assert!(events.contains(&LvdsEvent::TouchEnabled(false)));
+        assert_eq!(events, [LvdsEvent::DisplayPower(false), LvdsEvent::TouchEnabled(false)]);
         let (answer, _) = ioctl(&mut device, Command::GetLifecycleState, 0x1000, &[]);
         assert_eq!(outcome(&answer).2, LIFECYCLE_OFF.to_le_bytes());
         let (_, events) = ioctl(&mut device, Command::SetDisplayPower, 1, &[]);
-        assert!(events.contains(&LvdsEvent::TouchEnabled(true)));
+        assert_eq!(events, [LvdsEvent::DisplayPower(true), LvdsEvent::TouchEnabled(true)]);
     }
 
     #[test]

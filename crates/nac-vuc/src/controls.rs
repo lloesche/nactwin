@@ -46,17 +46,21 @@ pub struct ControlLink {
 }
 
 impl ControlLink {
-    /// Connects to the VUC at `addr`, counting into `traffic`, and delivers every relevant guest
-    /// event to `on_event` on the link's reader thread. Malformed lines are logged and dropped.
+    /// Connects to the VUC at `addr`, counting into `traffic`. On every greeting from the VUC,
+    /// `initial_sync` produces the initial state messages to write atomically ahead of any
+    /// concurrent sends; every guest event is delivered to `on_event` on the link's reader thread.
     pub fn spawn(
         addr: SocketAddr,
         traffic: Arc<Traffic>,
+        initial_sync: impl Fn() -> Vec<HostMessage> + Send + Sync + 'static,
         on_event: impl Fn(Event) + Send + Sync + 'static,
     ) -> Self {
         let hello = HostMessage::Hello { version: VERSION }.line();
         let greeted = |line: &str| {
             matches!(GuestMessage::parse(line), Ok(Some(GuestMessage::Hello { version: VERSION })))
         };
+        let on_greet =
+            move || initial_sync().into_iter().map(|message| message.line()).collect::<Vec<_>>();
         let receive = move |line: &str| match GuestMessage::parse(line) {
             Ok(Some(GuestMessage::Hello { version: VERSION })) => on_event(Event::Connected),
             Ok(Some(GuestMessage::Mode(mode))) => on_event(Event::Mode(mode)),
@@ -70,7 +74,8 @@ impl ControlLink {
             Err(err) => log::warn!("VUC link: {err}"),
             Ok(_) => {}
         };
-        let link = LinkClient::spawn_receiving(addr, hello, greeted, traffic, receive);
+        let link =
+            LinkClient::spawn_with_greeting(addr, hello, greeted, traffic, on_greet, receive);
         Self { link }
     }
 
@@ -122,11 +127,16 @@ mod tests {
     fn controls_pass_once_the_vuc_has_greeted_and_the_link_is_freed_when_dropped() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let (connected_tx, connected_rx) = mpsc::channel();
-        let link = ControlLink::spawn(listener.local_addr().unwrap(), Arc::default(), move |ev| {
-            if ev == Event::Connected {
-                let _ = connected_tx.send(());
-            }
-        });
+        let link = ControlLink::spawn(
+            listener.local_addr().unwrap(),
+            Arc::default(),
+            || vec![HostMessage::Language(Language::English)],
+            move |ev| {
+                if ev == Event::Connected {
+                    let _ = connected_tx.send(());
+                }
+            },
+        );
         let (mut vuc, _) = listener.accept().unwrap();
         let mut lines = BufReader::new(vuc.try_clone().unwrap()).lines();
         assert_eq!(lines.next().unwrap().unwrap(), "hello 1");
@@ -136,6 +146,7 @@ mod tests {
         connected_rx.recv().unwrap();
         link.key(Key::WheelVolumeUp, true);
         link.turn(Rotary::Volume, -2);
+        assert_eq!(lines.next().unwrap().unwrap(), "language english", "initial sync leads");
         assert_eq!(lines.next().unwrap().unwrap(), "key wheel-volume-up down", "early key dropped");
         assert_eq!(lines.next().unwrap().unwrap(), "turn volume -2");
 
@@ -147,9 +158,14 @@ mod tests {
     fn guest_events_and_can_frames_reach_the_callback_and_malformed_lines_are_dropped() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let (tx, rx) = mpsc::channel();
-        let link = ControlLink::spawn(listener.local_addr().unwrap(), Arc::default(), move |ev| {
-            let _ = tx.send(ev);
-        });
+        let link = ControlLink::spawn(
+            listener.local_addr().unwrap(),
+            Arc::default(),
+            Vec::new,
+            move |ev| {
+                let _ = tx.send(ev);
+            },
+        );
         let (mut vuc, _) = listener.accept().unwrap();
         let mut lines = BufReader::new(vuc.try_clone().unwrap()).lines();
         assert_eq!(lines.next().unwrap().unwrap(), "hello 1");
