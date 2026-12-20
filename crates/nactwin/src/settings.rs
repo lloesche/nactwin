@@ -89,6 +89,8 @@ pub enum SettingsError {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Settings {
+    /// Show the sidebar when the window has room for it.
+    pub show_sidebar: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub place: Option<Place>,
     /// Use the parked car's location to request the current outside temperature.
@@ -138,6 +140,7 @@ fn read_climate<'de, D: serde::Deserializer<'de>>(
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            show_sidebar: true,
             place: None,
             real_weather: true,
             fixed_temperature: nac_vuc::can::Vehicle::default().outside_temperature,
@@ -192,6 +195,11 @@ pub struct UserSettings {
 }
 
 impl UserSettings {
+    /// Remember an explicit sidebar choice across launches.
+    pub(crate) fn set_show_sidebar(&mut self, show: bool) {
+        self.saved.show_sidebar = show;
+    }
+
     /// Replace the sparse coding overrides for future boots.
     pub fn set_coding(&mut self, coding: nac_image::factory::Coding) -> bool {
         if self.saved.coding == coding {
@@ -693,6 +701,7 @@ mod tests {
     fn saving_writes_pretty_json_atomically_and_replaces_existing_file() {
         let dir = temp_dir("save");
         let first = Settings {
+            show_sidebar: false,
             place: Some(Place::new(53.5511, 9.9937, 12.0).unwrap()),
             real_weather: false,
             fixed_temperature: -7,

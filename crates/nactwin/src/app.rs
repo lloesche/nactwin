@@ -106,7 +106,6 @@ pub struct NactwinApp {
     lights: Board,
     /// Physical host USB devices bridged to the running machine.
     usb: UsbPassthrough,
-    show_sidebar: bool,
     screenshot: Option<Screenshot>,
     /// Tracks window-close interception: first close shuts down cleanly, second forces kill.
     closing: Closing,
@@ -114,6 +113,9 @@ pub struct NactwinApp {
 
 /// How often the window repaints while waiting for the emulator worker to finish shutting down.
 const CLOSE_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Room for a 24-point expand button and a four-point margin on each side.
+const SIDEBAR_STRIP_WIDTH: f32 = 32.0;
 
 /// How the app is handling a request to close its window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -178,7 +180,6 @@ impl NactwinApp {
                 let ctx = ctx.clone();
                 UsbPassthrough::spawn(move || ctx.request_repaint())
             },
-            show_sidebar: true,
             screenshot: config.screenshot.map(|s| Screenshot::new(s.path, s.after_secs)),
             closing: Closing::Open,
         };
@@ -565,7 +566,6 @@ impl NactwinApp {
     }
 
     fn update_usb(&mut self) {
-        self.usb.set_sidebar_visible(self.show_sidebar);
         self.usb.set_target(self.usb_target());
     }
 
@@ -714,10 +714,9 @@ impl NactwinApp {
         }
     }
 
-    fn status_bar(&mut self, ui: &mut Ui, vuc: VucStatus) {
+    fn status_bar(&mut self, ui: &mut Ui, vuc: VucStatus, sidebar_visible: bool) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.toggle_value(&mut self.show_sidebar, "Sidebar");
-            if !self.show_sidebar
+            if !sidebar_visible
                 && self.sidebar.settings().saved().real_weather
                 && self.weather.last.is_some()
             {
@@ -835,39 +834,49 @@ impl NactwinApp {
             .inner_margin(egui::Margin::symmetric(10, 6))
             .stroke(Stroke::new(1.0, Color32::from_rgb(34, 36, 40)));
         let vuc_status = self.controls.status();
-        Panel::bottom("status").frame(bar).show(ui, |ui| self.status_bar(ui, vuc_status));
-        let mut sidebar_actions = Vec::new();
-        if self.show_sidebar {
-            let side = egui::Frame::new().fill(Color32::from_rgb(14, 15, 18)).inner_margin(10);
-            let display = self.display_info();
-            let attached = self.attach.is_some();
-            let console_available = self.console.is_some();
-            let machine_running = self.usb_target().is_some();
-            Panel::right("sidebar").frame(side).resizable(true).default_size(300.0).show(
-                ui,
-                |ui| {
-                    if !open {
-                        ui.disable();
-                    }
-                    sidebar_actions = self.sidebar.show(
-                        ui,
-                        SidebarView {
-                            session: &mut self.session,
-                            vehicle: &self.vehicle,
-                            vuc_status,
-                            now,
-                            attached,
-                            display,
-                            console_enlarged: &mut self.dashboard.console_enlarged,
-                            console_available,
-                            input_log: &self.log,
-                            usb: &self.usb,
-                            machine_running,
-                        },
-                    );
-                },
-            );
-        }
+        let visible = self.sidebar.visible(ctx.content_rect().width());
+        self.usb.set_sidebar_visible(visible);
+        Panel::bottom("status").frame(bar).show(ui, |ui| self.status_bar(ui, vuc_status, visible));
+        let side = egui::Frame::new().fill(Color32::from_rgb(14, 15, 18));
+        let panel = if visible {
+            Panel::right("sidebar").frame(side.inner_margin(10)).resizable(true).default_size(300.0)
+        } else {
+            Panel::right("sidebar_strip")
+                .frame(side.inner_margin(4))
+                .resizable(false)
+                .exact_size(SIDEBAR_STRIP_WIDTH)
+        };
+        let sidebar_actions = panel
+            .show(ui, |ui| {
+                if !open {
+                    ui.disable();
+                }
+                self.sidebar.show_toggle(ui, visible, &mut self.session);
+                if !visible {
+                    return Vec::new();
+                }
+                let display = self.display_info();
+                let attached = self.attach.is_some();
+                let console_available = self.console.is_some();
+                let machine_running = self.usb_target().is_some();
+                self.sidebar.show(
+                    ui,
+                    SidebarView {
+                        session: &mut self.session,
+                        vehicle: &self.vehicle,
+                        vuc_status,
+                        now,
+                        attached,
+                        display,
+                        console_enlarged: &mut self.dashboard.console_enlarged,
+                        console_available,
+                        input_log: &self.log,
+                        usb: &self.usb,
+                        machine_running,
+                    },
+                )
+            })
+            .inner;
         let displays = self.displays();
         let cluster = self.controls.cluster();
         let upper = self.vehicle.upper_display();
@@ -1388,6 +1397,59 @@ mod tests {
             if t.galley.text().contains("Pending: map update"))));
     }
 
+    fn sidebar_toggle(t: &mut TestApp, width: f32, events: Vec<egui::Event>, label: &str) -> Pos2 {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 404.0))),
+            events,
+            ..Default::default()
+        };
+        let output = crate::ui::test_frame(&t.ctx, input, |ui| t.app.show_ui(ui));
+        output
+            .shapes
+            .iter()
+            .find_map(|s| {
+                let egui::Shape::Text(text) = &s.shape else { return None };
+                (text.galley.text() == label).then(|| text.pos + text.galley.size() * 0.5)
+            })
+            .expect("sidebar toggle")
+    }
+
+    #[test]
+    fn resizing_collapses_the_sidebar_without_saving_a_preference() {
+        let mut t = TestApp::new("sidebar-width", false);
+        sidebar_toggle(&mut t, 1024.0, vec![], "▶ Sidebar");
+        sidebar_toggle(&mut t, 1023.0, vec![], "◀");
+        let pos = sidebar_toggle(&mut t, 678.0, vec![], "◀");
+        assert!(pos.x >= 678.0 - SIDEBAR_STRIP_WIDTH);
+        sidebar_toggle(&mut t, 1280.0, vec![], "▶ Sidebar");
+        assert!(!t.dir.join(crate::settings::FILE).exists());
+    }
+
+    #[test]
+    fn clicking_the_sidebar_toggle_saves_the_choice_in_a_narrow_window() {
+        let mut t = TestApp::new("sidebar-click", false);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut click = |label| {
+            let pos = sidebar_toggle(&mut t, 678.0, vec![], label);
+            sidebar_toggle(
+                &mut t,
+                678.0,
+                vec![egui::Event::PointerMoved(pos), button(pos, true)],
+                label,
+            );
+            sidebar_toggle(&mut t, 678.0, vec![button(pos, false)], label);
+            crate::settings::Settings::load(&t.dir).unwrap().show_sidebar
+        };
+        assert!(click("◀"));
+        assert!(!click("▶ Sidebar"));
+        sidebar_toggle(&mut t, 1280.0, vec![], "◀");
+    }
+
     #[test]
     fn media_chips_disappear_before_device_labels_then_dots_on_a_narrow_bar() {
         use activity::{Device, Direction, Reading};
@@ -1420,7 +1482,7 @@ mod tests {
                 ..Default::default()
             };
             let output = crate::ui::test_frame(&t.ctx, input, |ui| {
-                t.app.status_bar(ui, VucStatus::default())
+                t.app.status_bar(ui, VucStatus::default(), true)
             });
             let visible = |label: &str| {
                 output.shapes.iter().any(|shape| {
@@ -1430,7 +1492,6 @@ mod tests {
                         && text.pos.x + text.galley.size().x <= width
                 })
             };
-            assert!(visible("Sidebar"));
             assert!(visible("Serial console"));
             assert_eq!(visible("firmware update"), chips, "width {width}");
             for device in devices {

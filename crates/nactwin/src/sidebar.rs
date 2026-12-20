@@ -28,6 +28,9 @@ use crate::ui::{ChipState, ERROR_TEXT, Mark, chip_state, console_toggle};
 use crate::usb::UsbPassthrough;
 use crate::vuc::VucStatus;
 
+// Below this width the default 300-point sidebar crowds the cockpit.
+const NARROW_WIDTH: f32 = 1024.0;
+
 /// Callback that opens a folder in the platform's file manager.
 pub type FolderOpener = Arc<dyn Fn(&Path) -> io::Result<()> + Send + Sync>;
 
@@ -71,6 +74,7 @@ pub(crate) struct Sidebar {
     data_dir: PathBuf,
     machine_logs_dir: PathBuf,
     settings: UserSettings,
+    expanded_narrow: bool,
     coding: coding::Editor,
     default_place_input: String,
     place_input: String,
@@ -86,6 +90,7 @@ impl Sidebar {
             data_dir,
             machine_logs_dir: machine_dir.join(machine::RUN_DIR),
             settings,
+            expanded_narrow: false,
             coding: coding::Editor::default(),
             default_place_input,
             place_input,
@@ -100,6 +105,29 @@ impl Sidebar {
 
     pub(crate) fn settings(&self) -> &UserSettings {
         &self.settings
+    }
+
+    /// Leave room for the cockpit until the user asks for the controls in a narrow window.
+    pub(crate) fn visible(&self, width: f32) -> bool {
+        self.settings.saved().show_sidebar && (width >= NARROW_WIDTH || self.expanded_narrow)
+    }
+
+    /// Keep the toggle above the scrolling controls so it is always reachable.
+    pub(crate) fn show_toggle(&mut self, ui: &mut Ui, visible: bool, session: &mut Session) {
+        let button = if visible {
+            ui.horizontal(|ui| {
+                ui.heading("Head unit");
+                ui.button("▶ Sidebar").on_hover_text("Collapse sidebar")
+            })
+            .inner
+        } else {
+            ui.button("◀").on_hover_text("Expand sidebar")
+        };
+        if button.clicked() {
+            self.expanded_narrow = !visible && ui.ctx().content_rect().width() < NARROW_WIDTH;
+            self.settings.set_show_sidebar(!visible);
+            report_save_result(self.settings.save(&self.data_dir), session);
+        }
     }
 
     pub(crate) fn show(&mut self, ui: &mut Ui, view: SidebarView<'_>) -> Vec<SidebarAction> {
@@ -120,8 +148,6 @@ impl Sidebar {
             usb,
             machine_running,
         } = view;
-        ui.add_space(6.0);
-        ui.heading("Head unit");
         unit_status(session, vehicle, attached, display, vuc_status).show(ui);
 
         ui.separator();
