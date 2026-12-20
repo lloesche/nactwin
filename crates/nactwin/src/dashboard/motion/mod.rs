@@ -16,11 +16,14 @@ use crate::events::{InputEvent, Key, KeyAction, Rotary, WheelButton};
 
 pub use self::compose::{ClusterView, Op, Paint, ReadingGroup, Scene};
 use self::compose::{
-    SelectionBar, check_pre_start_order, drawer_pass, required_layers, reveal_frame, steady_asleep,
-    steady_cluster, steady_dark, steady_pre_start, theme_change_frame, view_change_frame,
-    wrap_bars,
+    PRE_START_SPLASH_SCHEDULE, RevealOrigin, SELF_TEST_SCHEDULE, SelectionBar,
+    check_pre_start_order, drawer_pass, pre_start_splash_frame, required_layers, reveal_frame,
+    self_test_pass, steady_asleep, steady_cluster, steady_dark, steady_pre_start,
+    theme_change_frame, view_change_frame, wrap_bars,
 };
-use self::timing::{CHANGE_DURATION, REVEAL_DURATION, Timing, VIEW_COUNT, duration_ms};
+use self::timing::{
+    CHANGE_DURATION, REVEAL_DURATION, Schedule, Timeline, Timing, VIEW_COUNT, duration_ms,
+};
 
 /// Idle time after the last MODE notch before the drawer applies the highlighted view.
 pub const MENU_TIMEOUT: Duration = Duration::from_secs(4);
@@ -52,9 +55,12 @@ pub struct ClusterMotion {
     last_upper: Option<UpperDisplay>,
     drawer: Option<Drawer>,
     highlight: Highlight,
-    /// Full-panel transition in flight (ignition reveal, mosaic view change and theme change are
-    /// mutually exclusive).
+    /// Full-panel transition in flight (pre-start splash, ignition reveal, mosaic view change and
+    /// theme change are mutually exclusive).
     transition: Option<Transition>,
+    /// Post-`START` bulb-check and oil/service status card schedule (runs concurrently alongside
+    /// the 2050 ms reveal until 7200 ms so MODE and theme changes stay responsive).
+    self_test: Option<Timeline>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -71,16 +77,52 @@ struct Highlight {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum HighlightMotion {
-    Glide { from: f32, to: f32, started: Instant },
-    Wrap { reverse: bool, started: Instant },
+struct HighlightMotion {
+    kind: HighlightKind,
+    timeline: Timeline,
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Transition {
-    Reveal { from_pre_start: bool, started: Instant },
-    Change { from: ClusterView, to: ClusterView, started: Instant },
-    ThemeChange { started: Instant },
+enum HighlightKind {
+    Glide { from: f32, to: f32 },
+    Wrap { reverse: bool },
+}
+
+impl HighlightMotion {
+    fn start(kind: HighlightKind, started: Instant, timing: &Timing) -> Self {
+        let duration = match kind {
+            HighlightKind::Glide { .. } => timing.glide_duration(),
+            HighlightKind::Wrap { .. } => timing.wrap_duration(),
+        };
+        Self { kind, timeline: Timeline::start(started, Schedule::continuous(duration)) }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Transition {
+    kind: TransitionKind,
+    timeline: Timeline,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum TransitionKind {
+    PreStartSplash,
+    Reveal { origin: RevealOrigin },
+    Change { from: ClusterView, to: ClusterView },
+    ThemeChange,
+}
+
+impl Transition {
+    const fn start(kind: TransitionKind, started: Instant) -> Self {
+        let schedule = match kind {
+            TransitionKind::PreStartSplash => PRE_START_SPLASH_SCHEDULE,
+            TransitionKind::Reveal { .. } => Schedule::continuous(REVEAL_DURATION),
+            TransitionKind::Change { .. } | TransitionKind::ThemeChange => {
+                Schedule::continuous(CHANGE_DURATION)
+            }
+        };
+        Self { kind, timeline: Timeline::start(started, schedule) }
+    }
 }
 
 impl Default for ClusterMotion {
@@ -93,6 +135,7 @@ impl Default for ClusterMotion {
             drawer: None,
             highlight: Highlight { target: ClusterView::Navigation, motion: None },
             transition: None,
+            self_test: None,
         }
     }
 }
@@ -124,16 +167,31 @@ impl ClusterMotion {
         }
         self.last_upper = Some(upper);
         self.blackout = false;
-        self.drawer = None;
-        self.pending_view = None;
-        self.highlight = Highlight { target: self.view, motion: None };
-        self.transition = match upper {
-            UpperDisplay::Cluster => Some(Transition::Reveal {
-                from_pre_start: prev == UpperDisplay::PreStart,
-                started: now,
-            }),
-            UpperDisplay::PreStart | UpperDisplay::Dark => None,
-        };
+        let prev_transition = self.clear_animations();
+        match upper {
+            UpperDisplay::Dark => {}
+            UpperDisplay::PreStart => {
+                // Waking from asleep (`Dark -> PreStart`) plays the 3 s Citroën welcome splash
+                // and header brick wipe; switching the ignition off (`Cluster -> PreStart`) goes
+                // straight to the steady brake+START prompt.
+                if prev == UpperDisplay::Dark {
+                    self.transition = Some(Transition::start(TransitionKind::PreStartSplash, now));
+                }
+            }
+            UpperDisplay::Cluster => {
+                let origin = match prev {
+                    UpperDisplay::Dark => RevealOrigin::Asleep,
+                    UpperDisplay::PreStart | UpperDisplay::Cluster => match prev_transition {
+                        Some(Transition { kind: TransitionKind::PreStartSplash, timeline }) => {
+                            RevealOrigin::PreStart { splash_ms: timeline.elapsed_ms(now) }
+                        }
+                        _ => RevealOrigin::STEADY_PRE_START,
+                    },
+                };
+                self.transition = Some(Transition::start(TransitionKind::Reveal { origin }, now));
+                self.self_test = Some(Timeline::start(now, SELF_TEST_SCHEDULE));
+            }
+        }
     }
 
     /// Plays the 1050 ms mosaic brick wipe for a live cluster colour-theme change at `now` when
@@ -142,9 +200,12 @@ impl ClusterMotion {
         self.finish_transition(now);
         if self.last_upper == Some(UpperDisplay::Cluster)
             && !self.blackout
-            && matches!(self.transition, None | Some(Transition::ThemeChange { .. }))
+            && matches!(
+                self.transition,
+                None | Some(Transition { kind: TransitionKind::ThemeChange, .. })
+            )
         {
-            self.transition = Some(Transition::ThemeChange { started: now });
+            self.transition = Some(Transition::start(TransitionKind::ThemeChange, now));
         }
     }
 
@@ -159,10 +220,7 @@ impl ClusterMotion {
             InputEvent::Key { key: Key::Wheel(WheelButton::Display), action: KeyAction::Press } => {
                 self.blackout = !self.blackout;
                 if self.blackout {
-                    self.drawer = None;
-                    self.transition = None;
-                    self.pending_view = None;
-                    self.highlight = Highlight { target: self.view, motion: None };
+                    self.clear_animations();
                 }
                 true
             }
@@ -191,30 +249,31 @@ impl ClusterMotion {
         let upper = self.last_upper.unwrap_or(UpperDisplay::Dark);
         match upper {
             UpperDisplay::Dark => steady_asleep(),
-            UpperDisplay::PreStart => steady_pre_start(scene.handbrake),
+            UpperDisplay::PreStart => match self.transition {
+                Some(Transition { kind: TransitionKind::PreStartSplash, timeline }) => {
+                    pre_start_splash_frame(timeline.elapsed_ms(now), scene.handbrake, timing)
+                }
+                _ => steady_pre_start(scene.handbrake),
+            },
             UpperDisplay::Cluster if self.blackout => steady_dark(timing),
             UpperDisplay::Cluster => {
                 let mut ops = match self.transition {
-                    Some(Transition::Reveal { from_pre_start, started }) => {
-                        let t = duration_ms(
-                            now.saturating_duration_since(started).min(REVEAL_DURATION),
-                        );
-                        reveal_frame(from_pre_start, t, self.view, scene, timing)
+                    Some(Transition { kind: TransitionKind::Reveal { origin }, timeline }) => {
+                        reveal_frame(origin, timeline.elapsed_ms(now), self.view, scene, timing)
                     }
-                    Some(Transition::Change { from, to, started }) => {
-                        let t = duration_ms(
-                            now.saturating_duration_since(started).min(CHANGE_DURATION),
-                        );
-                        view_change_frame(from, to, t, scene, timing)
+                    Some(Transition { kind: TransitionKind::Change { from, to }, timeline }) => {
+                        view_change_frame(from, to, timeline.elapsed_ms(now), scene, timing)
                     }
-                    Some(Transition::ThemeChange { started }) => {
-                        let t = duration_ms(
-                            now.saturating_duration_since(started).min(CHANGE_DURATION),
-                        );
-                        theme_change_frame(self.view, t, scene, timing)
+                    Some(Transition { kind: TransitionKind::ThemeChange, timeline }) => {
+                        theme_change_frame(self.view, timeline.elapsed_ms(now), scene, timing)
                     }
-                    None => steady_cluster(self.view, scene, timing),
+                    Some(Transition { kind: TransitionKind::PreStartSplash, .. }) | None => {
+                        steady_cluster(self.view, scene, timing)
+                    }
                 };
+                if let Some(self_test) = self.self_test {
+                    self_test_pass(self_test.elapsed_ms(now), &mut ops);
+                }
                 if let Some(drawer) = self.drawer {
                     let u = duration_ms(drawer.progress(now, timing.drawer_duration()));
                     let closing = matches!(drawer, Drawer::Closing { .. });
@@ -226,19 +285,37 @@ impl ClusterMotion {
         }
     }
 
-    /// When the next repaint is needed: `Some(Duration::ZERO)` while any animation is in motion,
-    /// `Some(remaining)` while the open MODE drawer awaits its idle timeout, or `None` when idle.
+    /// When the next repaint is needed: `Some(Duration::ZERO)` while any active animation ramp or
+    /// drawer motion is running, `Some(remaining)` while resting on a static plateau or open-drawer
+    /// idle timeout, or `None` when completely idle.
     pub fn next_change(&self, now: Instant) -> Option<Duration> {
-        if self.transition.is_some()
-            || self.highlight.motion.is_some()
-            || matches!(self.drawer, Some(Drawer::Opening { .. } | Drawer::Closing { .. }))
-        {
-            return Some(Duration::ZERO);
-        }
-        if let Some(Drawer::Open { idle_deadline }) = self.drawer {
-            return Some(idle_deadline.saturating_duration_since(now));
-        }
-        None
+        let pending = self.pending_view.is_some().then_some(Duration::ZERO);
+        let highlight = self.highlight.motion.and_then(|m| m.timeline.next_change(now));
+        let drawer = match self.drawer {
+            Some(Drawer::Opening { .. } | Drawer::Closing { .. }) => Some(Duration::ZERO),
+            Some(Drawer::Open { idle_deadline }) => {
+                Some(idle_deadline.saturating_duration_since(now))
+            }
+            None => None,
+        };
+        [
+            self.transition.and_then(|t| t.timeline.next_change(now)),
+            self.self_test.and_then(|t| t.next_change(now)),
+            pending,
+            highlight,
+            drawer,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    fn clear_animations(&mut self) -> Option<Transition> {
+        self.drawer = None;
+        self.pending_view = None;
+        self.self_test = None;
+        self.highlight = Highlight { target: self.view, motion: None };
+        self.transition.take()
     }
 
     fn on_mode_notch(&mut self, steps: i32, now: Instant, timing: &Timing) {
@@ -277,15 +354,18 @@ impl ClusterMotion {
         if new_target == old && self.highlight.motion.is_none() {
             return;
         }
-        let motion = if old == ClusterView::Anzeigen && steps == 1 {
-            HighlightMotion::Wrap { reverse: false, started: now }
+        let kind = if old == ClusterView::Anzeigen && steps == 1 {
+            HighlightKind::Wrap { reverse: false }
         } else if old == ClusterView::Fahrhilfen && steps == -1 {
-            HighlightMotion::Wrap { reverse: true, started: now }
+            HighlightKind::Wrap { reverse: true }
         } else {
             let from = self.current_highlight_index(now, timing);
-            HighlightMotion::Glide { from, to: new_target.index() as f32, started: now }
+            HighlightKind::Glide { from, to: new_target.index() as f32 }
         };
-        self.highlight = Highlight { target: new_target, motion: Some(motion) };
+        self.highlight = Highlight {
+            target: new_target,
+            motion: Some(HighlightMotion::start(kind, now, timing)),
+        };
     }
 
     fn confirm(&mut self, at: Instant, timing: &Timing) {
@@ -301,8 +381,10 @@ impl ClusterMotion {
         } else {
             self.pending_view = None;
             if chosen != self.view {
-                self.transition =
-                    Some(Transition::Change { from: self.view, to: chosen, started: at });
+                self.transition = Some(Transition::start(
+                    TransitionKind::Change { from: self.view, to: chosen },
+                    at,
+                ));
                 self.view = chosen;
             }
         }
@@ -332,7 +414,10 @@ impl ClusterMotion {
             self.drawer = None;
         }
         self.finish_transition(now);
-        if self.highlight.motion.is_some_and(|m| m.is_done(now, timing)) {
+        if self.self_test.is_some_and(|t| t.ended_at(now).is_some()) {
+            self.self_test = None;
+        }
+        if self.highlight.motion.is_some_and(|m| m.timeline.ended_at(now).is_some()) {
             self.highlight.motion = None;
         }
     }
@@ -341,15 +426,18 @@ impl ClusterMotion {
     /// that transition's exact end timestamp.
     fn finish_transition(&mut self, at: Instant) {
         if let Some(transition) = self.transition
-            && let Some(ended_at) = transition.ended_at(at)
+            && let Some(ended_at) = transition.timeline.ended_at(at)
         {
             self.transition = None;
             if let Some(next) = self.pending_view.take()
                 && next != self.view
             {
-                let change = Transition::Change { from: self.view, to: next, started: ended_at };
+                let change = Transition::start(
+                    TransitionKind::Change { from: self.view, to: next },
+                    ended_at,
+                );
                 self.view = next;
-                if change.ended_at(at).is_none() {
+                if change.timeline.ended_at(at).is_none() {
                     self.transition = Some(change);
                 }
             }
@@ -359,17 +447,12 @@ impl ClusterMotion {
     fn current_highlight_index(&self, now: Instant, timing: &Timing) -> f32 {
         match self.highlight.motion {
             None => self.highlight.target.index() as f32,
-            Some(HighlightMotion::Glide { from, to, started }) => {
-                let dur = timing.glide_duration();
-                let g = timing
-                    .glide
-                    .sample(duration_ms(now.saturating_duration_since(started).min(dur)));
+            Some(HighlightMotion { kind: HighlightKind::Glide { from, to }, timeline }) => {
+                let g = timing.glide.sample(timeline.elapsed_ms(now));
                 from + (to - from) * g
             }
-            Some(HighlightMotion::Wrap { reverse, started }) => {
-                let dur = timing.wrap_duration();
-                let t = duration_ms(now.saturating_duration_since(started).min(dur));
-                let bars = wrap_bars(t, reverse, timing);
+            Some(HighlightMotion { kind: HighlightKind::Wrap { reverse }, timeline }) => {
+                let bars = wrap_bars(timeline.elapsed_ms(now), reverse, timing);
                 if bars[1].opacity >= bars[0].opacity { bars[1].index } else { bars[0].index }
             }
         }
@@ -377,12 +460,10 @@ impl ClusterMotion {
 
     fn selection_bars(&self, now: Instant, timing: &Timing) -> ([SelectionBar; 2], usize) {
         match self.highlight.motion {
-            Some(HighlightMotion::Wrap { reverse, started }) => {
-                let dur = timing.wrap_duration();
-                let t = duration_ms(now.saturating_duration_since(started).min(dur));
-                (wrap_bars(t, reverse, timing), 2)
+            Some(HighlightMotion { kind: HighlightKind::Wrap { reverse }, timeline }) => {
+                (wrap_bars(timeline.elapsed_ms(now), reverse, timing), 2)
             }
-            Some(HighlightMotion::Glide { .. }) | None => {
+            Some(HighlightMotion { kind: HighlightKind::Glide { .. }, .. }) | None => {
                 let bar =
                     SelectionBar { index: self.current_highlight_index(now, timing), opacity: 1.0 };
                 ([bar, SelectionBar { index: 0.0, opacity: 0.0 }], 1)
@@ -405,36 +486,11 @@ impl Drawer {
     }
 }
 
-impl Transition {
-    /// Returns the instant this transition finished if `now` is at or past its end.
-    fn ended_at(self, now: Instant) -> Option<Instant> {
-        let (started, dur) = match self {
-            Transition::Reveal { started, .. } => (started, REVEAL_DURATION),
-            Transition::Change { started, .. } | Transition::ThemeChange { started } => {
-                (started, CHANGE_DURATION)
-            }
-        };
-        (now.saturating_duration_since(started) >= dur).then_some(started + dur)
-    }
-}
-
-impl HighlightMotion {
-    fn is_done(self, now: Instant, timing: &Timing) -> bool {
-        match self {
-            HighlightMotion::Glide { started, .. } => {
-                now.saturating_duration_since(started) >= timing.glide_duration()
-            }
-            HighlightMotion::Wrap { started, .. } => {
-                now.saturating_duration_since(started) >= timing.wrap_duration()
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::dashboard::art::artwork;
+    use crate::dashboard::motion::timing::{CHANGE_DURATION, REVEAL_DURATION};
 
     fn timing() -> &'static Timing {
         &artwork().motion_timing
@@ -478,19 +534,30 @@ mod tests {
             steady_cluster(ClusterView::Navigation, scene, t)
         );
 
-        // PreStart -> Cluster triggers the 2050 ms reveal.
+        // PreStart -> Cluster triggers the 2050 ms reveal plus the 7200 ms self-test schedule.
         let mut m = ClusterMotion::default();
         m.observe(UpperDisplay::PreStart, t0);
         assert_eq!(m.frame(t0, scene, t), steady_pre_start(true));
-        m.observe(UpperDisplay::Cluster, t0 + Duration::from_millis(10));
-        assert_eq!(m.next_change(t0 + Duration::from_millis(10)), Some(Duration::ZERO));
-        // Mid-reveal includes sweep bricks and pre-start layers.
-        let mid = m.frame(t0 + Duration::from_millis(900), scene, t);
+        let t_ign = t0 + Duration::from_millis(10);
+        m.observe(UpperDisplay::Cluster, t_ign);
+        assert_eq!(m.next_change(t_ign), Some(Duration::ZERO));
+        // Mid-reveal includes sweep bricks, pre-start layers, and bulb-check lamps.
+        let mid = m.frame(t_ign + Duration::from_millis(890), scene, t);
         assert!(mid.iter().any(|op| matches!(op.paint, Paint::Brick { .. })));
-        // At 2050 ms the reveal finishes and equals steady Cluster.
-        let end_t = t0 + Duration::from_millis(10) + REVEAL_DURATION;
-        assert_eq!(m.frame(end_t, scene, t), steady_cluster(ClusterView::Navigation, scene, t));
-        assert_eq!(m.next_change(end_t), None);
+        assert!(mid.iter().any(|op| op.paint == Paint::Layer("tell-tales")));
+        assert!(mid.iter().any(|op| op.paint == Paint::Layer("self-test")));
+        // At 2050 ms the reveal finishes while the self-test rests on its plateau until 3150 ms.
+        let end_reveal = t_ign + REVEAL_DURATION;
+        let at_reveal_end = m.frame(end_reveal, scene, t);
+        assert!(at_reveal_end.iter().any(|op| op.paint == Paint::Layer("service")));
+        assert_eq!(m.next_change(end_reveal), Some(Duration::from_millis(1100)));
+        // At 7200 ms the self-test finishes too and equals steady Cluster.
+        let end_self_test = t_ign + SELF_TEST_SCHEDULE.duration;
+        assert_eq!(
+            m.frame(end_self_test, scene, t),
+            steady_cluster(ClusterView::Navigation, scene, t)
+        );
+        assert_eq!(m.next_change(end_self_test), None);
 
         // Dark (asleep) -> Cluster also triggers reveal starting from lvds-navigation, not pre-start.
         let mut from_dark = ClusterMotion::default();
@@ -536,9 +603,10 @@ mod tests {
         }
 
         // At 2050 ms the reveal finishes and hands off smoothly to the queued Change at t = 0
-        // (still looking identical to steady Navigation, now switching to Fahrhilfen).
+        // (self-test layers continue cleanly above the view change).
         let t_handoff = t0 + REVEAL_DURATION;
-        assert_eq!(m.frame(t_handoff, scene, t), steady_cluster(ClusterView::Navigation, scene, t));
+        let handoff = m.frame(t_handoff, scene, t);
+        assert!(handoff.starts_with(&steady_cluster(ClusterView::Navigation, scene, t)));
         assert_eq!(m.view(), ClusterView::Fahrhilfen);
         assert_eq!(m.next_change(t_handoff), Some(Duration::ZERO));
 
@@ -546,10 +614,17 @@ mod tests {
         let mid_change = m.frame(t_handoff + Duration::from_millis(400), scene, t);
         assert!(mid_change.iter().any(|op| matches!(op.paint, Paint::Brick { .. })));
 
-        // At 2050 + 1050 ms the queued Change completes cleanly on steady Fahrhilfen.
+        // At 2050 + 1050 ms the queued Change completes cleanly on Fahrhilfen (with self-test
+        // still resting on its plateau until 3150 ms, then finishing at 7200 ms).
         let t_done = t_handoff + CHANGE_DURATION;
-        assert_eq!(m.frame(t_done, scene, t), steady_cluster(ClusterView::Fahrhilfen, scene, t));
-        assert_eq!(m.next_change(t_done), None);
+        let done = m.frame(t_done, scene, t);
+        assert!(done.starts_with(&steady_cluster(ClusterView::Fahrhilfen, scene, t)));
+        assert_eq!(m.next_change(t_done), Some(Duration::from_millis(50)));
+        assert_eq!(
+            m.frame(t0 + SELF_TEST_SCHEDULE.duration, scene, t),
+            steady_cluster(ClusterView::Fahrhilfen, scene, t)
+        );
+        assert_eq!(m.next_change(t0 + SELF_TEST_SCHEDULE.duration), None);
     }
 
     #[test]
@@ -561,22 +636,74 @@ mod tests {
         m.observe(UpperDisplay::PreStart, t0);
         m.observe(UpperDisplay::Cluster, t0 + Duration::from_millis(10));
 
-        // Mid-reveal at +600 ms: toggle ignition off back to PreStart.
+        // Mid-reveal at +600 ms: toggle ignition off back to PreStart (no self-test, no splash).
         let t_off = t0 + Duration::from_millis(610);
         m.observe(UpperDisplay::PreStart, t_off);
         assert_eq!(m.frame(t_off, scene, t), steady_pre_start(true));
         assert_eq!(m.next_change(t_off), None);
 
-        // Toggle ignition back on: starts a fresh 2050 ms reveal from pre-start.
+        // Toggle ignition back on: starts a fresh 2050 ms reveal + 7200 ms self-test.
         let t_on = t_off + Duration::from_millis(100);
         m.observe(UpperDisplay::Cluster, t_on);
-        assert_eq!(m.frame(t_on, scene, t), steady_pre_start(true));
+        let start = m.frame(t_on, scene, t);
+        assert!(start.starts_with(&steady_pre_start(true)));
+        assert!(start.iter().any(|op| op.paint == Paint::Layer("tell-tales")));
         assert_eq!(m.next_change(t_on), Some(Duration::ZERO));
         assert_eq!(
-            m.frame(t_on + REVEAL_DURATION, scene, t),
+            m.frame(t_on + SELF_TEST_SCHEDULE.duration, scene, t),
             steady_cluster(ClusterView::Navigation, scene, t)
         );
-        assert_eq!(m.next_change(t_on + REVEAL_DURATION), None);
+        assert_eq!(m.next_change(t_on + SELF_TEST_SCHEDULE.duration), None);
+    }
+
+    #[test]
+    fn dark_to_pre_start_plays_splash_sleeps_during_hold_and_interrupts_cleanly_on_start() {
+        let t = timing();
+        let t0 = Instant::now();
+        let scene = Scene { handbrake: true, feed: false, guidance: false };
+
+        let mut m = ClusterMotion::default();
+        m.observe(UpperDisplay::Dark, t0);
+        let t_wake = t0 + Duration::from_millis(50);
+        m.observe(UpperDisplay::PreStart, t_wake);
+        // Sleeps cleanly across the 3 s static logo hold.
+        let hold = Duration::from_millis(u64::from(PRE_START_SPLASH_SCHEDULE.active[0].0));
+        assert_eq!(m.next_change(t_wake), Some(hold));
+        let splash = m.frame(t_wake, scene, t);
+        assert!(splash.iter().any(|op| op.paint == Paint::CitroenLogo));
+        assert!(!splash.iter().any(|op| op.paint == Paint::Layer("pre-message")));
+
+        // Header brick wipe runs during 3000..4200 ms, finishing on steady_pre_start.
+        assert_eq!(m.next_change(t_wake + hold), Some(Duration::ZERO));
+        let t_done = t_wake + PRE_START_SPLASH_SCHEDULE.duration;
+        assert_eq!(m.frame(t_done, scene, t), steady_pre_start(true));
+        assert_eq!(m.next_change(t_done), None);
+
+        // Pressing START at any point in the splash or header wipe preserves the exact prior frame
+        // prefix on the first reveal frame (no logo pop, no disappearing header wipe, no flash).
+        for interrupt_ms in [1000_u64, 3200, 3500] {
+            let mut interrupted = ClusterMotion::default();
+            interrupted.observe(UpperDisplay::Dark, t0);
+            interrupted.observe(UpperDisplay::PreStart, t_wake);
+            let t_start = t_wake + Duration::from_millis(interrupt_ms);
+            let before = interrupted.frame(t_start, scene, t);
+            interrupted.observe(UpperDisplay::Cluster, t_start);
+            let first = interrupted.frame(t_start, scene, t);
+            assert!(
+                first.starts_with(&before),
+                "START at {interrupt_ms} ms must continue smoothly from the splash frame"
+            );
+            assert!(first.iter().any(|op| op.paint == Paint::Layer("tell-tales")));
+        }
+
+        // Locking mid-splash clears the splash immediately.
+        let t_lock = t_wake + Duration::from_millis(1000);
+        let mut relocked = ClusterMotion::default();
+        relocked.observe(UpperDisplay::Dark, t0);
+        relocked.observe(UpperDisplay::PreStart, t_wake);
+        relocked.observe(UpperDisplay::Dark, t_lock);
+        assert_eq!(relocked.frame(t_lock, scene, t), steady_asleep());
+        assert_eq!(relocked.next_change(t_lock), None);
     }
 
     #[test]
@@ -636,14 +763,20 @@ mod tests {
         let t_mid = t_open + Duration::from_millis(90);
         assert!(m.apply(&mode_notch(-1), t_mid, t));
         assert_eq!(m.highlight.target, ClusterView::Anzeigen);
-        assert!(matches!(m.highlight.motion, Some(HighlightMotion::Wrap { reverse: true, .. })));
+        assert!(matches!(
+            m.highlight.motion,
+            Some(HighlightMotion { kind: HighlightKind::Wrap { reverse: true }, .. })
+        ));
 
         // After wrap completes (249 ms), scroll up (+1): forward wrap Anzeigen -> Fahrhilfen.
         let t_wrapped = t_mid + Duration::from_millis(250);
         let _ = m.frame(t_wrapped, scene, t);
         assert!(m.apply(&mode_notch(1), t_wrapped, t));
         assert_eq!(m.highlight.target, ClusterView::Fahrhilfen);
-        assert!(matches!(m.highlight.motion, Some(HighlightMotion::Wrap { reverse: false, .. })));
+        assert!(matches!(
+            m.highlight.motion,
+            Some(HighlightMotion { kind: HighlightKind::Wrap { reverse: false }, .. })
+        ));
 
         // Confirm with ModeOk: switches view to Fahrhilfen and runs 1050 ms mosaic + 770 ms close.
         let t_confirm = t_wrapped + Duration::from_millis(250);
@@ -679,7 +812,10 @@ mod tests {
         let t_timeout = t_move + MENU_TIMEOUT;
         let _ = m.frame(t_timeout, scene, t);
         assert_eq!(m.view(), ClusterView::Fahrhilfen);
-        assert!(matches!(m.transition, Some(Transition::Change { .. })));
+        assert!(matches!(
+            m.transition,
+            Some(Transition { kind: TransitionKind::Change { .. }, .. })
+        ));
         assert!(matches!(m.drawer, Some(Drawer::Closing { .. })));
 
         // Reopen while closing at +200 ms: resumes at exact 570 ms and completes at +200 ms.
@@ -756,7 +892,7 @@ mod tests {
         // Triggering while lit starts the 1050 ms mosaic brick wipe.
         let t1 = t0 + Duration::from_millis(100);
         m.trigger_theme_change(t1);
-        assert!(matches!(m.transition, Some(Transition::ThemeChange { .. })));
+        assert!(matches!(m.transition, Some(Transition { kind: TransitionKind::ThemeChange, .. })));
         let mid = m.frame(t1 + Duration::from_millis(400), scene, t);
         assert!(mid.iter().any(|op| matches!(op.paint, Paint::Brick { .. })));
         assert_eq!(m.next_change(t1 + Duration::from_millis(400)), Some(Duration::ZERO));
@@ -779,14 +915,20 @@ mod tests {
         // Returning to Cluster starts Reveal; a theme change mid-Reveal does not clobber Reveal.
         let t_ign = t_done + Duration::from_millis(40);
         m.observe(UpperDisplay::Cluster, t_ign);
-        assert!(matches!(m.transition, Some(Transition::Reveal { .. })));
+        assert!(matches!(
+            m.transition,
+            Some(Transition { kind: TransitionKind::Reveal { .. }, .. })
+        ));
         m.trigger_theme_change(t_ign + Duration::from_millis(50));
-        assert!(matches!(m.transition, Some(Transition::Reveal { .. })));
+        assert!(matches!(
+            m.transition,
+            Some(Transition { kind: TransitionKind::Reveal { .. }, .. })
+        ));
 
         // Once Reveal has elapsed (even before `frame()` is called), a theme change starts cleanly
-        // instead of being swallowed by the stale Reveal transition.
+        // instead of being swallowed by the stale Reveal transition (while self-test continues).
         let t_after_reveal = t_ign + REVEAL_DURATION;
         m.trigger_theme_change(t_after_reveal);
-        assert!(matches!(m.transition, Some(Transition::ThemeChange { .. })));
+        assert!(matches!(m.transition, Some(Transition { kind: TransitionKind::ThemeChange, .. })));
     }
 }

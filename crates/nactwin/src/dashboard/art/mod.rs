@@ -390,7 +390,17 @@ impl Artwork {
             .get("dark-left")
             .map(|shapes| shapes.iter().fold(Rect::NOTHING, |b, s| b.union(s.bounds())))
             .ok_or_else(|| "cluster-motion.json: missing dark-left".to_owned())?;
-        let motion_timing = cluster_motion.timing.with_body(left_bounds)?;
+        let pre_bg = layers
+            .get("pre-background")
+            .ok_or_else(|| "pre-start.json: missing pre-background".to_owned())?;
+        if pre_bg.len() < 3 {
+            return Err(format!(
+                "pre-start.json: pre-background needs at least 3 shapes, got {}",
+                pre_bg.len()
+            ));
+        }
+        let header_bounds = pre_bg[1..3].iter().fold(Rect::NOTHING, |b, s| b.union(s.bounds()));
+        let motion_timing = cluster_motion.timing.with_bounds(left_bounds, header_bounds)?;
 
         let mut controls = Vec::new();
         let mut order = Vec::new();
@@ -764,6 +774,10 @@ mod tests {
         assert_eq!(art.brick_colors[7], Color32::from_rgb(0x36, 0x54, 0x7e));
         assert_eq!(art.motion_timing.pane, art.navigation);
         assert_eq!(art.motion_timing.body, art.layer_bounds("dark-left").union(art.navigation));
+        let pre_header = art.layer("pre-background")[1..3]
+            .iter()
+            .fold(Rect::NOTHING, |b, s| b.union(s.bounds()));
+        assert_eq!(art.motion_timing.header, pre_header);
     }
 
     #[test]

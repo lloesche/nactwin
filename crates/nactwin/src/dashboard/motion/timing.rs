@@ -5,7 +5,7 @@
 //! curve, the 6×10 mosaic view-change colour/delay grids, and the ignition sweep's row wake
 //! offsets. Everything here is pure data and pure math (milliseconds in, normalised progress out).
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{Rect, pos2, vec2};
 use serde::Deserialize;
@@ -25,6 +25,80 @@ pub const BRICK_COLORS: usize = 8;
 pub const CHANGE_DURATION: Duration = Duration::from_millis(1050);
 /// Duration of the ignition main reveal.
 pub const REVEAL_DURATION: Duration = Duration::from_millis(2050);
+
+/// Static description of a finite animation timeline: total duration and optional sorted, disjoint
+/// millisecond windows `[start_ms, end_ms)` during which visual state changes continuously.
+///
+/// An empty `active` slice marks a continuous animation across `0..duration`
+/// ([`Schedule::continuous`]). When `active` is non-empty ([`Schedule::windowed`]), time outside
+/// those windows is a static plateau so [`Timeline::next_change`] sleeps directly to the next
+/// active edge without burning frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Schedule {
+    pub duration: Duration,
+    pub active: &'static [(u32, u32)],
+}
+
+impl Schedule {
+    /// Continuous animation active throughout `0..duration`.
+    pub const fn continuous(duration: Duration) -> Self {
+        Self { duration, active: &[] }
+    }
+
+    /// Piecewise animation active only inside the sorted, disjoint `[start_ms, end_ms)` windows.
+    pub const fn windowed(duration_ms: u32, active: &'static [(u32, u32)]) -> Self {
+        Self { duration: Duration::from_millis(duration_ms as u64), active }
+    }
+}
+
+/// One running instance of a [`Schedule`] anchored at `started`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timeline {
+    started: Instant,
+    schedule: Schedule,
+}
+
+impl Timeline {
+    /// Starts a new timeline at `started`.
+    pub const fn start(started: Instant, schedule: Schedule) -> Self {
+        Self { started, schedule }
+    }
+
+    /// Elapsed milliseconds clamped to `[0.0, schedule.duration]`.
+    pub fn elapsed_ms(self, now: Instant) -> f32 {
+        duration_ms(now.saturating_duration_since(self.started).min(self.schedule.duration))
+    }
+
+    /// Returns the exact completion instant once `now` is at or past `started + schedule.duration`.
+    pub fn ended_at(self, now: Instant) -> Option<Instant> {
+        (now.saturating_duration_since(self.started) >= self.schedule.duration)
+            .then_some(self.started + self.schedule.duration)
+    }
+
+    /// Delay until the next frame is needed: `Some(Duration::ZERO)` inside an active window,
+    /// `Some(remaining)` while resting on a static plateau before the next edge, or `None` once
+    /// the timeline has finished.
+    pub fn next_change(self, now: Instant) -> Option<Duration> {
+        let elapsed = now.saturating_duration_since(self.started);
+        if elapsed >= self.schedule.duration {
+            return None;
+        }
+        if self.schedule.active.is_empty() {
+            return Some(Duration::ZERO);
+        }
+        for &(start_ms, end_ms) in self.schedule.active {
+            let start = Duration::from_millis(u64::from(start_ms));
+            if elapsed < start {
+                return Some(start - elapsed);
+            }
+            let end = Duration::from_millis(u64::from(end_ms));
+            if elapsed < end {
+                return Some(Duration::ZERO);
+            }
+        }
+        Some(self.schedule.duration - elapsed)
+    }
+}
 
 /// Duration of one mosaic tile's travel and fade (`S(u, 520, 927)` / `S(u, 425, 927)`).
 const MOSAIC_TILE_MS: f32 = 927.0;
@@ -154,6 +228,8 @@ pub struct Timing {
     pub drawer: Rect,
     /// Full upper-cluster body rectangle (`dark-left ∪ pane`), populated during artwork loading.
     pub body: Rect,
+    /// Pre-start header bar rectangle (`pre-background[1..3]`), populated during artwork loading.
+    pub header: Rect,
     /// Per-row left-brick progress curves for the MODE drawer.
     pub left_progress: [Track; DRAWER_ROWS],
     /// Per-row right-brick start delays (ms) for the MODE drawer.
@@ -171,15 +247,20 @@ pub struct Timing {
 }
 
 impl Timing {
-    /// Attaches and validates the full upper-cluster body rectangle (`left_pane ∪ self.pane`).
-    pub fn with_body(mut self, left_pane: Rect) -> Result<Self, String> {
+    /// Attaches and validates the full upper-cluster body rectangle (`left_pane ∪ self.pane`) and
+    /// top header bar rectangle (`header`).
+    pub fn with_bounds(mut self, left_pane: Rect, header: Rect) -> Result<Self, String> {
         if !left_pane.is_positive() || left_pane.min.x >= self.pane.min.x {
             return Err(format!(
                 "invalid left cluster pane {left_pane:?} relative to right pane {:?}",
                 self.pane
             ));
         }
+        if !header.is_positive() {
+            return Err(format!("invalid cluster header rectangle: {header:?}"));
+        }
         self.body = left_pane.union(self.pane);
+        self.header = header;
         Ok(self)
     }
 
@@ -284,6 +365,7 @@ impl TryFrom<RawTiming> for Timing {
             pane,
             drawer,
             body: pane,
+            header: pane,
             left_progress,
             right_delay,
             drawer_colors,
@@ -437,5 +519,41 @@ mod tests {
         let overlong_drawer = valid_timing.replace("215", "450");
         assert_ne!(overlong_drawer, valid_timing);
         assert!(serde_json::from_str::<Timing>(&overlong_drawer).is_err());
+    }
+
+    #[test]
+    fn timeline_sleeps_on_plateaus_animates_in_active_windows_and_finishes_cleanly() {
+        let t0 = Instant::now();
+        let continuous = Timeline::start(t0, Schedule::continuous(Duration::from_millis(250)));
+        assert_eq!(continuous.next_change(t0), Some(Duration::ZERO));
+        assert_eq!(continuous.next_change(t0 + Duration::from_millis(249)), Some(Duration::ZERO));
+        assert_eq!(continuous.next_change(t0 + Duration::from_millis(250)), None);
+        assert_eq!(
+            continuous.ended_at(t0 + Duration::from_millis(250)),
+            Some(t0 + Duration::from_millis(250))
+        );
+
+        let windowed = Timeline::start(t0, Schedule::windowed(4000, &[(1000, 1200), (3000, 3500)]));
+        assert_eq!(windowed.next_change(t0), Some(Duration::from_millis(1000)));
+        assert_eq!(
+            windowed.next_change(t0 + Duration::from_millis(400)),
+            Some(Duration::from_millis(600))
+        );
+        assert_eq!(windowed.next_change(t0 + Duration::from_millis(1000)), Some(Duration::ZERO));
+        assert_eq!(windowed.next_change(t0 + Duration::from_millis(1199)), Some(Duration::ZERO));
+        assert_eq!(
+            windowed.next_change(t0 + Duration::from_millis(1200)),
+            Some(Duration::from_millis(1800))
+        );
+        assert_eq!(windowed.next_change(t0 + Duration::from_millis(3200)), Some(Duration::ZERO));
+        assert_eq!(
+            windowed.next_change(t0 + Duration::from_millis(3500)),
+            Some(Duration::from_millis(500))
+        );
+        assert_eq!(windowed.next_change(t0 + Duration::from_millis(4000)), None);
+        assert_eq!(
+            windowed.ended_at(t0 + Duration::from_millis(4000)),
+            Some(t0 + Duration::from_millis(4000))
+        );
     }
 }

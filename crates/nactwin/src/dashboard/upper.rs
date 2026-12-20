@@ -53,6 +53,18 @@ pub(super) fn draw(
             Paint::Layer(id) => {
                 draw_layer(&target, fit, sprites, ctx, layout, id, Vec2::ZERO);
             }
+            Paint::LayerSlice { id, start, end } => {
+                sprites.draw(&target, fit, SpriteKey::LayerSlice(id, start, end), || {
+                    ctx.art
+                        .layer(id)
+                        .get(start..end)
+                        .into_iter()
+                        .flatten()
+                        .enumerate()
+                        .map(|(offset, shape)| ctx.palette.recolor_shape(id, start + offset, shape))
+                        .collect()
+                });
+            }
             Paint::TranslatedLayer { id, offset } => {
                 draw_layer(&target, fit, sprites, ctx, layout, id, offset);
             }
@@ -71,6 +83,10 @@ pub(super) fn draw(
             }
             Paint::Brick { color, rect } => {
                 target.rect_filled(fit.snap_rect(rect), 0.0, ctx.palette.bricks[color.index()]);
+            }
+            Paint::CitroenLogo => {
+                sprites.draw(&target, fit, SpriteKey::CitroenLogo, cluster::citroen_logo_shapes);
+                cluster::draw_citroen_wordmark(&target, fit);
             }
             Paint::Feed => {
                 if let Some(video) = ctx.map {

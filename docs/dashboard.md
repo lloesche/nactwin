@@ -36,16 +36,23 @@ button of a call in progress is lit. The panel's artwork is a placeholder
 The artwork's cluster shows example readings from the photos (temperature, radio station,
 clock, speed, gear, fuel, trip and odometer, warning lamps). Interactive sessions start parked
 and centrally locked with the upper panel dark (`--start` and `--vnc` open directly unlocked
-with the ignition on and the lit cluster). While the car is awake with the
-ignition off (unlocked or doors open before starting), the upper panel shows the pre-start
-prompt (`pre-start.json`: *"Betätigung der Bremse + START drücken"*, passenger-airbag status,
-parking-brake lamp when engaged, and live trip and odometer rendered in `Cluster260-Regular.ttf`
-next to the vector `km` units), replacing all normal cluster layers and the LVDS2 navigation pane
-while leaving the lower touchscreen unchanged. With the ignition on, the cluster plays its 2.05 s
-ignition reveal (fading out the pre-start prompt, sweeping its 10×10 mosaic bricks across the
-upper display, and fading in the header, instruments, night backdrop and live readings, omitting
-unmodelled startup lamps; `--start` and `--vnc` open directly on the lit cluster). The app
-preserves each layer's units, icons and scale bars while replacing the ten lettering path ranges
+with the ignition on and the lit cluster). Waking the sleeping car with the ignition off (unlocking
+or opening the driver's door) first shows a 3 s Citroën double-chevron splash over the plain
+pre-start canvas (with passenger-airbag status, parking-brake lamp, and live trip/odometer), then
+wipes the themed header bar across right-to-left with staggered bricks (1.2 s) into the pre-start
+prompt (`pre-start.json`: *"Betätigung der Bremse + START drücken"*), replacing all normal cluster
+layers and the LVDS2 navigation pane while leaving the lower touchscreen unchanged. Pressing
+START/STOP (interrupting the splash if still running) plays the 2.05 s ignition reveal (fading out
+the pre-start screen, sweeping its 10×10 mosaic bricks across the upper display, and fading in the
+header, instruments, night backdrop and live readings) together with the 7.2 s ignition self-test
+from `cluster-motion.json`: the left-bezel `STOP`/`SERVICE` lamps (`tell-tales`) and top-left
+bulb-check row (`self-test`) extinguish at 3.3 s, the bottom-left coolant lamp (`coolant`) at
+5.5 s, and the lower-left oil-level / service card (`service`: *"Korrekter Ölstand"* and *"Wartung
+in 14300 km / oder 6 Woche(n)"*) appears at 0.9 s and clears at 7.2 s. That `service` card's message
+text (oil level, service due in km and weeks) is fixed artwork for now, not live data from the car.
+`--start` and `--vnc` skip both the splash and the self-test and open directly on the steady lit
+cluster. The app preserves each layer's units, icons and scale bars while replacing the ten
+lettering path ranges
 from `crates/nactwin/assets/fonts/Cluster-layout.json` with live text fitted in the bundled SIL
 OFL 1.1 fonts (`Cluster260-Regular.ttf` for figures and gear, `Questrial-Regular.ttf` for audio
 labels). Speed, speed-tape graduations, gear, outside temperature, trip and odometer use the same
@@ -66,9 +73,9 @@ mosaic wallpaper; *Anzeigen* and *Personal* keep the night backdrop until their 
 added. The fuel gauge (`cl-fuel`) is shown as fixed artwork in the four non-*Minimal* views and
 hidden in *Minimal* and *Dark* blackout. Pressing the display-blackout key switches the cluster
 immediately to its *Dark* endpoint (sharing *Minimal*'s dark layout) while still forwarding `dark`
-to the NAC. Switching the ignition
-off returns the upper panel to the pre-start prompt while the comfort CAN bus stays awake; once the
-bus enters standby or power is cut, the upper panel goes dark.
+to the NAC. Switching the ignition off returns the upper panel straight to the pre-start prompt
+(without replaying the Citroën welcome splash) while the comfort CAN bus stays awake; once the bus
+enters standby or power is cut, the upper panel goes dark.
 
 The cluster also follows the head unit's active colour theme (`nac_vuc::can::ClusterTheme`). When
 preparing a firmware medium, `nac-image` reads each theme's defining touchscreen colours (top-bar
@@ -78,9 +85,11 @@ prepared medium image, without shipping theme tables or per-theme cluster artwor
 themes render a near-black header with an opaque bottom accent stripe while coloured top-bar themes
 tint the full header; themes with a chromatic touchscreen backdrop tint the left gauge canvas while
 keeping the right pane neutral dark charcoal, and themes with a near-black backdrop keep both halves
-dark. Tell-tales, warning lamps, the fuel gauge, graduations, live lettering, and the LVDS2
-navigation video stay invariant. Changing themes while the cluster is lit invalidates only the
-themed cluster sprites and replays the 1.05 s 6×10 mosaic brick wipe. Themes 1–4 match real-car
+dark. Tell-tales, warning lamps (including the ignition self-test's `tell-tales`, `self-test` and
+`coolant` layers), the Citroën splash emblem, the fuel gauge, graduations, live lettering, and the
+LVDS2 navigation video stay invariant; the `service` status card's backdrop recolours with the left
+pane while its icons and text stay white. Changing themes while the cluster is lit invalidates only
+the themed cluster sprites and replays the 1.05 s 6×10 mosaic brick wipe. Themes 1–4 match real-car
 observations; themes 5–8 and recolouring of the pre-start backdrop (`pre-background`) are
 **inferred** from the same rule. When no local firmware package is loaded (such as `--vnc` attach
 mode), the cluster falls back to the cockpit artwork's built-in blue palette.

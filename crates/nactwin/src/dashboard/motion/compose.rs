@@ -10,7 +10,7 @@
 use eframe::egui::{Rect, Vec2, pos2, vec2};
 
 use super::timing::{
-    BrickColor, DRAWER_ROWS, LEFT_SWEEP_COLS, MOSAIC_COLS, Timing, VIEW_COUNT, smooth,
+    BrickColor, DRAWER_ROWS, LEFT_SWEEP_COLS, MOSAIC_COLS, Schedule, Timing, VIEW_COUNT, smooth,
 };
 
 /// Five selectable upper-cluster right-pane views in the MODE drawer's top-to-bottom order.
@@ -50,6 +50,11 @@ impl ClusterView {
     pub const fn shows_full_gauges(self) -> bool {
         !matches!(self, ClusterView::Minimal)
     }
+
+    /// Opacity factor for full-gauge layers in this steady view (`1.0` or `0.0` in `Minimal`).
+    const fn full_gauge_alpha(self) -> f32 {
+        if self.shows_full_gauges() { 1.0 } else { 0.0 }
+    }
 }
 
 /// Logical group of live cluster readings so each group can fade independently during ignition.
@@ -75,18 +80,39 @@ pub enum ReadingGroup {
 pub enum Paint {
     /// One stationary artwork layer as a cached sprite (cluster layers omit font-replaced paths).
     Layer(&'static str),
+    /// A contiguous slice `start..end` of one artwork layer as a cached sprite (preserving each
+    /// shape's original index for theme recolouring).
+    LayerSlice { id: &'static str, start: usize, end: usize },
     /// One artwork layer shifted by `offset` in scene units (used by the MODE selection bar).
     TranslatedLayer { id: &'static str, offset: Vec2 },
     /// Multiple artwork layers composited into one cached sprite before applying opacity.
     Group(&'static [&'static str]),
     /// Solid brick rectangle in one of the 8 shades (`brick-0..7`), pixel-snapped at draw time.
     Brick { color: BrickColor, rect: Rect },
+    /// Pure-vector Citroën double-chevron emblem and `CITROËN` wordmark for the pre-start splash.
+    CitroenLogo,
     /// Live LVDS2 navigation video texture in the right pane.
     Feed,
     /// CAN turn-by-turn guidance overlay in the right pane (when no live LVDS2 feed is present).
     Guidance,
     /// Live lettering and icons for one cluster reading group.
     Readings(ReadingGroup),
+}
+
+/// What the upper panel was showing immediately before ignition switched on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RevealOrigin {
+    /// Asleep (`UpperDisplay::Dark`): starts from the black `lvds-navigation` backdrop.
+    Asleep,
+    /// Pre-start screen at splash progress `splash_ms` (`0..=4200 ms`): `4200 ms` is the steady
+    /// brake+START prompt; earlier values preserve the exact Citroën splash / header-wipe frame
+    /// at the moment `START` was pressed so nothing pops or flashes on interruption.
+    PreStart { splash_ms: f32 },
+}
+
+impl RevealOrigin {
+    /// Steady pre-start prompt (splash complete).
+    pub const STEADY_PRE_START: Self = Self::PreStart { splash_ms: PRE_START_SPLASH_MS as f32 };
 }
 
 /// One draw operation in scene coordinates (`2688 × 1512`).
@@ -186,46 +212,25 @@ fn view_content(view: ClusterView, scene: Scene) -> Option<ViewContent> {
     }
 }
 
-/// Visibility scope of a cluster slot across full views vs. [`ClusterView::Minimal`].
-#[derive(Clone, Copy)]
-enum GaugeScope {
-    /// Shown in every lit cluster view, including `Minimal` and Dark blackout.
-    Always,
-    /// Shown only in full-gauge views (hidden in `Minimal` and Dark blackout).
-    FullGauges,
-}
-
-impl GaugeScope {
-    fn alpha(self, full_alpha: f32) -> f32 {
-        match self {
-            GaugeScope::Always => 1.0,
-            GaugeScope::FullGauges => full_alpha,
-        }
-    }
-
-    fn is_shown(self, full_gauges: bool) -> bool {
-        match self {
-            GaugeScope::Always => true,
-            GaugeScope::FullGauges => full_gauges,
-        }
-    }
-}
-
 /// One cluster chrome or foreground slot with its visibility scope and ignition reveal window.
 #[derive(Clone, Copy)]
 struct ClusterSlot {
     paint: Paint,
-    scope: GaugeScope,
+    full_gauges_only: bool,
     reveal: Fade,
 }
 
 impl ClusterSlot {
     const fn always(paint: Paint, reveal: Fade) -> Self {
-        Self { paint, scope: GaugeScope::Always, reveal }
+        Self { paint, full_gauges_only: false, reveal }
     }
 
     const fn full_gauges(paint: Paint, reveal: Fade) -> Self {
-        Self { paint, scope: GaugeScope::FullGauges, reveal }
+        Self { paint, full_gauges_only: true, reveal }
+    }
+
+    fn alpha(self, full_alpha: f32) -> f32 {
+        if self.full_gauges_only { full_alpha } else { 1.0 }
     }
 }
 
@@ -246,6 +251,8 @@ const SELECTION_LAYER: &str = "selection";
 const PRE_START_PLACEHOLDERS: [&str; 2] = ["pre-trip", "pre-odometer"];
 
 /// Header and bottom-strip chrome layers with their visibility scopes and ignition reveal windows.
+/// `cl-fuel` intentionally shares `pane-night`'s reveal window (`1290..1570 ms`) so it enters with
+/// the body gauges rather than during the earlier trip/odometer fade.
 const CLUSTER_CHROME: [ClusterSlot; 7] = [
     ClusterSlot::always(Paint::Layer("cl-header-art"), Fade::In(1450.0, 1800.0)),
     ClusterSlot::always(Paint::Layer("cl-temperature"), Fade::In(1620.0, 1820.0)),
@@ -265,17 +272,92 @@ const CLUSTER_FOREGROUND: [ClusterSlot; 5] = [
     ClusterSlot::always(Paint::Readings(ReadingGroup::Speed), Fade::In(1830.0, 2050.0)),
 ];
 
+/// Whether a pre-start artwork layer belongs to the persistent perimeter (shown during both the
+/// Citroën splash and the brake+START prompt) or the centre prompt itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PreStartRole {
+    Perimeter,
+    Prompt,
+}
+
+/// One pre-start layer entry in `pre-start.json` `drawOrder` (after `pre-background`).
+#[derive(Clone, Copy)]
+struct PreStartLayer {
+    id: &'static str,
+    role: PreStartRole,
+    needs_handbrake: bool,
+    reveal: Fade,
+}
+
+impl PreStartLayer {
+    const fn perimeter(id: &'static str, needs_handbrake: bool, reveal: Fade) -> Self {
+        Self { id, role: PreStartRole::Perimeter, needs_handbrake, reveal }
+    }
+
+    const fn prompt(id: &'static str, reveal: Fade) -> Self {
+        Self { id, role: PreStartRole::Prompt, needs_handbrake: false, reveal }
+    }
+}
+
 /// Pre-start layers (after `pre-background`) in `pre-start.json` `drawOrder` with their ignition
 /// fade-out windows. Validated against `Artwork::pre_start` by [`super::check`].
-const PRE_START_LAYERS: [(&str, bool, Fade); 7] = [
-    ("pre-passenger", false, Fade::Out(1450.0, 1800.0)),
-    ("pre-pedals", false, Fade::Out(400.0, 670.0)),
-    ("pre-message", false, Fade::Out(530.0, 800.0)),
-    ("pre-start-badge", false, Fade::Out(400.0, 670.0)),
-    ("pre-parking-brake", true, Fade::Out(720.0, 1000.0)),
-    ("pre-trip-unit", false, Fade::Out(720.0, 1000.0)),
-    ("pre-odometer-unit", false, Fade::Out(720.0, 1000.0)),
+const PRE_START_LAYERS: [PreStartLayer; 7] = [
+    PreStartLayer::perimeter("pre-passenger", false, Fade::Out(1450.0, 1800.0)),
+    PreStartLayer::prompt("pre-pedals", Fade::Out(400.0, 670.0)),
+    PreStartLayer::prompt("pre-message", Fade::Out(530.0, 800.0)),
+    PreStartLayer::prompt("pre-start-badge", Fade::Out(400.0, 670.0)),
+    PreStartLayer::perimeter("pre-parking-brake", true, Fade::Out(720.0, 1000.0)),
+    PreStartLayer::perimeter("pre-trip-unit", false, Fade::Out(720.0, 1000.0)),
+    PreStartLayer::perimeter("pre-odometer-unit", false, Fade::Out(720.0, 1000.0)),
 ];
+
+/// Static hold of the Citroën welcome splash before the header wipe begins (`3.0 s`).
+const PRE_START_SPLASH_HOLD_MS: u32 = 3000;
+/// Total duration of the pre-start Citroën splash (`3.0 s` hold + `1.2 s` header brick wipe).
+const PRE_START_SPLASH_MS: u32 = 4200;
+/// Timeline schedule for the pre-start splash (static during `0..3000 ms`, active `3000..4200 ms`).
+pub const PRE_START_SPLASH_SCHEDULE: Schedule =
+    Schedule::windowed(PRE_START_SPLASH_MS, &[(PRE_START_SPLASH_HOLD_MS, PRE_START_SPLASH_MS)]);
+
+const SELF_TEST_SERVICE_IN: (u32, u32) = (900, 1150);
+const SELF_TEST_LAMPS_OUT: (u32, u32) = (3150, 3300);
+const SELF_TEST_COOLANT_OUT: (u32, u32) = (5350, 5500);
+const SELF_TEST_SERVICE_OUT: (u32, u32) = (6900, 7200);
+/// Timeline schedule for the ignition self-test: active only inside its four fade ramps so
+/// [`super::timing::Timeline::next_change`] sleeps across static holds.
+pub const SELF_TEST_SCHEDULE: Schedule = Schedule::windowed(
+    SELF_TEST_SERVICE_OUT.1,
+    &[SELF_TEST_SERVICE_IN, SELF_TEST_LAMPS_OUT, SELF_TEST_COOLANT_OUT, SELF_TEST_SERVICE_OUT],
+);
+
+/// `pre-background` shape slices (`[0]` slate canvas, `[1]` header fill, `[2]` header hairline).
+const PRE_BG_CANVAS: Paint = Paint::LayerSlice { id: "pre-background", start: 0, end: 1 };
+const PRE_BG_HEADER: Paint = Paint::LayerSlice { id: "pre-background", start: 1, end: 3 };
+const PRE_BG_HEADER_LINE: Paint = Paint::LayerSlice { id: "pre-background", start: 2, end: 3 };
+
+/// One ignition self-test layer from `cluster-motion.json` with its optional fade-in and fade-out
+/// millisecond windows relative to `START` (`0..7200 ms`).
+#[derive(Clone, Copy)]
+struct SelfTestSlot {
+    layer: &'static str,
+    fade_in: Option<(u32, u32)>,
+    fade_out: (u32, u32),
+}
+
+/// Ignition bulb-check lamps and oil/service status card timed from real-car startup footage.
+const SELF_TEST_SLOTS: [SelfTestSlot; 4] = [
+    SelfTestSlot { layer: "tell-tales", fade_in: None, fade_out: SELF_TEST_LAMPS_OUT },
+    SelfTestSlot { layer: "self-test", fade_in: None, fade_out: SELF_TEST_LAMPS_OUT },
+    SelfTestSlot { layer: "coolant", fade_in: None, fade_out: SELF_TEST_COOLANT_OUT },
+    SelfTestSlot {
+        layer: "service",
+        fade_in: Some(SELF_TEST_SERVICE_IN),
+        fade_out: SELF_TEST_SERVICE_OUT,
+    },
+];
+
+/// Number of staggered horizontal brick columns across the pre-start header wipe.
+const HEADER_WIPE_COLS: usize = LEFT_SWEEP_COLS + MOSAIC_COLS;
 
 /// Every artwork layer ID that the upper-panel composer can emit, checked by [`super::check`].
 pub fn required_layers() -> impl Iterator<Item = &'static str> {
@@ -284,7 +366,8 @@ pub fn required_layers() -> impl Iterator<Item = &'static str> {
             Paint::Layer(id) => Some(id),
             _ => None,
         });
-    let pre_start = PRE_START_LAYERS.iter().map(|&(id, _, _)| id);
+    let pre_start = PRE_START_LAYERS.iter().map(|entry| entry.id);
+    let self_test = SELF_TEST_SLOTS.iter().map(|slot| slot.layer);
     STATIC_BACKDROPS
         .into_iter()
         .chain(std::iter::once(SELECTION_LAYER))
@@ -293,6 +376,7 @@ pub fn required_layers() -> impl Iterator<Item = &'static str> {
         .chain(ASSIST_GROUP.iter().copied())
         .chain(slots)
         .chain(pre_start)
+        .chain(self_test)
 }
 
 /// Validates that `pre-start.json`'s `drawOrder` (minus the two font-replaced digit placeholders)
@@ -304,7 +388,7 @@ pub fn check_pre_start_order(draw_order: &[String]) -> Result<(), String> {
         .filter(|id| !PRE_START_PLACEHOLDERS.contains(id))
         .collect();
     let expected: Vec<&str> = std::iter::once("pre-background")
-        .chain(PRE_START_LAYERS.iter().map(|&(id, _, _)| id))
+        .chain(PRE_START_LAYERS.iter().map(|entry| entry.id))
         .collect();
     if actual != expected {
         return Err(format!(
@@ -319,15 +403,95 @@ pub fn steady_asleep() -> Vec<Op> {
     vec![Op::layer("lvds-navigation")]
 }
 
+/// Emits the pre-start layers in `pre-start.json` order, inserting [`Paint::CitroenLogo`] in the
+/// centre slot immediately before the prompt layers when `logo_alpha > 0.0`.
+fn push_pre_start_layers(
+    handbrake: bool,
+    logo_alpha: f32,
+    alpha_for: impl Fn(PreStartLayer) -> f32,
+    ops: &mut Vec<Op>,
+) {
+    let mut logo_inserted = false;
+    for entry in PRE_START_LAYERS {
+        if !logo_inserted && entry.role == PreStartRole::Prompt {
+            push_faded(ops, Paint::CitroenLogo, logo_alpha);
+            logo_inserted = true;
+        }
+        if !entry.needs_handbrake || handbrake {
+            push_faded(ops, Paint::Layer(entry.id), alpha_for(entry));
+        }
+    }
+}
+
 /// Display list for the steady pre-start prompt (`UpperDisplay::PreStart`).
 pub fn steady_pre_start(handbrake: bool) -> Vec<Op> {
     let mut ops = Vec::with_capacity(9);
     ops.push(Op::layer("pre-background"));
-    for &(layer, needs_handbrake, _) in &PRE_START_LAYERS {
-        if !needs_handbrake || handbrake {
-            ops.push(Op::layer(layer));
+    push_pre_start_layers(handbrake, 0.0, |_| 1.0, &mut ops);
+    ops.push(Op::faded(Paint::Readings(ReadingGroup::TripOdometer), 1.0));
+    ops
+}
+
+/// Splash-phase opacities `(logo_alpha, prompt_alpha)` at `splash_ms` (`0..=4200 ms`).
+fn splash_center_alphas(splash_ms: f32) -> (f32, f32) {
+    let hold_ms = PRE_START_SPLASH_HOLD_MS as f32;
+    if splash_ms >= PRE_START_SPLASH_MS as f32 {
+        (0.0, 1.0)
+    } else {
+        (1.0 - smooth(splash_ms, hold_ms, 3400.0), smooth(splash_ms, 3400.0, 3850.0))
+    }
+}
+
+/// Emits `pre-background` for splash progress `splash_ms`: full layer once complete, or the slate
+/// canvas plus the right-to-left hairline and staggered header brick slices during the wipe.
+fn push_splash_backdrop(splash_ms: f32, timing: &Timing, ops: &mut Vec<Op>) {
+    if splash_ms >= PRE_START_SPLASH_MS as f32 {
+        ops.push(Op::layer("pre-background"));
+        return;
+    }
+    ops.push(Op::faded(PRE_BG_CANVAS, 1.0));
+    let hold_ms = PRE_START_SPLASH_HOLD_MS as f32;
+    if splash_ms <= hold_ms {
+        return;
+    }
+    let header = timing.header;
+    let line_u = smooth(splash_ms, hold_ms, hold_ms + 450.0);
+    let line_x = header.max.x - header.width() * line_u;
+    let line_clip = Rect::from_min_max(pos2(line_x, header.min.y), header.max);
+    ops.push(Op::clipped(PRE_BG_HEADER_LINE, 1.0, line_clip));
+
+    let col_w = header.width() / HEADER_WIPE_COLS as f32;
+    for c in 0..HEADER_WIPE_COLS {
+        let rtl = (HEADER_WIPE_COLS - 1 - c) as f32;
+        let delay = hold_ms + 200.0 + rtl * 55.0 + timing.wake_offsets[c % DRAWER_ROWS] * 1.2;
+        let alpha = smooth(splash_ms, delay, delay + 140.0);
+        if alpha > 0.0 {
+            let p = smooth(splash_ms, delay, delay + 360.0);
+            let col_x = header.min.x + col_w * c as f32;
+            let rect = Rect::from_min_max(
+                pos2(col_x + col_w * (1.0 - p), header.min.y),
+                pos2(col_x + col_w, header.max.y),
+            );
+            ops.push(Op::clipped(PRE_BG_HEADER, alpha, rect));
         }
     }
+}
+
+/// Display list for the pre-start Citroën welcome splash (`0..3000 ms`) and staggered right-to-left
+/// header-bar brick wipe into the brake+START prompt (`3000..4200 ms`).
+///
+/// Matches [`steady_pre_start`] at `t_ms = 4200.0` and
+/// [`reveal_frame`] (`RevealOrigin::PreStart { splash_ms: t_ms }`, `0.0`) for every `t_ms`.
+pub fn pre_start_splash_frame(t_ms: f32, handbrake: bool, timing: &Timing) -> Vec<Op> {
+    let mut ops = Vec::with_capacity(24);
+    push_splash_backdrop(t_ms, timing, &mut ops);
+    let (logo_alpha, prompt_alpha) = splash_center_alphas(t_ms);
+    push_pre_start_layers(
+        handbrake,
+        logo_alpha,
+        |entry| if entry.role == PreStartRole::Prompt { prompt_alpha } else { 1.0 },
+        &mut ops,
+    );
     ops.push(Op::faded(Paint::Readings(ReadingGroup::TripOdometer), 1.0));
     ops
 }
@@ -342,8 +506,9 @@ pub fn steady_dark(timing: &Timing) -> Vec<Op> {
 
 /// Display list for the steady lit cluster in `view` (no reveal or view change in progress).
 pub fn steady_cluster(view: ClusterView, scene: Scene, timing: &Timing) -> Vec<Op> {
-    let full_alpha = if view.shows_full_gauges() { 1.0 } else { 0.0 };
-    cluster_frame(21, full_alpha, |ops| push_view_content(view, scene, 1.0, timing.pane, ops))
+    cluster_frame(21, view.full_gauge_alpha(), |ops| {
+        push_view_content(view, scene, 1.0, timing.pane, ops)
+    })
 }
 
 /// Display list for the 1050 ms mosaic view change from `from` to `to` at elapsed `t_ms`.
@@ -376,11 +541,19 @@ pub fn view_change_frame(
 /// Display list for the 1050 ms staggered mosaic brick wipe played when the cluster switches colour
 /// theme while keeping `view` active.
 pub fn theme_change_frame(view: ClusterView, t_ms: f32, scene: Scene, timing: &Timing) -> Vec<Op> {
-    let full_alpha = if view.shows_full_gauges() { 1.0 } else { 0.0 };
-    cluster_frame(80, full_alpha, |ops| {
+    cluster_frame(80, view.full_gauge_alpha(), |ops| {
         push_view_content(view, scene, 1.0, timing.pane, ops);
         mosaic_pass(t_ms, SweepDirection::Forward, timing, ops);
     })
+}
+
+/// Emits the left gauge canvas (`cl-fixed-instruments` for full views, `dark-left` for `Minimal`,
+/// or a crossfade over `dark-left` while transitioning between them).
+fn push_left_canvas(full_alpha: f32, reveal_alpha: f32, ops: &mut Vec<Op>) {
+    if full_alpha < 1.0 {
+        push_faded(ops, Paint::Layer("dark-left"), reveal_alpha);
+    }
+    push_faded(ops, Paint::Layer("cl-fixed-instruments"), full_alpha * reveal_alpha);
 }
 
 fn cluster_frame(
@@ -390,67 +563,73 @@ fn cluster_frame(
 ) -> Vec<Op> {
     let mut ops = Vec::with_capacity(capacity);
     for slot in CLUSTER_CHROME {
-        push_faded(&mut ops, slot.paint, slot.scope.alpha(full_alpha));
+        push_faded(&mut ops, slot.paint, slot.alpha(full_alpha));
     }
     ops.push(Op::faded(Paint::Readings(ReadingGroup::TripOdometer), 1.0));
-    // `dark-left` covers the exact bounds of `cl-fixed-instruments` without its checkerboard
-    // tiles; omit it once `cl-fixed-instruments` is fully opaque above it.
-    if full_alpha < 1.0 {
-        ops.push(Op::layer("dark-left"));
-    }
-    push_faded(&mut ops, Paint::Layer("cl-fixed-instruments"), full_alpha);
+    push_left_canvas(full_alpha, 1.0, &mut ops);
     ops.push(Op::faded(Paint::Readings(ReadingGroup::SpeedLimit), 1.0));
     ops.push(Op::layer("pane-night"));
     right_pane(&mut ops);
     for slot in CLUSTER_FOREGROUND {
-        push_faded(&mut ops, slot.paint, slot.scope.alpha(full_alpha));
+        push_faded(&mut ops, slot.paint, slot.alpha(full_alpha));
     }
     ops
 }
 
 /// Display list for the 2050 ms ignition reveal at elapsed `t_ms`.
 ///
-/// Leaves out the unmodelled startup lamps and matches [`steady_pre_start`] / [`steady_asleep`] at
-/// `t_ms = 0.0` and [`steady_cluster`] at `t_ms = 2050.0`.
+/// Matches [`steady_pre_start`] / [`pre_start_splash_frame`] / [`steady_asleep`] at `t_ms = 0.0`
+/// and [`steady_cluster`] at `t_ms = 2050.0`.
 pub fn reveal_frame(
-    from_pre_start: bool,
+    origin: RevealOrigin,
     t_ms: f32,
     view: ClusterView,
     scene: Scene,
     timing: &Timing,
 ) -> Vec<Op> {
-    let full_gauges = view.shows_full_gauges();
+    let full_alpha = view.full_gauge_alpha();
     let mut ops = Vec::with_capacity(120);
-    if from_pre_start {
-        // All four covering cluster regions (`cl-header-art`, `cl-status-strip`,
-        // `cl-fixed-instruments`/`dark-left`, `pane-night`) are opaque by 1870 ms, so drop the
-        // occluded pre-start backdrop once covered.
-        if t_ms < 1870.0 {
-            ops.push(Op::layer("pre-background"));
+    match origin {
+        RevealOrigin::PreStart { splash_ms } => {
+            // All four covering cluster regions (`cl-header-art`, `cl-status-strip`,
+            // `cl-fixed-instruments`/`dark-left`, `pane-night`) are opaque by 1870 ms, so drop the
+            // occluded pre-start backdrop once covered.
+            if t_ms < 1870.0 {
+                push_splash_backdrop(splash_ms, timing, &mut ops);
+            }
+            let (logo0, prompt0) = splash_center_alphas(splash_ms);
+            let logo_alpha = logo0 * Fade::Out(0.0, 400.0).eval(t_ms);
+            push_pre_start_layers(
+                scene.handbrake,
+                logo_alpha,
+                |entry| {
+                    let base = if entry.role == PreStartRole::Prompt { prompt0 } else { 1.0 };
+                    base * entry.reveal.eval(t_ms)
+                },
+                &mut ops,
+            );
         }
-        for &(layer, needs_handbrake, fade) in &PRE_START_LAYERS {
-            if !needs_handbrake || scene.handbrake {
-                push_faded(&mut ops, Paint::Layer(layer), fade.eval(t_ms));
+        RevealOrigin::Asleep => {
+            if t_ms < 1570.0 {
+                // Waking from asleep (`UpperDisplay::Dark`): keep the black map slot until
+                // `pane-night` reaches full opacity at 1570 ms.
+                ops.push(Op::layer("lvds-navigation"));
             }
         }
-    } else if t_ms < 1570.0 {
-        // Waking from asleep (`UpperDisplay::Dark`): keep the black map slot until `pane-night`
-        // reaches full opacity at 1570 ms.
-        ops.push(Op::layer("lvds-navigation"));
     }
 
     for slot in CLUSTER_CHROME {
-        if slot.scope.is_shown(full_gauges) {
-            push_faded(&mut ops, slot.paint, slot.reveal.eval(t_ms));
-        }
+        push_faded(&mut ops, slot.paint, slot.alpha(full_alpha) * slot.reveal.eval(t_ms));
     }
-    let trip_alpha = if from_pre_start { 1.0 } else { Fade::In(720.0, 1000.0).eval(t_ms) };
+    let trip_alpha = match origin {
+        RevealOrigin::PreStart { .. } => 1.0,
+        RevealOrigin::Asleep => Fade::In(720.0, 1000.0).eval(t_ms),
+    };
     push_faded(&mut ops, Paint::Readings(ReadingGroup::TripOdometer), trip_alpha);
 
     sweep_pass(t_ms, timing, &mut ops);
 
-    let left_layer = if full_gauges { "cl-fixed-instruments" } else { "dark-left" };
-    push_faded(&mut ops, Paint::Layer(left_layer), Fade::In(1630.0, 1870.0).eval(t_ms));
+    push_left_canvas(full_alpha, Fade::In(1630.0, 1870.0).eval(t_ms), &mut ops);
     push_faded(
         &mut ops,
         Paint::Readings(ReadingGroup::SpeedLimit),
@@ -460,11 +639,19 @@ pub fn reveal_frame(
     push_reveal_view_content(view, scene, t_ms, timing.pane, &mut ops);
 
     for slot in CLUSTER_FOREGROUND {
-        if slot.scope.is_shown(full_gauges) {
-            push_faded(&mut ops, slot.paint, slot.reveal.eval(t_ms));
-        }
+        push_faded(&mut ops, slot.paint, slot.alpha(full_alpha) * slot.reveal.eval(t_ms));
     }
     ops
+}
+
+/// Appends the ignition self-test bulb-check lamps (`tell-tales`, `self-test`, `coolant`) and
+/// lower-left oil-level / service status card (`service`) for elapsed `t_ms` after `START`.
+pub fn self_test_pass(t_ms: f32, out: &mut Vec<Op>) {
+    for slot in SELF_TEST_SLOTS {
+        let alpha_in = slot.fade_in.map_or(1.0, |(a, b)| smooth(t_ms, a as f32, b as f32));
+        let alpha_out = 1.0 - smooth(t_ms, slot.fade_out.0 as f32, slot.fade_out.1 as f32);
+        push_faded(out, Paint::Layer(slot.layer), alpha_in * alpha_out);
+    }
 }
 
 /// Appends the MODE drawer pass for progress `u` (`0.0..=drawerMs.last`), active `bars`, and
@@ -947,18 +1134,28 @@ mod tests {
                     !view.shows_full_gauges(),
                     "{view:?}"
                 );
-                for from_pre in [false, true] {
-                    let expected_start =
-                        if from_pre { steady_pre_start(scene.handbrake) } else { steady_asleep() };
+                for origin in [
+                    RevealOrigin::Asleep,
+                    RevealOrigin::STEADY_PRE_START,
+                    RevealOrigin::PreStart { splash_ms: 0.0 },
+                    RevealOrigin::PreStart { splash_ms: 3200.0 },
+                    RevealOrigin::PreStart { splash_ms: 3500.0 },
+                ] {
+                    let expected_start = match origin {
+                        RevealOrigin::Asleep => steady_asleep(),
+                        RevealOrigin::PreStart { splash_ms } => {
+                            pre_start_splash_frame(splash_ms, scene.handbrake, t)
+                        }
+                    };
                     assert_eq!(
-                        reveal_frame(from_pre, 0.0, view, scene, t),
+                        reveal_frame(origin, 0.0, view, scene, t),
                         expected_start,
-                        "reveal start mismatch for {view:?} (from_pre={from_pre}, {scene:?})"
+                        "reveal start mismatch for {view:?} ({origin:?}, {scene:?})"
                     );
                     assert_eq!(
-                        reveal_frame(from_pre, reveal_ms, view, scene, t),
+                        reveal_frame(origin, reveal_ms, view, scene, t),
                         steady,
-                        "reveal endpoint mismatch for {view:?} (from_pre={from_pre}, {scene:?})"
+                        "reveal endpoint mismatch for {view:?} ({origin:?}, {scene:?})"
                     );
                 }
                 for from in ClusterView::ALL {
@@ -1015,5 +1212,78 @@ mod tests {
         assert!(!wipe.iter().any(|op| op.paint == Paint::Layer("cl-fixed-instruments")));
         assert!(wipe.iter().any(|op| op.paint == Paint::Layer("dark-left")));
         assert!(wipe.iter().any(|op| op.paint == Paint::Layer("dark-texture")));
+    }
+
+    #[test]
+    fn pre_start_splash_holds_logo_wipes_header_and_lands_on_steady_pre_start() {
+        let t = timing();
+        let splash_ms = duration_ms(PRE_START_SPLASH_SCHEDULE.duration);
+        for handbrake in [false, true] {
+            let start = pre_start_splash_frame(0.0, handbrake, t);
+            assert!(start.iter().any(|op| op.paint == Paint::CitroenLogo && op.opacity == 1.0));
+            assert!(!start.iter().any(|op| op.paint == Paint::Layer("pre-message")));
+            assert_eq!(
+                start.iter().any(|op| op.paint == Paint::Layer("pre-parking-brake")),
+                handbrake
+            );
+            // Mid-hold stays identical to t = 0.
+            assert_eq!(pre_start_splash_frame(1500.0, handbrake, t), start);
+
+            // Mid-wipe (3600 ms): header brick slices animate, prompt fades in, logo is gone.
+            let mid = pre_start_splash_frame(3600.0, handbrake, t);
+            assert!(!mid.iter().any(|op| op.paint == Paint::CitroenLogo));
+            assert!(mid.iter().any(|op| op.paint == PRE_BG_HEADER));
+            let msg = mid.iter().find(|op| op.paint == Paint::Layer("pre-message")).unwrap();
+            assert!(msg.opacity > 0.0 && msg.opacity < 1.0);
+
+            // Just before 4200 ms: all 10 header columns have reached full width and opacity 1.0
+            // so switching to full `pre-background` at 4200 ms never snaps an unfinished column.
+            let almost = pre_start_splash_frame(splash_ms - 1.0, handbrake, t);
+            let col_w = t.header.width() / HEADER_WIPE_COLS as f32;
+            let finished_cols: Vec<&Op> =
+                almost.iter().filter(|op| op.paint == PRE_BG_HEADER).collect();
+            assert_eq!(finished_cols.len(), HEADER_WIPE_COLS);
+            for op in finished_cols {
+                assert_eq!(op.opacity, 1.0);
+                let clip = op.clip.expect("header wipe slice must be clipped");
+                assert!((clip.width() - col_w).abs() < 1e-3);
+            }
+
+            // At 4200 ms: exact match with steady_pre_start.
+            assert_eq!(
+                pre_start_splash_frame(splash_ms, handbrake, t),
+                steady_pre_start(handbrake)
+            );
+        }
+    }
+
+    #[test]
+    fn self_test_schedule_covers_every_ramp_and_clears_by_7200_ms() {
+        // Verify SELF_TEST_SCHEDULE.active covers every ramp declared in SELF_TEST_SLOTS.
+        for slot in SELF_TEST_SLOTS {
+            for (a, b) in slot.fade_in.into_iter().chain(std::iter::once(slot.fade_out)) {
+                assert!(
+                    SELF_TEST_SCHEDULE.active.iter().any(|&(sa, sb)| sa <= a && b <= sb),
+                    "SELF_TEST_SCHEDULE.active missing ramp ({a}, {b}) for {}",
+                    slot.layer
+                );
+            }
+        }
+
+        let layers_at = |ms: f32| -> Vec<&'static str> {
+            let mut ops = Vec::new();
+            self_test_pass(ms, &mut ops);
+            ops.into_iter()
+                .filter_map(|op| match op.paint {
+                    Paint::Layer(id) => Some(id),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(layers_at(0.0), ["tell-tales", "self-test", "coolant"]);
+        assert_eq!(layers_at(2000.0), ["tell-tales", "self-test", "coolant", "service"]);
+        assert_eq!(layers_at(4000.0), ["coolant", "service"]);
+        assert_eq!(layers_at(6000.0), ["service"]);
+        assert!(layers_at(duration_ms(SELF_TEST_SCHEDULE.duration)).is_empty());
     }
 }

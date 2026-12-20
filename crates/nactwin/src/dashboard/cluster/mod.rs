@@ -16,6 +16,11 @@
 //! drawn for any head-unit field the firmware has not transmitted or has cleared.
 
 mod guidance;
+mod splash;
+
+pub(super) use self::splash::{
+    chevron_shapes as citroen_logo_shapes, draw_wordmark as draw_citroen_wordmark,
+};
 
 use std::ops::Range;
 
@@ -379,10 +384,10 @@ fn format_radio(radio: &RadioInfo) -> String {
     // On the real cluster, an RDS PS or DAB station name replaces the frequency; the frequency
     // appears only as a fallback when no station name is present.
     let station = radio.station.trim();
-    if let Some(label) =
-        (!station.is_empty()).then(|| station.to_owned()).or_else(|| format_frequency(radio))
-    {
-        parts.push(label);
+    if !station.is_empty() {
+        parts.push(station.to_owned());
+    } else if let Some(freq) = format_frequency(radio) {
+        parts.push(freq);
     }
     if radio.traffic_announcement {
         parts.push("[TA]".to_owned());

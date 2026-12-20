@@ -195,6 +195,7 @@ pub(super) fn is_themed_layer(layer_id: &str) -> bool {
             | "assist-road"
             | "split-road"
             | "pre-background"
+            | "service"
     )
 }
 
@@ -443,6 +444,7 @@ impl ClusterPalette {
                 shape,
                 &[spec.header_stops[0], spec.header_stops[1], spec.header_stops[3]],
             ),
+            ("service", 0) => map_fill_stops(shape, &[spec.left_stops[1], spec.left_stops[0]]),
             _ => Cow::Borrowed(shape),
         }
     }
@@ -655,6 +657,7 @@ mod tests {
         assert_grad("pre-background", 0, 2);
         assert_grad("pre-background", 1, 3);
         assert_solid("pre-background", 2);
+        assert_grad("service", 0, 2);
         for layer in [
             "cl-header-art",
             "cl-fixed-instruments",
@@ -668,6 +671,7 @@ mod tests {
             "assist-road",
             "split-road",
             "pre-background",
+            "service",
         ] {
             assert!(is_themed_layer(layer), "{layer} must be marked themed");
         }
@@ -776,6 +780,9 @@ mod tests {
             "cl-speed",
             "cl-trip",
             "cl-odometer",
+            "tell-tales",
+            "self-test",
+            "coolant",
         ] {
             assert!(!is_themed_layer(invariant));
             for (idx, shape) in art.layer(invariant).iter().enumerate() {
@@ -784,6 +791,17 @@ mod tests {
                     "layer {invariant}[{idx}] must remain theme-invariant"
                 );
             }
+        }
+        // `service[0]` (card backdrop) follows the theme while icons & text (`1..`) stay invariant.
+        assert!(matches!(
+            palette.recolor_shape("service", 0, &art.layer("service")[0]),
+            Cow::Owned(_)
+        ));
+        for (idx, shape) in art.layer("service").iter().enumerate().skip(1) {
+            assert!(
+                matches!(palette.recolor_shape("service", idx, shape), Cow::Borrowed(_)),
+                "service[{idx}] icons/text must remain theme-invariant"
+            );
         }
         // Synthetic road shape with a red tail-light stroke and blue fill: red stays untouched,
         // blue damps to true neutral grey on a dark-header green theme.

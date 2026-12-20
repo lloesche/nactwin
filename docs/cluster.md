@@ -171,16 +171,17 @@ and BSI/climate/park-aid/CDC messages (`0x224`, `0x1a9`, `0x19b`, `0x364`, `0x1d
   dropped.
 - **Dashboard rendering (`crates/nactwin/src/dashboard/cluster/`, `cluster_fonts.rs`):** loads
   `assets/fonts/Cluster-layout.json` and registers the bundled SIL OFL 1.1 static faces in
-  `Dashboard::new` (`Cluster260-Regular.ttf` for figures and gear, `Questrial-Regular.ttf` for
-  audio labels and guidance text). Replaces only the layout's path ranges in each modelled layer
-  while keeping units, icons, ticks and the speed-tape bar; fits each run by visible ink bounds
-  so right-aligned figures grow left and the station name grows right. Car-owned readings
-  (speed, derived speed-tape scale, gear, outside temperature, trip, odometer) share the
-  `nac_vuc::can::Vehicle` model and parked defaults with the emulated VUC (with ignition
-  synchronized over the VUC link); head-unit fields (`0x328` audio, `0x1e9` speed
-  limit) render nothing when absent or cleared. On-screen wording such as `Calculating...`,
-  `[TA]`, `(MUTE)`, `ETA`, `...`, `Call` and `#n` are emulator placeholders rather than verified
-  cluster strings.
+  `Dashboard::new` (`Cluster260-Regular.ttf` for figures, gear and the pre-start `CITROËN`
+  wordmark, `Questrial-Regular.ttf` for audio labels and guidance text). Replaces only the layout's
+  path ranges in each modelled layer while keeping units, icons, ticks and the speed-tape bar; fits
+  each run by visible ink bounds so right-aligned figures grow left and the station name grows
+  right. Car-owned readings (speed, derived speed-tape scale, gear, outside temperature, trip,
+  odometer) share the `nac_vuc::can::Vehicle` model and parked defaults with the emulated VUC (with
+  ignition synchronized over the VUC link); head-unit fields (`0x328` audio, `0x1e9` speed limit)
+  render nothing when absent or cleared. The ignition self-test's `service` card (oil level and
+  service due in km and weeks) is fixed artwork from `cluster-motion.json` rather than live car
+  data. On-screen wording such as `Calculating...`, `[TA]`, `(MUTE)`, `ETA`, `...`, `Call` and `#n`
+  are emulator placeholders rather than verified cluster strings.
 - **Live LVDS2 video and CAN guidance fallback (on by default; `--no-cluster-guidance` to
   disable):** `nactwin` enables the cluster's LVDS2 feed explicitly when the cluster is in
   `FullScreen` mode (`0x2d7`) and the right half of `/dev/fb0` has received fresh damage since the

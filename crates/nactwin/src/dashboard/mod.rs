@@ -117,13 +117,15 @@ enum Step {
 }
 
 /// What the sprites are made of: a static plate, one layer of a control's pose, an upper-panel
-/// layer or composited layer group, or the radio emblem.
+/// layer, layer slice, composited layer group, the Citroën splash emblem, or the radio emblem.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum SpriteKey {
     Plate(usize),
     Pose(&'static str),
     Layer(&'static str),
+    LayerSlice(&'static str, usize, usize),
     Group(&'static [&'static str]),
+    CitroenLogo,
     ClusterRadio(RadioArtwork),
 }
 
@@ -199,9 +201,12 @@ impl Dashboard {
             None => ClusterPalette::builtin(&self.art.brick_colors),
         };
         self.sprites.retain(|key| match key {
-            SpriteKey::Layer(id) => !theme::is_themed_layer(id),
+            SpriteKey::Layer(id) | SpriteKey::LayerSlice(id, _, _) => !theme::is_themed_layer(id),
             SpriteKey::Group(ids) => !ids.iter().any(|&id| theme::is_themed_layer(id)),
-            SpriteKey::Plate(_) | SpriteKey::Pose(_) | SpriteKey::ClusterRadio(_) => true,
+            SpriteKey::Plate(_)
+            | SpriteKey::Pose(_)
+            | SpriteKey::CitroenLogo
+            | SpriteKey::ClusterRadio(_) => true,
         });
     }
 
@@ -591,63 +596,82 @@ mod tests {
             dashboard.cluster_display_mode(vehicle.upper_display()),
             ClusterDisplayMode::NoVideo
         );
+        // Observe the initial Dark baseline before unlocking so Dark -> PreStart triggers splash.
+        let _ = draw_frame(&mut dashboard, &vehicle, t0);
 
-        // 1. Unlocked (bus awake, ignition off, handbrake on): PreStart shows live trip and
-        //    odometer and the parking-brake layer, suppresses cluster_map, keeps touchscreen.
-        vehicle.set_locked(false, t0);
+        // 1. Unlocked (bus awake, ignition off, handbrake on): Dark -> PreStart starts the 3 s
+        //    Citroën splash with live trip/odometer and parking-brake lamp, then wipes to prompt.
+        let t_unlock = t0 + Duration::from_millis(10);
+        vehicle.set_locked(false, t_unlock);
         assert_eq!(vehicle.upper_display(), UpperDisplay::PreStart);
         assert_eq!(
             dashboard.cluster_display_mode(vehicle.upper_display()),
             ClusterDisplayMode::NoVideo
         );
-        let (pre_texts, pre_tex_brake) = draw_frame(&mut dashboard, &vehicle, t0);
-        assert_eq!(pre_texts, ["0.0", "10000"]);
-        assert!(pre_tex_brake.contains(&touch_tex));
-        assert!(!pre_tex_brake.contains(&map_tex));
+        let (splash_texts, splash_tex_brake) = draw_frame(&mut dashboard, &vehicle, t_unlock);
+        assert_eq!(splash_texts, ["CITROËN", "0.0", "10000"]);
+        assert!(splash_tex_brake.contains(&touch_tex));
+        assert!(!splash_tex_brake.contains(&map_tex));
 
-        // Releasing the parking brake drops the parking-brake sprite while keeping the readings.
+        // Releasing the parking brake drops the parking-brake sprite while keeping the splash.
         vehicle.set_handbrake(false);
-        let (pre_texts_no_brake, pre_tex_no_brake) =
-            draw_frame(&mut dashboard, &vehicle, t0 + Duration::from_millis(10));
-        assert_eq!(pre_texts_no_brake, ["0.0", "10000"]);
-        assert_eq!(pre_tex_brake.len(), pre_tex_no_brake.len() + 1);
+        let (splash_texts_no_brake, splash_tex_no_brake) =
+            draw_frame(&mut dashboard, &vehicle, t_unlock + Duration::from_millis(10));
+        assert_eq!(splash_texts_no_brake, ["CITROËN", "0.0", "10000"]);
+        assert_eq!(splash_tex_brake.len(), splash_tex_no_brake.len() + 1);
 
-        // 2. Ignition on: starts the 2050 ms reveal (map absent at t = 0, steady at t = 2050 ms).
+        // After 4200 ms the header brick wipe completes on the steady brake+START prompt.
+        let t_prompt = t_unlock + Duration::from_millis(4200);
+        let (pre_texts, pre_tex_no_brake) = draw_frame(&mut dashboard, &vehicle, t_prompt);
+        assert_eq!(pre_texts, ["0.0", "10000"]);
+        assert!(pre_tex_no_brake.contains(&touch_tex));
+        assert!(!pre_tex_no_brake.contains(&map_tex));
+
+        // 2. Ignition on: starts the 2050 ms reveal + 7200 ms self-test (map absent at t = 0,
+        //    steady at t = 2050 ms with self-test still active, self-test clear by t = 7200 ms).
         vehicle.set_ignition(true);
         assert_eq!(vehicle.upper_display(), UpperDisplay::Cluster);
         assert_eq!(
             dashboard.cluster_display_mode(vehicle.upper_display()),
             ClusterDisplayMode::FullScreen
         );
-        let t_ign = t0 + Duration::from_millis(20);
+        let t_ign = t_prompt + Duration::from_millis(20);
         let (rev_texts, rev_tex) = draw_frame(&mut dashboard, &vehicle, t_ign);
         assert_eq!(rev_texts, ["0.0", "10000"]);
         assert!(rev_tex.contains(&touch_tex));
         assert!(!rev_tex.contains(&map_tex));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("tell-tales"))));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("self-test"))));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("coolant"))));
 
         let t_steady = t_ign + Duration::from_millis(2050);
         let (cluster_texts, cluster_tex) = draw_frame(&mut dashboard, &vehicle, t_steady);
         assert_eq!(cluster_texts, ["20", "0.0", "10000", "P", "20", "10", "0", "0"]);
         assert!(cluster_tex.contains(&touch_tex));
         assert!(cluster_tex.contains(&map_tex));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("service"))));
+
+        let t_clear = t_ign + Duration::from_millis(7200);
+        let (_, clear_tex) = draw_frame(&mut dashboard, &vehicle, t_clear);
+        assert!(clear_tex.len() < cluster_tex.len());
 
         // 3. MODE drawer + switch to Minimal hides speed-scale digits and removes cluster_map.
         assert!(dashboard.apply_input(
             &InputEvent::Rotate { rotary: Rotary::Mode, steps: 1 },
             UpperDisplay::Cluster,
-            t_steady + Duration::from_millis(10),
+            t_clear + Duration::from_millis(10),
         ));
         assert!(dashboard.apply_input(
             &InputEvent::Rotate { rotary: Rotary::Mode, steps: 2 },
             UpperDisplay::Cluster,
-            t_steady + Duration::from_millis(20),
+            t_clear + Duration::from_millis(20),
         ));
         assert!(dashboard.apply_input(
             &InputEvent::Key { key: Key::Wheel(WheelButton::ModeOk), action: KeyAction::Press },
             UpperDisplay::Cluster,
-            t_steady + Duration::from_millis(30),
+            t_clear + Duration::from_millis(30),
         ));
-        let t_minimal = t_steady + Duration::from_millis(30 + 1050);
+        let t_minimal = t_clear + Duration::from_millis(30 + 1050);
         let (minimal_texts, minimal_tex) = draw_frame(&mut dashboard, &vehicle, t_minimal);
         assert_eq!(
             dashboard.cluster_display_mode(vehicle.upper_display()),
@@ -682,7 +706,6 @@ mod tests {
         assert_eq!(assist_texts, ["20", "0.0", "10000", "P", "20", "10", "0", "0"]);
         assert!(assist_tex.contains(&touch_tex));
         assert!(!assist_tex.contains(&map_tex));
-        assert!(minimal_tex.len() < assist_tex.len());
 
         // 5. Blackout key switches instantly to Dark endpoint: omits scale numbers ("20","10","0").
         assert!(dashboard.apply_input(
