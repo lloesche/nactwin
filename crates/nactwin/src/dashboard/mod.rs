@@ -631,14 +631,14 @@ mod tests {
         assert!(cluster_tex.contains(&touch_tex));
         assert!(cluster_tex.contains(&map_tex));
 
-        // 3. MODE drawer + switch to Fahrhilfen removes cluster_map while keeping touchscreen.
+        // 3. MODE drawer + switch to Minimal hides speed-scale digits and removes cluster_map.
         assert!(dashboard.apply_input(
             &InputEvent::Rotate { rotary: Rotary::Mode, steps: 1 },
             UpperDisplay::Cluster,
             t_steady + Duration::from_millis(10),
         ));
         assert!(dashboard.apply_input(
-            &InputEvent::Rotate { rotary: Rotary::Mode, steps: -1 },
+            &InputEvent::Rotate { rotary: Rotary::Mode, steps: 2 },
             UpperDisplay::Cluster,
             t_steady + Duration::from_millis(20),
         ));
@@ -647,16 +647,44 @@ mod tests {
             UpperDisplay::Cluster,
             t_steady + Duration::from_millis(30),
         ));
-        let t_assist = t_steady + Duration::from_millis(30 + 1050);
-        let (_, assist_tex) = draw_frame(&mut dashboard, &vehicle, t_assist);
+        let t_minimal = t_steady + Duration::from_millis(30 + 1050);
+        let (minimal_texts, minimal_tex) = draw_frame(&mut dashboard, &vehicle, t_minimal);
         assert_eq!(
             dashboard.cluster_display_mode(vehicle.upper_display()),
             ClusterDisplayMode::NoVideo
         );
+        assert_eq!(minimal_texts, ["20", "0.0", "10000", "P", "0"]);
+        assert!(minimal_tex.contains(&touch_tex));
+        assert!(!minimal_tex.contains(&map_tex));
+
+        // 4. MODE drawer + switch to Fahrhilfen restores scale digits while keeping map off.
+        assert!(dashboard.apply_input(
+            &InputEvent::Rotate { rotary: Rotary::Mode, steps: 1 },
+            UpperDisplay::Cluster,
+            t_minimal + Duration::from_millis(10),
+        ));
+        assert!(dashboard.apply_input(
+            &InputEvent::Rotate { rotary: Rotary::Mode, steps: -3 },
+            UpperDisplay::Cluster,
+            t_minimal + Duration::from_millis(20),
+        ));
+        assert!(dashboard.apply_input(
+            &InputEvent::Key { key: Key::Wheel(WheelButton::ModeOk), action: KeyAction::Press },
+            UpperDisplay::Cluster,
+            t_minimal + Duration::from_millis(30),
+        ));
+        let t_assist = t_minimal + Duration::from_millis(30 + 1050);
+        let (assist_texts, assist_tex) = draw_frame(&mut dashboard, &vehicle, t_assist);
+        assert_eq!(
+            dashboard.cluster_display_mode(vehicle.upper_display()),
+            ClusterDisplayMode::NoVideo
+        );
+        assert_eq!(assist_texts, ["20", "0.0", "10000", "P", "20", "10", "0", "0"]);
         assert!(assist_tex.contains(&touch_tex));
         assert!(!assist_tex.contains(&map_tex));
+        assert!(minimal_tex.len() < assist_tex.len());
 
-        // 4. Blackout key switches instantly to Dark endpoint: omits scale numbers ("20","10","0").
+        // 5. Blackout key switches instantly to Dark endpoint: omits scale numbers ("20","10","0").
         assert!(dashboard.apply_input(
             &InputEvent::Key { key: Key::Wheel(WheelButton::Display), action: KeyAction::Press },
             UpperDisplay::Cluster,
@@ -672,7 +700,7 @@ mod tests {
         assert!(blackout_tex.contains(&touch_tex));
         assert!(!blackout_tex.contains(&map_tex));
 
-        // 5. Ignition off while the car is asleep: asleep upper panel draws no text or cluster_map.
+        // 6. Ignition off while the car is asleep: asleep upper panel draws no text or cluster_map.
         vehicle.set_ignition(false);
         assert_eq!(vehicle.upper_display(), UpperDisplay::Dark);
         assert_eq!(
@@ -819,6 +847,7 @@ mod tests {
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::ClusterRadio(_))));
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-header-art"))));
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-graduations"))));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-fuel"))));
 
         // 2. First themed palette sets baseline without triggering a wipe and evicts only
         //    themed cluster layers while preserving plates, poses, radio emblem, and invariant
@@ -837,6 +866,7 @@ mod tests {
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Pose(_))));
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::ClusterRadio(_))));
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-graduations"))));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-fuel"))));
         assert!(
             !dashboard
                 .sprites
@@ -855,6 +885,7 @@ mod tests {
         assert_ne!(dashboard.palette, first_palette);
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Plate(_))));
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-graduations"))));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-fuel"))));
         assert!(
             !dashboard
                 .sprites

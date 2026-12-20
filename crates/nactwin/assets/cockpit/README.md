@@ -22,5 +22,4 @@ joins and fill rule. The cluster's and pre-start screen's layers include example
 app keeps the units, icons and scale bars from the modelled layers and replaces each value's
 path range (or `pre-trip` / `pre-odometer` layer) with live text rendered in the bundled SIL
 OFL 1.1 fonts under `../fonts/` (`Cluster260-Regular.ttf` from Science Gothic and
-`Questrial-Regular.ttf`, see `../fonts/README.md`); unmodelled warning lamps and gauges stay
-hidden.
+`Questrial-Regular.ttf`, see `../fonts/README.md`); unmodelled warning lamps stay hidden.

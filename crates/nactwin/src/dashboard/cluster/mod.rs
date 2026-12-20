@@ -309,11 +309,12 @@ fn format_frequency(radio: &RadioInfo) -> Option<String> {
     }
 }
 
-fn non_fm_band_label(band: RadioBand) -> &'static str {
+fn band_label(band: RadioBand) -> Option<&'static str> {
     match band {
-        RadioBand::Dab => "DAB",
-        RadioBand::Am => "AM",
-        RadioBand::Fm | RadioBand::Unknown(_) => "RADIO",
+        RadioBand::Fm => None,
+        RadioBand::Dab => Some("DAB"),
+        RadioBand::Am => Some("AM"),
+        RadioBand::Unknown(_) => Some("RADIO"),
     }
 }
 
@@ -372,14 +373,16 @@ fn format_trip(trip_tenths_km: u32) -> String {
 fn format_radio(radio: &RadioInfo) -> String {
     let mut parts = Vec::new();
     // For FM radio, `cl-radio`'s prefix already renders the vector antenna and `FM` emblem.
-    match (radio.band, format_frequency(radio)) {
-        (RadioBand::Fm, Some(freq)) => parts.push(freq),
-        (RadioBand::Fm, None) => {}
-        (band, Some(freq)) => parts.push(format!("{} {freq}", non_fm_band_label(band))),
-        (band, None) => parts.push(non_fm_band_label(band).to_owned()),
+    if let Some(band) = band_label(radio.band) {
+        parts.push(band.to_owned());
     }
-    if !radio.station.is_empty() {
-        parts.push(radio.station.clone());
+    // On the real cluster, an RDS PS or DAB station name replaces the frequency; the frequency
+    // appears only as a fallback when no station name is present.
+    let station = radio.station.trim();
+    if let Some(label) =
+        (!station.is_empty()).then(|| station.to_owned()).or_else(|| format_frequency(radio))
+    {
+        parts.push(label);
     }
     if radio.traffic_announcement {
         parts.push("[TA]".to_owned());
@@ -497,44 +500,48 @@ mod tests {
         assert_eq!(format_trip(7310), "731.0");
         assert_eq!(format_trip(99_999), "9999.9");
 
-        let radio = AudioSource::Radio(RadioInfo {
-            band: RadioBand::Fm,
-            frequency_khz: Some(101_700),
-            dab_channel: None,
-            preset: Some(1),
-            station: "hr3".into(),
-            seeking: false,
-            traffic_announcement: true,
-            muted: false,
-        });
-        assert_eq!(header_audio_text(&radio), "101.7  hr3  [TA]");
-
-        let fm_station_only = AudioSource::Radio(RadioInfo {
-            band: RadioBand::Fm,
-            frequency_khz: None,
+        let radio = |band, frequency_khz, station: &str| RadioInfo {
+            band,
+            frequency_khz,
             dab_channel: None,
             preset: None,
-            station: "RADIO HH".into(),
-            seeking: false,
-            traffic_announcement: false,
-            muted: false,
-        });
-        assert_eq!(header_audio_text(&fm_station_only), "RADIO HH");
-
-        let quarter = RadioInfo {
-            band: RadioBand::Fm,
-            frequency_khz: Some(98_750),
-            dab_channel: None,
-            preset: None,
-            station: String::new(),
+            station: station.into(),
             seeking: false,
             traffic_announcement: false,
             muted: false,
         };
-        assert_eq!(format_frequency(&quarter).as_deref(), Some("98.75"));
+        let fm = |freq, station| AudioSource::Radio(radio(RadioBand::Fm, freq, station));
 
-        let am = RadioInfo { band: RadioBand::Am, frequency_khz: Some(540), ..quarter };
+        assert_eq!(header_audio_text(&fm(Some(103_600), "RADIO HH")), "RADIO HH");
+        assert_eq!(header_audio_text(&fm(None, "RADIO HH")), "RADIO HH");
+        assert_eq!(header_audio_text(&fm(Some(87_500), "")), "87.5");
+
+        let fm_ta =
+            RadioInfo { traffic_announcement: true, ..radio(RadioBand::Fm, Some(101_700), "hr3") };
+        assert_eq!(header_audio_text(&AudioSource::Radio(fm_ta)), "hr3  [TA]");
+
+        let fm_muted = RadioInfo { muted: true, ..radio(RadioBand::Fm, Some(88_100), "8090OAHH") };
+        assert_eq!(header_audio_text(&AudioSource::Radio(fm_muted)), "8090OAHH  (MUTE)");
+
+        let fm_seeking = RadioInfo { seeking: true, ..radio(RadioBand::Fm, None, "") };
+        assert_eq!(header_audio_text(&AudioSource::Radio(fm_seeking)), "...");
+
+        let quarter = radio(RadioBand::Fm, Some(98_750), "   ");
+        assert_eq!(format_frequency(&quarter).as_deref(), Some("98.75"));
+        assert_eq!(header_audio_text(&AudioSource::Radio(quarter)), "98.75");
+
+        let am = radio(RadioBand::Am, Some(540), "");
         assert_eq!(format_frequency(&am).as_deref(), Some("540 kHz"));
+        assert_eq!(header_audio_text(&AudioSource::Radio(am)), "AM  540 kHz");
+        assert_eq!(
+            header_audio_text(&AudioSource::Radio(radio(RadioBand::Am, Some(540), "DLF"))),
+            "AM  DLF"
+        );
+        assert_eq!(
+            header_audio_text(&AudioSource::Radio(radio(RadioBand::Dab, None, "NDR Blue"))),
+            "DAB  NDR Blue"
+        );
+        assert_eq!(header_audio_text(&AudioSource::Radio(radio(RadioBand::Dab, None, ""))), "DAB");
 
         let phone =
             AudioSource::Phone(PhoneCall { call_count: 2, active_call: 1, caller: "Anna".into() });

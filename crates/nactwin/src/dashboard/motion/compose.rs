@@ -44,6 +44,12 @@ impl ClusterView {
     pub const fn from_index(index: usize) -> Self {
         Self::ALL[index % VIEW_COUNT]
     }
+
+    /// Whether this view shows the full left-pane gauge canvas, speed-tape graduations, and
+    /// bottom-strip fuel gauge (every view except [`ClusterView::Minimal`]).
+    pub const fn shows_full_gauges(self) -> bool {
+        !matches!(self, ClusterView::Minimal)
+    }
 }
 
 /// Logical group of live cluster readings so each group can fade independently during ignition.
@@ -162,6 +168,8 @@ impl Fade {
 enum ViewContent {
     Feed,
     Guidance,
+    /// Single artwork layer clipped to the right pane (e.g. `Minimal`'s dark mosaic wallpaper).
+    Layer(&'static str),
     /// Two-layer backdrop `[texture, road]`, composited as one sprite when fully opaque or
     /// crossfading as a view.
     Backdrop(&'static [&'static str; 2]),
@@ -173,7 +181,51 @@ fn view_content(view: ClusterView, scene: Scene) -> Option<ViewContent> {
         ClusterView::Navigation if scene.guidance => Some(ViewContent::Guidance),
         ClusterView::Navigation => Some(ViewContent::Backdrop(SPLIT_GROUP)),
         ClusterView::Fahrhilfen => Some(ViewContent::Backdrop(ASSIST_GROUP)),
-        ClusterView::Anzeigen | ClusterView::Minimal | ClusterView::Personal => None,
+        ClusterView::Minimal => Some(ViewContent::Layer("dark-texture")),
+        ClusterView::Anzeigen | ClusterView::Personal => None,
+    }
+}
+
+/// Visibility scope of a cluster slot across full views vs. [`ClusterView::Minimal`].
+#[derive(Clone, Copy)]
+enum GaugeScope {
+    /// Shown in every lit cluster view, including `Minimal` and Dark blackout.
+    Always,
+    /// Shown only in full-gauge views (hidden in `Minimal` and Dark blackout).
+    FullGauges,
+}
+
+impl GaugeScope {
+    fn alpha(self, full_alpha: f32) -> f32 {
+        match self {
+            GaugeScope::Always => 1.0,
+            GaugeScope::FullGauges => full_alpha,
+        }
+    }
+
+    fn is_shown(self, full_gauges: bool) -> bool {
+        match self {
+            GaugeScope::Always => true,
+            GaugeScope::FullGauges => full_gauges,
+        }
+    }
+}
+
+/// One cluster chrome or foreground slot with its visibility scope and ignition reveal window.
+#[derive(Clone, Copy)]
+struct ClusterSlot {
+    paint: Paint,
+    scope: GaugeScope,
+    reveal: Fade,
+}
+
+impl ClusterSlot {
+    const fn always(paint: Paint, reveal: Fade) -> Self {
+        Self { paint, scope: GaugeScope::Always, reveal }
+    }
+
+    const fn full_gauges(paint: Paint, reveal: Fade) -> Self {
+        Self { paint, scope: GaugeScope::FullGauges, reveal }
     }
 }
 
@@ -193,23 +245,24 @@ const SELECTION_LAYER: &str = "selection";
 /// `FieldId::Odometer`).
 const PRE_START_PLACEHOLDERS: [&str; 2] = ["pre-trip", "pre-odometer"];
 
-/// Static header and bottom-strip chrome layers with their ignition reveal windows.
-const CLUSTER_CHROME: [(Paint, Fade); 6] = [
-    (Paint::Layer("cl-header-art"), Fade::In(1450.0, 1800.0)),
-    (Paint::Layer("cl-temperature"), Fade::In(1620.0, 1820.0)),
-    (Paint::Readings(ReadingGroup::Header), Fade::In(1620.0, 1820.0)),
-    (Paint::Layer("cl-status-strip"), Fade::In(720.0, 1000.0)),
-    (Paint::Layer("cl-trip"), Fade::In(720.0, 1000.0)),
-    (Paint::Layer("cl-odometer"), Fade::In(720.0, 1000.0)),
+/// Header and bottom-strip chrome layers with their visibility scopes and ignition reveal windows.
+const CLUSTER_CHROME: [ClusterSlot; 7] = [
+    ClusterSlot::always(Paint::Layer("cl-header-art"), Fade::In(1450.0, 1800.0)),
+    ClusterSlot::always(Paint::Layer("cl-temperature"), Fade::In(1620.0, 1820.0)),
+    ClusterSlot::always(Paint::Readings(ReadingGroup::Header), Fade::In(1620.0, 1820.0)),
+    ClusterSlot::always(Paint::Layer("cl-status-strip"), Fade::In(720.0, 1000.0)),
+    ClusterSlot::always(Paint::Layer("cl-trip"), Fade::In(720.0, 1000.0)),
+    ClusterSlot::always(Paint::Layer("cl-odometer"), Fade::In(720.0, 1000.0)),
+    ClusterSlot::full_gauges(Paint::Layer("cl-fuel"), Fade::In(1290.0, 1570.0)),
 ];
 
 /// Left-pane foreground instruments drawn above the body sweep / backgrounds.
-const CLUSTER_FOREGROUND: [(Paint, Fade); 5] = [
-    (Paint::Readings(ReadingGroup::Gear), Fade::In(1400.0, 1580.0)),
-    (Paint::Layer("cl-graduations"), Fade::In(1770.0, 1980.0)),
-    (Paint::Readings(ReadingGroup::Scale), Fade::In(1770.0, 1980.0)),
-    (Paint::Layer("cl-speed"), Fade::In(1830.0, 2050.0)),
-    (Paint::Readings(ReadingGroup::Speed), Fade::In(1830.0, 2050.0)),
+const CLUSTER_FOREGROUND: [ClusterSlot; 5] = [
+    ClusterSlot::always(Paint::Readings(ReadingGroup::Gear), Fade::In(1400.0, 1580.0)),
+    ClusterSlot::full_gauges(Paint::Layer("cl-graduations"), Fade::In(1770.0, 1980.0)),
+    ClusterSlot::full_gauges(Paint::Readings(ReadingGroup::Scale), Fade::In(1770.0, 1980.0)),
+    ClusterSlot::always(Paint::Layer("cl-speed"), Fade::In(1830.0, 2050.0)),
+    ClusterSlot::always(Paint::Readings(ReadingGroup::Speed), Fade::In(1830.0, 2050.0)),
 ];
 
 /// Pre-start layers (after `pre-background`) in `pre-start.json` `drawOrder` with their ignition
@@ -226,14 +279,11 @@ const PRE_START_LAYERS: [(&str, bool, Fade); 7] = [
 
 /// Every artwork layer ID that the upper-panel composer can emit, checked by [`super::check`].
 pub fn required_layers() -> impl Iterator<Item = &'static str> {
-    let chrome = CLUSTER_CHROME.iter().filter_map(|(paint, _)| match *paint {
-        Paint::Layer(id) => Some(id),
-        _ => None,
-    });
-    let foreground = CLUSTER_FOREGROUND.iter().filter_map(|(paint, _)| match *paint {
-        Paint::Layer(id) => Some(id),
-        _ => None,
-    });
+    let slots =
+        CLUSTER_CHROME.iter().chain(&CLUSTER_FOREGROUND).filter_map(|slot| match slot.paint {
+            Paint::Layer(id) => Some(id),
+            _ => None,
+        });
     let pre_start = PRE_START_LAYERS.iter().map(|&(id, _, _)| id);
     STATIC_BACKDROPS
         .into_iter()
@@ -241,8 +291,7 @@ pub fn required_layers() -> impl Iterator<Item = &'static str> {
         .chain(ITEM_LAYERS)
         .chain(SPLIT_GROUP.iter().copied())
         .chain(ASSIST_GROUP.iter().copied())
-        .chain(chrome)
-        .chain(foreground)
+        .chain(slots)
         .chain(pre_start)
 }
 
@@ -284,27 +333,17 @@ pub fn steady_pre_start(handbrake: bool) -> Vec<Op> {
 }
 
 /// Display list for the Dark blackout endpoint (cluster lit, blackout active).
+///
+/// Shares the exact visual composition of [`ClusterView::Minimal`] (plain dark left backdrop,
+/// right-pane dark mosaic wallpaper, no speed-tape graduations or fuel gauge).
 pub fn steady_dark(timing: &Timing) -> Vec<Op> {
-    let mut ops = Vec::with_capacity(14);
-    for &(paint, _) in &CLUSTER_CHROME {
-        ops.push(Op::faded(paint, 1.0));
-    }
-    ops.push(Op::faded(Paint::Readings(ReadingGroup::TripOdometer), 1.0));
-    // `dark-left` covers the exact bounds of `cl-fixed-instruments` without its blue accents.
-    ops.push(Op::layer("dark-left"));
-    ops.push(Op::faded(Paint::Readings(ReadingGroup::SpeedLimit), 1.0));
-    ops.push(Op::layer("pane-night"));
-    ops.push(Op::clipped(Paint::Layer("dark-texture"), 1.0, timing.pane));
-    // Omit `cl-graduations` and scale text in Dark mode; retain gear and speed.
-    ops.push(Op::faded(Paint::Readings(ReadingGroup::Gear), 1.0));
-    ops.push(Op::layer("cl-speed"));
-    ops.push(Op::faded(Paint::Readings(ReadingGroup::Speed), 1.0));
-    ops
+    steady_cluster(ClusterView::Minimal, Scene::default(), timing)
 }
 
 /// Display list for the steady lit cluster in `view` (no reveal or view change in progress).
 pub fn steady_cluster(view: ClusterView, scene: Scene, timing: &Timing) -> Vec<Op> {
-    cluster_frame(20, |ops| push_view_content(view, scene, 1.0, timing.pane, ops))
+    let full_alpha = if view.shows_full_gauges() { 1.0 } else { 0.0 };
+    cluster_frame(21, full_alpha, |ops| push_view_content(view, scene, 1.0, timing.pane, ops))
 }
 
 /// Display list for the 1050 ms mosaic view change from `from` to `to` at elapsed `t_ms`.
@@ -315,12 +354,18 @@ pub fn view_change_frame(
     scene: Scene,
     timing: &Timing,
 ) -> Vec<Op> {
-    cluster_frame(80, |ops| {
-        let alpha_out = 1.0 - smooth(t_ms, 145.0, 475.0);
+    let alpha_out = 1.0 - smooth(t_ms, 145.0, 475.0);
+    let alpha_in = smooth(t_ms, 530.0, 900.0);
+    let full_alpha = match (from.shows_full_gauges(), to.shows_full_gauges()) {
+        (true, true) => 1.0,
+        (false, false) => 0.0,
+        (true, false) => alpha_out,
+        (false, true) => alpha_in,
+    };
+    cluster_frame(80, full_alpha, |ops| {
         if alpha_out > 0.0 {
             push_view_content(from, scene, alpha_out, timing.pane, ops);
         }
-        let alpha_in = smooth(t_ms, 530.0, 900.0);
         if alpha_in > 0.0 {
             push_view_content(to, scene, alpha_in, timing.pane, ops);
         }
@@ -331,24 +376,34 @@ pub fn view_change_frame(
 /// Display list for the 1050 ms staggered mosaic brick wipe played when the cluster switches colour
 /// theme while keeping `view` active.
 pub fn theme_change_frame(view: ClusterView, t_ms: f32, scene: Scene, timing: &Timing) -> Vec<Op> {
-    cluster_frame(80, |ops| {
+    let full_alpha = if view.shows_full_gauges() { 1.0 } else { 0.0 };
+    cluster_frame(80, full_alpha, |ops| {
         push_view_content(view, scene, 1.0, timing.pane, ops);
         mosaic_pass(t_ms, SweepDirection::Forward, timing, ops);
     })
 }
 
-fn cluster_frame(capacity: usize, right_pane: impl FnOnce(&mut Vec<Op>)) -> Vec<Op> {
+fn cluster_frame(
+    capacity: usize,
+    full_alpha: f32,
+    right_pane: impl FnOnce(&mut Vec<Op>),
+) -> Vec<Op> {
     let mut ops = Vec::with_capacity(capacity);
-    for &(paint, _) in &CLUSTER_CHROME {
-        ops.push(Op::faded(paint, 1.0));
+    for slot in CLUSTER_CHROME {
+        push_faded(&mut ops, slot.paint, slot.scope.alpha(full_alpha));
     }
     ops.push(Op::faded(Paint::Readings(ReadingGroup::TripOdometer), 1.0));
-    ops.push(Op::layer("cl-fixed-instruments"));
+    // `dark-left` covers the exact bounds of `cl-fixed-instruments` without its checkerboard
+    // tiles; omit it once `cl-fixed-instruments` is fully opaque above it.
+    if full_alpha < 1.0 {
+        ops.push(Op::layer("dark-left"));
+    }
+    push_faded(&mut ops, Paint::Layer("cl-fixed-instruments"), full_alpha);
     ops.push(Op::faded(Paint::Readings(ReadingGroup::SpeedLimit), 1.0));
     ops.push(Op::layer("pane-night"));
     right_pane(&mut ops);
-    for &(paint, _) in &CLUSTER_FOREGROUND {
-        ops.push(Op::faded(paint, 1.0));
+    for slot in CLUSTER_FOREGROUND {
+        push_faded(&mut ops, slot.paint, slot.scope.alpha(full_alpha));
     }
     ops
 }
@@ -364,11 +419,12 @@ pub fn reveal_frame(
     scene: Scene,
     timing: &Timing,
 ) -> Vec<Op> {
+    let full_gauges = view.shows_full_gauges();
     let mut ops = Vec::with_capacity(120);
     if from_pre_start {
         // All four covering cluster regions (`cl-header-art`, `cl-status-strip`,
-        // `cl-fixed-instruments`, `pane-night`) are opaque by 1870 ms, so drop the occluded
-        // pre-start backdrop once covered.
+        // `cl-fixed-instruments`/`dark-left`, `pane-night`) are opaque by 1870 ms, so drop the
+        // occluded pre-start backdrop once covered.
         if t_ms < 1870.0 {
             ops.push(Op::layer("pre-background"));
         }
@@ -383,15 +439,18 @@ pub fn reveal_frame(
         ops.push(Op::layer("lvds-navigation"));
     }
 
-    for &(paint, fade) in &CLUSTER_CHROME {
-        push_faded(&mut ops, paint, fade.eval(t_ms));
+    for slot in CLUSTER_CHROME {
+        if slot.scope.is_shown(full_gauges) {
+            push_faded(&mut ops, slot.paint, slot.reveal.eval(t_ms));
+        }
     }
     let trip_alpha = if from_pre_start { 1.0 } else { Fade::In(720.0, 1000.0).eval(t_ms) };
     push_faded(&mut ops, Paint::Readings(ReadingGroup::TripOdometer), trip_alpha);
 
     sweep_pass(t_ms, timing, &mut ops);
 
-    push_faded(&mut ops, Paint::Layer("cl-fixed-instruments"), Fade::In(1630.0, 1870.0).eval(t_ms));
+    let left_layer = if full_gauges { "cl-fixed-instruments" } else { "dark-left" };
+    push_faded(&mut ops, Paint::Layer(left_layer), Fade::In(1630.0, 1870.0).eval(t_ms));
     push_faded(
         &mut ops,
         Paint::Readings(ReadingGroup::SpeedLimit),
@@ -400,8 +459,10 @@ pub fn reveal_frame(
     push_faded(&mut ops, Paint::Layer("pane-night"), Fade::In(1290.0, 1570.0).eval(t_ms));
     push_reveal_view_content(view, scene, t_ms, timing.pane, &mut ops);
 
-    for &(paint, fade) in &CLUSTER_FOREGROUND {
-        push_faded(&mut ops, paint, fade.eval(t_ms));
+    for slot in CLUSTER_FOREGROUND {
+        if slot.scope.is_shown(full_gauges) {
+            push_faded(&mut ops, slot.paint, slot.reveal.eval(t_ms));
+        }
     }
     ops
 }
@@ -528,8 +589,8 @@ pub fn mosaic_pass(t_ms: f32, direction: SweepDirection, timing: &Timing, out: &
 
 /// Appends the 10×10 ignition brick sweep across the whole cluster body (`timing.body`).
 ///
-/// Skipped once `t_ms >= 1870.0` because `cl-fixed-instruments` and `pane-night` above it are both
-/// 100 % opaque by that time.
+/// Skipped once `t_ms >= 1870.0` because `cl-fixed-instruments`/`dark-left` and `pane-night`
+/// above it are both 100 % opaque by that time.
 pub fn sweep_pass(t_ms: f32, timing: &Timing, out: &mut Vec<Op>) {
     if t_ms >= 1870.0 {
         return;
@@ -585,6 +646,7 @@ fn push_view_content(view: ClusterView, scene: Scene, opacity: f32, pane: Rect, 
     let paint = match content {
         ViewContent::Feed => Paint::Feed,
         ViewContent::Guidance => Paint::Guidance,
+        ViewContent::Layer(id) => Paint::Layer(id),
         ViewContent::Backdrop(group) => Paint::Group(group.as_slice()),
     };
     ops.push(Op::clipped(paint, opacity, pane));
@@ -613,6 +675,11 @@ fn push_reveal_view_content(
         ViewContent::Guidance => {
             if road_alpha > 0.0 {
                 ops.push(Op::clipped(Paint::Guidance, road_alpha, pane));
+            }
+        }
+        ViewContent::Layer(id) => {
+            if tex_alpha > 0.0 {
+                ops.push(Op::clipped(Paint::Layer(id), tex_alpha, pane));
             }
         }
         ViewContent::Backdrop(group) => {
@@ -857,6 +924,29 @@ mod tests {
         ] {
             for view in ClusterView::ALL {
                 let steady = steady_cluster(view, scene, t);
+                let has = |paint: Paint| steady.iter().any(|op| op.paint == paint);
+                assert_eq!(has(Paint::Layer("cl-fuel")), view.shows_full_gauges(), "{view:?}");
+                assert_eq!(
+                    has(Paint::Layer("cl-graduations")),
+                    view.shows_full_gauges(),
+                    "{view:?}"
+                );
+                assert_eq!(
+                    has(Paint::Readings(ReadingGroup::Scale)),
+                    view.shows_full_gauges(),
+                    "{view:?}"
+                );
+                assert_eq!(
+                    has(Paint::Layer("cl-fixed-instruments")),
+                    view.shows_full_gauges(),
+                    "{view:?}"
+                );
+                assert_eq!(has(Paint::Layer("dark-left")), !view.shows_full_gauges(), "{view:?}");
+                assert_eq!(
+                    has(Paint::Layer("dark-texture")),
+                    !view.shows_full_gauges(),
+                    "{view:?}"
+                );
                 for from_pre in [false, true] {
                     let expected_start =
                         if from_pre { steady_pre_start(scene.handbrake) } else { steady_asleep() };
@@ -886,6 +976,44 @@ mod tests {
                     }
                 }
             }
+            assert_eq!(steady_dark(t), steady_cluster(ClusterView::Minimal, scene, t));
         }
+    }
+
+    #[test]
+    fn minimal_view_crossfades_full_gauges_and_keeps_minimal_layout_during_theme_wipe() {
+        let t = timing();
+        let scene = Scene { handbrake: true, feed: true, guidance: false };
+
+        // Mid-transition Navigation -> Minimal: full gauges fade out together over dark-left.
+        let mid_to_min =
+            view_change_frame(ClusterView::Navigation, ClusterView::Minimal, 310.0, scene, t);
+        let fuel_out = mid_to_min.iter().find(|op| op.paint == Paint::Layer("cl-fuel")).unwrap();
+        let left_out =
+            mid_to_min.iter().find(|op| op.paint == Paint::Layer("cl-fixed-instruments")).unwrap();
+        let grad_out =
+            mid_to_min.iter().find(|op| op.paint == Paint::Layer("cl-graduations")).unwrap();
+        let scale_out =
+            mid_to_min.iter().find(|op| op.paint == Paint::Readings(ReadingGroup::Scale)).unwrap();
+        assert!(fuel_out.opacity > 0.0 && fuel_out.opacity < 1.0);
+        assert_eq!(fuel_out.opacity, left_out.opacity);
+        assert_eq!(fuel_out.opacity, grad_out.opacity);
+        assert_eq!(fuel_out.opacity, scale_out.opacity);
+        assert!(mid_to_min.iter().any(|op| op.paint == Paint::Layer("dark-left")));
+
+        // Mid-transition Minimal -> Navigation: full gauges fade in over dark-left.
+        let mid_to_nav =
+            view_change_frame(ClusterView::Minimal, ClusterView::Navigation, 715.0, scene, t);
+        let fuel_in = mid_to_nav.iter().find(|op| op.paint == Paint::Layer("cl-fuel")).unwrap();
+        assert!(fuel_in.opacity > 0.0 && fuel_in.opacity < 1.0);
+        assert!(mid_to_nav.iter().any(|op| op.paint == Paint::Layer("dark-left")));
+
+        // Theme wipe in Minimal never flashes speed tape, fuel gauge, or cl-fixed-instruments.
+        let wipe = theme_change_frame(ClusterView::Minimal, 400.0, scene, t);
+        assert!(!wipe.iter().any(|op| op.paint == Paint::Layer("cl-fuel")));
+        assert!(!wipe.iter().any(|op| op.paint == Paint::Layer("cl-graduations")));
+        assert!(!wipe.iter().any(|op| op.paint == Paint::Layer("cl-fixed-instruments")));
+        assert!(wipe.iter().any(|op| op.paint == Paint::Layer("dark-left")));
+        assert!(wipe.iter().any(|op| op.paint == Paint::Layer("dark-texture")));
     }
 }

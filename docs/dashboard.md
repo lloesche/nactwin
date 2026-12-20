@@ -53,17 +53,20 @@ labels). Speed, speed-tape graduations, gear, outside temperature, trip and odom
 over the VUC link). The head unit sends audio/radio/media/phone, speed limit and optional
 turn-by-turn guidance over CAN. The host BSI sends local time (`0x276`) directly to the cluster
 and via the VUC to the head unit; the head unit asks the BSI to set the time with `0x39b`
-([cluster.md](cluster.md)). Unmodelled warning lamps and gauges stay hidden.
+([cluster.md](cluster.md)). Unmodelled warning lamps stay hidden.
 Turning the left-lower `MODE` scroll wheel opens the cluster's
 right-hand drawer (*Anzeigen, Minimal, Personal, Navigation, Fahrhilfen*; 770 ms staggered brick
 animation), moves the highlight bar with an interruptible 183 ms glide or 249 ms wrap, and switches
-views with the 1.05 s 6×10 mosaic transition on push or after a 4 s idle timeout. In *Navigation* when no
-live LVDS2 picture is shown, active CAN turn-by-turn guidance renders by default (disable with
-`--no-cluster-guidance`), falling back to the cluster's split driving-assist backdrop when idle;
-*Fahrhilfen* shows the full driving-assist road view; the other three modes show the night backdrop
-until artwork is added. Pressing the display-blackout key
-switches the cluster immediately to its *Dark* endpoint (dark left backdrop without scale
-graduations, dark right texture) while still forwarding `dark` to the NAC. Switching the ignition
+views with the 1.05 s 6×10 mosaic transition on push or after a 4 s idle timeout. In *Navigation*
+when no live LVDS2 picture is shown, active CAN turn-by-turn guidance renders by default (disable
+with `--no-cluster-guidance`), falling back to the cluster's split driving-assist backdrop when
+idle; *Fahrhilfen* shows the full driving-assist road view; *Minimal* hides the speed-tape
+graduations, left checkerboard and fuel gauge behind the plain dark left canvas and right-edge dark
+mosaic wallpaper; *Anzeigen* and *Personal* keep the night backdrop until their own artwork is
+added. The fuel gauge (`cl-fuel`) is shown as fixed artwork in the four non-*Minimal* views and
+hidden in *Minimal* and *Dark* blackout. Pressing the display-blackout key switches the cluster
+immediately to its *Dark* endpoint (sharing *Minimal*'s dark layout) while still forwarding `dark`
+to the NAC. Switching the ignition
 off returns the upper panel to the pre-start prompt while the comfort CAN bus stays awake; once the
 bus enters standby or power is cut, the upper panel goes dark.
 
@@ -91,8 +94,8 @@ A separate ECU that composes its own picture:
 | Area | Content | Source in the emulator |
 |---|---|---|
 | left (driver side) | speed (digital; the analog dial belongs to the cluster's other view), speed-tape graduations, gear (`P`/`R`/`N`/`D`), speed-limit sign, warning and assistance icons | speed, scale numbers (derived from speed) and gear from `nac_vuc::can::Vehicle` rendered in `Cluster260-Regular.ttf`; speed-limit sign decoded from head-unit CAN `0x1e9` (`nac-cluster`, [cluster.md](cluster.md)); warning lamps unmodelled |
-| top bar | outside temperature (vehicle), audio/radio/media/phone source, clock | outside temperature from `nac_vuc::can::Vehicle` (`Cluster260-Regular.ttf`); audio/phone (`0x328` USDT, `Questrial-Regular.ttf` with `cl-radio`'s vector antenna/`FM` emblem for broadcast radio) decoded from `/dev/vuc_can` via the VUC link, clock (`Cluster260-Regular.ttf`) from BSI `0x276` (`nac-cluster`, [cluster.md](cluster.md)) |
-| bottom strip | trip distance, odometer, fuel gauge and warning icons | trip and odometer from `nac_vuc::can::Vehicle` (`Cluster260-Regular.ttf`); fuel gauge and warning icons unmodelled |
+| top bar | outside temperature (vehicle), audio/radio/media/phone source, clock | outside temperature from `nac_vuc::can::Vehicle` (`Cluster260-Regular.ttf`); audio/phone (`0x328` USDT, `Questrial-Regular.ttf` with `cl-radio`'s vector antenna/`FM` emblem for broadcast radio, showing the station name without frequency when RDS PS / DAB text is present) decoded from `/dev/vuc_can` via the VUC link, clock (`Cluster260-Regular.ttf`) from BSI `0x276` (`nac-cluster`, [cluster.md](cluster.md)) |
+| bottom strip | trip distance, odometer, fuel gauge and warning icons | trip and odometer from `nac_vuc::can::Vehicle` (`Cluster260-Regular.ttf`); fuel gauge (`cl-fuel`) shown as fixed artwork in all views except *Minimal* and *Dark* blackout; warning icons unmodelled |
 | right | navigation map | the NAC's second LVDS output (800×480), rendered directly by `GenKit` via Vivante fbdev-EGL into the second half of `/dev/fb0`; CAN turn-by-turn guidance is shown by default when no live LVDS2 picture is present (`--no-cluster-guidance` to disable) |
 
 Whether and how large the map is shown is the cluster's decision: it requests display modes
