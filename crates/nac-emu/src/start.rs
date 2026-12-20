@@ -81,8 +81,10 @@ impl Start {
             return Err(Error::Stopped);
         }
         let config = &setup.config;
-        let Choice { mode, firmware } =
+        let choice =
             bootloader::choose(config).context(|| "choosing the system to start".into())?;
+        crate::initramfs::write(config, &choice)?;
+        let mode = choice.mode;
         let boot = Boot { mode, reason: config.run_reason };
         // The factory loads the unit outside a car: no telematics box.
         let atb_ports = setup.atb_ports.filter(|_| mode != BootMode::FactoryLoad);
@@ -104,6 +106,8 @@ impl Start {
         // QEMU writes the console log afresh; begun before it starts, an earlier start's words
         // can't be taken for this one's.
         create_log(&setup.serial_log)?;
+        choice.prepare(config).context(|| "forgetting the previous installation".into())?;
+        let Choice { firmware, firmware_installed, .. } = choice;
         let (child, kill_on_exit) = spawn_qemu(setup, boot, paused, atb_ports, start_ports, stop)?;
         // From here on, a failure drops `start`, which ends its QEMU.
         let mut start = Self {
@@ -117,6 +121,10 @@ impl Start {
             station_failure: None,
             _kill_on_exit: kill_on_exit,
         };
+        if firmware_installed {
+            bootloader::begin_map_update(config, &start.firmware)
+                .context(|| "recording the pending map update".into())?;
+        }
         // Wait until QEMU serves QMP before attaching any `usb-redir` peer (onboard hub or
         // telematics box): a failing hardware accelerator (`whpx` / `kvm`), audio driver or
         // host-GPU backend (`egl-headless` / `virgl`) ends QEMU before QMP comes up, and a client

@@ -33,6 +33,10 @@ use crate::layout::{Attr, Layout};
 use crate::medium::{FILES, MOUNT_POINT, PACKAGE_DB, STEPS};
 use crate::update::{COMPLETE, FAILED};
 
+/// A machine with the current firmware skips the datastore steps. The update removes its
+/// own helper packages, so their absence cannot tell us to replay those steps.
+pub const FIRMWARE_INSTALLED: &str = "/etc/nac-firmware-installed";
+
 /// The service running the steps.
 const SERVICE: &str = "nac-emu-update.service";
 /// The program it runs.
@@ -112,6 +116,11 @@ WantedBy={SWL_TARGET}
 /// in a scratch folder, where a script looking around its working folder finds nothing of the
 /// unit's.
 fn program() -> String {
+    let image = maps::UPDATE_SYSTEM_IMAGE;
+    let datastore = crate::emmc::DATASTORE;
+    let device = crate::maps::DEVICE_NAME;
+    let package = crate::maps::MARKER_PACKAGE;
+    let version = crate::maps::MARKER_VERSION;
     format!(
         r#"#!/bin/sh
 # nac-emu: the firmware update's steps for the update system, as swl-manager runs them.
@@ -132,6 +141,8 @@ grep -q " $medium " /proc/mounts ||
 cd /tmp/nac-emu-update || fail "entering its scratch folder"
 : > "$conf"
 opkg configure || fail "finishing what an earlier run left half-installed"
+steps="$medium/{STEPS}"
+[ ! -f {FIRMWARE_INSTALLED} ] || steps=/dev/null
 while read -r step a b c d; do
     case $step in
     delete-folder)
@@ -159,7 +170,35 @@ while read -r step a b c d; do
     *)
         false ;;
     esac || fail "$step $a $b"
-done < "$medium/{STEPS}"
+done < "$steps" || fail "reading firmware steps"
+
+update_maps() {{
+    name=
+    if [ -b /dev/{device} ]; then
+        read -r name version extra < {image}/{version} &&
+            [ -n "$version" ] && [ -z "$extra" ] && [ -s {image}/{package} ] ||
+            fail "reading the map package"
+        case "$name" in map-?*) ;; *) fail "invalid map package name" ;; esac
+        installed "$name" "$version" && return 0
+    fi
+    # The update root lacks the production system's link to the eMMC.
+    [ -d /media/datastore ] || ln -s {datastore}/media/datastore /media/datastore ||
+        fail "linking the datastore"
+    previous=$(opkg list-installed 'map-*') || fail "listing installed maps"
+    if [ -n "$previous" ]; then
+        opkg remove 'map-*' || fail "removing the previous map"
+        remaining=$(opkg list-installed 'map-*') || fail "checking installed maps"
+        [ -z "$remaining" ] || fail "the previous map is still installed"
+    fi
+    if [ -n "$name" ]; then
+        opkg install {image}/{package} && installed "$name" "$version" ||
+            fail "installing $name $version"
+    fi
+}}
+update_maps
+# ApplicationInstaller would reuse the inventory from before the update, even after
+# a retry where opkg already finished. Let it rebuild both files on the next boot.
+rm -f /var/packages.lst /var/systeminfo.ini || fail "clearing the software inventory cache"
 sync
 echo "{COMPLETE}"
 exec systemctl reboot
@@ -218,12 +257,35 @@ mod tests {
     }
 
     #[test]
+    fn a_map_change_skips_firmware_steps_but_runs_opkg_before_completion() {
+        let program = program();
+        let mut lines = program.lines().map(str::trim);
+        for step in [
+            r#"[ ! -f /etc/nac-firmware-installed ] || steps=/dev/null"#,
+            r#"done < "$steps""#,
+            "update_maps() {",
+            r#"[ -n "$version" ]"#,
+            r#"fail "reading the map package""#,
+            r#"installed "$name" "$version" && return 0"#,
+            "opkg remove 'map-*' || fail",
+            r#"[ -z "$remaining" ] || fail"#,
+            "opkg install /mnt/nac-emu-maps/.map.ipk && installed",
+            "update_maps",
+            "rm -f /var/packages.lst /var/systeminfo.ini || fail",
+            "sync",
+            &format!("echo \"{COMPLETE}\""),
+        ] {
+            assert!(lines.any(|line| line.starts_with(step)), "missing or out of order: {step}");
+        }
+    }
+
+    #[test]
     fn the_program_runs_the_mediums_steps_on_the_updates_database() {
         let program = program();
         assert!(program.contains("--opkglibdir=/Data/mnt-wt/opkg"), "{program}");
         assert!(program.contains("/dev/disk/by-id/virtio-nac-medium \"$medium\""));
         assert!(program.contains(r#"tar -xzf "$medium/files/$b" -C "$a""#));
-        assert!(program.contains(r#"done < "$medium/steps""#));
+        assert!(program.contains(r#"steps="$medium/steps""#));
         assert!(program.contains("opkg configure || fail "));
         // Only a folder lstat finds is deleted, and only it can fail; a file's deletion can't.
         assert!(program.contains(r#"if [ -d "$a" ] && [ ! -L "$a" ]; then"#));

@@ -377,13 +377,27 @@ the navigation folder as a filesystem of its own, as it is after the update:
   app keeps it in its cache's `maps/` folder as `maps-<media id>-<hash>.img`, shared by every
   firmware and machine.
 - **Host, per machine.** `nac-emu` attaches the image read-only, with the eMMC (`--maps`).
+  Its stamp is part of the installed record. Adding, replacing or removing a map starts the
+  update system once. When the firmware stamp still matches on a provisioned unit, the host
+  includes `/etc/nac-firmware-installed` in the guest payload so that the update leaves the
+  firmware's datastore and packages alone. Once QEMU starts, the host marks the map
+  record pending. An interrupted map update retries even if the original disk is selected
+  again. A full update forgets the old installation before partitioning the eMMC.
+  Only a completed update records the new inventory.
+- **Guest, on update.** The image also carries the verified marker package (`.map.ipk`) and
+  its control file's name and version (`.map-version`). The update system binds only `map/`
+  from the image, leaving its parent writable. It uses opkg to replace an older map package
+  or remove it when the disk is gone. This registers the version with the software inventory,
+  which reads the date from the package's marker in the navigation folder. At the end of
+  the update the system clears the cached package list and system information in persistent
+  `/var` so that the application installer rebuilds them on the next boot.
 - **Guest, every boot.** `nac-init` checks that the image holds a filesystem and names its disk
   `/dev/nac-maps` (a udev rule keeps the name). A service of the emulation overlay mounts it
   over the datastore's own navigation folder (empty in the firmware's datastore) at
   `/mnt/mmc_ovip/media/datastore/nav`, once the firmware's `early-init-emmc.sh` has mounted the
   datastore and before `media-datastore.service`, which everything of the navigation starts
-  after. Nothing is copied: a first boot with maps is as quick as one without, and the eMMC
-  keeps its size. Without a map disk the service is skipped by its condition: the navigation
+  after. The large map databases stay on the image and the eMMC keeps its size.
+  Without a map disk the service is skipped by its condition: the navigation
   finds the datastore's own, empty folder, as on a unit without maps, and its services run as
   they do there.
 

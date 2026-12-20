@@ -50,7 +50,7 @@ pub(super) enum Placement {
 }
 
 /// Where the update system mounts the whole image.
-const UPDATE_SYSTEM_IMAGE: &str = "/mnt/nac-emu-maps";
+pub(super) const UPDATE_SYSTEM_IMAGE: &str = "/mnt/nac-emu-maps";
 
 /// The service mounting the image.
 fn service(placement: Placement) -> String {

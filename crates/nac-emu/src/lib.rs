@@ -94,7 +94,6 @@ pub use initramfs::GuestFile;
 pub use machine::{
     DEFAULT_MEMORY_MIB, Endpoints, MAX_CPUS, MachineConfig, Ports, UNIT_CPUS, Update,
 };
-use nac_image::boot::VUC_CONFIG_PATH;
 use nac_image::bootloader::BootMode;
 use nac_image::update::System;
 use nac_link::deadline::{Deadline, SLICE, Stop, stopped};
@@ -332,24 +331,6 @@ impl Machine {
             }
             None => Ports::free().context(|| "finding free ports".into())?,
         };
-
-        let init =
-            fs::read(&config.init).context(|| format!("reading {}", config.init.display()))?;
-        let qemu_arm = fs::read(&config.qemu_arm)
-            .context(|| format!("reading {}", config.qemu_arm.display()))?;
-        let mut payload = config.payload.clone();
-        payload.push(GuestFile::new(VUC_CONFIG_PATH, config.vuc.text().into_bytes(), 0o644));
-        let resources = &config.update.resources;
-        let archive =
-            File::open(resources).and_then(nac_image::factory::vehicle_calibration).context(
-                || format!("preparing the vehicle calibration from {}", resources.display()),
-            )?;
-        payload.push(GuestFile::new(nac_image::emulation::LANGUAGE_ARCHIVE, archive, 0o644));
-        let initramfs = initramfs::build(&init, &qemu_arm, &payload)
-            .map_err(|err| Error::Config(err.to_string()))?;
-        let initramfs_path = config.initramfs_path();
-        fs::write(&initramfs_path, initramfs)
-            .context(|| format!("writing {}", initramfs_path.display()))?;
 
         if !config.nand.exists() {
             // A new NAND holds no firmware.

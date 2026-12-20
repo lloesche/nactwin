@@ -26,7 +26,9 @@ use std::ops::ControlFlow;
 use std::path::Path;
 
 use nac_image::ext2::{Ext2Builder, Metadata, Tally};
-use nac_image::maps::{CURRENT_LINK, MAP_DIR, current_target, package_dir};
+use nac_image::maps::{
+    CURRENT_LINK, MAP_DIR, MARKER_PACKAGE, MARKER_VERSION, current_target, package_dir,
+};
 use sha2::{Digest, Sha256};
 use tar::EntryType;
 
@@ -85,9 +87,21 @@ pub fn extract_maps(
     let total = packages.iter().map(Payload::stored_size).sum::<u64>() + ipk.stored_size();
     let mut markers = Vec::new();
     ipk.decrypt_into(None, &mut markers, |p| progress(Progress { done: p.done, total }))?;
+    let control = ipk::control(&markers)?;
+    let info = package.info();
+    if control.package != info.update_type
+        || control.version != info.version
+        || nac_image::medium::plain_name(&control.package).is_err()
+        || nac_image::medium::word(&control.version).is_err()
+    {
+        return Err(Error::malformed("map update", "unexpected marker package name or version"));
+    }
+    let version = format!("{} {}\n", control.package, control.version);
 
-    let ImageSetup { options, folder } =
-        ImageSetup::new(package, &tally(package, &packages, &markers)?, "nac-maps");
+    let mut entries = tally(package, &packages, &markers)?;
+    entries.add_file(MARKER_PACKAGE, markers.len() as u64);
+    entries.add_file(MARKER_VERSION, version.len() as u64);
+    let ImageSetup { options, folder } = ImageSetup::new(package, &entries, "nac-maps");
     write_atomically(out, |file| {
         let mut install = Install {
             image: Ext2Builder::new(file, options, folder)?,
@@ -108,6 +122,13 @@ pub fn extract_maps(
         install.verify_files()?;
         let (package_id, map_path) = install.link_current()?;
         install.add_markers(&markers)?;
+        // The extracted files alone do not tell the unit's software inventory about the map.
+        let meta = Metadata { mode: 0o644, ..folder };
+        for (name, mut bytes) in
+            [(MARKER_PACKAGE, markers.as_slice()), (MARKER_VERSION, version.as_bytes())]
+        {
+            install.add_file(name, meta, bytes.len() as u64, &mut bytes)?;
+        }
         let files = install.files;
         install.image.finish()?;
         Ok(MapImage { package_id, map_path, files })
@@ -551,13 +572,17 @@ mod tests {
                 .files
                 .push((format!("{root}/Data/data-pkg/NAV/MAP/MAP_{i}.ttpkg"), package));
         }
-        let markers = ipk::tests::package(&[
-            ("./", b""),
-            ("./media/", b""),
-            ("./media/datastore/", b""),
-            ("./media/datastore/nav/", b""),
-            ("./media/datastore/nav/eur-28.0.0", b""),
-        ]);
+        let markers = ipk::tests::named_package(
+            "map-eur",
+            "28.0.0-r0",
+            &[
+                ("./", b""),
+                ("./media/", b""),
+                ("./media/datastore/", b""),
+                ("./media/datastore/nav/", b""),
+                ("./media/datastore/nav/eur-28.0.0", b""),
+            ],
+        );
         test_package.files.push((format!("{root}/Data/packages/map-eur.ipk"), markers));
         test_package.hashes = test_package
             .files
@@ -574,6 +599,18 @@ mod tests {
     }
 
     #[test]
+    fn a_marker_for_another_version_is_rejected_before_writing_the_image() {
+        let dir = TempDir::new("maps-version");
+        let mut package = test_package(Map::new().packages(ID, |_| {}));
+        package.update_info = package.update_info.replace("28.0.0-r0", "29.0.0-r0");
+        let update = UpdatePackage::open(package.write(dir.path())).unwrap();
+        let out = dir.path().join("maps.img");
+        let error = extract_maps(&update, &out, |_| ControlFlow::Continue(())).unwrap_err();
+        assert!(error.to_string().contains("unexpected marker"), "{error}");
+        assert!(!out.exists());
+    }
+
+    #[test]
     fn installs_the_packages_into_one_folder_with_current_linking_the_map() {
         let dir = TempDir::new("maps-image");
         let map = Map::new();
@@ -581,8 +618,8 @@ mod tests {
         let image = image.unwrap();
         assert_eq!(image.package_id, ID);
         assert_eq!(image.map_path, format!("0158ab/{DATA}/Europe"));
-        // cnode.dat, the .meta, ROOT.NDS, package.id, the list and its signature, the marker.
-        assert_eq!(image.files, 7);
+        // Six navigation files, a marker, the package and its identity.
+        assert_eq!(image.files, 9);
         // Sized for what it holds: a few hundred kilobytes, and some room.
         let size = fs::metadata(&out).unwrap().len();
         assert!(size < 2 << 20, "{size} bytes");
@@ -598,7 +635,13 @@ mod tests {
         assert_eq!(current, format!("/media/datastore/nav/{europe}"));
         assert_eq!(fs.stat("eur-28.0.0").unwrap().kind, FileType::File);
         let root: Vec<_> = fs.read_dir("").unwrap().into_iter().map(|e| e.name).collect();
-        assert_eq!(root, [".", "..", "lost+found", "map", "eur-28.0.0"]);
+        assert_eq!(
+            root,
+            [".", "..", "lost+found", "map", "eur-28.0.0", MARKER_PACKAGE, MARKER_VERSION]
+        );
+        let control = ipk::control(&fs.read_file(MARKER_PACKAGE).unwrap()).unwrap();
+        assert_eq!(control.package, "map-eur");
+        assert_eq!(fs.read_file(MARKER_VERSION).unwrap(), b"map-eur 28.0.0-r0\n");
     }
 
     #[test]

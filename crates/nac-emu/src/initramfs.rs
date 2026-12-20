@@ -3,12 +3,13 @@
 //! filesystem at every boot.
 
 use std::collections::BTreeSet;
+use std::fs::{self, File};
 use std::io;
 use std::path::Path;
 
-use nac_image::boot::PAYLOAD_DIR;
+use nac_image::boot::{PAYLOAD_DIR, VUC_CONFIG_PATH};
 
-use crate::cpio;
+use crate::{Context, Error, MachineConfig, bootloader, cpio};
 
 /// A file for the guest's root filesystem.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +47,32 @@ impl GuestFile {
         }
         Ok(parts)
     }
+}
+
+/// Write the payload for this boot after the bootloader has chosen its system.
+pub(crate) fn write(config: &MachineConfig, choice: &bootloader::Choice) -> Result<(), Error> {
+    let init = fs::read(&config.init).context(|| format!("reading {}", config.init.display()))?;
+    let qemu_arm =
+        fs::read(&config.qemu_arm).context(|| format!("reading {}", config.qemu_arm.display()))?;
+    let mut payload = config.payload.clone();
+    if choice.firmware_installed {
+        payload.push(GuestFile::new(
+            nac_image::emulation::update_system::FIRMWARE_INSTALLED,
+            [],
+            0o644,
+        ));
+    }
+    payload.push(GuestFile::new(VUC_CONFIG_PATH, config.vuc.text().into_bytes(), 0o644));
+    let resources = &config.update.resources;
+    let archive = File::open(resources)
+        .and_then(nac_image::factory::vehicle_calibration)
+        .context(|| format!("preparing the vehicle calibration from {}", resources.display()))?;
+    payload.push(GuestFile::new(nac_image::emulation::LANGUAGE_ARCHIVE, archive, 0o644));
+    let initramfs =
+        build(&init, &qemu_arm, &payload).map_err(|err| Error::Config(err.to_string()))?;
+    let initramfs_path = config.initramfs_path();
+    fs::write(&initramfs_path, initramfs)
+        .context(|| format!("writing {}", initramfs_path.display()))
 }
 
 /// Builds the initramfs image (an uncompressed newc cpio archive), embedding `init` at `/init`,

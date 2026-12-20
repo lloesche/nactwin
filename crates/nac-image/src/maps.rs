@@ -22,6 +22,7 @@
 //!                                      list, `<package>_data/<region>/…` with the databases)
 //! map/current -> /media/datastore/nav/map/<package dir>/<package>_data/<region>
 //! <region>-<version>, map_date_<date>  the version markers of the update's `.ipk`
+//! .map.ipk, .map-version               the package and its identity for the update system
 //! ```
 
 use crate::emmc::DATASTORE;
@@ -42,6 +43,12 @@ pub fn mount_point() -> String {
 /// The map folder in the image (GenKit's `map_base_path`, relative to [`NAV_DIR`]).
 pub const MAP_DIR: &str = "map";
 
+/// The original marker package, for the update system to register with opkg.
+pub const MARKER_PACKAGE: &str = ".map.ipk";
+
+/// The package name and version from its control file, one line for the update program.
+pub const MARKER_VERSION: &str = ".map-version";
+
 /// The link to the map in use, in the image.
 pub const CURRENT_LINK: &str = "map/current";
 
@@ -54,7 +61,7 @@ const IMAGE_EXTENSION: &str = "img";
 
 /// The version of how the image is made (layout, what is kept of each entry); with the map
 /// update's media id it makes the [`image_file_name`].
-const IMAGE_FORMAT: u32 = 2;
+const IMAGE_FORMAT: u32 = 3;
 
 /// The image's file name, `maps-<media id>-<hash>.img`: the hash covers [`IMAGE_FORMAT`], so an
 /// image made another way is never taken for this one.

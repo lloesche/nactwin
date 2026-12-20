@@ -35,6 +35,13 @@ impl Stamp {
         Ok(Self { size, hash: hash.0 })
     }
 
+    /// Reads the size and hash written by the display implementation.
+    pub fn parse(line: &str) -> Option<Self> {
+        let (size, hash) = line.strip_prefix("size=")?.split_once(" fnv1a64=")?;
+        let stamp = Self { size: size.parse().ok()?, hash: u64::from_str_radix(hash, 16).ok()? };
+        (stamp.to_string() == line).then_some(stamp)
+    }
+
     /// Whether `recorded` (as written by [`Display`](fmt::Display), surrounding whitespace
     /// ignored) is this stamp.
     pub fn matches(&self, recorded: &str) -> bool {
