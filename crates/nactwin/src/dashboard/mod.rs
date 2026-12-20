@@ -636,7 +636,7 @@ mod tests {
         let timing = &art.motion_timing;
         let screen = Rect::from_min_size(Pos2::ZERO, art.size);
         let fit = Fit::cockpit(screen, 1.0);
-        // Share the same cache across prompt, steady split-road, self-test and drawer.
+        // Share the same cache across prompt, navigation waiting, self-test and drawer.
         let mut ops = steady_pre_start(true);
         ops.extend(steady_cluster(ClusterView::Navigation, Scene::default(), timing));
         self_test_pass(2100.0, &mut ops);
@@ -664,8 +664,8 @@ mod tests {
         let english = draw(&mut dashboard, Language::English);
         for label in [
             "Press brake pedal + START",
-            "Cruise control paused",
-            "Near",
+            "Unmapped",
+            "area",
             "Oil level correct",
             "Service in 14300 km",
             "or 6 weeks",
@@ -677,17 +677,117 @@ mod tests {
         ] {
             assert_eq!(english.0.iter().filter(|s| *s == label).count(), 1, "{label}");
         }
+        assert!(
+            dashboard.sprites.keys().any(
+                |key| matches!(key, SpriteKey::Group(ids) if *ids == art::PERSONAL_BACKGROUND)
+            )
+        );
         assert!(!dashboard.sprites.keys().any(|key| match key {
-            SpriteKey::Group(_) | SpriteKey::Layer("pre-message" | "service" | "split-road") =>
-                true,
+            SpriteKey::Layer("pre-message" | "service" | "split-road" | "split-texture") => true,
             SpriteKey::Layer(id) => motion::compose::ITEM_LAYERS.contains(id),
             _ => false,
         }));
         let german = draw(&mut dashboard, Language::German);
-        assert_eq!(english.0.len(), german.0.len() + 11);
+        for label in ["Nicht", "kartographierter", "Bereich"] {
+            assert_eq!(german.0.iter().filter(|s| *s == label).count(), 1, "{label}");
+        }
+        // English replaces 9 German vector outlines (`pre-message`, `service` ×3, `item-0..4`)
+        // with text and uses 2 notice lines instead of 3 (+9 + 2 - 3 = +8).
+        assert_eq!(english.0.len(), german.0.len() + 8);
         assert!(dashboard.sprites.keys().any(|key| matches!(key, SpriteKey::Layer("pre-message"))));
         assert_eq!(draw(&mut dashboard, Language::French), english);
         assert_eq!(draw(&mut dashboard, Language::German), german);
+    }
+
+    #[test]
+    fn navigation_waiting_renders_localized_notice_inside_pane_without_split_road() {
+        use nac_vuc::can::Language;
+
+        let ctx = egui::Context::default();
+        let mut dashboard = Dashboard::new(&ctx, false);
+        let art = dashboard.art;
+        let displays = Displays { touchscreen: None, cluster_map: None };
+        let (input, _rx) = crate::events::channel();
+        let now = Instant::now();
+        dashboard.motion.observe(UpperDisplay::Cluster, now);
+
+        for size in [Vec2::new(1600.0, 900.0), Vec2::new(960.0, 540.0)] {
+            let screen = Rect::from_min_size(Pos2::ZERO, size);
+            let fit = Fit::cockpit(screen, 1.0);
+            let pane_win = fit.rect(art.navigation);
+            for (language, expected) in [
+                (Language::German, &["Nicht", "kartographierter", "Bereich"][..]),
+                (Language::English, &["Unmapped", "area"][..]),
+                (Language::French, &["Unmapped", "area"][..]),
+            ] {
+                let vehicle = CarState {
+                    ignition: nac_vuc::can::Ignition::On,
+                    language,
+                    ..Default::default()
+                };
+                let out = crate::ui::test_frame(
+                    &ctx,
+                    egui::RawInput { screen_rect: Some(screen), ..Default::default() },
+                    |ui| {
+                        dashboard.show(
+                            ui,
+                            screen,
+                            &displays,
+                            &vehicle,
+                            None,
+                            UpperDisplay::Cluster,
+                            &input,
+                            None,
+                            now,
+                        );
+                    },
+                );
+                let mut notice_bounds: Vec<(String, Rect)> = Vec::new();
+                for clipped in &out.shapes {
+                    if let egui::Shape::Text(text) = &clipped.shape {
+                        let s = text.galley.text();
+                        if expected.contains(&s) {
+                            notice_bounds.push((
+                                s.to_owned(),
+                                text.galley.mesh_bounds.translate(text.pos.to_vec2()),
+                            ));
+                        }
+                    }
+                }
+                let painted: Vec<&str> = notice_bounds.iter().map(|(s, _)| s.as_str()).collect();
+                assert_eq!(painted, expected, "{language:?} at {size:?}");
+                for (line, bounds) in &notice_bounds {
+                    assert!(
+                        bounds.min.x >= pane_win.center().x && bounds.max.x <= pane_win.max.x,
+                        "{line:?} horizontally outside bottom-right pane: {bounds:?} vs {pane_win:?}"
+                    );
+                    assert!(
+                        bounds.min.y >= pane_win.center().y && bounds.max.y <= pane_win.max.y,
+                        "{line:?} vertically outside bottom-right pane: {bounds:?} vs {pane_win:?}"
+                    );
+                }
+                for pair in notice_bounds.windows(2) {
+                    assert!(
+                        pair[0].1.max.y < pair[1].1.min.y,
+                        "notice lines {:?} and {:?} overlapped vertically: {:?} vs {:?}",
+                        pair[0].0,
+                        pair[1].0,
+                        pair[0].1,
+                        pair[1].1,
+                    );
+                }
+            }
+        }
+        assert!(
+            dashboard.sprites.keys().any(
+                |key| matches!(key, SpriteKey::Group(ids) if *ids == art::PERSONAL_BACKGROUND)
+            )
+        );
+        assert!(!dashboard.sprites.keys().any(|key| match key {
+            SpriteKey::Layer("split-road" | "split-texture") => true,
+            SpriteKey::Group(ids) => ids.contains(&"split-road") || ids.contains(&"split-texture"),
+            _ => false,
+        }));
     }
 
     #[test]

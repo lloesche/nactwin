@@ -10,7 +10,7 @@ use nac_cluster::Cluster;
 use nac_vuc::can::Vehicle as CarState;
 
 use super::art::Artwork;
-use super::cluster::labels::{Lettering, labels};
+use super::cluster::labels::{self, Lettering, labels};
 use super::cluster::{self, ClusterSlots};
 use super::cluster_fonts::cluster_layout;
 use super::fit::Fit;
@@ -76,13 +76,6 @@ pub(super) fn draw(
             Paint::TranslatedLayer { id, offset } => {
                 draw_layer(&target, fit, sprites, ctx, layout, id, offset);
             }
-            // The steady navigation backdrop normally bakes its two layers into one sprite.
-            // Reuse the reveal layers when the road needs live lettering.
-            Paint::Group(ids) if ids.iter().any(|id| ctx.lettering(id).is_some()) => {
-                for &id in ids {
-                    draw_layer(&target, fit, sprites, ctx, layout, id, Vec2::ZERO);
-                }
-            }
             Paint::Group(ids) => {
                 sprites.draw(&target, fit, SpriteKey::Group(ids), || {
                     ids.iter()
@@ -120,6 +113,14 @@ pub(super) fn draw(
             }
             Paint::Guidance { rect } => {
                 cluster::draw_guidance(&target, fit, rect, ctx.cluster, ctx.palette);
+            }
+            Paint::NavigationWaiting => {
+                labels::draw_navigation_waiting(
+                    &target,
+                    fit,
+                    ctx.art.navigation,
+                    ctx.vehicle.language,
+                );
             }
             Paint::Readings(group) => {
                 if group == ReadingGroup::Header {

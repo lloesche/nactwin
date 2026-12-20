@@ -64,7 +64,9 @@ and via the VUC to the head unit; the head unit asks the BSI to set the time wit
 
 The sidebar's language selection updates the BSI immediately. The cluster reads the same
 language the BSI sends to the head unit on CAN `0x260`, including on reconnect. German preserves
-the original artwork. For English, the cluster draws the brake prompt, mode names, cruise status
+the original artwork for the brake prompt, mode names, service messages and *Personal* widgets,
+while the *Navigation* waiting notice (*Nicht kartographierter Bereich* / *Unmapped area*) is drawn
+in Questrial in every language. For English, the cluster also draws the brake prompt, mode names
 and service messages in Questrial and switches the trip and engine-temperature labels. English
 wording is best effort, to be checked against a real English cluster. All other languages currently
 use these English labels. The lamps, START badge and source abbreviations stay fixed. Media
@@ -75,7 +77,8 @@ right-hand drawer (*Anzeigen, Minimal, Personal, Navigation, Fahrhilfen*; 770 ms
 animation), moves the highlight bar with an interruptible 183 ms glide or 249 ms wrap, and switches
 views with the 1.05 s 6×10 mosaic transition on push or after a 4 s idle timeout. In *Navigation*
 when no live LVDS2 picture is shown, active CAN turn-by-turn guidance renders by default (disable
-with `--no-cluster-guidance`), falling back to the cluster's split driving-assist backdrop when
+with `--no-cluster-guidance`), falling back to the dark waiting backdrop with sparse bricks and the
+unmapped-area notice (*Nicht kartographierter Bereich* in German, *Unmapped area* in English) when
 idle; *Fahrhilfen* shows the full driving-assist road view; *Minimal* hides the speed-tape
 graduations, left checkerboard and fuel gauge behind the plain dark left canvas and right-edge dark
 mosaic wallpaper; *Anzeigen* shows the themed checkerboard, `Sofortinformationen` trip-computer card

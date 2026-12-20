@@ -15,6 +15,7 @@ use super::personal;
 use super::timing::{
     BrickColor, DRAWER_ROWS, LEFT_SWEEP_COLS, MOSAIC_COLS, Schedule, Timing, VIEW_COUNT, smooth,
 };
+use crate::dashboard::art::PERSONAL_BACKGROUND;
 
 /// Five selectable upper-cluster right-pane views in the MODE drawer's top-to-bottom order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -102,6 +103,8 @@ pub enum Paint {
     Feed { rect: Rect },
     /// CAN turn-by-turn guidance overlay in `rect` (when no live LVDS2 feed is present).
     Guidance { rect: Rect },
+    /// Waiting notice shown in `Navigation` before the LVDS2 map feed or guidance arrives.
+    NavigationWaiting,
     /// Live lettering and icons for one cluster reading group.
     Readings(ReadingGroup),
 }
@@ -209,39 +212,6 @@ impl Fade {
     }
 }
 
-/// Resolved content of the right configurable pane for one `(ClusterView, Scene)` pair.
-#[derive(Clone, Copy)]
-enum ViewContent {
-    /// Single op clipped to the right pane; `reveal_with_road` selects the road fade window
-    /// (`1480..1800 ms`) instead of the texture window (`1390..1640 ms`) during ignition reveal.
-    Single { paint: Paint, reveal_with_road: bool },
-    /// Two-layer backdrop `[texture, road]`, composited as one sprite when fully opaque or
-    /// crossfading as a view.
-    Backdrop(&'static [&'static str; 2]),
-    /// Dual `400 × 480` slots configured by CAN `0x2e9` (`scene.personal`) for `Personal`.
-    Personal,
-}
-
-fn view_content(view: ClusterView, scene: Scene, pane: Rect) -> ViewContent {
-    match view {
-        ClusterView::Anzeigen => {
-            ViewContent::Single { paint: Paint::Anzeigen, reveal_with_road: false }
-        }
-        ClusterView::Personal => ViewContent::Personal,
-        ClusterView::Navigation if scene.feed == Some(ClusterDisplayMode::FullScreen) => {
-            ViewContent::Single { paint: Paint::Feed { rect: pane }, reveal_with_road: true }
-        }
-        ClusterView::Navigation if scene.guidance => {
-            ViewContent::Single { paint: Paint::Guidance { rect: pane }, reveal_with_road: true }
-        }
-        ClusterView::Navigation => ViewContent::Backdrop(SPLIT_GROUP),
-        ClusterView::Fahrhilfen => ViewContent::Backdrop(ASSIST_GROUP),
-        ClusterView::Minimal => {
-            ViewContent::Single { paint: Paint::Layer("dark-texture"), reveal_with_road: false }
-        }
-    }
-}
-
 /// One cluster chrome or foreground slot with its visibility scope and ignition reveal window.
 #[derive(Clone, Copy)]
 struct ClusterSlot {
@@ -266,7 +236,6 @@ impl ClusterSlot {
 
 pub(in crate::dashboard) const ITEM_LAYERS: [&str; VIEW_COUNT] =
     ["item-0", "item-1", "item-2", "item-3", "item-4"];
-const SPLIT_GROUP: &[&str; 2] = &["split-texture", "split-road"];
 const ASSIST_GROUP: &[&str; 2] = &["assist-texture", "assist-road"];
 const STATIC_BACKDROPS: [&str; 6] = [
     "lvds-navigation",
@@ -433,7 +402,7 @@ pub fn required_layers() -> impl Iterator<Item = &'static str> {
         .into_iter()
         .chain([SELECTION_LAYER, "personal-divider"])
         .chain(ITEM_LAYERS)
-        .chain(SPLIT_GROUP.iter().copied())
+        .chain(PERSONAL_BACKGROUND)
         .chain(ASSIST_GROUP.iter().copied())
         .chain(slots)
         .chain(pre_start)
@@ -898,18 +867,43 @@ pub(super) fn push_clipped(ops: &mut Vec<Op>, paint: Paint, opacity: f32, clip: 
     }
 }
 
-fn push_view_content(view: ClusterView, scene: Scene, opacity: f32, pane: Rect, ops: &mut Vec<Op>) {
-    if opacity <= 0.0 {
-        return;
+fn push_pane(
+    view: ClusterView,
+    scene: Scene,
+    tex_alpha: f32,
+    road_alpha: f32,
+    pane: Rect,
+    ops: &mut Vec<Op>,
+) {
+    match view {
+        ClusterView::Anzeigen => push_clipped(ops, Paint::Anzeigen, tex_alpha, pane),
+        ClusterView::Personal => personal::push_content(scene, tex_alpha, road_alpha, pane, ops),
+        ClusterView::Navigation if scene.feed == Some(ClusterDisplayMode::FullScreen) => {
+            push_clipped(ops, Paint::Feed { rect: pane }, road_alpha, pane);
+        }
+        ClusterView::Navigation if scene.guidance => {
+            push_clipped(ops, Paint::Guidance { rect: pane }, road_alpha, pane);
+        }
+        ClusterView::Navigation => {
+            push_clipped(ops, Paint::Group(&PERSONAL_BACKGROUND), tex_alpha, pane);
+            push_clipped(ops, Paint::NavigationWaiting, road_alpha, pane);
+        }
+        ClusterView::Fahrhilfen if tex_alpha == road_alpha => {
+            push_clipped(ops, Paint::Group(ASSIST_GROUP.as_slice()), tex_alpha, pane);
+        }
+        ClusterView::Fahrhilfen => {
+            push_clipped(ops, Paint::Layer(ASSIST_GROUP[0]), tex_alpha, pane);
+            push_clipped(ops, Paint::Layer(ASSIST_GROUP[1]), road_alpha, pane);
+        }
+        ClusterView::Minimal => {
+            push_clipped(ops, Paint::Layer("dark-texture"), tex_alpha, pane);
+        }
     }
-    match view_content(view, scene, pane) {
-        ViewContent::Personal => {
-            personal::push_content(scene, opacity, opacity, pane, ops);
-        }
-        ViewContent::Single { paint, .. } => ops.push(Op::clipped(paint, opacity, pane)),
-        ViewContent::Backdrop(group) => {
-            ops.push(Op::clipped(Paint::Group(group.as_slice()), opacity, pane));
-        }
+}
+
+fn push_view_content(view: ClusterView, scene: Scene, opacity: f32, pane: Rect, ops: &mut Vec<Op>) {
+    if opacity > 0.0 {
+        push_pane(view, scene, opacity, opacity, pane, ops);
     }
 }
 
@@ -922,23 +916,7 @@ fn push_reveal_view_content(
 ) {
     let tex_alpha = Fade::In(1390.0, 1640.0).eval(t_ms);
     let road_alpha = Fade::In(1480.0, 1800.0).eval(t_ms);
-    if tex_alpha >= 1.0 && road_alpha >= 1.0 {
-        push_view_content(view, scene, 1.0, pane, ops);
-        return;
-    }
-    match view_content(view, scene, pane) {
-        ViewContent::Personal => {
-            personal::push_content(scene, tex_alpha, road_alpha, pane, ops);
-        }
-        ViewContent::Single { paint, reveal_with_road } => {
-            let alpha = if reveal_with_road { road_alpha } else { tex_alpha };
-            push_clipped(ops, paint, alpha, pane);
-        }
-        ViewContent::Backdrop(group) => {
-            push_clipped(ops, Paint::Layer(group[0]), tex_alpha, pane);
-            push_clipped(ops, Paint::Layer(group[1]), road_alpha, pane);
-        }
-    }
+    push_pane(view, scene, tex_alpha, road_alpha, pane, ops);
 }
 
 #[cfg(test)]
@@ -1376,5 +1354,48 @@ mod tests {
         assert_eq!(layers_at(4000.0), ["coolant", "service"]);
         assert_eq!(layers_at(6000.0), ["service"]);
         assert!(layers_at(duration_ms(SELF_TEST_SCHEDULE.duration)).is_empty());
+    }
+
+    #[test]
+    fn navigation_waiting_uses_sparse_backdrop_and_notice_without_split_road() {
+        let t = timing();
+        let waiting = steady_cluster(ClusterView::Navigation, Scene::default(), t);
+        assert!(waiting.contains(&Op::clipped(Paint::Group(&PERSONAL_BACKGROUND), 1.0, t.pane)));
+        assert!(waiting.contains(&Op::clipped(Paint::NavigationWaiting, 1.0, t.pane)));
+        assert!(!waiting.iter().any(|op| match op.paint {
+            Paint::Layer(id) => matches!(id, "split-road" | "split-texture"),
+            Paint::Group(ids) => ids.contains(&"split-road") || ids.contains(&"split-texture"),
+            _ => false,
+        }));
+
+        // During ignition reveal, the sparse backdrop fades in ahead of the waiting notice.
+        let mid_reveal = reveal_frame(
+            RevealOrigin::STEADY_PRE_START,
+            1550.0,
+            ClusterView::Navigation,
+            Scene::default(),
+            t,
+        );
+        let bg = mid_reveal
+            .iter()
+            .find(|op| op.paint == Paint::Group(&PERSONAL_BACKGROUND))
+            .expect("sparse backdrop must fade in during reveal");
+        let notice = mid_reveal
+            .iter()
+            .find(|op| op.paint == Paint::NavigationWaiting)
+            .expect("waiting notice must fade in during reveal");
+        assert_eq!(bg.clip, Some(t.pane));
+        assert_eq!(notice.clip, Some(t.pane));
+        assert!(bg.opacity > notice.opacity && notice.opacity > 0.0 && bg.opacity < 1.0);
+
+        // Live LVDS2 feed or active CAN guidance replaces the waiting backdrop and notice.
+        for active in [
+            Scene { feed: Some(ClusterDisplayMode::FullScreen), ..Scene::default() },
+            Scene { guidance: true, ..Scene::default() },
+        ] {
+            let ops = steady_cluster(ClusterView::Navigation, active, t);
+            assert!(!ops.iter().any(|op| op.paint == Paint::NavigationWaiting));
+            assert!(!ops.iter().any(|op| op.paint == Paint::Group(&PERSONAL_BACKGROUND)));
+        }
     }
 }

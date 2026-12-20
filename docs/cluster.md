@@ -216,11 +216,12 @@ and BSI/climate/park-aid/CDC messages (`0x224`, `0x1a9`, `0x19b`, `0x364`, `0x1d
   the stale texture on any mode change). In `Window` mode, `ERG_OVIP_EXPORT_NAV_VIDEO_FENETRE_WIDTH`
   is coded to `0x0190` (`400` px) so the head unit renders a re-centred `400 × 480` map in the left
   half of `/dev/fb2`, which `nactwin` crops by `400 / 800` into the active `Personal` half-pane.
-  Until a live LVDS2 frame arrives in `FullScreen`, the right pane shows the cluster's split
-  driving-assist backdrop when idle or CAN turn-by-turn guidance (maneuver pictogram or dynamic
-  15-segment intersection rose, 8-segment bargraph, distance, street name and ETA) when a route is
-  active; in `Window` mode the *Navigation* half-pane similarly shows CAN turn-by-turn guidance
-  when a route is active and falls back to the sparse hatched backdrop when idle. Passing
+  Until a live LVDS2 frame arrives in `FullScreen`, the right pane shows the dark waiting backdrop
+  with sparse hatched bricks and the unmapped-area notice (*Nicht kartographierter Bereich* in
+  German, *Unmapped area* in English) when idle, or CAN turn-by-turn guidance (maneuver pictogram or
+  dynamic 15-segment intersection rose, 8-segment bargraph, distance, street name and ETA) when a
+  route is active; in `Window` mode the *Navigation* half-pane similarly shows CAN turn-by-turn
+  guidance when a route is active and falls back to the sparse hatched backdrop when idle. Passing
   `--no-cluster-guidance` disables the CAN guidance fallback.
 - **Attach mode (`--vnc <addr> --vuc <addr>`):** attaches `nactwin` to an externally running
   emulator's VUC link (for both controls and cluster CAN frames).
