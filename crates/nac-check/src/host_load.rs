@@ -66,6 +66,7 @@ fn cpu_percent_delta(prev: CpuTicks, curr: CpuTicks) -> Option<f64> {
 
 /// Whether an executable name refers to `qemu-system-x86_64` (case-insensitive, with or without
 /// `.exe`).
+#[cfg(any(windows, target_os = "linux", test))]
 fn is_qemu_system_x86_64(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower == "qemu-system-x86_64" || lower == "qemu-system-x86_64.exe"
