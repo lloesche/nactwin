@@ -75,8 +75,6 @@ pub enum ReadingGroup {
     Speed,
     /// Trip distance and odometer digits (shared between pre-start and cluster).
     TripOdometer,
-    /// Circular road speed-limit sign in the fixed-instruments pane.
-    SpeedLimit,
 }
 
 /// Semantic shade of a mosaic brick or underline highlight during the pre-start header wipe,
@@ -123,6 +121,9 @@ pub enum Paint {
     Guidance { rect: Rect },
     /// Waiting notice shown in `Navigation` before the LVDS2 map feed or guidance arrives.
     NavigationWaiting,
+    /// Circular road speed-limit sign in the fixed-instruments pane: numeric `0x1e9` limit when
+    /// authorized, or the idle `cl-speed-limit` (`---`) layer when `speed_advisor` is enabled.
+    SpeedLimit,
     /// Live lettering and icons for one cluster reading group.
     Readings(ReadingGroup),
 }
@@ -165,11 +166,40 @@ impl Op {
     }
 }
 
+/// Live vehicle-state flags driving the cluster's modelled bottom-strip telltale layers.
+///
+/// Unmodelled `cockpit.json` indicator layers intentionally stay off:
+/// - `cl-dipped-beam`: `NIGHT` (`0x036`) is fixed to `0`; headlamp state is not modelled.
+/// - `cl-cruise`: steering-wheel cruise pod animates and logs only; engine ECU is not modelled.
+/// - `cl-seatbelt`, `cl-seating`: seatbelt switches and rear seat occupancy are not modelled.
+/// - `cl-passenger`: airbag key-switch / post-ignition timer is not modelled (`pre-passenger`
+///   remains fixed pre-start artwork).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Telltales {
+    /// Parking brake engaged (`Vehicle.handbrake`, CAN `0x128` `FRPK`).
+    pub brake: bool,
+    /// Blind-spot monitoring enabled (`Vehicle.aids.blind_spot`, CAN `0x227`).
+    pub blind_spot: bool,
+    /// Driver's door open (`Bsi::driver_door_open`).
+    pub door_open: bool,
+}
+
+impl Telltales {
+    const COUNT: usize = 3;
+
+    /// Modelled bottom-strip telltale layers in `cockpit.json` `drawOrder`, paired with their
+    /// live activation flags (visible across all lit views including `Minimal` and `Dark`
+    /// blackout, sharing `cl-status-strip`'s `720..1000 ms` reveal window).
+    const fn entries(self) -> [(&'static str, bool); Self::COUNT] {
+        [("cl-proximity", self.blind_spot), ("cl-doors", self.door_open), ("cl-brake", self.brake)]
+    }
+}
+
 /// Plain external facts the upper-panel composer needs for one frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Scene {
-    /// Parking brake engaged (shows `pre-parking-brake` on pre-start).
-    pub handbrake: bool,
+    /// Modelled telltale/indicator flags (`brake` also drives `pre-parking-brake` on pre-start).
+    pub telltales: Telltales,
     /// Display mode of the currently uploaded LVDS2 video texture, if any.
     pub feed: Option<ClusterDisplayMode>,
     /// CAN turn-by-turn guidance has active content to show when no LVDS2 feed is present.
@@ -181,7 +211,7 @@ pub struct Scene {
 impl Default for Scene {
     fn default() -> Self {
         Self {
-            handbrake: false,
+            telltales: Telltales::default(),
             feed: None,
             guidance: false,
             personal: PersonalConfig::DEFAULT_SLOTS,
@@ -289,6 +319,11 @@ const CLUSTER_FOREGROUND: [ClusterSlot; 5] = [
     ClusterSlot::always(Paint::Layer("cl-speed"), Fade::In(1830.0, 2050.0)),
     ClusterSlot::always(Paint::Readings(ReadingGroup::Speed), Fade::In(1830.0, 2050.0)),
 ];
+
+/// Base op count of [`cluster_frame`] outside the right-pane callback: chrome, bottom-strip
+/// telltales, trip/odometer, up to two left-canvas layers, speed limit, `pane-night`, foreground.
+const BASE_CLUSTER_OPS: usize =
+    CLUSTER_CHROME.len() + CLUSTER_FOREGROUND.len() + Telltales::COUNT + 5;
 
 /// Whether a pre-start artwork layer belongs to the persistent perimeter (shown during both the
 /// Citroën splash and the brake+START prompt) or the centre prompt itself.
@@ -457,15 +492,17 @@ pub fn required_layers() -> impl Iterator<Item = &'static str> {
             Paint::Layer(id) => Some(id),
             _ => None,
         });
+    let telltales = Telltales::default().entries().into_iter().map(|(layer, _)| layer);
     let pre_start = PRE_START_LAYERS.iter().map(|entry| entry.id);
     let self_test = SELF_TEST_SLOTS.iter().map(|slot| slot.layer);
     STATIC_BACKDROPS
         .into_iter()
-        .chain([SELECTION_LAYER, "personal-divider"])
+        .chain([SELECTION_LAYER, "personal-divider", "cl-speed-limit"])
         .chain(ITEM_LAYERS)
         .chain(PERSONAL_BACKGROUND)
         .chain(ASSIST_GROUP.iter().copied())
         .chain(slots)
+        .chain(telltales)
         .chain(pre_start)
         .chain(self_test)
 }
@@ -653,18 +690,22 @@ pub fn pre_start_splash_frame(t_ms: f32, handbrake: bool, timing: &Timing) -> Ve
     ops
 }
 
-/// Display list for the Dark blackout endpoint (cluster lit, blackout active).
-///
-/// Shares the exact visual composition of [`ClusterView::Minimal`] (plain dark left backdrop,
-/// right-pane dark mosaic wallpaper, no speed-tape graduations or fuel gauge).
-pub fn steady_dark(timing: &Timing) -> Vec<Op> {
-    steady_cluster(ClusterView::Minimal, Scene::default(), timing)
-}
-
 /// Display list for the steady lit cluster in `view` (no reveal or view change in progress).
 pub fn steady_cluster(view: ClusterView, scene: Scene, timing: &Timing) -> Vec<Op> {
-    cluster_frame(21, view.full_gauge_alpha(), |ops| {
+    cluster_frame(4, view.full_gauge_alpha(), scene.telltales, |ops| {
         push_view_content(view, scene, 1.0, timing.pane, ops)
+    })
+}
+
+/// Display list for the 250 ms Personal-slot dissolve from `from` to `to` at `progress` (`0..=1`).
+pub(super) fn personal_dissolve_frame(
+    from: Scene,
+    to: Scene,
+    progress: f32,
+    timing: &Timing,
+) -> Vec<Op> {
+    cluster_frame(6, ClusterView::Personal.full_gauge_alpha(), to.telltales, |ops| {
+        personal::dissolve(from, to, progress, timing.pane, ops)
     })
 }
 
@@ -684,7 +725,7 @@ pub fn view_change_frame(
         (true, false) => alpha_out,
         (false, true) => alpha_in,
     };
-    cluster_frame(80, full_alpha, |ops| {
+    cluster_frame(68, full_alpha, scene.telltales, |ops| {
         if alpha_out > 0.0 {
             push_view_content(from, scene, alpha_out, timing.pane, ops);
         }
@@ -698,7 +739,7 @@ pub fn view_change_frame(
 /// Display list for the 1050 ms staggered mosaic brick wipe played when the cluster switches colour
 /// theme while keeping `view` active.
 pub fn theme_change_frame(view: ClusterView, t_ms: f32, scene: Scene, timing: &Timing) -> Vec<Op> {
-    cluster_frame(80, view.full_gauge_alpha(), |ops| {
+    cluster_frame(64, view.full_gauge_alpha(), scene.telltales, |ops| {
         push_view_content(view, scene, 1.0, timing.pane, ops);
         mosaic_pass(t_ms, SweepDirection::Forward, timing, ops);
     })
@@ -713,18 +754,29 @@ fn push_left_canvas(full_alpha: f32, reveal_alpha: f32, ops: &mut Vec<Op>) {
     push_faded(ops, Paint::Layer("cl-fixed-instruments"), full_alpha * reveal_alpha);
 }
 
-pub(super) fn cluster_frame(
-    capacity: usize,
+/// Emits every active modelled bottom-strip telltale layer at `opacity`.
+fn push_status_telltales(telltales: Telltales, opacity: f32, ops: &mut Vec<Op>) {
+    for (layer, active) in telltales.entries() {
+        if active {
+            push_faded(ops, Paint::Layer(layer), opacity);
+        }
+    }
+}
+
+fn cluster_frame(
+    right_pane_capacity: usize,
     full_alpha: f32,
+    telltales: Telltales,
     right_pane: impl FnOnce(&mut Vec<Op>),
 ) -> Vec<Op> {
-    let mut ops = Vec::with_capacity(capacity);
+    let mut ops = Vec::with_capacity(BASE_CLUSTER_OPS + right_pane_capacity);
     for slot in CLUSTER_CHROME {
         push_faded(&mut ops, slot.paint, slot.alpha(full_alpha));
     }
+    push_status_telltales(telltales, 1.0, &mut ops);
     ops.push(Op::faded(Paint::Readings(ReadingGroup::TripOdometer), 1.0));
     push_left_canvas(full_alpha, 1.0, &mut ops);
-    ops.push(Op::faded(Paint::Readings(ReadingGroup::SpeedLimit), 1.0));
+    ops.push(Op::faded(Paint::SpeedLimit, 1.0));
     ops.push(Op::layer("pane-night"));
     right_pane(&mut ops);
     for slot in CLUSTER_FOREGROUND {
@@ -757,7 +809,7 @@ pub fn reveal_frame(
             let (logo0, prompt0) = splash_center_alphas(splash_ms);
             let logo_alpha = logo0 * Fade::Out(0.0, 400.0).eval(t_ms);
             push_pre_start_layers(
-                scene.handbrake,
+                scene.telltales.brake,
                 logo_alpha,
                 |entry| {
                     let base = if entry.role == PreStartRole::Prompt { prompt0 } else { 1.0 };
@@ -778,6 +830,7 @@ pub fn reveal_frame(
     for slot in CLUSTER_CHROME {
         push_faded(&mut ops, slot.paint, slot.alpha(full_alpha) * slot.reveal.eval(t_ms));
     }
+    push_status_telltales(scene.telltales, Fade::In(720.0, 1000.0).eval(t_ms), &mut ops);
     let trip_alpha = match origin {
         RevealOrigin::PreStart { .. } => 1.0,
         RevealOrigin::Asleep => Fade::In(720.0, 1000.0).eval(t_ms),
@@ -787,11 +840,7 @@ pub fn reveal_frame(
     sweep_pass(t_ms, timing, &mut ops);
 
     push_left_canvas(full_alpha, Fade::In(1630.0, 1870.0).eval(t_ms), &mut ops);
-    push_faded(
-        &mut ops,
-        Paint::Readings(ReadingGroup::SpeedLimit),
-        Fade::In(1630.0, 1870.0).eval(t_ms),
-    );
+    push_faded(&mut ops, Paint::SpeedLimit, Fade::In(1630.0, 1870.0).eval(t_ms));
     push_faded(&mut ops, Paint::Layer("pane-night"), Fade::In(1290.0, 1570.0).eval(t_ms));
     push_reveal_view_content(view, scene, t_ms, timing.pane, &mut ops);
 
@@ -1264,29 +1313,41 @@ mod tests {
         let t = timing();
         let reveal_ms = duration_ms(REVEAL_DURATION);
         let change_ms = duration_ms(CHANGE_DURATION);
+        let all_telltales = Telltales { brake: true, blind_spot: true, door_open: true };
         for scene in [
-            Scene { handbrake: true, feed: None, guidance: false, ..Scene::default() },
+            Scene { telltales: all_telltales, feed: None, guidance: false, ..Scene::default() },
             Scene {
-                handbrake: false,
+                telltales: Telltales { brake: true, ..Telltales::default() },
+                feed: None,
+                guidance: false,
+                ..Scene::default()
+            },
+            Scene {
+                telltales: Telltales::default(),
                 feed: Some(ClusterDisplayMode::FullScreen),
                 guidance: false,
                 ..Scene::default()
             },
             Scene {
-                handbrake: false,
+                telltales: Telltales::default(),
                 feed: Some(ClusterDisplayMode::Window),
                 guidance: false,
                 ..Scene::default()
             },
-            Scene { handbrake: false, feed: None, guidance: true, ..Scene::default() },
             Scene {
-                handbrake: false,
+                telltales: Telltales::default(),
+                feed: None,
+                guidance: true,
+                ..Scene::default()
+            },
+            Scene {
+                telltales: Telltales::default(),
                 feed: None,
                 guidance: false,
                 personal: [PersonalWidget::DrivingAids, PersonalWidget::EngineTemp],
             },
             Scene {
-                handbrake: false,
+                telltales: Telltales::default(),
                 feed: Some(ClusterDisplayMode::Window),
                 guidance: false,
                 personal: [PersonalWidget::TripComputer, PersonalWidget::Navigation],
@@ -1329,7 +1390,7 @@ mod tests {
                     let expected_start = match origin {
                         RevealOrigin::Asleep => steady_asleep(),
                         RevealOrigin::PreStart { splash_ms } => {
-                            pre_start_splash_frame(splash_ms, scene.handbrake, t)
+                            pre_start_splash_frame(splash_ms, scene.telltales.brake, t)
                         }
                     };
                     assert_eq!(
@@ -1358,15 +1419,80 @@ mod tests {
                     }
                 }
             }
-            assert_eq!(steady_dark(t), steady_cluster(ClusterView::Minimal, scene, t));
         }
+    }
+
+    #[test]
+    fn telltales_follow_live_state_across_views_reveal_and_keep_unmodelled_layers_off() {
+        let t = timing();
+        let unmodelled =
+            ["cl-dipped-beam", "cl-cruise", "cl-seatbelt", "cl-seating", "cl-passenger"];
+        let active = Telltales { brake: true, blind_spot: true, door_open: true };
+        let scene = Scene { telltales: active, ..Scene::default() };
+
+        for view in ClusterView::ALL {
+            let ops = steady_cluster(view, scene, t);
+            for (layer, _) in active.entries() {
+                assert!(
+                    ops.iter().any(|op| op.paint == Paint::Layer(layer) && op.opacity == 1.0),
+                    "expected {layer} in {view:?}"
+                );
+            }
+            for layer in unmodelled {
+                assert!(
+                    !ops.iter().any(|op| op.paint == Paint::Layer(layer)),
+                    "unmodelled {layer} must stay off in {view:?}"
+                );
+            }
+        }
+
+        // Clearing each flag individually removes only its layer.
+        for (telltales, expected) in [
+            (Telltales { brake: true, ..Telltales::default() }, vec!["cl-brake"]),
+            (Telltales { blind_spot: true, ..Telltales::default() }, vec!["cl-proximity"]),
+            (Telltales { door_open: true, ..Telltales::default() }, vec!["cl-doors"]),
+            (Telltales::default(), vec![]),
+        ] {
+            let ops =
+                steady_cluster(ClusterView::Navigation, Scene { telltales, ..Scene::default() }, t);
+            let emitted: Vec<&str> = Telltales::default()
+                .entries()
+                .into_iter()
+                .map(|(layer, _)| layer)
+                .filter(|&layer| ops.iter().any(|op| op.paint == Paint::Layer(layer)))
+                .collect();
+            assert_eq!(emitted, expected, "{telltales:?}");
+        }
+
+        // During ignition reveal: bottom-strip lamps crossfade with pre-parking-brake over
+        // 720..1000 ms while Paint::SpeedLimit fades in with the left canvas over 1630..1870 ms.
+        let mid_strip =
+            reveal_frame(RevealOrigin::STEADY_PRE_START, 860.0, ClusterView::Navigation, scene, t);
+        let opacity_of =
+            |ops: &[Op], paint: Paint| ops.iter().find(|op| op.paint == paint).map(|op| op.opacity);
+        let pre_brake = opacity_of(&mid_strip, Paint::Layer("pre-parking-brake")).unwrap();
+        let cl_brake = opacity_of(&mid_strip, Paint::Layer("cl-brake")).unwrap();
+        assert!((pre_brake + cl_brake - 1.0).abs() < 1e-4, "{pre_brake} + {cl_brake}");
+        assert!(
+            opacity_of(&mid_strip, Paint::Layer("cl-proximity"))
+                .is_some_and(|a| a > 0.0 && a < 1.0)
+        );
+        assert!(
+            opacity_of(&mid_strip, Paint::Layer("cl-doors")).is_some_and(|a| a > 0.0 && a < 1.0)
+        );
+        assert_eq!(opacity_of(&mid_strip, Paint::SpeedLimit), None);
+
+        let mid_left =
+            reveal_frame(RevealOrigin::STEADY_PRE_START, 1750.0, ClusterView::Navigation, scene, t);
+        assert_eq!(opacity_of(&mid_left, Paint::Layer("cl-brake")), Some(1.0));
+        assert!(opacity_of(&mid_left, Paint::SpeedLimit).is_some_and(|a| a > 0.0 && a < 1.0));
     }
 
     #[test]
     fn minimal_view_crossfades_full_gauges_and_keeps_minimal_layout_during_theme_wipe() {
         let t = timing();
         let scene = Scene {
-            handbrake: true,
+            telltales: Telltales { brake: true, ..Telltales::default() },
             feed: Some(ClusterDisplayMode::FullScreen),
             guidance: false,
             ..Scene::default()

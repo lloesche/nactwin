@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect};
 use nactwin::bsi::Bsi;
 use nactwin::console::{GridSize, SerialLink, Terminal};
-use nactwin::dashboard::{Dashboard, Displays, Fit, UpperDisplay};
+use nactwin::dashboard::{Dashboard, Displays, Fit};
 use nactwin::events;
 
 /// What a console prints while the unit boots, in the shape of the real thing: kernel lines,
@@ -67,9 +67,8 @@ fn typing_on_the_laptop_reaches_the_guest() {
                 ui,
                 screen,
                 &displays,
-                vehicle.can(),
+                &vehicle,
                 None,
-                UpperDisplay::PreStart,
                 &input,
                 Some(&link),
                 Instant::now(),

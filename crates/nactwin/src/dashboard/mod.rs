@@ -41,9 +41,10 @@ use self::art::{Artwork, Control, Item, artwork};
 use self::cluster::{ClusterSlots, RadioArtwork};
 use self::controls::{Binding, Controls, Layout, Pointer, Target};
 pub use self::fit::Fit;
-use self::motion::{ClusterMotion, Scene};
+use self::motion::{ClusterMotion, Scene, Telltales};
 use self::raster::Sprites;
 use self::theme::{ClusterPalette, ThemeColors};
+use crate::bsi::Bsi;
 use crate::console::{ConsoleView, SerialLink};
 use crate::events::{InputEvent, InputSender, Key, PanelKey};
 
@@ -257,24 +258,23 @@ impl Dashboard {
         self.motion.is_blackout()
     }
 
-    /// Draws the cockpit into `rect` at `now` and reports control input to `input`. The `vehicle`
-    /// CAN state and `upper` display mode drive the instrument cluster; the `cluster` state (while
-    /// the VUC link is up) supplies head-unit readings; the serial `console`, while there is one,
-    /// is on the laptop.
+    /// Draws the cockpit into `rect` at `now` and reports control input to `input`. The simulated
+    /// `vehicle` BSI (CAN state, door state, and upper display phase) drives the instrument
+    /// cluster; the `cluster` state (while the VUC link is up) supplies head-unit readings; the
+    /// serial `console`, while there is one, is on the laptop.
     #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         ui: &mut Ui,
         rect: Rect,
         displays: &Displays,
-        vehicle: &CarState,
+        vehicle: &Bsi,
         cluster: Option<&Cluster>,
-        upper: UpperDisplay,
         input: &InputSender,
         console: Option<&SerialLink>,
         now: Instant,
     ) {
-        self.motion.observe(upper, now);
+        self.motion.observe(vehicle.upper_display(), now);
         if self.console_enlarged
             && let Some(link) = console
         {
@@ -292,8 +292,13 @@ impl Dashboard {
         let painter = ui.painter_at(fit.bounds());
         self.sprites.begin(ui.ctx(), &fit);
         let art = self.art;
+        let can = vehicle.can();
         let scene = Scene {
-            handbrake: vehicle.handbrake,
+            telltales: Telltales {
+                brake: can.handbrake,
+                blind_spot: can.aids.blind_spot,
+                door_open: vehicle.driver_door_open(),
+            },
             feed: displays.cluster_map.as_ref().map(|m| m.mode),
             guidance: self.cluster_guidance && cluster::has_guidance(cluster),
             personal: personal_slots(cluster),
@@ -311,7 +316,7 @@ impl Dashboard {
         let upper_ctx = upper::UpperContext {
             art,
             slots: &self.cluster_slots,
-            vehicle,
+            vehicle: can,
             cluster,
             palette: &self.palette,
             map: displays.cluster_map.as_ref().or(self.last_window.as_ref()),
@@ -338,7 +343,7 @@ impl Dashboard {
                         &mut self.sprites,
                         art,
                         &self.controls,
-                        vehicle,
+                        can,
                     );
                 }
             }
@@ -747,26 +752,14 @@ mod tests {
                 (Language::English, &["Unmapped", "area"][..]),
                 (Language::French, &["Unmapped", "area"][..]),
             ] {
-                let vehicle = CarState {
-                    ignition: nac_vuc::can::Ignition::On,
-                    language,
-                    ..Default::default()
-                };
+                let mut vehicle = Bsi::default();
+                vehicle.set_ignition(true);
+                vehicle.set_language(language);
                 let out = crate::ui::test_frame(
                     &ctx,
                     egui::RawInput { screen_rect: Some(screen), ..Default::default() },
                     |ui| {
-                        dashboard.show(
-                            ui,
-                            screen,
-                            &displays,
-                            &vehicle,
-                            None,
-                            UpperDisplay::Cluster,
-                            &input,
-                            None,
-                            now,
-                        );
+                        dashboard.show(ui, screen, &displays, &vehicle, None, &input, None, now);
                     },
                 );
                 let mut notice_bounds: Vec<(String, Rect)> = Vec::new();
@@ -848,22 +841,11 @@ mod tests {
         let screen = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 900.0));
         let t0 = Instant::now();
         let draw_frame = |dashboard: &mut Dashboard, vehicle: &Bsi, now: Instant| {
-            let upper = vehicle.upper_display();
             let out = crate::ui::test_frame(
                 &ctx,
                 egui::RawInput { screen_rect: Some(screen), ..Default::default() },
                 |ui| {
-                    dashboard.show(
-                        ui,
-                        screen,
-                        &displays,
-                        vehicle.can(),
-                        None,
-                        upper,
-                        &input,
-                        None,
-                        now,
-                    );
+                    dashboard.show(ui, screen, &displays, vehicle, None, &input, None, now);
                 },
             );
             collect_painted_shapes(&out.shapes)
@@ -1052,9 +1034,8 @@ mod tests {
                     ui,
                     screen,
                     &displays,
-                    vehicle.can(),
+                    &vehicle,
                     Some(&cluster),
-                    UpperDisplay::Cluster,
                     &input,
                     None,
                     Instant::now(),
@@ -1130,9 +1111,8 @@ mod tests {
                         ui,
                         screen,
                         &displays,
-                        vehicle.can(),
+                        &vehicle,
                         Some(&cluster),
-                        UpperDisplay::Cluster,
                         &input,
                         None,
                         now,
@@ -1208,7 +1188,8 @@ mod tests {
     fn anzeigen_view_draws_full_gauges_trip_card_and_rev_tape_cleanly() {
         let ctx = egui::Context::default();
         let mut dashboard = Dashboard::new(&ctx, false);
-        let vehicle = CarState { ignition: nac_vuc::can::Ignition::On, ..Default::default() };
+        let mut vehicle = Bsi::default();
+        vehicle.set_ignition(true);
         let displays = Displays { touchscreen: None, cluster_map: None };
         let (input, _rx) = crate::events::channel();
         let screen = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 900.0));
@@ -1247,17 +1228,7 @@ mod tests {
             &ctx,
             egui::RawInput { screen_rect: Some(screen), ..Default::default() },
             |ui| {
-                dashboard.show(
-                    ui,
-                    screen,
-                    &displays,
-                    &vehicle,
-                    None,
-                    UpperDisplay::Cluster,
-                    &input,
-                    None,
-                    t_steady,
-                );
+                dashboard.show(ui, screen, &displays, &vehicle, None, &input, None, t_steady);
             },
         );
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-fuel"))));
@@ -1290,7 +1261,8 @@ mod tests {
     fn personal_view_honours_0x2e9_verbatim_and_requests_window_mode_only_with_navigation() {
         let ctx = egui::Context::default();
         let mut dashboard = Dashboard::new(&ctx, false);
-        let vehicle = CarState { ignition: nac_vuc::can::Ignition::On, ..Default::default() };
+        let mut vehicle = Bsi::default();
+        vehicle.set_ignition(true);
         let map_handle = ctx.load_texture(
             "map",
             egui::ColorImage::filled([4, 4], Color32::WHITE),
@@ -1307,46 +1279,34 @@ mod tests {
         let (input, _rx) = crate::events::channel();
         let screen = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 900.0));
         let t0 = Instant::now();
-        let draw_frame = |dashboard: &mut Dashboard,
-                          vehicle: &CarState,
-                          cluster: Option<&Cluster>,
-                          now: Instant| {
-            let no_video = Displays { touchscreen: None, cluster_map: None };
-            let current = if dashboard.cluster_display_mode(UpperDisplay::Cluster, cluster)
-                == ClusterDisplayMode::Window
-            {
-                &displays
-            } else {
-                &no_video
-            };
-            let out = crate::ui::test_frame(
-                &ctx,
-                egui::RawInput { screen_rect: Some(screen), ..Default::default() },
-                |ui| {
-                    dashboard.show(
-                        ui,
-                        screen,
-                        current,
-                        vehicle,
-                        cluster,
-                        UpperDisplay::Cluster,
-                        &input,
-                        None,
-                        now,
-                    );
-                },
-            );
-            let mut max_u = None;
-            for clipped in &out.shapes {
-                if let egui::Shape::Mesh(mesh) = &clipped.shape
-                    && mesh.texture_id == map_handle.id()
+        let draw_frame =
+            |dashboard: &mut Dashboard, vehicle: &Bsi, cluster: Option<&Cluster>, now: Instant| {
+                let no_video = Displays { touchscreen: None, cluster_map: None };
+                let current = if dashboard.cluster_display_mode(UpperDisplay::Cluster, cluster)
+                    == ClusterDisplayMode::Window
                 {
-                    max_u = mesh.vertices.iter().map(|v| v.uv.x).reduce(f32::max);
+                    &displays
+                } else {
+                    &no_video
+                };
+                let out = crate::ui::test_frame(
+                    &ctx,
+                    egui::RawInput { screen_rect: Some(screen), ..Default::default() },
+                    |ui| {
+                        dashboard.show(ui, screen, current, vehicle, cluster, &input, None, now);
+                    },
+                );
+                let mut max_u = None;
+                for clipped in &out.shapes {
+                    if let egui::Shape::Mesh(mesh) = &clipped.shape
+                        && mesh.texture_id == map_handle.id()
+                    {
+                        max_u = mesh.vertices.iter().map(|v| v.uv.x).reduce(f32::max);
+                    }
                 }
-            }
-            let (texts, textures) = collect_painted_shapes(&out.shapes);
-            (texts, textures, max_u)
-        };
+                let (texts, textures) = collect_painted_shapes(&out.shapes);
+                (texts, textures, max_u)
+            };
 
         dashboard.motion.observe(UpperDisplay::Cluster, t0);
         // Open MODE drawer on Navigation (3), roll up 1 notch to Personal (2), and confirm.
@@ -1382,7 +1342,9 @@ mod tests {
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::IdleNeedle)));
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("rpm-dial"))));
 
-        let fallback = CarState { language: nac_vuc::can::Language::French, ..vehicle };
+        let mut fallback = Bsi::default();
+        fallback.set_ignition(true);
+        fallback.set_language(nac_vuc::can::Language::French);
         let (texts, _, _) = draw_frame(&mut dashboard, &fallback, None, t_steady);
         assert!(texts.iter().any(|t| t == "rpm"));
         assert!(texts.iter().any(|t| t == "x1000"));
@@ -1418,12 +1380,11 @@ mod tests {
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("trip-heading"))));
 
         let mut now = start + Duration::from_millis(250);
-        let mut settled_frame =
-            |dashboard: &mut Dashboard, vehicle: &CarState, cluster: &Cluster| {
-                draw_frame(dashboard, vehicle, Some(cluster), now);
-                now += Duration::from_millis(250);
-                draw_frame(dashboard, vehicle, Some(cluster), now)
-            };
+        let mut settled_frame = |dashboard: &mut Dashboard, vehicle: &Bsi, cluster: &Cluster| {
+            draw_frame(dashboard, vehicle, Some(cluster), now);
+            now += Duration::from_millis(250);
+            draw_frame(dashboard, vehicle, Some(cluster), now)
+        };
 
         // 0x2e9 sets (EngineTemp [5], Navigation [8]) -> Window mode and both temperature gauges.
         assert!(
@@ -1462,7 +1423,9 @@ mod tests {
         assert!(!textures4.contains(&map_handle.id()));
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("assist-car"))));
 
-        let english = CarState { language: nac_vuc::can::Language::English, ..vehicle };
+        let mut english = Bsi::default();
+        english.set_ignition(true);
+        english.set_language(nac_vuc::can::Language::English);
         let (texts, _, _) = settled_frame(&mut dashboard, &english, &cluster);
         assert!(texts.iter().any(|t| t == "Distance control"));
         assert!(texts.iter().any(|t| t == "Normal"));
@@ -1498,11 +1461,13 @@ mod tests {
         let displays = Displays { touchscreen: None, cluster_map: None };
         let (input, _) = crate::events::channel();
         let now = Instant::now();
-        let off = CarState { ignition: nac_vuc::can::Ignition::Off, ..Default::default() };
-        let on = CarState { ignition: nac_vuc::can::Ignition::On, ..Default::default() };
+        let mut off = Bsi::default();
+        off.set_locked(false, now);
+        let mut on = Bsi::default();
+        on.set_ignition(true);
 
-        assert!(!sos_indicator(&off));
-        assert!(sos_indicator(&on));
+        assert!(!sos_indicator(off.can()));
+        assert!(sos_indicator(on.can()));
 
         let assist_pos = fit.pos(pos2(1772.0, 35.0));
         let sos_pos = fit.pos(pos2(1878.0, 35.0));
@@ -1518,10 +1483,10 @@ mod tests {
             pressed: false,
             modifiers: egui::Modifiers::NONE,
         };
-        let draw_overhead = |dashboard: &mut Dashboard, vehicle: &CarState, upper, events| {
+        let draw_overhead = |dashboard: &mut Dashboard, vehicle: &Bsi, events| {
             let raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
             let out = crate::ui::test_frame(&ctx, raw, |ui| {
-                dashboard.show(ui, screen, &displays, vehicle, None, upper, &input, None, now);
+                dashboard.show(ui, screen, &displays, vehicle, None, &input, None, now);
             });
             let (_, textures) = collect_painted_shapes(&out.shapes);
             textures
@@ -1536,31 +1501,23 @@ mod tests {
 
         // 1. Ignition off (at rest and pressed): unlit button poses only, zero light overlays.
         let mut dash = Dashboard::new(&ctx, true);
+        assert_eq!(draw_overhead(&mut dash, &off, vec![]), ["oh-sos-rest", "oh-assistance-rest"]);
         assert_eq!(
-            draw_overhead(&mut dash, &off, UpperDisplay::PreStart, vec![]),
-            ["oh-sos-rest", "oh-assistance-rest"]
-        );
-        assert_eq!(
-            draw_overhead(&mut dash, &off, UpperDisplay::PreStart, vec![press(assist_pos)]),
+            draw_overhead(&mut dash, &off, vec![press(assist_pos)]),
             ["oh-sos-rest", "oh-assistance-pressed"]
         );
         assert_eq!(
-            draw_overhead(
-                &mut dash,
-                &off,
-                UpperDisplay::PreStart,
-                vec![release(assist_pos), press(sos_pos)],
-            ),
+            draw_overhead(&mut dash, &off, vec![release(assist_pos), press(sos_pos)]),
             ["oh-sos-pressed", "oh-assistance-rest"]
         );
         assert_eq!(
-            draw_overhead(&mut dash, &off, UpperDisplay::PreStart, vec![release(sos_pos)]),
+            draw_overhead(&mut dash, &off, vec![release(sos_pos)]),
             ["oh-sos-rest", "oh-assistance-rest"]
         );
 
         // 2. Ignition on at rest: unlit caps strictly before rest backlights and SOS indicator.
         assert_eq!(
-            draw_overhead(&mut dash, &on, UpperDisplay::Cluster, vec![]),
+            draw_overhead(&mut dash, &on, vec![]),
             [
                 "oh-sos-rest",
                 "oh-assistance-rest",
@@ -1572,7 +1529,7 @@ mod tests {
 
         // 3. Pressing Assistance switches only Assistance cap & backlight to pressed pose.
         assert_eq!(
-            draw_overhead(&mut dash, &on, UpperDisplay::Cluster, vec![press(assist_pos)]),
+            draw_overhead(&mut dash, &on, vec![press(assist_pos)]),
             [
                 "oh-sos-rest",
                 "oh-assistance-pressed",
@@ -1585,12 +1542,7 @@ mod tests {
         // 4. Releasing Assistance and pressing SOS returns Assistance to rest and presses SOS
         //    cap, backlight, and recessed indicator together.
         assert_eq!(
-            draw_overhead(
-                &mut dash,
-                &on,
-                UpperDisplay::Cluster,
-                vec![release(assist_pos), press(sos_pos)],
-            ),
+            draw_overhead(&mut dash, &on, vec![release(assist_pos), press(sos_pos)]),
             [
                 "oh-sos-pressed",
                 "oh-assistance-rest",
@@ -1602,18 +1554,93 @@ mod tests {
 
         // 5. Releasing SOS and switching ignition back off extinguishes all three light overlays.
         assert_eq!(
-            draw_overhead(&mut dash, &off, UpperDisplay::PreStart, vec![release(sos_pos)]),
+            draw_overhead(&mut dash, &off, vec![release(sos_pos)]),
             ["oh-sos-rest", "oh-assistance-rest"]
         );
 
         // 6. Without the telematics box (`roof_panel = false`): no overhead sprites even lit.
         let mut without = Dashboard::new(&ctx, false);
-        assert!(draw_overhead(&mut without, &on, UpperDisplay::Cluster, vec![]).is_empty());
+        assert!(draw_overhead(&mut without, &on, vec![]).is_empty());
         assert!(
             !without
                 .sprites
                 .keys()
                 .any(|k| matches!(k, SpriteKey::Pose(id) if id.starts_with("oh-")))
         );
+    }
+
+    #[test]
+    fn dashboard_emits_modelled_telltales_from_vehicle_bsi_and_speed_limit_state() {
+        use nac_vuc::can::{DrivingAids, VehicleSettings};
+
+        let ctx = egui::Context::default();
+        let displays = Displays { touchscreen: None, cluster_map: None };
+        let (input, _rx) = crate::events::channel();
+        let screen = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 900.0));
+        let now = Instant::now();
+
+        let render = |dashboard: &mut Dashboard, vehicle: &Bsi, cluster: Option<&Cluster>| {
+            let out = crate::ui::test_frame(
+                &ctx,
+                egui::RawInput { screen_rect: Some(screen), ..Default::default() },
+                |ui| {
+                    dashboard.show(ui, screen, &displays, vehicle, cluster, &input, None, now);
+                },
+            );
+            collect_painted_shapes(&out.shapes)
+        };
+
+        // Default parked ignition-on BSI with driver's door open: brake, blind-spot, doors and
+        // idle speed-limit sign are all active; unmodelled telltales stay absent.
+        let mut vehicle = Bsi::default();
+        vehicle.set_ignition(true);
+        vehicle.set_driver_door(true, now);
+        let mut dashboard = Dashboard::new(&ctx, false);
+        let _ = render(&mut dashboard, &vehicle, None);
+        for layer in ["cl-brake", "cl-proximity", "cl-doors", "cl-speed-limit"] {
+            assert!(
+                dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer(id) if *id == layer)),
+                "expected modelled telltale {layer}"
+            );
+        }
+        for unmodelled in
+            ["cl-dipped-beam", "cl-cruise", "cl-seatbelt", "cl-seating", "cl-passenger"]
+        {
+            assert!(
+                !dashboard
+                    .sprites
+                    .keys()
+                    .any(|k| matches!(k, SpriteKey::Layer(id) if *id == unmodelled)),
+                "unmodelled telltale {unmodelled} must stay off"
+            );
+        }
+
+        // An authorized numeric speed limit from CAN 0x1e9 replaces the idle `cl-speed-limit`
+        // dashes without double-drawing.
+        let mut cluster = Cluster::default();
+        assert!(cluster.apply(nac_cluster::can_id::INFO_NAV2, &[80, 0xff, 0x08, 0x00]));
+        let mut with_limit = Dashboard::new(&ctx, false);
+        let (texts_limit, _) = render(&mut with_limit, &vehicle, Some(&cluster));
+        assert!(texts_limit.iter().any(|t| t == "80"));
+        assert!(
+            !with_limit.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-speed-limit"))),
+            "idle cl-speed-limit must stay off while numeric 0x1e9 limit is active"
+        );
+
+        // Clearing every modelled signal on BSI hides all four telltales.
+        vehicle.set_driver_door(false, now);
+        vehicle.set_handbrake(false);
+        vehicle.restore_switches(
+            DrivingAids { blind_spot: false, ..DrivingAids::default() },
+            VehicleSettings { speed_advisor: false, ..VehicleSettings::default() },
+        );
+        let mut all_off = Dashboard::new(&ctx, false);
+        let _ = render(&mut all_off, &vehicle, None);
+        for layer in ["cl-brake", "cl-proximity", "cl-doors", "cl-speed-limit"] {
+            assert!(
+                !all_off.sprites.keys().any(|k| matches!(k, SpriteKey::Layer(id) if *id == layer)),
+                "{layer} must stay off when its modelled signal is false"
+            );
+        }
     }
 }

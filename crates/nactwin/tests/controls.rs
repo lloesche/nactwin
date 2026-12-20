@@ -6,7 +6,7 @@ use eframe::egui::{
     TouchPhase, pos2, vec2,
 };
 use nactwin::bsi::Bsi;
-use nactwin::dashboard::{Dashboard, Displays, Fit, UpperDisplay};
+use nactwin::dashboard::{Dashboard, Displays, Fit};
 use nactwin::events::{
     self, InputEvent, Key, KeyAction, KeyFobButton, LimitCruise, PanelKey, Rotary, WheelButton,
 };
@@ -38,9 +38,8 @@ impl Harness {
                 ui,
                 SCREEN,
                 displays,
-                vehicle.can(),
+                vehicle,
                 None,
-                UpperDisplay::PreStart,
                 &tx,
                 None,
                 std::time::Instant::now(),

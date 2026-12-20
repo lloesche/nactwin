@@ -186,11 +186,6 @@ pub(super) fn draw_group(
         ReadingGroup::TripOdometer => {
             draw_trip_and_odometer(&mut text, vehicle);
         }
-        ReadingGroup::SpeedLimit => {
-            if let Some(limit) = cluster.and_then(|c| c.nav.displayed_speed_limit()) {
-                draw_speed_limit(painter, fit, &text, slots, limit);
-            }
-        }
     }
 }
 
@@ -241,13 +236,9 @@ fn draw_source_icon(
     }
 }
 
-fn draw_speed_limit(
-    painter: &Painter,
-    fit: &Fit,
-    text: &ClusterText<'_>,
-    slots: &ClusterSlots,
-    limit: u8,
-) {
+/// Draws the circular road speed-limit sign with the authorized numeric `limit` from CAN `0x1e9`.
+pub(super) fn draw_speed_limit(painter: &Painter, fit: &Fit, slots: &ClusterSlots, limit: u8) {
+    let text = ClusterText::new(painter, fit);
     let s = fit.scale();
     let center = fit.pos(slots.speed_limit_center);
     let radius = slots.speed_limit_radius * s;

@@ -125,6 +125,13 @@ pub(super) fn draw(
                     ctx.vehicle.language,
                 );
             }
+            Paint::SpeedLimit => {
+                if let Some(limit) = ctx.cluster.and_then(|c| c.nav.displayed_speed_limit()) {
+                    cluster::draw_speed_limit(&target, fit, ctx.slots, limit);
+                } else if ctx.vehicle.settings.speed_advisor {
+                    draw_layer(&target, fit, sprites, ctx, layout, "cl-speed-limit", Vec2::ZERO);
+                }
+            }
             Paint::Readings(group) => {
                 if group == ReadingGroup::Header {
                     let emblem = cluster::radio_artwork(ctx.cluster);

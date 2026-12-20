@@ -61,7 +61,13 @@ labels). Speed, speed-tape graduations, gear, outside temperature, trip and odom
 over the VUC link). The head unit sends audio/radio/media/phone, speed limit and optional
 turn-by-turn guidance over CAN. The host BSI sends local time (`0x276`) directly to the cluster
 and via the VUC to the head unit; the head unit asks the BSI to set the time with `0x39b`
-([cluster.md](cluster.md)). Unmodelled warning lamps stay hidden.
+([cluster.md](cluster.md)). The cluster emits four `cockpit.json` telltale/indicator layers from
+live vehicle state across all lit views (including *Minimal* and *Dark* blackout): parking brake
+(`cl-brake`, from `Vehicle.handbrake`), blind-spot monitoring (`cl-proximity`, from
+`Vehicle.aids.blind_spot`), open driver's door (`cl-doors`, from `Bsi::driver_door_open`), and the
+idle speed-limit circle (`cl-speed-limit`, when `Vehicle.settings.speed_advisor` is on and no
+numeric limit from CAN `0x1e9` is displayed). The five unmodelled indicator layers
+(`cl-dipped-beam`, `cl-cruise`, `cl-seatbelt`, `cl-seating`, `cl-passenger`) stay off.
 
 The sidebar's language selection updates the BSI immediately. The cluster reads the same
 language the BSI sends to the head unit on CAN `0x260`, including on reconnect. German preserves
@@ -130,9 +136,9 @@ A separate ECU that composes its own picture:
 
 | Area | Content | Source in the emulator |
 |---|---|---|
-| left (driver side) | speed (digital; the analog dial belongs to the cluster's other view), speed-tape graduations, gear (`P`/`R`/`N`/`D`), speed-limit sign, warning and assistance icons | speed, scale numbers (derived from speed) and gear from `nac_vuc::can::Vehicle` rendered in `Cluster260-Regular.ttf`; speed-limit sign decoded from head-unit CAN `0x1e9` (`nac-cluster`, [cluster.md](cluster.md)); warning lamps unmodelled |
-| top bar | outside temperature (vehicle), audio/radio/media/phone source, clock | outside temperature from `nac_vuc::can::Vehicle` (`Cluster260-Regular.ttf`); audio/phone (`0x328` USDT, `Questrial-Regular.ttf` with `cl-radio`'s vector antenna/`FM` emblem for broadcast radio, showing the station name without frequency when RDS PS / DAB text is present) decoded from `/dev/vuc_can` via the VUC link, clock (`Cluster260-Regular.ttf`) from BSI `0x276` (`nac-cluster`, [cluster.md](cluster.md)) |
-| bottom strip | trip distance, odometer, fuel gauge and warning icons | trip and odometer from `nac_vuc::can::Vehicle` (`Cluster260-Regular.ttf`); fuel gauge (`cl-fuel`) shown as fixed artwork in all views except *Minimal* and *Dark* blackout; warning icons unmodelled |
+| left (driver side) | speed (digital; the analog dial belongs to the cluster's other view), speed-tape graduations, gear (`P`/`R`/`N`/`D`), speed-limit sign, warning and assistance icons | speed, scale numbers (derived from speed) and gear from `nac_vuc::can::Vehicle` rendered in `Cluster260-Regular.ttf`; numeric speed-limit sign decoded from head-unit CAN `0x1e9` (`nac-cluster`, [cluster.md](cluster.md)), falling back to the idle `---` sign (`cl-speed-limit`) when `Vehicle.settings.speed_advisor` is enabled; unmodelled dipped-beam and cruise indicators stay off |
+| top bar | outside temperature (vehicle), audio/radio/media/phone source, clock | outside temperature from `nac_vuc::can::Vehicle` (`Cluster260-Regular.ttf`); audio/phone (`0x328` USDT, `Questrial-Regular.ttf` with `cl-radio`'s vector antenna/`FM` emblem for broadcast radio, showing the station name without frequency when RDS PS / DAB text is present) decoded from `/dev/vuc_can` via the VUC link, clock (`Cluster260-Regular.ttf`) from BSI `0x276` (`nac-cluster`, [cluster.md](cluster.md)); unmodelled seatbelt, rear-seat and airbag indicators stay off |
+| bottom strip | trip distance, odometer, fuel gauge and warning icons | trip and odometer from `nac_vuc::can::Vehicle` (`Cluster260-Regular.ttf`); fuel gauge (`cl-fuel`) shown as fixed artwork in all views except *Minimal* and *Dark* blackout; parking brake (`cl-brake`, `Vehicle.handbrake`), blind-spot monitoring (`cl-proximity`, `Vehicle.aids.blind_spot`), and open driver's door (`cl-doors`, `Bsi::driver_door_open`) driven by live vehicle state |
 | right | navigation map | the NAC's second LVDS output (800×480), rendered directly by `GenKit` via Vivante fbdev-EGL into the second half of `/dev/fb0`; CAN turn-by-turn guidance is shown by default when no live LVDS2 picture is present (`--no-cluster-guidance` to disable) |
 
 Whether and how large the map is shown is the cluster's decision: it requests display modes

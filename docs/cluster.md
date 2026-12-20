@@ -157,7 +157,9 @@ and BSI/climate/park-aid/CDC messages (`0x224`, `0x1a9`, `0x19b`, `0x364`, `0x1d
   see [dashboard.md](dashboard.md)).
 - **Speed-limit sign (from reference photos; display gate from firmware code):** circular
   ice-white sign with red border and dark digits in the lower-right of the left instruments pane
-  (`cl-speed-limit`), gated by `0x1e9`'s speed-display authorization bit.
+  (`cl-speed-limit`), gated by `0x1e9`'s speed-display authorization bit; when no authorized
+  numeric limit is active and `Vehicle.settings.speed_advisor` is enabled, the cluster shows the
+  idle `---` disc from `cl-speed-limit`.
 - **Right configurable zone (from reference photos, firmware code and seen live):** in Navigation
   view the cluster displays the head unit's LVDS2 map video (`800 × 480`), rendered directly by
   `GenKit` via Vivante fbdev-EGL when enabled by vehicle coding (`VIDEO_OUT`, `ECRAN_SECOND`) and

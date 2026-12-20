@@ -15,11 +15,11 @@ use crate::dashboard::UpperDisplay;
 use crate::dashboard::art::Artwork;
 use crate::events::{InputEvent, Key, KeyAction, Rotary, WheelButton};
 
-pub use self::compose::{ClusterView, HeaderBrickShade, Op, Paint, ReadingGroup, Scene};
+pub use self::compose::{ClusterView, HeaderBrickShade, Op, Paint, ReadingGroup, Scene, Telltales};
 use self::compose::{
     PRE_START_SPLASH_SCHEDULE, RevealOrigin, SELF_TEST_SCHEDULE, SelectionBar,
-    check_pre_start_order, drawer_pass, pre_start_splash_frame, required_layers, reveal_frame,
-    self_test_pass, steady_asleep, steady_cluster, steady_dark, steady_pre_start,
+    check_pre_start_order, drawer_pass, personal_dissolve_frame, pre_start_splash_frame,
+    required_layers, reveal_frame, self_test_pass, steady_asleep, steady_cluster, steady_pre_start,
     theme_change_frame, view_change_frame, wrap_bars,
 };
 use self::timing::{
@@ -292,11 +292,14 @@ impl ClusterMotion {
             UpperDisplay::Dark => steady_asleep(),
             UpperDisplay::PreStart => match self.transition {
                 Some(Transition { kind: TransitionKind::PreStartSplash, timeline }) => {
-                    pre_start_splash_frame(timeline.elapsed_ms(now), scene.handbrake, timing)
+                    pre_start_splash_frame(timeline.elapsed_ms(now), scene.telltales.brake, timing)
                 }
-                _ => steady_pre_start(scene.handbrake),
+                _ => steady_pre_start(scene.telltales.brake),
             },
-            UpperDisplay::Cluster if self.blackout => steady_dark(timing),
+            // Dark blackout shares Minimal's dark layout while keeping live safety telltales.
+            UpperDisplay::Cluster if self.blackout => {
+                steady_cluster(ClusterView::Minimal, scene, timing)
+            }
             UpperDisplay::Cluster => {
                 let scene = self.personal_scene(scene, now);
                 let mut ops = match self.transition {
@@ -311,14 +314,8 @@ impl ClusterMotion {
                     }
                     Some(Transition { kind: TransitionKind::Personal { from }, timeline }) => {
                         let progress = timeline.elapsed_ms(now) / duration_ms(PERSONAL_FADE);
-                        // Allow for the ordinary cluster frame and up to four fading widgets.
-                        const PERSONAL_FRAME_CAPACITY: usize = 26;
                         let from = Scene { personal: from.widgets, feed: from.feed, ..scene };
-                        compose::cluster_frame(
-                            PERSONAL_FRAME_CAPACITY,
-                            self.view.full_gauge_alpha(),
-                            |ops| personal::dissolve(from, scene, progress, timing.pane, ops),
-                        )
+                        personal_dissolve_frame(from, scene, progress, timing)
                     }
                     Some(Transition { kind: TransitionKind::PreStartSplash, .. }) | None => {
                         steady_cluster(self.view, scene, timing)
@@ -576,13 +573,18 @@ mod tests {
         let now = Instant::now();
         let mut motion = lit_cluster(now);
         motion.view = ClusterView::Personal;
-        let old = Scene { personal: [TripComputer, Rpm], ..Scene::default() };
+        let old = Scene {
+            telltales: Telltales { brake: true, ..Telltales::default() },
+            personal: [TripComputer, Rpm],
+            ..Scene::default()
+        };
         let new = Scene { personal: [TripComputer, EngineTemp], ..old };
         motion.frame(now, old, timing());
         motion.frame(now, new, timing());
         let mid = now + Duration::from_millis(125);
         assert_eq!(motion.next_change(mid), Some(Duration::ZERO));
         let ops = motion.frame(mid, new, timing());
+        assert!(ops.iter().any(|op| op.paint == Paint::Layer("cl-brake") && op.opacity == 1.0));
         let opacity = |tile| {
             ops.iter()
                 .filter_map(|op| match op.paint {
@@ -697,7 +699,10 @@ mod tests {
     fn first_observation_never_animates_and_ignition_starts_reveal() {
         let t = timing();
         let t0 = Instant::now();
-        let scene = Scene { handbrake: true, ..Scene::default() };
+        let scene = Scene {
+            telltales: Telltales { brake: true, ..Telltales::default() },
+            ..Scene::default()
+        };
 
         // Starting directly in Cluster (e.g. --start) does not animate.
         let mut start_lit = ClusterMotion::default();
@@ -805,7 +810,10 @@ mod tests {
     fn ignition_toggle_mid_reveal_resets_to_pre_start_and_restarts_reveal() {
         let t = timing();
         let t0 = Instant::now();
-        let scene = Scene { handbrake: true, ..Scene::default() };
+        let scene = Scene {
+            telltales: Telltales { brake: true, ..Telltales::default() },
+            ..Scene::default()
+        };
         let mut m = ClusterMotion::default();
         m.observe(UpperDisplay::PreStart, t0);
         m.observe(UpperDisplay::Cluster, t0 + Duration::from_millis(10));
@@ -834,7 +842,10 @@ mod tests {
     fn dark_to_pre_start_plays_splash_sleeps_during_hold_and_interrupts_cleanly_on_start() {
         let t = timing();
         let t0 = Instant::now();
-        let scene = Scene { handbrake: true, ..Scene::default() };
+        let scene = Scene {
+            telltales: Telltales { brake: true, ..Telltales::default() },
+            ..Scene::default()
+        };
 
         let mut m = ClusterMotion::default();
         m.observe(UpperDisplay::Dark, t0);
@@ -884,7 +895,10 @@ mod tests {
     fn blackout_while_drawer_is_open_clears_drawer_and_stops_repaints() {
         let t = timing();
         let t0 = Instant::now();
-        let scene = Scene::default();
+        let scene = Scene {
+            telltales: Telltales { brake: true, door_open: true, ..Telltales::default() },
+            ..Scene::default()
+        };
         let mut m = lit_cluster(t0);
 
         // Open drawer and wait until it is resting open (awaiting idle timeout).
@@ -893,13 +907,17 @@ mod tests {
         let _ = m.frame(t_open, scene, t);
         assert!(m.next_change(t_open).is_some());
 
-        // Press Display while drawer is open: enters Dark, drops drawer, next_change is None.
+        // Press Display while drawer is open: enters Dark, drops drawer, next_change is None,
+        // and preserves live safety telltales.
         let t_dark = t_open + Duration::from_millis(50);
         assert!(m.apply(&display_key(), t_dark, t));
         assert!(m.is_blackout());
         assert!(m.drawer.is_none());
         assert_eq!(m.next_change(t_dark), None);
-        assert_eq!(m.frame(t_dark, scene, t), steady_dark(t));
+        let dark_ops = m.frame(t_dark, scene, t);
+        assert_eq!(dark_ops, steady_cluster(ClusterView::Minimal, scene, t));
+        assert!(dark_ops.iter().any(|op| op.paint == Paint::Layer("cl-brake")));
+        assert!(dark_ops.iter().any(|op| op.paint == Paint::Layer("cl-doors")));
         assert_eq!(m.next_change(t_dark), None);
 
         // Toggling Display off returns to steady Cluster without reopening the old drawer.
@@ -1023,7 +1041,7 @@ mod tests {
         let t_dark = t0 + Duration::from_millis(100);
         assert!(m.apply(&display_key(), t_dark, t));
         assert!(m.is_blackout());
-        assert_eq!(m.frame(t_dark, scene, t), steady_dark(t));
+        assert_eq!(m.frame(t_dark, scene, t), steady_cluster(ClusterView::Minimal, scene, t));
         assert_eq!(m.next_change(t_dark), None);
 
         assert!(!m.apply(&mode_notch(1), t_dark + Duration::from_millis(50), t));
