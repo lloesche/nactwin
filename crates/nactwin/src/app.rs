@@ -36,7 +36,7 @@ use crate::sidebar::{DisplayInfo, Sidebar, SidebarAction, SidebarView};
 use crate::ui::{BUSY, ChipState, GOOD, MUTED, chip_state, console_toggle};
 use crate::usb::UsbPassthrough;
 use crate::vnc::{self, VncClient};
-use crate::vuc::VucSession;
+use crate::vuc::{VucSession, VucStatus};
 
 use nac_vuc::can::ClusterDisplayMode;
 use nac_vuc::protocol::HostMessage;
@@ -646,9 +646,10 @@ impl NactwinApp {
 
     /// Intercepts window close requests so the first close shuts the unit down cleanly (normal
     /// ignition-off → standby once fully operational, fast `01 11` during early boot, or a quick
-    /// power cut before the first mode / during factory or update) on the worker thread while
-    /// keeping the window responsive, closing automatically once the machine has stopped. A second
-    /// close request forces an immediate kill and lets the window close.
+    /// power cut before the first mode; the worker falls back to supply failure on non-production
+    /// systems) on the worker thread while keeping the window responsive, closing automatically
+    /// once the machine has stopped. A second close request forces an immediate kill and lets the
+    /// window close.
     fn handle_close(&mut self, ctx: &Context) {
         let close_requested = ctx.input(|i| i.viewport().close_requested());
         match self.closing {
@@ -661,21 +662,10 @@ impl NactwinApp {
                 let status = self.controls.status();
                 self.controls.disconnect();
                 self.vehicle.set_ignition(false);
-                match self.session.phase() {
-                    Phase::SwitchingOff { .. } => self.session.cancel_launch(),
-                    Phase::Running { endpoints, .. } => {
-                        if self.session.startup().is_some()
-                            || endpoints.vuc.is_none()
-                            || status.mode.is_none()
-                        {
-                            self.session.cut_power();
-                        } else if status.operational {
-                            self.session.shutdown(ShutdownMode::Normal);
-                        } else {
-                            self.session.shutdown(ShutdownMode::Fast);
-                        }
-                    }
-                    _ => self.session.cut_power(),
+                match close_action(self.session.phase(), status) {
+                    CloseAction::CancelLaunch => self.session.cancel_launch(),
+                    CloseAction::CutPower => self.session.cut_power(),
+                    CloseAction::Shutdown(mode) => self.session.shutdown(mode),
                 }
                 self.update_usb();
                 ctx.request_repaint_after(CLOSE_POLL_INTERVAL);
@@ -888,6 +878,29 @@ impl eframe::App for NactwinApp {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.show_ui(ui);
+    }
+}
+
+/// What a first window close asks the session to do, given the current phase and VUC state.
+/// Non-production systems (factory loading, update) are handled by the machine worker itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CloseAction {
+    CancelLaunch,
+    CutPower,
+    Shutdown(ShutdownMode),
+}
+
+fn close_action(phase: &Phase, status: VucStatus) -> CloseAction {
+    match phase {
+        Phase::SwitchingOff { .. } => CloseAction::CancelLaunch,
+        Phase::Running { endpoints, .. } if endpoints.vuc.is_some() && status.mode.is_some() => {
+            CloseAction::Shutdown(if status.operational {
+                ShutdownMode::Normal
+            } else {
+                ShutdownMode::Fast
+            })
+        }
+        _ => CloseAction::CutPower,
     }
 }
 
@@ -1339,34 +1352,28 @@ mod tests {
         });
     }
 
-    fn spawn_vuc_script(script: &'static str) -> (SocketAddr, thread::JoinHandle<()>) {
+    fn operational_vuc_app(name: &str) -> (TestApp, thread::JoinHandle<()>) {
         use std::io::{BufRead, BufReader, Read, Write};
         use std::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let handle = thread::spawn(move || {
+        let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut line = String::new();
             let _ = reader.read_line(&mut line);
-            stream.write_all(script.as_bytes()).unwrap();
+            stream.write_all(b"hello 1\nmode user-on\nreached user-on\noperational\n").unwrap();
             stream.flush().unwrap();
             let mut rest = Vec::new();
             let _ = reader.read_to_end(&mut rest);
         });
-        (addr, handle)
-    }
-
-    fn ready_vuc_app(name: &str, script: &'static str) -> (TestApp, thread::JoinHandle<()>) {
-        let (addr, server) = spawn_vuc_script(script);
         let mut t = TestApp::new_with_links(name, true, None, Some(addr));
         let deadline = Instant::now() + Duration::from_secs(5);
-        let want_op = script.contains("operational");
         while t.app.controls.status().mode != Some(nac_vuc::sys::AppMode::UserOn)
-            || (want_op && !t.app.controls.status().operational)
+            || !t.app.controls.status().operational
         {
-            assert!(Instant::now() < deadline, "VUC script {script:?} did not arrive");
+            assert!(Instant::now() < deadline, "VUC operational status did not arrive");
             t.frame(false);
             thread::sleep(Duration::from_millis(5));
         }
@@ -1375,16 +1382,14 @@ mod tests {
 
     #[test]
     fn first_close_runs_vuc_shutdown_and_closes_when_done() {
-        let (mut t, server) = ready_vuc_app(
-            "graceful-close",
-            "hello 1\nmode user-on\nreached user-on\noperational\n",
-        );
+        let (mut t, server) = operational_vuc_app("graceful-close");
 
         let commands = t.frame(true);
         assert!(commands.contains(&ViewportCommand::CancelClose));
         assert!(t.switched_off.load(Ordering::SeqCst));
         assert_eq!(t.shutdown_modes.lock().unwrap().as_slice(), &[ShutdownMode::Normal]);
         assert!(!t.force_stopped.load(Ordering::SeqCst));
+        assert_eq!(t.app.vehicle.upper_display(), UpperDisplay::Dark);
         assert!(matches!(t.app.session.phase(), Phase::SwitchingOff { .. }));
 
         // Still switching off: window stays responsive and doesn't close yet.
@@ -1405,8 +1410,7 @@ mod tests {
 
     #[test]
     fn second_close_while_switching_off_forces_kill() {
-        let (mut t, server) =
-            ready_vuc_app("force-close", "hello 1\nmode user-on\nreached user-on\noperational\n");
+        let (mut t, server) = operational_vuc_app("force-close");
 
         let commands = t.frame(true);
         assert!(commands.contains(&ViewportCommand::CancelClose));
@@ -1428,57 +1432,51 @@ mod tests {
     }
 
     #[test]
-    fn close_selects_cut_power_fast_or_normal_by_boot_readiness() {
-        // 1. Factory loading / update stage -> cuts power without VUC shutdown.
-        let mut t_stage = TestApp::new("close-stage", true);
-        *t_stage.startup.lock().unwrap() = Some(Stage::Updating);
-        t_stage.frame(false);
-        let commands = t_stage.frame(true);
-        assert!(commands.contains(&ViewportCommand::CancelClose));
-        assert!(t_stage.stopped.load(Ordering::SeqCst), "non-production stage must cut power");
-        assert!(t_stage.shutdown_modes.lock().unwrap().is_empty());
-        assert_eq!(t_stage.app.vehicle.upper_display(), UpperDisplay::Dark);
+    fn close_action_selects_tier_from_phase_and_vuc_status() {
+        use nac_vuc::sys::AppMode;
 
-        // 2. Production before first VUC mode (`Booting`) -> cuts power.
-        let (addr, server) = spawn_vuc_script("hello 1\n");
-        let mut t_boot = TestApp::new_with_links("close-premode", true, None, Some(addr));
-        let commands = t_boot.frame(true);
-        assert!(commands.contains(&ViewportCommand::CancelClose));
-        assert!(t_boot.stopped.load(Ordering::SeqCst), "pre-mode boot must cut power");
-        assert!(t_boot.shutdown_modes.lock().unwrap().is_empty());
-        drop(t_boot);
-        server.join().unwrap();
+        let vuc = Some("127.0.0.1:4000".parse().unwrap());
+        let running =
+            Phase::Running { endpoints: Endpoints { vuc, ..test_endpoints() }, version: None };
+        let running_no_vuc = Phase::Running { endpoints: test_endpoints(), version: None };
+        let switching_off =
+            Phase::SwitchingOff { endpoints: Endpoints { vuc, ..test_endpoints() }, version: None };
+        let pre_mode = VucStatus::default();
+        let early = VucStatus { mode: Some(AppMode::UserOn), operational: false, ..pre_mode };
+        let operational = VucStatus { mode: Some(AppMode::UserOn), operational: true, ..pre_mode };
+        let visual_off =
+            VucStatus { mode: Some(AppMode::VisualOff), operational: true, ..pre_mode };
 
-        // 3. Production after UserOn but before `operational` -> Fast shutdown.
-        let (mut t_early, server) =
-            ready_vuc_app("close-early", "hello 1\nmode user-on\nreached user-on\n");
-        assert!(!t_early.app.controls.status().operational);
-        let commands = t_early.frame(true);
-        assert!(commands.contains(&ViewportCommand::CancelClose));
-        assert_eq!(t_early.shutdown_modes.lock().unwrap().as_slice(), &[ShutdownMode::Fast]);
-        assert!(!t_early.stopped.load(Ordering::SeqCst));
-        assert_eq!(t_early.app.vehicle.upper_display(), UpperDisplay::Dark);
-        drop(t_early);
-        server.join().unwrap();
+        // Already switching off: keep the shutdown in flight and only cancel any queued reboot.
+        assert_eq!(close_action(&switching_off, operational), CloseAction::CancelLaunch);
+        assert_eq!(close_action(&switching_off, pre_mode), CloseAction::CancelLaunch);
 
-        // 4. Production once `operational` -> Normal shutdown and dark upper display.
-        let (mut t_ready, server) = ready_vuc_app(
-            "close-operational",
-            "hello 1\nmode user-on\nreached user-on\noperational\n",
+        // Non-running phases and Running without a VUC link cut power directly.
+        for phase in [
+            Phase::Collecting,
+            Phase::Preparing(Progress { stage: "Extracting".into(), fraction: 0.5 }),
+            Phase::Launching,
+            Phase::Stopped { reason: "stopped".into() },
+            Phase::Failed { error: "boom".into() },
+            running_no_vuc,
+        ] {
+            assert_eq!(close_action(&phase, operational), CloseAction::CutPower, "{phase:?}");
+        }
+
+        // Running with a VUC link chooses cut power (pre-mode), fast (early boot), or normal
+        // (once operational, whether UserOn or VisualOff).
+        assert_eq!(close_action(&running, pre_mode), CloseAction::CutPower);
+        assert_eq!(close_action(&running, early), CloseAction::Shutdown(ShutdownMode::Fast));
+        assert_eq!(
+            close_action(&running, operational),
+            CloseAction::Shutdown(ShutdownMode::Normal)
         );
-        let commands = t_ready.frame(true);
-        assert!(commands.contains(&ViewportCommand::CancelClose));
-        assert_eq!(t_ready.shutdown_modes.lock().unwrap().as_slice(), &[ShutdownMode::Normal]);
-        assert!(!t_ready.stopped.load(Ordering::SeqCst));
-        assert_eq!(t_ready.app.vehicle.upper_display(), UpperDisplay::Dark);
-        drop(t_ready);
-        server.join().unwrap();
+        assert_eq!(close_action(&running, visual_off), CloseAction::Shutdown(ShutdownMode::Normal));
     }
 
     #[test]
     fn logic_only_close_supports_graceful_completion_and_second_close_force_kill() {
-        let (mut t, server) =
-            ready_vuc_app("logic-close", "hello 1\nmode user-on\nreached user-on\noperational\n");
+        let (mut t, server) = operational_vuc_app("logic-close");
         let run_logic = |t: &mut TestApp, close_requested: bool| {
             let mut info = ViewportInfo { minimized: Some(true), ..Default::default() };
             if close_requested {
@@ -1511,10 +1509,7 @@ mod tests {
         server.join().unwrap();
 
         // Second close while still hidden force-kills without sending CancelClose.
-        let (mut t2, server2) = ready_vuc_app(
-            "logic-force-close",
-            "hello 1\nmode user-on\nreached user-on\noperational\n",
-        );
+        let (mut t2, server2) = operational_vuc_app("logic-force-close");
         let _ = run_logic(&mut t2, true);
         let out = run_logic(&mut t2, true);
         assert!(

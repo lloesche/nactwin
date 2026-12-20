@@ -193,6 +193,13 @@ pub fn normal_shutdown(
     stop: &Stop,
     traffic: Arc<Traffic>,
 ) -> io::Result<Shutdown> {
+    // Both Ignition(Off) and ShutdownMedia(true) are sent before LifePhase(Standby):
+    // - with OPTION_SHUTDOWN_MEDIA_EVO off, Ignition(Off) requests VisualOff and ShutdownMedia
+    //   is ignored;
+    // - with OPTION_SHUTDOWN_MEDIA_EVO on, Ignition(Off) keeps the screen on until the rising
+    //   ShutdownMedia(true) edge (which requires ignition off) requests VisualOff.
+    // LifePhase(Standby) then commits the VUC to normal shutdown (01 02 01) once VisualOff is
+    // acknowledged (or at once if already in VisualOff).
     run_shutdown(
         addr,
         &[

@@ -32,6 +32,10 @@ fn vuc_service() -> String {
 
 /// Signals `nac-vucd` once `lazy.target` completes so the host knows normal shutdown can run
 /// immediately without a boot-sync wait.
+///
+/// Because this unit is `Type=oneshot` with `RemainAfterExit=yes`, a `nac-vucd`-only restart
+/// loses the `operational` signal until the next boot (window close then falls back to fast
+/// shutdown rather than stalling).
 fn operational_service() -> String {
     format!(
         "\

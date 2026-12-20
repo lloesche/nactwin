@@ -731,12 +731,11 @@ fn power_down<M: EmuMachine>(
     let system = machine.system();
     state.lock().system = None;
     if !matches!(mode, StopMode::ForceKill | StopMode::PoweredOff)
-        && system.is_some()
-        && let Some((vuc, traffic)) = vuc
+        && let (Some(system), Some((vuc, traffic))) = (system, vuc)
     {
         let kind = match (system, mode) {
-            (Some(System::Production), StopMode::NormalShutdown) => Some(VucShutdown::Normal),
-            (Some(System::Production), StopMode::FastShutdown) => Some(VucShutdown::Fast),
+            (System::Production, StopMode::NormalShutdown) => Some(VucShutdown::Normal),
+            (System::Production, StopMode::FastShutdown) => Some(VucShutdown::Fast),
             _ => None,
         };
         let shut_down = kind
