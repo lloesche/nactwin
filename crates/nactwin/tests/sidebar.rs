@@ -395,3 +395,25 @@ fn sidebar_displays_missing_hypervisor_setup_hint() {
         "sidebar should show the WHPX setup hint on startup when hypervisor is missing"
     );
 }
+
+#[test]
+fn resetting_coding_requires_confirmation_and_preserves_other_settings() {
+    let saved = Settings {
+        coding: [("demo".into(), "02".into())].into(),
+        radio_sound: false,
+        ..Settings::default()
+    };
+    let mut h =
+        Harness::new("coding", UserSettings::new(saved.clone(), Overrides::default()), false);
+    h.ctx.global_style_mut(|style| style.animation_time = 0.0);
+    h.click_text("Vehicle coding");
+    assert!(h.find_text("Vehicle").is_some());
+    assert!(h.find_text("Files").is_some());
+    h.click_text("Factory reset");
+    h.click_text("Cancel");
+    assert_eq!(h.app.settings().saved(), &saved);
+    h.click_text("Factory reset");
+    h.click_text("Confirm reset");
+    let reset = Settings { radio_sound: false, ..Settings::default() };
+    assert_eq!(Settings::load(&h.data_dir).unwrap(), reset);
+}

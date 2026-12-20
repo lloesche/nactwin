@@ -193,6 +193,8 @@ pub struct MachineConfig {
     pub update: Update,
     /// The emulated vehicle controller's settings, e.g. whether its watchdog resets the unit.
     pub vuc: VucConfig,
+    /// Vehicle coding overrides for the next calibration installation.
+    pub coding: nac_image::factory::Coding,
     /// Files installed into the guest's root filesystem at every boot.
     pub payload: Vec<GuestFile>,
     /// Folder shared live with the guest at `/mnt/host` (needs a QEMU with 9p support).
@@ -253,6 +255,7 @@ impl MachineConfig {
             atb: true,
             update,
             vuc: VucConfig::default(),
+            coding: Default::default(),
             payload: Vec::new(),
             share: None,
             run_dir: run_dir.into(),

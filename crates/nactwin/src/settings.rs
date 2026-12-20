@@ -92,6 +92,9 @@ pub struct Settings {
     pub shutdown_media_evo: bool,
     /// Adjustment requested by the head unit, relative to the PC's local clock.
     pub clock_offset_minutes: i32,
+    /// Only vehicle coding that differs from the emulated car.
+    #[serde(skip_serializing_if = "nac_image::factory::Coding::is_empty")]
+    pub coding: nac_image::factory::Coding,
 }
 
 impl Default for Settings {
@@ -103,6 +106,7 @@ impl Default for Settings {
             watchdog: Watchdog::Reset,
             shutdown_media_evo: false,
             clock_offset_minutes: 0,
+            coding: Default::default(),
         }
     }
 }
@@ -120,6 +124,8 @@ pub struct Overrides {
 /// applied).
 #[derive(Clone, Debug, PartialEq)]
 pub struct EffectiveSettings {
+    /// The saved vehicle coding takes effect on the next boot.
+    pub coding: nac_image::factory::Coding,
     pub place: Place,
     pub radio_sound: RadioSound,
     pub watchdog: Watchdog,
@@ -142,6 +148,15 @@ pub struct UserSettings {
 }
 
 impl UserSettings {
+    /// Replace the sparse coding overrides for future boots.
+    pub fn set_coding(&mut self, coding: nac_image::factory::Coding) -> bool {
+        if self.saved.coding == coding {
+            return false;
+        }
+        self.saved.coding = coding;
+        true
+    }
+
     pub fn new(saved: Settings, overrides: Overrides) -> Self {
         UserSettings { saved, overrides, read_error: None }
     }
@@ -184,7 +199,7 @@ impl UserSettings {
             RadioSound::Off
         });
         let watchdog = self.overrides.watchdog.unwrap_or(self.saved.watchdog);
-        EffectiveSettings { place, radio_sound, watchdog }
+        EffectiveSettings { place, radio_sound, watchdog, coding: self.saved.coding.clone() }
     }
 
     /// Sets the car's language and returns whether it changed.
@@ -538,6 +553,7 @@ mod tests {
             watchdog: Watchdog::Log,
             shutdown_media_evo: true,
             clock_offset_minutes: 60,
+            coding: [("demo".into(), "02".into())].into(),
         };
         first.save(&dir).unwrap();
         assert_eq!(Settings::load(&dir).unwrap(), first);

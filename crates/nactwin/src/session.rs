@@ -8,11 +8,12 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use nac_image::factory::Catalogue;
 use nac_link::{Stop, Traffic};
 
 use crate::error_chain;
 use crate::firmware::{
-    BootImage, CacheDirs, FileKind, Firmware, FirmwareError, MediaFile, MediaSet, Progress,
+    CacheDirs, FileKind, Firmware, FirmwareError, MediaFile, MediaSet, Progress,
 };
 use crate::installed::{self, Plan, Record};
 use crate::machine::{
@@ -84,7 +85,7 @@ enum WorkerMessage {
 
 enum RunEvent {
     Progress(Progress),
-    Prepared(Result<BootImage, FirmwareError>),
+    Prepared(Result<Option<Catalogue>, FirmwareError>),
     Launched(Result<Box<Launch>, MachineError>),
     /// The run's worker has ended, however it ended: always its last message.
     Finished,
@@ -113,6 +114,8 @@ const WIND_DOWN_TIMEOUT: Duration = Duration::from_secs(2);
 type Notify = Arc<dyn Fn() + Send + Sync>;
 
 pub struct Session {
+    catalogue: Option<Catalogue>,
+    coding_revision: u64,
     firmware: Arc<dyn Firmware>,
     launcher: Arc<dyn Launcher>,
     cache_root: PathBuf,
@@ -155,6 +158,35 @@ pub struct Session {
 }
 
 impl Session {
+    fn replace_catalogue(&mut self, catalogue: Option<Catalogue>) {
+        if let Some(entries) = &catalogue {
+            for key in self.settings.coding.keys() {
+                if !entries.contains_key(key) {
+                    let text =
+                        format!("Ignoring vehicle coding {key}: unavailable in this firmware.");
+                    if !self.notices.iter().any(|notice| notice.text == text) {
+                        log::warn!("{text}");
+                        self.notices.push(Notice { text, is_error: false });
+                    }
+                }
+            }
+        }
+        if self.catalogue != catalogue {
+            self.catalogue = catalogue;
+            self.coding_revision += 1;
+        }
+    }
+
+    /// Identifies the firmware against which the user began editing.
+    pub(crate) fn coding_revision(&self) -> u64 {
+        self.coding_revision
+    }
+
+    /// Coding available after the worker has prepared the firmware.
+    pub fn catalogue(&self) -> Option<&Catalogue> {
+        self.catalogue.as_ref()
+    }
+
     /// `cache_root` holds one directory per firmware; `record` is the launcher's machine's;
     /// `notify` is called from worker threads when there is news (e.g. to request a repaint).
     pub fn new(
@@ -172,6 +204,8 @@ impl Session {
             }
         };
         let mut session = Session {
+            catalogue: None,
+            coding_revision: 0,
             firmware,
             launcher,
             cache_root,
@@ -401,7 +435,12 @@ impl Session {
                 Ok(image) => image,
                 Err(error) => return report(RunEvent::Prepared(Err(error))),
             };
-            report(RunEvent::Prepared(Ok(image.clone())));
+            // Preview only. The launcher reports any resource error when it builds the package.
+            let catalogue = std::fs::File::open(&image.resources)
+                .and_then(nac_image::factory::vehicle_catalogue)
+                .inspect_err(|error| log::warn!("reading the vehicle coding catalogue: {error}"))
+                .ok();
+            report(RunEvent::Prepared(Ok(catalogue)));
             if !cancel.is_stopped() {
                 let vuc_traffic = Arc::new(Traffic::default());
                 let launched = launcher
@@ -560,6 +599,9 @@ impl Session {
                 } else {
                     self.notice(text, false);
                 }
+                if file.kind == FileKind::Firmware && installed::is_update(&self.installed, &file) {
+                    self.replace_catalogue(None);
+                }
                 self.media.add(file);
             }
             Err(error) => self.notice(error_chain(&error), true),
@@ -569,7 +611,10 @@ impl Session {
     fn advance(&mut self, event: RunEvent) {
         self.phase = match event {
             RunEvent::Progress(progress) => Phase::Preparing(progress),
-            RunEvent::Prepared(Ok(_)) => Phase::Launching,
+            RunEvent::Prepared(Ok(catalogue)) => {
+                self.replace_catalogue(catalogue);
+                Phase::Launching
+            }
             RunEvent::Launched(Ok(launch)) => {
                 let Launch { mut machine, vuc_traffic, version, media } = *launch;
                 for text in machine.take_notices() {
@@ -580,6 +625,7 @@ impl Session {
                 Phase::Running { endpoints, version }
             }
             RunEvent::Prepared(Err(error)) => {
+                self.replace_catalogue(None);
                 self.powered = false;
                 self.boot_due = false;
                 let error = error_chain(&error);
@@ -650,6 +696,7 @@ fn spawn_worker(name: &str, work: impl FnOnce() + Send + 'static) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::firmware::BootImage;
     use crate::firmware::FileKind;
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -899,6 +946,17 @@ mod tests {
         TestSession::new(FakeLauncher)
     }
 
+    #[test]
+    fn restarting_with_the_same_catalogue_preserves_edits_and_reports_obsolete_keys_once() {
+        let mut s = session();
+        s.settings.coding.insert("old".into(), "01".into());
+        s.replace_catalogue(Some(Catalogue::new()));
+        let revision = s.coding_revision();
+        s.replace_catalogue(Some(Catalogue::new()));
+        assert_eq!(s.coding_revision(), revision);
+        assert_eq!(s.notices().iter().filter(|n| n.text.contains("coding old")).count(), 1);
+    }
+
     fn poll_until(session: &mut Session, done: impl Fn(&Session) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !done(session) {
@@ -1135,6 +1193,7 @@ mod tests {
         }
         let mut s = TestSession::new(RecordingLauncher(Arc::clone(&seen)));
         let custom = EffectiveSettings {
+            coding: Default::default(),
             place: crate::settings::Place::new(53.55, 9.99, 10.0).unwrap(),
             radio_sound: crate::settings::RadioSound::Off,
             watchdog: nac_vuc::config::Watchdog::Log,

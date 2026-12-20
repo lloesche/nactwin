@@ -8,9 +8,13 @@
 //! state the firmware or user already wrote.
 
 #[cfg(feature = "language")]
-mod language;
+mod calibration;
 #[cfg(feature = "language")]
-pub use language::vehicle_calibration;
+mod coding;
+#[cfg(feature = "language")]
+pub use calibration::{vehicle_calibration, vehicle_catalogue};
+#[cfg(feature = "language")]
+pub use coding::{Catalogue, Coding, CodingEntry};
 
 use std::io::{self, Read, Seek, Write};
 

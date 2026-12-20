@@ -65,7 +65,7 @@ pub(crate) fn write(config: &MachineConfig, choice: &bootloader::Choice) -> Resu
     payload.push(GuestFile::new(VUC_CONFIG_PATH, config.vuc.text().into_bytes(), 0o644));
     let resources = &config.update.resources;
     let archive = File::open(resources)
-        .and_then(nac_image::factory::vehicle_calibration)
+        .and_then(|file| nac_image::factory::vehicle_calibration(file, &config.coding))
         .context(|| format!("preparing the vehicle calibration from {}", resources.display()))?;
     payload.push(GuestFile::new(nac_image::emulation::LANGUAGE_ARCHIVE, archive, 0o644));
     let initramfs =

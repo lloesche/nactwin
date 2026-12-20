@@ -216,6 +216,7 @@ impl Launcher for QemuLauncher {
         cancel: &Stop,
     ) -> Result<Box<dyn Machine>, MachineError> {
         let mut config = self.config(image)?;
+        config.coding.clone_from(&settings.coding);
         config.vuc = VucConfig { watchdog: settings.watchdog };
         config.paused = true;
         let mut notices = renew_unusable_nand(&config.nand)?;

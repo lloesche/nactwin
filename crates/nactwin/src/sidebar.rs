@@ -1,6 +1,8 @@
 //! The sidebar: head-unit status, persistent user settings, log folder links, cockpit input log,
 //! and dropped-file notices / running machine endpoints.
 
+mod coding;
+
 use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -69,6 +71,7 @@ pub(crate) struct Sidebar {
     data_dir: PathBuf,
     machine_logs_dir: PathBuf,
     settings: UserSettings,
+    coding: coding::Editor,
     default_place_input: String,
     place_input: String,
     place_error: Option<String>,
@@ -83,6 +86,7 @@ impl Sidebar {
             data_dir,
             machine_logs_dir: machine_dir.join(machine::RUN_DIR),
             settings,
+            coding: coding::Editor::default(),
             default_place_input,
             place_input,
             place_error: None,
@@ -99,6 +103,10 @@ impl Sidebar {
     }
 
     pub(crate) fn show(&mut self, ui: &mut Ui, view: SidebarView<'_>) -> Vec<SidebarAction> {
+        egui::ScrollArea::vertical().id_salt("sidebar").show(ui, |ui| self.sections(ui, view)).inner
+    }
+
+    fn sections(&mut self, ui: &mut Ui, view: SidebarView<'_>) -> Vec<SidebarAction> {
         let SidebarView {
             session,
             vehicle,
@@ -118,6 +126,34 @@ impl Sidebar {
             .show(ui);
 
         ui.separator();
+        if let Some(error) = self.settings.read_error() {
+            ui.label(
+                RichText::new(format!(
+                    "Could not read settings.json ({error}). Changes below apply to this run \
+                     only until fixed or overwritten."
+                ))
+                .small()
+                .color(ERROR_TEXT),
+            );
+            if ui
+                .button("Overwrite settings.json")
+                .on_hover_text("Replace the unreadable settings.json with the current settings")
+                .clicked()
+            {
+                self.overwrite_settings(session);
+            }
+        }
+
+        self.coding.set_revision(session.coding_revision());
+        ui.collapsing("Vehicle coding", |ui| {
+            if let Some(changes) =
+                self.coding.show(ui, session.catalogue(), &self.settings.saved().coding)
+                && self.settings.set_coding(changes)
+            {
+                self.apply_and_save_settings(session);
+            }
+        });
+
         ui.heading("Vehicle");
         let mut actions = vehicle_section(ui, vehicle, now);
 
@@ -216,24 +252,6 @@ impl Sidebar {
         session: &mut Session,
         actions: &mut Vec<SidebarAction>,
     ) {
-        if let Some(error) = self.settings.read_error() {
-            ui.label(
-                RichText::new(format!(
-                    "Could not read settings.json ({error}). Changes below apply to this run \
-                     only until fixed or overwritten."
-                ))
-                .small()
-                .color(ERROR_TEXT),
-            );
-            if ui
-                .button("Overwrite settings.json")
-                .on_hover_text("Replace the unreadable settings.json with the current settings")
-                .clicked()
-            {
-                self.overwrite_settings(session);
-            }
-        }
-
         let effective = self.settings.effective();
         if let Some(resets) = setting_checkbox(
             ui,
