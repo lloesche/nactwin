@@ -140,6 +140,8 @@ enum SpriteKey {
     LayerSlice(&'static str, usize, usize),
     Group(&'static [&'static str]),
     Recipe { backdrop: Option<&'static str>, recipe: MotionRecipe, translated: bool },
+    AnzeigenBackdrop,
+    AnzeigenRevScale,
     CitroenLogo,
     ClusterRadio(RadioArtwork),
     IdleNeedle,
@@ -222,9 +224,11 @@ impl Dashboard {
                 !backdrop.is_some_and(theme::is_themed_layer)
                     && !self.art.recipe(*recipe).iter().any(|id| theme::is_themed_layer(id))
             }
+            SpriteKey::AnzeigenBackdrop => false,
             SpriteKey::Plate(_)
             | SpriteKey::Pose(_)
             | SpriteKey::PersonalLayer(_)
+            | SpriteKey::AnzeigenRevScale
             | SpriteKey::CitroenLogo
             | SpriteKey::IdleNeedle
             | SpriteKey::ClusterRadio(_) => true,
@@ -929,7 +933,16 @@ mod tests {
 
         let t_steady = t_ign + Duration::from_millis(2050);
         let (cluster_texts, cluster_tex) = draw_frame(&mut dashboard, &vehicle, t_steady);
-        assert_eq!(cluster_texts, ["20", "0.0", "10000", "P", "20", "10", "0", "0"]);
+        // Sample-matching values (`P`, `20`/`10`/`0`, `0`) use crisp `recipes.type` outlines,
+        // while differing readings (`20` °C vs `10`, `0.0` km vs `731.0`, `10000` vs `76738`)
+        // render via pure-white font text.
+        assert_eq!(cluster_texts, ["20", "0.0", "10000"]);
+        for outline in ["speed-gear", "speed-top", "speed-mid", "speed-low", "speed-value"] {
+            assert!(
+                dashboard.sprites.keys().any(|k| *k == SpriteKey::Layer(outline)),
+                "missing sample outline sprite {outline}"
+            );
+        }
         assert!(cluster_tex.contains(&touch_tex));
         assert!(cluster_tex.contains(&map_tex));
         assert!(dashboard.sprites.keys().any(|k| matches!(
@@ -941,7 +954,7 @@ mod tests {
         let (_, clear_tex) = draw_frame(&mut dashboard, &vehicle, t_clear);
         assert!(clear_tex.len() < cluster_tex.len());
 
-        // 3. MODE drawer + switch to Minimal hides speed-scale digits and removes cluster_map.
+        // 3. MODE drawer + switch to Minimal hides speed-scale outlines/fuel and removes map.
         assert!(dashboard.apply_input(
             &InputEvent::Rotate { rotary: Rotary::Mode, steps: 1 },
             UpperDisplay::Cluster,
@@ -963,11 +976,12 @@ mod tests {
             dashboard.cluster_display_mode(vehicle.upper_display(), None),
             ClusterDisplayMode::NoVideo
         );
-        assert_eq!(minimal_texts, ["20", "0.0", "10000", "P", "0"]);
+        assert_eq!(minimal_texts, ["20", "0.0", "10000"]);
         assert!(minimal_tex.contains(&touch_tex));
         assert!(!minimal_tex.contains(&map_tex));
+        assert!(minimal_tex.len() < clear_tex.len());
 
-        // 4. MODE drawer + switch to Fahrhilfen restores scale digits while keeping map off.
+        // 4. MODE drawer + switch to Fahrhilfen restores scale/fuel while keeping map off.
         assert!(dashboard.apply_input(
             &InputEvent::Rotate { rotary: Rotary::Mode, steps: 1 },
             UpperDisplay::Cluster,
@@ -989,11 +1003,12 @@ mod tests {
             dashboard.cluster_display_mode(vehicle.upper_display(), None),
             ClusterDisplayMode::NoVideo
         );
-        assert_eq!(assist_texts, ["20", "0.0", "10000", "P", "20", "10", "0", "0"]);
+        assert_eq!(assist_texts, ["20", "0.0", "10000"]);
         assert!(assist_tex.contains(&touch_tex));
         assert!(!assist_tex.contains(&map_tex));
+        assert!(assist_tex.len() > minimal_tex.len());
 
-        // 5. Blackout key switches instantly to Dark endpoint: omits scale numbers ("20","10","0").
+        // 5. Blackout key switches instantly to Dark endpoint: omits scale & fuel sprites.
         assert!(dashboard.apply_input(
             &InputEvent::Key { key: Key::Wheel(WheelButton::Display), action: KeyAction::Press },
             UpperDisplay::Cluster,
@@ -1005,9 +1020,10 @@ mod tests {
             dashboard.cluster_display_mode(vehicle.upper_display(), None),
             ClusterDisplayMode::NoVideo
         );
-        assert_eq!(blackout_texts, ["20", "0.0", "10000", "P", "0"]);
+        assert_eq!(blackout_texts, ["20", "0.0", "10000"]);
         assert!(blackout_tex.contains(&touch_tex));
         assert!(!blackout_tex.contains(&map_tex));
+        assert_eq!(blackout_tex.len(), minimal_tex.len());
 
         // 6. Ignition off while the car is asleep: asleep upper panel draws no text or cluster_map.
         vehicle.set_ignition(false);
@@ -1155,12 +1171,15 @@ mod tests {
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Pose(_))));
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::ClusterRadio(_))));
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-header-art"))));
-        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-graduations"))));
-        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-fuel"))));
+        assert!(dashboard.sprites.keys().any(|k| matches!(
+            k,
+            SpriteKey::Group(ids) if *ids == motion::compose::SPEED_SCALE_MARKS
+        )));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("fuel-fill"))));
 
         // 2. First themed palette sets baseline without triggering a wipe and evicts only
         //    themed cluster layers while preserving plates, poses, radio emblem, and invariant
-        //    cluster layers such as graduations.
+        //    cluster layers such as speed ticks and fuel bar.
         let theme_emerald =
             ThemeColors { header_fill: [24, 152, 92], accent: [24, 152, 92], background: [12; 3] };
         let theme_violet = ThemeColors {
@@ -1174,8 +1193,11 @@ mod tests {
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Plate(_))));
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Pose(_))));
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::ClusterRadio(_))));
-        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-graduations"))));
-        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-fuel"))));
+        assert!(dashboard.sprites.keys().any(|k| matches!(
+            k,
+            SpriteKey::Group(ids) if *ids == motion::compose::SPEED_SCALE_MARKS
+        )));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("fuel-fill"))));
         assert!(
             !dashboard
                 .sprites
@@ -1193,8 +1215,11 @@ mod tests {
         assert_eq!(dashboard.motion.next_change(t2), Some(Duration::ZERO));
         assert_ne!(dashboard.palette, first_palette);
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Plate(_))));
-        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-graduations"))));
-        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-fuel"))));
+        assert!(dashboard.sprites.keys().any(|k| matches!(
+            k,
+            SpriteKey::Group(ids) if *ids == motion::compose::SPEED_SCALE_MARKS
+        )));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("fuel-fill"))));
         assert!(
             !dashboard
                 .sprites
@@ -1377,39 +1402,66 @@ mod tests {
         );
 
         // Paint steady Anzeigen after the 1050 ms mosaic finishes: verify full gauges stay present
-        // and the Sofortinformationen trip card + vertical rev-tape labels are actually painted.
+        // and German mode preserves the artwork outlines while English mode translates via Labels.
         let t_steady = t0 + Duration::from_millis(1200);
-        let out = crate::ui::test_frame(
+        let out_de = crate::ui::test_frame(
             &ctx,
             egui::RawInput { screen_rect: Some(screen), ..Default::default() },
             |ui| {
                 dashboard.show(ui, screen, &displays, &vehicle, None, &input, None, t_steady);
             },
         );
-        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-fuel"))));
-        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-graduations"))));
-        let (texts, _) = collect_painted_shapes(&out.shapes);
-        for expected in [
-            "Sofortinformationen",
-            "440",
-            "km",
-            "---",
-            "L/100",
-            "00:00",
-            "min:s",
-            "A",
-            "tr/minx100",
-            "20",
-            "15",
-            "10",
-            "5",
-            "0",
+        assert!(dashboard.sprites.keys().any(|k| *k == SpriteKey::AnzeigenBackdrop));
+        assert!(dashboard.sprites.keys().any(|k| *k == SpriteKey::AnzeigenRevScale));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("fuel-fill"))));
+        assert!(dashboard.sprites.keys().any(|k| matches!(
+            k,
+            SpriteKey::Group(ids) if *ids == motion::compose::SPEED_SCALE_MARKS
+        )));
+        for layer in [
+            "anzeigen-discs",
+            "anzeigen-icons",
+            "anzeigen-title",
+            "anzeigen-range",
+            "anzeigen-usage",
+            "anzeigen-timer",
+            "anzeigen-channel",
+            "anzeigen-pointer",
+            "anzeigen-unit",
         ] {
             assert!(
-                texts.iter().any(|t| t == expected),
-                "expected {expected:?} in Anzeigen painted texts: {texts:?}"
+                dashboard.sprites.keys().any(|k| *k == SpriteKey::Layer(layer)),
+                "German Anzeigen must preserve outline sprite {layer}"
             );
         }
+        let (de_texts, _) = collect_painted_shapes(&out_de.shapes);
+        assert!(!de_texts.iter().any(|t| t == "Sofortinformationen"));
+
+        vehicle.set_language(nac_vuc::can::Language::English);
+        let out_en = crate::ui::test_frame(
+            &ctx,
+            egui::RawInput { screen_rect: Some(screen), ..Default::default() },
+            |ui| {
+                dashboard.show(ui, screen, &displays, &vehicle, None, &input, None, t_steady);
+            },
+        );
+        let (en_texts, _) = collect_painted_shapes(&out_en.shapes);
+        assert!(en_texts.iter().any(|t| t == "Current information"), "{en_texts:?}");
+        assert!(en_texts.iter().any(|t| t == "rpmx100"), "{en_texts:?}");
+
+        // Switching themes evicts `AnzeigenBackdrop` while keeping `AnzeigenRevScale` cached.
+        let theme_red = theme::ThemeColors {
+            header_fill: [0, 0, 0],
+            accent: [220, 32, 32],
+            background: [12, 12, 12],
+        };
+        dashboard.set_theme_colors(
+            Some(theme_red),
+            UpperDisplay::Cluster,
+            t_steady + Duration::from_millis(20),
+        );
+        assert!(!dashboard.sprites.keys().any(|k| *k == SpriteKey::AnzeigenBackdrop));
+        assert!(dashboard.sprites.keys().any(|k| *k == SpriteKey::AnzeigenRevScale));
     }
 
     #[test]
@@ -1504,7 +1556,8 @@ mod tests {
         fallback.set_language(nac_vuc::can::Language::French);
         let (texts, _, _) = draw_frame(&mut dashboard, &fallback, None, t_steady);
         assert!(texts.iter().any(|t| t == "rpm"));
-        assert!(texts.iter().any(|t| t == "x1000"));
+        // `"x1000"` matches the sample in `personal-widgets.json` and keeps its vector outline.
+        assert!(dashboard.sprites.keys().any(|k| *k == SpriteKey::PersonalLayer("rpm-factor")));
 
         // First 0x2e9 sets (Blank [2], TripComputer [10]) -> NoVideo, draws Sofortinformationen.
         let mut cluster = Cluster::default();
@@ -1591,7 +1644,8 @@ mod tests {
         english.set_language(nac_vuc::can::Language::English);
         let (texts, _, _) = settled_frame(&mut dashboard, &english, &cluster);
         assert!(texts.iter().any(|t| t == "Distance control"));
-        assert!(texts.iter().any(|t| t == "Normal"));
+        // `"Normal"` matches the sample in `personal-widgets.json` and keeps its vector outline.
+        assert!(dashboard.sprites.keys().any(|k| *k == SpriteKey::PersonalLayer("assist-setting")));
 
         // The next pair uses the same translated labels after its dissolve.
         assert!(

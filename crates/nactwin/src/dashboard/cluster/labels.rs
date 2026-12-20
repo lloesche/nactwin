@@ -23,6 +23,7 @@ pub(in crate::dashboard) struct Labels {
     /// Ordered near, normal and far. The fixed setting uses the middle entry.
     distance: [&'static str; 3],
     rpm: [&'static str; 2],
+    rev_unit: &'static str,
     engine_temp: &'static str,
 }
 
@@ -40,6 +41,7 @@ pub(super) const ENGLISH: Labels = Labels {
     distance_control: "Distance control",
     distance: ["Near", "Normal", "Far"],
     rpm: ["rpm", "x1000"],
+    rev_unit: "rpmx100",
 };
 
 /// Keep the original German artwork pixel for pixel. Other languages use English for now.
@@ -89,12 +91,11 @@ pub(in crate::dashboard) fn draw_navigation_waiting(
     }
 }
 
-/// Replaces a standalone single-line German text layer in place.
+/// Replaces a standalone single-line German text layer in place (pure white `#ffffff`).
 pub(in crate::dashboard) struct Lettering {
     pub text: &'static str,
     align: Align,
     size: f32,
-    color: Color32,
 }
 
 impl Labels {
@@ -116,22 +117,34 @@ impl Labels {
         })
     }
 
+    /// Replaces language-dependent `recipes.anzeigen` outlines. Scale digits keep the artwork.
+    pub(in crate::dashboard) fn anzeigen(&self, layer: &str) -> Option<&'static str> {
+        Some(match layer {
+            "anzeigen-title" => self.trip,
+            "anzeigen-a" => self.stopwatch,
+            "anzeigen-range-unit" => self.trip_units[0],
+            "anzeigen-usage-unit" => self.trip_units[1],
+            "anzeigen-timer-unit" => self.trip_units[2],
+            "anzeigen-unit" => self.rev_unit,
+            _ => return None,
+        })
+    }
+
     /// Matches the ink and alignment of the original standalone text layers in scene units.
     pub(in crate::dashboard) fn lettering(&'static self, id: &str) -> Option<Lettering> {
-        let ink = Color32::from_rgb(0xef, 0xfa, 0xff);
-        let (text, align, size, color) = match id {
-            "pre-message" => (self.brake, Align::Center, 32.0, Color32::WHITE),
-            "service-oil" => (self.service[0], Align::Min, 29.0, ink),
-            "service-distance" => (self.service[1], Align::Min, 29.0, ink),
-            "service-weeks" => (self.service[2], Align::Min, 29.0, ink),
-            "assist-title" => (self.distance_control, Align::Center, 29.0, Color32::WHITE),
-            "assist-gap" => (self.distance[1], Align::Center, 40.0, Color32::WHITE),
+        let (text, align, size) = match id {
+            "pre-message" => (self.brake, Align::Center, 32.0),
+            "service-oil" => (self.service[0], Align::Min, 29.0),
+            "service-distance" => (self.service[1], Align::Min, 29.0),
+            "service-weeks" => (self.service[2], Align::Min, 29.0),
+            "assist-title" => (self.distance_control, Align::Center, 29.0),
+            "assist-gap" => (self.distance[1], Align::Center, 40.0),
             _ => {
                 let row = ITEM_LAYERS.iter().position(|&item| item == id)?;
-                (self.modes[row], Align::Max, 33.0, ink)
+                (self.modes[row], Align::Max, 33.0)
             }
         };
-        Some(Lettering { text, align, size, color })
+        Some(Lettering { text, align, size })
     }
 }
 
@@ -151,6 +164,13 @@ impl Lettering {
             Align::Center => bounds.center(),
             Align::Max => bounds.right_center(),
         };
-        text.draw_unboxed(FaceKey::Labels, anchor, self.align, self.size, self.color, self.text);
+        text.draw_unboxed(
+            FaceKey::Labels,
+            anchor,
+            self.align,
+            self.size,
+            Color32::WHITE,
+            self.text,
+        );
     }
 }

@@ -14,10 +14,9 @@ use nac_vuc::can::Vehicle as CarState;
 use super::art::{Artwork, MotionRecipe, Shape};
 use super::cluster::labels::{self, Lettering, labels};
 use super::cluster::{self, ClusterSlots};
-use super::cluster_fonts::cluster_layout;
 use super::fit::Fit;
 use super::hatch;
-use super::motion::{Op, Paint, ReadingGroup};
+use super::motion::{Op, Paint};
 use super::raster::Sprites;
 use super::splash;
 use super::theme::ClusterPalette;
@@ -51,7 +50,6 @@ pub(super) fn draw(
     ctx: &UpperContext<'_>,
     ops: &[Op],
 ) {
-    let layout = cluster_layout();
     for op in ops {
         if op.opacity <= 0.0 {
             continue;
@@ -66,7 +64,7 @@ pub(super) fn draw(
 
         match op.paint {
             Paint::Layer(id) => {
-                draw_layer(&target, fit, sprites, ctx, layout, id, Vec2::ZERO);
+                draw_layer(&target, fit, sprites, ctx, id, Vec2::ZERO);
             }
             Paint::LayerSlice { id, start, end } => {
                 sprites.draw(&target, fit, SpriteKey::LayerSlice(id, start, end), || {
@@ -81,7 +79,7 @@ pub(super) fn draw(
                 });
             }
             Paint::TranslatedLayer { id, offset } => {
-                draw_layer(&target, fit, sprites, ctx, layout, id, offset);
+                draw_layer(&target, fit, sprites, ctx, id, offset);
             }
             Paint::Group(ids) => {
                 sprites.draw(&target, fit, SpriteKey::Group(ids), || {
@@ -114,7 +112,10 @@ pub(super) fn draw(
                 splash::draw_wordmark(&target, fit);
             }
             Paint::Anzeigen => {
-                cluster::draw_anzeigen(&target, fit, ctx.art.navigation, ctx.vehicle, ctx.palette);
+                cluster::draw_anzeigen(&target, fit, sprites, ctx);
+            }
+            Paint::Fuel => {
+                cluster::draw_fuel(&target, fit, sprites, ctx);
             }
             Paint::PersonalWidget { widget, rect } => {
                 cluster::draw_personal_widget(&target, fit, sprites, ctx, widget, rect);
@@ -143,28 +144,11 @@ pub(super) fn draw(
                 if let Some(limit) = ctx.cluster.and_then(|c| c.nav.displayed_speed_limit()) {
                     cluster::draw_speed_limit(&target, fit, ctx.slots, limit);
                 } else if ctx.vehicle.settings.speed_advisor {
-                    draw_layer(&target, fit, sprites, ctx, layout, "cl-speed-limit", Vec2::ZERO);
+                    draw_layer(&target, fit, sprites, ctx, "cl-speed-limit", Vec2::ZERO);
                 }
             }
             Paint::Readings(group) => {
-                if group == ReadingGroup::Header {
-                    let emblem = cluster::radio_artwork(ctx.cluster);
-                    let paths = emblem.paths(layout);
-                    if !paths.is_empty() {
-                        sprites.draw(&target, fit, SpriteKey::ClusterRadio(emblem), || {
-                            ctx.art.layer("cl-radio").get(paths).into_iter().flatten().collect()
-                        });
-                    }
-                }
-                cluster::draw_group(
-                    &target,
-                    fit,
-                    ctx.slots,
-                    ctx.vehicle,
-                    ctx.cluster,
-                    ctx.palette,
-                    group,
-                );
+                cluster::draw_group(&target, fit, sprites, ctx, group);
             }
         }
     }
@@ -222,7 +206,6 @@ fn draw_layer(
     fit: &Fit,
     sprites: &mut Sprites<SpriteKey>,
     ctx: &UpperContext<'_>,
-    layout: &'static super::cluster_fonts::ClusterLayout,
     id: &'static str,
     offset: Vec2,
 ) {
@@ -236,7 +219,6 @@ fn draw_layer(
             paths
                 .iter()
                 .enumerate()
-                .filter(|&(path_idx, _)| !layout.is_replaced_path(id, path_idx))
                 .map(|(path_idx, shape)| ctx.palette.recolor_shape(id, path_idx, shape))
                 .collect()
         });

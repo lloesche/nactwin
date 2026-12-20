@@ -1,7 +1,9 @@
 //! Renders the 12-inch panoramic instrument cluster's live lettering and head-unit overlays:
 //!
-//! - Ten lettering fields placed by `assets/fonts/Cluster-layout.json` using the bundled static
-//!   faces (`Cluster260-Regular.ttf` for figures/gear and `Questrial-Regular.ttf` for labels):
+//! - Ten `recipes.type` lettering fields anchored to `cluster-motion.json`'s `fields[*].inkBox`
+//!   with horizontal growth bounds from `assets/fonts/Cluster-layout.json` (preserving crisp
+//!   vector outlines when a reading equals its sample, otherwise pure-white text using
+//!   `Cluster260-Regular.ttf` for figures/gear and `Questrial-Regular.ttf` for labels):
 //!   - Car-owned readings from [`nac_vuc::can::Vehicle`]: outside temperature, speed scale
 //!     (`20`/`10`/`0` around the current speed), gear, speed, trip and odometer.
 //!   - CAN readings from [`nac_cluster::Cluster`]: active audio / radio / media /
@@ -19,7 +21,8 @@ mod dials;
 mod guidance;
 pub(super) mod labels;
 
-pub(super) use self::dials::{check_widget_fields, draw_anzeigen, draw_personal_widget};
+use self::dials::{AnzeigenGeometry, FuelGeometry, check_dials_artwork};
+pub(super) use self::dials::{draw_anzeigen, draw_fuel, draw_personal_widget};
 
 use std::ops::Range;
 
@@ -32,11 +35,14 @@ use nac_cluster::{
 };
 use nac_vuc::can::{Gear, Vehicle as CarState};
 
+use super::SpriteKey;
 use super::art::Artwork;
 use super::cluster_fonts::{ClusterLayout, ClusterText, FaceKey, FieldId, cluster_layout};
 use super::fit::Fit;
 use super::motion::ReadingGroup;
+use super::raster::Sprites;
 use super::theme::ClusterPalette;
+use super::upper::UpperContext;
 
 /// Palette lifted from the cluster's artwork (`assets/cockpit/cockpit.json`).
 const ICE: Color32 = Color32::from_rgb(0xd4, 0xf8, 0xff);
@@ -45,23 +51,25 @@ const SPEED_SIGN_RING: Color32 = Color32::from_rgb(0xff, 0x35, 0x3e);
 const SPEED_SIGN_TEXT: Color32 = Color32::from_rgb(0x16, 0x26, 0x47);
 const DEFAULT_SPEED_LIMIT_STROKE: f32 = 5.0;
 
-/// Which vector paths from `cl-radio` to draw beside the audio/station label.
+/// Which vector paths from `cl-radio` to draw beside a broadcast radio station label.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum RadioArtwork {
-    /// No head-unit audio source or a non-radio source (uses a drawn media/phone/projection icon).
-    None,
     /// AM or DAB broadcast tuner: antenna waves only (`cl-radio[0..1]`, no `FM` letters).
     Antenna,
-    /// FM broadcast tuner: antenna waves and `FM` emblem (`cl-radio[0..radio.paths.start]`).
+    /// FM broadcast tuner: antenna waves and `FM` emblem (`cl-radio[0..prefix]`).
     Fm,
 }
 
 impl RadioArtwork {
+    /// Selects the vector emblem matching a broadcast tuner band.
+    fn from_radio(radio: &RadioInfo) -> Self {
+        if radio.band == RadioBand::Fm { RadioArtwork::Fm } else { RadioArtwork::Antenna }
+    }
+
     /// Returns the `cl-radio` path slice to rasterise for this radio emblem.
-    pub(super) fn paths(self, layout: &ClusterLayout) -> Range<usize> {
-        let prefix = layout.field(FieldId::Radio).paths.start;
+    fn paths(self, layout: &ClusterLayout) -> Range<usize> {
+        let prefix = layout.radio_icon_prefix();
         match self {
-            RadioArtwork::None => 0..0,
             // Path 0 of `cl-radio` is the antenna waves emblem; paths 1..prefix are "FM".
             RadioArtwork::Antenna => 0..prefix.min(1),
             RadioArtwork::Fm => 0..prefix,
@@ -69,27 +77,19 @@ impl RadioArtwork {
     }
 }
 
-/// Selects the vector icon paths from `cl-radio` matching `cluster`'s active audio source.
-pub(super) fn radio_artwork(cluster: Option<&Cluster>) -> RadioArtwork {
-    match cluster.and_then(|c| c.audio.as_ref()) {
-        Some(AudioSource::Radio(radio)) if radio.band == RadioBand::Fm => RadioArtwork::Fm,
-        Some(AudioSource::Radio(_)) => RadioArtwork::Antenna,
-        _ => RadioArtwork::None,
-    }
-}
-
-/// Scene-space slots anchored to `cockpit.json`'s cluster layers for icons and overlays outside
-/// `Cluster-layout.json`'s ten text boxes.
+/// Scene-space slots and recipe geometry anchored to the embedded cluster artwork.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ClusterSlots {
     audio_icon_center: Pos2,
     speed_limit_center: Pos2,
     speed_limit_radius: f32,
     speed_limit_stroke: f32,
+    anzeigen: AnzeigenGeometry,
+    fuel: FuelGeometry,
 }
 
 impl ClusterSlots {
-    /// Computes each non-text cluster slot from the embedded cockpit artwork layers.
+    /// Computes each non-text cluster slot and recipe geometry from the embedded artwork layers.
     pub(super) fn from_artwork(art: &Artwork) -> Self {
         let header = art.layer_bounds("cl-header-art");
         let icon_paths = RadioArtwork::Fm.paths(cluster_layout());
@@ -117,14 +117,51 @@ impl ClusterSlots {
                 (fallback.center(), 24.0, DEFAULT_SPEED_LIMIT_STROKE)
             }
         };
-        Self { audio_icon_center, speed_limit_center, speed_limit_radius, speed_limit_stroke }
+        let anzeigen = AnzeigenGeometry::from_artwork(art)
+            .expect("the embedded Anzeigen artwork is valid (tested)");
+        let fuel =
+            FuelGeometry::from_artwork(art).expect("the embedded fuel artwork is valid (tested)");
+        Self {
+            audio_icon_center,
+            speed_limit_center,
+            speed_limit_radius,
+            speed_limit_stroke,
+            anzeigen,
+            fuel,
+        }
     }
 }
 
-fn draw_trip_and_odometer(text: &mut ClusterText<'_>, vehicle: &CarState) -> [Option<Rect>; 2] {
+/// Verifies all cluster artwork invariants (`Anzeigen`, fuel bar, `Personal` widgets, and
+/// `recipes.type` dynamic fields) once at startup.
+pub(in crate::dashboard) fn check_artwork(art: &Artwork) -> Result<(), String> {
+    check_dials_artwork(art)?;
+    for id in FieldId::ALL {
+        let layer = id.motion_layer();
+        if art.layer(layer).is_empty() {
+            return Err(format!(
+                "cluster-motion.json: missing or empty recipes.type layer {layer}"
+            ));
+        }
+        let Some(field) = art.motion_fields.get(layer) else {
+            return Err(format!("cluster-motion.json: missing text box for {layer}"));
+        };
+        if !field.ink_box.is_positive() {
+            return Err(format!("cluster-motion.json: invalid text box for {layer}"));
+        }
+    }
+    Ok(())
+}
+
+fn draw_trip_and_odometer(
+    art: &'static Artwork,
+    sprites: &mut Sprites<SpriteKey>,
+    text: &mut ClusterText<'_>,
+    vehicle: &CarState,
+) -> [Option<Rect>; 2] {
     [
-        text.draw_field(FieldId::Trip, &format_trip(vehicle.trip)),
-        text.draw_field(FieldId::Odometer, &(vehicle.odometer / 10).to_string()),
+        text.draw_type_field(art, sprites, FieldId::Trip, &format_trip(vehicle.trip)),
+        text.draw_type_field(art, sprites, FieldId::Odometer, &(vehicle.odometer / 10).to_string()),
     ]
 }
 
@@ -151,40 +188,66 @@ pub(super) fn draw_guidance(
 pub(super) fn draw_group(
     painter: &Painter,
     fit: &Fit,
-    slots: &ClusterSlots,
-    vehicle: &CarState,
-    cluster: Option<&Cluster>,
-    palette: &ClusterPalette,
+    sprites: &mut Sprites<SpriteKey>,
+    ctx: &UpperContext<'_>,
     group: ReadingGroup,
 ) {
     let mut text = ClusterText::new(painter, fit);
     match group {
         ReadingGroup::Header => {
-            text.draw_field(FieldId::Temperature, &vehicle.outside_temperature.to_string());
-            if let Some(cluster) = cluster {
+            text.draw_type_field(
+                ctx.art,
+                sprites,
+                FieldId::Temperature,
+                &ctx.vehicle.outside_temperature.to_string(),
+            );
+            if let Some(cluster) = ctx.cluster {
                 if let Some(source) = &cluster.audio {
-                    draw_source_icon(painter, fit, source, slots.audio_icon_center, palette);
-                    text.draw_field(FieldId::Radio, &header_audio_text(source));
+                    draw_source_icon(
+                        painter,
+                        fit,
+                        sprites,
+                        ctx.art,
+                        source,
+                        ctx.slots.audio_icon_center,
+                        ctx.palette,
+                    );
+                    text.draw_type_field(
+                        ctx.art,
+                        sprites,
+                        FieldId::Radio,
+                        &header_audio_text(source),
+                    );
                 }
                 if let Some(clock) = cluster.clock {
-                    text.draw_field(FieldId::Clock, &format_hm(clock.hour, clock.minute));
+                    text.draw_type_field(
+                        ctx.art,
+                        sprites,
+                        FieldId::Clock,
+                        &format_hm(clock.hour, clock.minute),
+                    );
                 }
             }
         }
         ReadingGroup::Gear => {
-            text.draw_field(FieldId::Gear, &format_gear(vehicle.gear));
+            text.draw_type_field(ctx.art, sprites, FieldId::Gear, &format_gear(ctx.vehicle.gear));
         }
         ReadingGroup::Scale => {
-            let [scale_top, scale_mid, scale_bottom] = speed_scale(vehicle.speed_kmh());
-            text.draw_field(FieldId::ScaleTop, &scale_top.to_string());
-            text.draw_field(FieldId::ScaleMiddle, &scale_mid.to_string());
-            text.draw_field(FieldId::ScaleBottom, &scale_bottom.to_string());
+            let [scale_top, scale_mid, scale_bottom] = speed_scale(ctx.vehicle.speed_kmh());
+            text.draw_type_field(ctx.art, sprites, FieldId::ScaleTop, &scale_top.to_string());
+            text.draw_type_field(ctx.art, sprites, FieldId::ScaleMiddle, &scale_mid.to_string());
+            text.draw_type_field(ctx.art, sprites, FieldId::ScaleBottom, &scale_bottom.to_string());
         }
         ReadingGroup::Speed => {
-            text.draw_field(FieldId::Speed, &vehicle.speed_kmh().to_string());
+            text.draw_type_field(
+                ctx.art,
+                sprites,
+                FieldId::Speed,
+                &ctx.vehicle.speed_kmh().to_string(),
+            );
         }
         ReadingGroup::TripOdometer => {
-            draw_trip_and_odometer(&mut text, vehicle);
+            draw_trip_and_odometer(ctx.art, sprites, &mut text, ctx.vehicle);
         }
     }
 }
@@ -199,16 +262,25 @@ fn speed_scale(speed_kmh: u16) -> [u16; 3] {
 fn draw_source_icon(
     painter: &Painter,
     fit: &Fit,
+    sprites: &mut Sprites<SpriteKey>,
+    art: &'static Artwork,
     source: &AudioSource,
     center: Pos2,
     palette: &ClusterPalette,
 ) {
     let s = fit.scale();
     let c = fit.pos(center);
-    let stroke = Stroke::new(2.0 * s, ICE);
+    let stroke = Stroke::new(2.0 * s, Color32::WHITE);
     match source {
-        // Broadcast radio uses the artwork's `cl-radio` vector emblem drawn by `upper::draw`.
-        AudioSource::Radio(_) => {}
+        AudioSource::Radio(radio) => {
+            let emblem = RadioArtwork::from_radio(radio);
+            let paths = emblem.paths(cluster_layout());
+            if !paths.is_empty() {
+                sprites.draw(painter, fit, SpriteKey::ClusterRadio(emblem), || {
+                    art.layer("cl-radio").get(paths).into_iter().flatten().collect()
+                });
+            }
+        }
         AudioSource::Phone(_) => {
             painter.circle_filled(c, 13.0 * s, palette.guidance_bg);
             let phone_stroke = Stroke::new(2.6 * s, PHONE_GREEN);
@@ -217,7 +289,7 @@ fn draw_source_icon(
             painter.circle_filled(c + vec2(-2.5 * s, 7.5 * s), 2.1 * s, PHONE_GREEN);
         }
         AudioSource::Media(_) => {
-            painter.circle_filled(c + vec2(-4.5 * s, 6.5 * s), 3.6 * s, ICE);
+            painter.circle_filled(c + vec2(-4.5 * s, 6.5 * s), 3.6 * s, Color32::WHITE);
             painter
                 .line_segment([c + vec2(-1.2 * s, 6.0 * s), c + vec2(-1.2 * s, -9.0 * s)], stroke);
             painter
@@ -231,7 +303,7 @@ fn draw_source_icon(
                 stroke,
                 StrokeKind::Inside,
             );
-            painter.circle_filled(c + vec2(0.0, 7.2 * s), 1.4 * s, ICE);
+            painter.circle_filled(c + vec2(0.0, 7.2 * s), 1.4 * s, Color32::WHITE);
         }
     }
 }
@@ -242,7 +314,12 @@ pub(super) fn draw_speed_limit(painter: &Painter, fit: &Fit, slots: &ClusterSlot
     let s = fit.scale();
     let center = fit.pos(slots.speed_limit_center);
     let radius = slots.speed_limit_radius * s;
-    painter.circle(center, radius, ICE, Stroke::new(slots.speed_limit_stroke * s, SPEED_SIGN_RING));
+    painter.circle(
+        center,
+        radius,
+        Color32::WHITE,
+        Stroke::new(slots.speed_limit_stroke * s, SPEED_SIGN_RING),
+    );
     let font_size_scene = if limit >= 100 {
         slots.speed_limit_radius * 0.78
     } else {
@@ -431,7 +508,6 @@ mod tests {
         assert!((slots.speed_limit_stroke - 5.0).abs() < 1.0);
 
         let layout = cluster_layout();
-        assert_eq!(RadioArtwork::None.paths(layout), 0..0);
         assert_eq!(RadioArtwork::Antenna.paths(layout), 0..1);
         assert_eq!(RadioArtwork::Fm.paths(layout), 0..3);
     }
@@ -445,26 +521,34 @@ mod tests {
         register_fonts(&ctx);
         let art = artwork();
         let brake_max_x = art.layer_bounds("pre-parking-brake").max.x;
-        let trip_unit = art.layer_bounds("pre-trip-unit");
-        let odo_unit = art.layer_bounds("pre-odometer-unit");
+        let pre_trip_unit = art.layer_bounds("pre-trip-unit");
+        let pre_odo_unit = art.layer_bounds("pre-odometer-unit");
+        let speed_trip_unit = art.layer_bounds("speed-trip-unit");
+        let speed_odo_unit = art.layer_bounds("speed-odo-unit");
 
         for size in [vec2(1600.0, 900.0), vec2(960.0, 540.0)] {
             let screen = Rect::from_min_size(Pos2::ZERO, size);
             let fit = Fit::cockpit(screen, 1.0);
+            let mut sprites = Sprites::default();
             for (trip, odometer) in [(0, 100_000), (7_310, 767_380), (99_999, 1_234_560)] {
                 let vehicle = CarState { trip, odometer, ..CarState::default() };
                 crate::ui::test_frame(
                     &ctx,
                     RawInput { screen_rect: Some(screen), ..Default::default() },
                     |ui| {
+                        sprites.begin(&ctx, &fit);
                         let mut text = ClusterText::new(ui.painter(), &fit);
-                        let [trip_bounds, odo_bounds] = draw_trip_and_odometer(&mut text, &vehicle);
+                        let [trip_bounds, odo_bounds] =
+                            draw_trip_and_odometer(art, &mut sprites, &mut text, &vehicle);
                         let trip_bounds = trip_bounds.expect("trip must paint");
                         let odo_bounds = odo_bounds.expect("odometer must paint");
                         assert!(trip_bounds.min.x > fit.pos(pos2(brake_max_x, 0.0)).x);
-                        assert!(trip_bounds.max.x < fit.pos(trip_unit.min).x);
-                        assert!(odo_bounds.min.x > fit.pos(trip_unit.max).x);
-                        assert!(odo_bounds.max.x < fit.pos(odo_unit.min).x);
+                        assert!(trip_bounds.max.x < fit.pos(pre_trip_unit.min).x);
+                        assert!(trip_bounds.max.x < fit.pos(speed_trip_unit.min).x);
+                        assert!(odo_bounds.min.x > fit.pos(pre_trip_unit.max).x);
+                        assert!(odo_bounds.min.x > fit.pos(speed_trip_unit.max).x);
+                        assert!(odo_bounds.max.x < fit.pos(pre_odo_unit.min).x);
+                        assert!(odo_bounds.max.x < fit.pos(speed_odo_unit.min).x);
                     },
                 );
             }

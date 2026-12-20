@@ -50,7 +50,7 @@ pub fn check(art: &Artwork) -> Result<(), String> {
     {
         return Err("personal-widgets.json: slots or divider do not match the cluster pane".into());
     }
-    crate::dashboard::cluster::check_widget_fields(art)?;
+    crate::dashboard::cluster::check_artwork(art)?;
     crate::dashboard::hatch::check(art)?;
     check_pre_start_order(&art.pre_start)
 }

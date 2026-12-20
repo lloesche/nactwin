@@ -96,7 +96,7 @@ pub enum HeaderBrickShade {
 /// What one display-list operation paints.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Paint {
-    /// One stationary artwork layer as a cached sprite (cluster layers omit font-replaced paths).
+    /// One stationary artwork layer as a cached sprite.
     Layer(&'static str),
     /// A contiguous slice `start..end` of one artwork layer as a cached sprite (preserving each
     /// shape's original index for theme recolouring).
@@ -118,8 +118,10 @@ pub enum Paint {
     HeaderBrick { shade: HeaderBrickShade, rect: Rect },
     /// Pure-vector Citroën double-chevron emblem and `CITROËN` wordmark for the pre-start splash.
     CitroenLogo,
-    /// Pure-vector `"Anzeigen"` right pane (`Sofortinformationen` + vertical `tr/minx100` tape).
+    /// `"Anzeigen"` right pane (`recipes.anzeigen`: trip card + moving vertical rev tape).
     Anzeigen,
+    /// Bottom-strip fuel gauge (`recipes.fuel` with `fuel-fill` clipped to normalized fuel level).
+    Fuel,
     /// The supplied vector layers for a Personal slot.
     PersonalWidget { widget: PersonalWidget, rect: Rect },
     /// Live LVDS2 navigation video texture in `rect` (cropped by the uploaded texture's mode).
@@ -292,6 +294,8 @@ impl ClusterSlot {
 pub(in crate::dashboard) const ITEM_LAYERS: [&str; VIEW_COUNT] =
     ["item-0", "item-1", "item-2", "item-3", "item-4"];
 const TELL_TALES_GROUP: &[&str] = &["tell-tales", "tell-service"];
+/// Speed-tape graduation ticks and fixed red pointer drawn behind the three scale numerals.
+pub(in crate::dashboard) const SPEED_SCALE_MARKS: &[&str] = &["speed-ticks", "speed-pointer"];
 const STATIC_BACKDROPS: [&str; 10] = [
     "lvds-navigation",
     "pre-background",
@@ -311,25 +315,42 @@ const SELECTION_LAYER: &str = "selection";
 /// `FieldId::Odometer`).
 const PRE_START_PLACEHOLDERS: [&str; 2] = ["pre-trip", "pre-odometer"];
 
+/// Fuel-gauge ignition reveal scissor (`[1650, 612, 55 + 280 * S(t, 1350, 1600), 50]`,
+/// matching `Cluster-motion.md`).
+const FUEL_SCISSOR_X: f32 = 1650.0;
+const FUEL_SCISSOR_Y: f32 = 612.0;
+const FUEL_SCISSOR_BASE_W: f32 = 55.0;
+const FUEL_SCISSOR_SWEEP_W: f32 = 280.0;
+const FUEL_SCISSOR_H: f32 = 50.0;
+const FUEL_SCISSOR_START_MS: f32 = 1350.0;
+const FUEL_SCISSOR_END_MS: f32 = 1600.0;
+
+fn fuel_reveal_scissor(t_ms: f32) -> Option<Rect> {
+    if t_ms >= FUEL_SCISSOR_END_MS {
+        return None;
+    }
+    let width = FUEL_SCISSOR_BASE_W
+        + FUEL_SCISSOR_SWEEP_W * smooth(t_ms, FUEL_SCISSOR_START_MS, FUEL_SCISSOR_END_MS);
+    Some(Rect::from_min_size(pos2(FUEL_SCISSOR_X, FUEL_SCISSOR_Y), vec2(width, FUEL_SCISSOR_H)))
+}
+
 /// Header and bottom-strip chrome layers with their visibility scopes and ignition reveal windows.
-/// `cl-fuel` intentionally shares `pane-night`'s reveal window (`1290..1570 ms`) so it enters with
-/// the body gauges rather than during the earlier trip/odometer fade.
 const CLUSTER_CHROME: [ClusterSlot; 7] = [
     ClusterSlot::always(Paint::Layer("cl-header-art"), Fade::In(1450.0, 1800.0)),
-    ClusterSlot::always(Paint::Layer("cl-temperature"), Fade::In(1620.0, 1820.0)),
+    ClusterSlot::always(Paint::Layer("speed-degree"), Fade::In(1620.0, 1820.0)),
     ClusterSlot::always(Paint::Readings(ReadingGroup::Header), Fade::In(1620.0, 1820.0)),
     ClusterSlot::always(Paint::Layer("cl-status-strip"), Fade::In(720.0, 1000.0)),
-    ClusterSlot::always(Paint::Layer("cl-trip"), Fade::In(720.0, 1000.0)),
-    ClusterSlot::always(Paint::Layer("cl-odometer"), Fade::In(720.0, 1000.0)),
-    ClusterSlot::full_gauges(Paint::Layer("cl-fuel"), Fade::In(1290.0, 1570.0)),
+    ClusterSlot::always(Paint::Layer("speed-trip-unit"), Fade::In(720.0, 1000.0)),
+    ClusterSlot::always(Paint::Layer("speed-odo-unit"), Fade::In(720.0, 1000.0)),
+    ClusterSlot::full_gauges(Paint::Fuel, Fade::In(1270.0, 1410.0)),
 ];
 
 /// Left-pane foreground instruments drawn above the body sweep / backgrounds.
 const CLUSTER_FOREGROUND: [ClusterSlot; 5] = [
     ClusterSlot::always(Paint::Readings(ReadingGroup::Gear), Fade::In(1400.0, 1580.0)),
-    ClusterSlot::full_gauges(Paint::Layer("cl-graduations"), Fade::In(1770.0, 1980.0)),
+    ClusterSlot::full_gauges(Paint::Group(SPEED_SCALE_MARKS), Fade::In(1770.0, 1980.0)),
     ClusterSlot::full_gauges(Paint::Readings(ReadingGroup::Scale), Fade::In(1770.0, 1980.0)),
-    ClusterSlot::always(Paint::Layer("cl-speed"), Fade::In(1830.0, 2050.0)),
+    ClusterSlot::always(Paint::Layer("speed-unit"), Fade::In(1830.0, 2050.0)),
     ClusterSlot::always(Paint::Readings(ReadingGroup::Speed), Fade::In(1830.0, 2050.0)),
 ];
 
@@ -510,11 +531,15 @@ pub const SELF_TEST_SCHEDULE: Schedule =
 
 /// Every artwork layer ID that the upper-panel composer can emit, checked by [`super::check`].
 pub fn required_layers() -> impl Iterator<Item = &'static str> {
-    let slots =
-        CLUSTER_CHROME.iter().chain(&CLUSTER_FOREGROUND).filter_map(|slot| match slot.paint {
-            Paint::Layer(id) => Some(id),
-            _ => None,
-        });
+    let slots = CLUSTER_CHROME
+        .iter()
+        .chain(&CLUSTER_FOREGROUND)
+        .flat_map(|slot| match &slot.paint {
+            Paint::Layer(id) => std::slice::from_ref(id),
+            Paint::Group(ids) => *ids,
+            _ => &[],
+        })
+        .copied();
     let telltales = Telltales::default().entries().into_iter().map(|(layer, _)| layer);
     let pre_start = PRE_START_LAYERS.iter().map(|entry| entry.id);
     let self_test = SELF_TEST_SLOTS
@@ -861,7 +886,14 @@ pub fn reveal_frame(
     }
 
     for slot in CLUSTER_CHROME {
-        push_faded(&mut ops, slot.paint, slot.alpha(full_alpha) * slot.reveal.eval(t_ms));
+        let alpha = slot.alpha(full_alpha) * slot.reveal.eval(t_ms);
+        if slot.paint == Paint::Fuel
+            && let Some(scissor) = fuel_reveal_scissor(t_ms)
+        {
+            push_clipped(&mut ops, slot.paint, alpha, scissor);
+        } else {
+            push_faded(&mut ops, slot.paint, alpha);
+        }
     }
     push_status_telltales(scene.telltales, Fade::In(720.0, 1000.0).eval(t_ms), &mut ops);
     let trip_alpha = match origin {
@@ -1402,9 +1434,9 @@ mod tests {
             for view in ClusterView::ALL {
                 let steady = steady_cluster(view, scene, t);
                 let has = |paint: Paint| steady.iter().any(|op| op.paint == paint);
-                assert_eq!(has(Paint::Layer("cl-fuel")), view.shows_full_gauges(), "{view:?}");
+                assert_eq!(has(Paint::Fuel), view.shows_full_gauges(), "{view:?}");
                 assert_eq!(
-                    has(Paint::Layer("cl-graduations")),
+                    has(Paint::Group(SPEED_SCALE_MARKS)),
                     view.shows_full_gauges(),
                     "{view:?}"
                 );
@@ -1550,7 +1582,7 @@ mod tests {
         // Mid-transition Navigation -> Minimal: full gauges fade out together over dark-left.
         let mid_to_min =
             view_change_frame(ClusterView::Navigation, ClusterView::Minimal, 310.0, scene, t);
-        let fuel_out = mid_to_min.iter().find(|op| op.paint == Paint::Layer("cl-fuel")).unwrap();
+        let fuel_out = mid_to_min.iter().find(|op| op.paint == Paint::Fuel).unwrap();
         let left_out = mid_to_min.iter().find(|op| op.paint == LEFT_BASE).unwrap();
         let tiles_out =
             mid_to_min.iter().find(|op| op.paint == Paint::Layer("left-tiles")).unwrap();
@@ -1559,7 +1591,7 @@ mod tests {
         let halo_in =
             mid_to_min.iter().find(|op| op.paint == Paint::Layer("minimal-halo")).unwrap();
         let grad_out =
-            mid_to_min.iter().find(|op| op.paint == Paint::Layer("cl-graduations")).unwrap();
+            mid_to_min.iter().find(|op| op.paint == Paint::Group(SPEED_SCALE_MARKS)).unwrap();
         let scale_out =
             mid_to_min.iter().find(|op| op.paint == Paint::Readings(ReadingGroup::Scale)).unwrap();
         assert!(fuel_out.opacity > 0.0 && fuel_out.opacity < 1.0);
@@ -1574,7 +1606,7 @@ mod tests {
         // Mid-transition Minimal -> Navigation: full gauges fade in over dark-left.
         let mid_to_nav =
             view_change_frame(ClusterView::Minimal, ClusterView::Navigation, 715.0, scene, t);
-        let fuel_in = mid_to_nav.iter().find(|op| op.paint == Paint::Layer("cl-fuel")).unwrap();
+        let fuel_in = mid_to_nav.iter().find(|op| op.paint == Paint::Fuel).unwrap();
         assert!(fuel_in.opacity > 0.0 && fuel_in.opacity < 1.0);
         assert!(mid_to_nav.iter().any(|op| op.paint == Paint::Layer("dark-left")));
         assert!(mid_to_nav.iter().any(|op| op.paint == Paint::Layer("minimal-halo")));
@@ -1582,14 +1614,38 @@ mod tests {
 
         // Theme wipe in Minimal never flashes speed tape, fuel gauge, divider, or left-tiles.
         let wipe = theme_change_frame(ClusterView::Minimal, 400.0, scene, t);
-        assert!(!wipe.iter().any(|op| op.paint == Paint::Layer("cl-fuel")));
-        assert!(!wipe.iter().any(|op| op.paint == Paint::Layer("cl-graduations")));
+        assert!(!wipe.iter().any(|op| op.paint == Paint::Fuel));
+        assert!(!wipe.iter().any(|op| op.paint == Paint::Group(SPEED_SCALE_MARKS)));
         assert!(!wipe.iter().any(|op| op.paint == LEFT_BASE));
         assert!(!wipe.iter().any(|op| op.paint == Paint::Layer("left-tiles")));
         assert!(!wipe.iter().any(|op| op.paint == Paint::Layer("pane-divider")));
         assert!(wipe.iter().any(|op| op.paint == Paint::Layer("dark-left")));
         assert!(wipe.iter().any(|op| op.paint == Paint::Layer("minimal-halo")));
         assert!(wipe.iter().any(|op| op.paint == Paint::Layer("dark-texture")));
+    }
+
+    #[test]
+    fn fuel_ignition_reveal_fades_over_1270_to_1410_with_scissor_sweep() {
+        let t = timing();
+        let scene = Scene::default();
+        let fuel_op = |ms: f32| {
+            reveal_frame(RevealOrigin::STEADY_PRE_START, ms, ClusterView::Navigation, scene, t)
+                .into_iter()
+                .find(|op| op.paint == Paint::Fuel)
+        };
+        assert!(fuel_op(1270.0).is_none());
+        let early = fuel_op(1340.0).expect("fuel must be fading in at 1340 ms");
+        assert!((early.opacity - 0.5).abs() < 1e-4);
+        assert_eq!(early.clip, Some(Rect::from_min_size(pos2(1650.0, 612.0), vec2(55.0, 50.0))));
+
+        let mid = fuel_op(1475.0).expect("fuel must be opaque and wiping at 1475 ms");
+        assert_eq!(mid.opacity, 1.0);
+        let mid_clip = mid.clip.expect("fuel scissor active at 1475 ms");
+        assert!((mid_clip.width() - (55.0 + 140.0)).abs() < 1e-3);
+
+        let open = fuel_op(1600.0).expect("fuel must be open at 1600 ms");
+        assert_eq!(open.opacity, 1.0);
+        assert_eq!(open.clip, None);
     }
 
     #[test]

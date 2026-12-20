@@ -13,6 +13,7 @@
 //! baseline_y = box.center.y - scale * (ref_ink.top + ref_ink.bottom) / 2
 //! ```
 
+#[cfg(test)]
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 
@@ -22,8 +23,10 @@ use eframe::egui::{
 };
 use serde::Deserialize;
 
-use super::art::parse_hex_rgb;
+use super::SpriteKey;
+use super::art::{Artwork, parse_hex_rgb};
 use super::fit::Fit;
+use super::raster::Sprites;
 
 const LAYOUT_JSON: &str = include_str!("../../assets/fonts/Cluster-layout.json");
 const FIGURES_TTF: &[u8] =
@@ -87,7 +90,7 @@ pub(super) enum FieldId {
 
 impl FieldId {
     const COUNT: usize = 10;
-    const ALL: [FieldId; Self::COUNT] = [
+    pub(super) const ALL: [FieldId; Self::COUNT] = [
         FieldId::Temperature,
         FieldId::Radio,
         FieldId::Clock,
@@ -99,6 +102,31 @@ impl FieldId {
         FieldId::Trip,
         FieldId::Odometer,
     ];
+
+    /// Matching `recipes.type` layer and `fields` entry in `cluster-motion.json`.
+    pub(super) const fn motion_layer(self) -> &'static str {
+        match self {
+            FieldId::Temperature => "speed-temp",
+            FieldId::Radio => "speed-radio",
+            FieldId::Clock => "speed-time",
+            FieldId::ScaleTop => "speed-top",
+            FieldId::ScaleMiddle => "speed-mid",
+            FieldId::ScaleBottom => "speed-low",
+            FieldId::Gear => "speed-gear",
+            FieldId::Speed => "speed-value",
+            FieldId::Trip => "speed-trip",
+            FieldId::Odometer => "speed-odo",
+        }
+    }
+}
+
+/// Source vector layer for an artwork-backed text field when its live string matches the sample.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum OutlinedLayer {
+    /// Scene-space layer in `Artwork::layer` (e.g. `recipes.type` and `recipes.anzeigen`).
+    Scene(&'static str),
+    /// Slot-local layer in `Artwork::personal_layer`, placed at `slot_min` in scene coordinates.
+    Personal { id: &'static str, slot_min: Pos2 },
 }
 
 /// Logical font face key in `Cluster-layout.json`.
@@ -130,14 +158,13 @@ pub(super) enum TextAlign {
 /// Runtime placement entry for one field from `Cluster-layout.json`.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct FieldLayout {
+    #[cfg(test)]
     pub layer: String,
-    /// Zero-based half-open path range `[start, end)` in `layer` replaced by this text field.
+    #[cfg(test)]
     pub paths: Range<usize>,
-    pub face: FaceKey,
     pub align: TextAlign,
-    /// Target box `[x, y, max_width, ref_height]` in 2688 × 1512 scene units.
+    /// Horizontal growth bounds `[x, y, max_width, ref_height]` in 2688 × 1512 scene units.
     pub box_rect: Rect,
-    pub color: Color32,
 }
 
 /// Parsed and validated `Cluster-layout.json` placement map covering all ten fields.
@@ -145,6 +172,7 @@ pub(super) struct FieldLayout {
 pub(super) struct ClusterLayout {
     figures_reference: String,
     labels_reference: String,
+    radio_icon_prefix: usize,
     fields: [FieldLayout; FieldId::COUNT],
 }
 
@@ -166,6 +194,7 @@ impl ClusterLayout {
             return Err("font reference glyph must be non-empty".to_owned());
         }
         let mut slots: [Option<FieldLayout>; FieldId::COUNT] = std::array::from_fn(|_| None);
+        let mut radio_icon_prefix = 0;
         for entry in raw.fields {
             if entry.layer.trim().is_empty() {
                 return Err(format!("empty layer name for {:?}", entry.id));
@@ -184,18 +213,22 @@ impl ClusterLayout {
             {
                 return Err(format!("invalid box for {:?}", entry.id));
             }
-            let [r, g, b] = parse_hex_rgb(&entry.color)?;
+            let _ = parse_hex_rgb(&entry.color)?;
+            let _ = entry.font;
             let idx = entry.id as usize;
             if slots[idx].is_some() {
                 return Err(format!("duplicate field {:?}", entry.id));
             }
+            if entry.id == FieldId::Radio {
+                radio_icon_prefix = start;
+            }
             slots[idx] = Some(FieldLayout {
+                #[cfg(test)]
                 layer: entry.layer,
+                #[cfg(test)]
                 paths: start..end,
-                face: entry.font,
                 align: entry.align,
                 box_rect: Rect::from_min_size(pos2(x, y), egui::vec2(w, h)),
-                color: Color32::from_rgb(r, g, b),
             });
         }
         let fields_vec: Vec<FieldLayout> = slots
@@ -209,6 +242,7 @@ impl ClusterLayout {
         Ok(Self {
             figures_reference: raw.fonts.figures.reference,
             labels_reference: raw.fonts.labels.reference,
+            radio_icon_prefix,
             fields,
         })
     }
@@ -216,6 +250,11 @@ impl ClusterLayout {
     /// Returns the validated layout entry for `id` in O(1).
     pub(super) fn field(&self, id: FieldId) -> &FieldLayout {
         &self.fields[id as usize]
+    }
+
+    /// Number of leading icon paths (`antenna + FM`) preserved on `cl-radio` before text paths.
+    pub(super) fn radio_icon_prefix(&self) -> usize {
+        self.radio_icon_prefix
     }
 
     /// Returns the reference glyph string (`"0"` for figures, `"H"` for labels).
@@ -226,16 +265,26 @@ impl ClusterLayout {
         }
     }
 
-    /// Returns `true` when path `index` in `layer` belongs to any field's replaced range.
-    pub(super) fn is_replaced_path(&self, layer: &str, index: usize) -> bool {
-        self.fields.iter().any(|field| field.layer == layer && field.paths.contains(&index))
-    }
-
     /// Returns all parsed field layouts indexed by [`FieldId`].
     #[cfg(test)]
     pub(super) fn fields(&self) -> &[FieldLayout; FieldId::COUNT] {
         &self.fields
     }
+}
+
+/// Anchors a sample outline's `ink_box` to its alignment edge and expands it horizontally within
+/// `growth`'s span, preserving `ink_box`'s vertical placement and reference ink height.
+pub(super) fn anchored_growth_box(ink_box: Rect, align: TextAlign, growth: Rect) -> Rect {
+    let (min_x, max_x) = match align {
+        TextAlign::Left => (ink_box.min.x, growth.max.x.max(ink_box.max.x)),
+        TextAlign::Right => (growth.min.x.min(ink_box.min.x), ink_box.max.x),
+        TextAlign::Center => {
+            let cx = ink_box.center().x;
+            let half = (cx - growth.min.x).min(growth.max.x - cx).max(ink_box.width() * 0.5);
+            (cx - half, cx + half)
+        }
+    };
+    Rect::from_min_max(pos2(min_x, ink_box.min.y), pos2(max_x, ink_box.max.y))
 }
 
 #[derive(Deserialize)]
@@ -358,10 +407,72 @@ impl<'a> ClusterText<'a> {
         Self { painter, fit, layout: cluster_layout(), figures_ref: None, labels_ref: None }
     }
 
-    /// Draws `text` into the layout field `id`, returning its painted window-space ink rectangle.
-    pub(super) fn draw_field(&mut self, id: FieldId, text: &str) -> Option<Rect> {
-        let field = self.layout.field(id);
-        self.draw_in_box(field.box_rect, field.face, field.align, field.color, text)
+    /// Shared helper for every artwork-backed cluster text field (`recipes.type`,
+    /// `recipes.anzeigen`, and `Personal` widgets): resolves the artwork field once, preserves the
+    /// supplied vector outline sprite whenever `value` equals the sample string, and otherwise
+    /// computes `live_bounds(scene_ink_box)` and renders `value` in the field's artwork colour
+    /// (pure white `#ffffff` for `cluster-motion.json`).
+    pub(super) fn draw_outlined(
+        &mut self,
+        art: &'static Artwork,
+        sprites: &mut Sprites<SpriteKey>,
+        layer: OutlinedLayer,
+        align: TextAlign,
+        value: &str,
+        live_bounds: impl FnOnce(Rect) -> Rect,
+    ) -> Option<Rect> {
+        let (field, scene_ink_box) = match layer {
+            OutlinedLayer::Scene(id) => {
+                let field = &art.motion_fields[id];
+                (field, field.ink_box)
+            }
+            OutlinedLayer::Personal { id, slot_min } => {
+                let field = &art.widget_fields[id];
+                (field, field.ink_box.translate(slot_min.to_vec2()))
+            }
+        };
+        if value == field.text {
+            match layer {
+                OutlinedLayer::Scene(id) => {
+                    sprites.draw(self.painter, self.fit, SpriteKey::Layer(id), || {
+                        art.layer(id).iter().collect()
+                    });
+                }
+                OutlinedLayer::Personal { id, slot_min } => {
+                    let offset = slot_min - art.navigation.min;
+                    sprites.draw_offset(
+                        self.painter,
+                        self.fit,
+                        SpriteKey::PersonalLayer(id),
+                        offset,
+                        || art.personal_layer(id).iter().collect(),
+                    );
+                }
+            }
+            return Some(self.fit.rect(scene_ink_box));
+        }
+        self.draw_in_box(live_bounds(scene_ink_box), field.face, align, field.color, value)
+    }
+
+    /// Draws one of the ten `recipes.type` live fields via [`Self::draw_outlined`], anchoring live
+    /// pure-white text to `motion_fields[layer].ink_box` expanded to `Cluster-layout.json`'s
+    /// horizontal growth bounds.
+    pub(super) fn draw_type_field(
+        &mut self,
+        art: &'static Artwork,
+        sprites: &mut Sprites<SpriteKey>,
+        id: FieldId,
+        value: &str,
+    ) -> Option<Rect> {
+        let growth = self.layout.field(id);
+        self.draw_outlined(
+            art,
+            sprites,
+            OutlinedLayer::Scene(id.motion_layer()),
+            growth.align,
+            value,
+            |ink_box| anchored_growth_box(ink_box, growth.align, growth.box_rect),
+        )
     }
 
     /// Draws `text` vertically centred at `anchor` (scene coordinates) with horizontal alignment
@@ -426,16 +537,22 @@ impl<'a> ClusterText<'a> {
         let win_box = self.fit.rect(box_rect);
         let mut galley = layout_single_line(self.painter, family.clone(), target_size, text, color);
         let (mut final_ink, mut final_baseline) = galley_ink_bounds(&galley)?;
+        let mut scale = fitted.scale;
         let mut baseline_y = fitted.baseline_y;
-        if final_ink.width() > win_box.width() {
-            let shrink = win_box.width() / final_ink.width();
+        // Re-fit up to twice so integer-pixel glyph rounding never pushes ink past `win_box`.
+        for _ in 0..2 {
+            if final_ink.width() <= win_box.width() {
+                break;
+            }
+            let shrink = (win_box.width() / final_ink.width()) * 0.99;
             let adjusted = target_size * shrink;
             if !(adjusted.is_finite() && adjusted >= MIN_PAINT_FONT_SIZE) {
                 return None;
             }
             target_size = adjusted;
-            baseline_y = baseline_for_scale(box_rect, ref_ink, fitted.scale * shrink);
-            galley = layout_single_line(self.painter, family, target_size, text, color);
+            scale *= shrink;
+            baseline_y = baseline_for_scale(box_rect, ref_ink, scale);
+            galley = layout_single_line(self.painter, family.clone(), target_size, text, color);
             (final_ink, final_baseline) = galley_ink_bounds(&galley)?;
         }
         let pos_x =
@@ -557,23 +674,42 @@ mod tests {
             assert!(!sample.test.is_empty());
         }
 
-        // Check preserved static paths: °C, antenna+FM, ticks+red bar, km/h, km.
-        assert!(layout.is_replaced_path("cl-temperature", 0));
-        assert!(!layout.is_replaced_path("cl-temperature", 1));
-        assert!(!layout.is_replaced_path("cl-radio", 0));
-        assert!(!layout.is_replaced_path("cl-radio", 2));
-        assert!(layout.is_replaced_path("cl-radio", 3));
-        assert!(!layout.is_replaced_path("cl-graduations", 0));
-        assert!(layout.is_replaced_path("cl-graduations", 1));
-        assert!(!layout.is_replaced_path("cl-graduations", 6));
-        assert!(!layout.is_replaced_path("cl-graduations", 7));
-        assert!(layout.is_replaced_path("cl-graduations", 8));
-        assert!(layout.is_replaced_path("cl-speed", 0));
-        assert!(!layout.is_replaced_path("cl-speed", 1));
-        assert!(layout.is_replaced_path("cl-trip", 4));
-        assert!(!layout.is_replaced_path("cl-trip", 5));
-        assert!(layout.is_replaced_path("cl-odometer", 4));
-        assert!(!layout.is_replaced_path("cl-odometer", 5));
+        for id in FieldId::ALL {
+            let layer_id = id.motion_layer();
+            assert!(!art.layer(layer_id).is_empty(), "recipes.type layer {layer_id} missing");
+            let field = art
+                .motion_fields
+                .get(layer_id)
+                .unwrap_or_else(|| panic!("motion_fields missing {layer_id}"));
+            assert_eq!(field.color, Color32::WHITE, "{layer_id} must be pure white");
+        }
+        // `cl-radio[0..3]` icon prefix must stay clear of `speed-radio`.
+        let radio_prefix = layout.radio_icon_prefix();
+        assert_eq!(radio_prefix, 3);
+        let icon_max_x = art.layer("cl-radio")[..radio_prefix]
+            .iter()
+            .fold(Rect::NOTHING, |acc, shape| acc.union(shape.bounds()))
+            .max
+            .x;
+        assert!(icon_max_x < art.motion_fields["speed-radio"].ink_box.min.x);
+    }
+
+    #[test]
+    fn anchored_growth_box_pins_alignment_edge_and_clamps_asymmetric_center_within_growth() {
+        let ink = Rect::from_min_max(pos2(200.0, 10.0), pos2(260.0, 34.0));
+        let growth = Rect::from_min_max(pos2(100.0, 0.0), pos2(300.0, 50.0));
+
+        let left = anchored_growth_box(ink, TextAlign::Left, growth);
+        assert_eq!(left, Rect::from_min_max(pos2(200.0, 10.0), pos2(300.0, 34.0)));
+
+        let right = anchored_growth_box(ink, TextAlign::Right, growth);
+        assert_eq!(right, Rect::from_min_max(pos2(100.0, 10.0), pos2(260.0, 34.0)));
+
+        // ink center is 230: distance to growth.min.x (100) is 130, to growth.max.x (300) is 70,
+        // so symmetric growth around 230 clamps to half-width 70 ([160..300]) and stays inside.
+        let center = anchored_growth_box(ink, TextAlign::Center, growth);
+        assert_eq!(center, Rect::from_min_max(pos2(160.0, 10.0), pos2(300.0, 34.0)));
+        assert!(center.min.x >= growth.min.x && center.max.x <= growth.max.x);
     }
 
     #[test]
@@ -652,30 +788,44 @@ mod tests {
     }
 
     #[test]
-    fn draw_field_fits_all_sample_and_test_values_at_normal_and_reduced_sizes() {
+    fn draw_type_field_uses_outlines_for_samples_and_pure_white_text_for_live_values() {
         let ctx = egui::Context::default();
         register_fonts(&ctx);
+        let art = artwork();
         let layout = cluster_layout();
         let samples = layout_test_samples();
 
         for size in [vec2(1600.0, 900.0), vec2(960.0, 540.0)] {
             let screen = Rect::from_min_size(pos2(0.0, 0.0), size);
             let fit = Fit::cockpit(screen, 1.0);
-            crate::ui::test_frame(
-                &ctx,
-                RawInput { screen_rect: Some(screen), ..Default::default() },
-                |ui| {
-                    let mut text_painter = ClusterText::new(ui.painter(), &fit);
-                    for use_test in [false, true] {
-                        let mut painted: std::collections::HashMap<FieldId, Rect> =
-                            std::collections::HashMap::new();
+            let mut sprites = Sprites::default();
+            for use_test in [false, true] {
+                let mut painted: std::collections::HashMap<FieldId, Rect> =
+                    std::collections::HashMap::new();
+                let out = crate::ui::test_frame(
+                    &ctx,
+                    RawInput { screen_rect: Some(screen), ..Default::default() },
+                    |ui| {
+                        sprites.begin(&ctx, &fit);
+                        let mut text_painter = ClusterText::new(ui.painter(), &fit);
                         for entry in &samples {
-                            let text = if use_test { &entry.test } else { &entry.sample };
-                            let field = layout.field(entry.id);
+                            let layer = entry.id.motion_layer();
+                            let motion_field = &art.motion_fields[layer];
+                            let text = if use_test {
+                                entry.test.as_str()
+                            } else {
+                                motion_field.text.as_str()
+                            };
+                            let growth = layout.field(entry.id);
+                            let expected_box = anchored_growth_box(
+                                motion_field.ink_box,
+                                growth.align,
+                                growth.box_rect,
+                            );
                             let bounds = text_painter
-                                .draw_field(entry.id, text)
+                                .draw_type_field(art, &mut sprites, entry.id, text)
                                 .expect("non-empty field must paint");
-                            let win_box = fit.rect(field.box_rect);
+                            let win_box = fit.rect(expected_box);
                             assert!(
                                 bounds.min.x >= win_box.min.x - 0.5
                                     && bounds.max.x <= win_box.max.x + 0.5,
@@ -684,24 +834,49 @@ mod tests {
                             );
                             painted.insert(entry.id, bounds);
                         }
+                    },
+                );
 
-                        // Speed must stay clear of all three scale numbers; station clear of clock.
-                        let speed_left = painted[&FieldId::Speed].min.x;
-                        for scale_id in
-                            [FieldId::ScaleTop, FieldId::ScaleMiddle, FieldId::ScaleBottom]
-                        {
-                            assert!(
-                                painted[&scale_id].max.x < speed_left,
-                                "scale {scale_id:?} collided with speed at {size:?}"
-                            );
+                // Sample run preserves every artwork outline sprite (zero font Shape::Text);
+                // live test run renders pure white (#ffffff) text for every differing field.
+                let mut text_colors = Vec::new();
+                for clipped in &out.shapes {
+                    if let egui::Shape::Text(t) = &clipped.shape {
+                        for section in &t.galley.job.sections {
+                            text_colors.push(section.format.color);
                         }
+                    }
+                }
+                if !use_test {
+                    assert!(
+                        text_colors.is_empty(),
+                        "samples must use outlines, got {text_colors:?}"
+                    );
+                    for id in FieldId::ALL {
                         assert!(
-                            painted[&FieldId::Radio].max.x < painted[&FieldId::Clock].min.x,
-                            "station name collided with clock at {size:?}"
+                            sprites.keys().any(|k| *k == SpriteKey::Layer(id.motion_layer())),
+                            "missing outline sprite for {:?}",
+                            id
                         );
                     }
-                },
-            );
+                } else {
+                    assert_eq!(text_colors.len(), FieldId::COUNT);
+                    assert!(text_colors.iter().all(|&c| c == Color32::WHITE));
+                }
+
+                // Speed must stay clear of all three scale numbers; station clear of clock.
+                let speed_left = painted[&FieldId::Speed].min.x;
+                for scale_id in [FieldId::ScaleTop, FieldId::ScaleMiddle, FieldId::ScaleBottom] {
+                    assert!(
+                        painted[&scale_id].max.x < speed_left,
+                        "scale {scale_id:?} collided with speed at {size:?}"
+                    );
+                }
+                assert!(
+                    painted[&FieldId::Radio].max.x < painted[&FieldId::Clock].min.x,
+                    "station name collided with clock at {size:?}"
+                );
+            }
         }
     }
 
@@ -720,25 +895,37 @@ mod tests {
             }
         });
 
+        let art = artwork();
         let layout = cluster_layout();
         let wide_90 = "W".repeat(90);
         for size in [vec2(800.0, 480.0), vec2(240.0, 135.0)] {
             let screen = Rect::from_min_size(pos2(0.0, 0.0), size);
             let fit = Fit::cockpit(screen, 1.0);
+            let mut sprites = Sprites::default();
             crate::ui::test_frame(
                 &ctx,
                 RawInput { screen_rect: Some(screen), ..Default::default() },
                 |ui| {
+                    sprites.begin(&ctx, &fit);
                     let mut text = ClusterText::new(ui.painter(), &fit);
                     // Non-Latin Cyrillic text renders via proportional fallback without panicking.
-                    let cyrillic = text.draw_field(FieldId::Radio, "Дорога FM");
+                    let cyrillic =
+                        text.draw_type_field(art, &mut sprites, FieldId::Radio, "Дорога FM");
                     assert!(cyrillic.is_some());
 
                     // 90-character wide string either skips below MIN_PAINT_FONT_SIZE or stays
                     // inside the radio box and clear of the clock.
-                    let clock = text.draw_field(FieldId::Clock, "23:58");
-                    if let Some(radio) = text.draw_field(FieldId::Radio, &wide_90) {
-                        let win_box = fit.rect(layout.field(FieldId::Radio).box_rect);
+                    let clock = text.draw_type_field(art, &mut sprites, FieldId::Clock, "23:58");
+                    if let Some(radio) =
+                        text.draw_type_field(art, &mut sprites, FieldId::Radio, &wide_90)
+                    {
+                        let growth = layout.field(FieldId::Radio);
+                        let expected = anchored_growth_box(
+                            art.motion_fields["speed-radio"].ink_box,
+                            growth.align,
+                            growth.box_rect,
+                        );
+                        let win_box = fit.rect(expected);
                         assert!(
                             radio.min.x >= win_box.min.x - 0.5
                                 && radio.max.x <= win_box.max.x + 0.5,

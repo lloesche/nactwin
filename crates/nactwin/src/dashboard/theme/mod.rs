@@ -244,6 +244,7 @@ pub(super) fn is_themed_layer(layer_id: &str) -> bool {
                 | "pane-night"
                 | "dark-texture"
                 | "assist-texture"
+                | "anzeigen-tiles"
                 | "pre-background"
         )
 }
@@ -568,7 +569,10 @@ impl ClusterPalette {
             ("selection", 1) => map_solid_fill(shape, spec.selection_edge, None),
             ("dark-left" | "pane-night", 0) => map_fill_stops(shape, &spec.night_stops),
             ("minimal-halo", 0) => spec.dark_tint.gradient_fill(shape),
-            (layer, _) if PERSONAL_BACKGROUND.contains(&layer) || layer == "assist-texture" => {
+            (layer, _)
+                if PERSONAL_BACKGROUND.contains(&layer)
+                    || matches!(layer, "assist-texture" | "anzeigen-tiles") =>
+            {
                 spec.dark_tint.solid_fill(shape)
             }
             ("left-hatch", _) => spec.left_tint.solid_stroke(shape),
@@ -814,7 +818,7 @@ mod tests {
         assert_grad("dark-left", 0, 3);
         assert_grad("minimal-halo", 0, 2);
         assert_grad("pane-night", 0, 3);
-        for tex in ["left-tiles", "dark-texture", "assist-texture"] {
+        for tex in ["left-tiles", "dark-texture", "assist-texture", "anzeigen-tiles"] {
             assert!(!art.layer(tex).is_empty());
             for i in 0..art.layer(tex).len() {
                 assert_solid(tex, i);
