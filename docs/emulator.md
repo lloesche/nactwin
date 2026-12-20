@@ -624,6 +624,11 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
    then does more work on fork and exit so that moving tasks no longer needs to wait
    for that grace period. The watchdog settings are unchanged.
 
+   For legacy v1 joint hierarchies, [`nac-cgroup-proc-order.patch`](../emu/kernel/nac-cgroup-proc-order.patch)
+   prints `/proc/<pid>/cgroup` controllers in Linux 3.10's reverse `subsys_id` order
+   (`cpuacct,cpu`, `net_prio,net_cls`, etc.) so the firmware's boot cgroup scripts
+   recognize boosted services on the first check instead of retrying continuously.
+
    A component that needs the kernel changed appends its patch (`-p1`, applying cleanly with
    `git apply` after the ones before it) to `series` and puts the options it needs in
    `nac-x86.config`, with what it needs from the kernel besides (`allnoconfig` leaves out

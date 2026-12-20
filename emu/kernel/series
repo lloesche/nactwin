@@ -20,3 +20,4 @@ x86-dtb.patch
 qemu-setup-dtb.patch
 nac-ubi-sysfs.patch
 nac-emmc-order.patch
+nac-cgroup-proc-order.patch
