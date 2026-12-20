@@ -79,6 +79,21 @@ pub enum ReadingGroup {
     SpeedLimit,
 }
 
+/// Semantic shade of a mosaic brick or underline highlight during the pre-start header wipe,
+/// resolved dynamically in OKLCH from the active [`crate::dashboard::theme::ClusterPalette`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(usize)]
+pub enum HeaderBrickShade {
+    /// Theme-tinted slate brick (pre-wave fill and dark mosaic contrast).
+    Slate = 0,
+    /// Medium header/accent-tinted mosaic brick.
+    Mid = 1,
+    /// Luminous lightened header-tinted mosaic brick.
+    Bright = 2,
+    /// Near-white accent-tinted specular highlight brick and wipe underline.
+    Highlight = 3,
+}
+
 /// What one display-list operation paints.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Paint {
@@ -93,6 +108,9 @@ pub enum Paint {
     Group(&'static [&'static str]),
     /// Solid brick rectangle in one of the 8 shades (`brick-0..7`), pixel-snapped at draw time.
     Brick { color: BrickColor, rect: Rect },
+    /// Theme-derived mosaic brick or underline highlight for the pre-start header wipe,
+    /// pixel-snapped at draw time.
+    HeaderBrick { shade: HeaderBrickShade, rect: Rect },
     /// Pure-vector Citroën double-chevron emblem and `CITROËN` wordmark for the pre-start splash.
     CitroenLogo,
     /// Pure-vector `"Anzeigen"` right pane (`Sofortinformationen` + vertical `tr/minx100` tape).
@@ -313,27 +331,73 @@ const PRE_START_LAYERS: [PreStartLayer; 7] = [
 
 /// Static hold of the Citroën welcome splash before the header wipe begins (`3.0 s`).
 const PRE_START_SPLASH_HOLD_MS: u32 = 3000;
+/// Duration of the header brick wipe phase after the static logo hold (`1.2 s`).
+const HEADER_WIPE_DURATION_MS: u32 = 1200;
 /// Total duration of the pre-start Citroën splash (`3.0 s` hold + `1.2 s` header brick wipe).
-const PRE_START_SPLASH_MS: u32 = 4200;
-/// Splash logo fade-out end (`3.0..3.4 s`) and brake+START prompt fade-in end (`3.4..3.85 s`).
-const SPLASH_LOGO_OUT_END_MS: f32 = 3400.0;
-const SPLASH_PROMPT_IN_END_MS: f32 = 3850.0;
-/// Header wipe timings after `PRE_START_SPLASH_HOLD_MS`: hairline sweep, brick wave lead-in,
-/// per-column R→L stagger, row wake scaling, brick fade-in, and brick slide duration.
-const HEADER_LINE_SWEEP_MS: f32 = 450.0;
-const HEADER_WIPE_DELAY_MS: f32 = 200.0;
-const HEADER_WIPE_STAGGER_MS: f32 = 55.0;
-const HEADER_WIPE_WAKE_SCALE: f32 = 1.2;
-const HEADER_WIPE_FADE_MS: f32 = 140.0;
-const HEADER_WIPE_SLIDE_MS: f32 = 360.0;
+const PRE_START_SPLASH_MS: u32 = PRE_START_SPLASH_HOLD_MS + HEADER_WIPE_DURATION_MS;
+/// Number of staggered horizontal brick columns across the pre-start header wipe.
+const HEADER_WIPE_COLS: usize = LEFT_SWEEP_COLS + MOSAIC_COLS;
+/// Wipe-local (`0..=1200 ms`) splash logo fade-out (`0..200 ms`) and brake+START prompt fade-in
+/// (`200..500 ms`), so the prompt is already at full brightness while the header wipe crosses
+/// mid-screen (`650 ms` into the wipe / `3650 ms` total).
+const WIPE_LOGO_OUT_END_MS: f32 = 200.0;
+const WIPE_PROMPT_IN_END_MS: f32 = 500.0;
+/// Wipe-local (`0..=1200 ms`) header wipe geometry & choreography constants.
+const HEADER_LINE_SWEEP_MS: f32 = 220.0;
+const HEADER_LINE_HEIGHT: f32 = 2.6;
+const HEADER_LINE_GLOW_OUT_START_MS: f32 = 960.0;
+const HEADER_LINE_GLOW_OUT_END_MS: f32 = 1195.0;
+const HEADER_TRACK_FADE_MS: f32 = 140.0;
+const HEADER_WIPE_DELAY_MS: f32 = 180.0;
+const HEADER_WIPE_STAGGER_MS: f32 = 58.0;
+const HEADER_WIPE_WAKE_SCALE: f32 = 0.30;
+const HEADER_WIPE_FADE_MS: f32 = 120.0;
+const HEADER_WIPE_SLIDE_MS: f32 = 180.0;
+const HEADER_WIPE_MOSAIC_IN_MS: f32 = 90.0;
+const HEADER_WIPE_SETTLE_START_MS: f32 = 860.0;
+const HEADER_WIPE_SETTLE_STAGGER_MS: f32 = 10.0;
+const HEADER_WIPE_SETTLE_FADE_MS: f32 = 230.0;
+
+/// Per-column mosaic recipe for the pre-start header brick wipe: a primary theme-derived shade
+/// partitioned around an inner staggered sub-brick `(accent, left_frac, right_frac)` in `0.0..=1.0`.
+#[derive(Clone, Copy)]
+struct HeaderColSpec {
+    primary: HeaderBrickShade,
+    accent: HeaderBrickShade,
+    left: f32,
+    right: f32,
+}
+
+impl HeaderColSpec {
+    const fn new(
+        primary: HeaderBrickShade,
+        accent: HeaderBrickShade,
+        left: f32,
+        right: f32,
+    ) -> Self {
+        Self { primary, accent, left, right }
+    }
+}
+
+const HEADER_WIPE_PATTERN: [HeaderColSpec; HEADER_WIPE_COLS] = [
+    HeaderColSpec::new(HeaderBrickShade::Bright, HeaderBrickShade::Highlight, 0.55, 0.90),
+    HeaderColSpec::new(HeaderBrickShade::Mid, HeaderBrickShade::Slate, 0.0, 0.38),
+    HeaderColSpec::new(HeaderBrickShade::Bright, HeaderBrickShade::Slate, 0.0, 0.45),
+    HeaderColSpec::new(HeaderBrickShade::Bright, HeaderBrickShade::Highlight, 0.68, 1.0),
+    HeaderColSpec::new(HeaderBrickShade::Mid, HeaderBrickShade::Slate, 0.68, 1.0),
+    HeaderColSpec::new(HeaderBrickShade::Bright, HeaderBrickShade::Slate, 0.0, 0.52),
+    HeaderColSpec::new(HeaderBrickShade::Bright, HeaderBrickShade::Highlight, 0.45, 0.85),
+    HeaderColSpec::new(HeaderBrickShade::Mid, HeaderBrickShade::Slate, 0.25, 0.55),
+    HeaderColSpec::new(HeaderBrickShade::Bright, HeaderBrickShade::Highlight, 0.22, 0.60),
+    HeaderColSpec::new(HeaderBrickShade::Bright, HeaderBrickShade::Slate, 0.10, 0.50),
+];
 /// Timeline schedule for the pre-start splash (static during `0..3000 ms`, active `3000..4200 ms`).
 pub const PRE_START_SPLASH_SCHEDULE: Schedule =
     Schedule::windowed(PRE_START_SPLASH_MS, &[(PRE_START_SPLASH_HOLD_MS, PRE_START_SPLASH_MS)]);
 
-/// `pre-background` shape slices (`[0]` slate canvas, `[1]` header fill, `[2]` header hairline).
+/// `pre-background` shape slices (`[0]` slate canvas, `[1..3]` header fill and bottom hairline).
 const PRE_BG_CANVAS: Paint = Paint::LayerSlice { id: "pre-background", start: 0, end: 1 };
 const PRE_BG_HEADER: Paint = Paint::LayerSlice { id: "pre-background", start: 1, end: 3 };
-const PRE_BG_HEADER_LINE: Paint = Paint::LayerSlice { id: "pre-background", start: 2, end: 3 };
 
 /// One ignition self-test layer from `cluster-motion.json` with its optional fade-in and fade-out
 /// millisecond windows relative to `START` (`0..7200 ms`).
@@ -385,9 +449,6 @@ const SELF_TEST_WINDOWS: ([(u32, u32); SELF_TEST_SLOTS.len() * 2], usize, u32) =
 /// active only inside fade ramps so [`super::timing::Timeline::next_change`] sleeps on plateaus.
 pub const SELF_TEST_SCHEDULE: Schedule =
     Schedule::windowed(SELF_TEST_WINDOWS.2, SELF_TEST_WINDOWS.0.split_at(SELF_TEST_WINDOWS.1).0);
-
-/// Number of staggered horizontal brick columns across the pre-start header wipe.
-const HEADER_WIPE_COLS: usize = LEFT_SWEEP_COLS + MOSAIC_COLS;
 
 /// Every artwork layer ID that the upper-panel composer can emit, checked by [`super::check`].
 pub fn required_layers() -> impl Iterator<Item = &'static str> {
@@ -464,51 +525,111 @@ pub fn steady_pre_start(handbrake: bool) -> Vec<Op> {
 
 /// Splash-phase opacities `(logo_alpha, prompt_alpha)` at `splash_ms`.
 fn splash_center_alphas(splash_ms: f32) -> (f32, f32) {
-    let hold_ms = PRE_START_SPLASH_HOLD_MS as f32;
     if splash_ms >= PRE_START_SPLASH_MS as f32 {
-        (0.0, 1.0)
-    } else {
-        (
-            1.0 - smooth(splash_ms, hold_ms, SPLASH_LOGO_OUT_END_MS),
-            smooth(splash_ms, SPLASH_LOGO_OUT_END_MS, SPLASH_PROMPT_IN_END_MS),
-        )
+        return (0.0, 1.0);
     }
+    let wipe_ms = splash_ms - PRE_START_SPLASH_HOLD_MS as f32;
+    (
+        1.0 - smooth(wipe_ms, 0.0, WIPE_LOGO_OUT_END_MS),
+        smooth(wipe_ms, WIPE_LOGO_OUT_END_MS, WIPE_PROMPT_IN_END_MS),
+    )
+}
+
+/// Wipe-local start delay (ms after `PRE_START_SPLASH_HOLD_MS`) for header wipe column `c`.
+fn header_col_delay(c: usize, timing: &Timing) -> f32 {
+    let rtl = (HEADER_WIPE_COLS - 1 - c) as f32;
+    HEADER_WIPE_DELAY_MS
+        + rtl * HEADER_WIPE_STAGGER_MS
+        + timing.wake_offsets[c % DRAWER_ROWS] * HEADER_WIPE_WAKE_SCALE
 }
 
 /// Emits `pre-background` for splash progress `splash_ms`: full layer once complete, or the slate
-/// canvas plus the right-to-left hairline and staggered header brick slices during the wipe.
+/// canvas plus the right-to-left staggered multi-shade header mosaic bricks and bright wipe
+/// underline during the wipe.
 fn push_splash_backdrop(splash_ms: f32, timing: &Timing, ops: &mut Vec<Op>) {
     if splash_ms >= PRE_START_SPLASH_MS as f32 {
         ops.push(Op::layer("pre-background"));
         return;
     }
     ops.push(Op::faded(PRE_BG_CANVAS, 1.0));
-    let hold_ms = PRE_START_SPLASH_HOLD_MS as f32;
-    if splash_ms <= hold_ms {
+    let wipe_ms = splash_ms - PRE_START_SPLASH_HOLD_MS as f32;
+    if wipe_ms <= 0.0 {
         return;
     }
     let header = timing.header;
-    let line_u = smooth(splash_ms, hold_ms, hold_ms + HEADER_LINE_SWEEP_MS);
+    let line_u = smooth(wipe_ms, 0.0, HEADER_LINE_SWEEP_MS);
     let line_x = header.max.x - header.width() * line_u;
-    let line_clip = Rect::from_min_max(pos2(line_x, header.min.y), header.max);
-    ops.push(Op::clipped(PRE_BG_HEADER_LINE, 1.0, line_clip));
+    let strip_max_y = (header.max.y - HEADER_LINE_HEIGHT).max(header.min.y);
+    push_header_wipe_columns(wipe_ms, line_x, header, strip_max_y, timing, ops);
 
+    let line_glow =
+        1.0 - smooth(wipe_ms, HEADER_LINE_GLOW_OUT_START_MS, HEADER_LINE_GLOW_OUT_END_MS);
+    let underline = Rect::from_min_max(pos2(line_x, strip_max_y), header.max);
+    if underline.is_positive() {
+        push_clipped(
+            ops,
+            Paint::HeaderBrick { shade: HeaderBrickShade::Highlight, rect: underline },
+            line_glow,
+            header,
+        );
+    }
+}
+
+/// Emits the staggered right-to-left slate track, revealing `PRE_BG_HEADER` slices, and
+/// non-overlapping multi-shade mosaic bricks across `header` above `strip_max_y`.
+fn push_header_wipe_columns(
+    wipe_ms: f32,
+    line_x: f32,
+    header: Rect,
+    strip_max_y: f32,
+    timing: &Timing,
+    ops: &mut Vec<Op>,
+) {
     let col_w = header.width() / HEADER_WIPE_COLS as f32;
-    for c in 0..HEADER_WIPE_COLS {
+    let track_alpha = smooth(wipe_ms, 0.0, HEADER_TRACK_FADE_MS);
+    for (c, spec) in HEADER_WIPE_PATTERN.into_iter().enumerate() {
         let rtl = (HEADER_WIPE_COLS - 1 - c) as f32;
-        let delay = hold_ms
-            + HEADER_WIPE_DELAY_MS
-            + rtl * HEADER_WIPE_STAGGER_MS
-            + timing.wake_offsets[c % DRAWER_ROWS] * HEADER_WIPE_WAKE_SCALE;
-        let alpha = smooth(splash_ms, delay, delay + HEADER_WIPE_FADE_MS);
-        if alpha > 0.0 {
-            let p = smooth(splash_ms, delay, delay + HEADER_WIPE_SLIDE_MS);
-            let col_x = header.min.x + col_w * c as f32;
-            let rect = Rect::from_min_max(
-                pos2(col_x + col_w * (1.0 - p), header.min.y),
-                pos2(col_x + col_w, header.max.y),
+        let col_x = header.min.x + col_w * c as f32;
+        let u = wipe_ms - header_col_delay(c, timing);
+        let p = smooth(u, 0.0, HEADER_WIPE_SLIDE_MS);
+        let split_x = col_x + col_w * (1.0 - p);
+
+        let slate_rect =
+            Rect::from_min_max(pos2(col_x.max(line_x), header.min.y), pos2(split_x, strip_max_y));
+        if slate_rect.is_positive() {
+            push_clipped(
+                ops,
+                Paint::HeaderBrick { shade: HeaderBrickShade::Slate, rect: slate_rect },
+                track_alpha,
+                header,
             );
-            ops.push(Op::clipped(PRE_BG_HEADER, alpha, rect));
+        }
+
+        let reveal_rect =
+            Rect::from_min_max(pos2(split_x, header.min.y), pos2(col_x + col_w, header.max.y));
+        push_clipped(ops, PRE_BG_HEADER, smooth(u, 0.0, HEADER_WIPE_FADE_MS), reveal_rect);
+
+        let settle_start = HEADER_WIPE_SETTLE_START_MS + rtl * HEADER_WIPE_SETTLE_STAGGER_MS;
+        let mosaic_alpha = smooth(u, 0.0, HEADER_WIPE_MOSAIC_IN_MS)
+            * (1.0 - smooth(wipe_ms, settle_start, settle_start + HEADER_WIPE_SETTLE_FADE_MS));
+        if mosaic_alpha > 0.0 {
+            let reveal_strip =
+                Rect::from_min_max(pos2(split_x, header.min.y), pos2(col_x + col_w, strip_max_y));
+            let spans = [
+                (spec.primary, 0.0, spec.left),
+                (spec.accent, spec.left, spec.right),
+                (spec.primary, spec.right, 1.0),
+            ];
+            for (shade, a, b) in spans {
+                let rect = Rect::from_min_max(
+                    pos2(col_x + col_w * a, header.min.y),
+                    pos2(col_x + col_w * b, strip_max_y),
+                )
+                .intersect(reveal_strip);
+                if rect.is_positive() {
+                    ops.push(Op::clipped(Paint::HeaderBrick { shade, rect }, mosaic_alpha, header));
+                }
+            }
         }
     }
 }
@@ -519,7 +640,7 @@ fn push_splash_backdrop(splash_ms: f32, timing: &Timing, ops: &mut Vec<Op>) {
 /// Matches [`steady_pre_start`] at `t_ms = 4200.0` and
 /// [`reveal_frame`] (`RevealOrigin::PreStart { splash_ms: t_ms }`, `0.0`) for every `t_ms`.
 pub fn pre_start_splash_frame(t_ms: f32, handbrake: bool, timing: &Timing) -> Vec<Op> {
-    let mut ops = Vec::with_capacity(24);
+    let mut ops = Vec::with_capacity(48);
     push_splash_backdrop(t_ms, timing, &mut ops);
     let (logo_alpha, prompt_alpha) = splash_center_alphas(t_ms);
     push_pre_start_layers(
@@ -1203,6 +1324,7 @@ mod tests {
                     RevealOrigin::PreStart { splash_ms: 0.0 },
                     RevealOrigin::PreStart { splash_ms: 3200.0 },
                     RevealOrigin::PreStart { splash_ms: 3500.0 },
+                    RevealOrigin::PreStart { splash_ms: 3650.0 },
                 ] {
                     let expected_start = match origin {
                         RevealOrigin::Asleep => steady_asleep(),
@@ -1297,16 +1419,80 @@ mod tests {
             // Mid-hold stays identical to t = 0.
             assert_eq!(pre_start_splash_frame(1500.0, handbrake, t), start);
 
-            // Mid-wipe (3600 ms): header brick slices animate, prompt fades in, logo is gone.
-            let mid = pre_start_splash_frame(3600.0, handbrake, t);
+            // Every column's slide and mosaic settle must finish cleanly inside HEADER_WIPE_DURATION_MS.
+            let wipe_dur = HEADER_WIPE_DURATION_MS as f32;
+            for c in 0..HEADER_WIPE_COLS {
+                let rtl = (HEADER_WIPE_COLS - 1 - c) as f32;
+                assert!(header_col_delay(c, t) + HEADER_WIPE_SLIDE_MS < wipe_dur);
+                assert!(
+                    HEADER_WIPE_SETTLE_START_MS
+                        + rtl * HEADER_WIPE_SETTLE_STAGGER_MS
+                        + HEADER_WIPE_SETTLE_FADE_MS
+                        < wipe_dur
+                );
+            }
+
+            // Early wipe (3100 ms): slate track never pops left of the sweeping hairline.
+            let early = pre_start_splash_frame(3100.0, handbrake, t);
+            let early_line_u = smooth(100.0, 0.0, HEADER_LINE_SWEEP_MS);
+            let early_line_x = t.header.max.x - t.header.width() * early_line_u;
+            for op in &early {
+                if let Paint::HeaderBrick { rect, .. } = op.paint {
+                    assert!(
+                        rect.min.x + 1e-3 >= early_line_x,
+                        "header brick {rect:?} must not appear ahead of hairline x={early_line_x}"
+                    );
+                }
+            }
+
+            // Prompt fades in during 3200..3500 ms so it is already full brightness by mid-wipe.
+            let prompt_in = pre_start_splash_frame(3350.0, handbrake, t);
+            assert!(!prompt_in.iter().any(|op| op.paint == Paint::CitroenLogo));
+            let msg_in =
+                prompt_in.iter().find(|op| op.paint == Paint::Layer("pre-message")).unwrap();
+            assert!(msg_in.opacity > 0.0 && msg_in.opacity < 1.0);
+
+            // Mid-wipe (3650 ms): multi-shade non-overlapping header mosaic bricks and full-width
+            // bright underline sweep across the top bar while the pre-start prompt is already full
+            // brightness.
+            let mid = pre_start_splash_frame(3650.0, handbrake, t);
             assert!(!mid.iter().any(|op| op.paint == Paint::CitroenLogo));
             assert!(mid.iter().any(|op| op.paint == PRE_BG_HEADER));
             let msg = mid.iter().find(|op| op.paint == Paint::Layer("pre-message")).unwrap();
-            assert!(msg.opacity > 0.0 && msg.opacity < 1.0);
+            assert_eq!(msg.opacity, 1.0);
+            let mid_shades: std::collections::HashSet<HeaderBrickShade> = mid
+                .iter()
+                .filter_map(|op| match op.paint {
+                    Paint::HeaderBrick { shade, .. } => Some(shade),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(mid_shades.len(), 4, "mid-wipe must emit all 4 mosaic shades");
+            // Mosaic bricks in the strip above the underline must not overlap horizontally.
+            let strip_bricks: Vec<Rect> = mid
+                .iter()
+                .filter_map(|op| match op.paint {
+                    Paint::HeaderBrick { rect, .. } if rect.max.y < t.header.max.y => Some(rect),
+                    _ => None,
+                })
+                .collect();
+            for i in 0..strip_bricks.len() {
+                for j in (i + 1)..strip_bricks.len() {
+                    let overlap = strip_bricks[i].intersect(strip_bricks[j]);
+                    assert!(
+                        overlap.width() <= 1e-3,
+                        "header mosaic bricks must not double-blend: {:?} vs {:?}",
+                        strip_bricks[i],
+                        strip_bricks[j]
+                    );
+                }
+            }
 
             // Just before 4200 ms: all 10 header columns have reached full width and opacity 1.0
-            // so switching to full `pre-background` at 4200 ms never snaps an unfinished column.
+            // and all temporary header mosaic bricks/underline glow have cleared, so switching to
+            // full `pre-background` at 4200 ms never snaps an unfinished column or brick.
             let almost = pre_start_splash_frame(splash_ms - 1.0, handbrake, t);
+            assert!(!almost.iter().any(|op| matches!(op.paint, Paint::HeaderBrick { .. })));
             let col_w = t.header.width() / HEADER_WIPE_COLS as f32;
             let finished_cols: Vec<&Op> =
                 almost.iter().filter(|op| op.paint == PRE_BG_HEADER).collect();

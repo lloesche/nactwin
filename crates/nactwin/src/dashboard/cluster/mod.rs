@@ -287,8 +287,10 @@ fn draw_arc(
     painter.add(Shape::line(points, stroke));
 }
 
+/// Formats a cluster time as `H:MM` (no leading zero on single-digit hours, e.g. `0:05`, `3:40`,
+/// `12:11`), shared by the header clock and CAN turn-by-turn guidance ETA.
 fn format_hm(hour: u8, minute: u8) -> String {
-    format!("{hour:02}:{minute:02}")
+    format!("{hour}:{minute:02}")
 }
 
 fn format_frequency(radio: &RadioInfo) -> Option<String> {
@@ -490,7 +492,10 @@ mod tests {
 
     #[test]
     fn formats_header_audio_frequencies_gear_trip_and_clock() {
-        assert_eq!(format_hm(9, 5), "09:05");
+        assert_eq!(format_hm(0, 5), "0:05");
+        assert_eq!(format_hm(3, 40), "3:40");
+        assert_eq!(format_hm(9, 5), "9:05");
+        assert_eq!(format_hm(12, 11), "12:11");
         assert_eq!(format_gear(Gear::Park), "P");
         assert_eq!(format_gear(Gear::Reverse), "R");
         assert_eq!(format_gear(Gear::Neutral), "N");

@@ -15,7 +15,7 @@ use crate::dashboard::UpperDisplay;
 use crate::dashboard::art::Artwork;
 use crate::events::{InputEvent, Key, KeyAction, Rotary, WheelButton};
 
-pub use self::compose::{ClusterView, Op, Paint, ReadingGroup, Scene};
+pub use self::compose::{ClusterView, HeaderBrickShade, Op, Paint, ReadingGroup, Scene};
 use self::compose::{
     PRE_START_SPLASH_SCHEDULE, RevealOrigin, SELF_TEST_SCHEDULE, SelectionBar,
     check_pre_start_order, drawer_pass, pre_start_splash_frame, required_layers, reveal_frame,
@@ -855,7 +855,7 @@ mod tests {
 
         // Pressing START at any point in the splash or header wipe preserves the exact prior frame
         // prefix on the first reveal frame (no logo pop, no disappearing header wipe, no flash).
-        for interrupt_ms in [1000_u64, 3200, 3500] {
+        for interrupt_ms in [1000_u64, 3200, 3500, 3650] {
             let mut interrupted = ClusterMotion::default();
             interrupted.observe(UpperDisplay::Dark, t0);
             interrupted.observe(UpperDisplay::PreStart, t_wake);

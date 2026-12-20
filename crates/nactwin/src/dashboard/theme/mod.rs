@@ -50,7 +50,12 @@ use oklch::{oklch_to_rgb, rgb_to_oklch};
 
 use super::art::geometry::{Path as ArtPath, Segment};
 use super::art::{Color, Gradient, PERSONAL_BACKGROUND, Paint, Shape, Stroke};
+use super::motion::HeaderBrickShade;
 use super::motion::timing::BRICK_COLORS;
+
+/// Mid-stop sky-cyan of `pre-background[1]` (`assets/cockpit/pre-start.json`) for the built-in
+/// header brick wipe.
+const BUILTIN_HEADER_MID: [u8; 3] = [0x39, 0xc8, 0xfc];
 
 // ---------------------------------------------------------------------------
 // Built-in fallback guidance colours lifted from `assets/cockpit/cockpit.json`
@@ -207,6 +212,9 @@ pub struct ClusterPalette {
     /// Eight-step mosaic brick shades (`brick-0` through `brick-7`) for right-pane textures,
     /// MODE drawer, and mosaic wipe transitions.
     pub(super) bricks: [Color32; BRICK_COLORS],
+    /// Four-step mosaic shades (`Slate`, `Mid`, `Bright`, `Highlight`) for the pre-start header
+    /// brick wipe, derived in OKLCH from the active theme's header bar and dark mosaic.
+    header_bricks: [Color32; 4],
     /// Colours for the host-rendered CAN turn-by-turn guidance pane (`cluster/guidance.rs`).
     pub(super) guidance_bg: Color32,
     pub(super) guidance_accent: Color32,
@@ -241,6 +249,7 @@ impl ClusterPalette {
     pub fn builtin(brick_colors: &[Color32; BRICK_COLORS]) -> Self {
         Self {
             bricks: *brick_colors,
+            header_bricks: derive_solid_header_bricks(BUILTIN_HEADER_MID, brick_colors[6]),
             guidance_bg: BUILTIN_GUIDANCE_BG,
             guidance_accent: BUILTIN_GUIDANCE_ACCENT,
             guidance_accent_dim: BUILTIN_GUIDANCE_ACCENT_DIM,
@@ -378,8 +387,15 @@ impl ClusterPalette {
         let guidance_accent_dim = premultiplied(acc_rgb, GUIDANCE_ACCENT_DIM_ALPHA);
         let guidance_divider = premultiplied(acc_rgb, GUIDANCE_DIVIDER_ALPHA);
 
+        let header_bricks = if dark_header {
+            derive_dark_header_bricks(ha)
+        } else {
+            derive_solid_header_bricks(header_stops[1], bricks[6])
+        };
+
         Self {
             bricks,
+            header_bricks,
             guidance_bg,
             guidance_accent,
             guidance_accent_dim,
@@ -401,6 +417,11 @@ impl ClusterPalette {
                 dark_hue: h_dark,
             }),
         }
+    }
+
+    /// Returns the active theme's OKLCH-derived mosaic brick colour for the pre-start header wipe.
+    pub(super) fn header_brick(&self, shade: HeaderBrickShade) -> Color32 {
+        self.header_bricks[shade as usize]
     }
 
     /// Recolours one artwork shape belonging to `layer_id` at index `shape_idx`, returning
@@ -601,6 +622,32 @@ fn rgb_color32([r, g, b]: [u8; 3]) -> Color32 {
 fn premultiplied([r, g, b]: [u8; 3], alpha: u8) -> Color32 {
     let scale = |ch: u8| ((u16::from(ch) * u16::from(alpha) + 127) / 255) as u8;
     Color32::from_rgba_premultiplied(scale(r), scale(g), scale(b), alpha)
+}
+
+/// Derives the four strictly increasing lightness shades (`Slate`, `Mid`, `Bright`, `Highlight`)
+/// for the pre-start header brick wipe on dark-header themes (charcoal/silver/white tinted
+/// subtly by the accent hue `ha`).
+fn derive_dark_header_bricks(ha: f32) -> [Color32; 4] {
+    [
+        rgb_color32(oklch_to_rgb(0.24, 0.005, ha)),
+        rgb_color32(oklch_to_rgb(0.38, 0.012, ha)),
+        rgb_color32(oklch_to_rgb(0.58, 0.018, ha)),
+        rgb_color32(oklch_to_rgb(0.95, 0.025, ha)),
+    ]
+}
+
+/// Derives the four strictly increasing lightness shades (`Slate`, `Mid`, `Bright`, `Highlight`)
+/// for the pre-start header brick wipe on solid-header themes directly in OKLCH.
+fn derive_solid_header_bricks(header_mid: [u8; 3], slate_brick: Color32) -> [Color32; 4] {
+    let (l_h, c_h, h_h) = rgb_to_oklch(header_mid);
+    let (l_s, c_s, h_s) = rgb_to_oklch([slate_brick.r(), slate_brick.g(), slate_brick.b()]);
+    let slate_hue = if c_s > 0.005 { h_s } else { h_h };
+    [
+        rgb_color32(oklch_to_rgb(l_s.clamp(0.40, 0.48), (c_s + c_h * 0.20).min(0.085), slate_hue)),
+        rgb_color32(oklch_to_rgb((l_h + 0.03).clamp(0.56, 0.84), c_h * 1.05, h_h)),
+        rgb_color32(oklch_to_rgb((l_h + 0.16).clamp(0.76, 0.92), c_h * 0.58, h_h)),
+        rgb_color32(oklch_to_rgb(0.97, c_h * 0.18, h_h)),
+    ]
 }
 
 #[cfg(test)]
@@ -873,5 +920,59 @@ mod tests {
             "neutral dark-header theme must damp blue road stop to true grey, got {damped:?}"
         );
         assert_eq!(grad.stops[1].1.rgb, [255, 255, 255], "white specular stays white");
+    }
+
+    #[test]
+    fn header_wipe_shades_stay_monotonic_and_theme_responsive_across_all_modes() {
+        let art = artwork();
+        let palettes = [
+            ClusterPalette::builtin(&art.brick_colors),
+            ClusterPalette::derive(ThemeColors {
+                header_fill: [0x01, 0x7d, 0x98],
+                accent: [0x01, 0x7d, 0x98],
+                background: [0x07, 0x07, 0x07],
+            }),
+            ClusterPalette::derive(ThemeColors {
+                header_fill: [0, 0, 0],
+                accent: [220, 32, 32],
+                background: [12, 12, 12],
+            }),
+            ClusterPalette::derive(ThemeColors {
+                header_fill: [0x00, 0x7d, 0x8a],
+                accent: [0xe8, 0x7a, 0x20],
+                background: [0xb8, 0x5a, 0x18],
+            }),
+            ClusterPalette::derive(ThemeColors {
+                header_fill: [0x6e, 0x52, 0x3d],
+                accent: [0xa8, 0x7c, 0x52],
+                background: [0x0e, 0x0c, 0x0b],
+            }),
+        ];
+        for palette in &palettes {
+            let shades = [
+                HeaderBrickShade::Slate,
+                HeaderBrickShade::Mid,
+                HeaderBrickShade::Bright,
+                HeaderBrickShade::Highlight,
+            ]
+            .map(|shade| palette.header_brick(shade));
+            let lightness: Vec<f32> =
+                shades.iter().map(|c| rgb_to_oklch([c.r(), c.g(), c.b()]).0).collect();
+            for pair in lightness.windows(2) {
+                assert!(
+                    pair[0] < pair[1],
+                    "header wipe lightness must strictly increase: {lightness:?} ({shades:?})"
+                );
+            }
+        }
+        // Dark-header Red theme keeps charcoal/silver mosaic bricks (no pink/salmon wash).
+        let red_bright = palettes[2].header_brick(HeaderBrickShade::Bright);
+        assert!(
+            rgb_to_oklch([red_bright.r(), red_bright.g(), red_bright.b()]).1 < 0.03,
+            "dark-header bright brick must stay near-neutral charcoal/silver, got {red_bright:?}"
+        );
+        // Distinct themes produce distinct mosaic shades (no hardcoded theme colours).
+        assert_ne!(palettes[1].header_bricks, palettes[2].header_bricks);
+        assert_ne!(palettes[1].header_bricks, palettes[4].header_bricks);
     }
 }

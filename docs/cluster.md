@@ -149,11 +149,12 @@ and BSI/climate/park-aid/CDC messages (`0x224`, `0x1a9`, `0x19b`, `0x364`, `0x1d
 - **Top header bar (from reference photos and real-car video):** ambient temperature on the left
   (vehicle sensor, not sent by the head unit), active audio/radio/media/phone source icon and label
   in the centre-right slot (`cl-radio`; broadcast radio shows the station name alone when RDS PS /
-  DAB text is present, falling back to the frequency when unnamed), and `HH:MM` clock on the far
-  right (`cl-clock`). The real cluster's use of the BSI clock is **inferred** from PSA bus
-  behaviour. The header bar, accents, selection highlight and (for full-colour themes) gauge
-  backdrop follow the active colour theme selected on the touchscreen (**observed** for themes 1–4;
-  themes 5–8 and the pre-start backdrop **inferred**; see [dashboard.md](dashboard.md)).
+  DAB text is present, falling back to the frequency when unnamed), and `H:MM` clock on the far
+  right (`cl-clock`, without a leading zero on single-digit hours). The real cluster's use of the
+  BSI clock is **inferred** from PSA bus behaviour. The header bar, accents, selection highlight
+  and (for full-colour themes) gauge backdrop follow the active colour theme selected on the
+  touchscreen (**observed** for themes 1–4; themes 5–8 and the pre-start backdrop **inferred**;
+  see [dashboard.md](dashboard.md)).
 - **Speed-limit sign (from reference photos; display gate from firmware code):** circular
   ice-white sign with red border and dark digits in the lower-right of the left instruments pane
   (`cl-speed-limit`), gated by `0x1e9`'s speed-display authorization bit.

@@ -617,5 +617,8 @@ mod tests {
             (Some("Mainzer Landstr."), Some("Frankfurt West"))
         );
         assert_eq!(eta_summary(&nav).as_deref(), Some("18 km   •   ETA 14:35"));
+
+        nav.eta = Some(Eta { hour: 9, minute: 5 });
+        assert_eq!(eta_summary(&nav).as_deref(), Some("18 km   •   ETA 9:05"));
     }
 }

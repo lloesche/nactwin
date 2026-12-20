@@ -92,6 +92,9 @@ pub(super) fn draw(
             Paint::Brick { color, rect } => {
                 target.rect_filled(fit.snap_rect(rect), 0.0, ctx.palette.bricks[color.index()]);
             }
+            Paint::HeaderBrick { shade, rect } => {
+                target.rect_filled(fit.snap_rect(rect), 0.0, ctx.palette.header_brick(shade));
+            }
             Paint::CitroenLogo => {
                 sprites.draw(&target, fit, SpriteKey::CitroenLogo, splash::chevron_shapes);
                 splash::draw_wordmark(&target, fit);
