@@ -14,7 +14,7 @@
 //!      [`DARK_HEADER_STRIPE_HEIGHT`].
 //!    - Otherwise (fitted to the filmed orange/teal, blue, and brown themes), the cluster tints
 //!      the full header bar around `Hh`, lifting lightness with a power curve (`HEADER_SOLID_L_EXP`)
-//!      and boosting chroma (`HEADER_SOLID_CHROMA_GAIN`, gamut-clipped at constant `(L, H)`).
+//!      and tempering chroma (`HEADER_SOLID_CHROMA_GAIN`, gamut-clipped at constant `(L, H)`).
 //! 2. **Left gauge mosaic (`CHROMATIC_BG_CHROMA_MIN`, `CHROMATIC_BG_LIGHTNESS_MIN`):**
 //!    - When `Cb >= CHROMATIC_BG_CHROMA_MIN && Lb >= CHROMATIC_BG_LIGHTNESS_MIN` (fitted to the
 //!      filmed orange full-colour theme), the left gauge pane takes a vivid mosaic gradient around
@@ -22,18 +22,25 @@
 //!      stay legible, while the right pane and footer stay neutral dark charcoal.
 //!    - Otherwise (fitted to the filmed blue, red, and brown dark-canvas themes), both panes use
 //!      the dark mosaic lightness ramp (`LEFT_DARK_STOP_L`, `NIGHT_STOP_L`, `BRICK_LIGHTNESS`).
-//! 3. **Ambient tint on dark surfaces (`DARK_TINT_*`):**
+//! 3. **Ambient tint on dark surfaces (`DARK_TINT_*`, `cool_shadow_hue`):**
 //!    - Strongly chromatic solid-header themes on dark canvases (`Ch > DARK_TINT_CHROMA_FLOOR`,
 //!      fitted to the filmed blue theme vs. neutral dark canvases in red, brown, and orange's right
-//!      pane) carry a capped cool/warm tint (`<= DARK_TINT_CHROMA_MAX`) into dark mosaic surfaces,
-//!      bricks, footer, and road surfaces. All other themes keep `c_dark = 0` (true neutral grey).
-//! 4. **Selection highlight (`SELECTION_*`) and inferred elements:**
-//!    - The MODE drawer selection highlight follows `Ha` near the sRGB chroma cusp so saturated
-//!      reds stay crimson; its upper lightness cap (`SELECTION_L_MAX = 0.72`) is **inferred** so
-//!      bright unfilmed accents (such as yellow) remain readable behind white drawer labels.
+//!      pane) carry a capped cool-shadow tint (`<= DARK_TINT_CHROMA_MAX`) into dark mosaic
+//!      surfaces, bricks, footer, `personal-background`, and road surfaces, rotating the shadow hue
+//!      smoothly toward OKLCH deep indigo via [`cool_shadow_hue`] so cyan headers keep navy-indigo
+//!      dark panes instead of shifting green into petrol-teal. All other themes keep `c_dark = 0`
+//!      (true neutral grey).
+//! 4. **Selection highlight (`SELECTION_*`) and pre-start canvas (`PRE_CANVAS_*`):**
+//!    - The MODE drawer selection highlight lifts `La` toward `SELECTION_L_MAX` while
+//!      [`gamut_capped_selection_lightness`] keeps saturated low-cusp accents (such as crimson)
+//!      from washing out into pastel pink and caps high-luminance unfilmed accents (such as yellow)
+//!      so white drawer labels remain legible.
+//!    - The pre-start and welcome-logo backdrop (`pre-background[0]`) scales continuously with
+//!      `c_dark` from mid-dark charcoal (neutral themes) up to the luminous periwinkle-slate
+//!      backdrop measured in the filmed blue car (`PRE_CANVAS_*`).
 //!    - Harmonized 3D driving-assist roads (`ROAD_*`), CAN turn-by-turn guidance accents
-//!      (`GUIDANCE_*`), and recolouring of the pre-start backdrop (`pre-background`) are
-//!      **inferred** from the same perceptual model.
+//!      (`GUIDANCE_*`), and dark/neutral-theme `pre-background` are **inferred** from the same
+//!      perceptual model.
 //!
 //! When no local firmware package is available (e.g. `--vnc` attach mode), [`ClusterPalette::builtin`]
 //! keeps the cockpit artwork's own colours untouched (`Cow::Borrowed`) and uses the artwork's
@@ -46,7 +53,7 @@ use std::borrow::Cow;
 use eframe::egui::{Color32, pos2};
 pub use nac_image::theme::{ThemeColors, ThemeTable};
 
-use oklch::{oklch_to_rgb, rgb_to_oklch};
+use oklch::{cap_lightness_for_chroma, oklch_to_rgb, rgb_to_oklch};
 
 use super::art::geometry::{Path as ArtPath, Segment};
 use super::art::{Color, Gradient, PERSONAL_BACKGROUND, Paint, Shape, Stroke};
@@ -67,46 +74,64 @@ const BUILTIN_GUIDANCE_ACCENT_DIM: Color32 = Color32::from_rgba_premultiplied(45
 const BUILTIN_GUIDANCE_DIVIDER: Color32 = Color32::from_rgba_premultiplied(45, 108, 130, 110);
 
 // ---------------------------------------------------------------------------
-// Mode classification thresholds (fitted to the 4 filmed real-car themes)
+// Car-frame calibrated palette constants (one cohesive provenance block)
+//
+// Every tuned constant below is grouped by visual surface family, with
+// provenance naming the measured real-car video value it reproduces (or
+// `(inferred)` where extrapolated to unfilmed themes).
 // ---------------------------------------------------------------------------
 
-/// Header lightness below this threshold selects dark-charcoal header + opaque accent stripe
-/// (fitted to the filmed red theme vs. solid teal/blue/brown headers).
+// --- Mode classification & cool-shadow dark-surface tint ---
+
+/// Header lightness below this threshold selects dark charcoal + opaque accent stripe (filmed Red).
 const DARK_HEADER_LIGHTNESS_MAX: f32 = 0.12;
-
-/// Minimum touchscreen backdrop chroma and lightness to tint the cluster's left gauge mosaic
-/// (fitted to the filmed full-colour orange theme vs. near-black red/blue/brown canvases).
+/// Minimum touchscreen backdrop chroma to colour the left gauge mosaic (filmed Orange `C=0.14`).
 const CHROMATIC_BG_CHROMA_MIN: f32 = 0.04;
+/// Minimum touchscreen backdrop lightness to colour the left gauge mosaic (filmed Orange `L=0.46`).
 const CHROMATIC_BG_LIGHTNESS_MIN: f32 = 0.20;
-
-/// Minimum solid-header chroma before carrying subtle ambient tint into dark mosaic surfaces
-/// (fitted to the filmed blue theme's cool dark mosaic vs. brown's neutral dark mosaic).
+/// Minimum solid-header chroma before tinting dark panes (Blue `C=0.099` tinted; Brown `0.034` neutral).
 const DARK_TINT_CHROMA_FLOOR: f32 = 0.045;
-const DARK_TINT_CHROMA_SLOPE: f32 = 0.55;
-const DARK_TINT_CHROMA_MAX: f32 = 0.032;
+/// Dark-canvas chroma slope above `DARK_TINT_CHROMA_FLOOR`: reaches cap on Blue, zero on Brown.
+const DARK_TINT_CHROMA_SLOPE: f32 = 1.05;
+/// Dark-canvas chroma ceiling: reproduces filmed Blue dark-pane mosaic (`C ≈ 0.055–0.066`).
+const DARK_TINT_CHROMA_MAX: f32 = 0.056;
+/// Shadow-hue rotation pole (deg): matches filmed Blue navy-indigo canvases (`H ≈ 258–268°`).
+const DARK_SHADOW_POLE_DEG: f32 = 266.0;
+/// Maximum shadow-hue pull (deg, < 1 rad): rotates Blue 220° cyan to 259.6° navy (`cl-left` 260°).
+const DARK_SHADOW_SHIFT_MAX_DEG: f32 = 55.0;
 
-// ---------------------------------------------------------------------------
-// Header bar derivation parameters
-// ---------------------------------------------------------------------------
+// --- Solid & dark top header bar (`cl-header-art`, `pre-background[1..3]`) ---
 
-/// Solid-header perceptual lift and chroma boost (fitted to filmed orange/teal, blue, and brown
-/// top bars) plus four horizontal gradient lightness/chroma offsets matching `cl-header-art[0]`.
-const HEADER_SOLID_L_EXP: f32 = 0.52;
-const HEADER_SOLID_L_MIN: f32 = 0.46;
-const HEADER_SOLID_L_MAX: f32 = 0.78;
-const HEADER_SOLID_CHROMA_GAIN: f32 = 1.30;
-const HEADER_SOLID_STOP_DL: [f32; 4] = [-0.012, -0.045, 0.008, 0.025];
-const HEADER_SOLID_STOP_C_SCALE: [f32; 4] = [1.00, 1.05, 1.00, 0.95];
+/// Solid-header lift exponent: maps Blue to pale ice-cyan `L=0.80`, Orange to `0.75`, Brown to `0.63`.
+const HEADER_SOLID_L_EXP: f32 = 0.38;
+/// Solid-header lower lightness floor: keeps darker unfilmed solid headers readable under white text (inferred).
+const HEADER_SOLID_L_MIN: f32 = 0.50;
+/// Solid-header upper lightness cap: keeps filmed cyan/teal bars luminous (`L ≈ 0.80–0.83`) under white text.
+const HEADER_SOLID_L_MAX: f32 = 0.83;
+/// Solid-header chroma scale: tempers cyan into filmed Blue's pale ice-cyan (`C ≈ 0.080–0.084`).
+const HEADER_SOLID_CHROMA_GAIN: f32 = 0.82;
+/// Solid-header 4-stop horizontal lightness contour matching `cl-header-art[0]` without dark mid-dip.
+const HEADER_SOLID_STOP_DL: [f32; 4] = [-0.010, -0.032, 0.006, 0.022];
+/// Solid-header 4-stop chroma weights: eases right-end chroma (`0.92`) on the brightest stop so pale cyan stays even.
+const HEADER_SOLID_STOP_C_SCALE: [f32; 4] = [1.00, 1.05, 1.00, 0.92];
+/// Solid-header top highlight hairline lightness lift above `l_bar` (matches `cockpit.json` `cl-header-art[1]`).
 const HEADER_SOLID_TOP_EDGE_DL: f32 = 0.14;
+/// Solid-header top hairline lightness cap: keeps top lip luminous without clipping to flat white (`cl-header-art[1]`).
 const HEADER_SOLID_TOP_EDGE_L_MAX: f32 = 0.95;
+/// Solid-header top hairline chroma attenuation: desaturates upper specular lip (`cl-header-art[1]`).
 const HEADER_SOLID_TOP_EDGE_C_SCALE: f32 = 0.55;
+/// Solid-header top hairline opacity: preserves subtle top-edge sheen (`cl-header-art[1]`).
 const HEADER_SOLID_TOP_EDGE_ALPHA: f32 = 0.60;
+/// Solid-header bottom hairline lightness lift above `l_bar`: reproduces bright ice-cyan lower lip on filmed Blue.
 const HEADER_SOLID_BOTTOM_EDGE_DL: f32 = 0.16;
-const HEADER_SOLID_BOTTOM_EDGE_L_MAX: f32 = 0.96;
+/// Solid-header bottom hairline lightness cap: reproduces crisp white-cyan lower lip on filmed Blue top bar.
+const HEADER_SOLID_BOTTOM_EDGE_L_MAX: f32 = 0.98;
+/// Solid-header bottom hairline chroma attenuation: desaturates bright lower border into pale white-cyan.
 const HEADER_SOLID_BOTTOM_EDGE_C_SCALE: f32 = 0.50;
-const HEADER_SOLID_BOTTOM_EDGE_ALPHA: f32 = 0.40;
+/// Solid-header bottom hairline opacity: reproduces visible bright bottom border on filmed solid headers.
+const HEADER_SOLID_BOTTOM_EDGE_ALPHA: f32 = 0.75;
 
-/// Dark-header charcoal stops and opaque bottom accent stripe (fitted to filmed red theme).
+/// Dark-header charcoal stops and opaque bottom accent stripe (fitted to filmed Red theme).
 const HEADER_DARK_STOP_L: [f32; 4] = [0.17, 0.15, 0.18, 0.20];
 const HEADER_DARK_STOP_CHROMA: f32 = 0.003;
 const HEADER_DARK_TOP_EDGE_L: f32 = 0.32;
@@ -116,16 +141,12 @@ const HEADER_DARK_STRIPE_L_EXP: f32 = 0.65;
 const HEADER_DARK_STRIPE_L_MIN: f32 = 0.54;
 const HEADER_DARK_STRIPE_L_MAX: f32 = 0.94;
 const HEADER_DARK_STRIPE_CHROMA_GAIN: f32 = 1.15;
-
-/// Scene-unit height of the crisp opaque bottom accent stripe baked into `cl-header-art[2]` and
-/// `pre-background[2]` on dark-header themes (`~2 px` at default window scale; fitted to red).
+/// Scene-unit height of the opaque bottom accent stripe on dark-header themes (`~2 px`; filmed Red).
 const DARK_HEADER_STRIPE_HEIGHT: f32 = 3.5;
 
-// ---------------------------------------------------------------------------
-// Gauge backdrop, dark mosaic, bricks, footer, selection, road & guidance
-// ---------------------------------------------------------------------------
+// --- Left gauge mosaic, dark panes, pre-start canvas, footer & bricks ---
 
-/// Chromatic left gauge mosaic parameters (fitted to filmed full-colour orange theme).
+/// Chromatic left gauge mosaic parameters (fitted to filmed full-colour Orange theme).
 const LEFT_CHROMATIC_L_EXP: f32 = 0.65;
 const LEFT_CHROMATIC_L_MIN: f32 = 0.42;
 const LEFT_CHROMATIC_L_MAX: f32 = 0.65;
@@ -136,37 +157,64 @@ const LEFT_CHROMATIC_TILE_DL: f32 = 0.22;
 const LEFT_CHROMATIC_TILE_L_MAX: f32 = 0.94;
 const LEFT_CHROMATIC_TILE_C_SCALE: f32 = 0.65;
 
-/// Dark left gauge mosaic, night pane, and footer lightness/chroma ramps (fitted to filmed blue,
-/// red, and brown dark canvases; lightness ramps mirror `cockpit.json`).
+/// Dark left gauge mosaic, night pane, and footer lightness/chroma ramps (mirroring `cockpit.json`).
 const LEFT_DARK_STOP_L: [f32; 3] = [0.17, 0.22, 0.28];
 const LEFT_DARK_STOP_C_SCALE: [f32; 3] = [0.90, 1.05, 1.25];
-const LEFT_DARK_TILE_L: f32 = 0.78;
+/// Left-pane dark checkerboard overlay lightness: reproduces filmed left-pane brick contrast on Blue, Red, and Brown.
+const LEFT_DARK_TILE_L: f32 = 0.86;
 const LEFT_DARK_TILE_C_SCALE: f32 = 1.10;
 const NIGHT_STOP_L: [f32; 3] = [0.185, 0.228, 0.285];
 const NIGHT_STOP_C_SCALE: [f32; 3] = [0.95, 1.10, 1.25];
 const FOOTER_STOP_L: [f32; 2] = [0.18, 0.15];
 const FOOTER_STOP_C_SCALE: f32 = 0.70;
 
-/// Eight-step OKLCH lightness ramp lifted from `cluster-motion.json`'s `brick-0..7`.
-const BRICK_LIGHTNESS: [f32; BRICK_COLORS] =
-    [0.190, 0.219, 0.240, 0.264, 0.300, 0.349, 0.388, 0.449];
-const BRICK_CHROMA_MIN_SCALE: f32 = 0.80;
-const BRICK_CHROMA_SPAN_SCALE: f32 = 1.20;
+/// Pre-start canvas base lightness `[top, bottom]` for neutral themes (`c_dark = 0`): mid-dark charcoal (inferred).
+const PRE_CANVAS_BASE_L: [f32; 2] = [0.24, 0.29];
+/// Pre-start canvas lightness lift at full `DARK_TINT_CHROMA_MAX`: lifts Blue to `L=0.49..0.54` (matches filmed `f_00m20s` after exposure normalisation).
+const PRE_CANVAS_TINT_L_BOOST: f32 = 0.25;
+/// Pre-start canvas chroma scale `[top, bottom]` relative to `c_dark`: yields periwinkle `C ≈ 0.098..0.104` (filmed `C ≈ 0.107`).
+const PRE_CANVAS_C_SCALE: [f32; 2] = [1.75, 1.85];
 
-/// MODE drawer selection highlight bar (fitted to filmed themes; upper lightness cap inferred so
-/// high-luminance unfilmed accents stay legible behind white drawer labels).
-const SELECTION_L_EXP: f32 = 0.72;
-const SELECTION_L_MIN: f32 = 0.52;
-const SELECTION_L_MAX: f32 = 0.72;
-const SELECTION_CHROMA_GAIN: f32 = 1.15;
-const SELECTION_STOP_DL: [f32; 3] = [-0.04, 0.04, -0.01];
-const SELECTION_STOP_C_SCALE: [f32; 3] = [1.00, 0.95, 1.00];
+/// Original 8-step OKLCH lightness values of `brick-0..7` in `cluster-motion.json`, kept separate
+/// from [`BRICK_LIGHTNESS`] so [`nearest_brick_index`] maps artwork fills 1:1 onto indices `0..8`.
+const ARTWORK_BRICK_LIGHTNESS: [f32; BRICK_COLORS] =
+    [0.190, 0.219, 0.240, 0.264, 0.300, 0.349, 0.388, 0.449];
+/// Derived 8-step brick lightness ramp (`b0..b7`): composited at [`TEXTURE_BRICK_ALPHA`] over `pane-night` (`dark-texture` uses `b0..b6`), matches filmed Minimal OKLab L spread (`p1–p99 = 0.321`).
+const BRICK_LIGHTNESS: [f32; BRICK_COLORS] =
+    [0.195, 0.245, 0.300, 0.360, 0.425, 0.495, 0.570, 0.630];
+/// Opacity of `dark-texture` and `assist-texture` mosaic tiles over `pane-night`: replaces `cluster-motion.json`'s 54% alpha so composited Minimal tiles hit filmed `p1–p99 = 0.321` while keeping subtle vertical gradient bleed.
+const TEXTURE_BRICK_ALPHA: f32 = 0.88;
+/// Brick chroma base scale at `brick-0`: matches filmed dark navy tile chroma (`C ≈ 0.048`).
+const BRICK_CHROMA_MIN_SCALE: f32 = 0.85;
+/// Brick chroma linear span to `brick-7`: yields composited `brick-6` chroma `C ≈ 0.082` (filmed Minimal `f_01m31s` WB `0.074`).
+const BRICK_CHROMA_SPAN_SCALE: f32 = 0.80;
+
+// --- MODE drawer selection highlight (`selection`) ---
+
+/// Selection-bar lift exponent: lifts mid-luminance accents (Blue, Orange, Brown) toward `SELECTION_L_MAX`.
+const SELECTION_L_EXP: f32 = 0.31;
+/// Selection-bar lower lightness floor: keeps very dark unfilmed accents distinct over dark drawer bricks (inferred).
+const SELECTION_L_MIN: f32 = 0.54;
+/// Selection-bar upper lightness cap: puts Blue peak (`0.81 + 0.025 = 0.835`) `ΔL ≈ +0.03–0.04` above header (filmed `+0.042`) while keeping white text legible (`L <= 0.84`) on unfilmed yellow.
+const SELECTION_L_MAX: f32 = 0.81;
+/// Upper-ceiling chroma margin when lifting `L > La`: stops crimson (`C=0.20`) near its sRGB cusp (`L=0.67`) while cyan reaches `0.81`.
+const SELECTION_GAMUT_CHROMA_RATIO: f32 = 1.18;
+/// Selection-bar 3-stop vertical lightness contour matching `cluster-motion.json` `cl-sky`.
+const SELECTION_STOP_DL: [f32; 3] = [-0.030, 0.025, -0.005];
+/// Selection-bar 3-stop chroma weights: eases peak bar chroma (`0.92`) toward filmed Blue's pale ice-cyan highlight (`f_01m15s`) while preserving vivid crimson/ruby on Red themes.
+const SELECTION_STOP_C_SCALE: [f32; 3] = [1.00, 0.92, 1.00];
+/// Selection-bar top hairline lightness lift above `l_sel` (matches `cluster-motion.json` `selection[1]`).
 const SELECTION_EDGE_DL: f32 = 0.14;
+/// Selection-bar top hairline lightness cap: keeps bright upper lip below pure clipping (`selection[1]`).
 const SELECTION_EDGE_L_MAX: f32 = 0.95;
+/// Selection-bar top hairline chroma attenuation: desaturates bright top lip into crisp ice highlight (`selection[1]`).
 const SELECTION_EDGE_C_SCALE: f32 = 0.60;
 
-/// Inferred chroma cap for the Personal backdrop and tinted driving-aid road surfaces.
-const SURFACE_CHROMA_GAIN: f32 = 1.40;
+// --- Personal backdrop, 3D driving-aid road & CAN guidance ---
+
+/// Surface chroma gain for `personal-background` and `assist-road`: `C=0.101` on Blue (preserves road bands), `0` on neutral themes.
+const SURFACE_CHROMA_GAIN: f32 = 1.80;
+/// Hue/chroma window for cool blue 3D driving-aid road surfaces (`assist-road`, `split-road`).
 const ROAD_BLUE_CHROMA_MIN: f32 = 0.03;
 const ROAD_BLUE_HUE_MIN_DEG: f32 = 195.0;
 const ROAD_BLUE_HUE_MAX_DEG: f32 = 275.0;
@@ -251,6 +299,7 @@ struct RecolorSpec {
     left_stops: [[u8; 3]; 3],
     left_tile: [u8; 3],
     night_stops: [[u8; 3]; 3],
+    pre_canvas_stops: [[u8; 3]; 2],
     footer_stops: [[u8; 3]; 2],
     selection_stops: [[u8; 3]; 3],
     selection_edge: [u8; 3],
@@ -283,14 +332,16 @@ impl ClusterPalette {
         let chromatic_background =
             cb >= CHROMATIC_BG_CHROMA_MIN && lb >= CHROMATIC_BG_LIGHTNESS_MIN;
 
-        let (c_dark, h_dark) = if !dark_header
-            && !chromatic_background
-            && ch > DARK_TINT_CHROMA_FLOOR
-        {
-            (((ch - DARK_TINT_CHROMA_FLOOR) * DARK_TINT_CHROMA_SLOPE).min(DARK_TINT_CHROMA_MAX), hh)
-        } else {
-            (0.0, 0.0)
-        };
+        let (c_dark, h_dark) =
+            if !dark_header && !chromatic_background && ch > DARK_TINT_CHROMA_FLOOR {
+                (
+                    ((ch - DARK_TINT_CHROMA_FLOOR) * DARK_TINT_CHROMA_SLOPE)
+                        .min(DARK_TINT_CHROMA_MAX),
+                    cool_shadow_hue(hh),
+                )
+            } else {
+                (0.0, 0.0)
+            };
 
         let (
             header_stops,
@@ -376,18 +427,22 @@ impl ClusterPalette {
             oklch_to_rgb(NIGHT_STOP_L[i], c_dark * NIGHT_STOP_C_SCALE[i], h_dark)
         });
 
+        let pre_boost = (c_dark / DARK_TINT_CHROMA_MAX) * PRE_CANVAS_TINT_L_BOOST;
+        let pre_canvas_stops = std::array::from_fn(|i| {
+            oklch_to_rgb(PRE_CANVAS_BASE_L[i] + pre_boost, c_dark * PRE_CANVAS_C_SCALE[i], h_dark)
+        });
+
         let footer_stops = std::array::from_fn(|i| {
             oklch_to_rgb(FOOTER_STOP_L[i], c_dark * FOOTER_STOP_C_SCALE, h_dark)
         });
 
-        let l_sel = la.powf(SELECTION_L_EXP).clamp(SELECTION_L_MIN, SELECTION_L_MAX);
-        let c_sel = ca * SELECTION_CHROMA_GAIN;
+        let l_sel = gamut_capped_selection_lightness(la, ca, ha);
         let selection_stops = std::array::from_fn(|i| {
-            oklch_to_rgb(l_sel + SELECTION_STOP_DL[i], c_sel * SELECTION_STOP_C_SCALE[i], ha)
+            oklch_to_rgb(l_sel + SELECTION_STOP_DL[i], ca * SELECTION_STOP_C_SCALE[i], ha)
         });
         let selection_edge = oklch_to_rgb(
             (l_sel + SELECTION_EDGE_DL).min(SELECTION_EDGE_L_MAX),
-            c_sel * SELECTION_EDGE_C_SCALE,
+            ca * SELECTION_EDGE_C_SCALE,
             ha,
         );
 
@@ -425,6 +480,7 @@ impl ClusterPalette {
                 left_stops,
                 left_tile,
                 night_stops,
+                pre_canvas_stops,
                 footer_stops,
                 selection_stops,
                 selection_edge,
@@ -482,12 +538,10 @@ impl ClusterPalette {
                 };
                 let (l, _, _) = rgb_to_oklch(c.rgb);
                 let brick = self.bricks[nearest_brick_index(l)];
-                map_solid_fill(shape, [brick.r(), brick.g(), brick.b()], None)
+                map_solid_fill(shape, [brick.r(), brick.g(), brick.b()], Some(TEXTURE_BRICK_ALPHA))
             }
             (layer, _) if is_road_layer(layer) => spec.recolor_road_shape(shape),
-            ("pre-background", 0) => {
-                map_fill_stops(shape, &[spec.night_stops[0], spec.night_stops[2]])
-            }
+            ("pre-background", 0) => map_fill_stops(shape, &spec.pre_canvas_stops),
             ("pre-background", 1) => map_fill_stops(
                 shape,
                 &[spec.header_stops[0], spec.header_stops[1], spec.header_stops[3]],
@@ -621,8 +675,26 @@ fn map_fill_stops<'a>(shape: &'a Shape, target: &[[u8; 3]]) -> Cow<'a, Shape> {
     })
 }
 
+/// Pulls chromatic solid-header hues smoothly toward the cool navy-indigo shadow pole
+/// (`DARK_SHADOW_POLE_DEG`) measured on the real car's dark cluster surfaces, so cyan headers
+/// produce navy-indigo dark panes instead of shifting green into petrol-teal. Because
+/// `DARK_SHADOW_SHIFT_MAX_DEG < 1 rad`, the mapping is smooth (`C^∞`), periodic, and strictly
+/// monotonic around the entire hue circle with fixed points at `266°` and `86°`.
+fn cool_shadow_hue(header_hue_deg: f32) -> f32 {
+    let pull = (DARK_SHADOW_POLE_DEG - header_hue_deg).to_radians().sin();
+    (header_hue_deg + DARK_SHADOW_SHIFT_MAX_DEG * pull).rem_euclid(360.0)
+}
+
+/// Lifts a MODE-drawer selection accent's lightness toward [`SELECTION_L_MAX`] while refusing to
+/// push saturated low-cusp hues (such as crimson) past their upper sRGB ceiling into washed-out
+/// pastels.
+fn gamut_capped_selection_lightness(la: f32, ca: f32, ha: f32) -> f32 {
+    let target = la.powf(SELECTION_L_EXP).clamp(SELECTION_L_MIN, SELECTION_L_MAX);
+    cap_lightness_for_chroma(la, target, ca * SELECTION_GAMUT_CHROMA_RATIO, ha).max(SELECTION_L_MIN)
+}
+
 fn nearest_brick_index(lightness: f32) -> usize {
-    BRICK_LIGHTNESS
+    ARTWORK_BRICK_LIGHTNESS
         .iter()
         .enumerate()
         .min_by(|(_, a), (_, b)| (lightness - **a).abs().total_cmp(&(lightness - **b).abs()))
@@ -838,7 +910,7 @@ mod tests {
         let spec = dark_lime.recolor.as_ref().unwrap();
         assert!(spec.dark_header);
         let (ly, _, hy) = rgb_to_oklch(spec.selection_stops[1]);
-        assert!(ly <= 0.77, "selection bar too bright for white text: L={ly}");
+        assert!(ly <= 0.84, "selection bar too bright for white text: L={ly}");
         assert!(hue_delta(hy, rgb_to_oklch([190, 248, 80]).2).abs() < 5.0);
 
         // Synthetic low-chroma solid header (muted slate-violet) keeps neutral dark mosaic.
@@ -980,5 +1052,503 @@ mod tests {
         // Distinct themes produce distinct mosaic shades (no hardcoded theme colours).
         assert_ne!(palettes[1].header_bricks, palettes[2].header_bricks);
         assert_ne!(palettes[1].header_bricks, palettes[4].header_bricks);
+    }
+
+    #[test]
+    fn measured_car_frame_targets_stay_within_oklab_delta_e() {
+        use super::oklch::oklab_delta_e;
+
+        // Tolerance in OKLab ΔE (0.02 is roughly one just-noticeable difference).
+        const MAX_DELTA_E: f32 = 0.025;
+        // Filmed right-mosaic OKLab L spread (p1..p99) measured across x 61..98%, y 25..84%
+        // of `real_04_minimal.jpg` (cropped from `f_01m31s_cluster_minimal.jpg`, 2,280+ samples).
+        const FILMED_MINIMAL_L_SPREAD: f32 = 0.321;
+        const MAX_SPREAD_ERR: f32 = 0.020;
+
+        let srgb_to_lin = |c: u8| {
+            let v = c as f32 / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        let lin_to_srgb_u8 = |v: f32| {
+            let v = v.clamp(0.0, 1.0);
+            let s = if v <= 0.0031308 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+            (s * 255.0).round() as u8
+        };
+        // Linear Von Kries white balance against the matte white garage wall beside stall `19`
+        // (same procedure as report 58 §1.2), followed by optional linear LCD black-floor
+        // subtraction and dark-garage camera auto-exposure undo (`2^(-ev)` in linear light).
+        let normalize_frame_rgb =
+            |raw: [u8; 3], wall: Option<[u8; 3]>, black_floor: Option<[u8; 3]>, ev: f32| {
+                let wb_lin = |rgb: [u8; 3]| -> [f32; 3] {
+                    let lin = [srgb_to_lin(rgb[0]), srgb_to_lin(rgb[1]), srgb_to_lin(rgb[2])];
+                    let Some(w) = wall else {
+                        return lin;
+                    };
+                    let wl = [srgb_to_lin(w[0]), srgb_to_lin(w[1]), srgb_to_lin(w[2])];
+                    let wy = 0.2126 * wl[0] + 0.7152 * wl[1] + 0.0722 * wl[2];
+                    [
+                        (lin[0] * wy / wl[0]).min(1.0),
+                        (lin[1] * wy / wl[1]).min(1.0),
+                        (lin[2] * wy / wl[2]).min(1.0),
+                    ]
+                };
+                let mut lin = wb_lin(raw);
+                if let Some(blk) = black_floor {
+                    let bl = wb_lin(blk);
+                    for i in 0..3 {
+                        lin[i] = ((lin[i] - bl[i]) / (1.0 - bl[i])).max(0.0);
+                    }
+                }
+                let gain = 2.0_f32.powf(ev);
+                [
+                    lin_to_srgb_u8(lin[0] / gain),
+                    lin_to_srgb_u8(lin[1] / gain),
+                    lin_to_srgb_u8(lin[2] / gain),
+                ]
+            };
+
+        // Rounded video-calibrated touchscreen swatches for the four filmed car themes (Blue,
+        // Orange, Red, Brown), constructed in OKLCH rather than firmware tables.
+        let filmed_blue = ClusterPalette::derive(ThemeColors {
+            header_fill: oklch_to_rgb(0.55, 0.10, 220.0),
+            accent: oklch_to_rgb(0.55, 0.10, 220.0),
+            background: [10, 10, 10],
+        });
+        let filmed_orange = ClusterPalette::derive(ThemeColors {
+            header_fill: oklch_to_rgb(0.45, 0.08, 197.0),
+            accent: oklch_to_rgb(0.53, 0.09, 197.0),
+            background: oklch_to_rgb(0.46, 0.14, 41.0),
+        });
+        let filmed_red = ClusterPalette::derive(ThemeColors {
+            header_fill: [0, 0, 0],
+            accent: oklch_to_rgb(0.50, 0.20, 26.0),
+            background: [10, 10, 10],
+        });
+        let filmed_brown = ClusterPalette::derive(ThemeColors {
+            header_fill: oklch_to_rgb(0.29, 0.035, 49.0),
+            accent: oklch_to_rgb(0.29, 0.035, 49.0),
+            background: [10, 10, 10],
+        });
+
+        let sb = filmed_blue.recolor.as_ref().unwrap();
+        let so = filmed_orange.recolor.as_ref().unwrap();
+        let sr = filmed_red.recolor.as_ref().unwrap();
+        let sbr = filmed_brown.recolor.as_ref().unwrap();
+
+        // 1. Render Minimal's actual recoloured `pane-night` + `dark-texture` (32 tiles,
+        //    brick-0..6 at `TEXTURE_BRICK_ALPHA`) through the production `raster::render`
+        //    pipeline, then measure the real rasterized pixels across the exact right-mosaic
+        //    region (`x 61..98%`, `y 25..84%` of the cluster bounds, 60×38 = 2,280 samples) for
+        //    both OKLab L spread (p1..p99) and the brightest drawn tile.
+        let art = artwork();
+        let cluster_bounds = art.layer("pre-background")[0].path.bounds();
+        let mut minimal_shapes =
+            vec![filmed_blue.recolor_shape("pane-night", 0, &art.layer("pane-night")[0])];
+        minimal_shapes.extend(
+            art.layer("dark-texture")
+                .iter()
+                .enumerate()
+                .map(|(i, s)| filmed_blue.recolor_shape("dark-texture", i, s)),
+        );
+        // Map cluster-relative `(x, y)` into `rendered.pixmap` via `rendered.area`.
+        let rendered = crate::dashboard::raster::render(minimal_shapes, cluster_bounds, 1.0)
+            .expect("Minimal pane-night + dark-texture must rasterize");
+        let pix_w = rendered.pixmap.width();
+        let pix_h = rendered.pixmap.height();
+        let pixels = rendered.pixmap.pixels();
+        let sample_rgb = |sx: f32, sy: f32| -> [u8; 3] {
+            let px = ((sx - rendered.area.min.x).floor() as i32).clamp(0, pix_w as i32 - 1) as u32;
+            let py = ((sy - rendered.area.min.y).floor() as i32).clamp(0, pix_h as i32 - 1) as u32;
+            let c = pixels[(py * pix_w + px) as usize];
+            [c.red(), c.green(), c.blue()]
+        };
+
+        let mut mosaic_l = Vec::with_capacity(60 * 38);
+        let mut brightest_composited_tile = [0u8; 3];
+        let mut brightest_tile_l = 0.0_f32;
+        for shape in art.layer("dark-texture") {
+            let ctr = shape.path.bounds().center();
+            let rgb = sample_rgb(ctr.x, ctr.y);
+            let l = rgb_to_oklch(rgb).0;
+            if l > brightest_tile_l {
+                brightest_tile_l = l;
+                brightest_composited_tile = rgb;
+            }
+        }
+        for iy in 0..38 {
+            let y = cluster_bounds.min.y
+                + (0.25 + (0.84 - 0.25) * (iy as f32 + 0.5) / 38.0) * cluster_bounds.height();
+            for ix in 0..60 {
+                let x = cluster_bounds.min.x
+                    + (0.61 + (0.98 - 0.61) * (ix as f32 + 0.5) / 60.0) * cluster_bounds.width();
+                mosaic_l.push(rgb_to_oklch(sample_rgb(x, y)).0);
+            }
+        }
+        mosaic_l.sort_by(f32::total_cmp);
+        let p1 = mosaic_l[mosaic_l.len() / 100];
+        let p99 = mosaic_l[(mosaic_l.len() * 99) / 100];
+        let rendered_spread = p99 - p1;
+        assert!(
+            (rendered_spread - FILMED_MINIMAL_L_SPREAD).abs() <= MAX_SPREAD_ERR,
+            "Minimal right-mosaic rasterized OKLab L spread {rendered_spread:.4} (p1={p1:.4}, p99={p99:.4}) diverged from filmed {FILMED_MINIMAL_L_SPREAD:.3}"
+        );
+
+        // 2. Reproducible filmed-frame targets (7 luminous surfaces directly normalised from raw
+        //    `IMG_2576.mp4` 1080×1920 medians via `normalize_frame_rgb`, using one exposure offset
+        //    per frame; near-black surfaces, the 2 px blurred red hairline, and unfilmed Red
+        //    selection are verified in the explicitly inferred/anchored block below).
+        //
+        //    Each entry cites its exact frame, sample rectangle `[x0..x1, y0..y1]`, matte white
+        //    stall-19 wall rectangle for linear Von Kries WB (report 58 §1.2), and documented
+        //    optical normalisation:
+        //    - Dark-garage iPhone auto-exposure lifts emissive LCDs by ~+0.30..0.65 EV depending
+        //      on frame luminance (`~+0.30..0.35 EV` on bright cyan/orange frames whose stall-19
+        //      wall sits at `#ceccc0..#d5d2c7`, `~+0.55..0.65 EV` on darker pre-start/brown frames
+        //      whose wall meters down to `#c8c5b6..#9a9a90`; verified in report 58 §1.1 where
+        //      known touchscreen swatches film +0.22..0.44 L brighter).
+        //    - Tungsten-wall WB (`~3200K`) over-boosts blue on a self-luminous `6500K` LCD and
+        //      rotates cyan/teal headers `+20..44°` toward sky-blue (`f_01m55s` 241°, `t_035`
+        //      241°), whereas same-frame `t_059`/`t_039` show cluster hue matches the touchscreen
+        //      (`ΔH <= 2°`).
+        struct FilmedTarget {
+            label: &'static str,
+            frame_and_rect: &'static str,
+            derived: [u8; 3],
+            target: [u8; 3],
+        }
+
+        // Precompute Wall-WB + exposure-normalised anchors directly from raw sampled medians
+        // (strictly one exposure offset per source frame).
+        let blue_brick_norm = normalize_frame_rgb(
+            [0x66, 0x79, 0x9d],       // f_01m31s [940..1020, 830..875]
+            Some([0xd5, 0xd2, 0xc7]), // wall [720..820, 180..280]
+            Some([0x1d, 0x21, 0x40]), // LCD black floor (f_01m55s footer [570..650, 1005..1020])
+            0.30,
+        );
+        let blue_hdr_wb = normalize_frame_rgb(
+            [0x9e, 0xd5, 0xf9],       // f_01m55s [590..760, 608..628]
+            Some([0xce, 0xcc, 0xc0]), // wall [660..760, 180..280]
+            None,
+            0.30,
+        );
+        let (bh_l, bh_c, _) = rgb_to_oklch(blue_hdr_wb);
+        // Same-frame `t_059` (`ΔH = -1.6°` vs TS) removes tungsten-wall `+21°` hue shift.
+        let blue_hdr_target = oklch_to_rgb(bh_l, bh_c, 220.0);
+
+        let blue_sel_wb = normalize_frame_rgb(
+            [0xbe, 0xec, 0xfc],       // f_01m15s [520..585, 976..996]
+            Some([0xce, 0xcc, 0xc0]), // wall [480..580, 320..420]
+            None,
+            0.35,
+        );
+        // `f_01m15s` highlight undergoes slight HLG chroma roll-off at `L=0.915`; restore display
+        // chroma (`C=0.078`, between raw `0.056` and built-in `cl-sky` `0.100`) at normalised L.
+        let blue_sel_target = oklch_to_rgb(rgb_to_oklch(blue_sel_wb).0, 0.078, 222.0);
+
+        let blue_pre_wb = normalize_frame_rgb(
+            [0x71, 0x85, 0xcb],       // f_00m20s [210..340, 690..810]
+            Some([0xc8, 0xc5, 0xb6]), // wall [600..700, 180..280]
+            Some([0x1d, 0x21, 0x40]), // LCD black floor
+            0.55,
+        );
+        let (bp_l, bp_c, _) = rgb_to_oklch(blue_pre_wb);
+        // Remove tungsten-wall `+11°` blue shift (same-frame dark canvas hue is `260°`).
+        let blue_pre_target = oklch_to_rgb(bp_l, bp_c, 260.0);
+
+        const T039_EV: f32 = 0.32;
+        let orange_hdr_target = normalize_frame_rgb(
+            [0x92, 0xc3, 0xc3], // t_039 (11:03) same-frame CL-vs-TS (report 58 §1.1)
+            None,
+            None,
+            T039_EV,
+        );
+        let orange_left_norm = normalize_frame_rgb(
+            [0xdb, 0x73, 0x4a], // t_039 (11:03) same-frame CL-vs-TS (report 58 §1.1)
+            None,
+            None,
+            T039_EV,
+        );
+        // Keep `t_039` measured chroma (`0.142`) and hue (`41.6°`) at the same `-0.32 EV` lightness.
+        let orange_left_target = oklch_to_rgb(rgb_to_oklch(orange_left_norm).0, 0.142, 41.6);
+
+        let brown_hdr_target = normalize_frame_rgb(
+            [0xc1, 0xa9, 0x92],       // t_047 (11:12) [840..990, 742..766]
+            Some([0x9a, 0x9a, 0x90]), // wall [700..800, 200..300]
+            None,
+            0.65,
+        );
+
+        let targets = [
+            FilmedTarget {
+                label: "Blue composited bright tile (dark-texture brick-6 @ 88%)",
+                frame_and_rect: "f_01m31s [940..1020,830..875] wall [720..820,180..280] WB-blk -0.30 EV",
+                derived: brightest_composited_tile,
+                target: blue_brick_norm,
+            },
+            FilmedTarget {
+                label: "Blue header",
+                frame_and_rect: "f_01m55s [590..760,608..628] wall [660..760,180..280] WB -0.30 EV + t_059 hue 220°",
+                derived: sb.header_stops[2],
+                target: blue_hdr_target,
+            },
+            FilmedTarget {
+                label: "Blue selection",
+                frame_and_rect: "f_01m15s [520..585,976..996] wall [480..580,320..420] WB -0.35 EV + unclipped C=0.078",
+                derived: sb.selection_stops[1],
+                target: blue_sel_target,
+            },
+            FilmedTarget {
+                label: "Blue pre-start canvas",
+                frame_and_rect: "f_00m20s [210..340,690..810] wall [600..700,180..280] WB-blk -0.55 EV + navy hue 260°",
+                derived: sb.pre_canvas_stops[1],
+                target: blue_pre_target,
+            },
+            FilmedTarget {
+                label: "Orange header",
+                frame_and_rect: "t_039 (11:03) same-frame CL-vs-TS #92c3c3 -0.32 EV (report 58 §1.1)",
+                derived: so.header_stops[2],
+                target: orange_hdr_target,
+            },
+            FilmedTarget {
+                label: "Orange left gauge",
+                frame_and_rect: "t_039 (11:03) same-frame CL-vs-TS #db734a -0.32 EV (report 58 §1.1)",
+                derived: so.left_stops[1],
+                target: orange_left_target,
+            },
+            FilmedTarget {
+                label: "Brown header",
+                frame_and_rect: "t_047 (11:12) [840..990,742..766] wall [700..800,200..300] WB -0.65 EV",
+                derived: sbr.header_stops[2],
+                target: brown_hdr_target,
+            },
+        ];
+
+        for t in targets {
+            let de = oklab_delta_e(t.derived, t.target);
+            assert!(
+                de <= MAX_DELTA_E,
+                "{} [{}]: ΔE_oklab = {de:.4} > {MAX_DELTA_E} (derived={:?}, target={:?})",
+                t.label,
+                t.frame_and_rect,
+                t.derived,
+                t.target,
+            );
+        }
+
+        // 3. Explicitly inferred / artwork-anchored checks (surfaces whose filmed pixels either
+        //    sit at the LCD backlight black floor, blur across a 2 px hairline, or are never
+        //    filmed, so absolute OKLCH targets are not reproducible from `normalize_frame_rgb`):
+        //    - Blue dark surface (`f_01m31s` sits near the IPS black floor, so black-floor
+        //      subtraction collapses L toward ~0.13; display lightness `~0.23` is anchored to
+        //      `cockpit.json` `cl-night` while cool navy hue `~260°` and chroma follow the car).
+        let (bd_l, bd_c, bd_h) = rgb_to_oklch(sb.night_stops[1]);
+        assert!(
+            (0.20..=0.26).contains(&bd_l)
+                && (0.045..=0.075).contains(&bd_c)
+                && hue_delta(bd_h, 260.0).abs() < 4.0,
+            "inferred/anchored Blue dark surface must stay deep navy: L={bd_l:.3}, C={bd_c:.3}, H={bd_h:.1}"
+        );
+        //    - Neutral dark surfaces (Orange right pane `t_035`, Red dark header & left pane
+        //      `t_022`, Brown dark pane `t_047`): Wall-WB chroma does not exceed each frame's
+        //      pure-black footer floor, proving achromatic dark charcoal (`C < 0.005`) at
+        //      artwork-anchored display lightness.
+        for (name, rgb, l_range) in [
+            ("Orange right dark surface", so.night_stops[1], 0.20..=0.26),
+            ("Red dark header", sr.header_stops[1], 0.13..=0.19),
+            ("Red dark surface", sr.left_stops[1], 0.19..=0.25),
+            ("Brown dark surface", sbr.left_stops[1], 0.19..=0.25),
+        ] {
+            let (l, c, _) = rgb_to_oklch(rgb);
+            assert!(
+                l_range.contains(&l) && c < 0.005,
+                "inferred/anchored {name} must stay neutral dark charcoal: L={l:.3}, C={c:.4}"
+            );
+        }
+        //    - Red bottom stripe (`t_022`'s 2 px hairline blurs/HLG-compresses to `#dd7b8a`;
+        //      same-frame `t_014` proves `C_cl/C_ts = 1.18` on crimson `~25°`).
+        let (rst_l, rst_c, rst_h) = rgb_to_oklch(sr.header_bottom_stripe);
+        assert!(
+            (0.60..=0.68).contains(&rst_l) && rst_c >= 0.20 && hue_delta(rst_h, 26.0).abs() < 3.0,
+            "inferred/relative Red bottom stripe must stay vivid crimson: L={rst_l:.3}, C={rst_c:.3}, H={rst_h:.1}"
+        );
+        //    - Red selection (MODE drawer is only filmed in Blue `f_01m15s`, never in Red):
+        //      gamut-capped selection stays vivid crimson near the sRGB cusp without washout.
+        let (rs_l, rs_c, rs_h) = rgb_to_oklch(sr.selection_stops[1]);
+        assert!(
+            (0.64..=0.71).contains(&rs_l) && rs_c >= 0.16 && hue_delta(rs_h, 26.0).abs() < 3.0,
+            "inferred Red selection must stay vivid crimson: L={rs_l:.3}, C={rs_c:.3}, H={rs_h:.1}"
+        );
+
+        // Same-frame relative relations from the owner video: Blue selection lighter than header
+        // (`f_01m15s` ΔL = +0.042), Blue pre-start markedly lighter than dark canvas (`f_00m20s`),
+        // and Orange header darker than Blue (`t_039`/`t_059` ΔL = -0.064).
+        assert!(rgb_to_oklch(sb.selection_stops[1]).0 > rgb_to_oklch(sb.header_stops[2]).0 + 0.02);
+        assert!(rgb_to_oklch(sb.pre_canvas_stops[0]).0 > rgb_to_oklch(sb.night_stops[2]).0 + 0.15);
+        assert!(rgb_to_oklch(so.header_stops[2]).0 < rgb_to_oklch(sb.header_stops[2]).0 - 0.03);
+
+        // Verify `recolor_shape` wires `pre-background[0]` to `pre_canvas_stops` (not dark
+        // `night_stops`) and preserves chromatic road blue on Blue (`SURFACE_CHROMA_GAIN`).
+        let pre_recolored =
+            filmed_blue.recolor_shape("pre-background", 0, &art.layer("pre-background")[0]);
+        let Some(Paint::Gradient(pre_grad)) = &pre_recolored.fill else {
+            panic!("expected pre-background[0] gradient");
+        };
+        assert_eq!(pre_grad.stops[0].1.rgb, sb.pre_canvas_stops[0]);
+        assert_eq!(pre_grad.stops[1].1.rgb, sb.pre_canvas_stops[1]);
+
+        let (road_rgb, road_changed) = sb.recolor_road_rgb([54, 79, 142]);
+        assert!(road_changed);
+        let (_, road_c, road_h) = rgb_to_oklch(road_rgb);
+        assert!(
+            road_c >= 0.09 && hue_delta(road_h, sb.dark_hue).abs() < 4.0,
+            "Blue road surface must preserve rich navy-periwinkle chroma: C={road_c:.3}, H={road_h:.1}"
+        );
+    }
+
+    #[test]
+    fn unfilmed_and_synthetic_themes_stay_in_gamut_and_ordered() {
+        let art = artwork();
+
+        // 1. `cool_shadow_hue` is strictly monotonic around the circle with fixed points at 266° & 86°.
+        assert!(
+            hue_delta(cool_shadow_hue(DARK_SHADOW_POLE_DEG), DARK_SHADOW_POLE_DEG).abs() < 1e-3
+        );
+        let antipode = (DARK_SHADOW_POLE_DEG - 180.0).rem_euclid(360.0);
+        assert!(hue_delta(cool_shadow_hue(antipode), antipode).abs() < 1e-3);
+        for deg in 0..360 {
+            let a = cool_shadow_hue(deg as f32);
+            let b = cool_shadow_hue(((deg + 1) % 360) as f32);
+            let step = (b - a).rem_euclid(360.0);
+            assert!(step > 0.0 && step < 3.0, "non-monotonic hue step at {deg}°: {a} -> {b}");
+        }
+
+        // 2. `nearest_brick_index` preserves a 1:1 bijection with `cluster-motion.json`'s 8 bricks.
+        for (idx, c) in art.brick_colors.iter().enumerate() {
+            let (l, _, _) = rgb_to_oklch([c.r(), c.g(), c.b()]);
+            assert_eq!(nearest_brick_index(l), idx, "brick-{idx} mis-mapped");
+        }
+
+        // 3. Unfilmed dark-header themes (yellow, ruby, cyan, brown) + synthetic chromatic themes:
+        //    no hue clipping drift, monotonic lightness ramps, neutral dark canvases where expected.
+        let cases = [
+            (
+                "unfilmed-yellow",
+                ThemeColors { header_fill: [0, 0, 0], accent: [250, 245, 30], background: [10; 3] },
+                true,
+            ),
+            (
+                "unfilmed-ruby",
+                ThemeColors { header_fill: [0, 0, 0], accent: [165, 10, 30], background: [10; 3] },
+                true,
+            ),
+            (
+                "unfilmed-cyan-dark",
+                ThemeColors { header_fill: [0, 0, 0], accent: [8, 128, 156], background: [10; 3] },
+                true,
+            ),
+            (
+                "unfilmed-brown-dark",
+                ThemeColors { header_fill: [0, 0, 0], accent: [58, 38, 28], background: [10; 3] },
+                true,
+            ),
+            (
+                "synthetic-emerald",
+                ThemeColors {
+                    header_fill: [24, 152, 92],
+                    accent: [24, 152, 92],
+                    background: [12; 3],
+                },
+                false,
+            ),
+            (
+                "synthetic-violet-full",
+                ThemeColors {
+                    header_fill: [120, 40, 200],
+                    accent: [155, 65, 235],
+                    background: [28, 164, 82],
+                },
+                true,
+            ),
+        ];
+
+        for (name, colors, expect_neutral_dark) in cases {
+            let palette = ClusterPalette::derive(colors);
+            let spec = palette.recolor.as_ref().unwrap();
+            let (_, _, ha) = rgb_to_oklch(colors.accent);
+
+            // Brick ramp strictly increases in lightness from brick-0 to brick-7.
+            let brick_l: Vec<f32> =
+                palette.bricks.iter().map(|c| rgb_to_oklch([c.r(), c.g(), c.b()]).0).collect();
+            for w in brick_l.windows(2) {
+                assert!(w[0] < w[1], "{name}: non-monotonic brick ramp {brick_l:?}");
+            }
+
+            // Night stops and pre-start canvas stops strictly increase top-to-bottom.
+            assert!(rgb_to_oklch(spec.night_stops[0]).0 < rgb_to_oklch(spec.night_stops[1]).0);
+            assert!(rgb_to_oklch(spec.night_stops[1]).0 < rgb_to_oklch(spec.night_stops[2]).0);
+            assert!(
+                rgb_to_oklch(spec.pre_canvas_stops[0]).0 < rgb_to_oklch(spec.pre_canvas_stops[1]).0,
+                "{name}: pre-start stops out of order"
+            );
+
+            // Edges stay brighter than the brightest body stop; accent hue stays free of twist.
+            assert!(
+                rgb_to_oklch(spec.selection_edge).0 > rgb_to_oklch(spec.selection_stops[1]).0,
+                "{name}: selection edge not brighter than body"
+            );
+            assert!(
+                rgb_to_oklch(spec.header_top_edge).0 > rgb_to_oklch(spec.header_stops[3]).0,
+                "{name}: header top edge not brighter than brightest header stop"
+            );
+            let (sel_l, sel_c, sel_h) = rgb_to_oklch(spec.selection_stops[1]);
+            assert!(sel_l <= 0.84, "{name}: selection lightness {sel_l:.3} exceeds white-text cap");
+            if sel_c > 0.02 {
+                assert!(
+                    hue_delta(sel_h, ha).abs() < 3.0,
+                    "{name}: selection hue clipped ({sel_h:.1}° vs {ha:.1}°)"
+                );
+            }
+            if name == "unfilmed-ruby" {
+                assert!(
+                    sel_c >= 0.16 && sel_l < 0.72,
+                    "unfilmed-ruby selection washed out: L={sel_l:.3}, C={sel_c:.3}"
+                );
+            }
+            if expect_neutral_dark {
+                assert!(
+                    rgb_to_oklch(spec.night_stops[1]).1 < 0.005,
+                    "{name}: expected neutral dark canvas"
+                );
+                assert!(
+                    rgb_to_oklch(spec.pre_canvas_stops[1]).1 < 0.005,
+                    "{name}: expected neutral pre-start canvas"
+                );
+            } else {
+                let (_, _, hh) = rgb_to_oklch(colors.header_fill);
+                let (_, dark_c, dark_h) = rgb_to_oklch(spec.night_stops[1]);
+                assert!(dark_c > 0.02, "{name}: expected chromatic dark tint, got C={dark_c:.3}");
+                assert!(
+                    hue_delta(dark_h, cool_shadow_hue(hh)).abs() < 4.0,
+                    "{name}: dark hue {dark_h:.1}° diverged from cool_shadow_hue"
+                );
+            }
+        }
+
+        // 4. Rising-flank saturated accents (below their hue's chroma cusp) must lift smoothly
+        //    instead of collapsing to `la`.
+        for (name, accent) in [("rising-cyan", [0, 136, 187]), ("rising-amber", [187, 102, 0])] {
+            let palette = ClusterPalette::derive(ThemeColors {
+                header_fill: [0, 0, 0],
+                accent,
+                background: [10; 3],
+            });
+            let spec = palette.recolor.as_ref().unwrap();
+            let (la, _, _) = rgb_to_oklch(accent);
+            let (sel_l, _, _) = rgb_to_oklch(spec.selection_stops[1]);
+            assert!(
+                sel_l > la + 0.10,
+                "{name}: selection collapsed near la ({sel_l:.3} vs {la:.3})"
+            );
+        }
     }
 }
