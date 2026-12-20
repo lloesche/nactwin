@@ -37,7 +37,7 @@ use nac_cluster::{Cluster, PersonalConfig, PersonalWidget};
 use nac_vuc::can::ClusterDisplayMode;
 use nac_vuc::can::Vehicle as CarState;
 
-use self::art::{Artwork, Control, Item, artwork};
+use self::art::{Artwork, Control, Item, MotionRecipe, artwork};
 use self::cluster::{ClusterSlots, RadioArtwork};
 use self::controls::{Binding, Controls, Layout, Pointer, Target};
 pub use self::fit::Fit;
@@ -134,8 +134,12 @@ enum SpriteKey {
     Plate(usize),
     Pose(&'static str),
     Layer(&'static str),
+    PersonalLayer(&'static str),
     LayerSlice(&'static str, usize, usize),
     Group(&'static [&'static str]),
+    Recipe(MotionRecipe),
+    RecipeNoText(MotionRecipe),
+    LayeredRecipe(&'static str, MotionRecipe),
     CitroenLogo,
     ClusterRadio(RadioArtwork),
     IdleNeedle,
@@ -214,8 +218,16 @@ impl Dashboard {
         self.sprites.retain(|key| match key {
             SpriteKey::Layer(id) | SpriteKey::LayerSlice(id, _, _) => !theme::is_themed_layer(id),
             SpriteKey::Group(ids) => !ids.iter().any(|&id| theme::is_themed_layer(id)),
+            SpriteKey::Recipe(recipe) | SpriteKey::RecipeNoText(recipe) => {
+                !self.art.recipe(*recipe).iter().any(|id| theme::is_themed_layer(id))
+            }
+            SpriteKey::LayeredRecipe(backdrop, recipe) => {
+                !theme::is_themed_layer(backdrop)
+                    && !self.art.recipe(*recipe).iter().any(|id| theme::is_themed_layer(id))
+            }
             SpriteKey::Plate(_)
             | SpriteKey::Pose(_)
+            | SpriteKey::PersonalLayer(_)
             | SpriteKey::CitroenLogo
             | SpriteKey::IdleNeedle
             | SpriteKey::ClusterRadio(_) => true,
@@ -714,11 +726,20 @@ mod tests {
                 |key| matches!(key, SpriteKey::Group(ids) if *ids == art::PERSONAL_BACKGROUND)
             )
         );
+        let is_translated = |id: &str| {
+            cluster::labels::labels(Language::English).is_some_and(|l| l.lettering(id).is_some())
+        };
         assert!(!dashboard.sprites.keys().any(|key| match key {
-            SpriteKey::Layer("pre-message" | "service" | "split-road" | "split-texture") => true,
-            SpriteKey::Layer(id) => motion::compose::ITEM_LAYERS.contains(id),
+            SpriteKey::Recipe(MotionRecipe::Service) => true,
+            SpriteKey::Layer(id) => is_translated(id),
             _ => false,
         }));
+        assert!(
+            dashboard
+                .sprites
+                .keys()
+                .any(|key| matches!(key, SpriteKey::RecipeNoText(MotionRecipe::Service)))
+        );
         let german = draw(&mut dashboard, Language::German);
         for label in ["Nicht", "kartographierter", "Bereich"] {
             assert_eq!(german.0.iter().filter(|s| *s == label).count(), 1, "{label}");
@@ -901,8 +922,16 @@ mod tests {
         assert_eq!(rev_texts, ["0.0", "10000"]);
         assert!(rev_tex.contains(&touch_tex));
         assert!(!rev_tex.contains(&map_tex));
-        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("tell-tales"))));
-        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("self-test"))));
+        assert!(dashboard.sprites.keys().any(|k| matches!(
+            k,
+            SpriteKey::Group(ids) if *ids == ["tell-tales", "tell-service"]
+        )));
+        assert!(
+            dashboard
+                .sprites
+                .keys()
+                .any(|k| matches!(k, SpriteKey::Recipe(MotionRecipe::SelfTest)))
+        );
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("coolant"))));
 
         let t_steady = t_ign + Duration::from_millis(2050);
@@ -910,7 +939,9 @@ mod tests {
         assert_eq!(cluster_texts, ["20", "0.0", "10000", "P", "20", "10", "0", "0"]);
         assert!(cluster_tex.contains(&touch_tex));
         assert!(cluster_tex.contains(&map_tex));
-        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("service"))));
+        assert!(
+            dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Recipe(MotionRecipe::Service)))
+        );
 
         let t_clear = t_ign + Duration::from_millis(7200);
         let (_, clear_tex) = draw_frame(&mut dashboard, &vehicle, t_clear);
@@ -1340,7 +1371,9 @@ mod tests {
         assert!(textures.contains(&map_handle.id()), "default Personal must paint Window map");
         assert_eq!(max_u, ClusterDisplayMode::Window.video_width_fraction());
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::IdleNeedle)));
-        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("rpm-dial"))));
+        assert!(
+            dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::PersonalLayer("rpm-dial")))
+        );
 
         let mut fallback = Bsi::default();
         fallback.set_ignition(true);
@@ -1377,7 +1410,9 @@ mod tests {
         assert!(dashboard.last_window.is_none());
         assert!(!textures2.contains(&map_handle.id()), "non-Nav Personal must not paint LVDS2 map");
         assert_eq!(max_u2, None);
-        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("trip-heading"))));
+        assert!(
+            dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::PersonalLayer("trip-heading")))
+        );
 
         let mut now = start + Duration::from_millis(250);
         let mut settled_frame = |dashboard: &mut Dashboard, vehicle: &Bsi, cluster: &Cluster| {
@@ -1400,12 +1435,14 @@ mod tests {
         let (_, textures3, max_u3) = settled_frame(&mut dashboard, &vehicle, &cluster);
         assert!(textures3.contains(&map_handle.id()));
         assert_eq!(max_u3, ClusterDisplayMode::Window.video_width_fraction());
-        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("temp-symbols"))));
         assert!(
-            !dashboard
-                .sprites
-                .keys()
-                .any(|k| matches!(k, SpriteKey::Layer("temp-oil-fill" | "temp-coolant-fill")))
+            dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::PersonalLayer("temp-symbols")))
+        );
+        assert!(
+            !dashboard.sprites.keys().any(|k| matches!(
+                k,
+                SpriteKey::PersonalLayer("temp-oil-fill" | "temp-coolant-fill")
+            ))
         );
 
         // 0x2e9 sets (DrivingAids [1], Blank [2]) -> NoVideo, draws the Personal car.
@@ -1421,7 +1458,9 @@ mod tests {
         );
         let (_, textures4, _) = settled_frame(&mut dashboard, &vehicle, &cluster);
         assert!(!textures4.contains(&map_handle.id()));
-        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("assist-car"))));
+        assert!(
+            dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::PersonalLayer("assist-car")))
+        );
 
         let mut english = Bsi::default();
         english.set_ignition(true);

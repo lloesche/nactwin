@@ -181,11 +181,30 @@ const GUIDANCE_ACCENT_CHROMA_GAIN: f32 = 1.15;
 const GUIDANCE_ACCENT_DIM_ALPHA: u8 = 120;
 const GUIDANCE_DIVIDER_ALPHA: u8 = 110;
 
+fn is_road_layer(layer_id: &str) -> bool {
+    matches!(
+        layer_id,
+        "assist-road"
+            | "assist-band-1"
+            | "assist-band-2"
+            | "assist-band-3"
+            | "assist-edges"
+            | "assist-car"
+            | "split-road"
+            | "split-band-1"
+            | "split-band-2"
+            | "split-band-3"
+            | "split-edges"
+            | "split-car"
+    )
+}
+
 /// Returns whether `layer_id` is modified by [`ClusterPalette::recolor_shape`] (used to evict only
 /// themed cluster sprites when switching themes while keeping tell-tales, lamps, graduations, and
 /// static plates cached).
 pub(super) fn is_themed_layer(layer_id: &str) -> bool {
     PERSONAL_BACKGROUND.contains(&layer_id)
+        || is_road_layer(layer_id)
         || matches!(
             layer_id,
             "cl-header-art"
@@ -195,12 +214,8 @@ pub(super) fn is_themed_layer(layer_id: &str) -> bool {
                 | "dark-left"
                 | "pane-night"
                 | "dark-texture"
-                | "split-texture"
                 | "assist-texture"
-                | "assist-road"
-                | "split-road"
                 | "pre-background"
-                | "service"
         )
 }
 
@@ -461,7 +476,7 @@ impl ClusterPalette {
                     None,
                 )
             }
-            ("dark-texture" | "split-texture" | "assist-texture", _) => {
+            ("dark-texture" | "assist-texture", _) => {
                 let Some(Paint::Solid(c)) = shape.fill else {
                     return Cow::Borrowed(shape);
                 };
@@ -469,7 +484,7 @@ impl ClusterPalette {
                 let brick = self.bricks[nearest_brick_index(l)];
                 map_solid_fill(shape, [brick.r(), brick.g(), brick.b()], None)
             }
-            ("assist-road" | "split-road", _) => spec.recolor_road_shape(shape),
+            (layer, _) if is_road_layer(layer) => spec.recolor_road_shape(shape),
             ("pre-background", 0) => {
                 map_fill_stops(shape, &[spec.night_stops[0], spec.night_stops[2]])
             }
@@ -477,7 +492,6 @@ impl ClusterPalette {
                 shape,
                 &[spec.header_stops[0], spec.header_stops[1], spec.header_stops[3]],
             ),
-            ("service", 0) => map_fill_stops(shape, &[spec.left_stops[1], spec.left_stops[0]]),
             _ => Cow::Borrowed(shape),
         }
     }
@@ -692,9 +706,14 @@ mod tests {
                 assert_ne!(before.rgb, after.rgb);
             }
         }
-        for id in ["rpm-dial", "assist-band-1", "assist-car", "trip-badges", "temp-tracks"] {
+        // Personal widgets stay unthemed via `SpriteKey::PersonalLayer`, and their non-colliding
+        // IDs are never marked themed in `is_themed_layer`.
+        for id in ["rpm-dial", "trip-badges", "temp-tracks"] {
             assert!(!is_themed_layer(id));
-            assert!(matches!(palette.recolor_shape(id, 0, &art.layer(id)[0]), Cow::Borrowed(_)));
+            assert!(matches!(
+                palette.recolor_shape(id, 0, &art.personal_layer(id)[0]),
+                Cow::Borrowed(_)
+            ));
         }
     }
 
@@ -734,7 +753,7 @@ mod tests {
         assert_solid("selection", 1);
         assert_grad("dark-left", 0, 3);
         assert_grad("pane-night", 0, 3);
-        for tex in ["dark-texture", "split-texture", "assist-texture"] {
+        for tex in ["dark-texture", "assist-texture"] {
             assert!(!art.layer(tex).is_empty());
             for i in 0..art.layer(tex).len() {
                 assert_solid(tex, i);
@@ -743,7 +762,6 @@ mod tests {
         assert_grad("pre-background", 0, 2);
         assert_grad("pre-background", 1, 3);
         assert_solid("pre-background", 2);
-        assert_grad("service", 0, 2);
         for layer in [
             "cl-header-art",
             "cl-fixed-instruments",
@@ -752,12 +770,10 @@ mod tests {
             "dark-left",
             "pane-night",
             "dark-texture",
-            "split-texture",
             "assist-texture",
             "assist-road",
             "split-road",
             "pre-background",
-            "service",
         ] {
             assert!(is_themed_layer(layer), "{layer} must be marked themed");
         }
@@ -867,7 +883,8 @@ mod tests {
             "cl-trip",
             "cl-odometer",
             "tell-tales",
-            "self-test",
+            "tell-service",
+            "service",
             "coolant",
         ] {
             assert!(!is_themed_layer(invariant));
@@ -877,17 +894,6 @@ mod tests {
                     "layer {invariant}[{idx}] must remain theme-invariant"
                 );
             }
-        }
-        // `service[0]` (card backdrop) follows the theme while icons & text (`1..`) stay invariant.
-        assert!(matches!(
-            palette.recolor_shape("service", 0, &art.layer("service")[0]),
-            Cow::Owned(_)
-        ));
-        for (idx, shape) in art.layer("service").iter().enumerate().skip(1) {
-            assert!(
-                matches!(palette.recolor_shape("service", idx, shape), Cow::Borrowed(_)),
-                "service[{idx}] icons/text must remain theme-invariant"
-            );
         }
         // Synthetic road shape with a red tail-light stroke and blue fill: red stays untouched,
         // blue damps to true neutral grey on a dark-header green theme.

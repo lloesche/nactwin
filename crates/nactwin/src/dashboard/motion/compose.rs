@@ -15,7 +15,7 @@ use super::personal;
 use super::timing::{
     BrickColor, DRAWER_ROWS, LEFT_SWEEP_COLS, MOSAIC_COLS, Schedule, Timing, VIEW_COUNT, smooth,
 };
-use crate::dashboard::art::PERSONAL_BACKGROUND;
+use crate::dashboard::art::{MotionRecipe, PERSONAL_BACKGROUND};
 
 /// Five selectable upper-cluster right-pane views in the MODE drawer's top-to-bottom order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -104,6 +104,11 @@ pub enum Paint {
     TranslatedLayer { id: &'static str, offset: Vec2 },
     /// Multiple artwork layers composited into one cached sprite before applying opacity.
     Group(&'static [&'static str]),
+    /// Named ordered layer recipe from `cluster-motion.json` composited into one cached sprite.
+    Recipe(MotionRecipe),
+    /// One backdrop layer and a named recipe composited into one cached sprite so crossfades never
+    /// bleed the backdrop through the foreground layers.
+    LayeredRecipe { backdrop: &'static str, recipe: MotionRecipe },
     /// Solid brick rectangle in one of the 8 shades (`brick-0..7`), pixel-snapped at draw time.
     Brick { color: BrickColor, rect: Rect },
     /// Theme-derived mosaic brick or underline highlight for the pre-start header wipe,
@@ -284,14 +289,15 @@ impl ClusterSlot {
 
 pub(in crate::dashboard) const ITEM_LAYERS: [&str; VIEW_COUNT] =
     ["item-0", "item-1", "item-2", "item-3", "item-4"];
-const ASSIST_GROUP: &[&str; 2] = &["assist-texture", "assist-road"];
-const STATIC_BACKDROPS: [&str; 6] = [
+const TELL_TALES_GROUP: &[&str] = &["tell-tales", "tell-service"];
+const STATIC_BACKDROPS: [&str; 7] = [
     "lvds-navigation",
     "pre-background",
     "cl-fixed-instruments",
     "dark-left",
     "pane-night",
     "dark-texture",
+    "assist-texture",
 ];
 const SELECTION_LAYER: &str = "selection";
 /// Pre-start placeholder digit layers replaced by live cluster font readings (`FieldId::Trip` and
@@ -354,11 +360,12 @@ impl PreStartLayer {
 
 /// Pre-start layers (after `pre-background`) in `pre-start.json` `drawOrder` with their ignition
 /// fade-out windows. Validated against `Artwork::pre_start` by [`super::check`].
-const PRE_START_LAYERS: [PreStartLayer; 7] = [
+const PRE_START_LAYERS: [PreStartLayer; 8] = [
     PreStartLayer::perimeter("pre-passenger", false, Fade::Out(1450.0, 1800.0)),
     PreStartLayer::prompt("pre-pedals", Fade::Out(400.0, 670.0)),
     PreStartLayer::prompt("pre-message", Fade::Out(530.0, 800.0)),
     PreStartLayer::prompt("pre-start-badge", Fade::Out(400.0, 670.0)),
+    PreStartLayer::prompt("pre-start-text", Fade::Out(400.0, 670.0)),
     PreStartLayer::perimeter("pre-parking-brake", true, Fade::Out(720.0, 1000.0)),
     PreStartLayer::perimeter("pre-trip-unit", false, Fade::Out(720.0, 1000.0)),
     PreStartLayer::perimeter("pre-odometer-unit", false, Fade::Out(720.0, 1000.0)),
@@ -434,21 +441,29 @@ pub const PRE_START_SPLASH_SCHEDULE: Schedule =
 const PRE_BG_CANVAS: Paint = Paint::LayerSlice { id: "pre-background", start: 0, end: 1 };
 const PRE_BG_HEADER: Paint = Paint::LayerSlice { id: "pre-background", start: 1, end: 3 };
 
-/// One ignition self-test layer from `cluster-motion.json` with its optional fade-in and fade-out
-/// millisecond windows relative to `START` (`0..7200 ms`).
+/// One ignition self-test layer or recipe group from `cluster-motion.json` with its optional
+/// fade-in and fade-out millisecond windows relative to `START` (`0..7200 ms`).
 #[derive(Clone, Copy)]
 struct SelfTestSlot {
-    layer: &'static str,
+    paint: Paint,
     fade_in: Option<(u32, u32)>,
     fade_out: (u32, u32),
 }
 
 /// Ignition bulb-check lamps and oil/service status card timed from real-car startup footage.
 const SELF_TEST_SLOTS: [SelfTestSlot; 4] = [
-    SelfTestSlot { layer: "tell-tales", fade_in: None, fade_out: (3150, 3300) },
-    SelfTestSlot { layer: "self-test", fade_in: None, fade_out: (3150, 3300) },
-    SelfTestSlot { layer: "coolant", fade_in: None, fade_out: (5350, 5500) },
-    SelfTestSlot { layer: "service", fade_in: Some((900, 1150)), fade_out: (6900, 7200) },
+    SelfTestSlot { paint: Paint::Group(TELL_TALES_GROUP), fade_in: None, fade_out: (3150, 3300) },
+    SelfTestSlot {
+        paint: Paint::Recipe(MotionRecipe::SelfTest),
+        fade_in: None,
+        fade_out: (3150, 3300),
+    },
+    SelfTestSlot { paint: Paint::Layer("coolant"), fade_in: None, fade_out: (5350, 5500) },
+    SelfTestSlot {
+        paint: Paint::Recipe(MotionRecipe::Service),
+        fade_in: Some((900, 1150)),
+        fade_out: (6900, 7200),
+    },
 ];
 
 /// Collects all fade-in/fade-out active windows and total duration directly from
@@ -494,13 +509,19 @@ pub fn required_layers() -> impl Iterator<Item = &'static str> {
         });
     let telltales = Telltales::default().entries().into_iter().map(|(layer, _)| layer);
     let pre_start = PRE_START_LAYERS.iter().map(|entry| entry.id);
-    let self_test = SELF_TEST_SLOTS.iter().map(|slot| slot.layer);
+    let self_test = SELF_TEST_SLOTS
+        .iter()
+        .flat_map(|slot| match &slot.paint {
+            Paint::Layer(id) => std::slice::from_ref(id),
+            Paint::Group(ids) => *ids,
+            _ => &[],
+        })
+        .copied();
     STATIC_BACKDROPS
         .into_iter()
         .chain([SELECTION_LAYER, "personal-divider", "cl-speed-limit"])
         .chain(ITEM_LAYERS)
         .chain(PERSONAL_BACKGROUND)
-        .chain(ASSIST_GROUP.iter().copied())
         .chain(slots)
         .chain(telltales)
         .chain(pre_start)
@@ -850,13 +871,14 @@ pub fn reveal_frame(
     ops
 }
 
-/// Appends the ignition self-test bulb-check lamps (`tell-tales`, `self-test`, `coolant`) and
-/// lower-left oil-level / service status card (`service`) for elapsed `t_ms` after `START`.
+/// Appends the ignition self-test bulb-check lamps (`tell-tales`, `recipes.self-test`, `coolant`)
+/// and lower-left oil-level / service status lines (`recipes.service`) for elapsed `t_ms` after
+/// `START`.
 pub fn self_test_pass(t_ms: f32, out: &mut Vec<Op>) {
     for slot in SELF_TEST_SLOTS {
         let alpha_in = slot.fade_in.map_or(1.0, |(a, b)| smooth(t_ms, a as f32, b as f32));
         let alpha_out = 1.0 - smooth(t_ms, slot.fade_out.0 as f32, slot.fade_out.1 as f32);
-        push_faded(out, Paint::Layer(slot.layer), alpha_in * alpha_out);
+        push_faded(out, slot.paint, alpha_in * alpha_out);
     }
 }
 
@@ -1059,11 +1081,16 @@ fn push_pane(
             push_clipped(ops, Paint::NavigationWaiting, road_alpha, pane);
         }
         ClusterView::Fahrhilfen if tex_alpha == road_alpha => {
-            push_clipped(ops, Paint::Group(ASSIST_GROUP.as_slice()), tex_alpha, pane);
+            push_clipped(
+                ops,
+                Paint::LayeredRecipe { backdrop: "assist-texture", recipe: MotionRecipe::Assist },
+                tex_alpha,
+                pane,
+            );
         }
         ClusterView::Fahrhilfen => {
-            push_clipped(ops, Paint::Layer(ASSIST_GROUP[0]), tex_alpha, pane);
-            push_clipped(ops, Paint::Layer(ASSIST_GROUP[1]), road_alpha, pane);
+            push_clipped(ops, Paint::Layer("assist-texture"), tex_alpha, pane);
+            push_clipped(ops, Paint::Recipe(MotionRecipe::Assist), road_alpha, pane);
         }
         ClusterView::Minimal => {
             push_clipped(ops, Paint::Layer("dark-texture"), tex_alpha, pane);
@@ -1645,27 +1672,40 @@ mod tests {
             for (a, b) in slot.fade_in.into_iter().chain(std::iter::once(slot.fade_out)) {
                 assert!(
                     SELF_TEST_SCHEDULE.active.iter().any(|&(sa, sb)| sa <= a && b <= sb),
-                    "SELF_TEST_SCHEDULE.active missing ramp ({a}, {b}) for {}",
-                    slot.layer
+                    "SELF_TEST_SCHEDULE.active missing ramp ({a}, {b}) for {:?}",
+                    slot.paint
                 );
             }
         }
 
-        let layers_at = |ms: f32| -> Vec<&'static str> {
+        let paints_at = |ms: f32| -> Vec<Paint> {
             let mut ops = Vec::new();
             self_test_pass(ms, &mut ops);
-            ops.into_iter()
-                .filter_map(|op| match op.paint {
-                    Paint::Layer(id) => Some(id),
-                    _ => None,
-                })
-                .collect()
+            ops.into_iter().map(|op| op.paint).collect()
         };
-        assert_eq!(layers_at(0.0), ["tell-tales", "self-test", "coolant"]);
-        assert_eq!(layers_at(2000.0), ["tell-tales", "self-test", "coolant", "service"]);
-        assert_eq!(layers_at(4000.0), ["coolant", "service"]);
-        assert_eq!(layers_at(6000.0), ["service"]);
-        assert!(layers_at(duration_ms(SELF_TEST_SCHEDULE.duration)).is_empty());
+        assert_eq!(
+            paints_at(0.0),
+            [
+                Paint::Group(TELL_TALES_GROUP),
+                Paint::Recipe(MotionRecipe::SelfTest),
+                Paint::Layer("coolant"),
+            ]
+        );
+        assert_eq!(
+            paints_at(2000.0),
+            [
+                Paint::Group(TELL_TALES_GROUP),
+                Paint::Recipe(MotionRecipe::SelfTest),
+                Paint::Layer("coolant"),
+                Paint::Recipe(MotionRecipe::Service),
+            ]
+        );
+        assert_eq!(
+            paints_at(4000.0),
+            [Paint::Layer("coolant"), Paint::Recipe(MotionRecipe::Service)]
+        );
+        assert_eq!(paints_at(6000.0), [Paint::Recipe(MotionRecipe::Service)]);
+        assert!(paints_at(duration_ms(SELF_TEST_SCHEDULE.duration)).is_empty());
     }
 
     #[test]
@@ -1709,5 +1749,52 @@ mod tests {
             assert!(!ops.iter().any(|op| op.paint == Paint::NavigationWaiting));
             assert!(!ops.iter().any(|op| op.paint == Paint::Group(&PERSONAL_BACKGROUND)));
         }
+    }
+
+    #[test]
+    fn fahrhilfen_uses_one_sprite_in_steady_and_crossfade_and_splits_only_during_reveal() {
+        let t = timing();
+        let combined =
+            Paint::LayeredRecipe { backdrop: "assist-texture", recipe: MotionRecipe::Assist };
+
+        let steady = steady_cluster(ClusterView::Fahrhilfen, Scene::default(), t);
+        assert!(steady.contains(&Op::clipped(combined, 1.0, t.pane)));
+        assert!(!steady.iter().any(|op| op.paint == Paint::Layer("assist-texture")));
+        assert!(!steady.iter().any(|op| op.paint == Paint::Recipe(MotionRecipe::Assist)));
+
+        // Mid-crossfade during a MODE change keeps texture + road in one sprite (no bleed-through).
+        let mid_change = view_change_frame(
+            ClusterView::Navigation,
+            ClusterView::Fahrhilfen,
+            715.0,
+            Scene::default(),
+            t,
+        );
+        let cross = mid_change
+            .iter()
+            .find(|op| op.paint == combined)
+            .expect("Fahrhilfen crossfade must emit one combined sprite");
+        assert!(cross.opacity > 0.0 && cross.opacity < 1.0);
+        assert!(!mid_change.iter().any(|op| op.paint == Paint::Layer("assist-texture")));
+        assert!(!mid_change.iter().any(|op| op.paint == Paint::Recipe(MotionRecipe::Assist)));
+
+        // Mid-reveal separates texture and road alphas until both reach 1.0.
+        let mid_reveal = reveal_frame(
+            RevealOrigin::STEADY_PRE_START,
+            1550.0,
+            ClusterView::Fahrhilfen,
+            Scene::default(),
+            t,
+        );
+        let tex = mid_reveal
+            .iter()
+            .find(|op| op.paint == Paint::Layer("assist-texture"))
+            .expect("assist-texture fades separately during reveal");
+        let road = mid_reveal
+            .iter()
+            .find(|op| op.paint == Paint::Recipe(MotionRecipe::Assist))
+            .expect("Assist recipe fades separately during reveal");
+        assert!(tex.opacity > road.opacity && road.opacity > 0.0 && tex.opacity < 1.0);
+        assert!(!mid_reveal.iter().any(|op| op.paint == combined));
     }
 }

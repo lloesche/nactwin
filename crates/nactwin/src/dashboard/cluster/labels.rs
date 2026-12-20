@@ -4,7 +4,6 @@
 use eframe::egui::{Align, Color32, Painter, Rect, Vec2, pos2};
 use nac_vuc::can::Language;
 
-use crate::dashboard::art::Shape;
 use crate::dashboard::cluster_fonts::{ClusterText, FaceKey};
 use crate::dashboard::fit::Fit;
 use crate::dashboard::motion::compose::ITEM_LAYERS;
@@ -90,9 +89,9 @@ pub(in crate::dashboard) fn draw_navigation_waiting(
     }
 }
 
-/// Each line replaces one outline at the end of its artwork layer, in order.
+/// Replaces a standalone single-line German text layer in place.
 pub(in crate::dashboard) struct Lettering {
-    pub lines: &'static [&'static str],
+    pub text: &'static str,
     align: Align,
     size: f32,
     color: Color32,
@@ -117,41 +116,39 @@ impl Labels {
         })
     }
 
-    /// Matches the ink and alignment of the original labels in scene units.
+    /// Matches the ink and alignment of the original standalone text layers in scene units.
     pub(in crate::dashboard) fn lettering(&'static self, id: &str) -> Option<Lettering> {
         let ink = Color32::from_rgb(0xef, 0xfa, 0xff);
-        let (lines, align, size, color) = match id {
-            "pre-message" => {
-                (std::slice::from_ref(&self.brake), Align::Center, 32.0, Color32::WHITE)
-            }
-            "service" => (&self.service[..], Align::Min, 29.0, ink),
+        let (text, align, size, color) = match id {
+            "pre-message" => (self.brake, Align::Center, 32.0, Color32::WHITE),
+            "service-oil" => (self.service[0], Align::Min, 29.0, ink),
+            "service-distance" => (self.service[1], Align::Min, 29.0, ink),
+            "service-weeks" => (self.service[2], Align::Min, 29.0, ink),
             _ => {
                 let row = ITEM_LAYERS.iter().position(|&item| item == id)?;
-                (std::slice::from_ref(&self.modes[row]), Align::Max, 33.0, ink)
+                (self.modes[row], Align::Max, 33.0, ink)
             }
         };
-        Some(Lettering { lines, align, size, color })
+        Some(Lettering { text, align, size, color })
     }
 }
 
 impl Lettering {
-    /// Uses each original outline as the anchor for its replacement.
+    /// Anchors the translated string to the original German outline's scene bounds.
     pub(in crate::dashboard) fn draw(
         &self,
         painter: &Painter,
         fit: &Fit,
-        paths: &[Shape],
+        bounds: Rect,
         offset: Vec2,
     ) {
         let text = ClusterText::new(painter, fit);
-        for (path, line) in paths.iter().zip(self.lines) {
-            let bounds = path.bounds().translate(offset);
-            let anchor = match self.align {
-                Align::Min => bounds.left_center(),
-                Align::Center => bounds.center(),
-                Align::Max => bounds.right_center(),
-            };
-            text.draw_unboxed(FaceKey::Labels, anchor, self.align, self.size, self.color, line);
-        }
+        let bounds = bounds.translate(offset);
+        let anchor = match self.align {
+            Align::Min => bounds.left_center(),
+            Align::Center => bounds.center(),
+            Align::Max => bounds.right_center(),
+        };
+        text.draw_unboxed(FaceKey::Labels, anchor, self.align, self.size, self.color, self.text);
     }
 }

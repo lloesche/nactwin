@@ -351,13 +351,12 @@ pub(in crate::dashboard) fn check_widget_fields(art: &Artwork) -> Result<(), Str
         let Some(field) = art.widget_fields.get(id) else {
             return Err(format!("personal-widgets.json: missing text box for {id}"));
         };
-        let [x, y, w, h] = field.ink_box;
-        if x < 0.0
-            || y < 0.0
-            || w <= 0.0
-            || h <= 0.0
-            || x + w > slot.width()
-            || y + h > slot.height()
+        let box_rect = field.ink_box;
+        if !box_rect.is_positive()
+            || box_rect.min.x < 0.0
+            || box_rect.min.y < 0.0
+            || box_rect.max.x > slot.width()
+            || box_rect.max.y > slot.height()
         {
             return Err(format!("personal-widgets.json: invalid text box for {id}"));
         }
@@ -387,7 +386,7 @@ pub(in crate::dashboard) fn draw_personal_widget(
     let mut text = ClusterText::new(painter, fit);
     for layer in recipe {
         let id = layer.as_str();
-        let paths = ctx.art.layer(id);
+        let paths = ctx.art.personal_layer(id);
 
         let reading = trip_reading(id);
         // Preserve the supplied numeric outlines while the readings match their samples.
@@ -396,11 +395,12 @@ pub(in crate::dashboard) fn draw_personal_widget(
             .or_else(|| localized.and_then(|l| l.widget(id)))
         {
             let field = &ctx.art.widget_fields[id];
-            let [x, y, w, h] = field.ink_box;
-            let mut bounds = Rect::from_min_size(rect.min + vec2(x, y), vec2(w, h));
+            let mut bounds = field.ink_box.translate(rect.min.to_vec2());
             if id.ends_with("-heading") {
-                bounds =
-                    Rect::from_center_size(bounds.center(), vec2(w, TRANSLATED_HEADING_HEIGHT));
+                bounds = Rect::from_center_size(
+                    bounds.center(),
+                    vec2(bounds.width(), TRANSLATED_HEADING_HEIGHT),
+                );
             } else if reading.is_some() {
                 // A dash sample is only three units tall. Live digits use the full row.
                 bounds = Rect::from_center_size(bounds.center(), TRIP_READING_SIZE);
@@ -438,7 +438,9 @@ pub(in crate::dashboard) fn draw_personal_widget(
             }
             _ => painter,
         };
-        sprites.draw_offset(target, fit, SpriteKey::Layer(id), offset, || paths.iter().collect());
+        sprites.draw_offset(target, fit, SpriteKey::PersonalLayer(id), offset, || {
+            paths.iter().collect()
+        });
     }
 }
 

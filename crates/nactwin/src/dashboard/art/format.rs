@@ -67,9 +67,13 @@ pub struct PoseControlDef {
 #[serde(rename_all = "camelCase")]
 pub struct PreStartFile {
     pub view_box: [f32; 4],
+    pub local_view_box: [f32; 4],
+    pub local_to_scene: [f32; 6],
     pub gradients: HashMap<String, GradientDef>,
     pub layers: HashMap<String, Vec<ShapeDef>>,
     pub draw_order: Vec<String>,
+    pub welcome_order: Vec<String>,
+    pub fields: HashMap<String, TextFieldDef>,
 }
 
 /// Personal artwork in left-slot coordinates, with ordered layer recipes and lettering boxes.
@@ -82,7 +86,7 @@ pub struct PersonalFile {
     #[serde(flatten)]
     pub geometry: PersonalGeometry,
     pub widgets: WidgetRecipes,
-    pub fields: HashMap<String, WidgetField>,
+    pub fields: HashMap<String, TextFieldDef>,
 }
 
 /// Scene positions and scales authored with the Personal widgets.
@@ -135,24 +139,61 @@ pub struct WidgetRecipes {
     pub rpm: Vec<String>,
 }
 
-/// The sample outline's ink box is relative to the slot origin.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WidgetField {
-    pub layer: String,
-    pub text: String,
-    pub face: crate::dashboard::cluster_fonts::FaceKey,
-    pub ink_box: [f32; 4],
+/// Named ordered layer recipes in `cluster-motion.json`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MotionRecipe {
+    Assist,
+    Split,
+    AssistAcc,
+    SplitAcc,
+    Anzeigen,
+    Service,
+    SelfTest,
+    Bulbs,
+    Fuel,
+    Type,
 }
 
-/// `cluster-motion.json`: independent upper-cluster animation parts and measured timing tables.
+impl MotionRecipe {
+    pub const ALL: [Self; 10] = [
+        Self::Assist,
+        Self::Split,
+        Self::AssistAcc,
+        Self::SplitAcc,
+        Self::Anzeigen,
+        Self::Service,
+        Self::SelfTest,
+        Self::Bulbs,
+        Self::Fuel,
+        Self::Type,
+    ];
+}
+
+/// `cluster-motion.json`: independent upper-cluster animation parts, layer recipes, text boxes,
+/// and measured timing tables.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MotionFile {
     pub view_box: [f32; 4],
     pub gradients: HashMap<String, GradientDef>,
     pub layers: HashMap<String, Vec<ShapeDef>>,
+    pub recipes: HashMap<MotionRecipe, Vec<String>>,
+    pub fields: HashMap<String, TextFieldDef>,
     pub timing: Timing,
+}
+
+/// Outlined text metrics shared by `personal-widgets.json`, `cluster-motion.json`, and
+/// `pre-start.json`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextFieldDef {
+    pub text: String,
+    pub face: crate::dashboard::cluster_fonts::FaceKey,
+    pub ink_box: [f32; 4],
+    pub color: String,
+    #[serde(default)]
+    pub layer: Option<String>,
 }
 
 /// `overhead.json`: the telematics box's roof panel in scene coordinates: a base drawing,

@@ -89,6 +89,52 @@ pub(super) fn draw(
                         .collect()
                 });
             }
+            Paint::Recipe(recipe) => {
+                let ids = ctx.art.recipe(recipe);
+                let has_text = ids.iter().any(|id| ctx.lettering(id).is_some());
+                let key = if has_text {
+                    SpriteKey::RecipeNoText(recipe)
+                } else {
+                    SpriteKey::Recipe(recipe)
+                };
+                // Baking non-text layers into one sprite and painting translated lettering after
+                // assumes translated text layers sit above all non-text layers in the recipe.
+                sprites.draw(&target, fit, key, || {
+                    ids.iter()
+                        .filter(|id| !has_text || ctx.lettering(id).is_none())
+                        .flat_map(|id| {
+                            let id = id.as_str();
+                            ctx.art
+                                .layer(id)
+                                .iter()
+                                .enumerate()
+                                .map(move |(idx, shape)| ctx.palette.recolor_shape(id, idx, shape))
+                        })
+                        .collect()
+                });
+                if has_text {
+                    for id in ids {
+                        if let Some(text) = ctx.lettering(id) {
+                            text.draw(&target, fit, ctx.art.layer_bounds(id), Vec2::ZERO);
+                        }
+                    }
+                }
+            }
+            Paint::LayeredRecipe { backdrop, recipe } => {
+                let ids = ctx.art.recipe(recipe);
+                sprites.draw(&target, fit, SpriteKey::LayeredRecipe(backdrop, recipe), || {
+                    std::iter::once(backdrop)
+                        .chain(ids.iter().map(String::as_str))
+                        .flat_map(|id| {
+                            ctx.art
+                                .layer(id)
+                                .iter()
+                                .enumerate()
+                                .map(move |(idx, shape)| ctx.palette.recolor_shape(id, idx, shape))
+                        })
+                        .collect()
+                });
+            }
             Paint::Brick { color, rect } => {
                 target.rect_filled(fit.snap_rect(rect), 0.0, ctx.palette.bricks[color.index()]);
             }
@@ -165,26 +211,19 @@ fn draw_layer(
     id: &'static str,
     offset: Vec2,
 ) {
+    if let Some(text) = ctx.lettering(id) {
+        text.draw(painter, fit, ctx.art.layer_bounds(id), offset);
+        return;
+    }
     let paths = ctx.art.layer(id);
-    let lettering = ctx.lettering(id);
-    let (background, outlines, key) = if let Some(text) = &lettering {
-        // Embedded artwork ends with one outline per line of text.
-        let (art, letters) = paths.split_at(paths.len() - text.lines.len());
-        (art, letters, SpriteKey::LayerSlice(id, 0, art.len()))
-    } else {
-        (paths, &[][..], SpriteKey::Layer(id))
-    };
-    if !background.is_empty() {
-        sprites.draw_offset(painter, fit, key, offset, || {
-            background
+    if !paths.is_empty() {
+        sprites.draw_offset(painter, fit, SpriteKey::Layer(id), offset, || {
+            paths
                 .iter()
                 .enumerate()
                 .filter(|&(path_idx, _)| !layout.is_replaced_path(id, path_idx))
                 .map(|(path_idx, shape)| ctx.palette.recolor_shape(id, path_idx, shape))
                 .collect()
         });
-    }
-    if let Some(text) = lettering {
-        text.draw(painter, fit, outlines, offset);
     }
 }

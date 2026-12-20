@@ -723,12 +723,21 @@ mod tests {
         // Mid-reveal includes sweep bricks, pre-start layers, and bulb-check lamps.
         let mid = m.frame(t_ign + Duration::from_millis(890), scene, t);
         assert!(mid.iter().any(|op| matches!(op.paint, Paint::Brick { .. })));
-        assert!(mid.iter().any(|op| op.paint == Paint::Layer("tell-tales")));
-        assert!(mid.iter().any(|op| op.paint == Paint::Layer("self-test")));
+        assert!(mid.iter().any(
+            |op| matches!(op.paint, Paint::Group(ids) if ids == ["tell-tales", "tell-service"])
+        ));
+        assert!(
+            mid.iter()
+                .any(|op| op.paint == Paint::Recipe(crate::dashboard::art::MotionRecipe::SelfTest))
+        );
         // At 2050 ms the reveal finishes while the self-test rests on its plateau until 3150 ms.
         let end_reveal = t_ign + REVEAL_DURATION;
         let at_reveal_end = m.frame(end_reveal, scene, t);
-        assert!(at_reveal_end.iter().any(|op| op.paint == Paint::Layer("service")));
+        assert!(
+            at_reveal_end
+                .iter()
+                .any(|op| op.paint == Paint::Recipe(crate::dashboard::art::MotionRecipe::Service))
+        );
         assert_eq!(m.next_change(end_reveal), Some(Duration::from_millis(1100)));
         // At 7200 ms the self-test finishes too and equals steady Cluster.
         let end_self_test = t_ign + SELF_TEST_SCHEDULE.duration;
@@ -829,7 +838,10 @@ mod tests {
         m.observe(UpperDisplay::Cluster, t_on);
         let start = m.frame(t_on, scene, t);
         assert!(start.starts_with(&steady_pre_start(true)));
-        assert!(start.iter().any(|op| op.paint == Paint::Layer("tell-tales")));
+        assert!(start.iter().any(|op| matches!(
+            op.paint,
+            Paint::Group(ids) if ids == ["tell-tales", "tell-service"]
+        )));
         assert_eq!(m.next_change(t_on), Some(Duration::ZERO));
         assert_eq!(
             m.frame(t_on + SELF_TEST_SCHEDULE.duration, scene, t),
@@ -878,7 +890,10 @@ mod tests {
                 first.starts_with(&before),
                 "START at {interrupt_ms} ms must continue smoothly from the splash frame"
             );
-            assert!(first.iter().any(|op| op.paint == Paint::Layer("tell-tales")));
+            assert!(first.iter().any(|op| matches!(
+                op.paint,
+                Paint::Group(ids) if ids == ["tell-tales", "tell-service"]
+            )));
         }
 
         // Locking mid-splash clears the splash immediately.

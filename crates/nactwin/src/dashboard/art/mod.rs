@@ -15,15 +15,18 @@
 
 mod format;
 pub mod geometry;
+mod text;
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use eframe::egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 
-pub use self::format::{Cap, FillRule, Join};
+pub use self::format::{Cap, FillRule, Join, MotionRecipe};
 use self::format::{GradientDef, GradientKind, PaintDef, ShapeDef};
 use self::geometry::{Affine, Outline, Path, Segment};
+pub use self::text::TextField;
+use self::text::{parse_pre_start_fields, parse_text_fields, validate_text_fields};
 use crate::dashboard::motion::timing::{BRICK_COLORS, Timing};
 
 const SCENE: &str = include_str!("../../../assets/cockpit/cockpit.json");
@@ -122,10 +125,17 @@ pub struct Artwork {
     /// The canvas, in scene units.
     pub size: Vec2,
     layers: HashMap<String, Layer>,
+    /// Slot-local layers from `personal-widgets.json`, kept in their own namespace because full-
+    /// pane `cluster-motion.json` shares five `assist-*` layer IDs at different scene coordinates.
+    personal_layers: HashMap<String, Layer>,
     /// The drawing, back to front: the scene's layers with the controls in their places.
     pub order: Vec<Item>,
     /// The alternate pre-start upper screen's layers in `pre-start.json`'s `drawOrder`.
     pub pre_start: Vec<String>,
+    /// The Citroën welcome screen's layers in `pre-start.json`'s `welcomeOrder`.
+    pub welcome_order: Vec<String>,
+    /// Scene-space lettering boxes from `pre-start.json` (mapped via `localToScene`).
+    pub pre_start_fields: HashMap<String, TextField>,
     /// The telematics box's roof panel, drawn over the scene where the car has the box: its
     /// base, then its buttons.
     pub overhead: Vec<Item>,
@@ -144,7 +154,11 @@ pub struct Artwork {
     /// Ordered layers of each Personal widget.
     pub widgets: format::WidgetRecipes,
     /// Slot-local lettering by layer ID.
-    pub widget_fields: HashMap<String, format::WidgetField>,
+    pub widget_fields: HashMap<String, TextField>,
+    /// Ordered scene-space recipes from `cluster-motion.json`.
+    motion_recipes: HashMap<MotionRecipe, Vec<String>>,
+    /// Scene-space lettering boxes from `cluster-motion.json`.
+    pub motion_fields: HashMap<String, TextField>,
     /// Validated timing tables from `cluster-motion.json`.
     pub motion_timing: Timing,
     /// Solid brick shades read from `brick-0` through `brick-7` in `cluster-motion.json`.
@@ -388,6 +402,16 @@ impl Artwork {
         self.layers.get(id).map_or(&[], Vec::as_slice)
     }
 
+    /// One slot-local layer from `personal-widgets.json`.
+    pub fn personal_layer(&self, id: &str) -> &[Shape] {
+        self.personal_layers.get(id).map_or(&[], Vec::as_slice)
+    }
+
+    /// Ordered scene-space layer IDs for one named recipe in `cluster-motion.json`.
+    pub fn recipe(&self, recipe: MotionRecipe) -> &[String] {
+        self.motion_recipes.get(&recipe).map_or(&[], Vec::as_slice)
+    }
+
     /// The whole drawing, back to front: the scene, and the roof panel over it where the car
     /// has a telematics box (`roof_panel`).
     pub fn drawing(&self, roof_panel: bool) -> impl DoubleEndedIterator<Item = &Item> {
@@ -417,9 +441,6 @@ impl Artwork {
         let overhead: format::OverheadFile = read("overhead.json", files.overhead)?;
         let key_fob: format::KeyFobFile = read("key-fob.json", files.key_fob)?;
         let navigation = screen(&scene.screens, "lvds-navigation")?;
-        if rect(background.pane) != navigation {
-            return Err("personal-background.json: pane does not match lvds-navigation".into());
-        }
         if personal.geometry.rpm.max <= 0.0 {
             return Err("personal-widgets.json: rpm.max must be positive".into());
         }
@@ -452,53 +473,33 @@ impl Artwork {
         let in_scene = Affine::IDENTITY;
         let wheel_matrix = Affine::from_array(scene.wheel_matrix);
         for (file, defs, gradients, placement) in [
-            ("cockpit.json", scene.layers, &scene.gradients, &in_scene),
-            ("head-unit.json", head_unit.layers, &head_unit.gradients, &in_scene),
-            ("wheel.json", wheel.layers, &wheel.gradients, &wheel_matrix),
-            ("pre-start.json", pre_start.layers, &pre_start.gradients, &in_scene),
-            ("cluster-motion.json", cluster_motion.layers, &cluster_motion.gradients, &in_scene),
-            ("personal-background.json", background.layers, &background.gradients, &in_scene),
-            ("personal-widgets.json", personal.layers, &personal.gradients, &in_scene),
-            ("overhead.json", overhead.layers, &overhead.gradients, &in_scene),
-            ("key-fob.json", key_fob.layers, &key_fob.gradients, &in_scene),
+            ("cockpit.json", &scene.layers, &scene.gradients, &in_scene),
+            ("head-unit.json", &head_unit.layers, &head_unit.gradients, &in_scene),
+            ("wheel.json", &wheel.layers, &wheel.gradients, &wheel_matrix),
+            ("pre-start.json", &pre_start.layers, &pre_start.gradients, &in_scene),
+            ("cluster-motion.json", &cluster_motion.layers, &cluster_motion.gradients, &in_scene),
+            ("personal-background.json", &background.layers, &background.gradients, &in_scene),
+            ("overhead.json", &overhead.layers, &overhead.gradients, &in_scene),
+            ("key-fob.json", &key_fob.layers, &key_fob.gradients, &in_scene),
         ] {
-            for (id, shapes) in defs {
-                let shapes = shapes
-                    .iter()
-                    .map(|def| shape(def, gradients, placement))
-                    .collect::<Result<Layer, _>>()
-                    .map_err(|e| format!("{file}: layer {id}: {e}"))?;
-                if layers.insert(id.clone(), shapes).is_some() {
-                    return Err(format!("{file}: layer {id} is defined twice"));
-                }
-            }
+            insert_layers(file, defs, gradients, placement, &mut layers)?;
         }
-
-        if background.draw_order != PERSONAL_BACKGROUND {
-            return Err("personal-background.json: unexpected layer order".into());
-        }
-        for id in PERSONAL_BACKGROUND {
-            let Some(hex) = background.theme_fills.get(id) else {
-                return Err(format!("personal-background.json: missing theme fill for {id}"));
-            };
-            let rgb = parse_hex_rgb(hex)?;
-            let valid = layers.get(id).is_some_and(|paths| {
-                !paths.is_empty()
-                    && paths.iter().all(|p| matches!(p.fill, Some(Paint::Solid(c)) if c.rgb == rgb))
-            });
-            if !valid {
-                return Err(format!("personal-background.json: invalid solid layer {id}"));
-            }
-        }
-        let widgets = &personal.widgets;
-        for id in [&widgets.trip, &widgets.temperature, &widgets.assistance, &widgets.rpm]
-            .into_iter()
-            .flatten()
-        {
-            if layers.get(id).is_none_or(Vec::is_empty) {
-                return Err(format!("personal-widgets.json: missing or empty layer {id}"));
-            }
-        }
+        let personal_layers = parse_personal(&personal, &background, navigation, &mut layers)?;
+        let scene_rect =
+            Rect::from_min_size(Pos2::ZERO, vec2(scene.view_box[2], scene.view_box[3]));
+        let pre_start_fields = parse_pre_start_fields(&pre_start, scene_rect)?;
+        let motion_fields =
+            parse_text_fields("cluster-motion.json", &cluster_motion.fields, &in_scene, None)?;
+        let widget_fields =
+            parse_text_fields("personal-widgets.json", &personal.fields, &in_scene, None)?
+                .into_iter()
+                .map(|(name, field)| {
+                    let layer = field.layer.clone().ok_or_else(|| {
+                        format!("personal-widgets.json: field {name} missing layer")
+                    })?;
+                    Ok((layer, field))
+                })
+                .collect::<Result<HashMap<_, _>, String>>()?;
         let brick_colors = extract_brick_colors(&layers)?;
         let left_bounds = layers
             .get("dark-left")
@@ -552,15 +553,14 @@ impl Artwork {
         let artwork = Artwork {
             size: vec2(scene.view_box[2], scene.view_box[3]),
             layers,
+            personal_layers,
             personal: personal.geometry,
             widgets: personal.widgets,
-            widget_fields: personal
-                .fields
-                .into_values()
-                .map(|field| (field.layer.clone(), field))
-                .collect(),
+            widget_fields,
             order,
             pre_start: pre_start.draw_order,
+            welcome_order: pre_start.welcome_order,
+            pre_start_fields,
             overhead: overhead_order,
             overhead_lights: overhead.lights,
             controls,
@@ -576,6 +576,8 @@ impl Artwork {
             navigation,
             touchscreen: screen(&scene.screens, "lvds-touch")?,
             console: rect(scene.uart.rect),
+            motion_recipes: cluster_motion.recipes,
+            motion_fields,
             motion_timing,
             brick_colors,
         };
@@ -605,11 +607,114 @@ impl Artwork {
         });
         let pre_start = self.pre_start.iter().map(String::as_str);
         let posed = self.controls.iter().flat_map(|c| c.states.values().map(String::as_str));
-        match named.chain(pre_start).chain(posed).find(|id| !self.layers.contains_key(*id)) {
-            Some(id) => Err(format!("no layer {id}")),
-            None => Ok(()),
+        if let Some(id) =
+            named.chain(pre_start).chain(posed).find(|id| !self.layers.contains_key(*id))
+        {
+            return Err(format!("no layer {id}"));
+        }
+        if self.welcome_order.is_empty() {
+            return Err("pre-start.json: welcomeOrder must not be empty".into());
+        }
+        for id in &self.welcome_order {
+            if self.layer(id).is_empty() {
+                return Err(format!("pre-start.json: welcomeOrder layer {id} is missing or empty"));
+            }
+        }
+        for recipe in MotionRecipe::ALL {
+            let Some(ids) = self.motion_recipes.get(&recipe) else {
+                return Err(format!("cluster-motion.json: missing recipe {recipe:?}"));
+            };
+            if ids.is_empty() {
+                return Err(format!("cluster-motion.json: empty recipe {recipe:?}"));
+            }
+            for id in ids {
+                if self.layer(id).is_empty() {
+                    return Err(format!(
+                        "cluster-motion.json: recipe {recipe:?} references missing or empty layer {id}"
+                    ));
+                }
+            }
+        }
+        let scene_rect = Rect::from_min_size(Pos2::ZERO, self.size);
+        validate_text_fields("cluster-motion.json", &self.motion_fields, scene_rect, &self.layers)?;
+        validate_text_fields("pre-start.json", &self.pre_start_fields, scene_rect, &self.layers)?;
+        Ok(())
+    }
+}
+
+fn parse_personal(
+    personal: &format::PersonalFile,
+    background: &format::PersonalBackground,
+    navigation: Rect,
+    layers: &mut HashMap<String, Layer>,
+) -> Result<HashMap<String, Layer>, String> {
+    if rect(background.pane) != navigation {
+        return Err("personal-background.json: pane does not match lvds-navigation".into());
+    }
+    if background.draw_order != PERSONAL_BACKGROUND {
+        return Err("personal-background.json: unexpected layer order".into());
+    }
+    for id in PERSONAL_BACKGROUND {
+        let Some(hex) = background.theme_fills.get(id) else {
+            return Err(format!("personal-background.json: missing theme fill for {id}"));
+        };
+        let rgb = parse_hex_rgb(hex)?;
+        let valid = layers.get(id).is_some_and(|paths| {
+            !paths.is_empty()
+                && paths.iter().all(|p| matches!(p.fill, Some(Paint::Solid(c)) if c.rgb == rgb))
+        });
+        if !valid {
+            return Err(format!("personal-background.json: invalid solid layer {id}"));
         }
     }
+    let mut personal_layers = HashMap::new();
+    insert_layers(
+        "personal-widgets.json",
+        &personal.layers,
+        &personal.gradients,
+        &Affine::IDENTITY,
+        &mut personal_layers,
+    )?;
+    // The Personal divider is composed on the full right pane outside both widget slots.
+    let divider_shapes = personal_layers.remove(&personal.geometry.divider).ok_or_else(|| {
+        format!("personal-widgets.json: missing divider layer {}", personal.geometry.divider)
+    })?;
+    if layers.insert(personal.geometry.divider.clone(), divider_shapes).is_some() {
+        return Err(format!(
+            "personal-widgets.json: layer {} is defined twice",
+            personal.geometry.divider
+        ));
+    }
+    let widgets = &personal.widgets;
+    for id in [&widgets.trip, &widgets.temperature, &widgets.assistance, &widgets.rpm]
+        .into_iter()
+        .flatten()
+    {
+        if personal_layers.get(id).is_none_or(Vec::is_empty) {
+            return Err(format!("personal-widgets.json: missing or empty layer {id}"));
+        }
+    }
+    Ok(personal_layers)
+}
+
+fn insert_layers(
+    file: &str,
+    defs: &HashMap<String, Vec<ShapeDef>>,
+    gradients: &HashMap<String, GradientDef>,
+    placement: &Affine,
+    target: &mut HashMap<String, Layer>,
+) -> Result<(), String> {
+    for (id, shapes) in defs {
+        let shapes = shapes
+            .iter()
+            .map(|def| shape(def, gradients, placement))
+            .collect::<Result<Layer, _>>()
+            .map_err(|e| format!("{file}: layer {id}: {e}"))?;
+        if target.insert(id.clone(), shapes).is_some() {
+            return Err(format!("{file}: layer {id} is defined twice"));
+        }
+    }
+    Ok(())
 }
 
 /// Reads the solid RGB fill colour of each `brick-0`..`brick-7` layer from `cluster-motion.json`.
@@ -918,10 +1023,24 @@ mod tests {
             None,
             "mechanical release is visual only"
         );
-        assert_eq!(art.pre_start.len(), 10);
+        assert_eq!(art.pre_start.len(), 11);
         for id in &art.pre_start {
             assert!(!art.layer(id).is_empty(), "pre-start layer {id} is empty");
         }
+        assert_eq!(art.welcome_order.len(), 10);
+        for id in &art.welcome_order {
+            assert!(!art.layer(id).is_empty(), "welcome layer {id} is empty");
+        }
+        // Personal and full-pane motion share five `assist-*` IDs in distinct namespaces.
+        for id in ["assist-band-1", "assist-band-2", "assist-band-3", "assist-car", "assist-edges"]
+        {
+            assert!(!art.layer(id).is_empty(), "scene-space motion layer {id} missing");
+            assert!(!art.personal_layer(id).is_empty(), "personal layer {id} missing");
+            assert_ne!(art.layer(id), art.personal_layer(id), "{id} must stay distinct");
+        }
+        assert_eq!(MotionRecipe::ALL.len(), 10);
+        assert!(art.motion_fields.contains_key("speed-value"));
+        assert!(art.pre_start_fields.contains_key("message"));
         assert!(art.layer_bounds("pre-parking-brake").is_positive());
         assert!(art.layer_bounds("pre-trip-unit").is_positive());
         assert!(art.layer_bounds("pre-odometer-unit").is_positive());
@@ -942,6 +1061,29 @@ mod tests {
 
         let unknown_layer = PRE_START.replace("\"pre-parking-brake\",", "\"pre-nonexistent\",");
         assert!(Artwork::parse(Files { pre_start: &unknown_layer, ..EMBEDDED }).is_err());
+
+        let unknown_welcome = PRE_START.replace("\"pre-welcome-chrome\",", "\"pre-missing\",");
+        assert_ne!(unknown_welcome, PRE_START);
+        assert!(Artwork::parse(Files { pre_start: &unknown_welcome, ..EMBEDDED }).is_err());
+
+        let bad_local_vb = PRE_START.replace("[0,0,2000,760]", "[0,0,0,760]");
+        assert_ne!(bad_local_vb, PRE_START);
+        assert!(Artwork::parse(Files { pre_start: &bad_local_vb, ..EMBEDDED }).is_err());
+
+        let unknown_recipe = CLUSTER_MOTION.replace("\"fuel-fill\",", "\"fuel-missing\",");
+        assert_ne!(unknown_recipe, CLUSTER_MOTION);
+        assert!(Artwork::parse(Files { cluster_motion: &unknown_recipe, ..EMBEDDED }).is_err());
+
+        let empty_recipe = CLUSTER_MOTION.replace(
+            "\"service\":[\"service\",\"service-oil\",\"service-distance\",\"service-weeks\"]",
+            "\"service\":[]",
+        );
+        assert_ne!(empty_recipe, CLUSTER_MOTION);
+        assert!(Artwork::parse(Files { cluster_motion: &empty_recipe, ..EMBEDDED }).is_err());
+
+        let bad_field_color = CLUSTER_MOTION.replace("\"#ffffff\"", "\"#zzzzzz\"");
+        assert_ne!(bad_field_color, CLUSTER_MOTION);
+        assert!(Artwork::parse(Files { cluster_motion: &bad_field_color, ..EMBEDDED }).is_err());
 
         let wrong_motion_vb =
             CLUSTER_MOTION.replace("[0.0,0.0,2688.0,1512.0]", "[0.0,0.0,1000.0,500.0]");
