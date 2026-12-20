@@ -60,23 +60,32 @@ struct BandModel {
     /// The level of the noise the tuner reads on an empty channel (dBµV): its own and the
     /// car's.
     noise_floor: f32,
-    /// How much weaker a station `n` channels away comes through (dB), for n = 1, 2.
-    selectivity: [f32; 2],
+    /// How much weaker a station `n` channels away comes through (dB), for n = 1, 2, …
+    selectivity: &'static [f32],
     channel_khz: u32,
 }
 
 impl BandModel {
     fn of(band: Band) -> &'static BandModel {
+        // FM input noise floor (14.3 dBµV): thermal noise kT0B over a 120 kHz IF bandwidth in
+        // 50 Ω (-16.2 dBµV) plus ITU-R P.372-16 residential man-made noise at 100 MHz
+        // (Fam = 17.1 dB, combined with the reference active aerial's 3.5 dB LNA noise figure ->
+        // 17.2 dB), amplified by the same active aerial gain less RG174 cable loss (+13.3 dB)
+        // applied to incoming signals.
+        // Adjacent-channel rejection (12, 38, 52, 65 dB at ±100, ±200, ±300, ±400 kHz):
+        // ITU-R BS.412-9 Table 3 stereophonic steady-interference protection ratios (±75 kHz
+        // maximum deviation, curve S1) relative to co-channel (45 dB): 45 - 33, 45 - 7,
+        // 45 - (-7), and 45 - (-20) dB.
         const FM: BandModel = BandModel {
             capture_khz: 25,
-            noise_floor: 8.0,
-            selectivity: [30.0, 55.0],
+            noise_floor: 14.3,
+            selectivity: &[12.0, 38.0, 52.0, 65.0],
             channel_khz: 100,
         };
         const AM: BandModel = BandModel {
             capture_khz: 2,
             noise_floor: 20.0,
-            selectivity: [35.0, 60.0],
+            selectivity: &[35.0, 60.0],
             channel_khz: 9,
         };
         match band {
@@ -426,7 +435,7 @@ mod tests {
         assert_eq!(status[0] >> 5, 5, "FM quality measured");
         assert_ne!(status[0] & 0x08, 0, "stereo");
         assert_eq!(status[1], 66);
-        assert!(status[2] < 20 && status[3] < 20);
+        assert!(status[2] < 30 && status[3] < 20);
         assert_eq!(tuner.station_name().as_deref(), Some("TWIN FM"));
     }
 
@@ -435,7 +444,8 @@ mod tests {
         let (mut tuner, now) = tuned(8800);
         let status = tuner.read(0..6, now);
         assert_eq!(status[0] & 0x18, 0, "no stereo, no RDS");
-        assert!(status[1] < 30 && status[2] > 50);
+        assert_eq!(status[1], 30, "16 + 14.3 dBµV FM noise floor");
+        assert!(status[2] > 50);
         assert!(tuner.station_name().is_none());
         assert_eq!(tuner.reception().unwrap().snr(), None);
     }
@@ -443,23 +453,28 @@ mod tests {
     #[test]
     fn the_strongest_station_on_a_channel_wins_and_the_others_interfere() {
         let alone = at(90_300, &[fm(90_300, 60.0)]);
-        assert!((alone.snr().unwrap() - 52.0).abs() < 0.1, "60 dBµV over the 8 dBµV floor");
+        assert!((alone.snr().unwrap() - 45.7).abs() < 0.1, "60 dBµV over the 14.3 dBµV floor");
         // a weaker one on the same channel: the stronger one is heard, at a lower SNR
         let both = [fm(90_300, 40.0), fm(90_300, 60.0)];
         let shared = at(90_300, &both);
         assert_eq!(shared.station.unwrap().0, 1);
         assert!((shared.snr().unwrap() - 20.0).abs() < 0.1);
         assert!(shared.level > 60.0, "the level is everything at the frequency");
-        // the neighbour 100 kHz away comes through 30 dB weaker, 200 kHz away 55 dB
-        let next = at(90_300, &[fm(90_300, 40.0), fm(90_400, 60.0)]);
-        assert!((next.snr().unwrap() - 10.0).abs() < 0.2);
-        let far = at(90_300, &[fm(90_300, 40.0), fm(90_500, 70.0)]);
-        assert!(far.snr().unwrap() > 24.0);
-        assert!(at(90_300, &[fm(90_300, 40.0), fm(90_600, 90.0)]).snr().unwrap() > 31.9);
-        // a station drowned by its neighbour isn't heard at all
-        assert_eq!(at(90_300, &[fm(90_300, 30.0), fm(90_400, 80.0)]).station, None);
+        // ITU-R BS.412-9 Table 3 (stereo steady S1): 12 dB at 100 kHz, 38 dB at 200 kHz,
+        // 52 dB at 300 kHz, 65 dB at 400 kHz, and negligible beyond 400 kHz.
+        let adj1 = at(90_300, &[fm(90_300, 40.0), fm(90_400, 42.0)]);
+        assert!((adj1.snr().unwrap() - 9.9).abs() < 0.2, "{:?}", adj1.snr());
+        let adj2 = at(90_300, &[fm(90_300, 40.0), fm(90_500, 68.0)]);
+        assert!((adj2.snr().unwrap() - 9.9).abs() < 0.2, "{:?}", adj2.snr());
+        let adj3 = at(90_300, &[fm(90_300, 40.0), fm(90_600, 82.0)]);
+        assert!((adj3.snr().unwrap() - 9.9).abs() < 0.2, "{:?}", adj3.snr());
+        let adj4 = at(90_300, &[fm(90_300, 40.0), fm(90_700, 95.0)]);
+        assert!((adj4.snr().unwrap() - 9.9).abs() < 0.2, "{:?}", adj4.snr());
+        assert!(at(90_300, &[fm(90_300, 40.0), fm(90_800, 110.0)]).snr().unwrap() > 25.6);
+        // a station drowned by a stronger neighbour isn't heard at all
+        assert_eq!(at(90_300, &[fm(90_300, 30.0), fm(90_400, 60.0)]).station, None);
         // nor is one below the noise
-        assert_eq!(at(90_300, &[fm(90_300, 5.0)]).station, None);
+        assert_eq!(at(90_300, &[fm(90_300, 10.0)]).station, None);
     }
 
     #[test]
@@ -469,7 +484,7 @@ mod tests {
         let stations = [fm(90_300, 75.0), fm(90_400, 30.0)];
         tune_in(&mut tuner, 0, 9040, &stations, now);
         let status = tuner.read(0..7, now);
-        assert!(status[1] > 50, "the neighbour's level");
+        assert!(status[1] > 70, "the neighbour's level: {}", status[1]);
         assert!(status[2] > 50, "noise");
         assert!(status[3] > 50, "multipath");
     }
@@ -497,7 +512,7 @@ mod tests {
             tune_in(&mut tuner, 0, 9030, &[fm(90_300, level)], now);
             tuner.read(0..7, now)
         };
-        let (strong, fair, weak) = (read(70.0), read(32.0), read(20.0));
+        let (strong, fair, weak) = (read(70.0), read(38.0), read(26.0));
         assert_ne!(strong[0] & 0x08, 0, "stereo");
         assert_ne!(fair[0] & 0x08, 0, "stereo from 20 dB SNR");
         assert_eq!(weak[0] & 0x08, 0, "mono");
@@ -519,9 +534,9 @@ mod tests {
                 .count()
         };
         assert_eq!(groups(60.0), 200, "every group");
-        let some = groups(8.0 + 16.0);
+        let some = groups(14.3 + 16.0);
         assert!((50..170).contains(&some), "a weak signal loses some ({some})");
-        assert_eq!(groups(8.0 + 8.0), 0, "below the threshold none");
+        assert_eq!(groups(14.3 + 8.0), 0, "below the threshold none");
     }
 
     #[test]

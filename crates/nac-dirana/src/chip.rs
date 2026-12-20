@@ -409,7 +409,7 @@ mod tests {
         assert_eq!(chip.tuners()[0].station_name().as_deref(), Some("NDR 90,3"));
         assert_eq!(chip.take_events(), [], "the tuner stayed where it was");
         chip.set_stations(Vec::new());
-        assert_eq!(read(&mut chip, &[0x00], 2)[1], 24, "noise");
+        assert_eq!(read(&mut chip, &[0x00], 2)[1], 30, "noise");
     }
 
     #[test]

@@ -41,27 +41,15 @@ enum Slot {
 /// RadioText messages/s).
 const NO_TRAFFIC: &[Slot] = &[Slot::Name, Slot::Name, Slot::Name, Slot::Text];
 /// Group mix with ALERT-C traffic (16 groups, ~1.40 s): 68.75% 0A (~7.9/s, above IEC 62106's
-/// 4/s nominal PS rate), 12.5% 2A (~1.4/s), 6.25% 3A (~0.7/s, alternating the two ISO 14819-1
-/// system variants), and 12.5% 8A (~1.4/s, sent in consecutive pairs so receivers can confirm
-/// the message). Combined TMC (3A + 8A) is 18.75%, within the typical 15–25% RDS-TMC broadcast
-/// share (at most 25% at ISO 14819-1 gap code 0).
+/// 4/s nominal PS rate), 12.5% 2A (~1.4/s, about half the IEC 62106 text rate to make room for
+/// traffic), 6.25% 3A (~0.7/s, alternating the two ISO 14819-1 system variants), and 12.5% 8A
+/// (~1.4/s, sent in consecutive pairs so receivers can confirm the message).
+#[rustfmt::skip]
 const WITH_TRAFFIC: &[Slot] = &[
-    Slot::Name,
-    Slot::Name,
-    Slot::Name,
-    Slot::Text,
-    Slot::Name,
-    Slot::Name,
-    Slot::Name,
-    Slot::Name,
-    Slot::Name,
-    Slot::Text,
-    Slot::Name,
-    Slot::Name,
-    Slot::Name,
-    Slot::System,
-    Slot::Traffic,
-    Slot::Traffic,
+    Slot::Name, Slot::Name,   Slot::Name,    Slot::Text,
+    Slot::Name, Slot::Name,   Slot::Name,    Slot::Name,
+    Slot::Name, Slot::Text,   Slot::Name,    Slot::Name,
+    Slot::Name, Slot::System, Slot::Traffic, Slot::Traffic,
 ];
 /// RDS 3A announces the open data application carried on 8A.
 const GROUP_3A: u16 = (3 << 12) | (8 << 1);
@@ -282,30 +270,36 @@ impl Transmitter {
         self.programme = programme;
     }
 
+    fn schedule(&self) -> &'static [Slot] {
+        if self.programme.traffic.is_some() { WITH_TRAFFIC } else { NO_TRAFFIC }
+    }
+
     /// The next group on air.
     pub fn next_group(&mut self) -> Group {
-        let (schedule, traffic) = match self.programme.traffic {
-            Some(traffic) => (WITH_TRAFFIC, Some(traffic)),
-            None => (NO_TRAFFIC, None),
-        };
+        let schedule = self.schedule();
         let slot = schedule[self.step];
         self.step = (self.step + 1) % schedule.len();
-        match (slot, traffic) {
-            (Slot::System, Some(_)) => {
+        match slot {
+            Slot::System => {
+                if self.programme.traffic.is_none() {
+                    return self.next_name();
+                }
                 let info = SYSTEM[usize::from(self.system_variant)];
                 self.system_variant = !self.system_variant;
                 [self.programme.pi, self.programme.block_b(GROUP_3A), info, ALERT_C]
             }
-            (Slot::Traffic, Some(traffic)) => self.programme.traffic_group(traffic),
-            (Slot::Text, _) if !self.programme.text.is_empty() => {
+            Slot::Traffic => {
+                let Some(traffic) = self.programme.traffic else {
+                    return self.next_name();
+                };
+                self.programme.traffic_group(traffic)
+            }
+            Slot::Text if !self.programme.text.is_empty() => {
                 let group = self.programme.text_group(self.text_segment, self.text_ab);
                 self.text_segment = (self.text_segment + 1) % self.programme.text_segments();
                 group
             }
-            (Slot::Name | Slot::Text, _) => self.next_name(),
-            (Slot::System | Slot::Traffic, None) => {
-                unreachable!("NO_TRAFFIC schedule has no TMC slots")
-            }
+            Slot::Name | Slot::Text => self.next_name(),
         }
     }
 

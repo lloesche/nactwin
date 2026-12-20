@@ -119,6 +119,7 @@ impl Player {
     /// Starts the player, its sound to `output`, finding streams in `directory`; the titles
     /// the streams announce go to `titles`.
     pub fn spawn(output: Output, directory: Directory, titles: TitleHandler) -> Self {
+        // Starts silent (gain 0.0), matching `Primary::RESET` until the DSP reports volume.
         let shared =
             Arc::new(Shared { state: Mutex::new(State::default()), changed: Condvar::new() });
         let player = Arc::clone(&shared);

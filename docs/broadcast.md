@@ -52,8 +52,9 @@ stations on air.
 What the data doesn't say, the catalogue fills in plainly: the antenna height is nine tenths of
 the structure's (100 m where the article gives none), the programme type is unknown (0), a
 transmitter without a PI in the article sends no RDS. A programme's alternative frequencies are
-those of the other transmitters with its PI within 120 km of it, nearest first, as a network's
-neighbouring transmitters are.
+those of the other transmitters within 120 km of it, nearest first, matching exact PI or
+sharing an IEC 62106 §3.2.1.1 supra-regional/regional network key (coverage nibble 3–15, same
+country nibble, programme reference byte and programme name).
 
 ```sh
 make radio-data   # refreshes the bundled transmitters.tsv, ATTRIBUTION.md and streams.tsv
@@ -64,14 +65,18 @@ nac-broadcast streams --catalogue data/broadcast/transmitters.tsv --output data/
 
 ## Reception
 
-**Field strength (FM).** A curve family shaped after ITU-R P.1546's curves for 100 MHz over land
-(50 % of locations, 50 % of the time): the field of 1 kW ERP from an antenna 150 m high, read at
-the distance (80 dBµV/m at 10 km, 45 at 100 km), never above free space. A higher antenna gains
-20 dB a decade of height, half of that near the transmitter and all of it from 100 km on. A car's
-antenna at 1.5 m loses 12 dB against the curves' 10 m. Outside a directional antenna's main
-directions a transmitter radiates 10 dB less. Terrain and buildings are not known: the model is
-their average. (AM, where a catalogue has it: the ground wave over average land by Norton's
-approximation of the Sommerfeld attenuation; no sky wave.)
+**Field strength (FM).** Tabulated curves from ITU-R P.1546-6 (Figure 1, 100 MHz over land,
+50 % of locations, 50 % of the time, 1 kW ERP) across eight effective antenna heights (10 to
+1200 m) and distances from 1 to 1000 km, interpolated logarithmically in distance and height
+(for 150 m: 73.6 dBµV/m at 10 km, 23.2 at 100 km, 4.8 at 200 km) and never above free space.
+Transmitting heights outside 10–1200 m are clamped to the table's bounds; distances below 1 km
+are extrapolated logarithmically from the 1–2 km segment down to 0.2 km (capped at free space),
+and distances above 1000 km continue with the 500–1000 km slope. For a city-centre car's antenna
+at 1.5 m above the road, ITU-R P.1546-6 Annex 5 §9 urban clutter (`R = 15 m`) gives 13.2 dB loss
+against the 10 m reference (compared to 9.8 dB suburban `R = 10 m` and 12.9 dB rural/open).
+Outside a directional antenna's main directions a transmitter radiates 10 dB less. Terrain and
+buildings are not known: the model is their average. (AM, where a catalogue has it: the ground
+wave over average land by Norton's approximation of the Sommerfeld attenuation; no sky wave.)
 
 **At the antenna.** The model assumes an active FM aerial like the
 [ATBB 4570.02](https://cdn-reichelt.de/documents/datenblatt/E910/ATBB_4570.02_db-de.pdf)
@@ -86,9 +91,14 @@ Multipath (echoes off hills and buildings) is a stand-in: it grows with the dist
 from place to place, every 100 m or so.
 
 **In the tuner** ([`nac_dirana::radio`](../crates/nac-dirana/src/radio.rs)). The strongest station
-within 25 kHz of the tuned frequency is the wanted one; the others there interfere fully, those
-one channel (100 kHz) away 30 dB weaker, two channels away 55 dB weaker; a noise floor of 8 dBµV
-adds to them. The level register reads all of it together; the signal-to-noise ratio (SNR) of the
+within 25 kHz of the tuned frequency is the wanted one; the others there interfere fully, and
+neighbours one to four channels (100, 200, 300, 400 kHz) away are attenuated by 12, 38, 52 and
+65 dB — the relative adjacent-channel rejection derived from ITU-R BS.412-9 Table 3 (stereophonic
+steady interference, curve S1, ±75 kHz maximum deviation: 45 dB co-channel minus 33, 7, −7 and
+−20 dB); a noise floor of 14.3 dBµV adds to them (thermal noise over a 120 kHz FM IF bandwidth
+in 50 Ω plus ITU-R P.372-16 residential man-made noise at 100 MHz and the active aerial's 3.5 dB
+amplifier noise figure, amplified by the same +13.3 dB net active aerial gain as incoming
+signals). The level register reads all of it together; the signal-to-noise ratio (SNR) of the
 wanted station decides the rest: no station below 3 dB, RDS from 10 dB (groups lost on the way to
 22 dB), stereo from 20 dB, the ultrasonic-noise register falling as the SNR rises; the multipath
 register is the station's multipath. When the stations on air change, the tuners keep their
@@ -99,15 +109,15 @@ frequency and receive anew; a station that keeps its PI keeps sending, with a ne
 radio text (2A), scheduled at standard broadcast proportions (11.4 groups/s total): 75 % 0A
 (~8.6 groups/s, above IEC 62106 / EN 50067's nominal 4 groups/s PS rate) and 25 % 2A (~2.9
 groups/s, close to IEC 62106's 0.2 full 64-character RadioText messages/s). Stations carrying
-ALERT-C traffic use a 16-group cycle: 68.75 % 0A, 12.5 % 2A, 6.25 % 3A (alternating the two
-ISO 14819-1 system variants) and 12.5 % 8A (sent in consecutive pairs for message confirmation;
-18.75 % combined TMC, within the typical 15–25 % RDS-TMC broadcast share). The radio text is the title the
+ALERT-C traffic use a 16-group cycle: 68.75 % 0A, 12.5 % 2A (about half the IEC text rate to
+make room for traffic), 6.25 % 3A (alternating the two ISO 14819-1 system variants) and 12.5 %
+8A (sent in consecutive pairs for message confirmation). The radio text is the title the
 station's stream announces (its ICY metadata), as broadcasters' RDS encoders send the title
 playing, else the programme's name.
 
-At a parked car in Hamburg's centre about 400 stations reach the antenna above 0 dBµV, the city's
-own (NDR 2, NDR 90,3, Radio Hamburg from Billwerder-Moorfleet) near 78 dBµV; in Frankfurt the hr
-programmes from the Großer Feldberg near 64 dBµV.
+At a parked car in Hamburg's centre about 250 transmitters reach the antenna above 0 dBµV, the
+city's own (NDR 2, NDR 90,3, Radio Hamburg from Billwerder-Moorfleet) near 87 dBµV; in Frankfurt
+the hr programmes from the Großer Feldberg near 65 dBµV.
 
 ### Simulated traffic
 
@@ -222,15 +232,16 @@ frequency, with the name of the station it decodes.
 ## Status
 
 - The [FM station list and seek](dirana.md#fm-station-list-and-seek) work through the HMI.
-- Phase diversity can reserve the second tuner for the station playing. On a clean signal
-  above the shipped calibration's threshold of 90 dBµV the radio releases it to scan in the
-  background. Unresolved: after a cold start on empty 87.5 MHz in Hamburg the neighbouring
-  channel puts about 60 dBµV there, short of the threshold, so the second tuner stays
-  occupied and the list incomplete; it needs a measured empty channel or the car's real
-  antenna.
-- Early audio tunes the first tuner to 97.7 MHz on a fresh unit. With the local catalogue
-  the model receives DASDING in Frankfurt and Deutschlandfunk in Hamburg, both weak,
-  in mono and below the RDS threshold.
+- Phase diversity reserves the second tuner whenever the first tuner's level sits below the
+  shipped calibration's release threshold (level register 90, i.e. 74 dBµV at the tuner input).
+  In Hamburg, 87.6 MHz (87.6 dBµV) leaks about 75.6 dBµV into the adjacent empty channel
+  87.5 MHz under the 12 dB ITU-R BS.412-9 ±100 kHz rejection, putting it just above that
+  threshold (level register 92) so the second tuner starts scanning even on 87.5 MHz; on an
+  empty channel away from a strong neighbour it stays reserved until a strong station is tuned.
+- Early audio tunes the first tuner to 97.7 MHz on a fresh unit. With the local catalogue and
+  the ITU-R BS.412-9 adjacent-channel rejection, the model hears only noise in both Hamburg
+  (Berlin at 256 km falls well below the 14.3 dBµV noise floor) and Frankfurt (51.7 dBµV from
+  97.6 MHz at 3 km drowns 97.7 MHz at 94 km).
 - Early audio connects the first tuner to the primary channel. On a fresh unit the sound
   starts about 25 dB below full scale after amplification. Volume 0 silences the output.
 - Whether the AM/FM core follows a programme to an alternative frequency as the car drives

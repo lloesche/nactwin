@@ -198,7 +198,7 @@ mod tests {
         let frequencies: Vec<u32> = near.iter().map(|r| r.station.khz).collect();
         assert_eq!(frequencies, [1440, 89_500, 90_300, 92_300, 92_300, 93_000]);
         let ndr = &near[2].station;
-        assert!((ndr.level - 96.7).abs() < 0.1, "{}", ndr.level);
+        assert!((ndr.level - 93.0).abs() < 0.1, "{}", ndr.level);
         let programme = ndr.programme.as_ref().unwrap();
         assert_eq!(
             (programme.pi, &programme.ps, programme.text.as_slice()),

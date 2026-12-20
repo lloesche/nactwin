@@ -111,7 +111,8 @@ impl Catalogue {
     }
 
     /// The alternative frequencies of transmitter `index`: the frequencies of the other
-    /// transmitters with its programme identification within [`AF_RANGE_KM`], nearest first.
+    /// transmitters within [`AF_RANGE_KM`] matching its PI or its IEC 62106 supra-regional /
+    /// regional network key, nearest first.
     pub fn alternatives(&self, index: usize) -> &[u32] {
         &self.alternatives[index]
     }
@@ -223,24 +224,61 @@ fn parse_line(line: &str) -> Result<Transmitter, &'static str> {
     })
 }
 
+/// Identifies a transmitter's AF network: either an exact 16-bit PI or an IEC 62106 §3.2.1.1
+/// supra-regional/regional variant (coverage area `3..=15` sharing country nibble, programme
+/// reference byte and alphanumeric programme name, e.g. NDR 2 across `D382`/`D582`/`D882`/`DE82`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum NetworkKey {
+    Exact(u16),
+    Regional { country: u8, reference: u8, programme: String },
+}
+
+impl NetworkKey {
+    fn regional(transmitter: &Transmitter) -> Option<Self> {
+        let pi = transmitter.pi?;
+        let coverage = (pi >> 8) & 0x0f;
+        if coverage < 3 {
+            return None;
+        }
+        let programme = transmitter.programme.trim().to_lowercase();
+        programme.chars().any(char::is_alphanumeric).then_some(Self::Regional {
+            country: (pi >> 12) as u8,
+            reference: pi as u8,
+            programme,
+        })
+    }
+}
+
 /// The alternative frequencies of each transmitter: those of its programme's other
-/// transmitters nearby, nearest first.
+/// transmitters nearby (matching exact PI, or sharing an IEC 62106 supra-regional/regional
+/// network key), nearest first.
 fn alternatives(transmitters: &[Transmitter]) -> Vec<Vec<u32>> {
-    let mut by_pi: HashMap<u16, Vec<usize>> = HashMap::new();
-    for (index, transmitter) in transmitters.iter().enumerate() {
+    let regional_keys: Vec<Option<NetworkKey>> =
+        transmitters.iter().map(NetworkKey::regional).collect();
+    let mut by_network: HashMap<NetworkKey, Vec<usize>> = HashMap::new();
+    for (index, (transmitter, regional)) in transmitters.iter().zip(&regional_keys).enumerate() {
         if let Some(pi) = transmitter.pi {
-            by_pi.entry(pi).or_default().push(index);
+            by_network.entry(NetworkKey::Exact(pi)).or_default().push(index);
+        }
+        if let Some(key) = regional {
+            by_network.entry(key.clone()).or_default().push(index);
         }
     }
     transmitters
         .iter()
-        .map(|transmitter| {
-            let Some(network) = transmitter.pi.and_then(|pi| by_pi.get(&pi)) else {
+        .zip(&regional_keys)
+        .map(|(transmitter, regional)| {
+            let Some(pi) = transmitter.pi else {
                 return Vec::new();
             };
-            let mut others: Vec<(f64, u32)> = network
+            let exact = by_network.get(&NetworkKey::Exact(pi)).map_or(&[][..], Vec::as_slice);
+            let regional =
+                regional.as_ref().and_then(|k| by_network.get(k)).map_or(&[][..], Vec::as_slice);
+            let mut others: Vec<(f64, u32)> = exact
                 .iter()
-                .map(|&other| &transmitters[other])
+                .copied()
+                .chain(regional.iter().copied().filter(|&i| transmitters[i].pi != Some(pi)))
+                .map(|other| &transmitters[other])
                 .filter(|other| other.khz != transmitter.khz)
                 .map(|other| (transmitter.position.distance_km(&other.position), other.khz))
                 .filter(|&(km, _)| km <= AF_RANGE_KM)
@@ -317,6 +355,45 @@ pub(crate) mod tests {
         let catalogue = Catalogue::new(transmitters, Vec::new());
         assert_eq!(catalogue.alternatives(2), [91_700], "the near one, not the far one");
         assert_eq!(catalogue.alternatives(7), [92_300]);
+    }
+
+    #[test]
+    fn regional_network_variants_share_alternatives_without_cross_talk() {
+        let base = catalogue().transmitters()[0].clone();
+        let make = |khz, pi, programme: &str, km_north| Transmitter {
+            khz,
+            pi: Some(pi),
+            programme: programme.to_owned(),
+            position: base.position.moved(0.0, km_north),
+            ..base.clone()
+        };
+        let catalogue = Catalogue::new(
+            vec![
+                make(87_600, 0xd582, "NDR 2", 0.0),
+                // Case and whitespace differences still fold to the same regional network.
+                make(90_700, 0xde82, " ndr 2 ", 50.0),
+                make(98_300, 0xd382, "NDR 2", 90.0),
+                // Duplicate frequency from exact + regional overlap keeps the nearest distance.
+                make(98_300, 0xd582, "NDR 2", 30.0),
+                // Unrelated station reusing country D + reference 0x82 must stay separate.
+                make(99_900, 0xd782, "Other FM", 20.0),
+                // Coverage code < 3 (national D282) matches exact PI only.
+                make(101_100, 0xd282, "NDR 2", 10.0),
+                // Placeholder programme names must never merge unrelated regional PIs.
+                make(102_000, 0xaa40, "-", 15.0),
+                make(102_400, 0xab40, "-", 25.0),
+                make(102_800, 0xac40, "–", 35.0),
+                make(103_200, 0xad40, "", 45.0),
+            ],
+            Vec::new(),
+        );
+        assert_eq!(catalogue.alternatives(0), [98_300, 90_700]);
+        assert_eq!(catalogue.alternatives(1), [98_300, 87_600]);
+        assert_eq!(catalogue.alternatives(4), [] as [u32; 0]);
+        assert_eq!(catalogue.alternatives(5), [] as [u32; 0]);
+        for i in 6..=9 {
+            assert_eq!(catalogue.alternatives(i), [] as [u32; 0], "placeholder {i}");
+        }
     }
 
     #[test]
