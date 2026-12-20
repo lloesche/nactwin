@@ -10,6 +10,7 @@ use crate::installed;
 pub(crate) const GOOD: Color32 = Color32::from_rgb(70, 200, 90);
 pub(crate) const ERROR_TEXT: Color32 = Color32::from_rgb(240, 120, 100);
 pub(crate) const MUTED: Color32 = Color32::from_gray(120);
+pub(crate) const BUSY: Color32 = Color32::from_rgb(244, 160, 40);
 
 /// Small status disc used in sidebar status lines and attached USB entries.
 #[derive(Clone, Copy)]

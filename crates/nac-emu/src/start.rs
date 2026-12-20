@@ -163,8 +163,11 @@ impl Start {
     }
 
     /// What the start has come to, given what its console said and whether its QEMU has
-    /// exited.
+    /// exited. Signals the hub to stop when the updater completes, before the guest restarts.
     pub fn outcome(&mut self, said: &Said, exited: Option<ExitStatus>) -> Outcome {
+        if self.boot.mode == BootMode::Update && said.update_complete {
+            self.request_stop_hub();
+        }
         if let Some(station) = self.factory.as_mut().filter(|station| station.is_finished())
             && let Err(err) = station.stop()
         {
@@ -194,11 +197,21 @@ impl Start {
         }
     }
 
+    /// Disconnect the hub before QEMU closes its sockets during an intentional shutdown.
+    pub fn request_stop_hub(&self) {
+        if let Some(hub) = &self.usb_hub {
+            hub.request_stop();
+        }
+    }
+
     /// Ends the start: its QEMU, where it still runs, and the programs on its links.
     pub fn kill(&mut self) -> io::Result<ExitStatus> {
         let ended = match self.child.try_wait()? {
             Some(_) => Ok(()),
-            None => self.child.kill(),
+            None => {
+                self.request_stop_hub();
+                self.child.kill()
+            }
         };
         let status = self.child.wait();
         self.stop_peers();

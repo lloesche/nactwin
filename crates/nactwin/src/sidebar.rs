@@ -157,6 +157,16 @@ impl Sidebar {
 
         ui.separator();
         ui.heading("Files");
+        let license = chip_state(session.installed(), session.media(), FileKind::License);
+        match license {
+            ChipState::Installed(_) => {
+                ui.weak("Optional unit license saved");
+            }
+            ChipState::Pending(_) => {
+                ui.weak("Optional unit license will be saved at the next start");
+            }
+            ChipState::Absent | ChipState::Given(_) => {}
+        }
         egui::ScrollArea::vertical().id_salt("files").show(ui, |ui| {
             if session.notices().is_empty() {
                 ui.label(RichText::new("Drop firmware, maps or a key onto the window.").weak());
@@ -501,7 +511,7 @@ fn vehicle_section(ui: &mut Ui, vehicle: &Bsi, now: Instant) -> Vec<SidebarActio
             out.push(SidebarAction::PowerSave(power_save));
         }
         if !power_save && let Some(left) = vehicle.economy_remaining(now) {
-            ui.label(RichText::new(format!("({})", format_mm_ss(left))).small().weak());
+            ui.label(RichText::new(format!("Activates in {}", format_mm_ss(left))).small().weak());
         }
     });
 
@@ -576,7 +586,19 @@ fn unit_status(
             status.title = "Starting the head unit".into();
             status.busy = true;
         }
-        Phase::Running { .. } => display_status(display, vuc_status, &mut status),
+        Phase::Running { .. } => {
+            if let Some(stage) = session.startup() {
+                status.title = stage.label().into();
+                status.busy = true;
+                status.lines.push(line(
+                    "Leave the app open. Red messages in the unit's serial console can be normal."
+                        .into(),
+                    Mark::Info,
+                ));
+            } else {
+                display_status(display, vuc_status, &mut status);
+            }
+        }
         Phase::SwitchingOff { .. } => {
             status.title = "Switching off: the head unit shuts down".into();
             status.busy = true;
@@ -628,17 +650,8 @@ fn media_lines(session: &Session) -> Vec<StatusLine> {
     if installed.firmware.is_none() || dropped.key.is_some() {
         lines.push(match &dropped.key {
             Some(_) => line(FileKind::Key.to_string(), Mark::Done),
-            None => line("key: fetched for the firmware's version".into(), Mark::Info),
+            None => line("The app will load the key if needed".into(), Mark::Info),
         });
-    }
-    let license = "encrypted for the real head unit, not needed here";
-    match chip_state(installed, dropped, FileKind::License) {
-        ChipState::Installed(_) => {
-            lines.push(line(format!("Unit license kept: {license}"), Mark::Done));
-        }
-        ChipState::Pending(_) => lines
-            .push(line(format!("Unit license: kept at the next start ({license})"), Mark::Info)),
-        ChipState::Absent | ChipState::Given(_) => {}
     }
     lines
 }

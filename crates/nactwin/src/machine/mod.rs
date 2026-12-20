@@ -16,11 +16,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use nac_image::update::System;
 use nac_link::{Stop, Traffic};
 use thiserror::Error;
 
 use crate::firmware::BootImage;
+use crate::session::Stage;
 use crate::settings::EffectiveSettings;
 
 pub use external::ExternalLauncher;
@@ -63,6 +63,18 @@ pub enum MachineError {
     NotFound(String),
     #[error("could not start the emulator: {0}")]
     Launch(String),
+    #[error("already running in another window or process (see the log)")]
+    AlreadyRunning { run_dir: PathBuf },
+}
+
+impl MachineError {
+    /// Includes the local machine folder in the log without putting it on the dashboard.
+    pub(crate) fn log_detail(&self) -> String {
+        match self {
+            Self::AlreadyRunning { run_dir } => format!("machine in use: {}", run_dir.display()),
+            _ => crate::error_chain(self),
+        }
+    }
 }
 
 /// Starts machines.
@@ -143,8 +155,8 @@ pub trait Machine: Send {
         true
     }
 
-    /// The system the machine boots, once it has said; polled while it runs, must not block.
-    fn system(&mut self) -> Option<System> {
+    /// Local boot progress, polled without blocking. External machines have no local startup.
+    fn startup(&self) -> Option<Stage> {
         None
     }
 

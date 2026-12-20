@@ -29,14 +29,14 @@ use crate::firmware::FileKind;
 use crate::machine::ShutdownMode;
 use crate::net::Status;
 use crate::screenshot::Screenshot;
-use crate::session::{Phase, Session};
+use crate::session::{Phase, Session, Stage};
 use crate::settings::UserSettings;
 use crate::sidebar::{DisplayInfo, Sidebar, SidebarAction, SidebarView};
-use crate::ui::{ChipState, GOOD, MUTED, chip_state, console_toggle};
+use crate::ui::{BUSY, ChipState, GOOD, MUTED, chip_state, console_toggle};
 use crate::usb::UsbPassthrough;
 use crate::vnc::{self, Area, OutputAreas, VncClient};
 use crate::vuc::VucSession;
-use nac_image::update::System;
+
 use nac_vuc::can::ClusterDisplayMode;
 use nac_vuc::protocol::HostMessage;
 
@@ -632,9 +632,9 @@ impl NactwinApp {
     fn status_bar(&mut self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
             let (dot, text) = if self.closing == Closing::ShuttingDown {
-                (Color32::from_rgb(244, 160, 40), "switching off (close again to force)".into())
+                (BUSY, "switching off (close again to force)".into())
             } else {
-                phase_summary(self.session.phase(), self.session.system(), self.attach.is_some())
+                phase_summary(self.session.phase(), self.session.startup(), self.attach.is_some())
             };
             let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
             ui.painter().circle_filled(rect.center(), 4.5, dot);
@@ -856,28 +856,25 @@ fn upload(ctx: &Context, slot: &mut Option<TextureHandle>, name: &str, area: Are
 /// The status bar's summary line. While the unit runs its update system (see `nac_image::update`),
 /// for an update or the factory's initial loading, its screen is the update's, so the line says
 /// so.
-fn phase_summary(phase: &Phase, system: Option<System>, attached: bool) -> (Color32, String) {
+fn phase_summary(phase: &Phase, startup: Option<Stage>, attached: bool) -> (Color32, String) {
     match phase {
-        Phase::Running { .. } if system == Some(System::Update) => {
-            (Color32::from_rgb(244, 160, 40), "installing the firmware update".into())
-        }
-        Phase::Running { .. } if system == Some(System::FactoryLoading) => {
-            (Color32::from_rgb(244, 160, 40), "loading the new unit in the factory".into())
-        }
         Phase::Collecting if attached => {
             (Color32::from_rgb(64, 190, 210), "attached to a running emulator".into())
         }
         Phase::Collecting => (MUTED, "off".into()),
-        Phase::Preparing(p) => (Color32::from_rgb(244, 160, 40), format!("preparing: {}", p.stage)),
-        Phase::Launching => (Color32::from_rgb(244, 160, 40), "starting the emulator".into()),
-        Phase::Running { version, .. } => (
-            GOOD,
-            match version {
-                Some(v) => format!("running firmware {v}"),
-                None => "running".into(),
-            },
-        ),
-        Phase::SwitchingOff { .. } => (Color32::from_rgb(244, 160, 40), "switching off".into()),
+        Phase::Preparing(p) => (BUSY, format!("preparing: {}", p.stage)),
+        Phase::Launching => (BUSY, "starting the emulator".into()),
+        Phase::Running { version, .. } => match startup {
+            Some(stage) => (BUSY, stage.label().to_ascii_lowercase()),
+            None => (
+                GOOD,
+                match version {
+                    Some(v) => format!("running firmware {v}"),
+                    None => "running".into(),
+                },
+            ),
+        },
+        Phase::SwitchingOff { .. } => (BUSY, "switching off".into()),
         Phase::Stopped { reason } => (MUTED, format!("stopped: {reason}")),
         Phase::Failed { error } => (Color32::from_rgb(232, 52, 44), format!("failed: {error}")),
     }
@@ -896,7 +893,7 @@ fn media_chip(ui: &mut Ui, kind: FileKind, state: ChipState) {
         }
         ChipState::Pending(file) => {
             let hover = format!("{file}: installed at the next start\n{}", file.path.display());
-            (Color32::from_rgb(244, 160, 40), Some(hover))
+            (BUSY, Some(hover))
         }
         ChipState::Absent => (Color32::from_gray(90), None),
     };
@@ -1040,6 +1037,30 @@ mod tests {
             touch: None,
             position: None,
         }
+    }
+
+    #[test]
+    fn a_local_boot_waits_for_production_before_reporting_running_firmware() {
+        use nac_image::update::System;
+
+        let phase = Phase::Running { endpoints: test_endpoints(), version: Some("21".into()) };
+        for (system, expected) in [
+            (None, "starting the head unit"),
+            (Some(System::FactoryLoading), "loading the new unit in the factory"),
+            (Some(System::Update), "installing the firmware update"),
+        ] {
+            let (dot, message) = phase_summary(&phase, Stage::local(system), false);
+            assert_ne!(dot, GOOD);
+            assert_eq!(message, expected);
+        }
+        assert_eq!(
+            phase_summary(&phase, Stage::local(Some(System::Production)), false),
+            (GOOD, "running firmware 21".into())
+        );
+        assert_eq!(
+            phase_summary(&Phase::Collecting, None, true).1,
+            "attached to a running emulator"
+        );
     }
 
     struct ControlledLauncher {

@@ -55,7 +55,9 @@ pub(super) fn show_sidebar(usb: &UsbPassthrough, ui: &mut Ui, machine_running: b
         }
         BackendStatus::Ready { devices, notice } => {
             if let Some(notice) = notice {
-                show_security_notice(usb, ui, notice, snap.busy);
+                let sharing = !snap.attached.is_empty()
+                    || devices.iter().any(|device| !matches!(device.share, ShareState::NotShared));
+                show_security_notice(usb, ui, notice, snap.busy, sharing);
             }
             let available: Vec<_> = devices
                 .iter()
@@ -76,8 +78,15 @@ pub(super) fn show_sidebar(usb: &UsbPassthrough, ui: &mut Ui, machine_running: b
     }
 }
 
-fn show_security_notice(usb: &UsbPassthrough, ui: &mut Ui, notice: &SecurityNotice, busy: bool) {
-    ui.label(RichText::new(&notice.message).color(WARN_TEXT).small());
+fn show_security_notice(
+    usb: &UsbPassthrough,
+    ui: &mut Ui,
+    notice: &SecurityNotice,
+    busy: bool,
+    sharing: bool,
+) {
+    let message = RichText::new(&notice.message).small();
+    ui.label(if sharing { message.color(WARN_TEXT) } else { message.weak() });
     if ui.add_enabled(!busy, egui::Button::new(&notice.action_label).small()).clicked() {
         usb.resolve_notice();
     }

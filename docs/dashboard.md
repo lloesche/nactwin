@@ -252,6 +252,7 @@ as an error so typos aren't silently ignored.
     "longitude": 8.6821,
     "altitude": 112
   },
+  "language": "german",
   "radio_sound": true,
   "watchdog": "reset",
   "clock_offset_minutes": 0,
@@ -262,6 +263,7 @@ as an error so typos aren't silently ignored.
 | Key | Default | Meaning | One-run override |
 |---|---|---|---|
 | `place` | Hamburg, Jungfernstieg (`53.5531`, `9.9925`, `8` m; omitted when default) | Where the car is parked: the emulated GNSS receiver reports it, and the radio receives what is on air there from the bundled transmitter catalogue (overridden by `nactwin-data/broadcast/transmitters.tsv` if present) | `--place <lat>,<lon>` |
+| `language` | `"german"` | Display language sent to the head unit over the vehicle link. Choose it in the sidebar. | — |
 | `radio_sound` | `true` | Play the tuned station's live stream on the PC's default output device at the unit's volume ([broadcast.md](broadcast.md)) | `--radio-sound speakers\|off\|<file.wav>` |
 | `watchdog` | `"reset"` | What the emulated VUC does when the unit's lifesign stops or a VUC power timeout expires: `"reset"` resets the unit as in the car, `"log"` only reports it | `--watchdog reset\|log` |
 | `clock_offset_minutes` | `0` | Car clock adjustment relative to PC local time. The head unit sets it via `0x39b`. Use **Reset clock to PC time** in the sidebar to clear it. | — |

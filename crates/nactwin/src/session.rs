@@ -19,6 +19,33 @@ use crate::machine::{Endpoints, Launcher, Machine, MachineError, MachineState, S
 use crate::settings::EffectiveSettings;
 use nac_image::update::System;
 
+/// Startup steps reported by the local emulator before production takes over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Starting,
+    FactoryLoading,
+    Updating,
+}
+
+impl Stage {
+    pub(crate) fn local(system: Option<System>) -> Option<Self> {
+        match system {
+            None => Some(Self::Starting),
+            Some(System::FactoryLoading) => Some(Self::FactoryLoading),
+            Some(System::Update) => Some(Self::Updating),
+            Some(System::Production) => None,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Starting => "Starting the head unit",
+            Self::FactoryLoading => "Loading the new unit in the factory",
+            Self::Updating => "Installing the firmware update",
+        }
+    }
+}
+
 /// Where the session stands.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Phase {
@@ -148,8 +175,8 @@ pub struct Session {
     /// run still launches would be missed.
     run_in_flight: bool,
     unit: Option<Unit>,
-    /// The system the running machine boots, as of the last [`poll`](Self::poll).
-    system: Option<System>,
+    /// Local startup progress as of the last [`poll`](Self::poll).
+    startup: Option<Stage>,
     /// Machines told to stop that haven't yet; dropping one waits for it.
     stopping: Vec<Box<dyn Machine>>,
     /// The ignition: whether the head unit has power.
@@ -196,7 +223,7 @@ impl Session {
             cancel_forced: false,
             run_in_flight: false,
             unit: None,
-            system: None,
+            startup: None,
             stopping: Vec::new(),
             powered: false,
             boot_due: false,
@@ -326,9 +353,9 @@ impl Session {
         Some(CacheDirs { firmware, maps: self.cache_root.join("maps") })
     }
 
-    /// The system the running machine boots, once it has said (see [`Machine::system`]).
-    pub fn system(&self) -> Option<System> {
-        self.system
+    /// The local startup stage, absent for external machines and during production.
+    pub fn startup(&self) -> Option<Stage> {
+        self.startup
     }
 
     pub fn notices(&self) -> &[Notice] {
@@ -481,7 +508,7 @@ impl Session {
             }
             self.phase = Phase::Stopped { reason };
         }
-        self.system = self.unit.as_mut().and_then(|unit| unit.machine.system());
+        self.startup = self.unit.as_ref().and_then(|unit| unit.machine.startup());
         if let Some(unit) = &mut self.unit
             && unit.installing.is_some()
             && unit.machine.install_complete()
@@ -596,9 +623,8 @@ impl Session {
             RunEvent::Launched(Err(error)) => {
                 self.powered = false;
                 self.boot_due = false;
-                let error = error_chain(&error);
-                log::error!("launching head unit: {error}");
-                Phase::Failed { error }
+                log::error!("launching head unit: {}", error.log_detail());
+                Phase::Failed { error: error_chain(&error) }
             }
             RunEvent::Finished => unreachable!("taken in by `handle`"),
         };
@@ -938,6 +964,15 @@ mod tests {
         assert!(!s.can_boot(), "the machine is still stopping");
         poll_until(&mut s, Session::can_boot);
         assert_eq!(s.phase(), &Phase::Stopped { reason: "switched off".into() }, "off stays off");
+    }
+
+    #[test]
+    fn external_display_with_firmware_files_never_waits_for_a_local_announcement() {
+        let mut s = TestSession::new(crate::machine::ExternalLauncher::new(endpoints()));
+        s.add_files(["fw.tar".into()]);
+        s.power_on();
+        poll_until(&mut s, Session::is_running);
+        assert_eq!(s.startup(), None);
     }
 
     #[test]
@@ -1421,9 +1456,6 @@ mod tests {
             }
             fn install_complete(&mut self) -> bool {
                 false
-            }
-            fn system(&mut self) -> Option<System> {
-                Some(System::Production)
             }
             fn state(&mut self) -> MachineState {
                 if self.exited.load(Ordering::SeqCst) {

@@ -219,7 +219,10 @@ impl Launcher for QemuLauncher {
         let mut notices = renew_unusable_nand(&config.nand)?;
         notices.extend(renew_unusable_emmc(&config.emmc)?);
         log::info!("starting QEMU ({:?}) for {}", self.runtime.qemu, image.rootfs.display());
-        let launch_error = |err: nac_emu::Error| MachineError::Launch(error_chain(&err));
+        let launch_error = |err: nac_emu::Error| match err {
+            nac_emu::Error::MachineInUse { run_dir } => MachineError::AlreadyRunning { run_dir },
+            other => MachineError::Launch(error_chain(&other)),
+        };
         let mut machine =
             nac_emu::Machine::start(&config, &self.runtime.qemu, cancel).map_err(launch_error)?;
         if let Some(reason) = machine.silenced() {
@@ -564,11 +567,11 @@ impl Machine for QemuMachine {
     /// the update completes); the host starts the production system only once that record
     /// matches the firmware, so the app's record follows from it.
     fn install_complete(&mut self) -> bool {
-        self.system() == Some(System::Production)
+        self.worker_state.lock().system == Some(System::Production)
     }
 
-    fn system(&mut self) -> Option<System> {
-        self.worker_state.lock().system
+    fn startup(&self) -> Option<crate::session::Stage> {
+        crate::session::Stage::local(self.worker_state.lock().system)
     }
 
     fn state(&mut self) -> MachineState {
@@ -843,7 +846,7 @@ mod tests {
 
         let start = Instant::now();
         assert_eq!(machine.state(), MachineState::Running);
-        assert_eq!(machine.system(), Some(System::Production));
+        assert_eq!(machine.startup(), None);
         assert!(machine.install_complete());
         assert!(machine.telematics_box().is_none());
         machine.shutdown(ShutdownMode::Fast);

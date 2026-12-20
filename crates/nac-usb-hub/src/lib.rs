@@ -80,10 +80,15 @@ impl Usb4604 {
         Ok(Self { stop, thread: Some(thread) })
     }
 
+    /// Signals both links and the attach thread before QEMU closes its sockets.
+    pub fn request_stop(&self) {
+        self.stop.stop();
+    }
+
     /// Signals the attach thread and both `usb-redir` links to exit in parallel, then waits for
     /// them to finish.
     pub fn stop(&mut self) {
-        self.stop.stop();
+        self.request_stop();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }

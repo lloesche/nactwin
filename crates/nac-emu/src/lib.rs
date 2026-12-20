@@ -704,6 +704,9 @@ impl Machine {
         if self.setup.stop.is_stopped() {
             return self.kill_now();
         }
+        if let State::Running(start) = &self.state {
+            start.request_stop_hub();
+        }
         let quit_deadline = Deadline::after(Duration::from_secs(2)).with_stop(&self.setup.stop);
         let quit_sent = Qmp::connect(self.endpoints.qmp, quit_deadline)
             .and_then(|mut qmp| qmp.quit(quit_deadline))
