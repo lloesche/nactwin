@@ -11,8 +11,14 @@ use crate::layout::{Attr, Layout};
 /// HMI's applications are told to stop.
 const NODE_STATE_MANAGER: &str = "node-state-manager.service";
 const VUC_UNIT: &str = "nac-emu-vuc.service";
+pub(super) const OPERATIONAL_UNIT: &str = "nac-emu-operational.service";
 /// The target after which the regular services start.
 const SYSINIT: &str = "sysinit.target";
+/// The firmware's final startup target and its last sub-target: once `lazy.target` completes,
+/// the startup controller transitions the lifecycle manager to fully operational and normal
+/// shutdown runs immediately without waiting for boot completion.
+const FULL_USER_MODE: &str = "oip-cpi-fullUserMode.target";
+const LAZY_TARGET: &str = "lazy.target";
 
 /// `nac-vucd` serves the VUC's devices and reports ready once they exist: before the lifecycle
 /// manager starts, and before every regular service (`sysinit.target`), since some open their
@@ -22,6 +28,27 @@ fn vuc_service() -> String {
     let order = format!("Before={NODE_STATE_MANAGER} {SYSINIT}\n");
     let unit = daemon_unit("nac-emu vehicle controller (VUC): /dev/vuc_*", &order, VUC_DAEMON_PATH);
     format!("{unit}[Install]\nWantedBy={NODE_STATE_MANAGER} {SYSINIT}\n")
+}
+
+/// Signals `nac-vucd` once `lazy.target` completes so the host knows normal shutdown can run
+/// immediately without a boot-sync wait.
+fn operational_service() -> String {
+    format!(
+        "\
+[Unit]
+Description=nac-emu: report full operational startup to VUC
+DefaultDependencies=no
+After={VUC_UNIT} {LAZY_TARGET}
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart={VUC_DAEMON_PATH} --operational
+
+[Install]
+WantedBy={FULL_USER_MODE}
+"
+    )
 }
 
 /// The firmware's udev rules give the VUC driver's devices (its subsystem `vuc`) to the group
@@ -34,7 +61,7 @@ SUBSYSTEM==\"cuse\", KERNEL==\"vuc_*\", GROUP=\"stdOVIP\", MODE=\"0660\"
 SUBSYSTEM==\"cuse\", KERNEL==\"rtp_*\", GROUP=\"stdOVIP\", MODE=\"0660\"
 ";
 
-/// Adds the lifecycle's changes to `layout`.
+/// Adds the lifecycle's changes to `layout` (shared by production and update systems).
 pub(super) fn overlay(layout: Layout) -> Layout {
     let file = Attr::root(0o644);
     layout
@@ -47,6 +74,16 @@ pub(super) fn overlay(layout: Layout) -> Layout {
         .file(VUC_UDEV_RULE, VUC_ACCESS, file)
 }
 
+/// Adds the production-only operational readiness signal unit to `layout`.
+pub(super) fn operational_overlay(layout: Layout) -> Layout {
+    layout
+        .file(format!("{UNITS}/{OPERATIONAL_UNIT}"), operational_service(), Attr::root(0o644))
+        .symlink(
+            format!("{UNITS}/{FULL_USER_MODE}.wants/{OPERATIONAL_UNIT}"),
+            format!("/{UNITS}/{OPERATIONAL_UNIT}"),
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -57,5 +94,15 @@ mod tests {
         assert!(unit.contains("Before=node-state-manager.service sysinit.target\n"));
         assert!(unit.contains("Type=notify\nExecStart=/usr/lib/nac-emu/vucd\n"));
         assert!(unit.contains("DefaultDependencies=no\n"));
+    }
+
+    #[test]
+    fn operational_unit_runs_after_lazy_target_under_full_user_mode() {
+        let unit = operational_service();
+        assert!(unit.contains("DefaultDependencies=no\n"));
+        assert!(unit.contains("After=nac-emu-vuc.service lazy.target\n"));
+        assert!(unit.contains("Type=oneshot\n"));
+        assert!(unit.contains("ExecStart=/usr/lib/nac-emu/vucd --operational\n"));
+        assert!(unit.contains("WantedBy=oip-cpi-fullUserMode.target\n"));
     }
 }

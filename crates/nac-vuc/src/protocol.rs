@@ -39,6 +39,7 @@
 //! | `mode <mode>` | the application mode the VUC asks of the head unit: `user-on`, `visual-off`, `shutdown` or `software-loading` |
 //! | `reached <mode>` | the head unit reports that it has reached that mode |
 //! | `popup <name> <open\|close>` | a system pop-up (`01 0b`) the VUC asked the HMI to show or hide |
+//! | `operational` | the head unit finished starting its full user target (normal shutdown runs without a boot-sync delay) |
 //! | `cluster-theme <index>` | a confirmed cluster theme change |
 //! | `power off` | the head unit has shut down: the vehicle cuts its power |
 //! | `watchdog reset`, `watchdog logged` | a VUC watchdog expired (stopped lifesign or power-FSM ready/ack/standby timeout): the VUC resets its SoC now (the link drops), or, with `--watchdog log` ([`crate::config`]), only logged it |
@@ -141,6 +142,9 @@ pub enum GuestMessage {
         popup: Popup,
         open: bool,
     },
+    /// Startup reached the full operational target; normal shutdown runs immediately without a
+    /// boot-sync delay.
+    Operational,
     /// The head unit has shut down and is to lose power.
     PowerOff,
     /// A VUC watchdog expired (lifesign or power-FSM timeout): resets the SoC (`reset`) or logs.
@@ -231,6 +235,7 @@ impl fmt::Display for GuestMessage {
             GuestMessage::Popup { popup, open } => {
                 write!(f, "popup {} {}", popup.name(), if *open { "open" } else { "close" })
             }
+            GuestMessage::Operational => f.write_str("operational"),
             GuestMessage::ClusterTheme(theme) => write!(f, "cluster-theme {}", theme.index()),
             GuestMessage::CanShutdown => f.write_str("can-shutdown"),
             GuestMessage::PowerOff => f.write_str("power off"),
@@ -264,12 +269,13 @@ const HOST_KEYWORDS: [&str; 18] = [
     "turn",
 ];
 
-const GUEST_KEYWORDS: [&str; 10] = [
+const GUEST_KEYWORDS: [&str; 11] = [
     "hello",
     "cluster-theme",
     "mode",
     "reached",
     "popup",
+    "operational",
     "power",
     "watchdog",
     "can-shutdown",
@@ -378,6 +384,7 @@ impl GuestMessage {
                 _ => None,
             }),
             ["can-shutdown"] => Some(GuestMessage::CanShutdown),
+            ["operational"] => Some(GuestMessage::Operational),
             ["power", "off"] => Some(GuestMessage::PowerOff),
             ["cluster-theme", index] => {
                 index.parse().ok().and_then(ClusterTheme::new).map(GuestMessage::ClusterTheme)
@@ -522,6 +529,7 @@ mod tests {
             GuestMessage::Popup { popup: Popup::ModeEco, open: true },
             GuestMessage::Popup { popup: Popup::PhoneOngoing, open: false },
             GuestMessage::CanShutdown,
+            GuestMessage::Operational,
             GuestMessage::PowerOff,
             GuestMessage::Watchdog { reset: true },
             GuestMessage::Watchdog { reset: false },
@@ -604,6 +612,7 @@ mod tests {
             "popup unknown open",
             "popup mode-eco show",
             "power on",
+            "operational now",
             "can",
             "can 800 aa",
             "can +328 aa",

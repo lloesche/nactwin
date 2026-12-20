@@ -147,7 +147,11 @@ impl Launcher for UnavailableLauncher {
 /// How a running machine's firmware is shut down before power is cut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShutdownMode {
-    /// App window closing: fast shutdown without SPY (`01 11`, 12 s), then cut power.
+    /// App window closing once fully operational: ignition off → standby (`VisualOff` → `01 02 01`,
+    /// flushing persistence to flash), then cut power.
+    Normal,
+    /// App window closing during early boot before fully operational: fast shutdown without SPY
+    /// (`01 11`, 12 s), then cut power.
     Fast,
     /// The VUC already reported `power off` on the live link: flush and stop without `supply low`.
     PoweredOff,

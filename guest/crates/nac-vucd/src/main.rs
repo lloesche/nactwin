@@ -23,8 +23,10 @@ mod lifesign;
 mod vlow;
 
 use std::io;
+use std::os::unix::net::UnixDatagram;
 use std::process::ExitCode;
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
 use std::time::Instant;
 
 use guest_daemon::{
@@ -41,6 +43,9 @@ use nac_vuc::protocol::{GuestMessage, HostMessage};
 
 use crate::lifesign::LineEvent;
 
+/// Local datagram socket where `nac-emu-operational.service` reports full startup completion.
+const OPERATIONAL_SOCKET: &str = "/run/nac-emu-vuc-operational";
+
 /// What the VUC reacts to.
 enum Event {
     Device(VucDevice, DeviceEvent),
@@ -49,9 +54,18 @@ enum Event {
     HostGone,
     /// The SoC's lifesign or state lines changed.
     Lines(LineEvent),
+    /// System startup reached its full operational target.
+    Operational,
 }
 
 fn main() -> ExitCode {
+    if std::env::args().nth(1).as_deref() == Some("--operational") {
+        if let Err(err) = signal_operational() {
+            log!("signaling operational state: {err}");
+            return ExitCode::FAILURE;
+        }
+        return ExitCode::SUCCESS;
+    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
@@ -59,6 +73,34 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn signal_operational() -> io::Result<()> {
+    UnixDatagram::unbound()?.send_to(b"1", OPERATIONAL_SOCKET)?;
+    Ok(())
+}
+
+fn watch_operational(events: mpsc::Sender<Event>) -> io::Result<()> {
+    let _ = std::fs::remove_file(OPERATIONAL_SOCKET);
+    let socket = UnixDatagram::bind(OPERATIONAL_SOCKET)?;
+    thread::Builder::new().name("operational".to_owned()).spawn(move || {
+        let mut buf = [0u8; 1];
+        loop {
+            match socket.recv(&mut buf) {
+                Ok(_) => {
+                    let _ = events.send(Event::Operational);
+                    break;
+                }
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => {
+                    log!("reading operational readiness socket: {err}");
+                    break;
+                }
+            }
+        }
+        let _ = std::fs::remove_file(OPERATIONAL_SOCKET);
+    })?;
+    Ok(())
 }
 
 fn run() -> io::Result<()> {
@@ -78,6 +120,9 @@ fn run() -> io::Result<()> {
         let _ = to_vuc.send(Event::Lines(event));
     }) {
         log!("no lifesign to watch: {err}");
+    }
+    if let Err(err) = watch_operational(events.clone()) {
+        log!("watching operational readiness: {err}");
     }
     // The vehicle's state outlasts its link: a host that goes away leaves the ignition as it was,
     // but lets go of the keys it held.
@@ -144,6 +189,7 @@ fn run() -> io::Result<()> {
                 soc = Some(state);
                 vuc.soc_state(state, now)
             }
+            Some(Event::Operational) => vuc.mark_operational(),
             None => Vec::new(),
         };
         if vuc.deadline().is_some_and(|at| now >= at) {
@@ -176,6 +222,7 @@ fn run() -> io::Result<()> {
                     // What the firmware wrote is logged as it arrives.
                     if let GuestMessage::Mode(_)
                     | GuestMessage::Popup { .. }
+                    | GuestMessage::Operational
                     | GuestMessage::PowerOff = message
                     {
                         log!("{message}");

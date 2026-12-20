@@ -249,7 +249,8 @@ impl Session {
     /// Powers the head unit on (boots the firmware as soon as there is one and nothing else is in
     /// the way, once per wake). Normal BSI-driven shutdown ends via `GuestMessage::PowerOff` ->
     /// [`shutdown(ShutdownMode::PoweredOff)`](Self::shutdown), and window close uses
-    /// [`shutdown(ShutdownMode::Fast)`](Self::shutdown).
+    /// [`shutdown(ShutdownMode::Normal)`](Self::shutdown) once fully operational (or
+    /// [`ShutdownMode::Fast`] during early boot).
     pub fn power_on(&mut self) {
         if self.powered {
             return;
@@ -286,7 +287,7 @@ impl Session {
         self.powered = false;
         self.boot_due = false;
         let reason = match mode {
-            ShutdownMode::Fast => "closed",
+            ShutdownMode::Normal | ShutdownMode::Fast => "closed",
             ShutdownMode::PoweredOff => "switched off",
         };
         match (&mut self.unit, &self.phase) {
@@ -467,7 +468,7 @@ impl Session {
     }
 
     /// What the running machine's VUC link carries: the app's controls count into it, and the
-    /// machine its fast shutdown.
+    /// machine its shutdown.
     pub fn vuc_traffic(&self) -> Option<&Arc<Traffic>> {
         self.unit.as_ref().map(|unit| &unit.vuc_traffic)
     }
@@ -1440,12 +1441,25 @@ mod tests {
         assert!(matches!(s.phase(), Phase::Running { .. }));
         assert!(s.has_machine_work());
 
+        // Normal from Running forwards ShutdownMode::Normal cleanly.
+        s.shutdown(ShutdownMode::Normal);
+        assert!(matches!(s.phase(), Phase::SwitchingOff { .. }));
+        assert_eq!(shutdowns.lock().unwrap().as_slice(), &[ShutdownMode::Normal]);
+        poll_until(&mut s, |s| matches!(s.phase(), Phase::Stopped { .. }));
+        assert!(!s.has_machine_work());
+
+        // Fast from Running enters SwitchingOff and ignores a follow-up PoweredOff.
+        s.power_on();
+        poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
         s.shutdown(ShutdownMode::Fast);
         assert!(matches!(s.phase(), Phase::SwitchingOff { .. }));
         // A second shutdown (e.g. PoweredOff arriving while SwitchingOff) does not force-stop.
         s.shutdown(ShutdownMode::PoweredOff);
         assert!(matches!(s.phase(), Phase::SwitchingOff { .. }));
-        assert_eq!(shutdowns.lock().unwrap().as_slice(), &[ShutdownMode::Fast]);
+        assert_eq!(
+            shutdowns.lock().unwrap().as_slice(),
+            &[ShutdownMode::Normal, ShutdownMode::Fast]
+        );
         poll_until(&mut s, |s| matches!(s.phase(), Phase::Stopped { .. }));
         assert!(!s.has_machine_work());
 
@@ -1456,7 +1470,7 @@ mod tests {
         assert!(matches!(s.phase(), Phase::SwitchingOff { .. }));
         assert_eq!(
             shutdowns.lock().unwrap().as_slice(),
-            &[ShutdownMode::Fast, ShutdownMode::PoweredOff]
+            &[ShutdownMode::Normal, ShutdownMode::Fast, ShutdownMode::PoweredOff]
         );
         poll_until(&mut s, |s| matches!(s.phase(), Phase::Stopped { .. }));
 

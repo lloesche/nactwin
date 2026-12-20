@@ -18,7 +18,7 @@ use nac_image::boot::{DIRANA_DAEMON_PATH, GNSS_DAEMON_PATH, LVDS_DAEMON_PATH, VU
 use nac_link::{Deadline, Stop, Traffic};
 use nac_vuc::config::VucConfig;
 use nac_vuc::host::{Shutdown, SupplyFail};
-use nac_vuc::power::FAST_SHUTDOWN_TIMEOUT;
+use nac_vuc::power::{FAST_SHUTDOWN_TIMEOUT, MODE_ACK_TIMEOUT, NORMAL_SHUTDOWN_TIMEOUT};
 
 use super::{
     Endpoints, Launcher, Machine, MachineError, MachineState, ShutdownMode, Stage, embedded,
@@ -371,15 +371,21 @@ impl EmuMachine for nac_emu::Machine {
 }
 
 /// Shutdown urgency, ordered so a more urgent request always supersedes an earlier one.
+/// (`NormalShutdown` and `FastShutdown` are mutually exclusive initial choices; `CutPower` and
+/// `ForceKill` supersede either via `cut_power` / `force_kill` stop flags.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum StopMode {
     /// BSI sleep already completed (`power off` received): stop QEMU directly without a VUC
     /// shutdown or `fail_supply`.
     PoweredOff,
-    /// App close: VUC fast shutdown (`01 11`, 12 s), then `fail_supply` if it didn't power off,
-    /// then `stop()`.
+    /// App close once fully operational: VUC normal shutdown (`VisualOff` → `01 02 01`, with VUC
+    /// escalation to `01 11` after 100 s), then `fail_supply` if it didn't power off, then
+    /// `stop()`.
+    NormalShutdown,
+    /// App close during early boot: VUC fast shutdown (`01 11`, 12 s), then `fail_supply` if it
+    /// didn't power off, then `stop()`.
     FastShutdown,
-    /// Power cut: abort fast shutdown, `fail_supply`, then `stop()`.
+    /// Power cut: abort VUC shutdown, `fail_supply`, then `stop()`.
     CutPower,
     /// Second close request or `Drop`: abort VUC waits, skip guest sync/QMP, call `kill()`.
     ForceKill,
@@ -403,7 +409,7 @@ struct WorkerState {
     shared: Mutex<Shared>,
     /// Signals both stop requests (UI → worker) and worker completion (worker → `Drop`).
     changed: Condvar,
-    /// Cuts a fast shutdown short (see [`Machine::stop`] and [`Machine::force_stop`]).
+    /// Cuts a VUC shutdown short (see [`Machine::stop`] and [`Machine::force_stop`]).
     cut_power: Stop,
     /// Cuts a supply hold-up and the machine's own blocking steps short (see
     /// [`Machine::force_stop`]).
@@ -435,7 +441,7 @@ impl WorkerState {
 
     /// Escalates the stop mode monotonically and fires the matching stop flags.
     /// Records the new mode before setting any flag, and sets `force_kill` before `cut_power` so
-    /// a worker woken out of `fast_shutdown()` already sees `force_kill` set.
+    /// a worker woken out of `vuc_shutdown()` already sees `force_kill` set.
     fn request_stop(&self, mode: StopMode) {
         {
             let mut shared = self.lock();
@@ -604,7 +610,7 @@ impl Machine for QemuMachine {
         state
     }
 
-    /// Stops QEMU without a shutdown, as a supply that fails does; a fast shutdown in progress is
+    /// Stops QEMU without a shutdown, as a supply that fails does; a VUC shutdown in progress is
     /// cut short, and the supply fails then.
     fn stop(&mut self) {
         self.worker_state.request_stop(StopMode::CutPower);
@@ -613,6 +619,7 @@ impl Machine for QemuMachine {
     /// Shuts down the firmware according to `mode` and cuts power (stops QEMU).
     fn shutdown(&mut self, mode: ShutdownMode) {
         let stop = match mode {
+            ShutdownMode::Normal => StopMode::NormalShutdown,
             ShutdownMode::Fast => StopMode::FastShutdown,
             ShutdownMode::PoweredOff => StopMode::PoweredOff,
         };
@@ -701,25 +708,39 @@ fn watch<M: EmuMachine>(machine: &mut M, state: &WorkerState) -> Watched {
 
 fn stop_reason(mode: StopMode) -> &'static str {
     match mode {
-        StopMode::PoweredOff | StopMode::FastShutdown => "switched off",
+        StopMode::PoweredOff | StopMode::NormalShutdown | StopMode::FastShutdown => "switched off",
         StopMode::CutPower | StopMode::ForceKill => "stopped",
     }
 }
 
-/// Runs the requested shutdown sequence (VUC fast shutdown / supply failure, then stopping or
-/// killing QEMU), re-reading `stop_mode` once after the VUC phase for escalation.
+/// Which VUC shutdown sequence [`vuc_shutdown`] runs on a production unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VucShutdown {
+    Normal,
+    Fast,
+}
+
+/// Runs the requested shutdown sequence (VUC normal/fast shutdown or supply failure, then stopping
+/// or killing QEMU), re-reading `stop_mode` once after the VUC phase for escalation.
 fn power_down<M: EmuMachine>(
     machine: &mut M,
     vuc: Option<(SocketAddr, Arc<Traffic>)>,
     mode: StopMode,
     state: &WorkerState,
 ) -> &'static str {
+    let system = machine.system();
     state.lock().system = None;
     if !matches!(mode, StopMode::ForceKill | StopMode::PoweredOff)
+        && system.is_some()
         && let Some((vuc, traffic)) = vuc
     {
-        let shut_down = mode == StopMode::FastShutdown
-            && fast_shutdown(vuc, &state.cut_power, Arc::clone(&traffic));
+        let kind = match (system, mode) {
+            (Some(System::Production), StopMode::NormalShutdown) => Some(VucShutdown::Normal),
+            (Some(System::Production), StopMode::FastShutdown) => Some(VucShutdown::Fast),
+            _ => None,
+        };
+        let shut_down = kind
+            .is_some_and(|kind| vuc_shutdown(vuc, kind, &state.cut_power, Arc::clone(&traffic)));
         if !shut_down {
             fail_supply(vuc, &state.force_kill, traffic);
         }
@@ -734,6 +755,13 @@ fn power_down<M: EmuMachine>(
     stop_reason(mode)
 }
 
+/// How long the host waits for a normal shutdown (`VisualOff` ack + 100 s normal limit + 12 s
+/// VUC fast-shutdown escalation + margin) so the VUC's own escalation runs before `fail_supply`.
+const NORMAL_SHUTDOWN_HOST_TIMEOUT: Duration = MODE_ACK_TIMEOUT
+    .saturating_add(NORMAL_SHUTDOWN_TIMEOUT)
+    .saturating_add(FAST_SHUTDOWN_TIMEOUT)
+    .saturating_add(Duration::from_secs(3));
+
 /// How long the firmware may take for a fast shutdown without SPY (`01 11`, 12 s + margin).
 const FAST_SHUTDOWN_HOST_TIMEOUT: Duration =
     FAST_SHUTDOWN_TIMEOUT.saturating_add(Duration::from_secs(3));
@@ -743,10 +771,17 @@ const FAST_SHUTDOWN_HOST_TIMEOUT: Duration =
 /// lifecycle manager.
 const SUPPLY_HOLDUP: Duration = Duration::from_secs(2);
 
-/// Asks the VUC at `vuc` for a fast shutdown (`01 11`, 12 s), waiting for `power off`, unless
-/// `stop` cuts it short: whether it did. Whatever happens, the power is cut next.
-fn fast_shutdown(vuc: SocketAddr, stop: &Stop, traffic: Arc<Traffic>) -> bool {
-    let outcome = nac_vuc::host::fast_shutdown(vuc, FAST_SHUTDOWN_HOST_TIMEOUT, stop, traffic);
+/// Asks the VUC at `vuc` for `kind` (`Normal` or `Fast`), waiting for `power off` unless `stop`
+/// cuts it short: returns whether the head unit powered off.
+fn vuc_shutdown(vuc: SocketAddr, kind: VucShutdown, stop: &Stop, traffic: Arc<Traffic>) -> bool {
+    let outcome = match kind {
+        VucShutdown::Normal => {
+            nac_vuc::host::normal_shutdown(vuc, NORMAL_SHUTDOWN_HOST_TIMEOUT, stop, traffic)
+        }
+        VucShutdown::Fast => {
+            nac_vuc::host::fast_shutdown(vuc, FAST_SHUTDOWN_HOST_TIMEOUT, stop, traffic)
+        }
+    };
     match &outcome {
         Ok(Shutdown::PoweredOff) => log::info!("the head unit has shut down"),
         Ok(Shutdown::TimedOut) => log::warn!("the head unit didn't shut down in time"),
@@ -1196,5 +1231,183 @@ mod tests {
         let emmc = launcher.config(&image(None)).unwrap().emmc;
         assert_eq!(emmc.image, Path::new("machine/emmc.img"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn normal_shutdown_sends_ignition_off_and_standby_and_skips_supply_fail() {
+        use std::io::{BufRead, BufReader};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let guest = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut lines = Vec::new();
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            lines.push(std::mem::take(&mut line));
+            stream.write_all(b"hello 1\nmode user-on\n").unwrap();
+            for _ in 0..3 {
+                reader.read_line(&mut line).unwrap();
+                lines.push(std::mem::take(&mut line));
+            }
+            stream
+                .write_all(b"mode visual-off\nreached visual-off\nmode shutdown\npower off\n")
+                .unwrap();
+            let mut rest = Vec::new();
+            let _ = reader.read_to_end(&mut rest);
+            listener.set_nonblocking(true).unwrap();
+            (listener, lines)
+        });
+
+        let stopped = Arc::new(AtomicBool::new(false));
+        let killed = Arc::new(AtomicBool::new(false));
+        let emu = StalledEmu {
+            entered_poll: None,
+            release_poll: None,
+            stopped: Arc::clone(&stopped),
+            killed: Arc::clone(&killed),
+            log: PathBuf::from("qemu.log"),
+        };
+        let mut machine =
+            QemuMachine::spawn(emu, None, Arc::default(), test_endpoints(Some(addr)), None, vec![])
+                .unwrap();
+        machine.shutdown(ShutdownMode::Normal);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while machine.state() == MachineState::Running {
+            assert!(Instant::now() < deadline, "worker did not exit");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(machine.state(), MachineState::Exited { reason: "switched off".into() });
+        assert!(stopped.load(Ordering::SeqCst));
+        assert!(!killed.load(Ordering::SeqCst));
+        let (listener, lines) = guest.join().unwrap();
+        assert_eq!(
+            lines,
+            ["hello 1\n", "ignition off\n", "shutdown-media on\n", "phase standby\n"]
+        );
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock,
+            "clean normal shutdown must not open a second connection for fail_supply"
+        );
+    }
+
+    #[test]
+    fn normal_shutdown_falls_back_to_supply_low_when_vuc_closes_early() {
+        use std::io::{BufRead, BufReader};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let guest = thread::spawn(move || {
+            // First connection: normal_shutdown sends ignition off + standby, VUC drops without
+            // sending `power off`.
+            let (mut first, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(first.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            first.write_all(b"hello 1\nmode user-on\n").unwrap();
+            for _ in 0..3 {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+            }
+            drop((reader, first));
+
+            // Second connection: host falls back to `supply low`.
+            let (mut second, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(second.try_clone().unwrap());
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            second.write_all(b"hello 1\n").unwrap();
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            line
+        });
+
+        let stopped = Arc::new(AtomicBool::new(false));
+        let killed = Arc::new(AtomicBool::new(false));
+        let emu = StalledEmu {
+            entered_poll: None,
+            release_poll: None,
+            stopped: Arc::clone(&stopped),
+            killed: Arc::clone(&killed),
+            log: PathBuf::from("qemu.log"),
+        };
+        let mut machine =
+            QemuMachine::spawn(emu, None, Arc::default(), test_endpoints(Some(addr)), None, vec![])
+                .unwrap();
+        machine.shutdown(ShutdownMode::Normal);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while machine.state() == MachineState::Running {
+            assert!(Instant::now() < deadline, "worker did not exit");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(stopped.load(Ordering::SeqCst));
+        assert!(!killed.load(Ordering::SeqCst));
+        assert_eq!(guest.join().unwrap(), "supply low\n");
+    }
+
+    #[test]
+    fn non_production_normal_shutdown_skips_vuc_shutdown_and_fails_supply() {
+        use std::io::{BufRead, BufReader};
+
+        struct NonProdEmu {
+            stopped: Arc<AtomicBool>,
+            log: PathBuf,
+        }
+        impl EmuMachine for NonProdEmu {
+            fn poll(&mut self) -> io::Result<Option<nac_emu::End>> {
+                Ok(None)
+            }
+            fn system(&self) -> Option<System> {
+                Some(System::Update)
+            }
+            fn atb(&self) -> Option<nac_atb::Control> {
+                None
+            }
+            fn qemu_log(&self) -> &Path {
+                &self.log
+            }
+            fn stop_handle(&self) -> Stop {
+                Stop::default()
+            }
+            fn stop(&mut self) -> io::Result<nac_emu::End> {
+                self.stopped.store(true, Ordering::SeqCst);
+                Ok(nac_emu::End::Failed("stopped".into()))
+            }
+            fn kill(&mut self) -> io::Result<nac_emu::End> {
+                Ok(nac_emu::End::Failed("killed".into()))
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let guest = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            stream.write_all(b"hello 1\n").unwrap();
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            line
+        });
+
+        let stopped = Arc::new(AtomicBool::new(false));
+        let emu = NonProdEmu { stopped: Arc::clone(&stopped), log: PathBuf::from("qemu.log") };
+        let mut machine =
+            QemuMachine::spawn(emu, None, Arc::default(), test_endpoints(Some(addr)), None, vec![])
+                .unwrap();
+        machine.shutdown(ShutdownMode::Normal);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while machine.state() == MachineState::Running {
+            assert!(Instant::now() < deadline, "worker did not exit");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(stopped.load(Ordering::SeqCst));
+        assert_eq!(guest.join().unwrap(), "supply low\n");
     }
 }

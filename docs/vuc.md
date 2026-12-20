@@ -268,7 +268,7 @@ The emulated VUC has four parts, each replaceable on its own:
 
 | Part | Where | What |
 |---|---|---|
-| devices | `nac-vucd`, a guest daemon ([`guest/crates/nac-vucd`](../guest/crates/nac-vucd)) | serves every device in the table above but `vuc_lvds` (its user is a kernel module) with CUSE: real character devices, one frame per read and per write, blocking reads, `poll`, the driver's access rights (a udev rule of the overlay; the unit's `inactive` account database the emulator uses runs every service as root anyway); started by `nac-emu-vuc.service` before NodeStateManager and every regular service, which it reports ready to once the devices exist ([`nac-image::emulation`](../crates/nac-image/src/emulation/lifecycle.rs)) |
+| devices | `nac-vucd`, a guest daemon ([`guest/crates/nac-vucd`](../guest/crates/nac-vucd)) | serves every device in the table above but `vuc_lvds` (its user is a kernel module) with CUSE: real character devices, one frame per read and per write, blocking reads, `poll`, the driver's access rights (a udev rule of the overlay; the unit's `inactive` account database the emulator uses runs every service as root anyway); started by `nac-emu-vuc.service` before NodeStateManager and every regular service, which it reports ready to once the devices exist, and notified once full startup finishes by `nac-emu-operational.service` ([`nac-image::emulation`](../crates/nac-image/src/emulation/lifecycle.rs)) |
 | the bus | the kernel, [`emu/kernel/vuc-bus.patch`](../emu/kernel/vuc-bus.patch) | the bus `vuc` and its driver `vuc_rtp` with `sync_state`, which `nac-vucd` sets to 1 once it serves the channels: the VUC is that daemon, so the link is synchronised |
 | behaviour | [`nac_vuc::controller`](../crates/nac-vuc/src/controller.rs) and a module per channel | the lifecycle; keys into key frames; the vehicle into CAN frames; the answers to the firmware's requests |
 | the vehicle | the host, over the **VUC link** | a virtio serial port (`nac-vuc`) served by QEMU on a loopback TCP port, carrying a line protocol ([`nac_vuc::protocol`](../crates/nac-vuc/src/protocol.rs)) |
@@ -326,7 +326,8 @@ The VUC answers `hello 1` with `hello 1`, plus its current `mode <mode>` once pa
 `soc_ready`) or `mode visual-off` if host BSI signals already placed a booting unit into a silent
 pre-wake. It reports boot-target changes (`mode visual-off` / `mode user-on`) as soon as BSI signals
 select them, the mode it asks the SoC for (`mode user-on`), the modes the firmware reaches
-(`reached visual-off`), system pop-ups it opens or closes (`popup mode-eco open`), outgoing CAN
+(`reached visual-off`), `operational` once startup completes its full operational target (replayed
+on reconnection), system pop-ups it opens or closes (`popup mode-eco open`), outgoing CAN
 frames transmitted by the head unit (`can 328 30`), unhandled frames the firmware wrote
 (`wrote sys c10c2d`), and, at the end of a shutdown, `power off`. Any raw TCP client can drive
 it (`nac-boot` prints the port):
@@ -411,10 +412,20 @@ Power management is split across two separate components, matching the car:
   the SoC, or logs under `--watchdog log`). Once both `c1 03 01` and the 13 s window complete, it
   emits `power off` and the host stops QEMU cleanly. If normal shutdown times out at 100 s, the VUC
   escalates to fast shutdown (`01 11`, 12 s) before emitting `power off`.
-- **Closing the app window (fast shutdown):** closing `nactwin` while a machine is running asks
-  the VUC for its real fast shutdown without SPY (`01 11`, 12 s limit, acknowledged by
-  `c1 12`), then flushes guest storage and stops QEMU. Clicking close a second time cuts power
-  immediately.
+- **Closing the app window:** closing `nactwin` while a machine is running chooses the
+  lightest safe shutdown for the unit's current state, keeping the window open with `"switching off
+  (close again to force)"` until QEMU stops:
+  - **Once fully operational (`operational` received):** sends ignition off, `shutdown-media on`,
+    and `phase standby` (`VisualOff` → normal shutdown `01 02 01`, ~15–18 s), flushing all
+    persistence to flash and cleanly unmounting UBIFS/ecryptfs; the VUC's 100 s → fast (`01 11`,
+    12 s) escalation and the host's `supply low` fallback still bound hangs.
+  - **During early boot (after the first mode, before `operational`):** uses fast shutdown without
+    SPY (`01 11`, 12 s limit, acknowledged by `c1 12`) so early closes stay quick instead of
+    waiting on the firmware's full-operational boot sync.
+  - **Before the first mode or during factory/update:** cuts power directly (`supply low` where
+    `nac-vucd` is up, then `stop()`), since no user state exists yet.
+  - **Second close click:** forces an immediate kill (`force_stop()`) and closes the window at
+    once.
 - **Hard power cut:** holding START/STOP for 3 s after switching ignition off cuts power without
   a shutdown; the firmware sees undervoltage first ([vlow.md](vlow.md#when-the-power-goes)), then
   QEMU stops. (Emergency shutdown `01 07` is decoded in `sys.rs` for protocol completeness, but

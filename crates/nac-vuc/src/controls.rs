@@ -4,9 +4,9 @@
 //!
 //! The VUC link takes one host at a time. While the machine runs, the host keeps one
 //! [`ControlLink`] open across ignition on/off, visual-off, and BSI sleep; only an emergency
-//! supply failure or app-close fast shutdown drops the link first so a one-shot shutdown helper
-//! ([`crate::host::fast_shutdown`], [`crate::host::supply_fails`]) can take over. Both count into
-//! one [`Traffic`], the machine's VUC link's.
+//! supply failure or app-close shutdown drops the link first so a one-shot shutdown helper
+//! ([`crate::host::normal_shutdown`], [`crate::host::fast_shutdown`], [`crate::host::supply_fails`])
+//! can take over. Both count into one [`Traffic`], the machine's VUC link's.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -31,6 +31,8 @@ pub enum Event {
     Reached(AppMode),
     /// A system pop-up (`01 0b`) opened or closed by the VUC.
     Popup { popup: Popup, open: bool },
+    /// Startup reached the full operational target (normal shutdown runs without boot-sync delay).
+    Operational,
     /// The head unit has finished shutting down and the host may cut its power.
     PowerOff,
     /// A VUC watchdog fired (lifesign stopped or power-FSM timeout expired); `reset` is true if
@@ -72,6 +74,7 @@ impl ControlLink {
             Ok(Some(GuestMessage::Popup { popup, open })) => {
                 on_event(Event::Popup { popup, open });
             }
+            Ok(Some(GuestMessage::Operational)) => on_event(Event::Operational),
             Ok(Some(GuestMessage::ClusterTheme(theme))) => on_event(Event::ClusterTheme(theme)),
             Ok(Some(GuestMessage::PowerOff)) => on_event(Event::PowerOff),
             Ok(Some(GuestMessage::Watchdog { reset })) => on_event(Event::Watchdog { reset }),

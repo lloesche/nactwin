@@ -235,6 +235,7 @@ pub fn overlay(rootfs: &Path, install_language: bool) -> Result<Layout, Emulatio
     }
     // The vehicle controller and the lifecycle manager.
     layout = lifecycle::overlay(layout);
+    layout = lifecycle::operational_overlay(layout);
     // The touchscreen's LVDS back-channel: /dev/lvds_ts and the touch input devices.
     layout = lvds::overlay(layout);
     if install_language {
@@ -358,7 +359,12 @@ mod tests {
 
     #[test]
     fn every_hardware_daemon_runs_in_the_root_cpu_cgroup_at_elevated_priority() {
-        let non_hardware = ["nac-emu-shell.service", "nac-emu-maps.service", language::INSTALLER];
+        let non_hardware = [
+            "nac-emu-shell.service",
+            "nac-emu-maps.service",
+            language::INSTALLER,
+            lifecycle::OPERATIONAL_UNIT,
+        ];
         let layout = overlay();
         let mut checked = Vec::new();
         for (path, node, _) in layout.iter() {

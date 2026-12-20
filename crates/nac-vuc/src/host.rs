@@ -8,6 +8,7 @@ use std::time::Duration;
 use nac_link::deadline::{Deadline, Stop, stopped};
 use nac_link::{Line, LineBuffer, Traffic};
 
+use crate::can::{Ignition, LifePhase};
 use crate::protocol::{GuestMessage, HostMessage, VERSION};
 
 /// A connection to the emulated VUC.
@@ -20,7 +21,7 @@ pub struct VucLink {
     traffic: Arc<Traffic>,
 }
 
-/// How a fast shutdown ended.
+/// How a VUC shutdown ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shutdown {
     /// The head unit shut down and the VUC cut its power.
@@ -130,14 +131,17 @@ impl VucLink {
         }
     }
 
-    /// Requests the VUC's fast shutdown without SPY (`01 11`, 12 s) within `send_deadline`, then
-    /// waits within `wait_deadline` for `power off`, unless [`Stop`] cuts it short.
-    fn fast_shutdown(
+    /// Sends `messages` within `send_deadline`, then waits within `wait_deadline` for `power off`,
+    /// unless [`Stop`] cuts it short.
+    fn shutdown(
         &mut self,
+        messages: &[HostMessage],
         send_deadline: Deadline<'_>,
         wait_deadline: Deadline<'_>,
     ) -> io::Result<Shutdown> {
-        self.send(&HostMessage::FastShutdown, send_deadline)?;
+        for message in messages {
+            self.send(message, send_deadline)?;
+        }
         let powered_off = |message: &GuestMessage| matches!(message, GuestMessage::PowerOff);
         Ok(match self.wait(wait_deadline, powered_off)? {
             Waited::Matched => Shutdown::PoweredOff,
@@ -163,18 +167,56 @@ enum Waited {
 /// (yet).
 pub const GREETING_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Asks the VUC at `addr` for a fast shutdown without SPY (`01 11`, 12 s), as when closing the
-/// desktop app, and waits up to `timeout` in all for `power off`, unless `stop` cuts it short.
-/// Fails if the VUC doesn't answer within [`GREETING_TIMEOUT`]. Counts into `traffic`.
-pub fn fast_shutdown(
+/// Connects to the VUC at `addr`, sends `messages`, and waits up to `timeout` in all for
+/// `power off`, unless `stop` cuts it short.
+fn run_shutdown(
     addr: SocketAddr,
+    messages: &[HostMessage],
     timeout: Duration,
     stop: &Stop,
     traffic: Arc<Traffic>,
 ) -> io::Result<Shutdown> {
     let overall = Deadline::after(timeout).with_stop(stop);
     let greeting = overall.cap(GREETING_TIMEOUT);
-    greeted(addr, greeting, traffic, Shutdown::Closed, |link| link.fast_shutdown(overall, overall))
+    greeted(addr, greeting, traffic, Shutdown::Closed, |link| {
+        link.shutdown(messages, overall, overall)
+    })
+}
+
+/// Asks the VUC at `addr` for a normal ignition-off → standby shutdown (`VisualOff` → `01 02 01`,
+/// flushing persistence to flash), as when closing the desktop app once the unit is fully
+/// operational, and waits up to `timeout` in all for `power off`, unless `stop` cuts it short.
+/// Fails if the VUC doesn't answer within [`GREETING_TIMEOUT`]. Counts into `traffic`.
+pub fn normal_shutdown(
+    addr: SocketAddr,
+    timeout: Duration,
+    stop: &Stop,
+    traffic: Arc<Traffic>,
+) -> io::Result<Shutdown> {
+    run_shutdown(
+        addr,
+        &[
+            HostMessage::Ignition(Ignition::Off),
+            HostMessage::ShutdownMedia { active: true },
+            HostMessage::LifePhase(LifePhase::Standby),
+        ],
+        timeout,
+        stop,
+        traffic,
+    )
+}
+
+/// Asks the VUC at `addr` for a fast shutdown without SPY (`01 11`, 12 s), as when closing the
+/// desktop app during early boot before the unit is fully operational, and waits up to `timeout`
+/// in all for `power off`, unless `stop` cuts it short. Fails if the VUC doesn't answer within
+/// [`GREETING_TIMEOUT`]. Counts into `traffic`.
+pub fn fast_shutdown(
+    addr: SocketAddr,
+    timeout: Duration,
+    stop: &Stop,
+    traffic: Arc<Traffic>,
+) -> io::Result<Shutdown> {
+    run_shutdown(addr, &[HostMessage::FastShutdown], timeout, stop, traffic)
 }
 
 /// How long a VUC told of a failing supply has to answer the greeting. A machine whose VUC
@@ -312,7 +354,8 @@ mod tests {
             Arc::default(),
             Shutdown::Closed,
             |link| {
-                link.fast_shutdown(
+                link.shutdown(
+                    &[HostMessage::FastShutdown],
                     Deadline::after(GENEROUS).with_stop(&stop),
                     Deadline::after(SHORT_TIMEOUT).with_stop(&stop),
                 )
@@ -524,7 +567,8 @@ mod tests {
             Arc::default(),
             Shutdown::Closed,
             |link| {
-                link.fast_shutdown(
+                link.shutdown(
+                    &[HostMessage::FastShutdown],
                     Deadline::after(GENEROUS).with_stop(&stop_shutdown),
                     Deadline::after(SHORT_TIMEOUT).with_stop(&stop_shutdown),
                 )
@@ -537,5 +581,79 @@ mod tests {
         supply_fails_with(addr, GENEROUS, SHORT_TIMEOUT, &Stop::default(), Arc::default()).unwrap();
         drop(stop_shutdown);
         assert_eq!(guest.join().unwrap(), "supply low\n");
+    }
+
+    #[test]
+    fn normal_shutdown_sends_ignition_off_shutdown_media_and_standby_and_waits_for_power_off() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let guest = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut received = read_line(&mut reader);
+            stream.write_all(b"hello 1\nmode user-on\n").unwrap();
+            for _ in 0..3 {
+                received.push_str(&read_line(&mut reader));
+            }
+            stream
+                .write_all(b"mode visual-off\nreached visual-off\nmode shutdown\npower off\n")
+                .unwrap();
+            drain_until_eof(&mut reader);
+            received
+        });
+        let traffic = Arc::new(Traffic::default());
+        assert_eq!(
+            normal_shutdown(addr, GENEROUS, &Stop::default(), traffic.clone()).unwrap(),
+            Shutdown::PoweredOff
+        );
+        assert_eq!(
+            guest.join().unwrap(),
+            "hello 1\nignition off\nshutdown-media on\nphase standby\n"
+        );
+        assert_eq!(traffic.sent.total().messages, 4);
+        assert_eq!(traffic.received.total().messages, 6);
+    }
+
+    #[test]
+    fn normal_shutdown_returns_immediately_when_vuc_greets_with_power_off_and_respects_stop() {
+        // Already powered off on greeting.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let guest = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            assert_eq!(read_line(&mut reader), "hello 1\n");
+            stream.write_all(b"hello 1\nmode shutdown\npower off\n").unwrap();
+            drain_until_eof(&mut reader);
+        });
+        assert_eq!(
+            normal_shutdown(addr, GENEROUS, &Stop::default(), Arc::default()).unwrap(),
+            Shutdown::PoweredOff
+        );
+        guest.join().unwrap();
+
+        // Cut short by Stop while waiting for power off.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (sent_tx, sent_rx) = mpsc::channel();
+        let guest = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            assert_eq!(read_line(&mut reader), "hello 1\n");
+            stream.write_all(b"hello 1\nmode user-on\n").unwrap();
+            for expected in ["ignition off\n", "shutdown-media on\n", "phase standby\n"] {
+                assert_eq!(read_line(&mut reader), expected);
+            }
+            sent_tx.send(()).unwrap();
+            drain_until_eof(&mut reader);
+        });
+        let stop = Stop::default();
+        let worker_stop = stop.clone();
+        let handle =
+            thread::spawn(move || normal_shutdown(addr, GENEROUS, &worker_stop, Arc::default()));
+        sent_rx.recv_timeout(GENEROUS).unwrap();
+        stop.stop();
+        assert_eq!(handle.join().unwrap().unwrap(), Shutdown::Closed);
+        guest.join().unwrap();
     }
 }

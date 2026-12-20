@@ -74,6 +74,8 @@ pub struct Vuc {
     vehicle: Vehicle,
     /// The sensor framework's CAN plug-in has announced itself.
     can_ready: bool,
+    /// Startup reached its full operational target (safe for immediate normal shutdown).
+    operational: bool,
     keypad: Keypad,
 }
 
@@ -85,6 +87,7 @@ impl Vuc {
             power: PowerMachine::new(false),
             vehicle: Vehicle::default(),
             can_ready: false,
+            operational: false,
             keypad: Keypad::default(),
         }
     }
@@ -102,6 +105,16 @@ impl Vuc {
     /// Last BSI CAN vehicle state received from the host.
     pub fn vehicle(&self) -> &Vehicle {
         &self.vehicle
+    }
+
+    /// Records that the guest reached its full operational startup target and notifies the host
+    /// once (subsequent calls are no-ops; future greetings replay [`GuestMessage::Operational`]).
+    pub fn mark_operational(&mut self) -> Vec<Action> {
+        if self.operational {
+            return Vec::new();
+        }
+        self.operational = true;
+        vec![Action::Host(GuestMessage::Operational)]
     }
 
     /// The SoC's GPIO state lines changed (e.g. `OS_BASE_RUNNING` starts `SOC_READY_TIMEOUT`).
@@ -151,6 +164,9 @@ impl Vuc {
                 }
                 if let Some(popup) = self.power.active_popup() {
                     actions.push(Action::Host(GuestMessage::Popup { popup, open: true }));
+                }
+                if self.operational {
+                    actions.push(Action::Host(GuestMessage::Operational));
                 }
                 if self.power.is_powered_off() {
                     actions.push(Action::Host(GuestMessage::PowerOff));
@@ -1035,5 +1051,21 @@ mod tests {
         sys(&mut vuc, &wrote_frame(&[0xc1, 0x12]), now);
         vuc.device_event(VucDevice::Can, &ready, now);
         assert!(vuc.host_message(&clock, now).is_empty());
+    }
+
+    #[test]
+    fn mark_operational_emits_once_and_replays_on_host_greeting() {
+        let now = Instant::now();
+        let mut vuc = booted(now);
+        assert_eq!(vuc.mark_operational(), [Action::Host(GuestMessage::Operational)]);
+        assert_eq!(vuc.mark_operational(), [], "idempotent");
+        assert_eq!(
+            vuc.host_message(&HostMessage::Hello { version: VERSION }, now),
+            [
+                Action::Host(GuestMessage::Hello { version: VERSION }),
+                Action::Host(GuestMessage::Mode(AppMode::UserOn)),
+                Action::Host(GuestMessage::Operational),
+            ]
+        );
     }
 }

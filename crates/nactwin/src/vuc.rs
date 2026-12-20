@@ -18,13 +18,16 @@ use nac_vuc::sys::{AppMode, Popup};
 /// Maximum queued watchdog reports kept between UI frames.
 const MAX_WATCHDOG_REPORTS: usize = 64;
 
-/// Snapshot of the VUC's reported lifecycle state for the sidebar UI.
+/// Snapshot of the VUC's reported lifecycle state (displayed in the sidebar and used by window
+/// close to choose between cut power, fast shutdown, and normal shutdown).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VucStatus {
     /// Latest application mode requested or reached by the head unit.
     pub mode: Option<AppMode>,
     /// Active system pop-up (`01 0b`), if any.
     pub popup: Option<Popup>,
+    /// Startup reached its full operational target (safe for immediate normal shutdown).
+    pub operational: bool,
 }
 
 #[derive(Default)]
@@ -205,6 +208,11 @@ fn apply_event(shared: &Mutex<Shared>, event: Event) -> bool {
             guard.status.popup = next;
             changed
         }
+        Event::Operational => {
+            let changed = !guard.status.operational;
+            guard.status.operational = true;
+            changed
+        }
         Event::ClusterTheme(theme) => {
             guard.cluster_theme = Some(theme);
             true
@@ -286,9 +294,15 @@ mod tests {
         assert!(apply_event(&shared, Event::Mode(AppMode::UserOn)));
         assert!(!apply_event(&shared, Event::Reached(AppMode::UserOn)));
         assert!(apply_event(&shared, Event::Popup { popup: Popup::ModeEco, open: true }));
+        assert!(apply_event(&shared, Event::Operational));
+        assert!(!apply_event(&shared, Event::Operational));
         assert_eq!(
             shared.lock().unwrap().status,
-            VucStatus { mode: Some(AppMode::UserOn), popup: Some(Popup::ModeEco) }
+            VucStatus {
+                mode: Some(AppMode::UserOn),
+                popup: Some(Popup::ModeEco),
+                operational: true,
+            }
         );
         assert!(apply_event(&shared, Event::PowerOff));
         assert!(shared.lock().unwrap().powered_off);
@@ -471,7 +485,11 @@ mod tests {
 
         assert_eq!(
             session.status(),
-            VucStatus { mode: Some(AppMode::UserOn), popup: Some(Popup::ModeEco) }
+            VucStatus {
+                mode: Some(AppMode::UserOn),
+                popup: Some(Popup::ModeEco),
+                operational: false,
+            }
         );
         assert_eq!(session.cluster().unwrap().nav.displayed_speed_limit(), Some(80));
         assert_eq!(session.drain_watchdog_reports(), vec![false]);
