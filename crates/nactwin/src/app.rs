@@ -719,7 +719,7 @@ impl NactwinApp {
                 && self.sidebar.settings().saved().real_weather
                 && self.weather_available()
             {
-                ui.label("Open-Meteo");
+                ui.label("Weather: Open-Meteo");
             }
             console_toggle(
                 ui,
@@ -1904,7 +1904,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         let server = thread::spawn(move || {
-            let mut stream = crate::net::accept_peer(&listener, FRAME_WAIT_TIMEOUT);
+            let mut stream = crate::net::test_support::accept_peer(&listener, FRAME_WAIT_TIMEOUT);
             let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
             assert_eq!(lines.next().unwrap().unwrap(), "hello 1");
             stream.write_all(GuestMessage::Hello { version: VERSION }.line().as_bytes()).unwrap();

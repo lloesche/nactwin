@@ -81,7 +81,7 @@ pub(crate) struct Sidebar {
     default_place_input: String,
     place_input: String,
     place_error: Option<String>,
-    lookup: Option<location::Lookup>,
+    lookup: location::Lookup,
     open_folder: FolderOpener,
 }
 
@@ -98,7 +98,7 @@ impl Sidebar {
             default_place_input,
             place_input,
             place_error: None,
-            lookup: None,
+            lookup: location::Lookup::default(),
             open_folder: Arc::new(crate::os::open_folder),
         }
     }
@@ -377,10 +377,10 @@ impl Sidebar {
 
     fn place_controls(&mut self, ui: &mut Ui, session: &mut Session) {
         let place_overridden = self.settings.overrides().place.is_some();
-        let editable = !place_overridden && self.lookup.is_none();
+        let editable = !place_overridden && !self.lookup.is_running();
         let place_hover = if place_overridden {
             "Overridden by --place for this run."
-        } else if self.lookup.is_some() {
+        } else if self.lookup.is_running() {
             "Looking up your approximate location…"
         } else {
             "Latitude, longitude[, altitude in m]."
@@ -437,7 +437,7 @@ impl Sidebar {
     }
 
     fn location_button(&mut self, ui: &mut Ui, editable: bool) {
-        if self.lookup.is_some() {
+        if self.lookup.is_running() {
             ui.label("Looking up your approximate location…");
         } else if ui
             .add_enabled(editable, egui::Button::new("Use my IP-based location"))
@@ -445,25 +445,24 @@ impl Sidebar {
             .clicked()
         {
             self.place_error = None;
-            match location::start() {
-                Ok(job) => self.lookup = Some(job),
-                Err(_) => self.place_error = Some("Could not start location lookup.".into()),
+            if let Err(message) = self.lookup.start() {
+                self.place_error = Some(message.into());
             }
         }
     }
 
     /// Apply a completed lookup even if the sidebar has since been collapsed.
     pub(crate) fn poll_location(&mut self, session: &mut Session) {
-        if let Some(job) = self.lookup.take_if(|job| job.is_finished())
-            && self.finish_location(job)
+        if let Some(result) = self.lookup.poll()
+            && self.finish_location(result)
         {
             self.apply_and_save_settings(session);
         }
     }
 
-    fn finish_location(&mut self, job: location::Lookup) -> bool {
-        match job.join().unwrap_or(Err("Location worker stopped.")) {
-            Ok((place, city)) => self.update_place(Some(place), Some(city)),
+    fn finish_location(&mut self, result: Result<location::Estimate, &'static str>) -> bool {
+        match result {
+            Ok(estimate) => self.update_place(Some(estimate.place), Some(estimate.city)),
             Err(message) => {
                 log::warn!("{message}");
                 self.place_error = Some(message.into());
@@ -953,8 +952,7 @@ mod tests {
         settings.set_place(Some(place), Some("Munich".into()));
         let mut sidebar = Sidebar::new(PathBuf::new(), PathBuf::new(), settings);
         sidebar.place_input = "48.15,".into();
-        let job = std::thread::spawn(|| Err("Invalid location response."));
-        assert!(!sidebar.finish_location(job));
+        assert!(!sidebar.finish_location(Err("Invalid location response.")));
         assert_eq!(sidebar.settings.saved().place_city.as_deref(), Some("Munich"));
         assert_eq!(sidebar.settings.effective().place, place);
         assert_eq!(sidebar.place_input, "48.15,");
@@ -969,7 +967,7 @@ mod tests {
             let _ = crate::ui::test_frame(&ctx, Default::default(), |ui| {
                 sidebar.location_button(ui, true);
             });
-            assert!(sidebar.lookup.is_none());
+            assert!(!sidebar.lookup.is_running());
         }
     }
 
