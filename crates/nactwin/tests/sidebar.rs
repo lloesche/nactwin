@@ -23,7 +23,8 @@ use nactwin::machine::{self, UnavailableLauncher};
 use nactwin::session::Session;
 use nactwin::settings::{Language, Overrides, Place, RadioSound, Settings, UserSettings};
 
-const SCREEN: Rect = Rect { min: Pos2::ZERO, max: Pos2 { x: 1600.0, y: 940.0 } };
+// Leave room for the wrapped weather disclosure and the Files feedback after a Logs click.
+const SCREEN: Rect = Rect { min: Pos2::ZERO, max: Pos2 { x: 1600.0, y: 1024.0 } };
 
 struct NullFirmware;
 

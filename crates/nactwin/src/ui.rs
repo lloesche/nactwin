@@ -93,6 +93,37 @@ pub(crate) fn test_frame(
     draw: impl FnMut(&mut Ui),
 ) -> egui::FullOutput {
     let mut output = ctx.run_ui(input, draw);
+    ctx.fonts_mut(|fonts| {
+        for clipped in &output.shapes {
+            check_glyphs(fonts, &clipped.shape);
+        }
+    });
     output.textures_delta.clear();
     output
+}
+
+/// A label can match a test by text while the renderer draws a missing-glyph box.
+#[cfg(test)]
+fn check_glyphs(fonts: &mut egui::epaint::text::FontsView<'_>, shape: &Shape) {
+    match shape {
+        Shape::Vec(group) => {
+            for child in group {
+                check_glyphs(fonts, child);
+            }
+        }
+        Shape::Text(text) => {
+            let job = &text.galley.job;
+            for section in &job.sections {
+                let range = &section.byte_range;
+                let label = &job.text[range.start.0..range.end.0];
+                for ch in label.chars().filter(|ch| !ch.is_control()) {
+                    assert!(
+                        fonts.has_glyph(&section.format.font_id, ch),
+                        "missing {ch:?} in {label:?}"
+                    );
+                }
+            }
+        }
+        _ => {}
+    }
 }

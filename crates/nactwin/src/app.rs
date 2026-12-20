@@ -714,11 +714,15 @@ impl NactwinApp {
         }
     }
 
+    fn weather_available(&self) -> bool {
+        self.weather.last.is_some() && self.session.place().is_some()
+    }
+
     fn status_bar(&mut self, ui: &mut Ui, vuc: VucStatus, sidebar_visible: bool) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if !sidebar_visible
                 && self.sidebar.settings().saved().real_weather
-                && self.weather.last.is_some()
+                && self.weather_available()
             {
                 ui.hyperlink_to("Open-Meteo", "https://open-meteo.com/");
             }
@@ -859,6 +863,7 @@ impl NactwinApp {
                 let attached = self.attach.is_some();
                 let console_available = self.console.is_some();
                 let machine_running = self.usb_target().is_some();
+                let weather_available = self.weather_available();
                 self.sidebar.show(
                     ui,
                     SidebarView {
@@ -867,6 +872,7 @@ impl NactwinApp {
                         vuc_status,
                         now,
                         attached,
+                        weather_available,
                         display,
                         console_enlarged: &mut self.dashboard.console_enlarged,
                         console_available,
@@ -1417,12 +1423,27 @@ mod tests {
     #[test]
     fn resizing_collapses_the_sidebar_without_saving_a_preference() {
         let mut t = TestApp::new("sidebar-width", false);
-        sidebar_toggle(&mut t, 1024.0, vec![], "▶ Sidebar");
-        sidebar_toggle(&mut t, 1023.0, vec![], "◀");
-        let pos = sidebar_toggle(&mut t, 678.0, vec![], "◀");
+        sidebar_toggle(&mut t, 1024.0, vec![], "> Sidebar");
+        sidebar_toggle(&mut t, 1023.0, vec![], "<");
+        let pos = sidebar_toggle(&mut t, 678.0, vec![], "<");
         assert!(pos.x >= 678.0 - SIDEBAR_STRIP_WIDTH);
-        sidebar_toggle(&mut t, 1280.0, vec![], "▶ Sidebar");
+        sidebar_toggle(&mut t, 1280.0, vec![], "> Sidebar");
         assert!(!t.dir.join(crate::settings::FILE).exists());
+    }
+
+    #[test]
+    fn the_collapsed_sidebar_has_a_spoken_button_name() {
+        let mut t = TestApp::new("sidebar-name", false);
+        t.ctx.enable_accesskit();
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(678.0, 404.0))),
+            ..Default::default()
+        };
+        let output = crate::ui::test_frame(&t.ctx, input, |ui| t.app.show_ui(ui));
+        let tree = output.platform_output.accesskit_update.unwrap();
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.role() == egui::Role::Button && node.label() == Some("Show sidebar")
+        }));
     }
 
     #[test]
@@ -1445,9 +1466,9 @@ mod tests {
             sidebar_toggle(&mut t, 678.0, vec![button(pos, false)], label);
             crate::settings::Settings::load(&t.dir).unwrap().show_sidebar
         };
-        assert!(click("◀"));
-        assert!(!click("▶ Sidebar"));
-        sidebar_toggle(&mut t, 1280.0, vec![], "◀");
+        assert!(click("<"));
+        assert!(!click("> Sidebar"));
+        sidebar_toggle(&mut t, 1280.0, vec![], "<");
     }
 
     #[test]
@@ -1709,10 +1730,11 @@ mod tests {
     fn without_a_local_car_the_cluster_and_the_greeting_use_the_fixed_temperature() {
         let mut test = TestApp::new("weather", false);
         let mut settings = UserSettings::default();
-        settings.set_weather(false, -17);
+        settings.set_weather(true, -17);
         test.app.sidebar = Sidebar::new(test.dir.clone(), test.dir.clone(), settings);
         test.app.weather.last = Some(25);
         test.app.update_temperature(Instant::now());
+        assert!(!test.app.weather_available());
         assert_eq!(test.app.vehicle.can().outside_temperature, -17);
         assert!(test.app.vuc_sync_messages().contains(&HostMessage::OutsideTemperature(-17)));
     }

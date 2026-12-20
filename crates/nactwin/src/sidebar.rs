@@ -61,6 +61,7 @@ pub(crate) struct SidebarView<'a> {
     pub vuc_status: VucStatus,
     pub now: Instant,
     pub attached: bool,
+    pub weather_available: bool,
     pub display: Option<DisplayInfo>,
     pub console_enlarged: &'a mut bool,
     pub console_available: bool,
@@ -117,11 +118,11 @@ impl Sidebar {
         let button = if visible {
             ui.horizontal(|ui| {
                 ui.heading("Head unit");
-                ui.button("▶ Sidebar").on_hover_text("Collapse sidebar")
+                ui.button("> Sidebar").on_hover_text("Collapse sidebar")
             })
             .inner
         } else {
-            ui.button("◀").on_hover_text("Expand sidebar")
+            ui.button("<").on_hover_text("Show sidebar").accessible_name("Show sidebar")
         };
         if button.clicked() {
             self.expanded_narrow = !visible && ui.ctx().content_rect().width() < NARROW_WIDTH;
@@ -141,6 +142,7 @@ impl Sidebar {
             vuc_status,
             now,
             attached,
+            weather_available,
             display,
             console_enlarged,
             console_available,
@@ -187,7 +189,7 @@ impl Sidebar {
 
         ui.separator();
         ui.heading("Settings");
-        self.settings_section(ui, session, &mut actions, attached);
+        self.settings_section(ui, session, &mut actions, attached, weather_available);
 
         ui.separator();
         ui.heading("Logs");
@@ -280,6 +282,7 @@ impl Sidebar {
         session: &mut Session,
         actions: &mut Vec<SidebarAction>,
         attached: bool,
+        weather_available: bool,
     ) {
         let effective = self.settings.effective();
         if let Some(resets) = setting_checkbox(
@@ -358,22 +361,7 @@ impl Sidebar {
 
         let mut real = self.settings.saved().real_weather;
         let mut fixed = self.settings.saved().fixed_temperature;
-        ui.horizontal(|ui| {
-            if !attached {
-                ui.checkbox(&mut real, "Real weather");
-            }
-            if real && !attached {
-                ui.hyperlink_to("Location (0.1°) → Open-Meteo", "https://open-meteo.com/")
-                    .on_hover_text("Sends the car’s location rounded to 0.1° every 15 minutes.");
-            } else {
-                ui.label("Outside");
-                ui.add(
-                    egui::DragValue::new(&mut fixed)
-                        .range(nac_vuc::can::OUTSIDE_TEMPERATURE)
-                        .suffix(" °C"),
-                );
-            }
-        });
+        weather_controls(ui, &mut real, &mut fixed, attached, weather_available);
         if real != self.settings.saved().real_weather
             || fixed != self.settings.saved().fixed_temperature
         {
@@ -547,6 +535,35 @@ fn report_save_result(result: Result<(), SettingsError>, session: &mut Session) 
         let message = format!("saving settings: {}", error_chain(&err));
         log::error!("{message}");
         session.report_error(message);
+    }
+}
+
+fn weather_controls(
+    ui: &mut Ui,
+    real: &mut bool,
+    fixed: &mut i8,
+    attached: bool,
+    weather_available: bool,
+) {
+    ui.horizontal(|ui| {
+        if !attached {
+            ui.checkbox(real, "Real weather");
+        }
+        if attached || !*real {
+            ui.label("Outside");
+            ui.add(
+                egui::DragValue::new(fixed).range(nac_vuc::can::OUTSIDE_TEMPERATURE).suffix(" °C"),
+            );
+        } else if !weather_available {
+            ui.label(format!("No reading. Using {fixed} °C"));
+        }
+    });
+    if *real && !attached {
+        ui.hyperlink_to(
+            "Open-Meteo receives the car's position rounded to about 10 km.",
+            "https://open-meteo.com/",
+        )
+        .on_hover_text("Checks the weather every 15 minutes.");
     }
 }
 
@@ -876,6 +893,25 @@ fn unit_color(unit: Unit) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fixed_fallback_is_visible_until_a_weather_reading_arrives() {
+        let ctx = egui::Context::default();
+        let mut real = true;
+        let mut fixed = -17;
+        for available in [false, true] {
+            let frame = crate::ui::test_frame(&ctx, Default::default(), |ui| {
+                weather_controls(ui, &mut real, &mut fixed, false, available);
+            });
+            let shows = |label: &str| {
+                frame.shapes.iter().any(
+                    |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains(label)),
+                )
+            };
+            assert!(shows("Open-Meteo"));
+            assert_eq!(shows("No reading. Using -17 °C"), !available);
+        }
+    }
 
     #[test]
     fn standby_only_offers_the_knob_outside_power_save() {

@@ -302,7 +302,7 @@ used, and deleting them frees the space (the app doesn't delete them itself).
 
 ## Settings
 
-The button at the top of the right sidebar collapses it to a thin strip. Press the left arrow
+The button at the top of the right sidebar collapses it to a thin strip. Press `<`
 to expand it again. Below 1024 logical points the sidebar starts collapsed to make room for the
 cockpit. Expanding it at that width keeps it open in narrow windows for the rest of the run
 unless collapsed again. Resizing alone never changes the saved preference.
@@ -330,6 +330,8 @@ as an error so typos aren't silently ignored.
 | Key | Default | Meaning | One-run override |
 |---|---|---|---|
 | `show_sidebar` | `true` | Show the sidebar at 1024 points or wider. Only the sidebar button changes this setting. | — |
+| `real_weather` | `true` | Send the car’s position rounded to 0.1° (about 10 km) to [Open-Meteo](https://open-meteo.com/) every 15 minutes. Until a reading arrives, the sidebar identifies the fixed value. If a refresh fails, the last reading for that place stays in use. | — |
+| `fixed_temperature` | `20` | Outside temperature in °C with real weather off or before the first reading (−40 to 87). | — |
 | `place` | Hamburg, Jungfernstieg (`53.5531`, `9.9925`, `8` m; omitted when default) | Where the car is parked: the emulated GNSS receiver reports it, and the radio receives what is on air there from the bundled transmitter catalogue (overridden by `nactwin-data/broadcast/transmitters.tsv` if present) | `--place <lat>,<lon>` |
 | `language` | `"german"` | Display language shared by the cluster and the head unit. Choose it in the sidebar. | — |
 | `radio_sound` | `true` | Play the tuned station's live stream on the PC's default output device at the unit's volume ([broadcast.md](broadcast.md)) | `--radio-sound speakers\|off\|<file.wav>` |
