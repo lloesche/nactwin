@@ -1077,6 +1077,9 @@ mod tests {
     use crate::machine::{Endpoints, Launcher, Machine, MachineError, MachineState};
     use crate::settings::{EffectiveSettings, UserSettings};
 
+    // Debug frames can take seconds under load. Only use this bound to catch a stalled test.
+    const FRAME_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
+
     struct TestFirmware;
 
     impl Firmware for TestFirmware {
@@ -1311,7 +1314,7 @@ mod tests {
                 startup,
             };
             if start_machine {
-                let deadline = Instant::now() + Duration::from_secs(5);
+                let deadline = Instant::now() + FRAME_WAIT_TIMEOUT;
                 while !matches!(test.app.session.phase(), Phase::Running { .. }) {
                     assert!(Instant::now() < deadline, "machine never started");
                     test.frame(false);
@@ -1465,23 +1468,30 @@ mod tests {
     }
 
     fn operational_vuc_app(name: &str) -> (TestApp, thread::JoinHandle<()>) {
-        use std::io::{BufRead, BufReader, Read, Write};
+        use std::io::{BufRead, BufReader, ErrorKind, Write};
         use std::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(FRAME_WAIT_TIMEOUT)).unwrap();
+            stream.set_write_timeout(Some(FRAME_WAIT_TIMEOUT)).unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut line = String::new();
-            let _ = reader.read_line(&mut line);
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line, "hello 1\n");
             stream.write_all(b"hello 1\nmode user-on\nreached user-on\noperational\n").unwrap();
             stream.flush().unwrap();
-            let mut rest = Vec::new();
-            let _ = reader.read_to_end(&mut rest);
+            if let Err(err) = std::io::copy(&mut reader, &mut std::io::sink()) {
+                assert!(
+                    matches!(err.kind(), ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted),
+                    "{err}"
+                );
+            }
         });
         let mut t = TestApp::new_with_links(name, true, None, Some(addr));
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + FRAME_WAIT_TIMEOUT;
         while t.app.controls.status().mode != Some(nac_vuc::sys::AppMode::UserOn)
             || !t.app.controls.status().operational
         {
@@ -1878,7 +1888,8 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            stream.set_read_timeout(Some(FRAME_WAIT_TIMEOUT)).unwrap();
+            stream.set_write_timeout(Some(FRAME_WAIT_TIMEOUT)).unwrap();
             let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
             assert_eq!(lines.next().unwrap().unwrap(), "hello 1");
             stream.write_all(GuestMessage::Hello { version: VERSION }.line().as_bytes()).unwrap();
@@ -1890,10 +1901,10 @@ mod tests {
         t.app.vehicle.set_ignition(true);
         t.app.attach_vuc = Some(addr);
         t.frame(false);
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + FRAME_WAIT_TIMEOUT;
         while !server.is_finished() {
-            t.frame(false);
             assert!(Instant::now() < deadline, "missing confirmation: {after}");
+            t.frame(false);
             thread::sleep(Duration::from_millis(5));
         }
         server.join().unwrap();
