@@ -1897,21 +1897,26 @@ mod tests {
     fn spawn_cluster_display_vuc()
     -> (SocketAddr, std::sync::mpsc::Receiver<ClusterDisplayMode>, thread::JoinHandle<()>) {
         use nac_vuc::protocol::{GuestMessage, HostMessage, VERSION};
-        use std::io::{BufRead, BufReader, Write};
+        use std::io::{BufRead, BufReader, ErrorKind, Write};
         use std::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut stream = crate::net::accept_peer(&listener, FRAME_WAIT_TIMEOUT);
             let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
             assert_eq!(lines.next().unwrap().unwrap(), "hello 1");
             stream.write_all(GuestMessage::Hello { version: VERSION }.line().as_bytes()).unwrap();
             stream.flush().unwrap();
             for line in lines {
-                let Ok(line) = line else { break };
+                let line = match line {
+                    Ok(line) => line,
+                    Err(err) => match err.kind() {
+                        ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted => break,
+                        _ => panic!("{err}"),
+                    },
+                };
                 if let Ok(Some(HostMessage::ClusterDisplay(mode))) = HostMessage::parse(&line) {
                     let _ = tx.send(mode);
                 }
@@ -1925,13 +1930,18 @@ mod tests {
         rx: &std::sync::mpsc::Receiver<ClusterDisplayMode>,
         expected: ClusterDisplayMode,
     ) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        use std::sync::mpsc::RecvTimeoutError;
+
+        let deadline = Instant::now() + FRAME_WAIT_TIMEOUT;
         while Instant::now() < deadline {
             t.frame(false);
-            if rx.try_recv() == Ok(expected) {
-                return;
+            match rx.recv_timeout(Duration::from_millis(5)) {
+                Ok(mode) if mode == expected => return,
+                Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    panic!("VUC disconnected before {expected:?}")
+                }
             }
-            thread::sleep(Duration::from_millis(5));
         }
         panic!("VUC never received cluster-display {expected:?}");
     }

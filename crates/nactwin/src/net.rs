@@ -10,7 +10,8 @@
 
 use std::fmt::Display;
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::net::{SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -19,8 +20,7 @@ use nac_link::deadline::{Deadline, Stop};
 use nac_link::traffic::Counter;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
-/// How often a waiting reader checks whether its line was closed. (Shutting a socket down
-/// doesn't end a pending read on every platform, so readers don't wait for that.)
+/// How often a waiting reader checks whether its line was closed or a write failed.
 const READ_POLL: Duration = Duration::from_millis(100);
 /// How long a write on a line may block before it fails and the line reconnects.
 const WRITE_TIMEOUT: Duration = Duration::from_millis(250);
@@ -57,6 +57,7 @@ impl Line {
     ) -> Self {
         let shared = Arc::new(Shared {
             stop: Stop::default(),
+            write_failed: AtomicBool::new(false),
             status: Mutex::new(Status::Connecting { attempt: 1, last_error: None }),
             writer: Mutex::new(None),
             notify: Box::new(notify),
@@ -111,11 +112,11 @@ pub struct Context<'a> {
 }
 
 impl Context<'_> {
-    /// Reads `stream` until the line is closed, which ends the input (`Ok(0)`); timeouts set on
-    /// `stream` before are replaced.
+    /// Reads `stream` until the line is closed or a write fails, ending the input (`Ok(0)`).
+    /// Replaces any previous read timeout.
     pub fn reader(&self, stream: TcpStream) -> io::Result<Reader<'_>> {
         stream.set_read_timeout(Some(READ_POLL))?;
-        Ok(Reader { stream, stop: &self.shared.stop })
+        Ok(Reader { stream, shared: self.shared })
     }
 
     /// Declares the session's protocol up: `stream` becomes the line's writer (for
@@ -142,12 +143,12 @@ impl Context<'_> {
     }
 }
 
-/// A connection's input that ends when its line is closed. Reads never time out: waiting reads
+/// A connection's input that ends on close or write failure. Reads never time out: waiting reads
 /// check the line every `READ_POLL`, so framing readers (`BufReader`, `read_exact`) only see
 /// data, the end of the input or a real error.
 pub struct Reader<'a> {
     stream: TcpStream,
-    stop: &'a Stop,
+    shared: &'a Shared,
 }
 
 impl Reader<'_> {
@@ -160,7 +161,7 @@ impl Reader<'_> {
 impl Read for Reader<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         loop {
-            if self.stop.is_stopped() {
+            if self.shared.stopped() || self.shared.write_failed.load(Ordering::Relaxed) {
                 return Ok(0);
             }
             match self.stream.read(buf) {
@@ -173,6 +174,9 @@ impl Read for Reader<'_> {
 
 struct Shared {
     stop: Stop,
+    /// After a write timeout on Windows, shutdown can return NotConnected while reads keep
+    /// timing out. Signal the reader directly so it can end the connection.
+    write_failed: AtomicBool,
     status: Mutex<Status>,
     /// The socket to send through, while connected.
     writer: Mutex<Option<TcpStream>>,
@@ -195,8 +199,7 @@ impl Shared {
     }
 
     /// Writes through the writer within one overall [`WRITE_TIMEOUT`] (never extended by partial
-    /// writes), counting into `counter` if given. On error (including timeout or close), shuts the
-    /// socket down and drops the writer so the session ends and reconnects.
+    /// writes), counting into `counter` if given. On error, signals the reader to reconnect.
     fn send(&self, bytes: &[u8], counter: Option<&Counter>) -> io::Result<()> {
         let mut slot = lock(&self.writer);
         let Some(stream) = slot.as_mut() else {
@@ -209,7 +212,7 @@ impl Shared {
         };
         drop(io);
         if let Err(err) = written {
-            let _ = stream.shutdown(Shutdown::Both);
+            self.write_failed.store(true, Ordering::Relaxed);
             *slot = None;
             return Err(err);
         }
@@ -237,14 +240,18 @@ fn run<E: Display>(
             Some(stream) => Ok(stream),
             None => Deadline::after(CONNECT_TIMEOUT).with_stop(&shared.stop).connect(addr),
         };
-        let error = match stream.and_then(|stream| stream.set_nodelay(true).map(|()| stream)) {
-            Ok(stream) => match session(&context, stream) {
-                Ok(()) => "the other end closed the connection".to_owned(),
-                Err(error) => error.to_string(),
-            },
-            Err(error) => error.to_string(),
+        let result = match stream.and_then(|stream| stream.set_nodelay(true).map(|()| stream)) {
+            Ok(stream) => session(&context, stream).map_err(|error| error.to_string()),
+            Err(error) => Err(error.to_string()),
         };
+        // Retire the writer before clearing its flag. The next handshake may read first.
         *lock(&shared.writer) = None;
+        let write_failed = shared.write_failed.swap(false, Ordering::Relaxed);
+        let error = match result {
+            Ok(()) if write_failed => "write failed".to_owned(),
+            Ok(()) => "the other end closed the connection".to_owned(),
+            Err(error) => error,
+        };
         if shared.stopped() {
             break;
         }
@@ -285,12 +292,36 @@ impl Reconnect {
     }
 }
 
+/// Accepts a test connection with bounded waits for both the handshake and subsequent I/O.
+#[cfg(test)]
+pub(crate) fn accept_peer(listener: &std::net::TcpListener, timeout: Duration) -> TcpStream {
+    listener.set_nonblocking(true).unwrap();
+    let deadline = Instant::now() + timeout;
+    loop {
+        match listener.accept() {
+            Ok((peer, _)) => {
+                peer.set_nonblocking(false).unwrap();
+                peer.set_read_timeout(Some(timeout)).unwrap();
+                peer.set_write_timeout(Some(timeout)).unwrap();
+                return peer;
+            }
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "line did not connect");
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(err) => panic!("{err}"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::net::TcpListener;
+    use std::net::{Shutdown, TcpListener};
     use std::sync::mpsc;
 
     use super::*;
+
+    const SOCKET_TIMEOUT: Duration = Duration::from_secs(5);
 
     #[test]
     fn reconnects_quickly_then_calmly() {
@@ -328,7 +359,7 @@ mod tests {
     }
 
     fn wait_for(line: &Line, rx: &mpsc::Receiver<()>, status: &Status) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + SOCKET_TIMEOUT;
         while line.status() != *status {
             assert!(Instant::now() < deadline, "timed out; status {:?}", line.status());
             let _ = rx.recv_timeout(Duration::from_millis(50));
@@ -342,7 +373,7 @@ mod tests {
         let (rx, notify) = notifier();
         let line = Line::spawn("test", addr, None, notify, shouting);
 
-        let (mut peer, _) = listener.accept().unwrap();
+        let mut peer = accept_peer(&listener, SOCKET_TIMEOUT);
         wait_for(&line, &rx, &Status::Connected);
         peer.write_all(b"hello").unwrap();
         let mut echo = [0; 5];
@@ -351,7 +382,7 @@ mod tests {
 
         // The other end hangs up: the line comes back.
         drop(peer);
-        let (mut peer, _) = listener.accept().unwrap();
+        let mut peer = accept_peer(&listener, SOCKET_TIMEOUT);
         wait_for(&line, &rx, &Status::Connected);
         let sent = Counter::default();
         line.send(b"typed", &sent);
@@ -366,7 +397,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let (rx, notify) = notifier();
         let line = Line::spawn("test", addr, None, notify, shouting);
-        let (mut peer, _) = listener.accept().unwrap();
+        let mut peer = accept_peer(&listener, SOCKET_TIMEOUT);
         wait_for(&line, &rx, &Status::Connected);
 
         let closing = Instant::now();
@@ -392,6 +423,51 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_write_ends_the_read_even_when_the_peer_stays_open() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let line = Line::spawn(
+            "test",
+            addr,
+            None,
+            || {},
+            |context, stream| {
+                let mut reader = context.reader(stream)?;
+                let mut greeting = [0];
+                reader.read_exact(&mut greeting)?;
+                context.connected(reader.stream())?;
+                context.send(&greeting)?;
+                io::copy(&mut reader, &mut io::sink()).map(|_| ())
+            },
+        );
+        let mut peer = accept_peer(&listener, SOCKET_TIMEOUT);
+        peer.write_all(b"a").unwrap();
+        let mut echo = [0];
+        peer.read_exact(&mut echo).unwrap();
+        assert_eq!(&echo, b"a");
+        assert_eq!(line.status(), Status::Connected);
+
+        // Fail writes on a separate socket so even a successful shutdown cannot wake the reader.
+        let writer = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).unwrap();
+        let _other = accept_peer(&listener, SOCKET_TIMEOUT);
+        writer.shutdown(Shutdown::Write).unwrap();
+        *lock(&line.shared.writer) = Some(writer);
+        let sent = Counter::default();
+        line.send(b"x", &sent);
+        assert_eq!(sent.total().bytes, 0);
+
+        // The replacement must read its greeting before publishing a new writer.
+        let mut next = accept_peer(&listener, SOCKET_TIMEOUT);
+        let status = line.status();
+        assert!(
+            matches!(status, Status::Connecting { last_error: Some(e), .. } if e == "write failed")
+        );
+        next.write_all(b"b").unwrap();
+        next.read_exact(&mut echo).unwrap();
+        assert_eq!(&echo, b"b");
+    }
+
+    #[test]
     fn sending_to_a_stalled_peer_returns_promptly_and_reconnects() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -399,7 +475,7 @@ mod tests {
         let line = Line::spawn("test", addr, None, notify, shouting);
 
         // Accept and never read so the peer's receive buffer eventually fills.
-        let _stalled = listener.accept().unwrap();
+        let _stalled = accept_peer(&listener, SOCKET_TIMEOUT);
         wait_for(&line, &rx, &Status::Connected);
 
         let sent = Counter::default();
@@ -420,21 +496,6 @@ mod tests {
         assert!(sent.total().bytes > 0, "should fill the socket buffer before timing out");
         assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
 
-        // After shutting down the stalled connection, the line reconnects cleanly.
-        listener.set_nonblocking(true).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            match listener.accept() {
-                Ok((_peer, _)) => break,
-                Err(err) if err.kind() == ErrorKind::WouldBlock => {
-                    assert!(
-                        Instant::now() < deadline,
-                        "line did not reconnect after write timeout"
-                    );
-                    thread::sleep(Duration::from_millis(20));
-                }
-                Err(err) => panic!("{err}"),
-            }
-        }
+        let _reconnected = accept_peer(&listener, SOCKET_TIMEOUT);
     }
 }
