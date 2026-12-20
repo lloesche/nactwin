@@ -462,6 +462,11 @@ impl Session {
         });
     }
 
+    /// The GNSS location for this boot, unaffected by edits for the next one.
+    pub(crate) fn place(&self) -> Option<crate::settings::Place> {
+        self.unit.as_ref()?.machine.place()
+    }
+
     /// The running machine's telematics box, where the car has one.
     pub fn telematics_box(&self) -> Option<nac_atb::Control> {
         self.unit.as_ref()?.machine.telematics_box()

@@ -46,6 +46,7 @@ pub(crate) mod ui;
 pub mod usb;
 pub mod vnc;
 pub mod vuc;
+mod weather;
 
 // Only enables features (see Cargo.toml).
 #[cfg(target_os = "linux")]

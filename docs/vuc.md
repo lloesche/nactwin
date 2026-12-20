@@ -125,6 +125,15 @@ saving change on the PC therefore shifts the car clock too. The BSI ignores
 repeats and differences of one minute or less because the frames omit seconds.
 **Reset clock to PC time** in the sidebar clears that adjustment.
 
+The BSI sends the filtered outside temperature (`T_EXT_FILT`) in byte 6 of `0x0F6`.
+The Wave 2 sensor framework maps this to signal 330, starting at bit 48 with a width of 8.
+The [PSA comfort CAN database](https://github.com/krivospitsky/PSA-CANbus-reverse-engineering/blob/master/can_confort.dbc)
+identifies its offset and describes the conversion in the signal comment. Each step is half a
+degree above −40 °C. For example, −7 °C gives 66. The dashboard supplies whole degrees and
+shares the BSI's reading with the cluster. The VUC sends it on CAN when the plug-in opens
+and whenever it changes. With the default coding, the media and climate screens show
+the cabin setpoints. Neither screen shows the outside reading.
+
 The frames the emulated VUC sends:
 
 | Id | Signals |
@@ -296,7 +305,7 @@ What the emulated VUC does on each channel:
 |---|---|
 | `vuc_sys` | asks for the application mode the ignition implies (see [Ignition](#ignition)) |
 | `vuc_key`, `vuc_key2` | sends the host's keys and turns to both. A key going down is a press (0); held for a second (an assumption: the firmware doesn't show the VUC's threshold) a long press (6); its release a short press (5), or after a long press a release (9). A host that goes away releases the keys it held |
-| `vuc_can` | once the plug-in announces itself, and whenever the vehicle changes, sends the state frames above: parked with the ignition on, standing, not in reverse, parking brake on, lights off, daylight, 20 °C, 10 000 km; plus the car's local date and time on `0x276` every second (24-hour format, supplied by the host BSI). Encodings the firmware doesn't show (the ignition state's values, the temperatures' offsets) follow PSA practice. Outgoing frames the firmware writes (`op` 1 standard and `op` 2 segmented USDT) are forwarded to the host as `can <id> <hex>` ([cluster.md](cluster.md)) |
+| `vuc_can` | once the plug-in announces itself, and whenever the vehicle changes, sends the state frames above: parked with the ignition on, standing, not in reverse, parking brake on, lights off, daylight, 20 °C before an outside sensor reading, 10 000 km; plus the car's local date and time on `0x276` every second (24-hour format, supplied by the host BSI). Encodings the firmware doesn't show (the ignition state's values, the temperatures' offsets) follow PSA practice. Outgoing frames the firmware writes (`op` 1 standard and `op` 2 segmented USDT) are forwarded to the host as `can <id> <hex>` ([cluster.md](cluster.md)) |
 | `vuc_aud`, `vuc_engsnd`, `vuc_rad` | confirms every request |
 | `vuc_swl` | reports its versions (1.0.0.0, the emulator's own) and refuses updates (`09 2a 00`): a VUC update fails at once, cleanly |
 | `vuc_tra` | completes the timestamp synchronisation with its clock (milliseconds since it started) and accepts the trace configuration; sends no log lines or values |
@@ -316,6 +325,7 @@ The host sends:
 
 | Line | Meaning |
 |---|---|
+| `outside-temperature <degrees>` | the BSI outside sensor in whole °C (−40 to 87), e.g. `outside-temperature -5` |
 | `language <name>` | the car's display language, e.g. `language german` |
 | `climate <hex> on/off` | front climate frame (eight bytes) and rear switch |
 | `aids <beam> <lane> <parking> <blind-spot> <traction> <stop-start>` | BSI driving aid states, each `on` or `off` |

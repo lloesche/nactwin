@@ -161,7 +161,7 @@ impl Sidebar {
 
         ui.separator();
         ui.heading("Settings");
-        self.settings_section(ui, session, &mut actions);
+        self.settings_section(ui, session, &mut actions, attached);
 
         ui.separator();
         ui.heading("Logs");
@@ -253,6 +253,7 @@ impl Sidebar {
         ui: &mut Ui,
         session: &mut Session,
         actions: &mut Vec<SidebarAction>,
+        attached: bool,
     ) {
         let effective = self.settings.effective();
         if let Some(resets) = setting_checkbox(
@@ -327,6 +328,31 @@ impl Sidebar {
             .clicked()
         {
             actions.push(SidebarAction::ResetClock);
+        }
+
+        let mut real = self.settings.saved().real_weather;
+        let mut fixed = self.settings.saved().fixed_temperature;
+        ui.horizontal(|ui| {
+            if !attached {
+                ui.checkbox(&mut real, "Real weather");
+            }
+            if real && !attached {
+                ui.hyperlink_to("Location (0.1°) → Open-Meteo", "https://open-meteo.com/")
+                    .on_hover_text("Sends the car’s location rounded to 0.1° every 15 minutes.");
+            } else {
+                ui.label("Outside");
+                ui.add(
+                    egui::DragValue::new(&mut fixed)
+                        .range(nac_vuc::can::OUTSIDE_TEMPERATURE)
+                        .suffix(" °C"),
+                );
+            }
+        });
+        if real != self.settings.saved().real_weather
+            || fixed != self.settings.saved().fixed_temperature
+        {
+            self.settings.set_weather(real, fixed);
+            report_save_result(self.settings.save(&self.data_dir), session);
         }
 
         let place_overridden = self.settings.overrides().place.is_some();

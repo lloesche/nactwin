@@ -512,7 +512,7 @@ struct QemuMachine {
     worker_state: Arc<WorkerState>,
     worker: Option<thread::JoinHandle<()>>,
     /// Where the car is, and what its radio receives; they end with the machine.
-    _car: Option<Car>,
+    car: Option<Car>,
     endpoints: Endpoints,
     console: Option<TcpStream>,
     /// See [`Machine::take_notices`].
@@ -543,7 +543,7 @@ impl QemuMachine {
             coding: None,
             worker_state,
             worker: Some(worker),
-            _car: car,
+            car,
             endpoints,
             console,
             notices,
@@ -568,6 +568,10 @@ impl QemuMachine {
 }
 
 impl Machine for QemuMachine {
+    fn place(&self) -> Option<crate::settings::Place> {
+        self.car.as_ref().map(|car| car.place)
+    }
+
     fn take_coding(&mut self) -> Option<CodingReport> {
         self.coding.take()
     }

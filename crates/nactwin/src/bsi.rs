@@ -117,6 +117,11 @@ impl Bsi {
         &self.can
     }
 
+    /// Updates the outside sensor shared by the cluster and the head unit.
+    pub fn set_outside_temperature(&mut self, value: i8) {
+        self.can.outside_temperature = value;
+    }
+
     /// Sets the display language shared by the instrument cluster and the head unit.
     pub fn set_language(&mut self, language: Language) {
         self.can.language = language;

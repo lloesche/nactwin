@@ -233,6 +233,21 @@ fn toggling_watchdog_and_radio_sound_in_the_sidebar_saves_settings_json() {
 }
 
 #[test]
+fn switching_off_real_weather_restores_the_fixed_outside_temperature() {
+    let mut h = Harness::new("weather", UserSettings::default(), false);
+    assert!(h.has_text_containing("Open-Meteo"));
+    h.click_text("Real weather");
+    assert!(!Settings::load(&h.data_dir).unwrap().real_weather);
+    h.click_text("20");
+    h.frame(vec![Event::Text("-7".into())]);
+    h.click_text("Outside");
+    assert_eq!(Settings::load(&h.data_dir).unwrap().fixed_temperature, -7);
+    assert_eq!(h.app.vehicle().can().outside_temperature, -7);
+    h.click_text("Real weather");
+    assert!(Settings::load(&h.data_dir).unwrap().real_weather);
+}
+
+#[test]
 fn editing_and_resetting_the_car_place_in_the_sidebar_validates_and_saves() {
     let mut h = Harness::new("place", UserSettings::default(), false);
 

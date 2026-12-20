@@ -571,6 +571,9 @@ const IGNITION: Signal = Signal::new(3, 2);
 const COOLANT: Signal = Signal::new(8, 8);
 /// Odometer in 0.1 km (`KM_TOTAL`).
 const ODOMETER: Signal = Signal::new(16, 24);
+/// Whole Celsius degrees representable in the BSI's unsigned half-degree byte.
+pub const OUTSIDE_TEMPERATURE: std::ops::RangeInclusive<i8> = -40..=87;
+
 /// Outside temperature (`T_EXT_FILT`; PSA: (°C + 40) × 2).
 const OUTSIDE: Signal = Signal::new(48, 8);
 /// Reverse gear engaged (`ETAT_MA`).

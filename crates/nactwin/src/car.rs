@@ -94,6 +94,8 @@ pub struct CarSettings {
 
 /// A running machine's car.
 pub struct Car {
+    /// The place used by the running GNSS receiver and the outside sensor.
+    pub place: Place,
     _position: PositionLink,
     _broadcast: Option<Broadcast>,
 }
@@ -112,7 +114,7 @@ impl Car {
             .broadcast
             .clone()
             .map(|broadcast| Broadcast::start(broadcast, settings.place.position(), links.radio));
-        Car { _position: position, _broadcast: broadcast }
+        Car { place: settings.place, _position: position, _broadcast: broadcast }
     }
 }
 

@@ -194,6 +194,10 @@ impl Vuc {
                 self.vehicle.settings = settings;
                 self.vehicle_frames()
             }
+            HostMessage::OutsideTemperature(value) => {
+                self.vehicle.outside_temperature = value;
+                self.vehicle_frames()
+            }
             HostMessage::Language(language) => {
                 self.vehicle.language = language;
                 self.vehicle_frames()
@@ -728,6 +732,22 @@ mod tests {
         {
             assert!(frames.contains(&Action::send(VucDevice::Can, can::bus_frame(id, &data))));
         }
+    }
+
+    #[test]
+    fn the_bsi_reports_the_outside_temperature_on_can_ready_and_when_it_changes() {
+        let now = Instant::now();
+        let mut vuc = Vuc::new(now);
+        let frame = |value| {
+            Action::send(
+                VucDevice::Can,
+                can::bus_frame(0x0f6, &[8, 59, 1, 0x86, 0xa0, 0, value, 0]),
+            )
+        };
+        assert!(vuc.host_message(&HostMessage::OutsideTemperature(-7), now).is_empty());
+        let ready = wrote_frame(&[0x42, 0, 0, 0, 0, 1]);
+        assert!(vuc.device_event(VucDevice::Can, &ready, now).contains(&frame(66)));
+        assert!(vuc.host_message(&HostMessage::OutsideTemperature(31), now).contains(&frame(142)));
     }
 
     #[test]

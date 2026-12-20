@@ -13,6 +13,7 @@
 //! | Line | Meaning |
 //! |---|---|
 //! | `hello 1` | the vehicle is connected; the VUC answers with `hello`, plus `mode` once past booting (`soc_ready`) or `mode visual-off` during a silent pre-wake |
+//! | `outside-temperature <degrees>` | the BSI's outside temperature in whole °C |
 //! | `language <name>` | the BSI's display language |
 //! | `climate <hex> on/off` | front climate frame and rear climate switch |
 //! | `aids <beam> <lane> <parking> <blind-spot> <traction> <stop-start>` | driving aid states (on or off) |
@@ -70,6 +71,8 @@ pub enum HostMessage {
     Hello {
         version: u32,
     },
+    /// The outside sensor reading in whole °C.
+    OutsideTemperature(i8),
     /// The car selected a display language.
     Language(Language),
     /// The instrument cluster requested a secondary LVDS2 display mode (`0x2d7`).
@@ -177,6 +180,7 @@ impl fmt::Display for HostMessage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             HostMessage::Hello { version } => write!(f, "hello {version}"),
+            HostMessage::OutsideTemperature(value) => write!(f, "outside-temperature {value}"),
             HostMessage::Language(language) => write!(f, "language {}", language.name()),
             HostMessage::Climate(c) => write!(f, "climate {} {}", hex(&c.front()), on_off(c.rear)),
             HostMessage::Aids(aids) => write!(
@@ -250,8 +254,9 @@ impl fmt::Display for GuestMessage {
     }
 }
 
-const HOST_KEYWORDS: [&str; 19] = [
+const HOST_KEYWORDS: [&str; 20] = [
     "hello",
+    "outside-temperature",
     "language",
     "cluster-display",
     "cluster-theme",
@@ -298,6 +303,11 @@ impl HostMessage {
             ["cluster-theme", index] => {
                 index.parse().ok().and_then(ClusterTheme::new).map(HostMessage::ClusterTheme)
             }
+            ["outside-temperature", value] => value
+                .parse()
+                .ok()
+                .filter(|t| crate::can::OUTSIDE_TEMPERATURE.contains(t))
+                .map(HostMessage::OutsideTemperature),
             ["language", name] => Language::from_name(name).map(HostMessage::Language),
             ["aids", beam, lane, park, blind, traction, stop] => {
                 parse_aids([beam, lane, park, blind, traction, stop])
@@ -482,6 +492,8 @@ mod tests {
     fn host_messages_round_trip() {
         for message in [
             HostMessage::Hello { version: VERSION },
+            HostMessage::OutsideTemperature(-40),
+            HostMessage::OutsideTemperature(87),
             HostMessage::Language(Language::English),
             HostMessage::Climate(Climate::default()),
             HostMessage::Aids(DrivingAids { stop_start: false, ..Default::default() }),
@@ -583,6 +595,9 @@ mod tests {
             "ignition maybe",
             "language",
             "language unknown",
+            "outside-temperature -41",
+            "outside-temperature 88",
+            "outside-temperature NaN",
             "language german extra",
             "cluster-display",
             "aids on off on on off unknown",

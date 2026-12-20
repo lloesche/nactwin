@@ -161,6 +161,11 @@ pub enum ShutdownMode {
 pub trait Machine: Send {
     fn endpoints(&self) -> &Endpoints;
 
+    /// The running car's GNSS location, unknown on an external machine.
+    fn place(&self) -> Option<crate::settings::Place> {
+        None
+    }
+
     /// A locally prepared calibration supplies the editor's coding catalogue.
     fn take_coding(&mut self) -> Option<CodingReport> {
         None

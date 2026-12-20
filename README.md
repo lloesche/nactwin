@@ -77,6 +77,15 @@ the NAND and eMMC. A laptop in the cockpit shows the debug UART's boot messages 
 provides a root shell. See [docs/emulator.md](docs/emulator.md) for the
 runtime and `--vnc` to show an emulator started separately.
 
+**Real weather** is on by default for local machines. Every 15 minutes the app sends the
+car's GNSS latitude and longitude rounded to 0.1° to [Open-Meteo](https://open-meteo.com/).
+The outside temperature uses its current air temperature at two metres, rounded to whole
+degrees Celsius. If a request fails, the app keeps the last reading for that place in memory
+or uses the fixed temperature (initially 20 °C). Turn off **Real weather** in the sidebar
+to set a fixed temperature and stop further weather requests. External machines use the
+fixed value. If settings cannot be read, weather requests stay off until you switch them
+back on or fix the settings file.
+
 Open **Vehicle coding** in the sidebar after starting a local unit to search its firmware's
 coding keys. A checkbox represents a known switch. Other values use a byte or fixed-length
 hex. Changes apply on the next boot. **Reset to my car** restores the car's settings.
@@ -110,6 +119,10 @@ Firmware, keys and anything derived from them are not part of this repository.
   Wikipedia articles on transmitter sites and licensed under
   [CC BY-SA 4.0](crates/nac-broadcast/data/transmitters/LICENSE) (see
   [ATTRIBUTION.md](crates/nac-broadcast/data/transmitters/ATTRIBUTION.md)).
+
+Weather data by [Open-Meteo](https://open-meteo.com/) under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The
+[free API](https://open-meteo.com/en/terms) is for non-commercial use.
 
 The bundled stream table in `crates/nac-broadcast/data/streams.tsv` holds factual live stream
 URLs prefetched from [radio-browser.info](https://www.radio-browser.info/) (whose accumulated

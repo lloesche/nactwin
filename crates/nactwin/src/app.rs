@@ -77,6 +77,7 @@ pub struct Config {
 pub struct NactwinApp {
     session: Session,
     sidebar: Sidebar,
+    weather: crate::weather::Weather,
     attach: Option<SocketAddr>,
     attach_console: Option<SocketAddr>,
     attach_touch: Option<SocketAddr>,
@@ -138,6 +139,7 @@ impl NactwinApp {
         vehicle.restore_switches(saved.driving_aids, saved.vehicle_settings);
         vehicle.set_clock_offset(saved.clock_offset_minutes);
         vehicle.set_language(saved.language);
+        vehicle.set_outside_temperature(saved.fixed_temperature);
         // A unit attached to or launched with `--start` is running, so the car is unlocked and
         // ignition is on; interactive sessions otherwise start parked and centrally locked.
         if config.start || config.attach.is_some() {
@@ -151,6 +153,7 @@ impl NactwinApp {
         let mut app = NactwinApp {
             session,
             sidebar,
+            weather: Default::default(),
             attach: config.attach,
             attach_console: config.attach_console,
             attach_touch: config.attach_touch,
@@ -354,6 +357,19 @@ impl NactwinApp {
         }
     }
 
+    fn update_temperature(&mut self, now: Instant) {
+        let saved = self.sidebar.settings().saved();
+        let degrees = self
+            .session
+            .place()
+            .and_then(|place| self.weather.poll(place, saved.real_weather, now))
+            .unwrap_or(saved.fixed_temperature);
+        if degrees != self.vehicle.can().outside_temperature {
+            self.vehicle.set_outside_temperature(degrees);
+            self.send_vuc(&[HostMessage::OutsideTemperature(degrees)]);
+        }
+    }
+
     fn apply_clock_offset(&mut self, offset: i32) {
         self.vehicle.set_clock_offset(offset);
         self.sidebar.save_clock_offset(offset, &mut self.session);
@@ -365,6 +381,7 @@ impl NactwinApp {
         vec![
             HostMessage::ShutdownMediaEvo { enabled: saved.shutdown_media_evo },
             HostMessage::Language(self.vehicle.can().language),
+            HostMessage::OutsideTemperature(self.vehicle.can().outside_temperature),
             HostMessage::ClusterTheme(saved.cluster_theme),
             HostMessage::ClusterDisplay(self.cluster_display_mode()),
             HostMessage::Climate(saved.climate),
@@ -617,6 +634,7 @@ impl NactwinApp {
         // Tick the BSI ahead of `update_controls` so `vuc_sync` is populated before any new link
         // thread spawns and can greet.
         self.drive_vehicle(ctx, now, |v| v.tick(now));
+        self.update_temperature(now);
         self.update_controls(ctx, now);
         if let Some(clock) =
             self.vehicle.clock(now, || (SystemTime::now(), crate::os::local_utc_offset_secs()))
@@ -699,6 +717,12 @@ impl NactwinApp {
     fn status_bar(&mut self, ui: &mut Ui, vuc: VucStatus) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.toggle_value(&mut self.show_sidebar, "Sidebar");
+            if !self.show_sidebar
+                && self.sidebar.settings().saved().real_weather
+                && self.weather.last.is_some()
+            {
+                ui.hyperlink_to("Open-Meteo", "https://open-meteo.com/");
+            }
             console_toggle(
                 ui,
                 &mut self.dashboard.console_enlarged,
@@ -1611,6 +1635,18 @@ mod tests {
     }
 
     #[test]
+    fn without_a_local_car_the_cluster_and_the_greeting_use_the_fixed_temperature() {
+        let mut test = TestApp::new("weather", false);
+        let mut settings = UserSettings::default();
+        settings.set_weather(false, -17);
+        test.app.sidebar = Sidebar::new(test.dir.clone(), test.dir.clone(), settings);
+        test.app.weather.last = Some(25);
+        test.app.update_temperature(Instant::now());
+        assert_eq!(test.app.vehicle.can().outside_temperature, -17);
+        assert!(test.app.vuc_sync_messages().contains(&HostMessage::OutsideTemperature(-17)));
+    }
+
+    #[test]
     fn language_changes_reach_the_cluster_even_before_the_vuc_connects() {
         use nac_vuc::can::Language;
 
@@ -1729,6 +1765,7 @@ mod tests {
             // Receiving the initial sync lines proves VucSession finished its handshake.
             assert_eq!(lines.next().unwrap().unwrap(), "option shutdown-media-evo off");
             assert_eq!(lines.next().unwrap().unwrap(), "language german");
+            assert_eq!(lines.next().unwrap().unwrap(), "outside-temperature 20");
             let _ = ready_tx.send(());
             for line in lines {
                 let Ok(line) = line else { break };

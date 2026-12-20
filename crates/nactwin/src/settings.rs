@@ -17,6 +17,8 @@
 //! }
 //! ```
 //!
+//! - `real_weather`: look up outside temperature for the GNSS location, rounded to 0.1°.
+//! - `fixed_temperature`: outside temperature in °C with weather off or before a reading.
 //! - `place`: where the car is parked. The emulated GNSS receiver reports it, and the radio
 //!   receives the stations on air there. Without it the car is parked in Hamburg
 //!   ([`Place::DEFAULT`]); `--place` on the command line overrides it for one run without saving.
@@ -89,6 +91,11 @@ pub enum SettingsError {
 pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub place: Option<Place>,
+    /// Use the parked car's location to request the current outside temperature.
+    pub real_weather: bool,
+    /// Outside temperature while offline or before the first reading.
+    #[serde(deserialize_with = "read_temperature")]
+    pub fixed_temperature: i8,
     /// The display language selected for the car.
     #[serde(with = "language_serde")]
     pub language: Language,
@@ -110,6 +117,14 @@ pub struct Settings {
     pub coding: nac_image::factory::Coding,
 }
 
+fn read_temperature<'de, D: serde::Deserializer<'de>>(data: D) -> Result<i8, D::Error> {
+    let value = i8::deserialize(data)?;
+    if !nac_vuc::can::OUTSIDE_TEMPERATURE.contains(&value) {
+        return Err(serde::de::Error::custom("outside temperature must be -40 to 87 °C"));
+    }
+    Ok(value)
+}
+
 fn read_climate<'de, D: serde::Deserializer<'de>>(
     data: D,
 ) -> Result<nac_vuc::can::climate::Climate, D::Error> {
@@ -124,6 +139,8 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             place: None,
+            real_weather: true,
+            fixed_temperature: nac_vuc::can::Vehicle::default().outside_temperature,
             language: Language::default(),
             cluster_theme: ClusterTheme::default(),
             climate: Default::default(),
@@ -197,7 +214,9 @@ impl UserSettings {
             Err(err) => {
                 let message = error_chain(&err);
                 log::error!("{message}");
-                UserSettings { saved: Settings::default(), overrides, read_error: Some(message) }
+                // A broken file may contain an opt-out. Do not send even a CLI location.
+                let saved = Settings { real_weather: false, ..Settings::default() };
+                UserSettings { saved, overrides, read_error: Some(message) }
             }
         }
     }
@@ -260,6 +279,12 @@ impl UserSettings {
         self.saved.driving_aids = aids;
         self.saved.vehicle_settings = settings;
         true
+    }
+
+    /// Keeps the manual temperature when real weather is switched back on.
+    pub(crate) fn set_weather(&mut self, real: bool, fixed: i8) {
+        self.saved.real_weather = real;
+        self.saved.fixed_temperature = fixed;
     }
 
     /// Sets the car's language and returns whether it changed.
@@ -643,6 +668,8 @@ mod tests {
     fn malformed_invalid_and_unknown_keys_are_rejected() {
         let dir = temp_dir("invalid");
         for bad in [
+            r#"{ "fixed_temperature": -41 }"#,
+            r#"{ "fixed_temperature": 88 }"#,
             r#"{ "place": { "latitude": 95, "longitude": 0 } }"#,
             r#"{ "place": { "latitude": 50, "longitude": 8, "altitude": 50000 } }"#,
             r#"{ "plaec": {} }"#,
@@ -667,6 +694,8 @@ mod tests {
         let dir = temp_dir("save");
         let first = Settings {
             place: Some(Place::new(53.5511, 9.9937, 12.0).unwrap()),
+            real_weather: false,
+            fixed_temperature: -7,
             language: Language::English,
             cluster_theme: ClusterTheme::new(4).unwrap(),
             vehicle_settings: nac_vuc::can::VehicleSettings {
@@ -734,6 +763,19 @@ mod tests {
         assert!(reloaded.shutdown_media_evo);
         assert_eq!(reloaded.place, saved.place, "CLI --place was not saved");
         assert!(reloaded.radio_sound, "CLI --radio-sound was not saved");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn real_weather_defaults_on_only_when_settings_can_be_read_or_are_absent() {
+        let dir = temp_dir("weather-default");
+        let overrides =
+            Overrides { place: Some(Place::new(1.0, 2.0, 0.0).unwrap()), ..Overrides::default() };
+        assert!(UserSettings::load(&dir, overrides.clone()).saved().real_weather);
+        let broken = r#"{ "real_weather": false, "watcdhog": "log" }"#;
+        fs::write(dir.join(FILE), broken).unwrap();
+
+        assert!(!UserSettings::load(&dir, overrides).saved().real_weather);
         fs::remove_dir_all(dir).unwrap();
     }
 
