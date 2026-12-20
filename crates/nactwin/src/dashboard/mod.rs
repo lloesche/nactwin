@@ -4,6 +4,7 @@
 //! telematics box, its roof panel with the SOS and assistance buttons.
 //!
 //! - `art`: the artwork, typed: layers of painted paths, and the controls' poses;
+//! - `hatch`: repeatable 45° diagonal tile hatching over static and moving cluster tiles;
 //! - `motion`: pure state machine, timing tables and display-list composer for the upper panel;
 //! - `upper`: thin executor that draws the upper panel's display list;
 //! - `raster`: the layers rendered into images once per window size;
@@ -20,6 +21,7 @@ mod cluster;
 mod cluster_fonts;
 mod controls;
 mod fit;
+mod hatch;
 mod motion;
 mod raster;
 mod splash;
@@ -137,9 +139,7 @@ enum SpriteKey {
     PersonalLayer(&'static str),
     LayerSlice(&'static str, usize, usize),
     Group(&'static [&'static str]),
-    Recipe(MotionRecipe),
-    RecipeNoText(MotionRecipe),
-    LayeredRecipe(&'static str, MotionRecipe),
+    Recipe { backdrop: Option<&'static str>, recipe: MotionRecipe, translated: bool },
     CitroenLogo,
     ClusterRadio(RadioArtwork),
     IdleNeedle,
@@ -218,11 +218,8 @@ impl Dashboard {
         self.sprites.retain(|key| match key {
             SpriteKey::Layer(id) | SpriteKey::LayerSlice(id, _, _) => !theme::is_themed_layer(id),
             SpriteKey::Group(ids) => !ids.iter().any(|&id| theme::is_themed_layer(id)),
-            SpriteKey::Recipe(recipe) | SpriteKey::RecipeNoText(recipe) => {
-                !self.art.recipe(*recipe).iter().any(|id| theme::is_themed_layer(id))
-            }
-            SpriteKey::LayeredRecipe(backdrop, recipe) => {
-                !theme::is_themed_layer(backdrop)
+            SpriteKey::Recipe { backdrop, recipe, .. } => {
+                !backdrop.is_some_and(theme::is_themed_layer)
                     && !self.art.recipe(*recipe).iter().any(|id| theme::is_themed_layer(id))
             }
             SpriteKey::Plate(_)
@@ -730,16 +727,14 @@ mod tests {
             cluster::labels::labels(Language::English).is_some_and(|l| l.lettering(id).is_some())
         };
         assert!(!dashboard.sprites.keys().any(|key| match key {
-            SpriteKey::Recipe(MotionRecipe::Service) => true,
+            SpriteKey::Recipe { recipe: MotionRecipe::Service, translated: false, .. } => true,
             SpriteKey::Layer(id) => is_translated(id),
             _ => false,
         }));
-        assert!(
-            dashboard
-                .sprites
-                .keys()
-                .any(|key| matches!(key, SpriteKey::RecipeNoText(MotionRecipe::Service)))
-        );
+        assert!(dashboard.sprites.keys().any(|key| matches!(
+            key,
+            SpriteKey::Recipe { backdrop: None, recipe: MotionRecipe::Service, translated: true }
+        )));
         let german = draw(&mut dashboard, Language::German);
         for label in ["Nicht", "kartographierter", "Bereich"] {
             assert_eq!(german.0.iter().filter(|s| *s == label).count(), 1, "{label}");
@@ -926,12 +921,10 @@ mod tests {
             k,
             SpriteKey::Group(ids) if *ids == ["tell-tales", "tell-service"]
         )));
-        assert!(
-            dashboard
-                .sprites
-                .keys()
-                .any(|k| matches!(k, SpriteKey::Recipe(MotionRecipe::SelfTest)))
-        );
+        assert!(dashboard.sprites.keys().any(|k| matches!(
+            k,
+            SpriteKey::Recipe { backdrop: None, recipe: MotionRecipe::SelfTest, translated: false }
+        )));
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("coolant"))));
 
         let t_steady = t_ign + Duration::from_millis(2050);
@@ -939,9 +932,10 @@ mod tests {
         assert_eq!(cluster_texts, ["20", "0.0", "10000", "P", "20", "10", "0", "0"]);
         assert!(cluster_tex.contains(&touch_tex));
         assert!(cluster_tex.contains(&map_tex));
-        assert!(
-            dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Recipe(MotionRecipe::Service)))
-        );
+        assert!(dashboard.sprites.keys().any(|k| matches!(
+            k,
+            SpriteKey::Recipe { backdrop: None, recipe: MotionRecipe::Service, translated: false }
+        )));
 
         let t_clear = t_ign + Duration::from_millis(7200);
         let (_, clear_tex) = draw_frame(&mut dashboard, &vehicle, t_clear);
@@ -1213,6 +1207,136 @@ mod tests {
         dashboard.set_theme_colors(None, UpperDisplay::Cluster, t2 + Duration::from_millis(50));
         assert!(dashboard.active_theme.is_none());
         assert_eq!(dashboard.palette, ClusterPalette::builtin(&dashboard.art.brick_colors));
+    }
+
+    #[test]
+    fn fahrhilfen_and_minimal_wire_divider_halo_hatches_and_english_acc_labels() {
+        use motion::compose::{ClusterView, Op, Paint, steady_cluster};
+        use nac_vuc::can::Language;
+        use theme::ThemeColors;
+
+        let ctx = egui::Context::default();
+        let mut dashboard = Dashboard::new(&ctx, false);
+        let art = dashboard.art;
+        let timing = &art.motion_timing;
+        let screen = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 900.0));
+        let fit = Fit::cockpit(screen, 1.0);
+        let t0 = Instant::now();
+
+        let draw_ops = |dashboard: &mut Dashboard, language: Language, ops: &[Op]| {
+            let vehicle =
+                CarState { ignition: nac_vuc::can::Ignition::On, language, ..Default::default() };
+            let out = crate::ui::test_frame(
+                &ctx,
+                egui::RawInput { screen_rect: Some(screen), ..Default::default() },
+                |ui| {
+                    dashboard.sprites.begin(&ctx, &fit);
+                    let frame = upper::UpperContext {
+                        art,
+                        slots: &dashboard.cluster_slots,
+                        vehicle: &vehicle,
+                        cluster: None,
+                        palette: &dashboard.palette,
+                        map: None,
+                    };
+                    upper::draw(ui.painter(), &fit, &mut dashboard.sprites, &frame, ops);
+                },
+            );
+            collect_painted_shapes(&out.shapes)
+        };
+
+        // 1. Steady Fahrhilfen caches left-tiles, left-hatch, pane-divider, and composited
+        //    LayeredRecipe (assist-texture + tile-hatch + Assist).
+        let assist_ops = steady_cluster(ClusterView::Fahrhilfen, Scene::default(), timing);
+        let _ = draw_ops(&mut dashboard, Language::German, &assist_ops);
+        assert!(dashboard.sprites.keys().any(|k| *k == SpriteKey::Layer("left-tiles")));
+        assert!(dashboard.sprites.keys().any(|k| *k == SpriteKey::Layer("left-hatch")));
+        assert!(dashboard.sprites.keys().any(|k| *k == SpriteKey::Layer("pane-divider")));
+        let assist_layered = SpriteKey::Recipe {
+            backdrop: Some("assist-texture"),
+            recipe: MotionRecipe::Assist,
+            translated: false,
+        };
+        assert!(dashboard.sprites.keys().any(|k| *k == assist_layered));
+        // Separate Recipe(Assist) (used during reveal) stays theme-invariant across switches.
+        let assist_bare =
+            SpriteKey::Recipe { backdrop: None, recipe: MotionRecipe::Assist, translated: false };
+        let _ = draw_ops(
+            &mut dashboard,
+            Language::German,
+            &[Op {
+                paint: Paint::Recipe(MotionRecipe::Assist),
+                opacity: 1.0,
+                clip: Some(timing.pane),
+            }],
+        );
+        assert!(dashboard.sprites.keys().any(|k| *k == assist_bare));
+
+        // 2. Steady Minimal caches dark-left, minimal-halo, dark-texture, tile-hatch.
+        let minimal_ops = steady_cluster(ClusterView::Minimal, Scene::default(), timing);
+        let _ = draw_ops(&mut dashboard, Language::German, &minimal_ops);
+        assert!(dashboard.sprites.keys().any(|k| *k == SpriteKey::Layer("dark-left")));
+        assert!(dashboard.sprites.keys().any(|k| *k == SpriteKey::Layer("minimal-halo")));
+        assert!(dashboard.sprites.keys().any(|k| *k == SpriteKey::Layer("dark-texture")));
+        assert!(dashboard.sprites.keys().any(|k| *k == SpriteKey::Layer("tile-hatch")));
+
+        // 3. Theme switch evicts tiled/halo/hatch/base and layered-backdrop sprites while keeping
+        //    pane-divider & bare Assist cached.
+        dashboard.set_theme_colors(
+            Some(ThemeColors {
+                header_fill: [0, 0, 0],
+                accent: [187, 4, 25],
+                background: [7, 7, 7],
+            }),
+            UpperDisplay::Cluster,
+            t0,
+        );
+        for evicted in [
+            SpriteKey::LayerSlice("cl-fixed-instruments", 0, 1),
+            SpriteKey::Layer("left-tiles"),
+            SpriteKey::Layer("left-hatch"),
+            SpriteKey::Layer("dark-texture"),
+            SpriteKey::Layer("tile-hatch"),
+            SpriteKey::Layer("minimal-halo"),
+            assist_layered,
+        ] {
+            assert!(
+                !dashboard.sprites.keys().any(|k| *k == evicted),
+                "{evicted:?} must be evicted on theme switch"
+            );
+        }
+        assert!(dashboard.sprites.keys().any(|k| *k == SpriteKey::Layer("pane-divider")));
+        assert!(dashboard.sprites.keys().any(|k| *k == assist_bare));
+
+        // 4. Both bare and LayeredRecipe AssistAcc replace assist-title & assist-gap via Labels
+        //    in non-German languages and preserve vector outlines in German.
+        for paint in [
+            Paint::Recipe(MotionRecipe::AssistAcc),
+            Paint::LayeredRecipe { backdrop: "assist-texture", recipe: MotionRecipe::AssistAcc },
+        ] {
+            let acc_ops = [Op { paint, opacity: 1.0, clip: Some(timing.pane) }];
+            let (en_texts, _) = draw_ops(&mut dashboard, Language::English, &acc_ops);
+            assert_eq!(
+                en_texts.iter().filter(|t| *t == "Distance control").count(),
+                1,
+                "{paint:?}"
+            );
+            assert_eq!(en_texts.iter().filter(|t| *t == "Normal").count(), 1, "{paint:?}");
+            let (de_texts, _) = draw_ops(&mut dashboard, Language::German, &acc_ops);
+            assert!(de_texts.is_empty(), "German {paint:?} must use vector outlines: {de_texts:?}");
+        }
+        assert!(dashboard.sprites.keys().any(|k| matches!(
+            k,
+            SpriteKey::Recipe { backdrop: None, recipe: MotionRecipe::AssistAcc, translated: true }
+        )));
+        assert!(dashboard.sprites.keys().any(|k| matches!(
+            k,
+            SpriteKey::Recipe {
+                backdrop: Some("assist-texture"),
+                recipe: MotionRecipe::AssistAcc,
+                translated: true,
+            }
+        )));
     }
 
     #[test]

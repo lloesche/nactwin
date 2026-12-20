@@ -26,10 +26,10 @@
 //!    - Strongly chromatic solid-header themes on dark canvases (`Ch > DARK_TINT_CHROMA_FLOOR`,
 //!      fitted to the filmed blue theme vs. neutral dark canvases in red, brown, and orange's right
 //!      pane) carry a capped cool-shadow tint (`<= DARK_TINT_CHROMA_MAX`) into dark mosaic
-//!      surfaces, bricks, footer, `personal-background`, and road surfaces, rotating the shadow hue
-//!      smoothly toward OKLCH deep indigo via [`cool_shadow_hue`] so cyan headers keep navy-indigo
-//!      dark panes instead of shifting green into petrol-teal. All other themes keep `c_dark = 0`
-//!      (true neutral grey).
+//!      surfaces, bricks, tiled overlays, diagonal hatches, minimal halo, `personal-background`,
+//!      and footer, rotating the shadow hue smoothly toward OKLCH deep indigo via
+//!      [`cool_shadow_hue`] so cyan headers keep navy-indigo dark panes instead of shifting green
+//!      into petrol-teal. All other themes keep `c_dark = 0` (true neutral grey).
 //! 4. **Selection highlight (`SELECTION_*`) and pre-start canvas (`PRE_CANVAS_*`):**
 //!    - The MODE drawer selection highlight lifts `La` toward `SELECTION_L_MAX` while
 //!      [`gamut_capped_selection_lightness`] keeps saturated low-cusp accents (such as crimson)
@@ -38,9 +38,9 @@
 //!    - The pre-start and welcome-logo backdrop (`pre-background[0]`) scales continuously with
 //!      `c_dark` from mid-dark charcoal (neutral themes) up to the luminous periwinkle-slate
 //!      backdrop measured in the filmed blue car (`PRE_CANVAS_*`).
-//!    - Harmonized 3D driving-assist roads (`ROAD_*`), CAN turn-by-turn guidance accents
-//!      (`GUIDANCE_*`), and dark/neutral-theme `pre-background` are **inferred** from the same
-//!      perceptual model.
+//!    - Driving-assist roads, lane markings, cars, dividers, and warning lamps stay strictly
+//!      theme-invariant. CAN turn-by-turn guidance accents (`GUIDANCE_*`) and dark/neutral-theme
+//!      `pre-background` are **inferred** from the same perceptual model.
 //!
 //! When no local firmware package is available (e.g. `--vnc` attach mode), [`ClusterPalette::builtin`]
 //! keeps the cockpit artwork's own colours untouched (`Cow::Borrowed`) and uses the artwork's
@@ -182,7 +182,7 @@ const ARTWORK_BRICK_LIGHTNESS: [f32; BRICK_COLORS] =
 /// Derived 8-step brick lightness ramp (`b0..b7`): composited at [`TEXTURE_BRICK_ALPHA`] over `pane-night` (`dark-texture` uses `b0..b6`), matches filmed Minimal OKLab L spread (`p1–p99 = 0.321`).
 const BRICK_LIGHTNESS: [f32; BRICK_COLORS] =
     [0.195, 0.245, 0.300, 0.360, 0.425, 0.495, 0.570, 0.630];
-/// Opacity of `dark-texture` and `assist-texture` mosaic tiles over `pane-night`: replaces `cluster-motion.json`'s 54% alpha so composited Minimal tiles hit filmed `p1–p99 = 0.321` while keeping subtle vertical gradient bleed.
+/// Opacity of `dark-texture` mosaic tiles over `pane-night`: replaces `cluster-motion.json`'s 54% alpha so composited Minimal tiles hit filmed `p1–p99 = 0.321` while keeping subtle vertical gradient bleed (`assist-texture` keeps its artist-authored `0.10–0.32` per-tile alpha).
 const TEXTURE_BRICK_ALPHA: f32 = 0.88;
 /// Brick chroma base scale at `brick-0`: matches filmed dark navy tile chroma (`C ≈ 0.048`).
 const BRICK_CHROMA_MIN_SCALE: f32 = 0.85;
@@ -210,14 +210,10 @@ const SELECTION_EDGE_L_MAX: f32 = 0.95;
 /// Selection-bar top hairline chroma attenuation: desaturates bright top lip into crisp ice highlight (`selection[1]`).
 const SELECTION_EDGE_C_SCALE: f32 = 0.60;
 
-// --- Personal backdrop, 3D driving-aid road & CAN guidance ---
+// --- Personal backdrop, tiled overlays, minimal halo, diagonal hatches & CAN guidance ---
 
-/// Surface chroma gain for `personal-background` and `assist-road`: `C=0.101` on Blue (preserves road bands), `0` on neutral themes.
+/// Surface chroma gain for `personal-background`, `assist-texture`, `minimal-halo`, and `tile-hatch`: `C=0.101` on Blue, `0` on neutral themes.
 const SURFACE_CHROMA_GAIN: f32 = 1.80;
-/// Hue/chroma window for cool blue 3D driving-aid road surfaces (`assist-road`, `split-road`).
-const ROAD_BLUE_CHROMA_MIN: f32 = 0.03;
-const ROAD_BLUE_HUE_MIN_DEG: f32 = 195.0;
-const ROAD_BLUE_HUE_MAX_DEG: f32 = 275.0;
 
 /// Host-rendered CAN guidance pane colours (inferred from the dark canvas & accent hue).
 const GUIDANCE_BG_L: f32 = 0.19;
@@ -229,30 +225,11 @@ const GUIDANCE_ACCENT_CHROMA_GAIN: f32 = 1.15;
 const GUIDANCE_ACCENT_DIM_ALPHA: u8 = 120;
 const GUIDANCE_DIVIDER_ALPHA: u8 = 110;
 
-fn is_road_layer(layer_id: &str) -> bool {
-    matches!(
-        layer_id,
-        "assist-road"
-            | "assist-band-1"
-            | "assist-band-2"
-            | "assist-band-3"
-            | "assist-edges"
-            | "assist-car"
-            | "split-road"
-            | "split-band-1"
-            | "split-band-2"
-            | "split-band-3"
-            | "split-edges"
-            | "split-car"
-    )
-}
-
 /// Returns whether `layer_id` is modified by [`ClusterPalette::recolor_shape`] (used to evict only
-/// themed cluster sprites when switching themes while keeping tell-tales, lamps, graduations, and
-/// static plates cached).
+/// themed cluster sprites when switching themes while keeping tell-tales, lamps, dividers, roads,
+/// graduations, and static plates cached).
 pub(super) fn is_themed_layer(layer_id: &str) -> bool {
     PERSONAL_BACKGROUND.contains(&layer_id)
-        || is_road_layer(layer_id)
         || matches!(
             layer_id,
             "cl-header-art"
@@ -260,6 +237,10 @@ pub(super) fn is_themed_layer(layer_id: &str) -> bool {
                 | "cl-status-strip"
                 | "selection"
                 | "dark-left"
+                | "minimal-halo"
+                | "left-tiles"
+                | "left-hatch"
+                | "tile-hatch"
                 | "pane-night"
                 | "dark-texture"
                 | "assist-texture"
@@ -288,6 +269,63 @@ pub struct ClusterPalette {
     recolor: Option<RecolorSpec>,
 }
 
+/// Hue and upper chroma cap for continuously recolouring translucent overlays, halos, and
+/// stroked hatches without altering their artwork lightness or opacity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SurfaceTint {
+    max_chroma: f32,
+    hue: f32,
+}
+
+impl SurfaceTint {
+    fn rgb(self, rgb: [u8; 3]) -> [u8; 3] {
+        let (l, chroma, _) = rgb_to_oklch(rgb);
+        oklch_to_rgb(l, chroma.min(self.max_chroma), self.hue)
+    }
+
+    fn solid_fill<'a>(self, shape: &'a Shape) -> Cow<'a, Shape> {
+        let Some(Paint::Solid(orig)) = shape.fill else {
+            return Cow::Borrowed(shape);
+        };
+        map_solid_fill(shape, self.rgb(orig.rgb), None)
+    }
+
+    fn solid_stroke<'a>(self, shape: &'a Shape) -> Cow<'a, Shape> {
+        let Some(stroke) = &shape.stroke else {
+            return Cow::Borrowed(shape);
+        };
+        let Paint::Solid(orig) = stroke.paint else {
+            return Cow::Borrowed(shape);
+        };
+        Cow::Owned(Shape {
+            path: shape.path.clone(),
+            rule: shape.rule,
+            fill: shape.fill.clone(),
+            stroke: Some(Stroke {
+                paint: Paint::Solid(Color { rgb: self.rgb(orig.rgb), alpha: orig.alpha }),
+                ..stroke.clone()
+            }),
+        })
+    }
+
+    fn gradient_fill<'a>(self, shape: &'a Shape) -> Cow<'a, Shape> {
+        let Some(Paint::Gradient(grad)) = &shape.fill else {
+            return Cow::Borrowed(shape);
+        };
+        let stops = grad
+            .stops
+            .iter()
+            .map(|&(offset, orig)| (offset, Color { rgb: self.rgb(orig.rgb), alpha: orig.alpha }))
+            .collect();
+        Cow::Owned(Shape {
+            path: shape.path.clone(),
+            rule: shape.rule,
+            fill: Some(Paint::Gradient(Gradient { stops, ..grad.clone() })),
+            stroke: shape.stroke.clone(),
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct RecolorSpec {
     dark_header: bool,
@@ -298,13 +336,13 @@ struct RecolorSpec {
     header_bottom_alpha: f32,
     left_stops: [[u8; 3]; 3],
     left_tile: [u8; 3],
+    left_tint: SurfaceTint,
     night_stops: [[u8; 3]; 3],
     pre_canvas_stops: [[u8; 3]; 2],
     footer_stops: [[u8; 3]; 2],
     selection_stops: [[u8; 3]; 3],
     selection_edge: [u8; 3],
-    surface_chroma: f32,
-    dark_hue: f32,
+    dark_tint: SurfaceTint,
 }
 
 impl ClusterPalette {
@@ -391,7 +429,8 @@ impl ClusterPalette {
             )
         };
 
-        let (left_stops, left_tile) = if chromatic_background {
+        let dark_tint = SurfaceTint { max_chroma: c_dark * SURFACE_CHROMA_GAIN, hue: h_dark };
+        let (left_stops, left_tile, left_tint) = if chromatic_background {
             let l_left =
                 lb.powf(LEFT_CHROMATIC_L_EXP).clamp(LEFT_CHROMATIC_L_MIN, LEFT_CHROMATIC_L_MAX);
             let c_left = cb * LEFT_CHROMATIC_CHROMA_GAIN;
@@ -402,19 +441,25 @@ impl ClusterPalette {
                     hb,
                 )
             });
+            let tile_c = c_left * LEFT_CHROMATIC_TILE_C_SCALE;
             (
                 stops,
                 oklch_to_rgb(
                     (l_left + LEFT_CHROMATIC_TILE_DL).min(LEFT_CHROMATIC_TILE_L_MAX),
-                    c_left * LEFT_CHROMATIC_TILE_C_SCALE,
+                    tile_c,
                     hb,
                 ),
+                SurfaceTint { max_chroma: tile_c, hue: hb },
             )
         } else {
             let stops = std::array::from_fn(|i| {
                 oklch_to_rgb(LEFT_DARK_STOP_L[i], c_dark * LEFT_DARK_STOP_C_SCALE[i], h_dark)
             });
-            (stops, oklch_to_rgb(LEFT_DARK_TILE_L, c_dark * LEFT_DARK_TILE_C_SCALE, h_dark))
+            (
+                stops,
+                oklch_to_rgb(LEFT_DARK_TILE_L, c_dark * LEFT_DARK_TILE_C_SCALE, h_dark),
+                dark_tint,
+            )
         };
 
         let bricks = std::array::from_fn(|i| {
@@ -479,13 +524,13 @@ impl ClusterPalette {
                 header_bottom_alpha,
                 left_stops,
                 left_tile,
+                left_tint,
                 night_stops,
                 pre_canvas_stops,
                 footer_stops,
                 selection_stops,
                 selection_edge,
-                surface_chroma: c_dark * SURFACE_CHROMA_GAIN,
-                dark_hue: h_dark,
+                dark_tint,
             }),
         }
     }
@@ -515,24 +560,20 @@ impl ClusterPalette {
             }
             ("cl-header-art" | "pre-background", 2) => spec.recolor_header_bottom_stripe(shape),
             ("cl-fixed-instruments", 0) => map_fill_stops(shape, &spec.left_stops),
-            ("cl-fixed-instruments", _) => map_solid_fill(shape, spec.left_tile, None),
+            ("cl-fixed-instruments", _) | ("left-tiles", _) => {
+                map_solid_fill(shape, spec.left_tile, None)
+            }
             ("cl-status-strip", 0) => map_fill_stops(shape, &spec.footer_stops),
             ("selection", 0) => map_fill_stops(shape, &spec.selection_stops),
             ("selection", 1) => map_solid_fill(shape, spec.selection_edge, None),
             ("dark-left" | "pane-night", 0) => map_fill_stops(shape, &spec.night_stops),
-            (layer, _) if PERSONAL_BACKGROUND.contains(&layer) => {
-                // Use the theme hue without quantizing the three fills to mosaic shades.
-                let Some(Paint::Solid(c)) = shape.fill else {
-                    return Cow::Borrowed(shape);
-                };
-                let (l, chroma, _) = rgb_to_oklch(c.rgb);
-                map_solid_fill(
-                    shape,
-                    oklch_to_rgb(l, chroma.min(spec.surface_chroma), spec.dark_hue),
-                    None,
-                )
+            ("minimal-halo", 0) => spec.dark_tint.gradient_fill(shape),
+            (layer, _) if PERSONAL_BACKGROUND.contains(&layer) || layer == "assist-texture" => {
+                spec.dark_tint.solid_fill(shape)
             }
-            ("dark-texture" | "assist-texture", _) => {
+            ("left-hatch", _) => spec.left_tint.solid_stroke(shape),
+            ("tile-hatch", _) => spec.dark_tint.solid_stroke(shape),
+            ("dark-texture", _) => {
                 let Some(Paint::Solid(c)) = shape.fill else {
                     return Cow::Borrowed(shape);
                 };
@@ -540,7 +581,6 @@ impl ClusterPalette {
                 let brick = self.bricks[nearest_brick_index(l)];
                 map_solid_fill(shape, [brick.r(), brick.g(), brick.b()], Some(TEXTURE_BRICK_ALPHA))
             }
-            (layer, _) if is_road_layer(layer) => spec.recolor_road_shape(shape),
             ("pre-background", 0) => map_fill_stops(shape, &spec.pre_canvas_stops),
             ("pre-background", 1) => map_fill_stops(
                 shape,
@@ -583,58 +623,6 @@ impl RecolorSpec {
             })),
             stroke: None,
         })
-    }
-
-    fn recolor_road_shape<'a>(&self, shape: &'a Shape) -> Cow<'a, Shape> {
-        let mut changed = false;
-        let fill = shape.fill.as_ref().map(|paint| {
-            let (next, c) = self.recolor_road_paint(paint);
-            changed |= c;
-            next
-        });
-        let stroke = shape.stroke.as_ref().map(|stroke| {
-            let (paint, c) = self.recolor_road_paint(&stroke.paint);
-            changed |= c;
-            Stroke { paint, ..stroke.clone() }
-        });
-        if !changed {
-            return Cow::Borrowed(shape);
-        }
-        Cow::Owned(Shape { path: shape.path.clone(), rule: shape.rule, fill, stroke })
-    }
-
-    fn recolor_road_paint(&self, paint: &Paint) -> (Paint, bool) {
-        match paint {
-            Paint::Solid(color) => {
-                let (rgb, changed) = self.recolor_road_rgb(color.rgb);
-                (Paint::Solid(Color { rgb, alpha: color.alpha }), changed)
-            }
-            Paint::Gradient(grad) => {
-                let mut changed = false;
-                let stops = grad
-                    .stops
-                    .iter()
-                    .map(|&(offset, color)| {
-                        let (rgb, c) = self.recolor_road_rgb(color.rgb);
-                        changed |= c;
-                        (offset, Color { rgb, alpha: color.alpha })
-                    })
-                    .collect();
-                (Paint::Gradient(Gradient { stops, ..grad.clone() }), changed)
-            }
-        }
-    }
-
-    /// Damps cool blue road-surface tints while leaving neutral speculars and red tail-lights
-    /// intact.
-    fn recolor_road_rgb(&self, rgb: [u8; 3]) -> ([u8; 3], bool) {
-        let (l, c, h) = rgb_to_oklch(rgb);
-        if c > ROAD_BLUE_CHROMA_MIN && (ROAD_BLUE_HUE_MIN_DEG..=ROAD_BLUE_HUE_MAX_DEG).contains(&h)
-        {
-            (oklch_to_rgb(l, c.min(self.surface_chroma), self.dark_hue), true)
-        } else {
-            (rgb, false)
-        }
     }
 }
 
@@ -739,7 +727,7 @@ fn derive_solid_header_bricks(header_mid: [u8; 3], slate_brick: Color32) -> [Col
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dashboard::art::{FillRule, GradientShape, artwork, geometry};
+    use crate::dashboard::art::{MotionRecipe, artwork};
 
     fn hue_delta(a: f32, b: f32) -> f32 {
         (a - b + 180.0).rem_euclid(360.0) - 180.0
@@ -824,11 +812,22 @@ mod tests {
         assert_grad("selection", 0, 3);
         assert_solid("selection", 1);
         assert_grad("dark-left", 0, 3);
+        assert_grad("minimal-halo", 0, 2);
         assert_grad("pane-night", 0, 3);
-        for tex in ["dark-texture", "assist-texture"] {
+        for tex in ["left-tiles", "dark-texture", "assist-texture"] {
             assert!(!art.layer(tex).is_empty());
             for i in 0..art.layer(tex).len() {
                 assert_solid(tex, i);
+            }
+        }
+        for hatch in ["left-hatch", "tile-hatch"] {
+            assert!(!art.layer(hatch).is_empty());
+            for (idx, shape) in art.layer(hatch).iter().enumerate() {
+                assert!(
+                    matches!(shape.stroke.as_ref().map(|s| &s.paint), Some(Paint::Solid(_))),
+                    "{hatch}[{idx}] expected solid stroke, got {:?}",
+                    shape.stroke
+                );
             }
         }
         assert_grad("pre-background", 0, 2);
@@ -840,11 +839,13 @@ mod tests {
             "cl-status-strip",
             "selection",
             "dark-left",
+            "minimal-halo",
+            "left-tiles",
+            "left-hatch",
+            "tile-hatch",
             "pane-night",
             "dark-texture",
             "assist-texture",
-            "assist-road",
-            "split-road",
             "pre-background",
         ] {
             assert!(is_themed_layer(layer), "{layer} must be marked themed");
@@ -929,13 +930,18 @@ mod tests {
     }
 
     #[test]
-    fn telltales_seating_and_red_road_taillights_stay_invariant() {
+    fn telltales_seating_divider_and_driving_assist_roads_stay_invariant() {
         let art = artwork();
         let palette = ClusterPalette::derive(ThemeColors {
             header_fill: [0, 0, 0],
             accent: [24, 184, 96],
             background: [12, 12, 12],
         });
+        let road_layers = art
+            .recipe(MotionRecipe::AssistAcc)
+            .iter()
+            .chain(art.recipe(MotionRecipe::SplitAcc))
+            .map(String::as_str);
         for invariant in [
             "cl-brake",
             "cl-dipped-beam",
@@ -954,12 +960,16 @@ mod tests {
             "cl-speed",
             "cl-trip",
             "cl-odometer",
+            "pane-divider",
             "tell-tales",
             "tell-service",
             "service",
             "coolant",
-        ] {
-            assert!(!is_themed_layer(invariant));
+        ]
+        .into_iter()
+        .chain(road_layers)
+        {
+            assert!(!is_themed_layer(invariant), "{invariant} must stay theme-invariant");
             for (idx, shape) in art.layer(invariant).iter().enumerate() {
                 assert!(
                     matches!(palette.recolor_shape(invariant, idx, shape), Cow::Borrowed(_)),
@@ -967,37 +977,84 @@ mod tests {
                 );
             }
         }
-        // Synthetic road shape with a red tail-light stroke and blue fill: red stays untouched,
-        // blue damps to true neutral grey on a dark-header green theme.
-        let road = Shape {
-            path: geometry::Path { segments: vec![geometry::Segment::MoveTo(pos2(0.0, 0.0))] },
-            rule: FillRule::NonZero,
-            fill: Some(Paint::Gradient(Gradient {
-                shape: GradientShape::Linear { from: pos2(0.0, 0.0), to: pos2(1.0, 0.0) },
-                stops: vec![
-                    (0.0, Color { rgb: [40, 80, 150], alpha: 1.0 }),
-                    (1.0, Color { rgb: [255, 255, 255], alpha: 1.0 }),
-                ],
-                transform: geometry::Affine::IDENTITY,
-            })),
-            stroke: Some(Stroke {
-                paint: Paint::Solid(Color { rgb: [250, 140, 148], alpha: 1.0 }),
-                width: 2.0,
-                cap: super::super::art::Cap::Butt,
-                join: super::super::art::Join::Miter,
-                dash: None,
-            }),
+    }
+
+    #[test]
+    fn tiles_halo_and_stroked_hatches_recolour_continuously_while_preserving_opacity() {
+        let art = artwork();
+        let dark_red = ClusterPalette::derive(ThemeColors {
+            header_fill: [0, 0, 0],
+            accent: [220, 32, 32],
+            background: [12, 12, 12],
+        });
+        let chromatic_orange = ClusterPalette::derive(ThemeColors {
+            header_fill: [20, 148, 160],
+            accent: [232, 132, 36],
+            background: [208, 108, 32],
+        });
+
+        // Neutral dark-header theme: assist-texture, minimal-halo, left-tiles, and hatches lose
+        // blue cast while keeping exact artwork opacities.
+        for layer in ["left-tiles", "assist-texture"] {
+            for (i, orig) in art.layer(layer).iter().enumerate() {
+                let themed = dark_red.recolor_shape(layer, i, orig);
+                let (Some(Paint::Solid(before)), Some(Paint::Solid(after))) =
+                    (&orig.fill, &themed.fill)
+                else {
+                    panic!("{layer}[{i}] expected solid fill");
+                };
+                assert_eq!(before.alpha, after.alpha);
+                let (_, chroma, _) = rgb_to_oklch(after.rgb);
+                assert!(chroma < 0.005, "{layer}[{i}] expected neutral grey, got chroma {chroma}");
+            }
+        }
+        let orig_halo = &art.layer("minimal-halo")[0];
+        let themed_halo = dark_red.recolor_shape("minimal-halo", 0, orig_halo);
+        let (Some(Paint::Gradient(before)), Some(Paint::Gradient(after))) =
+            (&orig_halo.fill, &themed_halo.fill)
+        else {
+            panic!("minimal-halo expected radial gradient");
         };
-        let out = palette.recolor_shape("assist-road", 0, &road);
-        assert_eq!(out.stroke, road.stroke, "red road tail-light must remain unchanged");
-        let Some(Paint::Gradient(grad)) = &out.fill else { panic!("expected gradient") };
-        let damped = grad.stops[0].1.rgb;
-        let spread = damped.into_iter().max().unwrap() - damped.into_iter().min().unwrap();
-        assert!(
-            spread <= 1,
-            "neutral dark-header theme must damp blue road stop to true grey, got {damped:?}"
-        );
-        assert_eq!(grad.stops[1].1.rgb, [255, 255, 255], "white specular stays white");
+        assert_eq!(before.stops.len(), after.stops.len());
+        for (&(bo, bc), &(ao, ac)) in before.stops.iter().zip(&after.stops) {
+            assert_eq!(bo, ao);
+            assert_eq!(bc.alpha, ac.alpha);
+            assert!(rgb_to_oklch(ac.rgb).1 < 0.005);
+        }
+        for hatch in ["left-hatch", "tile-hatch"] {
+            let orig = &art.layer(hatch)[0];
+            let themed = dark_red.recolor_shape(hatch, 0, orig);
+            let (Some(Paint::Solid(before)), Some(Paint::Solid(after))) =
+                (orig.stroke.as_ref().map(|s| &s.paint), themed.stroke.as_ref().map(|s| &s.paint))
+            else {
+                panic!("{hatch} expected solid stroke");
+            };
+            assert_eq!(before.alpha, after.alpha);
+            assert!(rgb_to_oklch(after.rgb).1 < 0.005);
+        }
+
+        // Chromatic-background theme tints left-tiles and left-hatch to the background hue while
+        // keeping right-pane tile-hatch neutral.
+        let bg_hue = rgb_to_oklch([208, 108, 32]).2;
+        let orange_tile =
+            chromatic_orange.recolor_shape("left-tiles", 0, &art.layer("left-tiles")[0]);
+        let Some(Paint::Solid(ot)) = orange_tile.fill else { panic!("expected solid") };
+        assert!(hue_delta(rgb_to_oklch(ot.rgb).2, bg_hue).abs() < 6.0);
+
+        let orange_lh =
+            chromatic_orange.recolor_shape("left-hatch", 0, &art.layer("left-hatch")[0]);
+        let Some(Paint::Solid(olh)) = orange_lh.stroke.as_ref().map(|s| &s.paint) else {
+            panic!("expected solid stroke");
+        };
+        assert!(rgb_to_oklch(olh.rgb).1 > 0.02);
+        assert!(hue_delta(rgb_to_oklch(olh.rgb).2, bg_hue).abs() < 6.0);
+
+        let orange_th =
+            chromatic_orange.recolor_shape("tile-hatch", 0, &art.layer("tile-hatch")[0]);
+        let Some(Paint::Solid(oth)) = orange_th.stroke.as_ref().map(|s| &s.paint) else {
+            panic!("expected solid stroke");
+        };
+        assert!(rgb_to_oklch(oth.rgb).1 < 0.005);
     }
 
     #[test]
@@ -1208,8 +1265,8 @@ mod tests {
         //      known touchscreen swatches film +0.22..0.44 L brighter).
         //    - Tungsten-wall WB (`~3200K`) over-boosts blue on a self-luminous `6500K` LCD and
         //      rotates cyan/teal headers `+20..44°` toward sky-blue (`f_01m55s` 241°, `t_035`
-        //      241°), whereas same-frame `t_059`/`t_039` show cluster hue matches the touchscreen
-        //      (`ΔH <= 2°`).
+        //      241°), whereas same-frame `t_059` shows Blue cluster hue matches the touchscreen
+        //      (`ΔH = -1.6°`; `t_039` Orange teal is `-10.9°`, report 58 §1.1).
         struct FilmedTarget {
             label: &'static str,
             frame_and_rect: &'static str,
@@ -1387,7 +1444,9 @@ mod tests {
         assert!(rgb_to_oklch(so.header_stops[2]).0 < rgb_to_oklch(sb.header_stops[2]).0 - 0.03);
 
         // Verify `recolor_shape` wires `pre-background[0]` to `pre_canvas_stops` (not dark
-        // `night_stops`) and preserves chromatic road blue on Blue (`SURFACE_CHROMA_GAIN`).
+        // `night_stops`), keeps `assist-road` theme-invariant, preserves artist-authored alpha on
+        // `assist-texture` (unlike `dark-texture`'s `TEXTURE_BRICK_ALPHA`), and keeps rich
+        // navy-periwinkle chroma on tinted dark surfaces via `SURFACE_CHROMA_GAIN`.
         let pre_recolored =
             filmed_blue.recolor_shape("pre-background", 0, &art.layer("pre-background")[0]);
         let Some(Paint::Gradient(pre_grad)) = &pre_recolored.fill else {
@@ -1396,12 +1455,29 @@ mod tests {
         assert_eq!(pre_grad.stops[0].1.rgb, sb.pre_canvas_stops[0]);
         assert_eq!(pre_grad.stops[1].1.rgb, sb.pre_canvas_stops[1]);
 
-        let (road_rgb, road_changed) = sb.recolor_road_rgb([54, 79, 142]);
-        assert!(road_changed);
-        let (_, road_c, road_h) = rgb_to_oklch(road_rgb);
         assert!(
-            road_c >= 0.09 && hue_delta(road_h, sb.dark_hue).abs() < 4.0,
-            "Blue road surface must preserve rich navy-periwinkle chroma: C={road_c:.3}, H={road_h:.1}"
+            matches!(
+                filmed_blue.recolor_shape("assist-road", 0, &art.layer("assist-road")[0]),
+                Cow::Borrowed(_)
+            ),
+            "assist-road must remain theme-invariant"
+        );
+        let orig_assist_tile = &art.layer("assist-texture")[0];
+        let recolored_assist_tile =
+            filmed_blue.recolor_shape("assist-texture", 0, orig_assist_tile);
+        let (Some(Paint::Solid(orig_fill)), Some(Paint::Solid(recolored_fill))) =
+            (&orig_assist_tile.fill, &recolored_assist_tile.fill)
+        else {
+            panic!("expected assist-texture[0] solid fill");
+        };
+        assert_eq!(recolored_fill.alpha, orig_fill.alpha);
+        assert!(orig_fill.alpha < TEXTURE_BRICK_ALPHA);
+
+        let surface_rgb = sb.dark_tint.rgb([54, 79, 142]);
+        let (_, surface_c, surface_h) = rgb_to_oklch(surface_rgb);
+        assert!(
+            surface_c >= 0.09 && hue_delta(surface_h, sb.dark_tint.hue).abs() < 4.0,
+            "Blue dark surface tint must preserve rich navy-periwinkle chroma: C={surface_c:.3}, H={surface_h:.1}"
         );
     }
 

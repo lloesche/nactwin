@@ -5,15 +5,18 @@
 //! texture, and the cluster's grouped live readings. Contains zero animation or state-machine
 //! branching.
 
+use std::borrow::Cow;
+
 use eframe::egui::{Color32, Painter, Rect, Vec2, pos2};
 use nac_cluster::Cluster;
 use nac_vuc::can::Vehicle as CarState;
 
-use super::art::Artwork;
+use super::art::{Artwork, MotionRecipe, Shape};
 use super::cluster::labels::{self, Lettering, labels};
 use super::cluster::{self, ClusterSlots};
 use super::cluster_fonts::cluster_layout;
 use super::fit::Fit;
+use super::hatch;
 use super::motion::{Op, Paint, ReadingGroup};
 use super::raster::Sprites;
 use super::splash;
@@ -33,6 +36,10 @@ pub(super) struct UpperContext<'a> {
 impl UpperContext<'_> {
     fn lettering(&self, id: &str) -> Option<Lettering> {
         labels(self.vehicle.language)?.lettering(id)
+    }
+
+    fn text_bounds(&self, id: &str) -> Rect {
+        self.art.motion_fields.get(id).map_or_else(|| self.art.layer_bounds(id), |f| f.ink_box)
     }
 }
 
@@ -90,53 +97,14 @@ pub(super) fn draw(
                 });
             }
             Paint::Recipe(recipe) => {
-                let ids = ctx.art.recipe(recipe);
-                let has_text = ids.iter().any(|id| ctx.lettering(id).is_some());
-                let key = if has_text {
-                    SpriteKey::RecipeNoText(recipe)
-                } else {
-                    SpriteKey::Recipe(recipe)
-                };
-                // Baking non-text layers into one sprite and painting translated lettering after
-                // assumes translated text layers sit above all non-text layers in the recipe.
-                sprites.draw(&target, fit, key, || {
-                    ids.iter()
-                        .filter(|id| !has_text || ctx.lettering(id).is_none())
-                        .flat_map(|id| {
-                            let id = id.as_str();
-                            ctx.art
-                                .layer(id)
-                                .iter()
-                                .enumerate()
-                                .map(move |(idx, shape)| ctx.palette.recolor_shape(id, idx, shape))
-                        })
-                        .collect()
-                });
-                if has_text {
-                    for id in ids {
-                        if let Some(text) = ctx.lettering(id) {
-                            text.draw(&target, fit, ctx.art.layer_bounds(id), Vec2::ZERO);
-                        }
-                    }
-                }
+                draw_recipe(&target, fit, sprites, ctx, None, recipe);
             }
             Paint::LayeredRecipe { backdrop, recipe } => {
-                let ids = ctx.art.recipe(recipe);
-                sprites.draw(&target, fit, SpriteKey::LayeredRecipe(backdrop, recipe), || {
-                    std::iter::once(backdrop)
-                        .chain(ids.iter().map(String::as_str))
-                        .flat_map(|id| {
-                            ctx.art
-                                .layer(id)
-                                .iter()
-                                .enumerate()
-                                .map(move |(idx, shape)| ctx.palette.recolor_shape(id, idx, shape))
-                        })
-                        .collect()
-                });
+                draw_recipe(&target, fit, sprites, ctx, Some(backdrop), recipe);
             }
-            Paint::Brick { color, rect } => {
+            Paint::Brick { color, rect, cell } => {
                 target.rect_filled(fit.snap_rect(rect), 0.0, ctx.palette.bricks[color.index()]);
+                hatch::draw_brick(&target, fit, sprites, ctx, cell, rect);
             }
             Paint::HeaderBrick { shade, rect } => {
                 target.rect_filled(fit.snap_rect(rect), 0.0, ctx.palette.header_brick(shade));
@@ -202,6 +170,53 @@ pub(super) fn draw(
     }
 }
 
+fn draw_recipe(
+    painter: &Painter,
+    fit: &Fit,
+    sprites: &mut Sprites<SpriteKey>,
+    ctx: &UpperContext<'_>,
+    backdrop: Option<&'static str>,
+    recipe: MotionRecipe,
+) {
+    let ids = ctx.art.recipe(recipe);
+    let translated = ids.iter().any(|id| ctx.lettering(id).is_some());
+    // Baking non-text layers (and any hatched backdrop) into one sprite before painting translated
+    // lettering assumes translated text layers sit above all non-text layers in the recipe.
+    sprites.draw(painter, fit, SpriteKey::Recipe { backdrop, recipe, translated }, || {
+        let mut shapes: Vec<Cow<'_, Shape>> = Vec::new();
+        if let Some(bg) = backdrop {
+            shapes.extend(
+                ctx.art
+                    .layer(bg)
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, shape)| ctx.palette.recolor_shape(bg, idx, shape)),
+            );
+            shapes.extend(
+                hatch::static_layer_shapes(ctx.art, ctx.palette, bg).into_iter().map(Cow::Owned),
+            );
+        }
+        shapes.extend(ids.iter().filter(|id| !translated || ctx.lettering(id).is_none()).flat_map(
+            |id| {
+                let id = id.as_str();
+                ctx.art
+                    .layer(id)
+                    .iter()
+                    .enumerate()
+                    .map(move |(idx, shape)| ctx.palette.recolor_shape(id, idx, shape))
+            },
+        ));
+        shapes
+    });
+    if translated {
+        for id in ids {
+            if let Some(text) = ctx.lettering(id) {
+                text.draw(painter, fit, ctx.text_bounds(id), Vec2::ZERO);
+            }
+        }
+    }
+}
+
 fn draw_layer(
     painter: &Painter,
     fit: &Fit,
@@ -212,7 +227,7 @@ fn draw_layer(
     offset: Vec2,
 ) {
     if let Some(text) = ctx.lettering(id) {
-        text.draw(painter, fit, ctx.art.layer_bounds(id), offset);
+        text.draw(painter, fit, ctx.text_bounds(id), offset);
         return;
     }
     let paths = ctx.art.layer(id);
@@ -225,5 +240,6 @@ fn draw_layer(
                 .map(|(path_idx, shape)| ctx.palette.recolor_shape(id, path_idx, shape))
                 .collect()
         });
+        hatch::draw_static_layer(painter, fit, sprites, ctx, id, offset);
     }
 }

@@ -16,6 +16,7 @@ use super::timing::{
     BrickColor, DRAWER_ROWS, LEFT_SWEEP_COLS, MOSAIC_COLS, Schedule, Timing, VIEW_COUNT, smooth,
 };
 use crate::dashboard::art::{MotionRecipe, PERSONAL_BACKGROUND};
+use crate::dashboard::hatch::HatchCell;
 
 /// Five selectable upper-cluster right-pane views in the MODE drawer's top-to-bottom order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -109,8 +110,9 @@ pub enum Paint {
     /// One backdrop layer and a named recipe composited into one cached sprite so crossfades never
     /// bleed the backdrop through the foreground layers.
     LayeredRecipe { backdrop: &'static str, recipe: MotionRecipe },
-    /// Solid brick rectangle in one of the 8 shades (`brick-0..7`), pixel-snapped at draw time.
-    Brick { color: BrickColor, rect: Rect },
+    /// Solid brick rectangle in one of the 8 shades (`brick-0..7`), pixel-snapped at draw time
+    /// and overlaid with `cell`'s 45° diagonal hatch.
+    Brick { color: BrickColor, rect: Rect, cell: HatchCell },
     /// Theme-derived mosaic brick or underline highlight for the pre-start header wipe,
     /// pixel-snapped at draw time.
     HeaderBrick { shade: HeaderBrickShade, rect: Rect },
@@ -290,15 +292,20 @@ impl ClusterSlot {
 pub(in crate::dashboard) const ITEM_LAYERS: [&str; VIEW_COUNT] =
     ["item-0", "item-1", "item-2", "item-3", "item-4"];
 const TELL_TALES_GROUP: &[&str] = &["tell-tales", "tell-service"];
-const STATIC_BACKDROPS: [&str; 7] = [
+const STATIC_BACKDROPS: [&str; 10] = [
     "lvds-navigation",
     "pre-background",
     "cl-fixed-instruments",
+    "left-tiles",
     "dark-left",
+    "minimal-halo",
     "pane-night",
+    "pane-divider",
     "dark-texture",
     "assist-texture",
 ];
+/// `cl-fixed-instruments[0]` navy / chromatic left-pane backdrop beneath `left-tiles`.
+const LEFT_BASE: Paint = Paint::LayerSlice { id: "cl-fixed-instruments", start: 0, end: 1 };
 const SELECTION_LAYER: &str = "selection";
 /// Pre-start placeholder digit layers replaced by live cluster font readings (`FieldId::Trip` and
 /// `FieldId::Odometer`).
@@ -327,9 +334,10 @@ const CLUSTER_FOREGROUND: [ClusterSlot; 5] = [
 ];
 
 /// Base op count of [`cluster_frame`] outside the right-pane callback: chrome, bottom-strip
-/// telltales, trip/odometer, up to two left-canvas layers, speed limit, `pane-night`, foreground.
+/// telltales, trip/odometer, up to four left-canvas layers during crossfade, speed limit,
+/// `pane-night`, `pane-divider`, foreground.
 const BASE_CLUSTER_OPS: usize =
-    CLUSTER_CHROME.len() + CLUSTER_FOREGROUND.len() + Telltales::COUNT + 5;
+    CLUSTER_CHROME.len() + CLUSTER_FOREGROUND.len() + Telltales::COUNT + 8;
 
 /// Whether a pre-start artwork layer belongs to the persistent perimeter (shown during both the
 /// Citroën splash and the brake+START prompt) or the centre prompt itself.
@@ -766,13 +774,16 @@ pub fn theme_change_frame(view: ClusterView, t_ms: f32, scene: Scene, timing: &T
     })
 }
 
-/// Emits the left gauge canvas (`cl-fixed-instruments` for full views, `dark-left` for `Minimal`,
-/// or a crossfade over `dark-left` while transitioning between them).
+/// Emits the left gauge canvas (`cl-fixed-instruments[0]` + hatched `left-tiles` for full views,
+/// `dark-left` + `minimal-halo` for `Minimal`, or a crossfade while transitioning between them).
 fn push_left_canvas(full_alpha: f32, reveal_alpha: f32, ops: &mut Vec<Op>) {
     if full_alpha < 1.0 {
         push_faded(ops, Paint::Layer("dark-left"), reveal_alpha);
+        push_faded(ops, Paint::Layer("minimal-halo"), (1.0 - full_alpha) * reveal_alpha);
     }
-    push_faded(ops, Paint::Layer("cl-fixed-instruments"), full_alpha * reveal_alpha);
+    let left_alpha = full_alpha * reveal_alpha;
+    push_faded(ops, LEFT_BASE, left_alpha);
+    push_faded(ops, Paint::Layer("left-tiles"), left_alpha);
 }
 
 /// Emits every active modelled bottom-strip telltale layer at `opacity`.
@@ -800,6 +811,7 @@ fn cluster_frame(
     ops.push(Op::faded(Paint::SpeedLimit, 1.0));
     ops.push(Op::layer("pane-night"));
     right_pane(&mut ops);
+    push_faded(&mut ops, Paint::Layer("pane-divider"), full_alpha);
     for slot in CLUSTER_FOREGROUND {
         push_faded(&mut ops, slot.paint, slot.alpha(full_alpha));
     }
@@ -860,10 +872,12 @@ pub fn reveal_frame(
 
     sweep_pass(t_ms, timing, &mut ops);
 
-    push_left_canvas(full_alpha, Fade::In(1630.0, 1870.0).eval(t_ms), &mut ops);
-    push_faded(&mut ops, Paint::SpeedLimit, Fade::In(1630.0, 1870.0).eval(t_ms));
+    let left_alpha = Fade::In(1630.0, 1870.0).eval(t_ms);
+    push_left_canvas(full_alpha, left_alpha, &mut ops);
+    push_faded(&mut ops, Paint::SpeedLimit, left_alpha);
     push_faded(&mut ops, Paint::Layer("pane-night"), Fade::In(1290.0, 1570.0).eval(t_ms));
     push_reveal_view_content(view, scene, t_ms, timing.pane, &mut ops);
+    push_faded(&mut ops, Paint::Layer("pane-divider"), full_alpha * left_alpha);
 
     for slot in CLUSTER_FOREGROUND {
         push_faded(&mut ops, slot.paint, slot.alpha(full_alpha) * slot.reveal.eval(t_ms));
@@ -905,7 +919,7 @@ pub fn drawer_pass(
         if left_x < right_edge {
             let rect = Rect::from_min_size(pos2(left_x, y), vec2(brick_w, brick_h));
             out.push(Op::clipped(
-                Paint::Brick { color: timing.drawer_colors[r][0], rect },
+                Paint::Brick { color: timing.drawer_colors[r][0], rect, cell: HatchCell::Right },
                 1.0,
                 clip,
             ));
@@ -917,7 +931,7 @@ pub fn drawer_pass(
         if right_x < right_edge {
             let rect = Rect::from_min_size(pos2(right_x, y), vec2(brick_w, brick_h));
             out.push(Op::clipped(
-                Paint::Brick { color: timing.drawer_colors[r][1], rect },
+                Paint::Brick { color: timing.drawer_colors[r][1], rect, cell: HatchCell::Right },
                 1.0,
                 clip,
             ));
@@ -993,7 +1007,7 @@ pub fn mosaic_pass(t_ms: f32, direction: SweepDirection, timing: &Timing, out: &
             let rect = Rect::from_min_size(pos2(x, y), vec2(brick_w, brick_h));
             if rect.max.x > pane.min.x && rect.min.x < pane.max.x {
                 out.push(Op::clipped(
-                    Paint::Brick { color: timing.tile_colors[r][c], rect },
+                    Paint::Brick { color: timing.tile_colors[r][c], rect, cell: HatchCell::Right },
                     alpha,
                     pane,
                 ));
@@ -1017,10 +1031,10 @@ pub fn sweep_pass(t_ms: f32, timing: &Timing, out: &mut Vec<Op>) {
     let brick_h = timing.brick_height();
     let total_cols = LEFT_SWEEP_COLS + MOSAIC_COLS;
     for c in 0..total_cols {
-        let (width, x_base) = if c < LEFT_SWEEP_COLS {
-            (left_w, split_x - (LEFT_SWEEP_COLS - c) as f32 * left_w)
+        let (width, x_base, cell) = if c < LEFT_SWEEP_COLS {
+            (left_w, split_x - (LEFT_SWEEP_COLS - c) as f32 * left_w, HatchCell::Left)
         } else {
-            (right_w, split_x + (c - LEFT_SWEEP_COLS) as f32 * right_w)
+            (right_w, split_x + (c - LEFT_SWEEP_COLS) as f32 * right_w, HatchCell::Right)
         };
         for r in 0..DRAWER_ROWS {
             let delay = if c < 2 && r >= 6 {
@@ -1038,7 +1052,7 @@ pub fn sweep_pass(t_ms: f32, timing: &Timing, out: &mut Vec<Op>) {
             let rect = Rect::from_min_size(pos2(x, y), vec2(width, brick_h));
             if rect.max.x > body.min.x && rect.min.x < body.max.x {
                 out.push(Op::clipped(
-                    Paint::Brick { color: timing.tile_colors[r][c % MOSAIC_COLS], rect },
+                    Paint::Brick { color: timing.tile_colors[r][c % MOSAIC_COLS], rect, cell },
                     alpha,
                     body,
                 ));
@@ -1144,7 +1158,7 @@ mod tests {
         let bricks: Vec<(BrickColor, Rect)> = at_end
             .iter()
             .filter_map(|op| match op.paint {
-                Paint::Brick { color, rect } => Some((color, rect)),
+                Paint::Brick { color, rect, cell: HatchCell::Right } => Some((color, rect)),
                 _ => None,
             })
             .collect();
@@ -1196,7 +1210,7 @@ mod tests {
         let tile35 = early
             .iter()
             .find(|op| match op.paint {
-                Paint::Brick { color, rect } => {
+                Paint::Brick { color, rect, cell: HatchCell::Right } => {
                     color == t.tile_colors[6][0] && (rect.min.y - row6_y).abs() < 0.1
                 }
                 _ => false,
@@ -1219,8 +1233,9 @@ mod tests {
                 _ => false,
             })
             .expect("row 6 col 0 must be present at t=400");
-        let Paint::Brick { color, rect } = tile60.paint else { unreachable!() };
+        let Paint::Brick { color, rect, cell } = tile60.paint else { unreachable!() };
         assert_eq!(color, t.tile_colors[6][0]);
+        assert_eq!(cell, HatchCell::Right);
         assert!((rect.min.x - t.pane.min.x).abs() < 1e-3);
         assert!((tile60.opacity - 1.0).abs() < 1e-5);
 
@@ -1257,8 +1272,9 @@ mod tests {
                 _ => false,
             })
             .expect("sweep brick (c=0, r=9) must be present at t=200");
-        let Paint::Brick { rect, color } = brick.paint else { unreachable!() };
+        let Paint::Brick { rect, color, cell } = brick.paint else { unreachable!() };
         assert_eq!(color, t.tile_colors[9][0]);
+        assert_eq!(cell, HatchCell::Left);
         assert!((rect.width() - left_w).abs() < 1e-3);
         assert!((brick.opacity - expected_alpha).abs() < 1e-5);
 
@@ -1278,7 +1294,10 @@ mod tests {
                 _ => false,
             })
             .expect("sweep brick (c=9, r=5) must be present at t=950");
-        let Paint::Brick { rect: rrect, .. } = right_brick.paint else { unreachable!() };
+        let Paint::Brick { rect: rrect, cell: rcell, .. } = right_brick.paint else {
+            unreachable!()
+        };
+        assert_eq!(rcell, HatchCell::Right);
         assert!((rrect.width() - right_w).abs() < 1e-3);
         assert!((right_brick.opacity - smooth(u_r, 0.0, 220.0)).abs() < 1e-5);
     }
@@ -1394,12 +1413,15 @@ mod tests {
                     view.shows_full_gauges(),
                     "{view:?}"
                 );
+                assert_eq!(has(LEFT_BASE), view.shows_full_gauges(), "{view:?}");
+                assert_eq!(has(Paint::Layer("left-tiles")), view.shows_full_gauges(), "{view:?}");
+                assert_eq!(has(Paint::Layer("pane-divider")), view.shows_full_gauges(), "{view:?}");
+                assert_eq!(has(Paint::Layer("dark-left")), !view.shows_full_gauges(), "{view:?}");
                 assert_eq!(
-                    has(Paint::Layer("cl-fixed-instruments")),
-                    view.shows_full_gauges(),
+                    has(Paint::Layer("minimal-halo")),
+                    !view.shows_full_gauges(),
                     "{view:?}"
                 );
-                assert_eq!(has(Paint::Layer("dark-left")), !view.shows_full_gauges(), "{view:?}");
                 assert_eq!(
                     has(Paint::Layer("dark-texture")),
                     !view.shows_full_gauges(),
@@ -1529,14 +1551,22 @@ mod tests {
         let mid_to_min =
             view_change_frame(ClusterView::Navigation, ClusterView::Minimal, 310.0, scene, t);
         let fuel_out = mid_to_min.iter().find(|op| op.paint == Paint::Layer("cl-fuel")).unwrap();
-        let left_out =
-            mid_to_min.iter().find(|op| op.paint == Paint::Layer("cl-fixed-instruments")).unwrap();
+        let left_out = mid_to_min.iter().find(|op| op.paint == LEFT_BASE).unwrap();
+        let tiles_out =
+            mid_to_min.iter().find(|op| op.paint == Paint::Layer("left-tiles")).unwrap();
+        let div_out =
+            mid_to_min.iter().find(|op| op.paint == Paint::Layer("pane-divider")).unwrap();
+        let halo_in =
+            mid_to_min.iter().find(|op| op.paint == Paint::Layer("minimal-halo")).unwrap();
         let grad_out =
             mid_to_min.iter().find(|op| op.paint == Paint::Layer("cl-graduations")).unwrap();
         let scale_out =
             mid_to_min.iter().find(|op| op.paint == Paint::Readings(ReadingGroup::Scale)).unwrap();
         assert!(fuel_out.opacity > 0.0 && fuel_out.opacity < 1.0);
         assert_eq!(fuel_out.opacity, left_out.opacity);
+        assert_eq!(fuel_out.opacity, tiles_out.opacity);
+        assert_eq!(fuel_out.opacity, div_out.opacity);
+        assert!((halo_in.opacity - (1.0 - fuel_out.opacity)).abs() < 1e-6);
         assert_eq!(fuel_out.opacity, grad_out.opacity);
         assert_eq!(fuel_out.opacity, scale_out.opacity);
         assert!(mid_to_min.iter().any(|op| op.paint == Paint::Layer("dark-left")));
@@ -1547,13 +1577,18 @@ mod tests {
         let fuel_in = mid_to_nav.iter().find(|op| op.paint == Paint::Layer("cl-fuel")).unwrap();
         assert!(fuel_in.opacity > 0.0 && fuel_in.opacity < 1.0);
         assert!(mid_to_nav.iter().any(|op| op.paint == Paint::Layer("dark-left")));
+        assert!(mid_to_nav.iter().any(|op| op.paint == Paint::Layer("minimal-halo")));
+        assert!(mid_to_nav.iter().any(|op| op.paint == Paint::Layer("pane-divider")));
 
-        // Theme wipe in Minimal never flashes speed tape, fuel gauge, or cl-fixed-instruments.
+        // Theme wipe in Minimal never flashes speed tape, fuel gauge, divider, or left-tiles.
         let wipe = theme_change_frame(ClusterView::Minimal, 400.0, scene, t);
         assert!(!wipe.iter().any(|op| op.paint == Paint::Layer("cl-fuel")));
         assert!(!wipe.iter().any(|op| op.paint == Paint::Layer("cl-graduations")));
-        assert!(!wipe.iter().any(|op| op.paint == Paint::Layer("cl-fixed-instruments")));
+        assert!(!wipe.iter().any(|op| op.paint == LEFT_BASE));
+        assert!(!wipe.iter().any(|op| op.paint == Paint::Layer("left-tiles")));
+        assert!(!wipe.iter().any(|op| op.paint == Paint::Layer("pane-divider")));
         assert!(wipe.iter().any(|op| op.paint == Paint::Layer("dark-left")));
+        assert!(wipe.iter().any(|op| op.paint == Paint::Layer("minimal-halo")));
         assert!(wipe.iter().any(|op| op.paint == Paint::Layer("dark-texture")));
     }
 

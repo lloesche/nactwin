@@ -124,6 +124,8 @@ impl Labels {
             "service-oil" => (self.service[0], Align::Min, 29.0, ink),
             "service-distance" => (self.service[1], Align::Min, 29.0, ink),
             "service-weeks" => (self.service[2], Align::Min, 29.0, ink),
+            "assist-title" => (self.distance_control, Align::Center, 29.0, Color32::WHITE),
+            "assist-gap" => (self.distance[1], Align::Center, 40.0, Color32::WHITE),
             _ => {
                 let row = ITEM_LAYERS.iter().position(|&item| item == id)?;
                 (self.modes[row], Align::Max, 33.0, ink)
