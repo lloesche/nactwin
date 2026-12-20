@@ -27,6 +27,7 @@ use crate::car::{BroadcastSource, Car, CarLinks, CarSettings};
 use crate::error_chain;
 use crate::firmware::BootImage;
 use crate::settings::EffectiveSettings;
+use nac_image::factory::CodingReport;
 use nac_image::update::System;
 
 /// The environment variable naming the runtime folder, for development runs.
@@ -274,8 +275,11 @@ impl Launcher for QemuLauncher {
             &car_settings,
             CarLinks { position: started.position, radio: started.radio },
         );
-        QemuMachine::spawn(machine, Some(car), vuc_traffic, endpoints, console, notices)
-            .map(|machine| Box::new(machine) as Box<dyn Machine>)
+        let coding = machine.take_coding();
+        let mut running =
+            QemuMachine::spawn(machine, Some(car), vuc_traffic, endpoints, console, notices)?;
+        running.coding = coding;
+        Ok(Box::new(running))
     }
 }
 
@@ -498,6 +502,7 @@ impl Drop for FinishGuard<'_> {
 }
 
 struct QemuMachine {
+    coding: Option<CodingReport>,
     worker_state: Arc<WorkerState>,
     worker: Option<thread::JoinHandle<()>>,
     /// Where the car is, and what its radio receives; they end with the machine.
@@ -528,7 +533,15 @@ impl QemuMachine {
                 move || run_worker(machine, vuc, state)
             })
             .map_err(|err| MachineError::Launch(format!("starting the machine worker: {err}")))?;
-        Ok(Self { worker_state, worker: Some(worker), _car: car, endpoints, console, notices })
+        Ok(Self {
+            coding: None,
+            worker_state,
+            worker: Some(worker),
+            _car: car,
+            endpoints,
+            console,
+            notices,
+        })
     }
 
     /// Ensures the worker has been told to stop and waits until `deadline` to join it, clearing
@@ -549,6 +562,10 @@ impl QemuMachine {
 }
 
 impl Machine for QemuMachine {
+    fn take_coding(&mut self) -> Option<CodingReport> {
+        self.coding.take()
+    }
+
     fn endpoints(&self) -> &Endpoints {
         &self.endpoints
     }

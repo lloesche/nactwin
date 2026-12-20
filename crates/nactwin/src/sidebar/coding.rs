@@ -69,12 +69,11 @@ impl Editor {
             }
             return None;
         }
-        if ui.button(RichText::new("Factory reset").strong()).clicked() {
+        if ui.button(RichText::new(Reset::Car.label()).strong()).clicked() {
             self.confirm = Some(Reset::Car);
         }
-        ui.weak(Reset::Car.label());
         let Some(catalogue) = catalogue else {
-            ui.label("Start the unit to read its coding options.");
+            ui.label("Start a local unit to read its coding options.");
             return None;
         };
         if ui.small_button(Reset::Firmware.label()).clicked() {

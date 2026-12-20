@@ -6,7 +6,7 @@ use std::io::{self, Read};
 use std::ops::Range;
 use std::path::{Component, Path};
 
-use super::coding::{self, Catalogue, Coding};
+use super::coding::{self, Catalogue, Coding, CodingReport};
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
@@ -27,11 +27,6 @@ const DEFAULTS: &str = "resource/public/public/key/configurableDefaultData.json"
 // Only configurable defaults change. The full public install also processes the
 // resource table and factory defaults while persistence clients are locked out.
 const CONFIGURABLE_ONLY: &str = r#"{"public":"PersAdminCfgInstallRules_UpdateDefaultConfig"}"#;
-
-/// Read the editable coding from the same package used for the next boot.
-pub fn vehicle_catalogue(resources: impl Read) -> io::Result<Catalogue> {
-    catalogue(&unpack(resources)?)
-}
 
 fn checked_path(entry: &tar::Entry<'_, impl Read>) -> io::Result<std::path::PathBuf> {
     // The production bundle contains only files and directories. Sparse files could
@@ -78,10 +73,13 @@ fn catalogue(bytes: &[u8]) -> io::Result<Catalogue> {
 }
 
 /// Build the full set each time so deleting an override restores its original value.
-pub fn vehicle_calibration(resources: impl Read, changes: &Coding) -> io::Result<Vec<u8>> {
+pub fn vehicle_calibration(
+    resources: impl Read,
+    changes: &Coding,
+) -> io::Result<(Vec<u8>, CodingReport)> {
     let bytes = unpack(resources)?;
-    let entries = coding::effective(catalogue(&bytes)?, changes)?;
-    package_bytes(&bytes, &entries)
+    let (entries, report) = coding::effective(catalogue(&bytes)?, changes);
+    Ok((package_bytes(&bytes, &entries)?, report))
 }
 
 fn unpack(resources: impl Read) -> io::Result<Vec<u8>> {
@@ -384,26 +382,30 @@ mod tests {
     #[test]
     fn only_valid_changes_affect_the_package_hash() {
         let source = demo_package();
-        let catalogue = vehicle_catalogue(source.as_slice()).unwrap();
-        assert_eq!(catalogue["extra"].car, "1234");
-        let build = |changes: &Coding| vehicle_calibration(source.as_slice(), changes);
-        let full = build(&Coding::new()).unwrap();
-        let obsolete = Coding::from([("old".into(), "00".into())]);
-        assert_eq!(build(&obsolete).unwrap(), full);
-        let mut changes = Coding::from([("extra".into(), "ABCD".into())]);
-        assert_ne!(full, build(&changes).unwrap());
-        changes.clear();
-        assert_eq!(full, build(&changes).unwrap());
-        for (key, value) in [("extra", "GGGG"), ("extra", "00")] {
-            assert!(build(&Coding::from([(key.into(), value.into())])).is_err());
+        let build = |changes: &Coding| vehicle_calibration(source.as_slice(), changes).unwrap();
+        let (full, _) = build(&Coding::new());
+        let changes = Coding::from([("extra".into(), "ABCD".into())]);
+        let (changed, report) = build(&changes);
+        assert_ne!(changed, full);
+        assert_eq!(report.catalogue["extra"].car, "1234");
+        assert!(report.ignored.is_empty());
+        let mut mixed = changes;
+        mixed.insert("ERG_OVIP_DG5_BTEL_CLIM_ACTIVATION_000".into(), "02".into());
+        let (archive, report) = build(&mixed);
+        assert_eq!(archive, changed);
+        assert_eq!(report.ignored, ["ERG_OVIP_DG5_BTEL_CLIM_ACTIVATION_000"]);
+        for (key, value) in [("old", "00"), ("extra", "GGGG"), ("extra", "00")] {
+            let (archive, report) = build(&Coding::from([(key.into(), value.into())]));
+            assert_eq!(archive, full);
+            assert_eq!(report.ignored, [key]);
         }
     }
 
     #[test]
     fn the_package_writes_off_explicitly_and_restores_the_configurable_default() {
         let source = demo_package();
-        let build = |changes: &Coding| vehicle_calibration(source.as_slice(), changes);
-        let full = build(&Coding::new()).unwrap();
+        let build = |changes: &Coding| vehicle_calibration(source.as_slice(), changes).unwrap().0;
+        let full = build(&Coding::new());
         let unpack_json = |bytes: &[u8]| {
             let mut files = BTreeMap::new();
             for entry in Archive::new(GzDecoder::new(bytes)).entries().unwrap() {
@@ -416,11 +418,10 @@ mod tests {
         };
         let flag = "ERG_OVIP_DG5_BTEL_CLIM_ACTIVATION_000";
         let off = Coding::from([(flag.into(), "00".into()), ("extra".into(), "0022".into())]);
-        let changed = unpack_json(&build(&off).unwrap());
+        let changed = unpack_json(&build(&off));
         let overrides = &changed[Path::new(DEFAULTS)]["resources"];
         assert_eq!(overrides[flag]["data"], "00");
         assert_eq!(overrides["extra"]["data"], "0022");
-        assert!(build(&Coding::from([(flag.into(), "02".into())])).is_err());
         let files = unpack_json(&full);
         let resources = files[Path::new(DEFAULTS)]["resources"].as_object().unwrap();
         assert_eq!(resources[flag]["data"], "01");

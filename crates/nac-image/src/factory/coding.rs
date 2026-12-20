@@ -204,16 +204,27 @@ pub(super) fn catalogue(table: &str, factory: &str, defaults: &str) -> io::Resul
     Ok(result)
 }
 
-pub(super) fn effective(mut entries: Catalogue, changes: &Coding) -> io::Result<Coding> {
+/// What the editor can show for the package built at startup.
+#[derive(Debug)]
+pub struct CodingReport {
+    /// Factory and car values before applying any saved changes.
+    pub catalogue: Catalogue,
+    /// Saved keys absent from the firmware or with values it cannot use.
+    pub ignored: Vec<String>,
+}
+
+pub(super) fn effective(catalogue: Catalogue, changes: &Coding) -> (Coding, CodingReport) {
+    let mut values: Coding =
+        catalogue.iter().map(|(key, entry)| (key.clone(), entry.car.clone())).collect();
+    let mut ignored = Vec::new();
     for (key, data) in changes {
-        // An update can drop an old switch. The session reports skipped keys.
-        let Some(entry) = entries.get_mut(key) else { continue };
-        if !entry.accepts(data) {
-            return Err(invalid(key));
+        if catalogue.get(key).is_some_and(|entry| entry.accepts(data)) {
+            values.insert(key.clone(), data.to_ascii_uppercase());
+        } else {
+            ignored.push(key.clone());
         }
-        entry.car = data.to_ascii_uppercase();
     }
-    Ok(entries.into_iter().map(|(key, entry)| (key, entry.car)).collect())
+    (values, CodingReport { catalogue, ignored })
 }
 
 #[cfg(test)]

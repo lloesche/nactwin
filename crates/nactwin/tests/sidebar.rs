@@ -409,10 +409,10 @@ fn resetting_coding_requires_confirmation_and_preserves_other_settings() {
     h.click_text("Vehicle coding");
     assert!(h.find_text("Vehicle").is_some());
     assert!(h.find_text("Files").is_some());
-    h.click_text("Factory reset");
+    h.click_text("Reset to my car");
     h.click_text("Cancel");
     assert_eq!(h.app.settings().saved(), &saved);
-    h.click_text("Factory reset");
+    h.click_text("Reset to my car");
     h.click_text("Confirm reset");
     let reset = Settings { radio_sound: false, ..Settings::default() };
     assert_eq!(Settings::load(&h.data_dir).unwrap(), reset);

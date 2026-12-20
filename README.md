@@ -77,9 +77,9 @@ the NAND and eMMC. A laptop in the cockpit shows the debug UART's boot messages 
 provides a root shell. See [docs/emulator.md](docs/emulator.md) for the
 runtime and `--vnc` to show an emulator started separately.
 
-Open **Vehicle coding** in the sidebar after starting the unit to search its firmware's
+Open **Vehicle coding** in the sidebar after starting a local unit to search its firmware's
 coding keys. A checkbox represents a known switch. Other values use a byte or fixed-length
-hex. Changes apply on the next boot. **Factory reset** restores the car's settings.
+hex. Changes apply on the next boot. **Reset to my car** restores the car's settings.
 **Firmware factory defaults** restores the values supplied by the update. Both ask for
 confirmation and keep the unit's data and profiles.
 

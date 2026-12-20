@@ -8,7 +8,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use nac_image::factory::Catalogue;
+use nac_image::factory::{Catalogue, CodingReport};
 use nac_link::{Stop, Traffic};
 
 use crate::error_chain;
@@ -85,7 +85,7 @@ enum WorkerMessage {
 
 enum RunEvent {
     Progress(Progress),
-    Prepared(Result<Option<Catalogue>, FirmwareError>),
+    Prepared(Result<(), FirmwareError>),
     Launched(Result<Box<Launch>, MachineError>),
     /// The run's worker has ended, however it ended: always its last message.
     Finished,
@@ -158,19 +158,16 @@ pub struct Session {
 }
 
 impl Session {
-    fn replace_catalogue(&mut self, catalogue: Option<Catalogue>) {
-        if let Some(entries) = &catalogue {
-            for key in self.settings.coding.keys() {
-                if !entries.contains_key(key) {
-                    let text =
-                        format!("Ignoring vehicle coding {key}: unavailable in this firmware.");
-                    if !self.notices.iter().any(|notice| notice.text == text) {
-                        log::warn!("{text}");
-                        self.notices.push(Notice { text, is_error: false });
-                    }
+    fn replace_catalogue(&mut self, coding: Option<CodingReport>) {
+        let catalogue = coding.map(|report| {
+            for key in report.ignored {
+                let text = format!("Ignoring vehicle coding {key}: unknown key or invalid value.");
+                if !self.notices.iter().any(|notice| notice.text == text) {
+                    self.notice(text, false);
                 }
             }
-        }
+            report.catalogue
+        });
         if self.catalogue != catalogue {
             self.catalogue = catalogue;
             self.coding_revision += 1;
@@ -182,7 +179,7 @@ impl Session {
         self.coding_revision
     }
 
-    /// Coding available after the worker has prepared the firmware.
+    /// Coding available after a local machine has started.
     pub fn catalogue(&self) -> Option<&Catalogue> {
         self.catalogue.as_ref()
     }
@@ -435,12 +432,7 @@ impl Session {
                 Ok(image) => image,
                 Err(error) => return report(RunEvent::Prepared(Err(error))),
             };
-            // Preview only. The launcher reports any resource error when it builds the package.
-            let catalogue = std::fs::File::open(&image.resources)
-                .and_then(nac_image::factory::vehicle_catalogue)
-                .inspect_err(|error| log::warn!("reading the vehicle coding catalogue: {error}"))
-                .ok();
-            report(RunEvent::Prepared(Ok(catalogue)));
+            report(RunEvent::Prepared(Ok(())));
             if !cancel.is_stopped() {
                 let vuc_traffic = Arc::new(Traffic::default());
                 let launched = launcher
@@ -611,12 +603,10 @@ impl Session {
     fn advance(&mut self, event: RunEvent) {
         self.phase = match event {
             RunEvent::Progress(progress) => Phase::Preparing(progress),
-            RunEvent::Prepared(Ok(catalogue)) => {
-                self.replace_catalogue(catalogue);
-                Phase::Launching
-            }
+            RunEvent::Prepared(Ok(())) => Phase::Launching,
             RunEvent::Launched(Ok(launch)) => {
                 let Launch { mut machine, vuc_traffic, version, media } = *launch;
+                self.replace_catalogue(machine.take_coding());
                 for text in machine.take_notices() {
                     self.notice(text, false);
                 }
@@ -633,6 +623,7 @@ impl Session {
                 Phase::Failed { error }
             }
             RunEvent::Launched(Err(error)) => {
+                self.replace_catalogue(None);
                 self.powered = false;
                 self.boot_due = false;
                 log::error!("launching head unit: {}", error.log_detail());
@@ -767,6 +758,7 @@ mod tests {
         /// Shutdown modes requested via [`Machine::shutdown`].
         shutdowns: Arc<std::sync::Mutex<Vec<ShutdownMode>>>,
         notices: Vec<String>,
+        coding: Option<CodingReport>,
     }
 
     impl FakeMachine {
@@ -779,11 +771,22 @@ mod tests {
             shutdowns: Arc<std::sync::Mutex<Vec<ShutdownMode>>>,
         ) -> Self {
             let (endpoints, notices) = (endpoints(), Vec::new());
-            Self { endpoints, stopping_polls: None, reason: "stopped", stopped, shutdowns, notices }
+            Self {
+                endpoints,
+                stopping_polls: None,
+                reason: "stopped",
+                stopped,
+                shutdowns,
+                notices,
+                coding: None,
+            }
         }
     }
 
     impl Machine for FakeMachine {
+        fn take_coding(&mut self) -> Option<CodingReport> {
+            self.coding.take()
+        }
         fn endpoints(&self) -> &Endpoints {
             &self.endpoints
         }
@@ -837,6 +840,8 @@ mod tests {
             _cancel: &Stop,
         ) -> Result<Box<dyn Machine>, MachineError> {
             let mut machine = FakeMachine::new(Arc::default());
+            machine.coding =
+                Some(CodingReport { catalogue: Catalogue::new(), ignored: vec!["old".into()] });
             machine.notices.push("The unit's eMMC was reset".into());
             Ok(Box::new(machine))
         }
@@ -947,13 +952,24 @@ mod tests {
     }
 
     #[test]
-    fn restarting_with_the_same_catalogue_preserves_edits_and_reports_obsolete_keys_once() {
+    fn replacing_an_identical_catalogue_keeps_the_same_revision() {
         let mut s = session();
-        s.settings.coding.insert("old".into(), "01".into());
-        s.replace_catalogue(Some(Catalogue::new()));
+        let report = || CodingReport { catalogue: Catalogue::new(), ignored: Vec::new() };
+        s.replace_catalogue(Some(report()));
         let revision = s.coding_revision();
-        s.replace_catalogue(Some(Catalogue::new()));
+        s.replace_catalogue(Some(report()));
         assert_eq!(s.coding_revision(), revision);
+    }
+
+    #[test]
+    fn an_ignored_key_is_reported_once_per_session() {
+        let mut s = session();
+        for _ in 0..2 {
+            s.replace_catalogue(Some(CodingReport {
+                catalogue: Catalogue::new(),
+                ignored: vec!["old".into()],
+            }));
+        }
         assert_eq!(s.notices().iter().filter(|n| n.text.contains("coding old")).count(), 1);
     }
 
@@ -1005,6 +1021,7 @@ mod tests {
         s.add_files(["fw.tar".into()]);
         s.power_on();
         poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
+        assert!(s.catalogue().is_some());
         let reset = Notice { text: "The unit's eMMC was reset".into(), is_error: false };
         assert_eq!(s.notices().iter().filter(|n| **n == reset).count(), 1);
     }

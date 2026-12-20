@@ -8,7 +8,7 @@ publish.workspace = true
 
 [features]
 # Factory resource archives are prepared by the host, never by the guest init.
-language = ["dep:flate2", "dep:tar", "dep:serde_json", "dep:nac-vuc"]
+calibration = ["dep:flate2", "dep:tar", "dep:serde_json", "dep:nac-vuc"]
 # reading ext2 images back (`ext2::Ext2Reader`): for checking built images in tests
 reader = []
 

@@ -7,14 +7,14 @@
 //! both newly created and pre-existing NAND images up to date idempotently without overwriting
 //! state the firmware or user already wrote.
 
-#[cfg(feature = "language")]
+#[cfg(feature = "calibration")]
 mod calibration;
-#[cfg(feature = "language")]
+#[cfg(feature = "calibration")]
 mod coding;
-#[cfg(feature = "language")]
-pub use calibration::{vehicle_calibration, vehicle_catalogue};
-#[cfg(feature = "language")]
-pub use coding::{Catalogue, Coding, CodingEntry};
+#[cfg(feature = "calibration")]
+pub use calibration::vehicle_calibration;
+#[cfg(feature = "calibration")]
+pub use coding::{Catalogue, Coding, CodingEntry, CodingReport};
 
 use std::io::{self, Read, Seek, Write};
 

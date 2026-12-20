@@ -19,7 +19,7 @@ nac-broadcast = { path = "../nac-broadcast", default-features = false }
 nac-cluster = { path = "../nac-cluster" }
 nac-firmware = { path = "../nac-firmware" }
 nac-gnss = { path = "../nac-gnss" }
-nac-image = { path = "../nac-image", features = ["language"] }
+nac-image = { path = "../nac-image", features = ["calibration"] }
 nac-link = { path = "../nac-link" }
 nac-lvds = { path = "../nac-lvds" }
 nac-usb = { path = "../nac-usb" }

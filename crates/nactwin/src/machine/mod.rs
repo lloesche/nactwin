@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+use nac_image::factory::CodingReport;
 use nac_image::update::System;
 use nac_link::{Stop, Traffic};
 use thiserror::Error;
@@ -155,6 +156,11 @@ pub enum ShutdownMode {
 /// A started machine. Dropping it stops the emulator, and waits until it has stopped.
 pub trait Machine: Send {
     fn endpoints(&self) -> &Endpoints;
+
+    /// A locally prepared calibration supplies the editor's coding catalogue.
+    fn take_coding(&mut self) -> Option<CodingReport> {
+        None
+    }
 
     /// The connection to the system console made before the guest started, holding all of its
     /// output, if the machine has one; it is handed out once.

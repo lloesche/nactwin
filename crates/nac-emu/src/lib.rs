@@ -95,6 +95,7 @@ pub use machine::{
     DEFAULT_MEMORY_MIB, Endpoints, MAX_CPUS, MachineConfig, Ports, UNIT_CPUS, Update,
 };
 use nac_image::bootloader::BootMode;
+use nac_image::factory::{CodingReport, vehicle_calibration};
 use nac_image::update::System;
 use nac_link::deadline::{Deadline, SLICE, Stop, stopped};
 pub use nac_vuc::config::{VucConfig, Watchdog};
@@ -216,6 +217,7 @@ enum State {
 pub struct Machine {
     /// What each of the machine's starts is made from.
     setup: Setup,
+    coding: Option<CodingReport>,
     endpoints: Endpoints,
     /// The current start (the unit's current boot), or how the machine ended.
     state: State,
@@ -262,20 +264,28 @@ impl Machine {
         if cancel.is_stopped() {
             return Err(Error::Stopped);
         }
-        let paused = config.paused;
         let accel = accel::resolve_usermode_accel(backend)?;
         let resolved = config.gpu.check_supported(backend)?;
         let mut renderer = resolved.renderer;
         let mut driver = config.sound.audio_driver();
         let mut silenced = None;
         let mut gpu_fallback = resolved.fallback;
+        // The same calibration must reach every boot, including factory and update restarts.
+        let resources = &config.update.resources;
+        let (archive, coding) = File::open(resources)
+            .and_then(|file| vehicle_calibration(file, &config.coding))
+            .context(|| {
+                format!("preparing the vehicle calibration from {}", resources.display())
+            })?;
+        let calibration = GuestFile::new(nac_image::emulation::LANGUAGE_ARCHIVE, archive, 0o644);
 
         loop {
             if cancel.is_stopped() {
                 return Err(Error::Stopped);
             }
-            match Self::launch(config, backend, accel, driver, renderer, paused, cancel) {
+            match Self::launch(config, backend, accel, driver, renderer, &calibration, cancel) {
                 Ok(mut machine) => {
+                    machine.coding = Some(coding);
                     machine.silenced = silenced;
                     machine.gpu_fallback = gpu_fallback;
                     return Ok(machine);
@@ -312,7 +322,7 @@ impl Machine {
         accel: HostAccel,
         driver: AudioDriver,
         renderer: Renderer,
-        paused: bool,
+        calibration: &GuestFile,
         cancel: &Stop,
     ) -> Result<Self, Error> {
         let run_dir = &config.run_dir;
@@ -351,7 +361,7 @@ impl Machine {
         let atb_ports =
             config.atb.then(AtbPorts::free).transpose().context(|| "finding free ports".into())?;
         let endpoints = config.endpoints(ports);
-        let setup = Setup {
+        let mut setup = Setup {
             qemu_log: config.run_dir.join("qemu.log"),
             serial_log: endpoints.serial_log.clone(),
             config: config.clone(),
@@ -364,9 +374,11 @@ impl Machine {
             renderer,
             stop: Stop::default(),
         };
-        let start = Start::spawn(&setup, paused, cancel)?;
+        setup.config.payload.push(calibration.clone());
+        let start = Start::spawn(&setup, config.paused, cancel)?;
         Ok(Self {
             setup,
+            coding: None,
             endpoints,
             state: State::Running(Box::new(start)),
             said: Said::default(),
@@ -376,6 +388,11 @@ impl Machine {
             gpu_fallback: None,
             _lock: lock,
         })
+    }
+
+    /// Takes the catalogue and ignored overrides for this machine's calibration.
+    pub fn take_coding(&mut self) -> Option<CodingReport> {
+        self.coding.take()
     }
 
     /// The hardware accelerator backing the x86-64 user-mode VM.
