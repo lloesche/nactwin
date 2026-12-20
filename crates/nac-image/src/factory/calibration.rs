@@ -6,7 +6,7 @@ use std::io::{self, Read};
 use std::ops::Range;
 use std::path::{Component, Path};
 
-use super::coding::{self, Catalogue, Coding, CodingReport};
+use super::coding::{self, Coding, CodingReport};
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
@@ -46,7 +46,7 @@ fn checked_path(entry: &tar::Entry<'_, impl Read>) -> io::Result<std::path::Path
     Ok(path)
 }
 
-fn catalogue(bytes: &[u8]) -> io::Result<Catalogue> {
+fn catalogue(bytes: &[u8]) -> io::Result<coding::Resources> {
     let mut documents = BTreeMap::new();
     for entry in Archive::new(bytes).entries()? {
         let mut entry = entry?;
@@ -369,6 +369,14 @@ mod tests {
             factory
                 .insert(key, serde_json::json!({"size":size.to_string(),"data":"00".repeat(size)}));
         }
+        let variants = "ERG_OVIP_LOADING_SETUP_VARIANTS";
+        table.insert(
+            variants,
+            serde_json::json!({
+                "permission":"RO","max_size":"10","storage":"hwinfo"
+            }),
+        );
+        factory.insert(variants, serde_json::json!({"size":"10","data":"1234A1567890ABCDEF12"}));
         let descriptors = serde_json::json!({"resources": table}).to_string();
         let defaults = serde_json::json!({"resources": factory}).to_string();
         package(&[
@@ -377,6 +385,47 @@ mod tests {
             (FACTORY, &defaults),
             (DEFAULTS, r#"{"resources":{"extra":{"size":"2","data":"1234"}}}"#),
         ])
+    }
+
+    fn unpack_json(bytes: &[u8]) -> BTreeMap<std::path::PathBuf, serde_json::Value> {
+        let mut files = BTreeMap::new();
+        for entry in Archive::new(GzDecoder::new(bytes)).entries().unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path().unwrap().into_owned();
+            let value: serde_json::Value = serde_json::from_reader(entry).unwrap();
+            files.insert(path, value);
+        }
+        files
+    }
+
+    #[test]
+    fn a_saved_override_cannot_change_the_hardware_variant() {
+        let source = demo_package();
+        let variants = "ERG_OVIP_LOADING_SETUP_VARIANTS";
+        let changes = Coding::from([(variants.into(), "00".repeat(10))]);
+        let (bytes, report) = vehicle_calibration(source.as_slice(), &changes).unwrap();
+        assert!(!report.catalogue.contains_key(variants));
+        assert_eq!(report.ignored, [variants]);
+        assert_eq!(
+            unpack_json(&bytes)[Path::new(DEFAULTS)]["resources"][variants]["data"],
+            "1234A9567890ABCDEF12"
+        );
+    }
+
+    #[test]
+    fn resetting_the_switch_keeps_the_hardware_and_preserves_unrelated_bits() {
+        let source = demo_package();
+        let variants = "ERG_OVIP_LOADING_SETUP_VARIANTS";
+        let switch = "ERG_DUZ_BTEL_DIAG_ML_ON_OFF_000";
+        let (car, report) = vehicle_calibration(source.as_slice(), &Coding::new()).unwrap();
+        let changes = Coding::from([(switch.into(), report.catalogue[switch].factory.clone())]);
+        let (factory, _) = vehicle_calibration(source.as_slice(), &changes).unwrap();
+        for (bytes, expected) in [(factory, "00"), (car, "01")] {
+            let files = unpack_json(&bytes);
+            let resources = &files[Path::new(DEFAULTS)]["resources"];
+            assert_eq!(resources[variants]["data"], "1234A9567890ABCDEF12");
+            assert_eq!(resources[switch]["data"], expected);
+        }
     }
 
     #[test]
@@ -406,16 +455,6 @@ mod tests {
         let source = demo_package();
         let build = |changes: &Coding| vehicle_calibration(source.as_slice(), changes).unwrap().0;
         let full = build(&Coding::new());
-        let unpack_json = |bytes: &[u8]| {
-            let mut files = BTreeMap::new();
-            for entry in Archive::new(GzDecoder::new(bytes)).entries().unwrap() {
-                let entry = entry.unwrap();
-                let path = entry.path().unwrap().into_owned();
-                let value: serde_json::Value = serde_json::from_reader(entry).unwrap();
-                files.insert(path, value);
-            }
-            files
-        };
         let flag = "ERG_OVIP_DG5_BTEL_CLIM_ACTIVATION_000";
         let off = Coding::from([(flag.into(), "00".into()), ("extra".into(), "0022".into())]);
         let changed = unpack_json(&build(&off));

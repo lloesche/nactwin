@@ -49,6 +49,7 @@ const fn value(group: &'static str, key: &'static str, data: &'static str) -> De
 }
 
 const HWCONFIG: &str = "ERG_OVIP_LOADING_SETUP_HWCONFIG";
+const VARIANTS: &str = "ERG_OVIP_LOADING_SETUP_VARIANTS";
 
 /// Display defaults for the touchscreen and secondary 12" panoramic instrument cluster:
 /// - `ERG_DSN_BTEL_DATE_TIME_DISP_000`: the cluster alone shows the clock.
@@ -158,13 +159,58 @@ fn valid(value: &str, size: usize) -> bool {
         && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-pub(super) fn catalogue(table: &str, factory: &str, defaults: &str) -> io::Result<Catalogue> {
+/// The public resource table identifies a ten-byte hardware record. SystemConfiguration
+/// reads MIRRORLINK from byte 2 bit 3 before Wi-Fi consults the DUZ switch. Leave all other
+/// capabilities as supplied, including the ones sharing this byte.
+fn mirrorlink_variants(descriptor: &Value, data: &str) -> Option<String> {
+    const VARIANT_BYTES: usize = 10;
+    const FEATURE_DIGITS: std::ops::Range<usize> = 4..6;
+    const MIRRORLINK: u8 = 0x08;
+    if descriptor["permission"] != "RO"
+        || descriptor["storage"] != "hwinfo"
+        || data.len() != 2 * VARIANT_BYTES
+    {
+        return None;
+    }
+    let mut variants = data.to_owned();
+    let byte = u8::from_str_radix(&data[FEATURE_DIGITS], 16).expect("validated hex");
+    variants.replace_range(FEATURE_DIGITS, &format!("{:02X}", byte | MIRRORLINK));
+    Some(variants)
+}
+
+/// Only the editable entries take part in the sidebar and its resets.
+pub(super) struct Resources {
+    /// The switches and calibration values the user can change.
+    pub editable: Catalogue,
+    /// What is fitted to the emulated unit regardless of user settings.
+    pub hardware: Coding,
+}
+
+pub(super) fn catalogue(table: &str, factory: &str, defaults: &str) -> io::Result<Resources> {
     let table: Value = serde_json::from_str(table)?;
     let factory: Value = serde_json::from_str(factory)?;
     let defaults: Value = serde_json::from_str(defaults)?;
     let car: BTreeMap<_, _> = car().map(|item| (item.key, item)).collect();
-    let mut result = Catalogue::new();
+    let mut editable = Catalogue::new();
+    let mut hardware = Coding::new();
     for (key, descriptor) in table["resources"].as_object().ok_or_else(|| invalid("resources"))? {
+        // The package can provide a configurable default on top of the factory value.
+        let source = defaults["resources"].get(key).unwrap_or(&factory["resources"][key]);
+        let Some(size) = source["size"].as_str().and_then(|n| n.parse().ok()) else {
+            continue;
+        };
+        let Some(data) = source["data"].as_str() else {
+            continue;
+        };
+        if descriptor["max_size"] != source["size"] || !valid(data, size) {
+            continue;
+        }
+        if key == VARIANTS {
+            if let Some(variants) = mirrorlink_variants(descriptor, data) {
+                hardware.insert(key.clone(), variants);
+            }
+            continue;
+        }
         let preset = car.get(key.as_str()).copied();
         let category = match descriptor["responsible"].as_str() {
             Some("ovip-core-ssw-diag-telecoding") => "Telecoding",
@@ -179,19 +225,11 @@ pub(super) fn catalogue(table: &str, factory: &str, defaults: &str) -> io::Resul
         {
             continue;
         }
-        // The package can provide a configurable default on top of the factory value.
-        let source = defaults["resources"].get(key).unwrap_or(&factory["resources"][key]);
-        let Some(size) = source["size"].as_str().and_then(|n| n.parse().ok()) else {
-            continue;
-        };
-        let Some(data) = source["data"].as_str() else {
-            continue;
-        };
         let value = preset.map_or(data, |item| item.data);
-        if descriptor["max_size"] != source["size"] || !valid(data, size) || !valid(value, size) {
+        if !valid(value, size) {
             continue;
         }
-        result.insert(
+        editable.insert(
             key.clone(),
             CodingEntry {
                 factory: data.to_ascii_uppercase(),
@@ -201,7 +239,7 @@ pub(super) fn catalogue(table: &str, factory: &str, defaults: &str) -> io::Resul
             },
         );
     }
-    Ok(result)
+    Ok(Resources { editable, hardware })
 }
 
 /// What the editor can show for the package built at startup.
@@ -213,9 +251,11 @@ pub struct CodingReport {
     pub ignored: Vec<String>,
 }
 
-pub(super) fn effective(catalogue: Catalogue, changes: &Coding) -> (Coding, CodingReport) {
+pub(super) fn effective(resources: Resources, changes: &Coding) -> (Coding, CodingReport) {
+    let Resources { editable: catalogue, hardware } = resources;
     let mut values: Coding =
         catalogue.iter().map(|(key, entry)| (key.clone(), entry.car.clone())).collect();
+    values.extend(hardware);
     let mut ignored = Vec::new();
     for (key, data) in changes {
         if catalogue.get(key).is_some_and(|entry| entry.accepts(data)) {
@@ -237,6 +277,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_read_only_ten_byte_hardware_record_supplies_the_variant() {
+        for (permission, storage, size) in
+            [("RW", "hwinfo", 10), ("RO", "hwinfo", 9), ("RO", "other", 10)]
+        {
+            let table = serde_json::json!({"resources": { VARIANTS: {
+                "responsible":"ovip-core-ssw-diag-telecoding",
+                "permission":permission, "storage":storage, "max_size":size.to_string()
+            }}});
+            let factory = serde_json::json!({"resources": { VARIANTS: {
+                "size":size.to_string(),"data":"00".repeat(size)
+            }}});
+            let resources = catalogue(&table.to_string(), &factory.to_string(), "{}").unwrap();
+            assert!(resources.hardware.is_empty());
+            assert!(resources.editable.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_configurable_variant_with_mirrorlink_already_fitted_stays_intact() {
+        let table = serde_json::json!({"resources": { VARIANTS: {
+            "permission":"RO","storage":"hwinfo","max_size":"10"
+        }}});
+        let factory = serde_json::json!({"resources": { VARIANTS: {
+            "size":"10","data":"00".repeat(10)
+        }}});
+        let defaults = serde_json::json!({"resources": { VARIANTS: {
+            "size":"10","data":"ABCDFE11223344556677"
+        }}});
+        let resources =
+            catalogue(&table.to_string(), &factory.to_string(), &defaults.to_string()).unwrap();
+        assert_eq!(resources.hardware[VARIANTS], "ABCDFE11223344556677");
+    }
+
+    #[test]
     fn malformed_or_read_only_presets_do_not_hide_valid_switches() {
         let clock = "ERG_DSN_BTEL_DATE_TIME_DISP_000";
         let defaults = serde_json::json!({"resources": {
@@ -253,7 +327,7 @@ mod tests {
                 clock: descriptor,
                 "GOOD_BTEL_KEY": {"permission":"RW","max_size":"1"}
             }});
-            let entries = catalogue(&table.to_string(), &defaults, "{}").unwrap();
+            let entries = catalogue(&table.to_string(), &defaults, "{}").unwrap().editable;
             assert!(!entries.contains_key(clock));
             assert_eq!(entries["GOOD_BTEL_KEY"].car, "01");
         }
