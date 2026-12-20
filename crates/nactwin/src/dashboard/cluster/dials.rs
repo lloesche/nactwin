@@ -136,8 +136,7 @@ fn draw_checkerboard(painter: &Painter, fit: &Fit, area: Rect, palette: &Cluster
     let cell_h = area.height() / DRAWER_ROWS as f32;
     for r in 0..DRAWER_ROWS {
         let y = area.min.y + cell_h * r as f32;
-        // Subtle vertical gradient: darker bricks near the top header, lifting cleanly toward the
-        // bottom strip just like the filmed `Anzeigen` and `Personal` checkerboards.
+        // In the filmed `Anzeigen` view the bricks get lighter toward the bottom strip.
         let base_shade = match r {
             0..=1 => 0,
             2..=4 => 1,

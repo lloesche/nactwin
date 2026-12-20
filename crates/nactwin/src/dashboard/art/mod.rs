@@ -393,6 +393,17 @@ impl Artwork {
             read("personal-background.json", files.background)?;
         let overhead: format::OverheadFile = read("overhead.json", files.overhead)?;
         let key_fob: format::KeyFobFile = read("key-fob.json", files.key_fob)?;
+        let navigation = screen(&scene.screens, "lvds-navigation")?;
+        if rect(background.pane) != navigation {
+            return Err("personal-background.json: pane does not match lvds-navigation".into());
+        }
+        if personal.geometry.rpm.max <= 0.0 {
+            return Err("personal-widgets.json: rpm.max must be positive".into());
+        }
+        let fills = &personal.geometry.fills;
+        if fills.top >= fills.bottom {
+            return Err("personal-widgets.json: fills.top must be less than fills.bottom".into());
+        }
         for (file, phases) in [("head-unit.json", head_unit.phases), ("wheel.json", wheel.phases)] {
             if phases != PHASES {
                 return Err(format!("{file}: {phases} phases, expected {PHASES}"));
@@ -537,7 +548,7 @@ impl Artwork {
                     (id.clone(), Rect::from_center_size(center, size))
                 })
                 .collect(),
-            navigation: screen(&scene.screens, "lvds-navigation")?,
+            navigation,
             touchscreen: screen(&scene.screens, "lvds-touch")?,
             console: rect(scene.uart.rect),
             motion_timing,
@@ -823,6 +834,24 @@ mod tests {
 
     fn control(id: &str) -> &'static Control {
         artwork().controls.iter().find(|c| c.id == id).unwrap()
+    }
+
+    #[test]
+    fn a_shifted_personal_backdrop_fails_at_startup() {
+        let shifted = BACKGROUND.replace("[1700,132,800,480]", "[1701,132,800,480]");
+        assert!(Artwork::parse(Files { background: &shifted, ..EMBEDDED }).is_err());
+    }
+
+    #[test]
+    fn a_zero_tachometer_limit_fails_at_startup() {
+        let stopped = PERSONAL.replace(r#""max":7000"#, r#""max":0"#);
+        assert!(Artwork::parse(Files { personal: &stopped, ..EMBEDDED }).is_err());
+    }
+
+    #[test]
+    fn a_zero_height_temperature_bar_fails_at_startup() {
+        let flat = PERSONAL.replace(r#""top":262"#, r#""top":454"#);
+        assert!(Artwork::parse(Files { personal: &flat, ..EMBEDDED }).is_err());
     }
 
     #[test]

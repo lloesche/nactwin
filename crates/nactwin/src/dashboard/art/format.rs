@@ -114,6 +114,7 @@ pub struct GaugeFills {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersonalBackground {
+    pub pane: [f32; 4],
     pub view_box: [f32; 4],
     pub gradients: HashMap<String, GradientDef>,
     pub layers: HashMap<String, Vec<ShapeDef>>,
