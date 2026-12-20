@@ -13,6 +13,39 @@ pub const EGL_SAMPLE_BUFFERS: i32 = 0x3032;
 pub const EGL_PBUFFER_BIT: i32 = 0x0001;
 pub const EGL_WINDOW_BIT: i32 = 0x0004;
 
+// Khronos EGL 1.5, egl.h.
+const EGL_RED_SIZE: i32 = 0x3024;
+const EGL_GREEN_SIZE: i32 = 0x3023;
+const EGL_BLUE_SIZE: i32 = 0x3022;
+const EGL_ALPHA_SIZE: i32 = 0x3021;
+
+/// The unit's Vivante GC2000 offers RGB565, XRGB8888 and RGBA8888.
+const MAX_COMPONENT_BITS: i32 = 8;
+
+/// Keep Mesa's order among the configs the unit can offer. Mesa ranks larger color components
+/// first, so even a request for eight bits can otherwise select a ten-bit framebuffer.
+pub fn vivante_configs<T: Copy>(
+    configs: &mut [T],
+    capacity: Option<usize>,
+    mut attribute: impl FnMut(T, i32) -> Option<i32>,
+) -> Option<&[T]> {
+    let mut kept = 0;
+    'config: for index in 0..configs.len() {
+        if capacity == Some(kept) {
+            break;
+        }
+        let config = configs[index];
+        for channel in [EGL_RED_SIZE, EGL_GREEN_SIZE, EGL_BLUE_SIZE, EGL_ALPHA_SIZE] {
+            if attribute(config, channel)? > MAX_COMPONENT_BITS {
+                continue 'config;
+            }
+        }
+        configs[kept] = config;
+        kept += 1;
+    }
+    Some(&configs[..kept])
+}
+
 /// The attribute list (name, value pairs, ended by `EGL_NONE`) to pass to Mesa's
 /// `eglChooseConfig` for a client's `attribs`, which is `attribs` without `EGL_NONE`.
 ///
@@ -51,8 +84,48 @@ pub fn reported_surface_type(mesa: i32) -> i32 {
 mod tests {
     use super::*;
 
-    const EGL_RED_SIZE: i32 = 0x3024;
     const EGL_SWAP_BEHAVIOR_PRESERVED_BIT: i32 = 0x0400;
+
+    fn component(rgba: [i32; 4], channel: i32) -> Option<i32> {
+        Some(rgba[(EGL_RED_SIZE - channel) as usize])
+    }
+
+    #[test]
+    fn counting_keeps_rgb565_and_8888_in_mesa_order() {
+        let mut configs = [[10, 10, 10, 0], [8, 8, 8, 8], [5, 6, 5, 0], [8, 8, 8, 0]];
+        let accepted = vivante_configs(&mut configs, None, component).unwrap();
+        assert_eq!(accepted, [[8, 8, 8, 8], [5, 6, 5, 0], [8, 8, 8, 0]]);
+    }
+
+    #[test]
+    fn a_single_slot_gets_the_first_supported_config() {
+        let mut configs = [[10, 10, 10, 0], [8, 8, 8, 8], [5, 6, 5, 0]];
+        let accepted = vivante_configs(&mut configs, Some(1), component).unwrap();
+        assert_eq!(accepted, [[8, 8, 8, 8]]);
+    }
+
+    #[test]
+    fn zero_capacity_returns_no_configs_without_querying_attributes() {
+        let mut configs = [()];
+        let accepted = vivante_configs(&mut configs, Some(0), |(), _| None).unwrap();
+        assert!(accepted.is_empty());
+    }
+
+    #[test]
+    fn every_channel_must_fit() {
+        for wide in [EGL_RED_SIZE, EGL_GREEN_SIZE, EGL_BLUE_SIZE, EGL_ALPHA_SIZE] {
+            let mut configs = [()];
+            let accepted = vivante_configs(&mut configs, None, |(), channel| {
+                Some(if channel == wide { 10 } else { 8 })
+            });
+            assert_eq!(accepted, Some([].as_slice()));
+        }
+    }
+
+    #[test]
+    fn failed_attribute_query_is_an_error() {
+        assert_eq!(vivante_configs(&mut [()], None, |(), _| None), None);
+    }
 
     #[test]
     fn windows_are_asked_for_as_pbuffers() {

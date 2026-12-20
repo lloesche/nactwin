@@ -18,6 +18,15 @@ lacks a usable GPU path, reporting the fallback in the dashboard sidebar and in 
 | Guest DRM access | Not needed | `60-nac-emu-drm.rules` (`KERNEL=="renderD*", MODE="0666"`) for non-root services |
 | Guest Mesa | `libgallium-24.3.4.so` (`softpipe`) | Same binary built with `-Dgallium-drivers=softpipe,virgl` |
 
+### EGL color formats
+
+The unit uses up to eight bits per color component. Both `eglGetConfigs` and
+`eglChooseConfig` keep Mesa's ordering among configs that meet that limit, including
+the primary map's RGB565 config. Filtering before filling the client's array matters
+even when it asks for just one result. EGL color sizes are minima, and Mesa ranks
+larger requested components first. An RGB888 request for the cluster can otherwise
+select a ten-bit surface with a costly conversion on each RGBA byte readback.
+
 ### Split 2D scanout and 3D render node
 
 When a single `virtio-gpu-gl-pci` device is used with `-display egl-headless` and ANGLE on Windows,

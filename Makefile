@@ -195,7 +195,7 @@ bench:
 
 test:
 	$(CARGO) test --release --workspace
-	cd guest && $(CARGO) test --release -p blit -p nac-bench -p soft-video --target host-tuple
+	cd guest && $(CARGO) test --release -p blit -p nac-bench -p soft-gpu -p soft-video --target host-tuple
 
 lint:
 	$(CARGO) fmt --all --check
@@ -206,7 +206,7 @@ lint:
 	cd guest && $(CARGO) clippy --release $(GUEST_LIBRARIES) -- -D warnings
 	cd guest && $(CARGO) clippy --release -p nac-bench --target $(GUEST_BENCH_TARGET) -- -D warnings
 	cd guest && $(CARGO) clippy --release $(GUEST_X86_STATIC) --target $(GUEST_X86_TARGET) -- -D warnings
-	cd guest && $(CARGO) clippy --release -p blit -p nac-bench -p soft-video --all-targets --target host-tuple -- -D warnings
+	cd guest && $(CARGO) clippy --release -p blit -p nac-bench -p soft-gpu -p soft-video --all-targets --target host-tuple -- -D warnings
 
 check: lint test
 

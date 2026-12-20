@@ -24,6 +24,7 @@ pub const EGL_NO_CONTEXT: EGLContext = core::ptr::null_mut();
 pub const EGL_BAD_ALLOC: EGLint = 0x3003;
 pub const EGL_BAD_DISPLAY: EGLint = 0x3008;
 pub const EGL_BAD_NATIVE_WINDOW: EGLint = 0x300B;
+pub const EGL_BAD_PARAMETER: EGLint = 0x300C;
 pub const EGL_BAD_SURFACE: EGLint = 0x300D;
 pub const EGL_NOT_INITIALIZED: EGLint = 0x3001;
 

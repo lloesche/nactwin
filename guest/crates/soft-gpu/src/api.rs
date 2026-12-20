@@ -5,6 +5,7 @@
 //! went to Mesa, `eglGetError` asks Mesa.
 
 use core::ffi::{CStr, c_char, c_void};
+use core::ptr;
 
 use crate::attribs::{self, EGL_NONE, EGL_SURFACE_TYPE};
 use crate::direct::{self, glTexDirectInvalidateVIV, glTexDirectVIV, glTexDirectVIVMap};
@@ -58,10 +59,10 @@ impl Failure for EGLBoolean {
     const FAILURE: Self = EGL_FALSE;
 }
 impl Failure for *mut c_void {
-    const FAILURE: Self = core::ptr::null_mut();
+    const FAILURE: Self = ptr::null_mut();
 }
 impl Failure for *const c_char {
-    const FAILURE: Self = core::ptr::null();
+    const FAILURE: Self = ptr::null();
 }
 
 /// Mesa, about to be called: errors come from it again.
@@ -178,6 +179,54 @@ pub extern "C" fn eglQueryString(display: EGLDisplay, name: EGLint) -> *const c_
     })
 }
 
+/// Ask for all matches before applying the caller's limit. In particular a client asking for
+/// just one config must get the first supported match even when Mesa ranks other configs higher.
+///
+/// # Safety
+/// `configs` is null or writable for `size` handles. A non-null `count` is writable.
+/// `query` follows Mesa's config query contract for this display.
+unsafe fn configs_for_unit(
+    mesa: &Mesa,
+    display: &Display,
+    configs: *mut EGLConfig,
+    size: EGLint,
+    count: *mut EGLint,
+    query: impl Fn(*mut EGLConfig, EGLint, *mut EGLint) -> EGLBoolean,
+) -> EGLBoolean {
+    if count.is_null() || (!configs.is_null() && size < 0) {
+        return fail(EGL_BAD_PARAMETER);
+    }
+    let mut total = 0;
+    if query(ptr::null_mut(), 0, &mut total) != EGL_TRUE {
+        return EGL_FALSE;
+    }
+    let mut matches = alloc::vec::Vec::new();
+    if matches.try_reserve_exact(total as usize).is_err() {
+        return fail(EGL_BAD_ALLOC);
+    }
+    matches.resize(total as usize, ptr::null_mut());
+    if total > 0 && query(matches.as_mut_ptr(), total, &mut total) != EGL_TRUE {
+        return EGL_FALSE;
+    }
+    matches.truncate(total as usize);
+    let capacity = (!configs.is_null()).then_some(size as usize);
+    let Some(found) = attribs::vivante_configs(&mut matches, capacity, |config, channel| {
+        let mut bits = 0;
+        // SAFETY: this display's configs from Mesa, and a writable attribute value.
+        let ok = unsafe { (mesa.get_config_attrib)(display.mesa, config, channel, &mut bits) };
+        (ok == EGL_TRUE).then_some(bits)
+    }) else {
+        return EGL_FALSE;
+    };
+    if !configs.is_null() && !found.is_empty() {
+        // SAFETY: at most size handles from our private list into the caller's array.
+        unsafe { ptr::copy_nonoverlapping(found.as_ptr(), configs, found.len()) };
+    }
+    // SAFETY: checked non-null, writable per the caller.
+    unsafe { *count = found.len() as EGLint };
+    EGL_TRUE
+}
+
 /// # Safety
 /// `configs` must be NULL or have room for `size` configs; `count` must be writable.
 #[unsafe(no_mangle)]
@@ -189,7 +238,9 @@ pub unsafe extern "C" fn eglGetConfigs(
 ) -> EGLBoolean {
     // SAFETY: Mesa's display; the caller's buffers.
     with_display(display, |mesa, display| unsafe {
-        (mesa.get_configs)(display.mesa, configs, size, count)
+        configs_for_unit(mesa, display, configs, size, count, |list, capacity, found| {
+            (mesa.get_configs)(display.mesa, list, capacity, found)
+        })
     })
 }
 
@@ -208,10 +259,12 @@ pub unsafe extern "C" fn eglChooseConfig(
     let request = attribs::config_request(unsafe { attrib_list(attribs) });
     // SAFETY: Mesa's display, a terminated list, the caller's buffers.
     let ok = with_display(display, |mesa, display| unsafe {
-        (mesa.choose_config)(display.mesa, request.as_ptr(), configs, size, count)
+        configs_for_unit(mesa, display, configs, size, count, |list, capacity, found| {
+            (mesa.choose_config)(display.mesa, request.as_ptr(), list, capacity, found)
+        })
     });
-    // SAFETY: written by Mesa if it succeeded.
-    let found = (ok == EGL_TRUE).then(|| unsafe { count.as_ref() }.copied()).flatten();
+    // SAFETY: configs_for_unit checked and wrote count on success.
+    let found = (ok == EGL_TRUE).then(|| unsafe { *count });
     traced(format_args!("eglChooseConfig({request:?}) found {found:?}"), ok)
 }
 
@@ -275,7 +328,7 @@ pub unsafe extern "C" fn eglCreatePbufferSurface(
     let size = (lookup(EGL_WIDTH).unwrap_or(0), lookup(EGL_HEIGHT).unwrap_or(0));
     let surface = with_display(display, |mesa, display| {
         // SAFETY: no window.
-        unsafe { Surface::create(mesa, display, config, size, core::ptr::null_mut()) }
+        unsafe { Surface::create(mesa, display, config, size, ptr::null_mut()) }
             .unwrap_or_else(fail)
     });
     traced(format_args!("eglCreatePbufferSurface({size:?})"), surface)
