@@ -16,22 +16,44 @@ pub(in crate::dashboard) struct Labels {
     cruise: [&'static str; 2],
     service: [&'static str; 3],
     pub trip: &'static str,
-    pub engine_temp: &'static str,
+    stopwatch: &'static str,
+    trip_units: [&'static str; 3],
+    temperature_unit: &'static str,
+    distance_control: &'static str,
+    /// Ordered near, normal and far. The fixed setting uses the middle entry.
+    distance: [&'static str; 3],
+    rpm: [&'static str; 2],
+    engine_temp: &'static str,
 }
 
 /// Best effort, to be checked against a real English cluster.
-const ENGLISH: Labels = Labels {
+pub(super) const ENGLISH: Labels = Labels {
     brake: "Press brake pedal + START",
     modes: ["Dials", "Minimal", "Personal", "Navigation", "Driving aids"],
     cruise: ["Cruise control paused", "Near"],
     service: ["Oil level correct", "Service in 14300 km", "or 6 weeks"],
     trip: "Current information",
     engine_temp: "Engine temp.",
+    stopwatch: "A",
+    trip_units: ["km", "L/100", "min:s"],
+    temperature_unit: "°C",
+    distance_control: "Distance control",
+    distance: ["Near", "Normal", "Far"],
+    rpm: ["rpm", "x1000"],
 };
 
 /// Keep the original German artwork pixel for pixel. Other languages use English for now.
 pub(in crate::dashboard) fn labels(language: Language) -> Option<&'static Labels> {
-    (language != Language::German).then_some(&ENGLISH)
+    const TRANSLATIONS: &[(Language, &Labels)] = &[(Language::English, &ENGLISH)];
+    if language == Language::German {
+        return None;
+    }
+    Some(
+        TRANSLATIONS
+            .iter()
+            .find(|(lang, _)| *lang == language)
+            .map_or(&ENGLISH, |(_, record)| *record),
+    )
 }
 
 /// Each line replaces one outline at the end of its artwork layer, in order.
@@ -43,6 +65,24 @@ pub(in crate::dashboard) struct Lettering {
 }
 
 impl Labels {
+    /// Replaces language-dependent Personal outlines. Scale numbers keep the dial artwork.
+    pub(in crate::dashboard) fn widget(&self, layer: &str) -> Option<&'static str> {
+        Some(match layer {
+            "trip-heading" => self.trip,
+            "trip-stopwatch-a" => self.stopwatch,
+            "trip-range-unit" => self.trip_units[0],
+            "trip-consumption-unit" => self.trip_units[1],
+            "trip-timer-unit" => self.trip_units[2],
+            "temp-heading" => self.engine_temp,
+            "temp-coolant-unit" | "temp-oil-unit" => self.temperature_unit,
+            "assist-heading" => self.distance_control,
+            "assist-setting" => self.distance[1],
+            "rpm-unit" => self.rpm[0],
+            "rpm-factor" => self.rpm[1],
+            _ => return None,
+        })
+    }
+
     /// Matches the ink and alignment of the original labels in scene units.
     pub(in crate::dashboard) fn lettering(&'static self, id: &str) -> Option<Lettering> {
         let ink = Color32::from_rgb(0xef, 0xfa, 0xff);

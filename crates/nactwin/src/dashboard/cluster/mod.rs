@@ -19,7 +19,7 @@ mod dials;
 mod guidance;
 pub(super) mod labels;
 
-pub(super) use self::dials::{draw_anzeigen, draw_personal_widget};
+pub(super) use self::dials::{check_widget_fields, draw_anzeigen, draw_personal_widget};
 
 use std::ops::Range;
 

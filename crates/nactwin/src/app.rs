@@ -605,7 +605,7 @@ impl NactwinApp {
             touchscreen: outputs.and_then(|o| o.touchscreen.as_ref()).map(video),
             cluster_map: outputs
                 .and_then(display::Outputs::cluster_feed)
-                .map(|(tex, mode)| ClusterVideo { video: video(tex), mode }),
+                .map(|(tex, mode)| ClusterVideo { texture: tex.clone(), live, mode }),
         }
     }
 

@@ -11,7 +11,7 @@ use eframe::egui::{Rect, Vec2, pos2, vec2};
 use nac_cluster::{PersonalConfig, PersonalWidget};
 use nac_vuc::can::ClusterDisplayMode;
 
-use super::personal::{self, PersonalSlot, PersonalTile};
+use super::personal;
 use super::timing::{
     BrickColor, DRAWER_ROWS, LEFT_SWEEP_COLS, MOSAIC_COLS, Schedule, Timing, VIEW_COUNT, smooth,
 };
@@ -55,7 +55,7 @@ impl ClusterView {
     }
 
     /// Opacity factor for full-gauge layers in this steady view (`1.0` or `0.0` in `Minimal`).
-    const fn full_gauge_alpha(self) -> f32 {
+    pub(super) const fn full_gauge_alpha(self) -> f32 {
         if self.shows_full_gauges() { 1.0 } else { 0.0 }
     }
 }
@@ -96,8 +96,8 @@ pub enum Paint {
     CitroenLogo,
     /// Pure-vector `"Anzeigen"` right pane (`Sofortinformationen` + vertical `tr/minx100` tape).
     Anzeigen,
-    /// Pure-vector `"Personal"` half-pane tile in `slot`.
-    PersonalWidget { tile: PersonalTile, slot: PersonalSlot, rect: Rect },
+    /// The supplied vector layers for a Personal slot.
+    PersonalWidget { widget: PersonalWidget, rect: Rect },
     /// Live LVDS2 navigation video texture in `rect` (cropped by the uploaded texture's mode).
     Feed { rect: Rect },
     /// CAN turn-by-turn guidance overlay in `rect` (when no live LVDS2 feed is present).
@@ -267,7 +267,7 @@ impl ClusterSlot {
 pub(in crate::dashboard) const ITEM_LAYERS: [&str; VIEW_COUNT] =
     ["item-0", "item-1", "item-2", "item-3", "item-4"];
 const SPLIT_GROUP: &[&str; 2] = &["split-texture", "split-road"];
-pub(super) const ASSIST_GROUP: &[&str; 2] = &["assist-texture", "assist-road"];
+const ASSIST_GROUP: &[&str; 2] = &["assist-texture", "assist-road"];
 const STATIC_BACKDROPS: [&str; 6] = [
     "lvds-navigation",
     "pre-background",
@@ -431,7 +431,7 @@ pub fn required_layers() -> impl Iterator<Item = &'static str> {
     let self_test = SELF_TEST_SLOTS.iter().map(|slot| slot.layer);
     STATIC_BACKDROPS
         .into_iter()
-        .chain(std::iter::once(SELECTION_LAYER))
+        .chain([SELECTION_LAYER, "personal-divider"])
         .chain(ITEM_LAYERS)
         .chain(SPLIT_GROUP.iter().copied())
         .chain(ASSIST_GROUP.iter().copied())
@@ -623,7 +623,7 @@ fn push_left_canvas(full_alpha: f32, reveal_alpha: f32, ops: &mut Vec<Op>) {
     push_faded(ops, Paint::Layer("cl-fixed-instruments"), full_alpha * reveal_alpha);
 }
 
-fn cluster_frame(
+pub(super) fn cluster_frame(
     capacity: usize,
     full_alpha: f32,
     right_pane: impl FnOnce(&mut Vec<Op>),

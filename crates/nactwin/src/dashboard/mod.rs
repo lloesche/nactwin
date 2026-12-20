@@ -84,14 +84,17 @@ pub struct Video {
 
 /// A picture from the head unit's cluster LVDS2 output paired with the display mode under which
 /// that texture was uploaded (`FullScreen` or `Window`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct ClusterVideo {
-    pub video: Video,
+    /// Keeping a handle lets a fading slot finish displaying its last Window frame.
+    pub texture: egui::TextureHandle,
+    /// False while the picture is stale.
+    pub live: bool,
     pub mode: ClusterDisplayMode,
 }
 
 /// What the cockpit's screens show this frame.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Displays {
     /// The head unit's first output; `None` while the unit is off or hasn't switched the output
     /// on, which leaves the panel dark.
@@ -136,6 +139,7 @@ enum SpriteKey {
     Group(&'static [&'static str]),
     CitroenLogo,
     ClusterRadio(RadioArtwork),
+    IdleNeedle,
 }
 
 /// The cockpit and its interaction state.
@@ -147,6 +151,7 @@ pub struct Dashboard {
     art: &'static Artwork,
     cluster_slots: ClusterSlots,
     motion: ClusterMotion,
+    last_window: Option<ClusterVideo>,
     /// Defining colours currently baked into `palette` (`None` in attach mode or before a local
     /// machine starts, when `palette` is [`ClusterPalette::builtin`]).
     active_theme: Option<ThemeColors>,
@@ -176,6 +181,7 @@ impl Dashboard {
             art,
             cluster_slots,
             motion: ClusterMotion::default(),
+            last_window: None,
             active_theme: None,
             palette: ClusterPalette::builtin(&art.brick_colors),
             steps: steps(art, art.drawing(roof_panel), &layout),
@@ -215,6 +221,7 @@ impl Dashboard {
             SpriteKey::Plate(_)
             | SpriteKey::Pose(_)
             | SpriteKey::CitroenLogo
+            | SpriteKey::IdleNeedle
             | SpriteKey::ClusterRadio(_) => true,
         });
     }
@@ -292,18 +299,27 @@ impl Dashboard {
         let art = self.art;
         let scene = Scene {
             handbrake: vehicle.handbrake,
-            feed: displays.cluster_map.map(|m| m.mode),
+            feed: displays.cluster_map.as_ref().map(|m| m.mode),
             guidance: self.cluster_guidance && cluster::has_guidance(cluster),
             personal: personal_slots(cluster),
         };
         let upper_ops = self.motion.frame(now, scene, &art.motion_timing);
+        // The VUC switches to NoVideo as soon as the last navigation slot is deselected.
+        // Hold one texture only while the display list still paints the outgoing map.
+        if !upper_ops.iter().any(|op| matches!(op.paint, motion::Paint::Feed { .. })) {
+            self.last_window = None;
+        } else if let Some(map) = &displays.cluster_map
+            && self.last_window.as_ref() != Some(map)
+        {
+            self.last_window = (map.mode == ClusterDisplayMode::Window).then(|| map.clone());
+        }
         let upper_ctx = upper::UpperContext {
             art,
             slots: &self.cluster_slots,
             vehicle,
             cluster,
             palette: &self.palette,
-            map: displays.cluster_map,
+            map: displays.cluster_map.as_ref().or(self.last_window.as_ref()),
         };
         for step in &self.steps {
             match step {
@@ -684,7 +700,12 @@ mod tests {
         let mut vehicle = Bsi::default();
         let (input, _) = crate::events::channel();
         let touch_tex = TextureId::User(1);
-        let map_tex = TextureId::User(2);
+        let map = ctx.load_texture(
+            "map",
+            egui::ColorImage::filled([4, 4], Color32::WHITE),
+            egui::TextureOptions::LINEAR,
+        );
+        let map_tex = map.id();
         let displays = Displays {
             touchscreen: Some(Video {
                 texture: touch_tex,
@@ -692,7 +713,8 @@ mod tests {
                 live: true,
             }),
             cluster_map: Some(ClusterVideo {
-                video: Video { texture: map_tex, size: Vec2::new(800.0, 480.0), live: true },
+                texture: map,
+                live: true,
                 mode: ClusterDisplayMode::FullScreen,
             }),
         };
@@ -1150,11 +1172,8 @@ mod tests {
         let displays = Displays {
             touchscreen: None,
             cluster_map: Some(ClusterVideo {
-                video: Video {
-                    texture: map_handle.id(),
-                    size: egui::vec2(800.0, 480.0),
-                    live: true,
-                },
+                texture: map_handle.clone(),
+                live: true,
                 mode: ClusterDisplayMode::Window,
             }),
         };
@@ -1165,6 +1184,14 @@ mod tests {
                           vehicle: &CarState,
                           cluster: Option<&Cluster>,
                           now: Instant| {
+            let no_video = Displays { touchscreen: None, cluster_map: None };
+            let current = if dashboard.cluster_display_mode(UpperDisplay::Cluster, cluster)
+                == ClusterDisplayMode::Window
+            {
+                &displays
+            } else {
+                &no_video
+            };
             let out = crate::ui::test_frame(
                 &ctx,
                 egui::RawInput { screen_rect: Some(screen), ..Default::default() },
@@ -1172,7 +1199,7 @@ mod tests {
                     dashboard.show(
                         ui,
                         screen,
-                        &displays,
+                        current,
                         vehicle,
                         cluster,
                         UpperDisplay::Cluster,
@@ -1222,15 +1249,16 @@ mod tests {
             ClusterDisplayMode::Window
         );
         let t_steady = t0 + Duration::from_millis(1200);
-        let (texts, textures, max_u) = draw_frame(&mut dashboard, &vehicle, None, t_steady);
+        let (_, textures, max_u) = draw_frame(&mut dashboard, &vehicle, None, t_steady);
         assert!(textures.contains(&map_handle.id()), "default Personal must paint Window map");
         assert_eq!(max_u, ClusterDisplayMode::Window.video_width_fraction());
-        for expected in ["0", "1", "2", "3", "4", "5", "6", "7", "tr/min", "x1000"] {
-            assert!(
-                texts.iter().any(|t| t == expected),
-                "expected {expected:?} in default Personal tachometer texts: {texts:?}"
-            );
-        }
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::IdleNeedle)));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("rpm-dial"))));
+
+        let fallback = CarState { language: nac_vuc::can::Language::French, ..vehicle };
+        let (texts, _, _) = draw_frame(&mut dashboard, &fallback, None, t_steady);
+        assert!(texts.iter().any(|t| t == "rpm"));
+        assert!(texts.iter().any(|t| t == "x1000"));
 
         // First 0x2e9 sets (Blank [2], TripComputer [10]) -> NoVideo, draws Sofortinformationen.
         let mut cluster = Cluster::default();
@@ -1241,17 +1269,36 @@ mod tests {
             dashboard.cluster_display_mode(UpperDisplay::Cluster, Some(&cluster)),
             ClusterDisplayMode::NoVideo
         );
-        let (texts2, textures2, max_u2) = draw_frame(
+        let start = t_steady + Duration::from_millis(250);
+        draw_frame(&mut dashboard, &vehicle, Some(&cluster), start);
+        let (_, fading, crop) = draw_frame(
             &mut dashboard,
             &vehicle,
             Some(&cluster),
-            t_steady + Duration::from_millis(50),
+            start + Duration::from_millis(125),
         );
+        assert!(fading.contains(&map_handle.id()));
+        assert_eq!(crop, Some(0.5));
+        let (_, textures2, max_u2) = draw_frame(
+            &mut dashboard,
+            &vehicle,
+            Some(&cluster),
+            start + Duration::from_millis(250),
+        );
+        assert!(dashboard.last_window.is_none());
         assert!(!textures2.contains(&map_handle.id()), "non-Nav Personal must not paint LVDS2 map");
         assert_eq!(max_u2, None);
-        assert!(texts2.iter().any(|t| t == "Sofortinformationen"));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("trip-heading"))));
 
-        // 0x2e9 sets (EngineTemp [5], Navigation [8]) -> Window mode + placeholder label.
+        let mut now = start + Duration::from_millis(250);
+        let mut settled_frame =
+            |dashboard: &mut Dashboard, vehicle: &CarState, cluster: &Cluster| {
+                draw_frame(dashboard, vehicle, Some(cluster), now);
+                now += Duration::from_millis(250);
+                draw_frame(dashboard, vehicle, Some(cluster), now)
+            };
+
+        // 0x2e9 sets (EngineTemp [5], Navigation [8]) -> Window mode and both temperature gauges.
         assert!(
             cluster.apply(
                 nac_cluster::can_id::CLUSTER_PERSONAL,
@@ -1262,17 +1309,18 @@ mod tests {
             dashboard.cluster_display_mode(UpperDisplay::Cluster, Some(&cluster)),
             ClusterDisplayMode::Window
         );
-        let (texts3, textures3, max_u3) = draw_frame(
-            &mut dashboard,
-            &vehicle,
-            Some(&cluster),
-            t_steady + Duration::from_millis(100),
-        );
+        let (_, textures3, max_u3) = settled_frame(&mut dashboard, &vehicle, &cluster);
         assert!(textures3.contains(&map_handle.id()));
         assert_eq!(max_u3, ClusterDisplayMode::Window.video_width_fraction());
-        assert!(texts3.iter().any(|t| t == "Motortemperat."));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("temp-symbols"))));
+        assert!(
+            !dashboard
+                .sprites
+                .keys()
+                .any(|k| matches!(k, SpriteKey::Layer("temp-oil-fill" | "temp-coolant-fill")))
+        );
 
-        // 0x2e9 sets (DrivingAids [1], Blank [2]) -> NoVideo, caches reused assist-road sprite.
+        // 0x2e9 sets (DrivingAids [1], Blank [2]) -> NoVideo, draws the Personal car.
         assert!(
             cluster.apply(
                 nac_cluster::can_id::CLUSTER_PERSONAL,
@@ -1283,27 +1331,21 @@ mod tests {
             dashboard.cluster_display_mode(UpperDisplay::Cluster, Some(&cluster)),
             ClusterDisplayMode::NoVideo
         );
-        let (_, textures4, _) = draw_frame(
-            &mut dashboard,
-            &vehicle,
-            Some(&cluster),
-            t_steady + Duration::from_millis(150),
-        );
+        let (_, textures4, _) = settled_frame(&mut dashboard, &vehicle, &cluster);
         assert!(!textures4.contains(&map_handle.id()));
-        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("assist-road"))));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("assist-car"))));
 
-        // Switch language while Personal is open with both labelled widgets visible.
+        let english = CarState { language: nac_vuc::can::Language::English, ..vehicle };
+        let (texts, _, _) = settled_frame(&mut dashboard, &english, &cluster);
+        assert!(texts.iter().any(|t| t == "Distance control"));
+        assert!(texts.iter().any(|t| t == "Normal"));
+
+        // The next pair uses the same translated labels after its dissolve.
         assert!(
             cluster
                 .apply(nac_cluster::can_id::CLUSTER_PERSONAL, &[1, 5 << 1, 10 << 3, 0, 0, 0, 0, 0])
         );
-        let english = CarState { language: nac_vuc::can::Language::English, ..vehicle };
-        let (texts, _, _) = draw_frame(
-            &mut dashboard,
-            &english,
-            Some(&cluster),
-            t_steady + Duration::from_millis(200),
-        );
+        let (texts, _, _) = settled_frame(&mut dashboard, &english, &cluster);
         assert!(texts.iter().any(|t| t == "Current information"));
         assert!(texts.iter().any(|t| t == "Engine temp."));
     }

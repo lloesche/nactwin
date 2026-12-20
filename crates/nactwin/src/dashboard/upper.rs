@@ -27,7 +27,7 @@ pub(super) struct UpperContext<'a> {
     pub vehicle: &'a CarState,
     pub cluster: Option<&'a Cluster>,
     pub palette: &'a ClusterPalette,
-    pub map: Option<ClusterVideo>,
+    pub map: Option<&'a ClusterVideo>,
 }
 
 impl UpperContext<'_> {
@@ -106,24 +106,16 @@ pub(super) fn draw(
             Paint::Anzeigen => {
                 cluster::draw_anzeigen(&target, fit, ctx.art.navigation, ctx.vehicle, ctx.palette);
             }
-            Paint::PersonalWidget { tile, slot, rect } => {
-                cluster::draw_personal_widget(
-                    &target,
-                    fit,
-                    rect,
-                    slot,
-                    tile,
-                    ctx.vehicle,
-                    ctx.palette,
-                );
+            Paint::PersonalWidget { widget, rect } => {
+                cluster::draw_personal_widget(&target, fit, sprites, ctx, widget, rect);
             }
             Paint::Feed { rect } => {
                 if let Some(feed) = ctx.map
                     && let Some(u_max) = feed.mode.video_width_fraction()
                 {
                     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(u_max, 1.0));
-                    let tint = if feed.video.live { Color32::WHITE } else { STALE_TINT };
-                    target.image(feed.video.texture, fit.rect(rect), uv, tint);
+                    let tint = if feed.live { Color32::WHITE } else { STALE_TINT };
+                    target.image(feed.texture.id(), fit.rect(rect), uv, tint);
                 }
             }
             Paint::Guidance { rect } => {

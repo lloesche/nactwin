@@ -2,25 +2,29 @@
 //!
 //! Splits the `800 × 480` configurable right pane into two equal slots whose width matches the
 //! `Window`-mode LVDS2 map calibration (`WINDOW_WIDTH_PX / FULL_WIDTH_PX = 1/2`), maps each
-//! configured [`PersonalWidget`] to either LVDS2 video, CAN guidance, translated driving-aids
-//! artwork, or a pure-vector [`PersonalTile`], and emits display-list [`Op`] entries clipped to
-//! each slot.
+//! configured widget to LVDS2, guidance or a layered drawing over the shared backdrop.
 
-use eframe::egui::{Rect, pos2, vec2};
+use eframe::egui::{Rect, pos2};
 use nac_cluster::PersonalWidget;
 use nac_vuc::can::ClusterDisplayMode;
 
-use super::compose::{ASSIST_GROUP, Op, Paint, Scene, push_clipped};
-use super::timing::MOSAIC_COLS;
+use super::compose::{Op, Paint, Scene, push_clipped};
+use crate::dashboard::art::PERSONAL_BACKGROUND;
 
-/// Compile-time invariant locking the two equal `"Personal"` slots, the mosaic column grid, and
+/// Only a widget pair and the availability of its video frame survive a selection change.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Selection {
+    pub widgets: [PersonalWidget; 2],
+    pub feed: Option<ClusterDisplayMode>,
+}
+
+/// Compile-time invariant locking the two equal `"Personal"` slots, and
 /// the coded `Window`-mode LVDS2 map width (`slot width == WINDOW_WIDTH_PX == pane / 2`).
 const _: () = {
     assert!(
         ClusterDisplayMode::WINDOW_WIDTH_PX as usize * 2
             == ClusterDisplayMode::FULL_WIDTH_PX as usize
     );
-    assert!(MOSAIC_COLS.is_multiple_of(2));
 };
 
 /// Horizontal fraction of `pane` occupied by one `"Personal"` slot (`WINDOW_WIDTH_PX /
@@ -30,35 +34,13 @@ const SLOT_WIDTH_FRAC: f32 = match ClusterDisplayMode::Window.video_width_fracti
     None => panic!("Window mode must define a video width fraction"),
 };
 
-/// Number of mosaic columns spanned by one `"Personal"` slot (`WINDOW_WIDTH_PX / FULL_WIDTH_PX`
-/// of [`MOSAIC_COLS`]).
-pub const SLOT_COLS: usize = MOSAIC_COLS * ClusterDisplayMode::WINDOW_WIDTH_PX as usize
-    / ClusterDisplayMode::FULL_WIDTH_PX as usize;
-
-/// Pure-vector `"Personal"` half-pane slot (`Left` = columns `0..SLOT_COLS`, `Right` =
-/// `SLOT_COLS..MOSAIC_COLS`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum PersonalSlot {
-    Left = 0,
-    Right = 1,
-}
-
-/// Pure-vector tile content drawn inside one `"Personal"` half-pane slot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum PersonalTile {
-    Blank,
-    Rpm,
-    TripComputer,
-    EngineTemp,
-}
-
 /// Splits `pane` into the `[Left, Right]` slots whose width equals the `Window` LVDS2 map width
 /// (`pane.width() * SLOT_WIDTH_FRAC`).
-fn slot_rects(pane: Rect) -> [(PersonalSlot, Rect); 2] {
+pub(super) fn slot_rects(pane: Rect) -> [Rect; 2] {
     let split_x = pane.min.x + pane.width() * SLOT_WIDTH_FRAC;
     [
-        (PersonalSlot::Left, Rect::from_min_max(pane.min, pos2(split_x, pane.max.y))),
-        (PersonalSlot::Right, Rect::from_min_max(pos2(split_x, pane.min.y), pane.max)),
+        Rect::from_min_max(pane.min, pos2(split_x, pane.max.y)),
+        Rect::from_min_max(pos2(split_x, pane.min.y), pane.max),
     ]
 }
 
@@ -70,30 +52,45 @@ pub(super) fn push_content(
     pane: Rect,
     ops: &mut Vec<Op>,
 ) {
-    for (widget, (slot, rect)) in scene.personal.into_iter().zip(slot_rects(pane)) {
-        let tile = match widget {
-            PersonalWidget::Navigation if scene.feed == Some(ClusterDisplayMode::Window) => {
-                push_clipped(ops, Paint::Feed { rect }, road_alpha, rect);
-                continue;
-            }
-            PersonalWidget::Navigation if scene.guidance => {
-                push_clipped(ops, Paint::Guidance { rect }, road_alpha, rect);
-                continue;
-            }
-            PersonalWidget::DrivingAids => {
-                let offset = vec2(rect.center().x - pane.center().x, 0.0);
-                for (id, alpha) in [(ASSIST_GROUP[0], tex_alpha), (ASSIST_GROUP[1], road_alpha)] {
-                    push_clipped(ops, Paint::TranslatedLayer { id, offset }, alpha, rect);
-                }
-                continue;
-            }
-            PersonalWidget::Navigation | PersonalWidget::Blank => PersonalTile::Blank,
-            PersonalWidget::Rpm => PersonalTile::Rpm,
-            PersonalWidget::TripComputer => PersonalTile::TripComputer,
-            PersonalWidget::EngineTemp => PersonalTile::EngineTemp,
-        };
-        push_clipped(ops, Paint::PersonalWidget { tile, slot, rect }, tex_alpha, rect);
+    push_clipped(ops, Paint::Group(&PERSONAL_BACKGROUND), tex_alpha, pane);
+    for (widget, rect) in scene.personal.into_iter().zip(slot_rects(pane)) {
+        push_widget(widget, scene, tex_alpha, road_alpha, rect, ops);
     }
+    push_clipped(ops, Paint::Layer("personal-divider"), tex_alpha, pane);
+}
+
+/// The OK acknowledgement changes only the affected slots. The backdrop and divider stay steady.
+pub(super) fn dissolve(from: Scene, to: Scene, progress: f32, pane: Rect, ops: &mut Vec<Op>) {
+    push_clipped(ops, Paint::Group(&PERSONAL_BACKGROUND), 1.0, pane);
+    for (i, rect) in slot_rects(pane).into_iter().enumerate() {
+        let opacity = if from.personal[i] == to.personal[i] {
+            1.0
+        } else {
+            push_widget(from.personal[i], from, 1.0 - progress, 1.0 - progress, rect, ops);
+            progress
+        };
+        push_widget(to.personal[i], to, opacity, opacity, rect, ops);
+    }
+    push_clipped(ops, Paint::Layer("personal-divider"), 1.0, pane);
+}
+
+fn push_widget(
+    widget: PersonalWidget,
+    scene: Scene,
+    alpha: f32,
+    road: f32,
+    rect: Rect,
+    ops: &mut Vec<Op>,
+) {
+    let (paint, opacity) = match widget {
+        PersonalWidget::Navigation if scene.feed == Some(ClusterDisplayMode::Window) => {
+            (Paint::Feed { rect }, road)
+        }
+        PersonalWidget::Navigation if scene.guidance => (Paint::Guidance { rect }, road),
+        PersonalWidget::Navigation | PersonalWidget::Blank => return,
+        _ => (Paint::PersonalWidget { widget, rect }, alpha),
+    };
+    push_clipped(ops, paint, opacity, rect);
 }
 
 #[cfg(test)]
@@ -105,8 +102,7 @@ mod tests {
     #[test]
     fn slot_rects_partition_pane_cleanly_at_window_width() {
         let pane = artwork().motion_timing.pane;
-        let [(ls, left), (rs, right)] = slot_rects(pane);
-        assert_eq!((ls, rs), (PersonalSlot::Left, PersonalSlot::Right));
+        let [left, right] = slot_rects(pane);
         assert_eq!(left.min, pane.min);
         assert_eq!(right.max, pane.max);
         assert_eq!(left.max.x, right.min.x);
@@ -114,13 +110,12 @@ mod tests {
             left.width(),
             pane.width() * ClusterDisplayMode::Window.video_width_fraction().unwrap()
         );
-        assert_eq!(SLOT_COLS * 2, MOSAIC_COLS);
     }
 
     #[test]
-    fn personal_view_composes_window_feed_guidance_and_translated_driving_aids_in_half_panes() {
+    fn personal_view_clips_window_feed_guidance_and_driving_aids_to_their_slots() {
         let t = &artwork().motion_timing;
-        let [(_, left_rect), (_, right_rect)] = slot_rects(t.pane);
+        let [left_rect, right_rect] = slot_rects(t.pane);
 
         let nav_rpm = steady_cluster(
             ClusterView::Personal,
@@ -129,11 +124,7 @@ mod tests {
         );
         assert!(nav_rpm.contains(&Op::clipped(Paint::Feed { rect: left_rect }, 1.0, left_rect)));
         assert!(nav_rpm.contains(&Op::clipped(
-            Paint::PersonalWidget {
-                tile: PersonalTile::Rpm,
-                slot: PersonalSlot::Right,
-                rect: right_rect,
-            },
+            Paint::PersonalWidget { widget: PersonalWidget::Rpm, rect: right_rect },
             1.0,
             right_rect,
         )));
@@ -168,9 +159,8 @@ mod tests {
             },
             t,
         );
-        let dx = left_rect.center().x - t.pane.center().x;
         assert!(aids_guidance.contains(&Op::clipped(
-            Paint::TranslatedLayer { id: ASSIST_GROUP[1], offset: vec2(dx, 0.0) },
+            Paint::PersonalWidget { widget: PersonalWidget::DrivingAids, rect: left_rect },
             1.0,
             left_rect,
         )));

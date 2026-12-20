@@ -22,10 +22,12 @@ use self::compose::{
     self_test_pass, steady_asleep, steady_cluster, steady_dark, steady_pre_start,
     theme_change_frame, view_change_frame, wrap_bars,
 };
-pub use self::personal::{PersonalSlot, PersonalTile, SLOT_COLS as PERSONAL_SLOT_COLS};
 use self::timing::{
     CHANGE_DURATION, REVEAL_DURATION, Schedule, Timeline, Timing, VIEW_COUNT, duration_ms,
 };
+
+/// The cluster fades new Personal selections in over a quarter of a second after confirmation.
+const PERSONAL_FADE: Duration = Duration::from_millis(250);
 
 /// Idle time after the last MODE notch before the drawer applies the highlighted view.
 pub const MENU_TIMEOUT: Duration = Duration::from_secs(4);
@@ -43,6 +45,12 @@ pub fn check(art: &Artwork) -> Result<(), String> {
     if let Some(id) = required_layers().find(|id| art.layer(id).is_empty()) {
         return Err(format!("missing or empty upper-panel layer {id}"));
     }
+    if art.personal.slot_rects() != personal::slot_rects(art.navigation)
+        || art.personal.divider != "personal-divider"
+    {
+        return Err("personal-widgets.json: slots or divider do not match the cluster pane".into());
+    }
+    crate::dashboard::cluster::check_widget_fields(art)?;
     check_pre_start_order(&art.pre_start)
 }
 
@@ -50,6 +58,7 @@ pub fn check(art: &Artwork) -> Result<(), String> {
 #[derive(Clone, Debug)]
 pub struct ClusterMotion {
     view: ClusterView,
+    personal: Option<personal::Selection>,
     /// View confirmed while a `Reveal` or `Change` transition is already running; started as a
     /// `Change` once that transition finishes so nothing pops mid-transition.
     pending_view: Option<ClusterView>,
@@ -112,12 +121,14 @@ enum TransitionKind {
     Reveal { origin: RevealOrigin },
     Change { from: ClusterView, to: ClusterView },
     ThemeChange,
+    Personal { from: personal::Selection },
 }
 
 impl Transition {
     const fn start(kind: TransitionKind, started: Instant) -> Self {
         let schedule = match kind {
             TransitionKind::PreStartSplash => PRE_START_SPLASH_SCHEDULE,
+            TransitionKind::Personal { .. } => Schedule::continuous(PERSONAL_FADE),
             TransitionKind::Reveal { .. } => Schedule::continuous(REVEAL_DURATION),
             TransitionKind::Change { .. } | TransitionKind::ThemeChange => {
                 Schedule::continuous(CHANGE_DURATION)
@@ -131,6 +142,7 @@ impl Default for ClusterMotion {
     fn default() -> Self {
         Self {
             view: ClusterView::Navigation,
+            personal: None,
             pending_view: None,
             blackout: false,
             last_upper: None,
@@ -244,6 +256,33 @@ impl ClusterMotion {
         }
     }
 
+    // Keep the target stable during a dissolve. The latest CAN snapshot is applied afterwards.
+    fn personal_scene(&mut self, scene: Scene, now: Instant) -> Scene {
+        if self.view != ClusterView::Personal {
+            self.personal = None;
+            return scene;
+        }
+        if let Some(target) = &mut self.personal
+            && scene.personal != target.widgets
+            && matches!(self.transition.map(|t| t.kind), Some(TransitionKind::Personal { .. }))
+        {
+            // A queued OK can precede the first Window frame or switch off the old feed.
+            // Accept a late picture, but keep the last one if video is withdrawn.
+            if scene.feed == Some(nac_vuc::can::ClusterDisplayMode::Window) {
+                target.feed = scene.feed;
+            }
+            return Scene { personal: target.widgets, feed: target.feed, ..scene };
+        }
+        let next = personal::Selection { widgets: scene.personal, feed: scene.feed };
+        if let Some(from) = self.personal.replace(next)
+            && from.widgets != next.widgets
+            && self.transition.is_none()
+        {
+            self.transition = Some(Transition::start(TransitionKind::Personal { from }, now));
+        }
+        scene
+    }
+
     /// Advances active timers and drops finished animations at `now`, returning the ordered
     /// display list for the upper instrument panel.
     pub fn frame(&mut self, now: Instant, scene: Scene, timing: &Timing) -> Vec<Op> {
@@ -259,6 +298,7 @@ impl ClusterMotion {
             },
             UpperDisplay::Cluster if self.blackout => steady_dark(timing),
             UpperDisplay::Cluster => {
+                let scene = self.personal_scene(scene, now);
                 let mut ops = match self.transition {
                     Some(Transition { kind: TransitionKind::Reveal { origin }, timeline }) => {
                         reveal_frame(origin, timeline.elapsed_ms(now), self.view, scene, timing)
@@ -268,6 +308,17 @@ impl ClusterMotion {
                     }
                     Some(Transition { kind: TransitionKind::ThemeChange, timeline }) => {
                         theme_change_frame(self.view, timeline.elapsed_ms(now), scene, timing)
+                    }
+                    Some(Transition { kind: TransitionKind::Personal { from }, timeline }) => {
+                        let progress = timeline.elapsed_ms(now) / duration_ms(PERSONAL_FADE);
+                        // Allow for the ordinary cluster frame and up to four fading widgets.
+                        const PERSONAL_FRAME_CAPACITY: usize = 26;
+                        let from = Scene { personal: from.widgets, feed: from.feed, ..scene };
+                        compose::cluster_frame(
+                            PERSONAL_FRAME_CAPACITY,
+                            self.view.full_gauge_alpha(),
+                            |ops| personal::dissolve(from, scene, progress, timing.pane, ops),
+                        )
                     }
                     Some(Transition { kind: TransitionKind::PreStartSplash, .. }) | None => {
                         steady_cluster(self.view, scene, timing)
@@ -316,6 +367,7 @@ impl ClusterMotion {
 
     fn clear_animations(&mut self) -> Option<Transition> {
         self.drawer = None;
+        self.personal = None;
         self.pending_view = None;
         self.self_test = None;
         self.highlight = Highlight { target: self.view, motion: None };
@@ -516,6 +568,124 @@ mod tests {
         let mut m = ClusterMotion::default();
         m.observe(UpperDisplay::Cluster, t0);
         m
+    }
+
+    #[test]
+    fn changing_one_personal_slot_dissolves_only_that_slot_for_250_ms() {
+        use nac_cluster::PersonalWidget::{EngineTemp, Rpm, TripComputer};
+        let now = Instant::now();
+        let mut motion = lit_cluster(now);
+        motion.view = ClusterView::Personal;
+        let old = Scene { personal: [TripComputer, Rpm], ..Scene::default() };
+        let new = Scene { personal: [TripComputer, EngineTemp], ..old };
+        motion.frame(now, old, timing());
+        motion.frame(now, new, timing());
+        let mid = now + Duration::from_millis(125);
+        assert_eq!(motion.next_change(mid), Some(Duration::ZERO));
+        let ops = motion.frame(mid, new, timing());
+        let opacity = |tile| {
+            ops.iter()
+                .filter_map(|op| match op.paint {
+                    Paint::PersonalWidget { widget, .. } if tile == widget => Some(op.opacity),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let backgrounds = ops
+            .iter()
+            .filter(|op| op.paint == Paint::Group(&crate::dashboard::art::PERSONAL_BACKGROUND))
+            .collect::<Vec<_>>();
+        assert_eq!(backgrounds.len(), 1);
+        assert_eq!(backgrounds[0].opacity, 1.0);
+        assert_eq!(backgrounds[0].clip, Some(timing().pane));
+        assert_eq!(opacity(TripComputer), [1.0]);
+        assert_eq!(opacity(Rpm), [0.5]);
+        assert_eq!(opacity(EngineTemp), [0.5]);
+        assert_eq!(ops.iter().filter(|op| op.paint == Paint::Layer("personal-divider")).count(), 1);
+        let end = now + Duration::from_millis(250);
+        assert_eq!(
+            motion.frame(end, new, timing()),
+            steady_cluster(ClusterView::Personal, new, timing())
+        );
+        assert_eq!(motion.next_change(end), None);
+    }
+
+    #[test]
+    fn a_second_selection_waits_for_the_first_dissolve_to_finish() {
+        use nac_cluster::PersonalWidget::{Blank, EngineTemp, Rpm, TripComputer};
+        let now = Instant::now();
+        let mut motion = lit_cluster(now);
+        motion.view = ClusterView::Personal;
+        let old = Scene { personal: [TripComputer, Rpm], ..Scene::default() };
+        let first = Scene { personal: [EngineTemp, Rpm], ..old };
+        let latest = Scene { personal: [EngineTemp, Blank], ..old };
+        motion.frame(now, old, timing());
+        motion.frame(now, first, timing());
+        let mut tiles = |ms| {
+            motion
+                .frame(now + Duration::from_millis(ms), latest, timing())
+                .into_iter()
+                .filter_map(|op| match op.paint {
+                    Paint::PersonalWidget { widget, .. } => Some((widget, op.opacity)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(tiles(125), [(TripComputer, 0.5), (EngineTemp, 0.5), (Rpm, 1.0)]);
+        assert_eq!(tiles(250), [(EngineTemp, 1.0), (Rpm, 1.0)]);
+        assert_eq!(tiles(375), [(EngineTemp, 1.0), (Rpm, 0.5)]);
+        assert_eq!(tiles(500), [(EngineTemp, 1.0)]);
+    }
+
+    #[test]
+    fn a_queued_selection_keeps_the_last_window_until_its_own_fade_ends() {
+        use nac_cluster::PersonalWidget::{Blank, EngineTemp, Navigation, Rpm};
+        use nac_vuc::can::ClusterDisplayMode::Window;
+
+        let now = Instant::now();
+        let mut motion = lit_cluster(now);
+        motion.view = ClusterView::Personal;
+        let old = Scene { personal: [Navigation, Rpm], ..Scene::default() };
+        let first = Scene { personal: [Navigation, EngineTemp], ..old };
+        let latest = Scene { personal: [Blank, EngineTemp], ..old };
+        motion.frame(now, old, timing());
+        motion.frame(now, first, timing());
+        // The Window picture arrives during the first fade and is withdrawn at the next OK.
+        let live = Scene { feed: Some(Window), ..first };
+        motion.frame(now + Duration::from_millis(50), live, timing());
+        let mut opacity = |ms| {
+            motion
+                .frame(now + Duration::from_millis(ms), latest, timing())
+                .into_iter()
+                .find(|op| matches!(op.paint, Paint::Feed { .. }))
+                .map(|op| op.opacity)
+        };
+        assert_eq!(opacity(125), Some(1.0));
+        assert_eq!(opacity(250), Some(1.0));
+        assert_eq!(opacity(375), Some(0.5));
+        assert_eq!(opacity(500), None);
+    }
+
+    #[test]
+    fn a_window_arriving_after_a_queued_selection_joins_the_running_fade() {
+        use nac_cluster::PersonalWidget::{Blank, EngineTemp, Navigation, Rpm};
+        use nac_vuc::can::ClusterDisplayMode::Window;
+
+        let now = Instant::now();
+        let mut motion = lit_cluster(now);
+        motion.view = ClusterView::Personal;
+        let old = Scene { personal: [Blank, Rpm], ..Scene::default() };
+        let first = Scene { personal: [Navigation, Rpm], ..old };
+        let queued = Scene { personal: [Navigation, EngineTemp], ..old };
+        motion.frame(now, old, timing());
+        motion.frame(now, first, timing());
+        motion.frame(now + Duration::from_millis(50), queued, timing());
+        let live = Scene { feed: Some(Window), ..queued };
+        for (ms, alpha) in [(100, 0.4), (125, 0.5), (250, 1.0)] {
+            let frame = motion.frame(now + Duration::from_millis(ms), live, timing());
+            let feed = frame.iter().find(|op| matches!(op.paint, Paint::Feed { .. })).unwrap();
+            assert_eq!(feed.opacity, alpha);
+        }
     }
 
     #[test]

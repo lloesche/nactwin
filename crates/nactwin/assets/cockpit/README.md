@@ -11,10 +11,12 @@ car; it is MIT licensed like the rest of the repository.
 | `wheel.json` | The steering wheel in its own coordinates: a base drawing and the poses of its fourteen controls (rockers at rest or tilted either way, keys at rest or pressed, rollers released or pushed in eight phases), with their hit outlines. |
 | `pre-start.json` | The upper instrument panel's pre-start screen in scene coordinates ("Betätigung der Bremse + START drücken", passenger airbag status, parking-brake lamp, trip and odometer), drawn in place of the normal cluster layers while the car is awake with the ignition off. |
 | `cluster-motion.json` | Independent upper-cluster animation parts in scene coordinates (night backdrop, dark-mode overlays, MODE drawer selection bar and German menu labels, eight mosaic brick shades, assist and split road backdrops, startup lamp layers) together with the measured timing tables (`timing`) for the MODE drawer, highlight glide/wrap, 6×10 mosaic view change and ignition sweep. |
+| `personal-widgets.json` | Commissioned Personal instruments drawn from the car's cluster. The ordered recipes separate the tachometer needle, coolant and oil fills, trip readings, assistance bands, vehicle and German lettering. Field boxes, slot coordinates, the divider and gauge geometry accompany the paths. |
+| `personal-background.json` | Matching full-pane artwork for Personal. A dark field and sparse tinted, diagonally hatched tiles share one draw order and three theme fills. |
 | `overhead.json` | The telematics box's roof panel in scene coordinates, above the cluster: a base drawing and the SOS and assistance buttons, each at rest and pressed, with their hit ellipses. A placeholder drawn for the project until artwork of the car's roof panel exists; replacing this file replaces it. |
 | `key-fob.json`, `key-fob.svg` (source drawing) | The smart key fob resting over the backup reader slot below START/STOP in scene coordinates: three full overlay layers (`idle`, `lock-pressed`, `unlock-pressed`) and the closed hit outlines of its lock and unlock buttons (the boot button and mechanical key release are visual only). |
 
-All seven JSON files share one format: layers are lists of paths with absolute `M`/`L`/`Q`/`C`/`Z`
+All nine JSON files share one format: layers are lists of paths with absolute `M`/`L`/`Q`/`C`/`Z`
 commands, filled and stroked with colours or with linear and radial gradients from the file's
 own gradient table (each with a matrix into drawing coordinates), with opacity, dashes, caps,
 joins and fill rule. The cluster's and pre-start screen's layers include example readings

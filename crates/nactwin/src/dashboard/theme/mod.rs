@@ -49,7 +49,7 @@ pub use nac_image::theme::{ThemeColors, ThemeTable};
 use oklch::{oklch_to_rgb, rgb_to_oklch};
 
 use super::art::geometry::{Path as ArtPath, Segment};
-use super::art::{Color, Gradient, Paint, Shape, Stroke};
+use super::art::{Color, Gradient, PERSONAL_BACKGROUND, Paint, Shape, Stroke};
 use super::motion::timing::BRICK_COLORS;
 
 // ---------------------------------------------------------------------------
@@ -160,9 +160,8 @@ const SELECTION_EDGE_DL: f32 = 0.14;
 const SELECTION_EDGE_L_MAX: f32 = 0.95;
 const SELECTION_EDGE_C_SCALE: f32 = 0.60;
 
-/// Harmonized 3D assist-road blue damping (inferred: damps cool cyan/blue road surfaces while
-/// preserving neutral speculars and red tail-lights).
-const ROAD_CHROMA_GAIN: f32 = 1.40;
+/// Inferred chroma cap for the Personal backdrop and tinted driving-aid road surfaces.
+const SURFACE_CHROMA_GAIN: f32 = 1.40;
 const ROAD_BLUE_CHROMA_MIN: f32 = 0.03;
 const ROAD_BLUE_HUE_MIN_DEG: f32 = 195.0;
 const ROAD_BLUE_HUE_MAX_DEG: f32 = 275.0;
@@ -181,22 +180,23 @@ const GUIDANCE_DIVIDER_ALPHA: u8 = 110;
 /// themed cluster sprites when switching themes while keeping tell-tales, lamps, graduations, and
 /// static plates cached).
 pub(super) fn is_themed_layer(layer_id: &str) -> bool {
-    matches!(
-        layer_id,
-        "cl-header-art"
-            | "cl-fixed-instruments"
-            | "cl-status-strip"
-            | "selection"
-            | "dark-left"
-            | "pane-night"
-            | "dark-texture"
-            | "split-texture"
-            | "assist-texture"
-            | "assist-road"
-            | "split-road"
-            | "pre-background"
-            | "service"
-    )
+    PERSONAL_BACKGROUND.contains(&layer_id)
+        || matches!(
+            layer_id,
+            "cl-header-art"
+                | "cl-fixed-instruments"
+                | "cl-status-strip"
+                | "selection"
+                | "dark-left"
+                | "pane-night"
+                | "dark-texture"
+                | "split-texture"
+                | "assist-texture"
+                | "assist-road"
+                | "split-road"
+                | "pre-background"
+                | "service"
+        )
 }
 
 /// Full instrument-cluster colour palette: either [`ClusterPalette::builtin`] (embedded artwork
@@ -231,8 +231,8 @@ struct RecolorSpec {
     footer_stops: [[u8; 3]; 2],
     selection_stops: [[u8; 3]; 3],
     selection_edge: [u8; 3],
-    road_chroma: f32,
-    road_hue: f32,
+    surface_chroma: f32,
+    dark_hue: f32,
 }
 
 impl ClusterPalette {
@@ -397,8 +397,8 @@ impl ClusterPalette {
                 footer_stops,
                 selection_stops,
                 selection_edge,
-                road_chroma: c_dark * ROAD_CHROMA_GAIN,
-                road_hue: h_dark,
+                surface_chroma: c_dark * SURFACE_CHROMA_GAIN,
+                dark_hue: h_dark,
             }),
         }
     }
@@ -428,6 +428,18 @@ impl ClusterPalette {
             ("selection", 0) => map_fill_stops(shape, &spec.selection_stops),
             ("selection", 1) => map_solid_fill(shape, spec.selection_edge, None),
             ("dark-left" | "pane-night", 0) => map_fill_stops(shape, &spec.night_stops),
+            (layer, _) if PERSONAL_BACKGROUND.contains(&layer) => {
+                // Use the theme hue without quantizing the three fills to mosaic shades.
+                let Some(Paint::Solid(c)) = shape.fill else {
+                    return Cow::Borrowed(shape);
+                };
+                let (l, chroma, _) = rgb_to_oklch(c.rgb);
+                map_solid_fill(
+                    shape,
+                    oklch_to_rgb(l, chroma.min(spec.surface_chroma), spec.dark_hue),
+                    None,
+                )
+            }
             ("dark-texture" | "split-texture" | "assist-texture", _) => {
                 let Some(Paint::Solid(c)) = shape.fill else {
                     return Cow::Borrowed(shape);
@@ -530,7 +542,7 @@ impl RecolorSpec {
         let (l, c, h) = rgb_to_oklch(rgb);
         if c > ROAD_BLUE_CHROMA_MIN && (ROAD_BLUE_HUE_MIN_DEG..=ROAD_BLUE_HUE_MAX_DEG).contains(&h)
         {
-            (oklch_to_rgb(l, c.min(self.road_chroma), self.road_hue), true)
+            (oklch_to_rgb(l, c.min(self.surface_chroma), self.dark_hue), true)
         } else {
             (rgb, false)
         }
@@ -609,6 +621,33 @@ mod tests {
             for (idx, shape) in art.layer(layer).iter().enumerate() {
                 assert!(matches!(builtin.recolor_shape(layer, idx, shape), Cow::Borrowed(_)));
             }
+        }
+    }
+
+    #[test]
+    fn personal_recolours_all_three_fills_without_changing_path_opacity_or_instruments() {
+        let art = artwork();
+        let palette = ClusterPalette::derive(ThemeColors {
+            header_fill: [24, 152, 92],
+            accent: [24, 152, 92],
+            background: [12; 3],
+        });
+        for id in PERSONAL_BACKGROUND {
+            assert!(is_themed_layer(id));
+            for (i, shape) in art.layer(id).iter().enumerate() {
+                let themed = palette.recolor_shape(id, i, shape);
+                let (Some(Paint::Solid(before)), Some(Paint::Solid(after))) =
+                    (&shape.fill, &themed.fill)
+                else {
+                    panic!("expected a solid fill in {id}")
+                };
+                assert_eq!(before.alpha, after.alpha);
+                assert_ne!(before.rgb, after.rgb);
+            }
+        }
+        for id in ["rpm-dial", "assist-band-1", "assist-car", "trip-badges", "temp-tracks"] {
+            assert!(!is_themed_layer(id));
+            assert!(matches!(palette.recolor_shape(id, 0, &art.layer(id)[0]), Cow::Borrowed(_)));
         }
     }
 

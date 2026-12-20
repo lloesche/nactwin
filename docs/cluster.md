@@ -202,11 +202,13 @@ and BSI/climate/park-aid/CDC messages (`0x224`, `0x1a9`, `0x19b`, `0x364`, `0x1d
   service due in km and weeks) is fixed artwork from `cluster-motion.json` rather than live car
   data. Likewise, the *Anzeigen* view's `Sofortinformationen` trip-computer readings (`440 km`,
   `--- L/100`, `00:00 min:s`), the vertical `tr/minx100` rev-tape idle position and the *Personal*
-  view's circular `tr/min x1000` tachometer idle position (`~800 RPM` when ignition is on, `0` when
-  off) are fixed artwork rather than live car data; *Motortemperat.* renders an empty slot with its
-  short label (not yet drawn, no reference). On-screen wording
-  such as `Calculating...`, `[TA]`, `(MUTE)`, `ETA`, `...`, `Call` and `#n` are emulator
-  placeholders rather than verified cluster strings.
+  view's circular `tr/min x1000` tachometer idle position (`875 RPM` when ignition is on, `0` when
+  off) are fixed readings. *Personal* uses the same trip readings. Its *Motortemperat.* gauges
+  show cold coolant and oil (below 50 °C, both bars empty). The two fills are independent and
+  their scale above 50 °C is provisional. *Fahrassistenz* shows *Abstandsregelung / Normal*.
+  The car model supplies neither temperatures nor the cruise-control following distance.
+  On-screen wording such as `Calculating...`, `[TA]`, `(MUTE)`, `ETA`, `...`, `Call` and `#n` are
+  emulator placeholders rather than verified cluster strings.
 - **Live LVDS2 video and CAN guidance fallback (on by default; `--no-cluster-guidance` to
   disable):** `nactwin` enables the cluster's LVDS2 feed explicitly when the cluster is in
   `FullScreen` (*Navigation*) or `Window` (*Personal* with a *Navigation* widget) mode on `0x2d7`

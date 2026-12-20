@@ -2,16 +2,16 @@
 //! system, the scene's 2688 × 1512 canvas, and the controls whose layers change with their
 //! state.
 //!
-//! Seven files make it up. The scene draws the whole cockpit at rest. The head unit's poses
+//! Nine files make it up. The scene draws the whole cockpit at rest. The head unit's poses
 //! replace its START/STOP and volume-knob layers, the steering-wheel kit replaces its steering
 //! wheel (a base drawing plus one pose per control, drawn in the wheel's own coordinates and
 //! placed by the scene's wheel matrix), `pre-start.json` supplies the alternate pre-start upper
 //! display in scene coordinates, `cluster-motion.json` supplies the upper-cluster animation parts
-//! and measured timing tables, `key-fob.json` draws the smart key fob overlay above the backup
-//! reader slot, and the roof panel of the telematics box, with its buttons, is drawn over the
-//! scene only where the car has the box. Loading maps the kit into scene coordinates, resolves
-//! every paint against its own file's gradients and folds opacities into the paints, so what is
-//! left to draw is plain shapes.
+//! and measured timing tables, `personal-widgets.json` supplies the two configurable slots,
+//! `personal-background.json` supplies their shared backdrop, and `key-fob.json` draws the
+//! smart key fob above the backup reader slot. The optional telematics box adds a roof panel.
+//! Loading maps the kit into scene coordinates, resolves every paint against its own file's
+//! gradients and folds opacities into the paints, so what is left to draw is plain shapes.
 
 mod format;
 pub mod geometry;
@@ -34,16 +34,65 @@ const CLUSTER_MOTION: &str = include_str!("../../../assets/cockpit/cluster-motio
 const OVERHEAD: &str = include_str!("../../../assets/cockpit/overhead.json");
 const KEY_FOB: &str = include_str!("../../../assets/cockpit/key-fob.json");
 
+const PERSONAL: &str = include_str!("../../../assets/cockpit/personal-widgets.json");
+const BACKGROUND: &str = include_str!("../../../assets/cockpit/personal-background.json");
+
+/// Layer IDs in the order of the single cached Personal backdrop.
+pub(super) const PERSONAL_BACKGROUND: [&str; 3] =
+    ["personal-field", "personal-tint", "personal-hatch"];
+
+struct Files<'a> {
+    scene: &'a str,
+    head_unit: &'a str,
+    wheel: &'a str,
+    pre_start: &'a str,
+    cluster_motion: &'a str,
+    overhead: &'a str,
+    key_fob: &'a str,
+    personal: &'a str,
+    background: &'a str,
+}
+
+const EMBEDDED: Files<'static> = Files {
+    scene: SCENE,
+    head_unit: HEAD_UNIT,
+    wheel: WHEEL,
+    pre_start: PRE_START,
+    cluster_motion: CLUSTER_MOTION,
+    overhead: OVERHEAD,
+    key_fob: KEY_FOB,
+    personal: PERSONAL,
+    background: BACKGROUND,
+};
+
 /// The scene layer the steering-wheel kit replaces.
 const STEERING_WHEEL: &str = "steering-wheel";
 
 /// The embedded artwork, read on first use.
 pub fn artwork() -> &'static Artwork {
-    static ARTWORK: LazyLock<Artwork> = LazyLock::new(|| {
-        Artwork::parse(SCENE, HEAD_UNIT, WHEEL, PRE_START, CLUSTER_MOTION, OVERHEAD, KEY_FOB)
-            .expect("the embedded artwork is valid (tested)")
-    });
+    static ARTWORK: LazyLock<Artwork> =
+        LazyLock::new(|| Artwork::parse(EMBEDDED).expect("the embedded artwork is valid (tested)"));
     &ARTWORK
+}
+
+impl format::PersonalGeometry {
+    /// The two slot rectangles in scene units, left to right.
+    pub fn slot_rects(&self) -> [Rect; 2] {
+        self.slots.map(rect)
+    }
+
+    /// The needle rotates clockwise from the zero position supplied by the artwork.
+    pub fn needle_rotation(&self, rpm: f32) -> Affine {
+        let degrees = rpm.clamp(0.0, self.rpm.max) * self.rpm.clockwise_degrees_per1000 / 1000.0;
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let [x, y] = self.rpm.pivot;
+        Affine::from_array([cos, sin, -sin, cos, x - cos * x + sin * y, y - sin * x - cos * y])
+    }
+
+    /// Top of a bottom-up temperature fill in scene units.
+    pub fn fill_top(&self, fraction: f32) -> f32 {
+        self.fills.bottom - (self.fills.bottom - self.fills.top) * fraction.clamp(0.0, 1.0)
+    }
 }
 
 /// The artwork, ready to draw.
@@ -67,6 +116,12 @@ pub struct Artwork {
     pub navigation: Rect,
     pub touchscreen: Rect,
     pub console: Rect,
+    /// Pivot, gauge limits and slot calibration in scene units.
+    pub personal: format::PersonalGeometry,
+    /// Ordered layers of each Personal widget.
+    pub widgets: format::WidgetRecipes,
+    /// Slot-local lettering by layer ID.
+    pub widget_fields: HashMap<String, format::WidgetField>,
     /// Validated timing tables from `cluster-motion.json`.
     pub motion_timing: Timing,
     /// Solid brick shades read from `brick-0` through `brick-7` in `cluster-motion.json`.
@@ -327,22 +382,17 @@ impl Artwork {
         self.layer(id).iter().fold(Rect::NOTHING, |bounds, shape| bounds.union(shape.bounds()))
     }
 
-    fn parse(
-        scene: &str,
-        head_unit: &str,
-        wheel: &str,
-        pre_start: &str,
-        cluster_motion: &str,
-        overhead: &str,
-        key_fob: &str,
-    ) -> Result<Artwork, String> {
-        let scene: format::SceneFile = read("cockpit.json", scene)?;
-        let head_unit: format::PosesFile = read("head-unit.json", head_unit)?;
-        let wheel: format::WheelFile = read("wheel.json", wheel)?;
-        let pre_start: format::PreStartFile = read("pre-start.json", pre_start)?;
-        let cluster_motion: format::MotionFile = read("cluster-motion.json", cluster_motion)?;
-        let overhead: format::OverheadFile = read("overhead.json", overhead)?;
-        let key_fob: format::KeyFobFile = read("key-fob.json", key_fob)?;
+    fn parse(files: Files<'_>) -> Result<Artwork, String> {
+        let scene: format::SceneFile = read("cockpit.json", files.scene)?;
+        let head_unit: format::PosesFile = read("head-unit.json", files.head_unit)?;
+        let wheel: format::WheelFile = read("wheel.json", files.wheel)?;
+        let pre_start: format::PreStartFile = read("pre-start.json", files.pre_start)?;
+        let cluster_motion: format::MotionFile = read("cluster-motion.json", files.cluster_motion)?;
+        let personal: format::PersonalFile = read("personal-widgets.json", files.personal)?;
+        let background: format::PersonalBackground =
+            read("personal-background.json", files.background)?;
+        let overhead: format::OverheadFile = read("overhead.json", files.overhead)?;
+        let key_fob: format::KeyFobFile = read("key-fob.json", files.key_fob)?;
         for (file, phases) in [("head-unit.json", head_unit.phases), ("wheel.json", wheel.phases)] {
             if phases != PHASES {
                 return Err(format!("{file}: {phases} phases, expected {PHASES}"));
@@ -351,6 +401,8 @@ impl Artwork {
         for (file, view_box) in [
             ("pre-start.json", pre_start.view_box),
             ("cluster-motion.json", cluster_motion.view_box),
+            ("personal-widgets.json", personal.view_box),
+            ("personal-background.json", background.view_box),
             ("key-fob.json", key_fob.view_box),
         ] {
             if view_box != scene.view_box {
@@ -370,6 +422,8 @@ impl Artwork {
             ("wheel.json", wheel.layers, &wheel.gradients, &wheel_matrix),
             ("pre-start.json", pre_start.layers, &pre_start.gradients, &in_scene),
             ("cluster-motion.json", cluster_motion.layers, &cluster_motion.gradients, &in_scene),
+            ("personal-background.json", background.layers, &background.gradients, &in_scene),
+            ("personal-widgets.json", personal.layers, &personal.gradients, &in_scene),
             ("overhead.json", overhead.layers, &overhead.gradients, &in_scene),
             ("key-fob.json", key_fob.layers, &key_fob.gradients, &in_scene),
         ] {
@@ -385,6 +439,31 @@ impl Artwork {
             }
         }
 
+        if background.draw_order != PERSONAL_BACKGROUND {
+            return Err("personal-background.json: unexpected layer order".into());
+        }
+        for id in PERSONAL_BACKGROUND {
+            let Some(hex) = background.theme_fills.get(id) else {
+                return Err(format!("personal-background.json: missing theme fill for {id}"));
+            };
+            let rgb = parse_hex_rgb(hex)?;
+            let valid = layers.get(id).is_some_and(|paths| {
+                !paths.is_empty()
+                    && paths.iter().all(|p| matches!(p.fill, Some(Paint::Solid(c)) if c.rgb == rgb))
+            });
+            if !valid {
+                return Err(format!("personal-background.json: invalid solid layer {id}"));
+            }
+        }
+        let widgets = &personal.widgets;
+        for id in [&widgets.trip, &widgets.temperature, &widgets.assistance, &widgets.rpm]
+            .into_iter()
+            .flatten()
+        {
+            if layers.get(id).is_none_or(Vec::is_empty) {
+                return Err(format!("personal-widgets.json: missing or empty layer {id}"));
+            }
+        }
         let brick_colors = extract_brick_colors(&layers)?;
         let left_bounds = layers
             .get("dark-left")
@@ -438,6 +517,13 @@ impl Artwork {
         let artwork = Artwork {
             size: vec2(scene.view_box[2], scene.view_box[3]),
             layers,
+            personal: personal.geometry,
+            widgets: personal.widgets,
+            widget_fields: personal
+                .fields
+                .into_values()
+                .map(|field| (field.layer.clone(), field))
+                .collect(),
             order,
             pre_start: pre_start.draw_order,
             overhead: overhead_order,
@@ -740,6 +826,16 @@ mod tests {
     }
 
     #[test]
+    fn missing_personal_readings_and_translated_fields_fail_at_startup() {
+        for id in ["trip-range", "temp-heading"] {
+            let mut art = Artwork::parse(EMBEDDED).unwrap();
+            art.widget_fields.remove(id);
+            let error = crate::dashboard::motion::check(&art).unwrap_err();
+            assert!(error.contains(id));
+        }
+    }
+
+    #[test]
     fn the_embedded_artwork_loads() {
         let art = artwork();
         assert_eq!(art.size, vec2(2688.0, 1512.0));
@@ -783,111 +879,38 @@ mod tests {
     #[test]
     fn malformed_pre_start_and_motion_artwork_are_rejected() {
         let wrong_vb = PRE_START.replace("[0.0,0.0,2688.0,1512.0]", "[0.0,0.0,1000.0,500.0]");
-        assert!(
-            Artwork::parse(SCENE, HEAD_UNIT, WHEEL, &wrong_vb, CLUSTER_MOTION, OVERHEAD, KEY_FOB)
-                .is_err()
-        );
+        assert!(Artwork::parse(Files { pre_start: &wrong_vb, ..EMBEDDED }).is_err());
 
         let unknown_layer = PRE_START.replace("\"pre-parking-brake\",", "\"pre-nonexistent\",");
-        assert!(
-            Artwork::parse(
-                SCENE,
-                HEAD_UNIT,
-                WHEEL,
-                &unknown_layer,
-                CLUSTER_MOTION,
-                OVERHEAD,
-                KEY_FOB,
-            )
-            .is_err()
-        );
+        assert!(Artwork::parse(Files { pre_start: &unknown_layer, ..EMBEDDED }).is_err());
 
         let wrong_motion_vb =
             CLUSTER_MOTION.replace("[0.0,0.0,2688.0,1512.0]", "[0.0,0.0,1000.0,500.0]");
         assert_ne!(wrong_motion_vb, CLUSTER_MOTION);
-        assert!(
-            Artwork::parse(
-                SCENE,
-                HEAD_UNIT,
-                WHEEL,
-                PRE_START,
-                &wrong_motion_vb,
-                OVERHEAD,
-                KEY_FOB,
-            )
-            .is_err()
-        );
+        assert!(Artwork::parse(Files { cluster_motion: &wrong_motion_vb, ..EMBEDDED }).is_err());
 
         let missing_brick = CLUSTER_MOTION.replace("\"brick-7\"", "\"brick-99\"");
         assert_ne!(missing_brick, CLUSTER_MOTION);
-        assert!(
-            Artwork::parse(SCENE, HEAD_UNIT, WHEEL, PRE_START, &missing_brick, OVERHEAD, KEY_FOB)
-                .is_err()
-        );
+        assert!(Artwork::parse(Files { cluster_motion: &missing_brick, ..EMBEDDED }).is_err());
 
         let missing_layer = CLUSTER_MOTION.replace("\"pane-night\"", "\"pane-missing\"");
         assert_ne!(missing_layer, CLUSTER_MOTION);
-        let parsed =
-            Artwork::parse(SCENE, HEAD_UNIT, WHEEL, PRE_START, &missing_layer, OVERHEAD, KEY_FOB)
-                .expect("art parses without motion::compose coupling");
+        let parsed = Artwork::parse(Files { cluster_motion: &missing_layer, ..EMBEDDED })
+            .expect("art parses without motion::compose coupling");
         assert!(crate::dashboard::motion::check(&parsed).is_err());
 
         let wrong_fob_vb = KEY_FOB.replace("2688", "1000");
         assert_ne!(wrong_fob_vb, KEY_FOB);
-        assert!(
-            Artwork::parse(
-                SCENE,
-                HEAD_UNIT,
-                WHEEL,
-                PRE_START,
-                CLUSTER_MOTION,
-                OVERHEAD,
-                &wrong_fob_vb,
-            )
-            .is_err()
-        );
+        assert!(Artwork::parse(Files { key_fob: &wrong_fob_vb, ..EMBEDDED }).is_err());
         let missing_unlock = KEY_FOB.replace("\"unlock\":{", "\"other\":{");
         assert_ne!(missing_unlock, KEY_FOB);
-        assert!(
-            Artwork::parse(
-                SCENE,
-                HEAD_UNIT,
-                WHEEL,
-                PRE_START,
-                CLUSTER_MOTION,
-                OVERHEAD,
-                &missing_unlock,
-            )
-            .is_err()
-        );
+        assert!(Artwork::parse(Files { key_fob: &missing_unlock, ..EMBEDDED }).is_err());
         let extra_draw_order = KEY_FOB.replace("\"drawOrder\":[\"idle\"]", "\"drawOrder\":[]");
         assert_ne!(extra_draw_order, KEY_FOB);
-        assert!(
-            Artwork::parse(
-                SCENE,
-                HEAD_UNIT,
-                WHEEL,
-                PRE_START,
-                CLUSTER_MOTION,
-                OVERHEAD,
-                &extra_draw_order,
-            )
-            .is_err()
-        );
+        assert!(Artwork::parse(Files { key_fob: &extra_draw_order, ..EMBEDDED }).is_err());
         let rocker_in_head_unit = HEAD_UNIT.replacen("\"button\"", "\"rocker\"", 1);
         assert_ne!(rocker_in_head_unit, HEAD_UNIT);
-        assert!(
-            Artwork::parse(
-                SCENE,
-                &rocker_in_head_unit,
-                WHEEL,
-                PRE_START,
-                CLUSTER_MOTION,
-                OVERHEAD,
-                KEY_FOB,
-            )
-            .is_err()
-        );
+        assert!(Artwork::parse(Files { head_unit: &rocker_in_head_unit, ..EMBEDDED }).is_err());
     }
 
     #[test]
@@ -896,18 +919,7 @@ mod tests {
             let item = format!("\"{name}\",");
             for replacement in [String::new(), item.repeat(2)] {
                 let scene = SCENE.replace(&item, &replacement);
-                assert!(
-                    Artwork::parse(
-                        &scene,
-                        HEAD_UNIT,
-                        WHEEL,
-                        PRE_START,
-                        CLUSTER_MOTION,
-                        OVERHEAD,
-                        KEY_FOB,
-                    )
-                    .is_err()
-                );
+                assert!(Artwork::parse(Files { scene: &scene, ..EMBEDDED }).is_err());
             }
         }
     }
@@ -915,15 +927,7 @@ mod tests {
     #[test]
     fn a_head_unit_control_cannot_replace_the_smart_key() {
         let conflicting = HEAD_UNIT.replace("\"id\":\"hu-volume\"", "\"id\":\"key-fob\"");
-        let result = Artwork::parse(
-            SCENE,
-            &conflicting,
-            WHEEL,
-            PRE_START,
-            CLUSTER_MOTION,
-            OVERHEAD,
-            KEY_FOB,
-        );
+        let result = Artwork::parse(Files { head_unit: &conflicting, ..EMBEDDED });
         assert!(result.err().unwrap().contains("reserved"));
     }
 

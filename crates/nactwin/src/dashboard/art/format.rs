@@ -72,6 +72,78 @@ pub struct PreStartFile {
     pub draw_order: Vec<String>,
 }
 
+/// Personal artwork in left-slot coordinates, with ordered layer recipes and lettering boxes.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonalFile {
+    pub view_box: [f32; 4],
+    pub gradients: HashMap<String, GradientDef>,
+    pub layers: HashMap<String, Vec<ShapeDef>>,
+    #[serde(flatten)]
+    pub geometry: PersonalGeometry,
+    pub widgets: WidgetRecipes,
+    pub fields: HashMap<String, WidgetField>,
+}
+
+/// Scene positions and scales authored with the Personal widgets.
+#[derive(Debug, Deserialize)]
+pub struct PersonalGeometry {
+    pub slots: [[f32; 4]; 2],
+    pub divider: String,
+    pub rpm: Tachometer,
+    pub fills: GaugeFills,
+}
+
+/// The needle rotates clockwise from its zero position about the fixed pivot.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tachometer {
+    pub pivot: [f32; 2],
+    pub clockwise_degrees_per1000: f32,
+    pub max: f32,
+}
+
+/// Both temperature bars fill upwards between the same limits.
+#[derive(Debug, Deserialize)]
+pub struct GaugeFills {
+    pub top: f32,
+    pub bottom: f32,
+}
+
+/// One full-width field with sparse tinted tiles and diagonal hatching.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonalBackground {
+    pub view_box: [f32; 4],
+    pub gradients: HashMap<String, GradientDef>,
+    pub layers: HashMap<String, Vec<ShapeDef>>,
+    pub draw_order: Vec<String>,
+    pub theme_fills: HashMap<String, String>,
+}
+
+/// Ordered drawing layers in the four instrument recipes. Navigation is a video feed.
+#[derive(Debug, Deserialize)]
+pub struct WidgetRecipes {
+    #[serde(rename = "Sofortinformationen")]
+    pub trip: Vec<String>,
+    #[serde(rename = "Motortemperat.")]
+    pub temperature: Vec<String>,
+    #[serde(rename = "Fahrassistenz")]
+    pub assistance: Vec<String>,
+    #[serde(rename = "Drehzahlmesser")]
+    pub rpm: Vec<String>,
+}
+
+/// The sample outline's ink box is relative to the slot origin.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WidgetField {
+    pub layer: String,
+    pub text: String,
+    pub face: crate::dashboard::cluster_fonts::FaceKey,
+    pub ink_box: [f32; 4],
+}
+
 /// `cluster-motion.json`: independent upper-cluster animation parts and measured timing tables.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

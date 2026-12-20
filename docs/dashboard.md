@@ -79,14 +79,20 @@ with `--no-cluster-guidance`), falling back to the cluster's split driving-assis
 idle; *Fahrhilfen* shows the full driving-assist road view; *Minimal* hides the speed-tape
 graduations, left checkerboard and fuel gauge behind the plain dark left canvas and right-edge dark
 mosaic wallpaper; *Anzeigen* shows the themed checkerboard, `Sofortinformationen` trip-computer card
-(`440 km`, `--- L/100`, `00:00 min:s`) and far-right vertical `tr/minx100` rev tape (`~800 RPM`
+(`440 km`, `--- L/100`, `00:00 min:s`) and far-right vertical `tr/minx100` rev tape (`875 RPM`
 idle when ignition is on, `0` when off — fixed artwork for now, not live data from the car);
 *Personal* splits the right pane into two `400 × 480` slots configured by CAN `0x2e9` (defaulting
 to embedded LVDS2 `Window` *Navigation* on the left and the circular `0..7` `tr/min x1000`
-*Drehzahlmesser* on the right before the first `0x2e9`, with idle `~800 RPM` when ignition is on
-and `0` when off — fixed artwork; *Bordcomputer* and *Fahrassistenzsysteme* reuse the existing
-trip-computer and driving-assist artwork, *Leer* shows the themed checkerboard, and *Motortemperat.*
-shows an empty slot with a short label as it is not yet drawn, no reference). The fuel gauge
+*Drehzahlmesser* on the right before the first `0x2e9`, with idle `875 RPM` when ignition is on
+and `0` when off). Confirming a new pair fades the changed slots over 250 ms. Further
+selections take effect when the current fade ends, using the latest pair. If the video
+feed stops when removing *Navigation*, the last map texture stays visible until that fade ends.
+A single hairline divides the slots. The layered instruments in `personal-widgets.json` retain
+their colours across themes. A single background from `personal-background.json` spans both
+slots, including *Leer*. Its dark field and sparse hatched tiles follow the theme and stay still
+during a change.
+The German labels use the original outlines. The other languages use the same lettering boxes
+with English as the fallback. The fuel gauge
 (`cl-fuel`) is shown as fixed artwork in the four non-*Minimal* views and hidden in *Minimal* and
 *Dark* blackout.
 Pressing the display-blackout key switches the cluster

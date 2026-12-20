@@ -123,6 +123,7 @@ impl FaceKey {
 #[serde(rename_all = "lowercase")]
 pub(super) enum TextAlign {
     Left,
+    Center,
     Right,
 }
 
@@ -336,6 +337,7 @@ pub(super) fn align_origin_x(
 ) -> f32 {
     match align {
         TextAlign::Left => min_x - ink_left,
+        TextAlign::Center => (min_x + max_x - ink_left - ink_right) * 0.5,
         TextAlign::Right => max_x - ink_right,
     }
 }
@@ -392,7 +394,8 @@ impl<'a> ClusterText<'a> {
         self.painter.galley(pos2(x, y), galley, color);
     }
 
-    fn draw_in_box(
+    /// Fits a translated reading into the same box as its original outline.
+    pub(super) fn draw_in_box(
         &mut self,
         box_rect: Rect,
         face: FaceKey,
