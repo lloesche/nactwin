@@ -754,8 +754,11 @@ mod tests {
         let full = HostMessage::ClusterDisplay(can::ClusterDisplayMode::FullScreen);
         assert!(vuc.host_message(&full, now).is_empty());
         let ready = wrote_frame(&[0x42, 0, 0, 0, 0, 1]);
-        let display = |byte| {
-            Action::send(VucDevice::Can, can::bus_frame(0x2d7, &[byte, 0, 0, 0, 0, 0, 0, 0]))
+        let display = |byte: u8| {
+            Action::send(
+                VucDevice::Can,
+                can::bus_frame(0x2d7, &[byte | 0x01, 0xc8, 0x50, 0, 0, 0, 0, 0]),
+            )
         };
         assert!(vuc.device_event(VucDevice::Can, &ready, now).contains(&display(0x04)));
         let off = HostMessage::ClusterDisplay(can::ClusterDisplayMode::NoVideo);
@@ -812,8 +815,8 @@ mod tests {
                 send(cluster_command(0x70)),
                 [
                     reply(0x217, [0, 0, 0, 0, 0, 0, 0, theme]),
-                    reply(0x2d7, [0x24, 0, 0, 0, 0, 0, 0, 0]),
-                    reply(0x2d7, [4, 0, 0, 0, 0, 0, 0, 0]),
+                    reply(0x2d7, [0x25, 0xc8, 0x50, 0, 0, 0, 0, 0]),
+                    reply(0x2d7, [0x05, 0xc8, 0x50, 0, 0, 0, 0, 0]),
                     Action::Host(GuestMessage::ClusterTheme(
                         can::ClusterTheme::new(theme).unwrap()
                     )),

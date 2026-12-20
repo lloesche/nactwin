@@ -18,7 +18,7 @@
 mod dials;
 mod guidance;
 
-pub(super) use self::dials::draw_anzeigen;
+pub(super) use self::dials::{draw_anzeigen, draw_personal_widget};
 
 use std::ops::Range;
 
@@ -85,7 +85,6 @@ pub(super) struct ClusterSlots {
     speed_limit_center: Pos2,
     speed_limit_radius: f32,
     speed_limit_stroke: f32,
-    nav_rect: Rect,
 }
 
 impl ClusterSlots {
@@ -117,13 +116,7 @@ impl ClusterSlots {
                 (fallback.center(), 24.0, DEFAULT_SPEED_LIMIT_STROKE)
             }
         };
-        Self {
-            audio_icon_center,
-            speed_limit_center,
-            speed_limit_radius,
-            speed_limit_stroke,
-            nav_rect: art.navigation,
-        }
+        Self { audio_icon_center, speed_limit_center, speed_limit_radius, speed_limit_stroke }
     }
 }
 
@@ -139,16 +132,16 @@ pub(super) fn has_guidance(cluster: Option<&Cluster>) -> bool {
     cluster.is_some_and(|c| guidance::has_content(&c.nav))
 }
 
-/// Draws the CAN turn-by-turn guidance overlay in `slots.nav_rect`.
+/// Draws the CAN turn-by-turn guidance overlay in `rect`.
 pub(super) fn draw_guidance(
     painter: &Painter,
     fit: &Fit,
-    slots: &ClusterSlots,
+    rect: Rect,
     cluster: Option<&Cluster>,
     palette: &ClusterPalette,
 ) {
     if let Some(cluster) = cluster {
-        guidance::draw(painter, fit, &cluster.nav, slots.nav_rect, palette);
+        guidance::draw(painter, fit, &cluster.nav, rect, palette);
     }
 }
 

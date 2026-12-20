@@ -14,6 +14,7 @@ pub mod audio;
 mod bits;
 pub mod clock;
 pub mod nav;
+pub mod personal;
 
 pub use audio::{
     AudioSource, MediaInfo, MediaKind, PhoneCall, ProjectionInfo, ProjectionKind, RadioBand,
@@ -25,6 +26,7 @@ pub use nav::{
     Distance, Eta, Guidance, IntersectionRose, ManeuverPicto, ManeuverShape, Navigation,
     RoseSegment, Side,
 };
+pub use personal::{PersonalConfig, PersonalWidget};
 
 /// Standard 11-bit CAN IDs sent by the head unit that carry instrument-cluster display state.
 pub mod can_id {
@@ -40,6 +42,8 @@ pub mod can_id {
     pub const AUDIO_EXPORT: u16 = 0x328;
     /// Local time broadcast by the BSI.
     pub const BSI_CLOCK: u16 = 0x276;
+    /// Cluster theme and `Personal` view widget configuration (`P1`, `P2`, preview).
+    pub const CLUSTER_PERSONAL: u16 = 0x2e9;
     /// Compact navigation guidance (`NavRosace`).
     pub const NAV_ROSACE: u16 = 0x3a1;
 }
@@ -53,6 +57,8 @@ pub struct Cluster {
     pub nav: Navigation,
     /// Date and time (`0x276`), once a valid frame has been received.
     pub clock: Option<Clock>,
+    /// `Personal` view widget configuration (`0x2e9`), once a valid frame has been received.
+    pub personal: Option<PersonalConfig>,
 }
 
 impl Cluster {
@@ -74,6 +80,9 @@ impl Cluster {
             can_id::NAV_MATT_GEN3 => self.nav.apply_matt_gen3(data),
             can_id::BSI_CLOCK => {
                 Clock::from_bsi(data).is_some_and(|clock| set(&mut self.clock, Some(clock)))
+            }
+            can_id::CLUSTER_PERSONAL => {
+                PersonalConfig::from_can(data).is_some_and(|cfg| set(&mut self.personal, Some(cfg)))
             }
             _ => false,
         }
@@ -123,6 +132,18 @@ mod tests {
             cluster.clock,
             Some(Clock { year: 2026, month: 4, day: 12, hour: 9, minute: 45 })
         );
+        assert!(cluster.apply(can_id::CLUSTER_PERSONAL, &[0x01, 0x04, 0x50, 0, 0, 0, 0, 0]));
+        assert!(!cluster.apply(can_id::CLUSTER_PERSONAL, &[0x01, 0x04, 0x50, 0, 0, 0, 0, 0]));
+        // Unknown widget codes must leave the prior Personal configuration intact.
+        assert!(!cluster.apply(can_id::CLUSTER_PERSONAL, &[0x01, 0x00, 0x00, 0, 0, 0, 0, 0]));
+        assert_eq!(
+            cluster.personal,
+            Some(PersonalConfig {
+                left: PersonalWidget::Blank,
+                right: PersonalWidget::TripComputer,
+                preview: false,
+            })
+        );
 
         cluster.clear();
         assert_eq!(cluster, Cluster::default());
@@ -137,6 +158,7 @@ mod tests {
             can_id::NAV_MATT_GEN2,
             can_id::AUDIO_EXPORT,
             can_id::BSI_CLOCK,
+            can_id::CLUSTER_PERSONAL,
             can_id::NAV_ROSACE,
             0x000,
             0x7ff,

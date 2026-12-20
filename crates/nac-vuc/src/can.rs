@@ -188,6 +188,23 @@ pub enum ClusterDisplayMode {
 }
 
 impl ClusterDisplayMode {
+    /// Full LVDS2 cluster video surface width in pixels (`800 × 480`).
+    pub const FULL_WIDTH_PX: u16 = 800;
+    /// Embedded `Window` LVDS2 map width in pixels (`400 × 480`, matching the coding value
+    /// `ERG_OVIP_EXPORT_NAV_VIDEO_FENETRE_WIDTH = 0x0190`).
+    pub const WINDOW_WIDTH_PX: u16 = 400;
+
+    /// Horizontal fraction of the `800 × 480` LVDS2 surface occupied by active video in this mode
+    /// (`1.0` for `FullScreen`, `WINDOW_WIDTH_PX / FULL_WIDTH_PX` for `Window`, `None` when no
+    /// LVDS2 video stream is requested).
+    pub const fn video_width_fraction(self) -> Option<f32> {
+        match self {
+            Self::FullScreen => Some(1.0),
+            Self::Window => Some(Self::WINDOW_WIDTH_PX as f32 / Self::FULL_WIDTH_PX as f32),
+            Self::NoVideo | Self::PopUp => None,
+        }
+    }
+
     /// The mode's name in the VUC link protocol.
     pub const fn name(self) -> &'static str {
         match self {
@@ -578,6 +595,15 @@ const PARKING_BRAKE: Signal = Signal::new(30, 1);
 const CLUSTER_DISPLAY: u16 = 0x2d7;
 /// Requested cluster LVDS2 mode (`0` none, `1` full-screen, `2` pop-up, `3` window).
 const CLUSTER_DISPLAY_MODE: Signal = Signal::new(4, 2);
+/// The six Personal-view widgets this cluster advertises on `0x2d7` (`B0.7..B2.3`, MSB-first).
+const PERSONAL_WIDGET_BITS: [Signal; 6] = [
+    Signal::new(7, 1),  // B0.7: tachometer (Drehzahlmesser)
+    Signal::new(8, 1),  // B1.0: driving aids (Fahrassistenzsysteme)
+    Signal::new(9, 1),  // B1.1: blank (Leer)
+    Signal::new(12, 1), // B1.4: engine temperature (Motortemperat.)
+    Signal::new(17, 1), // B2.1: navigation (Navigation)
+    Signal::new(19, 1), // B2.3: trip computer (Bordcomputer)
+];
 // 0x2d7 acknowledges a change at bit 2. The cluster advertises one byte
 // per theme on 0x2e7 and the active index in byte 7 on 0x217. The head
 // unit requests an index in byte 0 on 0x2e9.
@@ -762,7 +788,14 @@ impl Vehicle {
     }
 
     fn display_frame(&self, ack: bool) -> [u8; 8] {
-        frame(&[(CLUSTER_DISPLAY_MODE, self.cluster_display as u64), (THEME_ACK, u64::from(ack))])
+        let mut data = frame(&[
+            (CLUSTER_DISPLAY_MODE, self.cluster_display as u64),
+            (THEME_ACK, u64::from(ack)),
+        ]);
+        for signal in PERSONAL_WIDGET_BITS {
+            signal.set(&mut data, 1);
+        }
+        data
     }
 
     /// The NAC also sends 0x2e9 at startup. Only a subsequent change command
@@ -947,8 +980,25 @@ mod tests {
 
         let nav = Vehicle { cluster_display: ClusterDisplayMode::FullScreen, ..Vehicle::default() };
         let nav_frame = data(&nav.frames(), CLUSTER_DISPLAY);
-        assert_eq!(nav_frame[0], 0x04, "B0.4 2-bit field set to FULL_SCREEN (1)");
+        assert_eq!(
+            nav_frame,
+            [0x05, 0xc8, 0x50, 0, 0, 0, 0, 0],
+            "B0.4 FULL_SCREEN (1) plus the six advertised Personal widgets"
+        );
         assert_eq!(CLUSTER_DISPLAY_MODE.get(&nav_frame), 1);
+        for signal in PERSONAL_WIDGET_BITS {
+            assert_eq!(signal.get(&nav_frame), 1);
+        }
+        assert_eq!(ClusterDisplayMode::NoVideo.video_width_fraction(), None);
+        assert_eq!(ClusterDisplayMode::PopUp.video_width_fraction(), None);
+        assert_eq!(ClusterDisplayMode::FullScreen.video_width_fraction(), Some(1.0));
+        assert_eq!(
+            ClusterDisplayMode::Window.video_width_fraction(),
+            Some(
+                ClusterDisplayMode::WINDOW_WIDTH_PX as f32
+                    / ClusterDisplayMode::FULL_WIDTH_PX as f32
+            )
+        );
         assert_eq!(COOLANT.get(&engine), 59, "20 °C coolant");
         assert_eq!(REVERSE.get(&engine), 0);
         assert_eq!(SPEED.get(&data(&frames, SPEED_FRAME)), 0, "standing");

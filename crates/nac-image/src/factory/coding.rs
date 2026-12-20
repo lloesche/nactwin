@@ -128,6 +128,8 @@ const CAR: &[DefaultValue] = &[
     value("Safety", "ERG_DS1_BTEL_NOM_ITEM1_FAMILLE__4_000", "1C"),
     value("Safety", "ERG_DS0_BTEL_NOM_ITEM2_FAMILLE__4_000", "18"),
     flag("Display", "ERG_OVIP_EIO_BTEL_PERSO_CFG_000"),
+    // Half-pane 400 px width (0x0190) for LVDS2 `Window` mode in the Personal cluster view.
+    value("Display", "ERG_OVIP_EXPORT_NAV_VIDEO_FENETRE_WIDTH", "0190"),
     value("Display", "ERG_OVIP_DRJ_BTEL_UNITS_LANGUAGE_000", "01"),
     flag("Wi-Fi", "ERG_DTU_BTEL_CONNECT_WIFI_CLI_000"),
     flag("Wi-Fi", "ERG_DTW_BTEL_CONNECT_WIFI_AP_000"),
@@ -381,5 +383,15 @@ mod tests {
         for data in ["02", "FF00", "Z0"] {
             assert!(!entry.accepts(data));
         }
+    }
+
+    #[test]
+    fn cluster_window_width_coding_matches_cluster_display_mode_constant() {
+        let entry = CAR
+            .iter()
+            .find(|v| v.key == "ERG_OVIP_EXPORT_NAV_VIDEO_FENETRE_WIDTH")
+            .expect("LVDS2 window width coding entry must exist");
+        let px = u16::from_str_radix(entry.data, 16).expect("valid 16-bit hex width");
+        assert_eq!(px, nac_vuc::can::ClusterDisplayMode::WINDOW_WIDTH_PX);
     }
 }

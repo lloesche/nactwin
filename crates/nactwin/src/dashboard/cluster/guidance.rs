@@ -130,7 +130,7 @@ fn draw_guidance_pane(
     );
 
     let arrow_center = pos2(nav_rect.min.x + w * 0.22, nav_rect.min.y + h * 0.41);
-    let arrow_radius = h * 0.155;
+    let arrow_radius = (h * 0.155).min(w * 0.14);
     match view.graphic {
         Some(ManeuverGraphic::Picto(shape)) => {
             draw_maneuver_picto(&clipped, fit, arrow_center, arrow_radius, shape, palette);

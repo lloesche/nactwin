@@ -1,16 +1,22 @@
-//! Pure-vector renderer for the 12-inch cluster's `"Anzeigen"` (dials) view (with the
-//! checkerboard and trip-computer helpers planned for reuse in `"Personal"`).
+//! Pure-vector renderer for the 12-inch cluster's `"Anzeigen"` (dials) view and `"Personal"`
+//! dual-widget slots.
 //!
-//! Draws over `pane-night` (`[1700..2500, 132..612]`):
+//! In `"Anzeigen"`, draws over `pane-night` (`[1700..2500, 132..612]`):
 //! - a 6×10 themed mosaic checkerboard built from `ClusterPalette::bricks`;
 //! - the centre `Sofortinformationen` trip-computer block (range, instant consumption, Stop &
 //!   Start timer) across columns `0..5`;
 //! - the far-right vertical `tr/minx100` rev tape (`20/15/10/5/0`) in column `5` with a
 //!   theme-invariant red horizontal pointer bar.
 //!
+//! In `"Personal"`, draws each `400 × 480` half-pane widget (`Drehzahlmesser` circular `0..7`
+//! tachometer, `Bordcomputer` trip-computer card, `Leer` blank checkerboard, or the
+//! `Motortemperat.` placeholder label — not yet drawn, no reference).
+//!
 //! Because `nac_vuc::can::Vehicle` does not yet model fuel range, consumption, Stop & Start
-//! duration, or engine RPM, all four readings live in [`STATIC_DIALS`] as fixed artwork matched
-//! to the parked idling car (the rev needle drops to `0` when ignition is off).
+//! duration, or engine RPM, all fixed readings live in [`STATIC_DIALS`] as artwork matched to the
+//! parked idling car (both rev needles drop to `0` when ignition is off).
+
+use std::f32::consts::PI;
 
 use eframe::egui::{
     Align, Color32, CornerRadius, Painter, Pos2, Rect, Stroke, StrokeKind, pos2, vec2,
@@ -21,6 +27,7 @@ use super::ICE;
 use crate::dashboard::cluster_fonts::{ClusterText, FaceKey};
 use crate::dashboard::fit::Fit;
 use crate::dashboard::motion::timing::{DRAWER_ROWS, MOSAIC_COLS};
+use crate::dashboard::motion::{PersonalSlot, PersonalTile};
 use crate::dashboard::theme::ClusterPalette;
 
 /// Metric entry for the three-column `Sofortinformationen` trip-computer card.
@@ -38,12 +45,14 @@ struct TripMetric {
     unit: &'static str,
 }
 
-/// Single home for the fixed artwork readings shown in `"Anzeigen"` (`Sofortinformationen` and
-/// vertical rev tape) when no live vehicle telemetry is modelled for those signals.
+/// Single home for the fixed artwork readings shown in `"Anzeigen"` and `"Personal"` when no
+/// live vehicle telemetry is modelled for those signals.
 struct StaticDialsArt {
     heading: &'static str,
     metrics: [TripMetric; 3],
     idle_rpm: f32,
+    /// Placeholder label for `PersonalWidget::EngineTemp` (not yet drawn, no reference).
+    engine_temp_label: &'static str,
 }
 
 const STATIC_DIALS: StaticDialsArt = StaticDialsArt {
@@ -54,6 +63,7 @@ const STATIC_DIALS: StaticDialsArt = StaticDialsArt {
         TripMetric { kind: TripMetricKind::EcoTimer, value: "00:00", unit: "min:s" },
     ],
     idle_rpm: 800.0,
+    engine_temp_label: "Motortemperat.",
 };
 
 /// Theme-invariant red pointer bar colour matched to the cluster's speed/rev tape pointers.
@@ -87,6 +97,19 @@ const TRIP_REF_HEIGHT: f32 = 480.0;
 /// Full-scale icon badge radius in scene units for the `Sofortinformationen` metric columns.
 const BADGE_RADIUS: f32 = 34.0;
 
+/// Number of mosaic columns occupied by each `Personal` half-pane (`400 × 480`).
+const PERSONAL_SLOT_COLS: usize = MOSAIC_COLS / 2;
+/// Circular `Drehzahlmesser` tachometer face fill and subtle outer rim.
+const DIAL_FACE_FILL: Color32 = Color32::from_rgba_premultiplied(26, 28, 32, 198);
+const DIAL_FACE_RIM: Color32 = Color32::from_rgba_premultiplied(74, 78, 84, 110);
+/// Circular `Drehzahlmesser` geometry (`0..=7 × 1000 RPM`, `3.5` at 12 o'clock, `33°` per 1000).
+const TACH_RADIUS: f32 = 138.0;
+const TACH_MAX_RPM: f32 = 7000.0;
+const TACH_ZERO_DEG: f32 = 205.5;
+const TACH_DEG_PER_KRPM: f32 = 33.0;
+const TACH_REDLINE_KRPM: f32 = 5.5;
+const TACH_LABELS: [&str; 8] = ["0", "1", "2", "3", "4", "5", "6", "7"];
+
 /// Displayed engine speed in RPM: `0` when ignition is off, otherwise the fixed idle artwork
 /// (`800 RPM`) because `Vehicle` does not model engine RPM yet.
 fn displayed_rpm(vehicle: &CarState) -> f32 {
@@ -103,7 +126,7 @@ pub(in crate::dashboard) fn draw_anzeigen(
     vehicle: &CarState,
     palette: &ClusterPalette,
 ) {
-    draw_checkerboard(painter, fit, pane, palette);
+    draw_checkerboard(painter, fit, pane, 0, MOSAIC_COLS, palette);
 
     painter.line_segment(
         [fit.pos(pane.left_top()), fit.pos(pane.left_bottom())],
@@ -119,11 +142,55 @@ pub(in crate::dashboard) fn draw_anzeigen(
     draw_rev_tape(painter, fit, rev_rect, displayed_rpm(vehicle));
 }
 
-/// Draws a `MOSAIC_COLS × DRAWER_ROWS` themed checkerboard grid across `area`, shading each brick
-/// from `palette.bricks` with subtle top-to-bottom progression so it harmonises with `pane-night`
-/// and `cl-fixed-instruments` across every OKLCH colour theme.
-fn draw_checkerboard(painter: &Painter, fit: &Fit, area: Rect, palette: &ClusterPalette) {
-    let cell_w = area.width() / MOSAIC_COLS as f32;
+/// Draws one `400 × 480` `"Personal"` slot (`Left` or `Right`) with its aligned 3-column themed
+/// checkerboard and pure-vector tile content.
+pub(in crate::dashboard) fn draw_personal_widget(
+    painter: &Painter,
+    fit: &Fit,
+    rect: Rect,
+    slot: PersonalSlot,
+    tile: PersonalTile,
+    vehicle: &CarState,
+    palette: &ClusterPalette,
+) {
+    let col_offset = (slot as usize) * PERSONAL_SLOT_COLS;
+    draw_checkerboard(painter, fit, rect, col_offset, PERSONAL_SLOT_COLS, palette);
+    if slot == PersonalSlot::Left {
+        painter.line_segment(
+            [fit.pos(rect.left_top()), fit.pos(rect.left_bottom())],
+            Stroke::new(1.5 * fit.scale(), PANE_SEAM),
+        );
+    }
+    match tile {
+        PersonalTile::Blank => {}
+        PersonalTile::Rpm => draw_tachometer(painter, fit, rect, displayed_rpm(vehicle)),
+        PersonalTile::TripComputer => draw_trip_computer(painter, fit, rect),
+        PersonalTile::EngineTemp => {
+            // Not yet drawn (no real-car reference): render an empty slot with a short label.
+            ClusterText::new(painter, fit).draw_unboxed(
+                FaceKey::Labels,
+                rect.center(),
+                Align::Center,
+                22.0,
+                ICE,
+                STATIC_DIALS.engine_temp_label,
+            );
+        }
+    }
+}
+
+/// Draws a `cols × DRAWER_ROWS` themed checkerboard grid across `area`, shading each brick from
+/// `palette.bricks` with subtle top-to-bottom progression so it harmonises with `pane-night` and
+/// `cl-fixed-instruments` across every OKLCH colour theme.
+fn draw_checkerboard(
+    painter: &Painter,
+    fit: &Fit,
+    area: Rect,
+    col_offset: usize,
+    cols: usize,
+    palette: &ClusterPalette,
+) {
+    let cell_w = area.width() / cols as f32;
     let cell_h = area.height() / DRAWER_ROWS as f32;
     for r in 0..DRAWER_ROWS {
         let y = area.min.y + cell_h * r as f32;
@@ -135,8 +202,8 @@ fn draw_checkerboard(painter: &Painter, fit: &Fit, area: Rect, palette: &Cluster
             5..=7 => 2,
             _ => 3,
         };
-        for c in 0..MOSAIC_COLS {
-            let parity = (r + c) % 2;
+        for c in 0..cols {
+            let parity = (r + c + col_offset) % 2;
             let shade = base_shade + parity * 2;
             let rect =
                 Rect::from_min_size(pos2(area.min.x + cell_w * c as f32, y), vec2(cell_w, cell_h));
@@ -326,6 +393,89 @@ fn draw_rev_tape(painter: &Painter, fit: &Fit, tape_rect: Rect, rpm: f32) {
     );
 }
 
+/// Computes the circular tachometer angle in radians (standard math CCW from +X, converted to
+/// screen coords via `(cos, -sin)`) for `rpm` in `0..=7000`.
+fn tach_angle_rad(rpm: f32) -> f32 {
+    let krpm = rpm.clamp(0.0, TACH_MAX_RPM) / 1000.0;
+    (TACH_ZERO_DEG - krpm * TACH_DEG_PER_KRPM) * (PI / 180.0)
+}
+
+/// Draws the circular `0..=7` `tr/min x1000` tachometer dial centred in `slot_rect`.
+fn draw_tachometer(painter: &Painter, fit: &Fit, slot_rect: Rect, rpm: f32) {
+    let s = fit.scale();
+    let center = slot_rect.center();
+    let c = fit.pos(center);
+    let r = TACH_RADIUS * s;
+
+    painter.circle_filled(c, r, DIAL_FACE_FILL);
+    painter.circle_stroke(c, r, Stroke::new(1.5 * s, DIAL_FACE_RIM));
+
+    let radial_scene =
+        |angle: f32, dist: f32| pos2(center.x + angle.cos() * dist, center.y - angle.sin() * dist);
+
+    // Major ticks at 0..=7 and minor half-ticks at 0.5..=6.5; redline starts at 5.5.
+    for half in 0..=14 {
+        let krpm = half as f32 * 0.5;
+        let angle = tach_angle_rad(krpm * 1000.0);
+        let major = half % 2 == 0;
+        let color = if krpm >= TACH_REDLINE_KRPM { POINTER_RED } else { Color32::WHITE };
+        let outer = TACH_RADIUS - 10.0;
+        let inner = outer - if major { 16.0 } else { 9.0 };
+        let width = if major { 3.0 } else { 2.0 };
+        painter.line_segment(
+            [fit.pos(radial_scene(angle, inner)), fit.pos(radial_scene(angle, outer))],
+            Stroke::new(width * s, color),
+        );
+    }
+
+    let text = ClusterText::new(painter, fit);
+    for (i, label) in TACH_LABELS.into_iter().enumerate() {
+        let angle = tach_angle_rad(i as f32 * 1000.0);
+        let color = if (i as f32) >= TACH_REDLINE_KRPM { POINTER_RED } else { Color32::WHITE };
+        text.draw_unboxed(
+            FaceKey::Figures,
+            radial_scene(angle, TACH_RADIUS - 43.0),
+            Align::Center,
+            22.0,
+            color,
+            label,
+        );
+    }
+
+    text.draw_unboxed(
+        FaceKey::Labels,
+        pos2(center.x, center.y + 42.0),
+        Align::Center,
+        17.5,
+        ICE,
+        "tr/min",
+    );
+    text.draw_unboxed(
+        FaceKey::Labels,
+        pos2(center.x, center.y + 63.0),
+        Align::Center,
+        17.5,
+        ICE,
+        "x1000",
+    );
+
+    // White pointer shaft with bright red outer tip (idle at ~800 RPM points nearly horizontal).
+    let needle_angle = tach_angle_rad(rpm);
+    let shaft_end = TACH_RADIUS - 36.0;
+    let tip_end = TACH_RADIUS - 12.0;
+    painter.line_segment(
+        [fit.pos(radial_scene(needle_angle, 20.0)), fit.pos(radial_scene(needle_angle, shaft_end))],
+        Stroke::new(4.2 * s, Color32::WHITE),
+    );
+    painter.line_segment(
+        [
+            fit.pos(radial_scene(needle_angle, shaft_end)),
+            fit.pos(radial_scene(needle_angle, tip_end)),
+        ],
+        Stroke::new(4.2 * s, POINTER_RED),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,5 +504,15 @@ mod tests {
         // Out-of-range RPM clamps cleanly to the 0..2000 channel endpoints.
         assert_eq!(rev_pointer_y(tape, -100.0), y0);
         assert_eq!(rev_pointer_y(tape, 6000.0), y2000);
+    }
+
+    #[test]
+    fn tachometer_scale_is_symmetric_around_noon_and_horizontal_near_idle() {
+        let deg = |rpm: f32| tach_angle_rad(rpm) * (180.0 / PI);
+        assert!((deg(3500.0) - 90.0).abs() < 1e-4, "3.5 sits at 12 o'clock");
+        assert!((deg(800.0) - 179.1).abs() < 0.05, "800 RPM idle points nearly horizontal left");
+        assert!((deg(0.0) + deg(7000.0) - 180.0).abs() < 1e-4, "0 and 7 mirror horizontally");
+        assert_eq!(tach_angle_rad(-100.0), tach_angle_rad(0.0));
+        assert_eq!(tach_angle_rad(9000.0), tach_angle_rad(7000.0));
     }
 }

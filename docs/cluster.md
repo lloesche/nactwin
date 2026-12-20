@@ -117,10 +117,30 @@ Its meaning on the request is unknown, so the BSI ignores it.
 |---|---|
 | `0x276` | `B0.1` (7b) year offset (`+2000` epoch **inferred**; valid offsets `0..=125`), `B1.4` (4b) month (`1..=12`), `B2.2` (6b) day (`1..=31`), `B3.3` (5b) hour (`0..=23`), `B4.2` (6b) minute (`0..=59`) |
 
+### Personal view widgets (`0x2d7` and `0x2e9`, standard)
+
+The cluster advertises which widgets its *Personal* view supports in `0x2d7` (`B0.7..B2.3`,
+MSB-first, alongside `THEME_ACK` at `B0.2` and `CLUSTER_DISPLAY_MODE` at `B0.4`):
+
+| `0x2d7` bit | Wire ID (`0x2e9`) | Widget |
+|---|---:|---|
+| `B0.7` | `11` | Tachometer (*Drehzahlmesser*) |
+| `B1.0` | `1` | Driving aids (*Fahrassistenzsysteme*) |
+| `B1.1` | `2` | Blank (*Leer*) |
+| `B1.4` | `5` | Engine temperature (*Motortemperat.*) |
+| `B2.1` | `8` | Embedded navigation window (*Navigation*) |
+| `B2.3` | `10` | Trip computer (*Bordcomputer*) |
+
+The head unit sends the chosen left/right pair on `0x2e9` alongside the requested theme in byte 0:
+`B1.2` (5b) left slot `P1`, `B1.7` (1b) `DisplayPersoMode` (touchscreen customization screen open),
+and `B2.0` (5b) right slot `P2`. `nactwin` honours `0x2e9` verbatim once received, defaulting to
+`(Navigation, Drehzahlmesser)` before the first `0x2e9`, and leaves view switching to the `MODE`
+wheel.
+
 ### Other outgoing CAN frames
 
 The head unit also defines outgoing standard CAN frames for audio level/status (`0x1a5` volume
-`0..=30`, `0x165` status flags, `0x1e5` EQ/fader), cluster personalization (`0x2e9`/`0x329`),
+`0..=30`, `0x165` status flags, `0x1e5` EQ/fader), cluster auxiliary personalization (`0x329`),
 and BSI/climate/park-aid/CDC messages (`0x224`, `0x1a9`, `0x19b`, `0x364`, `0x1db`, `0x01c`,
 `0x131`, `0x15b`, `0x069`, `0x385`, `0x3a4`, `0x264`). `nac-cluster` currently ignores them.
 
@@ -153,11 +173,11 @@ and BSI/climate/park-aid/CDC messages (`0x224`, `0x1a9`, `0x19b`, `0x364`, `0x1d
 ## In the emulator
 
 - **Pure decoding (`crates/nac-cluster`):** `Cluster::apply(id, data)` decodes `0x328`, `0x276`,
-  `0x169`, `0x1e9`, `0x3a1`, `0x229` and `0x0a9` into typed Rust structs with uniform MSB-first
-  bit extraction (`read_bits`), bounds checks, text-length caps, control-character sanitization
-  and zero panics on arbitrary inputs. Complementary zoom and lane/JV frames for the same
-  maneuver accumulate without overwriting each other, and stale complementary fields clear when
-  the maneuver changes or deactivates.
+  `0x2e9`, `0x169`, `0x1e9`, `0x3a1`, `0x229` and `0x0a9` into typed Rust structs with uniform
+  MSB-first bit extraction (`read_bits`), bounds checks, text-length caps, control-character
+  sanitization and zero panics on arbitrary inputs. Complementary zoom and lane/JV frames for the
+  same maneuver accumulate without overwriting each other, and stale complementary fields clear
+  when the maneuver changes or deactivates.
 - **Staleness:** decoded state is retained until updated or cleared by subsequent frames, or
   until the VUC link reconnects, the watchdog resets the unit, or the ignition switches off.
   Periodic frame timeouts are not modelled yet because live bus rates have not been measured.
@@ -181,17 +201,24 @@ and BSI/climate/park-aid/CDC messages (`0x224`, `0x1a9`, `0x19b`, `0x364`, `0x1d
   render nothing when absent or cleared. The ignition self-test's `service` card (oil level and
   service due in km and weeks) is fixed artwork from `cluster-motion.json` rather than live car
   data. Likewise, the *Anzeigen* view's `Sofortinformationen` trip-computer readings (`440 km`,
-  `--- L/100`, `00:00 min:s`) and vertical `tr/minx100` rev-tape idle position (`~800 RPM` when
-  ignition is on, `0` when off) are fixed artwork rather than live car data. On-screen wording
+  `--- L/100`, `00:00 min:s`), the vertical `tr/minx100` rev-tape idle position and the *Personal*
+  view's circular `tr/min x1000` tachometer idle position (`~800 RPM` when ignition is on, `0` when
+  off) are fixed artwork rather than live car data; *Motortemperat.* renders an empty slot with its
+  short label (not yet drawn, no reference). On-screen wording
   such as `Calculating...`, `[TA]`, `(MUTE)`, `ETA`, `...`, `Call` and `#n` are emulator
   placeholders rather than verified cluster strings.
 - **Live LVDS2 video and CAN guidance fallback (on by default; `--no-cluster-guidance` to
   disable):** `nactwin` enables the cluster's LVDS2 feed explicitly when the cluster is in
-  `FullScreen` mode (`0x2d7`) and the right half of `/dev/fb0` has received fresh damage since the
-  last mode change (dropping it immediately when leaving `FullScreen`). Until a live LVDS2 frame
-  arrives in `FullScreen`, the right pane shows the cluster's split driving-assist backdrop when
-  idle or CAN turn-by-turn guidance (maneuver pictogram or dynamic 15-segment intersection rose,
-  8-segment bargraph, distance, street name and ETA) when a route is active. Passing
+  `FullScreen` (*Navigation*) or `Window` (*Personal* with a *Navigation* widget) mode on `0x2d7`
+  and the right half of `/dev/fb0` has received fresh damage since the last mode change (dropping
+  the stale texture on any mode change). In `Window` mode, `ERG_OVIP_EXPORT_NAV_VIDEO_FENETRE_WIDTH`
+  is coded to `0x0190` (`400` px) so the head unit renders a re-centred `400 × 480` map in the left
+  half of `/dev/fb2`, which `nactwin` crops by `400 / 800` into the active `Personal` half-pane.
+  Until a live LVDS2 frame arrives in `FullScreen`, the right pane shows the cluster's split
+  driving-assist backdrop when idle or CAN turn-by-turn guidance (maneuver pictogram or dynamic
+  15-segment intersection rose, 8-segment bargraph, distance, street name and ETA) when a route is
+  active; in `Window` mode the *Navigation* half-pane similarly shows CAN turn-by-turn guidance
+  when a route is active and falls back to the themed checkerboard when idle. Passing
   `--no-cluster-guidance` disables the CAN guidance fallback.
 - **Attach mode (`--vnc <addr> --vuc <addr>`):** attaches `nactwin` to an externally running
   emulator's VUC link (for both controls and cluster CAN frames).

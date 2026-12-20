@@ -28,8 +28,8 @@ pub(crate) struct Outputs {
     /// The outputs' pictures, while the guest has them switched on.
     pub(crate) touchscreen: Option<TextureHandle>,
     pub(crate) cluster: Option<TextureHandle>,
-    /// Last cluster display mode sent to the unit; leaving `FullScreen` drops `cluster` until the
-    /// right half receives fresh damage in `FullScreen`.
+    /// Last cluster display mode sent to the unit; any mode transition drops `cluster` until the
+    /// right half receives fresh damage in an active video mode.
     cluster_mode: ClusterDisplayMode,
 }
 
@@ -38,8 +38,13 @@ impl Outputs {
         Self { touchscreen: None, cluster: None, cluster_mode }
     }
 
+    /// Active cluster LVDS2 texture paired with the display mode under which it was uploaded.
+    pub(crate) fn cluster_feed(&self) -> Option<(&TextureHandle, ClusterDisplayMode)> {
+        self.cluster.as_ref().map(|tex| (tex, self.cluster_mode))
+    }
+
     /// Tracks the cluster display mode requested over `0x2d7`; any mode transition drops the
-    /// cluster texture until the right half receives fresh damage in `FullScreen`.
+    /// cluster texture until the right half receives fresh damage in an active video mode.
     pub(crate) fn set_cluster_mode(&mut self, mode: ClusterDisplayMode) {
         if self.cluster_mode != mode {
             self.cluster_mode = mode;
@@ -71,7 +76,7 @@ impl Outputs {
             let (area, rgba) = fb.region(areas.touchscreen);
             upload(ctx, &mut self.touchscreen, "touchscreen", area, &rgba);
         }
-        if self.cluster_mode == ClusterDisplayMode::FullScreen
+        if self.cluster_mode.video_width_fraction().is_some()
             && damage.is_some_and(|d| areas.cluster.intersects(&d))
         {
             let (area, rgba) = fb.region(areas.cluster);
@@ -160,7 +165,13 @@ mod tests {
         outputs.set_cluster_mode(ClusterDisplayMode::FullScreen);
         assert!(outputs.cluster.is_some());
 
-        // Leaving FullScreen clears cluster immediately.
+        // Switching FullScreen -> Window drops the stale 800-wide texture until fresh damage.
+        outputs.set_cluster_mode(ClusterDisplayMode::Window);
+        assert!(outputs.cluster.is_none());
+        outputs.update(&ctx, &fb, Some(Area::new(800, 0, 800, 480)), true);
+        assert!(outputs.cluster.is_some());
+
+        // Leaving Window clears cluster immediately.
         outputs.set_cluster_mode(ClusterDisplayMode::NoVideo);
         assert!(outputs.cluster.is_none());
     }

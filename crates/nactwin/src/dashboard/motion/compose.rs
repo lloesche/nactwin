@@ -8,6 +8,8 @@
 //! state.
 
 use eframe::egui::{Rect, Vec2, pos2, vec2};
+use nac_cluster::{PersonalConfig, PersonalWidget};
+use nac_vuc::can::ClusterDisplayMode;
 
 use super::timing::{
     BrickColor, DRAWER_ROWS, LEFT_SWEEP_COLS, MOSAIC_COLS, Schedule, Timing, VIEW_COUNT, smooth,
@@ -75,6 +77,22 @@ pub enum ReadingGroup {
     SpeedLimit,
 }
 
+/// Pure-vector `"Personal"` half-pane slot (`Left` = columns `0..3`, `Right` = columns `3..6`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PersonalSlot {
+    Left = 0,
+    Right = 1,
+}
+
+/// Pure-vector tile content drawn inside one `"Personal"` half-pane slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PersonalTile {
+    Blank,
+    Rpm,
+    TripComputer,
+    EngineTemp,
+}
+
 /// What one display-list operation paints.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Paint {
@@ -93,10 +111,12 @@ pub enum Paint {
     CitroenLogo,
     /// Pure-vector `"Anzeigen"` right pane (`Sofortinformationen` + vertical `tr/minx100` tape).
     Anzeigen,
-    /// Live LVDS2 navigation video texture in the right pane.
-    Feed,
-    /// CAN turn-by-turn guidance overlay in the right pane (when no live LVDS2 feed is present).
-    Guidance,
+    /// Pure-vector `"Personal"` half-pane tile in `slot`.
+    PersonalWidget { tile: PersonalTile, slot: PersonalSlot, rect: Rect },
+    /// Live LVDS2 navigation video texture in `rect` (cropped by the uploaded texture's mode).
+    Feed { rect: Rect },
+    /// CAN turn-by-turn guidance overlay in `rect` (when no live LVDS2 feed is present).
+    Guidance { rect: Rect },
     /// Live lettering and icons for one cluster reading group.
     Readings(ReadingGroup),
 }
@@ -140,14 +160,27 @@ impl Op {
 }
 
 /// Plain external facts the upper-panel composer needs for one frame.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Scene {
     /// Parking brake engaged (shows `pre-parking-brake` on pre-start).
     pub handbrake: bool,
-    /// Live LVDS2 video texture is available for the right pane.
-    pub feed: bool,
+    /// Display mode of the currently uploaded LVDS2 video texture, if any.
+    pub feed: Option<ClusterDisplayMode>,
     /// CAN turn-by-turn guidance has active content to show when no LVDS2 feed is present.
     pub guidance: bool,
+    /// Active `[left, right]` widget pair for `ClusterView::Personal`.
+    pub personal: [PersonalWidget; 2],
+}
+
+impl Default for Scene {
+    fn default() -> Self {
+        Self {
+            handbrake: false,
+            feed: None,
+            guidance: false,
+            personal: PersonalConfig::DEFAULT_SLOTS,
+        }
+    }
 }
 
 /// One rendered instance of the MODE drawer's cyan selection bar (wraps use two bars).
@@ -200,26 +233,27 @@ enum ViewContent {
     /// Two-layer backdrop `[texture, road]`, composited as one sprite when fully opaque or
     /// crossfading as a view.
     Backdrop(&'static [&'static str; 2]),
+    /// Dual `400 × 480` slots configured by CAN `0x2e9` for `ClusterView::Personal`.
+    Personal([PersonalWidget; 2]),
 }
 
-fn view_content(view: ClusterView, scene: Scene) -> Option<ViewContent> {
+fn view_content(view: ClusterView, scene: Scene, pane: Rect) -> ViewContent {
     match view {
         ClusterView::Anzeigen => {
-            Some(ViewContent::Single { paint: Paint::Anzeigen, reveal_with_road: false })
+            ViewContent::Single { paint: Paint::Anzeigen, reveal_with_road: false }
         }
-        ClusterView::Navigation if scene.feed => {
-            Some(ViewContent::Single { paint: Paint::Feed, reveal_with_road: true })
+        ClusterView::Personal => ViewContent::Personal(scene.personal),
+        ClusterView::Navigation if scene.feed == Some(ClusterDisplayMode::FullScreen) => {
+            ViewContent::Single { paint: Paint::Feed { rect: pane }, reveal_with_road: true }
         }
         ClusterView::Navigation if scene.guidance => {
-            Some(ViewContent::Single { paint: Paint::Guidance, reveal_with_road: true })
+            ViewContent::Single { paint: Paint::Guidance { rect: pane }, reveal_with_road: true }
         }
-        ClusterView::Navigation => Some(ViewContent::Backdrop(SPLIT_GROUP)),
-        ClusterView::Fahrhilfen => Some(ViewContent::Backdrop(ASSIST_GROUP)),
-        ClusterView::Minimal => Some(ViewContent::Single {
-            paint: Paint::Layer("dark-texture"),
-            reveal_with_road: false,
-        }),
-        ClusterView::Personal => None,
+        ClusterView::Navigation => ViewContent::Backdrop(SPLIT_GROUP),
+        ClusterView::Fahrhilfen => ViewContent::Backdrop(ASSIST_GROUP),
+        ClusterView::Minimal => {
+            ViewContent::Single { paint: Paint::Layer("dark-texture"), reveal_with_road: false }
+        }
     }
 }
 
@@ -878,16 +912,91 @@ fn push_clipped(ops: &mut Vec<Op>, paint: Paint, opacity: f32, clip: Rect) {
     }
 }
 
+fn push_personal_content(
+    slots: [PersonalWidget; 2],
+    scene: Scene,
+    tex_alpha: f32,
+    road_alpha: f32,
+    pane: Rect,
+    ops: &mut Vec<Op>,
+) {
+    let mid_x = pane.center().x;
+    let slot_rects = [
+        (PersonalSlot::Left, Rect::from_min_max(pane.min, pos2(mid_x, pane.max.y))),
+        (PersonalSlot::Right, Rect::from_min_max(pos2(mid_x, pane.min.y), pane.max)),
+    ];
+    for (widget, (slot, rect)) in slots.into_iter().zip(slot_rects) {
+        match widget {
+            PersonalWidget::Navigation if scene.feed == Some(ClusterDisplayMode::Window) => {
+                push_clipped(ops, Paint::Feed { rect }, road_alpha, rect);
+            }
+            PersonalWidget::Navigation if scene.guidance => {
+                push_clipped(ops, Paint::Guidance { rect }, road_alpha, rect);
+            }
+            PersonalWidget::Navigation | PersonalWidget::Blank => {
+                push_clipped(
+                    ops,
+                    Paint::PersonalWidget { tile: PersonalTile::Blank, slot, rect },
+                    tex_alpha,
+                    rect,
+                );
+            }
+            PersonalWidget::DrivingAids => {
+                let offset = vec2(rect.center().x - pane.center().x, 0.0);
+                push_clipped(
+                    ops,
+                    Paint::TranslatedLayer { id: ASSIST_GROUP[0], offset },
+                    tex_alpha,
+                    rect,
+                );
+                push_clipped(
+                    ops,
+                    Paint::TranslatedLayer { id: ASSIST_GROUP[1], offset },
+                    road_alpha,
+                    rect,
+                );
+            }
+            PersonalWidget::Rpm => {
+                push_clipped(
+                    ops,
+                    Paint::PersonalWidget { tile: PersonalTile::Rpm, slot, rect },
+                    tex_alpha,
+                    rect,
+                );
+            }
+            PersonalWidget::TripComputer => {
+                push_clipped(
+                    ops,
+                    Paint::PersonalWidget { tile: PersonalTile::TripComputer, slot, rect },
+                    tex_alpha,
+                    rect,
+                );
+            }
+            PersonalWidget::EngineTemp => {
+                push_clipped(
+                    ops,
+                    Paint::PersonalWidget { tile: PersonalTile::EngineTemp, slot, rect },
+                    tex_alpha,
+                    rect,
+                );
+            }
+        }
+    }
+}
+
 fn push_view_content(view: ClusterView, scene: Scene, opacity: f32, pane: Rect, ops: &mut Vec<Op>) {
     if opacity <= 0.0 {
         return;
     }
-    let Some(content) = view_content(view, scene) else { return };
-    let paint = match content {
-        ViewContent::Single { paint, .. } => paint,
-        ViewContent::Backdrop(group) => Paint::Group(group.as_slice()),
-    };
-    ops.push(Op::clipped(paint, opacity, pane));
+    match view_content(view, scene, pane) {
+        ViewContent::Personal(slots) => {
+            push_personal_content(slots, scene, opacity, opacity, pane, ops);
+        }
+        ViewContent::Single { paint, .. } => ops.push(Op::clipped(paint, opacity, pane)),
+        ViewContent::Backdrop(group) => {
+            ops.push(Op::clipped(Paint::Group(group.as_slice()), opacity, pane));
+        }
+    }
 }
 
 fn push_reveal_view_content(
@@ -903,8 +1012,10 @@ fn push_reveal_view_content(
         push_view_content(view, scene, 1.0, pane, ops);
         return;
     }
-    let Some(content) = view_content(view, scene) else { return };
-    match content {
+    match view_content(view, scene, pane) {
+        ViewContent::Personal(slots) => {
+            push_personal_content(slots, scene, tex_alpha, road_alpha, pane, ops);
+        }
         ViewContent::Single { paint, reveal_with_road } => {
             let alpha = if reveal_with_road { road_alpha } else { tex_alpha };
             push_clipped(ops, paint, alpha, pane);
@@ -1141,9 +1252,32 @@ mod tests {
         let reveal_ms = duration_ms(REVEAL_DURATION);
         let change_ms = duration_ms(CHANGE_DURATION);
         for scene in [
-            Scene { handbrake: true, feed: false, guidance: false },
-            Scene { handbrake: false, feed: true, guidance: false },
-            Scene { handbrake: false, feed: false, guidance: true },
+            Scene { handbrake: true, feed: None, guidance: false, ..Scene::default() },
+            Scene {
+                handbrake: false,
+                feed: Some(ClusterDisplayMode::FullScreen),
+                guidance: false,
+                ..Scene::default()
+            },
+            Scene {
+                handbrake: false,
+                feed: Some(ClusterDisplayMode::Window),
+                guidance: false,
+                ..Scene::default()
+            },
+            Scene { handbrake: false, feed: None, guidance: true, ..Scene::default() },
+            Scene {
+                handbrake: false,
+                feed: None,
+                guidance: false,
+                personal: [PersonalWidget::DrivingAids, PersonalWidget::EngineTemp],
+            },
+            Scene {
+                handbrake: false,
+                feed: Some(ClusterDisplayMode::Window),
+                guidance: false,
+                personal: [PersonalWidget::TripComputer, PersonalWidget::Navigation],
+            },
         ] {
             for view in ClusterView::ALL {
                 let steady = steady_cluster(view, scene, t);
@@ -1215,9 +1349,79 @@ mod tests {
     }
 
     #[test]
+    fn personal_view_composes_window_feed_guidance_and_translated_driving_aids_in_half_panes() {
+        let t = timing();
+        let left_rect = Rect::from_min_max(t.pane.min, pos2(t.pane.center().x, t.pane.max.y));
+        let right_rect = Rect::from_min_max(pos2(t.pane.center().x, t.pane.min.y), t.pane.max);
+
+        let nav_rpm = steady_cluster(
+            ClusterView::Personal,
+            Scene { feed: Some(ClusterDisplayMode::Window), ..Scene::default() },
+            t,
+        );
+        assert!(nav_rpm.contains(&Op::clipped(Paint::Feed { rect: left_rect }, 1.0, left_rect)));
+        assert!(nav_rpm.contains(&Op::clipped(
+            Paint::PersonalWidget {
+                tile: PersonalTile::Rpm,
+                slot: PersonalSlot::Right,
+                rect: right_rect,
+            },
+            1.0,
+            right_rect,
+        )));
+
+        // Cross-mode safety: a Window texture arriving mid-transition from Navigation -> Personal
+        // paints only in incoming Personal (left_rect), never stretched into outgoing Navigation.
+        let nav_to_personal = view_change_frame(
+            ClusterView::Navigation,
+            ClusterView::Personal,
+            310.0,
+            Scene { feed: Some(ClusterDisplayMode::Window), ..Scene::default() },
+            t,
+        );
+        assert!(!nav_to_personal.iter().any(|op| op.paint == Paint::Feed { rect: t.pane }));
+        // Likewise, a FullScreen texture arriving mid-transition Personal -> Navigation is never
+        // cropped into outgoing Personal's left_rect.
+        let personal_to_nav = view_change_frame(
+            ClusterView::Personal,
+            ClusterView::Navigation,
+            310.0,
+            Scene { feed: Some(ClusterDisplayMode::FullScreen), ..Scene::default() },
+            t,
+        );
+        assert!(!personal_to_nav.iter().any(|op| op.paint == Paint::Feed { rect: left_rect }));
+
+        let aids_guidance = steady_cluster(
+            ClusterView::Personal,
+            Scene {
+                guidance: true,
+                personal: [PersonalWidget::DrivingAids, PersonalWidget::Navigation],
+                ..Scene::default()
+            },
+            t,
+        );
+        let dx = left_rect.center().x - t.pane.center().x;
+        assert!(aids_guidance.contains(&Op::clipped(
+            Paint::TranslatedLayer { id: ASSIST_GROUP[1], offset: vec2(dx, 0.0) },
+            1.0,
+            left_rect,
+        )));
+        assert!(aids_guidance.contains(&Op::clipped(
+            Paint::Guidance { rect: right_rect },
+            1.0,
+            right_rect,
+        )));
+    }
+
+    #[test]
     fn minimal_view_crossfades_full_gauges_and_keeps_minimal_layout_during_theme_wipe() {
         let t = timing();
-        let scene = Scene { handbrake: true, feed: true, guidance: false };
+        let scene = Scene {
+            handbrake: true,
+            feed: Some(ClusterDisplayMode::FullScreen),
+            guidance: false,
+            ..Scene::default()
+        };
 
         // Mid-transition Navigation -> Minimal: full gauges fade out together over dark-left.
         let mid_to_min =

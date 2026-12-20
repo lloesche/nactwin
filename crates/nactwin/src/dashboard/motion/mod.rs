@@ -14,7 +14,7 @@ use crate::dashboard::UpperDisplay;
 use crate::dashboard::art::Artwork;
 use crate::events::{InputEvent, Key, KeyAction, Rotary, WheelButton};
 
-pub use self::compose::{ClusterView, Op, Paint, ReadingGroup, Scene};
+pub use self::compose::{ClusterView, Op, Paint, PersonalSlot, PersonalTile, ReadingGroup, Scene};
 use self::compose::{
     PRE_START_SPLASH_SCHEDULE, RevealOrigin, SELF_TEST_SCHEDULE, SelectionBar,
     check_pre_start_order, drawer_pass, pre_start_splash_frame, required_layers, reveal_frame,
@@ -525,7 +525,7 @@ mod tests {
     fn first_observation_never_animates_and_ignition_starts_reveal() {
         let t = timing();
         let t0 = Instant::now();
-        let scene = Scene { handbrake: true, feed: false, guidance: false };
+        let scene = Scene { handbrake: true, ..Scene::default() };
 
         // Starting directly in Cluster (e.g. --start) does not animate.
         let mut start_lit = ClusterMotion::default();
@@ -633,7 +633,7 @@ mod tests {
     fn ignition_toggle_mid_reveal_resets_to_pre_start_and_restarts_reveal() {
         let t = timing();
         let t0 = Instant::now();
-        let scene = Scene { handbrake: true, feed: false, guidance: false };
+        let scene = Scene { handbrake: true, ..Scene::default() };
         let mut m = ClusterMotion::default();
         m.observe(UpperDisplay::PreStart, t0);
         m.observe(UpperDisplay::Cluster, t0 + Duration::from_millis(10));
@@ -662,7 +662,7 @@ mod tests {
     fn dark_to_pre_start_plays_splash_sleeps_during_hold_and_interrupts_cleanly_on_start() {
         let t = timing();
         let t0 = Instant::now();
-        let scene = Scene { handbrake: true, feed: false, guidance: false };
+        let scene = Scene { handbrake: true, ..Scene::default() };
 
         let mut m = ClusterMotion::default();
         m.observe(UpperDisplay::Dark, t0);

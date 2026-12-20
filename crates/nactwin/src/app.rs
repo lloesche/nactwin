@@ -21,7 +21,7 @@ use eframe::egui::{
 use crate::activity::{self, Board, Monitor, Sources};
 use crate::bsi::{Bsi, BsiUpdate, PowerDemand};
 use crate::console::SerialLink;
-use crate::dashboard::{Dashboard, Displays, Video};
+use crate::dashboard::{ClusterVideo, Dashboard, Displays, Video};
 use crate::display::{self, Display};
 use crate::events::{
     self, EventLog, InputEvent, InputReceiver, InputSender, Key, KeyAction, PanelKey, Touch,
@@ -207,7 +207,8 @@ impl NactwinApp {
     }
 
     fn cluster_display_mode(&self) -> ClusterDisplayMode {
-        self.dashboard.cluster_display_mode(self.vehicle.upper_display())
+        let cluster = self.controls.cluster();
+        self.dashboard.cluster_display_mode(self.vehicle.upper_display(), cluster.as_ref())
     }
 
     fn touchscreen_on(&self) -> bool {
@@ -582,7 +583,9 @@ impl NactwinApp {
         let outputs = self.display.as_ref().map(|d| &d.outputs);
         Displays {
             touchscreen: outputs.and_then(|o| o.touchscreen.as_ref()).map(video),
-            cluster_map: outputs.and_then(|o| o.cluster.as_ref()).map(video),
+            cluster_map: outputs
+                .and_then(display::Outputs::cluster_feed)
+                .map(|(tex, mode)| ClusterVideo { video: video(tex), mode }),
         }
     }
 

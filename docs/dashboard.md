@@ -72,8 +72,14 @@ graduations, left checkerboard and fuel gauge behind the plain dark left canvas 
 mosaic wallpaper; *Anzeigen* shows the themed checkerboard, `Sofortinformationen` trip-computer card
 (`440 km`, `--- L/100`, `00:00 min:s`) and far-right vertical `tr/minx100` rev tape (`~800 RPM`
 idle when ignition is on, `0` when off — fixed artwork for now, not live data from the car);
-*Personal* keeps the night backdrop until its own artwork is added. The fuel gauge (`cl-fuel`) is
-shown as fixed artwork in the four non-*Minimal* views and hidden in *Minimal* and *Dark* blackout.
+*Personal* splits the right pane into two `400 × 480` slots configured by CAN `0x2e9` (defaulting
+to embedded LVDS2 `Window` *Navigation* on the left and the circular `0..7` `tr/min x1000`
+*Drehzahlmesser* on the right before the first `0x2e9`, with idle `~800 RPM` when ignition is on
+and `0` when off — fixed artwork; *Bordcomputer* and *Fahrassistenzsysteme* reuse the existing
+trip-computer and driving-assist artwork, *Leer* shows the themed checkerboard, and *Motortemperat.*
+shows an empty slot with a short label as it is not yet drawn, no reference). The fuel gauge
+(`cl-fuel`) is shown as fixed artwork in the four non-*Minimal* views and hidden in *Minimal* and
+*Dark* blackout.
 Pressing the display-blackout key switches the cluster
 immediately to its *Dark* endpoint (sharing *Minimal*'s dark layout) while still forwarding `dark`
 to the NAC. Switching the ignition off returns the upper panel straight to the pre-start prompt
@@ -113,7 +119,8 @@ A separate ECU that composes its own picture:
 Whether and how large the map is shown is the cluster's decision: it requests display modes
 (`NoVideo`, `FullScreen`, `PopUp`, `Window`) over CAN `0x2d7` (`cluster-display` on the VUC link,
 [vuc.md](vuc.md)), which reach the NAC through the VUC. The dashboard drives that mode from the
-cluster's active view (`FullScreen` in lit *Navigation*, `NoVideo` otherwise).
+cluster's active view (`FullScreen` in lit *Navigation*, `Window` in lit *Personal* when either
+slot is configured for *Navigation*, and `NoVideo` otherwise).
 
 ### Touchscreen (7", lower)
 

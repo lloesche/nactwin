@@ -17,7 +17,7 @@ use super::motion::{Op, Paint, ReadingGroup};
 use super::raster::Sprites;
 use super::splash;
 use super::theme::ClusterPalette;
-use super::{STALE_TINT, SpriteKey, Video};
+use super::{ClusterVideo, STALE_TINT, SpriteKey};
 
 /// Borrowed frame context needed to execute an upper-panel display list.
 pub(super) struct UpperContext<'a> {
@@ -26,7 +26,7 @@ pub(super) struct UpperContext<'a> {
     pub vehicle: &'a CarState,
     pub cluster: Option<&'a Cluster>,
     pub palette: &'a ClusterPalette,
-    pub map: Option<Video>,
+    pub map: Option<ClusterVideo>,
 }
 
 /// Executes every display-list operation in `ops` back to front.
@@ -92,15 +92,28 @@ pub(super) fn draw(
             Paint::Anzeigen => {
                 cluster::draw_anzeigen(&target, fit, ctx.art.navigation, ctx.vehicle, ctx.palette);
             }
-            Paint::Feed => {
-                if let Some(video) = ctx.map {
-                    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-                    let tint = if video.live { Color32::WHITE } else { STALE_TINT };
-                    target.image(video.texture, fit.rect(ctx.art.navigation), uv, tint);
+            Paint::PersonalWidget { tile, slot, rect } => {
+                cluster::draw_personal_widget(
+                    &target,
+                    fit,
+                    rect,
+                    slot,
+                    tile,
+                    ctx.vehicle,
+                    ctx.palette,
+                );
+            }
+            Paint::Feed { rect } => {
+                if let Some(feed) = ctx.map
+                    && let Some(u_max) = feed.mode.video_width_fraction()
+                {
+                    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(u_max, 1.0));
+                    let tint = if feed.video.live { Color32::WHITE } else { STALE_TINT };
+                    target.image(feed.video.texture, fit.rect(rect), uv, tint);
                 }
             }
-            Paint::Guidance => {
-                cluster::draw_guidance(&target, fit, ctx.slots, ctx.cluster, ctx.palette);
+            Paint::Guidance { rect } => {
+                cluster::draw_guidance(&target, fit, rect, ctx.cluster, ctx.palette);
             }
             Paint::Readings(group) => {
                 if group == ReadingGroup::Header {
