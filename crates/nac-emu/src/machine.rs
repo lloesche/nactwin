@@ -86,8 +86,7 @@ const CPU: &str = "host";
 /// The most CPUs the machine can have (matches `CONFIG_NR_CPUS=8` in `emu/kernel/nac-x86.config`).
 pub const MAX_CPUS: u32 = 8;
 
-/// The unit's CPU cores (an i.MX6 Quad): the default, so the firmware sees the machine it was
-/// built for.
+/// The number of physical cores in the unit's i.MX6 Quad.
 pub const UNIT_CPUS: u32 = 4;
 
 /// Default guest RAM in MiB (5 GiB): the unit's 2 GB plus the emulation's overhead.
@@ -202,8 +201,8 @@ pub struct MachineConfig {
     /// Where the machine's working files go: the initramfs, the device tree, the logs and QEMU's
     /// pid file.
     pub run_dir: PathBuf,
-    /// CPU cores, 1 to [`MAX_CPUS`]; by default the unit's [`UNIT_CPUS`]. Each core runs on a
-    /// host vCPU thread (WHPX/KVM); the firmware runs on more cores as well.
+    /// Virtual CPUs, from 1 to [`MAX_CPUS`] (the default). Use [`UNIT_CPUS`] to match the
+    /// physical core count.
     pub cpus: u32,
     /// Guest RAM in MiB; defaults to [`DEFAULT_MEMORY_MIB`].
     pub memory_mib: u32,
@@ -231,7 +230,7 @@ pub struct MachineConfig {
 
 impl MachineConfig {
     /// A configuration with the defaults: the unit's NAND, its eMMC and the master key
-    /// (`device-key.bin`) next to it, a telematics box, [`UNIT_CPUS`] CPUs,
+    /// (`device-key.bin`) next to it, a telematics box, [`MAX_CPUS`] virtual CPUs,
     /// [`DEFAULT_MEMORY_MIB`] MiB RAM, free ports,
     /// no payload, no share, no sound and [`Gpu::Auto`] graphics.
     pub fn new(
@@ -259,7 +258,9 @@ impl MachineConfig {
             payload: Vec::new(),
             share: None,
             run_dir: run_dir.into(),
-            cpus: UNIT_CPUS,
+            // Eight vCPUs offset ARM translation overhead. On warm boots the median time
+            // from unlock to a map on the touchscreen fell from 38 s to 29 s.
+            cpus: MAX_CPUS,
             memory_mib: DEFAULT_MEMORY_MIB,
             ports: None,
             boot_mode: None,
@@ -603,7 +604,7 @@ mod tests {
         assert_eq!(values(&args, "-initrd"), [config.initramfs_path().to_string_lossy()]);
         let expected = format!("{KERNEL_COMMAND_LINE} {}", Boot::default().parameters().join(" "));
         assert_eq!(values(&args, "-append"), [expected]);
-        assert_eq!(values(&args, "-smp"), ["4"]);
+        assert_eq!(values(&args, "-smp"), ["8"]);
         assert_eq!(values(&args, "-m"), [DEFAULT_MEMORY_MIB.to_string()]);
         assert_eq!(values(&args, "-dtb"), [config.device_tree_path().to_string_lossy()]);
         assert!(args.contains(&"-no-reboot".to_owned()), "each start goes through the host");

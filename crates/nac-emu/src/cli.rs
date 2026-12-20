@@ -36,7 +36,7 @@ pub const SHARED_FLAGS_HELP: &str = "\
                              graphics mode: host-GPU 3D acceleration via virglrenderer with
                              automatic software fallback (default: auto), forced virgl, or
                              software rendering only
-  --cpus <n>                 CPU cores, 1 to 8 (default 4, as the unit)
+  --cpus <n>                 virtual CPUs, 1 to 8 (default 8, physical unit 4)
   --memory <MiB>             (default 5120)";
 
 /// Accumulated machine configuration flags parsed from command-line arguments.
