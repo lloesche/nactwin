@@ -4,7 +4,7 @@
 //! and watchdog reports it feeds. Replacing or dropping a [`VucSession`] discards its state
 //! atomically, so a previous link's reader thread can never race with a freshly connected session.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
@@ -30,6 +30,8 @@ pub struct VucStatus {
 #[derive(Default)]
 struct Shared {
     cluster: Cluster,
+    buttons: crate::bsi::ButtonInput,
+    settings_request: Option<nac_vuc::can::VehicleSettings>,
     /// Only the latest valid setting matters between BSI ticks.
     clock_request: Option<i64>,
     cluster_theme: Option<ClusterTheme>,
@@ -37,6 +39,16 @@ struct Shared {
     watchdog: VecDeque<bool>,
     status: VucStatus,
     powered_off: bool,
+}
+
+impl Shared {
+    fn reset_bus(&mut self) {
+        self.status = VucStatus::default();
+        self.cluster.clear();
+        self.clock_request = None;
+        self.buttons = Default::default();
+        self.settings_request = None;
+    }
 }
 
 struct ActiveLink {
@@ -154,6 +166,14 @@ impl VucSession {
         self.active.as_ref().map(|a| a.lock().status).unwrap_or_default()
     }
 
+    pub(crate) fn take_switch_changes(
+        &self,
+    ) -> (HashSet<nac_vuc::can::DriveButton>, Option<nac_vuc::can::VehicleSettings>) {
+        let Some(active) = &self.active else { return Default::default() };
+        let mut guard = active.lock();
+        (guard.buttons.take(), guard.settings_request.take())
+    }
+
     /// Returns a snapshot of the decoded instrument-cluster state while connected.
     pub fn cluster(&self) -> Option<Cluster> {
         self.active.as_ref().map(|a| a.lock().cluster.clone())
@@ -171,9 +191,7 @@ fn apply_event(shared: &Mutex<Shared>, event: Event) -> bool {
     match event {
         Event::Connected => {
             guard.warned_bad_clock = false;
-            guard.status = VucStatus::default();
-            guard.cluster.clear();
-            guard.clock_request = None;
+            guard.reset_bus();
             true
         }
         Event::Mode(mode) | Event::Reached(mode) => {
@@ -199,14 +217,24 @@ fn apply_event(shared: &Mutex<Shared>, event: Event) -> bool {
         }
         Event::Watchdog { reset } => {
             if reset {
-                guard.cluster.clear();
-                guard.clock_request = None;
-                guard.status = VucStatus::default();
+                guard.reset_bus();
             }
             if guard.watchdog.len() >= MAX_WATCHDOG_REPORTS {
                 guard.watchdog.pop_front();
             }
             guard.watchdog.push_back(reset);
+            true
+        }
+        Event::CanShutdown => {
+            guard.buttons = Default::default();
+            guard.settings_request = None;
+            false
+        }
+        Event::Can { id: nac_vuc::can::SETTINGS_REQUEST, data } => {
+            let Some(request) = nac_vuc::can::VehicleSettings::requested(&data) else {
+                return false;
+            };
+            guard.settings_request = Some(request);
             true
         }
         Event::Can { id: nac_vuc::can::CLOCK_REQUEST, data } => {
@@ -220,7 +248,10 @@ fn apply_event(shared: &Mutex<Shared>, event: Event) -> bool {
             guard.clock_request = Some(minute);
             true
         }
-        Event::Can { id, data } => guard.cluster.apply(id, &data),
+        Event::Can { id, data } => {
+            let pressed = guard.buttons.update(id, &data);
+            guard.cluster.apply(id, &data) || pressed
+        }
     }
 }
 
@@ -273,6 +304,32 @@ mod tests {
         assert_eq!(guard.cluster, Cluster::default());
         assert_eq!(guard.clock_request, None);
         assert_eq!(guard.watchdog.len(), MAX_WATCHDOG_REPORTS);
+    }
+
+    #[test]
+    fn can_restart_forgets_a_press_without_a_release() {
+        let shared = Mutex::new(Shared::default());
+        let press = || Event::Can { id: 0x1a9, data: vec![0, 0, 0, 8, 0, 0, 0, 0] };
+        assert!(apply_event(&shared, press()));
+        assert!(!apply_event(&shared, press()));
+        apply_event(&shared, Event::CanShutdown);
+        assert!(apply_event(&shared, press()));
+    }
+
+    #[test]
+    fn reconnect_discards_queued_changes_and_previous_button_levels() {
+        let shared = Mutex::new(Shared::default());
+        let press = || Event::Can { id: 0x1a9, data: vec![0, 0x7f, 0xff, 8, 0xff, 0, 0x50, 0] };
+        let request = Event::Can { id: 0x15b, data: vec![0, 4, 0, 0, 0, 0, 0, 0] };
+        assert!(apply_event(&shared, press()));
+        assert!(apply_event(&shared, request));
+        apply_event(&shared, Event::Connected);
+        {
+            let mut guard = shared.lock().unwrap();
+            assert!(guard.buttons.take().is_empty());
+            assert!(guard.settings_request.is_none());
+        }
+        assert!(apply_event(&shared, press()));
     }
 
     #[test]

@@ -398,6 +398,12 @@ impl Sidebar {
         });
     }
 
+    pub(crate) fn save_switches(&mut self, car: &nac_vuc::can::Vehicle, session: &mut Session) {
+        if self.settings.set_switches(car) {
+            report_save_result(self.settings.save(&self.data_dir), session);
+        }
+    }
+
     pub(crate) fn save_cluster_theme(&mut self, theme: ClusterTheme, session: &mut Session) {
         if self.settings.set_cluster_theme(theme) {
             report_save_result(self.settings.save(&self.data_dir), session);

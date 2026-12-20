@@ -166,6 +166,15 @@ impl Vuc {
                     frame: can::bus_frame(can::CLOCK_FRAME, &bytes),
                 }]
             }
+            HostMessage::Aids { aids, stop_start } => {
+                self.vehicle.aids = aids;
+                self.vehicle.stop_start = stop_start;
+                self.vehicle_frames()
+            }
+            HostMessage::Settings(settings) => {
+                self.vehicle.settings = settings;
+                self.vehicle_frames()
+            }
             HostMessage::Language(language) => {
                 self.vehicle.language = language;
                 self.vehicle_frames()
@@ -286,14 +295,16 @@ impl Vuc {
             }
             Some(can::FirmwareFrame::Shutdown) => {
                 self.can_ready = false;
-                Vec::new()
+                vec![Action::Host(GuestMessage::CanShutdown)]
             }
             Some(can::FirmwareFrame::Transmit { kind, id, data }) => {
+                let live = self.can_ready && kind == can::Transmission::Standard;
+                if !live && can::is_switch_command(id) {
+                    // Preserve diagnostic traffic without presenting it as a physical button.
+                    return vec![wrote(device, frame)];
+                }
                 let mut actions = Vec::new();
-                if self.can_ready
-                    && kind == can::Transmission::Standard
-                    && let Some(reply) = self.vehicle.cluster_reply(id, &data)
-                {
+                if live && let Some(reply) = self.vehicle.cluster_reply(id, &data) {
                     actions.extend(reply.map(|frame| Action::send(device, frame)));
                     actions.push(Action::Host(GuestMessage::ClusterTheme(
                         self.vehicle.cluster_themes.current,
@@ -650,6 +661,43 @@ mod tests {
     }
 
     #[test]
+    fn only_standard_switch_commands_on_the_live_bus_reach_the_bsi() {
+        let now = Instant::now();
+        let mut vuc = Vuc::new(now);
+        let mut send = |frame: &[u8]| vuc.device_event(VucDevice::Can, &wrote_frame(frame), now);
+        for id in [0x15bu16, 0x1a9, 0x329] {
+            let [hi, lo] = id.to_be_bytes();
+            let mut frame = [0x42, 1, hi, lo, 8, 0, 4, 0, 0, 0, 0, 0, 0];
+            assert_eq!(send(&frame), [wrote(VucDevice::Can, &frame)]);
+            send(&[0x42, 0, 0, 0, 0, 1]);
+            assert_eq!(
+                send(&frame),
+                [Action::Host(GuestMessage::Can { id, data: frame[5..].to_vec() })]
+            );
+            frame[1] = 2;
+            assert_eq!(send(&frame), [wrote(VucDevice::Can, &frame)]);
+            assert_eq!(send(&[0x42, 0x0d]), [Action::Host(GuestMessage::CanShutdown)]);
+        }
+    }
+
+    #[test]
+    fn restored_switches_reach_the_first_announcement() {
+        let now = Instant::now();
+        let mut vuc = Vuc::new(now);
+        let aids = can::DrivingAids { high_beam: true, ..Default::default() };
+        let settings = can::VehicleSettings { cornering_lights: false, ..Default::default() };
+        vuc.host_message(&HostMessage::Aids { aids, stop_start: true }, now);
+        vuc.host_message(&HostMessage::Settings(settings), now);
+        let ready = wrote_frame(&[0x42, 0, 0, 0, 0, 1]);
+        let frames = vuc.device_event(VucDevice::Can, &ready, now);
+        for (id, data) in
+            [(0x227, [0, 0, 1, 0x10, 0x10, 0, 0, 0]), (0x260, [0x88, 4, 1, 0x88, 0x30, 4, 0x12, 0])]
+        {
+            assert!(frames.contains(&Action::send(VucDevice::Can, can::bus_frame(id, &data))));
+        }
+    }
+
+    #[test]
     fn language_changes_reach_the_can_plugin_as_soon_as_it_listens() {
         let now = Instant::now();
         let mut vuc = Vuc::new(now);
@@ -657,7 +705,9 @@ mod tests {
         assert!(vuc.host_message(&english, now).is_empty());
         let ready = wrote_frame(&[0x42, 0, 0, 0, 0, 1]);
         let settings = |byte| {
-            Action::send(VucDevice::Can, can::bus_frame(0x260, &[byte, 0, 0, 0, 0, 0, 0, 0]))
+            let mut data = can::VehicleSettings::default().snapshot();
+            data[0] = byte;
+            Action::send(VucDevice::Can, can::bus_frame(0x260, &data))
         };
         assert!(vuc.device_event(VucDevice::Can, &ready, now).contains(&settings(0x84)));
         let french = HostMessage::Language(can::Language::French);

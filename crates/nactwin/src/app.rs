@@ -133,7 +133,9 @@ impl NactwinApp {
         let mut dashboard = Dashboard::new(ctx, config.telematics_box);
         dashboard.cluster_guidance = config.cluster_guidance;
         let mut vehicle = Bsi::default();
-        vehicle.set_clock_offset(sidebar.settings().saved().clock_offset_minutes);
+        let saved = sidebar.settings().saved();
+        vehicle.restore_switches(saved.driving_aids, saved.vehicle_settings);
+        vehicle.set_clock_offset(saved.clock_offset_minutes);
         // A unit attached to or launched with `--start` is running, so the car is unlocked and
         // ignition is on; interactive sessions otherwise start parked and centrally locked.
         if config.start || config.attach.is_some() {
@@ -360,12 +362,25 @@ impl NactwinApp {
             HostMessage::Language(saved.language),
             HostMessage::ClusterTheme(saved.cluster_theme),
             HostMessage::ClusterDisplay(self.cluster_display_mode()),
+            self.vehicle.aid_message(),
+            self.vehicle.settings_message(),
             self.vehicle.sync_message(),
         ]
     }
 
     fn refresh_vuc_sync(&self) {
         *self.vuc_sync.lock().unwrap_or_else(|e| e.into_inner()) = self.vuc_sync_messages();
+    }
+
+    fn apply_switches(
+        &mut self,
+        presses: std::collections::HashSet<nac_vuc::can::DriveButton>,
+        settings: Option<nac_vuc::can::VehicleSettings>,
+    ) {
+        if self.vehicle.apply_switches(presses, settings) {
+            self.send_vuc(&[self.vehicle.aid_message(), self.vehicle.settings_message()]);
+            self.sidebar.save_switches(self.vehicle.can(), &mut self.session);
+        }
     }
 
     /// Refreshes the greet snapshot strictly before sending `messages` so any pre-greet drop on
@@ -396,6 +411,8 @@ impl NactwinApp {
             self.sidebar.save_cluster_theme(theme, &mut self.session);
             self.send_vuc(&[HostMessage::ClusterTheme(theme)]);
         }
+        let (presses, settings) = self.controls.take_switch_changes();
+        self.apply_switches(presses, settings);
         if let Some(request) = self.controls.take_clock_request()
             && let Some(offset) = self.vehicle.requested_offset(
                 request,
@@ -1566,6 +1583,19 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         panic!("VUC never received cluster-display {expected:?}");
+    }
+
+    #[test]
+    fn vehicle_switches_survive_a_restart_together() {
+        use nac_vuc::can::{DriveButton, VehicleSettings};
+        let mut t = TestApp::new("switches", false);
+        t.app.vehicle.set_ignition(true);
+        let settings = VehicleSettings { cornering_lights: false, ..Default::default() };
+        t.app
+            .apply_switches([DriveButton::HighBeam, DriveButton::StopStart].into(), Some(settings));
+        let saved = crate::settings::Settings::load(&t.dir).unwrap();
+        assert!(saved.driving_aids.high_beam);
+        assert_eq!(saved.vehicle_settings, settings);
     }
 
     #[test]

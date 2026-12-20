@@ -20,6 +20,8 @@
 //! - `place`: where the car is parked. The emulated GNSS receiver reports it, and the radio
 //!   receives the stations on air there. Without it the car is parked in Frankfurt am Main
 //!   ([`Place::DEFAULT`]); `--place` on the command line overrides it for one run without saving.
+//! - `vehicle_settings`: lighting, access, comfort and safety preferences.
+//! - `driving_aids`: remembered driving aids. Stop & Start resets at ignition.
 //! - `cluster_theme`: active cluster theme (1..8, blue by default).
 //! - `language`: the car's display language (`"german"` by default). See [`Language::ALL`].
 //! - `radio_sound`: whether the radio's station plays on the PC (default: `true`, as in the car);
@@ -92,6 +94,8 @@ pub struct Settings {
     /// Last confirmed instrument cluster theme.
     #[serde(with = "cluster_theme_serde")]
     pub cluster_theme: ClusterTheme,
+    pub driving_aids: nac_vuc::can::DrivingAids,
+    pub vehicle_settings: nac_vuc::can::VehicleSettings,
     pub radio_sound: bool,
     #[serde(with = "watchdog_serde")]
     pub watchdog: Watchdog,
@@ -109,6 +113,8 @@ impl Default for Settings {
             place: None,
             language: Language::default(),
             cluster_theme: ClusterTheme::default(),
+            driving_aids: Default::default(),
+            vehicle_settings: Default::default(),
             radio_sound: true,
             watchdog: Watchdog::Reset,
             shutdown_media_evo: false,
@@ -215,6 +221,16 @@ impl UserSettings {
             return false;
         }
         self.saved.cluster_theme = theme;
+        true
+    }
+
+    /// Save both groups in a single transaction. Stop & Start is ignition-local.
+    pub fn set_switches(&mut self, car: &nac_vuc::can::Vehicle) -> bool {
+        if (self.saved.driving_aids, self.saved.vehicle_settings) == (car.aids, car.settings) {
+            return false;
+        }
+        self.saved.driving_aids = car.aids;
+        self.saved.vehicle_settings = car.settings;
         true
     }
 
@@ -588,6 +604,11 @@ mod tests {
             place: Some(Place::new(53.5511, 9.9937, 12.0).unwrap()),
             language: Language::English,
             cluster_theme: ClusterTheme::new(4).unwrap(),
+            vehicle_settings: nac_vuc::can::VehicleSettings {
+                mirror_dip: false,
+                ..Default::default()
+            },
+            driving_aids: nac_vuc::can::DrivingAids { lane_keeping: true, ..Default::default() },
             radio_sound: false,
             watchdog: Watchdog::Log,
             shutdown_media_evo: true,

@@ -36,6 +36,8 @@ pub enum Event {
     /// A VUC watchdog fired (lifesign stopped or power-FSM timeout expired); `reset` is true if
     /// the VUC reset the SoC.
     Watchdog { reset: bool },
+    /// The CAN plug-in shut down without necessarily dropping the link.
+    CanShutdown,
     /// A CAN frame transmitted by the head unit on `/dev/vuc_can` (standard or reassembled USDT).
     Can { id: u16, data: Vec<u8> },
 }
@@ -73,6 +75,7 @@ impl ControlLink {
             Ok(Some(GuestMessage::ClusterTheme(theme))) => on_event(Event::ClusterTheme(theme)),
             Ok(Some(GuestMessage::PowerOff)) => on_event(Event::PowerOff),
             Ok(Some(GuestMessage::Watchdog { reset })) => on_event(Event::Watchdog { reset }),
+            Ok(Some(GuestMessage::CanShutdown)) => on_event(Event::CanShutdown),
             Ok(Some(GuestMessage::Can { id, data })) => on_event(Event::Can { id, data }),
             Err(err) => log::warn!("VUC link: {err}"),
             Ok(_) => {}

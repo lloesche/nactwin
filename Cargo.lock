@@ -1943,6 +1943,7 @@ dependencies = [
  "log",
  "nac-cuse",
  "nac-link",
+ "serde",
  "thiserror 2.0.21",
 ]
 

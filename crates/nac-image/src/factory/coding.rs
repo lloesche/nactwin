@@ -107,6 +107,8 @@ const CAR: &[DefaultValue] = &[
     value("Driving aids", "ERG_OVIP_BTEL_ASR_PUSH_LED_POS_000", "07"),
     value("Driving aids", "ERG_OVIP_DRG_BTEL_INIT_DSGI_001", "01"),
     value("Driving aids", "ERG_OVIP_DMI_BTEL_DG_DGSI_PUSH_POS_000", "08"),
+    // Without DSF the category tiles still appear, but the unit ignores the BSI's rows.
+    flag("Vehicle settings", "ERG_OVIP_DSF_BTEL_VEHICLE_000"),
     // The Drive application enumerates categories and the items in each category
     // separately (EVehicleFamilyNameValues and EFamilyItemNameValues).
     value("Driving lights", "ERG_OVIP_DRU_BTEL_FAMILY_NAME_1_000", "04"),
@@ -275,6 +277,22 @@ pub(super) fn car_keys() -> impl Iterator<Item = &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_car_enables_the_vehicle_settings_rows() {
+        let key = "ERG_OVIP_DSF_BTEL_VEHICLE_000";
+        let table = serde_json::json!({"resources": { key: {
+            "permission":"RW","max_size":"1"
+        }}});
+        let factory = serde_json::json!({"resources": { key: {
+            "size":"1","data":"00"
+        }}});
+        let resources = catalogue(&table.to_string(), &factory.to_string(), "{}").unwrap();
+        let entry = &resources.editable[key];
+        assert_eq!(entry.factory, "00");
+        assert_eq!(entry.car, "01");
+        assert!(entry.flag);
+    }
 
     #[test]
     fn only_a_read_only_ten_byte_hardware_record_supplies_the_variant() {

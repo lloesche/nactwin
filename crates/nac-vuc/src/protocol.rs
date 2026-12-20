@@ -14,6 +14,8 @@
 //! |---|---|
 //! | `hello 1` | the vehicle is connected; the VUC answers with `hello`, plus `mode` once past booting (`soc_ready`) or `mode visual-off` during a silent pre-wake |
 //! | `language <name>` | the BSI's display language |
+//! | `aids <beam> <lane> <parking> <blind-spot> <traction> <stop-start>` | driving aid states (on or off) |
+//! | `settings <hex>` | vehicle settings fields of 0x260, without units or language |
 //! | `clock <hex>` | the BSI clock broadcast (`0x276`, eight bytes) |
 //! | `cluster-theme <index>` | the cluster's stored theme (1..8) |
 //! | `cluster-display <mode>` | the cluster's LVDS2 mode request (`off`, `full`, `popup`, `window`) |
@@ -40,13 +42,15 @@
 //! | `cluster-theme <index>` | a confirmed cluster theme change |
 //! | `power off` | the head unit has shut down: the vehicle cuts its power |
 //! | `watchdog reset`, `watchdog logged` | a VUC watchdog expired (stopped lifesign or power-FSM ready/ack/standby timeout): the VUC resets its SoC now (the link drops), or, with `--watchdog log` ([`crate::config`]), only logged it |
+//! | `can-shutdown` | the CAN plug-in stopped listening and released the buttons |
 //! | `can <id> [<hex>]` | a CAN frame the firmware transmitted on `/dev/vuc_can`: 11-bit hex ID and payload bytes (standard or reassembled USDT) |
 //! | `wrote <device> <hex>` | a frame the firmware wrote that the VUC doesn't handle, by the device it was written to, e.g. `wrote sys c10d04` |
 
 use std::fmt;
 
 use crate::can::{
-    ClusterDisplayMode, ClusterTheme, ElectricalNetwork, Ignition, Language, LifePhase, MAX_CAN_ID,
+    ClusterDisplayMode, ClusterTheme, DrivingAids, ElectricalNetwork, Ignition, Language,
+    LifePhase, MAX_CAN_ID,
 };
 use crate::keys::{Key, Rotary};
 use crate::sys::{AppMode, Popup};
@@ -71,6 +75,13 @@ pub enum HostMessage {
     ClusterTheme(ClusterTheme),
     /// Eight-byte date and time broadcast from the BSI.
     Clock([u8; 8]),
+    /// BSI vehicle settings on greeting or after a confirmed change.
+    Settings(crate::can::VehicleSettings),
+    /// Driving aids confirmed by the BSI.
+    Aids {
+        aids: DrivingAids,
+        stop_start: bool,
+    },
     /// Atomic BSI comfort-CAN snapshot sent on initial VUC link synchronization.
     Bsi {
         life_phase: LifePhase,
@@ -136,6 +147,8 @@ pub enum GuestMessage {
     Watchdog {
         reset: bool,
     },
+    /// The CAN plug-in shut down on the current VUC link.
+    CanShutdown,
     /// A CAN frame transmitted by the head unit on `/dev/vuc_can` (standard or reassembled USDT).
     Can {
         id: u16,
@@ -160,6 +173,17 @@ impl fmt::Display for HostMessage {
         match self {
             HostMessage::Hello { version } => write!(f, "hello {version}"),
             HostMessage::Language(language) => write!(f, "language {}", language.name()),
+            HostMessage::Aids { aids, stop_start } => write!(
+                f,
+                "aids {} {} {} {} {} {}",
+                on_off(aids.high_beam),
+                on_off(aids.lane_keeping),
+                on_off(aids.parking),
+                on_off(aids.blind_spot),
+                on_off(aids.traction),
+                on_off(*stop_start)
+            ),
+            HostMessage::Settings(settings) => write!(f, "settings {}", hex(&settings.snapshot())),
             HostMessage::Clock(bytes) => write!(f, "clock {}", hex(bytes)),
             HostMessage::ClusterTheme(theme) => write!(f, "cluster-theme {}", theme.index()),
             HostMessage::ClusterDisplay(mode) => write!(f, "cluster-display {}", mode.name()),
@@ -208,6 +232,7 @@ impl fmt::Display for GuestMessage {
                 write!(f, "popup {} {}", popup.name(), if *open { "open" } else { "close" })
             }
             GuestMessage::ClusterTheme(theme) => write!(f, "cluster-theme {}", theme.index()),
+            GuestMessage::CanShutdown => f.write_str("can-shutdown"),
             GuestMessage::PowerOff => f.write_str("power off"),
             GuestMessage::Watchdog { reset: true } => f.write_str("watchdog reset"),
             GuestMessage::Watchdog { reset: false } => f.write_str("watchdog logged"),
@@ -218,11 +243,13 @@ impl fmt::Display for GuestMessage {
     }
 }
 
-const HOST_KEYWORDS: [&str; 16] = [
+const HOST_KEYWORDS: [&str; 18] = [
     "hello",
     "language",
     "cluster-display",
     "cluster-theme",
+    "aids",
+    "settings",
     "clock",
     "bsi",
     "ignition",
@@ -237,8 +264,18 @@ const HOST_KEYWORDS: [&str; 16] = [
     "turn",
 ];
 
-const GUEST_KEYWORDS: [&str; 9] =
-    ["hello", "cluster-theme", "mode", "reached", "popup", "power", "watchdog", "can", "wrote"];
+const GUEST_KEYWORDS: [&str; 10] = [
+    "hello",
+    "cluster-theme",
+    "mode",
+    "reached",
+    "popup",
+    "power",
+    "watchdog",
+    "can-shutdown",
+    "can",
+    "wrote",
+];
 
 impl HostMessage {
     /// The message on `line` (without its newline), or `None` for one this version doesn't
@@ -253,9 +290,13 @@ impl HostMessage {
                 index.parse().ok().and_then(ClusterTheme::new).map(HostMessage::ClusterTheme)
             }
             ["language", name] => Language::from_name(name).map(HostMessage::Language),
-            ["clock", data] if data.len() == 16 => {
-                unhex(data).and_then(|bytes| bytes.try_into().ok()).map(HostMessage::Clock)
+            ["aids", beam, lane, park, blind, traction, stop] => {
+                parse_aids([beam, lane, park, blind, traction, stop])
             }
+            ["settings", data] => parse_frame(data)
+                .and_then(crate::can::VehicleSettings::from_snapshot)
+                .map(HostMessage::Settings),
+            ["clock", data] => parse_frame(data).map(HostMessage::Clock),
             ["cluster-display", mode] => {
                 ClusterDisplayMode::from_name(mode).map(HostMessage::ClusterDisplay)
             }
@@ -336,6 +377,7 @@ impl GuestMessage {
                 "close" => Some(GuestMessage::Popup { popup, open: false }),
                 _ => None,
             }),
+            ["can-shutdown"] => Some(GuestMessage::CanShutdown),
             ["power", "off"] => Some(GuestMessage::PowerOff),
             ["cluster-theme", index] => {
                 index.parse().ok().and_then(ClusterTheme::new).map(GuestMessage::ClusterTheme)
@@ -385,6 +427,24 @@ fn parse_can_id(text: &str) -> Option<u16> {
     u16::from_str_radix(text, 16).ok().filter(|&id| id <= MAX_CAN_ID)
 }
 
+fn parse_aids([beam, lane, park, blind, traction, stop]: [&str; 6]) -> Option<HostMessage> {
+    let aids = DrivingAids {
+        high_beam: parse_on_off(beam)?,
+        lane_keeping: parse_on_off(lane)?,
+        parking: parse_on_off(park)?,
+        blind_spot: parse_on_off(blind)?,
+        traction: parse_on_off(traction)?,
+    };
+    Some(HostMessage::Aids { aids, stop_start: parse_on_off(stop)? })
+}
+
+fn parse_frame(data: &str) -> Option<[u8; 8]> {
+    if data.len() != 16 {
+        return None;
+    }
+    unhex(data)?.try_into().ok()
+}
+
 fn unhex(text: &str) -> Option<Vec<u8>> {
     if text.is_empty()
         || !text.len().is_multiple_of(2)
@@ -404,6 +464,8 @@ mod tests {
         for message in [
             HostMessage::Hello { version: VERSION },
             HostMessage::Language(Language::English),
+            HostMessage::Aids { aids: DrivingAids::default(), stop_start: false },
+            HostMessage::Settings(crate::can::VehicleSettings::default()),
             HostMessage::Clock([0x9a, 12, 31, 23, 59, 0, 0, 0]),
             HostMessage::ClusterDisplay(ClusterDisplayMode::NoVideo),
             HostMessage::ClusterTheme(ClusterTheme::new(4).unwrap()),
@@ -459,6 +521,7 @@ mod tests {
             GuestMessage::Reached(AppMode::VisualOff),
             GuestMessage::Popup { popup: Popup::ModeEco, open: true },
             GuestMessage::Popup { popup: Popup::PhoneOngoing, open: false },
+            GuestMessage::CanShutdown,
             GuestMessage::PowerOff,
             GuestMessage::Watchdog { reset: true },
             GuestMessage::Watchdog { reset: false },
@@ -501,6 +564,8 @@ mod tests {
             "language unknown",
             "language german extra",
             "cluster-display",
+            "aids on off on on off unknown",
+            "settings ff04000000000000",
             "clock 00",
             "clock 000000000000000z",
             "clock 000000000000000000",

@@ -422,6 +422,12 @@ pub struct ClusterThemeState {
     requested: Option<ClusterTheme>,
 }
 
+mod drive;
+mod settings;
+pub(crate) use drive::is_switch_command;
+pub use drive::{DriveButton, DrivingAids};
+pub use settings::{SETTINGS_REQUEST, VehicleSettings};
+
 /// The vehicle as the head unit's CAN frames and the instrument cluster describe it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Vehicle {
@@ -437,6 +443,11 @@ pub struct Vehicle {
     pub electrical_network: ElectricalNetwork,
     /// The display language the BSI broadcasts on the comfort bus (`0x260`).
     pub language: Language,
+    /// Remembered driving aid settings.
+    pub aids: DrivingAids,
+    pub settings: VehicleSettings,
+    /// Stop & Start is enabled at every ignition.
+    pub stop_start: bool,
     /// LVDS2 video output mode requested by the instrument cluster (`0x2d7`).
     pub cluster_display: ClusterDisplayMode,
     /// Theme shown on the instrument cluster.
@@ -464,6 +475,9 @@ impl Default for Vehicle {
             radio_toggle: false,
             electrical_network: ElectricalNetwork::Normal,
             language: Language::default(),
+            aids: DrivingAids::default(),
+            settings: VehicleSettings::default(),
+            stop_start: true,
             cluster_display: ClusterDisplayMode::default(),
             cluster_themes: ClusterThemeState::default(),
             speed: 0,
@@ -730,6 +744,13 @@ fn frame(signals: &[(Signal, u64)]) -> [u8; 8] {
 }
 
 impl Vehicle {
+    fn vehicle_settings(&self) -> [u8; 8] {
+        let mut frame = self.settings.snapshot();
+        UNITS_AVAILABLE.set(&mut frame, 1);
+        LANGUAGE.set(&mut frame, self.language as u64);
+        frame
+    }
+
     fn active_theme(&self) -> [u8; 8] {
         [0, 0, 0, 0, 0, 0, 0, self.cluster_themes.current.index()]
     }
@@ -811,7 +832,8 @@ impl Vehicle {
                     (REVERSE, u64::from(self.is_reverse())),
                 ]),
             ),
-            (VEHICLE_SETTINGS, frame(&[(UNITS_AVAILABLE, 1), (LANGUAGE, self.language as u64)])),
+            (settings::EQUIPMENT, self.settings.equipment()),
+            (VEHICLE_SETTINGS, self.vehicle_settings()),
             (
                 ID_ELECTRICAL_NETWORK,
                 frame(&[(ELECTRICAL_NETWORK, u64::from(self.electrical_network.code()))]),
@@ -821,6 +843,8 @@ impl Vehicle {
             (AVAILABLE_THEMES, [1; 8]),
             (ACTIVE_THEME, self.active_theme()),
             (CLUSTER_DISPLAY, self.display_frame(false)),
+            (drive::AID_LAMPS, self.aids.lamps(self.stop_start)),
+            (drive::TRACTION_LAMP, self.aids.traction_lamp()),
             (WHEEL_TICKS, [0; 8]),
             (ENGINE, [0; 8]),
         ]
@@ -902,7 +926,7 @@ mod tests {
     #[test]
     fn a_parked_vehicle_reports_ignition_on_and_no_speed() {
         let frames = Vehicle::default().frames();
-        assert_eq!(frames.len(), 11);
+        assert_eq!(frames.len(), 14);
         assert_eq!(data(&frames, AVAILABLE_THEMES), [1; 8]);
         assert_eq!(data(&frames, ACTIVE_THEME), [0, 0, 0, 0, 0, 0, 0, 3]);
         assert!(frames.iter().all(|frame| frame[..2] == [0x02, 0x01] && frame[4] == 8));
@@ -934,7 +958,7 @@ mod tests {
 
     #[test]
     fn the_bsi_reports_german_by_default_and_encodes_every_installed_language() {
-        assert_eq!(data(&Vehicle::default().frames(), 0x260), [0x88, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(data(&Vehicle::default().frames(), 0x260), [0x88, 4, 5, 0x88, 0x30, 4, 0x12, 0]);
         for &language in Language::ALL {
             assert_eq!(Language::from_name(language.name()), Some(language));
             let car = Vehicle { language, ..Vehicle::default() };

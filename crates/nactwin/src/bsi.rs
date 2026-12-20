@@ -8,6 +8,9 @@
 //! instrument cluster) and [`HostMessage`] updates for the VUC link. It does not read the head
 //! unit's application mode or own VUC options.
 
+mod switches;
+pub(crate) use switches::ButtonInput;
+
 use std::time::{Duration, Instant, SystemTime};
 
 use nac_vuc::can::{
@@ -170,6 +173,7 @@ impl Bsi {
     /// Sets the initial ignition state directly (e.g., at startup or `--vnc` attach) without
     /// emitting link messages.
     pub fn set_ignition(&mut self, on: bool) {
+        self.can.stop_start = true;
         self.can.ignition = if on { Ignition::On } else { Ignition::Off };
         self.can.life_phase = if on { LifePhase::Normal } else { LifePhase::Standby };
         self.can.shutdown_media = false;
@@ -550,6 +554,10 @@ impl Bsi {
 
     fn set_can_ignition(&mut self, ignition: Ignition, out: &mut Vec<HostMessage>) {
         if self.can.ignition != ignition {
+            if ignition.is_on() && !self.can.stop_start {
+                self.can.stop_start = true;
+                out.push(self.aid_message());
+            }
             self.can.ignition = ignition;
             out.push(HostMessage::Ignition(ignition));
         }

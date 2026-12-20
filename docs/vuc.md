@@ -134,13 +134,29 @@ The frames the emulated VUC sends:
 | 0x236 | electrical network (`INFOS_BSI_236`): power save (`ETAT_RESEAU_ELEC`, bits 0–3: 0 normal, 1 or 2 power save / energy economy mode active) |
 | 0x0B6 | speed (`VITV`, bits 16–31, 0.01 km/h) |
 | 0x128 | the cluster's lamps: lights, indicators, parking brake (`FRPK`, bit 30) |
-| 0x260 | the body controller's units and language, availability at bit 0 and language at bits 1–5 |
+| 0x227 | driving aid indicators for parking (bits 0–1), blind spot (22–23), high beam (27), Stop & Start (28–29) and lane keeping (34–35) |
+| 0x268 | traction control indicator (bits 45–46) |
+| 0x260 | units available at bit 0, language at bits 1–5, vehicle settings available at bit 13 and the current choices |
+| 0x361 | vehicle settings menu available at bit 0 and a flag for each fitted row |
 | 0x276 | the body controller's local date and time (1 Hz): 24-hour format (bit 0: 1 = 24 h, 0 = 12 h), year − 2000 (bits 1–7, 0–125), flashing flag (bit 11), month (bits 12–15, 1–12), day (bits 18–23, 1–31), hour (bits 27–31, 0–23), minute (bits 34–39, 0–59) |
 | 0x2D7 | the instrument cluster's LVDS2 display mode (`NoVideo`, `FullScreen`, `PopUp`, `Window`) at bits 4–5 and theme change acknowledgement at bit 2 |
 | 0x2E7 | the eight themes the cluster supports, one byte per theme (1 for available) |
 | 0x217 | the cluster's current theme in byte 7, initially 3 (blue) |
 | 0x0E6 | the rear wheels' tick counters (dead reckoning) |
 | 0x3F0 | engine speed, brake switch |
+
+### Driving aids
+
+The unit sends momentary button presses on 0x1A9 (blind spot at bit 26, high
+beam at 28, parking at 29, Stop & Start at 48) and 0x329 (lane keeping at bit 3,
+traction control at 31). The BSI toggles each aid once per rising edge and
+returns the indicator state. A value of one means enabled for blind spot and
+high beam, disabled for the other four. Cluster commands share 0x1A9 but use
+separate bits.
+
+The car starts with parking, blind spot and traction control on, high beam
+assist and lane keeping off. The app remembers these choices under
+`driving_aids` in `settings.json`. Stop & Start turns on at every ignition.
 
 ### Cluster themes
 
@@ -154,12 +170,23 @@ the host as `cluster-theme <index>`. The host saves that index as `cluster_theme
 in `settings.json` and restores it on the next VUC greeting. A new car starts
 with theme 3 (blue).
 
+### Vehicle settings
+
+The unit groups the fitted options into driving lights, access, comfort and
+safety. Coding determines their labels and order. The DSF vehicle setting
+enables the rows inside those categories. The BSI advertises the
+twelve fitted rows on 0x361 and their values on 0x260. A user edit arrives
+on 0x15B with bit 13 set. The startup language frames leave that bit clear.
+The BSI confirms changes on 0x260 and the app saves them as `vehicle_settings`
+in `settings.json`. [The row table](../crates/nac-vuc/src/can/settings.rs)
+pairs the input and output bits, which differ for four options.
+
 ### Display language
 
 The body controller (BSI) remembers the car's language. In the app, the language picker
 beside Place saves it as `language` in `settings.json`. The default is `"german"`. The
 head unit transmits language on 0x15B with the same bit layout. Even during startup it
-can briefly assert availability. The car ignores these frames because its coding gives
+can briefly assert availability. The car ignores the language fields because its coding gives
 the BSI sole control over language. Codes 0, 1 and 2 mean French, English and German.
 The remaining supported codes are in [`Language`](../crates/nac-vuc/src/can.rs).
 
@@ -264,6 +291,10 @@ What the emulated VUC does on each channel:
 | `vuc_dia` | takes the diagnosis manager's announcement and fault codes; there is no tester |
 | `vuc_canspy`, `vuc_spy`, `vuc_dab`, `rtp_error`, `rtp_trace` | stays silent: no timestamped CAN traffic to copy, no link frames to trace, no DAB module, no link errors; statistics would come after 1000 messages of a link the emulator doesn't have |
 
+Only standard driving aid and vehicle settings commands on a ready bus reach the BSI.
+Before readiness and for diagnostic transmissions these commands remain raw `wrote can`
+telemetry. The `can-shutdown` event clears held buttons across a bus restart.
+
 Frames the VUC takes without an answer go to the host (`wrote <device> <hex>`).
 
 ### The VUC link
@@ -274,6 +305,8 @@ The host sends:
 | Line | Meaning |
 |---|---|
 | `language <name>` | the car's display language, e.g. `language german` |
+| `aids <beam> <lane> <parking> <blind-spot> <traction> <stop-start>` | BSI driving aid states, each `on` or `off` |
+| `settings <hex>` | the vehicle settings fields of CAN `0x260`, with the units and language bits clear |
 | `clock <hex>` | the host BSI's local date and time (eight bytes for CAN `0x276`) |
 | `cluster-theme <index>` | the last confirmed cluster theme, 1 through 8 |
 | `cluster-display <mode>` | the cluster's LVDS2 display mode (`off`, `full`, `popup`, `window`), sent on CAN `0x2d7` |
