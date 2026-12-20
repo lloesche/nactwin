@@ -1056,7 +1056,8 @@ mod tests {
         let screen = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 900.0));
         let t0 = Instant::now();
         let draw_frame = |dashboard: &mut Dashboard, cluster: Option<&Cluster>, now: Instant| {
-            let mut out = ctx.run_ui(
+            let out = crate::ui::test_frame(
+                &ctx,
                 egui::RawInput { screen_rect: Some(screen), ..Default::default() },
                 |ui| {
                     dashboard.show(
@@ -1072,7 +1073,6 @@ mod tests {
                     );
                 },
             );
-            out.textures_delta.clear();
             let mut max_u = None;
             for clipped in &out.shapes {
                 if let egui::Shape::Mesh(mesh) = &clipped.shape

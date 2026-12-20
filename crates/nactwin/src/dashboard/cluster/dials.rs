@@ -27,7 +27,7 @@ use super::ICE;
 use crate::dashboard::cluster_fonts::{ClusterText, FaceKey};
 use crate::dashboard::fit::Fit;
 use crate::dashboard::motion::timing::{DRAWER_ROWS, MOSAIC_COLS};
-use crate::dashboard::motion::{PersonalSlot, PersonalTile};
+use crate::dashboard::motion::{PERSONAL_SLOT_COLS, PersonalSlot, PersonalTile};
 use crate::dashboard::theme::ClusterPalette;
 
 /// Metric entry for the three-column `Sofortinformationen` trip-computer card.
@@ -97,8 +97,6 @@ const TRIP_REF_HEIGHT: f32 = 480.0;
 /// Full-scale icon badge radius in scene units for the `Sofortinformationen` metric columns.
 const BADGE_RADIUS: f32 = 34.0;
 
-/// Number of mosaic columns occupied by each `Personal` half-pane (`400 × 480`).
-const PERSONAL_SLOT_COLS: usize = MOSAIC_COLS / 2;
 /// Circular `Drehzahlmesser` tachometer face fill and subtle outer rim.
 const DIAL_FACE_FILL: Color32 = Color32::from_rgba_premultiplied(26, 28, 32, 198);
 const DIAL_FACE_RIM: Color32 = Color32::from_rgba_premultiplied(74, 78, 84, 110);

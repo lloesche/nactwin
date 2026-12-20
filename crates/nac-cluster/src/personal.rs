@@ -5,22 +5,22 @@ use crate::bits::read_bits;
 /// One widget offered in the head unit's cluster personalization screen (`0x2e9` `P1`/`P2`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PersonalWidget {
-    /// Driving-aids road display (`1`).
-    DrivingAids = 1,
-    /// Blank themed background (`2`).
-    Blank = 2,
-    /// Engine temperature slot (`5`).
-    EngineTemp = 5,
-    /// Embedded LVDS2 navigation map window (`8`).
-    Navigation = 8,
-    /// Trip-computer instant readings (`10`).
-    TripComputer = 10,
-    /// Circular tachometer (`11`).
-    Rpm = 11,
+    /// Driving-aids road display.
+    DrivingAids,
+    /// Blank themed background.
+    Blank,
+    /// Engine temperature slot.
+    EngineTemp,
+    /// Embedded LVDS2 navigation map window.
+    Navigation,
+    /// Trip-computer instant readings.
+    TripComputer,
+    /// Circular tachometer.
+    Rpm,
 }
 
 impl PersonalWidget {
-    /// Decodes a 5-bit widget wire identifier from CAN `0x2e9`.
+    /// Decodes a 5-bit widget wire identifier from CAN `0x2e9` (single source of wire codes).
     pub const fn from_wire(code: u32) -> Option<Self> {
         match code {
             1 => Some(Self::DrivingAids),
@@ -41,7 +41,9 @@ pub struct PersonalConfig {
     pub left: PersonalWidget,
     /// Right `Personal` slot (`P2`, `B2.0`, 5 bits).
     pub right: PersonalWidget,
-    /// Whether the head unit's cluster-personalization screen is open (`B1.7`, 1 bit).
+    /// Reserved (`B1.7`, 1 bit): `true` while the head unit's cluster-personalization screen is
+    /// open; decoded for completeness while view switching stays on the steering-wheel `MODE`
+    /// roller.
     pub preview: bool,
 }
 

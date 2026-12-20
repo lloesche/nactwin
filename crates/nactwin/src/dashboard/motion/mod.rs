@@ -6,6 +6,7 @@
 //! `Instant` so all transitions, interruptions and endpoints are deterministic and unit-tested.
 
 pub mod compose;
+mod personal;
 pub mod timing;
 
 use std::time::{Duration, Instant};
@@ -14,13 +15,14 @@ use crate::dashboard::UpperDisplay;
 use crate::dashboard::art::Artwork;
 use crate::events::{InputEvent, Key, KeyAction, Rotary, WheelButton};
 
-pub use self::compose::{ClusterView, Op, Paint, PersonalSlot, PersonalTile, ReadingGroup, Scene};
+pub use self::compose::{ClusterView, Op, Paint, ReadingGroup, Scene};
 use self::compose::{
     PRE_START_SPLASH_SCHEDULE, RevealOrigin, SELF_TEST_SCHEDULE, SelectionBar,
     check_pre_start_order, drawer_pass, pre_start_splash_frame, required_layers, reveal_frame,
     self_test_pass, steady_asleep, steady_cluster, steady_dark, steady_pre_start,
     theme_change_frame, view_change_frame, wrap_bars,
 };
+pub use self::personal::{PersonalSlot, PersonalTile, SLOT_COLS as PERSONAL_SLOT_COLS};
 use self::timing::{
     CHANGE_DURATION, REVEAL_DURATION, Schedule, Timeline, Timing, VIEW_COUNT, duration_ms,
 };
