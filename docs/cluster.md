@@ -44,8 +44,10 @@ Unless marked **inferred**, frame IDs and bit positions below come **from firmwa
 
 ### Audio, radio, media, phone and projection (`0x328`, USDT)
 
-Assembled by `SensorFramework`'s export component from `IAppExportService` clients. `B0.0` (4
-bits) selects the source type; text fields are UTF-8 up to 90 bytes:
+Assembled by `SensorFramework`'s export component from `IAppExportService` clients when the media
+export to the cluster is enabled in the car's calibration (`ERG_OVIP_BTEL_OPTION_EXPORT_MEDIA_000`,
+off in the firmware's factory defaults). `B0.0` (4 bits) selects the source type; text fields are
+UTF-8 up to 90 bytes (FM radio frequency, station name, seeking and mute **seen live**):
 
 | `B0.0` (4b) | Source | Fields |
 |---|---|---|
@@ -199,7 +201,9 @@ and BSI/climate/park-aid/CDC messages (`0x224`, `0x1a9`, `0x19b`, `0x364`, `0x1d
   `nactwin` (`make check`); live headless QEMU boot with maps and `soft-gpu` capturing live
   800×480 dark-theme `GenKit` LVDS2 map frames alongside real outgoing `NavigationApp` CAN frames
   (`0x129`, `0x169`, `0x1e9`, `0x229`, `0x0a9`, `0x2e9`, `0x3a1`) on an active route (**seen
-  live**); headless rendering of live LVDS2 frames and decoded live CAN guidance frames.
+  live**); live headless QEMU boot with the media export to the cluster enabled capturing real
+  outgoing `0x328` FM radio frames (frequency, RDS station name, seeking and mute, **seen live**);
+  headless rendering of live LVDS2 frames and decoded live CAN guidance frames.
 - **Open:** live captures of the remaining `ManeuverPicto` codes (beyond `7`), `0x328` CarPlay
   code, the meaning of `0x39b` flags outside the calendar fields, per-lane nibble encoding
   in `0x229`/`0x0a9`, and periodic frame repetition rates for staleness timeouts.

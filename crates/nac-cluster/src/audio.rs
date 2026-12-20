@@ -360,4 +360,42 @@ mod tests {
         assert_eq!(decode_export(&[0x4c, 0, 0, 0, 0, 0]), AudioUpdate::Ignore);
         assert_eq!(decode_export(&[0x50, 0, 0, 0, 0, 0, 0]), AudioUpdate::Ignore);
     }
+
+    #[test]
+    fn decodes_live_captured_fm_radio_exports() {
+        let fm = |frequency_khz, station: &str, seeking, muted| RadioInfo {
+            band: RadioBand::Fm,
+            frequency_khz,
+            dab_channel: None,
+            preset: None,
+            station: station.into(),
+            seeking,
+            traffic_announcement: false,
+            muted,
+        };
+        let cases: [(&[u8], RadioInfo); 6] = [
+            (&[0x00, 0x01, 0x02, 0xee, 0x00], fm(Some(87_500), "", false, false)),
+            (&[0x00, 0x81, 0x07, 0xff, 0x00], fm(None, "", true, false)),
+            (
+                &[0x00, 0x01, 0x02, 0xf0, 0x4e, 0x44, 0x52, 0x20, 0x32, 0x00],
+                fm(Some(87_600), "NDR 2", false, false),
+            ),
+            (
+                &[0x00, 0x01, 0x02, 0xf6, 0x4e, 0x44, 0x52, 0x20, 0x49, 0x6e, 0x66, 0x6f, 0x00],
+                fm(Some(87_900), "NDR Info", false, false),
+            ),
+            (
+                &[0x00, 0x01, 0x02, 0xfa, 0x38, 0x30, 0x39, 0x30, 0x4f, 0x41, 0x48, 0x48, 0x00],
+                fm(Some(88_100), "8090OAHH", false, false),
+            ),
+            (
+                &[0x01, 0x01, 0x02, 0xfa, 0x38, 0x30, 0x39, 0x30, 0x4f, 0x41, 0x48, 0x48, 0x00],
+                fm(Some(88_100), "8090OAHH", false, true),
+            ),
+        ];
+
+        for (frame, expected) in cases {
+            assert_eq!(decode_export(frame), AudioUpdate::Source(AudioSource::Radio(expected)));
+        }
+    }
 }
