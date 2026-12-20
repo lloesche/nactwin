@@ -562,3 +562,45 @@ fn tells_an_ext_filesystem_by_its_superblock() {
     assert!(!is_superblock(&image[..SUPERBLOCK_END - 967]), "too short to tell");
     assert!(!is_superblock(&[0; SUPERBLOCK_END]));
 }
+
+#[test]
+fn streaming_ext2_file_matches_read_file_across_indirect_blocks() {
+    let mut b = builder(4 << 20);
+    let data: Vec<u8> =
+        (0..(BLOCK_SIZE as usize * 15 + 123)).map(|i| (i * 31 % 251) as u8).collect();
+    b.add_dir("files", DIR).unwrap();
+    b.add_file("files/blob.bin", META, data.len() as u64, &mut data.as_slice()).unwrap();
+    let image = finish(b);
+    let mut reader = Ext2Reader::open(Cursor::new(image)).unwrap();
+    assert!(reader.open_file("files").is_err());
+    assert!(reader.open_file("files/missing").is_err());
+    let mut file = reader.open_file("files/blob.bin").unwrap();
+    let mut streamed = Vec::new();
+    let mut chunk = [0u8; 777];
+    loop {
+        let n = file.read(&mut chunk).unwrap();
+        if n == 0 {
+            break;
+        }
+        streamed.extend_from_slice(&chunk[..n]);
+    }
+    assert_eq!(streamed, data);
+}
+
+#[test]
+fn ext2_reader_rejects_inode_size_exceeding_filesystem_blocks() {
+    let mut b = builder(4 << 20);
+    b.add_file("huge.bin", META, 4, &mut [1u8, 2, 3, 4].as_slice()).unwrap();
+    let mut image = finish(b);
+    let stat = reader(&image).stat("huge.bin").unwrap();
+    // Corrupt the inode's upper 32-bit size word (offset 108) to claim >4 GiB on a 4 MiB image.
+    let group_desc_table = BLOCK_SIZE as usize;
+    let inode_table_block =
+        u32::from_le_bytes(image[group_desc_table + 8..group_desc_table + 12].try_into().unwrap())
+            as usize;
+    let inode_off = inode_table_block * BLOCK_SIZE as usize + (stat.inode as usize - 1) * 128;
+    image[inode_off + 108..inode_off + 112].copy_from_slice(&1u32.to_le_bytes());
+
+    let mut fs = reader(&image);
+    assert!(matches!(fs.open_file("huge.bin"), Err(Ext2Error::Unreadable(_))));
+}

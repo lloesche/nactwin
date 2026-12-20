@@ -15,9 +15,10 @@ use nac_cluster::{
     Distance, Eta, Guidance, IntersectionRose, ManeuverShape, Navigation, RoseSegment, Side,
 };
 
-use super::{CYAN, CYAN_DIM, ICE, PANEL_BG, PANEL_DIVIDER, draw_arc, format_hm};
+use super::{ICE, draw_arc, format_hm};
 use crate::dashboard::cluster_fonts::{MIN_PAINT_FONT_SIZE, labels_font};
 use crate::dashboard::fit::Fit;
+use crate::dashboard::theme::ClusterPalette;
 
 /// Returns whether `nav` currently has any guidance content to render in the right pane.
 pub(super) fn has_content(nav: &Navigation) -> bool {
@@ -26,9 +27,15 @@ pub(super) fn has_content(nav: &Navigation) -> bool {
 
 /// Draws the CAN turn-by-turn guidance pane inside `nav_rect` when at least one element is
 /// active to display.
-pub(super) fn draw(painter: &Painter, fit: &Fit, nav: &Navigation, nav_rect: Rect) {
+pub(super) fn draw(
+    painter: &Painter,
+    fit: &Fit,
+    nav: &Navigation,
+    nav_rect: Rect,
+    palette: &ClusterPalette,
+) {
     if let Some(view) = GuidanceView::from_nav(nav) {
-        draw_guidance_pane(painter, fit, &view, nav_rect);
+        draw_guidance_pane(painter, fit, &view, nav_rect, palette);
     }
 }
 
@@ -103,30 +110,48 @@ impl<'a> GuidanceView<'a> {
     }
 }
 
-fn draw_guidance_pane(painter: &Painter, fit: &Fit, view: &GuidanceView<'_>, nav_rect: Rect) {
+fn draw_guidance_pane(
+    painter: &Painter,
+    fit: &Fit,
+    view: &GuidanceView<'_>,
+    nav_rect: Rect,
+    palette: &ClusterPalette,
+) {
     let s = fit.scale();
     let w = nav_rect.width();
     let h = nav_rect.height();
     let screen = fit.rect(nav_rect);
     let clipped = painter.with_clip_rect(painter.clip_rect().intersect(screen));
 
-    clipped.rect_filled(screen, 0.0, PANEL_BG);
+    clipped.rect_filled(screen, 0.0, palette.guidance_bg);
     clipped.line_segment(
         [screen.left_top(), screen.left_bottom()],
-        Stroke::new(1.5 * s, PANEL_DIVIDER),
+        Stroke::new(1.5 * s, palette.guidance_divider),
     );
 
     let arrow_center = pos2(nav_rect.min.x + w * 0.22, nav_rect.min.y + h * 0.41);
     let arrow_radius = h * 0.155;
     match view.graphic {
         Some(ManeuverGraphic::Picto(shape)) => {
-            draw_maneuver_picto(&clipped, fit, arrow_center, arrow_radius, shape);
+            draw_maneuver_picto(&clipped, fit, arrow_center, arrow_radius, shape, palette);
         }
         Some(ManeuverGraphic::Rose { rose, roundabout }) => {
-            draw_intersection_rose(&clipped, fit, arrow_center, arrow_radius, rose, roundabout);
+            draw_intersection_rose(
+                &clipped,
+                fit,
+                arrow_center,
+                arrow_radius,
+                rose,
+                roundabout,
+                palette,
+            );
         }
         None if view.calculating => {
-            clipped.circle_stroke(fit.pos(arrow_center), h * 0.09 * s, Stroke::new(4.0 * s, CYAN));
+            clipped.circle_stroke(
+                fit.pos(arrow_center),
+                h * 0.09 * s,
+                Stroke::new(4.0 * s, palette.guidance_accent),
+            );
         }
         None => {}
     }
@@ -135,7 +160,7 @@ fn draw_guidance_pane(painter: &Painter, fit: &Fit, view: &GuidanceView<'_>, nav
             pos2(nav_rect.min.x + w * 0.37, nav_rect.min.y + h * 0.22),
             vec2(w * 0.023, h * 0.36),
         );
-        draw_bargraph(&clipped, fit, bar_rect, bargraph);
+        draw_bargraph(&clipped, fit, bar_rect, bargraph, palette);
     }
 
     let text_x = nav_rect.min.x + w * 0.43;
@@ -157,7 +182,7 @@ fn draw_guidance_pane(painter: &Painter, fit: &Fit, view: &GuidanceView<'_>, nav
             fit.pos(pos2(text_x, nav_rect.min.y + h * 0.43)),
             text_max_w,
             h * 0.063 * s,
-            CYAN,
+            palette.guidance_accent,
             street,
         );
     }
@@ -181,7 +206,7 @@ fn draw_guidance_pane(painter: &Painter, fit: &Fit, view: &GuidanceView<'_>, nav
                 fit.pos(pos2(nav_rect.min.x + pad_x, strip_y)),
                 fit.pos(pos2(nav_rect.max.x - pad_x, strip_y)),
             ],
-            Stroke::new(1.5 * s, PANEL_DIVIDER),
+            Stroke::new(1.5 * s, palette.guidance_divider),
         );
         draw_truncated_line(
             &clipped,
@@ -223,7 +248,7 @@ fn draw_truncated_line(
     painter.galley(pos, galley, color);
 }
 
-fn draw_bargraph(painter: &Painter, fit: &Fit, area: Rect, lit: u8) {
+fn draw_bargraph(painter: &Painter, fit: &Fit, area: Rect, lit: u8, palette: &ClusterPalette) {
     let lit = lit.min(8);
     let step = area.height() / 8.0;
     let seg_h = step * 0.68;
@@ -232,7 +257,11 @@ fn draw_bargraph(painter: &Painter, fit: &Fit, area: Rect, lit: u8) {
         let active = (7 - i) < lit;
         let y = area.min.y + f32::from(i) * step;
         let rect = fit.rect(Rect::from_min_size(pos2(area.min.x, y), vec2(area.width(), seg_h)));
-        painter.rect_filled(rect, 2.0 * fit.scale(), if active { CYAN } else { CYAN_DIM });
+        painter.rect_filled(
+            rect,
+            2.0 * fit.scale(),
+            if active { palette.guidance_accent } else { palette.guidance_accent_dim },
+        );
     }
 }
 
@@ -249,12 +278,13 @@ fn draw_maneuver_picto(
     center_scene: Pos2,
     radius_scene: f32,
     shape: ManeuverShape,
+    palette: &ClusterPalette,
 ) {
     let s = fit.scale();
     let c = fit.pos(center_scene);
     let r = radius_scene * s;
     let stroke = Stroke::new(10.0 * s, ICE);
-    let dim_stroke = Stroke::new(6.0 * s, CYAN_DIM);
+    let dim_stroke = Stroke::new(6.0 * s, palette.guidance_accent_dim);
 
     match shape {
         ManeuverShape::Straight => {
@@ -321,7 +351,7 @@ fn draw_maneuver_picto(
         }
         ManeuverShape::Roundabout => {
             let ring_r = r * 0.45;
-            painter.circle_stroke(c, ring_r, Stroke::new(8.0 * s, CYAN));
+            painter.circle_stroke(c, ring_r, Stroke::new(8.0 * s, palette.guidance_accent));
             painter.line_segment([c + vec2(0.0, r * 0.90), c + vec2(0.0, ring_r)], stroke);
             let tip = c + vec2(r * 0.86, 0.0);
             painter.line_segment([c + vec2(ring_r, 0.0), tip], stroke);
@@ -363,7 +393,7 @@ fn draw_maneuver_picto(
                 c + vec2(-d, 0.0),
                 c + vec2(0.0, -d),
             ];
-            painter.add(Shape::line(pts, Stroke::new(7.0 * s, CYAN)));
+            painter.add(Shape::line(pts, Stroke::new(7.0 * s, palette.guidance_accent)));
         }
     }
 }
@@ -375,12 +405,13 @@ fn draw_intersection_rose(
     radius_scene: f32,
     rose: IntersectionRose,
     roundabout: bool,
+    palette: &ClusterPalette,
 ) {
     let s = fit.scale();
     let c = fit.pos(center_scene);
     let r = radius_scene * s;
     let stroke = Stroke::new(10.0 * s, ICE);
-    let dim_stroke = Stroke::new(6.0 * s, CYAN_DIM);
+    let dim_stroke = Stroke::new(6.0 * s, palette.guidance_accent_dim);
     let ring_r = r * 0.45;
     let has_active = rose.has_active();
 
@@ -401,7 +432,7 @@ fn draw_intersection_rose(
     }
 
     if roundabout {
-        painter.circle_stroke(c, ring_r, Stroke::new(8.0 * s, CYAN));
+        painter.circle_stroke(c, ring_r, Stroke::new(8.0 * s, palette.guidance_accent));
         painter.line_segment(
             [c + vec2(0.0, r * 0.90), c + vec2(0.0, ring_r)],
             if has_active { stroke } else { dim_stroke },

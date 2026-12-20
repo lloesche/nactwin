@@ -67,6 +67,21 @@ graduations, dark right texture) while still forwarding `dark` to the NAC. Switc
 off returns the upper panel to the pre-start prompt while the comfort CAN bus stays awake; once the
 bus enters standby or power is cut, the upper panel goes dark.
 
+The cluster also follows the head unit's active colour theme (`nac_vuc::can::ClusterTheme`). When
+preparing a firmware medium, `nac-image` reads each theme's defining touchscreen colours (top-bar
+fill, accent colour, and backdrop colour) from the update medium once and caches them beside the
+prepared medium image, without shipping theme tables or per-theme cluster artwork. One perceptual
+(OKLCH) recolouring rule derives the full cluster palette from those three colours: dark top-bar
+themes render a near-black header with an opaque bottom accent stripe while coloured top-bar themes
+tint the full header; themes with a chromatic touchscreen backdrop tint the left gauge canvas while
+keeping the right pane neutral dark charcoal, and themes with a near-black backdrop keep both halves
+dark. Tell-tales, warning lamps, the fuel gauge, graduations, live lettering, and the LVDS2
+navigation video stay invariant. Changing themes while the cluster is lit invalidates only the
+themed cluster sprites and replays the 1.05 s 6×10 mosaic brick wipe. Themes 1–4 match real-car
+observations; themes 5–8 and recolouring of the pre-start backdrop (`pre-background`) are
+**inferred** from the same rule. When no local firmware package is loaded (such as `--vnc` attach
+mode), the cluster falls back to the cockpit artwork's built-in blue palette.
+
 ## Displays
 
 ### Panoramic cluster (12", upper)

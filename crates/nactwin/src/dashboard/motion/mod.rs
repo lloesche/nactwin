@@ -17,7 +17,8 @@ use crate::events::{InputEvent, Key, KeyAction, Rotary, WheelButton};
 pub use self::compose::{ClusterView, Op, Paint, ReadingGroup, Scene};
 use self::compose::{
     SelectionBar, check_pre_start_order, drawer_pass, required_layers, reveal_frame, steady_asleep,
-    steady_cluster, steady_dark, steady_pre_start, view_change_frame, wrap_bars,
+    steady_cluster, steady_dark, steady_pre_start, theme_change_frame, view_change_frame,
+    wrap_bars,
 };
 use self::timing::{CHANGE_DURATION, REVEAL_DURATION, Timing, VIEW_COUNT, duration_ms};
 
@@ -51,8 +52,8 @@ pub struct ClusterMotion {
     last_upper: Option<UpperDisplay>,
     drawer: Option<Drawer>,
     highlight: Highlight,
-    /// Full-panel transition in flight (ignition reveal and mosaic view change are mutually
-    /// exclusive).
+    /// Full-panel transition in flight (ignition reveal, mosaic view change and theme change are
+    /// mutually exclusive).
     transition: Option<Transition>,
 }
 
@@ -79,6 +80,7 @@ enum HighlightMotion {
 enum Transition {
     Reveal { from_pre_start: bool, started: Instant },
     Change { from: ClusterView, to: ClusterView, started: Instant },
+    ThemeChange { started: Instant },
 }
 
 impl Default for ClusterMotion {
@@ -132,6 +134,18 @@ impl ClusterMotion {
             }),
             UpperDisplay::PreStart | UpperDisplay::Dark => None,
         };
+    }
+
+    /// Plays the 1050 ms mosaic brick wipe for a live cluster colour-theme change at `now` when
+    /// the cluster is lit, not in Dark blackout, and no reveal or view change is currently active.
+    pub fn trigger_theme_change(&mut self, now: Instant) {
+        self.finish_transition(now);
+        if self.last_upper == Some(UpperDisplay::Cluster)
+            && !self.blackout
+            && matches!(self.transition, None | Some(Transition::ThemeChange { .. }))
+        {
+            self.transition = Some(Transition::ThemeChange { started: now });
+        }
     }
 
     /// Reacts to cluster-relevant steering-wheel inputs (`MODE` roller, `ModeOk`, and display
@@ -192,6 +206,12 @@ impl ClusterMotion {
                             now.saturating_duration_since(started).min(CHANGE_DURATION),
                         );
                         view_change_frame(from, to, t, scene, timing)
+                    }
+                    Some(Transition::ThemeChange { started }) => {
+                        let t = duration_ms(
+                            now.saturating_duration_since(started).min(CHANGE_DURATION),
+                        );
+                        theme_change_frame(self.view, t, scene, timing)
                     }
                     None => steady_cluster(self.view, scene, timing),
                 };
@@ -390,7 +410,9 @@ impl Transition {
     fn ended_at(self, now: Instant) -> Option<Instant> {
         let (started, dur) = match self {
             Transition::Reveal { started, .. } => (started, REVEAL_DURATION),
-            Transition::Change { started, .. } => (started, CHANGE_DURATION),
+            Transition::Change { started, .. } | Transition::ThemeChange { started } => {
+                (started, CHANGE_DURATION)
+            }
         };
         (now.saturating_duration_since(started) >= dur).then_some(started + dur)
     }
@@ -722,5 +744,49 @@ mod tests {
         assert!(m.apply(&mode_notch(1), t0 + Duration::from_millis(10), t));
         assert!(m.apply(&mode_notch(i32::MIN), t0 + Duration::from_millis(20), t));
         assert!(m.apply(&mode_notch(i32::MAX), t0 + Duration::from_millis(30), t));
+    }
+
+    #[test]
+    fn theme_change_plays_mosaic_wipe_only_while_lit_and_handles_expired_transitions() {
+        let t = timing();
+        let t0 = Instant::now();
+        let scene = Scene::default();
+        let mut m = lit_cluster(t0);
+
+        // Triggering while lit starts the 1050 ms mosaic brick wipe.
+        let t1 = t0 + Duration::from_millis(100);
+        m.trigger_theme_change(t1);
+        assert!(matches!(m.transition, Some(Transition::ThemeChange { .. })));
+        let mid = m.frame(t1 + Duration::from_millis(400), scene, t);
+        assert!(mid.iter().any(|op| matches!(op.paint, Paint::Brick { .. })));
+        assert_eq!(m.next_change(t1 + Duration::from_millis(400)), Some(Duration::ZERO));
+
+        // After 1050 ms the wipe finishes cleanly back at steady cluster.
+        let t_done = t1 + CHANGE_DURATION;
+        assert_eq!(m.frame(t_done, scene, t), steady_cluster(ClusterView::Navigation, scene, t));
+        assert_eq!(m.next_change(t_done), None);
+
+        // Blackout suppresses theme-change animation.
+        assert!(m.apply(&display_key(), t_done, t));
+        m.trigger_theme_change(t_done + Duration::from_millis(10));
+        assert!(m.transition.is_none());
+
+        // Leaving lit cluster suppresses theme-change animation.
+        m.observe(UpperDisplay::PreStart, t_done + Duration::from_millis(20));
+        m.trigger_theme_change(t_done + Duration::from_millis(30));
+        assert!(m.transition.is_none());
+
+        // Returning to Cluster starts Reveal; a theme change mid-Reveal does not clobber Reveal.
+        let t_ign = t_done + Duration::from_millis(40);
+        m.observe(UpperDisplay::Cluster, t_ign);
+        assert!(matches!(m.transition, Some(Transition::Reveal { .. })));
+        m.trigger_theme_change(t_ign + Duration::from_millis(50));
+        assert!(matches!(m.transition, Some(Transition::Reveal { .. })));
+
+        // Once Reveal has elapsed (even before `frame()` is called), a theme change starts cleanly
+        // instead of being swallowed by the stale Reveal transition.
+        let t_after_reveal = t_ign + REVEAL_DURATION;
+        m.trigger_theme_change(t_after_reveal);
+        assert!(matches!(m.transition, Some(Transition::ThemeChange { .. })));
     }
 }

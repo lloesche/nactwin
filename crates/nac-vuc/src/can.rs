@@ -394,7 +394,7 @@ impl fmt::Display for ElectricalNetwork {
 }
 
 /// One-based instrument cluster theme index shared with the NAC.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ClusterTheme(u8);
 
 impl ClusterTheme {

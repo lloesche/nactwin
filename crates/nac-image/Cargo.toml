@@ -9,11 +9,14 @@ publish.workspace = true
 [features]
 # Factory resource archives are prepared by the host, never by the guest init.
 calibration = ["dep:flate2", "dep:tar", "dep:serde_json", "dep:nac-vuc"]
-# reading ext2 images back (`ext2::Ext2Reader`): for checking built images in tests
+# Host-side extraction of UI theme defining colours from the prepared update medium.
+themes = ["reader", "dep:flate2", "dep:tar", "dep:png", "dep:nac-vuc"]
+# Reading ext2 images back (`ext2::Ext2Reader`), used by tests and host-side theme extraction.
 reader = []
 
 [dependencies]
 flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
+png = { version = "0.18", optional = true }
 serde_json = { workspace = true, features = ["raw_value"], optional = true }
 tar = { workspace = true, optional = true }
 nac-iio = { path = "../nac-iio" }

@@ -13,6 +13,7 @@ use nac_firmware::{
     Artifact, DecryptionKey, KeySource, PackageKind, Sha256Digest, UpdatePackage, smime,
 };
 use nac_image::maps::{image_file_name, is_image_file};
+use nac_image::theme::{self, ThemeTable};
 use nac_link::Stop;
 
 use super::{
@@ -79,7 +80,7 @@ impl Firmware for PackageFirmware {
         cancel: &Stop,
     ) -> Result<BootImage, FirmwareError> {
         let firmware = media.firmware.as_ref().ok_or(FirmwareError::NoFirmware)?;
-        let image = boot_image(firmware, media.maps.as_ref(), cache);
+        let mut image = boot_image(firmware, media.maps.as_ref(), cache);
         let missing = Missing::of(&image, cache);
         // The packages' sizes tell how the work divides.
         let share = |missing: bool, path: &Path| {
@@ -106,6 +107,7 @@ impl Firmware for PackageFirmware {
         if let Some(maps) = &image.maps {
             prune_map_cache(maps);
         }
+        image.themes = load_cached_themes(&image.medium, cache, cancel)?;
         let stage = if missing.is_empty() { "Using the prepared firmware" } else { "Ready" };
         progress(Progress { stage: stage.into(), fraction: 1.0 });
         Ok(image)
@@ -134,6 +136,26 @@ fn boot_image(firmware: &MediaFile, maps: Option<&MediaFile>, cache: &CacheDirs)
         resources: artifact(Artifact::Resources),
         maps: maps.map(|maps| cache.maps.join(map_image_name(maps))),
         version: firmware.version.clone(),
+        themes: None,
+    }
+}
+
+/// Loads (or extracts once and caches beside `medium.img`) the firmware's UI theme defining
+/// colours. Non-cancellation failures warn and fall back to `None` so booting is never blocked.
+fn load_cached_themes(
+    medium: &Path,
+    cache: &CacheDirs,
+    cancel: &Stop,
+) -> Result<Option<ThemeTable>, FirmwareError> {
+    let cache_file = cache.firmware.join(theme::cache_file_name(medium));
+    match theme::load_or_extract(medium, &cache_file, || cancel.is_stopped()) {
+        Ok(table) if !table.is_empty() => Ok(Some(table)),
+        Ok(_) => Ok(None),
+        Err(err) if err.kind() == io::ErrorKind::Interrupted => Err(FirmwareError::Cancelled),
+        Err(err) => {
+            log::warn!("could not read cluster theme colours from {}: {err}", medium.display());
+            Ok(None)
+        }
     }
 }
 

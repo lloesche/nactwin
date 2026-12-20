@@ -10,6 +10,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use nac_image::theme::ThemeTable;
 use nac_link::Stop;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -237,6 +238,9 @@ pub struct BootImage {
     pub maps: Option<PathBuf>,
     /// The firmware version, for display.
     pub version: Option<String>,
+    /// Touchscreen colour-theme defining colours extracted once per prepared medium (`None` when
+    /// absent or unavailable, leaving the cluster artwork's built-in palette unchanged).
+    pub themes: Option<ThemeTable>,
 }
 
 impl BootImage {

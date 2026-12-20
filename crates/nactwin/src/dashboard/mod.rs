@@ -22,6 +22,7 @@ mod controls;
 mod fit;
 mod motion;
 mod raster;
+pub mod theme;
 mod upper;
 
 use std::time::Instant;
@@ -41,6 +42,7 @@ use self::controls::{Binding, Controls, Layout, Pointer, Target};
 pub use self::fit::Fit;
 use self::motion::{ClusterMotion, Scene};
 use self::raster::Sprites;
+use self::theme::{ClusterPalette, ThemeColors};
 use crate::console::{ConsoleView, SerialLink};
 use crate::events::{InputEvent, InputSender, Key};
 
@@ -134,6 +136,10 @@ pub struct Dashboard {
     art: &'static Artwork,
     cluster_slots: ClusterSlots,
     motion: ClusterMotion,
+    /// Defining colours currently baked into `palette` (`None` in attach mode or before a local
+    /// machine starts, when `palette` is [`ClusterPalette::builtin`]).
+    active_theme: Option<ThemeColors>,
+    palette: ClusterPalette,
     steps: Vec<Step>,
     layout: Layout,
     controls: Controls,
@@ -159,6 +165,8 @@ impl Dashboard {
             art,
             cluster_slots,
             motion: ClusterMotion::default(),
+            active_theme: None,
+            palette: ClusterPalette::builtin(&art.brick_colors),
             steps: steps(art, art.drawing(roof_panel), &layout),
             layout,
             controls: Controls::default(),
@@ -166,6 +174,35 @@ impl Dashboard {
             console: ConsoleView::default(),
             console_enlarged: false,
         }
+    }
+
+    /// Updates the cluster's active theme defining colours at `now`, invalidating only cached
+    /// themed cluster sprites when the resolved palette changes and triggering the mosaic brick
+    /// wipe on live transitions between two themed palettes. Passing `None` falls back cleanly to
+    /// [`ClusterPalette::builtin`] without animating.
+    pub fn set_theme_colors(
+        &mut self,
+        colors: Option<ThemeColors>,
+        upper: UpperDisplay,
+        now: Instant,
+    ) {
+        self.motion.observe(upper, now);
+        if self.active_theme == colors {
+            return;
+        }
+        if self.active_theme.is_some() && colors.is_some() {
+            self.motion.trigger_theme_change(now);
+        }
+        self.active_theme = colors;
+        self.palette = match colors {
+            Some(c) => ClusterPalette::derive(c),
+            None => ClusterPalette::builtin(&self.art.brick_colors),
+        };
+        self.sprites.retain(|key| match key {
+            SpriteKey::Layer(id) => !theme::is_themed_layer(id),
+            SpriteKey::Group(ids) => !ids.iter().any(|&id| theme::is_themed_layer(id)),
+            SpriteKey::Plate(_) | SpriteKey::Pose(_) | SpriteKey::ClusterRadio(_) => true,
+        });
     }
 
     /// Feeds cockpit input events to the dashboard's cluster animation state machine at `now`,
@@ -241,6 +278,7 @@ impl Dashboard {
             slots: &self.cluster_slots,
             vehicle,
             cluster,
+            palette: &self.palette,
             map: displays.cluster_map,
         };
         for step in &self.steps {
@@ -730,5 +768,104 @@ mod tests {
         assert_eq!(vehicle.upper_display(), UpperDisplay::PreStart);
         vehicle.on_power_off(now);
         assert_eq!(vehicle.upper_display(), UpperDisplay::Dark);
+    }
+
+    #[test]
+    fn dashboard_theme_recolouring_falls_back_without_table_and_invalidates_only_cluster_sprites() {
+        use crate::bsi::Bsi;
+        use theme::ThemeColors;
+
+        let ctx = egui::Context::default();
+        let mut dashboard = Dashboard::new(&ctx, true);
+        let mut vehicle = Bsi::default();
+        vehicle.set_ignition(true);
+        let mut cluster = Cluster::default();
+        let mut fm = vec![0x00, 0x09, 0x24, 0x0a];
+        fm.extend_from_slice(b"hr3");
+        cluster.apply(nac_cluster::can_id::AUDIO_EXPORT, &fm);
+
+        let (input, _) = crate::events::channel();
+        let displays = Displays { touchscreen: None, cluster_map: None };
+        let screen = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 900.0));
+        let t0 = Instant::now();
+
+        let draw = |dashboard: &mut Dashboard, now: Instant| {
+            let mut out = ctx.run_ui(
+                egui::RawInput { screen_rect: Some(screen), ..Default::default() },
+                |ui| {
+                    dashboard.show(
+                        ui,
+                        screen,
+                        &displays,
+                        vehicle.can(),
+                        Some(&cluster),
+                        UpperDisplay::Cluster,
+                        &input,
+                        None,
+                        now,
+                    );
+                },
+            );
+            out.textures_delta.clear();
+        };
+
+        // 1. No firmware themes (`None`): uses the built-in artwork palette and renders plates,
+        //    poses, radio emblem, invariant cluster layers and themed cluster layers.
+        dashboard.set_theme_colors(None, UpperDisplay::Cluster, t0);
+        assert!(dashboard.active_theme.is_none());
+        draw(&mut dashboard, t0);
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Plate(_))));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Pose(_))));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::ClusterRadio(_))));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-header-art"))));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-graduations"))));
+
+        // 2. First themed palette sets baseline without triggering a wipe and evicts only
+        //    themed cluster layers while preserving plates, poses, radio emblem, and invariant
+        //    cluster layers such as graduations.
+        let theme_emerald =
+            ThemeColors { header_fill: [24, 152, 92], accent: [24, 152, 92], background: [12; 3] };
+        let theme_violet = ThemeColors {
+            header_fill: [120, 40, 200],
+            accent: [155, 65, 235],
+            background: [28, 164, 82],
+        };
+        let t1 = t0 + Duration::from_millis(20);
+        dashboard.set_theme_colors(Some(theme_emerald), UpperDisplay::Cluster, t1);
+        assert_eq!(dashboard.motion.next_change(t1), None);
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Plate(_))));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Pose(_))));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::ClusterRadio(_))));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-graduations"))));
+        assert!(
+            !dashboard
+                .sprites
+                .keys()
+                .any(|k| matches!(k, SpriteKey::Layer(id) if theme::is_themed_layer(id)))
+        );
+        let first_palette = dashboard.palette.clone();
+        draw(&mut dashboard, t1);
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-header-art"))));
+
+        // 3. Switching to a second theme derives a new palette, starts the mosaic wipe, and
+        //    evicts only themed cluster sprites again while keeping invariant layers cached.
+        let t2 = t1 + Duration::from_millis(50);
+        dashboard.set_theme_colors(Some(theme_violet), UpperDisplay::Cluster, t2);
+        assert_eq!(dashboard.motion.next_change(t2), Some(Duration::ZERO));
+        assert_ne!(dashboard.palette, first_palette);
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Plate(_))));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-graduations"))));
+        assert!(
+            !dashboard
+                .sprites
+                .keys()
+                .any(|k| matches!(k, SpriteKey::Layer(id) if theme::is_themed_layer(id)))
+        );
+
+        // 4. Clearing themes (attach mode / firmware reload) reverts cleanly to the built-in
+        //    artwork palette.
+        dashboard.set_theme_colors(None, UpperDisplay::Cluster, t2 + Duration::from_millis(50));
+        assert!(dashboard.active_theme.is_none());
+        assert_eq!(dashboard.palette, ClusterPalette::builtin(&dashboard.art.brick_colors));
     }
 }

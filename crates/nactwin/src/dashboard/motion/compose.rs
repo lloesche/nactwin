@@ -328,6 +328,15 @@ pub fn view_change_frame(
     })
 }
 
+/// Display list for the 1050 ms staggered mosaic brick wipe played when the cluster switches colour
+/// theme while keeping `view` active.
+pub fn theme_change_frame(view: ClusterView, t_ms: f32, scene: Scene, timing: &Timing) -> Vec<Op> {
+    cluster_frame(80, |ops| {
+        push_view_content(view, scene, 1.0, timing.pane, ops);
+        mosaic_pass(t_ms, SweepDirection::Forward, timing, ops);
+    })
+}
+
 fn cluster_frame(capacity: usize, right_pane: impl FnOnce(&mut Vec<Op>)) -> Vec<Op> {
     let mut ops = Vec::with_capacity(capacity);
     for &(paint, _) in &CLUSTER_CHROME {

@@ -20,6 +20,8 @@
 //! - [`partitions`]: the head unit's writable partitions and their initial contents.
 //! - [`emulation`]: the emulator's changes to the firmware's root filesystem.
 //! - [`factory`]: what the factory gives a new unit: its hardware info on the NAND.
+//! - `theme`: host-side extraction of UI theme defining colours from the update medium (feature
+//!   `themes`).
 //!
 //! Everything here is pure logic, tested on the host; the guest's init (`nac-init`) does the
 //! I/O.
@@ -40,6 +42,8 @@ pub mod medium;
 pub mod nand;
 pub mod partitions;
 pub mod stamp;
+#[cfg(feature = "themes")]
+pub mod theme;
 pub mod update;
 pub mod volumes;
 

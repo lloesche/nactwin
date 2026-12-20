@@ -28,14 +28,14 @@ pub struct DirEntry {
     pub kind: Option<FileType>,
 }
 
-/// Reads an image back: for checks of what [`Ext2Builder`](super::Ext2Builder) made, in tests and
-/// diagnostics.
+/// Reads an image back: used by tests, diagnostics, and host-side theme extraction.
 ///
 /// It reads what this module writes (4 KiB blocks, block maps with indirect blocks) and resolves
 /// paths through directories, but checks the image only as far as it needs to read it: it is
 /// no `e2fsck`.
 pub struct Ext2Reader<R> {
     pub(super) inner: R,
+    blocks_count: u32,
     inodes_per_group: u32,
     inode_size: u64,
 }
@@ -57,7 +57,9 @@ impl<R: Read + Seek> Ext2Reader<R> {
             0 => 128,
             _ => u64::from(get16(&superblock, 88)),
         };
-        Ok(Ext2Reader { inner, inodes_per_group: get32(&superblock, 40), inode_size })
+        let file_blocks = inner.seek(SeekFrom::End(0))? / BLOCK_SIZE;
+        let blocks_count = u64::from(get32(&superblock, 4)).min(file_blocks) as u32;
+        Ok(Ext2Reader { inner, blocks_count, inodes_per_group: get32(&superblock, 40), inode_size })
     }
 
     /// The entry at `path`, relative to the root (`""`). Symbolic links on the way are not
@@ -93,6 +95,12 @@ impl<R: Read + Seek> Ext2Reader<R> {
     pub fn copy_file(&mut self, path: &str, out: &mut impl Write) -> Result<u64, Ext2Error> {
         let stat = self.expect(path, FileType::File)?;
         self.copy_data(stat.inode, out)
+    }
+
+    /// Opens the file at `path` for streaming reads without buffering its whole content in memory.
+    pub fn open_file(&mut self, path: &str) -> Result<Ext2File<'_, R>, Ext2Error> {
+        let stat = self.expect(path, FileType::File)?;
+        self.open_inode(stat.inode)
     }
 
     /// The target of the symbolic link at `path`.
@@ -184,24 +192,36 @@ impl<R: Read + Seek> Ext2Reader<R> {
         Ok(entries)
     }
 
-    /// Copies the data of inode `ino` to `out`, and returns its size.
-    fn copy_data(&mut self, ino: u32, out: &mut impl Write) -> Result<u64, Ext2Error> {
+    /// Opens inode `ino` for streaming reads.
+    fn open_inode(&mut self, ino: u32) -> Result<Ext2File<'_, R>, Ext2Error> {
         let (stat, i_block) = self.inode(ino)?;
         let blocks = self.block_map(&i_block, stat.size.div_ceil(BLOCK_SIZE))?;
-        let mut block = vec![0; BLOCK_SIZE as usize];
-        let mut left = stat.size;
-        for number in blocks {
-            self.read_block(number, &mut block)?;
-            let len = left.min(BLOCK_SIZE);
-            out.write_all(&block[..len as usize])?;
-            left -= len;
-        }
-        Ok(stat.size)
+        Ok(Ext2File {
+            reader: self,
+            blocks,
+            block_index: 0,
+            remaining: stat.size,
+            buf: vec![0; BLOCK_SIZE as usize],
+            pos: 0,
+            valid: 0,
+        })
+    }
+
+    /// Copies the data of inode `ino` to `out`, and returns its size.
+    fn copy_data(&mut self, ino: u32, out: &mut impl Write) -> Result<u64, Ext2Error> {
+        let mut file = self.open_inode(ino)?;
+        Ok(io::copy(&mut file, out)?)
     }
 
     /// The first `count` data blocks that `i_block` maps.
     fn block_map(&mut self, i_block: &[u8; 60], count: u64) -> Result<Vec<u64>, Ext2Error> {
-        let mut blocks = Vec::with_capacity(count as usize);
+        if count > u64::from(self.blocks_count) {
+            return Err(Ext2Error::Unreadable(format!(
+                "block map of {count} blocks exceeds filesystem size ({})",
+                self.blocks_count
+            )));
+        }
+        let mut blocks = Vec::with_capacity(count.min(4096) as usize);
         let roots: Vec<u64> = (0..15).map(|i| u64::from(get32(i_block, i * 4))).collect();
         for (i, &root) in roots.iter().enumerate() {
             if blocks.len() as u64 == count {
@@ -248,5 +268,39 @@ impl<R: Read + Seek> Ext2Reader<R> {
     fn read_block(&mut self, number: u64, block: &mut [u8]) -> io::Result<()> {
         self.inner.seek(SeekFrom::Start(number * BLOCK_SIZE))?;
         self.inner.read_exact(block)
+    }
+}
+
+/// Streaming reader over one regular file inside an [`Ext2Reader`].
+pub struct Ext2File<'a, R> {
+    reader: &'a mut Ext2Reader<R>,
+    blocks: Vec<u64>,
+    block_index: usize,
+    remaining: u64,
+    buf: Vec<u8>,
+    pos: usize,
+    valid: usize,
+}
+
+impl<R: Read + Seek> Read for Ext2File<'_, R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        if self.pos >= self.valid {
+            if self.remaining == 0 || self.block_index >= self.blocks.len() {
+                return Ok(0);
+            }
+            let block = self.blocks[self.block_index];
+            self.reader.read_block(block, &mut self.buf)?;
+            self.block_index += 1;
+            self.valid = self.remaining.min(BLOCK_SIZE) as usize;
+            self.remaining -= self.valid as u64;
+            self.pos = 0;
+        }
+        let n = (self.valid - self.pos).min(out.len());
+        out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
     }
 }

@@ -32,13 +32,10 @@ use super::art::Artwork;
 use super::cluster_fonts::{ClusterLayout, ClusterText, FieldId, cluster_layout};
 use super::fit::Fit;
 use super::motion::ReadingGroup;
+use super::theme::ClusterPalette;
 
 /// Palette lifted from the cluster's artwork (`assets/cockpit/cockpit.json`).
 const ICE: Color32 = Color32::from_rgb(0xd4, 0xf8, 0xff);
-const CYAN: Color32 = Color32::from_rgb(0x83, 0xec, 0xff);
-const CYAN_DIM: Color32 = Color32::from_rgba_premultiplied(45, 92, 110, 120);
-const PANEL_BG: Color32 = Color32::from_rgb(0x0c, 0x1b, 0x36);
-const PANEL_DIVIDER: Color32 = Color32::from_rgba_premultiplied(45, 108, 130, 110);
 const PHONE_GREEN: Color32 = Color32::from_rgb(0x52, 0xe8, 0x8a);
 const SPEED_SIGN_RING: Color32 = Color32::from_rgb(0xff, 0x35, 0x3e);
 const SPEED_SIGN_TEXT: Color32 = Color32::from_rgb(0x16, 0x26, 0x47);
@@ -145,9 +142,10 @@ pub(super) fn draw_guidance(
     fit: &Fit,
     slots: &ClusterSlots,
     cluster: Option<&Cluster>,
+    palette: &ClusterPalette,
 ) {
     if let Some(cluster) = cluster {
-        guidance::draw(painter, fit, &cluster.nav, slots.nav_rect);
+        guidance::draw(painter, fit, &cluster.nav, slots.nav_rect, palette);
     }
 }
 
@@ -159,6 +157,7 @@ pub(super) fn draw_group(
     slots: &ClusterSlots,
     vehicle: &CarState,
     cluster: Option<&Cluster>,
+    palette: &ClusterPalette,
     group: ReadingGroup,
 ) {
     let mut text = ClusterText::new(painter, fit);
@@ -167,7 +166,7 @@ pub(super) fn draw_group(
             text.draw_field(FieldId::Temperature, &vehicle.outside_temperature.to_string());
             if let Some(cluster) = cluster {
                 if let Some(source) = &cluster.audio {
-                    draw_source_icon(painter, fit, source, slots.audio_icon_center);
+                    draw_source_icon(painter, fit, source, slots.audio_icon_center, palette);
                     text.draw_field(FieldId::Radio, &header_audio_text(source));
                 }
                 if let Some(clock) = cluster.clock {
@@ -205,7 +204,13 @@ fn speed_scale(speed_kmh: u16) -> [u16; 3] {
     [bottom.saturating_add(20), bottom.saturating_add(10), bottom]
 }
 
-fn draw_source_icon(painter: &Painter, fit: &Fit, source: &AudioSource, center: Pos2) {
+fn draw_source_icon(
+    painter: &Painter,
+    fit: &Fit,
+    source: &AudioSource,
+    center: Pos2,
+    palette: &ClusterPalette,
+) {
     let s = fit.scale();
     let c = fit.pos(center);
     let stroke = Stroke::new(2.0 * s, ICE);
@@ -213,7 +218,7 @@ fn draw_source_icon(painter: &Painter, fit: &Fit, source: &AudioSource, center: 
         // Broadcast radio uses the artwork's `cl-radio` vector emblem drawn by `upper::draw`.
         AudioSource::Radio(_) => {}
         AudioSource::Phone(_) => {
-            painter.circle_filled(c, 13.0 * s, PANEL_BG);
+            painter.circle_filled(c, 13.0 * s, palette.guidance_bg);
             let phone_stroke = Stroke::new(2.6 * s, PHONE_GREEN);
             draw_arc(painter, c + vec2(3.0 * s, 1.5 * s), 8.0 * s, 2.2, 4.1, 10, phone_stroke);
             painter.circle_filled(c + vec2(-2.5 * s, -5.5 * s), 2.1 * s, PHONE_GREEN);

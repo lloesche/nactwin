@@ -15,6 +15,7 @@ use super::cluster_fonts::cluster_layout;
 use super::fit::Fit;
 use super::motion::{Op, Paint, ReadingGroup};
 use super::raster::Sprites;
+use super::theme::ClusterPalette;
 use super::{STALE_TINT, SpriteKey, Video};
 
 /// Borrowed frame context needed to execute an upper-panel display list.
@@ -23,6 +24,7 @@ pub(super) struct UpperContext<'a> {
     pub slots: &'a ClusterSlots,
     pub vehicle: &'a CarState,
     pub cluster: Option<&'a Cluster>,
+    pub palette: &'a ClusterPalette,
     pub map: Option<Video>,
 }
 
@@ -49,19 +51,26 @@ pub(super) fn draw(
 
         match op.paint {
             Paint::Layer(id) => {
-                draw_layer(&target, fit, sprites, ctx.art, layout, id, Vec2::ZERO);
+                draw_layer(&target, fit, sprites, ctx, layout, id, Vec2::ZERO);
             }
             Paint::TranslatedLayer { id, offset } => {
-                draw_layer(&target, fit, sprites, ctx.art, layout, id, offset);
+                draw_layer(&target, fit, sprites, ctx, layout, id, offset);
             }
             Paint::Group(ids) => {
                 sprites.draw(&target, fit, SpriteKey::Group(ids), || {
-                    ids.iter().flat_map(|id| ctx.art.layer(id).iter()).collect()
+                    ids.iter()
+                        .flat_map(|&id| {
+                            ctx.art
+                                .layer(id)
+                                .iter()
+                                .enumerate()
+                                .map(move |(idx, shape)| ctx.palette.recolor_shape(id, idx, shape))
+                        })
+                        .collect()
                 });
             }
             Paint::Brick { color, rect } => {
-                let fill = ctx.art.brick_colors[color.index()];
-                target.rect_filled(fit.snap_rect(rect), 0.0, fill);
+                target.rect_filled(fit.snap_rect(rect), 0.0, ctx.palette.bricks[color.index()]);
             }
             Paint::Feed => {
                 if let Some(video) = ctx.map {
@@ -71,7 +80,7 @@ pub(super) fn draw(
                 }
             }
             Paint::Guidance => {
-                cluster::draw_guidance(&target, fit, ctx.slots, ctx.cluster);
+                cluster::draw_guidance(&target, fit, ctx.slots, ctx.cluster, ctx.palette);
             }
             Paint::Readings(group) => {
                 if group == ReadingGroup::Header {
@@ -83,7 +92,15 @@ pub(super) fn draw(
                         });
                     }
                 }
-                cluster::draw_group(&target, fit, ctx.slots, ctx.vehicle, ctx.cluster, group);
+                cluster::draw_group(
+                    &target,
+                    fit,
+                    ctx.slots,
+                    ctx.vehicle,
+                    ctx.cluster,
+                    ctx.palette,
+                    group,
+                );
             }
         }
     }
@@ -93,17 +110,18 @@ fn draw_layer(
     painter: &Painter,
     fit: &Fit,
     sprites: &mut Sprites<SpriteKey>,
-    art: &'static Artwork,
+    ctx: &UpperContext<'_>,
     layout: &'static super::cluster_fonts::ClusterLayout,
     id: &'static str,
     offset: Vec2,
 ) {
     sprites.draw_offset(painter, fit, SpriteKey::Layer(id), offset, || {
-        art.layer(id)
+        ctx.art
+            .layer(id)
             .iter()
             .enumerate()
             .filter(|&(path_idx, _)| !layout.is_replaced_path(id, path_idx))
-            .map(|(_, shape)| shape)
+            .map(|(path_idx, shape)| ctx.palette.recolor_shape(id, path_idx, shape))
             .collect()
     });
 }

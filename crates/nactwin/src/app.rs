@@ -817,6 +817,10 @@ impl NactwinApp {
         let displays = self.displays();
         let cluster = self.controls.cluster();
         let upper = self.vehicle.upper_display();
+        let active_theme = self.sidebar.settings().saved().cluster_theme;
+        let theme_colors =
+            self.session.themes().and_then(|table| table.get(&active_theme)).copied();
+        self.dashboard.set_theme_colors(theme_colors, upper, now);
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let rect = ui.max_rect();
             self.dashboard.show(
@@ -1013,6 +1017,7 @@ mod tests {
                 resources: cache.firmware.join("resources.tar.gz"),
                 maps: None,
                 version: Some("fw".into()),
+                themes: None,
             })
         }
     }

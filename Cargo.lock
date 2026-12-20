@@ -1891,6 +1891,7 @@ dependencies = [
  "flate2",
  "nac-iio",
  "nac-vuc",
+ "png",
  "roxmltree",
  "rust-lzo1x",
  "serde_json",

@@ -126,10 +126,13 @@ and BSI/climate/park-aid/CDC messages (`0x224`, `0x1a9`, `0x19b`, `0x364`, `0x1d
 
 ## What the real cluster displays
 
-- **Top cyan header bar (from reference photos):** ambient temperature on the left (vehicle
-  sensor, not sent by the head unit), active audio/radio/media/phone source icon and label in the
-  centre-right slot (`cl-radio`), and `HH:MM` clock on the far right (`cl-clock`). The real
-  cluster's use of the BSI clock is **inferred** from PSA bus behaviour.
+- **Top header bar (from reference photos and real-car video):** ambient temperature on the left
+  (vehicle sensor, not sent by the head unit), active audio/radio/media/phone source icon and label
+  in the centre-right slot (`cl-radio`), and `HH:MM` clock on the far right (`cl-clock`). The real
+  cluster's use of the BSI clock is **inferred** from PSA bus behaviour. The header bar, accents,
+  selection highlight and (for full-colour themes) gauge backdrop follow the active colour theme
+  selected on the touchscreen (**observed** for themes 1–4; themes 5–8 and the pre-start backdrop
+  **inferred**; see [dashboard.md](dashboard.md)).
 - **Speed-limit sign (from reference photos; display gate from firmware code):** circular
   ice-white sign with red border and dark digits in the lower-right of the left instruments pane
   (`cl-speed-limit`), gated by `0x1e9`'s speed-display authorization bit.
@@ -195,8 +198,9 @@ and BSI/climate/park-aid/CDC messages (`0x224`, `0x1a9`, `0x19b`, `0x364`, `0x1d
   `Vehicle` model, `VucSession`, `soft-gpu` Vivante fbdev-EGL blitting into `/dev/fb0`
   `(800, 0, 800, 480)`, `nactwin` ten-field cluster lettering with bundled open fonts
   (`Cluster260-Regular.ttf` and `Questrial-Regular.ttf`), speed-limit rendering, default-on CAN
-  turn-by-turn guidance fallback (`--no-cluster-guidance` to disable), and `--vnc --vuc` attach
-  mode.
+  turn-by-turn guidance fallback (`--no-cluster-guidance` to disable), dynamic OKLCH cluster theme
+  recolouring with mosaic transition (themes 1–4 observed, 5–8 and pre-start inferred), and
+  `--vnc --vuc` attach mode.
 - **Verified:** unit and fuzz tests in `nac-cluster`, `nac-vuc`, `nac-image`, `soft-gpu` and
   `nactwin` (`make check`); live headless QEMU boot with maps and `soft-gpu` capturing live
   800×480 dark-theme `GenKit` LVDS2 map frames alongside real outgoing `NavigationApp` CAN frames

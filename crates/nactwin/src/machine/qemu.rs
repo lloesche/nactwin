@@ -1188,6 +1188,7 @@ mod tests {
             resources: "resources.tar.gz".into(),
             maps: None,
             version: version.map(str::to_owned),
+            themes: None,
         };
         let nand = |version| launcher.config(&image(version)).unwrap().nand;
         assert_eq!(nand(Some("21.08.90.52 NAC")), Path::new("machine/nand.img"));

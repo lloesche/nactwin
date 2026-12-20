@@ -6,6 +6,7 @@
 //! textured rectangles. When the window's size changes, the sprites drawn so far are stretched
 //! for a moment and rendered afresh once the size has settled.
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
 
 use eframe::egui::{
@@ -32,12 +33,13 @@ pub struct Raster {
 
 /// Renders `shapes` (in scene units) at `scale` pixels per unit into an image covering just
 /// them, inside the canvas `canvas`. `None` if nothing of them is on the canvas.
-pub fn render<'a>(
-    shapes: impl IntoIterator<Item = &'a Shape> + Clone,
+pub fn render<S: Borrow<Shape>>(
+    shapes: impl IntoIterator<Item = S> + Clone,
     canvas: Rect,
     scale: f32,
 ) -> Option<Raster> {
-    let bounds = shapes.clone().into_iter().fold(Rect::NOTHING, |b, s| b.union(s.bounds()));
+    let bounds =
+        shapes.clone().into_iter().fold(Rect::NOTHING, |b, s| b.union(s.borrow().bounds()));
     let bounds = bounds.intersect(canvas);
     if !bounds.is_positive() {
         return None;
@@ -49,7 +51,7 @@ pub fn render<'a>(
     let mut pixmap = Pixmap::new(size.x as u32, size.y as u32)?;
     let transform = Transform::from_row(scale, 0.0, 0.0, scale, -min.x, -min.y);
     for shape in shapes {
-        draw(&mut pixmap, shape, transform);
+        draw(&mut pixmap, shape.borrow(), transform);
     }
     let area = Rect::from_min_max((min / scale).to_pos2(), (max / scale).to_pos2());
     Some(Raster { pixmap, area })
@@ -197,32 +199,44 @@ impl<K: Clone + Eq + std::hash::Hash + std::fmt::Debug> Sprites<K> {
         }
     }
 
+    /// Drops cached sprites whose keys fail `keep`, leaving unaffected sprites (such as static
+    /// cockpit plates and control poses) uploaded on the GPU.
+    pub fn retain(&mut self, keep: impl Fn(&K) -> bool) {
+        self.sprites.retain(|key, _| keep(key));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &K> {
+        self.sprites.keys()
+    }
+
     /// Draws the sprite `key`, rendering it from `shapes` (scene units) the first time.
-    pub fn draw<'a>(
+    pub fn draw<S: Borrow<Shape>>(
         &mut self,
         painter: &Painter,
         fit: &Fit,
         key: K,
-        shapes: impl FnOnce() -> Vec<&'a Shape>,
+        shapes: impl FnOnce() -> Vec<S>,
     ) {
         self.draw_offset(painter, fit, key, Vec2::ZERO, shapes);
     }
 
     /// Draws the sprite `key` translated by `offset` (in scene units), rendering it from `shapes`
     /// the first time. Clipping and opacity are taken from `painter`.
-    pub fn draw_offset<'a>(
+    pub fn draw_offset<S: Borrow<Shape>>(
         &mut self,
         painter: &Painter,
         fit: &Fit,
         key: K,
         offset: Vec2,
-        shapes: impl FnOnce() -> Vec<&'a Shape>,
+        shapes: impl FnOnce() -> Vec<S>,
     ) {
         let scale = self.scale;
         let sprite = self.sprites.entry(key.clone()).or_insert_with(|| {
             let canvas = Rect::from_min_size(Pos2::ZERO, fit.canvas());
             let started = std::time::Instant::now();
-            let raster = render(shapes(), canvas, scale)?;
+            let list = shapes();
+            let raster = render(list.iter().map(Borrow::borrow), canvas, scale)?;
             log::debug!("rendered {key:?} at {scale:.3} px/unit in {:?}", started.elapsed());
             let size = [raster.pixmap.width() as usize, raster.pixmap.height() as usize];
             let image = ColorImage::from_rgba_premultiplied(size, raster.pixmap.data());
@@ -336,5 +350,20 @@ mod tests {
         let red = Paint::Solid(Color { rgb: [255, 0, 0], alpha: 1.0 });
         let canvas = Rect::from_min_size(pos2(50.0, 50.0), vec2(10.0, 10.0));
         assert!(render(&[square(Some(red), None)], canvas, 1.0).is_none());
+    }
+
+    #[test]
+    fn sprites_retain_drops_only_filtered_keys_and_preserves_scale() {
+        let mut sprites = Sprites::<u8>::default();
+        sprites.settle(1.5, 0.0);
+        for key in [0u8, 1, 2, 3] {
+            sprites.sprites.insert(key, None);
+        }
+        sprites.retain(|&k| k < 2);
+        assert_eq!(sprites.scale, 1.5);
+        assert!(sprites.sprites.contains_key(&0));
+        assert!(sprites.sprites.contains_key(&1));
+        assert!(!sprites.sprites.contains_key(&2));
+        assert!(!sprites.sprites.contains_key(&3));
     }
 }

@@ -9,6 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use nac_image::factory::{Catalogue, CodingReport};
+use nac_image::theme::ThemeTable;
 use nac_link::{Stop, Traffic};
 
 use crate::error_chain;
@@ -97,6 +98,7 @@ struct Launch {
     vuc_traffic: Arc<Traffic>,
     version: Option<String>,
     media: MediaSet,
+    themes: Option<ThemeTable>,
 }
 
 /// The running machine, and what it installs until it has (see [`Machine::install_complete`]).
@@ -116,6 +118,7 @@ type Notify = Arc<dyn Fn() + Send + Sync>;
 pub struct Session {
     catalogue: Option<Catalogue>,
     coding_revision: u64,
+    themes: Option<ThemeTable>,
     firmware: Arc<dyn Firmware>,
     launcher: Arc<dyn Launcher>,
     cache_root: PathBuf,
@@ -184,6 +187,12 @@ impl Session {
         self.catalogue.as_ref()
     }
 
+    /// Touchscreen theme colours extracted from the firmware update medium after a local machine
+    /// has started.
+    pub fn themes(&self) -> Option<&ThemeTable> {
+        self.themes.as_ref()
+    }
+
     /// `cache_root` holds one directory per firmware; `record` is the launcher's machine's;
     /// `notify` is called from worker threads when there is news (e.g. to request a repaint).
     pub fn new(
@@ -203,6 +212,7 @@ impl Session {
         let mut session = Session {
             catalogue: None,
             coding_revision: 0,
+            themes: None,
             firmware,
             launcher,
             cache_root,
@@ -438,7 +448,13 @@ impl Session {
                 let launched = launcher
                     .launch(&image, &settings, Arc::clone(&vuc_traffic), &cancel)
                     .map(|machine| {
-                        Box::new(Launch { machine, vuc_traffic, version: image.version, media })
+                        Box::new(Launch {
+                            machine,
+                            vuc_traffic,
+                            version: image.version,
+                            media,
+                            themes: image.themes,
+                        })
                     });
                 report(RunEvent::Launched(launched));
             }
@@ -593,6 +609,7 @@ impl Session {
                 }
                 if file.kind == FileKind::Firmware && installed::is_update(&self.installed, &file) {
                     self.replace_catalogue(None);
+                    self.themes = None;
                 }
                 self.media.add(file);
             }
@@ -605,8 +622,9 @@ impl Session {
             RunEvent::Progress(progress) => Phase::Preparing(progress),
             RunEvent::Prepared(Ok(())) => Phase::Launching,
             RunEvent::Launched(Ok(launch)) => {
-                let Launch { mut machine, vuc_traffic, version, media } = *launch;
+                let Launch { mut machine, vuc_traffic, version, media, themes } = *launch;
                 self.replace_catalogue(machine.take_coding());
+                self.themes = themes;
                 for text in machine.take_notices() {
                     self.notice(text, false);
                 }
@@ -616,6 +634,7 @@ impl Session {
             }
             RunEvent::Prepared(Err(error)) => {
                 self.replace_catalogue(None);
+                self.themes = None;
                 self.powered = false;
                 self.boot_due = false;
                 let error = error_chain(&error);
@@ -624,6 +643,7 @@ impl Session {
             }
             RunEvent::Launched(Err(error)) => {
                 self.replace_catalogue(None);
+                self.themes = None;
                 self.powered = false;
                 self.boot_due = false;
                 log::error!("launching head unit: {}", error.log_detail());
@@ -743,6 +763,7 @@ mod tests {
                 resources: cache.firmware.join("resources.tar.gz"),
                 maps: media.maps.as_ref().map(|_| cache.maps.join("maps.img")),
                 version: media.firmware.as_ref().and_then(|f| f.version.clone()),
+                themes: None,
             })
         }
     }

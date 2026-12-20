@@ -14,7 +14,8 @@
 //! block group.
 //!
 //! [`Tally`] sizes an image for its entries before it is built; `Ext2Reader` (the `reader`
-//! feature, for tests) reads an image back, to check what was built. This module holds what they
+//! feature) reads an image back both for tests and for runtime asset extraction from the prepared
+//! update medium. This module holds what they
 //! share: the format's constants, its entry types and byte order; [`is_superblock`] tells an
 //! ext2/3/4 filesystem by its magic.
 
@@ -27,7 +28,7 @@ mod tests;
 
 pub use builder::Ext2Builder;
 #[cfg(any(test, feature = "reader"))]
-pub use reader::{DirEntry, Ext2Reader, Stat};
+pub use reader::{DirEntry, Ext2File, Ext2Reader, Stat};
 pub use tally::Tally;
 
 use std::io;
