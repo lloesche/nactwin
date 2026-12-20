@@ -10,7 +10,7 @@ and handles touch, steering-wheel and panel input.
 
 | Area | On the unit | In the emulator |
 |---|---|---|
-| CPU and ABI | i.MX6 Quad; userland ARMv7, soft-float EABI (`/lib/ld-linux.so.3`) | QEMU `q35`, host CPU under WHPX (Windows) or KVM (Linux), 8 virtual CPUs by default (see [Speed](#speed)); ARMv7 firmware processes run under static `qemu-arm` (`-cpu cortex-a9`, `-B 0`, user mappings below `0x3f000000`; see [usermode.md](usermode.md)) |
+| CPU and ABI | i.MX6 Quad; userland ARMv7, soft-float EABI (`/lib/ld-linux.so.3`) | QEMU `q35`, host CPU under WHPX (Windows) or KVM (Linux), 4 cores as the unit (see [Speed](#speed)); ARMv7 firmware processes run under static `qemu-arm` (`-cpu cortex-a9`, `-B 0`, user mappings below `0x3f000000`; see [usermode.md](usermode.md)) |
 | RAM | 2 GB DDR3 | 5 GiB by default (`--memory 5120`): the unit's 2 GB plus the [emulation's overhead](architecture.md#memory) |
 | Kernel | 3.10.17-rt12 i.MX BSP with Continental drivers | Linux 6.6 LTS (`6.6.165`, built by `make kernel`), the machine's own x86-64 configuration, [`emu/kernel/nac-x86.config`](../emu/kernel/nac-x86.config) (`CONFIG_PREEMPT`, `CONFIG_CGROUP_FAVOR_DYNMODS`, `CONFIG_BINFMT_MISC`, `CONFIG_OF`, legacy cgroups, virtio, 9p, uinput/CUSE, MTD/UBI/UBIFS, overlayfs, sound, I2C, eCryptfs, netfilter, USB device classes), `SETUP_DTB` support ([`x86-dtb.patch`](../emu/kernel/x86-dtb.patch) and [`qemu-setup-dtb.patch`](../emu/kernel/qemu-setup-dtb.patch), see [boot.md](boot.md)), and drivers of ours: the [low-voltage detector](../emu/kernel/nac-vlow.patch), the [NAND](../emu/kernel/nac-nand.patch), the [VUC bus](../emu/kernel/vuc-bus.patch) (see [vuc.md](vuc.md)), the [SoC temperature](../emu/kernel/soc-thermal.patch) (see [thermal.md](thermal.md)), the [SoC's GPIOs](../emu/kernel/nac-gpio.patch) (see [gpio.md](gpio.md)), the [bootloader exchange data](../emu/kernel/nac-shm-access.patch) (see [imageio.md](imageio.md)), the [sound cards](../emu/kernel/nac-audio.patch) (see [sound.md](sound.md)), the [I2C buses](../emu/kernel/nac-i2c.patch) (see [i2c.md](i2c.md)), the [CAAM](../emu/kernel/caam-blob.patch) with the unit's eCryptfs extension for it ([`blob_key`](../emu/kernel/ecryptfs-blob-key.patch)) (see [caam.md](caam.md)) and [Continental's devices](conti-devices.md) (the kernel trace buffer, the telematics box's USB supervision, the watchdog proxy), applied in the order of [`emu/kernel/series`](../emu/kernel/series) |
 | Boot | the bootloader's parameters (`root=`, `run_rsn=`, `boot_inf=`, `img_inf_raw=`), the kernel's initramfs starting the DSP's boot (`avDiranaBoot`) and switching to the root filesystem | the host appends the bootloader's parameters ([`nac-image::bootloader`](../crates/nac-image/src/bootloader.rs)); [`nac-init`](../guest/crates/nac-init) does what the initramfs does ([boot.md](boot.md)) |
@@ -763,15 +763,16 @@ first line; a client attaching later sees what follows (and `serial.log` has the
 
 The x86-64 virtual machine runs the guest kernel natively on the host CPU under WHPX (Windows) or
 KVM (Linux), while the firmware's ARMv7 userland processes are translated by `qemu-arm` (see
-[usermode.md](usermode.md)). The machine defaults to eight virtual CPUs to offset the cost of ARM
-translation. In three warm boots per CPU count under WHPX with Navigation saved, the median time
-from unlock to a map on the touchscreen was 38 s with four virtual CPUs, 31 s with six and 29 s
-with eight. Median host CPU use over the first 100 s was 24%, 30% and 38% respectively, including
-background work.
+[usermode.md](usermode.md)). The machine has the unit's four cores by default. With
+[`nac-cgroup-proc-order.patch`](../emu/kernel/nac-cgroup-proc-order.patch) removing the boot
+cgroup retry storm, four virtual CPUs meet the car's timeline with zero stalls and lower host
+CPU use: on warm WHPX boots, Navigation-last reaches the touchscreen map in 25 s (cluster 21 s,
+operational 61 s) versus 22 s with six and 21 s with eight, and Radio-last renders the unprompted
+cluster map in 40 s (versus 32 s with six and 29 s with eight).
 
-Use `--cpus 4` with `nac-boot` or `nac-check` to match the i.MX6 Quad's physical core count.
-[`MachineConfig::cpus`](../crates/nac-emu/src/machine.rs) accepts 1 to 8, limited by
-`CONFIG_NR_CPUS=8` in [the guest kernel configuration](../emu/kernel/nac-x86.config).
+Use `--cpus` with `nac-boot` or `nac-check` to override the core count;
+[`MachineConfig::cpus`](../crates/nac-emu/src/machine.rs) accepts 1 to 8 (`MAX_CPUS = 8`, limited
+by `CONFIG_NR_CPUS=8` in [the guest kernel configuration](../emu/kernel/nac-x86.config)).
 
 More cores don't make up for work that only exists in the emulator. On the earlier ARM machine,
 what kept the CPU busy after boot (measured from `/proc` every 15 s, DLT and the crash reports) was mostly
