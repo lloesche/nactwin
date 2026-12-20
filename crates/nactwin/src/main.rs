@@ -80,6 +80,16 @@ fn main() -> ExitCode {
         "nactwin",
         native,
         Box::new(move |cc| {
+            if let Some(state) = &cc.wgpu_render_state {
+                let adapter = eframe::egui_wgpu::adapter_info_summary(&state.adapter.get_info());
+                log::info!("dashboard renderer: {adapter}");
+                // wgpu sends device loss to this callback instead of its normal error handler.
+                state.device.set_device_lost_callback(|reason, message| {
+                    if reason != eframe::wgpu::DeviceLostReason::Destroyed {
+                        log::error!("dashboard GPU device lost ({reason:?}): {message}");
+                    }
+                });
+            }
             let ctx = cc.egui_ctx.clone();
             let mut session =
                 Session::new(firmware, launcher, data_dir, record, move || ctx.request_repaint());
