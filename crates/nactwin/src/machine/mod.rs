@@ -16,15 +16,42 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+use nac_image::update::System;
 use nac_link::{Stop, Traffic};
 use thiserror::Error;
 
 use crate::firmware::BootImage;
-use crate::session::Stage;
 use crate::settings::EffectiveSettings;
 
 pub use external::ExternalLauncher;
 pub use qemu::{QemuLauncher, RUN_DIR, RUNTIME_ENV, Runtime};
+
+/// Startup steps reported by the local emulator before production takes over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Starting,
+    FactoryLoading,
+    Updating,
+}
+
+impl Stage {
+    pub(crate) fn local(system: Option<System>) -> Option<Self> {
+        match system {
+            None => Some(Self::Starting),
+            Some(System::FactoryLoading) => Some(Self::FactoryLoading),
+            Some(System::Update) => Some(Self::Updating),
+            Some(System::Production) => None,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Starting => "starting the head unit",
+            Self::FactoryLoading => "loading the new unit in the factory",
+            Self::Updating => "installing the firmware update",
+        }
+    }
+}
 
 /// Where a running machine can be reached.
 #[derive(Clone, Debug, PartialEq, Eq)]

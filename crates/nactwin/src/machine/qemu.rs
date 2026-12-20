@@ -20,7 +20,9 @@ use nac_vuc::config::VucConfig;
 use nac_vuc::host::{Shutdown, SupplyFail};
 use nac_vuc::power::FAST_SHUTDOWN_TIMEOUT;
 
-use super::{Endpoints, Launcher, Machine, MachineError, MachineState, ShutdownMode, embedded};
+use super::{
+    Endpoints, Launcher, Machine, MachineError, MachineState, ShutdownMode, Stage, embedded,
+};
 use crate::car::{BroadcastSource, Car, CarLinks, CarSettings};
 use crate::error_chain;
 use crate::firmware::BootImage;
@@ -570,8 +572,8 @@ impl Machine for QemuMachine {
         self.worker_state.lock().system == Some(System::Production)
     }
 
-    fn startup(&self) -> Option<crate::session::Stage> {
-        crate::session::Stage::local(self.worker_state.lock().system)
+    fn startup(&self) -> Option<Stage> {
+        Stage::local(self.worker_state.lock().system)
     }
 
     fn state(&mut self) -> MachineState {

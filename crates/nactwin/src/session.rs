@@ -15,36 +15,10 @@ use crate::firmware::{
     BootImage, CacheDirs, FileKind, Firmware, FirmwareError, MediaFile, MediaSet, Progress,
 };
 use crate::installed::{self, Plan, Record};
-use crate::machine::{Endpoints, Launcher, Machine, MachineError, MachineState, ShutdownMode};
+use crate::machine::{
+    Endpoints, Launcher, Machine, MachineError, MachineState, ShutdownMode, Stage,
+};
 use crate::settings::EffectiveSettings;
-use nac_image::update::System;
-
-/// Startup steps reported by the local emulator before production takes over.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stage {
-    Starting,
-    FactoryLoading,
-    Updating,
-}
-
-impl Stage {
-    pub(crate) fn local(system: Option<System>) -> Option<Self> {
-        match system {
-            None => Some(Self::Starting),
-            Some(System::FactoryLoading) => Some(Self::FactoryLoading),
-            Some(System::Update) => Some(Self::Updating),
-            Some(System::Production) => None,
-        }
-    }
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Starting => "Starting the head unit",
-            Self::FactoryLoading => "Loading the new unit in the factory",
-            Self::Updating => "Installing the firmware update",
-        }
-    }
-}
 
 /// Where the session stands.
 #[derive(Clone, Debug, PartialEq)]

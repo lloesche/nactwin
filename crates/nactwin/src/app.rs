@@ -27,10 +27,10 @@ use crate::events::{
     TouchPhase, Unit,
 };
 use crate::firmware::FileKind;
-use crate::machine::ShutdownMode;
+use crate::machine::{ShutdownMode, Stage};
 use crate::net::Status;
 use crate::screenshot::Screenshot;
-use crate::session::{Phase, Session, Stage};
+use crate::session::{Phase, Session};
 use crate::settings::UserSettings;
 use crate::sidebar::{DisplayInfo, Sidebar, SidebarAction, SidebarView};
 use crate::ui::{BUSY, ChipState, GOOD, MUTED, chip_state, console_toggle};
@@ -590,6 +590,7 @@ impl NactwinApp {
             self.send_vuc(&[clock]);
         }
         self.sync_cluster_display();
+        // Attached power-off can put the BSI in standby without sending another message.
         self.refresh_vuc_sync();
         self.update_usb();
         if let Some(at) = self.vehicle.deadline() {
@@ -858,7 +859,7 @@ fn phase_summary(phase: &Phase, startup: Option<Stage>, attached: bool) -> (Colo
         Phase::Preparing(p) => (BUSY, format!("preparing: {}", p.stage)),
         Phase::Launching => (BUSY, "starting the emulator".into()),
         Phase::Running { version, .. } => match startup {
-            Some(stage) => (BUSY, stage.label().to_ascii_lowercase()),
+            Some(stage) => (BUSY, stage.label().into()),
             None => (
                 GOOD,
                 match version {
@@ -1894,7 +1895,6 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let (sent_tx, sent_rx) = std::sync::mpsc::channel();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
@@ -1909,8 +1909,7 @@ mod tests {
                 )
                 .unwrap();
             stream.flush().unwrap();
-            let _ = sent_tx.send(());
-            done_rx.recv().unwrap();
+            done_rx.recv_timeout(Duration::from_secs(10)).unwrap();
             stream.set_nonblocking(true).unwrap();
             let mut probe = [0u8; 64];
             let closed = loop {
@@ -1931,21 +1930,14 @@ mod tests {
         t.app.attach = Some("127.0.0.1:5900".parse().unwrap());
         t.app.attach_vuc = Some(addr);
         t.app.vehicle.set_ignition(true);
-        loop {
-            t.frame(false);
-            match sent_rx.recv_timeout(Duration::from_millis(5)) {
-                Ok(()) => break,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    panic!("VUC test server exited before sending power off");
-                }
-            }
-        }
+        let deadline = Instant::now() + Duration::from_secs(5);
         while t.app.vehicle.can().life_phase.is_awake() {
+            assert!(Instant::now() < deadline, "timed out waiting for standby");
             assert!(!server.is_finished(), "VUC test server exited unexpectedly");
             t.frame(false);
             thread::sleep(Duration::from_millis(5));
         }
+        assert_eq!(*t.app.vuc_sync.lock().unwrap(), t.app.vuc_sync_messages());
         // Pump several more frames: the link must stay on the single original connection.
         for _ in 0..10 {
             t.frame(false);

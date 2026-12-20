@@ -550,6 +550,14 @@ fn format_mm_ss(duration: Duration) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
 }
 
+fn stage_title(stage: machine::Stage) -> String {
+    let mut title = stage.label().to_owned();
+    if let Some(first) = title.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    title
+}
+
 /// The head unit's state in words, for the sidebar.
 fn unit_status(
     session: &Session,
@@ -587,12 +595,12 @@ fn unit_status(
             status.lines = media_lines(session);
         }
         Phase::Launching => {
-            status.title = "Starting the head unit".into();
+            status.title = stage_title(machine::Stage::Starting);
             status.busy = true;
         }
         Phase::Running { .. } => {
             if let Some(stage) = session.startup() {
-                status.title = stage.label().into();
+                status.title = stage_title(stage);
                 status.busy = true;
                 status.lines.push(line(
                     "Leave the app open. Red messages in the unit's serial console can be normal."

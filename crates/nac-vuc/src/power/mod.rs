@@ -575,12 +575,12 @@ impl PowerMachine {
     }
 
     fn on_soc_ready(&mut self, vehicle: &Vehicle, now: Instant, out: &mut Vec<PowerOutput>) {
-        let Phase::Booting { target_on, .. } = self.phase else {
+        let Some(mode) = self.boot_mode() else {
             return;
         };
         if self.ntw.is_standby() {
             self.enter_normal_shutdown(now, out);
-        } else if target_on && self.is_awake_for_boot(vehicle) {
+        } else if mode == AppMode::UserOn && self.is_awake_for_boot(vehicle) {
             self.enter_user_on_entering(now, out);
         } else {
             self.enter_visual_off_entering(now, out);

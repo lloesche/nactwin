@@ -202,10 +202,11 @@ impl Layout {
             return match binding {
                 Binding::Key(key) => Some(Target::Key(key)),
                 Binding::Pair { first, second } => {
-                    Some(Target::Key(match control.two_way_end(p)? {
+                    let key = match control.two_way_end(p)? {
                         End::First => first,
                         End::Second => second,
-                    }))
+                    };
+                    Some(Target::Key(key))
                 }
                 Binding::Roller { push, axis } => Some(Target::Wheel { axis, push: Some(push) }),
                 Binding::Knob { push, .. } if control.is_cap(p) => Some(Target::Key(push)),

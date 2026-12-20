@@ -36,8 +36,6 @@ const KEY_FOB: &str = include_str!("../../../assets/cockpit/key-fob.json");
 
 /// The scene layer the steering-wheel kit replaces.
 const STEERING_WHEEL: &str = "steering-wheel";
-/// The head-unit START/STOP control, right after which the smart key fob overlay is drawn.
-const START_BUTTON: &str = "hu-start";
 
 /// The embedded artwork, read on first use.
 pub fn artwork() -> &'static Artwork {
@@ -396,7 +394,14 @@ impl Artwork {
 
         let mut controls = Vec::new();
         let mut order = Vec::new();
-        let mut key_fob_placed = false;
+        for id in ["hu-start", "key-fob"] {
+            if scene.draw_order.iter().filter(|entry| *entry == id).count() != 1 {
+                return Err(format!("cockpit.json: drawOrder must contain {id} once"));
+            }
+        }
+        if head_unit.controls.iter().any(|control| control.id == "key-fob") {
+            return Err("head-unit.json: key-fob is reserved for the smart key".into());
+        }
         for id in scene.draw_order {
             if id == STEERING_WHEEL {
                 order.push(Item::Layer(wheel.base.clone()));
@@ -404,22 +409,15 @@ impl Artwork {
                     order.push(Item::Control(controls.len()));
                     controls.push(wheel_control(def, &wheel_matrix)?);
                 }
+            } else if id == "key-fob" {
+                order.push(Item::Control(controls.len()));
+                controls.push(key_fob_control(&key_fob.draw_order, &key_fob.controls)?);
             } else if let Some(def) = head_unit.controls.iter().find(|c| c.id == id) {
                 order.push(Item::Control(controls.len()));
                 controls.push(posed_control(def).map_err(|e| format!("head-unit.json: {e}"))?);
-                if def.id == START_BUTTON {
-                    order.push(Item::Control(controls.len()));
-                    controls.push(key_fob_control(&key_fob.draw_order, &key_fob.controls)?);
-                    key_fob_placed = true;
-                }
             } else {
                 order.push(Item::Layer(id));
             }
-        }
-        if !key_fob_placed {
-            return Err(format!(
-                "cockpit.json: drawOrder missing {START_BUTTON} for key-fob placement"
-            ));
         }
         let mut overhead_order = vec![Item::Layer(overhead.base)];
         for def in &overhead.controls {
@@ -862,20 +860,6 @@ mod tests {
             )
             .is_err()
         );
-        let missing_start_anchor = SCENE.replace("\"hu-start\",", "");
-        assert_ne!(missing_start_anchor, SCENE);
-        assert!(
-            Artwork::parse(
-                &missing_start_anchor,
-                HEAD_UNIT,
-                WHEEL,
-                PRE_START,
-                CLUSTER_MOTION,
-                OVERHEAD,
-                KEY_FOB,
-            )
-            .is_err()
-        );
         let rocker_in_head_unit = HEAD_UNIT.replacen("\"button\"", "\"rocker\"", 1);
         assert_ne!(rocker_in_head_unit, HEAD_UNIT);
         assert!(
@@ -890,6 +874,43 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn the_scene_names_the_start_button_and_smart_key_exactly_once() {
+        for name in ["hu-start", "key-fob"] {
+            let item = format!("\"{name}\",");
+            for replacement in [String::new(), item.repeat(2)] {
+                let scene = SCENE.replace(&item, &replacement);
+                assert!(
+                    Artwork::parse(
+                        &scene,
+                        HEAD_UNIT,
+                        WHEEL,
+                        PRE_START,
+                        CLUSTER_MOTION,
+                        OVERHEAD,
+                        KEY_FOB,
+                    )
+                    .is_err()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_head_unit_control_cannot_replace_the_smart_key() {
+        let conflicting = HEAD_UNIT.replace("\"id\":\"hu-volume\"", "\"id\":\"key-fob\"");
+        let result = Artwork::parse(
+            SCENE,
+            &conflicting,
+            WHEEL,
+            PRE_START,
+            CLUSTER_MOTION,
+            OVERHEAD,
+            KEY_FOB,
+        );
+        assert!(result.err().unwrap().contains("reserved"));
     }
 
     #[test]
