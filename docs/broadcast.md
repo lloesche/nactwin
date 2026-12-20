@@ -95,9 +95,15 @@ register is the station's multipath. When the stations on air change, the tuners
 frequency and receive anew; a station that keeps its PI keeps sending, with a new radio text
 (its A/B flag turned) or AF list.
 
-**RDS.** Programme service name (0A groups, their block C carrying the AF list by method A),
-radio text (2A). The radio text is the title the station's stream announces (its ICY metadata),
-as broadcasters' RDS encoders send the title playing, else the programme's name.
+**RDS.** Programme service name (0A groups, their block C carrying the AF list by method A) and
+radio text (2A), scheduled at standard broadcast proportions (11.4 groups/s total): 75 % 0A
+(~8.6 groups/s, above IEC 62106 / EN 50067's nominal 4 groups/s PS rate) and 25 % 2A (~2.9
+groups/s, close to IEC 62106's 0.2 full 64-character RadioText messages/s). Stations carrying
+ALERT-C traffic use a 16-group cycle: 68.75 % 0A, 12.5 % 2A, 6.25 % 3A (alternating the two
+ISO 14819-1 system variants) and 12.5 % 8A (sent in consecutive pairs for message confirmation;
+18.75 % combined TMC, within the typical 15–25 % RDS-TMC broadcast share). The radio text is the title the
+station's stream announces (its ICY metadata), as broadcasters' RDS encoders send the title
+playing, else the programme's name.
 
 At a parked car in Hamburg's centre about 400 stations reach the antenna above 0 dBµV, the city's
 own (NDR 2, NDR 90,3, Radio Hamburg from Billwerder-Moorfleet) near 78 dBµV; in Frankfurt the hr
@@ -145,7 +151,9 @@ emulated DSP is a register model, so the host stands in for that path:
   ([`nac_dirana::dsp`](../crates/nac-dirana/src/dsp.rs)): its source (audio register `20`, the
   input's ID that `CConnection::connectInput` writes; the first tuner is input 0), its mute
   (Y `f4409b`: `0000` muted, `07ff` open) and its main volume (Y `f44084` and `f44085`, two
-  linear gain stages, `07ff` for 1). During a seek the tuner mutes its own path (Y `f440e2`,
+  linear gain stages, `07ff` for 1). Both volume stages reset to zero, matching the DSP's
+  silent power-on state, so the channel stays silent until the firmware writes both stages.
+  During a seek the tuner mutes its own path (Y `f440e2`,
   same values) while the channel stays open. When the tuner feeds the channel, either mute
   silences it.
 - **The amplifier.** On FM the product of the two gains is 0.0036 at the default volume (15)

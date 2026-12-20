@@ -77,6 +77,7 @@ struct Shared {
     changed: Condvar,
 }
 
+#[derive(Default)]
 struct State {
     tuning: Option<Tuning>,
     /// The volume (linear).
@@ -118,10 +119,8 @@ impl Player {
     /// Starts the player, its sound to `output`, finding streams in `directory`; the titles
     /// the streams announce go to `titles`.
     pub fn spawn(output: Output, directory: Directory, titles: TitleHandler) -> Self {
-        let shared = Arc::new(Shared {
-            state: Mutex::new(State { tuning: None, gain: 1.0, generation: 0, closed: false }),
-            changed: Condvar::new(),
-        });
+        let shared =
+            Arc::new(Shared { state: Mutex::new(State::default()), changed: Condvar::new() });
         let player = Arc::clone(&shared);
         let spawned = thread::Builder::new().name("radio sound".into()).spawn(move || {
             let (sink, lead) = match &output {

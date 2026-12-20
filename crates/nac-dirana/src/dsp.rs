@@ -41,16 +41,17 @@ pub struct Primary {
 }
 
 impl Primary {
-    /// The channel after the chip's reset: no source, open, at full volume.
-    pub const RESET: Primary = Primary { source: None, muted: false, gain: 1.0 };
+    /// The channel after the chip's reset: no source, open, volume stages at zero (silent).
+    pub const RESET: Primary = Primary { source: None, muted: false, gain: 0.0 };
 
     /// The channel as set in the audio register `register` reads and the memories `word`
     /// reads (`None` for what was never written, which counts as the chip's reset state: no
-    /// source, open, at full volume).
+    /// source, mutes open, volume stages at zero so the channel stays silent until both stages
+    /// are written).
     pub fn read(register: impl Fn(u8) -> Option<u8>, word: impl Fn(u32) -> Option<i16>) -> Self {
         let source = register(SOURCE);
         let muted = word(MUTE) == Some(0) || (source == Some(TUNER) && word(TUNER_MUTE) == Some(0));
-        let gain = VOLUME.iter().map(|&at| word(at).map_or(1.0, fraction)).product::<f32>();
+        let gain = VOLUME.iter().map(|&at| word(at).map_or(0.0, fraction)).product::<f32>();
         Primary { source, muted, gain: gain.clamp(0.0, 1.0) }
     }
 
@@ -80,28 +81,57 @@ fn fraction(word: i16) -> f32 {
 mod tests {
     use super::*;
 
+    /// Both volume stages at unity (`07ff`), with one extra memory word at `extra`.
+    fn unity_with(extra: (u32, i16)) -> impl Fn(u32) -> Option<i16> {
+        move |at| {
+            if at == extra.0 {
+                Some(extra.1)
+            } else if VOLUME.contains(&at) {
+                Some(0x07ff)
+            } else {
+                None
+            }
+        }
+    }
+
+    #[test]
+    fn reset_and_partial_volume_writes_stay_silent() {
+        assert_eq!(Primary::RESET.level(), 0.0);
+        assert_eq!(Primary::read(|_| None, |_| None), Primary::RESET);
+        // Connecting the tuner before either volume stage is written stays silent.
+        assert_eq!(Primary::read(|_| Some(TUNER), |_| None).radio_level(), 0.0);
+        // Writing only the first stage or only the second stage stays silent (no blast between writes).
+        let first_only = Primary::read(|_| Some(TUNER), |at| (at == VOLUME[0]).then_some(0x007b));
+        assert_eq!(first_only.gain, 0.0);
+        assert_eq!(first_only.radio_level(), 0.0);
+        let second_only = Primary::read(|_| Some(TUNER), |at| (at == VOLUME[1]).then_some(0x007b));
+        assert_eq!(second_only.gain, 0.0);
+        assert_eq!(second_only.radio_level(), 0.0);
+        // Once both stages are written, the channel plays at their product.
+        let both = Primary::read(|_| Some(TUNER), |at| VOLUME.contains(&at).then_some(0x007b));
+        assert!((both.radio_level() - 0.0036).abs() < 0.0001, "{}", both.radio_level());
+    }
+
     #[test]
     fn the_tuner_can_mute_a_seek_with_the_channel_open() {
-        let radio = Primary::read(|_| Some(TUNER), |at| (at == TUNER_MUTE).then_some(0));
+        let radio = Primary::read(|_| Some(TUNER), unity_with((TUNER_MUTE, 0)));
         assert_eq!(radio.radio_level(), 0.0);
     }
 
     #[test]
     fn opening_the_tuner_restores_the_radio() {
-        let radio = Primary::read(|_| Some(TUNER), |at| (at == TUNER_MUTE).then_some(0x07ff));
-        assert_eq!(radio.radio_level(), 1.0);
+        let radio = Primary::read(|_| Some(TUNER), unity_with((TUNER_MUTE, 0x07ff)));
+        assert!((radio.radio_level() - 1.0).abs() < 0.002, "{}", radio.radio_level());
     }
 
     #[test]
     fn the_tuner_cannot_mute_another_input() {
-        let other = Primary::read(|_| Some(2), |at| (at == TUNER_MUTE).then_some(0));
-        assert_eq!(other.level(), 1.0);
+        let other = Primary::read(|_| Some(2), unity_with((TUNER_MUTE, 0)));
+        assert!((other.level() - 1.0).abs() < 0.002, "{}", other.level());
     }
 
     #[test]
     fn mute_and_volume_are_read_from_the_memories() {
-        let fresh = Primary::read(|_| None, |_| None);
-        assert_eq!(fresh, Primary { source: None, muted: false, gain: 1.0 });
         let set = |mute: i16, first: i16, second: i16| {
             Primary::read(
                 |register| (register == SOURCE).then_some(3),

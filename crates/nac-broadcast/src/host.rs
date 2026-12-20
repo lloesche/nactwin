@@ -251,6 +251,11 @@ mod tests {
     use nac_dirana::dsp::TUNER;
 
     #[test]
+    fn reset_primary_channel_is_silent() {
+        assert_eq!(output_gain(Primary::RESET), 0.0);
+    }
+
+    #[test]
     fn maximum_radio_volume_reaches_full_scale() {
         let radio = Primary { source: Some(TUNER), muted: false, gain: 0.0630 };
         assert!((output_gain(radio) - 1.0).abs() < 0.001);

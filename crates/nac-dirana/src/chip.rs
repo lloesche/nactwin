@@ -415,15 +415,25 @@ mod tests {
     #[test]
     fn the_primary_channel_is_as_the_firmware_set_it_in_the_memories() {
         let mut chip = chip();
-        assert_eq!(chip.primary().level(), 1.0, "open at full volume after reset");
+        assert_eq!(chip.primary(), Primary::RESET);
+        assert_eq!(chip.primary().level(), 0.0, "silent after reset");
+        write(&mut chip, &[0xf4, 0x40, 0x84, 0x07, 0xff]);
+        assert_eq!(chip.primary().level(), 0.0, "silent until both volume stages are written");
+        write(&mut chip, &[0xf4, 0x40, 0x85, 0x02, 0x00]);
+        assert!((chip.primary().level() - 0.25).abs() < 0.001);
+        // Updating both stages in one multi-word Y-memory transfer works too.
+        write(&mut chip, &[0xf4, 0x40, 0x84, 0x07, 0xff, 0x04, 0x00]);
+        assert!((chip.primary().level() - 0.5).abs() < 0.001);
         write(&mut chip, &[0xf4, 0x40, 0x9b, 0x00, 0x00]);
         assert!(chip.primary().muted);
+        assert_eq!(chip.primary().level(), 0.0);
         write(&mut chip, &[0xf4, 0x40, 0x9b, 0x07, 0xff]);
-        write(&mut chip, &[0xf4, 0x40, 0x84, 0x07, 0xff, 0x02, 0x00]);
-        assert!((chip.primary().level() - 0.25).abs() < 0.001);
+        assert!(!chip.primary().muted);
+        assert!((chip.primary().level() - 0.5).abs() < 0.001);
         assert_eq!(chip.primary().source, None);
         write(&mut chip, &[0x20, 0x00]);
         assert_eq!(chip.primary().source, Some(0));
+        assert!((chip.primary().radio_level() - 0.5).abs() < 0.001);
     }
 
     #[test]
