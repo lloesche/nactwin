@@ -398,8 +398,22 @@ impl Sidebar {
         });
     }
 
-    pub(crate) fn save_switches(&mut self, car: &nac_vuc::can::Vehicle, session: &mut Session) {
-        if self.settings.set_switches(car) {
+    pub(crate) fn save_climate(
+        &mut self,
+        climate: nac_vuc::can::climate::Climate,
+        session: &mut Session,
+    ) {
+        self.settings.set_climate(climate);
+        report_save_result(self.settings.save(&self.data_dir), session);
+    }
+
+    pub(crate) fn save_switches(
+        &mut self,
+        aids: nac_vuc::can::DrivingAids,
+        settings: nac_vuc::can::VehicleSettings,
+        session: &mut Session,
+    ) {
+        if self.settings.set_switches(aids, settings) {
             report_save_result(self.settings.save(&self.data_dir), session);
         }
     }

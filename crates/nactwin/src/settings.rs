@@ -20,6 +20,7 @@
 //! - `place`: where the car is parked. The emulated GNSS receiver reports it, and the radio
 //!   receives the stations on air there. Without it the car is parked in Frankfurt am Main
 //!   ([`Place::DEFAULT`]); `--place` on the command line overrides it for one run without saving.
+//! - `climate`: the confirmed dual-zone climate controls.
 //! - `vehicle_settings`: lighting, access, comfort and safety preferences.
 //! - `driving_aids`: remembered driving aids. Stop & Start resets at ignition.
 //! - `cluster_theme`: active cluster theme (1..8, blue by default).
@@ -94,6 +95,8 @@ pub struct Settings {
     /// Last confirmed instrument cluster theme.
     #[serde(with = "cluster_theme_serde")]
     pub cluster_theme: ClusterTheme,
+    #[serde(deserialize_with = "read_climate")]
+    pub climate: nac_vuc::can::climate::Climate,
     pub driving_aids: nac_vuc::can::DrivingAids,
     pub vehicle_settings: nac_vuc::can::VehicleSettings,
     pub radio_sound: bool,
@@ -107,12 +110,23 @@ pub struct Settings {
     pub coding: nac_image::factory::Coding,
 }
 
+fn read_climate<'de, D: serde::Deserializer<'de>>(
+    data: D,
+) -> Result<nac_vuc::can::climate::Climate, D::Error> {
+    let climate = nac_vuc::can::climate::Climate::deserialize(data)?;
+    if !climate.valid_zones() {
+        return Err(serde::de::Error::custom("MONO requires matching temperatures"));
+    }
+    Ok(climate)
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
             place: None,
             language: Language::default(),
             cluster_theme: ClusterTheme::default(),
+            climate: Default::default(),
             driving_aids: Default::default(),
             vehicle_settings: Default::default(),
             radio_sound: true,
@@ -224,13 +238,23 @@ impl UserSettings {
         true
     }
 
+    /// Record the changed panel once per confirmation.
+    pub(crate) fn set_climate(&mut self, climate: nac_vuc::can::climate::Climate) {
+        self.saved.climate = climate;
+    }
+
     /// Save both groups in a single transaction. Stop & Start is ignition-local.
-    pub fn set_switches(&mut self, car: &nac_vuc::can::Vehicle) -> bool {
-        if (self.saved.driving_aids, self.saved.vehicle_settings) == (car.aids, car.settings) {
+    pub fn set_switches(
+        &mut self,
+        mut aids: nac_vuc::can::DrivingAids,
+        settings: nac_vuc::can::VehicleSettings,
+    ) -> bool {
+        aids.stop_start = true;
+        if (self.saved.driving_aids, self.saved.vehicle_settings) == (aids, settings) {
             return false;
         }
-        self.saved.driving_aids = car.aids;
-        self.saved.vehicle_settings = car.settings;
+        self.saved.driving_aids = aids;
+        self.saved.vehicle_settings = settings;
         true
     }
 
@@ -541,6 +565,27 @@ mod tests {
     }
 
     #[test]
+    fn rejects_split_mono_setpoints() {
+        let input = r#"{"climate":{"mono":true,"left":12,"right":13}}"#;
+        assert!(serde_json::from_str::<Settings>(input).is_err());
+    }
+
+    #[test]
+    fn rejects_out_of_range_climate_positions() {
+        for input in [r#"{"climate":{"left":22}}"#, r#"{"climate":{"fan":9}}"#] {
+            assert!(serde_json::from_str::<Settings>(input).is_err());
+        }
+    }
+
+    #[test]
+    fn disabling_stop_start_alone_never_requests_a_save() {
+        let mut user = UserSettings::default();
+        let aids = nac_vuc::can::DrivingAids { stop_start: false, ..Default::default() };
+        assert!(!user.set_switches(aids, Default::default()));
+        assert!(user.saved().driving_aids.stop_start);
+    }
+
+    #[test]
     fn clock_adjustment_and_reset_survive_restart() {
         let dir = temp_dir("clock");
         let mut user = UserSettings::default();
@@ -608,6 +653,7 @@ mod tests {
                 mirror_dip: false,
                 ..Default::default()
             },
+            climate: nac_vuc::can::climate::Climate { rear: false, ..Default::default() },
             driving_aids: nac_vuc::can::DrivingAids { lane_keeping: true, ..Default::default() },
             radio_sound: false,
             watchdog: Watchdog::Log,

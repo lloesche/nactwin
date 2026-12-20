@@ -32,6 +32,7 @@ pub(crate) mod display;
 pub mod events;
 pub mod firmware;
 pub(crate) mod fsutil;
+mod hvac;
 pub mod installed;
 pub mod logging;
 pub mod machine;

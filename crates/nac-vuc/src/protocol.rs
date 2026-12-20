@@ -14,6 +14,7 @@
 //! |---|---|
 //! | `hello 1` | the vehicle is connected; the VUC answers with `hello`, plus `mode` once past booting (`soc_ready`) or `mode visual-off` during a silent pre-wake |
 //! | `language <name>` | the BSI's display language |
+//! | `climate <hex> on/off` | front climate frame and rear climate switch |
 //! | `aids <beam> <lane> <parking> <blind-spot> <traction> <stop-start>` | driving aid states (on or off) |
 //! | `settings <hex>` | vehicle settings fields of 0x260, without units or language |
 //! | `clock <hex>` | the BSI clock broadcast (`0x276`, eight bytes) |
@@ -49,6 +50,7 @@
 
 use std::fmt;
 
+use crate::can::climate::Climate;
 use crate::can::{
     ClusterDisplayMode, ClusterTheme, DrivingAids, ElectricalNetwork, Ignition, Language,
     LifePhase, MAX_CAN_ID,
@@ -78,11 +80,10 @@ pub enum HostMessage {
     Clock([u8; 8]),
     /// BSI vehicle settings on greeting or after a confirmed change.
     Settings(crate::can::VehicleSettings),
+    /// Climate control panel state, with the rear switch.
+    Climate(Climate),
     /// Driving aids confirmed by the BSI.
-    Aids {
-        aids: DrivingAids,
-        stop_start: bool,
-    },
+    Aids(DrivingAids),
     /// Atomic BSI comfort-CAN snapshot sent on initial VUC link synchronization.
     Bsi {
         life_phase: LifePhase,
@@ -177,7 +178,8 @@ impl fmt::Display for HostMessage {
         match self {
             HostMessage::Hello { version } => write!(f, "hello {version}"),
             HostMessage::Language(language) => write!(f, "language {}", language.name()),
-            HostMessage::Aids { aids, stop_start } => write!(
+            HostMessage::Climate(c) => write!(f, "climate {} {}", hex(&c.front()), on_off(c.rear)),
+            HostMessage::Aids(aids) => write!(
                 f,
                 "aids {} {} {} {} {} {}",
                 on_off(aids.high_beam),
@@ -185,7 +187,7 @@ impl fmt::Display for HostMessage {
                 on_off(aids.parking),
                 on_off(aids.blind_spot),
                 on_off(aids.traction),
-                on_off(*stop_start)
+                on_off(aids.stop_start)
             ),
             HostMessage::Settings(settings) => write!(f, "settings {}", hex(&settings.snapshot())),
             HostMessage::Clock(bytes) => write!(f, "clock {}", hex(bytes)),
@@ -248,12 +250,13 @@ impl fmt::Display for GuestMessage {
     }
 }
 
-const HOST_KEYWORDS: [&str; 18] = [
+const HOST_KEYWORDS: [&str; 19] = [
     "hello",
     "language",
     "cluster-display",
     "cluster-theme",
     "aids",
+    "climate",
     "settings",
     "clock",
     "bsi",
@@ -299,6 +302,10 @@ impl HostMessage {
             ["aids", beam, lane, park, blind, traction, stop] => {
                 parse_aids([beam, lane, park, blind, traction, stop])
             }
+            ["climate", data, rear] => parse_frame(data)
+                .zip(parse_on_off(rear))
+                .and_then(|(front, rear)| Climate::from_front(front, rear))
+                .map(HostMessage::Climate),
             ["settings", data] => parse_frame(data)
                 .and_then(crate::can::VehicleSettings::from_snapshot)
                 .map(HostMessage::Settings),
@@ -435,14 +442,14 @@ fn parse_can_id(text: &str) -> Option<u16> {
 }
 
 fn parse_aids([beam, lane, park, blind, traction, stop]: [&str; 6]) -> Option<HostMessage> {
-    let aids = DrivingAids {
+    Some(HostMessage::Aids(DrivingAids {
         high_beam: parse_on_off(beam)?,
         lane_keeping: parse_on_off(lane)?,
         parking: parse_on_off(park)?,
         blind_spot: parse_on_off(blind)?,
         traction: parse_on_off(traction)?,
-    };
-    Some(HostMessage::Aids { aids, stop_start: parse_on_off(stop)? })
+        stop_start: parse_on_off(stop)?,
+    }))
 }
 
 fn parse_frame(data: &str) -> Option<[u8; 8]> {
@@ -467,11 +474,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mono_rejects_split_setpoints() {
+        assert!(HostMessage::parse("climate 0100004c0d000000 on").is_err());
+    }
+
+    #[test]
     fn host_messages_round_trip() {
         for message in [
             HostMessage::Hello { version: VERSION },
             HostMessage::Language(Language::English),
-            HostMessage::Aids { aids: DrivingAids::default(), stop_start: false },
+            HostMessage::Climate(Climate::default()),
+            HostMessage::Aids(DrivingAids { stop_start: false, ..Default::default() }),
             HostMessage::Settings(crate::can::VehicleSettings::default()),
             HostMessage::Clock([0x9a, 12, 31, 23, 59, 0, 0, 0]),
             HostMessage::ClusterDisplay(ClusterDisplayMode::NoVideo),

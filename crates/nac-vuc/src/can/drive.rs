@@ -6,12 +6,7 @@ use super::{CLUSTER_COMMAND, Signal, frame};
 
 pub(super) const AID_LAMPS: u16 = 0x227;
 pub(super) const TRACTION_LAMP: u16 = 0x268;
-const ASSISTANCE_COMMAND: u16 = 0x329;
-
-/// Only standard transmissions on the live bus can operate the BSI's switches.
-pub(crate) fn is_switch_command(id: u16) -> bool {
-    matches!(id, CLUSTER_COMMAND | ASSISTANCE_COMMAND | super::SETTINGS_REQUEST)
-}
+pub(super) const ASSISTANCE_COMMAND: u16 = 0x329;
 
 // Indicator fields, in MSB-first order. Some lamps announce deactivation.
 const PARKING_OFF: Signal = Signal::new(0, 2);
@@ -48,7 +43,7 @@ impl DriveButton {
     }
 }
 
-/// The five driving aids remembered between journeys. Defaults match the recorded
+/// The driving aids at ignition. Defaults match the recorded
 /// car at ignition, before the driver touches the switches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(
@@ -62,6 +57,9 @@ pub struct DrivingAids {
     pub parking: bool,
     pub blind_spot: bool,
     pub traction: bool,
+    /// Ignition-local. The car always starts with this enabled.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub stop_start: bool,
 }
 
 impl Default for DrivingAids {
@@ -72,17 +70,31 @@ impl Default for DrivingAids {
             parking: true,
             blind_spot: true,
             traction: true,
+            stop_start: true,
         }
     }
 }
 
 impl DrivingAids {
-    pub(super) fn lamps(self, stop_start: bool) -> [u8; 8] {
+    /// Apply one rising edge from the head unit.
+    pub fn toggle(&mut self, button: DriveButton) {
+        let switch = match button {
+            DriveButton::HighBeam => &mut self.high_beam,
+            DriveButton::LaneKeeping => &mut self.lane_keeping,
+            DriveButton::StopStart => &mut self.stop_start,
+            DriveButton::Parking => &mut self.parking,
+            DriveButton::BlindSpot => &mut self.blind_spot,
+            DriveButton::Traction => &mut self.traction,
+        };
+        *switch = !*switch;
+    }
+
+    pub(super) fn lamps(self) -> [u8; 8] {
         frame(&[
             (PARKING_OFF, u64::from(!self.parking)),
             (BLIND_SPOT, u64::from(self.blind_spot)),
             (HIGH_BEAM, u64::from(self.high_beam)),
-            (STOP_START_OFF, u64::from(!stop_start)),
+            (STOP_START_OFF, u64::from(!self.stop_start)),
             (LANE_KEEPING_OFF, u64::from(!self.lane_keeping)),
         ])
     }
@@ -99,7 +111,7 @@ mod tests {
     #[test]
     fn only_blind_spot_and_lane_off_lamps_are_lit_at_ignition() {
         let aids = DrivingAids::default();
-        assert_eq!(aids.lamps(true), [0, 0, 1, 0, 0x10, 0, 0, 0]);
+        assert_eq!(aids.lamps(), [0, 0, 1, 0, 0x10, 0, 0, 0]);
         assert_eq!(aids.traction_lamp(), [0; 8]);
     }
 
@@ -111,8 +123,9 @@ mod tests {
             parking: false,
             blind_spot: false,
             traction: false,
+            stop_start: false,
         };
-        assert_eq!(aids.lamps(false), [0x40, 0, 0, 0x14, 0, 0, 0, 0]);
+        assert_eq!(aids.lamps(), [0x40, 0, 0, 0x14, 0, 0, 0, 0]);
         assert_eq!(aids.traction_lamp(), [0, 0, 0, 0, 0, 2, 0, 0]);
     }
 

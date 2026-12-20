@@ -4,6 +4,7 @@
 //! unit. Ties the session (files → boot image → machine), the display and console connections
 //! and the dashboard together.
 
+use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -38,7 +39,7 @@ use crate::usb::UsbPassthrough;
 use crate::vnc::{self, VncClient};
 use crate::vuc::{VucSession, VucStatus};
 
-use nac_vuc::can::ClusterDisplayMode;
+use nac_vuc::can::{ClusterDisplayMode, DriveButton, VehicleSettings};
 use nac_vuc::protocol::HostMessage;
 
 pub use crate::sidebar::FolderOpener;
@@ -362,6 +363,7 @@ impl NactwinApp {
             HostMessage::Language(saved.language),
             HostMessage::ClusterTheme(saved.cluster_theme),
             HostMessage::ClusterDisplay(self.cluster_display_mode()),
+            HostMessage::Climate(saved.climate),
             self.vehicle.aid_message(),
             self.vehicle.settings_message(),
             self.vehicle.sync_message(),
@@ -372,14 +374,11 @@ impl NactwinApp {
         *self.vuc_sync.lock().unwrap_or_else(|e| e.into_inner()) = self.vuc_sync_messages();
     }
 
-    fn apply_switches(
-        &mut self,
-        presses: std::collections::HashSet<nac_vuc::can::DriveButton>,
-        settings: Option<nac_vuc::can::VehicleSettings>,
-    ) {
+    fn apply_switches(&mut self, presses: HashSet<DriveButton>, settings: Option<VehicleSettings>) {
         if self.vehicle.apply_switches(presses, settings) {
             self.send_vuc(&[self.vehicle.aid_message(), self.vehicle.settings_message()]);
-            self.sidebar.save_switches(self.vehicle.can(), &mut self.session);
+            let car = self.vehicle.can();
+            self.sidebar.save_switches(car.aids, car.settings, &mut self.session);
         }
     }
 
@@ -403,6 +402,7 @@ impl NactwinApp {
             self.controls.set_target(
                 target,
                 traffic,
+                self.sidebar.settings().saved().climate,
                 move || sync.lock().unwrap_or_else(|e| e.into_inner()).clone(),
                 move || repaint_ctx.request_repaint(),
             );
@@ -410,6 +410,12 @@ impl NactwinApp {
         if let Some(theme) = self.controls.take_cluster_theme() {
             self.sidebar.save_cluster_theme(theme, &mut self.session);
             self.send_vuc(&[HostMessage::ClusterTheme(theme)]);
+        }
+        if let Some(climate) =
+            self.controls.confirm_climate(self.vehicle.can().life_phase.is_awake())
+        {
+            self.sidebar.save_climate(climate, &mut self.session);
+            self.send_vuc(&[HostMessage::Climate(climate)]);
         }
         let (presses, settings) = self.controls.take_switch_changes();
         self.apply_switches(presses, settings);
@@ -1720,6 +1726,7 @@ mod tests {
             .apply_switches([DriveButton::HighBeam, DriveButton::StopStart].into(), Some(settings));
         let saved = crate::settings::Settings::load(&t.dir).unwrap();
         assert!(saved.driving_aids.high_beam);
+        assert!(saved.driving_aids.stop_start);
         assert_eq!(saved.vehicle_settings, settings);
     }
 

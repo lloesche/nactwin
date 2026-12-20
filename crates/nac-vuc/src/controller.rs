@@ -182,9 +182,12 @@ impl Vuc {
                     frame: can::bus_frame(can::CLOCK_FRAME, &bytes),
                 }]
             }
-            HostMessage::Aids { aids, stop_start } => {
+            HostMessage::Climate(climate) => {
+                self.vehicle.climate = climate;
+                self.vehicle_frames()
+            }
+            HostMessage::Aids(aids) => {
                 self.vehicle.aids = aids;
-                self.vehicle.stop_start = stop_start;
                 self.vehicle_frames()
             }
             HostMessage::Settings(settings) => {
@@ -681,7 +684,7 @@ mod tests {
         let now = Instant::now();
         let mut vuc = Vuc::new(now);
         let mut send = |frame: &[u8]| vuc.device_event(VucDevice::Can, &wrote_frame(frame), now);
-        for id in [0x15bu16, 0x1a9, 0x329] {
+        for id in [0x15bu16, 0x1a9, 0x329, 0x364] {
             let [hi, lo] = id.to_be_bytes();
             let mut frame = [0x42, 1, hi, lo, 8, 0, 4, 0, 0, 0, 0, 0, 0];
             assert_eq!(send(&frame), [wrote(VucDevice::Can, &frame)]);
@@ -697,12 +700,26 @@ mod tests {
     }
 
     #[test]
+    fn restored_climate_reaches_the_first_announcement() {
+        let now = Instant::now();
+        let mut vuc = Vuc::new(now);
+        let greeting = HostMessage::parse("climate 0200004d0d000000 off").unwrap().unwrap();
+        vuc.host_message(&greeting, now);
+        let ready = wrote_frame(&[0x42, 0, 0, 0, 0, 1]);
+        let frames = vuc.device_event(VucDevice::Can, &ready, now);
+        for (id, data) in [(0x350, [2, 0, 0, 0x4d, 13, 0, 0, 0]), (0x3d0, [0, 0, 0, 2, 0, 0, 0, 0])]
+        {
+            assert!(frames.contains(&Action::send(VucDevice::Can, can::bus_frame(id, &data))));
+        }
+    }
+
+    #[test]
     fn restored_switches_reach_the_first_announcement() {
         let now = Instant::now();
         let mut vuc = Vuc::new(now);
         let aids = can::DrivingAids { high_beam: true, ..Default::default() };
         let settings = can::VehicleSettings { cornering_lights: false, ..Default::default() };
-        vuc.host_message(&HostMessage::Aids { aids, stop_start: true }, now);
+        vuc.host_message(&HostMessage::Aids(aids), now);
         vuc.host_message(&HostMessage::Settings(settings), now);
         let ready = wrote_frame(&[0x42, 0, 0, 0, 0, 1]);
         let frames = vuc.device_event(VucDevice::Can, &ready, now);

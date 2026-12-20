@@ -422,9 +422,13 @@ pub struct ClusterThemeState {
     requested: Option<ClusterTheme>,
 }
 
+pub mod climate;
 mod drive;
 mod settings;
-pub(crate) use drive::is_switch_command;
+/// Only live, standard transmissions can operate vehicle and climate controls.
+pub(crate) fn is_switch_command(id: u16) -> bool {
+    matches!(id, CLUSTER_COMMAND | drive::ASSISTANCE_COMMAND | SETTINGS_REQUEST | climate::COMMAND)
+}
 pub use drive::{DriveButton, DrivingAids};
 pub use settings::{SETTINGS_REQUEST, VehicleSettings};
 
@@ -443,11 +447,12 @@ pub struct Vehicle {
     pub electrical_network: ElectricalNetwork,
     /// The display language the BSI broadcasts on the comfort bus (`0x260`).
     pub language: Language,
-    /// Remembered driving aid settings.
+    /// Current driving aid settings.
     pub aids: DrivingAids,
+    /// Front and rear climate panel feedback.
+    pub climate: climate::Climate,
+    /// Lighting, access, comfort and safety preferences reported by the BSI.
     pub settings: VehicleSettings,
-    /// Stop & Start is enabled at every ignition.
-    pub stop_start: bool,
     /// LVDS2 video output mode requested by the instrument cluster (`0x2d7`).
     pub cluster_display: ClusterDisplayMode,
     /// Theme shown on the instrument cluster.
@@ -476,8 +481,8 @@ impl Default for Vehicle {
             electrical_network: ElectricalNetwork::Normal,
             language: Language::default(),
             aids: DrivingAids::default(),
+            climate: Default::default(),
             settings: VehicleSettings::default(),
-            stop_start: true,
             cluster_display: ClusterDisplayMode::default(),
             cluster_themes: ClusterThemeState::default(),
             speed: 0,
@@ -843,7 +848,9 @@ impl Vehicle {
             (AVAILABLE_THEMES, [1; 8]),
             (ACTIVE_THEME, self.active_theme()),
             (CLUSTER_DISPLAY, self.display_frame(false)),
-            (drive::AID_LAMPS, self.aids.lamps(self.stop_start)),
+            (climate::FRONT, self.climate.front()),
+            (climate::REAR, self.climate.rear_frame()),
+            (drive::AID_LAMPS, self.aids.lamps()),
             (drive::TRACTION_LAMP, self.aids.traction_lamp()),
             (WHEEL_TICKS, [0; 8]),
             (ENGINE, [0; 8]),
@@ -926,7 +933,7 @@ mod tests {
     #[test]
     fn a_parked_vehicle_reports_ignition_on_and_no_speed() {
         let frames = Vehicle::default().frames();
-        assert_eq!(frames.len(), 14);
+        assert_eq!(frames.len(), 16);
         assert_eq!(data(&frames, AVAILABLE_THEMES), [1; 8]);
         assert_eq!(data(&frames, ACTIVE_THEME), [0, 0, 0, 0, 0, 0, 0, 3]);
         assert!(frames.iter().all(|frame| frame[..2] == [0x02, 0x01] && frame[4] == 8));

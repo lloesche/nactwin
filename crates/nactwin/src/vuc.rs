@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use nac_cluster::Cluster;
 use nac_link::Traffic;
 use nac_vuc::can::ClusterTheme;
+use nac_vuc::can::climate::Climate;
 use nac_vuc::controls::{ControlLink, Event};
 use nac_vuc::protocol::HostMessage;
 use nac_vuc::sys::{AppMode, Popup};
@@ -33,6 +34,7 @@ pub struct VucStatus {
 #[derive(Default)]
 struct Shared {
     cluster: Cluster,
+    hvac: crate::hvac::Hvac,
     buttons: crate::bsi::ButtonInput,
     settings_request: Option<nac_vuc::can::VehicleSettings>,
     /// Only the latest valid setting matters between BSI ticks.
@@ -49,6 +51,7 @@ impl Shared {
         self.status = VucStatus::default();
         self.cluster.clear();
         self.clock_request = None;
+        self.hvac.reset();
         self.buttons = Default::default();
         self.settings_request = None;
     }
@@ -66,10 +69,14 @@ impl ActiveLink {
     fn spawn(
         addr: SocketAddr,
         traffic: Arc<Traffic>,
+        climate: Climate,
         initial_sync: impl Fn() -> Vec<HostMessage> + Send + Sync + 'static,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
-        let state = Arc::new(Mutex::new(Shared::default()));
+        let state = Arc::new(Mutex::new(Shared {
+            hvac: crate::hvac::Hvac::new(climate),
+            ..Default::default()
+        }));
         let event_state = Arc::clone(&state);
         let link = ControlLink::spawn(addr, traffic, initial_sync, move |event| {
             if apply_event(&event_state, event) {
@@ -103,13 +110,15 @@ impl VucSession {
         &mut self,
         target: Option<SocketAddr>,
         traffic: Arc<Traffic>,
+        climate: Climate,
         initial_sync: impl Fn() -> Vec<HostMessage> + Send + Sync + 'static,
         wake: impl Fn() + Send + Sync + 'static,
     ) {
         if self.target() == target {
             return;
         }
-        self.active = target.map(|addr| ActiveLink::spawn(addr, traffic, initial_sync, wake));
+        self.active =
+            target.map(|addr| ActiveLink::spawn(addr, traffic, climate, initial_sync, wake));
     }
 
     /// Drops the active link, if any.
@@ -167,6 +176,10 @@ impl VucSession {
     /// Returns the VUC's latest reported lifecycle mode and active pop-up.
     pub fn status(&self) -> VucStatus {
         self.active.as_ref().map(|a| a.lock().status).unwrap_or_default()
+    }
+
+    pub(crate) fn confirm_climate(&self, awake: bool) -> Option<Climate> {
+        self.active.as_ref()?.lock().hvac.confirm(awake)
     }
 
     pub(crate) fn take_switch_changes(
@@ -234,10 +247,12 @@ fn apply_event(shared: &Mutex<Shared>, event: Event) -> bool {
             true
         }
         Event::CanShutdown => {
+            guard.hvac.reset();
             guard.buttons = Default::default();
             guard.settings_request = None;
             false
         }
+        Event::Can { id: nac_vuc::can::climate::COMMAND, data } => guard.hvac.update(&data),
         Event::Can { id: nac_vuc::can::SETTINGS_REQUEST, data } => {
             let Some(request) = nac_vuc::can::VehicleSettings::requested(&data) else {
                 return false;
@@ -321,6 +336,18 @@ mod tests {
     }
 
     #[test]
+    fn can_restart_forgets_pending_climate_changes_and_held_switches() {
+        let shared = Mutex::new(Shared::default());
+        let rear = || Event::Can { id: 0x364, data: vec![0, 0, 0x3e, 0x78, 0, 0, 0, 0] };
+        assert!(apply_event(&shared, rear()));
+        apply_event(&shared, Event::CanShutdown);
+        assert_eq!(shared.lock().unwrap().hvac.confirm(true), None);
+        assert!(apply_event(&shared, rear()));
+        let changed = shared.lock().unwrap().hvac.confirm(true).unwrap();
+        assert!(!changed.rear);
+    }
+
+    #[test]
     fn can_restart_forgets_a_press_without_a_release() {
         let shared = Mutex::new(Shared::default());
         let press = || Event::Can { id: 0x1a9, data: vec![0, 0, 0, 8, 0, 0, 0, 0] };
@@ -369,9 +396,15 @@ mod tests {
         let (wake_tx, wake_rx) = mpsc::channel();
         let mut session = VucSession::default();
         let addr = listener.local_addr().unwrap();
-        session.set_target(Some(addr), Arc::default(), initial_sync, move || {
-            let _ = wake_tx.send(());
-        });
+        session.set_target(
+            Some(addr),
+            Arc::default(),
+            Climate::default(),
+            initial_sync,
+            move || {
+                let _ = wake_tx.send(());
+            },
+        );
         assert_eq!(session.target(), Some(addr));
         let (vuc, _) = listener.accept().unwrap();
         vuc.set_read_timeout(Some(TIMEOUT)).unwrap();

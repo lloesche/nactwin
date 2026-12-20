@@ -48,7 +48,7 @@ impl Bsi {
     }
 
     pub(crate) fn aid_message(&self) -> HostMessage {
-        HostMessage::Aids { aids: self.can.aids, stop_start: self.can.stop_start }
+        HostMessage::Aids(self.can.aids)
     }
 
     /// Confirm the new states on the awake bus, leaving Stop & Start out of persisted settings.
@@ -64,17 +64,8 @@ impl Bsi {
         if let Some(settings) = settings {
             self.can.settings = settings;
         }
-        let aids = &mut self.can.aids;
         for button in presses {
-            let switch = match button {
-                DriveButton::HighBeam => &mut aids.high_beam,
-                DriveButton::LaneKeeping => &mut aids.lane_keeping,
-                DriveButton::StopStart => &mut self.can.stop_start,
-                DriveButton::Parking => &mut aids.parking,
-                DriveButton::BlindSpot => &mut aids.blind_spot,
-                DriveButton::Traction => &mut aids.traction,
-            };
-            *switch = !*switch;
+            self.can.aids.toggle(button);
         }
         previous != self.can
     }
@@ -127,10 +118,10 @@ mod tests {
         assert!(bsi.apply_switches(switches, None));
         let aids = bsi.can.aids;
         assert!(aids.lane_keeping);
-        assert_eq!(bsi.aid_message(), HostMessage::Aids { aids, stop_start: false });
+        assert!(!aids.stop_start);
         bsi.switch_ignition(false, now);
         let next = bsi.switch_ignition(true, now);
-        let reset = HostMessage::Aids { aids, stop_start: true };
+        let reset = HostMessage::Aids(DrivingAids { stop_start: true, ..aids });
         assert_eq!(bsi.aid_message(), reset);
         assert!(next.messages.contains(&reset));
     }

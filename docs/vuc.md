@@ -137,6 +137,8 @@ The frames the emulated VUC sends:
 | 0x227 | driving aid indicators for parking (bits 0–1), blind spot (22–23), high beam (27), Stop & Start (28–29) and lane keeping (34–35) |
 | 0x268 | traction control indicator (bits 45–46) |
 | 0x260 | units available at bit 0, language at bits 1–5, vehicle settings available at bit 13 and the current choices |
+| 0x350 | front A/C, AUTO profile, MONO, left and right setpoints, air intake, fan and vents |
+| 0x3D0 | rear climate enabled (bits 30–31, 1 on and 2 off) |
 | 0x361 | vehicle settings menu available at bit 0 and a flag for each fitted row |
 | 0x276 | the body controller's local date and time (1 Hz): 24-hour format (bit 0: 1 = 24 h, 0 = 12 h), year − 2000 (bits 1–7, 0–125), flashing flag (bit 11), month (bits 12–15, 1–12), day (bits 18–23, 1–31), hour (bits 27–31, 0–23), minute (bits 34–39, 0–59) |
 | 0x2D7 | the instrument cluster's LVDS2 display mode (`NoVideo`, `FullScreen`, `PopUp`, `Window`) at bits 4–5 and theme change acknowledgement at bit 2 |
@@ -144,6 +146,16 @@ The frames the emulated VUC sends:
 | 0x217 | the cluster's current theme in byte 7, initially 3 (blue) |
 | 0x0E6 | the rear wheels' tick counters (dead reckoning) |
 | 0x3F0 | engine speed, brake switch |
+
+### Climate controls
+
+The head unit sends momentary commands on 0x364. The climate controller
+applies a single press per rising edge and saves confirmed changes between
+drives. A fresh car has both zones at 21.5 with A/C, AUTO NORMAL and rear
+climate enabled. MONO copies the driver setting to the passenger zone.
+Adjusting the passenger side unlinks the zones. Fan adjustments start from
+the middle of the scale in AUTO. Pressing AUTO restores automatic fan speed
+and distribution. This models the controls only. It does not simulate heat flow.
 
 ### Driving aids
 
@@ -291,7 +303,7 @@ What the emulated VUC does on each channel:
 | `vuc_dia` | takes the diagnosis manager's announcement and fault codes; there is no tester |
 | `vuc_canspy`, `vuc_spy`, `vuc_dab`, `rtp_error`, `rtp_trace` | stays silent: no timestamped CAN traffic to copy, no link frames to trace, no DAB module, no link errors; statistics would come after 1000 messages of a link the emulator doesn't have |
 
-Only standard driving aid and vehicle settings commands on a ready bus reach the BSI.
+Only standard climate, driving aid and vehicle settings commands on a ready bus reach the BSI.
 Before readiness and for diagnostic transmissions these commands remain raw `wrote can`
 telemetry. The `can-shutdown` event clears held buttons across a bus restart.
 
@@ -305,6 +317,7 @@ The host sends:
 | Line | Meaning |
 |---|---|
 | `language <name>` | the car's display language, e.g. `language german` |
+| `climate <hex> on/off` | front climate frame (eight bytes) and rear switch |
 | `aids <beam> <lane> <parking> <blind-spot> <traction> <stop-start>` | BSI driving aid states, each `on` or `off` |
 | `settings <hex>` | the vehicle settings fields of CAN `0x260`, with the units and language bits clear |
 | `clock <hex>` | the host BSI's local date and time (eight bytes for CAN `0x276`) |

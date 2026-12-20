@@ -137,10 +137,13 @@ const CAR: &[DefaultValue] = &[
     flag("Climate", "ERG_OVIP_DG5_BTEL_CLIM_ACTIVATION_000"),
     value("Climate", "ERG_OVIP_DBD_BTEL_ATT_DG_TYPE_CLIM_001", "02"),
     value("Climate", "ERG_OVIP_BTEL_ATT_DG_TYPE_MIX_000", "01"),
+    // The HMI registers the climate summary only with both recall and status line fitted.
+    flag("Climate", "ERG_OVIP_E2I_BTEL_CLIM_RECALL_INFO_000"),
     flag("Climate", "ERG_OVIP_E85_BTEL_CLIM_STATUSLINE_000"),
     flag("Climate", "ERG_OVIP_DFV_BTEL_TEMP_ADJUST_000"),
     flag("Climate", "ERG_OVIP_DFY_BTEL_CLIM_AUTO_000"),
-    flag("Climate", "ERG_OVIP_DBE_BTEL_ATT_DG_PRES_MONO_000"),
+    // The fitted panel places MONO in Options (2), alongside AUTO mode and REAR.
+    value("Climate", "ERG_OVIP_DBE_BTEL_ATT_DG_PRES_MONO_000", "02"),
     flag("Climate", "ERG_OVIP_D8Z_BTEL_ATT_DG_PRES_CLIM_AR_000"),
     flag("Climate", "ERG_OVIP_D9Y_BTEL_ATT_DG_PRES_TYPAGE_000"),
     flag("Climate", "ERG_OVIP_DFZ_BTEL_AIRFLOW_BY_INC_000"),
@@ -277,6 +280,22 @@ pub(super) fn car_keys() -> impl Iterator<Item = &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mono_location_is_a_three_way_choice_in_the_car() {
+        let key = "ERG_OVIP_DBE_BTEL_ATT_DG_PRES_MONO_000";
+        let table = serde_json::json!({"resources": { key: {
+            "permission":"RW","max_size":"1"
+        }}});
+        let factory = serde_json::json!({"resources": { key: {
+            "size":"1","data":"00"
+        }}});
+        let resources = catalogue(&table.to_string(), &factory.to_string(), "{}").unwrap();
+        let entry = &resources.editable[key];
+        assert!(!entry.flag);
+        assert_eq!(entry.car, "02");
+        assert!(entry.accepts("02"));
+    }
 
     #[test]
     fn the_car_enables_the_vehicle_settings_rows() {
