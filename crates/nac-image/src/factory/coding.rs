@@ -69,7 +69,9 @@ const CAR_VARIANTS: [u8; 10] = [0x04, 0x03, 0x1d, 0, 0, 0, 0, 0, 0, 0];
 ///   semi-automatic CityPark (`D7L = 02`) wait until their controllers are emulated;
 /// - binary DSP/radio/camera calibration blobs and unit-unique identifiers are never included.
 const CAR: &[DefaultValue] = &[
-    // Hardware capability descriptor (`0x4004` in HWINFO; includes byte 2 bit 1 `0x02` VIDEO_OUT).
+    // Hardware capability descriptor (`0x4004` in HWINFO): byte 1 is capability schema version
+    // `0x04` and byte 2 includes bit 0 (`0x01` WIFI, required by MirrorLink HMI to stay running
+    // and acquire its D-Bus name) and bit 1 (`0x02` VIDEO_OUT).
     value("Display", HWCONFIG, "0504BB00000000000000"),
     // Vehicle identity, silhouette (`E3W = 07` -> `carline_8`, 7-seat Grand C4 Picasso II),
     // power source (`03` = Diesel), welcome screen, ice warning (+3 °C), front/rear ODS,
@@ -522,5 +524,47 @@ mod tests {
             assert!(item.data.len() >= 2 && item.data.len().is_multiple_of(2), "{}", item.key);
             assert!(valid(item.data, item.data.len() / 2), "invalid hex for {}", item.key);
         }
+    }
+
+    #[test]
+    fn car_coding_satisfies_mirrorlink_hardware_and_feature_requirements() {
+        let ml_switch = "ERG_DUZ_BTEL_DIAG_ML_ON_OFF_000";
+        let table = serde_json::json!({"resources": {
+            HWCONFIG: {"permission": "RO", "storage": "hwinfo", "max_size": "10"},
+            VARIANTS: {"permission": "RO", "storage": "hwinfo", "max_size": "10"},
+            ml_switch: {"permission": "RW", "max_size": "1"},
+        }});
+        let factory = serde_json::json!({"resources": {
+            HWCONFIG: {"size": "10", "data": "00".repeat(10)},
+            VARIANTS: {"size": "10", "data": "00".repeat(10)},
+            ml_switch: {"size": "1", "data": "00"},
+        }});
+        let resources = catalogue(&table.to_string(), &factory.to_string(), "{}").unwrap();
+        let (values, report) = effective(resources, &Coding::new());
+        assert!(report.ignored.is_empty());
+
+        let byte = |hex: &str, idx: usize| {
+            assert_eq!(hex.len(), 20);
+            u8::from_str_radix(&hex[2 * idx..2 * idx + 2], 16).unwrap()
+        };
+
+        let hwconfig = &values[HWCONFIG];
+        assert_eq!(
+            byte(hwconfig, 1),
+            0x04,
+            "HWCONFIG byte 1 must carry capability schema version 4"
+        );
+        assert_ne!(
+            byte(hwconfig, 2) & 0x01,
+            0,
+            "HWCONFIG byte 2 bit 0 (WIFI) must be set for MirrorLink"
+        );
+
+        let variants = &values[VARIANTS];
+        assert_eq!(byte(variants, 1), 0x03, "VARIANTS byte 1 must carry feature schema version 3");
+        assert_ne!(byte(variants, 2) & 0x08, 0, "VARIANTS byte 2 bit 3 (MIRRORLINK) must be set");
+
+        assert!(report.catalogue[ml_switch].flag);
+        assert_eq!(values[ml_switch], "01");
     }
 }
