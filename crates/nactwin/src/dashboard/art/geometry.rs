@@ -21,6 +21,20 @@ impl Affine {
         Affine { a, b, c, d, e, f }
     }
 
+    /// Clockwise rotation by `clockwise_degrees` around `pivot` in scene coordinates (+Y down).
+    pub fn rotation_around(pivot: Pos2, clockwise_degrees: f32) -> Self {
+        let (sin, cos) = f64::from(clockwise_degrees).to_radians().sin_cos();
+        let (x, y) = (f64::from(pivot.x), f64::from(pivot.y));
+        Affine::from_array([
+            cos as f32,
+            sin as f32,
+            (-sin) as f32,
+            cos as f32,
+            (x - cos * x + sin * y) as f32,
+            (y - sin * x - cos * y) as f32,
+        ])
+    }
+
     pub fn apply(&self, p: Pos2) -> Pos2 {
         pos2(self.a * p.x + self.c * p.y + self.e, self.b * p.x + self.d * p.y + self.f)
     }
@@ -216,6 +230,11 @@ mod tests {
         assert_eq!(Affine::from_array([0.98, 0.0, 0.0, 0.98, -40.0, 0.0]).length_scale(), 0.98);
         let rotate = Affine::from_array([0.0, 1.0, -1.0, 0.0, 0.0, 0.0]);
         assert_eq!(rotate.apply(pos2(1.0, 0.0)), pos2(0.0, 1.0));
+        let pivot = pos2(10.0, 20.0);
+        let cw90 = Affine::rotation_around(pivot, 90.0);
+        assert!(cw90.apply(pivot).distance(pivot) < 1e-5);
+        assert!(cw90.apply(pos2(15.0, 20.0)).distance(pos2(10.0, 25.0)) < 1e-5);
+        assert!(cw90.apply(pos2(10.0, 15.0)).distance(pos2(15.0, 20.0)) < 1e-5);
     }
 
     #[test]

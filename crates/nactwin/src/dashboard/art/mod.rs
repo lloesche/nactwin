@@ -12,77 +12,40 @@
 //! configurable slots, `personal-background.json` supplies their shared backdrop, and
 //! `key-fob.json` draws the smart key fob above the backup reader slot. The optional telematics
 //! box adds a roof panel.
-//! Loading maps the kit into scene coordinates, resolves every paint against its own file's
-//! gradients and folds opacities into the paints, so what is left to draw is plain shapes.
+//! Loading (`load`) maps the kit into scene coordinates, resolves every paint against its own
+//! file's gradients and folds opacities into the paints, so what is left to draw is plain shapes.
 
 mod format;
 pub mod geometry;
+mod load;
 mod regulation;
 mod text;
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use eframe::egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
+use eframe::egui::{Color32, Pos2, Rect, Vec2, pos2};
 
 pub use self::format::{Cap, FillRule, Join, MotionRecipe, RegulationRecipe};
-use self::format::{GradientDef, GradientKind, PaintDef, ShapeDef};
-use self::geometry::{Affine, Outline, Path, Segment};
+use self::geometry::{Affine, Outline, Path};
+pub(super) use self::load::parse_hex_rgb;
+use self::load::{insert_layers, rect};
 pub use self::regulation::RegulationArt;
-use self::regulation::parse_regulation;
 pub use self::text::TextField;
-use self::text::{parse_pre_start_fields, parse_text_fields, validate_text_fields};
 use crate::dashboard::motion::timing::{BRICK_COLORS, Timing};
-
-const SCENE: &str = include_str!("../../../assets/cockpit/cockpit.json");
-const HEAD_UNIT: &str = include_str!("../../../assets/cockpit/head-unit.json");
-const WHEEL: &str = include_str!("../../../assets/cockpit/wheel.json");
-const PRE_START: &str = include_str!("../../../assets/cockpit/pre-start.json");
-const CLUSTER_MOTION: &str = include_str!("../../../assets/cockpit/cluster-motion.json");
-const CLUSTER_REGULATION: &str = include_str!("../../../assets/cockpit/cluster-regulation.json");
-const OVERHEAD: &str = include_str!("../../../assets/cockpit/overhead.json");
-const KEY_FOB: &str = include_str!("../../../assets/cockpit/key-fob.json");
-
-const PERSONAL: &str = include_str!("../../../assets/cockpit/personal-widgets.json");
-const BACKGROUND: &str = include_str!("../../../assets/cockpit/personal-background.json");
 
 /// Layer IDs in the order of the single cached Personal backdrop.
 pub(super) const PERSONAL_BACKGROUND: [&str; 3] =
     ["personal-field", "personal-tint", "personal-hatch"];
-
-struct Files<'a> {
-    scene: &'a str,
-    head_unit: &'a str,
-    wheel: &'a str,
-    pre_start: &'a str,
-    cluster_motion: &'a str,
-    cluster_regulation: &'a str,
-    overhead: &'a str,
-    key_fob: &'a str,
-    personal: &'a str,
-    background: &'a str,
-}
-
-const EMBEDDED: Files<'static> = Files {
-    scene: SCENE,
-    head_unit: HEAD_UNIT,
-    wheel: WHEEL,
-    pre_start: PRE_START,
-    cluster_motion: CLUSTER_MOTION,
-    cluster_regulation: CLUSTER_REGULATION,
-    overhead: OVERHEAD,
-    key_fob: KEY_FOB,
-    personal: PERSONAL,
-    background: BACKGROUND,
-};
 
 /// The scene layer the steering-wheel kit replaces.
 const STEERING_WHEEL: &str = "steering-wheel";
 
 /// The embedded artwork, read on first use.
 pub fn artwork() -> &'static Artwork {
-    static ARTWORK: LazyLock<Artwork> =
-        LazyLock::new(|| Artwork::parse(EMBEDDED).expect("the embedded artwork is valid (tested)"));
+    static ARTWORK: LazyLock<Artwork> = LazyLock::new(|| {
+        load::parse(load::EMBEDDED).expect("the embedded artwork is valid (tested)")
+    });
     &ARTWORK
 }
 
@@ -95,9 +58,8 @@ impl format::PersonalGeometry {
     /// The needle rotates clockwise from the zero position supplied by the artwork.
     pub fn needle_rotation(&self, rpm: f32) -> Affine {
         let degrees = rpm.clamp(0.0, self.rpm.max) * self.rpm.clockwise_degrees_per1000 / 1000.0;
-        let (sin, cos) = degrees.to_radians().sin_cos();
         let [x, y] = self.rpm.pivot;
-        Affine::from_array([cos, sin, -sin, cos, x - cos * x + sin * y, y - sin * x - cos * y])
+        Affine::rotation_around(pos2(x, y), degrees)
     }
 
     /// Top of a bottom-up temperature fill in scene units.
@@ -124,6 +86,62 @@ impl format::OverheadLights {
             self.indicator.rest.as_str(),
             self.indicator.pressed.as_str(),
         ]
+    }
+}
+
+/// Rotating cap symbol split off a rotary knob's pose layers at load time (`head-unit.json`
+/// `powerRotation`).
+///
+/// Rendered about `pivot` and shifted by `push_offset` (`push_pivot - pivot`) while held via
+/// `Sprites::draw_offset`, keeping both pivots exact with zero double-translation and sharing one
+/// bounded set of `steps_per_turn` cached textures across released and pressed states.
+#[derive(Clone, Debug)]
+pub struct RotatingCap {
+    symbol: Shape,
+    pivot: Pos2,
+    push_offset: Vec2,
+    degrees_per_phase: f32,
+    steps_per_turn: u16,
+}
+
+impl RotatingCap {
+    /// Canonical orientation index in `0..steps_per_turn` for cumulative signed rotary `steps`.
+    pub fn step_index(&self, steps: i32) -> u16 {
+        steps.rem_euclid(i32::from(self.steps_per_turn)) as u16
+    }
+
+    /// Scene-space translation from `pivot` to `push_pivot` while held, or zero when released.
+    pub fn offset(&self, pushed: bool) -> Vec2 {
+        if pushed { self.push_offset } else { Vec2::ZERO }
+    }
+
+    /// The cap symbol rotated clockwise by `step × degrees_per_phase` about `pivot`.
+    pub fn symbol_at(&self, step: u16) -> Shape {
+        if step == 0 {
+            return self.symbol.clone();
+        }
+        let degrees = f32::from(step) * self.degrees_per_phase;
+        self.symbol.transformed(&Affine::rotation_around(self.pivot, degrees))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pivot(&self) -> Pos2 {
+        self.pivot
+    }
+
+    #[cfg(test)]
+    pub(crate) fn push_pivot(&self) -> Pos2 {
+        self.pivot + self.push_offset
+    }
+
+    #[cfg(test)]
+    pub(crate) fn push_offset(&self) -> Vec2 {
+        self.push_offset
+    }
+
+    #[cfg(test)]
+    pub(crate) fn steps_per_turn(&self) -> u16 {
+        self.steps_per_turn
     }
 }
 
@@ -232,7 +250,8 @@ pub enum GradientShape {
     Radial { center: Pos2, radius: f32 },
 }
 
-/// A control whose look changes: a layer per state.
+/// A control whose look changes: a layer per state, plus an optional rotating cap symbol drawn
+/// over the pose body.
 #[derive(Clone, Debug)]
 pub struct Control {
     pub id: String,
@@ -241,6 +260,9 @@ pub struct Control {
     pub area: Area,
     /// The layer of each pose: all poses of its kind, checked when loading.
     states: HashMap<Pose, String>,
+    /// Standalone rotating cap symbol split off this control's poses at load time (dashboard
+    /// volume knob's power symbol).
+    pub rotating_cap: Option<RotatingCap>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -438,522 +460,6 @@ impl Artwork {
     pub fn layer_bounds(&self, id: &str) -> Rect {
         self.layer(id).iter().fold(Rect::NOTHING, |bounds, shape| bounds.union(shape.bounds()))
     }
-
-    fn parse(files: Files<'_>) -> Result<Artwork, String> {
-        let scene: format::SceneFile = read("cockpit.json", files.scene)?;
-        let head_unit: format::PosesFile = read("head-unit.json", files.head_unit)?;
-        let wheel: format::WheelFile = read("wheel.json", files.wheel)?;
-        let pre_start: format::PreStartFile = read("pre-start.json", files.pre_start)?;
-        let cluster_motion: format::MotionFile = read("cluster-motion.json", files.cluster_motion)?;
-        let cluster_regulation: format::RegulationFile =
-            read("cluster-regulation.json", files.cluster_regulation)?;
-        let personal: format::PersonalFile = read("personal-widgets.json", files.personal)?;
-        let background: format::PersonalBackground =
-            read("personal-background.json", files.background)?;
-        let overhead: format::OverheadFile = read("overhead.json", files.overhead)?;
-        let key_fob: format::KeyFobFile = read("key-fob.json", files.key_fob)?;
-        let navigation = screen(&scene.screens, "lvds-navigation")?;
-        if personal.geometry.rpm.max <= 0.0 {
-            return Err("personal-widgets.json: rpm.max must be positive".into());
-        }
-        let fills = &personal.geometry.fills;
-        if fills.top >= fills.bottom {
-            return Err("personal-widgets.json: fills.top must be less than fills.bottom".into());
-        }
-        for (file, phases) in [("head-unit.json", head_unit.phases), ("wheel.json", wheel.phases)] {
-            if phases != PHASES {
-                return Err(format!("{file}: {phases} phases, expected {PHASES}"));
-            }
-        }
-        for (file, view_box) in [
-            ("pre-start.json", pre_start.view_box),
-            ("cluster-motion.json", cluster_motion.view_box),
-            ("cluster-regulation.json", cluster_regulation.view_box),
-            ("personal-widgets.json", personal.view_box),
-            ("personal-background.json", background.view_box),
-            ("overhead.json", overhead.view_box),
-            ("key-fob.json", key_fob.view_box),
-        ] {
-            if view_box != scene.view_box {
-                return Err(format!(
-                    "{file}: viewBox {view_box:?} does not match cockpit.json {:?}",
-                    scene.view_box
-                ));
-            }
-        }
-
-        let mut layers = HashMap::new();
-        let in_scene = Affine::IDENTITY;
-        let wheel_matrix = Affine::from_array(scene.wheel_matrix);
-        for (file, defs, gradients, placement) in [
-            ("cockpit.json", &scene.layers, &scene.gradients, &in_scene),
-            ("head-unit.json", &head_unit.layers, &head_unit.gradients, &in_scene),
-            ("wheel.json", &wheel.layers, &wheel.gradients, &wheel_matrix),
-            ("pre-start.json", &pre_start.layers, &pre_start.gradients, &in_scene),
-            ("cluster-motion.json", &cluster_motion.layers, &cluster_motion.gradients, &in_scene),
-            ("personal-background.json", &background.layers, &background.gradients, &in_scene),
-            ("overhead.json", &overhead.layers, &overhead.gradients, &in_scene),
-            ("key-fob.json", &key_fob.layers, &key_fob.gradients, &in_scene),
-        ] {
-            insert_layers(file, defs, gradients, placement, &mut layers)?;
-        }
-        let personal_layers = parse_personal(&personal, &background, navigation, &mut layers)?;
-        let regulation = parse_regulation(cluster_regulation)?;
-        let scene_rect =
-            Rect::from_min_size(Pos2::ZERO, vec2(scene.view_box[2], scene.view_box[3]));
-        let pre_start_fields = parse_pre_start_fields(&pre_start, scene_rect)?;
-        let motion_fields =
-            parse_text_fields("cluster-motion.json", &cluster_motion.fields, &in_scene, None)?;
-        let widget_fields =
-            parse_text_fields("personal-widgets.json", &personal.fields, &in_scene, None)?
-                .into_iter()
-                .map(|(name, field)| {
-                    let layer = field.layer.clone().ok_or_else(|| {
-                        format!("personal-widgets.json: field {name} missing layer")
-                    })?;
-                    Ok((layer, field))
-                })
-                .collect::<Result<HashMap<_, _>, String>>()?;
-        let brick_colors = extract_brick_colors(&layers)?;
-        let left_bounds = layers
-            .get("dark-left")
-            .map(|shapes| shapes.iter().fold(Rect::NOTHING, |b, s| b.union(s.bounds())))
-            .ok_or_else(|| "cluster-motion.json: missing dark-left".to_owned())?;
-        let pre_bg = layers
-            .get("pre-background")
-            .ok_or_else(|| "pre-start.json: missing pre-background".to_owned())?;
-        if pre_bg.len() < 3 {
-            return Err(format!(
-                "pre-start.json: pre-background needs at least 3 shapes, got {}",
-                pre_bg.len()
-            ));
-        }
-        let header_bounds = pre_bg[1..3].iter().fold(Rect::NOTHING, |b, s| b.union(s.bounds()));
-        let motion_timing = cluster_motion.timing.with_bounds(left_bounds, header_bounds)?;
-
-        let mut controls = Vec::new();
-        let mut order = Vec::new();
-        for id in ["hu-start", "key-fob"] {
-            if scene.draw_order.iter().filter(|entry| *entry == id).count() != 1 {
-                return Err(format!("cockpit.json: drawOrder must contain {id} once"));
-            }
-        }
-        if head_unit.controls.iter().any(|control| control.id == "key-fob") {
-            return Err("head-unit.json: key-fob is reserved for the smart key".into());
-        }
-        for id in scene.draw_order {
-            if id == STEERING_WHEEL {
-                order.push(Item::Layer(wheel.base.clone()));
-                for def in &wheel.controls {
-                    order.push(Item::Control(controls.len()));
-                    controls.push(wheel_control(def, &wheel_matrix)?);
-                }
-            } else if id == "key-fob" {
-                order.push(Item::Control(controls.len()));
-                controls.push(key_fob_control(&key_fob.draw_order, &key_fob.controls)?);
-            } else if let Some(def) = head_unit.controls.iter().find(|c| c.id == id) {
-                order.push(Item::Control(controls.len()));
-                controls.push(posed_control(def).map_err(|e| format!("head-unit.json: {e}"))?);
-            } else {
-                order.push(Item::Layer(id));
-            }
-        }
-        let mut overhead_order = vec![Item::Layer(overhead.base)];
-        for def in &overhead.controls {
-            overhead_order.push(Item::Control(controls.len()));
-            controls.push(posed_control(def).map_err(|e| format!("overhead.json: {e}"))?);
-        }
-
-        let artwork = Artwork {
-            size: vec2(scene.view_box[2], scene.view_box[3]),
-            layers,
-            personal_layers,
-            personal: personal.geometry,
-            widgets: personal.widgets,
-            widget_fields,
-            order,
-            pre_start: pre_start.draw_order,
-            welcome_order: pre_start.welcome_order,
-            pre_start_fields,
-            overhead: overhead_order,
-            overhead_lights: overhead.lights,
-            controls,
-            boxes: scene
-                .controls
-                .iter()
-                .map(|(id, b)| {
-                    let center = pos2(b.center[0], b.center[1]);
-                    let size = vec2(b.half_size[0], b.half_size[1]) * 2.0;
-                    (id.clone(), Rect::from_center_size(center, size))
-                })
-                .collect(),
-            navigation,
-            touchscreen: screen(&scene.screens, "lvds-touch")?,
-            console: rect(scene.uart.rect),
-            motion_recipes: cluster_motion.recipes,
-            motion_fields,
-            motion_timing,
-            brick_colors,
-            regulation,
-        };
-        artwork.check()?;
-        Ok(artwork)
-    }
-
-    /// Every layer the drawing names exists, and every control's kind matches its hit area.
-    fn check(&self) -> Result<(), String> {
-        for control in &self.controls {
-            let two_way_area = matches!(control.area, Area::SplitOutline { .. } | Area::Pair(..));
-            if (control.kind == ControlKind::TwoWay) != two_way_area {
-                return Err(format!(
-                    "control {}: kind {:?} does not match area {:?}",
-                    control.id, control.kind, control.area
-                ));
-            }
-        }
-        for id in self.overhead_lights.layer_ids() {
-            if self.layers.get(id).is_none_or(Vec::is_empty) {
-                return Err(format!("overhead.json: missing or empty light layer {id}"));
-            }
-        }
-        let named = self.order.iter().chain(&self.overhead).filter_map(|item| match item {
-            Item::Layer(id) => Some(id.as_str()),
-            Item::Control(_) => None,
-        });
-        let pre_start = self.pre_start.iter().map(String::as_str);
-        let posed = self.controls.iter().flat_map(|c| c.states.values().map(String::as_str));
-        if let Some(id) =
-            named.chain(pre_start).chain(posed).find(|id| !self.layers.contains_key(*id))
-        {
-            return Err(format!("no layer {id}"));
-        }
-        if self.welcome_order.is_empty() {
-            return Err("pre-start.json: welcomeOrder must not be empty".into());
-        }
-        for id in &self.welcome_order {
-            if self.layer(id).is_empty() {
-                return Err(format!("pre-start.json: welcomeOrder layer {id} is missing or empty"));
-            }
-        }
-        for recipe in MotionRecipe::ALL {
-            let Some(ids) = self.motion_recipes.get(&recipe) else {
-                return Err(format!("cluster-motion.json: missing recipe {recipe:?}"));
-            };
-            if ids.is_empty() {
-                return Err(format!("cluster-motion.json: empty recipe {recipe:?}"));
-            }
-            for id in ids {
-                if self.layer(id).is_empty() {
-                    return Err(format!(
-                        "cluster-motion.json: recipe {recipe:?} references missing or empty layer {id}"
-                    ));
-                }
-            }
-        }
-        let scene_rect = Rect::from_min_size(Pos2::ZERO, self.size);
-        validate_text_fields("cluster-motion.json", &self.motion_fields, scene_rect, &self.layers)?;
-        validate_text_fields("pre-start.json", &self.pre_start_fields, scene_rect, &self.layers)?;
-        Ok(())
-    }
-}
-
-fn parse_personal(
-    personal: &format::PersonalFile,
-    background: &format::PersonalBackground,
-    navigation: Rect,
-    layers: &mut HashMap<String, Layer>,
-) -> Result<HashMap<String, Layer>, String> {
-    if rect(background.pane) != navigation {
-        return Err("personal-background.json: pane does not match lvds-navigation".into());
-    }
-    if background.draw_order != PERSONAL_BACKGROUND {
-        return Err("personal-background.json: unexpected layer order".into());
-    }
-    for id in PERSONAL_BACKGROUND {
-        let Some(hex) = background.theme_fills.get(id) else {
-            return Err(format!("personal-background.json: missing theme fill for {id}"));
-        };
-        let rgb = parse_hex_rgb(hex)?;
-        let valid = layers.get(id).is_some_and(|paths| {
-            !paths.is_empty()
-                && paths.iter().all(|p| matches!(p.fill, Some(Paint::Solid(c)) if c.rgb == rgb))
-        });
-        if !valid {
-            return Err(format!("personal-background.json: invalid solid layer {id}"));
-        }
-    }
-    let mut personal_layers = HashMap::new();
-    insert_layers(
-        "personal-widgets.json",
-        &personal.layers,
-        &personal.gradients,
-        &Affine::IDENTITY,
-        &mut personal_layers,
-    )?;
-    // The Personal divider is composed on the full right pane outside both widget slots.
-    let divider_shapes = personal_layers.remove(&personal.geometry.divider).ok_or_else(|| {
-        format!("personal-widgets.json: missing divider layer {}", personal.geometry.divider)
-    })?;
-    if layers.insert(personal.geometry.divider.clone(), divider_shapes).is_some() {
-        return Err(format!(
-            "personal-widgets.json: layer {} is defined twice",
-            personal.geometry.divider
-        ));
-    }
-    let widgets = &personal.widgets;
-    for id in [&widgets.trip, &widgets.temperature, &widgets.assistance, &widgets.rpm]
-        .into_iter()
-        .flatten()
-    {
-        if personal_layers.get(id).is_none_or(Vec::is_empty) {
-            return Err(format!("personal-widgets.json: missing or empty layer {id}"));
-        }
-    }
-    Ok(personal_layers)
-}
-
-fn insert_layers(
-    file: &str,
-    defs: &HashMap<String, Vec<ShapeDef>>,
-    gradients: &HashMap<String, GradientDef>,
-    placement: &Affine,
-    target: &mut HashMap<String, Layer>,
-) -> Result<(), String> {
-    for (id, shapes) in defs {
-        let shapes = shapes
-            .iter()
-            .map(|def| shape(def, gradients, placement))
-            .collect::<Result<Layer, _>>()
-            .map_err(|e| format!("{file}: layer {id}: {e}"))?;
-        if target.insert(id.clone(), shapes).is_some() {
-            return Err(format!("{file}: layer {id} is defined twice"));
-        }
-    }
-    Ok(())
-}
-
-/// Reads the solid RGB fill colour of each `brick-0`..`brick-7` layer from `cluster-motion.json`.
-fn extract_brick_colors(
-    layers: &HashMap<String, Layer>,
-) -> Result<[Color32; BRICK_COLORS], String> {
-    let mut colors = [Color32::TRANSPARENT; BRICK_COLORS];
-    for (i, slot) in colors.iter_mut().enumerate() {
-        let name = format!("brick-{i}");
-        let shape = layers
-            .get(&name)
-            .and_then(|shapes| shapes.first())
-            .ok_or_else(|| format!("cluster-motion.json: missing {name}"))?;
-        let Some(Paint::Solid(color)) = shape.fill else {
-            return Err(format!("cluster-motion.json: {name} must have a solid fill colour"));
-        };
-        let [r, g, b] = color.rgb;
-        *slot = Color32::from_rgb(r, g, b);
-    }
-    Ok(colors)
-}
-
-fn read<'a, T: serde::Deserialize<'a>>(file: &str, json: &'a str) -> Result<T, String> {
-    serde_json::from_str(json).map_err(|e| format!("{file}: {e}"))
-}
-
-fn rect([x, y, w, h]: [f32; 4]) -> Rect {
-    Rect::from_min_size(pos2(x, y), vec2(w, h))
-}
-
-fn screen(screens: &HashMap<String, [f32; 4]>, id: &str) -> Result<Rect, String> {
-    screens.get(id).copied().map(rect).ok_or_else(|| format!("no screen {id}"))
-}
-
-fn kind(kind: format::Kind) -> ControlKind {
-    match kind {
-        format::Kind::Button => ControlKind::Button,
-        format::Kind::Roller => ControlKind::Roller,
-        format::Kind::Knob => ControlKind::Knob,
-        format::Kind::Rocker => ControlKind::TwoWay,
-    }
-}
-
-/// A control drawn in scene coordinates, with an elliptic hit area.
-fn posed_control(def: &format::PoseControlDef) -> Result<Control, String> {
-    if def.kind == format::Kind::Rocker {
-        return Err(format!("control {}: an elliptic control cannot be a rocker", def.id));
-    }
-    let kind = kind(def.kind);
-    Ok(Control {
-        id: def.id.clone(),
-        kind,
-        area: Area::Ellipse {
-            center: pos2(def.center[0], def.center[1]),
-            radii: vec2(def.half_size[0], def.half_size[1]),
-        },
-        states: states(&def.id, kind, &def.states)?,
-    })
-}
-
-/// The smart key fob overlay: one drawn control with two closed button outlines (`lock`, `unlock`).
-fn key_fob_control(
-    draw_order: &[String],
-    controls: &HashMap<String, format::KeyFobControlDef>,
-) -> Result<Control, String> {
-    let [idle] = draw_order else {
-        return Err(format!(
-            "key-fob.json: expected one idle layer in drawOrder, got {draw_order:?}"
-        ));
-    };
-    let button = |id: &str| -> Result<(&format::KeyFobControlDef, Outline), String> {
-        let def =
-            controls.get(id).ok_or_else(|| format!("key-fob.json: missing control {id:?}"))?;
-        let outline = path(&def.outline).map_err(|e| format!("key-fob.json: control {id}: {e}"))?;
-        Ok((def, Outline::new(&outline)))
-    };
-    let (lock, lock_outline) = button("lock")?;
-    let (unlock, unlock_outline) = button("unlock")?;
-    let states = HashMap::from([
-        (Pose::Rest, idle.clone()),
-        (Pose::First, lock.pressed.clone()),
-        (Pose::Second, unlock.pressed.clone()),
-    ]);
-    Ok(Control {
-        id: "key-fob".into(),
-        kind: ControlKind::TwoWay,
-        area: Area::Pair(lock_outline, unlock_outline),
-        states,
-    })
-}
-
-/// A wheel control, mapped into the scene by `placement`.
-fn wheel_control(def: &format::WheelControlDef, placement: &Affine) -> Result<Control, String> {
-    let hit = path(&def.hit).map_err(|e| format!("wheel.json: control {}: {e}", def.id))?;
-    let hit = hit.transformed(placement);
-    let kind = kind(def.kind);
-    let area = match def.kind {
-        format::Kind::Rocker => {
-            let split_y = def
-                .split_y
-                .map(|y| placement.apply(pos2(hit.bounds().center().x, y)).y)
-                .ok_or("a rocker without split_y")?;
-            Area::SplitOutline { outline: Outline::new(&hit), split_y }
-        }
-        _ => Area::Outline(Outline::new(&hit)),
-    };
-    Ok(Control {
-        id: def.id.clone(),
-        kind,
-        area,
-        states: states(&def.id, kind, &def.states).map_err(|e| format!("wheel.json: {e}"))?,
-    })
-}
-
-/// A control's layers by pose, from the artwork's state names: exactly the poses of its kind.
-fn states(
-    id: &str,
-    kind: ControlKind,
-    named: &HashMap<String, String>,
-) -> Result<HashMap<Pose, String>, String> {
-    let poses = kind.poses();
-    let states = named
-        .iter()
-        .map(|(state, layer)| match Pose::parse(state).filter(|pose| poses.contains(pose)) {
-            Some(pose) => Ok((pose, layer.clone())),
-            None => Err(format!("control {id}: no such state {state:?}")),
-        })
-        .collect::<Result<HashMap<_, _>, _>>()?;
-    match poses.iter().find(|pose| !states.contains_key(pose)) {
-        Some(pose) => Err(format!("control {id}: no layer for {pose:?}")),
-        None => Ok(states),
-    }
-}
-
-fn path(commands: &[format::Command]) -> Result<Path, String> {
-    let segments = commands
-        .iter()
-        .map(|command| {
-            let p = |k: usize| pos2(command.args[2 * k], command.args[2 * k + 1]);
-            Ok(match command.op {
-                'M' => Segment::MoveTo(p(0)),
-                'L' => Segment::LineTo(p(0)),
-                'Q' => Segment::QuadTo(p(0), p(1)),
-                'C' => Segment::CubicTo(p(0), p(1), p(2)),
-                'Z' => Segment::Close,
-                op => return Err(format!("unknown command {op}")),
-            })
-        })
-        .collect::<Result<_, String>>()?;
-    Ok(Path { segments })
-}
-
-/// A shape as written, in the scene by `placement`. Its `opacity` fades the fill and the stroke
-/// each, not the two as one group as in SVG: where a translucent shape's stroke overlaps its own
-/// fill, the two blend. The artwork's notes accept that as a subpixel difference.
-fn shape(
-    def: &ShapeDef,
-    gradients: &HashMap<String, GradientDef>,
-    placement: &Affine,
-) -> Result<Shape, String> {
-    let opacity = def.opacity.unwrap_or(1.0);
-    let paint = |def: &Option<PaintDef>, alpha: Option<f32>| -> Result<Option<Paint>, String> {
-        let Some(def) = def else { return Ok(None) };
-        Ok(Some(paint(def, gradients, placement)?.faded(opacity * alpha.unwrap_or(1.0))))
-    };
-    let scale = placement.length_scale();
-    let stroke = paint(&def.stroke, def.stroke_opacity)?.map(|paint| Stroke {
-        paint,
-        width: def.width.unwrap_or(1.0) * scale,
-        cap: def.cap.unwrap_or(Cap::Butt),
-        join: def.join.unwrap_or(Join::Miter),
-        dash: def.dash.as_ref().map(|dash| dash.iter().map(|d| d * scale).collect()),
-    });
-    Ok(Shape {
-        path: path(&def.commands)?.transformed(placement),
-        rule: def.rule.unwrap_or(FillRule::NonZero),
-        fill: paint(&def.fill, def.fill_opacity)?,
-        stroke,
-    })
-}
-
-fn paint(
-    def: &PaintDef,
-    gradients: &HashMap<String, GradientDef>,
-    placement: &Affine,
-) -> Result<Paint, String> {
-    let (name, matrix) = match def {
-        PaintDef::Color(hex) => return Ok(Paint::Solid(color(hex, 1.0)?)),
-        PaintDef::Gradient { gradient, matrix } => (gradient, matrix),
-    };
-    let def = gradients.get(name).ok_or_else(|| format!("no gradient {name}"))?;
-    let shape = match (def.kind, def.coords.as_slice()) {
-        (GradientKind::Linear, &[x1, y1, x2, y2]) => {
-            GradientShape::Linear { from: pos2(x1, y1), to: pos2(x2, y2) }
-        }
-        (GradientKind::Radial, &[cx, cy, r]) => {
-            GradientShape::Radial { center: pos2(cx, cy), radius: r }
-        }
-        _ => return Err(format!("gradient {name}: coordinates don't fit its type")),
-    };
-    let stops = def
-        .stops
-        .iter()
-        .map(|(offset, hex, alpha)| Ok((*offset, color(hex, *alpha)?)))
-        .collect::<Result<_, String>>()?;
-    let transform = Affine::from_array(*matrix).then(placement);
-    Ok(Paint::Gradient(Gradient { shape, stops, transform }))
-}
-
-/// Parses a `#rrggbb` hex colour string into RGB bytes.
-pub(super) fn parse_hex_rgb(hex: &str) -> Result<[u8; 3], String> {
-    let bad = || format!("not a colour: {hex}");
-    let digits = hex
-        .strip_prefix('#')
-        .filter(|d| d.len() == 6 && d.bytes().all(|b| b.is_ascii_hexdigit()))
-        .ok_or_else(bad)?;
-    let value = u32::from_str_radix(digits, 16).map_err(|_| bad())?;
-    let [_, r, g, b] = value.to_be_bytes();
-    Ok([r, g, b])
-}
-
-/// `#rrggbb` with an opacity.
-fn color(hex: &str, alpha: f32) -> Result<Color, String> {
-    Ok(Color { rgb: parse_hex_rgb(hex)?, alpha })
 }
 
 impl Paint {
@@ -967,9 +473,44 @@ impl Paint {
         }
         self
     }
+
+    fn transformed(&self, m: &Affine) -> Paint {
+        match self {
+            Paint::Solid(color) => Paint::Solid(*color),
+            Paint::Gradient(gradient) => Paint::Gradient(Gradient {
+                shape: gradient.shape,
+                stops: gradient.stops.clone(),
+                transform: gradient.transform.then(m),
+            }),
+        }
+    }
+}
+
+impl Stroke {
+    fn transformed(&self, m: &Affine) -> Stroke {
+        let scale = m.length_scale();
+        Stroke {
+            paint: self.paint.transformed(m),
+            width: self.width * scale,
+            cap: self.cap,
+            join: self.join,
+            dash: self.dash.as_ref().map(|dash| dash.iter().map(|d| d * scale).collect()),
+        }
+    }
 }
 
 impl Shape {
+    /// This shape mapped through `m`, updating its path, any gradient transforms, and stroke
+    /// widths/dashes.
+    pub fn transformed(&self, m: &Affine) -> Shape {
+        Shape {
+            path: self.path.transformed(m),
+            rule: self.rule,
+            fill: self.fill.as_ref().map(|p| p.transformed(m)),
+            stroke: self.stroke.as_ref().map(|s| s.transformed(m)),
+        }
+    }
+
     /// A box the shape's pixels are sure to lie in: its path's bounds, grown by the stroke
     /// (twice its width, for miter joins).
     pub fn bounds(&self) -> Rect {
@@ -980,6 +521,13 @@ impl Shape {
 
 #[cfg(test)]
 mod tests {
+    use eframe::egui::vec2;
+
+    use super::format::{GradientDef, ShapeDef};
+    use super::load::{
+        BACKGROUND, CLUSTER_MOTION, CLUSTER_REGULATION, EMBEDDED, Files, HEAD_UNIT, KEY_FOB,
+        OVERHEAD, PERSONAL, PRE_START, SCENE, color, parse, shape, states,
+    };
     use super::*;
 
     fn control(id: &str) -> &'static Control {
@@ -989,25 +537,25 @@ mod tests {
     #[test]
     fn a_shifted_personal_backdrop_fails_at_startup() {
         let shifted = BACKGROUND.replace("[1700,132,800,480]", "[1701,132,800,480]");
-        assert!(Artwork::parse(Files { background: &shifted, ..EMBEDDED }).is_err());
+        assert!(parse(Files { background: &shifted, ..EMBEDDED }).is_err());
     }
 
     #[test]
     fn a_zero_tachometer_limit_fails_at_startup() {
         let stopped = PERSONAL.replace(r#""max":7000"#, r#""max":0"#);
-        assert!(Artwork::parse(Files { personal: &stopped, ..EMBEDDED }).is_err());
+        assert!(parse(Files { personal: &stopped, ..EMBEDDED }).is_err());
     }
 
     #[test]
     fn a_zero_height_temperature_bar_fails_at_startup() {
         let flat = PERSONAL.replace(r#""top":262"#, r#""top":454"#);
-        assert!(Artwork::parse(Files { personal: &flat, ..EMBEDDED }).is_err());
+        assert!(parse(Files { personal: &flat, ..EMBEDDED }).is_err());
     }
 
     #[test]
     fn missing_personal_readings_and_translated_fields_fail_at_startup() {
         for id in ["trip-range", "temp-heading"] {
-            let mut art = Artwork::parse(EMBEDDED).unwrap();
+            let mut art = parse(EMBEDDED).unwrap();
             art.widget_fields.remove(id);
             let error = crate::dashboard::motion::check(&art).unwrap_err();
             assert!(error.contains(id));
@@ -1084,108 +632,187 @@ mod tests {
     #[test]
     fn malformed_pre_start_and_motion_artwork_are_rejected() {
         let wrong_vb = PRE_START.replace("[0.0,0.0,2688.0,1512.0]", "[0.0,0.0,1000.0,500.0]");
-        assert!(Artwork::parse(Files { pre_start: &wrong_vb, ..EMBEDDED }).is_err());
+        assert!(parse(Files { pre_start: &wrong_vb, ..EMBEDDED }).is_err());
 
         let unknown_layer = PRE_START.replace("\"pre-parking-brake\",", "\"pre-nonexistent\",");
-        assert!(Artwork::parse(Files { pre_start: &unknown_layer, ..EMBEDDED }).is_err());
+        assert!(parse(Files { pre_start: &unknown_layer, ..EMBEDDED }).is_err());
 
         let unknown_welcome = PRE_START.replace("\"pre-welcome-chrome\",", "\"pre-missing\",");
         assert_ne!(unknown_welcome, PRE_START);
-        assert!(Artwork::parse(Files { pre_start: &unknown_welcome, ..EMBEDDED }).is_err());
+        assert!(parse(Files { pre_start: &unknown_welcome, ..EMBEDDED }).is_err());
 
         let bad_local_vb = PRE_START.replace("[0,0,2000,760]", "[0,0,0,760]");
         assert_ne!(bad_local_vb, PRE_START);
-        assert!(Artwork::parse(Files { pre_start: &bad_local_vb, ..EMBEDDED }).is_err());
+        assert!(parse(Files { pre_start: &bad_local_vb, ..EMBEDDED }).is_err());
 
         let unknown_recipe = CLUSTER_MOTION.replace("\"fuel-fill\",", "\"fuel-missing\",");
         assert_ne!(unknown_recipe, CLUSTER_MOTION);
-        assert!(Artwork::parse(Files { cluster_motion: &unknown_recipe, ..EMBEDDED }).is_err());
+        assert!(parse(Files { cluster_motion: &unknown_recipe, ..EMBEDDED }).is_err());
 
         let empty_recipe = CLUSTER_MOTION.replace(
             "\"service\":[\"service\",\"service-oil\",\"service-distance\",\"service-weeks\"]",
             "\"service\":[]",
         );
         assert_ne!(empty_recipe, CLUSTER_MOTION);
-        assert!(Artwork::parse(Files { cluster_motion: &empty_recipe, ..EMBEDDED }).is_err());
+        assert!(parse(Files { cluster_motion: &empty_recipe, ..EMBEDDED }).is_err());
 
         let bad_field_color = CLUSTER_MOTION.replace("\"#ffffff\"", "\"#zzzzzz\"");
         assert_ne!(bad_field_color, CLUSTER_MOTION);
-        assert!(Artwork::parse(Files { cluster_motion: &bad_field_color, ..EMBEDDED }).is_err());
+        assert!(parse(Files { cluster_motion: &bad_field_color, ..EMBEDDED }).is_err());
 
         let wrong_motion_vb =
             CLUSTER_MOTION.replace("[0.0,0.0,2688.0,1512.0]", "[0.0,0.0,1000.0,500.0]");
         assert_ne!(wrong_motion_vb, CLUSTER_MOTION);
-        assert!(Artwork::parse(Files { cluster_motion: &wrong_motion_vb, ..EMBEDDED }).is_err());
+        assert!(parse(Files { cluster_motion: &wrong_motion_vb, ..EMBEDDED }).is_err());
 
         let missing_brick = CLUSTER_MOTION.replace("\"brick-7\"", "\"brick-99\"");
         assert_ne!(missing_brick, CLUSTER_MOTION);
-        assert!(Artwork::parse(Files { cluster_motion: &missing_brick, ..EMBEDDED }).is_err());
+        assert!(parse(Files { cluster_motion: &missing_brick, ..EMBEDDED }).is_err());
 
         let missing_layer = CLUSTER_MOTION.replace("\"pane-night\"", "\"pane-missing\"");
         assert_ne!(missing_layer, CLUSTER_MOTION);
-        let parsed = Artwork::parse(Files { cluster_motion: &missing_layer, ..EMBEDDED })
+        let parsed = parse(Files { cluster_motion: &missing_layer, ..EMBEDDED })
             .expect("art parses without motion::compose coupling");
         assert!(crate::dashboard::motion::check(&parsed).is_err());
 
         let wrong_fob_vb = KEY_FOB.replace("2688", "1000");
         assert_ne!(wrong_fob_vb, KEY_FOB);
-        assert!(Artwork::parse(Files { key_fob: &wrong_fob_vb, ..EMBEDDED }).is_err());
+        assert!(parse(Files { key_fob: &wrong_fob_vb, ..EMBEDDED }).is_err());
         let missing_unlock = KEY_FOB.replace("\"unlock\":{", "\"other\":{");
         assert_ne!(missing_unlock, KEY_FOB);
-        assert!(Artwork::parse(Files { key_fob: &missing_unlock, ..EMBEDDED }).is_err());
+        assert!(parse(Files { key_fob: &missing_unlock, ..EMBEDDED }).is_err());
         let extra_draw_order = KEY_FOB.replace("\"drawOrder\":[\"idle\"]", "\"drawOrder\":[]");
         assert_ne!(extra_draw_order, KEY_FOB);
-        assert!(Artwork::parse(Files { key_fob: &extra_draw_order, ..EMBEDDED }).is_err());
+        assert!(parse(Files { key_fob: &extra_draw_order, ..EMBEDDED }).is_err());
         let wrong_overhead_vb =
             OVERHEAD.replace("[0.0,0.0,2688.0,1512.0]", "[0.0,0.0,1000.0,500.0]");
         assert_ne!(wrong_overhead_vb, OVERHEAD);
-        assert!(Artwork::parse(Files { overhead: &wrong_overhead_vb, ..EMBEDDED }).is_err());
+        assert!(parse(Files { overhead: &wrong_overhead_vb, ..EMBEDDED }).is_err());
         let missing_indicator = OVERHEAD.replace("\"indicator\":", "\"other\":");
         assert_ne!(missing_indicator, OVERHEAD);
-        assert!(Artwork::parse(Files { overhead: &missing_indicator, ..EMBEDDED }).is_err());
+        assert!(parse(Files { overhead: &missing_indicator, ..EMBEDDED }).is_err());
         let missing_light_layer = OVERHEAD.replace(
             "\"pressed\":\"oh-indicator-pressed\"",
             "\"pressed\":\"oh-indicator-missing\"",
         );
         assert_ne!(missing_light_layer, OVERHEAD);
-        assert!(Artwork::parse(Files { overhead: &missing_light_layer, ..EMBEDDED }).is_err());
+        assert!(parse(Files { overhead: &missing_light_layer, ..EMBEDDED }).is_err());
         let extra_light_pose = OVERHEAD.replace(
             "\"pressed\":\"oh-indicator-pressed\"}",
             "\"pressed\":\"oh-indicator-pressed\",\"blink\":\"oh-indicator-rest\"}",
         );
         assert_ne!(extra_light_pose, OVERHEAD);
-        assert!(Artwork::parse(Files { overhead: &extra_light_pose, ..EMBEDDED }).is_err());
+        assert!(parse(Files { overhead: &extra_light_pose, ..EMBEDDED }).is_err());
         let mut empty_light_value: serde_json::Value = serde_json::from_str(OVERHEAD).unwrap();
         empty_light_value["layers"]["oh-sos-lit-rest"] = serde_json::json!([]);
         let empty_light = serde_json::to_string(&empty_light_value).unwrap();
-        assert!(Artwork::parse(Files { overhead: &empty_light, ..EMBEDDED }).is_err());
+        assert!(parse(Files { overhead: &empty_light, ..EMBEDDED }).is_err());
 
         let rocker_in_head_unit = HEAD_UNIT.replacen("\"button\"", "\"rocker\"", 1);
         assert_ne!(rocker_in_head_unit, HEAD_UNIT);
-        assert!(Artwork::parse(Files { head_unit: &rocker_in_head_unit, ..EMBEDDED }).is_err());
+        assert!(parse(Files { head_unit: &rocker_in_head_unit, ..EMBEDDED }).is_err());
+
+        let wrong_hu_vb = HEAD_UNIT.replace("[0.0,0.0,2688.0,1512.0]", "[0.0,0.0,1000.0,500.0]");
+        assert_ne!(wrong_hu_vb, HEAD_UNIT);
+        assert!(parse(Files { head_unit: &wrong_hu_vb, ..EMBEDDED }).is_err());
 
         let wrong_reg_vb =
             CLUSTER_REGULATION.replace("[0.0,0.0,2688.0,1512.0]", "[0.0,0.0,1000.0,500.0]");
         assert_ne!(wrong_reg_vb, CLUSTER_REGULATION);
-        assert!(Artwork::parse(Files { cluster_regulation: &wrong_reg_vb, ..EMBEDDED }).is_err());
+        assert!(parse(Files { cluster_regulation: &wrong_reg_vb, ..EMBEDDED }).is_err());
         let wrong_replace = CLUSTER_REGULATION.replace("\"cl-cruise\"", "\"cl-speed-limit\"");
         assert_ne!(wrong_replace, CLUSTER_REGULATION);
-        assert!(Artwork::parse(Files { cluster_regulation: &wrong_replace, ..EMBEDDED }).is_err());
+        assert!(parse(Files { cluster_regulation: &wrong_replace, ..EMBEDDED }).is_err());
         let missing_speed = CLUSTER_REGULATION.replace("\"set-180\":", "\"set-181\":");
         assert_ne!(missing_speed, CLUSTER_REGULATION);
-        assert!(Artwork::parse(Files { cluster_regulation: &missing_speed, ..EMBEDDED }).is_err());
+        assert!(parse(Files { cluster_regulation: &missing_speed, ..EMBEDDED }).is_err());
         let bad_tint = CLUSTER_REGULATION.replace("\"#75ff90\"", "\"#zzzzzz\"");
         assert_ne!(bad_tint, CLUSTER_REGULATION);
-        assert!(Artwork::parse(Files { cluster_regulation: &bad_tint, ..EMBEDDED }).is_err());
+        assert!(parse(Files { cluster_regulation: &bad_tint, ..EMBEDDED }).is_err());
     }
 
     #[test]
-    fn the_scene_names_the_start_button_and_smart_key_exactly_once() {
-        for name in ["hu-start", "key-fob"] {
+    fn split_rotating_cap_rejects_every_malformed_power_rotation_invariant() {
+        let parse_hu = |json: &str| parse(Files { head_unit: json, ..EMBEDDED });
+
+        // Non-positive degreesPerPhase / wrapDegrees.
+        for (deg, wrap) in [("0", "0"), ("-4.5", "-36")] {
+            let bad = HEAD_UNIT
+                .replace("\"degreesPerPhase\":4.5", &format!("\"degreesPerPhase\":{deg}"))
+                .replace("\"wrapDegrees\":36", &format!("\"wrapDegrees\":{wrap}"));
+            assert!(parse_hu(&bad).unwrap_err().contains("positive"), "{deg}/{wrap}");
+        }
+
+        // wrapDegrees != PHASES * degreesPerPhase.
+        let bad_wrap = HEAD_UNIT.replace("\"wrapDegrees\":36", "\"wrapDegrees\":40");
+        assert!(parse_hu(&bad_wrap).unwrap_err().contains("wrapDegrees"));
+
+        // degreesPerPhase must divide 360° into [PHASES, 360] steps.
+        for (deg, wrap, label) in [
+            ("4.501", "36.008", "non-divisor"),
+            ("60", "480", "fewer than PHASES steps"),
+            ("0.5", "4", "more than 360 steps"),
+        ] {
+            let bad = HEAD_UNIT
+                .replace("\"degreesPerPhase\":4.5", &format!("\"degreesPerPhase\":{deg}"))
+                .replace("\"wrapDegrees\":36", &format!("\"wrapDegrees\":{wrap}"));
+            assert!(parse_hu(&bad).unwrap_err().contains("divide 360°"), "{label}");
+        }
+
+        // pushPivot - pivot != bakedPushOffset.
+        let bad_pivot = HEAD_UNIT.replace("2549.16667", "2550.0");
+        assert!(parse_hu(&bad_pivot).unwrap_err().contains("bakedPushOffset"));
+
+        // pathIndex != -1.
+        let bad_index = HEAD_UNIT.replace("\"pathIndex\":-1", "\"pathIndex\":0");
+        assert!(parse_hu(&bad_index).unwrap_err().contains("pathIndex"));
+
+        // Missing pose layer referenced by the knob's states map.
+        let mut missing_layer: serde_json::Value = serde_json::from_str(HEAD_UNIT).unwrap();
+        missing_layer["layers"].as_object_mut().unwrap().remove("hu-volume-push-5");
+        let missing_layer_json = serde_json::to_string(&missing_layer).unwrap();
+        assert!(parse_hu(&missing_layer_json).unwrap_err().contains("missing volume pose layer"));
+
+        // Pose layer without both knob body and trailing power symbol.
+        let mut short_pose: serde_json::Value = serde_json::from_str(HEAD_UNIT).unwrap();
+        let first = short_pose["layers"]["hu-volume-free-2"][0].clone();
+        short_pose["layers"]["hu-volume-free-2"] = serde_json::json!([first]);
+        let short_pose_json = serde_json::to_string(&short_pose).unwrap();
+        assert!(parse_hu(&short_pose_json).unwrap_err().contains("knob body and trailing"));
+
+        // Pushed power symbol geometry disagrees with pushPivot - pivot.
+        let mut shifted_sym: serde_json::Value = serde_json::from_str(HEAD_UNIT).unwrap();
+        let sym =
+            shifted_sym["layers"]["hu-volume-push-2"].as_array_mut().unwrap().last_mut().unwrap();
+        for cmd in sym["commands"].as_array_mut().unwrap() {
+            let arr = cmd.as_array_mut().unwrap();
+            for coord in arr.iter_mut().skip(1).step_by(2) {
+                *coord = serde_json::json!(coord.as_f64().unwrap() + 10.0);
+            }
+        }
+        let shifted_sym_json = serde_json::to_string(&shifted_sym).unwrap();
+        assert!(parse_hu(&shifted_sym_json).unwrap_err().contains("disagrees"));
+
+        // powerRotation present when no knob control exists in head-unit.json.
+        let no_knob = HEAD_UNIT.replace("\"kind\":\"knob\"", "\"kind\":\"roller\"");
+        assert!(parse_hu(&no_knob).unwrap_err().contains("exactly one knob control"));
+
+        // Omitting powerRotation leaves the knob intact with no split cap (keyed on data, not id).
+        let mut without_rot: serde_json::Value = serde_json::from_str(HEAD_UNIT).unwrap();
+        without_rot.as_object_mut().unwrap().remove("powerRotation");
+        let without_rot_json = serde_json::to_string(&without_rot).unwrap();
+        let art = parse_hu(&without_rot_json).expect("head-unit without powerRotation parses");
+        let knob = art.controls.iter().find(|c| c.id == "hu-volume").unwrap();
+        assert!(knob.rotating_cap.is_none());
+    }
+
+    #[test]
+    fn the_scene_names_the_head_unit_controls_and_smart_key_exactly_once() {
+        for name in ["hu-start", "hu-volume", "key-fob"] {
             let item = format!("\"{name}\",");
             for replacement in [String::new(), item.repeat(2)] {
                 let scene = SCENE.replace(&item, &replacement);
-                assert!(Artwork::parse(Files { scene: &scene, ..EMBEDDED }).is_err());
+                assert!(parse(Files { scene: &scene, ..EMBEDDED }).is_err());
             }
         }
     }
@@ -1193,7 +820,7 @@ mod tests {
     #[test]
     fn a_head_unit_control_cannot_replace_the_smart_key() {
         let conflicting = HEAD_UNIT.replace("\"id\":\"hu-volume\"", "\"id\":\"key-fob\"");
-        let result = Artwork::parse(Files { head_unit: &conflicting, ..EMBEDDED });
+        let result = parse(Files { head_unit: &conflicting, ..EMBEDDED });
         assert!(result.err().unwrap().contains("reserved"));
     }
 
@@ -1305,6 +932,115 @@ mod tests {
         for bad in ["free-8", "spin-1", "free-", "push-x", ""] {
             assert_eq!(Pose::parse(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn head_unit_states_match_the_revised_press_and_rotation_spec() {
+        let art = artwork();
+        // Only the volume knob carries a rotating cap symbol split off its 16 pose bodies.
+        for ctrl in &art.controls {
+            assert_eq!(ctrl.rotating_cap.is_some(), ctrl.id == "hu-volume", "{}", ctrl.id);
+        }
+        let volume = control("hu-volume");
+        let cap = volume.rotating_cap.as_ref().expect("hu-volume rotating cap");
+        assert!((cap.pivot().x - 2555.1667).abs() < 1e-4 && (cap.pivot().y - 999.0).abs() < 1e-4);
+        assert!(
+            (cap.push_pivot().x - 2549.1667).abs() < 1e-4
+                && (cap.push_pivot().y - 998.0).abs() < 1e-4
+        );
+        assert_eq!(cap.push_offset(), vec2(-6.0, -1.0));
+        assert_eq!(cap.steps_per_turn(), 80);
+        assert_eq!(cap.offset(false), Vec2::ZERO);
+        assert_eq!(cap.offset(true), vec2(-6.0, -1.0));
+        assert_eq!(cap.step_index(0), 0);
+        assert_eq!(cap.step_index(80), 0);
+        assert_eq!(cap.step_index(-80), 0);
+        assert_eq!(cap.step_index(-1), 79);
+        assert_eq!(cap.step_index(40), 40);
+
+        // Positive rotary steps turn clockwise on screen (+Y down), matching the direction the
+        // knob body's top grip ridges travel from phase 0 -> phase 1; negative steps turn CCW.
+        let ridge_x = |layer: &str| match art.layer(layer)[2].path.segments[0] {
+            geometry::Segment::MoveTo(p) => p.x,
+            other => panic!("expected MoveTo on grip ridge, got {other:?}"),
+        };
+        assert!(
+            ridge_x("hu-volume-free-1") > ridge_x("hu-volume-free-0"),
+            "top grip ridge moves right (+X = clockwise) from phase 0 to phase 1"
+        );
+        let stem_tip = |shape: &Shape| {
+            // Segment 5 is the MoveTo at the 12 o'clock top of the power symbol's vertical bar.
+            match shape.path.segments[5] {
+                geometry::Segment::MoveTo(p) => p,
+                other => panic!("expected MoveTo for power stem tip, got {other:?}"),
+            }
+        };
+        let tip0 = stem_tip(&cap.symbol_at(0));
+        assert!(
+            (tip0.x - cap.pivot().x).abs() < 1e-3 && tip0.y < cap.pivot().y - 10.0,
+            "phase-0 stem starts at 12 o'clock above pivot: {tip0:?}"
+        );
+        let tip_cw1 = stem_tip(&cap.symbol_at(cap.step_index(1)));
+        let tip_ccw1 = stem_tip(&cap.symbol_at(cap.step_index(-1)));
+        assert!(
+            tip_cw1.x > tip0.x + 0.9 && tip_cw1.y > tip0.y,
+            "+1 step moves 12 o'clock tip right (+X = CW): tip0={tip0:?}, tip_cw1={tip_cw1:?}"
+        );
+        assert!(
+            tip_ccw1.x < tip0.x - 0.9 && tip_ccw1.y > tip0.y,
+            "-1 step moves 12 o'clock tip left (-X = CCW): tip0={tip0:?}, tip_ccw1={tip_ccw1:?}"
+        );
+        // Quarter-turn (+20 steps = 90° CW -> 3 o'clock; -20 steps = 90° CCW -> 9 o'clock).
+        let r = cap.pivot().y - tip0.y;
+        let tip_cw90 = stem_tip(&cap.symbol_at(cap.step_index(20)));
+        let tip_ccw90 = stem_tip(&cap.symbol_at(cap.step_index(-20)));
+        assert!(
+            tip_cw90.distance(pos2(cap.pivot().x + r, cap.pivot().y)) < 1e-2,
+            "+20 steps must place stem at 3 o'clock: {tip_cw90:?}"
+        );
+        assert!(
+            tip_ccw90.distance(pos2(cap.pivot().x - r, cap.pivot().y)) < 1e-2,
+            "-20 steps must place stem at 9 o'clock: {tip_ccw90:?}"
+        );
+
+        // Rotating 180° (step 40) keeps the symbol centered on `pivot` when free and on
+        // `push_pivot` once shifted by `offset(true)`, with zero double-translation.
+        let sym0 = cap.symbol_at(0);
+        let sym180 = cap.symbol_at(40);
+        assert!(sym0.bounds().center().distance(cap.pivot()) < 2.0);
+        assert!(sym180.bounds().center().distance(cap.pivot()) < 2.0);
+        let pushed_center = sym180.bounds().center() + cap.offset(true);
+        assert!(pushed_center.distance(cap.push_pivot()) < 2.0);
+
+        // START/STOP pressed preserves the `hs-roll` radial gradient's stop opacities (transparent
+        // center, soft contact shadow ring) and pre-scaled ~93% concentric lettering.
+        let start_rest = art.layer("hu-start-rest");
+        let start_pressed = art.layer("hu-start-pressed");
+        let Some(Paint::Gradient(hs_roll)) = start_pressed.get(8).and_then(|s| s.fill.as_ref())
+        else {
+            panic!("hu-start-pressed shape 8 must carry the hs-roll radial gradient");
+        };
+        assert!(matches!(hs_roll.shape, GradientShape::Radial { .. }));
+        let alphas: Vec<f32> = hs_roll.stops.iter().map(|(_, c)| c.alpha).collect();
+        assert_eq!(alphas.len(), 11);
+        assert_eq!(alphas[0], 0.0, "hs-roll center must stay transparent");
+        assert_eq!(alphas[1], 0.0);
+        assert!((alphas[2] - 0.05).abs() < 1e-4);
+        assert!((alphas[5] - 0.58).abs() < 1e-4);
+        assert_eq!(alphas[6], 1.0, "hs-roll contact shadow peak");
+        assert!((alphas[10] - 0.72).abs() < 1e-4);
+
+        let bounds_of =
+            |shapes: &[Shape]| shapes.iter().fold(Rect::NOTHING, |b, s| b.union(s.path.bounds()));
+        let rest_letters = bounds_of(&start_rest[8..]);
+        let pressed_letters = bounds_of(&start_pressed[9..]);
+        let ratio_x = pressed_letters.width() / rest_letters.width();
+        let ratio_y = pressed_letters.height() / rest_letters.height();
+        assert!(
+            (ratio_x - 0.93).abs() < 0.01 && (ratio_y - 0.93).abs() < 0.01,
+            "{ratio_x} {ratio_y}"
+        );
+        assert!(pressed_letters.center().distance(rest_letters.center()) < 1.0);
     }
 
     #[test]

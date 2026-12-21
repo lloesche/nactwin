@@ -128,12 +128,14 @@ enum Step {
     OverheadLights,
 }
 
-/// What the sprites are made of: a static plate, one layer of a control's pose, an upper-panel
-/// layer, layer slice, composited layer group or recipe, the radio emblem, or the idle needle.
+/// What the sprites are made of: a static plate, one layer of a control's pose, a control's
+/// rotating cap symbol at one discrete step, an upper-panel layer, layer slice, composited layer
+/// group or recipe, the radio emblem, or the idle needle.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum SpriteKey {
     Plate(usize),
     Pose(&'static str),
+    ControlCap(&'static str, u16),
     Layer(&'static str),
     PersonalLayer(&'static str),
     LayerSlice(&'static str, usize, usize),
@@ -238,6 +240,7 @@ impl Dashboard {
             SpriteKey::AnzeigenBackdrop => false,
             SpriteKey::Plate(_)
             | SpriteKey::Pose(_)
+            | SpriteKey::ControlCap(_, _)
             | SpriteKey::PersonalLayer(_)
             | SpriteKey::PersonalAccMarkers(_)
             | SpriteKey::Regulation(_)
@@ -364,8 +367,22 @@ impl Dashboard {
                 }
                 Step::Control(control, binding) => {
                     let layer = control.layer(self.controls.pose(*binding));
-                    let shapes = || art.layer(layer).iter().collect();
-                    self.sprites.draw(&painter, &fit, SpriteKey::Pose(layer), shapes);
+                    self.sprites.draw(&painter, &fit, SpriteKey::Pose(layer), || {
+                        art.layer(layer).iter().collect()
+                    });
+                    if let Some(cap) = &control.rotating_cap
+                        && let Binding::Knob { push, turn } = *binding
+                    {
+                        let step = cap.step_index(self.controls.rotary_position(turn));
+                        let offset = cap.offset(self.controls.is_held(push));
+                        self.sprites.draw_offset(
+                            &painter,
+                            &fit,
+                            SpriteKey::ControlCap(control.id.as_str(), step),
+                            offset,
+                            || vec![cap.symbol_at(step)],
+                        );
+                    }
                 }
                 Step::OverheadLights => {
                     draw_overhead_lights(
@@ -2011,19 +2028,20 @@ mod tests {
         assert!(en_texts.iter().any(|t| t == "START"));
     }
 
-    /// Runs one headless cockpit frame through `crate::ui::test_frame` and returns emitted input.
-    fn thumbwheel_frame(
+    /// Runs one headless cockpit frame through `crate::ui::test_frame`, optionally placing a
+    /// foreground overlay over `overlay`, and returns the emitted input and drained egui output.
+    fn cockpit_frame(
         ctx: &egui::Context,
         dashboard: &mut Dashboard,
         screen: Rect,
         events: Vec<Event>,
         overlay: Option<Rect>,
-    ) -> Vec<InputEvent> {
+    ) -> (Vec<InputEvent>, egui::FullOutput) {
         let (tx, rx) = crate::events::channel();
         let vehicle = Bsi::default();
         let displays = Displays { touchscreen: None, cluster_map: None };
         let raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
-        crate::ui::test_frame(ctx, raw, |ui| {
+        let out = crate::ui::test_frame(ctx, raw, |ui| {
             dashboard.show(ui, screen, &displays, &vehicle, None, &tx, None, Instant::now());
             if let Some(cover) = overlay {
                 egui::Area::new(ui.scope_id().with("overlay"))
@@ -2034,7 +2052,21 @@ mod tests {
                     });
             }
         });
-        rx.drain().collect()
+        assert!(
+            out.textures_delta.is_empty(),
+            "test_frame must drain textures_delta after rasterising cockpit sprites"
+        );
+        (rx.drain().collect(), out)
+    }
+
+    fn thumbwheel_frame(
+        ctx: &egui::Context,
+        dashboard: &mut Dashboard,
+        screen: Rect,
+        events: Vec<Event>,
+        overlay: Option<Rect>,
+    ) -> Vec<InputEvent> {
+        cockpit_frame(ctx, dashboard, screen, events, overlay).0
     }
 
     fn primary_button(pos: Pos2, pressed: bool) -> Event {
@@ -2536,5 +2568,301 @@ mod tests {
         assert_eq!(vehicle.regulation().display(), None);
         draw(&mut dashboard, &vehicle, t0 + Duration::from_millis(200));
         assert!(!dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Regulation(_))));
+    }
+
+    /// Returns the window-space bounding rectangle of the painted mesh using `texture`, if drawn.
+    fn painted_mesh_rect(
+        shapes: &[egui::epaint::ClippedShape],
+        texture: TextureId,
+    ) -> Option<Rect> {
+        fn find(shape: &egui::Shape, texture: TextureId) -> Option<Rect> {
+            match shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                egui::Shape::Vec(list) => list.iter().find_map(|s| find(s, texture)),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|c| find(&c.shape, texture))
+    }
+
+    #[test]
+    fn start_stop_pressed_pose_renders_inward_without_extra_scaling_through_test_frame() {
+        let ctx = egui::Context::default();
+        let mut dashboard = Dashboard::new(&ctx, false);
+        let screen = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 900.0));
+        let fit = Fit::cockpit(screen, 1.0);
+        let start = artwork().controls.iter().find(|c| c.id == "hu-start").unwrap();
+        let art::Area::Ellipse { center, .. } = start.area else {
+            panic!("expected elliptical START/STOP hit area");
+        };
+        let pos = fit.pos(center);
+
+        // 1. Resting frame paints `hu-start-rest` at the unmodified scene bounds.
+        let (ev_rest, out_rest) =
+            cockpit_frame(&ctx, &mut dashboard, screen, vec![Event::PointerMoved(pos)], None);
+        assert!(ev_rest.is_empty());
+        let rest_tex = dashboard
+            .sprites
+            .texture_id(&SpriteKey::Pose("hu-start-rest"))
+            .expect("hu-start-rest cached");
+        let rest_rect = painted_mesh_rect(&out_rest.shapes, rest_tex).expect("hu-start-rest drawn");
+
+        // 2. Pressing START/STOP emits KeyAction::Press and paints `hu-start-pressed` at the same
+        //    fixed bezel position (receding concentrically inside the dark socket, no extra scale).
+        let (ev_press, out_press) =
+            cockpit_frame(&ctx, &mut dashboard, screen, vec![primary_button(pos, true)], None);
+        assert_eq!(
+            ev_press,
+            [InputEvent::Key { key: Key::Panel(PanelKey::StartStop), action: KeyAction::Press }]
+        );
+        let pressed_tex = dashboard
+            .sprites
+            .texture_id(&SpriteKey::Pose("hu-start-pressed"))
+            .expect("hu-start-pressed cached");
+        let pressed_rect =
+            painted_mesh_rect(&out_press.shapes, pressed_tex).expect("hu-start-pressed drawn");
+        assert!(
+            painted_mesh_rect(&out_press.shapes, rest_tex).is_none(),
+            "pressed pose must substitute hu-start-rest rather than drawing both"
+        );
+        assert!(
+            pressed_rect.center().distance(rest_rect.center()) < 1.5
+                && (pressed_rect.width() - rest_rect.width()).abs() < 2.0
+                && (pressed_rect.height() - rest_rect.height()).abs() < 2.0,
+            "bezel stays fixed on press: rest={rest_rect:?}, pressed={pressed_rect:?}"
+        );
+
+        // 3. Releasing emits KeyAction::Release and restores `hu-start-rest`.
+        let (ev_rel, out_rel) =
+            cockpit_frame(&ctx, &mut dashboard, screen, vec![primary_button(pos, false)], None);
+        assert_eq!(
+            ev_rel,
+            [InputEvent::Key { key: Key::Panel(PanelKey::StartStop), action: KeyAction::Release }]
+        );
+        assert!(painted_mesh_rect(&out_rel.shapes, rest_tex).is_some());
+        assert!(painted_mesh_rect(&out_rel.shapes, pressed_tex).is_none());
+    }
+
+    #[test]
+    fn volume_knob_pressed_and_press_and_turn_rotate_about_push_pivot_through_test_frame() {
+        use crate::events::Rotary;
+
+        let ctx = egui::Context::default();
+        let mut dashboard = Dashboard::new(&ctx, false);
+        let art = artwork();
+        // Keep texture sides below headless egui's 2048 px cap while retaining crisp resolution.
+        let screen = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 900.0));
+        let fit = Fit::cockpit(screen, 1.0);
+        let knob = art.controls.iter().find(|c| c.id == "hu-volume").unwrap();
+        let cap = knob.rotating_cap.as_ref().expect("hu-volume rotating cap");
+        let art::Area::Ellipse { center, radii } = knob.area else {
+            panic!("expected elliptical volume-knob hit area");
+        };
+        let cap_pos = fit.pos(center);
+        let rim_pos = fit.pos(center + egui::vec2(radii.x * 0.85, 0.0));
+
+        // 1. Initial idle frame: `hu-volume-free-0` pose body + unrotated cap symbol (step 0).
+        let (ev_idle, out_idle) =
+            cockpit_frame(&ctx, &mut dashboard, screen, vec![Event::PointerMoved(cap_pos)], None);
+        assert!(ev_idle.is_empty());
+        let free0_body = dashboard
+            .sprites
+            .texture_id(&SpriteKey::Pose("hu-volume-free-0"))
+            .expect("free-0 pose");
+        let cap0_tex = dashboard
+            .sprites
+            .texture_id(&SpriteKey::ControlCap("hu-volume", 0))
+            .expect("cap step 0");
+        assert!(painted_mesh_rect(&out_idle.shapes, free0_body).is_some());
+        let free0_cap_rect = painted_mesh_rect(&out_idle.shapes, cap0_tex).expect("cap 0 drawn");
+
+        // 2. Press center cap: emits Power press, switches to `hu-volume-push-0` and shifts the
+        //    shared cap sprite by `push_offset` (-6, -1) with zero double-translation.
+        let (ev_press, out_press) =
+            cockpit_frame(&ctx, &mut dashboard, screen, vec![primary_button(cap_pos, true)], None);
+        assert_eq!(
+            ev_press,
+            [InputEvent::Key { key: Key::Panel(PanelKey::Power), action: KeyAction::Press }]
+        );
+        let push0_body = dashboard
+            .sprites
+            .texture_id(&SpriteKey::Pose("hu-volume-push-0"))
+            .expect("push-0 pose");
+        assert!(painted_mesh_rect(&out_press.shapes, push0_body).is_some());
+        assert!(painted_mesh_rect(&out_press.shapes, free0_body).is_none());
+        let push0_cap_rect = painted_mesh_rect(&out_press.shapes, cap0_tex).expect("cap 0 drawn");
+        let push0_delta = fit.scene(push0_cap_rect.center()) - fit.scene(free0_cap_rect.center());
+        assert!(
+            (push0_delta - cap.push_offset()).length() < 1e-2,
+            "push-0 cap delta {push0_delta:?} must match baked (-6, -1), no double shift"
+        );
+
+        // 3. Press-and-turn clockwise 40 steps (5 full grip wraps = 180°, phase 0) while keeping
+        //    the cap held: knob stays pressed, emits Rotate, and centers on `pushPivot`.
+        let (ev_cw, out_cw) = cockpit_frame(
+            &ctx,
+            &mut dashboard,
+            screen,
+            vec![wheel_event(MouseWheelUnit::Line, 40.0)],
+            None,
+        );
+        assert_eq!(ev_cw, [InputEvent::Rotate { rotary: Rotary::VolumeKnob, steps: 40 }]);
+        assert!(dashboard.controls.is_held(Key::Panel(PanelKey::Power)));
+        let cap40_tex = dashboard
+            .sprites
+            .texture_id(&SpriteKey::ControlCap("hu-volume", 40))
+            .expect("cap step 40");
+        let push_180_rect = painted_mesh_rect(&out_cw.shapes, cap40_tex).expect("cap 40 drawn");
+        let push_180_center = fit.scene(push_180_rect.center());
+        assert!(
+            push_180_center.distance(cap.push_pivot()) < 2.0,
+            "held 180° cap center {push_180_center:?} must stay at pushPivot {:?}",
+            cap.push_pivot()
+        );
+
+        // 4. Release cap at step 40: emits Power release, switches to `hu-volume-free-0` and
+        //    reuses the exact same cap texture now centered on `pivot`.
+        let (ev_rel, out_rel) =
+            cockpit_frame(&ctx, &mut dashboard, screen, vec![primary_button(cap_pos, false)], None);
+        assert_eq!(
+            ev_rel,
+            [InputEvent::Key { key: Key::Panel(PanelKey::Power), action: KeyAction::Release }]
+        );
+        assert!(!dashboard.controls.is_held(Key::Panel(PanelKey::Power)));
+        let free_180_rect = painted_mesh_rect(&out_rel.shapes, cap40_tex).expect("cap 40 drawn");
+        let free_180_center = fit.scene(free_180_rect.center());
+        assert!(
+            free_180_center.distance(cap.pivot()) < 2.0,
+            "released 180° cap center {free_180_center:?} must sit at pivot {:?}",
+            cap.pivot()
+        );
+        let half_turn_delta = push_180_center - free_180_center;
+        assert!(
+            (half_turn_delta - cap.push_offset()).length() < 1e-2,
+            "180° held-vs-free delta {half_turn_delta:?} must stay (-6, -1), proving pushPivot"
+        );
+
+        // 5. Press-and-turn counterclockwise across zero (step 40 -> step -3: phase 5, cap step 77)
+        //    while held, then verify rim drag while released preserves cumulative angle.
+        let (ev_ccw, out_ccw) = cockpit_frame(
+            &ctx,
+            &mut dashboard,
+            screen,
+            vec![primary_button(cap_pos, true), wheel_event(MouseWheelUnit::Line, -43.0)],
+            None,
+        );
+        assert_eq!(
+            ev_ccw,
+            [
+                InputEvent::Key { key: Key::Panel(PanelKey::Power), action: KeyAction::Press },
+                InputEvent::Rotate { rotary: Rotary::VolumeKnob, steps: -43 },
+            ]
+        );
+        let push5_body = dashboard
+            .sprites
+            .texture_id(&SpriteKey::Pose("hu-volume-push-5"))
+            .expect("push-5 pose");
+        let cap77_tex = dashboard
+            .sprites
+            .texture_id(&SpriteKey::ControlCap("hu-volume", 77))
+            .expect("cap step 77");
+        assert!(painted_mesh_rect(&out_ccw.shapes, push5_body).is_some());
+        assert!(painted_mesh_rect(&out_ccw.shapes, cap77_tex).is_some());
+
+        // Release, then drag outer rim upward by 1 step (step -3 -> -2: phase 6, cap step 78).
+        let drag_step_win = 25.0 * fit.scale();
+        let (ev_drag, out_drag) = cockpit_frame(
+            &ctx,
+            &mut dashboard,
+            screen,
+            vec![
+                primary_button(cap_pos, false),
+                Event::PointerMoved(rim_pos),
+                primary_button(rim_pos, true),
+                Event::PointerMoved(rim_pos - egui::vec2(0.0, drag_step_win)),
+                primary_button(rim_pos - egui::vec2(0.0, drag_step_win), false),
+            ],
+            None,
+        );
+        assert_eq!(
+            ev_drag,
+            [
+                InputEvent::Key { key: Key::Panel(PanelKey::Power), action: KeyAction::Release },
+                InputEvent::Rotate { rotary: Rotary::VolumeKnob, steps: 1 },
+            ]
+        );
+        let free6_body = dashboard
+            .sprites
+            .texture_id(&SpriteKey::Pose("hu-volume-free-6"))
+            .expect("free-6 pose");
+        let cap78_tex = dashboard
+            .sprites
+            .texture_id(&SpriteKey::ControlCap("hu-volume", 78))
+            .expect("cap step 78");
+        assert!(painted_mesh_rect(&out_drag.shapes, free6_body).is_some());
+        assert!(painted_mesh_rect(&out_drag.shapes, cap78_tex).is_some());
+    }
+
+    #[test]
+    fn volume_knob_cycles_all_eight_push_phases_through_test_frame() {
+        use crate::events::Rotary;
+
+        let ctx = egui::Context::default();
+        let mut dashboard = Dashboard::new(&ctx, false);
+        let art = artwork();
+        let screen = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 900.0));
+        let fit = Fit::cockpit(screen, 1.0);
+        let knob = art.controls.iter().find(|c| c.id == "hu-volume").unwrap();
+        let cap = knob.rotating_cap.as_ref().expect("hu-volume rotating cap");
+        let art::Area::Ellipse { center, .. } = knob.area else {
+            panic!("expected elliptical volume-knob hit area");
+        };
+        let cap_pos = fit.pos(center);
+
+        // Hold the center cap and step clockwise across all eight push poses (push-1..push-7,
+        // wrapping to push-0 on step 8), verifying every push pose and pushPivot cap placement.
+        let (ev_down, _) = cockpit_frame(
+            &ctx,
+            &mut dashboard,
+            screen,
+            vec![Event::PointerMoved(cap_pos), primary_button(cap_pos, true)],
+            None,
+        );
+        assert_eq!(
+            ev_down,
+            [InputEvent::Key { key: Key::Panel(PanelKey::Power), action: KeyAction::Press }]
+        );
+        for step in 1..=i32::from(art::PHASES) {
+            let (ev, out) = cockpit_frame(
+                &ctx,
+                &mut dashboard,
+                screen,
+                vec![wheel_event(MouseWheelUnit::Line, 1.0)],
+                None,
+            );
+            assert_eq!(ev, [InputEvent::Rotate { rotary: Rotary::VolumeKnob, steps: 1 }]);
+            assert!(dashboard.controls.is_held(Key::Panel(PanelKey::Power)));
+            let expected_layer = knob.layer(art::Pose::turned(true, step));
+            let body_tex = dashboard
+                .sprites
+                .texture_id(&SpriteKey::Pose(expected_layer))
+                .unwrap_or_else(|| panic!("missing pose sprite {expected_layer}"));
+            let cap_tex = dashboard
+                .sprites
+                .texture_id(&SpriteKey::ControlCap("hu-volume", step as u16))
+                .unwrap_or_else(|| panic!("missing cap sprite for step {step}"));
+            assert!(
+                painted_mesh_rect(&out.shapes, body_tex).is_some(),
+                "step {step}: {expected_layer} must be painted"
+            );
+            let cap_rect = painted_mesh_rect(&out.shapes, cap_tex)
+                .unwrap_or_else(|| panic!("step {step}: cap must be painted"));
+            assert!(
+                fit.scene(cap_rect.center()).distance(cap.push_pivot()) < 2.0,
+                "step {step}: pushed cap center {:?} must stay on pushPivot {:?}",
+                fit.scene(cap_rect.center()),
+                cap.push_pivot()
+            );
+        }
     }
 }

@@ -43,11 +43,27 @@ pub struct UartDef {
 
 /// `head-unit.json`: poses of scene layers, in scene coordinates.
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PosesFile {
+    pub view_box: [f32; 4],
     pub phases: u8,
     pub gradients: HashMap<String, GradientDef>,
     pub layers: HashMap<String, Vec<ShapeDef>>,
     pub controls: Vec<PoseControlDef>,
+    #[serde(default)]
+    pub power_rotation: Option<PowerRotationDef>,
+}
+
+/// Cumulative rotation metadata for the dashboard volume knob's trailing power symbol.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PowerRotationDef {
+    pub pivot: [f32; 2],
+    pub push_pivot: [f32; 2],
+    pub baked_push_offset: [f32; 2],
+    pub degrees_per_phase: f32,
+    pub wrap_degrees: f32,
+    pub path_index: i32,
 }
 
 #[derive(Debug, Deserialize)]

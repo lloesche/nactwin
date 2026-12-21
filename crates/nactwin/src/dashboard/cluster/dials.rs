@@ -461,14 +461,7 @@ pub(in crate::dashboard) fn draw_personal_widget(
             "rpm-needle" if ctx.vehicle.ignition.is_on() => {
                 sprites.draw_offset(painter, fit, SpriteKey::IdleNeedle, offset, || {
                     let rotation = ctx.art.personal.needle_rotation(STATIC_DIALS.idle_rpm);
-                    paths
-                        .iter()
-                        .map(|shape| {
-                            let mut needle = shape.clone();
-                            needle.path = shape.path.transformed(&rotation);
-                            needle
-                        })
-                        .collect()
+                    paths.iter().map(|shape| shape.transformed(&rotation)).collect()
                 });
                 continue;
             }

@@ -476,9 +476,14 @@ impl Controls {
         matches!(self.capture, Some(Capture::WheelDrag { .. }))
     }
 
+    /// Cumulative signed rotary steps turned since start (preserved across presses).
+    pub fn rotary_position(&self, rotary: Rotary) -> i32 {
+        self.rotaries.get(&rotary).map_or(0, |t| t.position)
+    }
+
     fn axis_position(&self, axis: WheelTarget) -> i32 {
         match axis {
-            WheelTarget::Rotary(rotary) => self.rotaries.get(&rotary).map_or(0, |t| t.position),
+            WheelTarget::Rotary(rotary) => self.rotary_position(rotary),
             WheelTarget::LimitCruise => match self.limit_cruise.position {
                 LimitCruise::Limit => LATCH_POSE_STEP,
                 LimitCruise::Off => 0,

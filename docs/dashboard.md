@@ -24,7 +24,9 @@ window uniformly and centred, and the pointer is mapped back into the scene. A p
 its control until released (or the window loses focus); the hit areas are the artwork's own:
 outlines for the wheel's controls (a rocker's one outline split at its middle), an ellipse for
 START/STOP and the knob (its inner 69 % pushes, its rim turns), boxes for the panel keys.
-Rollers and the knob advance their ridges one phase per step turned. The capacitive keys glow
+Rollers and the knob advance their ridges one phase per step turned; the volume knob moves as one
+piece when pushed and rotates its power symbol cumulatively around its free or pushed pivot across
+full turns, while START/STOP presses straight inward into its dark socket. The capacitive keys glow
 faintly while touched.
 
 Where the car has a telematics box (the default; see [atb.md](atb.md)), its commissioned roof
