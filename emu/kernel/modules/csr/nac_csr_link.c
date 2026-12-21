@@ -67,23 +67,25 @@ static bool from_chip(u8 kind)
 	return kind < 32 && (NAC_CSR_KIND(kind) & NAC_CSR_FROM_CHIP);
 }
 
-static struct buffer *buffer_new(size_t length)
+static struct buffer *buffer_new(size_t length, gfp_t gfp)
 {
-	struct buffer *buffer = kvmalloc(struct_size(buffer, data, length), GFP_KERNEL);
+	struct buffer *buffer = NULL;
+	size_t bytes = struct_size(buffer, data, length);
 
+	buffer = gfp == GFP_KERNEL ? kvmalloc(bytes, gfp) : kmalloc(bytes, gfp);
 	if (buffer)
 		buffer->length = length;
 	return buffer;
 }
 
-/* A frame for the chip with room for its payload, or NULL. */
-static struct buffer *frame_new(u8 kind, u32 id, size_t length)
+/* A frame for the chip with room for its payload, or an ERR_PTR. */
+static struct buffer *frame_new(u8 kind, u32 id, size_t length, gfp_t gfp)
 {
 	struct buffer *frame;
 
 	if (from_chip(kind) || length > NAC_CSR_MAX_PAYLOAD)
 		return ERR_PTR(-EINVAL);
-	frame = buffer_new(HEADER + length);
+	frame = buffer_new(HEADER + length, gfp);
 	if (!frame)
 		return ERR_PTR(-ENOMEM);
 	frame->data[0] = kind;
@@ -97,7 +99,7 @@ static int frame_queue(struct buffer *frame)
 {
 	int err = 0;
 
-	spin_lock(&lock);
+	spin_lock_bh(&lock);
 	if (!held)
 		err = -ENOTCONN;
 	else if (pending + frame->length > MAX_PENDING)
@@ -107,26 +109,37 @@ static int frame_queue(struct buffer *frame)
 		pending += frame->length;
 		wake_up_interruptible(&chip_readable);
 	}
-	spin_unlock(&lock);
+	spin_unlock_bh(&lock);
 	if (err)
 		kvfree(frame);
 	return err;
 }
 
-int nac_csr_send(u8 kind, u32 id, const void *payload, size_t length)
+static int send_frame(u8 kind, u32 id, const void *payload, size_t length, gfp_t gfp)
 {
-	struct buffer *frame = frame_new(kind, id, length);
+	struct buffer *frame = frame_new(kind, id, length, gfp);
 
 	if (IS_ERR(frame))
 		return PTR_ERR(frame);
 	memcpy(frame->data + HEADER, payload, length);
 	return frame_queue(frame);
 }
+
+int nac_csr_send(u8 kind, u32 id, const void *payload, size_t length)
+{
+	return send_frame(kind, id, payload, length, GFP_KERNEL);
+}
 EXPORT_SYMBOL_GPL(nac_csr_send);
+
+int nac_csr_send_atomic(u8 kind, u32 id, const void *payload, size_t length)
+{
+	return send_frame(kind, id, payload, length, GFP_ATOMIC);
+}
+EXPORT_SYMBOL_GPL(nac_csr_send_atomic);
 
 int nac_csr_send_user(u8 kind, u32 id, const void __user *payload, size_t length)
 {
-	struct buffer *frame = frame_new(kind, id, length);
+	struct buffer *frame = frame_new(kind, id, length, GFP_KERNEL);
 
 	if (IS_ERR(frame))
 		return PTR_ERR(frame);
@@ -142,7 +155,7 @@ int nac_csr_function_register(const struct nac_csr_function *function)
 {
 	int i, free = -1, err = 0;
 
-	spin_lock(&lock);
+	spin_lock_bh(&lock);
 	for (i = 0; i < MAX_FUNCTIONS; i++) {
 		if (!functions[i])
 			free = free < 0 ? i : free;
@@ -153,7 +166,7 @@ int nac_csr_function_register(const struct nac_csr_function *function)
 		err = -ENOSPC;
 	if (!err)
 		functions[free] = function;
-	spin_unlock(&lock);
+	spin_unlock_bh(&lock);
 	return err;
 }
 EXPORT_SYMBOL_GPL(nac_csr_function_register);
@@ -162,11 +175,11 @@ void nac_csr_function_unregister(const struct nac_csr_function *function)
 {
 	int i;
 
-	spin_lock(&lock);
+	spin_lock_bh(&lock);
 	for (i = 0; i < MAX_FUNCTIONS; i++)
 		if (functions[i] == function)
 			functions[i] = NULL;
-	spin_unlock(&lock);
+	spin_unlock_bh(&lock);
 }
 EXPORT_SYMBOL_GPL(nac_csr_function_unregister);
 
@@ -185,7 +198,7 @@ static void deliver(u8 kind, u32 id, const u8 *payload, size_t length)
 {
 	int i;
 
-	spin_lock(&lock);
+	spin_lock_bh(&lock);
 	if (kind == NAC_CSR_CHIP_RESET) {
 		reset_functions();
 	} else {
@@ -196,18 +209,18 @@ static void deliver(u8 kind, u32 id, const u8 *payload, size_t length)
 			}
 		}
 	}
-	spin_unlock(&lock);
+	spin_unlock_bh(&lock);
 }
 
 static int link_open(struct inode *inode, struct file *file)
 {
 	int err = 0;
 
-	spin_lock(&lock);
+	spin_lock_bh(&lock);
 	if (held)
 		err = -EBUSY;
 	held = true;
-	spin_unlock(&lock);
+	spin_unlock_bh(&lock);
 	return err ? err : nonseekable_open(inode, file);
 }
 
@@ -217,12 +230,12 @@ static int link_release(struct inode *inode, struct file *file)
 	struct buffer *frame, *next;
 	LIST_HEAD(dropped);
 
-	spin_lock(&lock);
+	spin_lock_bh(&lock);
 	held = false;
 	list_splice_init(&to_chip, &dropped);
 	pending = 0;
 	reset_functions();
-	spin_unlock(&lock);
+	spin_unlock_bh(&lock);
 	list_for_each_entry_safe(frame, next, &dropped, node)
 		kvfree(frame);
 	return 0;
@@ -232,13 +245,13 @@ static struct buffer *frame_take(void)
 {
 	struct buffer *frame;
 
-	spin_lock(&lock);
+	spin_lock_bh(&lock);
 	frame = list_first_entry_or_null(&to_chip, struct buffer, node);
 	if (frame) {
 		list_del(&frame->node);
 		pending -= frame->length;
 	}
-	spin_unlock(&lock);
+	spin_unlock_bh(&lock);
 	return frame;
 }
 
@@ -246,9 +259,9 @@ static bool chip_has_frames(void)
 {
 	bool ready;
 
-	spin_lock(&lock);
+	spin_lock_bh(&lock);
 	ready = !list_empty(&to_chip);
-	spin_unlock(&lock);
+	spin_unlock_bh(&lock);
 	return ready;
 }
 
@@ -283,7 +296,7 @@ static ssize_t link_write(struct file *file, const char __user *data, size_t cou
 
 	if (count < HEADER || count > MAX_FRAME)
 		return -EINVAL;
-	frame = buffer_new(count);
+	frame = buffer_new(count, GFP_KERNEL);
 	if (!frame)
 		return -ENOMEM;
 	if (copy_from_user(frame->data, data, count)) {

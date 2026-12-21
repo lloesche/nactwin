@@ -49,6 +49,9 @@
 //! - `expose_ssh_lan`: whether the forwarded SSH port listens on all interfaces (`0.0.0.0`)
 //!   instead of loopback only (`127.0.0.1`). Off by default because the rooted unit accepts root
 //!   login without a password.
+//! - `wifi`: optional single virtual Wi-Fi network exposed by the emulated CSR9300 chip
+//!   (`enabled`: off by default, `ssid`: `"nactwin"`, `security`: `"open"` or `"wpa2"`,
+//!   `passphrase`: test password for WPA2). Changes apply live.
 
 use std::fs;
 use std::io::{self, Write};
@@ -91,6 +94,66 @@ pub enum SettingsError {
         #[source]
         source: serde_json::Error,
     },
+}
+
+/// Custom serde module serialising [`nac_csr::wifi::Network`] directly with validation on load.
+mod wifi_serde {
+    use nac_csr::wifi::{Network, Security};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+    #[serde(rename_all = "lowercase")]
+    enum Mode {
+        #[default]
+        Open,
+        Wpa2,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields, default)]
+    struct Wire {
+        enabled: bool,
+        ssid: String,
+        security: Mode,
+        #[serde(skip_serializing_if = "String::is_empty")]
+        passphrase: String,
+    }
+
+    impl Default for Wire {
+        fn default() -> Self {
+            Self {
+                enabled: false,
+                ssid: nac_csr::wifi::network::DEFAULT_SSID.to_string(),
+                security: Mode::Open,
+                passphrase: String::new(),
+            }
+        }
+    }
+
+    pub fn serialize<S: Serializer>(network: &Network, out: S) -> Result<S::Ok, S::Error> {
+        let (security, passphrase) = match &network.security {
+            Security::Open => (Mode::Open, String::new()),
+            Security::Wpa2 { passphrase } => (Mode::Wpa2, passphrase.clone()),
+        };
+        Wire { enabled: network.enabled, ssid: network.ssid.clone(), security, passphrase }
+            .serialize(out)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(data: D) -> Result<Network, D::Error> {
+        let raw = Wire::deserialize(data)?;
+        let security = match raw.security {
+            Mode::Open if !raw.passphrase.is_empty() => {
+                return Err(serde::de::Error::custom(
+                    "wifi passphrase is only allowed when security is \"wpa2\"",
+                ));
+            }
+            Mode::Open => Security::Open,
+            Mode::Wpa2 => Security::Wpa2 { passphrase: raw.passphrase },
+        };
+        let network = Network { enabled: raw.enabled, ssid: raw.ssid, security };
+        network.validate().map_err(serde::de::Error::custom)?;
+        Ok(network)
+    }
 }
 
 /// The persisted user settings stored in `settings.json`.
@@ -138,6 +201,9 @@ pub struct Settings {
     /// Only vehicle coding that differs from the emulated car.
     #[serde(skip_serializing_if = "nac_image::factory::Coding::is_empty")]
     pub coding: nac_image::factory::Coding,
+    /// Single emulated Wi-Fi network (off by default, saved only when changed from default).
+    #[serde(with = "wifi_serde", skip_serializing_if = "nac_csr::wifi::Network::is_default")]
+    pub wifi: nac_csr::wifi::Network,
 }
 
 fn read_temperature<'de, D: serde::Deserializer<'de>>(data: D) -> Result<i8, D::Error> {
@@ -179,6 +245,7 @@ impl Default for Settings {
             expose_ssh_lan: false,
             clock_offset_minutes: 0,
             coding: Default::default(),
+            wifi: nac_csr::wifi::Network::default(),
         }
     }
 }
@@ -203,6 +270,8 @@ pub struct EffectiveSettings {
     pub place: Place,
     pub radio_sound: RadioSound,
     pub watchdog: Watchdog,
+    /// Initial virtual Wi-Fi network configuration (changes also apply live while running).
+    pub wifi: nac_csr::wifi::Network,
 }
 
 impl Default for EffectiveSettings {
@@ -286,6 +355,7 @@ impl UserSettings {
             watchdog,
             coding: self.saved.coding.clone(),
             usb_video: self.saved.usb_video,
+            wifi: self.saved.wifi.clone(),
         }
     }
 
@@ -354,6 +424,16 @@ impl UserSettings {
             return false;
         }
         self.saved.expose_ssh_lan = expose;
+        true
+    }
+
+    /// Updates the persisted virtual Wi-Fi network configuration (rejecting invalid values).
+    /// Returns `true` if changed.
+    pub fn set_wifi(&mut self, wifi: nac_csr::wifi::Network) -> bool {
+        if wifi.validate().is_err() || self.saved.wifi == wifi {
+            return false;
+        }
+        self.saved.wifi = wifi;
         true
     }
 
@@ -792,6 +872,7 @@ mod tests {
             expose_ssh_lan: true,
             clock_offset_minutes: 60,
             coding: [("demo".into(), "02".into())].into(),
+            wifi: nac_csr::wifi::Network::default(),
         };
         first.save(&dir).unwrap();
         assert_eq!(Settings::load(&dir).unwrap(), first);
@@ -983,5 +1064,42 @@ mod tests {
 
         assert!(user.set_place(Some(Place::DEFAULT), None));
         assert_eq!(user.saved().place, None, "default place stays omitted when saved");
+    }
+
+    #[test]
+    fn wifi_settings_default_off_omitted_and_round_trip_wpa2() {
+        let dir = temp_dir("wifi-settings");
+        let default = Settings::default();
+        default.save(&dir).unwrap();
+        let raw = fs::read_to_string(dir.join(FILE)).unwrap();
+        assert!(!raw.contains("\"wifi\""), "default wifi stays omitted from settings.json");
+        assert!(!default.wifi.enabled);
+        assert_eq!(default.wifi.ssid, "nactwin");
+        assert_eq!(default.wifi.security, nac_csr::wifi::Security::Open);
+
+        let mut user = UserSettings::default();
+        let wpa2 = nac_csr::wifi::Network {
+            enabled: true,
+            ssid: "TestNet".into(),
+            security: nac_csr::wifi::Security::Wpa2 { passphrase: "example-passphrase".into() },
+        };
+        assert!(user.set_wifi(wpa2.clone()));
+        assert!(!user.set_wifi(wpa2.clone()), "no-op when unchanged");
+        user.save(&dir).unwrap();
+
+        let reloaded = Settings::load(&dir).unwrap();
+        assert_eq!(reloaded.wifi, wpa2);
+        assert_eq!(user.effective().wifi, wpa2);
+
+        // Hand-edited invalid wifi settings fail to parse cleanly instead of silently loading.
+        for bad in [
+            r#"{ "wifi": { "enabled": true, "ssid": "", "security": "open" } }"#,
+            r#"{ "wifi": { "enabled": true, "ssid": "nactwin", "security": "wpa2", "passphrase": "short" } }"#,
+            r#"{ "wifi": { "enabled": false, "ssid": "nactwin", "security": "open", "passphrase": "leftover" } }"#,
+        ] {
+            fs::write(dir.join(FILE), bad).unwrap();
+            assert!(Settings::load(&dir).is_err(), "expected error for {bad}");
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 }

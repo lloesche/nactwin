@@ -4,6 +4,8 @@
 //! driver loads, so does the chip's Wi-Fi.
 
 use std::io::{self, Read, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Instant;
@@ -11,38 +13,158 @@ use std::time::Instant;
 use crate::hydra::{self, Delivery, Hydra};
 use crate::link::{Decoder, FromGuest, ToGuest};
 use crate::ptap::Request;
-use crate::wifi::{self, Wifi};
+use crate::wifi::{self, Control, Network, Wifi};
 
-/// Serves the guest's functions with a chip whose Bluetooth controller has the address
-/// `address`: frames arrive through `reader` (read on a thread of its own), the chip's frames go
-/// out through `writer`, and `log` hears what the firmware does with the chip. Returns when the
-/// link closes, or with the error that ended it (a stream that isn't the link, among others).
+/// Maximum incoming slirp Ethernet frames queued in the chip inbox before dropping new frames.
+const MAX_INFLIGHT_NET_FRAMES: usize = 128;
+
+/// Event inbox for [`run_with_wifi`], allowing the caller's network reader thread to deliver
+/// bounded Ethernet frames directly without an extra forwarder thread.
+pub struct Events {
+    tx: mpsc::Sender<Event>,
+    rx: mpsc::Receiver<Event>,
+    inflight_net: Arc<AtomicUsize>,
+    closed: Arc<AtomicBool>,
+}
+
+impl Default for Events {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Events {
+    pub fn new() -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            tx,
+            rx,
+            inflight_net: Arc::new(AtomicUsize::new(0)),
+            closed: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Bounded handle for delivering incoming host Ethernet frames into this inbox.
+    pub fn net_sink(&self) -> NetSink {
+        NetSink {
+            tx: self.tx.clone(),
+            inflight: Arc::clone(&self.inflight_net),
+            closed: Arc::clone(&self.closed),
+        }
+    }
+}
+
+/// Bounded sender for host-to-guest Ethernet frames into [`Events`].
+#[derive(Clone)]
+pub struct NetSink {
+    tx: mpsc::Sender<Event>,
+    inflight: Arc<AtomicUsize>,
+    closed: Arc<AtomicBool>,
+}
+
+impl NetSink {
+    /// Queues `frame` if below [`MAX_INFLIGHT_NET_FRAMES`], dropping on overflow. Returns `false`
+    /// once the chip loop has exited.
+    pub fn send(&self, frame: Vec<u8>) -> bool {
+        if self.closed.load(Ordering::Acquire) {
+            return false;
+        }
+        let prev = self.inflight.try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            (n < MAX_INFLIGHT_NET_FRAMES).then_some(n + 1)
+        });
+        if prev.is_err() {
+            return !self.closed.load(Ordering::Acquire);
+        }
+        if self.tx.send(Event::NetFrame(frame)).is_err() {
+            self.inflight.fetch_sub(1, Ordering::Release);
+            return false;
+        }
+        true
+    }
+}
+
+struct RunnerGuard<'a> {
+    control: &'a Control,
+    closed: Arc<AtomicBool>,
+}
+
+impl Drop for RunnerGuard<'_> {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
+        self.control.detach();
+    }
+}
+
+enum Event {
+    Guest(io::Result<Option<FromGuest>>),
+    WifiControl(Network),
+    NetFrame(Vec<u8>),
+}
+
+/// Serves the guest's functions with an idle Wi-Fi air (convenience wrapper over [`run_with_wifi`]).
 pub fn run(
+    reader: impl Read + Send + 'static,
+    writer: impl Write,
+    address: [u8; 6],
+    log: impl FnMut(String),
+) -> io::Result<()> {
+    run_with_wifi(reader, writer, address, &Control::default(), Events::new(), None, log)
+}
+
+/// Serves the guest's functions with a chip whose Bluetooth controller has `address`, driven live
+/// by `wifi_control` and optionally sending authorized Ethernet frames to `net_tx`.
+pub fn run_with_wifi(
     reader: impl Read + Send + 'static,
     mut writer: impl Write,
     address: [u8; 6],
+    wifi_control: &Control,
+    events: Events,
+    net_tx: Option<mpsc::SyncSender<Vec<u8>>>,
     mut log: impl FnMut(String),
 ) -> io::Result<()> {
-    let mut chip = Chip { address, hydra: crate::chip(address), wifi: Wifi::new() };
-    let (frames, inbox) = mpsc::channel();
+    let Events { tx: events_tx, rx: inbox, inflight_net, closed } = events;
+    let _guard = RunnerGuard { control: wifi_control, closed };
+    let initial_network = wifi_control.attach(events_tx.clone(), Event::WifiControl);
+    let mut chip = Chip {
+        address,
+        network: initial_network.clone(),
+        hydra: crate::chip(address),
+        wifi: Wifi::with_network(initial_network),
+    };
+
+    let guest_tx = events_tx;
     thread::Builder::new().name("chip link".into()).spawn(move || {
-        let _ = frames.send(read_frames(reader, &frames));
+        let _ = guest_tx.send(Event::Guest(read_frames(reader, &guest_tx)));
     })?;
+
     // What the guest's functions had with an earlier chip is gone.
     send(&mut writer, [ToGuest::ChipReset], &mut log)?;
     loop {
-        let next = match chip.hydra.deadline() {
+        let next = match chip.deadline() {
             Some(due) => inbox.recv_timeout(due.saturating_duration_since(Instant::now())),
             None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         let now = Instant::now();
-        let replies = match next {
-            Ok(Ok(Some(frame))) => chip.frame(frame, now, &mut log),
+        let mut replies = match next {
+            Ok(Event::Guest(Ok(Some(frame)))) => chip.frame(frame, now, net_tx.as_ref(), &mut log),
             // The guest's end closed the link, or the reader ended.
-            Ok(Ok(None)) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
-            Ok(Err(err)) => return Err(err),
-            Err(RecvTimeoutError::Timeout) => bluetooth(chip.hydra.timer(now), &mut log),
+            Ok(Event::Guest(Ok(None))) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            Ok(Event::Guest(Err(err))) => return Err(err),
+            Ok(Event::WifiControl(network)) => {
+                chip.network = network.clone();
+                wifi(chip.wifi.set_network(network), net_tx.as_ref(), &mut log)
+            }
+            Ok(Event::NetFrame(frame)) => {
+                inflight_net.fetch_sub(1, Ordering::Release);
+                wifi(chip.wifi.net_receive(frame), net_tx.as_ref(), &mut log)
+            }
+            Err(RecvTimeoutError::Timeout) => Vec::new(),
         };
+        // Always fire due timers even when events are arriving continuously, preventing starvation.
+        if chip.deadline().is_some_and(|due| now >= due) {
+            replies.extend(bluetooth(chip.hydra.timer(now), &mut log));
+            replies.extend(wifi(chip.wifi.timer(now), net_tx.as_ref(), &mut log));
+        }
         send(&mut writer, replies, &mut log)?;
     }
 }
@@ -66,7 +188,7 @@ fn send(
 /// (`None`) or the error.
 fn read_frames(
     mut reader: impl Read,
-    frames: &mpsc::Sender<io::Result<Option<FromGuest>>>,
+    events: &mpsc::Sender<Event>,
 ) -> io::Result<Option<FromGuest>> {
     let mut decoder = Decoder::default();
     let mut buffer = vec![0; 16 * 1024];
@@ -78,7 +200,7 @@ fn read_frames(
             Err(err) => return Err(err),
         };
         for frame in decoder.feed(&buffer[..read]).map_err(io::Error::other)? {
-            if frames.send(Ok(Some(frame))).is_err() {
+            if events.send(Event::Guest(Ok(Some(frame)))).is_err() {
                 return Ok(None);
             }
         }
@@ -88,16 +210,25 @@ fn read_frames(
 /// The chip: its services behind the packet tap, and its Wi-Fi behind the Wi-Fi driver.
 struct Chip {
     address: [u8; 6],
+    network: Network,
     hydra: Hydra,
     wifi: Wifi,
 }
 
 impl Chip {
+    fn deadline(&self) -> Option<Instant> {
+        match (self.hydra.deadline(), self.wifi.deadline()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
     /// Passes one frame from the guest to the chip; returns the chip's frames.
     fn frame(
         &mut self,
         frame: FromGuest,
         now: Instant,
+        net_tx: Option<&mpsc::SyncSender<Vec<u8>>>,
         log: &mut impl FnMut(String),
     ) -> Vec<ToGuest> {
         match frame {
@@ -129,7 +260,7 @@ impl Chip {
             }
             FromGuest::WifiProbed => {
                 log("Wi-Fi: the driver loaded: the Wi-Fi powers up".into());
-                self.wifi = Wifi::new();
+                self.wifi = Wifi::with_network(self.network.clone());
                 Vec::new()
             }
             FromGuest::WifiRemoved => {
@@ -137,13 +268,18 @@ impl Chip {
                 Vec::new()
             }
             FromGuest::UnifiOpened { client, device } => {
-                wifi(self.wifi.opened(client, device), log)
+                wifi(self.wifi.opened(client, device), net_tx, log)
             }
-            FromGuest::UnifiWrite { client, bytes } => wifi(self.wifi.write(client, &bytes), log),
-            FromGuest::UnifiClosed { client } => wifi(self.wifi.closed(client), log),
-            FromGuest::WifiCall { call, request } => wifi(self.wifi.call(call, &request), log),
-            // Not emulated yet: the air is empty.
-            FromGuest::WifiTransmit { .. } => Vec::new(),
+            FromGuest::UnifiWrite { client, bytes } => {
+                wifi(self.wifi.write(client, &bytes), net_tx, log)
+            }
+            FromGuest::UnifiClosed { client } => wifi(self.wifi.closed(client), net_tx, log),
+            FromGuest::WifiCall { call, request } => {
+                wifi(self.wifi.call_at(call, &request, now), net_tx, log)
+            }
+            FromGuest::WifiTransmit { index, frame } => {
+                wifi(self.wifi.transmit(index, frame, now), net_tx, log)
+            }
         }
     }
 }
@@ -161,22 +297,39 @@ fn bluetooth(outcome: hydra::Outcome, log: &mut impl FnMut(String)) -> Vec<ToGue
         .collect()
 }
 
-/// The frames and log lines of what the Wi-Fi did.
-fn wifi(outcome: wifi::Outcome, log: &mut impl FnMut(String)) -> Vec<ToGuest> {
+/// The frames and log lines of what the Wi-Fi did (routing authorized TX frames to `net_tx`).
+fn wifi(
+    outcome: wifi::Outcome,
+    net_tx: Option<&mpsc::SyncSender<Vec<u8>>>,
+    log: &mut impl FnMut(String),
+) -> Vec<ToGuest> {
     outcome.notices.into_iter().for_each(|notice| log(format!("Wi-Fi: {notice}")));
-    outcome
-        .outputs
-        .into_iter()
-        .map(|output| match output {
-            wifi::Output::Read { client, bytes } => ToGuest::UnifiRead { client, bytes },
+    let mut frames = Vec::new();
+    for output in outcome.outputs {
+        match output {
+            wifi::Output::Read { client, bytes } => {
+                frames.push(ToGuest::UnifiRead { client, bytes });
+            }
             wifi::Output::Return { call, status, bytes } => {
-                ToGuest::WifiReturn { call, status, bytes }
+                frames.push(ToGuest::WifiReturn { call, status, bytes });
             }
             wifi::Output::Interface { index, present, address } => {
-                ToGuest::WifiInterface { index, present, address }
+                frames.push(ToGuest::WifiInterface { index, present, address });
             }
-        })
-        .collect()
+            wifi::Output::Event { index, carrier, event } => {
+                frames.push(ToGuest::WifiEvent { index, carrier, event });
+            }
+            wifi::Output::Receive { index, frame } => {
+                frames.push(ToGuest::WifiReceive { index, frame });
+            }
+            wifi::Output::NetSend { frame } => {
+                if let Some(tx) = net_tx {
+                    let _ = tx.try_send(frame);
+                }
+            }
+        }
+    }
+    frames
 }
 
 #[cfg(test)]
@@ -240,11 +393,17 @@ mod tests {
             state ^= state << 17;
             state
         };
-        let mut chip = Chip { address: ADDRESS, hydra: crate::chip(ADDRESS), wifi: Wifi::new() };
+        let mut chip = Chip {
+            address: ADDRESS,
+            network: Network::default(),
+            hydra: crate::chip(ADDRESS),
+            wifi: Wifi::new(),
+        };
         let mut log = |_| {};
         chip.frame(
             FromGuest::UnifiOpened { client: 1, device: crate::link::Device::Unifi },
             Instant::now(),
+            None,
             &mut log,
         );
         for round in 0..20_000 {
@@ -262,10 +421,11 @@ mod tests {
             let frames = [
                 FromGuest::UnifiWrite { client: 1, bytes: bytes.clone() },
                 FromGuest::WifiCall { call: round, request: bytes.clone() },
+                FromGuest::WifiTransmit { index: 0, frame: bytes.clone() },
                 FromGuest::PtapRequest { client: 1, request: bytes },
             ];
             for frame in frames {
-                for reply in chip.frame(frame, Instant::now(), &mut log) {
+                for reply in chip.frame(frame, Instant::now(), None, &mut log) {
                     // Every reply fits the link, or the runner drops it.
                     let _ = reply.encode();
                 }

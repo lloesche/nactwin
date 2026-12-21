@@ -35,8 +35,12 @@ is managed by `wifimgr`:
 
 - **Access point:** `hostapd` on 2.4 GHz with WPS for up to 8 clients, `dnsmasq` leases in
   `172.31.254.0/27`, and NAT to whichever gateway is active, so passengers share the car's uplink.
-- **Client mode:** connman with `wpa_supplicant`. A joined network becomes a gateway option, with
-  a data-usage disclaimer per gateway.
+- **Client mode:** connman with `wpa_supplicant` (WEXT). A joined network becomes a gateway
+  option, with a data-usage disclaimer per gateway. In the emulator, enabling the single virtual
+  Wi-Fi network in the `nactwin` sidebar exposes an Open or WPA2-PSK 2.4 GHz access point on
+  `unifi0` backed by a loopback-only QEMU slirp network (`192.168.194.0/24`, gateway
+  `192.168.194.1`, DHCP start `192.168.194.2`, DNS `192.168.194.3`), disjoint from both the ATB
+  (`192.168.193.0/24`) and the `unifi1` hotspot (`172.31.254.0/24`).
 
 ## Online services
 

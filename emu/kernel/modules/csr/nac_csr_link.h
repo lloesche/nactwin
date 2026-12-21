@@ -38,9 +38,10 @@ enum nac_csr_frame_kind {
 	NAC_CSR_WIFI_CALL = 22,
 	NAC_CSR_WIFI_RETURN = 23,
 	NAC_CSR_WIFI_INTERFACE = 24,
-	/* Reserved for the interfaces' data path, one way each. */
+	/* The interfaces' data path and wireless events. */
 	NAC_CSR_WIFI_TRANSMIT = 25,
 	NAC_CSR_WIFI_RECEIVE = 26,
+	NAC_CSR_WIFI_EVENT = 27,
 };
 
 #define NAC_CSR_KIND(kind) (1u << (kind))
@@ -48,7 +49,8 @@ enum nac_csr_frame_kind {
 #define NAC_CSR_FROM_CHIP                                                                      \
 	(NAC_CSR_KIND(NAC_CSR_PTAP_MESSAGE) | NAC_CSR_KIND(NAC_CSR_CHIP_RESET) |              \
 	 NAC_CSR_KIND(NAC_CSR_UNIFI_READ) | NAC_CSR_KIND(NAC_CSR_WIFI_RETURN) |               \
-	 NAC_CSR_KIND(NAC_CSR_WIFI_INTERFACE) | NAC_CSR_KIND(NAC_CSR_WIFI_RECEIVE))
+	 NAC_CSR_KIND(NAC_CSR_WIFI_INTERFACE) | NAC_CSR_KIND(NAC_CSR_WIFI_RECEIVE) |          \
+	 NAC_CSR_KIND(NAC_CSR_WIFI_EVENT))
 
 /* The most a frame's payload carries. */
 #define NAC_CSR_MAX_PAYLOAD (64 * 1024)
@@ -72,6 +74,8 @@ struct nac_csr_function {
  * or -EINVAL.
  */
 int nac_csr_send(u8 kind, u32 id, const void *payload, size_t length);
+/* The same, callable from atomic / softirq context (e.g. ndo_start_xmit). */
+int nac_csr_send_atomic(u8 kind, u32 id, const void *payload, size_t length);
 /* The same, the payload from user space (-EFAULT if it can't be read). */
 int nac_csr_send_user(u8 kind, u32 id, const void __user *payload, size_t length);
 /* Gives function its kinds' frames from now on: 0, or -EBUSY if another takes one of them. */

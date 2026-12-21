@@ -219,6 +219,7 @@ impl Launcher for QemuLauncher {
         let mut config = self.config(image)?;
         config.coding.clone_from(&settings.coding);
         config.provision.usb_video = settings.usb_video;
+        config.wifi = settings.wifi.clone();
         config.vuc = VucConfig { watchdog: settings.watchdog };
         config.atb_location = settings.place.parked();
         config.paused = true;
@@ -336,6 +337,9 @@ trait EmuMachine: Send + 'static {
     fn poll(&mut self) -> std::io::Result<Option<nac_emu::End>>;
     fn system(&self) -> Option<System>;
     fn atb(&self) -> Option<nac_atb::Control>;
+    fn wifi(&self) -> Option<nac_csr::wifi::Control> {
+        None
+    }
     fn qemu_log(&self) -> &Path;
     fn stop_handle(&self) -> Stop;
     fn stop(&mut self) -> std::io::Result<nac_emu::End>;
@@ -353,6 +357,10 @@ impl EmuMachine for nac_emu::Machine {
 
     fn atb(&self) -> Option<nac_atb::Control> {
         nac_emu::Machine::atb(self)
+    }
+
+    fn wifi(&self) -> Option<nac_csr::wifi::Control> {
+        Some(nac_emu::Machine::wifi(self))
     }
 
     fn qemu_log(&self) -> &Path {
@@ -398,6 +406,7 @@ struct Shared {
     state: MachineState,
     system: Option<System>,
     telematics_box: Option<nac_atb::Control>,
+    wifi: Option<nac_csr::wifi::Control>,
     stop: Option<StopMode>,
 }
 
@@ -422,6 +431,7 @@ impl WorkerState {
     fn new(
         system: Option<System>,
         telematics_box: Option<nac_atb::Control>,
+        wifi: Option<nac_csr::wifi::Control>,
         force_kill: Stop,
     ) -> Self {
         Self {
@@ -429,6 +439,7 @@ impl WorkerState {
                 state: MachineState::Running,
                 system,
                 telematics_box,
+                wifi,
                 stop: None,
             }),
             changed: Condvar::new(),
@@ -480,6 +491,7 @@ impl WorkerState {
         shared.state = MachineState::Exited { reason };
         shared.system = None;
         shared.telematics_box = None;
+        shared.wifi = None;
         self.changed.notify_all();
     }
 
@@ -531,8 +543,12 @@ impl QemuMachine {
         console: Option<TcpStream>,
         notices: Vec<String>,
     ) -> Result<Self, MachineError> {
-        let worker_state =
-            Arc::new(WorkerState::new(machine.system(), machine.atb(), machine.stop_handle()));
+        let worker_state = Arc::new(WorkerState::new(
+            machine.system(),
+            machine.atb(),
+            machine.wifi(),
+            machine.stop_handle(),
+        ));
         let vuc = endpoints.vuc.map(|addr| (addr, vuc_traffic));
         let worker = thread::Builder::new()
             .name("qemu-machine".into())
@@ -592,6 +608,10 @@ impl Machine for QemuMachine {
 
     fn telematics_box(&self) -> Option<nac_atb::Control> {
         self.worker_state.lock().telematics_box.clone()
+    }
+
+    fn wifi(&self) -> Option<nac_csr::wifi::Control> {
+        self.worker_state.lock().wifi.clone()
     }
 
     /// The production system has started: what the machine was started with is installed.

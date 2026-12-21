@@ -11,17 +11,23 @@ pub mod call;
 pub mod chip;
 pub mod hip;
 pub mod mib;
+pub mod network;
 pub mod router;
+pub mod station;
 pub mod wire;
 pub mod wireless;
+pub mod wpa;
 
 use std::collections::BTreeMap;
+use std::time::Instant;
 
-use crate::link::Device;
+use crate::link::{Carrier, Device, WifiEvent};
 use call::{Call, ioctl};
 use chip::Chip;
 use hip::Signal;
+pub use network::{Control, Network, NetworkError, Security};
 use router::{Primitive, Reply, Request, Versions};
+use station::{Effects, Station};
 
 /// The driver's build and the version of the host interface protocol it speaks.
 const DRIVER_BUILD: &str = "7.1.12";
@@ -52,6 +58,12 @@ pub enum Output {
     /// The network interface of the SME's interface `index` is registered with this address,
     /// or not.
     Interface { index: u32, present: bool, address: [u8; 6] },
+    /// A carrier change and/or wireless extension event for `index`.
+    Event { index: u32, carrier: Carrier, event: Option<WifiEvent> },
+    /// An Ethernet frame received on `index` (to be injected into the guest netdev).
+    Receive { index: u32, frame: Vec<u8> },
+    /// An authorized Ethernet frame transmitted by the guest station for the host slirp network.
+    NetSend { frame: Vec<u8> },
 }
 
 /// What the Wi-Fi did: its outputs and lines for the log.
@@ -90,6 +102,8 @@ pub struct Wifi {
     /// The EtherTypes whose received frames go to the SME, by subscription handle.
     subscriptions: BTreeMap<u8, (u16, u16)>,
     chip: Chip,
+    /// Station (`unifi0`, interface 0) virtual AP, WEXT association and WPA2-PSK state.
+    station: Station,
 }
 
 impl Default for Wifi {
@@ -99,15 +113,60 @@ impl Default for Wifi {
 }
 
 impl Wifi {
-    /// The Wi-Fi as its driver finds it when it loads.
+    /// The Wi-Fi as its driver finds it when it loads, with an empty virtual air.
     pub fn new() -> Self {
+        Self::with_network(Network::default())
+    }
+
+    /// The Wi-Fi as its driver finds it when it loads, with initial virtual network `network`.
+    pub fn with_network(network: Network) -> Self {
         Self {
             clients: BTreeMap::new(),
             sme: None,
             interfaces: [None; INTERFACES],
             subscriptions: BTreeMap::new(),
             chip: Chip::new(),
+            station: Station::new(network),
         }
+    }
+
+    /// Live-updates the virtual Wi-Fi network configuration.
+    pub fn set_network(&mut self, network: Network) -> Outcome {
+        let mut outcome = Outcome::default();
+        let effects = self.station.set_network(network);
+        apply_station_effects(effects, &mut outcome);
+        outcome
+    }
+
+    /// Next timer deadline for the Wi-Fi side (WPA2 4-way handshake timers).
+    pub fn deadline(&self) -> Option<Instant> {
+        self.station.deadline()
+    }
+
+    /// Runs the Wi-Fi timers when `now` reaches [`Self::deadline`].
+    pub fn timer(&mut self, now: Instant) -> Outcome {
+        let mut outcome = Outcome::default();
+        let effects = self.station.timer(now);
+        apply_station_effects(effects, &mut outcome);
+        outcome
+    }
+
+    /// An Ethernet frame transmitted by the guest on `index`.
+    pub fn transmit(&mut self, index: u32, frame: Vec<u8>, now: Instant) -> Outcome {
+        let mut outcome = Outcome::default();
+        if index == 0 {
+            let effects = self.station.transmit(frame, now);
+            apply_station_effects(effects, &mut outcome);
+        }
+        outcome
+    }
+
+    /// An Ethernet frame received from the host slirp network for the station.
+    pub fn net_receive(&mut self, frame: Vec<u8>) -> Outcome {
+        let mut outcome = Outcome::default();
+        let effects = self.station.net_receive(frame);
+        apply_station_effects(effects, &mut outcome);
+        outcome
     }
 
     pub fn opened(&mut self, client: u32, device: Device) -> Outcome {
@@ -272,6 +331,9 @@ impl Wifi {
             return 0;
         }
         *slot = address.map(|address| Interface { address, mode: wireless::Mode::Managed });
+        if index == 0 {
+            self.station.set_interface(address);
+        }
         let index = u32::try_from(index).expect("three interfaces");
         outcome.output(Output::Interface {
             index,
@@ -283,18 +345,31 @@ impl Wifi {
 
     /// A call of the driver: what it asks, answered.
     pub fn call(&mut self, call: u32, request: &[u8]) -> Outcome {
+        self.call_at(call, request, Instant::now())
+    }
+
+    /// A call of the driver at `now` (used for deterministic handshake timers).
+    pub fn call_at(&mut self, call: u32, request: &[u8], now: Instant) -> Outcome {
         let mut outcome = Outcome::default();
+        let mut station_effects = Effects::default();
         let (status, bytes) = match Call::parse(request) {
             Ok(Call::Ioctl { client, command, argument }) => {
                 self.ioctl(client, command, &argument, &mut outcome)
             }
-            Ok(Call::Wireless { interface, command, request, .. }) => {
+            Ok(Call::Wireless { interface, command, request, extra }) => {
                 let mode = self
                     .interfaces
                     .get(usize::from(interface))
                     .and_then(|interface| interface.map(|interface| interface.mode))
                     .unwrap_or(wireless::Mode::Managed);
-                let answer = wireless::answer(command, request, mode);
+                let answer = if interface == 0 {
+                    let (answer, effects) =
+                        self.station.wireless(command, request, &extra, mode, now);
+                    station_effects = effects;
+                    answer
+                } else {
+                    wireless::answer(command, request, mode)
+                };
                 outcome.notice(format!(
                     "unifi{interface}: wireless {command:#06x}: {}",
                     answer.status
@@ -308,6 +383,7 @@ impl Wifi {
             }
         };
         outcome.output(Output::Return { call, status, bytes });
+        apply_station_effects(station_effects, &mut outcome);
         outcome
     }
 
@@ -359,6 +435,21 @@ impl Wifi {
             VERSIONS.chip_id,
             VERSIONS.chip_version
         )
+    }
+}
+
+fn apply_station_effects(effects: Effects, outcome: &mut Outcome) {
+    for notice in effects.notices {
+        outcome.notice(notice);
+    }
+    for (carrier, event) in effects.events {
+        outcome.output(Output::Event { index: 0, carrier, event });
+    }
+    for frame in effects.to_guest {
+        outcome.output(Output::Receive { index: 0, frame });
+    }
+    for frame in effects.to_net {
+        outcome.output(Output::NetSend { frame });
     }
 }
 

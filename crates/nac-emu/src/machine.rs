@@ -205,6 +205,9 @@ pub struct MachineConfig {
     pub coding: nac_image::factory::Coding,
     /// Host-configurable factory hardware-info options applied when preparing the NAND image.
     pub provision: nac_image::factory::ProvisionOptions,
+    /// Initial virtual Wi-Fi network configuration (off by default; live-adjustable via
+    /// [`Machine::wifi`](crate::Machine::wifi)).
+    pub wifi: nac_csr::wifi::Network,
     /// Files installed into the guest's root filesystem at every boot.
     pub payload: Vec<GuestFile>,
     /// Folder shared live with the guest at `/mnt/host` (needs a QEMU with 9p support).
@@ -269,6 +272,7 @@ impl MachineConfig {
             vuc: VucConfig::default(),
             coding: Default::default(),
             provision: Default::default(),
+            wifi: nac_csr::wifi::Network::default(),
             payload: Vec::new(),
             share: None,
             run_dir: run_dir.into(),

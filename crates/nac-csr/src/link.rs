@@ -46,6 +46,25 @@ mod kind {
     pub const WIFI_INTERFACE: u8 = 24;
     pub const WIFI_TRANSMIT: u8 = 25;
     pub const WIFI_RECEIVE: u8 = 26;
+    pub const WIFI_EVENT: u8 = 27;
+}
+
+/// Carrier state change carried by [`ToGuest::WifiEvent`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Carrier {
+    #[default]
+    Unchanged = 0,
+    Off = 1,
+    On = 2,
+}
+
+/// Wireless extension rtnetlink event carried by [`ToGuest::WifiEvent`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WifiEvent {
+    /// Scan results are ready (`SIOCGIWSCAN`, `0x8B19`).
+    ScanComplete,
+    /// Associated AP changed (`SIOCGIWAP`, `0x8B15`); all zeroes means disassociated.
+    Ap([u8; 6]),
 }
 
 /// The Wi-Fi driver's character devices.
@@ -99,8 +118,10 @@ pub enum ToGuest {
     /// The network interface of the SME's interface `index` is registered with this address,
     /// or not.
     WifiInterface { index: u32, present: bool, address: [u8; 6] },
-    /// An Ethernet frame received on an interface (reserved for the data path).
+    /// An Ethernet frame received on an interface.
     WifiReceive { index: u32, frame: Vec<u8> },
+    /// A carrier change and/or wireless extension event for an interface.
+    WifiEvent { index: u32, carrier: Carrier, event: Option<WifiEvent> },
 }
 
 /// A payload larger than a frame carries.
@@ -131,6 +152,23 @@ impl ToGuest {
                 (kind::WIFI_INTERFACE, *index, payload.into())
             }
             ToGuest::WifiReceive { index, frame } => (kind::WIFI_RECEIVE, *index, frame.into()),
+            ToGuest::WifiEvent { index, carrier, event } => {
+                let mut payload = [0u8; 20];
+                payload[0] = *carrier as u8;
+                match event {
+                    None => {}
+                    Some(WifiEvent::ScanComplete) => {
+                        payload[2..4].copy_from_slice(&0x8B19u16.to_le_bytes());
+                    }
+                    Some(WifiEvent::Ap(bssid)) => {
+                        payload[2..4].copy_from_slice(&0x8B15u16.to_le_bytes());
+                        // `struct sockaddr`: sa_family = ARPHRD_ETHER (1), followed by 6-byte BSSID.
+                        payload[4..6].copy_from_slice(&1u16.to_le_bytes());
+                        payload[6..12].copy_from_slice(bssid);
+                    }
+                }
+                (kind::WIFI_EVENT, *index, payload.to_vec().into())
+            }
         };
         frame(kind, id, &payload)
     }
@@ -311,6 +349,17 @@ mod tests {
             [24, 1, 0, 0, 0, 7, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7]
         );
         assert_eq!(encode(ToGuest::ChipReset), [6, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            encode(ToGuest::WifiEvent {
+                index: 0,
+                carrier: Carrier::On,
+                event: Some(WifiEvent::Ap([0x02, 0x4E, 0x41, 0x43, 0x57, 0x01])),
+            }),
+            [
+                27, 0, 0, 0, 0, 20, 0, 0, 0, 2, 0, 0x15, 0x8B, 1, 0, 0x02, 0x4E, 0x41, 0x43, 0x57,
+                0x01, 0, 0, 0, 0, 0, 0, 0, 0
+            ]
+        );
         let huge = ToGuest::UnifiRead { client: 1, bytes: vec![0; MAX_PAYLOAD + 1] };
         assert_eq!(huge.encode(), Err(TooLarge(MAX_PAYLOAD + 1)));
     }
@@ -366,6 +415,7 @@ mod tests {
             ("NAC_CSR_WIFI_INTERFACE", kind::WIFI_INTERFACE),
             ("NAC_CSR_WIFI_TRANSMIT", kind::WIFI_TRANSMIT),
             ("NAC_CSR_WIFI_RECEIVE", kind::WIFI_RECEIVE),
+            ("NAC_CSR_WIFI_EVENT", kind::WIFI_EVENT),
         ];
         for (name, value) in kinds {
             assert!(header.contains(&format!("\t{name} = {value},\n")), "{name} = {value}");

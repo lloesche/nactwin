@@ -17,8 +17,9 @@
  * - the opens, writes and closes of both devices, and the reads the host gives each open;
  * - the devices' ioctls, the interfaces' wireless extensions and reads of the proc file, as calls
  *   that wait for the host's return: a status and bytes;
- * and registers and unregisters the interfaces when the host says so. The interfaces' data path is
- * not emulated yet: what is sent on them goes nowhere.
+ * - the interfaces' Ethernet frames (NAC_CSR_WIFI_TRANSMIT / NAC_CSR_WIFI_RECEIVE) and carrier /
+ *   wireless extension events (NAC_CSR_WIFI_EVENT);
+ * and registers and unregisters the interfaces when the host says so.
  */
 #include <linux/etherdevice.h>
 #include <linux/fs.h>
@@ -59,6 +60,40 @@ MODULE_PARM_DESC(disable_power_control, "Disable the chip's power control");
 #define WIRELESS_TIMEOUT (HZ / 2)
 /* The SME's interface tags: 0 to 2. */
 #define INTERFACES 3
+/* Bounds for Ethernet frames and queued host-to-guest events/frames per interface. */
+#define MAX_ETHER_FRAME 1536
+#define MAX_RX_QUEUE 128
+#define MAX_EVENT_QUEUE 32
+/* NAC_CSR_WIFI_EVENT payload: carrier (u8), reserved (u8), wext_cmd (le16), iwreq_data (16 B). */
+#define WIFI_EVENT_PAYLOAD 20
+
+enum wifi_carrier {
+	CARRIER_UNCHANGED = 0,
+	CARRIER_OFF = 1,
+	CARRIER_ON = 2,
+};
+
+enum wifi_item_kind {
+	WIFI_ITEM_EVENT = 1,
+	WIFI_ITEM_RX = 2,
+};
+
+/*
+ * One host-to-guest carrier/WEXT event or RX Ethernet frame, kept in a single FIFO per interface
+ * so carrier/association events never overtake or lag behind EAPOL/data frames.
+ */
+struct wifi_item {
+	struct list_head node;
+	enum wifi_item_kind kind;
+	union {
+		struct {
+			u8 carrier;
+			u16 wext_cmd;
+			u8 data[sizeof(union iwreq_data)];
+		} event;
+		struct sk_buff *skb;
+	};
+};
 
 /* What a call asks the host, its first byte. */
 enum call_kind {
@@ -99,11 +134,15 @@ struct call {
 /* An interface as the host has it: registered with this address, or not. */
 struct interface {
 	unsigned int index;
-	/* The host's word, under lock. */
+	/* The host's word and unified ordered event/RX inbox, under lock. */
 	bool present;
 	u8 address[ETH_ALEN];
-	/* The registered device, if any; only the interface's work changes it. */
+	struct list_head inbox;
+	size_t event_count;
+	size_t rx_count;
+	/* The registered device and host-assigned MAC; only interface_update changes them. */
 	struct net_device *dev;
+	u8 host_address[ETH_ALEN];
 	struct work_struct work;
 };
 
@@ -130,15 +169,15 @@ static int ask_host(const void *payload, size_t length, long timeout, u8 **reply
 	long waited = -ETIMEDOUT;
 	int err;
 
-	spin_lock(&lock);
+	spin_lock_bh(&lock);
 	list_add_tail(&call.node, &calls);
-	spin_unlock(&lock);
+	spin_unlock_bh(&lock);
 	err = nac_csr_send(NAC_CSR_WIFI_CALL, call.id, payload, length);
 	if (!err)
 		waited = wait_event_interruptible_timeout(returns, READ_ONCE(call.returned), timeout);
-	spin_lock(&lock);
+	spin_lock_bh(&lock);
 	list_del(&call.node);
-	spin_unlock(&lock);
+	spin_unlock_bh(&lock);
 	if (!call.returned) {
 		if (err)
 			return err;
@@ -171,7 +210,7 @@ static void call_returned(u32 id, const u8 *payload, size_t length)
 {
 	struct call *call;
 
-	spin_lock(&lock);
+	spin_lock_bh(&lock);
 	list_for_each_entry(call, &calls, node) {
 		if (call->id != id || call->returned)
 			continue;
@@ -182,7 +221,7 @@ static void call_returned(u32 id, const u8 *payload, size_t length)
 		wake_up_all(&returns);
 		break;
 	}
-	spin_unlock(&lock);
+	spin_unlock_bh(&lock);
 }
 
 /* Bytes from the host for an open to read (dropped if that open has closed). */
@@ -190,29 +229,129 @@ static void client_read(u32 id, const u8 *payload, size_t length)
 {
 	struct client *client;
 
-	spin_lock(&lock);
+	spin_lock_bh(&lock);
 	list_for_each_entry(client, &clients, node) {
 		if (client->id == id) {
 			nac_csr_reads_push(&client->reads, payload, length);
 			break;
 		}
 	}
-	spin_unlock(&lock);
+	spin_unlock_bh(&lock);
+}
+
+/* Frees every queued event or RX frame in a detached list. */
+static void items_free(struct list_head *items)
+{
+	struct wifi_item *item, *next;
+
+	list_for_each_entry_safe(item, next, items, node) {
+		list_del(&item->node);
+		if (item->kind == WIFI_ITEM_RX && item->skb)
+			kfree_skb(item->skb);
+		kfree(item);
+	}
+}
+
+/* Detaches every pending event/RX item for interface into dst; lock held. */
+static void inbox_detach_locked(struct interface *interface, struct list_head *dst)
+{
+	list_splice_tail_init(&interface->inbox, dst);
+	interface->event_count = 0;
+	interface->rx_count = 0;
 }
 
 /* The host's word on an interface: present (u8) and its address. */
 static void interface_word(u32 index, const u8 *payload, size_t length)
 {
 	struct interface *interface;
+	LIST_HEAD(dropped);
 
 	if (index >= INTERFACES || length != 1 + ETH_ALEN)
 		return;
 	interface = &interfaces[index];
-	spin_lock(&lock);
+	spin_lock_bh(&lock);
+	if (!payload[0] || !ether_addr_equal(interface->address, payload + 1))
+		inbox_detach_locked(interface, &dropped);
 	interface->present = payload[0];
 	ether_addr_copy(interface->address, payload + 1);
-	spin_unlock(&lock);
+	spin_unlock_bh(&lock);
+	items_free(&dropped);
 	queue_work(interface_updates, &interface->work);
+}
+
+/* An Ethernet frame from the host for an interface (queued in FIFO order for interface_update). */
+static void interface_receive(u32 index, const u8 *payload, size_t length)
+{
+	struct interface *interface;
+	struct wifi_item *item;
+	struct sk_buff *skb;
+	bool queued = false;
+
+	if (index >= INTERFACES || length < ETH_HLEN || length > MAX_ETHER_FRAME)
+		return;
+	item = kmalloc(sizeof(*item), GFP_ATOMIC);
+	if (!item)
+		return;
+	skb = alloc_skb(length + NET_IP_ALIGN, GFP_ATOMIC);
+	if (!skb) {
+		kfree(item);
+		return;
+	}
+	skb_reserve(skb, NET_IP_ALIGN);
+	skb_put_data(skb, payload, length);
+	item->kind = WIFI_ITEM_RX;
+	item->skb = skb;
+	interface = &interfaces[index];
+	spin_lock_bh(&lock);
+	if (interface->present && interface->rx_count < MAX_RX_QUEUE) {
+		list_add_tail(&item->node, &interface->inbox);
+		interface->rx_count++;
+		queued = true;
+	}
+	spin_unlock_bh(&lock);
+	if (queued) {
+		queue_work(interface_updates, &interface->work);
+	} else {
+		kfree_skb(skb);
+		kfree(item);
+	}
+}
+
+/* A carrier and/or wireless extension event from the host (queued in FIFO order). */
+static void interface_event(u32 index, const u8 *payload, size_t length)
+{
+	struct interface *interface;
+	struct wifi_item *item;
+	u8 carrier;
+	u16 wext_cmd;
+	bool queued = false;
+
+	if (index >= INTERFACES || length != WIFI_EVENT_PAYLOAD)
+		return;
+	carrier = payload[0];
+	wext_cmd = get_unaligned_le16(payload + 2);
+	if (carrier > CARRIER_ON ||
+	    (wext_cmd != 0 && wext_cmd != SIOCGIWSCAN && wext_cmd != SIOCGIWAP))
+		return;
+	item = kmalloc(sizeof(*item), GFP_ATOMIC);
+	if (!item)
+		return;
+	item->kind = WIFI_ITEM_EVENT;
+	item->event.carrier = carrier;
+	item->event.wext_cmd = wext_cmd;
+	memcpy(item->event.data, payload + 4, sizeof(item->event.data));
+	interface = &interfaces[index];
+	spin_lock_bh(&lock);
+	if (interface->present && interface->event_count < MAX_EVENT_QUEUE) {
+		list_add_tail(&item->node, &interface->inbox);
+		interface->event_count++;
+		queued = true;
+	}
+	spin_unlock_bh(&lock);
+	if (queued)
+		queue_work(interface_updates, &interface->work);
+	else
+		kfree(item);
 }
 
 static void receive(u8 kind, u32 id, const u8 *payload, size_t length)
@@ -227,6 +366,12 @@ static void receive(u8 kind, u32 id, const u8 *payload, size_t length)
 	case NAC_CSR_WIFI_INTERFACE:
 		interface_word(id, payload, length);
 		break;
+	case NAC_CSR_WIFI_RECEIVE:
+		interface_receive(id, payload, length);
+		break;
+	case NAC_CSR_WIFI_EVENT:
+		interface_event(id, payload, length);
+		break;
 	}
 }
 
@@ -235,17 +380,21 @@ static void reset(void)
 {
 	struct client *client;
 	struct call *call;
+	LIST_HEAD(dropped);
 	unsigned int i;
 
-	spin_lock(&lock);
+	spin_lock_bh(&lock);
 	list_for_each_entry(client, &clients, node)
 		nac_csr_reads_end(&client->reads);
 	list_for_each_entry(call, &calls, node)
 		if (!call->returned)
 			call_end(call, -EIO, NULL, 0);
-	for (i = 0; i < INTERFACES; i++)
+	for (i = 0; i < INTERFACES; i++) {
 		interfaces[i].present = false;
-	spin_unlock(&lock);
+		inbox_detach_locked(&interfaces[i], &dropped);
+	}
+	spin_unlock_bh(&lock);
+	items_free(&dropped);
 	wake_up_all(&returns);
 	for (i = 0; i < INTERFACES; i++)
 		queue_work(interface_updates, &interfaces[i].work);
@@ -253,7 +402,8 @@ static void reset(void)
 
 static const struct nac_csr_function wifi = {
 	.kinds = NAC_CSR_KIND(NAC_CSR_UNIFI_READ) | NAC_CSR_KIND(NAC_CSR_WIFI_RETURN) |
-		 NAC_CSR_KIND(NAC_CSR_WIFI_INTERFACE),
+		 NAC_CSR_KIND(NAC_CSR_WIFI_INTERFACE) | NAC_CSR_KIND(NAC_CSR_WIFI_RECEIVE) |
+		 NAC_CSR_KIND(NAC_CSR_WIFI_EVENT),
 	.receive = receive,
 	.reset = reset,
 };
@@ -270,14 +420,14 @@ static int device_open(struct inode *inode, struct file *file)
 		return -ENOMEM;
 	client->id = atomic_inc_return(&next_client);
 	nac_csr_reads_init(&client->reads);
-	spin_lock(&lock);
+	spin_lock_bh(&lock);
 	list_add_tail(&client->node, &clients);
-	spin_unlock(&lock);
+	spin_unlock_bh(&lock);
 	err = nac_csr_send(NAC_CSR_UNIFI_OPENED, client->id, &device, sizeof(device));
 	if (err) {
-		spin_lock(&lock);
+		spin_lock_bh(&lock);
 		list_del(&client->node);
-		spin_unlock(&lock);
+		spin_unlock_bh(&lock);
 		kfree(client);
 		return err;
 	}
@@ -289,9 +439,9 @@ static int device_release(struct inode *inode, struct file *file)
 {
 	struct client *client = file->private_data;
 
-	spin_lock(&lock);
+	spin_lock_bh(&lock);
 	list_del(&client->node);
-	spin_unlock(&lock);
+	spin_unlock_bh(&lock);
 	nac_csr_reads_free(&client->reads);
 	nac_csr_send(NAC_CSR_UNIFI_CLOSED, client->id, NULL, 0);
 	kfree(client);
@@ -431,6 +581,7 @@ static int point_max(unsigned int command)
 static_assert(sizeof(union iwreq_data) == 16);
 static_assert(sizeof(struct iw_range) == 568);
 static_assert(offsetof(struct iw_range, we_version_compiled) == 280);
+static_assert(offsetof(struct iw_range, enc_capa) == 564);
 
 /*
  * Every wireless extension of the interfaces, run by the host: it gets the interface, the
@@ -461,7 +612,8 @@ static int interface_wireless(struct net_device *dev, struct iw_request_info *in
 	} else {
 		memcpy(in + 4, request, sizeof(*request));
 	}
-	memcpy(in + header, extra, extra_in);
+	if (extra_in)
+		memcpy(in + header, extra, extra_in);
 	status = ask_host(in, header + extra_in, WIRELESS_TIMEOUT, &reply, &reply_length);
 	kfree(in);
 	if (status >= 0 && reply_length >= sizeof(*request)) {
@@ -530,11 +682,25 @@ static int interface_stop(struct net_device *dev)
 	return 0;
 }
 
-/* The data path is not emulated yet: the frame goes nowhere. */
+/* Relays an Ethernet frame from the interface to the host chip over the chip link. */
 static netdev_tx_t interface_transmit(struct sk_buff *skb, struct net_device *dev)
 {
-	dev->stats.tx_dropped++;
-	dev_kfree_skb(skb);
+	unsigned int index = *(unsigned int *)netdev_priv(dev);
+	int err;
+
+	if (skb->len < ETH_HLEN || skb->len > MAX_ETHER_FRAME || skb_linearize(skb)) {
+		dev->stats.tx_dropped++;
+		dev_kfree_skb_any(skb);
+		return NETDEV_TX_OK;
+	}
+	err = nac_csr_send_atomic(NAC_CSR_WIFI_TRANSMIT, index, skb->data, skb->len);
+	if (err) {
+		dev->stats.tx_dropped++;
+	} else {
+		dev->stats.tx_packets++;
+		dev->stats.tx_bytes += skb->len;
+	}
+	dev_kfree_skb_any(skb);
 	return NETDEV_TX_OK;
 }
 
@@ -561,11 +727,24 @@ static struct net_device *interface_register(unsigned int index, const u8 *addre
 	dev->netdev_ops = &interface_ops;
 	dev->wireless_handlers = &wireless;
 	eth_hw_addr_set(dev, address);
+	/* The station interface starts with carrier off until associated with a network. */
+	if (index == 0)
+		netif_carrier_off(dev);
 	if (register_netdev(dev)) {
 		free_netdev(dev);
 		return NULL;
 	}
 	return dev;
+}
+
+static void interface_purge_queues(struct interface *interface)
+{
+	LIST_HEAD(dropped);
+
+	spin_lock_bh(&lock);
+	inbox_detach_locked(interface, &dropped);
+	spin_unlock_bh(&lock);
+	items_free(&dropped);
 }
 
 static void interface_unregister(struct interface *interface)
@@ -577,24 +756,69 @@ static void interface_unregister(struct interface *interface)
 	interface->dev = NULL;
 }
 
-/* Brings the interface's device in line with the host's word. */
+static void deliver_event(struct net_device *dev, const struct wifi_item *item)
+{
+	union iwreq_data wrqu;
+
+	if (item->event.carrier == CARRIER_OFF)
+		netif_carrier_off(dev);
+	else if (item->event.carrier == CARRIER_ON)
+		netif_carrier_on(dev);
+	if (!item->event.wext_cmd)
+		return;
+	memset(&wrqu, 0, sizeof(wrqu));
+	if (item->event.wext_cmd == SIOCGIWAP)
+		memcpy(&wrqu.ap_addr, item->event.data, sizeof(wrqu.ap_addr));
+	wireless_send_event(dev, item->event.wext_cmd, &wrqu, NULL);
+}
+
+static void deliver_rx(struct net_device *dev, struct sk_buff *skb)
+{
+	if (!netif_running(dev)) {
+		kfree_skb(skb);
+		return;
+	}
+	skb->dev = dev;
+	skb->protocol = eth_type_trans(skb, dev);
+	dev->stats.rx_packets++;
+	dev->stats.rx_bytes += skb->len;
+	netif_rx(skb);
+}
+
+/* Brings the interface's device in line with the host's word, then drains its inbox in FIFO order. */
 static void interface_update(struct work_struct *work)
 {
 	struct interface *interface = container_of(work, struct interface, work);
+	LIST_HEAD(pending);
+	struct wifi_item *item, *next;
 	u8 address[ETH_ALEN];
 	bool present;
 
-	spin_lock(&lock);
+	spin_lock_bh(&lock);
 	present = interface->present;
 	ether_addr_copy(address, interface->address);
-	spin_unlock(&lock);
-	if (interface->dev && (!present || !ether_addr_equal(interface->dev->dev_addr, address)))
+	inbox_detach_locked(interface, &pending);
+	spin_unlock_bh(&lock);
+	if (interface->dev && (!present || !ether_addr_equal(interface->host_address, address)))
 		interface_unregister(interface);
 	if (present && !interface->dev) {
 		interface->dev = interface_register(interface->index, address);
-		if (!interface->dev)
+		if (interface->dev)
+			ether_addr_copy(interface->host_address, address);
+		else
 			pr_err("unifi_sdio: interface %u could not be registered\n", interface->index);
 	}
+	if (interface->dev) {
+		list_for_each_entry_safe(item, next, &pending, node) {
+			list_del(&item->node);
+			if (item->kind == WIFI_ITEM_EVENT)
+				deliver_event(interface->dev, item);
+			else
+				deliver_rx(interface->dev, item->skb);
+			kfree(item);
+		}
+	}
+	items_free(&pending);
 }
 
 static int proc_show(struct seq_file *file, void *unused)
@@ -619,6 +843,7 @@ static int __init unifi_init(void)
 
 	for (i = 0; i < INTERFACES; i++) {
 		interfaces[i].index = i;
+		INIT_LIST_HEAD(&interfaces[i].inbox);
 		INIT_WORK(&interfaces[i].work, interface_update);
 	}
 	interface_updates = alloc_ordered_workqueue("unifi_interfaces", 0);
@@ -661,8 +886,10 @@ static void __exit unifi_exit(void)
 	misc_deregister(&unifi_device);
 	nac_csr_function_unregister(&wifi);
 	destroy_workqueue(interface_updates);
-	for (i = 0; i < INTERFACES; i++)
+	for (i = 0; i < INTERFACES; i++) {
+		interface_purge_queues(&interfaces[i]);
 		interface_unregister(&interfaces[i]);
+	}
 	nac_csr_send(NAC_CSR_WIFI_REMOVED, 0, NULL, 0);
 }
 

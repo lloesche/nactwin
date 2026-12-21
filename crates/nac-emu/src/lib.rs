@@ -379,6 +379,7 @@ impl Machine {
             accel,
             audio_driver: driver,
             renderer,
+            wifi: nac_csr::wifi::Control::new(config.wifi.clone()),
             stop: Stop::default(),
         };
         setup.config.payload.push(calibration.clone());
@@ -447,6 +448,11 @@ impl Machine {
             State::Running(start) => start.atb.as_ref().map(nac_atb::TelematicsBox::control),
             State::Ended(_) => None,
         }
+    }
+
+    /// Live control handle for the emulated chip's single virtual Wi-Fi network.
+    pub fn wifi(&self) -> nac_csr::wifi::Control {
+        self.setup.wifi.clone()
     }
 
     /// QEMU's own output (errors and warnings).

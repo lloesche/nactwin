@@ -16,6 +16,8 @@
 
 use std::net::Ipv4Addr;
 
+use nac_link::gate::Policy;
+
 /// The link's addresses, as in the car: the box `.1` (gateway and MQTT peer) and the head unit
 /// `.2` (`usb0`), in `192.168.193.0/24`.
 pub const SUBNET: Ipv4Addr = Ipv4Addr::new(192, 168, 193, 0);
@@ -30,6 +32,14 @@ pub const BROKER_PORT: u16 = 1883;
 /// The rooted head unit's SSH server, forwarded from the host over the box's link.
 pub const SSH_PORT: u16 = 22;
 
+const POLICY: Policy = Policy {
+    subnet: SUBNET,
+    prefix: PREFIX,
+    gateway: BOX_ADDRESS,
+    dns: DNS_ADDRESS,
+    forwarded_ports: &[BROKER_PORT, SSH_PORT],
+};
+
 /// What the head unit may send through the box: the link's own services and the control
 /// channel always, the internet while the data channel is open, nothing else.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -37,136 +47,28 @@ pub struct Gate {
     pub data_channel: bool,
 }
 
-/// How a frame from the head unit counts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Traffic {
-    /// The link's own: ARP, DHCP, DNS, ping to the box, and the head unit's side of a
-    /// forwarded connection (the box's MQTT broker or the unit's SSH server).
-    Link,
-    /// To the internet, through the box's modem.
-    Internet,
-    /// Anything else: a connection to another address in the subnet (which the user-mode
-    /// network would hand to the host), to loopback, broadcast or multicast, other protocols.
-    Refused,
-}
-
 impl Gate {
     /// Whether a frame from the head unit goes on.
     pub fn passes(&self, frame: &[u8]) -> bool {
-        match classify(frame) {
-            Traffic::Link => true,
-            Traffic::Internet => self.data_channel,
-            Traffic::Refused => false,
-        }
+        POLICY.passes(frame, self.data_channel)
     }
-}
-
-mod ip {
-    pub const ICMP: u8 = 1;
-    pub const TCP: u8 = 6;
-    pub const UDP: u8 = 17;
-}
-
-const DHCP_SERVER_PORT: u16 = 67;
-const DHCP_CLIENT_PORT: u16 = 68;
-const DNS_PORT: u16 = 53;
-const TCP_SYN: u8 = 0x02;
-const TCP_ACK: u8 = 0x10;
-
-/// The parts of an IPv4 packet the gate looks at.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Packet {
-    destination: Ipv4Addr,
-    protocol: u8,
-    /// Source and destination port of a TCP or UDP packet that carries its header (not a later
-    /// fragment).
-    ports: Option<(u16, u16)>,
-    /// A TCP segment's flags.
-    tcp_flags: u8,
-}
-
-fn classify(frame: &[u8]) -> Traffic {
-    const ETHERTYPE_IPV4: [u8; 2] = [0x08, 0x00];
-    const ETHERTYPE_ARP: [u8; 2] = [0x08, 0x06];
-    match frame.get(12..14) {
-        Some(ethertype) if ethertype == ETHERTYPE_ARP => Traffic::Link,
-        Some(ethertype) if ethertype == ETHERTYPE_IPV4 => match ipv4(&frame[14..]) {
-            Some(packet) => classify_ipv4(packet),
-            None => Traffic::Refused,
-        },
-        _ => Traffic::Refused,
-    }
-}
-
-fn classify_ipv4(packet: Packet) -> Traffic {
-    let Packet { destination, protocol, ports, tcp_flags } = packet;
-    let dhcp = protocol == ip::UDP && ports == Some((DHCP_CLIENT_PORT, DHCP_SERVER_PORT));
-    if destination.is_broadcast() {
-        return if dhcp { Traffic::Link } else { Traffic::Refused };
-    }
-    if within_subnet(destination) {
-        let to_dns = matches!(protocol, ip::UDP | ip::TCP)
-            && destination == DNS_ADDRESS
-            && ports.is_some_and(|(_, port)| port == DNS_PORT);
-        // The head unit's side of a connection opened through a forwarded port (the box's MQTT
-        // broker or the rooted unit's SSH server): never the opening of a new one.
-        let forwarded = protocol == ip::TCP
-            && destination == BOX_ADDRESS
-            && ports.is_some_and(|(port, _)| matches!(port, BROKER_PORT | SSH_PORT))
-            && tcp_flags & (TCP_SYN | TCP_ACK) != TCP_SYN;
-        let to_box = destination == BOX_ADDRESS && (dhcp || protocol == ip::ICMP);
-        return if to_dns || forwarded || to_box { Traffic::Link } else { Traffic::Refused };
-    }
-    if is_public(destination) { Traffic::Internet } else { Traffic::Refused }
-}
-
-/// An address on the internet: what a mobile network reaches, never the LANs around the PC or
-/// the PC itself.
-fn is_public(address: Ipv4Addr) -> bool {
-    let [first, second, ..] = address.octets();
-    let this_network = first == 0;
-    let shared = first == 100 && second & 0xc0 == 64; // 100.64.0.0/10, carrier-grade NAT
-    let reserved = first >= 240;
-    !(this_network
-        || shared
-        || reserved
-        || address.is_private()
-        || address.is_loopback()
-        || address.is_link_local()
-        || address.is_multicast())
-}
-
-fn within_subnet(address: Ipv4Addr) -> bool {
-    let mask = u32::MAX << (32 - PREFIX);
-    u32::from(address) & mask == u32::from(SUBNET)
-}
-
-/// The IPv4 packet at the start of `bytes`, if its header is whole.
-fn ipv4(bytes: &[u8]) -> Option<Packet> {
-    let version_and_length = *bytes.first()?;
-    let header = usize::from(version_and_length & 0x0f) * 4;
-    if version_and_length >> 4 != 4 || header < 20 || bytes.len() < header {
-        return None;
-    }
-    let protocol = bytes[9];
-    let destination = Ipv4Addr::new(bytes[16], bytes[17], bytes[18], bytes[19]);
-    let fragment_offset = u16::from_be_bytes([bytes[6], bytes[7]]) & 0x1fff;
-    let transport = &bytes[header..];
-    let port = |at: usize| Some(u16::from_be_bytes([*transport.get(at)?, *transport.get(at + 1)?]));
-    let ports = match protocol {
-        ip::TCP | ip::UDP if fragment_offset == 0 => port(0).zip(port(2)),
-        _ => None,
-    };
-    let tcp_flags = match protocol {
-        ip::TCP if fragment_offset == 0 => transport.get(13).copied().unwrap_or(0),
-        _ => 0,
-    };
-    Some(Packet { destination, protocol, ports, tcp_flags })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod ip {
+        pub const ICMP: u8 = 1;
+        pub const TCP: u8 = 6;
+        pub const UDP: u8 = 17;
+    }
+
+    const DHCP_SERVER_PORT: u16 = 67;
+    const DHCP_CLIENT_PORT: u16 = 68;
+    const DNS_PORT: u16 = 53;
+    const TCP_SYN: u8 = 0x02;
+    const TCP_ACK: u8 = 0x10;
 
     /// An Ethernet frame with an IPv4 packet (header of 20 bytes, or `options` more) of
     /// `protocol` to `destination`, with ports and TCP flags where they apply.

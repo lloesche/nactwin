@@ -241,9 +241,14 @@ impl Session {
         session
     }
 
-    /// Sets the effective settings for the machines started from now on: a running machine keeps
-    /// what it was started with.
+    /// Sets the effective settings for the machines started from now on, and pushes live settings
+    /// (such as the virtual Wi-Fi network) to a running local machine immediately.
     pub fn set_settings(&mut self, settings: EffectiveSettings) {
+        if let Some(unit) = &self.unit
+            && let Some(wifi) = unit.machine.wifi()
+        {
+            wifi.set(settings.wifi.clone());
+        }
         self.settings = settings;
     }
 
@@ -649,6 +654,10 @@ impl Session {
                     self.notice(text, false);
                 }
                 let endpoints = machine.endpoints().clone();
+                // Sync any live Wi-Fi edits made while the machine was preparing or launching.
+                if let Some(wifi) = machine.wifi() {
+                    wifi.set(self.settings.wifi.clone());
+                }
                 self.unit = Some(Unit { machine, vuc_traffic, installing: Some(media) });
                 Phase::Running { endpoints, version }
             }
@@ -1256,6 +1265,7 @@ mod tests {
             place: crate::settings::Place::new(53.55, 9.99, 10.0).unwrap(),
             radio_sound: crate::settings::RadioSound::Off,
             watchdog: nac_vuc::config::Watchdog::Log,
+            wifi: nac_csr::wifi::Network::default(),
         };
         s.set_settings(custom.clone());
         s.add_files(["fw.tar".into()]);

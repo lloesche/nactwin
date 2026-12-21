@@ -714,3 +714,42 @@ fn ssh_forwarding_starts_stops_respects_lan_toggle_and_clears_on_machine_stop() 
     wait_until(&mut h, &|h| h.find_text("Start SSH forwarding").is_some(), "cleared on stop");
     assert!(!h.has_text_containing("ssh root@127.0.0.1 -p"));
 }
+
+#[test]
+fn wifi_sidebar_controls_toggle_live_validate_wpa2_and_persist_to_settings_json() {
+    let mut h = Harness::new("wifi", UserSettings::default(), false);
+    assert!(!h.app.settings().saved().wifi.enabled);
+    assert_eq!(h.app.settings().saved().wifi.ssid, "nactwin");
+    assert_eq!(h.app.settings().saved().wifi.security, nac_csr::wifi::Security::Open);
+
+    // Expand the Wi-Fi section and toggle the open virtual network on -> saved immediately.
+    h.click_text("Wi-Fi network");
+    h.click_text("In range");
+    assert!(h.app.settings().saved().wifi.enabled);
+    let saved = Settings::load(&h.data_dir).unwrap();
+    assert!(saved.wifi.enabled);
+    assert_eq!(saved.wifi.ssid, "nactwin");
+
+    // Switching to WPA2 with an empty passphrase shows validation error and disables the AP
+    // without persisting an invalid config to settings.json.
+    h.click_text("WPA2");
+    assert!(h.has_text_containing("WPA2 passphrase must be 8 to 63 characters"));
+    assert!(h.find_text("Show").is_some());
+    assert!(!h.app.settings().saved().wifi.enabled);
+    assert!(Settings::load(&h.data_dir).is_ok());
+
+    // Show/Hide button toggles passphrase masking label without corrupting saved settings.
+    h.click_text("Show");
+    assert!(h.find_text("Hide").is_some());
+    h.click_text("Hide");
+    assert!(h.find_text("Show").is_some());
+
+    // Switching back to Open clears the validation error and allows re-enabling.
+    h.click_text("Open");
+    assert!(!h.has_text_containing("WPA2 passphrase must be"));
+    h.click_text("In range");
+    assert!(h.app.settings().saved().wifi.enabled);
+    h.click_text("In range");
+    assert!(!h.app.settings().saved().wifi.enabled);
+    assert_eq!(h.app.settings().saved().wifi.security, nac_csr::wifi::Security::Open);
+}

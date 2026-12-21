@@ -7,4 +7,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+aes-kw = { version = "0.2", default-features = false }
 getrandom = "0.4"
+hmac = { version = "0.12", default-features = false }
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+sha1 = { version = "0.10", default-features = false }
+subtle = { version = "2.6", default-features = false }

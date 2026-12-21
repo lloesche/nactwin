@@ -18,7 +18,7 @@ use crate::accel::HostAccel;
 use crate::atb::{self, AtbPorts};
 use crate::bootloader::{Choice, Installed};
 use crate::console::{ConsoleWatch, Ending, Said};
-use crate::csr::{self, CsrPort};
+use crate::csr::{self, CsrChip, CsrPorts};
 use crate::gpu::Renderer;
 use crate::machine::{self, LaunchBackends, MachineConfig, Ports, UsbLinks};
 use crate::qmp::Qmp;
@@ -41,6 +41,8 @@ pub(crate) struct Setup {
     pub accel: HostAccel,
     pub audio_driver: AudioDriver,
     pub renderer: Renderer,
+    /// Live handle to the emulated chip's virtual Wi-Fi network, shared across restarts.
+    pub wifi: nac_csr::wifi::Control,
     /// Shared cancellation flag: once set, startup, restarts and shutdown end at the next slice.
     pub stop: Stop,
 }
@@ -56,6 +58,7 @@ pub(crate) struct Start {
     pub console: ConsoleWatch,
     usb_hub: Option<Usb4604>,
     pub atb: Option<nac_atb::TelematicsBox>,
+    csr: Option<CsrChip>,
     factory: Option<Station>,
     /// How the factory station failed, once it has.
     station_failure: Option<String>,
@@ -117,6 +120,7 @@ impl Start {
             console: ConsoleWatch::new(&setup.serial_log),
             usb_hub: None,
             atb: None,
+            csr: None,
             factory,
             station_failure: None,
             _kill_on_exit: kill_on_exit,
@@ -145,8 +149,9 @@ impl Start {
             start.atb = Some(atb);
         }
         // The chip serves its link until this start's QEMU ends it.
-        csr::start(start_ports.csr, csr_log)
+        let csr = csr::start(start_ports.csr, setup.wifi.clone(), csr_log)
             .context(|| "starting the Bluetooth and Wi-Fi chip".into())?;
+        start.csr = Some(csr);
         Ok(start)
     }
 
@@ -229,6 +234,9 @@ impl Start {
 
     /// Stops the programs on the start's links.
     pub fn stop_peers(&mut self) {
+        if let Some(mut csr) = self.csr.take() {
+            csr.stop();
+        }
         if let Some(atb) = &mut self.atb {
             atb.stop();
         }
@@ -318,7 +326,7 @@ pub(crate) fn earlier_log(path: &Path, age: u32) -> PathBuf {
 struct StartPorts {
     factory: Option<u16>,
     hub: HubLinks,
-    csr: CsrPort,
+    csr: CsrPorts,
 }
 
 impl StartPorts {
@@ -327,13 +335,17 @@ impl StartPorts {
         let factory = with_factory.then(bind).transpose()?;
         let hub = bind()?;
         let hfc = bind()?;
-        let csr = bind()?;
+        let csr_link = bind()?;
+        let csr_wifi_net = bind()?;
         let ports = Self {
             factory: factory.as_ref().map(|l| l.local_addr().map(|a| a.port())).transpose()?,
             hub: HubLinks { hub: hub.local_addr()?, hfc: hfc.local_addr()? },
-            csr: CsrPort(csr.local_addr()?.port()),
+            csr: CsrPorts {
+                link: csr_link.local_addr()?.port(),
+                wifi_net: csr_wifi_net.local_addr()?.port(),
+            },
         };
-        drop((factory, hub, hfc, csr));
+        drop((factory, hub, hfc, csr_link, csr_wifi_net));
         Ok(ports)
     }
 }
@@ -451,14 +463,24 @@ mod tests {
     #[test]
     fn start_ports_differ() {
         let ports = StartPorts::free(true).unwrap();
-        let all = [ports.factory.unwrap(), ports.hub.hub.port(), ports.hub.hfc.port(), ports.csr.0];
+        let all = [
+            ports.factory.unwrap(),
+            ports.hub.hub.port(),
+            ports.hub.hfc.port(),
+            ports.csr.link,
+            ports.csr.wifi_net,
+        ];
         let unique: std::collections::BTreeSet<u16> = all.into_iter().collect();
         assert_eq!(unique.len(), all.len());
 
         let without_factory = StartPorts::free(false).unwrap();
         assert!(without_factory.factory.is_none());
-        let all =
-            [without_factory.hub.hub.port(), without_factory.hub.hfc.port(), without_factory.csr.0];
+        let all = [
+            without_factory.hub.hub.port(),
+            without_factory.hub.hfc.port(),
+            without_factory.csr.link,
+            without_factory.csr.wifi_net,
+        ];
         let unique: std::collections::BTreeSet<u16> = all.into_iter().collect();
         assert_eq!(unique.len(), all.len());
     }

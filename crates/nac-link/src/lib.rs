@@ -18,6 +18,7 @@
 
 mod client;
 pub mod deadline;
+pub mod gate;
 pub mod netdev;
 pub mod traffic;
 pub mod usbredir;

@@ -163,8 +163,8 @@ The SME's start, as it runs against the emulated chip:
 | `btrecovery.ko` | pulses the chip's supply | `/sys/devices/btrecovery/value`, kept: the emulated chip is always ready |
 | `oska`, `csr_sdio_mmc`, `hydra_sdio`, `hydra_proxy` | the rest of the driver | modules that load (with the parameters the scripts pass) and unload |
 | `modprobe tun` | loads `tun.ko` | `tun` is built into the kernel; the module index made with it lets `modprobe` find it |
-| `unifi_sdio.ko` | the Wi-Fi driver | `/dev/unifi0` and `/dev/unifiudi0`, relayed like the packet tap: their opens, writes and closes go to the chip, the chip's reads come back one per read; their ioctls, the interfaces' wireless extensions and reads of `/proc/driver/unifi0` are calls the chip answers (a status and bytes); the network interfaces are registered and unregistered as the chip says. Calls wait for the chip briefly (wireless extensions half a second: the kernel holds its network lock meanwhile) and fail when it has gone |
-| Wi-Fi | UniFi on SDIO | [`wifi`](../crates/nac-csr/src/wifi): the driver's router (the SME's primitives), its ioctls, wireless extensions and proc file, and an idle chip (HIP signals, the MIB) |
+| `unifi_sdio.ko` | the Wi-Fi driver | `/dev/unifi0` and `/dev/unifiudi0`, relayed like the packet tap: their opens, writes and closes go to the chip, the chip's reads come back one per read; their ioctls, the interfaces' wireless extensions and reads of `/proc/driver/unifi0` are calls the chip answers (a status and bytes); the network interfaces are registered and unregistered as the chip says (`unifi0` starts with carrier off until associated), Ethernet frames travel both ways (`NAC_CSR_WIFI_TRANSMIT`/`RECEIVE`) and carrier/WEXT events arrive via `NAC_CSR_WIFI_EVENT`. Calls wait for the chip briefly (wireless extensions half a second: the kernel holds its network lock meanwhile) and fail when it has gone |
+| Wi-Fi | UniFi on SDIO | [`wifi`](../crates/nac-csr/src/wifi): the driver's router (the SME's primitives), its ioctls, wireless extensions, proc file, HIP/MIB chip state, and a single optional virtual 2.4 GHz access point (`station.rs`, `wpa.rs`) bridged to QEMU's loopback-only slirp network on `192.168.194.0/24` |
 
 Why the chip is on the host and the driver thin: the chip's whole protocol (the packet tap, BCSP,
 BCCMD, HCI) is pure Rust, tested on the host, and a chip on the host could later pass through
@@ -203,29 +203,50 @@ that would reach the air are where a bridge to the host's Bluetooth would plug i
 ## The emulated Wi-Fi
 
 The chip's Wi-Fi follows the Bluetooth side's split: `unifi_sdio` only relays, and the driver's
-logic, its router and an idle UniFi are [`nac-csr`'s `wifi`](../crates/nac-csr/src/wifi), pure
-logic tested on the host. The frames share the chip link (kinds from 16, [`link.rs`](../crates/nac-csr/src/link.rs));
-two more kinds are reserved for the interfaces' Ethernet frames, both ways, for a later data path.
-The interfaces have wireless extensions: the kernel gets them from `nac-wext.patch`, which lets
-a driver outside the kernel tree select them.
+logic, its router, WEXT scan/association state, WPA2-PSK 4-way handshake and UniFi state live in
+[`nac-csr`'s `wifi`](../crates/nac-csr/src/wifi), pure logic tested on the host. The frames share
+the chip link (kinds 16–27, [`link.rs`](../crates/nac-csr/src/link.rs)): `NAC_CSR_WIFI_TRANSMIT`
+(25) and `NAC_CSR_WIFI_RECEIVE` (26) carry `unifi0` Ethernet frames, and `NAC_CSR_WIFI_EVENT` (27)
+delivers carrier changes (`netif_carrier_on`/`off`) and pointer-free rtnetlink wireless events
+(`SIOCGIWSCAN`, `SIOCGIWAP`). The interfaces have wireless extensions: the kernel gets them from
+`nac-wext.patch`, which lets a driver outside the kernel tree select them.
 
-The chip is idle and alone. It comes up as the SME asks, reporting the Wi-Fi subsystem's ROM build
-(`0x666C`) and patch (`0x2C39`), keeps the MIB it is given and answers what the firmware's ROM
-would for the variables the SME reads at start (the values are a single-stream 802.11n chip's:
-`chip.rs`), adds and removes virtual interfaces and confirms the MLME requests a station and an
-access point make; its scans find nobody, and the hotspot starts with nobody joining. The
-interfaces' wireless extensions answer as an unassociated interface does: `iwconfig` shows
-`IEEE 802.11abgn`, no ESSID, and `wifimgr`'s liveness check passes.
+By default the virtual air is empty (matching a car parked out of Wi-Fi range): the chip comes up
+as the SME asks, reporting the Wi-Fi subsystem's ROM build (`0x666C`) and patch (`0x2C39`), keeps
+the MIB it is given and answers what the firmware's ROM would for the variables the SME reads at
+start (`chip.rs`), adds and removes virtual interfaces and confirms MLME requests; scans find
+nobody and `unifi0` stays `NO-CARRIER`.
+
+When the user enables the single virtual Wi-Fi network in the `nactwin` sidebar (persisted in
+`settings.json`, SSID `"nactwin"` by default, either Open or WPA2-PSK):
+
+- **Scanning & association:** `SIOCGIWRANGE` advertises 2.4 GHz channels 1–13 and WPA/WPA2
+  TKIP/CCMP capabilities (without hardware 4-way offload so `wpa_supplicant` runs the real 4-way
+  handshake). `SIOCSIWSCAN` emits `SIOCGIWSCAN`, and `SIOCGIWSCAN` encodes the virtual AP in exact
+  32-bit ARM `struct iw_event` layout (with a 22-byte RSN IE when WPA2 is selected).
+- **WPA2-PSK 4-way handshake (`wpa.rs`):** After `SIOCSIWESSID`/`SIOCSIWAP` association, the host
+  runs a real IEEE 802.11i 4-way handshake (`PBKDF2-HMAC-SHA1`, `PRF-384`, `HMAC-SHA1-128`, RFC
+  3394 AES-128 Key Wrap) over `unifi0` EAPOL (`0x888E`). A wrong passphrase fails M2/4 MIC
+  verification and tears down the association just as a real AP does; only EAPOL frames pass until
+  the handshake completes and opens the controlled port.
+- **Data plane:** Authorized `unifi0` Ethernet frames are bridged over a dedicated loopback-only
+  (`127.0.0.1`) QEMU `stream` + `user` (slirp) hub (`hubid=1`, `192.168.194.0/24`, gateway
+  `192.168.194.1`, DHCP start `192.168.194.2`, DNS `192.168.194.3`, IPv6 off, zero wildcard binds),
+  disjoint from both the ATB (`192.168.193.0/24`) and the car's `unifi1` hotspot (`172.31.254.0/24`).
+  Outgoing frames pass the shared slirp traffic gate (`nac_link::gate::Policy`, also used by the
+  telematics box): ARP, DHCP, DNS, gateway ping and public internet traffic pass, while private
+  LANs, link-local ranges and host loopback ports (including `192.168.194.1`) are refused.
+- **Live dropout:** Turning the sidebar toggle off (or changing SSID/security/passphrase) while
+  associated immediately closes the controlled port, drops carrier (`netif_carrier_off`), and emits
+  a zero-BSSID `SIOCGIWAP` event so `wpa_supplicant`, `connmand` and `ConnectionManager` observe
+  network loss immediately.
 
 What the firmware does with it, from a booted unit: `csr_powerup` powers the chip up and loads the
 whole driver; once the connectivity manager enables the Wi-Fi, `wifimgr` starts the SME, which
 takes the chip on and adds `unifi0` (the station) and `unifi1` (the P2P device), and scans. When
 the hotspot is enabled (D-Bus `ApEnable`), `wifimgr` starts `hostapd` (CSR's, which talks to the
-SME's shim socket `/var/run/wpa_supplicant/csrap`) and has the BSS started: the SME validates the
-configuration against the firmware's rates and ciphers, adds a virtual interface, sets the MIB,
-starts the BSS on `unifi1` (MLME-START, the beacon template, queues, the group key), subscribes to
-EAPOL frames (the router's `MaPacketSubscribeReq`) and sends its first frames; `wifimgr` gives
-`unifi1` `172.31.254.1/24` and starts `dnsmasq`, which serves DHCP on it. Nobody joins.
+SME's shim socket `/var/run/wpa_supplicant/csrap`) and has the BSS started on `unifi1`
+(`172.31.254.1/24` with `dnsmasq` DHCP); no emulated passenger client joins the hotspot yet.
 The services' stores, `wifimgr`'s hotspot configuration (`/Data/mnt-wt/wifi/defaultData`) and
 its node folder are the firmware update's, as on a unit: the update installs every
 application's resource table and default data.
@@ -235,8 +256,8 @@ application's resource table and default data.
 - **Wi-Fi configuration layers**: the real driver passes the SME the MIB files of the Wi-Fi
   subsystem's configuration layers that the Hydra driver cached (`MibFileFetchInd`); the
   emulated chip has none cached and confirms the fetch empty, so the SME keeps its defaults.
-- **Wi-Fi data path**: frames sent on the interfaces go nowhere and none arrive; the link's
-  reserved kinds are where a bridge to the host's network would plug in.
+- **Hotspot (`unifi1`) client**: `hostapd` and `dnsmasq` start on `unifi1` (`172.31.254.1/24`),
+  but no virtual passenger client joins it yet.
 - **Bluetooth address**: the firmware writes one into the subsystem's configuration layer, which
   the real chip reads through the driver's file server; the emulated chip takes the hardware
   info's instead.

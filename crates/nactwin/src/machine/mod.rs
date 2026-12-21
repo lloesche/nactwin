@@ -189,6 +189,12 @@ pub trait Machine: Send {
         None
     }
 
+    /// Live control handle for the emulated CSR9300 chip's single virtual Wi-Fi network, or
+    /// `None` for external machines.
+    fn wifi(&self) -> Option<nac_csr::wifi::Control> {
+        None
+    }
+
     /// Whether the unit has installed what it was started with; only then is it recorded as
     /// installed. Polled while the machine runs; must not block. By default true at once; a
     /// machine that runs the firmware's update first says so once the update system has

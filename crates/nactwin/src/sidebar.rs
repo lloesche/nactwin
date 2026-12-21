@@ -3,6 +3,7 @@
 
 mod coding;
 mod status;
+mod wifi;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -77,6 +78,7 @@ pub(crate) struct Sidebar {
     settings: UserSettings,
     expanded_narrow: bool,
     coding: coding::Editor,
+    wifi: wifi::Editor,
     default_place_input: String,
     place_input: String,
     place_error: Option<String>,
@@ -88,12 +90,14 @@ impl Sidebar {
     pub(crate) fn new(data_dir: PathBuf, machine_dir: PathBuf, settings: UserSettings) -> Self {
         let default_place_input = Place::DEFAULT.format_input();
         let place_input = settings.effective().place.format_input();
+        let wifi = wifi::Editor::new(&settings.saved().wifi);
         Sidebar {
             data_dir,
             machine_logs_dir: machine_dir.join(machine::RUN_DIR),
             settings,
             expanded_narrow: false,
             coding: coding::Editor::default(),
+            wifi,
             default_place_input,
             place_input,
             place_error: None,
@@ -442,6 +446,12 @@ impl Sidebar {
         }
 
         self.place_controls(ui, session);
+
+        if let Some(updated) = self.wifi.show(ui, &self.settings.saved().wifi, attached)
+            && self.settings.set_wifi(updated)
+        {
+            self.apply_and_save_settings(session);
+        }
     }
 
     fn place_controls(&mut self, ui: &mut Ui, session: &mut Session) {
