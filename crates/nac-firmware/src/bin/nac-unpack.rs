@@ -7,12 +7,13 @@
 //!
 //! ```text
 //! nac-unpack info <package.tar>
-//! nac-unpack (rootfs | tsw | update-system | medium | resources) <package.tar> (--key <key.pem> | --fetch-key [--key-cache <dir>]) --out <file>
+//! nac-unpack (rootfs | tsw | update-system | medium | resources) <package.tar> (--key <key.pem> | --license <license.key> --device-key <device.key> | --fetch-key [--key-cache <dir>]) --out <file>
 //! nac-unpack maps <map-package.tar> --out <file>
 //! ```
 //!
 //! `--fetch-key` takes the published key for the package's version from `--key-cache` (default:
-//! the output's directory), downloading it there if it's missing.
+//! the output's directory), downloading it there if it's missing. `--license` with `--device-key`
+//! unwraps a unit-specific license in memory using the unit's RSA device key.
 
 use std::error::Error;
 use std::ffi::OsString;
@@ -29,7 +30,7 @@ use nac_firmware::{
 
 const USAGE: &str = "usage: nac-unpack info <package.tar>
        nac-unpack (rootfs | tsw | update-system | medium | resources) <package.tar> \
-       (--key <key.pem> | --fetch-key [--key-cache <dir>]) --out <file>
+       (--key <key.pem> | --license <license.key> --device-key <device.key> | --fetch-key [--key-cache <dir>]) --out <file>
        nac-unpack maps <map-package.tar> --out <file>";
 
 enum Command {
@@ -175,11 +176,14 @@ fn parse_args(args: Vec<OsString>) -> Result<Command, Box<dyn Error>> {
         }
         None => return Err(USAGE.into()),
     };
-    let (mut key, mut fetch, mut cache, mut out) = (None, false, None, None);
+    let (mut key, mut license, mut device_key, mut fetch, mut cache, mut out) =
+        (None, None, None, false, None, None);
     while let Some(flag) = args.next() {
         let mut value = || args.next().map(PathBuf::from).ok_or(USAGE);
         match flag.to_str() {
             Some("--key") => key = Some(value()?),
+            Some("--license") => license = Some(value()?),
+            Some("--device-key") => device_key = Some(value()?),
             Some("--fetch-key") => fetch = true,
             Some("--key-cache") => cache = Some(value()?),
             Some("--out") => out = Some(value()?),
@@ -187,12 +191,15 @@ fn parse_args(args: Vec<OsString>) -> Result<Command, Box<dyn Error>> {
         }
     }
     let out = out.ok_or(USAGE)?;
-    let what = match (artifact, key, fetch, cache) {
-        (None, None, false, None) => Extract::Maps,
-        (Some(artifact), Some(path), false, None) => {
+    let what = match (artifact, key, license, device_key, fetch, cache) {
+        (None, None, None, None, false, None) => Extract::Maps,
+        (Some(artifact), Some(path), None, None, false, None) => {
             Extract::Firmware(artifact, KeySource::File(path))
         }
-        (Some(artifact), None, true, cache) => {
+        (Some(artifact), None, Some(license), Some(device_key), false, None) => {
+            Extract::Firmware(artifact, KeySource::License { license, device_key })
+        }
+        (Some(artifact), None, None, None, true, cache) => {
             let cache_dir = cache.unwrap_or_else(|| directory_of(&out));
             Extract::Firmware(artifact, KeySource::Upstream { cache_dir })
         }
@@ -203,4 +210,88 @@ fn parse_args(args: Vec<OsString>) -> Result<Command, Box<dyn Error>> {
 
 fn directory_of(file: &Path) -> PathBuf {
     file.parent().map_or_else(|| PathBuf::from("."), Path::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Command, Box<dyn Error>> {
+        parse_args(args.iter().map(OsString::from).collect())
+    }
+
+    #[test]
+    fn parses_license_and_device_key_flags() {
+        let cmd = parse(&[
+            "rootfs",
+            "update.tar",
+            "--license",
+            "unit.lic",
+            "--device-key",
+            "device.pem",
+            "--out",
+            "rootfs.ubifs",
+        ])
+        .unwrap();
+        let Command::Extract {
+            what: Extract::Firmware(Artifact::Rootfs, KeySource::License { license, device_key }),
+            package,
+            out,
+        } = cmd
+        else {
+            panic!("expected firmware license extraction");
+        };
+        assert_eq!(package, Path::new("update.tar"));
+        assert_eq!(license, Path::new("unit.lic"));
+        assert_eq!(device_key, Path::new("device.pem"));
+        assert_eq!(out, Path::new("rootfs.ubifs"));
+    }
+
+    #[test]
+    fn rejects_incomplete_or_conflicting_license_flags() {
+        assert!(parse(&["rootfs", "u.tar", "--license", "l.key", "--out", "r"]).is_err());
+        assert!(parse(&["rootfs", "u.tar", "--device-key", "d.key", "--out", "r"]).is_err());
+        assert!(
+            parse(&[
+                "rootfs",
+                "u.tar",
+                "--key",
+                "k.pem",
+                "--license",
+                "l.key",
+                "--device-key",
+                "d.key",
+                "--out",
+                "r",
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                "rootfs",
+                "u.tar",
+                "--license",
+                "l.key",
+                "--device-key",
+                "d.key",
+                "--fetch-key",
+                "--out",
+                "r",
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                "maps",
+                "m.tar",
+                "--license",
+                "l.key",
+                "--device-key",
+                "d.key",
+                "--out",
+                "m.img",
+            ])
+            .is_err()
+        );
+    }
 }

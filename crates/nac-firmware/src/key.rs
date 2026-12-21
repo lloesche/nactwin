@@ -10,14 +10,21 @@
 //! [psa-nac-firmware-reverse-engineering]: https://github.com/ludwig-v/psa-nac-firmware-reverse-engineering
 
 use std::fmt;
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use rsa::pkcs1::DecodeRsaPrivateKey;
 use rsa::pkcs8::DecodePrivateKey;
 use rsa::{Pkcs1v15Encrypt, RsaPrivateKey};
+use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 use crate::package::UpdateInfo;
+use crate::smime;
+
+/// Upper bound for a PEM key or signed S/MIME unit license file (real files are ~2–7 KiB).
+const MAX_KEY_FILE_BYTES: usize = 64 * 1024;
 
 /// An RSA private key that unwraps the content keys of a firmware version's envelopes.
 #[derive(Clone)]
@@ -26,24 +33,98 @@ pub struct DecryptionKey(RsaPrivateKey);
 impl DecryptionKey {
     /// Reads a PEM key: PKCS #1 (`RSA PRIVATE KEY`, as published upstream) or PKCS #8.
     pub fn from_pem(pem: &str) -> Result<Self> {
+        if pem.len() > MAX_KEY_FILE_BYTES {
+            return Err(Error::malformed(
+                "key",
+                format!("larger than {} KiB", MAX_KEY_FILE_BYTES / 1024),
+            ));
+        }
         RsaPrivateKey::from_pkcs1_pem(pem)
             .or_else(|_| RsaPrivateKey::from_pkcs8_pem(pem))
             .map(DecryptionKey)
             .map_err(|_| Error::InvalidKey("not an RSA private key in PEM form".into()))
     }
 
+    /// Reads a PEM key from raw UTF-8 bytes without taking a file path.
+    pub fn from_pem_bytes(bytes: &[u8]) -> Result<Self> {
+        let pem = std::str::from_utf8(bytes)
+            .map_err(|_| Error::InvalidKey("not an RSA private key in PEM form".into()))?;
+        Self::from_pem(pem)
+    }
+
     pub fn from_pem_file(path: &Path) -> Result<Self> {
-        let pem = std::fs::read_to_string(path)
-            .map_err(|source| Error::KeyFile { path: path.to_owned(), source })?;
-        Self::from_pem(&pem).map_err(|_| {
-            Error::InvalidKey(format!("{} is not an RSA private key in PEM form", path.display()))
+        let bytes = read_capped(path, "key file").map_err(attach_path(path))?;
+        Self::from_pem_bytes(&bytes).map_err(|err| match err {
+            Error::InvalidKey(_) => Error::InvalidKey(format!(
+                "{} is not an RSA private key in PEM form",
+                path.display()
+            )),
+            other => other,
         })
+    }
+
+    /// Unwraps a firmware `enc-key` from a unit license (`license_<UIN>_<media ID>.key`) using
+    /// the unit's device key (`ovip_rsa_2048.key`).
+    ///
+    /// Rejects inputs larger than 64 KiB, returns [`Error::WrongDeviceKey`] if `device_key` does
+    /// not open the license's envelope, and zeroizes temporary buffers before returning.
+    pub fn from_license(license: &[u8], device_key: &DecryptionKey) -> Result<Self> {
+        if license.len() > MAX_KEY_FILE_BYTES {
+            return Err(Error::malformed(
+                "unit license",
+                format!("larger than {} KiB", MAX_KEY_FILE_BYTES / 1024),
+            ));
+        }
+        let inner = smime::signed_content(license)?;
+        let mut pem_bytes = Zeroizing::new(Vec::with_capacity(inner.len().min(MAX_KEY_FILE_BYTES)));
+        smime::Envelope::open(inner, device_key)
+            .map_err(|err| match err {
+                Error::WrongKey => Error::WrongDeviceKey,
+                other => other,
+            })?
+            .decrypt_to(&mut *pem_bytes)?;
+        let pem = std::str::from_utf8(&pem_bytes)
+            .map_err(|_| Error::InvalidKey("decrypted license is not UTF-8 PEM".into()))?;
+        Self::from_pem(pem)
+    }
+
+    /// Reads a unit license file and a device key file, and returns the unwrapped firmware
+    /// `enc-key`.
+    pub fn from_license_file(license: &Path, device_key: &Path) -> Result<Self> {
+        let device_key = Self::from_pem_file(device_key)?;
+        let license_bytes = read_capped(license, "unit license").map_err(attach_path(license))?;
+        Self::from_license(&license_bytes, &device_key)
     }
 
     /// Decrypts an RSA-wrapped (PKCS #1 v1.5) content key; `None` if this is not the key it was
     /// wrapped for.
-    pub(crate) fn unwrap_content_key(&self, wrapped: &[u8]) -> Option<Vec<u8>> {
-        self.0.decrypt(Pkcs1v15Encrypt, wrapped).ok()
+    pub(crate) fn unwrap_content_key(&self, wrapped: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+        self.0.decrypt(Pkcs1v15Encrypt, wrapped).ok().map(Zeroizing::new)
+    }
+}
+
+/// Reads a key or unit license file up to 64 KiB into a pre-allocated zeroized buffer (preventing
+/// heap reallocations from leaving unzeroized key prefixes behind).
+///
+/// Returns [`Error::Io`] without embedding `path` on I/O failure, or [`Error::Malformed`] if the
+/// file is larger than 64 KiB.
+pub fn read_capped(path: &Path, what: &'static str) -> Result<Zeroizing<Vec<u8>>> {
+    let file = File::open(path)?;
+    let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_KEY_FILE_BYTES + 1));
+    file.take(MAX_KEY_FILE_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_KEY_FILE_BYTES {
+        return Err(Error::malformed(
+            what,
+            format!("larger than {} KiB", MAX_KEY_FILE_BYTES / 1024),
+        ));
+    }
+    Ok(bytes)
+}
+
+fn attach_path(path: &Path) -> impl FnOnce(Error) -> Error + '_ {
+    move |err| match err {
+        Error::Io(source) => Error::KeyFile { path: path.to_owned(), source },
+        other => other,
     }
 }
 
@@ -134,6 +215,8 @@ fn key_version(version: &str) -> Option<String> {
 pub enum KeySource {
     /// A PEM key file, e.g. one the user supplied.
     File(PathBuf),
+    /// A unit license (`license_<UIN>_<media ID>.key`) opened with the unit's device key.
+    License { license: PathBuf, device_key: PathBuf },
     /// The published key, from a cache directory laid out like the upstream `Firmware_Keys`.
     /// With the `fetch` feature, a key missing from the cache is downloaded into it.
     Upstream { cache_dir: PathBuf },
@@ -144,6 +227,9 @@ impl KeySource {
     pub fn load(&self, info: &UpdateInfo) -> Result<DecryptionKey> {
         match self {
             KeySource::File(path) => DecryptionKey::from_pem_file(path),
+            KeySource::License { license, device_key } => {
+                DecryptionKey::from_license_file(license, device_key)
+            }
             KeySource::Upstream { cache_dir } => {
                 let upstream = UpstreamKey::for_update(info)?;
                 let path = cache_dir.join(upstream.relative_path());
@@ -259,6 +345,96 @@ mod tests {
         assert!(matches!(
             DecryptionKey::from_pem("-----BEGIN NOTHING-----"),
             Err(Error::InvalidKey(_))
+        ));
+        let oversized = "A".repeat(MAX_KEY_FILE_BYTES + 1);
+        assert!(matches!(
+            DecryptionKey::from_pem(&oversized),
+            Err(Error::Malformed { what: "key", .. })
+        ));
+        assert!(matches!(
+            DecryptionKey::from_pem_bytes(oversized.as_bytes()),
+            Err(Error::Malformed { what: "key", .. })
+        ));
+        assert!(matches!(DecryptionKey::from_pem_bytes(&[0xff, 0xfe]), Err(Error::InvalidKey(_))));
+    }
+
+    #[test]
+    fn unwraps_unit_licenses_with_the_device_key() {
+        let crlf_pem = testutil::key_pem().replace('\n', "\r\n");
+        for form in [testutil::LengthForm::Minimal, testutil::LengthForm::FourBytes] {
+            let license = testutil::license(&crlf_pem, form);
+            let unwrapped = DecryptionKey::from_license(&license, testutil::device_key()).unwrap();
+            let envelope = testutil::envelope(b"payload", form);
+            let mut out = Vec::new();
+            smime::Envelope::open(envelope.as_slice(), &unwrapped)
+                .unwrap()
+                .decrypt_to(&mut out)
+                .unwrap();
+            assert_eq!(out, b"payload");
+        }
+    }
+
+    #[test]
+    fn rejects_wrong_device_key_oversized_and_malformed_licenses() {
+        let license = testutil::license(&testutil::key_pem(), testutil::LengthForm::Minimal);
+        assert!(matches!(
+            DecryptionKey::from_license(&license, testutil::other_key()),
+            Err(Error::WrongDeviceKey)
+        ));
+
+        let oversized = vec![b'A'; MAX_KEY_FILE_BYTES + 1];
+        assert!(matches!(
+            DecryptionKey::from_license(&oversized, testutil::device_key()),
+            Err(Error::Malformed { what: "unit license", .. })
+        ));
+
+        let non_pem_license = testutil::license("not an rsa key", testutil::LengthForm::Minimal);
+        assert!(matches!(
+            DecryptionKey::from_license(&non_pem_license, testutil::device_key()),
+            Err(Error::InvalidKey(_))
+        ));
+
+        assert!(matches!(
+            DecryptionKey::from_license(b"not mime", testutil::device_key()),
+            Err(Error::Malformed { .. })
+        ));
+    }
+
+    #[test]
+    fn loads_keys_from_license_files_and_caps_file_sizes() {
+        let dir = testutil::TempDir::new("license-files");
+        let license_path = dir.path().join("unit.lic");
+        let device_path = dir.path().join("device.key");
+        std::fs::write(
+            &license_path,
+            testutil::license(&testutil::key_pem(), testutil::LengthForm::Minimal),
+        )
+        .unwrap();
+        std::fs::write(&device_path, testutil::device_key_pem()).unwrap();
+
+        let source =
+            KeySource::License { license: license_path.clone(), device_key: device_path.clone() };
+        let unwrapped = source.load(&info("1.2.3.4_NAC-r0", "NAC_EUR_WAVE2")).unwrap();
+        let pkg = crate::UpdatePackage::open(
+            testutil::TestPackage::firmware(b"synthetic rootfs bytes", 2).write(dir.path()),
+        )
+        .unwrap();
+        let rootfs_out = dir.path().join("rootfs.ubifs");
+        crate::extract_rootfs(&pkg, &unwrapped, &rootfs_out, |_| {
+            std::ops::ControlFlow::Continue(())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&rootfs_out).unwrap(), b"synthetic rootfs bytes");
+
+        let huge = dir.path().join("huge.key");
+        std::fs::write(&huge, vec![b'x'; MAX_KEY_FILE_BYTES + 1]).unwrap();
+        assert!(matches!(
+            DecryptionKey::from_pem_file(&huge),
+            Err(Error::Malformed { what: "key file", .. })
+        ));
+        assert!(matches!(
+            DecryptionKey::from_license_file(&huge, &device_path),
+            Err(Error::Malformed { what: "unit license", .. })
         ));
     }
 }

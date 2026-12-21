@@ -255,7 +255,7 @@ impl Sidebar {
             ChipState::Pending(_) => {
                 ui.weak("Optional unit license pending");
             }
-            ChipState::Absent | ChipState::Given(_) => {}
+            ChipState::Absent | ChipState::Given => {}
         }
         egui::ScrollArea::vertical().id_salt("files").show(ui, |ui| {
             if session.notices().is_empty() {

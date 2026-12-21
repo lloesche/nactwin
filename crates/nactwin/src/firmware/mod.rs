@@ -25,10 +25,12 @@ pub enum FileKind {
     Firmware,
     /// A map update package.
     Maps,
-    /// A key for decrypting an update package.
+    /// A key for decrypting an update package: either the package's own `enc-key` or a unit's
+    /// device key (`ovip_rsa_2048.key`), decided by trying during preparation.
     Key,
-    /// A unit's update license: the update key, encrypted for one particular head unit. Only
-    /// that unit can open it, so the app shows it but fetches the key for the version instead.
+    /// A unit's update license: the update key, encrypted for one particular head unit. When a
+    /// matching device key is also dropped for the run, the license is opened in memory to obtain
+    /// the package's `enc-key`; otherwise the app fetches the published key for the version.
     License,
 }
 
@@ -211,6 +213,15 @@ pub struct Progress {
     pub fraction: f32,
 }
 
+/// Live updates reported by [`Firmware::prepare`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum PrepareEvent {
+    /// How far preparation has reached.
+    Progress(Progress),
+    /// A user-facing note (e.g. how a dropped key and unit license were recognised).
+    Notice(String),
+}
+
 /// Where prepared images are kept between runs, so a later boot can reuse earlier work.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CacheDirs {
@@ -266,6 +277,8 @@ pub enum FirmwareError {
     NoFirmware,
     #[error("cancelled")]
     Cancelled,
+    #[error("device key opened the unit license, but its key does not open {version}")]
+    LicenseKeyMismatch { version: String },
     /// Reading or extracting an update package failed; `action` says what was being done,
     /// e.g. "reading".
     #[error("{action} {}", file_name(path))]
@@ -284,12 +297,12 @@ pub trait Firmware: Send + Sync {
 
     /// Turns the media into a bootable image inside `cache` (the firmware's folder belongs to
     /// this firmware), which persists between runs (so a second boot can reuse earlier work).
-    /// Runs on a worker thread; reports through `progress` and stops early once `cancel` is set.
+    /// Runs on a worker thread; reports through `report` and stops early once `cancel` is set.
     fn prepare(
         &self,
         media: &MediaSet,
         cache: &CacheDirs,
-        progress: &mut dyn FnMut(Progress),
+        report: &mut dyn FnMut(PrepareEvent),
         cancel: &Stop,
     ) -> Result<BootImage, FirmwareError>;
 

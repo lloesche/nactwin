@@ -48,6 +48,10 @@ pub enum Error {
     #[error("the decryption key does not open this envelope")]
     WrongKey,
 
+    /// The unit's device key does not open the unit license.
+    #[error("the device key does not open this unit license")]
+    WrongDeviceKey,
+
     /// The decrypted content's padding is invalid: corrupt ciphertext.
     #[error("invalid padding after decryption")]
     Padding,

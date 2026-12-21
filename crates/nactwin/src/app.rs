@@ -1050,7 +1050,7 @@ fn show_if_fits(ui: &mut Ui, group: impl Fn(&mut Ui)) -> bool {
 /// next start.
 fn media_chip(ui: &mut Ui, kind: FileKind, state: ChipState) {
     let color = match state {
-        ChipState::Installed(_) | ChipState::Given(_) => Color32::from_rgb(64, 190, 210),
+        ChipState::Installed(_) | ChipState::Given => Color32::from_rgb(64, 190, 210),
         ChipState::Pending(_) => BUSY,
         ChipState::Absent => Color32::from_gray(90),
     };
@@ -1065,7 +1065,7 @@ fn media_chip(ui: &mut Ui, kind: FileKind, state: ChipState) {
     }
     let hover = match state {
         ChipState::Installed(file) => format!("Installed: {file}\nfrom {}", file.path.display()),
-        ChipState::Given(key) => key.path.display().to_string(),
+        ChipState::Given => "Key provided for this run".to_owned(),
         ChipState::Pending(file) => {
             format!("Pending: {file}\n{}", file.path.display())
         }
@@ -1119,7 +1119,7 @@ mod tests {
     use super::*;
     use crate::dashboard::UpperDisplay;
     use crate::firmware::{
-        BootImage, CacheDirs, Firmware, FirmwareError, MediaFile, MediaSet, Progress,
+        BootImage, CacheDirs, Firmware, FirmwareError, MediaFile, MediaSet, PrepareEvent, Progress,
     };
     use crate::installed::Record;
     use crate::machine::{Endpoints, Launcher, Machine, MachineError, MachineState};
@@ -1145,7 +1145,7 @@ mod tests {
             &self,
             _media: &MediaSet,
             cache: &CacheDirs,
-            _progress: &mut dyn FnMut(Progress),
+            _report: &mut dyn FnMut(PrepareEvent),
             _cancel: &Stop,
         ) -> Result<BootImage, FirmwareError> {
             Ok(BootImage {
@@ -2603,5 +2603,167 @@ mod tests {
         let (closed, reconnected) = server.join().unwrap();
         assert!(!closed, "original VUC link must remain open on attached power off");
         assert!(!reconnected, "must not reconnect-spin on power off");
+    }
+
+    #[test]
+    fn dropping_a_unit_key_and_license_recognises_them_by_content_without_saving_key_paths() {
+        use crate::firmware::PackageFirmware;
+        use nac_firmware::Artifact;
+        use nac_firmware::testutil::{
+            LengthForm, TempDir, TestPackage, device_key_pem, key_pem, license,
+        };
+
+        let temp = TempDir::new("nactwin-app-unit-keys");
+        let dir = temp.path().to_owned();
+
+        let device_path = dir.join("unit_secret_blob");
+        let license_path = dir.join("signed_unit_file");
+        std::fs::write(&device_path, device_key_pem()).unwrap();
+        std::fs::write(&license_path, license(&key_pem(), LengthForm::Minimal)).unwrap();
+        let pkg_path =
+            TestPackage::firmware_version("21.08.90.52_NAC-r0", b"synthetic rootfs", 2).write(&dir);
+
+        // Pre-populate the other four artifacts so preparation genuinely unwraps the license and
+        // decrypts rootfs.ubifs from the synthetic package.
+        let fw_cache = dir.join("cache").join("firmware").join("0001");
+        std::fs::create_dir_all(&fw_cache).unwrap();
+        for artifact in Artifact::ALL {
+            if artifact != Artifact::Rootfs {
+                std::fs::write(fw_cache.join(artifact.file_name()), artifact.name()).unwrap();
+            }
+        }
+
+        let key_cache = dir.join("keys");
+        let firmware = Arc::new(PackageFirmware::new(key_cache.clone()));
+        let stopped = Arc::new(AtomicBool::new(false));
+        let launcher = Arc::new(ControlledLauncher {
+            stopped,
+            switched_off: Arc::new(AtomicBool::new(false)),
+            shutdown_modes: Arc::new(Mutex::new(Vec::new())),
+            force_stopped: Arc::new(AtomicBool::new(false)),
+            done: Arc::new(AtomicBool::new(false)),
+            startup: Arc::new(Mutex::new(None)),
+            touch: None,
+            vuc: None,
+        });
+        let ctx = Context::default();
+        let session = Session::new(firmware, launcher, dir.join("cache"), Record::new(&dir), || {});
+        let config = Config {
+            files: Vec::new(),
+            attach: None,
+            attach_console: None,
+            attach_touch: None,
+            attach_vuc: None,
+            enlarge_console: false,
+            telematics_box: false,
+            cluster_guidance: crate::dashboard::DEFAULT_CLUSTER_GUIDANCE,
+            start: false,
+            screenshot: None,
+            data_dir: dir.clone(),
+            machine_dir: dir.clone(),
+            settings: UserSettings::default(),
+        };
+        let mut app = NactwinApp::new(&ctx, session, config);
+
+        #[derive(Debug)]
+        struct TestDroppedFile(PathBuf);
+        impl egui::DroppedFile for TestDroppedFile {
+            fn path(&self) -> &Path {
+                &self.0
+            }
+            fn bytes(&self) -> Result<Vec<u8>, String> {
+                std::fs::read(&self.0).map_err(|e| e.to_string())
+            }
+        }
+
+        let dropped: Vec<egui::DroppedFileHandle> =
+            [device_path.clone(), license_path.clone(), pkg_path]
+                .into_iter()
+                .map(|path| Arc::new(TestDroppedFile(path)) as egui::DroppedFileHandle)
+                .collect();
+        let drop_input = RawInput {
+            screen_rect: Some(Rect::from_min_max(Pos2::ZERO, pos2(1280.0, 800.0))),
+            dropped_files: dropped,
+            ..Default::default()
+        };
+        let _ = crate::ui::test_frame(&ctx, drop_input, |ui| app.show(ui));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.session.is_inspecting() {
+            assert!(Instant::now() < deadline, "inspection timed out");
+            thread::sleep(Duration::from_millis(5));
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_max(Pos2::ZERO, pos2(1280.0, 800.0))),
+                ..Default::default()
+            };
+            let _ = crate::ui::test_frame(&ctx, input, |ui| app.show(ui));
+        }
+
+        assert!(app.session.media().key.is_some());
+        assert!(app.session.media().license.is_some());
+        assert!(app.session.media().firmware.is_some());
+
+        // Power on to run real PackageFirmware::prepare with the dropped device key and license.
+        app.session.power_on();
+        let deadline = Instant::now() + FRAME_WAIT_TIMEOUT;
+        while !matches!(app.session.phase(), Phase::Running { .. }) {
+            assert!(Instant::now() < deadline, "preparation timed out: {:?}", app.session.phase());
+            thread::sleep(Duration::from_millis(5));
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_max(Pos2::ZERO, pos2(1280.0, 800.0))),
+                ..Default::default()
+            };
+            let _ = crate::ui::test_frame(&ctx, input, |ui| app.show(ui));
+        }
+
+        assert_eq!(
+            std::fs::read(fw_cache.join(Artifact::Rootfs.file_name())).unwrap(),
+            b"synthetic rootfs"
+        );
+
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_max(Pos2::ZERO, pos2(1280.0, 800.0))),
+            ..Default::default()
+        };
+        let output = crate::ui::test_frame(&ctx, input, |ui| app.show(ui));
+        let labels: Vec<&str> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(labels.contains(&"key"), "key chip should be visible: {labels:?}");
+        assert!(labels.contains(&"unit license"), "license chip should be visible: {labels:?}");
+        assert!(
+            app.session.notices().iter().any(|n| n.text == "key recognised"),
+            "notices: {:?}",
+            app.session.notices()
+        );
+        assert!(
+            app.session.notices().iter().any(|n| n.text == "unit license recognised"),
+            "notices: {:?}",
+            app.session.notices()
+        );
+        assert!(
+            app.session
+                .notices()
+                .iter()
+                .any(|n| n.text == "device key recognised; license opened; key for 21.08.90.52"),
+            "notices: {:?}",
+            app.session.notices()
+        );
+        // Key filenames/paths must never appear in notices, settings.json, or key cache.
+        for notice in app.session.notices() {
+            assert!(!notice.text.contains("unit_secret_blob"), "key path leaked: {}", notice.text);
+            assert!(
+                !notice.text.contains("signed_unit_file"),
+                "license name leaked: {}",
+                notice.text
+            );
+        }
+        assert!(!dir.join(crate::settings::FILE).exists());
+        assert!(!key_cache.exists(), "derived key must not be persisted into key cache");
     }
 }

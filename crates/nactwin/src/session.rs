@@ -14,7 +14,7 @@ use nac_link::{Stop, Traffic};
 
 use crate::error_chain;
 use crate::firmware::{
-    CacheDirs, FileKind, Firmware, FirmwareError, MediaFile, MediaSet, Progress,
+    CacheDirs, FileKind, Firmware, FirmwareError, MediaFile, MediaSet, PrepareEvent, Progress,
 };
 use crate::installed::{self, Plan, Record};
 use crate::machine::{
@@ -86,6 +86,7 @@ enum WorkerMessage {
 
 enum RunEvent {
     Progress(Progress),
+    Notice(String),
     Prepared(Result<(), FirmwareError>),
     Launched(Result<Box<Launch>, MachineError>),
     /// The run's worker has ended, however it ended: always its last message.
@@ -437,8 +438,11 @@ impl Session {
                 let _ = tx.send(WorkerMessage::Run(event));
                 notify();
             };
-            let mut progress = |p| report(RunEvent::Progress(p));
-            let prepared = firmware.prepare(&media, &cache_dir, &mut progress, &cancel);
+            let mut on_event = |event| match event {
+                PrepareEvent::Progress(p) => report(RunEvent::Progress(p)),
+                PrepareEvent::Notice(text) => report(RunEvent::Notice(text)),
+            };
+            let prepared = firmware.prepare(&media, &cache_dir, &mut on_event, &cancel);
             let image = match prepared {
                 Ok(image) => image,
                 Err(error) => return report(RunEvent::Prepared(Err(error))),
@@ -605,7 +609,13 @@ impl Session {
                 if let Err(refused) = installed::check_update(&self.installed, &file) {
                     return self.notice(refused.to_string(), true);
                 }
-                let text = format!("{}: {}", file.kind, file.file_name());
+                let text = match file.kind {
+                    FileKind::Key => "key recognised".to_owned(),
+                    FileKind::License => "unit license recognised".to_owned(),
+                    FileKind::Firmware | FileKind::Maps => {
+                        format!("{}: {}", file.kind, file.file_name())
+                    }
+                };
                 if !installed::is_update(&self.installed, &file) {
                     self.notice(format!("{text} (already installed)"), false);
                 } else if self.phase.is_busy() {
@@ -624,9 +634,13 @@ impl Session {
     }
 
     fn advance(&mut self, event: RunEvent) {
+        if let RunEvent::Notice(text) = event {
+            return self.notice(text, false);
+        }
         self.phase = match event {
             RunEvent::Progress(progress) => Phase::Preparing(progress),
             RunEvent::Prepared(Ok(())) => Phase::Launching,
+            RunEvent::Notice(_) => unreachable!("handled above"),
             RunEvent::Launched(Ok(launch)) => {
                 let Launch { mut machine, vuc_traffic, version, media, themes } = *launch;
                 self.replace_catalogue(machine.take_coding());
@@ -749,10 +763,10 @@ mod tests {
             &self,
             media: &MediaSet,
             cache: &CacheDirs,
-            progress: &mut dyn FnMut(Progress),
+            report: &mut dyn FnMut(PrepareEvent),
             cancel: &Stop,
         ) -> Result<BootImage, FirmwareError> {
-            progress(Progress { stage: "half".into(), fraction: 0.5 });
+            report(PrepareEvent::Progress(Progress { stage: "half".into(), fraction: 0.5 }));
             let firmware = media.firmware.as_ref().ok_or(FirmwareError::NoFirmware)?;
             if firmware.file_name().starts_with("fw-slow") {
                 while !cancel.is_stopped() {

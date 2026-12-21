@@ -16,7 +16,7 @@ use nac_link::{Stop, Traffic};
 use nac_vuc::config::Watchdog;
 use nactwin::app::{Config, NactwinApp};
 use nactwin::firmware::{
-    BootImage, CacheDirs, FileKind, Firmware, FirmwareError, MediaFile, MediaSet, Progress,
+    BootImage, CacheDirs, FileKind, Firmware, FirmwareError, MediaFile, MediaSet, PrepareEvent,
 };
 use nactwin::installed::Record;
 use nactwin::logging;
@@ -47,7 +47,7 @@ impl Firmware for NullFirmware {
         &self,
         _media: &MediaSet,
         _cache: &CacheDirs,
-        _progress: &mut dyn FnMut(Progress),
+        _report: &mut dyn FnMut(PrepareEvent),
         _cancel: &Stop,
     ) -> Result<BootImage, FirmwareError> {
         Err(FirmwareError::NoFirmware)
@@ -539,7 +539,7 @@ fn ssh_forwarding_starts_stops_respects_lan_toggle_and_clears_on_machine_stop() 
             &self,
             _media: &MediaSet,
             _cache: &CacheDirs,
-            _progress: &mut dyn FnMut(Progress),
+            _report: &mut dyn FnMut(PrepareEvent),
             _cancel: &Stop,
         ) -> Result<BootImage, FirmwareError> {
             Ok(BootImage {

@@ -5,19 +5,20 @@
 
 use std::borrow::Cow;
 use std::fs::File;
-use std::io::{self, BufReader, Read};
+use std::io::{self, Read};
 use std::ops::{ControlFlow, Range};
 use std::path::{Path, PathBuf};
 
 use nac_firmware::{
-    Artifact, DecryptionKey, KeySource, PackageKind, Sha256Digest, UpdatePackage, smime,
+    Artifact, DecryptionKey, KeySource, PackageKind, Sha256Digest, UpdatePackage, key, smime,
 };
 use nac_image::maps::{image_file_name, is_image_file};
 use nac_image::theme::{self, ThemeTable};
 use nac_link::Stop;
 
 use super::{
-    BootImage, CacheDirs, FileKind, Firmware, FirmwareError, MediaFile, MediaSet, Progress,
+    BootImage, CacheDirs, FileKind, Firmware, FirmwareError, MediaFile, MediaSet, PrepareEvent,
+    Progress,
 };
 
 /// Update packages and keys as the head unit's update media contain them.
@@ -36,47 +37,48 @@ impl PackageFirmware {
 impl Firmware for PackageFirmware {
     fn inspect(&self, path: &Path) -> Result<MediaFile, FirmwareError> {
         let io_error = |source| FirmwareError::Io { path: path.to_owned(), source };
-        if has_key_extension(path) {
-            if DecryptionKey::from_pem_file(path).is_ok() {
-                return Ok(MediaFile::new(path, FileKind::Key));
-            }
-            // A license is an S/MIME message (signed, with the key enveloped for one unit). It
-            // is told apart by its content: its name is the unit's and the media's.
-            let mut reader = BufReader::new(File::open(path).map_err(io_error)?);
-            if smime::is_mime_message(&mut reader).map_err(io_error)? {
-                let content = std::fs::read(path).map_err(io_error)?;
-                let digest = Some(Sha256Digest::of(&content).to_string());
-                return Ok(MediaFile { digest, ..MediaFile::new(path, FileKind::License) });
-            }
-            return Err(FirmwareError::Unrecognised { path: path.to_owned() });
+        if is_tar(path).map_err(io_error)? {
+            let package = UpdatePackage::open(path).map_err(package_error("reading", path))?;
+            let info = package.info();
+            let kind = match package.kind() {
+                PackageKind::Firmware => FileKind::Firmware,
+                PackageKind::Map => FileKind::Maps,
+                PackageKind::Other => {
+                    return Err(FirmwareError::Unrecognised { path: path.to_owned() });
+                }
+            };
+            let downgrades_allowed = kind == FileKind::Firmware
+                && package.allows_downgrades().map_err(package_error("reading", path))?;
+            return Ok(MediaFile {
+                media_id: Some(info.media_id.clone()),
+                version: Some(info.version.clone()),
+                downgrades_allowed,
+                ..MediaFile::new(path, kind)
+            });
         }
-        if !is_tar(path).map_err(io_error)? {
-            return Err(FirmwareError::Unrecognised { path: path.to_owned() });
-        }
-        let package = UpdatePackage::open(path).map_err(package_error("reading", path))?;
-        let info = package.info();
-        let kind = match package.kind() {
-            PackageKind::Firmware => FileKind::Firmware,
-            PackageKind::Map => FileKind::Maps,
-            PackageKind::Other => {
-                return Err(FirmwareError::Unrecognised { path: path.to_owned() });
-            }
+        // Recognise keys and unit licenses purely by content, regardless of filename:
+        // a PEM RSA private key may be either an update enc-key or a unit's device key (decided
+        // during preparation), and a unit license is a signed S/MIME message wrapping EnvelopedData.
+        let bytes = match key::read_capped(path, "key or license") {
+            Ok(bytes) => bytes,
+            Err(nac_firmware::Error::Io(source)) => return Err(io_error(source)),
+            Err(_) => return Err(FirmwareError::Unrecognised { path: path.to_owned() }),
         };
-        let downgrades_allowed = kind == FileKind::Firmware
-            && package.allows_downgrades().map_err(package_error("reading", path))?;
-        Ok(MediaFile {
-            media_id: Some(info.media_id.clone()),
-            version: Some(info.version.clone()),
-            downgrades_allowed,
-            ..MediaFile::new(path, kind)
-        })
+        if DecryptionKey::from_pem_bytes(&bytes).is_ok() {
+            return Ok(MediaFile::new(path, FileKind::Key));
+        }
+        if smime::is_signed_envelope(&bytes) {
+            let digest = Some(Sha256Digest::of(&bytes).to_string());
+            return Ok(MediaFile { digest, ..MediaFile::new(path, FileKind::License) });
+        }
+        Err(FirmwareError::Unrecognised { path: path.to_owned() })
     }
 
     fn prepare(
         &self,
         media: &MediaSet,
         cache: &CacheDirs,
-        progress: &mut dyn FnMut(Progress),
+        report: &mut dyn FnMut(PrepareEvent),
         cancel: &Stop,
     ) -> Result<BootImage, FirmwareError> {
         let firmware = media.firmware.as_ref().ok_or(FirmwareError::NoFirmware)?;
@@ -90,26 +92,19 @@ impl Firmware for PackageFirmware {
         let maps_share = media.maps.as_ref().map_or(0.0, |maps| share(missing.maps, &maps.path));
         let split = firmware_share / (firmware_share + maps_share).max(f32::EPSILON);
         if !missing.firmware.is_empty() {
-            let mut progress = scaled(progress, 0.0..split);
-            self.prepare_firmware(
-                firmware,
-                media.key.as_ref(),
-                &missing.firmware,
-                cache,
-                &mut progress,
-                cancel,
-            )?;
+            let mut fw_report = scaled_events(report, 0.0..split);
+            self.prepare_firmware(media, &missing.firmware, cache, &mut fw_report, cancel)?;
         }
         if let (Some(maps), Some(path), true) = (&media.maps, &image.maps, missing.maps) {
-            let mut progress = scaled(progress, split..1.0);
-            prepare_maps(maps, path, &mut progress, cancel)?;
+            let mut map_progress = |p| report(PrepareEvent::Progress(scale(p, split..1.0)));
+            prepare_maps(maps, path, &mut map_progress, cancel)?;
         }
         if let Some(maps) = &image.maps {
             prune_map_cache(maps);
         }
         image.themes = load_cached_themes(&image.medium, cache, cancel)?;
         let stage = if missing.is_empty() { "Using the prepared firmware" } else { "Ready" };
-        progress(Progress { stage: stage.into(), fraction: 1.0 });
+        report(PrepareEvent::Progress(Progress { stage: stage.into(), fraction: 1.0 }));
         Ok(image)
     }
 
@@ -189,41 +184,44 @@ impl Missing {
 }
 
 impl PackageFirmware {
-    /// Extracts the firmware's `artifacts` into the cache.
+    /// Extracts the firmware's `artifacts` into the cache, emitting progress and any key-resolution
+    /// notice through `report`.
     fn prepare_firmware(
         &self,
-        firmware: &MediaFile,
-        key: Option<&MediaFile>,
+        media: &MediaSet,
         artifacts: &[Artifact],
         cache: &CacheDirs,
-        progress: &mut dyn FnMut(Progress),
+        report: &mut dyn FnMut(PrepareEvent),
         cancel: &Stop,
     ) -> Result<(), FirmwareError> {
-        let stage = |stage: &str, fraction| Progress { stage: stage.into(), fraction };
-        progress(stage("Reading the update package", 0.0));
+        let firmware = media.firmware.as_ref().ok_or(FirmwareError::NoFirmware)?;
+        let stage = |stage: &str, fraction| {
+            PrepareEvent::Progress(Progress { stage: stage.into(), fraction })
+        };
+        report(stage("Reading the update package", 0.0));
         let package = UpdatePackage::open(&firmware.path)
             .map_err(package_error("reading", &firmware.path))?;
         check(cancel)?;
 
-        progress(stage("Loading the decryption key", 0.02));
-        let source = match key {
-            Some(key) => KeySource::File(key.path.clone()),
-            None => KeySource::Upstream { cache_dir: self.key_cache.clone() },
-        };
-        let key = source
-            .load(package.info())
-            .map_err(package_error("loading the decryption key for", &firmware.path))?;
+        report(stage("Loading the decryption key", 0.02));
+        let (key, notice) =
+            resolve_key(&package, media.key.as_ref(), media.license.as_ref(), &self.key_cache)?;
+        if let Some(message) = notice {
+            report(stage(&message, 0.04));
+            report(PrepareEvent::Notice(message));
+        }
         check(cancel)?;
 
         std::fs::create_dir_all(&cache.firmware)
             .map_err(|source| FirmwareError::Io { path: cache.firmware.clone(), source })?;
         let total: f32 = artifacts.iter().map(|artifact| artifact.share()).sum();
         let mut start = 0.05;
+        let mut progress = |p| report(PrepareEvent::Progress(p));
         for &artifact in artifacts {
             let end = start + 0.95 * artifact.share() / total.max(f32::EPSILON);
-            let stage = format!("Decrypting {}", artifact.description());
-            let report = reporter(progress, cancel, stage, start..end.min(1.0));
-            artifact.extract(&package, &key, &artifact_path(cache, artifact), report).map_err(
+            let label = format!("Decrypting {}", artifact.description());
+            let cb = reporter(&mut progress, cancel, label, start..end.min(1.0));
+            artifact.extract(&package, &key, &artifact_path(cache, artifact), cb).map_err(
                 extraction_error(
                     format!("extracting {} from", artifact.description()),
                     &firmware.path,
@@ -233,6 +231,53 @@ impl PackageFirmware {
         }
         Ok(())
     }
+}
+
+/// Resolves the firmware decryption key for `package`.
+///
+/// When a PEM key was dropped, resolution order is deterministic:
+/// 1. Try it directly as the package's `enc-key` (probing an encrypted payload header).
+/// 2. Only if that does not open the package, and a unit license was also dropped, try it as the
+///    unit's device key to unwrap the license in memory for this run (never persisted).
+/// 3. If no PEM key was dropped, fall back to the published upstream key cache.
+///
+/// Uses [`key::read_capped`] and the byte-level `nac-firmware` constructors so dropped key and
+/// license paths never enter error messages or logs.
+fn resolve_key(
+    package: &UpdatePackage,
+    key_file: Option<&MediaFile>,
+    license: Option<&MediaFile>,
+    key_cache: &Path,
+) -> Result<(DecryptionKey, Option<String>), FirmwareError> {
+    let wrap = package_error("loading the decryption key for", package.path());
+    let Some(key_file) = key_file else {
+        let source = KeySource::Upstream { cache_dir: key_cache.to_owned() };
+        return Ok((source.load(package.info()).map_err(wrap)?, None));
+    };
+    let version = short_version(&package.info().version);
+    let key_bytes = key::read_capped(&key_file.path, "key file").map_err(&wrap)?;
+    let candidate = DecryptionKey::from_pem_bytes(&key_bytes).map_err(&wrap)?;
+    drop(key_bytes);
+    if package.key_opens(&candidate).map_err(&wrap)? {
+        let notice = format!("update key recognised; key for {version}");
+        return Ok((candidate, Some(notice)));
+    }
+    let Some(license_file) = license else {
+        return Err(wrap(nac_firmware::Error::WrongKey));
+    };
+    let license_bytes = key::read_capped(&license_file.path, "unit license").map_err(&wrap)?;
+    let unwrapped = DecryptionKey::from_license(&license_bytes, &candidate).map_err(&wrap)?;
+    drop(license_bytes);
+    if !package.key_opens(&unwrapped).map_err(&wrap)? {
+        return Err(FirmwareError::LicenseKeyMismatch { version: version.to_owned() });
+    }
+    let notice = format!("device key recognised; license opened; key for {version}");
+    Ok((unwrapped, Some(notice)))
+}
+
+/// The dotted release version without product/revision suffix: `21.08.90.52_NAC-r0` → `21.08.90.52`.
+fn short_version(version: &str) -> &str {
+    version.split('_').next().unwrap_or(version)
 }
 
 /// Builds the map image of the map update `maps` at `out`.
@@ -280,14 +325,20 @@ fn map_image_name(maps: &MediaFile) -> String {
     image_file_name(maps.media_id.as_deref().unwrap_or(&maps.file_name()))
 }
 
-/// `progress` with its fractions mapped onto `span`.
-fn scaled<'a>(
-    progress: &'a mut dyn FnMut(Progress),
+/// Maps `p`'s fraction onto `span`.
+fn scale(p: Progress, span: Range<f32>) -> Progress {
+    let fraction = span.start + (span.end - span.start) * p.fraction;
+    Progress { stage: p.stage, fraction }
+}
+
+/// `report` with progress fractions mapped onto `span` and notices forwarded verbatim.
+fn scaled_events<'a>(
+    report: &'a mut dyn FnMut(PrepareEvent),
     span: Range<f32>,
-) -> impl FnMut(Progress) + 'a {
-    move |p: Progress| {
-        let fraction = span.start + (span.end - span.start) * p.fraction;
-        progress(Progress { stage: p.stage, fraction });
+) -> impl FnMut(PrepareEvent) + 'a {
+    move |event| match event {
+        PrepareEvent::Progress(p) => report(PrepareEvent::Progress(scale(p, span.clone()))),
+        PrepareEvent::Notice(text) => report(PrepareEvent::Notice(text)),
     }
 }
 
@@ -331,14 +382,14 @@ fn check(cancel: &Stop) -> Result<(), FirmwareError> {
 fn package_error(
     action: impl Into<Cow<'static, str>>,
     path: &Path,
-) -> impl FnOnce(nac_firmware::Error) -> FirmwareError {
+) -> impl Fn(nac_firmware::Error) -> FirmwareError {
     let action = action.into();
-    move |source| FirmwareError::Package { action, path: path.to_owned(), source: Box::new(source) }
-}
-
-fn has_key_extension(path: &Path) -> bool {
-    let extension = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-    matches!(extension.as_deref(), Some("key" | "pem"))
+    let path = path.to_owned();
+    move |source| FirmwareError::Package {
+        action: action.clone(),
+        path: path.clone(),
+        source: Box::new(source),
+    }
 }
 
 /// Tar archives carry `ustar` at offset 257 of their first header.
@@ -377,7 +428,11 @@ mod tests {
     }
 
     #[test]
-    fn recognises_licenses_and_rejects_unknown_files() {
+    fn recognises_keys_and_licenses_by_content_and_rejects_unknown_files() {
+        use nac_firmware::testutil::{
+            LengthForm, device_key_pem, key_pem, license, signed_message,
+        };
+
         let dir = TempDir::new("inspect");
         let fw = PackageFirmware::new(dir.0.join("keys"));
 
@@ -385,9 +440,34 @@ mod tests {
         fs::write(&notes, "hello").unwrap();
         assert!(matches!(fw.inspect(&notes), Err(FirmwareError::Unrecognised { .. })));
 
-        let license = dir.0.join("license_0013.key");
-        fs::write(&license, "MIME-Version: 1.0\n").unwrap();
-        assert_eq!(fw.inspect(&license).unwrap().kind, FileKind::License);
+        // Recognised purely by content, without .key or .pem extensions.
+        let enc_key = dir.0.join("arbitrary_enc_file");
+        fs::write(&enc_key, key_pem()).unwrap();
+        assert_eq!(fw.inspect(&enc_key).unwrap().kind, FileKind::Key);
+
+        let dev_key = dir.0.join("unit_device_blob");
+        fs::write(&dev_key, device_key_pem()).unwrap();
+        assert_eq!(fw.inspect(&dev_key).unwrap().kind, FileKind::Key);
+
+        let unit_license = dir.0.join("license_without_ext");
+        fs::write(&unit_license, license(&key_pem(), LengthForm::Minimal)).unwrap();
+        let inspected = fw.inspect(&unit_license).unwrap();
+        assert_eq!(inspected.kind, FileKind::License);
+        assert!(inspected.digest.is_some());
+
+        // Plain MIME email and signed INI (not wrapping EnvelopedData) are rejected.
+        let plain_mime = dir.0.join("mail.key");
+        fs::write(&plain_mime, "MIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nhi").unwrap();
+        assert!(matches!(fw.inspect(&plain_mime), Err(FirmwareError::Unrecognised { .. })));
+
+        let signed_ini = dir.0.join("MediaVersion.ini");
+        fs::write(&signed_ini, signed_message("[MediaHeader]\r\n")).unwrap();
+        assert!(matches!(fw.inspect(&signed_ini), Err(FirmwareError::Unrecognised { .. })));
+
+        // Oversized files are rejected cleanly without loading the whole file.
+        let huge = dir.0.join("huge.bin");
+        fs::write(&huge, vec![b'A'; 64 * 1024 + 16]).unwrap();
+        assert!(matches!(fw.inspect(&huge), Err(FirmwareError::Unrecognised { .. })));
 
         let garbage = dir.0.join("garbage.key");
         fs::write(&garbage, "not a key").unwrap();
@@ -395,6 +475,83 @@ mod tests {
 
         let missing = dir.0.join("missing.tar");
         assert!(matches!(fw.inspect(&missing), Err(FirmwareError::Io { .. })));
+    }
+
+    #[test]
+    fn resolves_dropped_enc_key_or_device_key_with_license_in_memory() {
+        use nac_firmware::testutil::{
+            LengthForm, TestPackage, device_key_pem, key_pem, license, other_key_pem,
+        };
+
+        let dir = TempDir::new("resolve-keys");
+        let key_cache = dir.0.join("keys");
+        let pkg_path = TestPackage::firmware_version("21.08.90.52_NAC-r0", b"synthetic rootfs", 2)
+            .write(&dir.0);
+        let package = UpdatePackage::open(&pkg_path).unwrap();
+
+        let enc_path = dir.0.join("dropped_enc");
+        fs::write(&enc_path, key_pem()).unwrap();
+        let dev_path = dir.0.join("dropped_device");
+        fs::write(&dev_path, device_key_pem()).unwrap();
+        let wrong_path = dir.0.join("dropped_wrong");
+        fs::write(&wrong_path, other_key_pem()).unwrap();
+        let lic_path = dir.0.join("dropped_license");
+        fs::write(&lic_path, license(&key_pem(), LengthForm::FourBytes)).unwrap();
+        let mismatched_lic_path = dir.0.join("mismatched_license");
+        fs::write(&mismatched_lic_path, license(&other_key_pem(), LengthForm::Minimal)).unwrap();
+
+        let enc_media = MediaFile::new(&enc_path, FileKind::Key);
+        let dev_media = MediaFile::new(&dev_path, FileKind::Key);
+        let wrong_media = MediaFile::new(&wrong_path, FileKind::Key);
+        let lic_media = MediaFile::new(&lic_path, FileKind::License);
+        let mismatched_lic = MediaFile::new(&mismatched_lic_path, FileKind::License);
+
+        // 1. Direct enc-key opens the package without needing the license.
+        let (resolved, notice) = resolve_key(&package, Some(&enc_media), None, &key_cache).unwrap();
+        assert!(package.key_opens(&resolved).unwrap());
+        assert_eq!(notice.as_deref(), Some("update key recognised; key for 21.08.90.52"));
+
+        // 2. Device key + license unwraps the enc-key in memory and never touches key_cache.
+        let (resolved, notice) =
+            resolve_key(&package, Some(&dev_media), Some(&lic_media), &key_cache).unwrap();
+        assert!(package.key_opens(&resolved).unwrap());
+        assert_eq!(
+            notice.as_deref(),
+            Some("device key recognised; license opened; key for 21.08.90.52")
+        );
+        assert!(!key_cache.exists(), "derived key must not be persisted to key_cache");
+
+        // 3. Wrong key + license fails with distinct WrongDeviceKey (and no key path in message).
+        let err =
+            resolve_key(&package, Some(&wrong_media), Some(&lic_media), &key_cache).unwrap_err();
+        assert!(
+            matches!(err, FirmwareError::Package { ref source, .. } if matches!(**source, nac_firmware::Error::WrongDeviceKey)),
+            "{err:?}"
+        );
+        assert!(!err.to_string().contains("dropped_wrong"));
+
+        // 4. Device key alone (without license) fails with WrongKey.
+        let err = resolve_key(&package, Some(&dev_media), None, &key_cache).unwrap_err();
+        assert!(
+            matches!(err, FirmwareError::Package { ref source, .. } if matches!(**source, nac_firmware::Error::WrongKey)),
+            "{err:?}"
+        );
+
+        // 5. Device key opens license for a different firmware version -> dedicated mismatch error.
+        let err =
+            resolve_key(&package, Some(&dev_media), Some(&mismatched_lic), &key_cache).unwrap_err();
+        assert!(
+            matches!(err, FirmwareError::LicenseKeyMismatch { ref version } if version == "21.08.90.52"),
+            "{err:?}"
+        );
+
+        // 6. Missing key file never leaks the key path in the error or its source chain.
+        let vanished = MediaFile::new(dir.0.join("secret_device_key_path"), FileKind::Key);
+        let err = resolve_key(&package, Some(&vanished), Some(&lic_media), &key_cache).unwrap_err();
+        assert!(!err.to_string().contains("secret_device_key_path"), "{err}");
+        if let Some(src) = std::error::Error::source(&err) {
+            assert!(!src.to_string().contains("secret_device_key_path"), "{src}");
+        }
     }
 
     #[test]
@@ -443,7 +600,18 @@ mod tests {
         let fw = PackageFirmware::new(dir.0.join("keys"));
         let mut last = None;
         let media = absent_firmware(&dir.0);
-        let image = fw.prepare(&media, &cache, &mut |p| last = Some(p), &Stop::default()).unwrap();
+        let image = fw
+            .prepare(
+                &media,
+                &cache,
+                &mut |ev| {
+                    if let PrepareEvent::Progress(p) = ev {
+                        last = Some(p);
+                    }
+                },
+                &Stop::default(),
+            )
+            .unwrap();
         assert_eq!(image.rootfs, cache.firmware.join("rootfs.ubifs"));
         assert_eq!(image.medium, artifact_path(&cache, Artifact::Medium));
         assert_eq!(image.maps, None);
@@ -550,7 +718,16 @@ mod tests {
         let fw = PackageFirmware::new(dir.0.join("keys"));
         let mut stages = Vec::new();
         let error = fw
-            .prepare(&media, &cache, &mut |p| stages.push(p.stage), &Stop::default())
+            .prepare(
+                &media,
+                &cache,
+                &mut |ev| {
+                    if let PrepareEvent::Progress(p) = ev {
+                        stages.push(p.stage);
+                    }
+                },
+                &Stop::default(),
+            )
             .unwrap_err();
         assert!(
             matches!(&error, FirmwareError::Package { action, path, .. }

@@ -29,8 +29,9 @@ pub fn signed_content(message: &[u8]) -> Result<&[u8]> {
     if !media_type(content_type).eq_ignore_ascii_case("multipart/signed") {
         return Err(Error::malformed(WHAT, format!("Content-Type is {content_type:?}")));
     }
-    let boundary =
-        parameter(content_type, "boundary").ok_or_else(|| Error::malformed(WHAT, "no boundary"))?;
+    let boundary = parameter(content_type, "boundary")
+        .filter(|b| !b.is_empty())
+        .ok_or_else(|| Error::malformed(WHAT, "no boundary"))?;
     let delimiter = format!("--{boundary}");
 
     let first =
@@ -45,6 +46,15 @@ pub fn signed_content(message: &[u8]) -> Result<&[u8]> {
         .ok_or_else(|| Error::malformed(WHAT, "unterminated part"))?;
     let content = &part[..end];
     Ok(content.strip_suffix(b"\r").unwrap_or(content))
+}
+
+/// Whether the message is a `multipart/signed` S/MIME container whose signed part announces a
+/// base64 CMS `EnvelopedData` (`application/[x-]pkcs7-mime; smime-type=enveloped-data`), as a
+/// unit license (`license_<UIN>_<media ID>.key`) does.
+pub fn is_signed_envelope(message: &[u8]) -> bool {
+    let Ok(mut inner) = signed_content(message) else { return false };
+    let Ok(headers) = Headers::read(&mut inner, "S/MIME envelope") else { return false };
+    envelope::check_headers(&headers).is_ok()
 }
 
 /// The header fields of a MIME message, in order.
@@ -64,6 +74,14 @@ impl Headers {
             let line = line.trim_end_matches(['\r', '\n']);
             if line.is_empty() {
                 return Ok(Headers(fields));
+            }
+            if line.starts_with([' ', '\t']) {
+                let Some((_, value)) = fields.last_mut() else {
+                    return Err(Error::malformed(what, format!("invalid header line {line:?}")));
+                };
+                value.push(' ');
+                value.push_str(line.trim());
+                continue;
             }
             let (name, value) = line
                 .split_once(':')
@@ -117,6 +135,9 @@ mod tests {
     fn signed_content_needs_a_multipart_message() {
         let message = b"Content-Type: text/plain\r\n\r\nhello\r\n";
         assert!(matches!(signed_content(message), Err(Error::Malformed { .. })));
+        let empty_boundary =
+            b"Content-Type: multipart/signed; boundary=\"\"\r\n\r\n--\r\nbody\r\n--\r\n";
+        assert!(matches!(signed_content(empty_boundary), Err(Error::Malformed { .. })));
         let truncated = b"Content-Type: multipart/signed; boundary=\"B\"\r\n\r\n--B\r\nbody";
         assert!(matches!(signed_content(truncated), Err(Error::Malformed { .. })));
     }
@@ -136,5 +157,22 @@ mod tests {
         assert!(is_mime_message(&mut input).unwrap());
         assert_eq!(input.len(), 19);
         assert!(!is_mime_message(&mut &b"\x1f\x8b\x08"[..]).unwrap());
+    }
+
+    #[test]
+    fn folded_headers_are_unfolded() {
+        let message = b"MIME-Version: 1.0\r\nContent-Type: multipart/signed;\r\n \tboundary=\"XY\"\r\n\r\n--XY\r\nbody\r\n--XY--\r\n";
+        assert_eq!(signed_content(message).unwrap(), b"body");
+        let bad = b" leading-continuation\r\n\r\n";
+        assert!(matches!(signed_content(bad), Err(Error::Malformed { .. })));
+    }
+
+    #[test]
+    fn detects_signed_envelopes_only() {
+        let license = testutil::license(&testutil::key_pem(), testutil::LengthForm::Minimal);
+        assert!(is_signed_envelope(&license));
+        assert!(!is_signed_envelope(&testutil::signed_message("[MediaHeader]\r\n")));
+        assert!(!is_signed_envelope(b"MIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nhi"));
+        assert!(!is_signed_envelope(b"not mime"));
     }
 }

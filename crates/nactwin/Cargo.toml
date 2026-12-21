@@ -48,5 +48,6 @@ tar.workspace = true
 winit = { version = "0.30", default-features = false, features = ["wayland-dlopen", "wayland-csd-adwaita"] }
 
 [dev-dependencies]
-# The tests use the link test helpers, which only build with this feature.
+# The tests use the link and firmware test helpers, which only build with this feature.
+nac-firmware = { path = "../nac-firmware", features = ["testing"] }
 nac-link = { path = "../nac-link", features = ["testing"] }

@@ -55,7 +55,7 @@ pub(crate) enum ChipState<'a> {
     /// Dropped, and not what is installed: installed at the next start.
     Pending(&'a MediaFile),
     /// A key: given for preparing packages, never installed.
-    Given(&'a MediaFile),
+    Given,
 }
 
 pub(crate) fn chip_state<'a>(
@@ -64,7 +64,7 @@ pub(crate) fn chip_state<'a>(
     kind: FileKind,
 ) -> ChipState<'a> {
     match (dropped.get(kind), installed.get(kind)) {
-        (Some(key), _) if kind == FileKind::Key => ChipState::Given(key),
+        (Some(_), _) if kind == FileKind::Key => ChipState::Given,
         (Some(file), _) if installed::is_update(installed, file) => ChipState::Pending(file),
         (_, Some(file)) => ChipState::Installed(file),
         _ => ChipState::Absent,

@@ -96,6 +96,28 @@ impl UpdatePackage {
     pub fn test_software(&self) -> Result<Payload<'_>> {
         self.payload_named("tsw.fsn")
     }
+
+    /// Whether `key` opens this package's encrypted payloads.
+    ///
+    /// Probes only the CMS envelope header of the first encrypted payload without decrypting the
+    /// ciphertext. Returns `Ok(false)` if `key` is the wrong key or the package has no encrypted
+    /// payloads.
+    pub fn key_opens(&self, key: &DecryptionKey) -> Result<bool> {
+        for payload in self.payloads() {
+            let payload = payload?;
+            let Some(first) = payload.parts().first() else { continue };
+            let mut reader = BufReader::new(self.read_member(first)?);
+            if !smime::is_mime_message(&mut reader)? {
+                continue;
+            }
+            return match Envelope::open(reader, key) {
+                Ok(_) => Ok(true),
+                Err(Error::WrongKey) => Ok(false),
+                Err(err) => Err(err),
+            };
+        }
+        Ok(false)
+    }
 }
 
 /// The last component of a payload's path.
@@ -464,5 +486,19 @@ mod tests {
         assert!(
             matches!(missing[..], [Error::MissingMember(path)] if path.ends_with("absent.ttpkg"))
         );
+    }
+
+    #[test]
+    fn key_opens_checks_encrypted_payloads() {
+        let dir = TempDir::new("key-opens");
+        let firmware =
+            UpdatePackage::open(TestPackage::firmware(b"rootfs bytes", 2).write(dir.path()))
+                .unwrap();
+        assert!(firmware.key_opens(testutil::key()).unwrap());
+        assert!(!firmware.key_opens(testutil::other_key()).unwrap());
+        assert!(!firmware.key_opens(testutil::device_key()).unwrap());
+
+        let map = UpdatePackage::open(TestPackage::map().write(dir.path())).unwrap();
+        assert!(!map.key_opens(testutil::key()).unwrap());
     }
 }

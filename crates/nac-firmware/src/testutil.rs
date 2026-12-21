@@ -52,8 +52,32 @@ pub fn key_pem() -> String {
 
 /// Another key, which doesn't open [`envelope`]s.
 pub fn other_key() -> &'static DecryptionKey {
+    &other_recipient().key
+}
+
+/// [`other_key`] as a PKCS #1 PEM file.
+pub fn other_key_pem() -> String {
+    other_recipient().rsa.to_pkcs1_pem(LineEnding::LF).unwrap().to_string()
+}
+
+fn other_recipient() -> &'static TestKey {
     static KEY: OnceLock<TestKey> = OnceLock::new();
-    &test_key(&KEY).key
+    test_key(&KEY)
+}
+
+fn device_recipient() -> &'static TestKey {
+    static KEY: OnceLock<TestKey> = OnceLock::new();
+    test_key(&KEY)
+}
+
+/// A synthetic unit device key that opens [`license`]s (distinct from [`key`] and [`other_key`]).
+pub fn device_key() -> &'static DecryptionKey {
+    &device_recipient().key
+}
+
+/// [`device_key`] as a PKCS #1 PEM file.
+pub fn device_key_pem() -> String {
+    device_recipient().rsa.to_pkcs1_pem(LineEnding::LF).unwrap().to_string()
 }
 
 /// How the outer elements of an envelope encode their lengths.
@@ -67,6 +91,16 @@ pub enum LengthForm {
 
 /// An S/MIME envelope of `plaintext`, encrypted to [`key`] like the update media's payloads.
 pub fn envelope(plaintext: &[u8], form: LengthForm) -> Vec<u8> {
+    envelope_to(plaintext, &recipient().rsa, form)
+}
+
+/// A synthetic signed unit license wrapping `enc_key_pem` for [`device_key`].
+pub fn license(enc_key_pem: &str, form: LengthForm) -> Vec<u8> {
+    let inner = envelope_to(enc_key_pem.as_bytes(), &device_recipient().rsa, form);
+    signed_message(std::str::from_utf8(&inner).unwrap())
+}
+
+fn envelope_to(plaintext: &[u8], target: &RsaPrivateKey, form: LengthForm) -> Vec<u8> {
     let mut rng = rand::thread_rng();
     let (mut content_key, mut iv) = ([0; 32], [0; 16]);
     rng.fill_bytes(&mut content_key);
@@ -74,7 +108,7 @@ pub fn envelope(plaintext: &[u8], form: LengthForm) -> Vec<u8> {
     let ciphertext = cbc::Encryptor::<Aes256>::new(&content_key.into(), &iv.into())
         .encrypt_padded_vec_mut::<Pkcs7>(plaintext);
     let wrapped_key =
-        recipient().rsa.to_public_key().encrypt(&mut rng, Pkcs1v15Encrypt, &content_key).unwrap();
+        target.to_public_key().encrypt(&mut rng, Pkcs1v15Encrypt, &content_key).unwrap();
 
     let recipient = RecipientInfo::Ktri(KeyTransRecipientInfo {
         version: CmsVersion::V0,
@@ -204,6 +238,11 @@ impl TestPackage {
     /// A firmware package whose `rootfs` is split into `parts` envelopes, stored out of order like
     /// on the real media, plus an unencrypted payload.
     pub fn firmware(rootfs: &[u8], parts: usize) -> Self {
+        Self::firmware_version("1.2.3.4_NAC-r0", rootfs, parts)
+    }
+
+    /// Like [`firmware`](Self::firmware), with an explicit `UpdateVersion` string.
+    pub fn firmware_version(version: &str, rootfs: &[u8], parts: usize) -> Self {
         let mut files: Vec<(String, Vec<u8>)> = rootfs
             .chunks(rootfs.len().div_ceil(parts).max(1))
             .enumerate()
@@ -219,7 +258,7 @@ impl TestPackage {
         files.reverse();
         files.push((Self::PLAIN_PAYLOAD.to_owned(), Self::PLAIN_CONTENT.to_vec()));
         TestPackage {
-            update_info: Self::update_info("ovip-int-firmware-version", "1.2.3.4_NAC-r0"),
+            update_info: Self::update_info("ovip-int-firmware-version", version),
             files,
             hashes: vec![
                 (Self::ROOTFS.to_owned(), Sha256Digest::of(rootfs)),

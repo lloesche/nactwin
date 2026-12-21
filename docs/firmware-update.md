@@ -70,7 +70,9 @@ asked to; from a map update it builds the emulator's map image (see
 
 ```sh
 nac-unpack info <update.tar>
-nac-unpack rootfs <update.tar> --fetch-key --out rootfs.ubifs   # or --key <key.pem>
+nac-unpack rootfs <update.tar> --fetch-key --out rootfs.ubifs
+nac-unpack rootfs <update.tar> --key <key.pem> --out rootfs.ubifs
+nac-unpack rootfs <update.tar> --license <license.key> --device-key <ovip_rsa_2048.key> --out rootfs.ubifs
 nac-unpack tsw <update.tar> --fetch-key --out tsw.ubifs
 nac-unpack update-system <update.tar> --fetch-key --out update-system.tar
 nac-unpack medium <update.tar> --fetch-key --out medium.img

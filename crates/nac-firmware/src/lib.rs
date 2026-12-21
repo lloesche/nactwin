@@ -66,5 +66,7 @@ pub use package::{Member, PackageKind, UpdateInfo, UpdatePackage};
 pub use resources::extract_resources;
 pub use update_system::extract_update_system;
 
-#[cfg(test)]
+#[cfg(feature = "testing")]
+pub mod testutil;
+#[cfg(all(test, not(feature = "testing")))]
 mod testutil;

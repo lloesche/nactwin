@@ -11,15 +11,18 @@ default = ["fetch"]
 # download the per-version decryption keys published upstream (HTTPS through rustls, whose
 # default crypto backend aws-lc is C: build without this feature for a pure-Rust crate)
 fetch = ["dep:ureq"]
+# synthetic keys, licenses, and update packages for tests of crates built on this one
+testing = ["dep:rand", "cbc/alloc"]
 
 [dependencies]
-aes = "0.8"
+aes = { version = "0.8", features = ["zeroize"] }
 base64 = "0.22"
-cbc = "0.1"
+cbc = { version = "0.1", features = ["zeroize"] }
 cms = "0.2"
 der = { version = "0.7", features = ["oid"] }
 flate2 = "1"
 nac-image = { path = "../nac-image" }
+rand = { version = "0.8", optional = true }
 roxmltree.workspace = true
 rsa = "0.9"
 rust-lzo1x = { version = "0.5", default-features = false }
@@ -27,6 +30,7 @@ sha2 = "0.10"
 tar.workspace = true
 thiserror.workspace = true
 ureq = { version = "3", optional = true, default-features = false, features = ["rustls"] }
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 nac-image = { path = "../nac-image", features = ["reader"] }

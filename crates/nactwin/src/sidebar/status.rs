@@ -166,7 +166,7 @@ fn media_lines(session: &Session) -> Vec<StatusLine> {
                 lines.push(line(format!("{file}: will install at the next start"), Mark::Info));
             }
             ChipState::Absent => lines.push(line(format!("{kind}: {absent}"), Mark::Missing)),
-            ChipState::Installed(_) | ChipState::Given(_) => {}
+            ChipState::Installed(_) | ChipState::Given => {}
         }
     }
     if installed.firmware.is_none() || dropped.key.is_some() {

@@ -22,6 +22,7 @@ use cbc::cipher::{BlockDecryptMut, KeyIvInit};
 use cms::enveloped_data::RecipientInfo;
 use der::asn1::{ObjectIdentifier, OctetStringRef};
 use der::{Decode, Reader, SliceReader};
+use zeroize::Zeroizing;
 
 use super::Headers;
 use super::base64::Base64Reader;
@@ -84,7 +85,8 @@ impl<R: BufRead> Envelope<R> {
 
     /// Decrypts the content into `out`; returns the plaintext length.
     pub fn decrypt_to(mut self, out: &mut impl Write) -> Result<u64> {
-        let mut chunk = vec![0; CHUNK_LEN];
+        let buf_len = self.ciphertext_len.min(CHUNK_LEN as u64) as usize;
+        let mut chunk = Zeroizing::new(vec![0; buf_len]);
         let mut remaining = self.ciphertext_len;
         let mut written = 0;
         while remaining > 0 {
@@ -103,13 +105,15 @@ impl<R: BufRead> Envelope<R> {
 }
 
 /// Checks that the MIME header announces base64-encoded EnvelopedData.
-fn check_headers(headers: &Headers) -> Result<()> {
+pub(super) fn check_headers(headers: &Headers) -> Result<()> {
     let content_type = headers.get("Content-Type").unwrap_or_default();
     let media_type = super::media_type(content_type);
     let is_pkcs7 = ["application/pkcs7-mime", "application/x-pkcs7-mime"]
         .iter()
         .any(|pkcs7| media_type.eq_ignore_ascii_case(pkcs7));
-    if !is_pkcs7 || super::parameter(content_type, "smime-type") != Some("enveloped-data") {
+    let is_enveloped = super::parameter(content_type, "smime-type")
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("enveloped-data"));
+    if !is_pkcs7 || !is_enveloped {
         return Err(Error::malformed(WHAT, format!("Content-Type is {content_type:?}")));
     }
     let encoding = headers.get("Content-Transfer-Encoding").unwrap_or_default();
@@ -120,7 +124,7 @@ fn check_headers(headers: &Headers) -> Result<()> {
 }
 
 /// Opens the first RSA key-transport recipient that `key` can decrypt.
-fn unwrap_content_key(recipient_infos: &[u8], key: &DecryptionKey) -> Result<Vec<u8>> {
+fn unwrap_content_key(recipient_infos: &[u8], key: &DecryptionKey) -> Result<Zeroizing<Vec<u8>>> {
     let mut reader = SliceReader::new(recipient_infos)?;
     while !reader.is_finished() {
         if let RecipientInfo::Ktri(recipient) = RecipientInfo::decode(&mut reader)?
