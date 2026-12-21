@@ -216,16 +216,25 @@ and BSI/climate/park-aid/CDC messages (`0x224`, `0x1a9`, `0x19b`, `0x364`, `0x1d
   disable):** `nactwin` enables the cluster's LVDS2 feed explicitly when the cluster is in
   `FullScreen` (*Navigation*) or `Window` (*Personal* with a *Navigation* widget) mode on `0x2d7`
   and the right half of `/dev/fb0` has received fresh damage since the last mode change (dropping
-  the stale texture on any mode change). In `Window` mode, `ERG_OVIP_EXPORT_NAV_VIDEO_FENETRE_WIDTH`
-  is coded to `0x0190` (`400` px) so the head unit renders a re-centred `400 × 480` map in the left
-  half of `/dev/fb2`, which `nactwin` crops by `400 / 800` into the active `Personal` half-pane.
-  Until a live LVDS2 frame arrives in `FullScreen`, the right pane shows the dark waiting backdrop
-  with sparse hatched bricks and the unmapped-area notice (*Nicht kartographierter Bereich* in
-  German, *Unmapped area* in English) when idle, or CAN turn-by-turn guidance (maneuver pictogram or
-  dynamic 15-segment intersection rose, 8-segment bargraph, distance, street name and ETA) when a
-  route is active; in `Window` mode the *Navigation* half-pane similarly shows CAN turn-by-turn
-  guidance when a route is active and falls back to the sparse hatched backdrop when idle. Passing
-  `--no-cluster-guidance` disables the CAN guidance fallback.
+  the stale texture on any mode change). Matching the reference car's coding,
+  `ERG_OVIP_EXPORT_NAV_VIDEO_FULL_{WIDTH,HEIGHT}` are coded to `768 × 400` (`0x0300 × 0x0190`,
+  3D buildings enabled, reticle height `50` px) and
+  `ERG_OVIP_EXPORT_NAV_VIDEO_FENETRE_{WIDTH,HEIGHT}` to `384 × 400` (`0x0180 × 0x0190`, reticle
+  height `40` px). The head unit renders both modes anchored at the top-left `(0, 0)` of `/dev/fb2`
+  (**seen live**), and `nactwin` crops the `800 × 480` texture to `(768/800, 400/480)` in
+  `FullScreen` and `(384/800, 400/480)` in `Window` mode. On CAN navigation export, `BT5`
+  (`VITESSE_LIMIT`), `D9G` (`EXP_NAV_CSR`) and `D9H` (`EXP_NAV_CAR`) are coded `0x00` as in the
+  car while `D9I`, `DLD` and `DM4` stay `0x01`: active routes still emit `0x169`, `0x229`, `0x0a9`
+  and `0x129` guidance frames, while `0x1e9` leaves the map speed-limit field invalid (`0xff`,
+  display authorization `0`) because the car's front camera (MFC, not yet emulated) supplies road
+  sign limits instead of the map database (**seen live**). Until a live LVDS2 frame arrives in
+  `FullScreen`, the right pane shows the dark waiting backdrop with sparse hatched bricks and the
+  unmapped-area notice (*Nicht kartographierter Bereich* in German, *Unmapped area* in English)
+  when idle, or CAN turn-by-turn guidance (maneuver pictogram or dynamic 15-segment intersection
+  rose, 8-segment bargraph, distance, street name and ETA) when a route is active; in `Window`
+  mode the *Navigation* half-pane similarly shows CAN turn-by-turn guidance when a route is active
+  and falls back to the sparse hatched backdrop when idle. Passing `--no-cluster-guidance`
+  disables the CAN guidance fallback.
 - **Attach mode (`--vnc <addr> --vuc <addr>`):** attaches `nactwin` to an externally running
   emulator's VUC link (for both controls and cluster CAN frames).
 
@@ -241,9 +250,9 @@ and BSI/climate/park-aid/CDC messages (`0x224`, `0x1a9`, `0x19b`, `0x364`, `0x1d
   `--vnc --vuc` attach mode.
 - **Verified:** unit and fuzz tests in `nac-cluster`, `nac-vuc`, `nac-image`, `soft-gpu` and
   `nactwin` (`make check`); live headless QEMU boot with maps and `soft-gpu` capturing live
-  800×480 dark-theme `GenKit` LVDS2 map frames alongside real outgoing `NavigationApp` CAN frames
-  (`0x129`, `0x169`, `0x1e9`, `0x229`, `0x0a9`, `0x2e9`, `0x3a1`) on an active route (**seen
-  live**); live headless QEMU boot with the media export to the cluster enabled capturing real
+  `768 × 400` (`FullScreen`) and `384 × 400` (`Window`) dark-theme `GenKit` LVDS2 3D-building map
+  frames alongside real outgoing `NavigationApp` CAN frames (`0x129`, `0x169`, `0x1e9`, `0x229`,
+  `0x0a9`, `0x2e9`, `0x3a1`) on an active route (**seen live**); live headless QEMU boot with the media export to the cluster enabled capturing real
   outgoing `0x328` FM radio frames (frequency, RDS station name, seeking and mute, **seen live**);
   headless rendering of live LVDS2 frames and decoded live CAN guidance frames.
 - **Open:** live captures of the remaining `ManeuverPicto` codes (beyond `7`), `0x328` CarPlay

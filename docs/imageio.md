@@ -222,10 +222,11 @@ the blocks it writes ([`nac_iio::nba`](../crates/nac-iio/src/nba.rs)):
     This satisfies the image I/O service's boot-record sync at boot.
   - **Hardware info** (`0x0606`, LEB 3): written into the first erased usable PEB (PEB 16 on a
     fresh NAND, sequence 1), in use, byte for byte as the image I/O library writes it. If an
-    existing NAND already holds `0x0606` or `0x0635` without a newly added factory key (such as
-    `MMS_VIDEO_ENABLED`), provisioning merges only the missing keys into the newest copy, writes it
-    as the next LEB update, and marks the superseded PEB discarded without overwriting existing
-    keys.
+    existing NAND already holds `0x0606` or `0x0635`, provisioning merges any newly added factory
+    keys without overwriting existing ones, and synchronises the user-configurable
+    `MMS_VIDEO_ENABLED` (`0x8118`) key with the app's `usb_video` setting (`0x00` by default,
+    matching the car; `0x01` when opted in), writing the updated container as the next LEB update
+    and marking the superseded PEB discarded.
   - **Secured container** (`0x0636`, LEB 5, [`nac_iio::secured`](../crates/nac-iio/src/secured.rs)):
     an FLI image (version `[1, 0, 0, 0]`) carrying the 16-byte `LILI` header, the 256-slot key
     directory, and grouped coding objects (`0x01000000` group header and `'['`-tagged records
@@ -248,7 +249,7 @@ The emulated unit's hardware info ([`factory::hwinfo`](../crates/nac-image/src/f
 | `SERIAL_NUMBER_DEVICE` | `NACTWIN000000001`: the machine id `4e41435457494e303030303030303031` |
 | `BT_MACADDR`, `WIFI_MACADDR` | `02:4E:41:43:01:02`, locally administered, and `00:00:5E:00:53:10`, universal, from the block for documentation (RFC 7042; CSR's Wi-Fi SME refuses a locally administered address), each unicast in either byte order |
 | `DIRANA_HERO_CONFIG` | version 2 (33 bytes): two antennas (phase diversity), `agc1`, `agc2`, `ab`, `co` 0, the GPIOs unused (`0xFF`: the tuner is polled) |
-| `MMS_VIDEO_ENABLED` | `1`: enables USB video indexing, rendering, and DivX in the multimedia service |
+| `MMS_VIDEO_ENABLED` | `0` by default (matching the car: USB video indexing and playback off); set to `1` when the sidebar option `"USB video playback (off in the car)"` (`usb_video` in `settings.json`) is enabled |
 | `DAB` | version 1, no DAB module (the emulator has none) |
 
 Keys of hardware the emulator lacks (the TEF tuner, Apple authentication, the touchscreen
@@ -259,9 +260,18 @@ The emulated unit's secured coding ([`factory::secured`](../crates/nac-image/src
 | Key | Resource | Value |
 |---|---|---|
 | `0x88A0` | `ERG_OVIP_DME_BTEL_DAT_DG_BRAND_CFG_000` | `0x01`: Citroën (selects the `Essentiel` HMI universe and Citroën brand configuration) |
-| `0x9080` | `ERG_OVIP_DBZ_BTEL_ATT_DG_ECRAN_SECOND_000` | `0x00`: single display (firmware update factory default) |
-| `0xB680` | `ERG_OVIP_DAT_DG_LUMINOSITY_DAYLIGHT` | `0x08`: mid-scale daylight luminance (display manager's compiled nominal default and local luminosity default) |
-| `0xB681`, `0xB682` | `ERG_OVIP_DAT_DG_LUM_OFFSET_{DARKNESS,DAYLIGHT}` | `0x04`: zero offset under the display manager's 4-biased signed encoding (`value - 4`) |
+| `0x9080` | `ERG_OVIP_DBZ_BTEL_ATT_DG_ECRAN_SECOND_000` | `0x01`: secondary 12-inch instrument cluster display fitted |
+| `0xB680` | `ERG_OVIP_DAT_DG_LUMINOSITY_DAYLIGHT` | `0x0F`: full-scale daylight luminance matching the reference car |
+| `0xB681`, `0xB682` | `ERG_OVIP_DAT_DG_LUM_OFFSET_{DARKNESS,DAYLIGHT}` | `0x04` darkness (zero offset) and `0x02` daylight (`-2` under the display manager's 4-biased signed encoding) |
+
+Vehicle-specific telecoding and calibration defaults (vehicle silhouette `E3W = 0x07` selecting
+`carline_8` for the 7-seat C4 Grand Picasso II, `HWCONFIG` `0x0504BB…`, `VARIANTS` `0x04031D…`,
+LVDS2 `768 × 400` / `384 × 400` cluster windows, 10-slot driving aids, voice triggers, steering
+wheel `DVB = 0x0C`, and `DSH = 0x04` default ambiance) are installed via the public persistence
+calibration archive (`nac_image::factory::coding`). Hardware-specific items whose controllers are
+not yet emulated (multiplexed external CAN amplifier `BT6 = 0x02`, 360° panoramic camera, and
+semi-automatic CityPark) stay at their off/unfitted defaults, and binary calibration blobs and
+unit-unique identifiers are excluded.
 
 ### Checking it
 

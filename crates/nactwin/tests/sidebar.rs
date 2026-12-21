@@ -24,7 +24,7 @@ use nactwin::session::Session;
 use nactwin::settings::{Language, Overrides, Place, RadioSound, Settings, UserSettings};
 
 // Leave room for the wrapped weather disclosure and the Files feedback after a Logs click.
-const SCREEN: Rect = Rect { min: Pos2::ZERO, max: Pos2 { x: 1600.0, y: 1024.0 } };
+const SCREEN: Rect = Rect { min: Pos2::ZERO, max: Pos2 { x: 1600.0, y: 1080.0 } };
 
 struct NullFirmware;
 
@@ -142,6 +142,7 @@ impl Harness {
         let mut output = self.ctx.run_ui(raw, |ui| self.app.show(ui));
         output.textures_delta.clear();
         self.last_shapes = output.shapes.into_iter().map(|clipped| clipped.shape).collect();
+        assert!(!self.has_text_containing("\u{fffd}"), "missing glyph replacement in sidebar");
     }
 
     /// Finds the screen center of the first drawn text matching `needle`.
@@ -231,6 +232,12 @@ fn toggling_watchdog_and_radio_sound_in_the_sidebar_saves_settings_json() {
     let loaded = Settings::load(&h.data_dir).unwrap();
     assert_eq!(loaded.watchdog, Watchdog::Log);
     assert!(!loaded.radio_sound);
+    assert!(!loaded.usb_video);
+
+    h.click_text("USB video playback (off in the car)");
+    let loaded = Settings::load(&h.data_dir).unwrap();
+    assert!(loaded.usb_video);
+    assert!(h.app.settings().effective().usb_video);
 }
 
 #[test]

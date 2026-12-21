@@ -105,7 +105,7 @@ pub enum Gear {
 macro_rules! languages {
     ($($(#[$attr:meta])* $language:ident = $code:literal, $name:literal, $label:literal,
         $switch:literal;)*) => {
-        /// The display languages enabled by the emulated car's calibration.
+        /// The display languages supported by the car's BSI and firmware.
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
         pub enum Language {
             $($(#[$attr])* $language = $code,)*
@@ -115,8 +115,12 @@ macro_rules! languages {
             /// The installed translations in English alphabetical order.
             pub const ALL: &[Self] = &[$(Self::$language,)*];
 
-            /// The public calibration switches for the car's installed translations.
-            pub const SWITCHES: &[&str] = &[$(concat!("ERG_OVIP_DAT_DG_", $switch),)*];
+            /// The public calibration switch for this translation.
+            pub const fn switch(self) -> &'static str {
+                match self {
+                    $(Self::$language => concat!("ERG_OVIP_DAT_DG_", $switch),)*
+                }
+            }
 
             /// The language's name in the car settings and VUC protocol.
             pub const fn name(self) -> &'static str {
@@ -179,7 +183,7 @@ pub enum ClusterDisplayMode {
     /// No LVDS2 video requested (`0`).
     #[default]
     NoVideo = 0,
-    /// Full-screen 800×480 navigation map (`1`).
+    /// Full-screen navigation map (`1`, rendered at `768 × 400` in the `800 × 480` surface).
     FullScreen = 1,
     /// Pop-up map window (`2`).
     PopUp = 2,
@@ -188,19 +192,30 @@ pub enum ClusterDisplayMode {
 }
 
 impl ClusterDisplayMode {
-    /// Full LVDS2 cluster video surface width in pixels (`800 × 480`).
-    pub const FULL_WIDTH_PX: u16 = 800;
-    /// Embedded `Window` LVDS2 map width in pixels (`400 × 480`, matching the coding value
-    /// `ERG_OVIP_EXPORT_NAV_VIDEO_FENETRE_WIDTH = 0x0190`).
-    pub const WINDOW_WIDTH_PX: u16 = 400;
+    /// Physical LVDS2 framebuffer surface dimensions (`800 × 480`).
+    pub const SURFACE_WIDTH_PX: u16 = 800;
+    pub const SURFACE_HEIGHT_PX: u16 = 480;
+    /// Full-screen LVDS2 cluster map viewport in pixels (`768 × 400`, matching
+    /// `ERG_OVIP_EXPORT_NAV_VIDEO_FULL_WIDTH = 0x0300` and `FULL_HEIGHT = 0x0190`).
+    pub const FULL_WIDTH_PX: u16 = 768;
+    pub const FULL_HEIGHT_PX: u16 = 400;
+    /// Embedded `Window` LVDS2 map viewport in pixels (`384 × 400`, matching
+    /// `ERG_OVIP_EXPORT_NAV_VIDEO_FENETRE_WIDTH = 0x0180` and `FENETRE_HEIGHT = 0x0190`).
+    pub const WINDOW_WIDTH_PX: u16 = 384;
+    pub const WINDOW_HEIGHT_PX: u16 = 400;
 
-    /// Horizontal fraction of the `800 × 480` LVDS2 surface occupied by active video in this mode
-    /// (`1.0` for `FullScreen`, `WINDOW_WIDTH_PX / FULL_WIDTH_PX` for `Window`, `None` when no
-    /// LVDS2 video stream is requested).
-    pub const fn video_width_fraction(self) -> Option<f32> {
+    /// Horizontal and vertical fractions `(u_max, v_max)` of the `800 × 480` LVDS2 surface
+    /// occupied by active map video in this mode (`None` when no LVDS2 video stream is requested).
+    pub const fn video_uv_bounds(self) -> Option<(f32, f32)> {
         match self {
-            Self::FullScreen => Some(1.0),
-            Self::Window => Some(Self::WINDOW_WIDTH_PX as f32 / Self::FULL_WIDTH_PX as f32),
+            Self::FullScreen => Some((
+                Self::FULL_WIDTH_PX as f32 / Self::SURFACE_WIDTH_PX as f32,
+                Self::FULL_HEIGHT_PX as f32 / Self::SURFACE_HEIGHT_PX as f32,
+            )),
+            Self::Window => Some((
+                Self::WINDOW_WIDTH_PX as f32 / Self::SURFACE_WIDTH_PX as f32,
+                Self::WINDOW_HEIGHT_PX as f32 / Self::SURFACE_HEIGHT_PX as f32,
+            )),
             Self::NoVideo | Self::PopUp => None,
         }
     }
@@ -992,15 +1007,25 @@ mod tests {
         for signal in PERSONAL_WIDGET_BITS {
             assert_eq!(signal.get(&nav_frame), 1);
         }
-        assert_eq!(ClusterDisplayMode::NoVideo.video_width_fraction(), None);
-        assert_eq!(ClusterDisplayMode::PopUp.video_width_fraction(), None);
-        assert_eq!(ClusterDisplayMode::FullScreen.video_width_fraction(), Some(1.0));
+        assert_eq!(ClusterDisplayMode::NoVideo.video_uv_bounds(), None);
+        assert_eq!(ClusterDisplayMode::PopUp.video_uv_bounds(), None);
         assert_eq!(
-            ClusterDisplayMode::Window.video_width_fraction(),
-            Some(
+            ClusterDisplayMode::FullScreen.video_uv_bounds(),
+            Some((
+                ClusterDisplayMode::FULL_WIDTH_PX as f32
+                    / ClusterDisplayMode::SURFACE_WIDTH_PX as f32,
+                ClusterDisplayMode::FULL_HEIGHT_PX as f32
+                    / ClusterDisplayMode::SURFACE_HEIGHT_PX as f32,
+            ))
+        );
+        assert_eq!(
+            ClusterDisplayMode::Window.video_uv_bounds(),
+            Some((
                 ClusterDisplayMode::WINDOW_WIDTH_PX as f32
-                    / ClusterDisplayMode::FULL_WIDTH_PX as f32
-            )
+                    / ClusterDisplayMode::SURFACE_WIDTH_PX as f32,
+                ClusterDisplayMode::WINDOW_HEIGHT_PX as f32
+                    / ClusterDisplayMode::SURFACE_HEIGHT_PX as f32,
+            ))
         );
         assert_eq!(COOLANT.get(&engine), 59, "20 °C coolant");
         assert_eq!(REVERSE.get(&engine), 0);

@@ -198,6 +198,8 @@ pub struct MachineConfig {
     pub vuc: VucConfig,
     /// Vehicle coding overrides for the next calibration installation.
     pub coding: nac_image::factory::Coding,
+    /// Host-configurable factory hardware-info options applied when preparing the NAND image.
+    pub provision: nac_image::factory::ProvisionOptions,
     /// Files installed into the guest's root filesystem at every boot.
     pub payload: Vec<GuestFile>,
     /// Folder shared live with the guest at `/mnt/host` (needs a QEMU with 9p support).
@@ -260,6 +262,7 @@ impl MachineConfig {
             update,
             vuc: VucConfig::default(),
             coding: Default::default(),
+            provision: Default::default(),
             payload: Vec::new(),
             share: None,
             run_dir: run_dir.into(),

@@ -3,9 +3,10 @@
 //! display luminance coding), written on the NAND's raw partition in the firmware's formats (see
 //! docs/imageio.md).
 //!
-//! [`provision`] fills in only what is missing, so running it at every machine prepare brings
-//! both newly created and pre-existing NAND images up to date idempotently without overwriting
-//! state the firmware or user already wrote.
+//! [`provision`] fills in missing boot records, hardware info keys and secured coding
+//! idempotently on both newly created and pre-existing NAND images, and synchronises
+//! `MMS_VIDEO_ENABLED` in hardware info to [`ProvisionOptions::usb_video`] without overwriting any
+//! other state the firmware or user already wrote.
 
 #[cfg(feature = "calibration")]
 mod calibration;
@@ -26,8 +27,16 @@ use nac_iio::secured::{Secured, key as secured_key};
 
 use crate::nand::{Chip, ImageFlash};
 
+/// Host-configurable hardware-info options applied when provisioning a NAND image.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProvisionOptions {
+    /// Whether `ERG_OIP_HWI_MMS_VIDEO_ENABLED` (`0x8118`) enables USB video indexing and playback
+    /// (`0x01`) rather than the unit's factory value (`0x00`, off in the car).
+    pub usb_video: bool,
+}
+
 /// The hardware info of the emulated unit: a production Wave 2 board, as `csr_chip_power`
-/// tells boards apart, with addresses of its own.
+/// tells boards apart, with addresses of its own and factory defaults matching the reference car.
 pub fn hwinfo() -> HwInfo {
     // The connectivity board's configuration, as csr_chip_power reads it:
     let mut conn_config = [0u8; 32];
@@ -49,28 +58,28 @@ pub fn hwinfo() -> HwInfo {
         .with(key::WIFI_MACADDR, &[0x10, 0x53, 0x00, 0x5e, 0x00, 0x00])
         .with(key::CONN_CONFIG, &conn_config)
         .with(key::DIRANA_HERO_CONFIG, &dirana_hero_config())
-        // Enable video indexing, playback and DivX in the multimedia service: without this key
-        // `MMS_CONF_get_persistency_settings` disables all USB video support.
-        .with(key::MMS_VIDEO_ENABLED, &[1])
+        // Factory value is 0x00 (USB video disabled); `provision` updates this key to 0x01 when
+        // `ProvisionOptions::usb_video` is enabled.
+        .with(key::MMS_VIDEO_ENABLED, &[0])
         // Format version 1, no DAB module: the emulator has none.
         .with(key::DAB, &[1, 0, 0])
 }
 
-/// The secured persistence keys of the emulated Citroën NAC Wave 2 unit:
+/// The secured persistence keys of the emulated Citroën NAC Wave 2 unit, matching the reference
+/// car's secured container (`0x0636`/`0x0637`):
 ///
 /// - brand coding `1` selects Citroën (whose HMI universe is `Essentiel`);
-/// - single-display coding `0` matches the firmware update's factory default;
-/// - daylight luminance `8` matches the display manager's compiled nominal default and the
-///   firmware update's default for the local luminosity key;
-/// - darkness and daylight offsets `4` encode a zero offset under the display manager's
+/// - secondary display coding `1` selects the fitted 12" panoramic instrument cluster;
+/// - daylight luminance `0x0F` (index 15) matches the car's daylight luminance;
+/// - darkness offset `4` (`0`) and daylight offset `2` (`-2`) under the display manager's
 ///   4-biased signed encoding (`value - 4`).
 pub fn secured() -> Secured {
     Secured::new()
         .with(secured_key::BRAND_CFG, &[1])
-        .with(secured_key::SECOND_DISPLAY, &[0])
-        .with(secured_key::LUMINOSITY_DAYLIGHT, &[8])
+        .with(secured_key::SECOND_DISPLAY, &[1])
+        .with(secured_key::LUMINOSITY_DAYLIGHT, &[0x0f])
         .with(secured_key::LUM_OFFSET_DARKNESS, &[4])
-        .with(secured_key::LUM_OFFSET_DAYLIGHT, &[4])
+        .with(secured_key::LUM_OFFSET_DAYLIGHT, &[2])
 }
 
 /// The radio's tuner, as `brsCore` reads it: format version 2 (33 bytes), two antennas for phase
@@ -100,20 +109,25 @@ fn secured_image() -> Vec<u8> {
 }
 
 /// Ensures `image` (an image of `chip`, with at least the raw partition's eraseblocks) carries
-/// what the factory puts on a new unit's raw partition, filling in only what is missing:
+/// what the factory puts on a new unit's raw partition, filling in missing state and synchronising
+/// [`ProvisionOptions`]:
 ///
 /// - the i.MX6 FCB copies in PEBs `0..4`, only if all four PEBs are erased;
 /// - the empty DBBT copies in PEBs `4..8`, only if all four PEBs are erased;
 /// - the hardware info (`0x0606`) in NBA's volume: written fresh if neither `0x0606` nor `0x0635`
 ///   is mapped, or upgraded in place (writing a new LEB copy and discarding the old PEB) if the
-///   newest mapped copy is missing any factory keys from [`hwinfo`], without overwriting existing
-///   keys;
+///   newest mapped copy is missing any factory keys from [`hwinfo`] or its `MMS_VIDEO_ENABLED`
+///   value differs from `options.usb_video`, leaving all other existing keys untouched;
 /// - the secured container (`0x0636`) in NBA's volume, only if neither `0x0636` nor `0x0637` is
 ///   already mapped.
 ///
 /// Returns `Ok(true)` if any bytes were written, or `Ok(false)` when everything was already
-/// present (so running this again on an already-provisioned image writes nothing).
-pub fn provision(image: &mut (impl Read + Write + Seek), chip: Chip) -> io::Result<bool> {
+/// up to date (so running this again with unchanged options writes nothing).
+pub fn provision(
+    image: &mut (impl Read + Write + Seek),
+    chip: Chip,
+    options: ProvisionOptions,
+) -> io::Result<bool> {
     let volume = nba::Volume::UNIT;
     let layout = chip.nba_layout();
     if layout != nba::Layout::UNIT || chip.blocks < volume.usable().end {
@@ -135,7 +149,7 @@ pub fn provision(image: &mut (impl Read + Write + Seek), chip: Chip) -> io::Resu
 
     let map = nba::Map::scan(&mut flash, layout, volume)?;
     let mut alloc = BlockAllocator::new(layout, volume, &map);
-    wrote |= alloc.ensure_hwinfo(&mut flash)?;
+    wrote |= alloc.ensure_hwinfo(&mut flash, options)?;
     wrote |= alloc.ensure_image(&mut flash, ImageId::SECURED, &secured_image())?;
     Ok(wrote)
 }
@@ -155,6 +169,7 @@ impl<'a> BlockAllocator<'a> {
     fn ensure_hwinfo(
         &mut self,
         flash: &mut impl nba::FlashWrite<Error = io::Error>,
+        options: ProvisionOptions,
     ) -> io::Result<bool> {
         let (std_leb, _) = nba::place(ImageId::HWINFO).expect("HWINFO has a place in flash table");
         let (alt_leb, _) =
@@ -185,7 +200,9 @@ impl<'a> BlockAllocator<'a> {
             None => (ImageId::HWINFO, [0, 0, 0, 1], Writes::FIRST, None, HwInfo::new()),
         };
 
-        if !info.merge_missing(&hwinfo()) {
+        let mut changed = info.merge_missing(&hwinfo());
+        changed |= info.set(key::MMS_VIDEO_ENABLED, &[u8::from(options.usb_video)]);
+        if !changed {
             return Ok(false);
         }
 
@@ -306,17 +323,17 @@ mod tests {
         }
         let serial = info.get(key::SERIAL_NUMBER_DEVICE).unwrap();
         assert!(serial.len() <= 16 && serial.is_ascii());
-        assert_eq!(info.get(key::MMS_VIDEO_ENABLED), Some(&[1][..]));
+        assert_eq!(info.get(key::MMS_VIDEO_ENABLED), Some(&[0][..]));
     }
 
     #[test]
     fn the_unit_is_coded_as_a_citroen_with_valid_luminance_defaults() {
         let sec = secured();
         assert_eq!(sec.get(secured_key::BRAND_CFG), Some(&[1][..]));
-        assert_eq!(sec.get(secured_key::SECOND_DISPLAY), Some(&[0][..]));
-        assert_eq!(sec.get(secured_key::LUMINOSITY_DAYLIGHT), Some(&[8][..]));
+        assert_eq!(sec.get(secured_key::SECOND_DISPLAY), Some(&[1][..]));
+        assert_eq!(sec.get(secured_key::LUMINOSITY_DAYLIGHT), Some(&[0x0f][..]));
         assert_eq!(sec.get(secured_key::LUM_OFFSET_DARKNESS), Some(&[4][..]));
-        assert_eq!(sec.get(secured_key::LUM_OFFSET_DAYLIGHT), Some(&[4][..]));
+        assert_eq!(sec.get(secured_key::LUM_OFFSET_DAYLIGHT), Some(&[2][..]));
 
         let image = secured_image();
         let header = Header::of(&image).unwrap();
@@ -341,11 +358,11 @@ mod tests {
         // volume needs.
         let chip = Chip { blocks: 96, ..Chip::UNIT };
         let mut image = erased_raw_partition(chip);
-        assert!(provision(&mut image, chip).unwrap());
+        assert!(provision(&mut image, chip, ProvisionOptions::default()).unwrap());
         let after_first = image.get_ref().clone();
 
         // Provisioning again changes nothing.
-        assert!(!provision(&mut image, chip).unwrap());
+        assert!(!provision(&mut image, chip, ProvisionOptions::default()).unwrap());
         assert_eq!(image.get_ref(), &after_first);
 
         let mut flash = ImageFlash::new(chip, &mut image);
@@ -383,7 +400,10 @@ mod tests {
         assert_eq!(names, ["iio_0636", "iio_0606"]);
 
         let small = Chip { blocks: 95, ..chip };
-        assert!(provision(&mut Cursor::new(Vec::new()), small).is_err(), "too small");
+        assert!(
+            provision(&mut Cursor::new(Vec::new()), small, ProvisionOptions::default()).is_err(),
+            "too small"
+        );
     }
 
     #[test]
@@ -424,7 +444,7 @@ mod tests {
             .unwrap();
         }
 
-        provision(&mut image, chip).unwrap();
+        provision(&mut image, chip, ProvisionOptions::default()).unwrap();
         let mut flash = ImageFlash::new(chip, &mut image);
         let map = Map::scan(&mut flash, Layout::UNIT, Volume::UNIT).unwrap();
 
@@ -468,7 +488,7 @@ mod tests {
             )
             .unwrap();
         }
-        provision(&mut custom, chip).unwrap();
+        provision(&mut custom, chip, ProvisionOptions::default()).unwrap();
         let mut flash = ImageFlash::new(chip, &mut custom);
         let mut page0 = vec![0u8; Layout::UNIT.page];
         flash.read_page(0, &mut page0).unwrap();
@@ -498,9 +518,9 @@ mod tests {
             )
             .unwrap();
         }
-        assert!(provision(&mut mapped, chip).unwrap());
+        assert!(provision(&mut mapped, chip, ProvisionOptions::default()).unwrap());
         let snapshot = mapped.get_ref().clone();
-        assert!(!provision(&mut mapped, chip).unwrap());
+        assert!(!provision(&mut mapped, chip, ProvisionOptions::default()).unwrap());
         assert_eq!(mapped.get_ref(), &snapshot, "mapped LEB never leaks PEBs on repeat provision");
     }
 
@@ -549,9 +569,9 @@ mod tests {
         let legacy_bytes = legacy_hwinfo_without_video().image([0, 0, 0, 2], Writes::FIRST);
         write_test_leb(&mut image, chip, 16, hwi_leb, 1, 1, &legacy_bytes);
 
-        assert!(provision(&mut image, chip).unwrap());
+        assert!(provision(&mut image, chip, ProvisionOptions::default()).unwrap());
         let after_upgrade = image.get_ref().clone();
-        assert!(!provision(&mut image, chip).unwrap());
+        assert!(!provision(&mut image, chip, ProvisionOptions::default()).unwrap());
         assert_eq!(image.get_ref(), &after_upgrade, "second provision is a no-op");
 
         assert_eq!(peb_state(&mut image, chip, 16), nba::BlockState::Discarded);
@@ -567,25 +587,27 @@ mod tests {
         assert_eq!(hdr.writes, Writes { count: 2, generation: 1 });
         let parsed = HwInfo::parse(&bytes[nac_iio::image::HEADER_SIZE..]).unwrap();
         assert_eq!(parsed.get(key::SERIAL_NUMBER_DEVICE), Some(&b"CUSTOM0000000001"[..]));
+        assert_eq!(parsed.get(key::MMS_VIDEO_ENABLED), Some(&[0][..]));
+
+        // Toggling usb_video updates MMS_VIDEO_ENABLED in place while keeping other keys intact.
+        let enabled = ProvisionOptions { usb_video: true };
+        assert!(provision(&mut image, chip, enabled).unwrap());
+        assert!(!provision(&mut image, chip, enabled).unwrap(), "idempotent once enabled");
+        assert_eq!(peb_state(&mut image, chip, 17), nba::BlockState::Discarded);
+        assert_eq!(peb_state(&mut image, chip, 18), nba::BlockState::InUse);
+        let mut flash = ImageFlash::new(chip, &mut image);
+        let map = Map::scan(&mut flash, Layout::UNIT, Volume::UNIT).unwrap();
+        let (_, bytes) =
+            nba::read_image(&mut flash, Layout::UNIT, &map, ImageId::HWINFO).unwrap().unwrap();
+        let parsed = HwInfo::parse(&bytes[nac_iio::image::HEADER_SIZE..]).unwrap();
+        assert_eq!(parsed.get(key::SERIAL_NUMBER_DEVICE), Some(&b"CUSTOM0000000001"[..]));
         assert_eq!(parsed.get(key::MMS_VIDEO_ENABLED), Some(&[1][..]));
 
-        // Explicit user/firmware override (MMS_VIDEO_ENABLED = 0) is never overwritten.
-        let mut disabled = erased_raw_partition(chip);
-        let disabled_hwi = legacy_hwinfo_without_video().with(key::MMS_VIDEO_ENABLED, &[0]);
-        write_test_leb(
-            &mut disabled,
-            chip,
-            16,
-            hwi_leb,
-            1,
-            1,
-            &disabled_hwi.image([0, 0, 0, 1], Writes::FIRST),
-        );
-        provision(&mut disabled, chip).unwrap();
-        assert_eq!(peb_state(&mut disabled, chip, 16), nba::BlockState::InUse);
-        let mut flash = ImageFlash::new(chip, &mut disabled);
+        // Switching back to the default (usb_video = false) restores 0x00 idempotently.
+        assert!(provision(&mut image, chip, ProvisionOptions::default()).unwrap());
+        assert!(!provision(&mut image, chip, ProvisionOptions::default()).unwrap());
+        let mut flash = ImageFlash::new(chip, &mut image);
         let map = Map::scan(&mut flash, Layout::UNIT, Volume::UNIT).unwrap();
-        assert_eq!(map.peb(hwi_leb), Some(16), "HWINFO with all keys present was not rewritten");
         let (_, bytes) =
             nba::read_image(&mut flash, Layout::UNIT, &map, ImageId::HWINFO).unwrap().unwrap();
         let parsed = HwInfo::parse(&bytes[nac_iio::image::HEADER_SIZE..]).unwrap();
@@ -612,9 +634,9 @@ mod tests {
         write_test_leb(&mut paired, chip, 16, std_leb, 1, 1, &std_bytes);
         write_test_leb(&mut paired, chip, 17, alt_leb, 2, 1, &alt_bytes);
 
-        assert!(provision(&mut paired, chip).unwrap());
+        assert!(provision(&mut paired, chip, ProvisionOptions::default()).unwrap());
         let snapshot = paired.get_ref().clone();
-        assert!(!provision(&mut paired, chip).unwrap());
+        assert!(!provision(&mut paired, chip, ProvisionOptions::default()).unwrap());
         assert_eq!(paired.get_ref(), &snapshot, "repeat provision on paired HWINFO is a no-op");
         assert_eq!(peb_state(&mut paired, chip, 17), nba::BlockState::Discarded);
         assert_eq!(peb_state(&mut paired, chip, 18), nba::BlockState::InUse);
@@ -630,7 +652,7 @@ mod tests {
         );
         let parsed = HwInfo::parse(&hwi_cached[nac_iio::image::HEADER_SIZE..]).unwrap();
         assert_eq!(parsed.get(key::SERIAL_NUMBER_DEVICE), Some(&b"CUSTOM0000000001"[..]));
-        assert_eq!(parsed.get(key::MMS_VIDEO_ENABLED), Some(&[1][..]));
+        assert_eq!(parsed.get(key::MMS_VIDEO_ENABLED), Some(&[0][..]));
     }
 
     #[test]
@@ -645,9 +667,9 @@ mod tests {
         let bad_fli =
             nac_iio::image::fli(ImageId::HWINFO, [0, 0, 0, 1], Writes::FIRST, &bad_container);
         write_test_leb(&mut corrupt, chip, 16, hwi_leb, 1, 1, &bad_fli);
-        assert!(provision(&mut corrupt, chip).unwrap());
+        assert!(provision(&mut corrupt, chip, ProvisionOptions::default()).unwrap());
         let snapshot = corrupt.get_ref().clone();
-        assert!(!provision(&mut corrupt, chip).unwrap());
+        assert!(!provision(&mut corrupt, chip, ProvisionOptions::default()).unwrap());
         assert_eq!(corrupt.get_ref(), &snapshot);
         assert_eq!(peb_state(&mut corrupt, chip, 16), nba::BlockState::InUse);
 
@@ -658,7 +680,7 @@ mod tests {
         for (i, peb) in (17..Volume::UNIT.usable().end).enumerate() {
             write_test_leb(&mut full, chip, peb, 20 + (i as u32 % 30), 2 + i as u32, 1, b"fill");
         }
-        let err = provision(&mut full, chip).unwrap_err();
+        let err = provision(&mut full, chip, ProvisionOptions::default()).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::StorageFull);
         assert_eq!(peb_state(&mut full, chip, 16), nba::BlockState::InUse);
     }

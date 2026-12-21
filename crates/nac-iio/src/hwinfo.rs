@@ -65,6 +65,21 @@ impl HwInfo {
         self.entries.iter().find(|(k, _)| *k == key).map(|(_, v)| v.as_slice())
     }
 
+    /// Sets `key` to `value` (updating an existing entry in place or appending a new one).
+    /// Returns `true` if the container changed.
+    pub fn set(&mut self, key: u16, value: &[u8]) -> bool {
+        if let Some((_, existing)) = self.entries.iter_mut().find(|(k, _)| *k == key) {
+            if existing.as_slice() == value {
+                return false;
+            }
+            existing.clear();
+            existing.extend_from_slice(value);
+            return true;
+        }
+        self.entries.push((key, value.to_vec()));
+        true
+    }
+
     /// Appends every key from `defaults` that is not already present, preserving existing keys and
     /// values. Returns `true` if any key was added.
     pub fn merge_missing(&mut self, defaults: &Self) -> bool {
@@ -169,5 +184,17 @@ mod tests {
         assert_eq!(existing.get(key::MMS_VIDEO_ENABLED), Some(&[1][..]));
         assert_eq!(existing.get(key::BT_MACADDR), Some(&[2; 6][..]));
         assert!(!existing.merge_missing(&defaults));
+    }
+
+    #[test]
+    fn set_updates_existing_key_or_appends_new_key_idempotently() {
+        let mut info = HwInfo::new().with(key::DAB, &[1, 0, 0]);
+        assert!(!info.set(key::DAB, &[1, 0, 0]));
+        assert!(info.set(key::MMS_VIDEO_ENABLED, &[0]));
+        assert_eq!(info.get(key::MMS_VIDEO_ENABLED), Some(&[0][..]));
+        assert!(!info.set(key::MMS_VIDEO_ENABLED, &[0]));
+        assert!(info.set(key::MMS_VIDEO_ENABLED, &[1]));
+        assert_eq!(info.get(key::MMS_VIDEO_ENABLED), Some(&[1][..]));
+        assert_eq!(info.get(key::DAB), Some(&[1, 0, 0][..]));
     }
 }

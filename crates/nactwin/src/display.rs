@@ -76,7 +76,7 @@ impl Outputs {
             let (area, rgba) = fb.region(areas.touchscreen);
             upload(ctx, &mut self.touchscreen, "touchscreen", area, &rgba);
         }
-        if self.cluster_mode.video_width_fraction().is_some()
+        if self.cluster_mode.video_uv_bounds().is_some()
             && damage.is_some_and(|d| areas.cluster.intersects(&d))
         {
             let (area, rgba) = fb.region(areas.cluster);

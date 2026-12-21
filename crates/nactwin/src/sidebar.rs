@@ -352,6 +352,19 @@ impl Sidebar {
             actions.push(SidebarAction::ShutdownMediaEvo(after_run));
         }
 
+        if let Some(usb_video) = setting_checkbox(
+            ui,
+            "USB video playback (off in the car)",
+            self.settings.saved().usb_video,
+            None,
+            "Off by default, matching the car (factory hardware info sets MMS_VIDEO_ENABLED to \
+             00). Enable to set it to 01 so the multimedia service indexes and plays USB video \
+             files via software decoding. Saved in settings.json; applies from the next start.",
+        ) && self.settings.set_usb_video(usb_video)
+        {
+            self.apply_and_save_settings(session);
+        }
+
         if ui
             .add_enabled(
                 self.settings.saved().clock_offset_minutes != 0,

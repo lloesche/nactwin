@@ -18,8 +18,8 @@ pub(super) struct Selection {
     pub feed: Option<ClusterDisplayMode>,
 }
 
-/// Compile-time invariant locking the two equal `"Personal"` slots, and
-/// the coded `Window`-mode LVDS2 map width (`slot width == WINDOW_WIDTH_PX == pane / 2`).
+/// Compile-time invariant locking the two equal `"Personal"` slots to the half-pane ratio
+/// between the coded `Window` (`384 px`) and `FullScreen` (`768 px`) LVDS2 map widths.
 const _: () = {
     assert!(
         ClusterDisplayMode::WINDOW_WIDTH_PX as usize * 2
@@ -28,14 +28,11 @@ const _: () = {
 };
 
 /// Horizontal fraction of `pane` occupied by one `"Personal"` slot (`WINDOW_WIDTH_PX /
-/// FULL_WIDTH_PX`), resolved at compile time from [`ClusterDisplayMode::Window`].
-const SLOT_WIDTH_FRAC: f32 = match ClusterDisplayMode::Window.video_width_fraction() {
-    Some(frac) => frac,
-    None => panic!("Window mode must define a video width fraction"),
-};
+/// FULL_WIDTH_PX = 1/2`), matching the half-pane ratio between `Window` and `FullScreen` modes.
+const SLOT_WIDTH_FRAC: f32 =
+    ClusterDisplayMode::WINDOW_WIDTH_PX as f32 / ClusterDisplayMode::FULL_WIDTH_PX as f32;
 
-/// Splits `pane` into the `[Left, Right]` slots whose width equals the `Window` LVDS2 map width
-/// (`pane.width() * SLOT_WIDTH_FRAC`).
+/// Splits `pane` into the `[Left, Right]` slots (`pane.width() * SLOT_WIDTH_FRAC`).
 pub(super) fn slot_rects(pane: Rect) -> [Rect; 2] {
     let split_x = pane.min.x + pane.width() * SLOT_WIDTH_FRAC;
     [
@@ -106,10 +103,7 @@ mod tests {
         assert_eq!(left.min, pane.min);
         assert_eq!(right.max, pane.max);
         assert_eq!(left.max.x, right.min.x);
-        assert_eq!(
-            left.width(),
-            pane.width() * ClusterDisplayMode::Window.video_width_fraction().unwrap()
-        );
+        assert_eq!(left.width(), pane.width() * SLOT_WIDTH_FRAC);
     }
 
     #[test]

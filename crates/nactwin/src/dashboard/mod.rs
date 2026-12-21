@@ -871,7 +871,20 @@ mod tests {
                     dashboard.show(ui, screen, &displays, vehicle, None, &input, None, now);
                 },
             );
-            collect_painted_shapes(&out.shapes)
+            let mut map_uv = None;
+            for clipped in &out.shapes {
+                if let egui::Shape::Mesh(mesh) = &clipped.shape
+                    && mesh.texture_id == map_tex
+                {
+                    map_uv = mesh
+                        .vertices
+                        .iter()
+                        .map(|v| (v.uv.x, v.uv.y))
+                        .reduce(|(ax, ay), (bx, by)| (ax.max(bx), ay.max(by)));
+                }
+            }
+            let (texts, textures) = collect_painted_shapes(&out.shapes);
+            (texts, textures, map_uv)
         };
 
         // 0. Default parked & locked cockpit: Dark upper panel, no cluster map.
@@ -892,7 +905,7 @@ mod tests {
             dashboard.cluster_display_mode(vehicle.upper_display(), None),
             ClusterDisplayMode::NoVideo
         );
-        let (splash_texts, splash_tex_brake) = draw_frame(&mut dashboard, &vehicle, t_unlock);
+        let (splash_texts, splash_tex_brake, _) = draw_frame(&mut dashboard, &vehicle, t_unlock);
         assert_eq!(splash_texts, ["0.0", "10000"]);
         assert!(dashboard.sprites.keys().any(|k| matches!(
             k,
@@ -903,14 +916,14 @@ mod tests {
 
         // Releasing the parking brake drops the parking-brake sprite while keeping the splash.
         vehicle.set_handbrake(false);
-        let (splash_texts_no_brake, splash_tex_no_brake) =
+        let (splash_texts_no_brake, splash_tex_no_brake, _) =
             draw_frame(&mut dashboard, &vehicle, t_unlock + Duration::from_millis(10));
         assert_eq!(splash_texts_no_brake, ["0.0", "10000"]);
         assert_eq!(splash_tex_brake.len(), splash_tex_no_brake.len() + 1);
 
         // After 4200 ms the header brick wipe completes on the steady brake+START prompt.
         let t_prompt = t_unlock + Duration::from_millis(4200);
-        let (pre_texts, pre_tex_no_brake) = draw_frame(&mut dashboard, &vehicle, t_prompt);
+        let (pre_texts, pre_tex_no_brake, _) = draw_frame(&mut dashboard, &vehicle, t_prompt);
         assert_eq!(pre_texts, ["0.0", "10000"]);
         assert!(pre_tex_no_brake.contains(&touch_tex));
         assert!(!pre_tex_no_brake.contains(&map_tex));
@@ -924,7 +937,7 @@ mod tests {
             ClusterDisplayMode::FullScreen
         );
         let t_ign = t_prompt + Duration::from_millis(20);
-        let (rev_texts, rev_tex) = draw_frame(&mut dashboard, &vehicle, t_ign);
+        let (rev_texts, rev_tex, _) = draw_frame(&mut dashboard, &vehicle, t_ign);
         assert_eq!(rev_texts, ["0.0", "10000"]);
         assert!(rev_tex.contains(&touch_tex));
         assert!(!rev_tex.contains(&map_tex));
@@ -946,7 +959,8 @@ mod tests {
         )));
 
         let t_steady = t_ign + Duration::from_millis(2050);
-        let (cluster_texts, cluster_tex) = draw_frame(&mut dashboard, &vehicle, t_steady);
+        let (cluster_texts, cluster_tex, cluster_uv) =
+            draw_frame(&mut dashboard, &vehicle, t_steady);
         // Sample-matching values (`P`, `20`/`10`/`0`, `0`) use crisp `recipes.type` outlines,
         // while differing readings (`20` °C vs `10`, `0.0` km vs `731.0`, `10000` vs `76738`)
         // render via pure-white font text.
@@ -959,6 +973,7 @@ mod tests {
         }
         assert!(cluster_tex.contains(&touch_tex));
         assert!(cluster_tex.contains(&map_tex));
+        assert_eq!(cluster_uv, ClusterDisplayMode::FullScreen.video_uv_bounds());
         assert!(dashboard.sprites.keys().any(|k| matches!(
             k,
             SpriteKey::Recipe { backdrop: None, recipe: MotionRecipe::Service, translated: false }
@@ -967,7 +982,7 @@ mod tests {
         assert!(!dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-speed-limit"))));
 
         let t_clear = t_ign + Duration::from_millis(7200);
-        let (_, clear_tex) = draw_frame(&mut dashboard, &vehicle, t_clear);
+        let (_, clear_tex, _) = draw_frame(&mut dashboard, &vehicle, t_clear);
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("speed-unit"))));
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-speed-limit"))));
         assert!(clear_tex.len() < cluster_tex.len());
@@ -989,7 +1004,7 @@ mod tests {
             t_clear + Duration::from_millis(30),
         ));
         let t_minimal = t_clear + Duration::from_millis(30 + 1050);
-        let (minimal_texts, minimal_tex) = draw_frame(&mut dashboard, &vehicle, t_minimal);
+        let (minimal_texts, minimal_tex, _) = draw_frame(&mut dashboard, &vehicle, t_minimal);
         assert_eq!(
             dashboard.cluster_display_mode(vehicle.upper_display(), None),
             ClusterDisplayMode::NoVideo
@@ -1016,7 +1031,7 @@ mod tests {
             t_minimal + Duration::from_millis(30),
         ));
         let t_assist = t_minimal + Duration::from_millis(30 + 1050);
-        let (assist_texts, assist_tex) = draw_frame(&mut dashboard, &vehicle, t_assist);
+        let (assist_texts, assist_tex, _) = draw_frame(&mut dashboard, &vehicle, t_assist);
         assert_eq!(
             dashboard.cluster_display_mode(vehicle.upper_display(), None),
             ClusterDisplayMode::NoVideo
@@ -1032,7 +1047,7 @@ mod tests {
             UpperDisplay::Cluster,
             t_assist + Duration::from_millis(10),
         ));
-        let (blackout_texts, blackout_tex) =
+        let (blackout_texts, blackout_tex, _) =
             draw_frame(&mut dashboard, &vehicle, t_assist + Duration::from_millis(10));
         assert_eq!(
             dashboard.cluster_display_mode(vehicle.upper_display(), None),
@@ -1050,7 +1065,7 @@ mod tests {
             dashboard.cluster_display_mode(vehicle.upper_display(), None),
             ClusterDisplayMode::NoVideo
         );
-        let (dark_texts, dark_tex) =
+        let (dark_texts, dark_tex, _) =
             draw_frame(&mut dashboard, &vehicle, t_assist + Duration::from_millis(20));
         assert!(
             dark_texts.is_empty(),
@@ -1521,16 +1536,20 @@ mod tests {
                         dashboard.show(ui, screen, current, vehicle, cluster, &input, None, now);
                     },
                 );
-                let mut max_u = None;
+                let mut max_uv = None;
                 for clipped in &out.shapes {
                     if let egui::Shape::Mesh(mesh) = &clipped.shape
                         && mesh.texture_id == map_handle.id()
                     {
-                        max_u = mesh.vertices.iter().map(|v| v.uv.x).reduce(f32::max);
+                        max_uv = mesh
+                            .vertices
+                            .iter()
+                            .map(|v| (v.uv.x, v.uv.y))
+                            .reduce(|(ax, ay), (bx, by)| (ax.max(bx), ay.max(by)));
                     }
                 }
                 let (texts, textures) = collect_painted_shapes(&out.shapes);
-                (texts, textures, max_u)
+                (texts, textures, max_uv)
             };
 
         dashboard.motion.observe(UpperDisplay::Cluster, t0);
@@ -1561,9 +1580,9 @@ mod tests {
             ClusterDisplayMode::Window
         );
         let t_steady = t0 + Duration::from_millis(1200);
-        let (_, textures, max_u) = draw_frame(&mut dashboard, &vehicle, None, t_steady);
+        let (_, textures, max_uv) = draw_frame(&mut dashboard, &vehicle, None, t_steady);
         assert!(textures.contains(&map_handle.id()), "default Personal must paint Window map");
-        assert_eq!(max_u, ClusterDisplayMode::Window.video_width_fraction());
+        assert_eq!(max_uv, ClusterDisplayMode::Window.video_uv_bounds());
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::IdleNeedle)));
         assert!(
             dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::PersonalLayer("rpm-dial")))
@@ -1595,8 +1614,8 @@ mod tests {
             start + Duration::from_millis(125),
         );
         assert!(fading.contains(&map_handle.id()));
-        assert_eq!(crop, Some(0.5));
-        let (_, textures2, max_u2) = draw_frame(
+        assert_eq!(crop, ClusterDisplayMode::Window.video_uv_bounds());
+        let (_, textures2, max_uv2) = draw_frame(
             &mut dashboard,
             &vehicle,
             Some(&cluster),
@@ -1604,7 +1623,7 @@ mod tests {
         );
         assert!(dashboard.last_window.is_none());
         assert!(!textures2.contains(&map_handle.id()), "non-Nav Personal must not paint LVDS2 map");
-        assert_eq!(max_u2, None);
+        assert_eq!(max_uv2, None);
         assert!(
             dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::PersonalLayer("trip-heading")))
         );
@@ -1627,9 +1646,9 @@ mod tests {
             dashboard.cluster_display_mode(UpperDisplay::Cluster, Some(&cluster)),
             ClusterDisplayMode::Window
         );
-        let (_, textures3, max_u3) = settled_frame(&mut dashboard, &vehicle, &cluster);
+        let (_, textures3, max_uv3) = settled_frame(&mut dashboard, &vehicle, &cluster);
         assert!(textures3.contains(&map_handle.id()));
-        assert_eq!(max_u3, ClusterDisplayMode::Window.video_width_fraction());
+        assert_eq!(max_uv3, ClusterDisplayMode::Window.video_uv_bounds());
         assert!(
             dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::PersonalLayer("temp-symbols")))
         );

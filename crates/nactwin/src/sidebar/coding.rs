@@ -34,10 +34,9 @@ fn display_name(key: &str, entry: &CodingEntry) -> &'static str {
     if entry.group != "Languages" {
         return entry.group;
     }
-    Language::SWITCHES
+    Language::ALL
         .iter()
-        .zip(Language::ALL)
-        .find_map(|(&switch, language)| (switch == key).then(|| language.label()))
+        .find_map(|lang| (lang.switch() == key).then(|| lang.label()))
         .unwrap_or(entry.group)
 }
 

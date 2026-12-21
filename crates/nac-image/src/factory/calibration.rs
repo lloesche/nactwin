@@ -352,12 +352,8 @@ mod tests {
     fn demo_package() -> Vec<u8> {
         let mut table = BTreeMap::new();
         let mut factory = BTreeMap::new();
-        for key in coding::car_keys().chain(["extra"]) {
-            let (size, permission) = match key {
-                "ERG_OVIP_LOADING_SETUP_HWCONFIG" => (10, "RO"),
-                "extra" => (2, "RW"),
-                _ => (1, "RW"),
-            };
+        for (key, size) in coding::car_key_sizes().chain([("extra", 2)]) {
+            let permission = if key == "ERG_OVIP_LOADING_SETUP_HWCONFIG" { "RO" } else { "RW" };
             table.insert(
                 key,
                 serde_json::json!({
@@ -408,7 +404,7 @@ mod tests {
         assert_eq!(report.ignored, [variants]);
         assert_eq!(
             unpack_json(&bytes)[Path::new(DEFAULTS)]["resources"][variants]["data"],
-            "1234A9567890ABCDEF12"
+            "1637BD567890ABCDEF12"
         );
     }
 
@@ -423,7 +419,7 @@ mod tests {
         for (bytes, expected) in [(factory, "00"), (car, "01")] {
             let files = unpack_json(&bytes);
             let resources = &files[Path::new(DEFAULTS)]["resources"];
-            assert_eq!(resources[variants]["data"], "1234A9567890ABCDEF12");
+            assert_eq!(resources[variants]["data"], "1637BD567890ABCDEF12");
             assert_eq!(resources[switch]["data"], expected);
         }
     }
@@ -472,10 +468,12 @@ mod tests {
         assert_eq!(resources["ERG_DTQ_BTEL_DATE_TIME_ZONE_INIT_000"]["data"], "34");
         assert_eq!(resources["ERG_OVIP_BTEL_BT"]["data"], "01");
         assert_eq!(resources["ERG_OVIP_APW_BTEL_OPTION_BLUETOOTH_000"]["data"], "01");
-        assert_eq!(resources["ERG_DSH_BTEL_AMBIANCE_DEFAULT_000"]["data"], "02");
+        assert_eq!(resources["ERG_DSH_BTEL_AMBIANCE_DEFAULT_000"]["data"], "04");
         assert_eq!(resources["ERG_OVIP_DAT_DG_GERMAN"]["data"], "01");
+        assert_eq!(resources["ERG_OVIP_DAT_DG_SIMPLIFIED_CHINESE"]["data"], "00");
+        assert_eq!(resources["ERG_OVIP_E3W_BTEL_DAT_DG_CARLINE_002"]["data"], "07");
         assert_eq!(resources["ERG_OVIP_BTEL_OPTION_EXPORT_MEDIA_000"]["data"], "01");
-        assert_eq!(resources["ERG_OVIP_LOADING_SETUP_HWCONFIG"]["data"], "00000200000000000000");
+        assert_eq!(resources["ERG_OVIP_LOADING_SETUP_HWCONFIG"]["data"], "0504BB00000000000000");
         let table = files[Path::new(TABLE)]["resources"].as_object().unwrap();
         assert_eq!(resources.len(), table.len());
     }

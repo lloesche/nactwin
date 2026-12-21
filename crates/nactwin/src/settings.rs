@@ -39,6 +39,8 @@
 //!   head unit stays in `UserOn` after ignition off until the driver's door opens, the car locks,
 //!   power save activates, or the simulated BSI's 3-minute bus sleep timer expires
 //!   (emulator limit: the VUC's CAN keep-awake request to the BSI is not yet identified).
+//! - `usb_video`: whether `MMS_VIDEO_ENABLED` (`0x8118`) in hardware info enables USB video
+//!   indexing and software-decoded playback (`0x01`). Default `false` (`0x00`, off in the car).
 
 use std::fs;
 use std::io::{self, Write};
@@ -116,6 +118,9 @@ pub struct Settings {
     #[serde(with = "watchdog_serde")]
     pub watchdog: Watchdog,
     pub shutdown_media_evo: bool,
+    /// Enable USB video indexing and playback (`MMS_VIDEO_ENABLED = 0x01` in hardware info);
+    /// off by default, matching the car (`0x00`).
+    pub usb_video: bool,
     /// Adjustment requested by the head unit, relative to the PC's local clock.
     pub clock_offset_minutes: i32,
     /// Only vehicle coding that differs from the emulated car.
@@ -157,6 +162,7 @@ impl Default for Settings {
             radio_sound: true,
             watchdog: Watchdog::Reset,
             shutdown_media_evo: false,
+            usb_video: false,
             clock_offset_minutes: 0,
             coding: Default::default(),
         }
@@ -178,6 +184,8 @@ pub struct Overrides {
 pub struct EffectiveSettings {
     /// The saved vehicle coding takes effect on the next boot.
     pub coding: nac_image::factory::Coding,
+    /// Hardware-info `MMS_VIDEO_ENABLED` toggle for the next boot (`false` = `0x00`, off in car).
+    pub usb_video: bool,
     pub place: Place,
     pub radio_sound: RadioSound,
     pub watchdog: Watchdog,
@@ -258,7 +266,13 @@ impl UserSettings {
             RadioSound::Off
         });
         let watchdog = self.overrides.watchdog.unwrap_or(self.saved.watchdog);
-        EffectiveSettings { place, radio_sound, watchdog, coding: self.saved.coding.clone() }
+        EffectiveSettings {
+            place,
+            radio_sound,
+            watchdog,
+            coding: self.saved.coding.clone(),
+            usb_video: self.saved.usb_video,
+        }
     }
 
     /// Records the latest confirmed change, skipping redundant writes.
@@ -306,6 +320,16 @@ impl UserSettings {
             return false;
         }
         self.saved.language = language;
+        true
+    }
+
+    /// Updates the persisted `MMS_VIDEO_ENABLED` opt-in flag (`false` = `0x00`, off in the car).
+    /// Returns `true` if the persisted setting changed.
+    pub fn set_usb_video(&mut self, enabled: bool) -> bool {
+        if self.saved.usb_video == enabled {
+            return false;
+        }
+        self.saved.usb_video = enabled;
         true
     }
 
@@ -730,6 +754,7 @@ mod tests {
             radio_sound: false,
             watchdog: Watchdog::Log,
             shutdown_media_evo: true,
+            usb_video: true,
             clock_offset_minutes: 60,
             coding: [("demo".into(), "02".into())].into(),
         };
@@ -738,6 +763,7 @@ mod tests {
         let text = fs::read_to_string(dir.join(FILE)).unwrap();
         assert!(text.contains('\n') && text.ends_with('\n'), "hand-editable pretty JSON");
         assert!(text.contains("\"watchdog\": \"log\""));
+        assert!(text.contains("\"usb_video\": true"));
 
         // Overwriting an existing settings.json must succeed cleanly (including on Windows)
         // and leave no temporary files behind.

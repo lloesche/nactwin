@@ -16,8 +16,8 @@ use nac_image::nand::{Chip, ImageError};
 /// host does that in about a second, the emulated machine would take minutes. An image the guest
 /// can't use (the emulator's earlier format among them, see [`unusable`]) is refused before any
 /// write.
-pub(crate) fn prepare(path: &Path) -> io::Result<()> {
-    prepare_chip(path, Chip::UNIT, |image| factory::provision(image, Chip::UNIT))
+pub(crate) fn prepare(path: &Path, options: factory::ProvisionOptions) -> io::Result<()> {
+    prepare_chip(path, Chip::UNIT, |image| factory::provision(image, Chip::UNIT, options))
 }
 
 /// [`prepare`] for `chip`, with `factory` filling in missing factory state on both newly created
@@ -101,13 +101,18 @@ mod tests {
         prepare_chip(&path, SMALL, |_| Ok(false)).unwrap();
         assert_eq!(&fs::read(&path).unwrap()[..4], b"UBI#");
         assert_eq!(unusable(&path).unwrap(), Some(ImageError::OtherChip(SMALL)));
-        assert!(prepare(&path).unwrap_err().to_string().contains("another chip"));
+        assert!(
+            prepare(&path, factory::ProvisionOptions::default())
+                .unwrap_err()
+                .to_string()
+                .contains("another chip")
+        );
 
         // The earlier format: 1 GiB of data, no OOB, no descriptor.
         let earlier = dir.join("earlier.img");
         File::create(&earlier).unwrap().set_len(1 << 30).unwrap();
         assert_eq!(unusable(&earlier).unwrap(), Some(ImageError::EarlierFormat));
-        let err = prepare(&earlier).unwrap_err();
+        let err = prepare(&earlier, factory::ProvisionOptions::default()).unwrap_err();
         assert!(err.to_string().contains("earlier format"), "{err}");
         reset(&earlier).unwrap();
         assert!(!earlier.exists());
@@ -127,7 +132,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nac-emu-factory-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let path = dir.join("nand.img");
-        prepare_chip(&path, chip, |image| factory::provision(image, chip)).unwrap();
+        prepare_chip(&path, chip, |image| {
+            factory::provision(image, chip, factory::ProvisionOptions::default())
+        })
+        .unwrap();
 
         let mut image = File::open(&path).unwrap();
         let mut flash = ImageFlash::new(chip, &mut image);
@@ -159,9 +167,15 @@ mod tests {
             Ok(true)
         })
         .unwrap();
-        prepare_chip(&legacy, chip, |image| factory::provision(image, chip)).unwrap();
+        prepare_chip(&legacy, chip, |image| {
+            factory::provision(image, chip, factory::ProvisionOptions::default())
+        })
+        .unwrap();
         let upgraded = fs::read(&legacy).unwrap();
-        prepare_chip(&legacy, chip, |image| factory::provision(image, chip)).unwrap();
+        prepare_chip(&legacy, chip, |image| {
+            factory::provision(image, chip, factory::ProvisionOptions::default())
+        })
+        .unwrap();
         assert_eq!(fs::read(&legacy).unwrap(), upgraded, "second prepare is a no-op");
 
         let mut image = File::open(&legacy).unwrap();

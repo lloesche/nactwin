@@ -117,9 +117,9 @@ pub(super) fn draw(
             }
             Paint::Feed { rect } => {
                 if let Some(feed) = ctx.map
-                    && let Some(u_max) = feed.mode.video_width_fraction()
+                    && let Some((u_max, v_max)) = feed.mode.video_uv_bounds()
                 {
-                    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(u_max, 1.0));
+                    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(u_max, v_max));
                     let tint = if feed.live { Color32::WHITE } else { STALE_TINT };
                     target.image(feed.texture.id(), fit.rect(rect), uv, tint);
                 }
