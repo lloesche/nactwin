@@ -7,7 +7,7 @@
 //!   created blank, and, where it has maps, the map image (read-only), see [`Emmc`]; where it
 //!   has the rest of the firmware update, the test software's root filesystem image, the update
 //!   system seed and the update medium (all read-only), see [`Update`];
-//! - the system console on the first serial port (ttyS0, which the guest also knows by the
+//! - the system console on the board's first serial port (which the guest also knows by the
 //!   unit's name for its debug UART, ttymxc0), served on a TCP port and logged to a file; a root
 //!   shell for tools on a virtio console (hvc0); the VUC link, the touch link, the position
 //!   link and the radio link on virtio serial ports named [`VUC_PORT_NAME`],
@@ -41,6 +41,7 @@ use nac_vuc::config::VucConfig;
 
 use crate::accel::HostAccel;
 use crate::atb::{self, AtbPorts};
+use crate::board::Board;
 use crate::device_key;
 use crate::emmc::Emmc;
 use crate::gpu::{self, Gpu, Renderer};
@@ -51,17 +52,17 @@ use crate::usb;
 /// Both 800×480 NAC outputs side by side: the touchscreen at x = 0, the cluster feed at x = 800.
 pub const DISPLAY_SIZE: (u32, u32) = (1600, 480);
 
-/// The kernel command line before the bootloader's parameters (see [`nac_image::bootloader`],
-/// which also bring UBI's fastmap, `ubi.fm_autoconvert`). As on the unit, the kernel keeps its
-/// oops records on the NAND's second partition (`mtdoops.mtddev=1`).
+/// The kernel's parameters after the board's console and before the bootloader's (see
+/// [`nac_image::bootloader`], which also bring UBI's fastmap, `ubi.fm_autoconvert`). As on the
+/// unit, the kernel keeps its oops records on the NAND's second partition (`mtdoops.mtddev=1`).
 /// Select the plain monochrome Citroën logo observed on the unit via the bootloader's
 /// `scrID` parameter.
-pub const KERNEL_COMMAND_LINE: &str = "console=ttyS0 loglevel=6 printk.devkmsg=on net.ifnames=0 \
+const KERNEL_PARAMETERS: &str = "loglevel=6 printk.devkmsg=on net.ifnames=0 \
     systemd.show_status=0 mtdoops.mtddev=1 scrID=screen1";
 
-/// Builds the full kernel command line for `boot`, `renderer` and any extra arguments.
-fn kernel_command_line(boot: Boot, renderer: Renderer, extra: &[String]) -> String {
-    let mut append = String::from(KERNEL_COMMAND_LINE);
+/// Builds the full kernel command line for `board`, `boot`, `renderer` and any extra arguments.
+fn kernel_command_line(board: Board, boot: Boot, renderer: Renderer, extra: &[String]) -> String {
+    let mut append = format!("{} {KERNEL_PARAMETERS}", board.console_parameter());
     for arg in boot.parameters() {
         append.push(' ');
         append.push_str(&arg);
@@ -76,12 +77,6 @@ fn kernel_command_line(boot: Boot, renderer: Renderer, extra: &[String]) -> Stri
     }
     append
 }
-
-/// QEMU's x86-64 PCIe board for the user-mode VM.
-const MACHINE: &str = "q35";
-
-/// Host CPU pass-through for hardware-accelerated VMs (WHPX/KVM).
-const CPU: &str = "host";
 
 /// The most CPUs the machine can have (matches `CONFIG_NR_CPUS=8` in `emu/kernel/nac-x86.config`).
 pub const MAX_CPUS: u32 = 8;
@@ -365,9 +360,10 @@ pub struct Endpoints {
     pub ssh: Option<SocketAddr>,
 }
 
-/// Resolved per-launch host backends passed into [`qemu_args`].
+/// What the host runs a launch with, passed into [`qemu_args`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LaunchBackends {
+    pub board: Board,
     pub accel: HostAccel,
     pub audio_driver: AudioDriver,
     pub renderer: Renderer,
@@ -380,11 +376,12 @@ pub(crate) struct UsbLinks {
     pub atb: Option<AtbPorts>,
 }
 
-/// The QEMU command line (without the executable) for a start that boots `boot`; `usb_links`
+/// The machine's part of the QEMU command line for a start that boots `boot`, which
+/// [`crate::start`] completes with the start's own links; `usb_links`
 /// carries the onboard USB4604 hub and HFC ports and the telematics box's links where the machine
-/// has one, and `backends` selects the host hypervisor accelerator, sound driver and virtio-gpu
-/// setup. The guest's restarts end QEMU (`-no-reboot`): each start goes through the host, as the
-/// unit's goes through its bootloader.
+/// has one, and `backends` selects the board, the hypervisor accelerator, sound driver and
+/// virtio-gpu setup. The guest's restarts end QEMU (`-no-reboot`): each start goes through the
+/// host, as the unit's goes through its bootloader.
 pub(crate) fn qemu_args(
     config: &MachineConfig,
     boot: Boot,
@@ -401,15 +398,10 @@ pub(crate) fn qemu_args(
         .checked_sub(VNC_BASE_PORT)
         .ok_or_else(|| format!("VNC port {} is below {VNC_BASE_PORT}", ports.vnc))?;
     let path_str = |path: &Path| path.to_string_lossy().into_owned();
-    let append = kernel_command_line(boot, backends.renderer, &config.kernel_args);
+    let append = kernel_command_line(backends.board, boot, backends.renderer, &config.kernel_args);
 
-    let mut args: Vec<String> = vec![
-        "-M".into(),
-        MACHINE.into(),
-        "-cpu".into(),
-        CPU.into(),
-        "-accel".into(),
-        backends.accel.qemu_name().into(),
+    let mut args = Vec::from(backends.board.qemu_args(backends.accel));
+    args.extend([
         "-smp".into(),
         config.cpus.to_string(),
         "-m".into(),
@@ -422,7 +414,7 @@ pub(crate) fn qemu_args(
         append,
         "-dtb".into(),
         path_str(&config.device_tree_path()),
-    ];
+    ]);
     args.extend(gpu::qemu_args(backends.renderer, DISPLAY_SIZE));
     args.extend(
         [
@@ -433,7 +425,7 @@ pub(crate) fn qemu_args(
             "-no-reboot",
             "-pidfile",
             &path_str(&config.pid_file_path()),
-            // system console (ttyS0) served on a port and logged
+            // system console (the board's first serial port) served on a port and logged
             "-chardev",
             &format!(
                 "socket,id=console,host=127.0.0.1,port={},server=on,wait=off,logfile={}",
@@ -561,12 +553,12 @@ pub(crate) fn escape_path(path: &Path) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::Path;
 
     use super::*;
 
-    const PORTS: Ports = Ports {
+    pub(crate) const PORTS: Ports = Ports {
         shell: 4544,
         qmp: 4545,
         vnc: 5910,
@@ -577,7 +569,7 @@ mod tests {
         radio: 4550,
     };
 
-    fn config() -> MachineConfig {
+    pub(crate) fn config() -> MachineConfig {
         let update = Update {
             test_software: "/fw/tsw.fsn".into(),
             system: "/fw/update,1.tar".into(),
@@ -603,12 +595,13 @@ mod tests {
         args.windows(2).filter(|w| w[0] == flag).map(|w| w[1].as_str()).collect()
     }
 
-    const SOFTWARE: LaunchBackends = LaunchBackends {
+    pub(crate) const SOFTWARE: LaunchBackends = LaunchBackends {
+        board: Board::X86_64,
         accel: HostAccel::Whpx,
         audio_driver: AudioDriver::None,
         renderer: Renderer::Software,
     };
-    const HUB_LINKS: HubLinks = HubLinks {
+    pub(crate) const HUB_LINKS: HubLinks = HubLinks {
         hub: SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 4551)),
         hfc: SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 4552)),
     };
@@ -624,7 +617,8 @@ mod tests {
         let args = default_args(&config).unwrap();
         assert_eq!(values(&args, "-kernel"), ["/k/bzImage"]);
         assert_eq!(values(&args, "-initrd"), [config.initramfs_path().to_string_lossy()]);
-        let expected = format!("{KERNEL_COMMAND_LINE} {}", Boot::default().parameters().join(" "));
+        let bootloader = Boot::default().parameters().join(" ");
+        let expected = format!("console=ttyS0 {KERNEL_PARAMETERS} {bootloader}");
         assert_eq!(values(&args, "-append"), [expected]);
         assert_eq!(values(&args, "-smp"), ["4"]);
         assert_eq!(values(&args, "-m"), [DEFAULT_MEMORY_MIB.to_string()]);

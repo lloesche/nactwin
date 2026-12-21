@@ -11,7 +11,7 @@ use nac_image::boot::{DIRANA_DAEMON_PATH, GNSS_DAEMON_PATH, LVDS_DAEMON_PATH, VU
 use nac_image::bootloader::{BootMode, RunReason};
 use nac_vuc::config::{VucConfig, Watchdog};
 
-use crate::{Emmc, Gpu, GuestFile, MachineConfig, Ports, QemuBackend, Sound, Update};
+use crate::{Emmc, Gpu, GuestFile, MachineConfig, Ports, QEMU_PROGRAM, QemuBackend, Sound, Update};
 
 /// Help text for the machine options shared by `nac-boot` and `nac-check`.
 pub const SHARED_FLAGS_HELP: &str = "\
@@ -309,7 +309,7 @@ impl MachineFlags {
             let bind = if self.ssh_lan { Ipv4Addr::UNSPECIFIED } else { Ipv4Addr::LOCALHOST };
             config.ssh_forward = Some(SocketAddr::V4(SocketAddrV4::new(bind, port)));
         }
-        let backend = self.backend.unwrap_or_else(|| QemuBackend::new("qemu-system-x86_64"));
+        let backend = self.backend.unwrap_or_else(|| QemuBackend::new(QEMU_PROGRAM));
         Ok((config, backend))
     }
 }
@@ -405,7 +405,7 @@ mod tests {
     }
 
     #[test]
-    fn defaults_to_x86_64_qemu() {
+    fn defaults_to_the_hosts_qemu() {
         let mut flags = MachineFlags::default();
         let mut iter = base_args().into_iter();
         while let Some(flag) = iter.next() {
@@ -415,7 +415,8 @@ mod tests {
         assert_eq!(config.memory_mib, crate::DEFAULT_MEMORY_MIB);
         assert_eq!(config.ssh_forward, None);
         assert!(SHARED_FLAGS_HELP.contains(&format!("default {}", crate::DEFAULT_MEMORY_MIB)));
-        assert_eq!(backend, QemuBackend::new("qemu-system-x86_64"));
+        assert_eq!(backend, QemuBackend::new(QEMU_PROGRAM));
+        assert!(SHARED_FLAGS_HELP.contains(&format!("(default: {QEMU_PROGRAM})")));
     }
 
     #[test]

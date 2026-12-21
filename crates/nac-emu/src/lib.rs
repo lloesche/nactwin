@@ -7,7 +7,7 @@
 //!
 //! ```no_run
 //! use std::time::Duration;
-//! use nac_emu::{Machine, MachineConfig, QemuBackend, Update};
+//! use nac_emu::{Machine, MachineConfig, QEMU_PROGRAM, QemuBackend, Update};
 //!
 //! let update = Update {
 //!     test_software: "tsw.fsn".into(),
@@ -24,7 +24,7 @@
 //!     update,
 //!     "run",
 //! );
-//! let backend = QemuBackend::new("qemu-system-x86_64");
+//! let backend = QemuBackend::new(QEMU_PROGRAM);
 //! let mut machine = Machine::start(&config, &backend, &nac_link::Stop::default())?;
 //! machine.connect_qmp(Duration::from_secs(10))?;
 //! println!("VNC on {}", machine.endpoints().vnc);
@@ -54,6 +54,7 @@
 mod accel;
 mod atb;
 pub mod backend;
+mod board;
 pub mod bootloader;
 pub mod cli;
 mod console;
@@ -86,6 +87,7 @@ use std::time::Duration;
 pub use accel::{HostAccel, check_host_accel};
 use atb::AtbPorts;
 pub use backend::QemuBackend;
+pub use board::QEMU_PROGRAM;
 pub use console::{Ending, Said};
 pub use emmc::Emmc;
 pub use gpu::Gpu;
@@ -403,7 +405,7 @@ impl Machine {
         self.coding.take()
     }
 
-    /// The hardware accelerator backing the x86-64 user-mode VM.
+    /// The hardware accelerator backing the machine.
     pub fn accel(&self) -> HostAccel {
         self.setup.accel
     }

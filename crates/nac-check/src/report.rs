@@ -6,6 +6,8 @@
 
 use std::fmt::Write as _;
 
+use nac_emu::QEMU_PROGRAM;
+
 use crate::duration::format_duration;
 use crate::hold::ScreenMetrics;
 use crate::verdict::{HostLoad, LifecycleReport, StartRecord, Verdict};
@@ -55,7 +57,7 @@ pub fn render_markdown(report: &LifecycleReport) -> String {
         report.peak_host_cpu_percent.map_or_else(|| "n/a".into(), |pct| format!("{pct:.1}%"));
     let _ = writeln!(
         out,
-        "| Host peak | {} `qemu-system-x86_64` process(es), CPU {peak_cpu} |",
+        "| Host peak | {} `{QEMU_PROGRAM}` process(es), CPU {peak_cpu} |",
         report.peak_qemu_processes
     );
     out.push('\n');
@@ -245,7 +247,7 @@ fn format_screen_cell(path: Option<&str>, metrics: Option<ScreenMetrics>) -> Str
 fn format_host_load(load: HostLoad) -> String {
     let cpu = load.cpu_percent.map_or_else(|| "n/a".into(), |pct| format!("{pct:.1}%"));
     format!(
-        "{} qemu-system-x86_64, CPU {cpu} ({} logical CPUs)",
+        "{} {QEMU_PROGRAM}, CPU {cpu} ({} logical CPUs)",
         load.qemu_processes, load.logical_cpus
     )
 }

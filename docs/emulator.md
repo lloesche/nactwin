@@ -207,7 +207,7 @@ the `nac-boot` command) starts QEMU with:
 |---|---|
 | kernel | the `bzImage` built by `make kernel` |
 | initramfs | generated at every start: `nac-init` (x86-64) as `/init`, static `qemu-arm` as `/qemu-arm`, plus a payload of guest files below `/payload` (e.g. the display output plugin as `/payload/usr/lib/libwlxs-sw-output.so`, and the emulated components' daemons `nac-vucd`, `nac-lvdsd`, `nac-gnssd` and `nac-diranad`) |
-| device tree | a minimal DTB built directly by `device_tree::boot_tree` with the unit's root `model` and `compatible` properties and the bootloader's `/chosen` properties (`device-tree.dtb` in the run folder), passed via `-dtb` (`SETUP_DTB`; see [boot.md](boot.md#in-the-emulator)) |
+| device tree | the board's base tree (the root's cell sizes), completed by `device_tree::boot_tree` with the unit's root `model` and `compatible` properties and the bootloader's `/chosen` properties (`device-tree.dtb` in the run folder), passed via `-dtb` (`SETUP_DTB`; see [boot.md](boot.md#in-the-emulator)) |
 | disk `nac-rootfs` (read-only) | the update's decrypted production root filesystem image `rootfs.fsn`, a raw UBIFS image |
 | disk `nac-nand` | the emulated NAND, an image of the unit's chip (data, OOB and a descriptor of the format, [nand.md](nand.md#the-image)), created as erased flash if missing; the system's state lives here |
 | eMMC | an MMC device on the second of two SD host controllers (`sdhci-pci`, QEMU's `emmc`), as on the unit `mmcblk1`; its image created blank (the unit's 16 GB, sparse) if missing; the datastores live here (see [eMMC](#emmc)) |

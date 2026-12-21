@@ -16,6 +16,7 @@ use nac_usb_hub::{HubLinks, Usb4604};
 
 use crate::accel::HostAccel;
 use crate::atb::{self, AtbPorts};
+use crate::board::Board;
 use crate::bootloader::{Choice, Installed};
 use crate::console::{ConsoleWatch, Ending, Said};
 use crate::csr::{self, CsrChip, CsrPorts};
@@ -350,6 +351,25 @@ impl StartPorts {
     }
 }
 
+/// The complete QEMU command line (without the executable) for a start that boots `boot`: the
+/// machine, the factory station's link where the start has one, and the Bluetooth and Wi-Fi
+/// chip's link.
+fn command_line(
+    config: &MachineConfig,
+    boot: Boot,
+    paused: bool,
+    ports: Ports,
+    atb_ports: Option<AtbPorts>,
+    start_ports: StartPorts,
+    backends: LaunchBackends,
+) -> Result<Vec<String>, String> {
+    let usb_links = UsbLinks { hub: start_ports.hub, atb: atb_ports };
+    let mut args = machine::qemu_args(config, boot, paused, ports, usb_links, backends)?;
+    args.extend(start_ports.factory.into_iter().flat_map(factory::qemu_args));
+    args.extend(csr::qemu_args(start_ports.csr));
+    Ok(args)
+}
+
 /// Starts QEMU for a start that boots `boot`, with the telematics box's links at `atb_ports`
 /// where it has them and this start's per-start ports in `start_ports`, tied to this process.
 fn spawn_qemu(
@@ -362,25 +382,17 @@ fn spawn_qemu(
 ) -> Result<(Child, os::KillOnExit), Error> {
     let config = &setup.config;
     let Setup { backend, .. } = setup;
-    let mut args = machine::qemu_args(
-        config,
-        boot,
-        paused,
-        setup.ports,
-        UsbLinks { hub: start_ports.hub, atb: atb_ports },
-        LaunchBackends {
-            accel: setup.accel,
-            audio_driver: setup.audio_driver,
-            renderer: setup.renderer,
-        },
-    )
-    .map_err(Error::Config)?;
-    args.extend(start_ports.factory.into_iter().flat_map(factory::qemu_args));
-    args.extend(csr::qemu_args(start_ports.csr));
+    let board = Board::HOST;
+    let backends = LaunchBackends {
+        board,
+        accel: setup.accel,
+        audio_driver: setup.audio_driver,
+        renderer: setup.renderer,
+    };
+    let args = command_line(config, boot, paused, setup.ports, atb_ports, start_ports, backends)
+        .map_err(Error::Config)?;
 
-    // The unit's board identity and the bootloader's `/chosen` properties (handed to Linux via
-    // `-dtb` / `SETUP_DTB`).
-    let tree = device_tree::boot_tree(boot);
+    let tree = device_tree::boot_tree(board.device_tree(), boot);
     let device_tree = config.device_tree_path();
     fs::write(&device_tree, tree).context(|| format!("writing {}", device_tree.display()))?;
     if stop.is_stopped() {
@@ -406,6 +418,65 @@ fn spawn_qemu(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::machine::MAX_CPUS;
+    use crate::machine::tests::{HUB_LINKS, PORTS, SOFTWARE, config};
+
+    const START_PORTS: StartPorts =
+        StartPorts { factory: None, hub: HUB_LINKS, csr: CsrPorts { link: 4553, wifi_net: 4554 } };
+
+    /// Checks a command line against its recording `testdata/<name>.args`: one argument a line,
+    /// paths with forward slashes on every host.
+    fn assert_recorded(args: Result<Vec<String>, String>, name: &str) {
+        let file = format!("{}/src/testdata/{name}.args", env!("CARGO_MANIFEST_DIR"));
+        let recording = fs::read_to_string(&file).unwrap();
+        let mut recorded = recording.lines();
+        let args: Vec<_> = args.unwrap().iter().map(|arg| arg.replace('\\', "/")).collect();
+        let mut actual = args.iter().map(String::as_str);
+        for line in 1.. {
+            let (recorded, actual) = (recorded.next(), actual.next());
+            assert_eq!(
+                actual, recorded,
+                "{file}:{line}: the command line (left) differs from its recording (right). If \
+                 the change is intended, edit the file to match: it has one argument a line."
+            );
+            if recorded.is_none() {
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn the_command_line_of_a_plain_start_is_as_recorded() {
+        let boot = Boot::default();
+        let args = command_line(&config(), boot, false, PORTS, None, START_PORTS, SOFTWARE);
+        assert_recorded(args, "plain-start");
+    }
+
+    #[test]
+    fn the_command_line_of_a_factory_loading_is_as_recorded() {
+        let boot = Boot { mode: BootMode::FactoryLoad, ..Boot::default() };
+        let start_ports = StartPorts { factory: Some(4555), ..START_PORTS };
+        let backends = LaunchBackends { audio_driver: AudioDriver::DirectSound, ..SOFTWARE };
+        let args = command_line(&config(), boot, false, PORTS, None, start_ports, backends);
+        assert_recorded(args, "factory-loading");
+    }
+
+    #[test]
+    fn the_command_line_of_a_start_with_every_option_is_as_recorded() {
+        let mut config = config();
+        config.cpus = MAX_CPUS;
+        config.memory_mib = 3072;
+        config.emmc.maps = Some("/fw/maps,1.img".into());
+        config.share = Some("/repo,1".into());
+        config.ssh_forward = Some((Ipv4Addr::LOCALHOST, 2222).into());
+        config.kernel_args.push("systemd.log_level=debug".into());
+        config.qemu_args.extend(["-d".to_owned(), "guest_errors".to_owned()]);
+        let atb = Some(AtbPorts { usb: 4601, network: 4602, mqtt: 4603 });
+        let backends =
+            LaunchBackends { accel: HostAccel::Kvm, renderer: Renderer::Virgl, ..SOFTWARE };
+        let args = command_line(&config, Boot::default(), true, PORTS, atb, START_PORTS, backends);
+        assert_recorded(args, "every-option");
+    }
 
     fn ended(outcome: Outcome) -> Option<End> {
         match outcome {

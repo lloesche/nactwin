@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::os;
 
-/// The host `qemu-system-x86_64` executable.
+/// The host's QEMU executable, by default [`QEMU_PROGRAM`](crate::QEMU_PROGRAM) from `PATH`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QemuBackend {
     pub qemu_path: PathBuf,

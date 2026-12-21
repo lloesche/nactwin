@@ -13,7 +13,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use nac_emu::{GuestFile, MachineConfig, QemuBackend, Sound, Update};
+use nac_emu::{GuestFile, MachineConfig, QEMU_PROGRAM, QemuBackend, Sound, Update};
 use nac_image::boot::{DIRANA_DAEMON_PATH, GNSS_DAEMON_PATH, LVDS_DAEMON_PATH, VUC_DAEMON_PATH};
 use nac_link::{Deadline, Stop, Traffic};
 use nac_vuc::config::VucConfig;
@@ -43,8 +43,8 @@ pub const RUN_DIR: &str = "run";
 /// `nac-vucd` (the vehicle controller), `nac-lvdsd` (the touchscreen's LVDS back-channel),
 /// `nac-gnssd` (the GNSS receiver) and `nac-diranad` (the Dirana3: AM/FM tuners and audio DSP),
 /// installed where the emulation overlay runs them, and optionally `qemu/` with a QEMU
-/// build (`qemu-system-x86_64`, `.exe` on Windows). Without one, `qemu-system-x86_64` is taken
-/// from `PATH`.
+/// build ([`QEMU_PROGRAM`], `.exe` on Windows). Without one, [`QEMU_PROGRAM`] is taken from
+/// `PATH`.
 #[derive(Clone, Debug)]
 pub struct Runtime {
     pub dir: PathBuf,
@@ -85,17 +85,17 @@ impl Runtime {
             }
         }
         let qemu_dir = dir.join("qemu");
-        let bundled = qemu_dir.join(format!("qemu-system-x86_64{}", std::env::consts::EXE_SUFFIX));
+        let bundled = qemu_dir.join(format!("{QEMU_PROGRAM}{}", std::env::consts::EXE_SUFFIX));
         let qemu_path = if bundled.is_file() {
             bundled
         } else if qemu_dir.exists() {
             return Err(MachineError::NotFound(format!(
-                "{} has no qemu-system-x86_64{}",
+                "{} has no {QEMU_PROGRAM}{}",
                 qemu_dir.display(),
                 std::env::consts::EXE_SUFFIX
             )));
         } else {
-            "qemu-system-x86_64".into()
+            QEMU_PROGRAM.into()
         };
         Ok(Self { qemu: QemuBackend::new(qemu_path), dir, _in_use: in_use })
     }
@@ -1222,15 +1222,15 @@ mod tests {
         std::fs::write(dir.join("payload/usr/lib/plugin.so"), b"so").unwrap();
 
         let runtime = Runtime::locate(Some(&dir), &dir).unwrap();
-        assert_eq!(runtime.qemu, QemuBackend::new("qemu-system-x86_64"));
+        assert_eq!(runtime.qemu, QemuBackend::new(QEMU_PROGRAM));
         let payload = runtime.payload().unwrap();
         assert_eq!(payload, [GuestFile::new("/usr/lib/plugin.so", b"so".to_vec(), 0o755)]);
 
-        // A bundled qemu/ folder without qemu-system-x86_64 is rejected instead of falling back.
+        // A bundled qemu/ folder without QEMU's program is rejected instead of falling back.
         let qemu_dir = dir.join("qemu");
         std::fs::create_dir_all(&qemu_dir).unwrap();
         assert!(matches!(Runtime::locate(Some(&dir), &dir), Err(MachineError::NotFound(_))));
-        let bundled = qemu_dir.join(format!("qemu-system-x86_64{}", std::env::consts::EXE_SUFFIX));
+        let bundled = qemu_dir.join(format!("{QEMU_PROGRAM}{}", std::env::consts::EXE_SUFFIX));
         std::fs::write(&bundled, b"q").unwrap();
         assert_eq!(Runtime::locate(Some(&dir), &dir).unwrap().qemu, QemuBackend::new(bundled));
 

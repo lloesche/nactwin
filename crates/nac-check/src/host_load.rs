@@ -1,5 +1,5 @@
-//! Host load sampler: counts running `qemu-system-x86_64` processes and estimates overall host
-//! CPU utilisation without spawning external commands.
+//! Host load sampler: counts running [`QEMU_PROGRAM`](nac_emu::QEMU_PROGRAM) processes and
+//! estimates overall host CPU utilisation without spawning external commands.
 //!
 //! Because emulation speed can depend on host contention (e.g. other emulators running
 //! concurrently), the lifecycle report records these readings alongside every start.
@@ -33,8 +33,7 @@ impl HostLoadSampler {
         Self { logical_cpus, previous }
     }
 
-    /// Samples current `qemu-system-x86_64` process count and host CPU percentage since the last
-    /// call.
+    /// Samples the current QEMU process count and host CPU percentage since the last call.
     pub fn sample(&mut self) -> HostLoad {
         let current = read_cpu_ticks();
         let cpu_percent = match (self.previous, current) {
@@ -64,12 +63,12 @@ fn cpu_percent_delta(prev: CpuTicks, curr: CpuTicks) -> Option<f64> {
     pct.is_finite().then_some(pct.clamp(0.0, 100.0))
 }
 
-/// Whether an executable name refers to `qemu-system-x86_64` (case-insensitive, with or without
-/// `.exe`).
+/// Whether an executable name refers to [`QEMU_PROGRAM`](nac_emu::QEMU_PROGRAM)
+/// (case-insensitive, with or without `.exe`).
 #[cfg(any(windows, target_os = "linux", test))]
-fn is_qemu_system_x86_64(name: &str) -> bool {
+fn is_machine_qemu(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower == "qemu-system-x86_64" || lower == "qemu-system-x86_64.exe"
+    lower.strip_suffix(".exe").unwrap_or(&lower) == nac_emu::QEMU_PROGRAM
 }
 
 /// Extracts the executable basename from Linux `/proc/<pid>/cmdline` (NUL-separated argv).
@@ -149,7 +148,7 @@ fn count_qemu_processes() -> usize {
     while has_entry {
         let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
         let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
-        if is_qemu_system_x86_64(&name) {
+        if is_machine_qemu(&name) {
             count += 1;
         }
         // SAFETY: `snap` is valid and `entry` remains initialised.
@@ -177,7 +176,7 @@ fn count_qemu_processes() -> usize {
         }
         if let Ok(cmdline) = std::fs::read(entry.path().join("cmdline"))
             && let Some(exe) = parse_proc_cmdline_exe(&cmdline)
-            && is_qemu_system_x86_64(exe)
+            && is_machine_qemu(exe)
         {
             count += 1;
         }
@@ -230,16 +229,16 @@ mod tests {
         assert_eq!(parse_proc_cmdline_exe(b"\0-M\0q35\0"), None);
         assert!(
             parse_proc_cmdline_exe(b"/usr/bin/qemu-system-x86_64\0-M\0q35\0")
-                .is_some_and(is_qemu_system_x86_64)
+                .is_some_and(is_machine_qemu)
         );
     }
 
     #[test]
-    fn matches_only_qemu_system_x86_64_executables() {
-        assert!(is_qemu_system_x86_64("qemu-system-x86_64"));
-        assert!(is_qemu_system_x86_64("qemu-system-x86_64.exe"));
-        assert!(is_qemu_system_x86_64("QEMU-SYSTEM-X86_64.EXE"));
-        assert!(!is_qemu_system_x86_64("qemu-system-arm.exe"));
-        assert!(!is_qemu_system_x86_64("qemu-img.exe"));
+    fn matches_only_the_machines_qemu() {
+        assert!(is_machine_qemu("qemu-system-x86_64"));
+        assert!(is_machine_qemu("qemu-system-x86_64.exe"));
+        assert!(is_machine_qemu("QEMU-SYSTEM-X86_64.EXE"));
+        assert!(!is_machine_qemu("qemu-system-arm.exe"));
+        assert!(!is_machine_qemu("qemu-img.exe"));
     }
 }

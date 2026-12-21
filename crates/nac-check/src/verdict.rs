@@ -113,7 +113,8 @@ impl StartEnding {
 /// Host load observed around a start or sample.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HostLoad {
-    /// Total `qemu-system-x86_64` processes running on the host (including this check's own).
+    /// Total [`QEMU_PROGRAM`](nac_emu::QEMU_PROGRAM) processes running on the host
+    /// (including this check's own).
     pub qemu_processes: usize,
     /// Logical CPUs available on the host.
     pub logical_cpus: usize,

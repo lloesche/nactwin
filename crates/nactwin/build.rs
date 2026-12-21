@@ -29,10 +29,11 @@ fn main() -> io::Result<()> {
     }
     let qemu_dir = dir.join("qemu");
     if qemu_dir.exists() {
-        let exe_suffix =
-            if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") { ".exe" } else { "" };
+        let target = |key: &str| env::var(format!("CARGO_CFG_TARGET_{key}")).expect("set by cargo");
+        let exe_suffix = if target("OS") == "windows" { ".exe" } else { "" };
         for file in [
-            format!("qemu-system-x86_64{exe_suffix}"),
+            // `nac_emu::QEMU_PROGRAM`: QEMU names its programs by architecture, as Rust does.
+            format!("qemu-system-{}{exe_suffix}", target("ARCH")),
             "share/bios-256k.bin".into(),
             "share/linuxboot_dma.bin".into(),
         ] {

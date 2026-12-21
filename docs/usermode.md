@@ -30,13 +30,14 @@ run folder's lock and pid file.
 
 | Host architecture | QEMU program | Board, CPU, accelerator and console | Base device tree |
 |---|---|---|---|
-| x86-64 (Windows, Linux) | `qemu-system-x86_64` | `-M q35 -cpu host -accel whpx` or `kvm`, `console=ttyS0` (16550) | an empty root with an empty `/chosen` (see [Boot](#boot)) |
-| arm64 (macOS, Linux — later) | `qemu-system-aarch64` | `-M virt -cpu host -accel hvf` or `kvm`, `console=ttyAMA0` | the same |
+| x86-64 (Windows, Linux) | `qemu-system-x86_64` | `-M q35 -cpu host -accel whpx` or `kvm`, `console=ttyS0` (16550) | a root with nothing but its cell sizes (see [Boot](#boot)) |
+| arm64 (macOS, Linux — later) | `qemu-system-aarch64` | `-M virt -cpu host -accel hvf` or `kvm`, `console=ttyAMA0` | QEMU's own tree for the board, dumped before the start |
 
-`device_tree::boot_tree` builds the tree with the unit's root `model` and `compatible` and the
-bootloader's `/chosen` directly, and the result reaches the kernel with `-dtb`. Every emulated device below
-the board is the same PCI/virtio device (`emmc` uses the relative SD bus path `pcie.0/mmc1/sd-bus`).
-The CPU limit is `MAX_CPUS` (8).
+[`board.rs`](../crates/nac-emu/src/board.rs) describes the board and everything named after
+it. `device_tree::boot_tree` completes the board's base tree with the unit's root `model` and
+`compatible` and the bootloader's `/chosen`, and the result reaches the kernel with `-dtb`. Every
+emulated device below the board is the same PCI/virtio device (`emmc` uses the relative SD bus path
+`pcie.0/mmc1/sd-bus`). The CPU limit is `MAX_CPUS` (8).
 
 ### Starting
 

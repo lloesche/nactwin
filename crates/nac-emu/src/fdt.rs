@@ -38,6 +38,15 @@ impl Node {
             values.iter().flat_map(|value| value.as_bytes().iter().copied().chain([0])).collect();
         self.set_property(name, bytes);
     }
+
+    /// The child called `name`, added without properties if there is none.
+    pub fn child_or_new(&mut self, name: &str) -> &mut Node {
+        let at = self.children.iter().position(|child| child.name == name).unwrap_or_else(|| {
+            self.children.push(Node { name: name.to_owned(), ..Node::default() });
+            self.children.len() - 1
+        });
+        &mut self.children[at]
+    }
 }
 
 /// A device tree rooted at [`Self::root`].
@@ -307,6 +316,15 @@ mod tests {
         assert_eq!(&blob[..4], &MAGIC.to_be_bytes());
         assert_eq!(blob.len(), u32::from_be_bytes(blob[4..8].try_into().unwrap()) as usize);
         assert_eq!(DeviceTree::parse(&blob), Ok(tree));
+    }
+
+    #[test]
+    fn a_missing_child_is_added_and_an_existing_one_kept() {
+        let mut root = tree().root;
+        assert!(root.child_or_new("chosen").property("bootargs").is_some());
+        assert_eq!(root.children.len(), 2);
+        assert_eq!(root.child_or_new("firmware").name, "firmware");
+        assert_eq!(root.children.len(), 3);
     }
 
     #[test]
