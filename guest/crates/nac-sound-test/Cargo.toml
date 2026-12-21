@@ -1,0 +1,13 @@
+[package]
+name = "nac-sound-test"
+version = "0.1.0"
+description = "Tests the guest kernel's sound cards (nac-audio) through their PCM devices"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# A static std binary, like nac-gpio-test: a test tool that shares nothing with the firmware's
+# processes (see the Makefile's `guest-x86` target).
+
+[dependencies]
+libc = "0.2"

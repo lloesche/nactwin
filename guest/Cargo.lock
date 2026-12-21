@@ -319,6 +319,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nac-sound-test"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "nac-vlow-test"
 version = "0.1.0"
 dependencies = [

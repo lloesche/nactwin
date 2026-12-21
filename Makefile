@@ -43,12 +43,13 @@ RADIO_STREAMS := $(RADIO_DATA_DIR)/streams.tsv
 # components' daemons, nac-vucd (the vehicle controller), nac-lvdsd (the touchscreen's LVDS
 # back-channel), nac-gnssd (the GNSS receiver), nac-diranad (the Dirana3: AM/FM tuners and audio
 # DSP) and nac-csrd (the Bluetooth and Wi-Fi chip's link and lines), with the library they share,
-# nac-vlow-test, the low-voltage detector's test, nac-gpio-test, the GPIOs' smoke test, and
-# nac-bench, the self-contained CPU/memory/system benchmark.
+# nac-vlow-test, the low-voltage detector's test, nac-gpio-test, the GPIOs' smoke test,
+# nac-sound-test, the sound cards' test, and nac-bench, the self-contained CPU/memory/system
+# benchmark.
 GUEST_BENCH_TARGET := armv7-unknown-linux-musleabi
 GUEST_X86_TARGET := x86_64-unknown-linux-musl
 GUEST_X86_CRATES := nac-init nac-vucd nac-lvdsd nac-gnssd nac-diranad nac-csrd guest-daemon \
-  nac-vlow-test nac-gpio-test
+  nac-vlow-test nac-gpio-test nac-sound-test
 GUEST_X86_STATIC := $(addprefix -p ,$(GUEST_X86_CRATES))
 GUEST_LIBRARIES := --workspace --exclude nac-bench $(addprefix --exclude ,$(GUEST_X86_CRATES))
 GUEST_INIT := $(TARGET_DIR)/$(GUEST_X86_TARGET)/release/nac-init

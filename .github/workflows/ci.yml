@@ -95,7 +95,7 @@ jobs:
           cargo clippy --workspace --exclude nac-bench --exclude nac-init --exclude nac-vucd
           --exclude nac-lvdsd --exclude nac-gnssd --exclude nac-diranad --exclude nac-csrd
           --exclude guest-daemon --exclude nac-vlow-test --exclude nac-gpio-test
-          --locked -- -D warnings
+          --exclude nac-sound-test --locked -- -D warnings
       - name: Check lints of the ARM benchmark
         if: ${{ !cancelled() }}
         run: cargo clippy -p nac-bench --target armv7-unknown-linux-musleabi --locked -- -D warnings
@@ -103,7 +103,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: >
           cargo clippy -p nac-init -p nac-vucd -p nac-lvdsd -p nac-gnssd -p nac-diranad -p nac-csrd
-          -p guest-daemon -p nac-vlow-test -p nac-gpio-test
+          -p guest-daemon -p nac-vlow-test -p nac-gpio-test -p nac-sound-test
           --target x86_64-unknown-linux-musl --locked -- -D warnings
       - name: Test the pixel and benchmark libraries on the host
         if: ${{ !cancelled() }}

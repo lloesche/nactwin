@@ -212,7 +212,7 @@ diff --git a/sound/nac-audio/nac-audio.c b/sound/nac-audio/nac-audio.c
 new file mode 100644
 --- /dev/null
 +++ b/sound/nac-audio/nac-audio.c
-@@ -0,0 +1,909 @@
+@@ -0,0 +1,910 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * nac-audio: the head unit's sound cards, for the emulator.
@@ -691,8 +691,9 @@ new file mode 100644
 +		return -EBUSY;
 +	substream->runtime->private_data = hs;
 +	substream->runtime->hw = *desc->dir[substream->stream].hw;
++	/* 1 when it changes the constraint: a success too, as for the ALSA core. */
 +	rc = snd_pcm_hw_constraint_integer(substream->runtime, SNDRV_PCM_HW_PARAM_PERIODS);
-+	if (rc)
++	if (rc < 0)
 +		return rc;
 +	WRITE_ONCE(hs->substream, substream);
 +	return 0;
@@ -1126,7 +1127,7 @@ diff --git a/sound/nac-audio/nac-mic.c b/sound/nac-audio/nac-mic.c
 new file mode 100644
 --- /dev/null
 +++ b/sound/nac-audio/nac-mic.c
-@@ -0,0 +1,670 @@
+@@ -0,0 +1,671 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * nac-mic: microphone capture stream (hw:soundsoundgener,1) and /dev/nac_mic.
@@ -1426,8 +1427,9 @@ new file mode 100644
 +		return -EBUSY;
 +	substream->runtime->private_data = hs;
 +	substream->runtime->hw = *desc->dir[substream->stream].hw;
++	/* 1 when it changes the constraint: a success too, as for the ALSA core. */
 +	rc = snd_pcm_hw_constraint_integer(substream->runtime, SNDRV_PCM_HW_PARAM_PERIODS);
-+	if (rc)
++	if (rc < 0)
 +		return rc;
 +	mutex_lock(&audio->mic.lock);
 +	WRITE_ONCE(hs->substream, substream);

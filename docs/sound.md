@@ -136,3 +136,13 @@ cat /proc/asound/imxesai/pcm0p/sub0/hw_params    # PulseAudio's stream: S16_LE, 
 cat /proc/asound/imxesai/pcm0p/sub0/status       # hw_ptr advances at 48000 frames a second
 aplay -D hw:soundbluetooth,0 -r 8000 -c 1 -f S16_LE some.wav
 ```
+
+Each device plays or records one stream at a time, on the unit as in the emulator: ALSA refuses a
+second program with "busy" (or lets it wait, if it opened the device blocking) until the first
+closes it.
+
+[`nac-sound-test`](../guest/crates/nac-sound-test) checks the streams the firmware uses: that a
+second open is refused, that the first still runs at its pace, and that the stream works again
+after a close. It plays silence, and skips streams the unit's programs hold. Install it with
+`nac-boot --payload /usr/bin/nac-sound-test=<target>/x86_64-unknown-linux-musl/release/nac-sound-test`
+and run `nac-sound-test` in the guest's root shell.
