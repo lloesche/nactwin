@@ -8,7 +8,10 @@
 //! instrument cluster) and [`HostMessage`] updates for the VUC link. It does not read the head
 //! unit's application mode or own VUC options.
 
+mod regulation;
 mod switches;
+pub(crate) use regulation::{LIMIT_MIN_KMH, REGULATION_MAX_KMH};
+pub use regulation::{RegulationDisplay, RegulationMode, RegulationStatus, SpeedRegulation};
 pub(crate) use switches::ButtonInput;
 
 use std::time::{Duration, Instant, SystemTime};
@@ -19,7 +22,7 @@ use nac_vuc::can::{
 use nac_vuc::protocol::HostMessage;
 
 use crate::dashboard::UpperDisplay;
-use crate::events::{InputEvent, Key, KeyAction, KeyFobButton, PanelKey, WheelButton};
+use crate::events::{InputEvent, Key, KeyAction, KeyFobButton, PanelKey, Unit, WheelButton};
 
 /// Holding START/STOP this long after switching the ignition off cuts the unit's power, as a
 /// disconnected battery does (without a shutdown).
@@ -85,6 +88,8 @@ pub struct Bsi {
     clock_offset_minutes: i32,
     /// Repeating the same `0x39b` must not keep setting the clock back.
     last_requested_minute: Option<i64>,
+    /// Simulated engine-ECU cruise control / speed limiter state.
+    regulation: SpeedRegulation,
 }
 
 impl Default for Bsi {
@@ -107,6 +112,7 @@ impl Default for Bsi {
             clock_at: None,
             clock_offset_minutes: 0,
             last_requested_minute: None,
+            regulation: SpeedRegulation::default(),
         }
     }
 }
@@ -115,6 +121,11 @@ impl Bsi {
     /// Canonical vehicle CAN state shared with the instrument cluster and CAN frames.
     pub const fn can(&self) -> &CanVehicle {
         &self.can
+    }
+
+    /// Simulated cruise-control and speed-limiter state shared with the instrument cluster.
+    pub const fn regulation(&self) -> &SpeedRegulation {
+        &self.regulation
     }
 
     /// Updates the outside sensor shared by the cluster and the head unit.
@@ -198,6 +209,8 @@ impl Bsi {
             self.locked = false;
             self.can.electrical_network = ElectricalNetwork::Normal;
             self.economy_budget = ECONOMY_TIMEOUT;
+        } else {
+            self.regulation.on_ignition_off();
         }
     }
 
@@ -225,6 +238,7 @@ impl Bsi {
             }
         } else {
             let was_on = self.can.is_ignition_on();
+            self.regulation.on_ignition_off();
             self.set_black_panel(false, &mut update.messages);
             self.set_can_ignition(Ignition::Off, &mut update.messages);
             if self.can.life_phase.is_awake() {
@@ -339,6 +353,7 @@ impl Bsi {
         self.can.life_phase = LifePhase::Standby;
         self.can.black_panel = false;
         self.can.radio_toggle = false;
+        self.regulation.on_ignition_off();
         self.clock_at = None;
         self.power_cut_at = None;
         self.wakeup_at = None;
@@ -368,8 +383,13 @@ impl Bsi {
     }
 
     /// Reacts to cockpit controls owned by the vehicle (`START/STOP`, `Hazard`, key fob lock and
-    /// unlock) at `now`, returning any VUC-link messages and power demand produced.
+    /// unlock, display blackout) and engine ECU (`LIMIT`/`0`/`CRUISE` roller and `+`/`−`/`II`/
+    /// `MEM`) at `now`, returning any VUC-link messages and power demand produced.
     pub fn apply(&mut self, event: &InputEvent, now: Instant) -> BsiUpdate {
+        if event.owner() == Unit::Engine {
+            self.regulation.apply(event, self.can.is_ignition_on(), self.can.speed_kmh(), now);
+            return BsiUpdate::default();
+        }
         let InputEvent::Key { key, action } = event else {
             return BsiUpdate::default();
         };
@@ -410,6 +430,7 @@ impl Bsi {
             economy_at,
             self.sleep_at,
             self.clock_at,
+            self.regulation.deadline(),
         ]
         .into_iter()
         .flatten()
@@ -461,6 +482,7 @@ impl Bsi {
             return BsiUpdate { messages: Vec::new(), demand: Some(PowerDemand::CutPower) };
         }
         let mut update = BsiUpdate::default();
+        self.regulation.tick(self.can.is_ignition_on(), now);
         if self.wakeup_at.is_some_and(|at| now >= at) {
             self.wakeup_at = None;
             if self.can.life_phase == LifePhase::Wakeup {

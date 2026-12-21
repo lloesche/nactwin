@@ -98,10 +98,12 @@ What the firmware plays leaves the machine through a **virtio sound device** (QE
   and is stopped and released immediately when capture stops, closes, or is muted—so the host's
   microphone stays closed while the unit is idle or muted. Because `pcm.voice` applies a `16×`
   (`+24 dB`) linear gain (`ttable { 0.0 16 }`) to compensate for the Dirana3 front end, the driver
-  attenuates captured audio by `1/16` (`-24 dB`) on channel 0 and zeroes channel 1 so speech
-  recognition receives unclipped 16-bit PCM. When muted, the stream runs on a kernel timer
-  delivering silence. Writing raw 16 kHz mono `S16_LE` PCM to `/dev/nac_mic` feeds deterministic
-  test audio into the same capture stream; reading `/dev/nac_mic` reports live capture state
+  downmixes stereo host capture (`(L + R) / 2`) to mono while attenuating by `1/16` (`-24 dB`,
+  i.e. `(L + R) / 32` for multi-channel or `s / 16` for mono) on channel 0 and zeroes remaining
+  channels so speech recognition receives unclipped 16-bit PCM. When muted, the stream runs on a
+  kernel timer delivering silence. Writing raw 16 kHz mono `S16_LE` PCM to `/dev/nac_mic` feeds
+  deterministic test audio into the same capture stream (immediately pausing host capture while
+  queued and restoring it when drained); reading `/dev/nac_mic` reports live capture state
   transitions (`'1'`/`'0'`) to `nac-vucd` so the app can display a live microphone indicator;
 - other capture streams (the DSP's returns, Bluetooth) and the ASRC front end's playback run on a
   timer in the driver: capture delivers silence.

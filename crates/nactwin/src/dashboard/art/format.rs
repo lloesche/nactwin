@@ -183,6 +183,69 @@ pub struct MotionFile {
     pub timing: Timing,
 }
 
+/// Named ordered layer recipes in `cluster-regulation.json`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RegulationRecipe {
+    CruiseSelected,
+    LimitSelected,
+    CruiseActive,
+    LimitActive,
+    CruisePaused,
+    LimitPaused,
+}
+
+impl RegulationRecipe {
+    pub const ALL: [Self; 6] = [
+        Self::CruiseSelected,
+        Self::LimitSelected,
+        Self::CruiseActive,
+        Self::LimitActive,
+        Self::CruisePaused,
+        Self::LimitPaused,
+    ];
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::CruiseSelected => 0,
+            Self::LimitSelected => 1,
+            Self::CruiseActive => 2,
+            Self::LimitActive => 3,
+            Self::CruisePaused => 4,
+            Self::LimitPaused => 5,
+        }
+    }
+}
+
+/// `cluster-regulation.json`: cruise control and speed limiter indicator recipes, set-speed
+/// numeral layers (`set-30`..`set-180`), and per-state tint colours replacing `cl-cruise`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegulationFile {
+    pub view_box: [f32; 4],
+    pub gradients: HashMap<String, GradientDef>,
+    pub layers: HashMap<String, Vec<ShapeDef>>,
+    pub recipes: HashMap<RegulationRecipe, Vec<String>>,
+    pub replace: String,
+    pub set_speed: RegulationSetSpeedDef,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegulationSetSpeedDef {
+    pub range_kmh: [u8; 2],
+    pub layer_prefix: String,
+    pub tint: RegulationTintDef,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegulationTintDef {
+    pub selected: String,
+    pub active: String,
+    pub paused: String,
+}
+
 /// Outlined text metrics shared by `personal-widgets.json`, `cluster-motion.json`, and
 /// `pre-start.json`.
 #[derive(Debug, Deserialize)]

@@ -176,6 +176,9 @@ pub enum Paint {
     Guidance { rect: Rect },
     /// Waiting notice shown in `Navigation` before the LVDS2 map feed or guidance arrives.
     NavigationWaiting,
+    /// Cruise-control / speed-limiter indicator in the fixed-instruments pane, replacing
+    /// `cockpit.json`'s static `cl-cruise` with `cluster-regulation.json` when selected.
+    Regulation,
     /// Circular road speed-limit sign in the fixed-instruments pane: numeric `0x1e9` limit when
     /// authorized, or the idle `cl-speed-limit` (`---`) layer when `speed_advisor` is enabled.
     SpeedLimit,
@@ -224,9 +227,9 @@ impl Op {
 
 /// Live vehicle-state flags driving the cluster's modelled bottom-strip telltale layers.
 ///
-/// Unmodelled `cockpit.json` indicator layers intentionally stay off:
+/// Unmodelled `cockpit.json` indicator layers intentionally stay off (and `cl-cruise` is replaced
+/// in place by `Paint::Regulation` using `cluster-regulation.json`):
 /// - `cl-dipped-beam`: `NIGHT` (`0x036`) is fixed to `0`; headlamp state is not modelled.
-/// - `cl-cruise`: steering-wheel cruise pod animates and logs only; engine ECU is not modelled.
 /// - `cl-seatbelt`, `cl-seating`: seatbelt switches and rear seat occupancy are not modelled.
 /// - `cl-passenger`: airbag key-switch / post-ignition timer is not modelled (`pre-passenger`
 ///   remains fixed pre-start artwork).
@@ -409,10 +412,10 @@ const CLUSTER_FOREGROUND: [ClusterSlot; 5] = [
 ];
 
 /// Base op count of [`cluster_frame`] outside the right-pane callback: chrome, bottom-strip
-/// telltales, trip/odometer, up to four left-canvas layers during crossfade, speed limit,
-/// `pane-night`, `pane-divider`, foreground.
+/// telltales, trip/odometer, up to four left-canvas layers during crossfade, regulation, speed
+/// limit, `pane-night`, `pane-divider`, foreground.
 const BASE_CLUSTER_OPS: usize =
-    CLUSTER_CHROME.len() + CLUSTER_FOREGROUND.len() + Telltales::COUNT + 8;
+    CLUSTER_CHROME.len() + CLUSTER_FOREGROUND.len() + Telltales::COUNT + 9;
 
 /// Every artwork layer ID that the upper-panel composer can emit, checked by [`super::check`].
 pub fn required_layers() -> impl Iterator<Item = &'static str> {
@@ -533,6 +536,7 @@ fn cluster_frame(
     push_status_telltales(telltales, 1.0, &mut ops);
     ops.push(Op::faded(Paint::Readings(ReadingGroup::TripOdometer), 1.0));
     push_left_canvas(full_alpha, 1.0, &mut ops);
+    ops.push(Op::faded(Paint::Regulation, 1.0));
     ops.push(Op::faded(Paint::SpeedLimit, 1.0));
     ops.push(Op::layer("pane-night"));
     right_pane(&mut ops);
@@ -596,6 +600,7 @@ pub fn reveal_frame(
 
     let left_alpha = Fade::In(1630.0, 1870.0).eval(t_ms);
     push_left_canvas(full_alpha, left_alpha, &mut ops);
+    push_faded(&mut ops, Paint::Regulation, left_alpha);
     push_faded(&mut ops, Paint::SpeedLimit, left_alpha);
     push_faded(&mut ops, Paint::Layer("pane-night"), Fade::In(1290.0, 1570.0).eval(t_ms));
     push_reveal_view_content(view, scene, t_ms, timing.pane, &mut ops);

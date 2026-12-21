@@ -15,8 +15,9 @@ car; it is MIT licensed like the rest of the repository.
 | `personal-background.json` | Matching full-pane artwork for Personal. A dark field and sparse tinted, diagonally hatched tiles share one draw order and three theme fills. |
 | `overhead.json` | Commissioned overhead console roof panel in scene coordinates, centred above the upper display: the graphite housing (`oh-panel`), the two momentary buttons (Assistance on the left, red SOS on the right) with rest and inward-pressed poses and hit ellipses, and posed lighting overlays (`lights.assistance`, `lights.sos`, and the recessed SOS status LED `lights.indicator`). |
 | `key-fob.json`, `key-fob.svg` (source drawing) | The smart key fob resting over the backup reader slot below START/STOP in scene coordinates: three full overlay layers (`idle`, `lock-pressed`, `unlock-pressed`) and the closed hit outlines of its lock and unlock buttons (the boot button and mechanical key release are visual only). |
+| `cluster-regulation.json` | Cruise control and speed limiter artwork in scene coordinates, replacing `cl-cruise` in place while keeping `cl-speed-limit` independent: six ordered recipes (`cruise`/`limit` × `selected`/`active`/`paused`), outlined set-speed numerals `set-30` through `set-180`, and per-state tint colours (`selected`, `active`, `paused`). |
 
-All nine JSON files share one format: layers are lists of paths with absolute `M`/`L`/`Q`/`C`/`Z`
+All ten JSON files share one format: layers are lists of paths with absolute `M`/`L`/`Q`/`C`/`Z`
 commands, filled and stroked with colours or with linear and radial gradients from the file's
 own gradient table (each with a matrix into drawing coordinates), with opacity, dashes, caps,
 joins and fill rule. The cluster's and pre-start screen's layers include example readings

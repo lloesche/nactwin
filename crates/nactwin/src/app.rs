@@ -321,7 +321,9 @@ impl NactwinApp {
         f: impl FnOnce(&mut Bsi) -> BsiUpdate,
     ) {
         let update = f(&mut self.vehicle);
-        self.send_vuc(&update.messages);
+        if !update.messages.is_empty() {
+            self.send_vuc(&update.messages);
+        }
         if self.attach.is_some() {
             return;
         }
@@ -512,7 +514,7 @@ impl NactwinApp {
         let events: Vec<_> = self.input_rx.drain().collect();
         for event in events {
             self.log.push(event);
-            if event.owner() == Unit::Vehicle {
+            if matches!(event.owner(), Unit::Vehicle | Unit::Engine) {
                 self.drive_vehicle(ctx, now, |v| v.apply(&event, now));
                 ctx.request_repaint();
             }
@@ -2046,7 +2048,7 @@ mod tests {
         assert!(saw_capturing, "must render both sidebar and status-bar live mic indicators");
 
         // Collapse sidebar: status bar must STILL show the live "Mic active" pill!
-        t.app.sidebar.settings_mut_for_test().set_show_sidebar(false);
+        t.app.sidebar.set_show_sidebar(false);
         let collapsed_texts = t.frame_texts();
         assert!(
             collapsed_texts.iter().any(|s| s == "Mic active"),

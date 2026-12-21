@@ -277,6 +277,7 @@ mod tests {
             palette: &palette,
             map: None,
             acc_distance: Default::default(),
+            regulation: None,
         };
         let ctx = egui::Context::default();
         let screen = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 900.0));
@@ -331,6 +332,7 @@ mod tests {
             palette: &palette,
             map: None,
             acc_distance: Default::default(),
+            regulation: None,
         };
         let ctx = egui::Context::default();
         let screen = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 900.0));

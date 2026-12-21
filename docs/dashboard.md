@@ -55,7 +55,7 @@ amber fuel pump and red reserve block, suppressing duplicate normal lamps) extin
 the bottom-left coolant lamp (`bulb-coolant`) extinguishes at 5.5 s; and the transparent lower-left
 oil-level / service messages (`recipes.service`: *"Korrekter Ölstand"* and *"Wartung in 14300 km /
 oder 6 Woche(n)"*) appear at 0.9 s and clear at 7.2 s while hiding the `km/h` speed unit
-(`speed-unit`) and speed-limit sign. The service readings (oil level, distance and weeks until
+(`speed-unit`), cruise-control / speed-limiter indicator, and speed-limit sign. The service readings (oil level, distance and weeks until
 service) are fixed for now.
 `--start` and `--vnc` skip both the splash and the self-test and open directly on the steady lit
 cluster. The app preserves each layer's units, icons and scale bars while replacing the ten
@@ -72,8 +72,10 @@ live vehicle state across all lit views (including *Minimal* and *Dark* blackout
 (`cl-brake`, from `Vehicle.handbrake`), blind-spot monitoring (`cl-proximity`, from
 `Vehicle.aids.blind_spot`), open driver's door (`cl-doors`, from `Bsi::driver_door_open`), and the
 idle speed-limit circle (`cl-speed-limit`, when `Vehicle.settings.speed_advisor` is on and no
-numeric limit from CAN `0x1e9` is displayed). The five unmodelled indicator layers
-(`cl-dipped-beam`, `cl-cruise`, `cl-seatbelt`, `cl-seating`, `cl-passenger`) stay off.
+numeric limit from CAN `0x1e9` is displayed). Cruise control and the speed limiter replace
+`cl-cruise` in place using `cluster-regulation.json` whenever the left-upper `LIMIT`/`0`/`CRUISE`
+selector is moved off `0` (while keeping `cl-speed-limit` independent). The four unmodelled
+indicator layers (`cl-dipped-beam`, `cl-seatbelt`, `cl-seating`, `cl-passenger`) stay off.
 
 The sidebar's language selection updates the BSI immediately. The cluster reads the same
 language the BSI sends to the head unit on CAN `0x260`, including on reconnect. German preserves
@@ -251,7 +253,7 @@ three-position latching selector (positions and behaviour from the car):
 
 | Pod | Controls | Owner |
 |---|---|---|
-| left, upper | speed limiter / cruise control: `+`/`−` rocker, `\|\|` pause/resume, `LIMIT`/`0`/`CRUISE` 3-position latching switch (plus push), `MEM` | engine ECU (not emulated; animates and logs only) |
+| left, upper | speed limiter / cruise control: `+`/`−` rocker, `\|\|` pause/resume, `LIMIT`/`0`/`CRUISE` 3-position latching switch (plus push), `MEM` | engine ECU (simulated in `Bsi::regulation`: `LIMIT` 30–180 km/h and `CRUISE` 40–180 km/h, `±1 km/h` short press / `±5 km/h` hold, `\|\|` pause/resume, `MEM` memorized speeds; rendered on the cluster via `cluster-regulation.json`) |
 | left, lower | ACC following-distance button, `MODE` scroll wheel (turn + push), display blackout ("Dark") button | ACC distance: cluster (cycles `Normal` → `Nah` → `Weit` across *Fahrhilfen*, *Personal*, and the 4 s split overlay); `MODE` wheel drives the cluster's view drawer and mosaic transitions; blackout: vehicle BSI (toggles CAN `0x036` `BLACK_PANEL` to blank/wake the 7" touchscreen and plays the cluster's 1.05 s mosaic transition to/from *Minimal*) |
 | right, upper | voice command (`wheel-voice`), `+`/`−` volume rocker (`wheel-volume-up`/`wheel-volume-down` — sole wheel volume control), stored-stations scroll wheel (`wheel-audio` + push `wheel-audio-ok` for `SPEICHER RADIO`), `LIST` (`wheel-list`) | NAC |
 | right, lower | `SRC` (`wheel-source`), source-selection scroll wheel (`wheel-menu` + push `wheel-menu-ok`, active while the `SRC` list is open), phone (`wheel-phone`) | NAC |

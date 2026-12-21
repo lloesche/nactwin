@@ -2,19 +2,22 @@
 //! system, the scene's 2688 × 1512 canvas, and the controls whose layers change with their
 //! state.
 //!
-//! Nine files make it up. The scene draws the whole cockpit at rest. The head unit's poses
+//! Ten files make it up. The scene draws the whole cockpit at rest. The head unit's poses
 //! replace its START/STOP and volume-knob layers, the steering-wheel kit replaces its steering
 //! wheel (a base drawing plus one pose per control, drawn in the wheel's own coordinates and
 //! placed by the scene's wheel matrix), `pre-start.json` supplies the alternate pre-start upper
 //! display in scene coordinates, `cluster-motion.json` supplies the upper-cluster animation parts
-//! and measured timing tables, `personal-widgets.json` supplies the two configurable slots,
-//! `personal-background.json` supplies their shared backdrop, and `key-fob.json` draws the
-//! smart key fob above the backup reader slot. The optional telematics box adds a roof panel.
+//! and measured timing tables, `cluster-regulation.json` supplies the cruise-control and
+//! speed-limiter recipes replacing `cl-cruise`, `personal-widgets.json` supplies the two
+//! configurable slots, `personal-background.json` supplies their shared backdrop, and
+//! `key-fob.json` draws the smart key fob above the backup reader slot. The optional telematics
+//! box adds a roof panel.
 //! Loading maps the kit into scene coordinates, resolves every paint against its own file's
 //! gradients and folds opacities into the paints, so what is left to draw is plain shapes.
 
 mod format;
 pub mod geometry;
+mod regulation;
 mod text;
 
 use std::collections::HashMap;
@@ -22,9 +25,11 @@ use std::sync::LazyLock;
 
 use eframe::egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 
-pub use self::format::{Cap, FillRule, Join, MotionRecipe};
+pub use self::format::{Cap, FillRule, Join, MotionRecipe, RegulationRecipe};
 use self::format::{GradientDef, GradientKind, PaintDef, ShapeDef};
 use self::geometry::{Affine, Outline, Path, Segment};
+pub use self::regulation::RegulationArt;
+use self::regulation::parse_regulation;
 pub use self::text::TextField;
 use self::text::{parse_pre_start_fields, parse_text_fields, validate_text_fields};
 use crate::dashboard::motion::timing::{BRICK_COLORS, Timing};
@@ -34,6 +39,7 @@ const HEAD_UNIT: &str = include_str!("../../../assets/cockpit/head-unit.json");
 const WHEEL: &str = include_str!("../../../assets/cockpit/wheel.json");
 const PRE_START: &str = include_str!("../../../assets/cockpit/pre-start.json");
 const CLUSTER_MOTION: &str = include_str!("../../../assets/cockpit/cluster-motion.json");
+const CLUSTER_REGULATION: &str = include_str!("../../../assets/cockpit/cluster-regulation.json");
 const OVERHEAD: &str = include_str!("../../../assets/cockpit/overhead.json");
 const KEY_FOB: &str = include_str!("../../../assets/cockpit/key-fob.json");
 
@@ -50,6 +56,7 @@ struct Files<'a> {
     wheel: &'a str,
     pre_start: &'a str,
     cluster_motion: &'a str,
+    cluster_regulation: &'a str,
     overhead: &'a str,
     key_fob: &'a str,
     personal: &'a str,
@@ -62,6 +69,7 @@ const EMBEDDED: Files<'static> = Files {
     wheel: WHEEL,
     pre_start: PRE_START,
     cluster_motion: CLUSTER_MOTION,
+    cluster_regulation: CLUSTER_REGULATION,
     overhead: OVERHEAD,
     key_fob: KEY_FOB,
     personal: PERSONAL,
@@ -163,6 +171,8 @@ pub struct Artwork {
     pub motion_timing: Timing,
     /// Solid brick shades read from `brick-0` through `brick-7` in `cluster-motion.json`.
     pub brick_colors: [Color32; BRICK_COLORS],
+    /// Cruise-control and speed-limiter recipes and set-speed numerals from `cluster-regulation.json`.
+    pub regulation: RegulationArt,
 }
 
 /// A step of the drawing.
@@ -435,6 +445,8 @@ impl Artwork {
         let wheel: format::WheelFile = read("wheel.json", files.wheel)?;
         let pre_start: format::PreStartFile = read("pre-start.json", files.pre_start)?;
         let cluster_motion: format::MotionFile = read("cluster-motion.json", files.cluster_motion)?;
+        let cluster_regulation: format::RegulationFile =
+            read("cluster-regulation.json", files.cluster_regulation)?;
         let personal: format::PersonalFile = read("personal-widgets.json", files.personal)?;
         let background: format::PersonalBackground =
             read("personal-background.json", files.background)?;
@@ -456,6 +468,7 @@ impl Artwork {
         for (file, view_box) in [
             ("pre-start.json", pre_start.view_box),
             ("cluster-motion.json", cluster_motion.view_box),
+            ("cluster-regulation.json", cluster_regulation.view_box),
             ("personal-widgets.json", personal.view_box),
             ("personal-background.json", background.view_box),
             ("overhead.json", overhead.view_box),
@@ -485,6 +498,7 @@ impl Artwork {
             insert_layers(file, defs, gradients, placement, &mut layers)?;
         }
         let personal_layers = parse_personal(&personal, &background, navigation, &mut layers)?;
+        let regulation = parse_regulation(cluster_regulation)?;
         let scene_rect =
             Rect::from_min_size(Pos2::ZERO, vec2(scene.view_box[2], scene.view_box[3]));
         let pre_start_fields = parse_pre_start_fields(&pre_start, scene_rect)?;
@@ -580,6 +594,7 @@ impl Artwork {
             motion_fields,
             motion_timing,
             brick_colors,
+            regulation,
         };
         artwork.check()?;
         Ok(artwork)
@@ -1052,6 +1067,18 @@ mod tests {
             .iter()
             .fold(Rect::NOTHING, |b, s| b.union(s.bounds()));
         assert_eq!(art.motion_timing.header, pre_header);
+        assert_eq!(art.regulation.speed_range(), (30, 180));
+        assert_eq!(art.regulation.tints.active, [0x75, 0xff, 0x90]);
+        assert_eq!(art.regulation.tints.paused, [0xa2, 0xb3, 0xc9]);
+        assert!(art.layer("unset").is_empty(), "regulation layers stay scoped to RegulationArt");
+        for recipe in RegulationRecipe::ALL {
+            assert!(!art.regulation.recipe(recipe).is_empty(), "{recipe:?} empty");
+        }
+        for kmh in 30..=180 {
+            assert!(!art.regulation.speed_layer(kmh).is_empty(), "set-{kmh} empty");
+        }
+        assert!(art.regulation.speed_layer(29).is_empty());
+        assert!(art.regulation.speed_layer(181).is_empty());
     }
 
     #[test]
@@ -1136,6 +1163,20 @@ mod tests {
         let rocker_in_head_unit = HEAD_UNIT.replacen("\"button\"", "\"rocker\"", 1);
         assert_ne!(rocker_in_head_unit, HEAD_UNIT);
         assert!(Artwork::parse(Files { head_unit: &rocker_in_head_unit, ..EMBEDDED }).is_err());
+
+        let wrong_reg_vb =
+            CLUSTER_REGULATION.replace("[0.0,0.0,2688.0,1512.0]", "[0.0,0.0,1000.0,500.0]");
+        assert_ne!(wrong_reg_vb, CLUSTER_REGULATION);
+        assert!(Artwork::parse(Files { cluster_regulation: &wrong_reg_vb, ..EMBEDDED }).is_err());
+        let wrong_replace = CLUSTER_REGULATION.replace("\"cl-cruise\"", "\"cl-speed-limit\"");
+        assert_ne!(wrong_replace, CLUSTER_REGULATION);
+        assert!(Artwork::parse(Files { cluster_regulation: &wrong_replace, ..EMBEDDED }).is_err());
+        let missing_speed = CLUSTER_REGULATION.replace("\"set-180\":", "\"set-181\":");
+        assert_ne!(missing_speed, CLUSTER_REGULATION);
+        assert!(Artwork::parse(Files { cluster_regulation: &missing_speed, ..EMBEDDED }).is_err());
+        let bad_tint = CLUSTER_REGULATION.replace("\"#75ff90\"", "\"#zzzzzz\"");
+        assert_ne!(bad_tint, CLUSTER_REGULATION);
+        assert!(Artwork::parse(Files { cluster_regulation: &bad_tint, ..EMBEDDED }).is_err());
     }
 
     #[test]

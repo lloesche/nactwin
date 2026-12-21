@@ -50,7 +50,7 @@ diff --git a/sound/nac-audio/nac-audio.h b/sound/nac-audio/nac-audio.h
 new file mode 100644
 --- /dev/null
 +++ b/sound/nac-audio/nac-audio.h
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,157 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +#ifndef _NAC_AUDIO_H
 +#define _NAC_AUDIO_H
@@ -150,12 +150,13 @@ new file mode 100644
 + * Lock order: mic.lock -> ctl_lock, mic.lock -> tx_lock.
 + */
 +struct nac_mic {
-+	struct mutex lock;		/* serializes trigger, hw_free, close, enabled_store */
++	struct mutex lock;		/* serializes trigger, hw_free, close, sync_work, sysfs/dev */
 +	bool enabled;			/* host mic forwarding allowed (default false) */
 +	bool capturing;			/* host stream 5 currently open & running on QEMU */
 +	bool started;			/* ALSA capture stream currently triggered START */
 +	bool using_host;		/* active backend is virtio RX stream 5 (else timer) */
 +	struct hrtimer timer;
++	struct work_struct sync_work;	/* re-syncs backend when inject_buf drains */
 +	ktime_t period;
 +	wait_queue_head_t state_wq;	/* wakes /dev/nac_mic readers when capturing flips */
 +
@@ -201,6 +202,7 @@ new file mode 100644
 +int nac_host_release(struct nac_host_stream *hs);
 +
 +extern const struct snd_pcm_ops nac_mic_ops;
++/* Downmixes L+R to mono (when channels >= 2) and scales by 1/16 onto ch0, zeroing other ch. */
 +void nac_mic_attenuate(void *buf, size_t bytes, unsigned int channels);
 +void nac_mic_init(struct nac_audio *audio);
 +void nac_mic_cleanup(struct nac_audio *audio);
@@ -1124,7 +1126,7 @@ diff --git a/sound/nac-audio/nac-mic.c b/sound/nac-audio/nac-mic.c
 new file mode 100644
 --- /dev/null
 +++ b/sound/nac-audio/nac-mic.c
-@@ -0,0 +1,634 @@
+@@ -0,0 +1,670 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * nac-mic: microphone capture stream (hw:soundsoundgener,1) and /dev/nac_mic.
@@ -1132,9 +1134,10 @@ new file mode 100644
 + * Speech recognition opens pcm.voice (/etc/asound.conf), which routes channel 0 of
 + * hw:soundsoundgener,1 capture with a 16x (+24 dB) linear gain. When enabled via
 + * /sys/class/misc/nac_mic/enabled, this module forwards QEMU virtio-sound capture stream 5
-+ * (attenuated by 1/16 on channel 0) only while ALSA has the stream triggered START, and stops
-+ * and releases stream 5 immediately on stop, close, or mute so the host microphone never stays
-+ * open while idle. Deterministic 16 kHz mono S16_LE PCM may be written to /dev/nac_mic for tests.
++ * (downmixing L+R to mono when channels >= 2 and attenuating by 1/16 on channel 0) only while
++ * ALSA has the stream triggered START, and stops and releases stream 5 immediately on stop,
++ * close, or mute so the host microphone never stays open while idle. Deterministic 16 kHz mono
++ * S16_LE PCM may be written to /dev/nac_mic for tests.
 + */
 +
 +#include <linux/fs.h>
@@ -1145,7 +1148,8 @@ new file mode 100644
 +#include "nac-audio.h"
 +
 +/*
-+ * Scales captured PCM by 1/16 (-24 dB) on channel 0 and zeroes other channels to compensate for
++ * Downmixes L+R to mono when channels >= 2 ((l + r) / 32), or scales mono by 1/16 (s / 16),
++ * placing the -24 dB result on channel 0 and zeroing remaining channels to compensate for
 + * /etc/asound.conf's pcm.voice ttable { 0.0 16 } (+24 dB linear gain on Mic1 = channel 0).
 + */
 +void nac_mic_attenuate(void *buf, size_t bytes, unsigned int channels)
@@ -1233,17 +1237,22 @@ new file mode 100644
 +	struct nac_audio *audio = container_of(mic, struct nac_audio, mic);
 +	struct nac_host_stream *hs = &audio->hosts[NAC_HOST_MIC_STREAM];
 +	unsigned long flags;
++	bool had_injected, drained;
 +
 +	spin_lock_irqsave(&audio->tx_lock, flags);
 +	if (!mic->timer_running || !hs->substream || !hs->substream->runtime) {
 +		spin_unlock_irqrestore(&audio->tx_lock, flags);
 +		return HRTIMER_NORESTART;
 +	}
++	had_injected = mic->inject_len >= sizeof(__le16);
 +	nac_mic_fill_timer_period(audio, hs->substream,
 +				  mic->timer_periods % hs->substream->runtime->periods);
++	drained = had_injected && mic->inject_len < sizeof(__le16);
 +	mic->timer_periods++;
 +	mic->timer_frames += hs->substream->runtime->period_size;
 +	schedule_work(&hs->elapsed);
++	if (drained && !mic->removing)
++		schedule_work(&mic->sync_work);
 +	spin_unlock_irqrestore(&audio->tx_lock, flags);
 +	hrtimer_forward_now(timer, mic->period);
 +	return HRTIMER_RESTART;
@@ -1386,6 +1395,24 @@ new file mode 100644
 +		if (!mic->timer_running)
 +			nac_mic_start_timer(audio, substream);
 +	}
++}
++
++static void nac_mic_resync(struct nac_audio *audio)
++{
++	struct nac_mic *mic = &audio->mic;
++
++	mutex_lock(&mic->lock);
++	if (!READ_ONCE(mic->removing))
++		nac_mic_sync(audio);
++	mutex_unlock(&mic->lock);
++}
++
++static void nac_mic_sync_work(struct work_struct *work)
++{
++	struct nac_mic *mic = container_of(work, struct nac_mic, sync_work);
++	struct nac_audio *audio = container_of(mic, struct nac_audio, mic);
++
++	nac_mic_resync(audio);
 +}
 +
 +static int nac_mic_open(struct snd_pcm_substream *substream)
@@ -1539,6 +1566,7 @@ new file mode 100644
 +	struct nac_audio *audio = container_of(misc, struct nac_audio, mic_misc);
 +	struct nac_mic_fd *fd;
 +	unsigned long flags;
++	bool cleared = false;
 +
 +	fd = kzalloc(sizeof(*fd), GFP_KERNEL);
 +	if (!fd)
@@ -1553,11 +1581,14 @@ new file mode 100644
 +	/* If already capturing when opened, emit '1' immediately; if idle, wait for next change. */
 +	fd->seq = audio->mic.capturing ? 0 : audio->mic.state_seq;
 +	if (file->f_flags & O_TRUNC) {
++		cleared = audio->mic.inject_len >= sizeof(__le16);
 +		audio->mic.inject_head = 0;
 +		audio->mic.inject_tail = 0;
 +		audio->mic.inject_len = 0;
 +	}
 +	spin_unlock_irqrestore(&audio->tx_lock, flags);
++	if (cleared)
++		nac_mic_resync(audio);
 +	file->private_data = fd;
 +	return 0;
 +}
@@ -1650,8 +1681,10 @@ new file mode 100644
 +		copied += n;
 +	}
 +	kfree(tmp);
-+	if (copied)
++	if (copied) {
++		nac_mic_resync(audio);
 +		return (ssize_t)copied;
++	}
 +	return err ?: -ENOSPC;
 +}
 +
@@ -1731,6 +1764,7 @@ new file mode 100644
 +	init_waitqueue_head(&mic->state_wq);
 +	hrtimer_init(&mic->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 +	mic->timer.function = nac_mic_timer_tick;
++	INIT_WORK(&mic->sync_work, nac_mic_sync_work);
 +	mic->inject_buf = vzalloc(NAC_MIC_INJECT_BYTES);
 +
 +	audio->mic_misc.minor = MISC_DYNAMIC_MINOR;
@@ -1745,11 +1779,14 @@ new file mode 100644
 +	unsigned long flags;
 +	u8 *buf;
 +
++	/* Serialize with nac_mic_resync (mic.lock -> tx_lock) so no sync survives removal. */
++	mutex_lock(&audio->mic.lock);
 +	spin_lock_irqsave(&audio->tx_lock, flags);
 +	WRITE_ONCE(audio->mic.removing, true);
 +	buf = audio->mic.inject_buf;
 +	audio->mic.inject_buf = NULL;
 +	spin_unlock_irqrestore(&audio->tx_lock, flags);
++	mutex_unlock(&audio->mic.lock);
 +	wake_up_all(&audio->mic.state_wq);
 +
 +	if (audio->mic_misc_registered) {
@@ -1757,5 +1794,6 @@ new file mode 100644
 +		audio->mic_misc_registered = false;
 +	}
 +	hrtimer_cancel(&audio->mic.timer);
++	cancel_work_sync(&audio->mic.sync_work);
 +	vfree(buf);
 +}

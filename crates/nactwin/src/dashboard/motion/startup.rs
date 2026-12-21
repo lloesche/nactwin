@@ -183,7 +183,8 @@ impl SelfTestSlot {
 /// footage. `SHORT_BULBS_GROUP` suppresses duplicate parking-brake / proximity lamps
 /// (`pre-parking-brake`, plus `Telltales::entries()`'s `cl-proximity` and `cl-brake`, leaving
 /// `cl-doors` active); `MotionRecipe::Service` hides the lower-left speed unit (`recipes.type`'s
-/// `speed-unit` `km/h`) and speed-limit sign (`Paint::SpeedLimit`) while visible.
+/// `speed-unit` `km/h`), cruise/limiter indicator (`Paint::Regulation`), and speed-limit sign
+/// (`Paint::SpeedLimit`) while visible.
 const SELF_TEST_SLOTS: [SelfTestSlot; 5] = [
     SelfTestSlot {
         paint: Paint::Group(TELL_TALES_GROUP),
@@ -217,7 +218,7 @@ const SELF_TEST_SLOTS: [SelfTestSlot; 5] = [
         paint: Paint::Recipe(MotionRecipe::Service),
         fade_in: Some((900, 1150)),
         fade_out: (6900, 7200),
-        suppresses: &[Paint::Layer("speed-unit"), Paint::SpeedLimit],
+        suppresses: &[Paint::Layer("speed-unit"), Paint::Regulation, Paint::SpeedLimit],
     },
 ];
 
@@ -816,6 +817,7 @@ mod tests {
         assert!(!at_0.iter().any(|op| op.paint == Paint::Layer("cl-brake")));
         assert!(at_0.iter().any(|op| op.paint == Paint::Layer("cl-doors") && op.opacity == 1.0));
         assert!(at_0.iter().any(|op| op.paint == Paint::Layer("speed-unit") && op.opacity == 1.0));
+        assert!(at_0.iter().any(|op| op.paint == Paint::Regulation && op.opacity == 1.0));
         assert!(at_0.iter().any(|op| op.paint == Paint::SpeedLimit && op.opacity == 1.0));
 
         // At 2050 ms (self-test peak): duplicate lamps, speed-unit & speed-limit sign hidden;
@@ -826,6 +828,7 @@ mod tests {
         assert!(!at_peak.iter().any(|op| op.paint == Paint::Layer("cl-proximity")));
         assert!(!at_peak.iter().any(|op| op.paint == Paint::Layer("cl-brake")));
         assert!(!at_peak.iter().any(|op| op.paint == Paint::Layer("speed-unit")));
+        assert!(!at_peak.iter().any(|op| op.paint == Paint::Regulation));
         assert!(!at_peak.iter().any(|op| op.paint == Paint::SpeedLimit));
         assert!(at_peak.iter().any(|op| op.paint == Paint::Layer("cl-doors") && op.opacity == 1.0));
 
@@ -847,12 +850,14 @@ mod tests {
         assert!(at_4000.iter().any(|op| op.paint == Paint::Layer("cl-brake") && op.opacity == 1.0));
         assert!(at_4000.iter().any(|op| op.paint == Paint::Layer("cl-doors") && op.opacity == 1.0));
         assert!(!at_4000.iter().any(|op| op.paint == Paint::Layer("speed-unit")));
+        assert!(!at_4000.iter().any(|op| op.paint == Paint::Regulation));
         assert!(!at_4000.iter().any(|op| op.paint == Paint::SpeedLimit));
 
-        // At 7050 ms (service fade-out midpoint): speed units & speed-limit sign crossfade in at 0.5.
+        // At 7050 ms (service fade-out midpoint): speed units, regulation & speed-limit sign
+        // crossfade in at 0.5.
         let mut at_7050 = base_cluster();
         apply_self_test(7050.0, &mut at_7050);
-        for paint in [Paint::Layer("speed-unit"), Paint::SpeedLimit] {
+        for paint in [Paint::Layer("speed-unit"), Paint::Regulation, Paint::SpeedLimit] {
             let op = at_7050.iter().find(|op| op.paint == paint).unwrap();
             assert!((op.opacity - 0.5).abs() < 1e-4, "{paint:?} opacity = {}", op.opacity);
         }

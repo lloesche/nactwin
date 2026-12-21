@@ -20,6 +20,7 @@ use super::motion::{AccDistance, Op, Paint};
 use super::raster::Sprites;
 use super::theme::ClusterPalette;
 use super::{ClusterVideo, STALE_TINT, SpriteKey};
+use crate::bsi::RegulationDisplay;
 
 /// Borrowed frame context needed to execute an upper-panel display list.
 pub(super) struct UpperContext<'a> {
@@ -30,6 +31,7 @@ pub(super) struct UpperContext<'a> {
     pub palette: &'a ClusterPalette,
     pub map: Option<&'a ClusterVideo>,
     pub acc_distance: AccDistance,
+    pub regulation: Option<RegulationDisplay>,
 }
 
 impl UpperContext<'_> {
@@ -154,6 +156,9 @@ pub(super) fn draw(
                     ctx.art.navigation,
                     ctx.vehicle.language,
                 );
+            }
+            Paint::Regulation => {
+                cluster::draw_regulation(&target, fit, sprites, ctx);
             }
             Paint::SpeedLimit => {
                 if let Some(limit) = ctx.cluster.and_then(|c| c.nav.displayed_speed_limit()) {

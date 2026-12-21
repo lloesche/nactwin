@@ -21,10 +21,12 @@ mod acc;
 mod dials;
 mod guidance;
 pub(super) mod labels;
+mod regulation;
 
-pub(super) use self::acc::draw_acc_overlay;
+pub(super) use self::acc::{AccOverlayText, draw_acc_overlay};
 use self::dials::{AnzeigenGeometry, FuelGeometry, check_dials_artwork};
 pub(super) use self::dials::{draw_anzeigen, draw_fuel, draw_personal_widget};
+pub(super) use self::regulation::draw_regulation;
 
 use std::ops::Range;
 
@@ -138,6 +140,15 @@ impl ClusterSlots {
 /// `recipes.type` dynamic fields) once at startup.
 pub(in crate::dashboard) fn check_artwork(art: &Artwork) -> Result<(), String> {
     check_dials_artwork(art)?;
+    let (min_kmh, max_kmh) = art.regulation.speed_range();
+    if min_kmh > crate::bsi::LIMIT_MIN_KMH || max_kmh < crate::bsi::REGULATION_MAX_KMH {
+        return Err(format!(
+            "cluster-regulation.json: setSpeed range {min_kmh}..={max_kmh} does not cover \
+             {}..={}",
+            crate::bsi::LIMIT_MIN_KMH,
+            crate::bsi::REGULATION_MAX_KMH
+        ));
+    }
     for id in FieldId::ALL {
         let layer = id.motion_layer();
         if art.layer(layer).is_empty() {

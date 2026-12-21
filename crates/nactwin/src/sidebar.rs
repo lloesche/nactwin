@@ -110,9 +110,12 @@ impl Sidebar {
         &self.settings
     }
 
-    #[cfg(test)]
-    pub(crate) fn settings_mut_for_test(&mut self) -> &mut UserSettings {
-        &mut self.settings
+    /// Updates whether the sidebar is expanded (persisted on the next save).
+    pub(crate) fn set_show_sidebar(&mut self, show: bool) {
+        if !show {
+            self.expanded_narrow = false;
+        }
+        self.settings.set_show_sidebar(show);
     }
 
     /// Leave room for the cockpit until the user asks for the controls in a narrow window.
@@ -133,7 +136,7 @@ impl Sidebar {
         };
         if button.clicked() {
             self.expanded_narrow = !visible && ui.ctx().content_rect().width() < NARROW_WIDTH;
-            self.settings.set_show_sidebar(!visible);
+            self.set_show_sidebar(!visible);
             report_save_result(self.settings.save(&self.data_dir), session);
         }
     }

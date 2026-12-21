@@ -17,6 +17,39 @@ use crate::dashboard::motion::AccDistance;
 use crate::dashboard::raster::Sprites;
 use crate::dashboard::upper::{UpperContext, push_backdrop};
 
+/// Which baked German text layers an ACC overlay replaces with runtime cluster lettering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::dashboard) enum AccOverlayText {
+    /// Keep both baked German outlines (`AssistAcc` at `Normal`).
+    Baked,
+    /// Replace only the baked title (`SplitAcc` at `Normal` in German).
+    ReplaceTitle,
+    /// Replace only the baked gap word (`AssistAcc` at `Near`/`Far` in German).
+    ReplaceGap,
+    /// Replace both title and gap (non-German, or `SplitAcc` at `Near`/`Far`).
+    ReplaceBoth,
+}
+
+impl AccOverlayText {
+    fn for_overlay(spec: &AccLayers, localized: bool, distance: AccDistance) -> Self {
+        match (spec.replace_german_title || localized, localized || distance != AccDistance::Normal)
+        {
+            (false, false) => Self::Baked,
+            (true, false) => Self::ReplaceTitle,
+            (false, true) => Self::ReplaceGap,
+            (true, true) => Self::ReplaceBoth,
+        }
+    }
+
+    const fn replaces_title(self) -> bool {
+        matches!(self, Self::ReplaceTitle | Self::ReplaceBoth)
+    }
+
+    const fn replaces_gap(self) -> bool {
+        matches!(self, Self::ReplaceGap | Self::ReplaceBoth)
+    }
+}
+
 /// Dimming multiplier for inactive ACC distance bands (above the selected following gap).
 pub(super) const ACC_INACTIVE_BAND_ALPHA: f32 = 0.42;
 
@@ -117,9 +150,8 @@ pub(in crate::dashboard) fn draw_acc_overlay(
     };
     let distance = ctx.acc_distance;
     let localized = labels(ctx.vehicle.language);
-    let replace_title = spec.replace_german_title || localized.is_some();
-    let replace_gap = localized.is_some() || distance != AccDistance::Normal;
-    let key = SpriteKey::AccOverlay { backdrop, recipe, distance, replace_title, replace_gap };
+    let text = AccOverlayText::for_overlay(spec, localized.is_some(), distance);
+    let key = SpriteKey::AccOverlay { backdrop, recipe, distance, text };
     sprites.draw(painter, fit, key, || {
         let (center_x, dx, dy) =
             acc_wedge_shift(spec.bands.map(|id| ctx.art.layer_bounds(id)), distance);
@@ -129,7 +161,9 @@ pub(in crate::dashboard) fn draw_acc_overlay(
         }
         for id in ctx.art.recipe(recipe) {
             let id = id.as_str();
-            if (replace_title && id == spec.title) || (replace_gap && id == spec.gap) {
+            if (text.replaces_title() && id == spec.title)
+                || (text.replaces_gap() && id == spec.gap)
+            {
                 continue;
             }
             let inactive_band = acc_band_index(id).is_some_and(|b| !distance.band_active(b));
@@ -148,7 +182,7 @@ pub(in crate::dashboard) fn draw_acc_overlay(
         shapes
     });
 
-    if replace_title {
+    if text.replaces_title() {
         Lettering::centered(Labels::acc_title(ctx.vehicle.language), 29.0).draw(
             painter,
             fit,
@@ -156,7 +190,7 @@ pub(in crate::dashboard) fn draw_acc_overlay(
             Vec2::ZERO,
         );
     }
-    if replace_gap {
+    if text.replaces_gap() {
         Lettering::centered(Labels::acc_distance(ctx.vehicle.language, distance), 40.0).draw(
             painter,
             fit,

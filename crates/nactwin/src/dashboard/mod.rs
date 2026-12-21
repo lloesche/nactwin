@@ -39,13 +39,13 @@ use nac_vuc::can::ClusterDisplayMode;
 use nac_vuc::can::Vehicle as CarState;
 
 use self::art::{Artwork, Control, Item, MotionRecipe, artwork};
-use self::cluster::{ClusterSlots, RadioArtwork};
+use self::cluster::{AccOverlayText, ClusterSlots, RadioArtwork};
 use self::controls::{Binding, Controls, Layout, Pointer, Target};
 pub use self::fit::Fit;
 use self::motion::{ClusterMotion, Scene, Telltales};
 use self::raster::Sprites;
 use self::theme::{ClusterPalette, ThemeColors};
-use crate::bsi::Bsi;
+use crate::bsi::{Bsi, RegulationDisplay};
 use crate::console::{ConsoleView, SerialLink};
 use crate::events::{InputEvent, InputSender, Key, PanelKey};
 
@@ -147,9 +147,9 @@ enum SpriteKey {
         backdrop: Option<&'static str>,
         recipe: MotionRecipe,
         distance: motion::AccDistance,
-        replace_title: bool,
-        replace_gap: bool,
+        text: AccOverlayText,
     },
+    Regulation(RegulationDisplay),
     PersonalAccMarkers(motion::AccDistance),
     AnzeigenBackdrop,
     AnzeigenRevScale,
@@ -240,6 +240,7 @@ impl Dashboard {
             | SpriteKey::Pose(_)
             | SpriteKey::PersonalLayer(_)
             | SpriteKey::PersonalAccMarkers(_)
+            | SpriteKey::Regulation(_)
             | SpriteKey::AnzeigenRevScale
             | SpriteKey::IdleNeedle
             | SpriteKey::ClusterRadio(_) => true,
@@ -349,6 +350,7 @@ impl Dashboard {
             palette: &self.palette,
             map: displays.cluster_map.as_ref().or(self.last_window.as_ref()),
             acc_distance: self.motion.acc_distance(),
+            regulation: vehicle.regulation().display(),
         };
         for step in &self.steps {
             match step {
@@ -719,6 +721,7 @@ mod tests {
                         palette: &dashboard.palette,
                         map: None,
                         acc_distance: dashboard.motion.acc_distance(),
+                        regulation: None,
                     };
                     upper::draw(ui.painter(), &fit, &mut dashboard.sprites, &frame, &ops);
                 },
@@ -1329,6 +1332,7 @@ mod tests {
                         palette: &dashboard.palette,
                         map: None,
                         acc_distance: dashboard.motion.acc_distance(),
+                        regulation: None,
                     };
                     upper::draw(ui.painter(), &fit, &mut dashboard.sprites, &frame, ops);
                 },
@@ -1966,6 +1970,7 @@ mod tests {
                         palette: &dashboard.palette,
                         map: None,
                         acc_distance: dashboard.motion.acc_distance(),
+                        regulation: None,
                     };
                     upper::draw(ui.painter(), &fit, &mut dashboard.sprites, &frame, ops);
                 },
@@ -2408,5 +2413,128 @@ mod tests {
         let en_texts = draw_texts(&mut dashboard, &vehicle, t_assist);
         assert!(en_texts.iter().any(|t| t == "Distance control"));
         assert!(en_texts.iter().any(|t| t == "Near"));
+    }
+
+    #[test]
+    fn steering_wheel_cruise_and_limiter_drive_regulation_art_independent_of_speed_limit() {
+        use crate::bsi::{RegulationMode, RegulationStatus};
+        use crate::events::{LimitCruise, WheelButton};
+
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 720.0));
+        let (input, _) = crate::events::channel();
+        let displays = Displays { touchscreen: None, cluster_map: None };
+        let t0 = Instant::now();
+        let mut vehicle = Bsi::default();
+        vehicle.set_ignition(true);
+        let mut dashboard = Dashboard::new(&ctx, false);
+
+        let draw = |dashboard: &mut Dashboard, vehicle: &Bsi, at: Instant| {
+            let mut out = crate::ui::test_frame(
+                &ctx,
+                egui::RawInput { screen_rect: Some(screen), ..Default::default() },
+                |ui| {
+                    dashboard.show(ui, screen, &displays, vehicle, None, &input, None, at);
+                },
+            );
+            out.textures_delta.clear();
+            let (texts, _) = collect_painted_shapes(&out.shapes);
+            assert!(!texts.iter().any(|t| t.contains('\u{fffd}')), "missing glyph: {texts:?}");
+        };
+
+        // At Off (0): no regulation sprite, static `cl-cruise` never drawn, `cl-speed-limit` shown.
+        draw(&mut dashboard, &vehicle, t0);
+        assert!(!dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Regulation(_))));
+        assert!(!dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-cruise"))));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-speed-limit"))));
+
+        // Step through all 6 recipes via real wheel events routed through Bsi.
+        let steps: &[(InputEvent, RegulationDisplay)] = &[
+            (
+                InputEvent::LimitCruise(LimitCruise::Cruise),
+                RegulationDisplay {
+                    mode: RegulationMode::Cruise,
+                    status: RegulationStatus::Selected,
+                },
+            ),
+            (
+                InputEvent::Key {
+                    key: Key::Wheel(WheelButton::CruisePlus),
+                    action: KeyAction::Press,
+                },
+                RegulationDisplay {
+                    mode: RegulationMode::Cruise,
+                    status: RegulationStatus::Active(40),
+                },
+            ),
+            (
+                InputEvent::Key {
+                    key: Key::Wheel(WheelButton::CruisePause),
+                    action: KeyAction::Press,
+                },
+                RegulationDisplay {
+                    mode: RegulationMode::Cruise,
+                    status: RegulationStatus::Paused(40),
+                },
+            ),
+            (
+                InputEvent::LimitCruise(LimitCruise::Limit),
+                RegulationDisplay {
+                    mode: RegulationMode::Limit,
+                    status: RegulationStatus::Selected,
+                },
+            ),
+            (
+                InputEvent::Key {
+                    key: Key::Wheel(WheelButton::CruiseMemory),
+                    action: KeyAction::Press,
+                },
+                RegulationDisplay {
+                    mode: RegulationMode::Limit,
+                    status: RegulationStatus::Active(30),
+                },
+            ),
+            (
+                InputEvent::Key {
+                    key: Key::Wheel(WheelButton::CruisePause),
+                    action: KeyAction::Press,
+                },
+                RegulationDisplay {
+                    mode: RegulationMode::Limit,
+                    status: RegulationStatus::Paused(30),
+                },
+            ),
+        ];
+
+        for (i, (event, expected)) in steps.iter().enumerate() {
+            let at = t0 + Duration::from_millis(20 * (i as u64 + 1));
+            vehicle.apply(event, at);
+            assert_eq!(vehicle.regulation().display(), Some(*expected));
+            draw(&mut dashboard, &vehicle, at);
+            let reg_keys: Vec<_> = dashboard
+                .sprites
+                .keys()
+                .filter(|k| matches!(k, SpriteKey::Regulation(_)))
+                .collect();
+            assert_eq!(
+                reg_keys,
+                vec![&SpriteKey::Regulation(*expected)],
+                "expected exactly one cached regulation sprite for {expected:?}"
+            );
+            assert!(
+                !dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-cruise"))),
+                "static cl-cruise must stay replaced"
+            );
+            assert!(
+                dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-speed-limit"))),
+                "cl-speed-limit must remain independent"
+            );
+        }
+
+        // Switching back to 0 evicts the regulation sprite from the cache immediately.
+        vehicle.apply(&InputEvent::LimitCruise(LimitCruise::Off), t0 + Duration::from_millis(200));
+        assert_eq!(vehicle.regulation().display(), None);
+        draw(&mut dashboard, &vehicle, t0 + Duration::from_millis(200));
+        assert!(!dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Regulation(_))));
     }
 }
