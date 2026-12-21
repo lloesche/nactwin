@@ -27,6 +27,7 @@ mod maps;
 mod media;
 mod positioning;
 mod splash;
+mod ssh;
 pub mod update_system;
 
 pub use language::{LANGUAGE_ARCHIVE, language_pending};
@@ -188,14 +189,17 @@ pub enum EmulationError {
     Unexpected { path: &'static str, problem: &'static str },
 }
 
+/// Reads a pristine text file relative to `rootfs`, attributing any I/O error to `path`.
+pub(super) fn read_pristine(rootfs: &Path, path: &'static str) -> Result<String, EmulationError> {
+    std::fs::read_to_string(rootfs.join(path))
+        .map_err(|source| EmulationError::Read { path: path.into(), source })
+}
+
 /// The emulation's changes to the root filesystem at `rootfs` — the pristine tree, which edits
 /// of firmware files start from — relative to its root.
 /// A pending language calibration adds a one-boot phase before the normal startup.
 pub fn overlay(rootfs: &Path, install_language: bool) -> Result<Layout, EmulationError> {
-    let pristine = |path: &'static str| {
-        std::fs::read_to_string(rootfs.join(path))
-            .map_err(|source| EmulationError::Read { path: path.into(), source })
-    };
+    let pristine = |path: &'static str| read_pristine(rootfs, path);
     let file = Attr::root(0o644);
     let mut layout = Layout::new()
         .file(splash::SCREEN, splash::for_framebuffer(rootfs)?, file.clone())
@@ -213,7 +217,7 @@ pub fn overlay(rootfs: &Path, install_language: bool) -> Result<Layout, Emulatio
         .file(MEMORY_SYSCTL, without_arm_lowmem_reserve(&pristine(MEMORY_SYSCTL)?)?, file.clone())
         // Root login without a password: the firmware's own "open" variant of the account
         // database, which the unit itself switches to for development access.
-        .symlink("etc/passwd", "/etc/passwd-user-access-rights-inactive")
+        .symlink("etc/passwd", format!("/{}", crate::accounts::PASSWD_INACTIVE))
         .file(CONSOLE_UDEV_RULE, CONSOLE_ALIAS, file.clone())
         .file(DRM_UDEV_RULE, DRM_ACCESS, file.clone())
         .file(
@@ -247,6 +251,8 @@ pub fn overlay(rootfs: &Path, install_language: bool) -> Result<Layout, Emulatio
     layout = dirana::overlay(layout);
     // The Bluetooth and Wi-Fi chip's link to the host.
     layout = connectivity::overlay(layout);
+    // Rooted SSH/SFTP daemon, persistent host key preparation, terminfo and ConnMan filter.
+    layout = ssh::overlay(layout, rootfs)?;
     // The map image, where the machine has one.
     layout = maps::overlay(layout, maps::Placement::Production);
     if !rootfs.join(SERIAL_GETTY).is_file() {
@@ -409,12 +415,16 @@ mod tests {
                                fs.mqueue.msgsize_max = 32768\n";
 
     /// The firmware files the overlay starts from, in their expected shape.
-    const FIRMWARE: [(&str, &str); 5] = [
+    const FIRMWARE: [(&str, &str); 9] = [
         (WAYLAND_DROP_IN, DROP_IN),
         (COMPOSITOR_CONF, CONF),
         (media::CINEMO_CLASSES, media::SAMPLE_CLASSES),
         (MEMORY_SYSCTL, MEMORY_CONF),
         (SERIAL_GETTY, "[Unit]\n"),
+        (ssh::CONNMAN_SERVICE, ssh::SAMPLE_CONNMAN),
+        (crate::accounts::PASSWD_INACTIVE, ssh::SAMPLE_PASSWD),
+        (crate::accounts::GROUP_INACTIVE, ssh::SAMPLE_GROUP),
+        (ssh::PROFILE, ssh::SAMPLE_PROFILE),
     ];
 
     /// The overlay for a root filesystem holding `files`.

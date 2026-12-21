@@ -11,6 +11,8 @@
 #   make kernel   build the x86-64 guest kernel and uapi headers (on Windows in WSL)
 #   make qemu-arm build the patched static-pie qemu-arm interpreter (on Windows in WSL)
 #   make qemu-arm-test build qemu-arm and run the ARM and native ioctl probes
+#   make openssh  build static x86-64 musl OpenSSH (sshd, sshd-session, sftp-server, ssh-keygen)
+#                 (on Windows in WSL)
 #   make run             boot the emulator (settings below, see docs/emulator.md)
 #   make check-lifecycle headless end-to-end check from factory loading through HMI hold
 #   make runtime         assemble the folder the nactwin app starts machines from
@@ -86,11 +88,13 @@ SOFT_GPU_ARGS := $(if $(SOFT_GPU_MESA),--payload /usr/lib/libEGL.so.1=$(SOFT_GPU
 KERNEL ?= data/kernel/bzImage
 KERNEL_MODULES ?= data/kernel/modules
 QEMU_ARM ?= data/qemu-arm/qemu-arm
+OPENSSH_DIR ?= data/openssh
 KERNEL_WSL ?=
 ifeq ($(OS),Windows_NT)
 KERNEL_WORK ?= nactwin/kernel-build
 KERNEL_HEADERS ?= nactwin/kernel-headers
 QEMU_ARM_WORK ?= nactwin/qemu-arm-build
+OPENSSH_WORK ?= nactwin/openssh-build
 # MSYS's shells would rewrite the WSL paths passed to wsl.exe as Windows ones.
 WSL := MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' wsl $(if $(KERNEL_WSL),-d $(KERNEL_WSL))
 wsl_path = "$$($(WSL) --exec wslpath -u '$(subst ','\'',$(abspath $(1)))')"
@@ -101,16 +105,20 @@ QEMU_ARM_BUILD = $(WSL) --cd '~' --exec sh $(call wsl_path,emu/qemu-arm/build.sh
   --headers "$(KERNEL_HEADERS)" "$(QEMU_ARM_WORK)" $(call wsl_path,$(QEMU_ARM))
 QEMU_ARM_TEST = $(WSL) --cd '~' --exec sh $(call wsl_path,emu/qemu-arm/tests/check.sh) \
   "$(QEMU_ARM_WORK)/qemu" $(call wsl_path,$(QEMU_ARM)) "$(KERNEL_HEADERS)"
+OPENSSH_BUILD = $(WSL) --cd '~' --exec sh $(call wsl_path,emu/openssh/build.sh) \
+  "$(OPENSSH_WORK)" $(call wsl_path,$(OPENSSH_DIR))
 else
 KERNEL_WORK ?= data/kernel-build
 KERNEL_HEADERS ?= data/kernel/headers
 QEMU_ARM_WORK ?= data/qemu-arm-build
+OPENSSH_WORK ?= data/openssh-build
 KERNEL_BUILD = sh emu/kernel/build.sh --headers "$(KERNEL_HEADERS)" \
   "$(KERNEL_WORK)" "$(KERNEL)" "$(KERNEL_MODULES)"
 QEMU_ARM_BUILD = sh emu/qemu-arm/build.sh --headers "$(KERNEL_HEADERS)" \
   "$(QEMU_ARM_WORK)" "$(QEMU_ARM)"
 QEMU_ARM_TEST = sh emu/qemu-arm/tests/check.sh "$(QEMU_ARM_WORK)/qemu" "$(QEMU_ARM)" \
   "$(KERNEL_HEADERS)"
+OPENSSH_BUILD = sh emu/openssh/build.sh "$(OPENSSH_WORK)" "$(OPENSSH_DIR)"
 endif
 
 # make run: the guest kernel and its module tree (docs/emulator.md), the firmware's decrypted
@@ -124,6 +132,7 @@ endif
 NAC_KERNEL ?= $(KERNEL)
 NAC_KERNEL_MODULES ?= $(KERNEL_MODULES)
 NAC_QEMU_ARM ?= $(QEMU_ARM)
+NAC_OPENSSH_DIR ?= $(OPENSSH_DIR)
 # Windows find.exe searches text. Walk the guest tree with make regardless of the host shell.
 module_files = $(foreach path,$(wildcard $(1)/*),\
   $(if $(wildcard $(path)/.),$(call module_files,$(path)),$(path)))
@@ -131,6 +140,10 @@ module_files = $(foreach path,$(wildcard $(1)/*),\
 KERNEL_MODULE_FILES := $(if $(NAC_KERNEL_MODULES),$(call module_files,$(NAC_KERNEL_MODULES)))
 KERNEL_MODULE_ARGS := $(foreach f,$(KERNEL_MODULE_FILES),\
   --payload $(patsubst $(NAC_KERNEL_MODULES)%,%,$(f))=$(f))
+OPENSSH_PAYLOAD := $(NAC_OPENSSH_DIR)/payload
+OPENSSH_FILES := $(if $(wildcard $(OPENSSH_PAYLOAD)),$(call module_files,$(OPENSSH_PAYLOAD)))
+OPENSSH_ARGS := $(foreach f,$(OPENSSH_FILES),\
+  --payload $(patsubst $(OPENSSH_PAYLOAD)%,%,$(f))=$(f))
 NAC_ROOTFS ?= rootfs.fsn
 NAC_NAND ?= tmp/nand.img
 NAC_MAPS ?=
@@ -171,7 +184,7 @@ DIAGRAMS_CONFIG := $(DIAGRAMS_DIR)/mermaid.json
 DIAGRAMS_CACHE ?= data/mermaid-cache
 
 .PHONY: all code build guest guest-x86 bench test lint check kernel
-.PHONY: qemu-arm qemu-arm-test run check-lifecycle runtime dist radio-data diagrams clean
+.PHONY: qemu-arm qemu-arm-test openssh run check-lifecycle runtime dist radio-data diagrams clean
 
 all: dist
 
@@ -219,6 +232,9 @@ qemu-arm: kernel
 qemu-arm-test: qemu-arm
 	$(QEMU_ARM_TEST)
 
+openssh:
+	$(OPENSSH_BUILD)
+
 # Shared firmware, daemon, payload, kernel module and QEMU flags passed to nac-boot and nac-check.
 NAC_COMMON_ARGS = --kernel $(NAC_KERNEL) --init $(GUEST_INIT) --qemu-arm $(NAC_QEMU_ARM) \
   --rootfs $(NAC_ROOTFS) \
@@ -229,7 +245,7 @@ NAC_COMMON_ARGS = --kernel $(NAC_KERNEL) --init $(GUEST_INIT) --qemu-arm $(NAC_Q
   --payload /usr/lib/cinemo/libNmeVideoSoftShm.so=$(SOFT_VIDEO) \
   --vucd $(VUCD) --lvdsd $(LVDSD) \
   --gnssd $(GNSSD) --diranad $(DIRANAD) --payload $(CSRD_GUEST)=$(CSRD) \
-  $(SOFT_GPU_ARGS) $(KERNEL_MODULE_ARGS) $(NAC_QEMU)
+  $(SOFT_GPU_ARGS) $(KERNEL_MODULE_ARGS) $(OPENSSH_ARGS) $(NAC_QEMU)
 
 run: build guest guest-x86
 	$(TARGET_DIR)/release/nac-boot $(NAC_COMMON_ARGS) --nand $(NAC_NAND) --share . $(NAC_BOOT_ARGS)
@@ -242,8 +258,12 @@ check-lifecycle: build guest guest-x86
 # The runtime's x86-64 kernel and qemu-arm are built here unless local.mk names others.
 # Everything is staged into $(RUNTIME_DIR).staging and swapped into place only once every check
 # and copy succeeds, so a failed run never leaves a partial runtime folder behind.
-runtime: guest guest-x86 $(if $(filter $(KERNEL),$(NAC_KERNEL)),kernel) $(if $(filter $(QEMU_ARM),$(NAC_QEMU_ARM)),qemu-arm)
+runtime: guest guest-x86 $(if $(filter $(KERNEL),$(NAC_KERNEL)),kernel) $(if $(filter $(QEMU_ARM),$(NAC_QEMU_ARM)),qemu-arm) $(if $(filter $(OPENSSH_DIR),$(NAC_OPENSSH_DIR)),openssh)
 	test -d "$(NAC_KERNEL_MODULES)" || { echo "runtime: missing kernel modules dir $(NAC_KERNEL_MODULES)" >&2; exit 1; }
+	for f in payload/usr/bin/sshd payload/usr/bin/sftp-server payload/usr/bin/ssh-keygen \
+	  payload/usr/lib/nac-emu/ssh/sshd-session LICENCE; do \
+	  test -f "$(NAC_OPENSSH_DIR)/$$f" || { echo "runtime: missing $(NAC_OPENSSH_DIR)/$$f" >&2; exit 1; }; \
+	done
 ifneq ($(NAC_QEMU_DIR),)
 	test -f "$(NAC_QEMU_DIR)/qemu-system-x86_64$(EXE)" || { \
 	  echo "runtime: $(NAC_QEMU_DIR) has no qemu-system-x86_64$(EXE)" >&2; exit 1; }
@@ -268,6 +288,9 @@ endif
 	cp "$(CSRD)" "$(RUNTIME_DIR).staging/payload$(CSRD_GUEST)"
 	mkdir -p "$(RUNTIME_DIR).staging/licenses/transmitters"
 	cp "$(RADIO_DATA_DIR)/transmitters/LICENSE" "$(RADIO_ATTRIBUTION)" "$(RUNTIME_DIR).staging/licenses/transmitters/"
+	mkdir -p "$(RUNTIME_DIR).staging/licenses/openssh"
+	cp "$(NAC_OPENSSH_DIR)/LICENCE" "$(RUNTIME_DIR).staging/licenses/openssh/"
+	cp -r "$(NAC_OPENSSH_DIR)/payload/." "$(RUNTIME_DIR).staging/payload/"
 	cp -r "$(NAC_KERNEL_MODULES)/." "$(RUNTIME_DIR).staging/payload/"
 ifneq ($(SOFT_GPU_MESA),)
 	cp -r "$(SOFT_GPU_PAYLOAD)/usr" "$(RUNTIME_DIR).staging/payload/"

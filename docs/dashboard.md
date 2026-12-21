@@ -341,7 +341,8 @@ as an error so typos aren't silently ignored.
   "radio_sound": true,
   "watchdog": "reset",
   "clock_offset_minutes": 0,
-  "shutdown_media_evo": false
+  "shutdown_media_evo": false,
+  "expose_ssh_lan": false
 }
 ```
 
@@ -357,6 +358,7 @@ as an error so typos aren't silently ignored.
 | `watchdog` | `"reset"` | What the emulated VUC does when the unit's lifesign stops or a VUC power timeout expires: `"reset"` resets the unit as in the car, `"log"` only reports it | `--watchdog reset\|log` |
 | `clock_offset_minutes` | `0` | Car clock adjustment relative to PC local time. The head unit sets it via `0x39b`. Use **Reset clock to PC time** in the sidebar to clear it. | — |
 | `shutdown_media_evo` | `false` | VUC option `OPTION_SHUTDOWN_MEDIA_EVO`: keeps the head unit in `UserOn` after ignition off until the driver's door opens, the car locks, power save activates, or the simulated BSI's 3-minute bus sleep timer expires (emulator limit: the VUC's CAN keep-awake request to the BSI is not yet identified; applies immediately over the VUC link) | — |
+| `expose_ssh_lan` | `false` | When **Start SSH forwarding** is pressed in the sidebar, bind the forwarded SSH port on all interfaces (`0.0.0.0`) instead of `127.0.0.1` only. Nothing is forwarded automatically at start; forwarding starts and stops at runtime over QMP without restarting the head unit. Warning: the rooted unit accepts root login with no password. Unavailable (and greyed out in the sidebar) under `--no-atb`. | — |
 
 The default GPS position is Jungfernstieg in Hamburg (`53.5531`, `9.9925`, `8` m), omitted
 from the file. The emulated GNSS receiver reports it, and the radio uses the local stations
@@ -377,7 +379,8 @@ A failed lookup leaves the position alone. **Default** restores Hamburg. See
 Command-line overrides apply only to the current run and are never saved back to `settings.json`;
 `--quiet` silences the unit's own sound cards for that run too. Changes to `place`, `radio_sound`,
 and `watchdog` apply from the next start; `language` and `shutdown_media_evo` apply immediately
-over the live VUC link.
+over the live VUC link, and `expose_ssh_lan` applies the next time **Start SSH forwarding** is
+pressed.
 
 ## Logs
 

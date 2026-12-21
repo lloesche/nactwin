@@ -181,6 +181,56 @@ impl Qmp {
         Ok(())
     }
 
+    /// Forwards `listen` on the host to the head unit's SSH port over the telematics box's
+    /// user-mode network (`atb-net`) at runtime.
+    pub fn add_ssh_forward(
+        &mut self,
+        listen: SocketAddr,
+        deadline: Deadline<'_>,
+    ) -> Result<(), QmpError> {
+        let reply = self.hmp_command(ssh_hostfwd_add_command(listen), deadline)?;
+        if !reply.is_empty() {
+            return Err(QmpError::Command {
+                command: "human-monitor-command".into(),
+                description: reply,
+            });
+        }
+        Ok(())
+    }
+
+    /// Stops a runtime SSH forward previously added with [`add_ssh_forward`](Self::add_ssh_forward).
+    pub fn remove_ssh_forward(
+        &mut self,
+        listen: SocketAddr,
+        deadline: Deadline<'_>,
+    ) -> Result<(), QmpError> {
+        let reply = self.hmp_command(ssh_hostfwd_remove_command(listen), deadline)?;
+        // QEMU prints `host forwarding rule for tcp:<listen> removed` on success.
+        let expected = format!("host forwarding rule for tcp:{listen} removed");
+        if !reply.is_empty() && reply != expected {
+            return Err(QmpError::Command {
+                command: "human-monitor-command".into(),
+                description: reply,
+            });
+        }
+        Ok(())
+    }
+
+    /// Runs a QEMU monitor command through `human-monitor-command` and returns its trimmed text
+    /// output (empty when the command printed nothing).
+    fn hmp_command(
+        &mut self,
+        command_line: String,
+        deadline: Deadline<'_>,
+    ) -> Result<String, QmpError> {
+        let reply = self.execute(
+            "human-monitor-command",
+            Some(json!({ "command-line": command_line })),
+            deadline,
+        )?;
+        Ok(reply.as_str().map(str::trim).unwrap_or_default().to_owned())
+    }
+
     /// The next message that isn't an asynchronous event, within the reader's active deadline.
     fn receive(&mut self) -> Result<Value, QmpError> {
         loop {
@@ -203,6 +253,23 @@ impl Qmp {
             }
         }
     }
+}
+
+/// Builds the QEMU monitor command line adding a TCP forward on the telematics box's user-mode
+/// network from `listen` on the host to the head unit's SSH port.
+pub fn ssh_hostfwd_add_command(listen: SocketAddr) -> String {
+    format!(
+        "hostfwd_add {} tcp:{listen}-{}:{}",
+        crate::atb::NETDEV_ID,
+        nac_atb::network::HEAD_UNIT_ADDRESS,
+        nac_atb::network::SSH_PORT,
+    )
+}
+
+/// Builds the QEMU monitor command line removing a TCP forward previously added by
+/// [`ssh_hostfwd_add_command`].
+pub fn ssh_hostfwd_remove_command(listen: SocketAddr) -> String {
+    format!("hostfwd_remove {} tcp:{listen}", crate::atb::NETDEV_ID)
 }
 
 #[cfg(test)]
@@ -443,5 +510,63 @@ mod tests {
         let QmpError::Io(io_err) = err else { panic!("expected Io, got {err:?}") };
         assert_eq!(io_err.kind(), io::ErrorKind::InvalidData);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn formats_ssh_hostfwd_commands_for_loopback_and_lan() {
+        let local: SocketAddr = "127.0.0.1:2222".parse().unwrap();
+        let lan: SocketAddr = "0.0.0.0:2222".parse().unwrap();
+        let guest = nac_atb::network::HEAD_UNIT_ADDRESS;
+        let ssh = nac_atb::network::SSH_PORT;
+
+        assert_eq!(
+            ssh_hostfwd_add_command(local),
+            format!("hostfwd_add atb-net tcp:127.0.0.1:2222-{guest}:{ssh}")
+        );
+        assert_eq!(ssh_hostfwd_remove_command(local), "hostfwd_remove atb-net tcp:127.0.0.1:2222");
+        assert_eq!(
+            ssh_hostfwd_add_command(lan),
+            format!("hostfwd_add atb-net tcp:0.0.0.0:2222-{guest}:{ssh}")
+        );
+        assert_eq!(ssh_hostfwd_remove_command(lan), "hostfwd_remove atb-net tcp:0.0.0.0:2222");
+    }
+
+    #[test]
+    fn adds_and_removes_ssh_forwards_over_hmp_and_surfaces_hmp_errors() {
+        let (addr, server) = serve(&[
+            r#"{"return": {}}"#,
+            r#"{"return": ""}"#,
+            r#"{"return": "host forwarding rule for tcp:127.0.0.1:2222 removed\r\n"}"#,
+            r#"{"return": ""}"#,
+            r#"{"return": "Could not set up host forwarding rule\r\n"}"#,
+            r#"{"return": "Rule 'tcp:127.0.0.1:2222' not found\r\n"}"#,
+        ]);
+        let d = Deadline::after(Duration::from_secs(5));
+        let mut qmp = Qmp::connect(addr, d).unwrap();
+        let local: SocketAddr = "127.0.0.1:2222".parse().unwrap();
+        let lan: SocketAddr = "0.0.0.0:2223".parse().unwrap();
+
+        qmp.add_ssh_forward(local, d).unwrap();
+        qmp.remove_ssh_forward(local, d).unwrap();
+        qmp.add_ssh_forward(lan, d).unwrap();
+        let err = qmp.add_ssh_forward(local, d).unwrap_err();
+        assert_eq!(err.to_string(), "human-monitor-command: Could not set up host forwarding rule");
+        let rm_err = qmp.remove_ssh_forward(local, d).unwrap_err();
+        assert_eq!(
+            rm_err.to_string(),
+            "human-monitor-command: Rule 'tcp:127.0.0.1:2222' not found"
+        );
+
+        let requests = server.join().unwrap();
+        let cmd = |req: &str| {
+            let v: Value = serde_json::from_str(req).unwrap();
+            assert_eq!(v["execute"], "human-monitor-command");
+            v["arguments"]["command-line"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(cmd(&requests[1]), ssh_hostfwd_add_command(local));
+        assert_eq!(cmd(&requests[2]), ssh_hostfwd_remove_command(local));
+        assert_eq!(cmd(&requests[3]), ssh_hostfwd_add_command(lan));
+        assert_eq!(cmd(&requests[4]), ssh_hostfwd_add_command(local));
+        assert_eq!(cmd(&requests[5]), ssh_hostfwd_remove_command(local));
     }
 }

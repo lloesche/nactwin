@@ -71,7 +71,9 @@ impl Partition {
                 .symlink("log", "volatile/log")
                 .symlink("run", "volatile/run")
                 .symlink("tmp", "volatile/tmp")
+                .dir("empty", Attr::root(0o755))
                 .dir("lib", Attr::root(0o755))
+                .dir("lib/ssh", Attr::root(0o700))
                 .dir("lib/systemd", Attr::root(0o755))
                 .dir("local", Attr::root(0o755))
                 .dir("spool", Attr::root(0o755));
@@ -138,6 +140,8 @@ mod tests {
                 Some(Node::Symlink(format!("volatile/{name}").into()))
             );
         }
+        assert_eq!(node(Partition::RW_DATA, "var/empty"), Some(Node::Dir));
+        assert_eq!(node(Partition::RW_DATA, "var/lib/ssh"), Some(Node::Dir));
         assert_eq!(node(Partition::RW_DATA, "var/lib/systemd"), Some(Node::Dir));
         assert_eq!(node(Partition::RW_DATA, "opt"), Some(Node::Dir));
     }

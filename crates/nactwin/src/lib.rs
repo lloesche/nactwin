@@ -19,6 +19,7 @@
 //!   atomically.
 //! - [`activity`]: the emulated devices' activity, as lights in the status bar.
 //! - [`usb`]: passing physical host USB devices through to the running machine.
+//! - [`ssh`]: runtime SSH port forwarding to the rooted head unit over QMP.
 //! - [`app`]: the window that ties them together.
 
 pub mod activity;
@@ -44,6 +45,7 @@ pub mod screenshot;
 pub mod session;
 pub mod settings;
 pub(crate) mod sidebar;
+pub mod ssh;
 pub(crate) mod ui;
 pub mod usb;
 pub mod vnc;

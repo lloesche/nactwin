@@ -761,12 +761,13 @@ root rights, image tools or Linux host. The shared folder
 (`--share`, at `/mnt/host` in the guest) needs a QEMU with 9p support, which builds for Windows
 lack; nothing depends on it.
 
-While it runs, the machine serves seven loopback ports, free ones picked at every start (or fixed
-with `nac-boot`'s port options); `nac-boot` prints them, and the `nactwin` app shows them in its
-details panel:
+While it runs, the machine serves its loopback ports, free ones picked on `127.0.0.1` at every
+start (or fixed with `nac-boot`'s port options); `nac-boot` prints them, and the `nactwin` app
+shows them in its details panel. Nothing is forwarded to SSH automatically at start:
 
 | Channel | Use |
 |---|---|
+| SSH / SFTP | OpenSSH (`sshd` and `sftp-server`, built statically for x86-64 musl by `make openssh` from [`emu/openssh/build.sh`](../emu/openssh/build.sh)), listening on port 22 inside the guest with root login and empty password enabled, a persistent Ed25519 host key on `RW_DATA` (`/var/lib/ssh/ssh_host_ed25519_key`), `/var/empty` for privilege separation, `/etc/profile` terminfo setup, and `eth0`/`usb_eth0` removed from ConnMan's `--nodevice=` list. Off at start; in `nactwin`, use **Start SSH forwarding** / **Stop SSH forwarding** in the sidebar to add or remove a runtime forward over QMP (`hostfwd_add`/`hostfwd_remove` on `atb-net`) without restarting, binding `127.0.0.1` unless **Expose SSH on LAN** is checked (`0.0.0.0`). For headless runs, `nac-boot --ssh-port <port>` (and `--ssh-lan`) adds the forward at startup. Port probes bind `127.0.0.1` only so they never trigger host firewall prompts. Unavailable without a telematics box (`--atb absent` / `--no-atb`) |
 | serial console | the unit's debug console, as a serial cable to it would carry it: kernel and systemd messages and a root shell. Any raw TCP client attaches, e.g. `ncat 127.0.0.1 <port>` or PuTTY (raw), one at a time; the `nactwin` app shows it on the cockpit's laptop |
 | `emu/nacsh.py --port <shell port> -- <command>` | run a command in the guest (root shell on a dedicated virtio console), with clean output and exit status |
 | `emu/screenshot.py --port <QMP port> <file.png>` | save the display (the path is resolved by QEMU) |

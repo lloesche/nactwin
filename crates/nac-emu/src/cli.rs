@@ -4,6 +4,7 @@
 //! Parsing all machine flags in one place ensures that new firmware, daemon, payload or QEMU
 //! options work identically in every emulator CLI without duplicating defaults or validation.
 
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
 use std::path::PathBuf;
 
 use nac_image::boot::{DIRANA_DAEMON_PATH, GNSS_DAEMON_PATH, LVDS_DAEMON_PATH, VUC_DAEMON_PATH};
@@ -66,6 +67,10 @@ pub struct MachineFlags {
     gpu: Option<Gpu>,
     cpus: Option<u32>,
     memory: Option<u32>,
+    /// Optional startup SSH forward port (`--ssh-port`).
+    ssh_port: Option<u16>,
+    /// Whether the forwarded SSH port listens on `0.0.0.0` instead of `127.0.0.1` (`--ssh-lan`).
+    ssh_lan: bool,
     /// Fixed ports in the order: shell, QMP, VNC, serial, VUC, touch, position, radio.
     fixed_ports: [Option<u16>; 8],
 }
@@ -92,6 +97,8 @@ impl MachineFlags {
                 | "--touch-port"
                 | "--position-port"
                 | "--radio-port"
+                | "--ssh-port"
+                | "--ssh-lan"
         )
     }
 
@@ -194,6 +201,8 @@ impl MachineFlags {
             "--touch-port" => self.fixed_ports[5] = Some(number(flag, &next()?)?),
             "--position-port" => self.fixed_ports[6] = Some(number(flag, &next()?)?),
             "--radio-port" => self.fixed_ports[7] = Some(number(flag, &next()?)?),
+            "--ssh-port" => self.ssh_port = Some(number(flag, &next()?)?),
+            "--ssh-lan" => self.ssh_lan = true,
             _ => return Ok(false),
         }
         Ok(true)
@@ -289,6 +298,17 @@ impl MachineFlags {
                 radio: radio.unwrap_or(free.radio),
             });
         }
+        if self.ssh_port.is_some() || self.ssh_lan {
+            let port = match self.ssh_port {
+                Some(port) => port,
+                None => TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                    .and_then(|listener| listener.local_addr())
+                    .map(|addr| addr.port())
+                    .map_err(|err| format!("finding a free SSH port: {err}"))?,
+            };
+            let bind = if self.ssh_lan { Ipv4Addr::UNSPECIFIED } else { Ipv4Addr::LOCALHOST };
+            config.ssh_forward = Some(SocketAddr::V4(SocketAddrV4::new(bind, port)));
+        }
         let backend = self.backend.unwrap_or_else(|| QemuBackend::new("qemu-system-x86_64"));
         Ok((config, backend))
     }
@@ -352,6 +372,9 @@ mod tests {
                 "6",
                 "--memory",
                 "1024",
+                "--ssh-port",
+                "2222",
+                "--ssh-lan",
                 "--custom",
             ]
             .map(str::to_owned),
@@ -374,6 +397,10 @@ mod tests {
         assert_eq!(config.qemu_arm, PathBuf::from("/opt/qemu-arm"));
         assert_eq!(config.cpus, 6);
         assert_eq!(config.memory_mib, 1024);
+        assert_eq!(
+            config.ssh_forward,
+            Some(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 2222)))
+        );
         assert_eq!(backend, QemuBackend::new("/opt/qemu-system-x86_64"));
     }
 
@@ -386,6 +413,7 @@ mod tests {
         }
         let (config, backend) = flags.into_config_unplaced().unwrap();
         assert_eq!(config.memory_mib, crate::DEFAULT_MEMORY_MIB);
+        assert_eq!(config.ssh_forward, None);
         assert!(SHARED_FLAGS_HELP.contains(&format!("default {}", crate::DEFAULT_MEMORY_MIB)));
         assert_eq!(backend, QemuBackend::new("qemu-system-x86_64"));
     }

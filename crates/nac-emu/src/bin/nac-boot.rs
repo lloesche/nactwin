@@ -43,8 +43,13 @@ update or the production system as the unit needs.
                              default output device
   --shell-port <port>, --qmp-port <port>, --vnc-port <port>, --serial-port <port>,
   --vuc-port <port>, --touch-port <port>, --position-port <port>, --radio-port <port>
-                             fixed ports (default: free ones, printed at the start;
-                             the VNC port must be 5900 or above)
+                             fixed ports (default: free ones on 127.0.0.1, printed at the
+                             start; the VNC port must be 5900 or above)
+  --ssh-port <port>          forward the rooted unit's SSH port from startup on 127.0.0.1:<port>
+                             (not forwarded unless requested; requires --atb present)
+  --ssh-lan                  forward SSH on all interfaces (0.0.0.0) instead of 127.0.0.1 only
+                             (picks a free port if --ssh-port is omitted); warning: the rooted
+                             unit accepts root login with no password
 
 The serial port carries the system console (the unit's debug UART): attach with any raw TCP
 client, e.g. `ncat 127.0.0.1 <port>`, one at a time. Everything it prints is also in serial.log.
@@ -101,6 +106,10 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
     println!("  touch   {}", endpoints.touch);
     println!("  position {}", endpoints.position);
     println!("  radio   {}", endpoints.radio);
+    if let Some(ssh) = endpoints.ssh {
+        let lan = if ssh.ip().is_unspecified() { ", exposed on LAN" } else { "" };
+        println!("  SSH     {ssh}  (ssh root@127.0.0.1 -p {}{lan})", ssh.port());
+    }
 
     match machine.wait()? {
         End::Exited(status) => {

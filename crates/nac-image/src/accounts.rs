@@ -4,15 +4,15 @@
 //! firmware's own `passwd`/`group` files, so generated images carry exactly the ids the
 //! services on the head unit run as.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::Path;
 
 /// The account files inside an extracted production root filesystem. `/etc/passwd` itself is a
 /// symlink that the unit flips between "access rights" variants; all variants agree on the ids,
 /// so the regular files are read directly (an absolute symlink can't be followed from the host).
-const PASSWD: &str = "etc/passwd-user-access-rights-inactive";
-const GROUP: &str = "etc/group-user-access-rights-inactive";
+pub(crate) const PASSWD_INACTIVE: &str = "etc/passwd-user-access-rights-inactive";
+pub(crate) const GROUP_INACTIVE: &str = "etc/group-user-access-rights-inactive";
 /// The plain account files of a system without variants, such as the update system.
 const PLAIN_PASSWD: &str = "etc/passwd";
 const PLAIN_GROUP: &str = "etc/group";
@@ -43,8 +43,8 @@ impl Accounts {
     /// variants where it has them, its plain files otherwise.
     pub fn from_rootfs(rootfs: impl AsRef<Path>) -> io::Result<Self> {
         let rootfs = rootfs.as_ref();
-        let (passwd, group) = if rootfs.join(PASSWD).is_file() {
-            (PASSWD, GROUP)
+        let (passwd, group) = if rootfs.join(PASSWD_INACTIVE).is_file() {
+            (PASSWD_INACTIVE, GROUP_INACTIVE)
         } else {
             (PLAIN_PASSWD, PLAIN_GROUP)
         };
@@ -58,6 +58,26 @@ impl Accounts {
 
     pub fn gid(&self, group: &str) -> Result<u32, UnknownAccount> {
         self.groups.get(group).copied().ok_or_else(|| UnknownAccount::Group(group.into()))
+    }
+
+    pub(crate) fn has_user(&self, user: &str) -> bool {
+        self.users.contains_key(user)
+    }
+
+    pub(crate) fn has_group(&self, group: &str) -> bool {
+        self.groups.contains_key(group)
+    }
+
+    /// Every numeric UID and GID present in `passwd` (fields 2 and 3) and `group` (field 2).
+    pub(crate) fn used_ids(passwd: &str, group: &str) -> HashSet<u32> {
+        let mut used: HashSet<u32> =
+            ids(passwd).into_values().chain(ids(group).into_values()).collect();
+        for line in passwd.lines().filter(|line| !line.trim_start().starts_with('#')) {
+            if let Some(gid) = line.split(':').nth(3).and_then(|s| s.trim().parse().ok()) {
+                used.insert(gid);
+            }
+        }
+        used
     }
 }
 
@@ -105,8 +125,8 @@ mod tests {
         std::fs::write(dir.join(super::PLAIN_PASSWD), "root::0:0::/:/bin/sh\n").unwrap();
         std::fs::write(dir.join(super::PLAIN_GROUP), "swlman:x:1200:\n").unwrap();
         assert_eq!(Accounts::from_rootfs(&dir).unwrap().gid("swlman"), Ok(1200));
-        std::fs::write(dir.join(super::PASSWD), PASSWD).unwrap();
-        std::fs::write(dir.join(super::GROUP), GROUP).unwrap();
+        std::fs::write(dir.join(super::PASSWD_INACTIVE), PASSWD).unwrap();
+        std::fs::write(dir.join(super::GROUP_INACTIVE), GROUP).unwrap();
         assert_eq!(Accounts::from_rootfs(&dir).unwrap().gid("persistency"), Ok(1050));
         std::fs::remove_dir_all(dir).unwrap();
     }

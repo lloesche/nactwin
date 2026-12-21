@@ -10,8 +10,9 @@
 //! answers a few services on the link itself (DHCP, DNS, ping to the box) but hands any other
 //! connection to an address in its subnet to the host's loopback interface, where the
 //! emulator's own control ports and whatever else runs on the PC listen: the gate lets only
-//! the link's services and the MQTT control channel into the subnet, and the head unit's
-//! internet traffic out only while the head unit has the box's data channel open.
+//! the link's services, the MQTT control channel and replies from the unit's SSH server into
+//! the subnet, and the head unit's internet traffic out only while the head unit has the box's
+//! data channel open.
 
 use std::net::Ipv4Addr;
 
@@ -26,6 +27,8 @@ pub const HEAD_UNIT_ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 168, 193, 2);
 pub const DNS_ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 168, 193, 254);
 /// The head unit's MQTT broker, which the box connects to.
 pub const BROKER_PORT: u16 = 1883;
+/// The rooted head unit's SSH server, forwarded from the host over the box's link.
+pub const SSH_PORT: u16 = 22;
 
 /// What the head unit may send through the box: the link's own services and the control
 /// channel always, the internet while the data channel is open, nothing else.
@@ -37,8 +40,8 @@ pub struct Gate {
 /// How a frame from the head unit counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Traffic {
-    /// The link's own: ARP, DHCP, DNS, ping to the box, the head unit's side of the MQTT
-    /// connection the box opened.
+    /// The link's own: ARP, DHCP, DNS, ping to the box, and the head unit's side of a
+    /// forwarded connection (the box's MQTT broker or the unit's SSH server).
     Link,
     /// To the internet, through the box's modem.
     Internet,
@@ -105,14 +108,14 @@ fn classify_ipv4(packet: Packet) -> Traffic {
         let to_dns = matches!(protocol, ip::UDP | ip::TCP)
             && destination == DNS_ADDRESS
             && ports.is_some_and(|(_, port)| port == DNS_PORT);
-        // The broker's side of the connection the box opened through the forwarded port: never
-        // the opening of a new one.
-        let broker = protocol == ip::TCP
+        // The head unit's side of a connection opened through a forwarded port (the box's MQTT
+        // broker or the rooted unit's SSH server): never the opening of a new one.
+        let forwarded = protocol == ip::TCP
             && destination == BOX_ADDRESS
-            && ports.is_some_and(|(port, _)| port == BROKER_PORT)
+            && ports.is_some_and(|(port, _)| matches!(port, BROKER_PORT | SSH_PORT))
             && tcp_flags & (TCP_SYN | TCP_ACK) != TCP_SYN;
         let to_box = destination == BOX_ADDRESS && (dhcp || protocol == ip::ICMP);
-        return if to_dns || broker || to_box { Traffic::Link } else { Traffic::Refused };
+        return if to_dns || forwarded || to_box { Traffic::Link } else { Traffic::Refused };
     }
     if is_public(destination) { Traffic::Internet } else { Traffic::Refused }
 }
@@ -215,10 +218,12 @@ mod tests {
             assert!(gate.passes(&udp(BOX_ADDRESS, dhcp)), "a lease renewed");
             assert!(gate.passes(&udp(DNS_ADDRESS, (40000, DNS_PORT))));
             assert!(gate.passes(&frame(ip::ICMP, BOX_ADDRESS, (0x0800, 0), 0, 0)), "ping");
-            // The broker answering the box, even with IP options in the header.
-            let answer = frame(ip::TCP, BOX_ADDRESS, (BROKER_PORT, 50000), TCP_ACK, 8);
-            assert!(gate.passes(&answer));
-            assert!(gate.passes(&tcp(BOX_ADDRESS, (BROKER_PORT, 50000), TCP_SYN | TCP_ACK)));
+            // The broker and SSH server answering forwarded connections, even with IP options.
+            for port in [BROKER_PORT, SSH_PORT] {
+                let answer = frame(ip::TCP, BOX_ADDRESS, (port, 50000), TCP_ACK, 8);
+                assert!(gate.passes(&answer));
+                assert!(gate.passes(&tcp(BOX_ADDRESS, (port, 50000), TCP_SYN | TCP_ACK)));
+            }
         }
     }
 
@@ -232,9 +237,11 @@ mod tests {
                 assert!(!gate.passes(&tcp(destination, (40000, 4444), TCP_ACK)), "{destination}");
                 assert!(!gate.passes(&udp(destination, (40000, 4444))), "{destination}");
             }
-            // A connection opened from the broker's port is still a new one.
-            assert!(!gate.passes(&tcp(BOX_ADDRESS, (BROKER_PORT, 4444), TCP_SYN)));
-            assert!(!gate.passes(&udp(BOX_ADDRESS, (BROKER_PORT, 4444))));
+            // A connection opened from a forwarded port is still a new one.
+            for port in [BROKER_PORT, SSH_PORT] {
+                assert!(!gate.passes(&tcp(BOX_ADDRESS, (port, 4444), TCP_SYN)));
+                assert!(!gate.passes(&udp(BOX_ADDRESS, (port, 4444))));
+            }
             assert!(!gate.passes(&tcp(Ipv4Addr::LOCALHOST, (40000, 4444), TCP_SYN)));
             assert!(!gate.passes(&udp(Ipv4Addr::BROADCAST, (40000, 4444))));
             assert!(!gate.passes(&udp(Ipv4Addr::new(224, 0, 0, 251), (5353, 5353))));

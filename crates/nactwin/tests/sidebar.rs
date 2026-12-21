@@ -4,14 +4,15 @@
 //! the log buttons open the app and machine folders.
 
 use std::fs;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape};
 use nac_broadcast::geo::Position;
-use nac_link::Stop;
+use nac_link::{Stop, Traffic};
 use nac_vuc::config::Watchdog;
 use nactwin::app::{Config, NactwinApp};
 use nactwin::firmware::{
@@ -19,12 +20,17 @@ use nactwin::firmware::{
 };
 use nactwin::installed::Record;
 use nactwin::logging;
-use nactwin::machine::{self, UnavailableLauncher};
+use nactwin::machine::{
+    self, Endpoints, Launcher, Machine, MachineError, MachineState, UnavailableLauncher,
+};
 use nactwin::session::Session;
-use nactwin::settings::{Language, Overrides, Place, RadioSound, Settings, UserSettings};
+use nactwin::settings::{
+    EffectiveSettings, Language, Overrides, Place, RadioSound, Settings, UserSettings,
+};
+use nactwin::ssh::SshOp;
 
-// Leave room for the wrapped weather disclosure and the Files feedback after a Logs click.
-const SCREEN: Rect = Rect { min: Pos2::ZERO, max: Pos2 { x: 1600.0, y: 1080.0 } };
+// Leave room for the wrapped weather disclosure, SSH setting and Files feedback after a Logs click.
+const SCREEN: Rect = Rect { min: Pos2::ZERO, max: Pos2 { x: 1600.0, y: 1120.0 } };
 
 struct NullFirmware;
 
@@ -60,21 +66,26 @@ struct Harness {
 impl Harness {
     fn new(name: &str, settings: UserSettings, create_machine_run_dir: bool) -> Self {
         let data_dir = fresh_dir(name);
-        Self::build(data_dir, settings, create_machine_run_dir, false, None)
+        Self::build(data_dir, settings, create_machine_run_dir, false, true, None)
+    }
+
+    fn without_atb(name: &str, settings: UserSettings) -> Self {
+        let data_dir = fresh_dir(name);
+        Self::build(data_dir, settings, false, false, false, None)
     }
 
     fn with_start(name: &str) -> Self {
         let data_dir = fresh_dir(name);
-        Self::build(data_dir, UserSettings::default(), false, true, None)
+        Self::build(data_dir, UserSettings::default(), false, true, true, None)
     }
 
     fn with_startup_error(name: &str, error: &str) -> Self {
         let data_dir = fresh_dir(name);
-        Self::build(data_dir, UserSettings::default(), false, false, Some(error))
+        Self::build(data_dir, UserSettings::default(), false, false, true, Some(error))
     }
 
     fn in_dir(data_dir: PathBuf, settings: UserSettings, create_machine_run_dir: bool) -> Self {
-        Self::build(data_dir, settings, create_machine_run_dir, false, None)
+        Self::build(data_dir, settings, create_machine_run_dir, false, true, None)
     }
 
     fn build(
@@ -82,6 +93,7 @@ impl Harness {
         settings: UserSettings,
         create_machine_run_dir: bool,
         start: bool,
+        telematics_box: bool,
         startup_error: Option<&str>,
     ) -> Self {
         let machine_dir = data_dir.join("machines/default");
@@ -109,7 +121,7 @@ impl Harness {
             attach_touch: None,
             attach_vuc: None,
             enlarge_console: false,
-            telematics_box: true,
+            telematics_box,
             cluster_guidance: nactwin::dashboard::DEFAULT_CLUSTER_GUIDANCE,
             start,
             screenshot: None,
@@ -492,4 +504,213 @@ fn resetting_coding_requires_confirmation_and_preserves_other_settings() {
     assert!(h.find_text("My car selected for the next start.").is_some());
     let reset = Settings { radio_sound: false, ..Settings::default() };
     assert_eq!(Settings::load(&h.data_dir).unwrap(), reset);
+}
+
+#[test]
+fn expose_ssh_on_lan_defaults_off_persists_and_is_disabled_without_atb() {
+    let mut h = Harness::new("ssh-lan", UserSettings::default(), false);
+    assert!(!h.app.settings().saved().expose_ssh_lan);
+    assert!(h.find_text("Start SSH forwarding").is_some());
+    assert!(!h.has_text_containing("ssh root@127.0.0.1 -p"));
+
+    h.click_text("Expose SSH on LAN");
+    assert!(h.app.settings().saved().expose_ssh_lan);
+    assert!(Settings::load(&h.data_dir).unwrap().expose_ssh_lan);
+
+    // Without a telematics box (--no-atb), the checkbox is disabled and explains why.
+    let mut no_atb = Harness::without_atb("ssh-no-atb", UserSettings::default());
+    assert!(no_atb.has_text_containing("SSH requires a telematics box (--no-atb)."));
+    no_atb.click_text("Expose SSH on LAN");
+    assert!(!no_atb.app.settings().saved().expose_ssh_lan);
+    assert!(!no_atb.data_dir.join(nactwin::settings::FILE).exists());
+}
+
+#[test]
+fn ssh_forwarding_starts_stops_respects_lan_toggle_and_clears_on_machine_stop() {
+    struct ReadyFirmware;
+    impl Firmware for ReadyFirmware {
+        fn inspect(&self, path: &Path) -> Result<MediaFile, FirmwareError> {
+            Ok(MediaFile::new(path, FileKind::Firmware))
+        }
+        fn unprepared(&self, _media: &MediaSet, _cache: &CacheDirs) -> Vec<FileKind> {
+            Vec::new()
+        }
+        fn prepare(
+            &self,
+            _media: &MediaSet,
+            _cache: &CacheDirs,
+            _progress: &mut dyn FnMut(Progress),
+            _cancel: &Stop,
+        ) -> Result<BootImage, FirmwareError> {
+            Ok(BootImage {
+                rootfs: "rootfs.fsn".into(),
+                test_software: "tsw.fsn".into(),
+                update_system: "update.tar".into(),
+                medium: "medium.img".into(),
+                resources: "rct.tar.gz".into(),
+                maps: None,
+                version: Some("test".into()),
+                themes: None,
+            })
+        }
+    }
+
+    struct StoppableMachine {
+        endpoints: Endpoints,
+        stopped: Arc<AtomicBool>,
+    }
+    impl Machine for StoppableMachine {
+        fn endpoints(&self) -> &Endpoints {
+            &self.endpoints
+        }
+        fn state(&mut self) -> MachineState {
+            if self.stopped.load(Ordering::SeqCst) {
+                MachineState::Exited { reason: "stopped".into() }
+            } else {
+                MachineState::Running
+            }
+        }
+        fn stop(&mut self) {
+            self.stopped.store(true, Ordering::SeqCst);
+        }
+    }
+
+    struct ReadyLauncher {
+        qmp: SocketAddr,
+        stopped: Arc<AtomicBool>,
+    }
+    impl Launcher for ReadyLauncher {
+        fn launch(
+            &self,
+            _image: &BootImage,
+            _settings: &EffectiveSettings,
+            _vuc_traffic: Arc<Traffic>,
+            _cancel: &Stop,
+        ) -> Result<Box<dyn Machine>, MachineError> {
+            Ok(Box::new(StoppableMachine {
+                endpoints: Endpoints {
+                    vnc: "127.0.0.1:5900".parse().unwrap(),
+                    qmp: Some(self.qmp),
+                    shell: None,
+                    serial: None,
+                    serial_log: None,
+                    vuc: None,
+                    touch: None,
+                    position: None,
+                },
+                stopped: Arc::clone(&self.stopped),
+            }))
+        }
+    }
+
+    let data_dir = fresh_dir("ssh-runtime-fwd");
+    let machine_dir = data_dir.join("machines/default");
+    let qmp: SocketAddr = "127.0.0.1:4545".parse().unwrap();
+    let stopped = Arc::new(AtomicBool::new(false));
+    let seen = Arc::new(Mutex::new(Vec::<(SocketAddr, SshOp)>::new()));
+    let seen_exec = Arc::clone(&seen);
+
+    let ctx = egui::Context::default();
+    let session = Session::new(
+        Arc::new(ReadyFirmware),
+        Arc::new(ReadyLauncher { qmp, stopped: Arc::clone(&stopped) }),
+        data_dir.clone(),
+        Record::new(&machine_dir),
+        || {},
+    );
+    let config = Config {
+        files: vec![PathBuf::from("fw.tar")],
+        attach: None,
+        attach_console: None,
+        attach_touch: None,
+        attach_vuc: None,
+        enlarge_console: false,
+        telematics_box: true,
+        cluster_guidance: nactwin::dashboard::DEFAULT_CLUSTER_GUIDANCE,
+        start: true,
+        screenshot: None,
+        data_dir: data_dir.clone(),
+        machine_dir: machine_dir.clone(),
+        settings: UserSettings::default(),
+    };
+    let app =
+        NactwinApp::new(&ctx, session, config).with_ssh_executor(Arc::new(move |addr, op, _| {
+            seen_exec.lock().unwrap().push((addr, op));
+            Ok(())
+        }));
+    let mut h = Harness {
+        ctx,
+        app,
+        data_dir,
+        machine_logs_dir: machine_dir.join(machine::RUN_DIR),
+        opened: Arc::new(Mutex::new(Vec::new())),
+        last_shapes: Vec::new(),
+    };
+
+    let wait_until = |h: &mut Harness, pred: &dyn Fn(&Harness) -> bool, what: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !pred(h) {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(10));
+            h.frame(vec![]);
+        }
+    };
+
+    // Wait for USB discovery and fake machine start. Nothing is forwarded automatically at start.
+    wait_until(
+        &mut h,
+        &|h| {
+            h.find_text("Checking USB devices…").is_none() && h.has_text_containing("firmware test")
+        },
+        "machine running",
+    );
+    assert!(seen.lock().unwrap().is_empty(), "nothing should be forwarded automatically at start");
+    assert!(h.find_text("Start SSH forwarding").is_some());
+    assert!(!h.has_text_containing("ssh root@127.0.0.1 -p"));
+
+    // Start forwarding with LAN off -> 127.0.0.1, button flips to Stop, command shown.
+    h.click_text("Start SSH forwarding");
+    wait_until(&mut h, &|h| h.find_text("Stop SSH forwarding").is_some(), "SSH active");
+    let local_addr = match seen.lock().unwrap()[0] {
+        (addr, SshOp::Add(listen)) => {
+            assert_eq!(addr, qmp);
+            assert_eq!(listen.ip(), Ipv4Addr::LOCALHOST);
+            listen
+        }
+        other => panic!("expected Add on loopback, got {other:?}"),
+    };
+    assert!(h.has_text_containing(&format!("SSH {local_addr}")));
+    assert!(h.has_text_containing(&format!("ssh root@127.0.0.1 -p {}", local_addr.port())));
+    assert!(h.find_text("Copy").is_some());
+
+    // Checkbox is disabled while forwarding is active.
+    h.click_text("Expose SSH on LAN");
+    assert!(!h.app.settings().saved().expose_ssh_lan);
+
+    // Stop forwarding -> Remove called, button returns to Start, command hidden.
+    h.click_text("Stop SSH forwarding");
+    wait_until(&mut h, &|h| h.find_text("Start SSH forwarding").is_some(), "SSH stopped");
+    assert_eq!(seen.lock().unwrap()[1], (qmp, SshOp::Remove(local_addr)));
+    assert!(!h.has_text_containing("ssh root@127.0.0.1 -p"));
+
+    // Enable LAN toggle and start again -> Add targets 0.0.0.0 without binding a wildcard socket.
+    h.click_text("Expose SSH on LAN");
+    assert!(h.app.settings().saved().expose_ssh_lan);
+    h.click_text("Start SSH forwarding");
+    wait_until(&mut h, &|h| h.find_text("Stop SSH forwarding").is_some(), "SSH LAN active");
+    let lan_addr = match seen.lock().unwrap()[2] {
+        (addr, SshOp::Add(listen)) => {
+            assert_eq!(addr, qmp);
+            assert_eq!(listen.ip(), Ipv4Addr::UNSPECIFIED);
+            listen
+        }
+        other => panic!("expected Add on 0.0.0.0, got {other:?}"),
+    };
+    assert!(h.has_text_containing(&format!("SSH {lan_addr} (LAN)")));
+    assert!(h.has_text_containing(&format!("ssh root@127.0.0.1 -p {}", lan_addr.port())));
+
+    // Stopping the machine clears forwarding state immediately.
+    stopped.store(true, Ordering::SeqCst);
+    wait_until(&mut h, &|h| h.find_text("Start SSH forwarding").is_some(), "cleared on stop");
+    assert!(!h.has_text_containing("ssh root@127.0.0.1 -p"));
 }

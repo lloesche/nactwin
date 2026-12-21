@@ -333,13 +333,20 @@ impl Machine {
         if cancel.is_stopped() {
             return Err(Error::Stopped);
         }
+        let ssh_port = config.atb.then_some(config.ssh_forward).flatten().map(|a| a.port());
+        let settle = if ended_stale { Duration::from_secs(5) } else { Duration::ZERO };
         let ports = match config.ports {
             Some(ports) => {
-                let settle = if ended_stale { Duration::from_secs(5) } else { Duration::ZERO };
-                ensure_ports_free(ports, settle, cancel)?;
+                ensure_ports_free(ports, ssh_port, settle, cancel)?;
                 ports
             }
-            None => Ports::free().context(|| "finding free ports".into())?,
+            None => {
+                let free = Ports::free().context(|| "finding free ports".into())?;
+                if ssh_port.is_some() {
+                    ensure_ports_free(free, ssh_port, settle, cancel)?;
+                }
+                free
+            }
         };
 
         if !config.nand.exists() {
@@ -806,18 +813,32 @@ fn read_pid_file(pid_file: &Path) -> Result<Option<os::PidFile>, Error> {
     Ok(Some(os::PidFile { pid, path: pid_file.to_string_lossy().into_owned(), written }))
 }
 
-/// Checks that the machine's ports can be listened on, waiting up to `settle` for them to be
-/// released. QEMU would otherwise fail to start, or the machine's clients reach another
+/// Checks that the machine's active ports can be listened on, waiting up to `settle` for them
+/// to be released. QEMU would otherwise fail to start, or the machine's clients reach another
 /// emulator.
-fn ensure_ports_free(ports: Ports, settle: Duration, stop: &Stop) -> Result<(), Error> {
-    let named = ports.named();
-    for (i, (port, what)) in named.iter().enumerate() {
-        if let Some((_, other)) = named[i + 1..].iter().find(|(p, _)| p == port) {
+///
+/// Probes always bind `127.0.0.1` (never `0.0.0.0`) so host firewall prompts are not triggered; a
+/// loopback probe cannot detect a conflict held exclusively on a non-loopback LAN address.
+fn ensure_ports_free(
+    ports: Ports,
+    ssh_port: Option<u16>,
+    settle: Duration,
+    stop: &Stop,
+) -> Result<(), Error> {
+    let mut active: Vec<(u16, &'static str)> = ports.named().into();
+    if let Some(port) = ssh_port {
+        active.push((port, "SSH"));
+    }
+    for (i, &(port, what)) in active.iter().enumerate() {
+        if port == 0 {
+            return Err(Error::Config(format!("port 0 is not a valid fixed port for {what}")));
+        }
+        if let Some(&(_, other)) = active[i + 1..].iter().find(|&&(p, _)| p == port) {
             return Err(Error::Config(format!("port {port} is given for both {what} and {other}")));
         }
     }
     let deadline = Deadline::after(settle).with_stop(stop);
-    for (port, what) in named {
+    for (port, what) in active {
         while TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err() {
             or_timeout(deadline.sleep(Duration::from_millis(200)), || Error::PortInUse {
                 port,
@@ -838,19 +859,37 @@ mod tests {
         let busy = taken.local_addr().unwrap().port();
         let ports = Ports { qmp: busy, ..Ports::free().unwrap() };
         let stop = Stop::default();
-        let err = ensure_ports_free(ports, Duration::ZERO, &stop).unwrap_err();
+        let err = ensure_ports_free(ports, None, Duration::ZERO, &stop).unwrap_err();
         assert!(matches!(err, Error::PortInUse { port, what: "QMP" } if port == busy), "{err}");
         drop(taken);
-        ensure_ports_free(ports, Duration::from_secs(2), &stop).unwrap();
+        ensure_ports_free(ports, None, Duration::from_secs(2), &stop).unwrap();
     }
 
     #[test]
     fn a_port_given_twice_is_refused() {
         let free = Ports::free().unwrap();
         let ports = Ports { serial: free.shell, ..free };
-        let err = ensure_ports_free(ports, Duration::ZERO, &Stop::default()).unwrap_err();
+        let err = ensure_ports_free(ports, None, Duration::ZERO, &Stop::default()).unwrap_err();
         assert!(matches!(err, Error::Config(_)), "{err}");
         assert!(err.to_string().contains("shell and serial console"), "{err}");
+    }
+
+    #[test]
+    fn ssh_port_is_checked_on_loopback_only_when_requested() {
+        let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let busy = taken.local_addr().unwrap().port();
+        let ports = Ports::free().unwrap();
+        let stop = Stop::default();
+        let err = ensure_ports_free(ports, Some(busy), Duration::ZERO, &stop).unwrap_err();
+        assert!(matches!(err, Error::PortInUse { port, what: "SSH" } if port == busy), "{err}");
+        ensure_ports_free(ports, None, Duration::ZERO, &stop).unwrap();
+
+        let err = ensure_ports_free(ports, Some(0), Duration::ZERO, &stop).unwrap_err();
+        assert!(matches!(err, Error::Config(_)), "{err}");
+
+        let err = ensure_ports_free(ports, Some(ports.qmp), Duration::ZERO, &stop).unwrap_err();
+        assert!(matches!(err, Error::Config(_)), "{err}");
+        assert!(err.to_string().contains("QMP and SSH"), "{err}");
     }
 
     #[test]

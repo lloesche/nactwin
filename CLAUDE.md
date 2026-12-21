@@ -36,7 +36,8 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
 - `emu/` — the x86-64 guest kernel (`emu/kernel/`: `build.sh`, run by `make kernel`;
   `nac-x86.config`; the patches in the order of `series`, where every kernel change goes), the
   static `qemu-arm` interpreter (`emu/qemu-arm/`: `build.sh`, run by `make qemu-arm`; patches in
-  `series`), guest shell (`nacsh.py`), screenshots.
+  `series`), static x86-64 musl OpenSSH (`emu/openssh/`: `build.sh`, run by `make openssh`),
+  guest shell (`nacsh.py`), screenshots.
 
 ## Build and checks
 - `make` builds the runnable app (`target/dist/nactwin`, the emulator runtime embedded: kernel,
@@ -44,7 +45,8 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   `make test` runs all tests, `make check` is formatting + lints (`clippy -D warnings`, both
   workspaces) + tests — the gate before a merge.
   `make kernel` builds the x86-64 guest kernel (in WSL on Windows), `make qemu-arm` builds the
-  patched static `qemu-arm` interpreter, `make run` boots the emulator,
+  patched static `qemu-arm` interpreter, `make openssh` builds the static x86-64 musl OpenSSH
+  binaries (`sshd`, `sshd-session`, `sftp-server`, `ssh-keygen`), `make run` boots the emulator,
   `make check-lifecycle` runs the automated end-to-end lifecycle check from a fresh unit through
   factory loading, update and production HMI hold (`NAC_CHECK_OUT`, `NAC_CHECK_BUDGET`,
   `NAC_CHECK_HOLD`, `NAC_CHECK_ARGS`), `make runtime` assembles the app's emulator runtime,

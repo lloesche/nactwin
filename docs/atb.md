@@ -127,6 +127,7 @@ client on the USB redirection before QEMU has finished starting makes it crash:
 | USB | `usb-redir` on the machine's xHCI controller ([USB](emulator.md#usb)), a chardev socket | the device at the far end of the USB redirection protocol (`nac-link::usbredir`): a CDC Ethernet (ECM) function with the ATB2 EU's identity (`114f:0201`, `SIERRA WIRELESS` / `PSA PEUGEOT CITROEN`), high speed ([`device`](../crates/nac-atb/src/device.rs)) |
 | network | a `stream` netdev, joined by a hub to a user-mode network (slirp) set up as the box's side: `192.168.193.0/24`, the box `.1`, DHCP handing out `.2`, DNS at `.254` | frames between the USB function and the network, through its gate ([`network`](../crates/nac-atb/src/network.rs)) |
 | MQTT | a port the user-mode network forwards to `192.168.193.2:1883` | an MQTT 3.1 client ([`mqtt`](../crates/nac-atb/src/mqtt.rs)) connecting as `client-id` with a 30 s keep-alive from the box's own address, as in the car |
+| SSH | optional forward on `atb-net` to port 22 on the head unit (`192.168.193.2:22`, off by default at start; started/stopped at runtime via QMP `hostfwd_add`/`hostfwd_remove` in `nactwin`, or from startup via `nac-boot --ssh-port`/`--ssh-lan`; binds `127.0.0.1` unless LAN exposure is enabled) | established TCP replies from port 22 pass the box's gate; guest-initiated connections remain refused |
 
 Because the box's network link uses a QEMU hub between two host-side backends with no guest PCI
 NIC (the machine always passes `-nic none`), QEMU emits a harmless `hub 0 with no nics` warning at
@@ -140,7 +141,7 @@ whatever else runs on the PC listen. So the box classifies every frame the head 
 
 | Traffic | Passes |
 |---|---|
-| ARP; DHCP (to the broadcast address or the box); DNS to the DNS address, port 53; ping to the box; the head unit's side of the MQTT connection the box opened (from port 1883, never a new connection) | always |
+| ARP; DHCP (to the broadcast address or the box); DNS to the DNS address, port 53; ping to the box; the head unit's side of the forwarded MQTT (port 1883) and SSH (port 22) connections (never a new connection) | always |
 | anything else into the link's subnet; private, shared (`100.64/10`), loopback, link-local, broadcast, multicast and reserved addresses, so no LAN around the PC and not the PC itself; other protocols, VLAN-tagged and IPv6 frames | never |
 | everything else: public addresses, the internet | while the head unit has the data channel open and no call is in progress |
 
@@ -169,8 +170,11 @@ broker sessions, changes of the data channel, calls, the head unit's answers to 
 
 ### In the apps
 
-- `nac-boot --atb absent` starts a car without a box (default: present).
-- `nactwin --no-atb` likewise; with the box, the cockpit shows its overhead roof panel above the
+- `nac-boot --atb absent` starts a car without a box (default: present). Without a box, the head
+  unit has no external IP link and forwarded SSH is unavailable.
+- `nactwin --no-atb` likewise (disabling SSH forwarding and greying out **Expose SSH on LAN** /
+  **Start SSH forwarding** in the sidebar);
+  with the box, the cockpit shows its overhead roof panel above the
   cluster (`overhead.json`), with the assistance button on the left and the red SOS button on the
   right; both caps press inward and go to the box, with backlights and the recessed SOS indicator
   lit while ignition is on.

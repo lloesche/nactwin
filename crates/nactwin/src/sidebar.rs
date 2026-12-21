@@ -2,9 +2,9 @@
 //! and dropped-file notices / running machine endpoints.
 
 mod coding;
+mod status;
 
 use std::io;
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -12,20 +12,21 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Color32, RichText, Ui};
 use nac_vuc::can::{ClusterTheme, LifePhase};
 use nac_vuc::config::Watchdog;
-use nac_vuc::sys::{AppMode, Popup};
+
+pub(crate) use status::DisplayInfo;
+use status::unit_status;
 
 use crate::bsi::Bsi;
 use crate::error_chain;
 use crate::events::{EventLog, Unit};
 use crate::firmware::FileKind;
-use crate::installed::Plan;
 use crate::location;
 use crate::logging;
 use crate::machine;
-use crate::net::Status;
 use crate::session::{Phase, Session};
 use crate::settings::{Language, Place, RadioSound, SettingsError, UserSettings};
-use crate::ui::{ChipState, ERROR_TEXT, Mark, chip_state, console_toggle};
+use crate::ssh::{SshForward, SshUiEvent, show_machine_ssh};
+use crate::ui::{ChipState, ERROR_TEXT, chip_state, console_toggle};
 use crate::usb::UsbPassthrough;
 use crate::vuc::VucStatus;
 
@@ -34,13 +35,6 @@ const NARROW_WIDTH: f32 = 1024.0;
 
 /// Callback that opens a folder in the platform's file manager.
 pub type FolderOpener = Arc<dyn Fn(&Path) -> io::Result<()> + Send + Sync>;
-
-/// Snapshot of the VNC display connection, for describing a running head unit in the sidebar.
-pub(crate) struct DisplayInfo {
-    pub addr: SocketAddr,
-    pub status: Status,
-    pub has_picture: bool,
-}
 
 /// Typed user action emitted by the sidebar so [`crate::app::NactwinApp`] stays the sole owner
 /// of [`Bsi`] mutations and VUC protocol sends.
@@ -53,6 +47,8 @@ pub(crate) enum SidebarAction {
     ResetClock,
     Language(Language),
     ShutdownMediaEvo(bool),
+    StartSshForward,
+    StopSshForward,
 }
 
 /// Borrowed state the sidebar renders and updates during one frame.
@@ -62,12 +58,14 @@ pub(crate) struct SidebarView<'a> {
     pub vuc_status: VucStatus,
     pub now: Instant,
     pub attached: bool,
+    pub telematics_box: bool,
     pub weather_available: bool,
     pub display: Option<DisplayInfo>,
     pub console_enlarged: &'a mut bool,
     pub console_available: bool,
     pub input_log: &'a EventLog,
     pub usb: &'a UsbPassthrough,
+    pub ssh: &'a SshForward,
     pub machine_running: bool,
 }
 
@@ -145,12 +143,14 @@ impl Sidebar {
             vuc_status,
             now,
             attached,
+            telematics_box,
             weather_available,
             display,
             console_enlarged,
             console_available,
             input_log,
             usb,
+            ssh,
             machine_running,
         } = view;
         unit_status(session, vehicle, attached, display, vuc_status).show(ui);
@@ -193,6 +193,23 @@ impl Sidebar {
         ui.separator();
         ui.heading("Settings");
         self.settings_section(ui, session, &mut actions, attached, weather_available);
+        for event in ssh.show_controls(
+            ui,
+            self.settings.saved().expose_ssh_lan,
+            attached,
+            telematics_box,
+            machine_running,
+        ) {
+            match event {
+                SshUiEvent::SetExposeLan(expose) => {
+                    if self.settings.set_expose_ssh_lan(expose) {
+                        self.apply_and_save_settings(session);
+                    }
+                }
+                SshUiEvent::Start => actions.push(SidebarAction::StartSshForward),
+                SshUiEvent::Stop => actions.push(SidebarAction::StopSshForward),
+            }
+        }
 
         ui.separator();
         ui.heading("Logs");
@@ -274,6 +291,7 @@ impl Sidebar {
                 if let Some(touch) = endpoints.touch {
                     ui.label(format!("touch link {touch}"));
                 }
+                show_machine_ssh(ui, ssh.state().active(), telematics_box, attached);
             }
         });
         actions
@@ -292,7 +310,7 @@ impl Sidebar {
             ui,
             "Watchdog resets the unit",
             effective.watchdog == Watchdog::Reset,
-            self.settings.overrides().watchdog.map(|_| "--watchdog"),
+            self.settings.overrides().watchdog.map(|_| "Overridden by --watchdog for this run."),
             "On, as in the car: when the unit's lifesign stops or a VUC power timeout expires, \
              its vehicle controller resets it. Off, it only reports it. Applies from the next \
              start.",
@@ -311,7 +329,11 @@ impl Sidebar {
             ui,
             &radio_label,
             !matches!(effective.radio_sound, RadioSound::Off),
-            self.settings.overrides().radio_sound.as_ref().map(|_| "--radio-sound"),
+            self.settings
+                .overrides()
+                .radio_sound
+                .as_ref()
+                .map(|_| "Overridden by --radio-sound for this run."),
             "On, as in the car: the station the radio is tuned to plays on the PC's default \
              output device (needs the transmitter catalogue). Applies from the next start.",
         ) && self.settings.set_radio_sound(radio_on)
@@ -631,23 +653,20 @@ fn weather_controls(
     }
 }
 
-/// Draws a settings checkbox, disabled with an override tooltip when a CLI flag pins it for
-/// this run; returns `Some(new_value)` when toggled by the user.
+/// Draws a settings checkbox, disabled with `disabled_reason` when pinned or unavailable;
+/// returns `Some(new_value)` when toggled by the user.
 fn setting_checkbox(
     ui: &mut Ui,
     label: &str,
     mut value: bool,
-    overridden_by: Option<&str>,
+    disabled_reason: Option<&str>,
     hover: &str,
 ) -> Option<bool> {
-    let tooltip = match overridden_by {
-        Some(flag) => format!("Overridden by {flag} for this run."),
-        None => hover.to_owned(),
-    };
+    let tooltip = disabled_reason.unwrap_or(hover);
     let response = ui
-        .add_enabled(overridden_by.is_none(), egui::Checkbox::new(&mut value, label))
-        .on_hover_text(&tooltip)
-        .on_disabled_hover_text(&tooltip);
+        .add_enabled(disabled_reason.is_none(), egui::Checkbox::new(&mut value, label))
+        .on_hover_text(tooltip)
+        .on_disabled_hover_text(tooltip);
     response.changed().then_some(value)
 }
 
@@ -730,220 +749,6 @@ fn format_mm_ss(duration: Duration) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
 }
 
-fn stage_title(stage: machine::Stage) -> String {
-    let mut title = stage.label().to_owned();
-    if let Some(first) = title.get_mut(..1) {
-        first.make_ascii_uppercase();
-    }
-    title
-}
-
-/// The head unit's state in words, for the sidebar.
-fn unit_status(
-    session: &Session,
-    vehicle: &Bsi,
-    attached: bool,
-    display: Option<DisplayInfo>,
-    vuc_status: VucStatus,
-) -> UnitStatus {
-    let ignition = vehicle.can().is_ignition_on();
-    let power_save = vehicle.can().electrical_network.is_economy();
-    let restart = || line("Press START/STOP twice to start it again".into(), Mark::Info);
-    let mut status = UnitStatus::default();
-    match session.phase() {
-        _ if session.is_inspecting() => {
-            status.title = "Reading files…".into();
-            status.busy = true;
-        }
-        Phase::Collecting if attached => {
-            display_status(display, vuc_status, power_save, &mut status)
-        }
-        Phase::Collecting => {
-            status.title = match (session.plan(), ignition) {
-                (Plan::NoFirmware, true) => {
-                    "Ignition on. Head unit off. Drop a firmware update onto the window."
-                }
-                (Plan::NoFirmware, false) => "Off: drop a firmware update onto the window",
-                (Plan::PackagesNeeded(_), _) => {
-                    "The prepared firmware is gone: drop its update package again"
-                }
-                (Plan::Boot { .. }, true) => "On",
-                (Plan::Boot { .. }, false) => "Off: press START to power it on",
-            }
-            .into();
-            status.lines = media_lines(session);
-        }
-        Phase::Preparing(progress) => {
-            status.title = progress.stage.clone();
-            status.progress = Some(progress.fraction);
-        }
-        Phase::Launching => {
-            status.title = stage_title(machine::Stage::Starting);
-            status.busy = true;
-        }
-        Phase::Running { .. } => {
-            if let Some(stage) = session.startup() {
-                status.title = stage_title(stage);
-                status.busy = true;
-                status.lines.push(line(
-                    "Leave the app open. Red messages in the unit's serial console can be normal."
-                        .into(),
-                    Mark::Info,
-                ));
-            } else {
-                display_status(display, vuc_status, power_save, &mut status);
-            }
-        }
-        Phase::SwitchingOff { .. } => {
-            status.title = "Switching off".into();
-            status.busy = true;
-        }
-        Phase::Stopped { reason } => {
-            status.title = if ignition { "Shut down" } else { "Off" }.into();
-            status.lines = vec![line(format!("Last run: {reason}"), Mark::Info)];
-            status.lines.extend(ignition.then(restart));
-            status.lines.extend(media_lines(session));
-        }
-        Phase::Failed { error } => {
-            status.title = "Could not start the head unit".into();
-            status.lines = vec![line(error.clone(), Mark::Error)];
-            status.lines.extend(ignition.then(restart));
-            status.lines.extend(media_lines(session));
-        }
-    }
-    if let Some(notice) = session.notices().last().filter(|n| n.is_error) {
-        status.lines.push(line(notice.text.clone(), Mark::Error));
-    }
-    status
-}
-
-/// What is installed on the head unit and what was dropped onto it, and the packages the
-/// next boot needs again.
-fn media_lines(session: &Session) -> Vec<StatusLine> {
-    let (installed, dropped) = (session.installed(), session.media());
-    let mut lines = Vec::new();
-    if let Plan::PackagesNeeded(needed) = session.plan() {
-        lines.extend(needed.iter().map(|file| {
-            let text = format!("{file}: drop it again (it was {})", file.path.display());
-            line(text, Mark::Missing)
-        }));
-    }
-    for (kind, absent) in
-        [(FileKind::Firmware, "needed"), (FileKind::Maps, "optional, for navigation")]
-    {
-        if let Some(current) = installed.get(kind) {
-            lines.push(line(format!("Installed: {current}"), Mark::Done));
-        }
-        match chip_state(installed, dropped, kind) {
-            ChipState::Pending(file) => {
-                lines.push(line(format!("{file}: will install at the next start"), Mark::Info));
-            }
-            ChipState::Absent => lines.push(line(format!("{kind}: {absent}"), Mark::Missing)),
-            ChipState::Installed(_) | ChipState::Given(_) => {}
-        }
-    }
-    if installed.firmware.is_none() || dropped.key.is_some() {
-        lines.push(match &dropped.key {
-            Some(_) => line(FileKind::Key.to_string(), Mark::Done),
-            None => line("The app will load the key if needed".into(), Mark::Info),
-        });
-    }
-    lines
-}
-
-/// A running head unit, as its display connection and VUC lifecycle show it.
-fn display_status(
-    display: Option<DisplayInfo>,
-    vuc: VucStatus,
-    power_save: bool,
-    status: &mut UnitStatus,
-) {
-    if let Some((title, busy)) = crate::ui::vuc_phase(vuc.mode) {
-        status.title = title.into();
-        status.busy = busy;
-        if vuc.mode == Some(AppMode::VisualOff) {
-            let wake = if power_save {
-                "Power save is on. Press START/STOP to wake the touchscreen."
-            } else {
-                "Press START/STOP or the volume knob to wake the touchscreen."
-            };
-            status.lines.push(line(wake.into(), Mark::Info));
-        }
-        return;
-    }
-    if let Some(popup) = vuc.popup {
-        let label = match popup {
-            Popup::ModeEco => "Power save pop-up shown",
-            Popup::PhoneEco => "Phone power-save pop-up shown",
-            Popup::PhoneStop => "Phone power-save warning shown",
-            Popup::PhoneOngoing => "Active phone call hold notice shown",
-            Popup::ComLost => "CAN communication lost pop-up shown",
-            Popup::OverTemp => "Over-temperature pop-up shown",
-            Popup::DiagStatus => "Diagnostic status pop-up shown",
-        };
-        status.lines.push(line(label.into(), Mark::Info));
-    }
-    let Some(display) = display else {
-        status.title = "Waiting for the head unit's display".into();
-        status.busy = true;
-        return;
-    };
-    match display.status {
-        Status::Connected if display.has_picture => status.title = "On".into(),
-        Status::Connected => {
-            status.title = "On. The touchscreen lights up when the firmware is ready.".into();
-        }
-        Status::Connecting { attempt, last_error } => {
-            status.title = "Waiting for the head unit's display".into();
-            status.busy = true;
-            status.lines.push(line(format!("Display at {}", display.addr), Mark::Info));
-            if let Some(error) = last_error {
-                status.lines.push(line(format!("Attempt {attempt}: {error}"), Mark::Missing));
-            }
-        }
-        Status::Closed => status.title = "The display connection closed".into(),
-    }
-}
-
-/// The head unit's state in words: a title, details, and progress.
-#[derive(Default)]
-struct UnitStatus {
-    title: String,
-    lines: Vec<StatusLine>,
-    progress: Option<f32>,
-    /// Work of unknown length is going on.
-    busy: bool,
-}
-
-struct StatusLine {
-    text: String,
-    mark: Mark,
-}
-
-impl UnitStatus {
-    fn show(&self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            if self.busy {
-                ui.spinner();
-            }
-            ui.add(egui::Label::new(RichText::new(&self.title).strong()).wrap());
-        });
-        if let Some(fraction) = self.progress {
-            ui.add(egui::ProgressBar::new(fraction).show_percentage());
-        }
-        for StatusLine { text, mark } in &self.lines {
-            ui.horizontal_wrapped(|ui| {
-                mark.show(ui);
-                ui.label(text);
-            });
-        }
-    }
-}
-
-fn line(text: String, mark: Mark) -> StatusLine {
-    StatusLine { text, mark }
-}
-
 fn unit_color(unit: Unit) -> Color32 {
     match unit {
         Unit::HeadUnit => Color32::from_rgb(64, 190, 210),
@@ -1002,18 +807,6 @@ mod tests {
                 "Outside temperature from Open-Meteo for the GPS position (rounded to about 10 km)."
             ));
             assert_eq!(shows("No reading. Using -17 °C"), !available);
-        }
-    }
-
-    #[test]
-    fn standby_only_offers_the_knob_outside_power_save() {
-        let vuc = VucStatus { mode: Some(AppMode::VisualOff), ..Default::default() };
-        for power_save in [true, false] {
-            let mut status = UnitStatus::default();
-            display_status(None, vuc, power_save, &mut status);
-            let advice = &status.lines[0].text;
-            assert!(advice.contains("START/STOP"));
-            assert_eq!(advice.contains("knob"), !power_save);
         }
     }
 }

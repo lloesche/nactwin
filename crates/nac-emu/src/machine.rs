@@ -96,7 +96,7 @@ pub const DEFAULT_MEMORY_MIB: u32 = 5120;
 /// QEMU serves VNC display `n` on this port plus `n`.
 pub const VNC_BASE_PORT: u16 = 5900;
 
-/// TCP ports on the loopback interface.
+/// TCP ports the machine serves (all on `127.0.0.1`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ports {
     /// Root shell on the guest's virtio console (`emu/nacsh.py`).
@@ -137,7 +137,7 @@ impl Ports {
         ]
     }
 
-    /// Ports nothing listens on now, as the system hands them out (VNC's at
+    /// Ports nothing listens on now on `127.0.0.1`, as the system hands them out (VNC's at
     /// [`VNC_BASE_PORT`] or above). They are free when QEMU binds them moments later unless
     /// another program takes one in between, which makes QEMU fail to start with the reason in
     /// its log.
@@ -191,6 +191,11 @@ pub struct MachineConfig {
     /// The car's emulated GPS location reported by the telematics box on `atb/location`
     /// (defaults to [`nac_atb::Fix::PARKED`], matching `nac-gnss`).
     pub atb_location: nac_atb::Fix,
+    /// Optional host address forwarded to the rooted unit's SSH port from startup (over the
+    /// telematics box's link; ignored when [`Self::atb`] is `false`). `None` by default so nothing
+    /// is forwarded automatically at start; `nactwin` adds and removes forwards at runtime through
+    /// QMP instead.
+    pub ssh_forward: Option<SocketAddr>,
     /// The rest of the firmware update: what the unit installs and runs besides the production
     /// system. The host as the unit's bootloader starts the update when the unit needs one.
     pub update: Update,
@@ -259,6 +264,7 @@ impl MachineConfig {
             nand,
             atb: true,
             atb_location: nac_atb::Fix::PARKED,
+            ssh_forward: None,
             update,
             vuc: VucConfig::default(),
             coding: Default::default(),
@@ -294,6 +300,7 @@ impl MachineConfig {
             touch: local(ports.touch),
             position: local(ports.position),
             radio: local(ports.radio),
+            ssh: self.atb.then_some(self.ssh_forward).flatten(),
         }
     }
 
@@ -349,6 +356,9 @@ pub struct Endpoints {
     pub position: SocketAddr,
     /// The radio link (see [`Ports::radio`]).
     pub radio: SocketAddr,
+    /// The rooted unit's SSH/SFTP port forwarded from startup over the telematics box's link
+    /// (`None` unless [`MachineConfig::ssh_forward`] was set and [`MachineConfig::atb`] is true).
+    pub ssh: Option<SocketAddr>,
 }
 
 /// Resolved per-launch host backends passed into [`qemu_args`].
@@ -488,7 +498,7 @@ pub(crate) fn qemu_args(
     args.extend(config.update.qemu_args());
     args.extend(usb::qemu_args(usb_links.hub));
     if let Some(atb_ports) = usb_links.atb {
-        args.extend(atb::qemu_args(atb_ports));
+        args.extend(atb::qemu_args(atb_ports, config.ssh_forward));
     }
     if paused {
         args.push("-S".into());
@@ -699,6 +709,18 @@ mod tests {
         assert_eq!(config.endpoints(PORTS).position.port(), 4549);
         assert!(values(&args, "-device").contains(&"virtserialport,chardev=radio,name=nac-radio"));
         assert_eq!(config.endpoints(PORTS).radio.port(), 4550);
+        assert_eq!(config.endpoints(PORTS).ssh, None);
+        let mut with_ssh = config.clone();
+        let ssh_local = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 4551));
+        with_ssh.ssh_forward = Some(ssh_local);
+        assert_eq!(with_ssh.endpoints(PORTS).ssh, Some(ssh_local));
+        let mut lan = config.clone();
+        let ssh_lan = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 4551));
+        lan.ssh_forward = Some(ssh_lan);
+        assert_eq!(lan.endpoints(PORTS).ssh, Some(ssh_lan));
+        let mut no_atb = with_ssh;
+        no_atb.atb = false;
+        assert_eq!(no_atb.endpoints(PORTS).ssh, None);
 
         let low_vnc = Ports { vnc: 5000, ..PORTS };
         assert!(qemu_args(&config, Boot::default(), false, low_vnc, NO_ATB, SOFTWARE).is_err());

@@ -34,6 +34,7 @@ use crate::screenshot::Screenshot;
 use crate::session::{Phase, Session};
 use crate::settings::UserSettings;
 use crate::sidebar::{DisplayInfo, Sidebar, SidebarAction, SidebarView};
+use crate::ssh::{SshExecutor, SshForward};
 use crate::ui::{BUSY, ChipState, GOOD, MUTED, chip_state, console_toggle};
 use crate::usb::UsbPassthrough;
 use crate::vnc::{self, VncClient};
@@ -82,6 +83,8 @@ pub struct NactwinApp {
     attach_console: Option<SocketAddr>,
     attach_touch: Option<SocketAddr>,
     attach_vuc: Option<SocketAddr>,
+    /// The car has a telematics box (false under `--no-atb`).
+    telematics_box: bool,
     display: Option<Display>,
     /// The serial line to the machine's console, kept after the machine stops so its last
     /// words stay readable.
@@ -106,6 +109,8 @@ pub struct NactwinApp {
     lights: Board,
     /// Physical host USB devices bridged to the running machine.
     usb: UsbPassthrough,
+    /// Runtime SSH port forwarding managed through QEMU's monitor (QMP).
+    ssh: SshForward,
     screenshot: Option<Screenshot>,
     /// Tracks window-close interception: first close shuts down cleanly, second forces kill.
     closing: Closing,
@@ -160,6 +165,7 @@ impl NactwinApp {
             attach_console: config.attach_console,
             attach_touch: config.attach_touch,
             attach_vuc: config.attach_vuc,
+            telematics_box: config.telematics_box,
             display: None,
             console: None,
             dashboard,
@@ -180,6 +186,10 @@ impl NactwinApp {
                 let ctx = ctx.clone();
                 UsbPassthrough::spawn(move || ctx.request_repaint())
             },
+            ssh: {
+                let ctx = ctx.clone();
+                SshForward::new(move || ctx.request_repaint())
+            },
             screenshot: config.screenshot.map(|s| Screenshot::new(s.path, s.after_secs)),
             closing: Closing::Open,
         };
@@ -190,6 +200,12 @@ impl NactwinApp {
     /// Replaces the default file-manager opener (for headless tests).
     pub fn with_folder_opener(mut self, opener: FolderOpener) -> Self {
         self.sidebar.set_folder_opener(opener);
+        self
+    }
+
+    /// Replaces the QMP executor used by runtime SSH forwarding (for headless tests).
+    pub fn with_ssh_executor(mut self, exec: SshExecutor) -> Self {
+        self.ssh.set_executor(exec);
         self
     }
 
@@ -321,7 +337,7 @@ impl NactwinApp {
                 self.controls.disconnect();
                 self.vehicle.on_power_off(now);
                 self.session.cut_power();
-                self.update_usb();
+                self.update_qmp_services();
                 ctx.request_repaint();
             }
             _ => {}
@@ -353,6 +369,13 @@ impl NactwinApp {
                 }
                 SidebarAction::ShutdownMediaEvo(enabled) => {
                     self.send_vuc(&[HostMessage::ShutdownMediaEvo { enabled }]);
+                }
+                SidebarAction::StartSshForward => {
+                    let expose_lan = self.sidebar.settings().saved().expose_ssh_lan;
+                    self.ssh.start(expose_lan);
+                }
+                SidebarAction::StopSshForward => {
+                    self.ssh.stop();
                 }
             }
         }
@@ -559,8 +582,15 @@ impl NactwinApp {
         }
     }
 
-    fn update_usb(&mut self) {
+    /// The running local machine's QMP endpoint for runtime SSH forwarding; `None` when stopped,
+    /// switching off, attached externally, or running without a telematics box (`--no-atb`).
+    fn ssh_target(&self) -> Option<SocketAddr> {
+        (self.telematics_box && self.attach.is_none()).then(|| self.usb_target()).flatten()
+    }
+
+    fn update_qmp_services(&mut self) {
         self.usb.set_target(self.usb_target());
+        self.ssh.sync(self.ssh_target());
     }
 
     /// Keeps the activity monitor on what the machine and the app's links have, and brings
@@ -620,7 +650,7 @@ impl NactwinApp {
         let machine_stopped = self.session.poll();
         self.handle_close(ctx);
         if self.closing != Closing::Open {
-            self.update_usb();
+            self.update_qmp_services();
             return;
         }
         if self.attach.is_none() && machine_stopped {
@@ -639,7 +669,7 @@ impl NactwinApp {
         self.sync_cluster_display();
         // Attached power-off can put the BSI in standby without sending another message.
         self.refresh_vuc_sync();
-        self.update_usb();
+        self.update_qmp_services();
         if let Some(at) = self.vehicle.deadline() {
             ctx.request_repaint_after(at.saturating_duration_since(now));
         }
@@ -662,7 +692,7 @@ impl NactwinApp {
             self.closing = Closing::ShuttingDown;
             self.controls.disconnect();
             self.session.cut_power();
-            self.update_usb();
+            self.update_qmp_services();
             ctx.request_repaint_after(CLOSE_POLL_INTERVAL);
         } else {
             self.allow_close(ctx, false);
@@ -692,7 +722,7 @@ impl NactwinApp {
                     CloseAction::CutPower => self.session.cut_power(),
                     CloseAction::Shutdown(mode) => self.session.shutdown(mode),
                 }
-                self.update_usb();
+                self.update_qmp_services();
                 ctx.request_repaint_after(CLOSE_POLL_INTERVAL);
             }
             Closing::ShuttingDown => {
@@ -824,7 +854,7 @@ impl NactwinApp {
         self.update_touchscreen(&ctx);
         self.update_display(&ctx);
         self.update_console(&ctx);
-        self.update_usb();
+        self.update_qmp_services();
         self.update_activity(&ctx);
 
         let bar = egui::Frame::new()
@@ -866,12 +896,14 @@ impl NactwinApp {
                         vuc_status,
                         now,
                         attached,
+                        telematics_box: self.telematics_box,
                         weather_available,
                         display,
                         console_enlarged: &mut self.dashboard.console_enlarged,
                         console_available,
                         input_log: &self.log,
                         usb: &self.usb,
+                        ssh: &self.ssh,
                         machine_running,
                     },
                 )

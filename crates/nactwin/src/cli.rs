@@ -27,7 +27,8 @@ options:
                        is read (otherwise the car starts parked and locked until Unlock or START)
   --console            start with the laptop's serial console enlarged over the cockpit
   --no-atb             the car has no telematics box (by default it has one: the SOS and
-                       assistance buttons in the roof, and the head unit's mobile data)
+                       assistance buttons in the roof, the head unit's mobile data, and the
+                       forwarded SSH port; without it SSH is unavailable)
   --no-cluster-guidance
                        do not show CAN turn-by-turn navigation guidance in the cluster's map
                        pane when no live LVDS2 picture is shown (shown by default)

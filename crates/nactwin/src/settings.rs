@@ -13,7 +13,8 @@
 //!   "radio_sound": true,
 //!   "watchdog": "reset",
 //!   "clock_offset_minutes": 0,
-//!   "shutdown_media_evo": false
+//!   "shutdown_media_evo": false,
+//!   "expose_ssh_lan": false
 //! }
 //! ```
 //!
@@ -41,6 +42,9 @@
 //!   (emulator limit: the VUC's CAN keep-awake request to the BSI is not yet identified).
 //! - `usb_video`: whether `MMS_VIDEO_ENABLED` (`0x8118`) in hardware info enables USB video
 //!   indexing and software-decoded playback (`0x01`). Default `false` (`0x00`, off in the car).
+//! - `expose_ssh_lan`: whether the forwarded SSH port listens on all interfaces (`0.0.0.0`)
+//!   instead of loopback only (`127.0.0.1`). Off by default because the rooted unit accepts root
+//!   login without a password.
 
 use std::fs;
 use std::io::{self, Write};
@@ -121,6 +125,8 @@ pub struct Settings {
     /// Enable USB video indexing and playback (`MMS_VIDEO_ENABLED = 0x01` in hardware info);
     /// off by default, matching the car (`0x00`).
     pub usb_video: bool,
+    /// Listen on `0.0.0.0` for the forwarded SSH port instead of `127.0.0.1` only.
+    pub expose_ssh_lan: bool,
     /// Adjustment requested by the head unit, relative to the PC's local clock.
     pub clock_offset_minutes: i32,
     /// Only vehicle coding that differs from the emulated car.
@@ -163,6 +169,7 @@ impl Default for Settings {
             watchdog: Watchdog::Reset,
             shutdown_media_evo: false,
             usb_video: false,
+            expose_ssh_lan: false,
             clock_offset_minutes: 0,
             coding: Default::default(),
         }
@@ -330,6 +337,16 @@ impl UserSettings {
             return false;
         }
         self.saved.usb_video = enabled;
+        true
+    }
+
+    /// Updates whether the forwarded SSH port listens on all network interfaces (`0.0.0.0`)
+    /// instead of loopback only (`127.0.0.1`). Returns `true` if the persisted setting changed.
+    pub fn set_expose_ssh_lan(&mut self, expose: bool) -> bool {
+        if self.saved.expose_ssh_lan == expose {
+            return false;
+        }
+        self.saved.expose_ssh_lan = expose;
         true
     }
 
@@ -755,6 +772,7 @@ mod tests {
             watchdog: Watchdog::Log,
             shutdown_media_evo: true,
             usb_video: true,
+            expose_ssh_lan: true,
             clock_offset_minutes: 60,
             coding: [("demo".into(), "02".into())].into(),
         };
