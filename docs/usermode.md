@@ -318,10 +318,15 @@ ConnMan uses IPv4 iptables to restore and save connection marks and mark packets
 the firewall service restores IPv4 and IPv6 rule sets. ConnMan, `iptables-restore` and
 `ip6tables-restore` use the same [netfilter path](../emu/qemu-arm/nac-netfilter.patch) on
 `SOL_IP` and `SOL_IPV6` to check match and target revisions, read and replace tables and update
-counters. ARM EABI and x86-64 align rule entries and counters identically. On replacement the
-interpreter widens the old counters pointer in a private copy and maps the output buffer. Each
-table and counter buffer is limited to 1 MiB, well above the size of the unit's rules. Linux
-checks permissions and validates the rules.
+counters. ARM EABI and x86-64 align rule entries, counters and most extensions (`MARK`,
+`CONNMARK`, `owner`, `state`, `connlimit`, `string`, `REJECT`) identically. On replacement the
+interpreter widens the old counters pointer in a private copy and maps the output buffer. The
+`limit` match (`struct xt_rateinfo`) differs in size (32 bytes on ARM32 vs 40 bytes on x86-64
+because of its kernel-internal `unsigned long prev` and `master` pointer), so tables containing
+`limit` matches are rewritten between ARM32 and x86-64 layouts across `SET_REPLACE`, `GET_INFO`
+and `GET_ENTRIES`, remapping entry, hook, underflow and standard-target jump offsets. Each table
+and counter buffer is limited to 1 MiB, well above the size of the unit's rules. Linux checks
+permissions and validates the rules.
 
 Run `make qemu-arm-test` to run the [interpreter tests](../emu/qemu-arm/tests/).
 The alignment probe checks copied bytes and base register writeback in ARM and Thumb code.

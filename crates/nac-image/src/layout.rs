@@ -97,6 +97,13 @@ impl Layout {
         self.with(path, Node::Symlink(target.into()), Attr::root(0o777))
     }
 
+    /// Adds every entry of `other` at its declared path, replacing any earlier entry at the same
+    /// path.
+    pub fn merge(mut self, other: Layout) -> Self {
+        self.nodes.extend(other.nodes);
+        self
+    }
+
     /// Adds every entry of `other` below `prefix`.
     pub fn nest(mut self, prefix: impl AsRef<Path>, other: Layout) -> Self {
         for (path, entry) in other.nodes {

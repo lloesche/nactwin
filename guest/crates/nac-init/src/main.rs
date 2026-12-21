@@ -347,9 +347,10 @@ fn clear_writable_layer(state: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Gives a writable partition of the firmware its volume, and the initial contents that are
-/// missing: at every boot, so an interrupted first fill is completed. What the firmware made of
-/// them stays as it is. Inspect it before unmounting to avoid another mount during boot.
+/// Gives a writable partition of the firmware its volume, seeds any missing initial entries and
+/// enforces its emulator-owned entries (such as the static firewall rules on `rwdata`) at every
+/// boot, while leaving firmware- and user-owned files intact. Inspects it before unmounting to
+/// avoid another mount during boot.
 fn provision(
     ubi: &Ubi,
     partition: Partition,
@@ -364,11 +365,7 @@ fn provision(
     let scratch = Path::new(SCRATCH);
     // An empty volume gets a fresh UBIFS on its first mount.
     mount_ubifs(&volume, scratch, 0)?;
-    let layout = partition.layout().materialize(
-        accounts,
-        &mut Directory::new(scratch),
-        Policy::CreateMissing,
-    );
+    let layout = partition.materialize(accounts, &mut Directory::new(scratch));
     if layout.is_ok()
         && let Some(inspect) = inspect
     {

@@ -47,6 +47,7 @@ struct target_iovec {
 #define VERIFY_READ 0
 #define VERIFY_WRITE 1
 #define TARGET_E2BIG E2BIG
+#define TARGET_EAGAIN EAGAIN
 #define TARGET_EINVAL EINVAL
 #define TARGET_EOPNOTSUPP EOPNOTSUPP
 #define g2h_untagged(addr) (page + ((addr) - 4096))
@@ -612,15 +613,45 @@ static const struct netfilter_family *netfilter_for(int level)
     return &netfilter_families[level == SOL_IPV6];
 }
 
+static bool netfilter_limit_mode;
+static int netfilter_inject_eagain;
+static uint8_t netfilter_host_entries[2048];
+static uint32_t netfilter_host_size;
+static uint32_t netfilter_host_hooks;
+static uint32_t netfilter_host_hook_entry[NF_INET_NUMHOOKS];
+static uint32_t netfilter_host_underflow[NF_INET_NUMHOOKS];
+
 static int table_get(int fd, int level, int option, void *buf, socklen_t *len)
 {
     const struct netfilter_family *fam = netfilter_for(level);
 
-    assert(buf == shadow);
+    assert(buf != page);
     if (option == fam->rev_match || option == fam->rev_target) {
         const struct xt_get_revision *query = buf;
-        assert(*len == sizeof(*query) && !strcmp(query->name, "MARK"));
+        assert(buf == shadow && *len == sizeof(*query) && !strcmp(query->name, "MARK"));
         return query->revision;
+    }
+    if (netfilter_limit_mode) {
+        if (option == IPT_SO_GET_INFO) {
+            struct ipt_getinfo *info = buf;
+            assert(*len == sizeof(*info) && !strcmp(info->name, "filter"));
+            info->valid_hooks = netfilter_host_hooks;
+            memcpy(info->hook_entry, netfilter_host_hook_entry, sizeof(info->hook_entry));
+            memcpy(info->underflow, netfilter_host_underflow, sizeof(info->underflow));
+            info->num_entries = 3;
+            info->size = netfilter_host_size;
+        } else {
+            struct ipt_get_entries *entries = buf;
+            assert(option == IPT_SO_GET_ENTRIES && !strcmp(entries->name, "filter"));
+            if (netfilter_inject_eagain > 0) {
+                netfilter_inject_eagain--;
+                return -EAGAIN;
+            }
+            assert(entries->size == netfilter_host_size);
+            assert(*len == sizeof(*entries) + netfilter_host_size);
+            memcpy(entries->entrytable, netfilter_host_entries, netfilter_host_size);
+        }
+        return 0;
     }
     assert(!strcmp(buf, fam->name));
     if (option == IPT_SO_GET_INFO) {
@@ -640,6 +671,18 @@ static int table_set(int fd, int level, int option, const void *buf, socklen_t l
 {
     const struct netfilter_family *fam = netfilter_for(level);
 
+    if (netfilter_limit_mode) {
+        const struct ipt_replace *table = buf;
+        assert(option == IPT_SO_SET_REPLACE && buf != page && !strcmp(table->name, "filter"));
+        assert(len == sizeof(*table) + table->size && table->size <= sizeof(netfilter_host_entries));
+        assert(table->num_counters == 3 && (void *)table->counters == shadow);
+        netfilter_host_hooks = table->valid_hooks;
+        memcpy(netfilter_host_hook_entry, table->hook_entry, sizeof(table->hook_entry));
+        memcpy(netfilter_host_underflow, table->underflow, sizeof(table->underflow));
+        netfilter_host_size = table->size;
+        memcpy(netfilter_host_entries, table->entries, table->size);
+        return 0;
+    }
     assert(!strcmp(buf, fam->name));
     if (option == IPT_SO_SET_REPLACE) {
         const struct ipt_replace *table = buf;
@@ -676,7 +719,7 @@ static void free_pointer(void *address)
 
 static void test_netfilter(void)
 {
-    enum { base = 4096, length = base + 512, counters = base + 1024 };
+    enum { base = 4096, length = base + 2048, counters = base + 2560 };
 
     copy_mapping = true;
     for (size_t i = 0; i < ARRAY_SIZE(netfilter_families); i++) {
@@ -721,6 +764,190 @@ static void test_netfilter(void)
         copy_from_user(page + sizeof(add), counters, sizeof(struct xt_counters));
         assert(nac_add_counters(0, fam->level, base, sizeof(add) + sizeof(struct xt_counters)) == 0);
     }
+
+    /* Round-trip a three-entry table for both IPv4 and IPv6 combining:
+     *  - entry 0: `string` + two `limit` matches, jumping across entry 1 to entry 2;
+     *  - entry 1: `connlimit` + `limit` match, jumping to entry 2;
+     *  - entry 2: underflow ACCEPT entry.
+     * Verifies multi-limit expansion (+16 / +8 B), non-limit match preservation,
+     * standard-target jump verdict and underflow offset remapping, kernel-private
+     * pointer scrubbing, and -EAGAIN / -EINVAL handling. */
+    netfilter_limit_mode = true;
+    for (int f = 0; f < 2; f++) {
+        int level = f == 0 ? SOL_IP : SOL_IPV6;
+        struct nac_entry_layout lo = nac_entry_layout_for(level);
+        const uint16_t str_match_size = (uint16_t)(sizeof(struct xt_entry_match) + 160);
+        const uint16_t cl_match_size = (uint16_t)(sizeof(struct xt_entry_match) + 32);
+        /* Entry 0: string + 2x limit + standard target */
+        uint16_t arm_r0_t = (uint16_t)(lo.hdr + str_match_size + 2 * NAC_LIMIT_ARM_MATCH_SIZE);
+        uint16_t arm_r0_n = (uint16_t)(arm_r0_t + sizeof(struct xt_standard_target));
+        /* Entry 1: connlimit + 1x limit + standard target */
+        uint16_t arm_r1_t = (uint16_t)(lo.hdr + cl_match_size + NAC_LIMIT_ARM_MATCH_SIZE);
+        uint16_t arm_r1_n = (uint16_t)(arm_r1_t + sizeof(struct xt_standard_target));
+        /* Entry 2: underflow ACCEPT */
+        uint32_t arm_r2_off = (uint32_t)arm_r0_n + (uint32_t)arm_r1_n;
+        uint16_t arm_r2_t = (uint16_t)lo.hdr;
+        uint16_t arm_r2_n = (uint16_t)(arm_r2_t + sizeof(struct xt_standard_target));
+        uint32_t arm_total = arm_r2_off + (uint32_t)arm_r2_n;
+
+        uint16_t host_r0_t = (uint16_t)(lo.hdr + str_match_size + 2 * NAC_LIMIT_HOST_MATCH_SIZE);
+        uint16_t host_r0_n = (uint16_t)(host_r0_t + sizeof(struct xt_standard_target));
+        uint16_t host_r1_t = (uint16_t)(lo.hdr + cl_match_size + NAC_LIMIT_HOST_MATCH_SIZE);
+        uint16_t host_r1_n = (uint16_t)(host_r1_t + sizeof(struct xt_standard_target));
+        uint32_t host_r2_off = (uint32_t)host_r0_n + (uint32_t)host_r1_n;
+        uint32_t host_total = host_r2_off + (uint32_t)arm_r2_n;
+
+        struct ipt_replace table = { 0 };
+        struct ipt_getinfo info = { 0 };
+        struct ipt_get_entries entries = { .size = arm_total };
+        struct xt_entry_match str_match = { .u.match_size = str_match_size };
+        struct xt_entry_match cl_match = { .u.match_size = cl_match_size };
+        struct xt_entry_match lim_match = { .u.match_size = NAC_LIMIT_ARM_MATCH_SIZE };
+        struct xt_standard_target jmp_r2 = { .target.u.target_size = sizeof(jmp_r2),
+                                             .verdict = (int)arm_r2_off };
+        struct xt_standard_target accept_tgt = { .target.u.target_size = sizeof(accept_tgt),
+                                                 .verdict = -2 };
+        uint8_t str_payload[160] = { 0, 0, 0xff, 0xff, 'b', 'm' };
+        uint8_t cl_payload[32] = { 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0,
+                                   0, 0, 0, 0, 0, 0, 0, 0, 10 };
+        uint32_t rate0a[2] = { 24000, 100 };
+        uint32_t rate0b[2] = { 1000, 5 };
+        uint32_t rate1[2] = { 5000, 20 };
+        uint32_t arm_pointer[2] = { counters, 0xdeadbeef };
+        uint32_t len;
+        uint8_t arm_buf[1280];
+
+        memset(page, 0, sizeof(page));
+        memset(arm_buf, 0, sizeof(arm_buf));
+        strcpy(table.name, "filter");
+        strcpy(info.name, "filter");
+        strcpy(entries.name, "filter");
+        strcpy(str_match.u.user.name, "string");
+        str_match.u.user.revision = 1;
+        strcpy(cl_match.u.user.name, "connlimit");
+        cl_match.u.user.revision = 1;
+        strcpy(lim_match.u.user.name, "limit");
+
+        /* Entry 0 */
+        nac_write_entry_offsets(lo, arm_buf, arm_r0_t, arm_r0_n);
+        memcpy(arm_buf + lo.hdr, &str_match, sizeof(str_match));
+        memcpy(arm_buf + lo.hdr + sizeof(str_match), str_payload, sizeof(str_payload));
+        memcpy(arm_buf + lo.hdr + str_match_size, &lim_match, sizeof(lim_match));
+        memcpy(arm_buf + lo.hdr + str_match_size + sizeof(lim_match), rate0a, sizeof(rate0a));
+        memcpy(arm_buf + lo.hdr + str_match_size + NAC_LIMIT_ARM_MATCH_SIZE,
+               &lim_match, sizeof(lim_match));
+        memcpy(arm_buf + lo.hdr + str_match_size + NAC_LIMIT_ARM_MATCH_SIZE + sizeof(lim_match),
+               rate0b, sizeof(rate0b));
+        memcpy(arm_buf + arm_r0_t, &jmp_r2, sizeof(jmp_r2));
+
+        /* Entry 1 */
+        nac_write_entry_offsets(lo, arm_buf + arm_r0_n, arm_r1_t, arm_r1_n);
+        memcpy(arm_buf + arm_r0_n + lo.hdr, &cl_match, sizeof(cl_match));
+        memcpy(arm_buf + arm_r0_n + lo.hdr + sizeof(cl_match), cl_payload, sizeof(cl_payload));
+        memcpy(arm_buf + arm_r0_n + lo.hdr + cl_match_size, &lim_match, sizeof(lim_match));
+        memcpy(arm_buf + arm_r0_n + lo.hdr + cl_match_size + sizeof(lim_match),
+               rate1, sizeof(rate1));
+        memcpy(arm_buf + arm_r0_n + arm_r1_t, &jmp_r2, sizeof(jmp_r2));
+
+        /* Entry 2 */
+        nac_write_entry_offsets(lo, arm_buf + arm_r2_off, arm_r2_t, arm_r2_n);
+        memcpy(arm_buf + arm_r2_off + arm_r2_t, &accept_tgt, sizeof(accept_tgt));
+
+        table.valid_hooks = 1u << 1;
+        table.num_entries = 3;
+        table.size = arm_total;
+        table.hook_entry[1] = 0;
+        table.underflow[1] = arm_r2_off;
+        table.num_counters = 3;
+        memcpy(&table.counters, arm_pointer, sizeof(arm_pointer));
+
+        copy_to_user(base, &table, sizeof(table));
+        copy_to_user(base + sizeof(table), arm_buf, arm_total);
+        assert(nac_replace_table(0, level, base, sizeof(table) + arm_total) == 0);
+
+        /* Verify host-side expansion: +16 B on entry 0, +8 B on entry 1, remapped jumps/hooks. */
+        assert(netfilter_host_size == host_total);
+        assert(netfilter_host_hook_entry[1] == 0);
+        assert(netfilter_host_underflow[1] == host_r2_off);
+        {
+            uint16_t t_off, n_off;
+            struct xt_entry_match hm;
+            struct xt_rateinfo hr;
+            struct xt_standard_target ht;
+            size_t lim0a_off = lo.hdr + str_match_size;
+            size_t lim0b_off = lim0a_off + NAC_LIMIT_HOST_MATCH_SIZE;
+            size_t lim1_off = (size_t)host_r0_n + lo.hdr + cl_match_size;
+
+            /* Entry 0 checks */
+            nac_read_entry_offsets(lo, netfilter_host_entries, &t_off, &n_off);
+            assert(t_off == host_r0_t && n_off == host_r0_n);
+            assert(!memcmp(netfilter_host_entries + lo.hdr + sizeof(str_match),
+                           str_payload, sizeof(str_payload)));
+            memcpy(&hm, netfilter_host_entries + lim0a_off, sizeof(hm));
+            assert(hm.u.match_size == NAC_LIMIT_HOST_MATCH_SIZE);
+            memcpy(&hr, netfilter_host_entries + lim0a_off + sizeof(hm), sizeof(hr));
+            assert(hr.avg == 24000 && hr.burst == 100 && hr.prev == 0 && hr.master == NULL);
+            memcpy(&hm, netfilter_host_entries + lim0b_off, sizeof(hm));
+            assert(hm.u.match_size == NAC_LIMIT_HOST_MATCH_SIZE);
+            memcpy(&hr, netfilter_host_entries + lim0b_off + sizeof(hm), sizeof(hr));
+            assert(hr.avg == 1000 && hr.burst == 5 && hr.prev == 0 && hr.master == NULL);
+            memcpy(&ht, netfilter_host_entries + host_r0_t, sizeof(ht));
+            assert(ht.verdict == (int)host_r2_off);
+
+            /* Entry 1 checks */
+            nac_read_entry_offsets(lo, netfilter_host_entries + host_r0_n, &t_off, &n_off);
+            assert(t_off == host_r1_t && n_off == host_r1_n);
+            assert(!memcmp(netfilter_host_entries + host_r0_n + lo.hdr + sizeof(cl_match),
+                           cl_payload, sizeof(cl_payload)));
+            memcpy(&hm, netfilter_host_entries + lim1_off, sizeof(hm));
+            assert(hm.u.match_size == NAC_LIMIT_HOST_MATCH_SIZE);
+            memcpy(&hr, netfilter_host_entries + lim1_off + sizeof(hm), sizeof(hr));
+            assert(hr.avg == 5000 && hr.burst == 20 && hr.prev == 0 && hr.master == NULL);
+            memcpy(&ht, netfilter_host_entries + host_r0_n + host_r1_t, sizeof(ht));
+            assert(ht.verdict == (int)host_r2_off);
+
+            /* Populate kernel-private fields in all 3 limits to prove GET_ENTRIES scrubs them. */
+            size_t lim_offs[3] = { lim0a_off, lim0b_off, lim1_off };
+            for (int k = 0; k < 3; k++) {
+                memcpy(&hr, netfilter_host_entries + lim_offs[k] + sizeof(hm), sizeof(hr));
+                hr.prev = 0x123456789abcdef0UL + (unsigned long)k;
+                hr.credit = 0x11223344U + (unsigned)k;
+                hr.master = (struct xt_limit_priv *)(uintptr_t)(0xdeadbeefcafebabeULL + k);
+                memcpy(netfilter_host_entries + lim_offs[k] + sizeof(hm), &hr, sizeof(hr));
+            }
+        }
+
+        /* Verify GET_INFO retries on a transient -EAGAIN and reports ARM32-adjusted sizes. */
+        netfilter_inject_eagain = 1;
+        len = sizeof(info);
+        copy_to_user(base, &info, len);
+        copy_to_user(length, &len, sizeof(len));
+        assert(nac_get_table(0, level, IPT_SO_GET_INFO, base, length) == 0);
+        assert(netfilter_inject_eagain == 0);
+        copy_from_user(&info, base, sizeof(info));
+        assert(info.size == arm_total);
+        assert(info.hook_entry[1] == 0 && info.underflow[1] == arm_r2_off);
+
+        /* Verify GET_ENTRIES shrinks back to the exact zero-scrubbed ARM32 entry bytes. */
+        len = sizeof(entries) + arm_total;
+        copy_to_user(base, &entries, sizeof(entries));
+        copy_to_user(length, &len, sizeof(len));
+        assert(nac_get_table(0, level, IPT_SO_GET_ENTRIES, base, length) == 0);
+        assert(!memcmp(page + sizeof(entries), arm_buf, arm_total));
+
+        /* Caller buffer length mismatch must fail with -EINVAL; stale req.size with -EAGAIN. */
+        len = sizeof(entries) + arm_total + 8;
+        copy_to_user(base, &entries, sizeof(entries));
+        copy_to_user(length, &len, sizeof(len));
+        assert(nac_get_table(0, level, IPT_SO_GET_ENTRIES, base, length) == -EINVAL);
+
+        entries.size = arm_total + 8;
+        len = sizeof(entries) + entries.size;
+        copy_to_user(base, &entries, sizeof(entries));
+        copy_to_user(length, &len, sizeof(len));
+        assert(nac_get_table(0, level, IPT_SO_GET_ENTRIES, base, length) == -EAGAIN);
+    }
+    netfilter_limit_mode = false;
     copy_mapping = false;
 }
 

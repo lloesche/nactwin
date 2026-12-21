@@ -8,7 +8,10 @@
 //! Sources: `usr/bin/early-init.sh`, `usr/bin/early-init-sub1.sh`, `usr/bin/iptables_load.sh`,
 //! `pers_admin_svc` and `usr/lib/tmpfiles.d/*` of firmware 21.08.90.52.
 
+use crate::accounts::Accounts;
+use crate::firewall;
 use crate::layout::{Attr, Layout};
+use crate::materialize::{MaterializeError, Policy, Report, Tree};
 
 /// A writable partition of the head unit.
 #[derive(Debug, Clone, Copy)]
@@ -19,7 +22,10 @@ pub struct Partition {
     pub volume_id: u32,
     /// Where the firmware mounts it.
     pub mount_point: &'static str,
+    /// Entries seeded only where missing (`Policy::CreateMissing`). Disjoint from `enforced`.
     initial: fn() -> Layout,
+    /// Emulator-owned entries enforced at every boot (`Policy::Enforce`). Disjoint from `initial`.
+    enforced: Option<fn() -> Layout>,
 }
 
 impl Partition {
@@ -40,6 +46,7 @@ impl Partition {
                 .dir("public/efs", Attr::root(0o755))
                 .dir("public/.efs", Attr::root(0o700))
         },
+        enforced: None,
     };
 
     /// System state: `early-init-sub1.sh` bind-mounts its `var` and `opt` over the root
@@ -50,7 +57,9 @@ impl Partition {
     /// `volatile/*` (D-Bus uses `/run/dbus/system_bus_socket` directly). Lifecycle scripts write
     /// `/var/lib/systemd/system_status.txt` without creating its parent directory first.
     ///
-    /// The firewall's static rules are factory content too: `var/oip`.
+    /// The firewall's static rules live under `var/oip` (see [`firewall`]) and are enforced at
+    /// every boot via [`Self::materialize`] so existing NAND images upgrade automatically while
+    /// leaving any user-added rule files beside them untouched.
     pub const RW_DATA: Partition = Partition {
         name: "rwdata",
         volume_id: 60,
@@ -66,40 +75,45 @@ impl Partition {
                 .dir("lib/systemd", Attr::root(0o755))
                 .dir("local", Attr::root(0o755))
                 .dir("spool", Attr::root(0o755));
-            Layout::new().nest("var", var).nest("var/oip", firewall()).dir("opt", Attr::root(0o755))
+            Layout::new().nest("var", var).dir("opt", Attr::root(0o755))
         },
+        enforced: Some(|| Layout::new().nest("var/oip", firewall::layout())),
     };
 
     pub const ALL: [Partition; 2] = [Partition::PERSIST, Partition::RW_DATA];
 
-    /// The tree of a freshly provisioned unit.
+    /// The full tree of a freshly provisioned unit (initial and enforced entries combined).
     pub fn layout(&self) -> Layout {
-        (self.initial)()
+        let mut combined = (self.initial)();
+        if let Some(enforced) = self.enforced {
+            combined = combined.merge(enforced());
+        }
+        combined
+    }
+
+    /// Emulator-owned entries within the partition that [`Self::materialize`] enforces at every
+    /// boot ([`Policy::Enforce`]), keeping them current on existing NAND images without touching
+    /// firmware- or user-owned files beside them.
+    pub fn enforced_layout(&self) -> Option<Layout> {
+        self.enforced.map(|build| build())
+    }
+
+    /// Seeds missing initial entries ([`Policy::CreateMissing`]) and enforces emulator-owned
+    /// entries ([`Policy::Enforce`]) onto `tree`. Because the two layouts are disjoint, each path
+    /// is checked once and reported at most once.
+    pub fn materialize(
+        &self,
+        accounts: &Accounts,
+        tree: &mut impl Tree,
+    ) -> Result<Report, MaterializeError> {
+        let mut report = (self.initial)().materialize(accounts, tree, Policy::CreateMissing)?;
+        if let Some(enforced) = self.enforced {
+            let updated = enforced().materialize(accounts, tree, Policy::Enforce)?;
+            report.changes.extend(updated.changes);
+        }
+        Ok(report)
     }
 }
-
-/// The firewall's static rules, as `var/oip` holds them: `iptables.service`
-/// (`usr/bin/iptables_load.sh`) loads every `iptables/*.rules` with `iptables-restore` and every
-/// `ip6tables/*.rules` with `ip6tables-restore`, and fails when a folder has none. Nothing in the
-/// firmware or its update writes them; the unit's own aren't known, so the emulated unit's
-/// factory gives each table a file of its own that leaves every chain open (see
-/// `docs/emulator.md`, "Factory content of `/var`").
-fn firewall() -> Layout {
-    ["iptables", "ip6tables"].into_iter().fold(Layout::new(), |oip, table| {
-        oip.file(format!("{table}/nac-emu.rules"), OPEN_FILTER, Attr::root(0o644))
-    })
-}
-
-/// A filter table whose chains accept everything, in `iptables-restore`'s format (the same
-/// for IPv4 and IPv6).
-const OPEN_FILTER: &str = "\
-# nac-emu: the emulated unit's static firewall rules: every chain open
-*filter
-:INPUT ACCEPT [0:0]
-:FORWARD ACCEPT [0:0]
-:OUTPUT ACCEPT [0:0]
-COMMIT
-";
 
 #[cfg(test)]
 mod tests {
@@ -131,19 +145,36 @@ mod tests {
     #[test]
     fn the_firewall_has_static_rules_for_both_tables() {
         for table in ["iptables", "ip6tables"] {
-            let path = format!("var/oip/{table}/nac-emu.rules");
+            let path = format!("var/oip/{table}/{}", firewall::RULES_FILE);
             let Some(Node::File(rules)) = node(Partition::RW_DATA, &path) else {
                 panic!("no {path}");
             };
             let rules = String::from_utf8(rules).unwrap();
-            // iptables-restore: a table, its chains' policies, and the commit.
             let lines: Vec<_> = rules.lines().filter(|line| !line.starts_with('#')).collect();
-            assert_eq!(lines.first(), Some(&"*filter"));
-            assert_eq!(lines.last(), Some(&"COMMIT"));
+            assert!(lines.contains(&"*filter"), "{path}");
+            assert_eq!(lines.last(), Some(&"COMMIT"), "{path}");
             for chain in ["INPUT", "FORWARD", "OUTPUT"] {
-                assert!(lines.contains(&format!(":{chain} ACCEPT [0:0]").as_str()), "{chain}");
+                assert!(
+                    lines.contains(&format!(":{chain} DROP [0:0]").as_str()),
+                    "{path}: {chain}"
+                );
             }
+            assert!(lines.contains(&":syn_flood - [0:0]"), "{path}");
         }
+    }
+
+    #[test]
+    fn rw_data_enforces_only_the_emulator_firewall_rules() {
+        let enforced = Partition::RW_DATA.enforced_layout().expect("rwdata enforces firewall");
+        let paths: Vec<_> = enforced.iter().map(|(path, ..)| path.to_path_buf()).collect();
+        assert_eq!(
+            paths,
+            [
+                Path::new("var/oip/ip6tables").join(firewall::RULES_FILE),
+                Path::new("var/oip/iptables").join(firewall::RULES_FILE),
+            ]
+        );
+        assert!(Partition::PERSIST.enforced_layout().is_none());
     }
 
     #[test]

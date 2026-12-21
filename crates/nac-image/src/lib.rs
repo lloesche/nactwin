@@ -20,6 +20,7 @@
 //! - [`partitions`]: the head unit's writable partitions and their initial contents.
 //! - [`emulation`]: the emulator's changes to the firmware's root filesystem.
 //! - [`factory`]: what the factory gives a new unit: its hardware info on the NAND.
+//! - [`firewall`]: the unit's static IPv4 and IPv6 firewall rules under `/var/oip`.
 //! - `theme`: host-side extraction of UI theme defining colours from the update medium (feature
 //!   `themes`).
 //!
@@ -33,6 +34,7 @@ pub mod emmc;
 pub mod emulation;
 pub mod ext2;
 pub mod factory;
+pub mod firewall;
 pub mod flash;
 pub mod layout;
 pub mod manifest;

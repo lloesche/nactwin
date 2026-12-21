@@ -2,29 +2,57 @@ diff --git a/linux-user/nac-netfilter.c.inc b/linux-user/nac-netfilter.c.inc
 new file mode 100644
 --- /dev/null
 +++ b/linux-user/nac-netfilter.c.inc
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,613 @@
 +/* IPv4 and IPv6 iptables used by ConnMan and iptables/ip6tables-restore.
-+ * ARM EABI and x86-64 both align xtables entries and counters to eight bytes,
-+ * including MARK, CONNMARK and owner. Only the pointer to the old counters in
-+ * ipt_replace/ip6t_replace needs conversion. */
++ * ARM EABI and x86-64 align xtables entries, counters and most extensions
++ * (MARK, CONNMARK, owner, state, connlimit, string, REJECT) identically.
++ * Two things need translation:
++ *  1. The old-counters pointer in ipt_replace/ip6t_replace (32-bit -> 64-bit).
++ *  2. The `limit` match (`struct xt_rateinfo`), whose kernel-internal
++ *     `unsigned long prev` and `struct xt_limit_priv *master` make it 32 bytes
++ *     on ARM32 vs 40 bytes on x86-64. */
++#include <linux/netfilter/xt_limit.h>
 +#include <linux/netfilter_ipv4/ip_tables.h>
 +#include <linux/netfilter_ipv6/ip6_tables.h>
 +
 +G_STATIC_ASSERT(sizeof(struct ipt_getinfo) == 84);
 +G_STATIC_ASSERT(sizeof(struct ip6t_getinfo) == sizeof(struct ipt_getinfo));
++G_STATIC_ASSERT(offsetof(struct ipt_getinfo, hook_entry) ==
++                offsetof(struct ip6t_getinfo, hook_entry));
++G_STATIC_ASSERT(offsetof(struct ipt_getinfo, underflow) ==
++                offsetof(struct ip6t_getinfo, underflow));
++G_STATIC_ASSERT(offsetof(struct ipt_getinfo, size) ==
++                offsetof(struct ip6t_getinfo, size));
 +G_STATIC_ASSERT(sizeof(struct ipt_get_entries) == 40);
 +G_STATIC_ASSERT(sizeof(struct ip6t_get_entries) == sizeof(struct ipt_get_entries));
++G_STATIC_ASSERT(offsetof(struct ipt_get_entries, size) ==
++                offsetof(struct ip6t_get_entries, size));
++G_STATIC_ASSERT(offsetof(struct ipt_get_entries, entrytable) ==
++                offsetof(struct ip6t_get_entries, entrytable));
 +G_STATIC_ASSERT(sizeof(struct xt_counters_info) == 40);
 +G_STATIC_ASSERT(sizeof(struct ipt_entry) == 112);
 +G_STATIC_ASSERT(sizeof(struct ip6t_entry) == 168);
 +G_STATIC_ASSERT(sizeof(struct ipt_replace) == 96);
 +G_STATIC_ASSERT(sizeof(struct ip6t_replace) == sizeof(struct ipt_replace));
++G_STATIC_ASSERT(offsetof(struct ipt_replace, hook_entry) ==
++                offsetof(struct ip6t_replace, hook_entry));
++G_STATIC_ASSERT(offsetof(struct ipt_replace, underflow) ==
++                offsetof(struct ip6t_replace, underflow));
++G_STATIC_ASSERT(offsetof(struct ipt_replace, size) ==
++                offsetof(struct ip6t_replace, size));
 +G_STATIC_ASSERT(offsetof(struct ipt_replace, num_counters) == 84);
 +G_STATIC_ASSERT(offsetof(struct ip6t_replace, num_counters) ==
 +                offsetof(struct ipt_replace, num_counters));
 +G_STATIC_ASSERT(offsetof(struct ipt_replace, counters) == 88);
 +G_STATIC_ASSERT(offsetof(struct ip6t_replace, counters) ==
 +                offsetof(struct ipt_replace, counters));
++G_STATIC_ASSERT(sizeof(struct xt_entry_match) == 32);
++G_STATIC_ASSERT(sizeof(struct xt_entry_target) == 32);
++G_STATIC_ASSERT(sizeof(struct xt_standard_target) == 40);
++G_STATIC_ASSERT(XT_ALIGN(sizeof(struct xt_rateinfo)) == 40);
++G_STATIC_ASSERT(offsetof(struct xt_rateinfo, avg) == 0);
++G_STATIC_ASSERT(offsetof(struct xt_rateinfo, burst) == 4);
++G_STATIC_ASSERT(offsetof(struct xt_rateinfo, prev) == 8);
 +G_STATIC_ASSERT(IPT_SO_SET_REPLACE == IP6T_SO_SET_REPLACE);
 +G_STATIC_ASSERT(IPT_SO_SET_ADD_COUNTERS == IP6T_SO_SET_ADD_COUNTERS);
 +G_STATIC_ASSERT(IPT_SO_GET_INFO == IP6T_SO_GET_INFO);
@@ -32,14 +60,267 @@ new file mode 100644
 +
 +/* Bound both the table and the old counters well above the unit's rules. */
 +#define NAC_TABLE_LIMIT (1024 * 1024)
++#define NAC_LIMIT_ARM_MATCH_SIZE (sizeof(struct xt_entry_match) + 32)
++#define NAC_LIMIT_HOST_MATCH_SIZE (sizeof(struct xt_entry_match) + 40)
++#define NAC_LIMIT_USER_BYTES 8
++
++struct nac_entry_layout {
++    size_t hdr;
++    size_t target_off;
++    size_t next_off;
++};
++
++struct nac_offset_pair {
++    uint32_t old_off;
++    uint32_t new_off;
++};
++
++struct nac_plan {
++    struct nac_offset_pair *map;
++    size_t count;
++    size_t dst_size;
++};
++
++static struct nac_entry_layout nac_entry_layout_for(int level)
++{
++    if (level == SOL_IP) {
++        return (struct nac_entry_layout) {
++            .hdr = sizeof(struct ipt_entry),
++            .target_off = offsetof(struct ipt_entry, target_offset),
++            .next_off = offsetof(struct ipt_entry, next_offset),
++        };
++    }
++    return (struct nac_entry_layout) {
++        .hdr = sizeof(struct ip6t_entry),
++        .target_off = offsetof(struct ip6t_entry, target_offset),
++        .next_off = offsetof(struct ip6t_entry, next_offset),
++    };
++}
++
++static void nac_read_entry_offsets(struct nac_entry_layout l, const uint8_t *entry,
++                                   uint16_t *target_off, uint16_t *next_off)
++{
++    memcpy(target_off, entry + l.target_off, sizeof(*target_off));
++    memcpy(next_off, entry + l.next_off, sizeof(*next_off));
++}
++
++static void nac_write_entry_offsets(struct nac_entry_layout l, uint8_t *entry,
++                                    uint16_t target_off, uint16_t next_off)
++{
++    memcpy(entry + l.target_off, &target_off, sizeof(target_off));
++    memcpy(entry + l.next_off, &next_off, sizeof(next_off));
++}
++
++static bool nac_is_limit_match(const struct xt_entry_match *m)
++{
++    return m->u.user.revision == 0 &&
++           strncmp(m->u.user.name, "limit", sizeof(m->u.user.name)) == 0;
++}
++
++static bool nac_map_offset(const struct nac_offset_pair *map, size_t count,
++                           uint32_t old_off, uint32_t *new_off)
++{
++    size_t lo = 0, hi = count;
++    while (lo < hi) {
++        size_t mid = lo + (hi - lo) / 2;
++        if (map[mid].old_off == old_off) {
++            *new_off = map[mid].new_off;
++            return true;
++        }
++        if (map[mid].old_off < old_off) {
++            lo = mid + 1;
++        } else {
++            hi = mid;
++        }
++    }
++    return false;
++}
++
++/* Pass 1: validate entries, locate `limit` matches and build the old->new entry
++ * offset map. Returns 0 when no `limit` match is present (fast path), 1 when a
++ * translation plan is populated in `plan` (caller frees `plan->map`), or
++ * -TARGET_EINVAL on malformed input. */
++static int nac_plan_translation(struct nac_entry_layout l,
++                                const uint8_t *src, size_t src_size,
++                                uint16_t src_limit_size, uint16_t dst_limit_size,
++                                struct nac_plan *plan)
++{
++    const ptrdiff_t match_delta = (ptrdiff_t)dst_limit_size - (ptrdiff_t)src_limit_size;
++    g_autofree struct nac_offset_pair *map = NULL;
++    size_t max_entries, count = 0, total_limits = 0;
++    size_t off = 0, dst_off = 0;
++
++    memset(plan, 0, sizeof(*plan));
++    plan->dst_size = src_size;
++    if (src_size < l.hdr) {
++        return 0;
++    }
++    max_entries = src_size / l.hdr;
++    map = g_malloc(max_entries * sizeof(*map));
++
++    while (off < src_size) {
++        uint16_t target_off, next_off;
++        size_t m_off, entry_limits = 0;
++        ptrdiff_t entry_delta, new_target, new_next;
++        struct xt_entry_target target_hdr;
++
++        if (src_size - off < l.hdr) {
++            return total_limits ? -TARGET_EINVAL : 0;
++        }
++        nac_read_entry_offsets(l, src + off, &target_off, &next_off);
++        if (target_off < l.hdr || (target_off & 7) != 0 ||
++            next_off < target_off + sizeof(struct xt_entry_target) ||
++            (next_off & 7) != 0 || next_off > src_size - off) {
++            return total_limits ? -TARGET_EINVAL : 0;
++        }
++        for (m_off = l.hdr; m_off < target_off; ) {
++            struct xt_entry_match m_hdr;
++            if (target_off - m_off < sizeof(m_hdr)) {
++                return total_limits ? -TARGET_EINVAL : 0;
++            }
++            memcpy(&m_hdr, src + off + m_off, sizeof(m_hdr));
++            if (m_hdr.u.match_size < sizeof(m_hdr) || (m_hdr.u.match_size & 7) != 0 ||
++                m_hdr.u.match_size > target_off - m_off) {
++                return total_limits ? -TARGET_EINVAL : 0;
++            }
++            if (nac_is_limit_match(&m_hdr)) {
++                if (m_hdr.u.match_size != src_limit_size) {
++                    return -TARGET_EINVAL;
++                }
++                entry_limits++;
++                total_limits++;
++            }
++            m_off += m_hdr.u.match_size;
++        }
++        memcpy(&target_hdr, src + off + target_off, sizeof(target_hdr));
++        if (target_hdr.u.target_size < sizeof(target_hdr) ||
++            (target_hdr.u.target_size & 7) != 0 ||
++            target_hdr.u.target_size > next_off - target_off) {
++            return total_limits ? -TARGET_EINVAL : 0;
++        }
++        entry_delta = (ptrdiff_t)entry_limits * match_delta;
++        new_target = (ptrdiff_t)target_off + entry_delta;
++        new_next = (ptrdiff_t)next_off + entry_delta;
++        if (new_target < (ptrdiff_t)l.hdr || new_target > UINT16_MAX ||
++            new_next < new_target + (ptrdiff_t)sizeof(struct xt_entry_target) ||
++            new_next > UINT16_MAX || (size_t)new_next > NAC_TABLE_LIMIT - dst_off ||
++            count >= max_entries) {
++            return -TARGET_EINVAL;
++        }
++        map[count].old_off = (uint32_t)off;
++        map[count].new_off = (uint32_t)dst_off;
++        count++;
++        off += next_off;
++        dst_off += (size_t)new_next;
++    }
++    if (total_limits == 0) {
++        return 0;
++    }
++    plan->map = map;
++    map = NULL;
++    plan->count = count;
++    plan->dst_size = dst_off;
++    return 1;
++}
++
++/* Atomically remap valid hook_entry and underflow offsets using `plan`. */
++static int nac_remap_hooks(const struct nac_plan *plan, uint32_t valid_hooks,
++                           uint32_t hook_entry[NF_INET_NUMHOOKS],
++                           uint32_t underflow[NF_INET_NUMHOOKS])
++{
++    uint32_t mapped_hooks[NF_INET_NUMHOOKS];
++    uint32_t mapped_underflow[NF_INET_NUMHOOKS];
++
++    memcpy(mapped_hooks, hook_entry, sizeof(mapped_hooks));
++    memcpy(mapped_underflow, underflow, sizeof(mapped_underflow));
++    for (unsigned h = 0; h < NF_INET_NUMHOOKS; h++) {
++        if (!(valid_hooks & (1u << h))) {
++            continue;
++        }
++        if (!nac_map_offset(plan->map, plan->count, hook_entry[h], &mapped_hooks[h]) ||
++            !nac_map_offset(plan->map, plan->count, underflow[h], &mapped_underflow[h])) {
++            return -TARGET_EINVAL;
++        }
++    }
++    memcpy(hook_entry, mapped_hooks, sizeof(mapped_hooks));
++    memcpy(underflow, mapped_underflow, sizeof(mapped_underflow));
++    return 0;
++}
++
++/* Pass 2: emit translated entries into `dst` (at least `plan->dst_size` bytes),
++ * preserving `xt_rateinfo`'s user fields (avg, burst), zeroing kernel-internal
++ * bytes and remapping standard-target jump offsets. */
++static int nac_rewrite_entries(struct nac_entry_layout l, const uint8_t *src,
++                               const struct nac_plan *plan, uint16_t dst_limit_size,
++                               uint8_t *dst)
++{
++    for (size_t i = 0; i < plan->count; i++) {
++        const uint8_t *se = src + plan->map[i].old_off;
++        uint8_t *de = dst + plan->map[i].new_off;
++        uint16_t target_off, next_off;
++        size_t sm_off = l.hdr, dm_off = l.hdr;
++        struct xt_entry_target target_hdr;
++        size_t target_bytes;
++
++        nac_read_entry_offsets(l, se, &target_off, &next_off);
++        memcpy(de, se, l.hdr);
++        while (sm_off < target_off) {
++            struct xt_entry_match m_hdr;
++            memcpy(&m_hdr, se + sm_off, sizeof(m_hdr));
++            if (nac_is_limit_match(&m_hdr)) {
++                struct xt_entry_match dm_hdr = m_hdr;
++                dm_hdr.u.match_size = dst_limit_size;
++                memcpy(de + dm_off, &dm_hdr, sizeof(dm_hdr));
++                memset(de + dm_off + sizeof(dm_hdr), 0, dst_limit_size - sizeof(dm_hdr));
++                memcpy(de + dm_off + sizeof(dm_hdr),
++                       se + sm_off + sizeof(m_hdr), NAC_LIMIT_USER_BYTES);
++                dm_off += dst_limit_size;
++            } else {
++                memcpy(de + dm_off, se + sm_off, m_hdr.u.match_size);
++                dm_off += m_hdr.u.match_size;
++            }
++            sm_off += m_hdr.u.match_size;
++        }
++        target_bytes = next_off - target_off;
++        memcpy(de + dm_off, se + target_off, target_bytes);
++        memcpy(&target_hdr, de + dm_off, sizeof(target_hdr));
++        if (target_hdr.u.user.name[0] == '\0' &&
++            target_hdr.u.target_size >= sizeof(struct xt_standard_target)) {
++            int verdict;
++            memcpy(&verdict,
++                   de + dm_off + offsetof(struct xt_standard_target, verdict),
++                   sizeof(verdict));
++            if (verdict >= 0) {
++                uint32_t mapped;
++                if (!nac_map_offset(plan->map, plan->count, (uint32_t)verdict, &mapped) ||
++                    mapped > INT_MAX) {
++                    return -TARGET_EINVAL;
++                }
++                verdict = (int)mapped;
++                memcpy(de + dm_off + offsetof(struct xt_standard_target, verdict),
++                       &verdict, sizeof(verdict));
++            }
++        }
++        nac_write_entry_offsets(l, de, (uint16_t)dm_off,
++                                (uint16_t)(dm_off + target_bytes));
++    }
++    return 0;
++}
 +
 +static abi_long nac_replace_table(int fd, int level, abi_ulong addr, socklen_t len)
 +{
 +    /* ipt_replace and ip6t_replace share the same 96-byte header, checked above. */
++    const struct nac_entry_layout layout = nac_entry_layout_for(level);
 +    g_autofree struct ipt_replace *table = NULL;
++    g_autofree struct ipt_replace *host_table = NULL;
++    g_autofree struct nac_offset_pair *plan_map = NULL;
++    struct nac_plan plan;
++    struct ipt_replace *send_table;
++    socklen_t send_len;
 +    abi_ulong counters;
 +    size_t bytes;
 +    abi_long ret;
++    int rc;
 +
 +    if (len < sizeof(*table) || len > NAC_TABLE_LIMIT) {
 +        return -TARGET_EINVAL;
@@ -51,17 +332,51 @@ new file mode 100644
 +    if (!table->num_counters || table->num_counters > NAC_TABLE_LIMIT / sizeof(struct xt_counters)) {
 +        return -TARGET_EINVAL;
 +    }
++    if (table->size > len - sizeof(*table)) {
++        return -TARGET_EINVAL;
++    }
++
++    rc = nac_plan_translation(layout, (const uint8_t *)table->entries, table->size,
++                              NAC_LIMIT_ARM_MATCH_SIZE, NAC_LIMIT_HOST_MATCH_SIZE, &plan);
++    plan_map = plan.map;
++    if (rc < 0) {
++        return rc;
++    }
++    if (rc == 1) {
++        if (plan.dst_size > NAC_TABLE_LIMIT - sizeof(*host_table)) {
++            return -TARGET_EINVAL;
++        }
++        send_len = (socklen_t)(sizeof(*host_table) + plan.dst_size);
++        host_table = g_malloc(send_len);
++        memcpy(host_table, table, sizeof(*host_table));
++        rc = nac_remap_hooks(&plan, host_table->valid_hooks,
++                             host_table->hook_entry, host_table->underflow);
++        if (rc < 0) {
++            return rc;
++        }
++        rc = nac_rewrite_entries(layout, (const uint8_t *)table->entries,
++                                 &plan, NAC_LIMIT_HOST_MATCH_SIZE,
++                                 (uint8_t *)host_table->entries);
++        if (rc < 0) {
++            return rc;
++        }
++        host_table->size = (uint32_t)plan.dst_size;
++        send_table = host_table;
++    } else {
++        send_table = table;
++        send_len = len;
++    }
 +
 +    /* The high half is ARM padding. Never expose a host pointer in guest
 +     * memory or let a concurrent guest write change the pointer we pass. */
 +    memcpy(&counters, &table->counters, sizeof(counters));
 +    bytes = table->num_counters * sizeof(struct xt_counters);
-+    table->counters = lock_user(VERIFY_WRITE, counters, bytes, 0);
-+    if (!table->counters) {
++    send_table->counters = lock_user(VERIFY_WRITE, counters, bytes, 0);
++    if (!send_table->counters) {
 +        return -TARGET_EFAULT;
 +    }
-+    ret = get_errno(setsockopt(fd, level, IPT_SO_SET_REPLACE, table, len));
-+    unlock_user(table->counters, counters, ret == 0 ? bytes : 0);
++    ret = get_errno(setsockopt(fd, level, IPT_SO_SET_REPLACE, send_table, send_len));
++    unlock_user(send_table->counters, counters, ret == 0 ? bytes : 0);
 +    return ret;
 +}
 +
@@ -82,10 +397,192 @@ new file mode 100644
 +    return ret;
 +}
 +
++static abi_long nac_fetch_kernel_entries(int fd, int level, const char name[XT_TABLE_MAXNAMELEN],
++                                         uint32_t kernel_size,
++                                         struct ipt_get_entries **out)
++{
++    socklen_t klen;
++    g_autofree struct ipt_get_entries *kbuf = NULL;
++    abi_long ret;
++
++    if (kernel_size > NAC_TABLE_LIMIT - sizeof(*kbuf)) {
++        return -TARGET_EINVAL;
++    }
++    klen = (socklen_t)(sizeof(*kbuf) + kernel_size);
++    kbuf = g_malloc(klen);
++    memset(kbuf, 0, sizeof(*kbuf));
++    memcpy(kbuf->name, name, XT_TABLE_MAXNAMELEN - 1);
++    kbuf->size = kernel_size;
++    ret = get_errno(getsockopt(fd, level, IPT_SO_GET_ENTRIES, kbuf, &klen));
++    if (ret < 0) {
++        return ret;
++    }
++    if (klen < sizeof(*kbuf) || klen - sizeof(*kbuf) < kernel_size) {
++        return -TARGET_EINVAL;
++    }
++    *out = kbuf;
++    kbuf = NULL;
++    return 0;
++}
++
++/* Fetch a consistent (info, entries) snapshot from the kernel, retrying briefly
++ * when another process replaces the table between GET_INFO and GET_ENTRIES
++ * (Linux returns -EAGAIN on that race). */
++static abi_long nac_fetch_table_snapshot(int fd, int level,
++                                         const char name[XT_TABLE_MAXNAMELEN],
++                                         struct ipt_getinfo *info_out,
++                                         socklen_t *info_len_out,
++                                         struct ipt_get_entries **entries_out)
++{
++    for (int attempt = 0; attempt < 3; attempt++) {
++        struct ipt_getinfo info;
++        socklen_t ilen = sizeof(info);
++        g_autofree struct ipt_get_entries *kbuf = NULL;
++        abi_long ret;
++
++        memset(&info, 0, sizeof(info));
++        memcpy(info.name, name, XT_TABLE_MAXNAMELEN - 1);
++        ret = get_errno(getsockopt(fd, level, IPT_SO_GET_INFO, &info, &ilen));
++        if (ret < 0) {
++            return ret;
++        }
++        if (info.size > 0) {
++            ret = nac_fetch_kernel_entries(fd, level, info.name, info.size, &kbuf);
++            if (ret == -TARGET_EAGAIN && attempt < 2) {
++                continue;
++            }
++            if (ret < 0) {
++                return ret;
++            }
++        }
++        *info_out = info;
++        if (info_len_out) {
++            *info_len_out = ilen;
++        }
++        *entries_out = kbuf;
++        kbuf = NULL;
++        return 0;
++    }
++    return -TARGET_EAGAIN;
++}
++
++static abi_long nac_get_info(int fd, int level, abi_ulong addr, abi_ulong len_addr,
++                             socklen_t len)
++{
++    const struct nac_entry_layout layout = nac_entry_layout_for(level);
++    struct ipt_getinfo req, info;
++    socklen_t klen;
++    g_autofree struct ipt_get_entries *kbuf = NULL;
++    g_autofree struct nac_offset_pair *plan_map = NULL;
++    abi_long ret;
++
++    if (len != sizeof(req)) {
++        return -TARGET_EINVAL;
++    }
++    if (copy_from_user(&req, addr, sizeof(req))) {
++        return -TARGET_EFAULT;
++    }
++    ret = nac_fetch_table_snapshot(fd, level, req.name, &info, &klen, &kbuf);
++    if (ret < 0) {
++        return ret;
++    }
++    if (info.size > 0) {
++        struct nac_plan plan;
++        int rc = nac_plan_translation(layout, (const uint8_t *)kbuf->entrytable, info.size,
++                                      NAC_LIMIT_HOST_MATCH_SIZE, NAC_LIMIT_ARM_MATCH_SIZE, &plan);
++        plan_map = plan.map;
++        if (rc < 0) {
++            return rc;
++        }
++        if (rc == 1) {
++            rc = nac_remap_hooks(&plan, info.valid_hooks, info.hook_entry, info.underflow);
++            if (rc < 0) {
++                return rc;
++            }
++            info.size = (uint32_t)plan.dst_size;
++        }
++    }
++    if (copy_to_user(addr, &info, sizeof(info)) || put_user_u32(klen, len_addr)) {
++        return -TARGET_EFAULT;
++    }
++    return 0;
++}
++
++static abi_long nac_get_entries(int fd, int level, abi_ulong addr, abi_ulong len_addr,
++                                socklen_t len)
++{
++    const struct nac_entry_layout layout = nac_entry_layout_for(level);
++    struct ipt_get_entries req;
++    struct ipt_getinfo info;
++    g_autofree struct ipt_get_entries *kbuf = NULL;
++    g_autofree struct nac_offset_pair *plan_map = NULL;
++    g_autofree uint8_t *arm_entries = NULL;
++    uint8_t *out_entries = NULL;
++    size_t out_size = 0;
++    uint32_t out_len;
++    uint8_t *guest_buf;
++    abi_long ret;
++
++    if (len < sizeof(req) || len > NAC_TABLE_LIMIT) {
++        return -TARGET_EINVAL;
++    }
++    if (copy_from_user(&req, addr, sizeof(req))) {
++        return -TARGET_EFAULT;
++    }
++    if (req.size != len - sizeof(req)) {
++        return -TARGET_EINVAL;
++    }
++    ret = nac_fetch_table_snapshot(fd, level, req.name, &info, NULL, &kbuf);
++    if (ret < 0) {
++        return ret;
++    }
++    if (info.size > 0) {
++        struct nac_plan plan;
++        int rc = nac_plan_translation(layout, (const uint8_t *)kbuf->entrytable, info.size,
++                                      NAC_LIMIT_HOST_MATCH_SIZE, NAC_LIMIT_ARM_MATCH_SIZE, &plan);
++        plan_map = plan.map;
++        if (rc < 0) {
++            return rc;
++        }
++        if (rc == 1) {
++            arm_entries = g_malloc(plan.dst_size);
++            rc = nac_rewrite_entries(layout, (const uint8_t *)kbuf->entrytable,
++                                     &plan, NAC_LIMIT_ARM_MATCH_SIZE, arm_entries);
++            if (rc < 0) {
++                return rc;
++            }
++            out_entries = arm_entries;
++            out_size = plan.dst_size;
++        } else {
++            out_entries = (uint8_t *)kbuf->entrytable;
++            out_size = info.size;
++        }
++    }
++    /* Size mismatch after GET_INFO means the table changed concurrently. */
++    if (out_size != req.size) {
++        return -TARGET_EAGAIN;
++    }
++    out_len = (uint32_t)(sizeof(req) + out_size);
++    /* Lock the full span once to prevent 32-bit address wrap or partial writes. */
++    guest_buf = lock_user(VERIFY_WRITE, addr, out_len, 0);
++    if (!guest_buf) {
++        return -TARGET_EFAULT;
++    }
++    req.size = (uint32_t)out_size;
++    memcpy(guest_buf, &req, sizeof(req));
++    if (out_size) {
++        memcpy(guest_buf + sizeof(req), out_entries, out_size);
++    }
++    unlock_user(guest_buf, addr, out_len);
++    if (put_user_u32(out_len, len_addr)) {
++        return -TARGET_EFAULT;
++    }
++    return 0;
++}
++
 +static abi_long nac_get_table(int fd, int level, int option, abi_ulong addr, abi_ulong len_addr)
 +{
 +    socklen_t len;
-+    int access = VERIFY_WRITE;
 +    void *buf;
 +    abi_long ret;
 +
@@ -94,15 +591,9 @@ new file mode 100644
 +    }
 +    switch (option) {
 +    case IPT_SO_GET_INFO:
-+        if (len != sizeof(struct ipt_getinfo)) {
-+            return -TARGET_EINVAL;
-+        }
-+        break;
++        return nac_get_info(fd, level, addr, len_addr, len);
 +    case IPT_SO_GET_ENTRIES:
-+        if (len < sizeof(struct ipt_get_entries) || len > NAC_TABLE_LIMIT) {
-+            return -TARGET_EINVAL;
-+        }
-+        break;
++        return nac_get_entries(fd, level, addr, len_addr, len);
 +    case IPT_SO_GET_REVISION_MATCH:
 +    case IPT_SO_GET_REVISION_TARGET:
 +    case IP6T_SO_GET_REVISION_MATCH:
@@ -111,21 +602,19 @@ new file mode 100644
 +            return -TARGET_EINVAL;
 +        }
 +        /* Linux reads the extension name and returns the revision as a result. */
-+        access = VERIFY_READ;
-+        break;
++        buf = lock_user(VERIFY_READ, addr, len, 1);
++        if (!buf) {
++            return -TARGET_EFAULT;
++        }
++        ret = get_errno(getsockopt(fd, level, option, buf, &len));
++        unlock_user(buf, addr, 0);
++        if (ret >= 0 && put_user_u32(len, len_addr)) {
++            return -TARGET_EFAULT;
++        }
++        return ret;
 +    default:
 +        return -TARGET_EINVAL;
 +    }
-+    buf = lock_user(access, addr, len, 1);
-+    if (!buf) {
-+        return -TARGET_EFAULT;
-+    }
-+    ret = get_errno(getsockopt(fd, level, option, buf, &len));
-+    unlock_user(buf, addr, ret >= 0 && access == VERIFY_WRITE ? len : 0);
-+    if (ret >= 0 && put_user_u32(len, len_addr)) {
-+        return -TARGET_EFAULT;
-+    }
-+    return ret;
 +}
 diff --git a/linux-user/syscall.c b/linux-user/syscall.c
 --- a/linux-user/syscall.c
@@ -133,7 +622,7 @@ diff --git a/linux-user/syscall.c b/linux-user/syscall.c
 @@ -2112,6 +2112,11 @@ static inline abi_long host_to_target_cmsg(struct target_msghdr *target_msgh,
      return 0;
  }
-
+ 
 +#ifndef NAC_ARM_LP64
 +#error "NAC iptables requires little-endian ARM EABI on a little-endian LP64 host"
 +#endif

@@ -56,8 +56,11 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   fmt/clippy; the full suite for substantial work.
 - Emulator dev loop: the repository is shared live into the guest at `/mnt/host` (QEMU with 9p);
   build guest code on the host, restart the service in the guest (`emu/nacsh.py --port <shell port>
-  -- '…'`; `nac-boot` prints the machine's ports), check with `emu/screenshot.py` and the
-  firmware's DLT logs (`dlt-receive -a localhost` in the guest).
+  -- '…'`; `nac-boot` prints the machine's ports), and check with `emu/screenshot.py` or
+  `journalctl`. The unit's firewall rejects TCP 3490 even on loopback; to attach
+  `dlt-receive -a localhost`, open loopback 3490 for the current boot via `nacsh`:
+  `iptables -I INPUT -i lo -p tcp --dport 3490 -j ACCEPT && iptables -I OUTPUT -o lo -p tcp --sport 3490 -j ACCEPT`
+  (disappears on the next boot).
 
 ## Code quality
 - Repository code must be presentable: clean, well-structured modules, carefully designed
