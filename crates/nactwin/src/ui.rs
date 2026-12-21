@@ -72,9 +72,9 @@ pub(crate) fn chip_state<'a>(
 }
 
 /// Enlarges the laptop's serial console over the cockpit, and back; `available` while there is
-/// a console.
+/// a console. Without one it isn't shown as enlarged, even if it will be (`--console`).
 pub(crate) fn console_toggle(ui: &mut Ui, enlarged: &mut bool, available: bool, label: &str) {
-    let toggle = ui.add_enabled(available, egui::Button::selectable(*enlarged, label));
+    let toggle = ui.add_enabled(available, egui::Button::selectable(available && *enlarged, label));
     if toggle
         .on_hover_text(
             "The head unit's debug UART (ttymxc0), as over a serial cable: enlarge the laptop's \
@@ -195,5 +195,22 @@ mod tests {
         };
         let absent = next_id_after(|ui| draw(ui, None));
         assert_eq!(next_id_after(|ui| draw(ui, Some("row"))), absent);
+    }
+
+    #[test]
+    fn the_console_toggle_is_lit_only_while_there_is_a_console() {
+        let ctx = egui::Context::default();
+        let fills = |mut enlarged: bool, available: bool| {
+            let frame = test_frame(&ctx, Default::default(), |ui| {
+                console_toggle(ui, &mut enlarged, available, "Serial console");
+            });
+            let fill = |s: &egui::epaint::ClippedShape| match &s.shape {
+                Shape::Rect(rect) => Some(rect.fill),
+                _ => None,
+            };
+            frame.shapes.iter().filter_map(fill).collect::<Vec<_>>()
+        };
+        assert_ne!(fills(true, true), fills(false, true));
+        assert_eq!(fills(true, false), fills(false, false));
     }
 }

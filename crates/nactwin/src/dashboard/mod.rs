@@ -288,6 +288,15 @@ impl Dashboard {
         self.motion.is_blackout()
     }
 
+    /// Presses and holds a centre-console key as the mouse would (for integration tests).
+    #[cfg(test)]
+    pub(crate) fn press_panel_key(&mut self, key: PanelKey, input: &InputSender) {
+        let area = self.layout.keys.iter().find(|k| k.key == key).unwrap().area;
+        let mut out = Vec::new();
+        self.controls.handle(&self.layout, Pointer::Press(area.center()), &mut out);
+        out.into_iter().for_each(|event| input.send(event));
+    }
+
     /// Draws the cockpit into `rect` at `now` and reports control input to `input`. The simulated
     /// `vehicle` BSI (CAN state, door state, and upper display phase) drives the instrument
     /// cluster; the `cluster` state (while the VUC link is up) supplies head-unit readings; the
@@ -419,7 +428,7 @@ impl Dashboard {
     }
 
     /// Releases any active cockpit capture and forwards the resulting release/touch-up events.
-    fn cancel_capture(&mut self, input: &InputSender) {
+    pub fn cancel_capture(&mut self, input: &InputSender) {
         let mut out = Vec::new();
         self.controls.handle(&self.layout, Pointer::Cancel, &mut out);
         out.into_iter().for_each(|event| input.send(event));

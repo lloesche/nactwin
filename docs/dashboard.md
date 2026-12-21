@@ -281,8 +281,8 @@ The NAC-bound controls arrive like the panel keys: CAN → VUC → SPI → `/dev
 A laptop in front of the steering wheel's lower half shows the head unit's debug UART, as if it were
 plugged in with a serial cable: boot messages and a root shell. A click on its screen gives it
 the keyboard (a frame marks it), a press elsewhere in the cockpit takes it away; the mouse
-wheel scrolls back, a drag selects for copying. The app's "Serial console" button (or
-`--console`) enlarges it over the cockpit.
+wheel scrolls back, a drag selects for copying. The app's "Serial console" button
+enlarges it over the cockpit; `--console` does so as soon as the unit starts.
 
 ## Standalone app (`make dist`)
 
@@ -381,9 +381,9 @@ from the bundled transmitter catalogue or `nactwin-data/broadcast/transmitters.t
 A manual **Set** or **Default** clears the city.
 
 **Real weather** fetches the outside temperature from [Open-Meteo](https://open-meteo.com/)
-every 15 minutes for the GPS position rounded to 0.1° (about 10 km). The sidebar identifies
-the fixed value until a reading arrives. If a refresh fails, the last reading for that place
-stays in use.
+every 15 minutes while the head unit runs, for the GPS position rounded to 0.1° (about 10 km).
+The sidebar identifies the fixed value while the unit is not running and until a reading
+arrives. If a refresh fails, the last reading for that place stays in use.
 
 **Use my IP-based location** makes one HTTPS request to `ipwho.is` only when clicked. The
 service estimates your city and coordinates from your public IP address. The app saves the

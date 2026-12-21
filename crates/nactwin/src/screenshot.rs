@@ -5,34 +5,37 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{ColorImage, Context};
 
 type Slot = Arc<Mutex<Option<Arc<ColorImage>>>>;
 
-/// How long to wait for the picture asked for: a window that isn't drawn (a minimised one)
-/// never delivers it.
-const PICTURE_TIMEOUT: f64 = 5.0;
+/// How long to wait for the picture asked for: a window that isn't drawn (a minimised one) may
+/// never deliver it.
+const PICTURE_TIMEOUT: f32 = 5.0;
 
 pub struct Screenshot {
     path: PathBuf,
-    after_secs: f64,
+    /// When the wait for `after_secs` began.
+    start: Instant,
+    after_secs: f32,
     /// The picture, once asked for; filled when the frame has been rendered.
     picture: Option<Slot>,
 }
 
 impl Screenshot {
-    pub fn new(path: PathBuf, after_secs: f32) -> Self {
-        Screenshot { path, after_secs: f64::from(after_secs), picture: None }
+    pub fn new(path: PathBuf, after_secs: f32, start: Instant) -> Self {
+        Screenshot { path, start, after_secs, picture: None }
     }
 
-    /// Call every frame: asks for the window's picture once it is time, saves it, and returns
-    /// `true` once the picture has been saved or timed out so the app can close.
-    pub fn update(&mut self, ctx: &Context) -> bool {
-        let now = ctx.input(|i| i.time);
+    /// Call every tick, drawn or not: asks for the window's picture once it is time, saves it,
+    /// and returns `true` once the picture has been saved or timed out so the app can close.
+    /// Timed by `now`, as egui's own clock stands still while the window is hidden.
+    pub fn update(&mut self, ctx: &Context, now: Instant) -> bool {
+        let elapsed = now.saturating_duration_since(self.start).as_secs_f32();
         match &self.picture {
-            None if now >= self.after_secs => {
+            None if elapsed >= self.after_secs => {
                 let slot: Slot = Arc::default();
                 let filled = Arc::clone(&slot);
                 ctx.request_screenshot(move |image| {
@@ -48,8 +51,8 @@ impl Screenshot {
                         Err(error) => log::error!("saving {}: {error}", self.path.display()),
                     }
                     return true;
-                } else if now >= self.after_secs + PICTURE_TIMEOUT {
-                    log::warn!("the window didn't deliver its picture (minimised?)");
+                } else if elapsed >= self.after_secs + PICTURE_TIMEOUT {
+                    log::warn!("the window didn't deliver its picture (hidden?)");
                     return true;
                 }
             }

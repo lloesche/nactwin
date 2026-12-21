@@ -25,7 +25,8 @@ options:
   --vuc <addr>         with --vnc: the emulator's VUC link is at <addr>
   --start              unlock and press START right away: the head unit boots once its firmware
                        is read (otherwise the car starts parked and locked until Unlock or START)
-  --console            start with the laptop's serial console enlarged over the cockpit
+  --console            enlarge the laptop's serial console over the cockpit once the head unit
+                       starts
   --no-atb             the car has no telematics box (by default it has one: the SOS and
                        assistance buttons in the roof, the head unit's mobile data, and the
                        forwarded SSH port; without it SSH is unavailable)

@@ -116,6 +116,10 @@ pub struct NactwinApp {
     closing: Closing,
 }
 
+/// The longest pause between two logic ticks, whether the window is drawn or not: machine state,
+/// weather and timeouts are polled, and spinners and the clock need an occasional frame.
+const HEARTBEAT: Duration = Duration::from_millis(500);
+
 /// How often the window repaints while waiting for the emulator worker to finish shutting down.
 const CLOSE_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -190,7 +194,9 @@ impl NactwinApp {
                 let ctx = ctx.clone();
                 SshForward::new(move || ctx.request_repaint())
             },
-            screenshot: config.screenshot.map(|s| Screenshot::new(s.path, s.after_secs)),
+            screenshot: config
+                .screenshot
+                .map(|s| Screenshot::new(s.path, s.after_secs, Instant::now())),
             closing: Closing::Open,
         };
         app.last_cluster_display = app.cluster_display_mode();
@@ -239,9 +245,9 @@ impl NactwinApp {
         )
     }
 
+    /// Keeps the display connection on the machine's: a new machine gets a new connection.
     fn update_display(&mut self, ctx: &Context) {
         let target = self.display_target();
-        let touchscreen_on = self.touchscreen_on();
         if self.display.as_ref().map(|d| d.client.addr()) != target {
             let cluster_mode = self.cluster_display_mode();
             self.display = target.map(|addr| {
@@ -249,6 +255,11 @@ impl NactwinApp {
                 Display::new(VncClient::spawn(addr, move || ctx.request_repaint()), cluster_mode)
             });
         }
+    }
+
+    /// Uploads what the machine has drawn since the last frame.
+    fn refresh_display(&mut self, ctx: &Context) {
+        let touchscreen_on = self.touchscreen_on();
         if let Some(display) = &mut self.display {
             display.refresh(ctx, touchscreen_on);
         }
@@ -298,6 +309,15 @@ impl NactwinApp {
                 TouchLink::spawn(addr, move || repaint_ctx.request_repaint())
             });
         }
+    }
+
+    /// Keeps the app's links on the machine's touchscreen, display and console. Part of the logic,
+    /// not of drawing: the machine must find its peers, and its console a reader, while the window
+    /// is covered.
+    fn update_links(&mut self, ctx: &Context) {
+        self.update_touchscreen(ctx);
+        self.update_display(ctx);
+        self.update_console(ctx);
     }
 
     /// The VUC link to feed: the running machine's (kept open across visual-off and BSI sleep so
@@ -664,18 +684,25 @@ impl NactwinApp {
         })
     }
 
-    /// Advances session, VUC, and BSI timers and intercepts window close requests. Runs once per
-    /// tick from [`eframe::App::logic`] (covering both visible frames and minimized/occluded
-    /// ticks) and from [`Self::show`] in headless tests.
-    fn step_logic(&mut self, ctx: &Context) {
-        let now = Instant::now();
+    /// Advances session, links, VUC, and BSI timers, takes the `--screenshot` picture and
+    /// intercepts window close requests. Runs once per tick from [`eframe::App::logic`] (covering
+    /// both visible frames and minimized/occluded ticks) and from [`Self::show`] in headless
+    /// tests.
+    ///
+    /// Whatever must go on while the window is hidden belongs here, timed by `now`: egui's own
+    /// clock and input stand still then. Each tick schedules the next, as drawing may not.
+    fn step_logic(&mut self, ctx: &Context, now: Instant) {
+        ctx.request_repaint_after(HEARTBEAT);
         self.sidebar.poll_location(&mut self.session);
         let machine_stopped = self.session.poll();
         self.handle_close(ctx);
+        self.update_screenshot(ctx, now);
+        self.update_links(ctx);
         if self.closing != Closing::Open {
             self.update_qmp_services();
             return;
         }
+        self.release_lost_controls(ctx, now);
         if self.attach.is_none() && machine_stopped {
             self.drive_vehicle(now, |v| v.on_machine_stopped(now));
         }
@@ -695,6 +722,27 @@ impl NactwinApp {
         self.update_qmp_services();
         if let Some(at) = self.vehicle.deadline() {
             ctx.request_repaint_after(at.saturating_duration_since(now));
+        }
+    }
+
+    /// Lets go of a control held while the window was hidden or lost the focus: until the next
+    /// drawn frame no pointer input is taken in, so the control would stay pressed. The focus
+    /// stands in where the system doesn't tell that a window is covered (Wayland).
+    fn release_lost_controls(&mut self, ctx: &Context, now: Instant) {
+        if ctx.input(|i| i.viewport().visible() == Some(false) || !i.raw.focused) {
+            self.dashboard.cancel_capture(&self.input);
+            self.handle_input(ctx, now);
+        }
+    }
+
+    /// Takes the `--screenshot` picture once it is due, then quits.
+    fn update_screenshot(&mut self, ctx: &Context, now: Instant) {
+        if self.closing == Closing::Open
+            && let Some(screenshot) = &mut self.screenshot
+            && screenshot.update(ctx, now)
+        {
+            self.screenshot = None;
+            self.finish_screenshot(ctx);
         }
     }
 
@@ -792,12 +840,12 @@ impl NactwinApp {
 
     /// Runs one complete frame of logic and UI (for headless UI tests).
     pub fn show(&mut self, ui: &mut Ui) {
-        self.step_logic(ui.ctx());
+        self.step_logic(ui.ctx(), Instant::now());
         self.show_ui(ui);
     }
 
-    /// Dispatches interactive inputs (dropped files, sidebar actions, cockpit controls, and
-    /// screenshot completion) only while the window is open.
+    /// Dispatches interactive inputs (dropped files, sidebar actions, and cockpit controls) only
+    /// while the window is open.
     fn dispatch_open(&mut self, ctx: &Context, actions: Vec<SidebarAction>, now: Instant) {
         if self.closing != Closing::Open {
             self.input_rx.drain().for_each(drop);
@@ -810,12 +858,6 @@ impl NactwinApp {
         }
         self.apply_sidebar_actions(ctx, actions, now);
         self.handle_input(ctx, now);
-        if let Some(screenshot) = &mut self.screenshot
-            && screenshot.update(ctx)
-        {
-            self.screenshot = None;
-            self.finish_screenshot(ctx);
-        }
     }
 
     /// Renders one frame of the app UI after [`Self::step_logic`] has advanced the session.
@@ -823,9 +865,7 @@ impl NactwinApp {
         let ctx = ui.ctx().clone();
         let now = Instant::now();
         let open = self.closing == Closing::Open;
-        self.update_touchscreen(&ctx);
-        self.update_display(&ctx);
-        self.update_console(&ctx);
+        self.refresh_display(&ctx);
         self.update_qmp_services();
         self.update_activity(&ctx);
 
@@ -906,8 +946,6 @@ impl NactwinApp {
         });
         self.dispatch_open(&ctx, sidebar_actions, now);
         self.sync_cluster_display();
-        // Spinners, the clock and machine state need an occasional frame even when idle.
-        ctx.request_repaint_after(Duration::from_millis(500));
     }
 
     fn sync_cluster_display(&mut self) {
@@ -931,7 +969,7 @@ impl Drop for NactwinApp {
 
 impl eframe::App for NactwinApp {
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
-        self.step_logic(ctx);
+        self.step_logic(ctx, Instant::now());
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
@@ -1133,8 +1171,7 @@ mod tests {
         force_stopped: Arc<AtomicBool>,
         done: Arc<AtomicBool>,
         startup: Arc<Mutex<Option<Stage>>>,
-        touch: Option<SocketAddr>,
-        vuc: Option<SocketAddr>,
+        endpoints: Endpoints,
         atb: Option<nac_atb::Control>,
     }
 
@@ -1147,7 +1184,7 @@ mod tests {
             _cancel: &Stop,
         ) -> Result<Box<dyn Machine>, MachineError> {
             Ok(Box::new(ControlledMachine {
-                endpoints: Endpoints { touch: self.touch, vuc: self.vuc, ..test_endpoints() },
+                endpoints: self.endpoints.clone(),
                 stopped: Arc::clone(&self.stopped),
                 switched_off: Arc::clone(&self.switched_off),
                 shutdown_modes: Arc::clone(&self.shutdown_modes),
@@ -1182,14 +1219,14 @@ mod tests {
             touch: Option<SocketAddr>,
             vuc: Option<SocketAddr>,
         ) -> Self {
-            Self::new_with_devices(name, start_machine, touch, vuc, None)
+            let endpoints = Endpoints { touch, vuc, ..test_endpoints() };
+            Self::new_with_devices(name, start_machine, endpoints, None)
         }
 
         fn new_with_devices(
             name: &str,
             start_machine: bool,
-            touch: Option<SocketAddr>,
-            vuc: Option<SocketAddr>,
+            endpoints: Endpoints,
             atb: Option<nac_atb::Control>,
         ) -> Self {
             let dir =
@@ -1209,8 +1246,7 @@ mod tests {
                 force_stopped: Arc::clone(&force_stopped),
                 done: Arc::clone(&done),
                 startup: Arc::clone(&startup),
-                touch,
-                vuc,
+                endpoints,
                 atb,
             });
             let ctx = Context::default();
@@ -1270,6 +1306,28 @@ mod tests {
             input.viewports.insert(ViewportId::ROOT, info);
             let mut output = crate::ui::test_frame(&self.ctx, input, |ui| self.app.show(ui));
             output.viewport_output.remove(&ViewportId::ROOT).map(|v| v.commands).unwrap_or_default()
+        }
+
+        /// One tick of a covered window: eframe runs the logic at `now`, but draws nothing.
+        fn covered_tick(&mut self, now: Instant, close_requested: bool) -> Vec<ViewportCommand> {
+            let mut info = ViewportInfo { occluded: Some(true), ..Default::default() };
+            if close_requested {
+                info.events.push(ViewportEvent::Close);
+            }
+            self.undrawn_tick(now, info, true)
+        }
+
+        /// One tick of the logic alone, for a window eframe doesn't draw.
+        fn undrawn_tick(
+            &mut self,
+            now: Instant,
+            info: ViewportInfo,
+            focused: bool,
+        ) -> Vec<ViewportCommand> {
+            let mut input = RawInput { focused, ..Default::default() };
+            input.viewports.insert(ViewportId::ROOT, info);
+            let mut output = self.ctx.run_logic(&input, |ctx| self.app.step_logic(ctx, now));
+            output.viewport_commands.remove(&ViewportId::ROOT).unwrap_or_default()
         }
 
         fn frame_texts(&mut self) -> Vec<String> {
@@ -1624,46 +1682,25 @@ mod tests {
     #[test]
     fn logic_only_close_supports_graceful_completion_and_second_close_force_kill() {
         let (mut t, server) = operational_vuc_app("logic-close");
-        let run_logic = |t: &mut TestApp, close_requested: bool| {
-            let mut info = ViewportInfo { minimized: Some(true), ..Default::default() };
-            if close_requested {
-                info.events.push(ViewportEvent::Close);
-            }
-            let mut input = RawInput::default();
-            input.viewports.insert(ViewportId::ROOT, info);
-            t.ctx.run_logic(&input, |ctx| t.app.step_logic(ctx))
-        };
 
-        let out = run_logic(&mut t, true);
-        assert!(
-            out.viewport_commands
-                .get(&ViewportId::ROOT)
-                .is_some_and(|c| c.contains(&ViewportCommand::CancelClose))
-        );
+        let commands = t.covered_tick(Instant::now(), true);
+        assert!(commands.contains(&ViewportCommand::CancelClose));
         assert!(t.switched_off.load(Ordering::SeqCst));
         assert!(!t.force_stopped.load(Ordering::SeqCst));
 
         // Shutdown completes while still hidden: emits Close and requests a repaint immediately.
         t.done.store(true, Ordering::SeqCst);
-        let out = run_logic(&mut t, false);
-        assert!(
-            out.viewport_commands
-                .get(&ViewportId::ROOT)
-                .is_some_and(|c| c.contains(&ViewportCommand::Close))
-        );
+        let commands = t.covered_tick(Instant::now(), false);
+        assert!(commands.contains(&ViewportCommand::Close));
         assert!(t.ctx.has_requested_repaint(), "must wake event loop to process Close");
         drop(t);
         server.join().unwrap();
 
         // Second close while still hidden force-kills without sending CancelClose.
         let (mut t2, server2) = operational_vuc_app("logic-force-close");
-        let _ = run_logic(&mut t2, true);
-        let out = run_logic(&mut t2, true);
-        assert!(
-            !out.viewport_commands
-                .get(&ViewportId::ROOT)
-                .is_some_and(|c| c.contains(&ViewportCommand::CancelClose))
-        );
+        t2.covered_tick(Instant::now(), true);
+        let commands = t2.covered_tick(Instant::now(), true);
+        assert!(!commands.contains(&ViewportCommand::CancelClose));
         assert!(t2.force_stopped.load(Ordering::SeqCst));
         drop(t2);
         server2.join().unwrap();
@@ -1701,21 +1738,12 @@ mod tests {
     #[test]
     fn screenshot_finishes_with_quick_stop_without_vuc_switch_off_or_force_kill() {
         let mut t = TestApp::new("screenshot-close", true);
-        t.app.screenshot = Some(Screenshot::new(t.dir.join("shot.png"), 0.0));
+        let start = Instant::now();
+        t.app.screenshot = Some(Screenshot::new(t.dir.join("shot.png"), 0.0, start));
 
-        // Frame 1 asks egui for the screenshot; frame 2 hits PICTURE_TIMEOUT and finishes.
-        let mut frame_at = |time: f64| {
-            let mut input = RawInput {
-                time: Some(time),
-                screen_rect: Some(Rect::from_min_max(Pos2::ZERO, pos2(1280.0, 800.0))),
-                ..Default::default()
-            };
-            input.viewports.insert(ViewportId::ROOT, ViewportInfo::default());
-            let mut output = crate::ui::test_frame(&t.ctx, input, |ui| t.app.show(ui));
-            output.viewport_output.remove(&ViewportId::ROOT).map(|v| v.commands).unwrap_or_default()
-        };
-        let _ = frame_at(0.0);
-        let commands = frame_at(100.0);
+        // Tick 1 asks egui for the screenshot; tick 2 hits the picture timeout and finishes.
+        t.covered_tick(start, false);
+        let commands = t.covered_tick(start + Duration::from_secs(100), false);
         assert!(t.stopped.load(Ordering::SeqCst), "screenshot run must use plain stop()");
         assert!(!t.switched_off.load(Ordering::SeqCst), "must not run VUC fast shutdown");
         assert!(!t.force_stopped.load(Ordering::SeqCst), "must not force-kill");
@@ -1726,6 +1754,81 @@ mod tests {
         let commands = t.frame(false);
         assert!(commands.contains(&ViewportCommand::Close));
         assert!(!t.force_stopped.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_covered_window_still_takes_its_screenshot_and_quits() {
+        let mut t = TestApp::new("covered-screenshot", false);
+        let start = Instant::now();
+        let after = |secs| start + Duration::from_secs(secs);
+        t.app.screenshot = Some(Screenshot::new(t.dir.join("shot.png"), 5.0, start));
+
+        assert_eq!(t.covered_tick(after(4), false), []);
+        let commands = t.covered_tick(after(5), false);
+        assert!(matches!(commands.as_slice(), [ViewportCommand::Screenshot(_)]));
+        assert_eq!(t.covered_tick(after(9), false), []);
+        // No picture came: the timeout quits all the same.
+        assert_eq!(t.covered_tick(after(10), false), [ViewportCommand::Close]);
+    }
+
+    #[test]
+    fn a_covered_window_keeps_ticking() {
+        let mut t = TestApp::new("covered-heartbeat", false);
+        let delays = Arc::new(Mutex::new(Vec::new()));
+        let requested = Arc::clone(&delays);
+        t.ctx.set_request_repaint_callback(move |info| requested.lock().unwrap().push(info.delay));
+        // Egui repaints a few times by itself to settle; only then does the app keep time.
+        for _ in 0..5 {
+            delays.lock().unwrap().clear();
+            t.covered_tick(Instant::now(), false);
+        }
+        assert_eq!(delays.lock().unwrap().iter().min(), Some(&HEARTBEAT));
+    }
+
+    #[test]
+    fn a_machine_started_behind_a_covered_window_gets_its_links() {
+        use crate::net::test_support::accept_peer;
+        use std::net::TcpListener;
+
+        let [touch, serial] = [(); 2].map(|()| TcpListener::bind("127.0.0.1:0").unwrap());
+        let endpoints = Endpoints {
+            touch: Some(touch.local_addr().unwrap()),
+            serial: Some(serial.local_addr().unwrap()),
+            ..test_endpoints()
+        };
+        let mut t = TestApp::new_with_devices("covered-links", false, endpoints.clone(), None);
+        t.app.session.add_files([PathBuf::from("fw.tar")]);
+        t.app.session.power_on();
+        let deadline = Instant::now() + FRAME_WAIT_TIMEOUT;
+        while !t.app.session.is_running() {
+            assert!(Instant::now() < deadline, "machine never started");
+            t.covered_tick(Instant::now(), false);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(t.app.display.as_ref().map(|d| d.client.addr()), Some(endpoints.vnc));
+        for listener in [touch, serial] {
+            accept_peer(&listener, FRAME_WAIT_TIMEOUT);
+        }
+    }
+
+    #[test]
+    fn covering_the_window_or_losing_the_focus_releases_a_held_control() {
+        let covered = ViewportInfo { occluded: Some(true), ..Default::default() };
+        let media = |action| InputEvent::Key { key: Key::Panel(PanelKey::Media), action };
+        // Wayland doesn't tell that a window is covered: only the focus is lost.
+        for (info, focused, releases) in [
+            (covered, true, true),
+            (ViewportInfo::default(), false, true),
+            (ViewportInfo::default(), true, false),
+        ] {
+            let mut t = TestApp::new("lost-release", false);
+            t.app.dashboard.press_panel_key(PanelKey::Media, &t.app.input);
+            t.frame(false);
+            t.undrawn_tick(Instant::now(), info, focused);
+            let newest = t.app.log.recent().next().map(|(_, event)| *event);
+            let expected = if releases { KeyAction::Release } else { KeyAction::Press };
+            assert_eq!(newest, Some(media(expected)));
+        }
     }
 
     #[test]
@@ -2404,8 +2507,7 @@ mod tests {
                 force_stopped: Arc::new(AtomicBool::new(false)),
                 done: Arc::new(AtomicBool::new(false)),
                 startup: Arc::new(Mutex::new(None)),
-                touch: None,
-                vuc: None,
+                endpoints: test_endpoints(),
                 atb: None,
             }),
             attach_dir.join("cache"),
@@ -2563,8 +2665,7 @@ mod tests {
             force_stopped: Arc::new(AtomicBool::new(false)),
             done: Arc::new(AtomicBool::new(false)),
             startup: Arc::new(Mutex::new(None)),
-            touch: None,
-            vuc: None,
+            endpoints: test_endpoints(),
             atb: None,
         });
         let ctx = Context::default();
@@ -2751,8 +2852,7 @@ mod tests {
         let mut t_cut = TestApp::new_with_devices(
             "sos-battery-cut",
             true,
-            None,
-            None,
+            test_endpoints(),
             Some(control_cut.clone()),
         );
         t_cut.app.input.send(InputEvent::Key {
@@ -2771,8 +2871,7 @@ mod tests {
         let mut t_rel = TestApp::new_with_devices(
             "sos-battery-release",
             true,
-            None,
-            None,
+            test_endpoints(),
             Some(control_rel.clone()),
         );
         t_rel.app.roof_button(nac_atb::Button::Sos, true);

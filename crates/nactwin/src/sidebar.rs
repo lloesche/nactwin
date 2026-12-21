@@ -442,7 +442,8 @@ impl Sidebar {
 
         let mut real = self.settings.saved().real_weather;
         let mut fixed = self.settings.saved().fixed_temperature;
-        weather_controls(ui, &mut real, &mut fixed, attached, weather_available);
+        let fallback = weather_fallback(weather_available, session.place().is_some());
+        weather_controls(ui, &mut real, &mut fixed, attached, fallback);
         if real != self.settings.saved().real_weather
             || fixed != self.settings.saved().fixed_temperature
         {
@@ -673,12 +674,24 @@ fn report_save_result(result: Result<(), SettingsError>, session: &mut Session) 
     }
 }
 
+/// Why the fixed outside temperature stands in for real weather, if it does: weather is only
+/// fetched for a running unit's GPS position.
+fn weather_fallback(available: bool, unit_running: bool) -> Option<&'static str> {
+    match (available, unit_running) {
+        (true, _) => None,
+        (false, true) => Some("No reading"),
+        (false, false) => Some("Unit not running"),
+    }
+}
+
+/// The outside temperature's settings; `fallback` says why the fixed value stands in for real
+/// weather, if it does.
 fn weather_controls(
     ui: &mut Ui,
     real: &mut bool,
     fixed: &mut i8,
     attached: bool,
-    weather_available: bool,
+    fallback: Option<&str>,
 ) {
     ui.horizontal(|ui| {
         if !attached {
@@ -689,15 +702,15 @@ fn weather_controls(
             ui.add(
                 egui::DragValue::new(fixed).range(nac_vuc::can::OUTSIDE_TEMPERATURE).suffix(" °C"),
             );
-        } else if !weather_available {
-            ui.label(format!("No reading. Using {fixed} °C"));
+        } else if let Some(reason) = fallback {
+            ui.label(format!("{reason}. Using {fixed} °C"));
         }
     });
     optional_row(ui, (*real && !attached).then_some(()), |ui, ()| {
         ui.label(
             "Outside temperature from Open-Meteo for the GPS position (rounded to about 10 km).",
         )
-        .on_hover_text("Updated every 15 minutes.");
+        .on_hover_text("Updated every 15 minutes while the head unit runs.");
     });
 }
 
@@ -871,13 +884,20 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_reading_is_told_from_a_unit_that_is_not_running() {
+        assert_eq!(weather_fallback(true, true), None);
+        assert_eq!(weather_fallback(false, true), Some("No reading"));
+        assert_eq!(weather_fallback(false, false), Some("Unit not running"));
+    }
+
+    #[test]
     fn the_fixed_fallback_is_visible_until_a_weather_reading_arrives() {
         let ctx = egui::Context::default();
         let mut real = true;
         let mut fixed = -17;
-        for available in [false, true] {
+        for fallback in [Some("Unit not running"), Some("No reading"), None] {
             let frame = crate::ui::test_frame(&ctx, Default::default(), |ui| {
-                weather_controls(ui, &mut real, &mut fixed, false, available);
+                weather_controls(ui, &mut real, &mut fixed, false, fallback);
             });
             let shows = |label: &str| {
                 frame.shapes.iter().any(
@@ -887,7 +907,8 @@ mod tests {
             assert!(shows(
                 "Outside temperature from Open-Meteo for the GPS position (rounded to about 10 km)."
             ));
-            assert_eq!(shows("No reading. Using -17 °C"), !available);
+            assert_eq!(shows("Using -17 °C"), fallback.is_some());
+            assert!(fallback.is_none_or(|reason| shows(&format!("{reason}. Using -17 °C"))));
         }
     }
 

@@ -85,9 +85,10 @@ approximate GPS position based on your public IP address. The app saves the city
 rounded to 0.1° in `settings.json` for the next start and later boots. Set a position manually
 or choose **Default** to return to Hamburg. The app never runs the lookup automatically.
 
-**Real weather** is on by default for local machines. Every 15 minutes the app fetches the
-outside temperature from [Open-Meteo](https://open-meteo.com/) for the GPS position rounded
-to 0.1° (about 10 km).
+**Real weather** is on by default for local machines. While the head unit runs, the app fetches
+the outside temperature from [Open-Meteo](https://open-meteo.com/) every 15 minutes for the GPS
+position rounded to 0.1° (about 10 km). It makes no weather requests
+while the unit is not running.
 The outside temperature uses its current air temperature at two metres, rounded to whole
 degrees Celsius. If a request fails, the app keeps the last reading for that place in memory
 or uses the fixed temperature (initially 20 °C). Turn off **Real weather** in the sidebar
