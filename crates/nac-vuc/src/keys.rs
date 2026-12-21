@@ -1,10 +1,11 @@
 //! The key channel (5): panel keys, steering-wheel buttons and rotary encoders.
 //!
 //! The VUC reads the keys (the panel's over LVDS, the steering wheel's over CAN) and reports
-//! each event as a frame on the key channel. The firmware reads that channel through two
-//! devices: the HMI master (`CommandReader` in `libHMIMasterLib`) through `/dev/vuc_key`, the
-//! audio system adapter (volume, mute, standby) through `/dev/vuc_key2`. Both take `/dev/input/
-//! keys0` instead where that exists; the emulated unit has none. Neither writes to the channel.
+//! each event as a frame on the key channel. `ntw.ko` fans every key-channel frame out to three
+//! devices: `/dev/vuc_key` for the HMI master (`CommandReader` in `libHMIMasterLib`),
+//! `/dev/vuc_key2` for the audio system adapter (volume, mute, standby), and `/dev/vuc_key3`,
+//! which stock firmware leaves unopened. The HMI and audio adapter both take `/dev/input/keys0`
+//! instead where that exists; the emulated unit has none. Neither writes to the channel.
 //!
 //! | Frame | Meaning |
 //! |---|---|

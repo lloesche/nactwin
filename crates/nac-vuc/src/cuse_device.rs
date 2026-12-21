@@ -317,6 +317,46 @@ mod tests {
     }
 
     #[test]
+    fn frames_sent_with_no_reader_or_before_reopen_are_not_replayed() {
+        let mut device = MessageDevice::new("vuc_key3", 1019);
+        assert!(device.send(b"\x05\x01\x03\x00").is_empty(), "no open handles");
+
+        let handle = match call(&mut device, OPEN, 1, &[0; 8]).events[..] {
+            [DeviceEvent::Opened { handle }] => handle,
+            _ => panic!(),
+        };
+        let nb = call(&mut device, READ, 2, &read_in(handle, 32, 0o4000));
+        assert_eq!(error(&nb.answers[0]), errno::EAGAIN, "no stale frame from before open");
+
+        device.send(b"\x05\x01\x1e\x00");
+        let release = [&handle.to_le_bytes()[..], &[0; 16]].concat();
+        call(&mut device, RELEASE, 3, &release);
+
+        let reopened = match call(&mut device, OPEN, 4, &[0; 8]).events[..] {
+            [DeviceEvent::Opened { handle }] => handle,
+            _ => panic!(),
+        };
+        let nb = call(&mut device, READ, 5, &read_in(reopened, 32, 0o4000));
+        assert_eq!(error(&nb.answers[0]), errno::EAGAIN, "close flushed unread frames");
+    }
+
+    #[test]
+    fn a_stalled_reader_overflows_without_blocking_an_active_reader() {
+        let (mut device, active) = opened();
+        let stalled = match call(&mut device, OPEN, 2, &[0; 8]).events[..] {
+            [DeviceEvent::Opened { handle }] => handle,
+            _ => panic!(),
+        };
+        for i in 0..QUEUE_LIMIT as u8 + 5 {
+            device.send(&[0x05, 0x02, 0x00, i]);
+            let read = call(&mut device, READ, 10 + u64::from(i), &read_in(active, 32, 0o4000));
+            assert_eq!(data(&read.answers[0]), [0x05, 0x02, 0x00, i]);
+        }
+        let oldest_kept = call(&mut device, READ, 999, &read_in(stalled, 32, 0o4000));
+        assert_eq!(data(&oldest_kept.answers[0]), [0x05, 0x02, 0x00, 5]);
+    }
+
+    #[test]
     fn unknown_operations_are_refused() {
         let mut device = MessageDevice::new("vuc_test", 8);
         let outcome = call(&mut device, 99, 1, &[0; 32]);

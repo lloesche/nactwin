@@ -7,7 +7,8 @@
 //! writes `0xc0 | channel`). The driver also has two devices of its own about the link's health,
 //! read by the RTP router: `/dev/rtp_error` and `/dev/rtp_trace`.
 //!
-//! [`VucDevice`] lists the devices the firmware's processes open; the driver registers more
+//! [`VucDevice`] lists the devices the firmware's processes open, plus `vuc_key3` (the driver's
+//! third copy of the key channel, left unused by stock firmware). The driver registers further
 //! channels (Bluetooth, amplifier, persistence, …) that nothing in the root filesystem uses, and
 //! `vuc_lvds`, which only the display driver (`lvds_ts.ko`, a kernel module) reads.
 
@@ -24,7 +25,8 @@ pub const FROM_HEAD_UNIT: u8 = 0x40;
 /// The channel bits of byte 0.
 pub const CHANNEL_BITS: u8 = 0x3f;
 
-/// A device of the VUC link that the firmware opens.
+/// A VUC character device served by the emulator (every device the firmware opens, plus
+/// `vuc_key3`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum VucDevice {
     /// The lifecycle (NodeStateManager), see [`crate::sys`].
@@ -35,6 +37,9 @@ pub enum VucDevice {
     Key,
     /// The same key events for the audio system adapter.
     Key2,
+    /// Third independent copy of the key channel (`ntw.ko` channel `0x33`), left free by the
+    /// firmware so external readers can observe keys without stealing frames.
+    Key3,
     /// Parking-beep volume and mute state (the audio system adapter), see [`crate::audio`].
     Aud,
     /// Diagnosis (the diagnosis manager), see [`crate::dia`].
@@ -60,11 +65,12 @@ pub enum VucDevice {
 }
 
 impl VucDevice {
-    pub const ALL: [VucDevice; 15] = [
+    pub const ALL: [VucDevice; 16] = [
         VucDevice::Sys,
         VucDevice::Can,
         VucDevice::Key,
         VucDevice::Key2,
+        VucDevice::Key3,
         VucDevice::Aud,
         VucDevice::Dia,
         VucDevice::Swl,
@@ -90,6 +96,7 @@ impl VucDevice {
             VucDevice::Can => "vuc_can",
             VucDevice::Key => "vuc_key",
             VucDevice::Key2 => "vuc_key2",
+            VucDevice::Key3 => "vuc_key3",
             VucDevice::Aud => "vuc_aud",
             VucDevice::Dia => "vuc_dia",
             VucDevice::Swl => "vuc_swl",
@@ -114,12 +121,12 @@ impl VucDevice {
     }
 
     /// The channel number in byte 0 of the device's frames; `None` for the driver's own devices.
-    /// Both key devices carry the key channel's frames.
+    /// All three key devices carry the key channel's frames.
     pub const fn channel(self) -> Option<u8> {
         Some(match self {
             VucDevice::Sys => 0x01,
             VucDevice::Can => 0x02,
-            VucDevice::Key | VucDevice::Key2 => 0x05,
+            VucDevice::Key | VucDevice::Key2 | VucDevice::Key3 => 0x05,
             VucDevice::Tra => 0x07,
             VucDevice::Swl => 0x09,
             VucDevice::EngSnd => 0x0b,
@@ -179,6 +186,9 @@ mod tests {
         assert_eq!(VucDevice::CanSpy.link_name(), "canspy");
         assert_eq!(VucDevice::LinkErrors.link_name(), "rtp_error");
         assert_eq!(VucDevice::Key2.channel(), VucDevice::Key.channel());
+        assert_eq!(VucDevice::Key3.channel(), VucDevice::Key.channel());
+        assert_eq!(VucDevice::Key3.name(), "vuc_key3");
+        assert_eq!(VucDevice::Key3.link_name(), "key3");
         for (index, device) in VucDevice::ALL.into_iter().enumerate() {
             assert_eq!(device.index(), index, "{device} is listed in order");
         }
@@ -192,7 +202,7 @@ mod tests {
         let mut unique = channels.clone();
         unique.sort();
         unique.dedup();
-        assert_eq!(unique.len(), channels.len() - 1, "only the key channel has two devices");
+        assert_eq!(unique.len(), channels.len() - 2, "only the key channel has three devices");
     }
 
     #[test]

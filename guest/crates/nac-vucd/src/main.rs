@@ -3,7 +3,7 @@
 //! On the unit, the VUC is a microcontroller that passes the vehicle's state to the firmware
 //! through character devices `/dev/vuc_*`. This daemon is its stand-in:
 //!
-//! - it creates every VUC device the firmware opens ([`VucDevice`]) with CUSE, real character
+//! - it creates every served VUC character device ([`VucDevice`]) with CUSE, real character
 //!   devices with the driver's frame semantics (a read returns one frame, a write is one frame),
 //!   before the firmware's services start (it is a `Type=notify` service and reports ready once
 //!   the devices exist); a udev rule of the emulation overlay gives them the driver's access

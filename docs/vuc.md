@@ -27,6 +27,7 @@ From the root filesystem of firmware 21.08.90.52 (strings and disassembly of the
 | `vuc_can` | 0x02 | the sensor framework's `libCanPlugIn.so` | the vehicle's CAN frames |
 | `vuc_key` | 0x05 | the HMI master (`libHMIMasterLib`'s `CommandReader`) | panel and steering-wheel keys, rotary encoders |
 | `vuc_key2` | 0x05 | AudioSystemAdapter | the same key frames (volume, mute, standby) |
+| `vuc_key3` | 0x05 | unused by stock firmware (`ntw.ko` channel `0x33`) | the same key frames, readable without stealing from `vuc_key` or `vuc_key2` |
 | `vuc_tra` | 0x07 | the SEM daemon (`sem_dm_server`) | the VUC's trace and error memory |
 | `vuc_swl` | 0x09 | MotherboardLoader | software loading of the VUC |
 | `vuc_engsnd` | 0x0b | SoundGenerator | engine sound on/off |
@@ -40,7 +41,7 @@ From the root filesystem of firmware 21.08.90.52 (strings and disassembly of the
 | `rtp_error`, `rtp_trace` | — | the RTP router | the link's errors and statistics (the driver's own) |
 
 `ntw.ko` registers further channels nothing in the root filesystem opens (`vuc_test`, `vuc_pers`,
-`vuc_blu`, `vuc_err`, `vuc_sel`, `vuc_pro`, `vuc_dabserv`, `vuc_ecnr`, `vuc_key3`, `vuc_usbvbus`,
+`vuc_blu`, `vuc_err`, `vuc_sel`, `vuc_pro`, `vuc_dabserv`, `vuc_ecnr`, `vuc_usbvbus`,
 `vuc_amp`, `vuc_lcevent`) and a `vuc_sim` device.
 
 ### `vuc_sys`: the lifecycle
@@ -80,12 +81,14 @@ From the firmware (`byte 0 = 0xc1`):
 Without a mode the lifecycle stays at its start (`ProductLcSession` 1), and the application
 framework tells every HMI application to stop.
 
-### `vuc_key`, `vuc_key2`: keys
+### `vuc_key`, `vuc_key2`, `vuc_key3`: keys
 
 The VUC reads the panel's keys and the steering wheel's (over CAN) and reports each event on the
-key channel; the HMI master and the audio system adapter each read it through a device of their
-own (both would take an input device `/dev/input/keys0` instead, which nothing in this firmware
-creates; the audio adapter acts only on frames whose byte 0 is 5). Neither writes.
+key channel; `ntw.ko` fans every channel `0x05` frame out identically to `/dev/vuc_key` (the HMI
+master), `/dev/vuc_key2` (the audio system adapter), and `/dev/vuc_key3` (unused by stock firmware,
+so external tools and apps can observe keys without stealing frames from either firmware reader).
+Both firmware readers would take an input device `/dev/input/keys0` instead, which nothing in this
+firmware creates; the audio adapter acts only on frames whose byte 0 is 5. Neither writes.
 
 | Frame | Meaning |
 |---|---|
@@ -306,7 +309,7 @@ What the emulated VUC does on each channel:
 | Channel | The emulated VUC |
 |---|---|
 | `vuc_sys` | asks for the application mode the ignition implies (see [Ignition](#ignition)) |
-| `vuc_key`, `vuc_key2` | sends the host's keys and turns to both, classifying raw down/up edges at the real VUC's 50 ms scan thresholds: `P` (0) on down (with `SUP` [1] < 600 ms same key, `SMP` [0x0a] < 100 ms other key); live while held `MP` (2) at 600 ms, `RP` (3) every 150 ms from 600 ms, `LPW` (0x0d) at 2 s, `VLPW` (0x0e) at 4 s, `VVLPW` (0x0f) at 8 s; on release `VSP` (0x10) < 600 ms, `SP` (5) < 2 s, `LP` (6) 2–4 s, `VLP` (7) 4–8 s, `VVLP` (8) ≥ 8 s, `LPALL` (0x0c) ≥ 2 s, `Release` (9) always, and `MPR` (0x0b) ≥ 600 ms. Pressing `wheel-volume-up` and `wheel-volume-down` within 100 ms synthesizes `wheel-mute`. Both VUC-owned special holds act on release: `drive` `VLP`/`VVLP` or `menu` `VLP` requests a manual SEM spy (`07 04 01` on `vuc_tra`), and `phone` `VVLP` or `source` `VLP` triggers a VUC user reset of the SoC (logged and ignored while already powered off). A host that goes away releases the keys it held |
+| `vuc_key`, `vuc_key2`, `vuc_key3` | sends the host's keys and turns to all three, classifying raw down/up edges at the real VUC's 50 ms scan thresholds: `P` (0) on down (with `SUP` [1] < 600 ms same key, `SMP` [0x0a] < 100 ms other key); live while held `MP` (2) at 600 ms, `RP` (3) every 150 ms from 600 ms, `LPW` (0x0d) at 2 s, `VLPW` (0x0e) at 4 s, `VVLPW` (0x0f) at 8 s; on release `VSP` (0x10) < 600 ms, `SP` (5) < 2 s, `LP` (6) 2–4 s, `VLP` (7) 4–8 s, `VVLP` (8) ≥ 8 s, `LPALL` (0x0c) ≥ 2 s, `Release` (9) always, and `MPR` (0x0b) ≥ 600 ms. Pressing `wheel-volume-up` and `wheel-volume-down` within 100 ms synthesizes `wheel-mute`. Both VUC-owned special holds act on release: `drive` `VLP`/`VVLP` or `menu` `VLP` requests a manual SEM spy (`07 04 01` on `vuc_tra`), and `phone` `VVLP` or `source` `VLP` triggers a VUC user reset of the SoC (logged and ignored while already powered off). A host that goes away releases the keys it held |
 | `vuc_can` | once the plug-in announces itself, and whenever the vehicle changes, sends the state frames above: parked with the ignition on, standing, not in reverse, parking brake on, lights off, daylight, 20 °C before an outside sensor reading, 10 000 km; plus the car's local date and time on `0x276` every second (24-hour format, supplied by the host BSI). Encodings the firmware doesn't show (the ignition state's values, the temperatures' offsets) follow PSA practice. Outgoing frames the firmware writes (`op` 1 standard and `op` 2 segmented USDT) are forwarded to the host as `can <id> <hex>` ([cluster.md](cluster.md)) |
 | `vuc_aud`, `vuc_engsnd`, `vuc_rad` | confirms every request |
 | `vuc_swl` | reports its versions (1.0.0.0, the emulator's own) and refuses updates (`09 2a 00`): a VUC update fails at once, cleanly |
@@ -424,7 +427,7 @@ Power management is split across two separate components, matching the car:
   flips `CDE_M_A_RADIO` and toggles between `VisualOff` and `UserOn` (as noted above, ignition-off
   playback is capped by the simulated BSI's 3-minute sleep timer because no VUC-to-BSI CAN
   keep-awake signal is modelled yet). With ignition on, the VUC ignores `CDE_M_A_RADIO` for power
-  transitions and forwards the key event on `vuc_key`/`vuc_key2` (mute/standby in Linux).
+  transitions and forwards the key event on `vuc_key`/`vuc_key2`/`vuc_key3` (mute/standby in Linux).
 - **Power save (`ETAT_RESEAU_ELEC` = `1` or `2`, the BSI's energy economy mode):** the BSI enters
   power save after 30 cumulative minutes with the ignition off and the bus awake. Switching
   the ignition on clears it and resets the timer. The sidebar can also toggle it for testing. In

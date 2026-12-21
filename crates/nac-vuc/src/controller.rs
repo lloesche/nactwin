@@ -36,8 +36,9 @@ use crate::protocol::{GuestMessage, HostMessage, VERSION};
 use crate::sys::{self, AppMode};
 use crate::{swl, tra};
 
-/// The devices that carry the key channel: the HMI reads one, the audio adapter the other.
-const KEY_DEVICES: [VucDevice; 2] = [VucDevice::Key, VucDevice::Key2];
+/// The devices that carry the key channel: the HMI reads `vuc_key`, the audio adapter `vuc_key2`,
+/// and `vuc_key3` is a third independent copy left free by the stock firmware.
+const KEY_DEVICES: [VucDevice; 3] = [VucDevice::Key, VucDevice::Key2, VucDevice::Key3];
 
 /// Something for the caller to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -291,7 +292,7 @@ impl Vuc {
         actions
     }
 
-    /// Sends classified key events to both key devices and triggers VUC-owned special holds.
+    /// Sends classified key events to all three key devices and triggers VUC-owned special holds.
     ///
     /// Both special holds act **on release** (`Press::VeryLong` / `Press::VeryVeryLong`), matching
     /// `Vuc.bin`: `Drive` `VLP`/`VVLP` or `Menu` `VLP` requests a manual SEM spy on `vuc_tra`;
@@ -950,33 +951,46 @@ mod tests {
     }
 
     #[test]
-    fn keys_reach_both_key_devices() {
+    fn keys_reach_all_key_devices() {
         let now = Instant::now();
         let mut vuc = booted(now);
         let press = key_frame(Key::WheelMute, Press::Press);
         assert_eq!(
             vuc.host_message(&HostMessage::Key { key: Key::WheelMute, down: true }, now),
-            [Action::send(VucDevice::Key, press.clone()), Action::send(VucDevice::Key2, press)]
+            [
+                Action::send(VucDevice::Key, press.clone()),
+                Action::send(VucDevice::Key2, press.clone()),
+                Action::send(VucDevice::Key3, press),
+            ]
         );
+        assert!(vuc.device_event(VucDevice::Key3, &OPENED, now).is_empty(), "only sys greets");
         assert_eq!(vuc.deadline(), Some(now + MAINTAINED_PRESS));
         let maintained = vuc.timer(now + MAINTAINED_PRESS);
-        assert!(
-            maintained.contains(&Action::send(
-                VucDevice::Key,
-                key_frame(Key::WheelMute, Press::Maintained)
-            ))
-        );
-        assert!(
-            maintained
-                .contains(&Action::send(VucDevice::Key2, key_frame(Key::WheelMute, Press::Repeat)))
-        );
+        for device in KEY_DEVICES {
+            assert!(
+                maintained
+                    .contains(&Action::send(device, key_frame(Key::WheelMute, Press::Maintained)))
+            );
+            assert!(
+                maintained
+                    .contains(&Action::send(device, key_frame(Key::WheelMute, Press::Repeat)))
+            );
+        }
         let long_held = vuc.timer(now + LONG_PRESS);
-        assert!(long_held.contains(&Action::send(
-            VucDevice::Key,
-            key_frame(Key::WheelMute, Press::LongWhileHeld)
-        )));
+        for device in KEY_DEVICES {
+            assert!(
+                long_held.contains(&Action::send(
+                    device,
+                    key_frame(Key::WheelMute, Press::LongWhileHeld)
+                ))
+            );
+        }
         let turn = HostMessage::Turn { rotary: Rotary::Volume, steps: 1 };
-        assert_eq!(vuc.host_message(&turn, now).len(), 2);
+        let expected_turn = rotary_frames(Rotary::Volume, 1).pop().unwrap();
+        assert_eq!(
+            vuc.host_message(&turn, now),
+            KEY_DEVICES.map(|device| Action::send(device, expected_turn.clone()))
+        );
     }
 
     #[test]
@@ -990,8 +1004,9 @@ mod tests {
         let gone = vuc.host_gone(now + LONG_PRESS);
         for press in [Press::Long, Press::LongAll, Press::Release, Press::MaintainedRelease] {
             let frame = key_frame(Key::Phone, press);
-            assert!(gone.contains(&Action::send(VucDevice::Key, frame.clone())));
-            assert!(gone.contains(&Action::send(VucDevice::Key2, frame)));
+            for device in KEY_DEVICES {
+                assert!(gone.contains(&Action::send(device, frame.clone())));
+            }
         }
         assert_eq!(gone.last(), Some(&Action::Microphone { enabled: false }));
         assert_eq!(vuc.deadline(), None);
