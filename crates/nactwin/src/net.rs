@@ -161,7 +161,7 @@ impl Reader<'_> {
 impl Read for Reader<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         loop {
-            if self.shared.stopped() || self.shared.write_failed.load(Ordering::Relaxed) {
+            if self.shared.stopped() || self.shared.write_failed.load(Ordering::Acquire) {
                 return Ok(0);
             }
             match self.stream.read(buf) {
@@ -212,7 +212,7 @@ impl Shared {
         };
         drop(io);
         if let Err(err) = written {
-            self.write_failed.store(true, Ordering::Relaxed);
+            self.write_failed.store(true, Ordering::Release);
             *slot = None;
             return Err(err);
         }
@@ -246,7 +246,7 @@ fn run<E: Display>(
         };
         // Retire the writer before clearing its flag. The next handshake may read first.
         *lock(&shared.writer) = None;
-        let write_failed = shared.write_failed.swap(false, Ordering::Relaxed);
+        let write_failed = shared.write_failed.swap(false, Ordering::AcqRel);
         let error = if write_failed {
             "write failed".to_owned()
         } else {
@@ -433,33 +433,31 @@ mod tests {
         assert_eq!(line.status(), Status::Closed, "a failing attempt doesn't reopen it");
     }
 
-    /// Spawns a line whose session reads a one-byte greeting, marks itself connected, echoes the
-    /// greeting, and then hands the reader to `body`.
-    fn spawn_greeted(
+    /// Spawns a line whose session waits for a one-byte handshake before marking itself connected
+    /// and handing the reader to `body`, so tests can inspect the `Connecting` status before the
+    /// replacement session comes up.
+    fn spawn_gated(
         addr: SocketAddr,
         mut body: impl FnMut(&mut Reader<'_>) -> io::Result<()> + Send + 'static,
-    ) -> Line {
-        Line::spawn(
-            "test",
-            addr,
-            None,
-            || {},
-            move |context, stream| -> io::Result<()> {
+    ) -> (Line, mpsc::Receiver<()>) {
+        let (rx, notify) = notifier();
+        let line =
+            Line::spawn("test", addr, None, notify, move |context, stream| -> io::Result<()> {
                 let mut reader = context.reader(stream)?;
-                let mut greeting = [0];
-                reader.read_exact(&mut greeting)?;
+                let mut gate = [0];
+                reader.read_exact(&mut gate)?;
                 context.connected(reader.stream())?;
-                context.send(&greeting)?;
                 body(&mut reader)
-            },
-        )
+            });
+        (line, rx)
     }
 
-    fn greet(peer: &mut TcpStream, byte: u8) {
-        peer.write_all(&[byte]).unwrap();
-        let mut echo = [0];
-        peer.read_exact(&mut echo).unwrap();
-        assert_eq!(echo, [byte]);
+    /// Unblocks one gated session and waits for the line to report [`Status::Connected`] instead
+    /// of echoing through [`Context::send`] (whose [`WRITE_TIMEOUT`] deadline can expire under
+    /// heavy CPU load and close the socket before the echo arrives).
+    fn connect_gated(peer: &mut TcpStream, line: &Line, rx: &mpsc::Receiver<()>) {
+        peer.write_all(&[0]).unwrap();
+        wait_for(line, rx, &Status::Connected);
     }
 
     fn assert_reconnecting_with(line: &Line, expected: &str) {
@@ -470,12 +468,13 @@ mod tests {
         );
     }
 
-    /// Replaces `line`'s writer with a half-closed socket and triggers a failing send without
-    /// touching the active peer's connection.
-    fn trigger_write_failure(line: &Line, listener: &TcpListener) {
-        let addr = listener.local_addr().unwrap();
-        let writer = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).unwrap();
-        let _other = accept_peer(listener, SOCKET_TIMEOUT);
+    /// Replaces `line`'s writer with a half-closed socket on a private loopback listener and
+    /// triggers a failing send without touching the active peer or `line`'s listener.
+    fn trigger_write_failure(line: &Line) {
+        let sink = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = sink.local_addr().unwrap();
+        let writer = TcpStream::connect_timeout(&addr, SOCKET_TIMEOUT).unwrap();
+        let _other = accept_peer(&sink, SOCKET_TIMEOUT);
         writer.shutdown(Shutdown::Write).unwrap();
         *lock(&line.shared.writer) = Some(writer);
         let sent = Counter::default();
@@ -487,44 +486,42 @@ mod tests {
     fn a_failed_write_ends_the_read_even_when_the_peer_stays_open() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let line = spawn_greeted(addr, |reader| io::copy(reader, &mut io::sink()).map(|_| ()));
+        let (line, rx) = spawn_gated(addr, |reader| io::copy(reader, &mut io::sink()).map(|_| ()));
         let mut peer = accept_peer(&listener, SOCKET_TIMEOUT);
-        greet(&mut peer, b'a');
-        assert_eq!(line.status(), Status::Connected);
+        connect_gated(&mut peer, &line, &rx);
 
         // Fail writes on a separate socket so even a successful shutdown cannot wake the reader.
-        trigger_write_failure(&line, &listener);
+        trigger_write_failure(&line);
 
-        // The replacement must read its greeting before publishing a new writer.
+        // The replacement must read its handshake byte before publishing a new writer.
         let mut next = accept_peer(&listener, SOCKET_TIMEOUT);
         assert_reconnecting_with(&line, "write failed");
-        greet(&mut next, b'b');
+        connect_gated(&mut next, &line, &rx);
     }
 
     #[test]
     fn a_failed_write_reports_write_failed_ahead_of_the_readers_eof_error() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let line = spawn_greeted(addr, |reader| {
+        let (line, rx) = spawn_gated(addr, |reader| {
             let mut frame = [0; 4];
             loop {
                 reader.read_exact(&mut frame)?;
             }
         });
         let mut peer = accept_peer(&listener, SOCKET_TIMEOUT);
-        greet(&mut peer, b'a');
-        assert_eq!(line.status(), Status::Connected);
+        connect_gated(&mut peer, &line, &rx);
 
         // Failing a send ends `Reader::read` with `Ok(0)`, which makes `read_exact` return
         // `UnexpectedEof("failed to fill whole buffer")`. The write failure must win.
-        trigger_write_failure(&line, &listener);
+        trigger_write_failure(&line);
 
         let mut next = accept_peer(&listener, SOCKET_TIMEOUT);
         assert_reconnecting_with(&line, "write failed");
 
         // Once reconnected, a genuine peer EOF without a write failure still reports the reader's
         // error, confirming the flag was cleared.
-        greet(&mut next, b'b');
+        connect_gated(&mut next, &line, &rx);
         next.shutdown(Shutdown::Write).unwrap();
 
         let _third = accept_peer(&listener, SOCKET_TIMEOUT);
