@@ -116,7 +116,8 @@ Windows, MSYS2 provides one, and `mingw32-make` runs the Makefile as is.
 
 The build fetches the sources and tools it takes from other projects into `vendor/`, pinned and
 checked by checksum ([External files](docs/emulator.md#external-files)). On Windows that includes
-QEMU; on Linux, install `qemu-system-x86_64` from the distribution. You also need:
+QEMU; on Linux, install `qemu-system-x86_64` from the distribution. On Apple silicon Macs, where the
+port is still in progress, `make qemu-macos` builds QEMU. You also need:
 
 - compilers and build tools: Rust with the targets `armv7-unknown-linux-gnueabi`,
   `armv7-unknown-linux-musleabi` and `x86_64-unknown-linux-musl`, and on Linux (on Windows in

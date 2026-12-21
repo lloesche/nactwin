@@ -638,9 +638,10 @@ its entry: the next build fetches the new file.
 | In `vendor/` | For | Used by a plain `make` |
 |---|---|---|
 | `linux.tar.xz`, `cryptodev-linux.tar.gz` | `make kernel` | yes |
-| `qemu.tar.xz` | `make qemu-arm` | yes |
+| `qemu.tar.xz` | `make qemu-arm`, `make qemu-macos` | yes |
 | `openssh.tar.gz` | `make openssh` | yes |
 | `qemu-windows/`, `angle-LICENSE` | `make runtime`, `make run`; Windows only | yes |
+| the libraries and build tools of QEMU: `glib.tar.xz`, `python-macos.tar.gz`, … | `make qemu-macos`; Apple silicon Macs only | yes |
 | `mesa.tar.xz`, `libdrm.tar.xz`, `zig.tar.xz` | `make mesa` | yes |
 | `coremark.tar.gz` | `make bench` | no |
 
@@ -649,7 +650,11 @@ x86-64 Windows (in WSL). On another host, set `SOFT_GPU_PAYLOAD` to a Mesa built
 
 `qemu-windows/` holds the files the emulator needs from the
 [QEMU for Windows](https://qemu.weilnetz.de/w64/) installer, which `nac-fetch` reads without
-running it. An unpacked folder isn't checked again: delete it to have it fetched anew. Setting
+running it. An unpacked folder isn't checked again: delete it to have it fetched anew. For macOS
+there is no such build to fetch, so [`make qemu-macos`](../emu/qemu-macos/build.sh) makes one from
+the sources, into `data/qemu-macos`. It takes a few minutes, needs only Apple's command line tools
+(`xcode-select --install`) and runs again only when a source, the script or the compiler changes.
+`make run` and `make runtime` run it by themselves. Setting
 `NAC_QEMU_DIR`, `NAC_KERNEL`, `NAC_QEMU_ARM`, `NAC_OPENSSH_DIR` or `SOFT_GPU_PAYLOAD` (Mesa) in
 `local.mk` to files of your own skips the build and download they replace (`NAC_KERNEL` only
 together with `NAC_QEMU_ARM`, as `qemu-arm` is built with the kernel's headers). On Linux, install

@@ -51,7 +51,8 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   `make check-lifecycle` runs the automated end-to-end lifecycle check from a fresh unit through
   factory loading, update and production HMI hold (`NAC_CHECK_OUT`, `NAC_CHECK_BUDGET`,
   `NAC_CHECK_HOLD`, `NAC_CHECK_ARGS`), `make runtime` assembles the app's emulator runtime,
-  `make mesa` builds the guest's Mesa, `make download` fetches every external file into
+  `make mesa` builds the guest's Mesa, `make qemu-macos` the Mac's QEMU (`emu/qemu-macos/build.sh`,
+  which only a Mac can run), `make download` fetches every external file into
   git-ignored `vendor/` (targets fetch what they need by themselves),
   `make diagrams` re-renders `docs/diagrams/*.mmd` to SVG with a pinned `mermaid-cli` (keeping its
   downloads and browser cache under git-ignored `data/`).

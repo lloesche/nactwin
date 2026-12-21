@@ -16,6 +16,7 @@
 #   make openssh  build static x86-64 musl OpenSSH (sshd, sshd-session, sftp-server, ssh-keygen)
 #                 (on Windows in WSL)
 #   make mesa     build Mesa for the guest's client graphics (on Windows in WSL)
+#   make qemu-macos build QEMU for the machine, on Apple silicon Macs only
 #   make run             boot the emulator (settings below, see docs/emulator.md)
 #   make check-lifecycle headless end-to-end check from factory loading through HMI hold
 #   make runtime         assemble the folder the nactwin app starts machines from
@@ -39,7 +40,7 @@ EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
 # build, guest, test and check need none.
 VENDOR_DIR ?= vendor
 FETCH := $(CARGO) run --release -p nac-fetch -- "$(VENDOR_DIR)"
-FETCH_TARGETS := $(addprefix fetch-,kernel qemu-arm openssh mesa bench qemu)
+FETCH_TARGETS := $(addprefix fetch-,kernel qemu-arm openssh mesa bench qemu qemu-macos)
 
 # Bundled radio data (crates/nac-broadcast/data/): CC BY-SA 4.0 transmitter catalogue + attribution,
 # and prefetched factual stream URLs from radio-browser.info (public domain).
@@ -169,7 +170,7 @@ NAC_TSW ?= tsw.fsn
 NAC_UPDATE_SYSTEM ?= update-system.tar
 NAC_MEDIUM ?= medium.img
 NAC_RESOURCES ?= ResourceInstallation.tar.gz
-NAC_QEMU ?= --qemu $(if $(NAC_QEMU_DIR),$(NAC_QEMU_DIR)/)qemu-system-x86_64$(EXE)
+NAC_QEMU ?= --qemu $(if $(NAC_QEMU_DIR),$(NAC_QEMU_DIR)/)$(QEMU_PROGRAM)
 NAC_BOOT_ARGS ?=
 
 # make check-lifecycle: headless end-to-end lifecycle check (factory loading, firmware update,
@@ -186,9 +187,16 @@ NAC_CHECK_ARGS ?=
 # It goes next to the release build's executable, which finds it there by itself, so a plain build
 # of nactwin boots machines too.
 RUNTIME_DIR ?= $(TARGET_DIR)/release/runtime
-# On Windows that is the vendored QEMU unless local.mk names another.
+# On Windows that is the vendored QEMU, and on an Apple silicon Mac qemu-system-aarch64 as make
+# qemu-macos builds it from the vendored sources, in QEMU_MACOS_WORK, unless local.mk names another.
 VENDOR_QEMU := $(VENDOR_DIR)/qemu-windows
-NAC_QEMU_DIR ?= $(if $(filter Windows_NT,$(OS)),$(VENDOR_QEMU))
+QEMU_MACOS := data/qemu-macos
+QEMU_MACOS_WORK ?= data/qemu-macos-build
+MACOS := $(if $(filter Windows_NT,$(OS)),,$(filter Darwin,$(shell uname -s)))
+NAC_QEMU_DIR ?= $(if $(filter Windows_NT,$(OS)),$(VENDOR_QEMU),$(if $(MACOS),$(QEMU_MACOS)))
+QEMU_PROGRAM := qemu-system-$(if $(MACOS),aarch64,x86_64)$(EXE)
+# The boot ROMs without which its machine doesn't start; the arm64 board needs none.
+QEMU_BOOT_ROMS := $(if $(MACOS),,share/bios-256k.bin share/linuxboot_dma.bin)
 # ANGLE (BSD-3-Clause) provides libEGL.dll and libGLESv2.dll for Windows QEMU's egl-headless
 # virglrenderer backend. The vendored QEMU brings both DLLs. For a QEMU without them, set
 # NAC_ANGLE_DIR in local.mk to an MSYS2 prefix with bin/libEGL.dll, bin/libGLESv2.dll and
@@ -200,7 +208,8 @@ NAC_ANGLE_DIR ?=
 RUNTIME_BUILDS := $(if $(filter $(KERNEL),$(NAC_KERNEL)),kernel) \
   $(if $(filter $(QEMU_ARM),$(NAC_QEMU_ARM)),qemu-arm) \
   $(if $(filter $(OPENSSH_DIR),$(NAC_OPENSSH_DIR)),openssh) \
-  $(if $(filter $(MESA),$(SOFT_GPU_PAYLOAD)),mesa)
+  $(if $(filter $(MESA),$(SOFT_GPU_PAYLOAD)),mesa) \
+  $(if $(filter $(QEMU_MACOS),$(NAC_QEMU_DIR)),qemu-macos)
 RUNTIME_QEMU := $(if $(filter $(VENDOR_QEMU),$(NAC_QEMU_DIR)),qemu)
 # make run and make check-lifecycle run NAC_QEMU, which local.mk can set on its own.
 RUN_QEMU := $(if $(findstring $(VENDOR_QEMU)/,$(NAC_QEMU)),fetch-qemu)
@@ -230,10 +239,11 @@ all: dist
 
 code: build guest guest-x86
 
-# qemu-arm is built with the kernel's headers, so it needs the kernel's sources too.
+# qemu-arm is built with the kernel's headers, so it needs the kernel's sources too; qemu-macos is
+# built from the same release of QEMU as qemu-arm.
 download:
 	$(FETCH) $(sort $(RUNTIME_BUILDS) $(if $(filter qemu-arm,$(RUNTIME_BUILDS)),kernel) \
-	  $(RUNTIME_QEMU) bench)
+	  $(if $(filter qemu-macos,$(RUNTIME_BUILDS)),qemu-arm) $(RUNTIME_QEMU) bench)
 
 $(FETCH_TARGETS): fetch-%:
 	$(FETCH) $*
@@ -287,6 +297,11 @@ openssh: fetch-openssh
 mesa: fetch-mesa
 	$(MESA_BUILD)
 
+.PHONY: qemu-macos
+qemu-macos: fetch-qemu-macos fetch-qemu-arm
+	sh emu/qemu-macos/build.sh "$(VENDOR_DIR)" "$(QEMU_MACOS_WORK)" "$(QEMU_MACOS)"
+run check-lifecycle: $(if $(findstring $(QEMU_MACOS)/,$(NAC_QEMU)),qemu-macos)
+
 # The EGL library again, now that Mesa is there to link against: guest builds it with whatever is
 # there, so that it needs no Mesa.
 soft-gpu: guest $(filter mesa,$(RUNTIME_BUILDS))
@@ -325,12 +340,9 @@ runtime: guest guest-x86 $(RUNTIME_BUILDS) soft-gpu $(addprefix fetch-,$(RUNTIME
 	test -f "$(SOFT_GPU_PAYLOAD)/usr/lib/soft-gpu/libEGL_mesa.so.1" || { \
 	  echo "runtime: $(SOFT_GPU_PAYLOAD) has no Mesa" >&2; exit 1; }
 ifneq ($(NAC_QEMU_DIR),)
-	test -f "$(NAC_QEMU_DIR)/qemu-system-x86_64$(EXE)" || { \
-	  echo "runtime: $(NAC_QEMU_DIR) has no qemu-system-x86_64$(EXE)" >&2; exit 1; }
-	test -f "$(NAC_QEMU_DIR)/share/bios-256k.bin" || { \
-	  echo "runtime: $(NAC_QEMU_DIR)/share has no bios-256k.bin" >&2; exit 1; }
-	test -f "$(NAC_QEMU_DIR)/share/linuxboot_dma.bin" || { \
-	  echo "runtime: $(NAC_QEMU_DIR)/share has no linuxboot_dma.bin" >&2; exit 1; }
+	for f in $(QEMU_PROGRAM) $(QEMU_BOOT_ROMS); do \
+	  test -f "$(NAC_QEMU_DIR)/$$f" || { echo "runtime: $(NAC_QEMU_DIR) has no $$f" >&2; exit 1; }; \
+	done
 endif
 	rm -rf "$(RUNTIME_DIR).staging"
 	mkdir -p "$(RUNTIME_DIR).staging/payload/usr/lib/nac-emu"
@@ -356,7 +368,7 @@ endif
 	cp "$(SOFT_GPU)" "$(RUNTIME_DIR).staging/payload/usr/lib/libEGL.so.1"
 ifneq ($(NAC_QEMU_DIR),)
 	mkdir -p "$(RUNTIME_DIR).staging/qemu/share"
-	cp "$(NAC_QEMU_DIR)/qemu-system-x86_64$(EXE)" "$(RUNTIME_DIR).staging/qemu/"
+	cp "$(NAC_QEMU_DIR)/$(QEMU_PROGRAM)" "$(RUNTIME_DIR).staging/qemu/"
 	for f in "$(NAC_QEMU_DIR)"/*.dll "$(NAC_QEMU_DIR)"/COPYING* "$(NAC_QEMU_DIR)"/LICENSE*; do \
 	  if [ -f "$$f" ]; then cp "$$f" "$(RUNTIME_DIR).staging/qemu/" || exit 1; fi; \
 	done

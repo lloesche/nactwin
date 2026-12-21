@@ -97,6 +97,8 @@ mod tests {
         };
         assert_eq!(paths(&["qemu"], "windows-x86_64"), ["qemu-windows", "angle-LICENSE"]);
         assert!(paths(&["qemu"], "linux-x86_64").is_empty());
+        assert!(paths(&["qemu-macos"], "macos-aarch64").contains(&"glib.tar.xz"));
+        assert!(paths(&["qemu-macos"], "windows-x86_64").is_empty());
         assert_eq!(paths(&["kernel"], "macos-aarch64"), ["linux.tar.xz", "cryptodev-linux.tar.gz"]);
         assert!(select(&entries, &["kernle".into()], "linux-x86_64").is_err());
     }
