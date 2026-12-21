@@ -1,20 +1,22 @@
 //! What the box tells the head unit over MQTT, and what it does with the head unit's requests:
-//! its state, its mobile network, and the calls its overhead buttons start.
+//! its state, its mobile network, its location, and the calls its overhead buttons start.
 //!
 //! The head unit runs the broker; its telematics box manager (`TelematicBoxManagerSvc`)
 //! subscribes to the box's topics and publishes its own:
 //!
 //! | Topic | From | Payload |
 //! |---|---|---|
+//! | `atb/location` | box | XML `<xs:schema>` carrying `<location>$GPRMC,…</location>` from the emulated GPS fix, published every second |
+//! | `atb/telco/status` | box | XML `<xs:schema>` carrying `<registration>`, `<data_chan_avail>`, `<access_type>` (`GPRS`, `EDGE`, `UMTS`, `HSPA`, `HSPA_PLUS`), `<data_chan_speed>`, `<voice_chan_avail>`, `<signal_strength>`, `<con_mode>` |
 //! | `atb/state` | box | decimal: 0 the box is available, anything else busy (in a call): the head unit's connection manager then leaves the box's data channel alone |
-//! | `atb/telco/status` | box | the mobile network, as tagged values: `<registration>`, `<data_chan_avail>`, `<access_type>` (`GPRS`, `EDGE`, `UMTS`, `HSPA`, `HSPA_PLUS`), `<data_chan_speed>`, `<signal_strength>` |
 //! | `atb/hmi_req` | box | a pop-up for the head unit's screen, an XML `HmiRequest` |
 //! | `atb/btel_sms` | box | an SMS to show (not used here) |
 //! | `btel/telco/con_req` | head unit | one byte, `1` or `0` (as a digit or a binary value, by box variant): open or close the data channel |
 //! | `btel/hmi_ack` | head unit | the pop-up's fate, an XML `HmiResponse` |
 //!
 //! The manager counts the box as present once its messages keep coming, and as gone when they
-//! stop: the box repeats its state and network status every [`STATUS_INTERVAL`].
+//! stop: as in the car, the box publishes `atb/telco/status` followed by `atb/state` every
+//! [`STATUS_INTERVAL`] (500 ms), prepending `atb/location` on every second tick (1 Hz).
 //!
 //! ## Calls
 //!
@@ -26,20 +28,26 @@
 //! its end. Nothing leaves the PC: the call is simulated, its texts say so.
 
 use std::fmt::Write as _;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
-/// How often the box repeats its state and network status.
-pub const STATUS_INTERVAL: Duration = Duration::from_secs(5);
+use nac_gnss::fix::Fix;
+
+use crate::location;
+
+/// How often the box repeats its network status and state (2 Hz, matching the car's recording;
+/// `atb/location` goes out on every second tick, at 1 Hz).
+pub const STATUS_INTERVAL: Duration = Duration::from_millis(500);
 /// How long a simulated call takes to connect.
 pub const CONNECT_DELAY: Duration = Duration::from_secs(4);
 /// How long a simulated call lasts unless its button ends it first.
 pub const CALL_DURATION: Duration = Duration::from_secs(90);
 
-/// The box's MQTT client id.
-pub const CLIENT_ID: &str = "atb";
+/// The box's MQTT client id, matching the real box's broker session.
+pub const CLIENT_ID: &str = "client-id";
 /// The head unit's topics, all below `btel/`.
 pub const SUBSCRIPTION: &str = "btel/#";
 
+pub const TOPIC_LOCATION: &str = "atb/location";
 pub const TOPIC_STATE: &str = "atb/state";
 pub const TOPIC_TELCO_STATUS: &str = "atb/telco/status";
 pub const TOPIC_HMI_REQUEST: &str = "atb/hmi_req";
@@ -53,16 +61,25 @@ pub struct Network {
     /// One of the access types the head unit knows: `GPRS`, `EDGE`, `UMTS`, `HSPA`,
     /// `HSPA_PLUS`.
     pub access_type: &'static str,
-    /// The data channel's speed in kbit/s.
-    pub speed_kbps: u32,
-    /// The signal strength in percent.
-    pub signal_percent: u8,
+    /// The data channel's speed in bit/s, formatted in kbit/s to three decimal places as in the
+    /// car (e.g. `13_672` → `"13.672"`).
+    pub speed_bps: u32,
+    /// The reported signal strength (13–14 in the car's recording).
+    pub signal_strength: u8,
+    /// The box's `<con_mode>` value (`1` in the car's recording).
+    pub con_mode: u8,
 }
 
 impl Default for Network {
-    /// A 3G box (the ATB2 has a UMTS modem) with good reception.
+    /// The car's steady-state GPRS modem status (`signal_strength` 14, speed 13.672 kbit/s).
     fn default() -> Self {
-        Self { registered: true, access_type: "HSPA", speed_kbps: 7200, signal_percent: 80 }
+        Self {
+            registered: true,
+            access_type: "GPRS",
+            speed_bps: 13_672,
+            signal_strength: 14,
+            con_mode: 1,
+        }
     }
 }
 
@@ -123,25 +140,32 @@ struct Call {
 #[derive(Debug)]
 pub struct Telematics {
     pub network: Network,
+    fix: Fix,
     data_channel: bool,
     call: Option<Call>,
     /// The head unit may still show this alert if the call ended during an outage.
     published_popup: Option<(u32, Button, bool)>,
     online: bool,
     last_status: Option<Instant>,
+    /// Counts periodic status ticks so `atb/location` goes out on every second tick (1 Hz).
+    status_ticks: u64,
     /// The next pop-up id; the head unit accepts 1 to 100.
     next_popup: u32,
 }
 
 impl Telematics {
-    pub fn new(network: Network) -> Self {
+    /// Creates the box's state machine for `network` and `fix`; falls back to [`Fix::PARKED`] if
+    /// `fix` fails [`Fix::is_valid`].
+    pub fn new(network: Network, fix: Fix) -> Self {
         Self {
             network,
+            fix: if fix.is_valid() { fix } else { Fix::PARKED },
             data_channel: false,
             call: None,
             published_popup: None,
             online: false,
             last_status: None,
+            status_ticks: 0,
             next_popup: 1,
         }
     }
@@ -154,9 +178,10 @@ impl Telematics {
     /// Catch up before showing the current call. A surviving head unit may still display an
     /// old alert, while a restarted one needs the current alert in full.
     pub fn connected(&mut self, now: Instant) -> (Vec<Publication>, Vec<Event>) {
-        let (_, events) = self.tick(now);
+        let (_, events) = self.advance_call(now);
         self.online = true;
         self.last_status = None;
+        self.status_ticks = 0;
         let mut messages = Vec::new();
         if let Some((id, button, connected)) = self.published_popup.take()
             && self.call.is_none_or(|call| call.popup != id)
@@ -180,8 +205,44 @@ impl Telematics {
         self.call.map(|call| call.button)
     }
 
-    /// What to publish now: the periodic status when it is due, the call's progress.
-    pub fn tick(&mut self, now: Instant) -> (Vec<Publication>, Vec<Event>) {
+    /// Advances any active call while disconnected from the broker, returning events without
+    /// formatting periodic MQTT payloads.
+    pub fn advance_calls(&mut self, now: Instant) -> Vec<Event> {
+        self.advance_call(now).1
+    }
+
+    /// What to publish now: the call's progress, then the periodic location (every second tick),
+    /// network status, and state when due.
+    pub fn tick(&mut self, now: Instant, utc: SystemTime) -> (Vec<Publication>, Vec<Event>) {
+        let (mut publications, events) = self.advance_call(now);
+        if self
+            .last_status
+            .is_none_or(|last| now.saturating_duration_since(last) >= STATUS_INTERVAL)
+        {
+            if self.status_ticks.is_multiple_of(2) {
+                publications.push(Publication {
+                    topic: TOPIC_LOCATION,
+                    payload: schema_xml(&format!(
+                        "<location>{}</location>",
+                        location::gprmc(self.fix, utc)
+                    )),
+                });
+            }
+            publications.extend(self.status());
+            self.status_ticks = self.status_ticks.wrapping_add(1);
+            // Step forward by STATUS_INTERVAL when on schedule so timer jitter does not drift the
+            // 1 Hz location cadence; clamp to `now` if we fell more than one interval behind.
+            self.last_status = Some(match self.last_status {
+                Some(last) if now.saturating_duration_since(last) < STATUS_INTERVAL * 2 => {
+                    last + STATUS_INTERVAL
+                }
+                _ => now,
+            });
+        }
+        (publications, events)
+    }
+
+    fn advance_call(&mut self, now: Instant) -> (Vec<Publication>, Vec<Event>) {
         let mut publications = Vec::new();
         let mut events = Vec::new();
         if let Some(mut call) = self.call {
@@ -189,6 +250,10 @@ impl Telematics {
             if elapsed >= CALL_DURATION {
                 let (delete, event) = self.end_call(call);
                 publications.push(delete);
+                publications.extend(self.status());
+                // Match `press()`: push immediate status/state without incrementing `status_ticks`
+                // so the next periodic tick (STATUS_INTERVAL later) keeps its location parity.
+                self.last_status = Some(now);
                 events.push(event);
             } else if !call.connected && elapsed >= CONNECT_DELAY {
                 call.connected = true;
@@ -200,35 +265,36 @@ impl Telematics {
                 events.push(Event::CallConnected(call.button));
             }
         }
-        if self
-            .last_status
-            .is_none_or(|last| now.saturating_duration_since(last) >= STATUS_INTERVAL)
-        {
-            publications.extend(self.status());
-            self.last_status = Some(now);
-        }
         (publications, events)
     }
 
-    /// The state and network status, as published periodically; also at once after a change.
+    /// The network status followed by the box's state, matching the car's publication order;
+    /// published periodically and immediately after a change.
     pub fn status(&self) -> Vec<Publication> {
         let busy = u8::from(self.call.is_some());
         let network = &self.network;
-        let mut status = String::new();
+        let voice_avail = u8::from(network.registered && self.call.is_none());
+        let mut body = String::new();
         let _ = write!(
-            status,
-            "<registration>{}</registration><data_chan_avail>{}</data_chan_avail>\
-             <access_type>{}</access_type><data_chan_speed>{}</data_chan_speed>\
-             <signal_strength>{}</signal_strength>",
+            body,
+            "<registration>{}</registration>\r\n\
+             <data_chan_avail>{}</data_chan_avail>\r\n\
+             <access_type>{}</access_type>\r\n\
+             <data_chan_speed>{}.{:03}</data_chan_speed>\r\n\
+             <voice_chan_avail>{voice_avail}</voice_chan_avail>\r\n\
+             <signal_strength>{}</signal_strength>\r\n\
+             <con_mode>{}</con_mode>",
             u8::from(network.registered),
             u8::from(self.data_channel()),
             network.access_type,
-            network.speed_kbps,
-            network.signal_percent,
+            network.speed_bps / 1000,
+            network.speed_bps % 1000,
+            network.signal_strength,
+            network.con_mode,
         );
         vec![
+            Publication { topic: TOPIC_TELCO_STATUS, payload: schema_xml(&body) },
             Publication { topic: TOPIC_STATE, payload: busy.to_string().into_bytes() },
-            Publication { topic: TOPIC_TELCO_STATUS, payload: status.into_bytes() },
         ]
     }
 
@@ -283,12 +349,23 @@ impl Telematics {
 
     fn end_call(&mut self, call: Call) -> (Publication, Event) {
         self.call = None;
-        self.last_status = None;
         if self.online {
             self.published_popup = None;
         }
         (popup(call.popup, "Delete", call.button, call.connected), Event::CallEnded(call.button))
     }
+}
+
+/// Wraps `body` in the car's `<xs:schema>` XML envelope with CRLF line endings (used by both
+/// `atb/telco/status` and `atb/location`).
+fn schema_xml(body: &str) -> Vec<u8> {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n\
+         <xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\">\r\n\
+         {body}\r\n\
+         </xs:schema>\r\n"
+    )
+    .into_bytes()
 }
 
 /// An alert pop-up about a call: `order` is `New`, `Update` or `Delete`.
@@ -330,7 +407,13 @@ fn element<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::UNIX_EPOCH;
+
     use super::*;
+
+    fn utc() -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(1_797_770_096)
+    }
 
     fn payload_of(publications: &[Publication], topic: &str) -> Option<String> {
         publications
@@ -339,31 +422,94 @@ mod tests {
             .map(|p| String::from_utf8(p.payload.clone()).unwrap())
     }
 
+    fn topics_of(publications: &[Publication]) -> Vec<&'static str> {
+        publications.iter().map(|p| p.topic).collect()
+    }
+
     #[test]
-    fn repeats_its_status_every_interval() {
-        let mut atb = Telematics::new(Network::default());
+    fn repeats_status_before_state_every_interval_and_location_every_second_tick() {
+        let mut atb = Telematics::new(Network::default(), Fix::PARKED);
         let start = Instant::now();
-        let (first, _) = atb.tick(start);
+        let (first, _) = atb.tick(start, utc());
+        assert_eq!(topics_of(&first), [TOPIC_LOCATION, TOPIC_TELCO_STATUS, TOPIC_STATE]);
         assert_eq!(payload_of(&first, TOPIC_STATE).as_deref(), Some("0"));
         assert_eq!(
             payload_of(&first, TOPIC_TELCO_STATUS).as_deref(),
             Some(
-                "<registration>1</registration><data_chan_avail>0</data_chan_avail>\
-                 <access_type>HSPA</access_type><data_chan_speed>7200</data_chan_speed>\
-                 <signal_strength>80</signal_strength>"
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n\
+                 <xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\">\r\n\
+                 <registration>1</registration>\r\n\
+                 <data_chan_avail>0</data_chan_avail>\r\n\
+                 <access_type>GPRS</access_type>\r\n\
+                 <data_chan_speed>13.672</data_chan_speed>\r\n\
+                 <voice_chan_avail>1</voice_chan_avail>\r\n\
+                 <signal_strength>14</signal_strength>\r\n\
+                 <con_mode>1</con_mode>\r\n\
+                 </xs:schema>\r\n"
             )
         );
-        assert!(atb.tick(start + Duration::from_secs(1)).0.is_empty());
-        assert_eq!(atb.tick(start + STATUS_INTERVAL).0.len(), 2);
+        let loc = payload_of(&first, TOPIC_LOCATION).unwrap();
+        assert!(loc.contains("<location>$GPRMC,123456.000,A,5333.18600,N,00959.55000,E,"));
+
+        // Before the next interval: nothing due.
+        assert!(atb.tick(start + Duration::from_millis(200), utc()).0.is_empty());
+
+        // Odd tick (500 ms): status before state, no location.
+        let (second, _) = atb.tick(start + STATUS_INTERVAL, utc());
+        assert_eq!(topics_of(&second), [TOPIC_TELCO_STATUS, TOPIC_STATE]);
+
+        // Even tick (1000 ms): location again, then status before state.
+        let (third, _) = atb.tick(start + STATUS_INTERVAL * 2, utc());
+        assert_eq!(topics_of(&third), [TOPIC_LOCATION, TOPIC_TELCO_STATUS, TOPIC_STATE]);
+    }
+
+    #[test]
+    fn jitter_stays_on_schedule_and_late_ticks_catch_up_without_bursting() {
+        let mut atb = Telematics::new(Network::default(), Fix::PARKED);
+        let start = Instant::now();
+        assert_eq!(
+            topics_of(&atb.tick(start, utc()).0),
+            [TOPIC_LOCATION, TOPIC_TELCO_STATUS, TOPIC_STATE]
+        );
+
+        // 1.5× interval late (750 ms): publishes the odd tick and steps last_status to +500 ms so
+        // the next even tick still fires on schedule at +1000 ms instead of drifting to +1250 ms.
+        let t_jitter = start + Duration::from_millis(750);
+        assert_eq!(topics_of(&atb.tick(t_jitter, utc()).0), [TOPIC_TELCO_STATUS, TOPIC_STATE]);
+        assert!(atb.tick(start + Duration::from_millis(950), utc()).0.is_empty());
+        assert_eq!(
+            topics_of(&atb.tick(start + STATUS_INTERVAL * 2, utc()).0),
+            [TOPIC_LOCATION, TOPIC_TELCO_STATUS, TOPIC_STATE]
+        );
+
+        // >= 2× interval late (+2200 ms, 1200 ms after +1000 ms): publishes once and clamps
+        // last_status to `now` so it does not burst back-to-back catch-up ticks.
+        let t_late = start + Duration::from_millis(2200);
+        assert_eq!(topics_of(&atb.tick(t_late, utc()).0), [TOPIC_TELCO_STATUS, TOPIC_STATE]);
+        assert!(atb.tick(t_late + Duration::from_millis(400), utc()).0.is_empty());
+        assert_eq!(
+            topics_of(&atb.tick(t_late + STATUS_INTERVAL, utc()).0),
+            [TOPIC_LOCATION, TOPIC_TELCO_STATUS, TOPIC_STATE]
+        );
+    }
+
+    #[test]
+    fn invalid_fix_falls_back_to_parked() {
+        let bad = Fix { latitude: f64::NAN, ..Fix::PARKED };
+        let mut atb = Telematics::new(Network::default(), bad);
+        let (first, _) = atb.tick(Instant::now(), utc());
+        let loc = payload_of(&first, TOPIC_LOCATION).unwrap();
+        assert!(loc.contains(",5333.18600,N,00959.55000,E,"), "{loc}");
     }
 
     #[test]
     fn the_head_unit_opens_and_closes_the_data_channel() {
-        let mut atb = Telematics::new(Network::default());
+        let mut atb = Telematics::new(Network::default(), Fix::PARKED);
         for (payload, open) in [(&b"1"[..], true), (&[0u8][..], false), (&[1u8][..], true)] {
             let (publications, event) = atb.message(TOPIC_CONNECTION_REQUEST, payload);
             assert_eq!(event, Some(Event::DataChannel { open }));
             assert!(atb.data_channel() == open);
+            assert_eq!(topics_of(&publications), [TOPIC_TELCO_STATUS, TOPIC_STATE]);
             let status = payload_of(&publications, TOPIC_TELCO_STATUS).unwrap();
             assert!(status.contains(&format!("<data_chan_avail>{}<", u8::from(open))));
         }
@@ -375,7 +521,7 @@ mod tests {
 
     #[test]
     fn malformed_requests_neither_open_nor_close_the_channel() {
-        let mut atb = Telematics::new(Network::default());
+        let mut atb = Telematics::new(Network::default(), Fix::PARKED);
         for open in [false, true] {
             atb.message(TOPIC_CONNECTION_REQUEST, &[u8::from(open)]);
             for payload in [&b""[..], b"10", b"0\0", &[1, 0], &[0, 1], &[2], &[255]] {
@@ -389,7 +535,8 @@ mod tests {
 
     #[test]
     fn the_gate_and_advertised_availability_both_require_registration() {
-        let mut atb = Telematics::new(Network { registered: false, ..Network::default() });
+        let mut atb =
+            Telematics::new(Network { registered: false, ..Network::default() }, Fix::PARKED);
         assert_eq!(atb.message(TOPIC_CONNECTION_REQUEST, b"1"), (vec![], None));
         for registered in [false, true, false] {
             atb.network.registered = registered;
@@ -398,17 +545,21 @@ mod tests {
             let bit = u8::from(registered);
             assert!(status.contains(&format!("<registration>{bit}<")));
             assert!(status.contains(&format!("<data_chan_avail>{bit}<")));
+            assert!(status.contains(&format!("<voice_chan_avail>{bit}<")));
         }
     }
 
     #[test]
     fn a_call_makes_the_box_busy_and_shows_its_progress() {
-        let mut atb = Telematics::new(Network::default());
+        let mut atb = Telematics::new(Network::default(), Fix::PARKED);
         atb.message(TOPIC_CONNECTION_REQUEST, b"1");
         let start = Instant::now();
         let (publications, event) = atb.press(Button::Sos, start);
         assert_eq!(event, Some(Event::CallStarted(Button::Sos)));
         assert_eq!(payload_of(&publications, TOPIC_STATE).as_deref(), Some("1"));
+        assert!(
+            payload_of(&publications, TOPIC_TELCO_STATUS).unwrap().contains("<voice_chan_avail>0<")
+        );
         let popup = payload_of(&publications, TOPIC_HMI_REQUEST).unwrap();
         assert!(popup.starts_with("<?xml version=\"1.0\""));
         assert!(popup.contains("<Type>Alert</Type><Id>1</Id><Order>New</Order>"));
@@ -418,7 +569,7 @@ mod tests {
         // The other button does nothing during the call.
         assert_eq!(atb.press(Button::Assistance, start), (vec![], None));
 
-        let (publications, events) = atb.tick(start + CONNECT_DELAY);
+        let (publications, events) = atb.tick(start + CONNECT_DELAY, utc());
         assert_eq!(events, vec![Event::CallConnected(Button::Sos)]);
         let update = payload_of(&publications, TOPIC_HMI_REQUEST).unwrap();
         assert!(update.contains("<Order>Update</Order>") && update.contains("Call established"));
@@ -432,7 +583,7 @@ mod tests {
 
     #[test]
     fn a_call_ends_by_itself_and_popup_ids_stay_in_range() {
-        let mut atb = Telematics::new(Network::default());
+        let mut atb = Telematics::new(Network::default(), Fix::PARKED);
         let start = Instant::now();
         for _ in 0..100 {
             atb.press(Button::Assistance, start);
@@ -440,31 +591,35 @@ mod tests {
         }
         assert_eq!(atb.next_popup, 1);
         atb.press(Button::Assistance, start);
-        atb.tick(start + CONNECT_DELAY);
-        let (_, events) = atb.tick(start + CALL_DURATION);
+        atb.tick(start + CONNECT_DELAY, utc());
+        let (_, events) = atb.tick(start + CALL_DURATION, utc());
         assert_eq!(events, vec![Event::CallEnded(Button::Assistance)]);
         assert_eq!(atb.call(), None);
     }
 
     #[test]
     fn a_tick_after_both_deadlines_ends_the_call_without_replaying_it() {
-        let mut atb = Telematics::new(Network::default());
+        let mut atb = Telematics::new(Network::default(), Fix::PARKED);
         let start = Instant::now();
         atb.message(TOPIC_CONNECTION_REQUEST, b"1");
         atb.press(Button::Sos, start);
-        let (messages, events) = atb.tick(start + CALL_DURATION);
+        let (messages, events) = atb.tick(start + CALL_DURATION, utc());
         assert_eq!(events, [Event::CallEnded(Button::Sos)]);
         assert!(payload_of(&messages, TOPIC_HMI_REQUEST).unwrap().contains("<Order>Delete<"));
-        assert_eq!(messages.len(), 3, "one deletion and one pair of status messages");
+        assert_eq!(topics_of(&messages), [TOPIC_HMI_REQUEST, TOPIC_TELCO_STATUS, TOPIC_STATE]);
+        // Ending the call did not increment status_ticks, so the next periodic tick still carries
+        // `atb/location` (even parity preserved).
+        let (next, _) = atb.tick(start + CALL_DURATION + STATUS_INTERVAL, utc());
+        assert_eq!(topics_of(&next), [TOPIC_LOCATION, TOPIC_TELCO_STATUS, TOPIC_STATE]);
         assert!(atb.data_channel());
-        assert!(atb.connected(start + CALL_DURATION).0.is_empty());
-        let (messages, _) = atb.tick(start + CALL_DURATION);
+        assert!(atb.connected(start + CALL_DURATION + STATUS_INTERVAL).0.is_empty());
+        let (messages, _) = atb.tick(start + CALL_DURATION + STATUS_INTERVAL, utc());
         assert_eq!(payload_of(&messages, TOPIC_STATE).as_deref(), Some("0"));
     }
 
     #[test]
     fn reconnect_clears_an_alert_that_expired_while_the_broker_was_away() {
-        let mut atb = Telematics::new(Network::default());
+        let mut atb = Telematics::new(Network::default(), Fix::PARKED);
         let start = Instant::now();
         atb.connected(start);
         atb.press(Button::Sos, start);
@@ -480,7 +635,7 @@ mod tests {
 
     #[test]
     fn reconnect_replaces_the_old_alert_when_the_call_changed_offline() {
-        let mut atb = Telematics::new(Network::default());
+        let mut atb = Telematics::new(Network::default(), Fix::PARKED);
         let start = Instant::now();
         atb.connected(start);
         atb.press(Button::Sos, start);
@@ -495,7 +650,7 @@ mod tests {
 
     #[test]
     fn a_reconnected_box_shows_its_call_again() {
-        let mut atb = Telematics::new(Network::default());
+        let mut atb = Telematics::new(Network::default(), Fix::PARKED);
         let start = Instant::now();
         assert!(atb.connected(start).0.is_empty(), "no call, nothing to show");
         atb.press(Button::Sos, start);
@@ -505,12 +660,16 @@ mod tests {
         assert_eq!(shown.len(), 1);
         let popup = payload_of(&shown, TOPIC_HMI_REQUEST).unwrap();
         assert!(popup.contains("<Order>New</Order>") && popup.contains("Call established"));
-        assert_eq!(atb.tick(start + CONNECT_DELAY).0.len(), 2, "and the status at once");
+        assert_eq!(
+            topics_of(&atb.tick(start + CONNECT_DELAY, utc()).0),
+            [TOPIC_LOCATION, TOPIC_TELCO_STATUS, TOPIC_STATE],
+            "and location plus status at once"
+        );
     }
 
     #[test]
     fn reads_the_head_units_popup_answers() {
-        let mut atb = Telematics::new(Network::default());
+        let mut atb = Telematics::new(Network::default(), Fix::PARKED);
         let ack = b"<?xml version=\"1.0\"?><HmiResponse><Type>Alert</Type><Id>3</Id>\
                     <PopupStatus>DISPLAYED</PopupStatus></HmiResponse>";
         assert_eq!(

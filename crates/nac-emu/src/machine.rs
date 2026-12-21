@@ -188,6 +188,9 @@ pub struct MachineConfig {
     /// Whether the car has a telematics box (ATB): its own SIM for emergency and assistance
     /// calls and the head unit's mobile data. Most cars of the unit's time have one.
     pub atb: bool,
+    /// The car's emulated GPS location reported by the telematics box on `atb/location`
+    /// (defaults to [`nac_atb::Fix::PARKED`], matching `nac-gnss`).
+    pub atb_location: nac_atb::Fix,
     /// The rest of the firmware update: what the unit installs and runs besides the production
     /// system. The host as the unit's bootloader starts the update when the unit needs one.
     pub update: Update,
@@ -253,6 +256,7 @@ impl MachineConfig {
             emmc: Emmc::new(nand.with_file_name("emmc.img")),
             nand,
             atb: true,
+            atb_location: nac_atb::Fix::PARKED,
             update,
             vuc: VucConfig::default(),
             coding: Default::default(),

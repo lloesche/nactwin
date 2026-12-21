@@ -1750,6 +1750,7 @@ dependencies = [
 name = "nac-atb"
 version = "0.1.0"
 dependencies = [
+ "nac-gnss",
  "nac-link",
  "thiserror 2.0.21",
 ]

@@ -29,8 +29,9 @@ variant also starts `atb_up.sh`, which configures the link statically. The telem
 (`TelematicBoxManagerSvc`, unit `ovip-core-conn-tbm`) has a udev listener thread that compares
 udev's `ID_MODEL` and `ID_MODEL_ID` (the product string with underscores for spaces, and the
 product id) with values from persistence (`ERG_OVIP_ATB2_EU_I_PRODUCT_VALUE`, …), defaulting to
-the table above when persistence has none. The firmware's registry gives the box's vendor id as
-`114f` (`ERG_OVIP_TBM_VENDOR_ID_VALUE`), a Wavecom/Sierra Wireless id, which nothing checks.
+the table above when persistence has none. The firmware's registry gives the box's vendor id as `114f` (`ERG_OVIP_TBM_VENDOR_ID_VALUE`), a
+Wavecom/Sierra Wireless id; the real ATB2 EU announces manufacturer `SIERRA WIRELESS` and product
+`PSA PEUGEOT CITROEN`, though the firmware checks only the product string and product id.
 
 The head unit powers port 3 for the box when the kernel sets up the [USB hub](usb.md).
 The emulated hub's feature controller exposes the interface class, subclass and protocol
@@ -44,29 +45,33 @@ manager's fallback route names `usb0`).
 
 ### Link
 
-The head unit is `172.31.254.254/24`, the box `172.31.254.253`, its gateway. On the EU variants
-connman configures `usb0` by DHCP from the box; the connection manager makes the box's connman
-service the default gateway when the box is present, finding the service by the interface's MAC
-address, which it gets from the box manager.
+The head unit is `192.168.193.2/24`, the box `192.168.193.1`, its gateway (the firmware's firewall
+rules allow MQTT on port 1883 to both `192.168.193.2` and the legacy `172.31.254.254` address). On
+the EU variants connman configures `usb0` by DHCP from the box; the connection manager makes the
+box's connman service the default gateway when the box is present, finding the service by the
+interface's MAC address, which it gets from the box manager.
 
 ### MQTT
 
 The head unit runs the broker (mosquitto 1.2, MQTT 3.1, anonymous, port 1883); the box manager
-connects to it at `localhost` and the box from its side of the link. The topics, and how the box
-manager reads them:
+connects to it at `localhost` and the box from `192.168.193.1` as client id `client-id` (clean
+session, 30 s keep-alive). The topics, and how the box manager reads them:
 
 | Topic | From | Payload |
 |---|---|---|
+| `atb/location` | box | XML `<xs:schema>` document carrying `<location>$GPRMC,…</location>` at ~1 Hz |
+| `atb/telco/status` | box | XML `<xs:schema>` document carrying `<registration>`, `<data_chan_avail>`, `<access_type>` (`GPRS`, `EDGE`, `UMTS`, `HSPA`, `HSPA_PLUS`), `<data_chan_speed>` (floating point), `<voice_chan_avail>`, `<signal_strength>`, `<con_mode>` |
 | `atb/state` | box | a decimal number (`strtol`): 0 means available, anything else busy. The manager's busy status is `value == 0` mapped to `ATB_BUSY_STATUS_AVAILABLE` |
-| `atb/telco/status` | box | tagged values found by `indexOf`: `<registration>` and `<data_chan_avail>` (integers), `<access_type>` (a name: `GPRS`, `EDGE`, `UMTS`, `HSPA`, `HSPA_PLUS`), `<data_chan_speed>` (floating point), `<signal_strength>` (integer) |
 | `atb/hmi_req` | box | a pop-up request (XML, below), passed on to the pop-up application |
 | `atb/btel_sms` | box | an SMS to show |
 | `btel/telco/con_req` | head unit | one byte: 1 to open the data channel (`connectToNetwork`), 0 to close it (`disconnectFromNetwork`); a binary or an ASCII digit depending on the box variant |
 | `btel/hmi_ack` | head unit | the pop-up's fate (XML, below) |
 
-The manager starts a timer at the box's first message and counts the messages that keep coming
-("4 periodic messages received"); when they stop it reports the box absent and raises a
-diagnostic trouble code. The box therefore repeats its state and status every few seconds.
+In the car, the box publishes `atb/telco/status` followed by `atb/state` roughly twice a second,
+prepending `atb/location` on every second cycle (~1 Hz), while the box manager replies with
+`btel/telco/con_req 1` at the same cadence. The manager starts a timer at the box's first message
+and counts the messages that keep coming ("4 periodic messages received"); when they stop it
+reports the box absent and raises a diagnostic trouble code.
 
 The manager needs both registration and channel availability to report a usable connection.
 The connection screen maps signal strengths of 1–25, 26–50,
@@ -119,9 +124,9 @@ client on the USB redirection before QEMU has finished starting makes it crash:
 
 | Link | QEMU | The box |
 |---|---|---|
-| USB | `usb-redir` on the machine's xHCI controller ([USB](emulator.md#usb)), a chardev socket | the device at the far end of the USB redirection protocol ([`usbredir`](../crates/nac-atb/src/usbredir.rs)): a CDC Ethernet (ECM) function with the ATB2 EU's identity, high speed ([`device`](../crates/nac-atb/src/device.rs)) |
-| network | a `stream` netdev, joined by a hub to a user-mode network (slirp) set up as the box's side: `172.31.254.0/24`, the box `.253`, DHCP handing out `.254`, DNS at `.252` | frames between the USB function and the network, through its gate ([`network`](../crates/nac-atb/src/network.rs)) |
-| MQTT | a port the user-mode network forwards to `172.31.254.254:1883` | an MQTT 3.1 client ([`mqtt`](../crates/nac-atb/src/mqtt.rs)) whose connection arrives from the box's own address, as in the car |
+| USB | `usb-redir` on the machine's xHCI controller ([USB](emulator.md#usb)), a chardev socket | the device at the far end of the USB redirection protocol (`nac-link::usbredir`): a CDC Ethernet (ECM) function with the ATB2 EU's identity (`114f:0201`, `SIERRA WIRELESS` / `PSA PEUGEOT CITROEN`), high speed ([`device`](../crates/nac-atb/src/device.rs)) |
+| network | a `stream` netdev, joined by a hub to a user-mode network (slirp) set up as the box's side: `192.168.193.0/24`, the box `.1`, DHCP handing out `.2`, DNS at `.254` | frames between the USB function and the network, through its gate ([`network`](../crates/nac-atb/src/network.rs)) |
+| MQTT | a port the user-mode network forwards to `192.168.193.2:1883` | an MQTT 3.1 client ([`mqtt`](../crates/nac-atb/src/mqtt.rs)) connecting as `client-id` with a 30 s keep-alive from the box's own address, as in the car |
 
 Because the box's network link uses a QEMU hub between two host-side backends with no guest PCI
 NIC (the machine always passes `-nic none`), QEMU emits a harmless `hub 0 with no nics` warning at
@@ -139,16 +144,19 @@ whatever else runs on the PC listen. So the box classifies every frame the head 
 | anything else into the link's subnet; private, shared (`100.64/10`), loopback, link-local, broadcast, multicast and reserved addresses, so no LAN around the PC and not the PC itself; other protocols, VLAN-tagged and IPv6 frames | never |
 | everything else: public addresses, the internet | while the head unit has the data channel open and no call is in progress |
 
-The user-mode network keeps its own address for itself, so DNS is at `.252` rather than at the
-box's `.253`. The machine has no other network: the unit's Ethernet isn't connected in the car,
-and the emulator gives it none.
+The user-mode network requires distinct host, DHCP, and DNS addresses, so DNS is at `.254` rather
+than at the box's `.1`. The machine has no other network: the unit's Ethernet isn't connected in
+the car, and the emulator gives it none.
 
-The box's behaviour ([`telematics`](../crates/nac-atb/src/telematics.rs)) is a registered 3G
-(HSPA) modem with good reception: it publishes its state and network status every 5 s, follows
-the head unit's data-channel requests, and places the calls its buttons ask for. It answers a
-data-channel request only when it changes something, at once with its status; a request that
-changes nothing is answered by the next periodic status. The box ignores a malformed request
-and leaves the channel as it was. Data requires registration, an open request and no active call.
+The box's behaviour ([`telematics`](../crates/nac-atb/src/telematics.rs)) models the real box's
+registered GPRS modem (`signal_strength` 14, `data_chan_speed` 13.672 kbit/s, `voice_chan_avail` 1,
+`con_mode` 1): every 500 ms it publishes `atb/telco/status` (wrapped in `<xs:schema>`) followed by
+`atb/state`, prepending `atb/location` (an `<xs:schema>`-wrapped `$GPRMC` sentence with a valid
+`A`/`A` fix generated from the emulated GPS location and host UTC clock) on every second tick
+(1 Hz). It follows the head unit's data-channel requests and places the calls its buttons ask for.
+It answers a data-channel request immediately only when it changes something; an unchanged request
+is answered by the next periodic status. The box ignores a malformed request and leaves the
+channel as it was. Data requires registration, an open request and no active call.
 
 A call is simulated. A pop-up says the call is being connected, a few seconds later that it is
 established, and it ends when its button is pressed again (or after 90 s); the texts say that no
@@ -169,11 +177,15 @@ broker sessions, changes of the data channel, calls, the head unit's answers to 
 
 ### Verified on the emulator
 
-- The box enumerates on the xHCI controller; `cdc_ether` binds it as `usb0` with the box's MAC.
+- The box enumerates on the xHCI controller (`114f:0201`, manufacturer `SIERRA WIRELESS`, product
+  `PSA PEUGEOT CITROEN`); `cdc_ether` binds it as `usb0` with the box's MAC.
 - The firmware's udev rule accepts it (`/run/user/atb/atb_conditional_start` appears).
-- connman configures `usb0` by DHCP: `172.31.254.254/24`, default route via `172.31.254.253`.
-- The box connects to the head unit's broker over the link, and the box manager publishes
-  `btel/telco/con_req` to it.
+- connman configures `usb0` by DHCP: `192.168.193.2/24`, default route via `192.168.193.1`.
+- The box connects from `192.168.193.1` to the head unit's broker as `client-id` (clean session,
+  30 s keep-alive), publishes `<xs:schema>`-wrapped `atb/telco/status` (`GPRS`, `13.672`, signal
+  `14`, `voice_chan_avail`, `con_mode`) followed by `atb/state 0` at 2 Hz and `atb/location`
+  (`$GPRMC` `A`/`A` from the emulated GPS fix) at 1 Hz, and the box manager opens the data channel
+  with `btel/telco/con_req 1` at the same ~2 Hz cadence without a reply storm.
 - DHCP and the MQTT session pass the gate; the session holds while the gate refuses everything
   else into the subnet.
 - With the USB controller present the USB manager (`usbmgr`) no longer has its loop of failures,
@@ -183,10 +195,6 @@ broker sessions, changes of the data channel, calls, the head unit's answers to 
 
 - The real box's USB function (ECM is assumed; NCM or RNDIS would work as well for the head
   unit) and its own MAC addresses.
-- The units of `data_chan_speed` (kbit/s assumed) and whether the box's signal strength reaches
-  the connection screen without scaling.
+- Whether the box's `signal_strength` (`13`–`14` in the car) reaches the connection screen
+  without scaling.
 - The exact texts and field use of the real box's call pop-ups.
-- Whether the box manager's stream of `btel/telco/con_req 0` (close) requests, many a second
-  when every request was answered with the box's full status, stops now that unchanged requests
-  go unanswered: not yet observed (the box manager hasn't yet run long enough on the emulated
-  unit under its CPU load).

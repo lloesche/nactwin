@@ -48,9 +48,10 @@ const STATUS_CHANGE_SIZE: u16 = 1;
 const INTERFACE_ZERO: u8 = 0;
 const CONFIGURATION: u8 = 1;
 
-/// String descriptor indexes.
-const STRING_MANUFACTURER: u8 = 1;
-const STRING_PRODUCT: u8 = 2;
+/// String descriptor index for the Hub Feature Controller's product string (`"Bridge device"`).
+/// Neither function exposes a manufacturer string, and the hub exposes no product string,
+/// matching the car's USB4604 descriptors.
+const STRING_PRODUCT: u8 = 1;
 
 /// USB standard and class request codes.
 const GET_STATUS: u8 = 0x00;
@@ -109,10 +110,10 @@ impl Role {
         }
     }
 
-    const fn product_name(&self) -> &'static str {
+    const fn product_name(&self) -> Option<&'static str> {
         match self {
-            Self::Hub { .. } => "USB4604 Hub",
-            Self::FeatureController { .. } => "USB4604 HFC",
+            Self::Hub { .. } => None,
+            Self::FeatureController { .. } => Some("Bridge device"),
         }
     }
 }
@@ -475,11 +476,12 @@ fn descriptor(role: &Role, value: u16) -> Option<Vec<u8>> {
 /// 18-byte USB 2.0 device descriptor for either the USB4604 hub or its HFC function.
 fn device_descriptor(role: &Role) -> Vec<u8> {
     let (class, subclass, protocol) = role.device_class();
+    let product_index = if role.product_name().is_some() { STRING_PRODUCT } else { 0 };
     let mut d = vec![18, DESCRIPTOR_DEVICE, 0x00, 0x02, class, subclass, protocol, 64];
     d.extend(VENDOR_ID.to_le_bytes());
     d.extend(role.product_id().to_le_bytes());
     d.extend(0x0200u16.to_le_bytes());
-    d.extend([STRING_MANUFACTURER, STRING_PRODUCT, 0, 1]);
+    d.extend([0, product_index, 0, 1]);
     d
 }
 
@@ -518,8 +520,7 @@ fn hub_descriptor() -> Vec<u8> {
 fn string_descriptor(role: &Role, index: u8) -> Option<Vec<u8>> {
     let text = match index {
         0 => return Some(vec![4, DESCRIPTOR_STRING, 0x09, 0x04]),
-        STRING_MANUFACTURER => "SMSC",
-        STRING_PRODUCT => role.product_name(),
+        STRING_PRODUCT => role.product_name()?,
         _ => return None,
     };
     let units: Vec<u16> = text.encode_utf16().collect();
@@ -619,6 +620,7 @@ mod tests {
         assert_eq!(dev[4], 0x09, "USB_CLASS_HUB");
         assert_eq!(u16::from_le_bytes([dev[8], dev[9]]), VENDOR_ID);
         assert_eq!(u16::from_le_bytes([dev[10], dev[11]]), HUB_PRODUCT_ID);
+        assert_eq!(&dev[14..17], &[0, 0, 0], "hub has no string descriptors in the car");
         assert_eq!(control_in(&mut hub, 0x80, GET_DESCRIPTOR, 0x0105, 0, 18).0, Status::Stall);
         assert_eq!(control_in(&mut hub, 0x80, GET_DESCRIPTOR, 0x0201, 0, 25).0, Status::Stall);
 
@@ -633,11 +635,8 @@ mod tests {
 
         let (status, lang) = control_in(&mut hub, 0x80, GET_DESCRIPTOR, 0x0300, 0, 255);
         assert_eq!((status, lang), (Status::Success, vec![4, 3, 0x09, 0x04]));
-        let (status, prod) = control_in(&mut hub, 0x80, GET_DESCRIPTOR, 0x0302, 0, 255);
-        assert_eq!(status, Status::Success);
-        let units: Vec<u16> =
-            prod[2..].chunks(2).map(|p| u16::from_le_bytes([p[0], p[1]])).collect();
-        assert_eq!(String::from_utf16(&units).unwrap(), "USB4604 Hub");
+        assert_eq!(control_in(&mut hub, 0x80, GET_DESCRIPTOR, 0x0301, 0, 255).0, Status::Stall);
+        assert_eq!(control_in(&mut hub, 0x80, GET_DESCRIPTOR, 0x0302, 0, 255).0, Status::Stall);
 
         // Hub rejects HFC vendor register requests; HFC rejects hub-class requests.
         assert_eq!(
@@ -654,6 +653,18 @@ mod tests {
         assert_eq!(status, Status::Success);
         assert_eq!(hfc_dev[4], 0x00);
         assert_eq!(u16::from_le_bytes([hfc_dev[10], hfc_dev[11]]), HFC_PRODUCT_ID);
+        assert_eq!(
+            &hfc_dev[14..17],
+            &[0, STRING_PRODUCT, 0],
+            "HFC has product string only, matching the car"
+        );
+        let (status, prod) =
+            control_in(&mut hfc, 0x80, GET_DESCRIPTOR, 0x0300 | u16::from(STRING_PRODUCT), 0, 255);
+        assert_eq!(status, Status::Success);
+        let units: Vec<u16> =
+            prod[2..].chunks(2).map(|p| u16::from_le_bytes([p[0], p[1]])).collect();
+        assert_eq!(String::from_utf16(&units).unwrap(), "Bridge device");
+        assert_eq!(control_in(&mut hfc, 0x80, GET_DESCRIPTOR, 0x0302, 0, 255).0, Status::Stall);
         let (status, hfc_cfg) = control_in(&mut hfc, 0x80, GET_DESCRIPTOR, 0x0200, 0, 255);
         assert_eq!((status, hfc_cfg.len()), (Status::Success, 18));
         assert_eq!(&hfc_cfg[14..17], &[0xff, 0xff, 0xff]);

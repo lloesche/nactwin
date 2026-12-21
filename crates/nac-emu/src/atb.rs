@@ -16,7 +16,7 @@ use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
 
 use nac_atb::network::{BOX_ADDRESS, BROKER_PORT, DNS_ADDRESS, HEAD_UNIT_ADDRESS, PREFIX, SUBNET};
-use nac_atb::{Identity, Links, TelematicsBox};
+use nac_atb::{Fix, Identity, Links, TelematicsBox};
 
 use crate::usb;
 
@@ -78,9 +78,10 @@ pub(crate) fn qemu_args(ports: AtbPorts) -> Vec<String> {
 }
 
 /// Starts the box (an ATB2 EU, the kind the head unit expects in a European car) on QEMU's
-/// links, logging to `log`. QEMU must be up (see [`TelematicsBox::start`]).
-pub(crate) fn start(ports: AtbPorts, log: File) -> io::Result<TelematicsBox> {
-    TelematicsBox::start(ports.links(), Identity::atb2_eu(), Some(log))
+/// links, reporting `fix` on `atb/location` and logging to `log`. QEMU must be up (see
+/// [`TelematicsBox::start`]).
+pub(crate) fn start(ports: AtbPorts, fix: Fix, log: File) -> io::Result<TelematicsBox> {
+    TelematicsBox::start(ports.links(), Identity::atb2_eu(), fix, Some(log))
 }
 
 #[cfg(test)]
@@ -109,10 +110,11 @@ mod tests {
         let netdevs = values(&args, "-netdev");
         let user = netdevs.iter().find(|n| n.starts_with("user,")).unwrap();
         for option in [
-            "net=172.31.254.0/24",
-            "host=172.31.254.253",
-            "dhcpstart=172.31.254.254",
-            "hostfwd=tcp:127.0.0.1:4603-172.31.254.254:1883",
+            "net=192.168.193.0/24",
+            "host=192.168.193.1",
+            "dhcpstart=192.168.193.2",
+            "dns=192.168.193.254",
+            "hostfwd=tcp:127.0.0.1:4603-192.168.193.2:1883",
         ] {
             assert!(user.contains(option), "{user} lacks {option}");
         }

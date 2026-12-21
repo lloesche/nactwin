@@ -10,19 +10,22 @@
 //!
 //! - [`device`]: the box as a USB device, a CDC Ethernet function with its identity (speaking
 //!   `nac_link::usbredir` to QEMU's `usb-redir` device);
+//! - [`location`]: the car's emulated location and its `$GPRMC` payload for `atb/location`;
 //! - [`network`]: its IP side (QEMU's user-mode network) and what it lets through;
 //! - [`mqtt`]: the MQTT 3.1 client it needs;
-//! - [`telematics`]: its behaviour: state, mobile network, data channel, calls;
+//! - [`telematics`]: its behaviour: state, mobile network, location, data channel, calls;
 //! - [`runner`]: the running box, its links served by threads ([`TelematicsBox`]).
 //!
 //! Everything but [`runner`] is pure logic, tested on the host.
 
 pub mod device;
+pub mod location;
 pub mod mqtt;
 pub mod network;
 pub mod runner;
 pub mod telematics;
 
 pub use device::Identity;
+pub use nac_gnss::fix::Fix;
 pub use runner::{BoxTraffic, Control, Links, State, TelematicsBox};
 pub use telematics::Button;

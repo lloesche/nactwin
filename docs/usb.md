@@ -38,13 +38,26 @@ through libusb:
 
 [`nac-usb-hub`](../crates/nac-usb-hub) emulates both functions as a pure state machine on the host
 over `usb-redir` via `nac-link`'s shared `UsbRedirLink` runner (owned by each machine start in
-`nac-emu`). The hub function answers standard USB 2.0 hub class requests (accepting both
-`wValue = 0x2900` and `0x0000` for `GET_DESCRIPTOR`, tracking per-port power state, and reporting
-no over-current), while the HFC function exposes a vendor-specific interface (`0xff`) answering
-Microchip sequential register reads and writes (`0xc1`/`0x41`, `0x04`/`0x03`) with healthy VBUS
-and over-current defaults. The primary controller keeps four SuperSpeed ports (`p3=4`) for USB 3.0
-passthrough, and the onboard-hub controller keeps one unused SuperSpeed port (`p3=1`) so Linux's
-xHCI hub driver does not log a zero-port configuration error.
+`nac-emu`). Both functions match the car's USB string descriptors: the hub (`0x0424:0x4604`)
+exposes no manufacturer or product strings, and the Hub Feature Controller (`0x0424:0x2530`)
+exposes no manufacturer string and product string `"Bridge device"`. The hub function answers
+standard USB 2.0 hub class requests (accepting both `wValue = 0x2900` and `0x0000` for
+`GET_DESCRIPTOR`, tracking per-port power state, and reporting no over-current), while the HFC
+function exposes a vendor-specific interface (`0xff`) answering Microchip sequential register reads
+and writes (`0xc1`/`0x41`, `0x04`/`0x03`) with healthy VBUS and over-current defaults. The primary
+controller keeps four SuperSpeed ports (`p3=4`) for USB 3.0 passthrough, and the onboard-hub
+controller keeps one unused SuperSpeed port (`p3=1`) so Linux's xHCI hub driver does not log a
+zero-port configuration error.
+
+In the real car, the Hub Feature Controller (`0x0424:0x2530`) sits internally behind the hub on
+port 5 (`/sys/bus/usb/devices/3-1.5`), whereas QEMU's `usb-redir` cannot parent child devices
+behind a redirected hub, so the emulator attaches it on the same bus as a sibling
+(`/sys/bus/usb/devices/3-2`, Bus 3 device 3). An audit of the firmware's udev rules,
+`libUsbPlugIn.so`, `usbmgr_main`, `USBManagerApplication`, `libAfwUSBFrameworkService.so` and
+`conti_usbdiag` confirmed that nothing depends on the `3-1.5` parent-child path: `libUsbPlugIn.so`
+locates `0x0424:0x4604` by `(bus 3, device 2, class 0x09)` and opens `0x0424:0x2530` by VID:PID
+(`libusb_open_device_with_vid_pid`), while `conti_usbdiag` matches `0x0424:0x2530` by VID:PID and
+interface class `ff/ff/ff`.
 
 ## USB passthrough
 

@@ -15,15 +15,15 @@
 
 use std::net::Ipv4Addr;
 
-/// The link's addresses, as the firmware's ATB scripts configure them: the head unit `.254`,
-/// the box `.253` (its gateway), in `172.31.254.0/24`.
-pub const SUBNET: Ipv4Addr = Ipv4Addr::new(172, 31, 254, 0);
+/// The link's addresses, as in the car: the box `.1` (gateway and MQTT peer) and the head unit
+/// `.2` (`usb0`), in `192.168.193.0/24`.
+pub const SUBNET: Ipv4Addr = Ipv4Addr::new(192, 168, 193, 0);
 pub const PREFIX: u8 = 24;
-pub const BOX_ADDRESS: Ipv4Addr = Ipv4Addr::new(172, 31, 254, 253);
-pub const HEAD_UNIT_ADDRESS: Ipv4Addr = Ipv4Addr::new(172, 31, 254, 254);
-/// The DNS server the box hands out: within the link, but not the box's own address, which the
-/// user-mode network keeps for itself.
-pub const DNS_ADDRESS: Ipv4Addr = Ipv4Addr::new(172, 31, 254, 252);
+pub const BOX_ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 168, 193, 1);
+pub const HEAD_UNIT_ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 168, 193, 2);
+/// The DNS server the box hands out: within the link, distinct from both the box's gateway
+/// address and the head unit's DHCP address, as QEMU's user-mode network requires.
+pub const DNS_ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 168, 193, 254);
 /// The head unit's MQTT broker, which the box connects to.
 pub const BROKER_PORT: u16 = 1883;
 
@@ -225,9 +225,9 @@ mod tests {
     /// The user-mode network would hand these to the host's loopback interface.
     #[test]
     fn nothing_else_reaches_into_the_subnet_or_the_hosts_loopback() {
-        let first = Ipv4Addr::new(172, 31, 254, 1);
+        let other = Ipv4Addr::new(192, 168, 193, 10);
         for gate in [OPEN, CLOSED] {
-            for destination in [BOX_ADDRESS, first, DNS_ADDRESS] {
+            for destination in [BOX_ADDRESS, other, DNS_ADDRESS] {
                 assert!(!gate.passes(&tcp(destination, (40000, 4444), TCP_SYN)), "{destination}");
                 assert!(!gate.passes(&tcp(destination, (40000, 4444), TCP_ACK)), "{destination}");
                 assert!(!gate.passes(&udp(destination, (40000, 4444))), "{destination}");

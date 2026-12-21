@@ -140,7 +140,8 @@ impl Start {
             .context(|| "starting the emulated onboard USB hub".into())?;
         start.usb_hub = Some(usb_hub);
         if let (Some(ports), Some(log)) = (atb_ports, atb_log) {
-            let atb = atb::start(ports, log).context(|| "starting the telematics box".into())?;
+            let atb = atb::start(ports, config.atb_location, log)
+                .context(|| "starting the telematics box".into())?;
             start.atb = Some(atb);
         }
         // The chip serves its link until this start's QEMU ends it.

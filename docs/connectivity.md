@@ -20,11 +20,11 @@ list.
 
 The ATB is PSA's telematics unit with its own SIM: it places the emergency (eCall) and
 assistance calls its roof buttons ask for, and is the head unit's mobile data connection. It
-attaches to the head unit as a **USB network device** (product string `PSA PEUGEOT CITROEN`,
-product id `0201` for the ATB2 EU; the vendor id isn't checked), the head unit `172.31.254.254`
-and the box `172.31.254.253`, its gateway, and the two talk **MQTT** over that link, the box
-connecting to the head unit's broker (`atb/state`, `atb/telco/status`, `atb/hmi_req` from the box;
-`btel/telco/con_req`, `btel/hmi_ack` from the head unit).
+attaches to the head unit as a **USB network device** (manufacturer `SIERRA WIRELESS`, product
+string `PSA PEUGEOT CITROEN`, product id `0201` for the ATB2 EU; the vendor id isn't checked), the
+head unit `192.168.193.2` and the box `192.168.193.1`, its gateway, and the two talk **MQTT** over
+that link, the box connecting to the head unit's broker (`atb/location`, `atb/telco/status`,
+`atb/state`, `atb/hmi_req` from the box; `btel/telco/con_req`, `btel/hmi_ack` from the head unit).
 
 The box's identity, link, topics and pop-ups, and the emulated box, are in [atb.md](atb.md).
 

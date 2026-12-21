@@ -31,13 +31,13 @@ pub struct Identity {
 }
 
 impl Identity {
-    /// The ATB2 EU: product id `0201`, product string `PSA PEUGEOT CITROEN`, vendor `114f`
-    /// (the vendor id the firmware's registry records for the box, though nothing checks it).
+    /// The ATB2 EU: vendor `114f` (`SIERRA WIRELESS`), product id `0201`, product string
+    /// `PSA PEUGEOT CITROEN`, matching the real car's telematics box.
     pub fn atb2_eu() -> Self {
         Self {
             vendor_id: 0x114f,
             product_id: 0x0201,
-            manufacturer: "PSA PEUGEOT CITROEN".into(),
+            manufacturer: "SIERRA WIRELESS".into(),
             product: "PSA PEUGEOT CITROEN".into(),
             serial: "NACTWIN0001".into(),
             host_mac: [0x02, 0x50, 0x53, 0x41, 0x00, 0x01],
@@ -493,6 +493,7 @@ mod tests {
         let device = device();
         let (_, descriptor) = get(&device, 0x0100, 18);
         assert_eq!(&descriptor[8..12], &[0x4f, 0x11, 0x01, 0x02]);
+        assert_eq!(string(&device, STRING_MANUFACTURER), "SIERRA WIRELESS");
         assert_eq!(string(&device, STRING_PRODUCT), "PSA PEUGEOT CITROEN");
         // A locally administered address, so Linux names the interface usb0.
         let mac = string(&device, STRING_MAC);

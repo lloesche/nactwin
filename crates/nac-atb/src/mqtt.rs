@@ -18,11 +18,17 @@ pub enum Incoming {
     Other(u8),
 }
 
+/// Upper bound on one incoming MQTT packet (header + payload), keeping host buffers bounded
+/// against a misbehaving broker.
+pub const MAX_PACKET_SIZE: usize = 64 * 1024;
+
 /// A packet the client can't read: the connection can't go on.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum MalformedPacket {
     #[error("MQTT remaining length doesn't end")]
     Length,
+    #[error("MQTT packet exceeds {MAX_PACKET_SIZE} bytes")]
+    TooLarge,
     #[error("MQTT packet of type {0} is truncated")]
     Truncated(u8),
 }
@@ -98,6 +104,9 @@ pub fn decode(buffer: &mut Vec<u8>) -> Result<Option<Incoming>, MalformedPacket>
         if at > 4 {
             return Err(MalformedPacket::Length);
         }
+    }
+    if at.saturating_add(length) > MAX_PACKET_SIZE {
+        return Err(MalformedPacket::TooLarge);
     }
     if buffer.len() < at + length {
         return Ok(None);
@@ -179,11 +188,13 @@ mod tests {
     }
 
     #[test]
-    fn refuses_endless_lengths_and_truncated_packets() {
+    fn refuses_endless_lengths_oversized_headers_and_truncated_packets() {
         assert_eq!(
             decode(&mut vec![0x30, 0xff, 0xff, 0xff, 0xff, 0x01]),
             Err(MalformedPacket::Length)
         );
+        // Header declaring ~131 KiB remaining length is rejected immediately without buffering body.
+        assert_eq!(decode(&mut vec![0x30, 0xff, 0xff, 0x07]), Err(MalformedPacket::TooLarge));
         assert_eq!(decode(&mut vec![0x30, 0x01, 0x00]), Err(MalformedPacket::Truncated(3)));
     }
 

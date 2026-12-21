@@ -20,8 +20,9 @@ use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
+use nac_gnss::fix::Fix;
 use nac_link::Traffic;
 use nac_link::deadline::{Deadline, Stop, stopped};
 use nac_link::netdev::{FrameBuffer, stream_frame};
@@ -171,19 +172,25 @@ impl UsbRedirObserver for AtbUsbObserver {
 const USB_ATTACH_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often a link that isn't up is tried again.
 const RETRY: Duration = Duration::from_millis(500);
-/// How long a wait for data lasts before the thread checks whether it is to stop.
-const POLL: Duration = Duration::from_millis(250);
-/// The MQTT keep-alive the box asks for, and how often it pings.
-const KEEP_ALIVE: Duration = Duration::from_secs(60);
-const PING: Duration = Duration::from_secs(20);
+/// How long a wait for data lasts before the thread checks whether it is to stop or publish.
+const POLL: Duration = Duration::from_millis(100);
+/// The MQTT keep-alive the box asks for (matching the car's 30 s session), and how often it pings.
+const KEEP_ALIVE: Duration = Duration::from_secs(30);
+const PING: Duration = Duration::from_secs(10);
 
 /// What a link's thread runs.
 type LinkThread = Box<dyn FnOnce(&Arc<Shared>) + Send>;
 
 impl TelematicsBox {
-    /// Starts the box on QEMU's links, each served by a thread, logging to `log`. QEMU must be
-    /// up: it doesn't survive a client on a link before it has finished starting.
-    pub fn start(links: Links, identity: Identity, log: Option<File>) -> io::Result<Self> {
+    /// Starts the box on QEMU's links, each served by a thread, reporting `fix` on `atb/location`
+    /// and logging to `log`. QEMU must be up: it doesn't survive a client on a link before it has
+    /// finished starting.
+    pub fn start(
+        links: Links,
+        identity: Identity,
+        fix: Fix,
+        log: Option<File>,
+    ) -> io::Result<Self> {
         let shared = Arc::new(Shared {
             stop: Stop::default(),
             state: Mutex::default(),
@@ -198,7 +205,7 @@ impl TelematicsBox {
         let runs: [(&str, LinkThread); 3] = [
             ("usb", Box::new(move |shared| serve_usb(shared, links.usb, identity))),
             ("network", Box::new(move |shared| serve_network(shared, links.network))),
-            ("mqtt", Box::new(move |shared| serve_mqtt(shared, links.mqtt, &presses))),
+            ("mqtt", Box::new(move |shared| serve_mqtt(shared, links.mqtt, fix, &presses))),
         ];
         for (name, run) in runs {
             let shared = atb.shared.clone();
@@ -328,8 +335,8 @@ fn run_network(shared: &Shared, stream: TcpStream) -> io::Result<()> {
 
 /// The MQTT link: connects to the head unit's broker, again whenever it goes away, and runs the
 /// box's behaviour.
-fn serve_mqtt(shared: &Shared, addr: SocketAddr, presses: &Receiver<Button>) {
-    let mut telematics = Telematics::new(Network::default());
+fn serve_mqtt(shared: &Shared, addr: SocketAddr, fix: Fix, presses: &Receiver<Button>) {
+    let mut telematics = Telematics::new(Network::default(), fix);
     // A failed handshake is logged once until one succeeds: while the head unit boots, the
     // broker isn't there for minutes.
     let mut reported_failure = false;
@@ -355,7 +362,7 @@ fn serve_mqtt(shared: &Shared, addr: SocketAddr, presses: &Receiver<Button>) {
         }
         // Presses while the broker is away still count: the box's calls don't need it, and
         // the head unit hears of them when the box is back.
-        for event in telematics.tick(Instant::now()).1 {
+        for event in telematics.advance_calls(Instant::now()) {
             record(shared, &telematics, Some(event));
         }
         while let Ok(button) = presses.try_recv() {
@@ -441,7 +448,7 @@ impl Broker {
                 publications.extend(answer);
                 record(shared, telematics, event);
             }
-            let (due, events) = telematics.tick(Instant::now());
+            let (due, events) = telematics.tick(Instant::now(), SystemTime::now());
             publications.extend(due);
             for event in events {
                 record(shared, telematics, Some(event));
@@ -555,7 +562,7 @@ mod tests {
             network: network.local_addr().unwrap(),
             mqtt: broker.local_addr().unwrap(),
         };
-        let mut atb = TelematicsBox::start(links, Identity::atb2_eu(), None).unwrap();
+        let mut atb = TelematicsBox::start(links, Identity::atb2_eu(), Fix::PARKED, None).unwrap();
 
         let mut qemu = accept(&usb);
         qemu.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -594,5 +601,59 @@ mod tests {
         assert!(stopping.elapsed() < Duration::from_secs(3), "{:?}", stopping.elapsed());
         assert!(atb.threads.is_empty(), "all joined");
         assert!(!atb.control().state().attached);
+    }
+
+    fn read_mqtt_packet(stream: &mut TcpStream, buffer: &mut Vec<u8>) -> Incoming {
+        let mut chunk = [0u8; 4096];
+        loop {
+            if let Some(pkt) = mqtt::decode(buffer).unwrap() {
+                return pkt;
+            }
+            let n = stream.read(&mut chunk).unwrap();
+            assert!(n > 0, "unexpected EOF while reading MQTT packet");
+            buffer.extend_from_slice(&chunk[..n]);
+        }
+    }
+
+    #[test]
+    fn mqtt_session_uses_car_client_id_and_rejects_oversized_packet() {
+        let listen = || TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let (usb, network, broker) = (listen(), listen(), listen());
+        let links = Links {
+            usb: usb.local_addr().unwrap(),
+            network: network.local_addr().unwrap(),
+            mqtt: broker.local_addr().unwrap(),
+        };
+        let mut atb = TelematicsBox::start(links, Identity::atb2_eu(), Fix::PARKED, None).unwrap();
+
+        let mut mqtt = accept(&broker);
+        mqtt.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        mqtt.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+
+        // Read CONNECT packet and verify car client id ("client-id") and 30 s keep-alive.
+        let mut connect_raw = vec![0u8; mqtt::connect(CLIENT_ID, 30).len()];
+        mqtt.read_exact(&mut connect_raw).unwrap();
+        assert_eq!(connect_raw, mqtt::connect("client-id", 30));
+
+        // Reply CONNACK OK; box subscribes and immediately publishes location, status, state.
+        mqtt.write_all(&[0x20, 0x02, 0x00, 0x00]).unwrap();
+        let mut rx = Vec::new();
+        assert_eq!(read_mqtt_packet(&mut mqtt, &mut rx), Incoming::Other(8)); // SUBSCRIBE
+        let topics: Vec<String> = (0..3)
+            .map(|_| match read_mqtt_packet(&mut mqtt, &mut rx) {
+                Incoming::Publish { topic, .. } => topic,
+                other => panic!("expected PUBLISH, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(topics, ["atb/location", "atb/telco/status", "atb/state"]);
+
+        // An oversized header from a misbehaving broker drops the session immediately.
+        let _ = mqtt.write_all(&[0x30, 0xff, 0xff, 0x07]); // PUBLISH remaining length ~131 KiB
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while atb.control().state().broker {
+            assert!(Instant::now() < deadline, "oversized broker header did not end session");
+            thread::sleep(Duration::from_millis(20));
+        }
+        atb.stop();
     }
 }
