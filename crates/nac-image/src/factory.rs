@@ -52,6 +52,10 @@ pub fn hwinfo() -> HwInfo {
     // byte 3 is the Wi-Fi crystal trim: 0 selects the board's default (70);
     // the remaining bytes are reserved and stay 0.
     HwInfo::new()
+        // Synthetic 20-character uppercase ASCII-hex UIN (`0D01` Wave 2 prefix + ASCII "NACTWIN"
+        // + 0x01) so firmware consumers read a valid non-zero unit identifier instead of falling
+        // back to the all-zero factory default (see docs/imageio.md).
+        .with(key::SSW_UIN, b"0D014E41435457494E01")
         // The machine id is the serial's ASCII in hex, so it is the unit's for good.
         .with(key::SERIAL_NUMBER_DEVICE, b"NACTWIN000000001")
         // Unicast addresses, valid in either byte order the firmware may read them in: the
@@ -327,6 +331,11 @@ mod tests {
         }
         let serial = info.get(key::SERIAL_NUMBER_DEVICE).unwrap();
         assert!(serial.len() <= 16 && serial.is_ascii());
+        let uin = info.get(key::SSW_UIN).unwrap();
+        assert_eq!(uin.len(), 20);
+        assert!(uin.starts_with(b"0D01"), "Wave 2 UIN prefix");
+        assert!(uin.iter().all(|b| matches!(b, b'0'..=b'9' | b'A'..=b'F')));
+        assert_ne!(&uin[4..], b"0000000000000000", "non-zero SoC identifier suffix");
         assert_eq!(info.get(key::MMS_VIDEO_ENABLED), Some(&[0][..]));
     }
 
@@ -554,7 +563,15 @@ mod tests {
         nba::BlockState::of(oob[Layout::UNIT.oob - 8..].try_into().unwrap())
     }
 
-    fn legacy_hwinfo_without_video() -> HwInfo {
+    fn read_hwinfo(image: &mut Cursor<Vec<u8>>, chip: Chip) -> HwInfo {
+        let mut flash = ImageFlash::new(chip, image);
+        let map = Map::scan(&mut flash, Layout::UNIT, Volume::UNIT).unwrap();
+        let (_, bytes) =
+            nba::read_image(&mut flash, Layout::UNIT, &map, ImageId::HWINFO).unwrap().unwrap();
+        HwInfo::parse(&bytes[nac_iio::image::HEADER_SIZE..]).unwrap()
+    }
+
+    fn legacy_hwinfo() -> HwInfo {
         HwInfo::new()
             .with(key::SERIAL_NUMBER_DEVICE, b"CUSTOM0000000001")
             .with(key::BT_MACADDR, &[0x02, 0x4e, 0x41, 0x43, 0x01, 0x02])
@@ -570,7 +587,7 @@ mod tests {
         let (hwi_leb, _) = nba::place(ImageId::HWINFO).unwrap();
 
         let mut image = erased_raw_partition(chip);
-        let legacy_bytes = legacy_hwinfo_without_video().image([0, 0, 0, 2], Writes::FIRST);
+        let legacy_bytes = legacy_hwinfo().image([0, 0, 0, 2], Writes::FIRST);
         write_test_leb(&mut image, chip, 16, hwi_leb, 1, 1, &legacy_bytes);
 
         assert!(provision(&mut image, chip, ProvisionOptions::default()).unwrap());
@@ -591,6 +608,7 @@ mod tests {
         assert_eq!(hdr.writes, Writes { count: 2, generation: 1 });
         let parsed = HwInfo::parse(&bytes[nac_iio::image::HEADER_SIZE..]).unwrap();
         assert_eq!(parsed.get(key::SERIAL_NUMBER_DEVICE), Some(&b"CUSTOM0000000001"[..]));
+        assert_eq!(parsed.get(key::SSW_UIN), hwinfo().get(key::SSW_UIN));
         assert_eq!(parsed.get(key::MMS_VIDEO_ENABLED), Some(&[0][..]));
 
         // Toggling usb_video updates MMS_VIDEO_ENABLED in place while keeping other keys intact.
@@ -599,22 +617,52 @@ mod tests {
         assert!(!provision(&mut image, chip, enabled).unwrap(), "idempotent once enabled");
         assert_eq!(peb_state(&mut image, chip, 17), nba::BlockState::Discarded);
         assert_eq!(peb_state(&mut image, chip, 18), nba::BlockState::InUse);
-        let mut flash = ImageFlash::new(chip, &mut image);
-        let map = Map::scan(&mut flash, Layout::UNIT, Volume::UNIT).unwrap();
-        let (_, bytes) =
-            nba::read_image(&mut flash, Layout::UNIT, &map, ImageId::HWINFO).unwrap().unwrap();
-        let parsed = HwInfo::parse(&bytes[nac_iio::image::HEADER_SIZE..]).unwrap();
+        let parsed = read_hwinfo(&mut image, chip);
         assert_eq!(parsed.get(key::SERIAL_NUMBER_DEVICE), Some(&b"CUSTOM0000000001"[..]));
         assert_eq!(parsed.get(key::MMS_VIDEO_ENABLED), Some(&[1][..]));
 
         // Switching back to the default (usb_video = false) restores 0x00 idempotently.
         assert!(provision(&mut image, chip, ProvisionOptions::default()).unwrap());
         assert!(!provision(&mut image, chip, ProvisionOptions::default()).unwrap());
-        let mut flash = ImageFlash::new(chip, &mut image);
-        let map = Map::scan(&mut flash, Layout::UNIT, Volume::UNIT).unwrap();
-        let (_, bytes) =
-            nba::read_image(&mut flash, Layout::UNIT, &map, ImageId::HWINFO).unwrap().unwrap();
-        let parsed = HwInfo::parse(&bytes[nac_iio::image::HEADER_SIZE..]).unwrap();
+        assert_eq!(read_hwinfo(&mut image, chip).get(key::MMS_VIDEO_ENABLED), Some(&[0][..]));
+    }
+
+    #[test]
+    fn existing_hwinfo_merges_missing_uin_and_preserves_custom_uin() {
+        let chip = Chip { blocks: 96, ..Chip::UNIT };
+        let (hwi_leb, _) = nba::place(ImageId::HWINFO).unwrap();
+
+        // A pre-UIN NAND that already carries MMS_VIDEO_ENABLED = 0x00 upgrades solely via
+        // merge_missing to add SSW_UIN while keeping existing keys untouched.
+        let mut missing_uin = erased_raw_partition(chip);
+        let pre_uin =
+            legacy_hwinfo().with(key::MMS_VIDEO_ENABLED, &[0]).image([0, 0, 0, 1], Writes::FIRST);
+        write_test_leb(&mut missing_uin, chip, 16, hwi_leb, 1, 1, &pre_uin);
+        assert!(provision(&mut missing_uin, chip, ProvisionOptions::default()).unwrap());
+        let snapshot = missing_uin.get_ref().clone();
+        assert!(!provision(&mut missing_uin, chip, ProvisionOptions::default()).unwrap());
+        assert_eq!(missing_uin.get_ref(), &snapshot, "repeat provision is a no-op");
+        assert_eq!(peb_state(&mut missing_uin, chip, 16), nba::BlockState::Discarded);
+        assert_eq!(peb_state(&mut missing_uin, chip, 17), nba::BlockState::InUse);
+        let parsed = read_hwinfo(&mut missing_uin, chip);
+        assert_eq!(parsed.get(key::SERIAL_NUMBER_DEVICE), Some(&b"CUSTOM0000000001"[..]));
+        assert_eq!(parsed.get(key::SSW_UIN), hwinfo().get(key::SSW_UIN));
+        assert_eq!(parsed.get(key::MMS_VIDEO_ENABLED), Some(&[0][..]));
+
+        // An existing custom SSW_UIN is preserved while other missing keys are merged.
+        let mut custom_img = erased_raw_partition(chip);
+        let custom_uin = b"0D01ABCDEF0123456789";
+        let custom_hwi =
+            legacy_hwinfo().with(key::SSW_UIN, custom_uin).image([0, 0, 0, 1], Writes::FIRST);
+        write_test_leb(&mut custom_img, chip, 16, hwi_leb, 1, 1, &custom_hwi);
+        assert!(provision(&mut custom_img, chip, ProvisionOptions::default()).unwrap());
+        let snapshot = custom_img.get_ref().clone();
+        assert!(!provision(&mut custom_img, chip, ProvisionOptions::default()).unwrap());
+        assert_eq!(custom_img.get_ref(), &snapshot, "repeat provision is a no-op");
+        assert_eq!(peb_state(&mut custom_img, chip, 16), nba::BlockState::Discarded);
+        assert_eq!(peb_state(&mut custom_img, chip, 17), nba::BlockState::InUse);
+        let parsed = read_hwinfo(&mut custom_img, chip);
+        assert_eq!(parsed.get(key::SSW_UIN), Some(&custom_uin[..]));
         assert_eq!(parsed.get(key::MMS_VIDEO_ENABLED), Some(&[0][..]));
     }
 
@@ -627,7 +675,7 @@ mod tests {
         // Put HWINFO_ALT at the maximum positive distance (0x7FFF) ahead of HWINFO so bumping
         // generation on an in-place rewrite would invert `Writes::newer_than`.
         let mut paired = erased_raw_partition(chip);
-        let legacy = legacy_hwinfo_without_video();
+        let legacy = legacy_hwinfo();
         let std_bytes = legacy.image([0, 0, 0, 1], Writes { count: 1, generation: 1 });
         let alt_bytes = nac_iio::image::fli(
             ImageId::HWINFO_ALT,
@@ -656,6 +704,7 @@ mod tests {
         );
         let parsed = HwInfo::parse(&hwi_cached[nac_iio::image::HEADER_SIZE..]).unwrap();
         assert_eq!(parsed.get(key::SERIAL_NUMBER_DEVICE), Some(&b"CUSTOM0000000001"[..]));
+        assert_eq!(parsed.get(key::SSW_UIN), hwinfo().get(key::SSW_UIN));
         assert_eq!(parsed.get(key::MMS_VIDEO_ENABLED), Some(&[0][..]));
     }
 
@@ -666,7 +715,7 @@ mod tests {
 
         // Corrupt HwInfo CRC inside a valid FLI wrapper: left untouched without leaking PEBs.
         let mut corrupt = erased_raw_partition(chip);
-        let mut bad_container = legacy_hwinfo_without_video().container();
+        let mut bad_container = legacy_hwinfo().container();
         bad_container[8] ^= 1;
         let bad_fli =
             nac_iio::image::fli(ImageId::HWINFO, [0, 0, 0, 1], Writes::FIRST, &bad_container);
@@ -679,7 +728,7 @@ mod tests {
 
         // Full NBA volume (0 erased PEBs left): upgrade fails with StorageFull and leaves PEB 16 InUse.
         let mut full = erased_raw_partition(chip);
-        let legacy_bytes = legacy_hwinfo_without_video().image([0, 0, 0, 1], Writes::FIRST);
+        let legacy_bytes = legacy_hwinfo().image([0, 0, 0, 1], Writes::FIRST);
         write_test_leb(&mut full, chip, 16, hwi_leb, 1, 1, &legacy_bytes);
         for (i, peb) in (17..Volume::UNIT.usable().end).enumerate() {
             write_test_leb(&mut full, chip, peb, 20 + (i as u32 % 30), 2 + i as u32, 1, b"fill");

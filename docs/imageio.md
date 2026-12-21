@@ -88,14 +88,16 @@ container of keys, entry after entry, without a header of its own:
 | 8 | size | the value, padded with zeros to a multiple of 4 |
 
 Readers walk the entries from the start and check each one they pass, so a bad entry hides all
-keys behind it. Programs ask the persistence for the resource `ERG_OIP_HWI_…`, whose id is
-`0x0200` and the key (`ssw_ergUserReadData`, or `pclKeyReadData` through the `hwinfo` plugin).
-The keys of the resource table, with what reads them:
+keys behind it. Programs ask the persistence for the resource (`ERG_OIP_HWI_…` for the unprefixed
+names below, or the full name where shown), whose id is `0x0200` and the key (`ssw_ergUserReadData`,
+or `pclKeyReadData` through the `hwinfo` plugin). The keys of the resource table, with what reads
+them:
 
 | Key | Resource | Size | Read by |
 |---|---|---|---|
 | `0x0000`–`0x0006` | `HW_VERSION`, `HW_MODUL_ID`, `PLATFORM_ID`, `OEM_SUPPLIER_ID`, `PRODUCTION_DATE`, `SERIAL_NUMBER`, `SVA2C` | 4, 4, 4, 4, 4, 16, 16 | Wi-Fi manager (`HW_VERSION` selects its MIB), `swl-manager` |
 | `0x010E`–`0x0115` | `HAB_SRK0`–`7` | 11 | diagnosis |
+| `0x400D` | `ERG_OVIP_SSW_UIN` | 20 | `libsecuUtils`, `DiagSvcTsw`, `DiagSvcPrdRdbi`, `ApplicationInstaller`, `NavKitApp`, `GenKit`, `TsmMiddleware`, `libBrwSystemPlugin`, `libAndroidAutoAppLogic`, `libMediaAppLogic`: 20 uppercase ASCII hex characters (`0D01` Wave 2 prefix + 8-byte SoC identifier); without it persistence falls back to twenty `'0'` characters |
 | `0x8100`–`0x8102` | `PRODUCTION_DATE_DEVICE`, `SERIAL_NUMBER_DEVICE`, `SVA2C_DEVICE` | 4, 16, 16 | `oip-ssw-unique-machine-id`: the machine id is the serial's ASCII in hex, padded with `30`; without a serial it makes a random one and logs that the unit was not set up |
 | `0x8103` | `CUSTOMER_PRODUCT_ID` | 4 | `swl-manager` |
 | `0x8104`, `0x8106`, `0x8109` | `BT_MACADDR`, `WIFI_MACADDR`, `ETH_MACADDR` | 6 | `csr_chip_power`, the Bluetooth service, the Wi-Fi library (the Wi-Fi address least significant byte first) |
@@ -246,6 +248,7 @@ The emulated unit's hardware info ([`factory::hwinfo`](../crates/nac-image/src/f
 | Key | Value |
 |---|---|
 | `CONN_CONFIG` | byte 0 1 (as the other keys' format versions), board type 3 (Wave 2), sub-variant 0 (CSR 9300), crystal trim 0 (the board's default, 70) |
+| `SSW_UIN` | `0D014E41435457494E01`: synthetic 20-character uppercase ASCII-hex UIN (`0D01` Wave 2 prefix + ASCII `"NACTWIN"` + `0x01`) |
 | `SERIAL_NUMBER_DEVICE` | `NACTWIN000000001`: the machine id `4e41435457494e303030303030303031` |
 | `BT_MACADDR`, `WIFI_MACADDR` | `02:4E:41:43:01:02`, locally administered, and `00:00:5E:00:53:10`, universal, from the block for documentation (RFC 7042; CSR's Wi-Fi SME refuses a locally administered address), each unicast in either byte order |
 | `DIRANA_HERO_CONFIG` | version 2 (33 bytes): two antennas (phase diversity), `agc1`, `agc2`, `ab`, `co` 0, the GPIOs unused (`0xFF`: the tuner is polled) |

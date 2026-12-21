@@ -25,6 +25,9 @@ use crate::image::{self, ImageId, Writes};
 pub mod key {
     /// `ERG_OIP_HWI_HW_VERSION`, 4 bytes.
     pub const HW_VERSION: u16 = 0x0000;
+    /// `ERG_OVIP_SSW_UIN`, 20 uppercase ASCII hex characters: the unit's OVIP Unique
+    /// Identification Number (`0D01` Wave 2 prefix followed by an 8-byte SoC identifier in hex).
+    pub const SSW_UIN: u16 = 0x400d;
     /// `ERG_OIP_HWI_SERIAL_NUMBER_DEVICE`, up to 16 bytes of text: the machine id's source.
     pub const SERIAL_NUMBER_DEVICE: u16 = 0x8101;
     /// `ERG_OIP_HWI_BT_MACADDR`, 6 bytes.

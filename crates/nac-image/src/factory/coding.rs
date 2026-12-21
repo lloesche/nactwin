@@ -83,6 +83,9 @@ const CAR: &[DefaultValue] = &[
     value("Vehicle", "ERG_OVIP_E88_BTEL_ODS_TYPE_000", "01"),
     value("Vehicle", "ERG_OVIP_AKS_BTEL_AAS_000", "01"),
     value("Vehicle", "ERG_OVIP_DZK_BTEL_DRIVER_REST_CFG_000", "01"),
+    // `ERG_OVIP_DTR_BTEL_ENGINEERING_MODE_000` (`0xA781`) = `01` makes `sem_dm_server`
+    // (`ovip-core-ssw-semdaemon.service`) create `/tmp/.startSEMApplication` at boot, which
+    // satisfies `ConditionPathExists` and triggers `ovip-sys-spy-semapplication.service`.
     flag("Vehicle", "ERG_OVIP_DTR_BTEL_ENGINEERING_MODE_000"),
     // Clock: cluster alone shows the clock; settings menu, GPS sync and Berlin timezone (UTC+1).
     flag_off("Clock", "ERG_DSN_BTEL_DATE_TIME_DISP_000"),
@@ -566,5 +569,26 @@ mod tests {
 
         assert!(report.catalogue[ml_switch].flag);
         assert_eq!(values[ml_switch], "01");
+    }
+
+    #[test]
+    fn car_coding_enables_engineering_mode_for_sem_application() {
+        let key = "ERG_OVIP_DTR_BTEL_ENGINEERING_MODE_000";
+        let table = serde_json::json!({"resources": {
+            key: {
+                "responsible": "ovip-core-ssw-diag-telecoding",
+                "permission": "RW",
+                "max_size": "1",
+            },
+        }});
+        let factory = serde_json::json!({"resources": {
+            key: {"size": "1", "data": "00"},
+        }});
+        let resources = catalogue(&table.to_string(), &factory.to_string(), "{}").unwrap();
+        let (values, report) = effective(resources, &Coding::new());
+        assert!(report.ignored.is_empty());
+        assert!(report.catalogue[key].flag);
+        assert_eq!(report.catalogue[key].factory, "00");
+        assert_eq!(values[key], "01");
     }
 }
