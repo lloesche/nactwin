@@ -37,6 +37,9 @@ use crate::location;
 /// How often the box repeats its network status and state (2 Hz, matching the car's recording;
 /// `atb/location` goes out on every second tick, at 1 Hz).
 pub const STATUS_INTERVAL: Duration = Duration::from_millis(500);
+/// How long an overhead SOS or assistance button must be held before the box starts a call
+/// (matching the Citroën Connect Box manual; a brief press ends an active call).
+pub const HOLD_TO_CALL: Duration = Duration::from_secs(2);
 /// How long a simulated call takes to connect.
 pub const CONNECT_DELAY: Duration = Duration::from_secs(4);
 /// How long a simulated call lasts unless its button ends it first.
@@ -143,6 +146,8 @@ pub struct Telematics {
     fix: Fix,
     data_channel: bool,
     call: Option<Call>,
+    /// Overhead button currently held while waiting for [`HOLD_TO_CALL`].
+    held: Option<(Button, Instant)>,
     /// The head unit may still show this alert if the call ended during an outage.
     published_popup: Option<(u32, Button, bool)>,
     online: bool,
@@ -162,6 +167,7 @@ impl Telematics {
             fix: if fix.is_valid() { fix } else { Fix::PARKED },
             data_channel: false,
             call: None,
+            held: None,
             published_popup: None,
             online: false,
             last_status: None,
@@ -205,6 +211,17 @@ impl Telematics {
         self.call.map(|call| call.button)
     }
 
+    /// Whether an overhead button is currently held down waiting for [`HOLD_TO_CALL`].
+    pub fn is_button_held(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// Aborts any pending overhead button hold without affecting an already-active call (e.g.
+    /// when cutting vehicle power, stopping the machine, or restarting the box).
+    pub fn cancel_hold(&mut self) {
+        self.held = None;
+    }
+
     /// Advances any active call while disconnected from the broker, returning events without
     /// formatting periodic MQTT payloads.
     pub fn advance_calls(&mut self, now: Instant) -> Vec<Event> {
@@ -245,15 +262,21 @@ impl Telematics {
     fn advance_call(&mut self, now: Instant) -> (Vec<Publication>, Vec<Event>) {
         let mut publications = Vec::new();
         let mut events = Vec::new();
+        if self.call.is_none()
+            && let Some((button, since)) = self.held
+            && now.saturating_duration_since(since) >= HOLD_TO_CALL
+        {
+            self.held = None;
+            let (started_pubs, event) = self.start_call(button, now);
+            publications.extend(started_pubs);
+            events.push(event);
+            return (publications, events);
+        }
         if let Some(mut call) = self.call {
             let elapsed = now.saturating_duration_since(call.started);
             if elapsed >= CALL_DURATION {
-                let (delete, event) = self.end_call(call);
-                publications.push(delete);
-                publications.extend(self.status());
-                // Match `press()`: push immediate status/state without incrementing `status_ticks`
-                // so the next periodic tick (STATUS_INTERVAL later) keeps its location parity.
-                self.last_status = Some(now);
+                let (ended_pubs, event) = self.end_call(call, now);
+                publications.extend(ended_pubs);
                 events.push(event);
             } else if !call.connected && elapsed >= CONNECT_DELAY {
                 call.connected = true;
@@ -321,38 +344,75 @@ impl Telematics {
         }
     }
 
-    /// A press of an overhead button: starts its call, or ends the call it started.
-    pub fn press(&mut self, button: Button, now: Instant) -> (Vec<Publication>, Option<Event>) {
+    /// Handles a raw overhead button edge (`down == true` on press, `false` on release).
+    ///
+    /// Pressing the active call's button ends the call at once; when idle, holding a button for
+    /// [`HOLD_TO_CALL`] starts its call live while still held (releasing sooner cancels, while a
+    /// release at or after [`HOLD_TO_CALL`] still commits the completed hold even if no tick ran
+    /// in between).
+    pub fn button(
+        &mut self,
+        button: Button,
+        down: bool,
+        now: Instant,
+    ) -> (Vec<Publication>, Option<Event>) {
+        if !down {
+            if let Some((held, since)) = self.held
+                && held == button
+            {
+                self.held = None;
+                if self.call.is_none() && now.saturating_duration_since(since) >= HOLD_TO_CALL {
+                    let (publications, event) = self.start_call(button, since + HOLD_TO_CALL);
+                    return (publications, Some(event));
+                }
+            }
+            return (Vec::new(), None);
+        }
         match self.call {
             Some(call) if call.button == button => {
-                let (delete, event) = self.end_call(call);
-                let mut publications = vec![delete];
-                publications.extend(self.status());
-                self.last_status = Some(now);
+                self.held = None;
+                let (publications, event) = self.end_call(call, now);
                 (publications, Some(event))
             }
             // One call at a time, as the box has one modem.
             Some(_) => (Vec::new(), None),
             None => {
-                let popup_id = self.next_popup;
-                self.next_popup = self.next_popup % 100 + 1;
-                self.call = Some(Call { button, started: now, connected: false, popup: popup_id });
-                if self.online {
-                    self.published_popup = Some((popup_id, button, false));
+                if self.held.is_none() {
+                    self.held = Some((button, now));
                 }
-                let mut publications = vec![popup(popup_id, "New", button, false)];
-                publications.extend(self.status());
-                (publications, Some(Event::CallStarted(button)))
+                (Vec::new(), None)
             }
         }
     }
 
-    fn end_call(&mut self, call: Call) -> (Publication, Event) {
+    fn start_call(&mut self, button: Button, now: Instant) -> (Vec<Publication>, Event) {
+        let popup_id = self.next_popup;
+        self.next_popup = self.next_popup % 100 + 1;
+        self.call = Some(Call { button, started: now, connected: false, popup: popup_id });
+        if self.online {
+            self.published_popup = Some((popup_id, button, false));
+        }
+        let mut publications = vec![popup(popup_id, "New", button, false)];
+        publications.extend(self.status());
+        // Avoid duplicating `status()` if `tick()` runs at the same timestamp while keeping the
+        // initial `atb/location` publication when `last_status` is still `None`.
+        if self.last_status.is_some() {
+            self.last_status = Some(now);
+        }
+        (publications, Event::CallStarted(button))
+    }
+
+    fn end_call(&mut self, call: Call, now: Instant) -> (Vec<Publication>, Event) {
         self.call = None;
         if self.online {
             self.published_popup = None;
         }
-        (popup(call.popup, "Delete", call.button, call.connected), Event::CallEnded(call.button))
+        let mut publications = vec![popup(call.popup, "Delete", call.button, call.connected)];
+        publications.extend(self.status());
+        // Push immediate status/state without incrementing `status_ticks` so the next periodic
+        // tick (`STATUS_INTERVAL` later) preserves its 1 Hz `atb/location` parity.
+        self.last_status = Some(now);
+        (publications, Event::CallEnded(call.button))
     }
 }
 
@@ -549,13 +609,103 @@ mod tests {
         }
     }
 
+    /// Holds `button` for [`HOLD_TO_CALL`] starting at `down_at` and returns the publications and
+    /// events emitted when the call begins live while held.
+    fn hold_to_start(
+        atb: &mut Telematics,
+        button: Button,
+        down_at: Instant,
+    ) -> (Vec<Publication>, Vec<Event>) {
+        assert_eq!(atb.button(button, true, down_at), (vec![], None));
+        let result = atb.tick(down_at + HOLD_TO_CALL, utc());
+        atb.button(button, false, down_at + HOLD_TO_CALL);
+        result
+    }
+
+    #[test]
+    fn overhead_button_requires_hold_to_call_and_short_tap_cancels_active_call() {
+        let mut atb = Telematics::new(Network::default(), Fix::PARKED);
+        let t0 = Instant::now();
+
+        // Short release at HOLD_TO_CALL - 1 ms cancels without starting a call.
+        assert_eq!(atb.button(Button::Sos, true, t0), (vec![], None));
+        assert!(atb.is_button_held());
+        let (_, events) = atb.tick(t0 + HOLD_TO_CALL - Duration::from_millis(1), utc());
+        assert!(events.is_empty());
+        assert_eq!(atb.call(), None);
+        assert_eq!(
+            atb.button(Button::Sos, false, t0 + HOLD_TO_CALL - Duration::from_millis(1)),
+            (vec![], None)
+        );
+        assert!(!atb.is_button_held());
+        assert!(atb.tick(t0 + HOLD_TO_CALL * 2, utc()).1.is_empty());
+
+        // Holding to exact HOLD_TO_CALL starts the call live while still held.
+        let t1 = t0 + Duration::from_secs(5);
+        assert_eq!(atb.button(Button::Sos, true, t1), (vec![], None));
+        let (_, events) = atb.tick(t1 + HOLD_TO_CALL - Duration::from_millis(1), utc());
+        assert!(events.is_empty());
+        let (_, events) = atb.tick(t1 + HOLD_TO_CALL, utc());
+        assert_eq!(events, [Event::CallStarted(Button::Sos)]);
+        assert_eq!(atb.call(), Some(Button::Sos));
+        assert!(!atb.is_button_held());
+        // Releasing the same button after the call started does not end it.
+        assert_eq!(
+            atb.button(Button::Sos, false, t1 + HOLD_TO_CALL + Duration::from_millis(50)),
+            (vec![], None)
+        );
+        assert_eq!(atb.call(), Some(Button::Sos));
+        // A brief tap while active ends the call immediately.
+        let (_, event) = atb.button(Button::Sos, true, t1 + Duration::from_secs(3));
+        assert_eq!(event, Some(Event::CallEnded(Button::Sos)));
+        assert_eq!(atb.call(), None);
+
+        // Release at HOLD_TO_CALL without an intervening tick still starts the call cleanly.
+        let t2 = t1 + Duration::from_secs(10);
+        assert_eq!(atb.button(Button::Assistance, true, t2), (vec![], None));
+        // Pressing the other button while Assistance is held does not overwrite Assistance.
+        assert_eq!(atb.button(Button::Sos, true, t2 + Duration::from_millis(500)), (vec![], None));
+        let (pubs, event) = atb.button(Button::Assistance, false, t2 + HOLD_TO_CALL);
+        assert_eq!(event, Some(Event::CallStarted(Button::Assistance)));
+        assert_eq!(topics_of(&pubs), [TOPIC_HMI_REQUEST, TOPIC_TELCO_STATUS, TOPIC_STATE]);
+        assert_eq!(atb.call(), Some(Button::Assistance));
+
+        // Live start during a status-due tick does not duplicate status/state in the same tick.
+        let t3 = t2 + Duration::from_secs(10);
+        atb.button(Button::Assistance, true, t3);
+        atb.button(Button::Assistance, false, t3);
+        atb.tick(t3, utc());
+        atb.button(Button::Sos, true, t3);
+        let (pubs, events) = atb.tick(t3 + HOLD_TO_CALL, utc());
+        assert_eq!(events, [Event::CallStarted(Button::Sos)]);
+        assert_eq!(topics_of(&pubs), [TOPIC_HMI_REQUEST, TOPIC_TELCO_STATUS, TOPIC_STATE]);
+    }
+
+    #[test]
+    fn cancel_hold_aborts_pending_hold_without_starting_call() {
+        let mut atb = Telematics::new(Network::default(), Fix::PARKED);
+        let t0 = Instant::now();
+        assert_eq!(atb.button(Button::Sos, true, t0), (vec![], None));
+        assert!(atb.is_button_held());
+        atb.cancel_hold();
+        assert!(!atb.is_button_held());
+        // Neither ticking past HOLD_TO_CALL nor a late release starts a call.
+        assert!(atb.tick(t0 + HOLD_TO_CALL, utc()).1.is_empty());
+        assert_eq!(
+            atb.button(Button::Sos, false, t0 + HOLD_TO_CALL + Duration::from_secs(1)),
+            (vec![], None)
+        );
+        assert_eq!(atb.call(), None);
+    }
+
     #[test]
     fn a_call_makes_the_box_busy_and_shows_its_progress() {
         let mut atb = Telematics::new(Network::default(), Fix::PARKED);
         atb.message(TOPIC_CONNECTION_REQUEST, b"1");
-        let start = Instant::now();
-        let (publications, event) = atb.press(Button::Sos, start);
-        assert_eq!(event, Some(Event::CallStarted(Button::Sos)));
+        let down_at = Instant::now();
+        let (publications, events) = hold_to_start(&mut atb, Button::Sos, down_at);
+        let start = down_at + HOLD_TO_CALL;
+        assert_eq!(events, [Event::CallStarted(Button::Sos)]);
         assert_eq!(payload_of(&publications, TOPIC_STATE).as_deref(), Some("1"));
         assert!(
             payload_of(&publications, TOPIC_TELCO_STATUS).unwrap().contains("<voice_chan_avail>0<")
@@ -567,14 +717,14 @@ mod tests {
         assert!(!atb.data_channel(), "busy with the call");
 
         // The other button does nothing during the call.
-        assert_eq!(atb.press(Button::Assistance, start), (vec![], None));
+        assert_eq!(atb.button(Button::Assistance, true, start), (vec![], None));
 
         let (publications, events) = atb.tick(start + CONNECT_DELAY, utc());
         assert_eq!(events, vec![Event::CallConnected(Button::Sos)]);
         let update = payload_of(&publications, TOPIC_HMI_REQUEST).unwrap();
         assert!(update.contains("<Order>Update</Order>") && update.contains("Call established"));
 
-        let (publications, event) = atb.press(Button::Sos, start + CONNECT_DELAY);
+        let (publications, event) = atb.button(Button::Sos, true, start + CONNECT_DELAY);
         assert_eq!(event, Some(Event::CallEnded(Button::Sos)));
         assert!(payload_of(&publications, TOPIC_HMI_REQUEST).unwrap().contains("<Order>Delete<"));
         assert_eq!(payload_of(&publications, TOPIC_STATE).as_deref(), Some("0"));
@@ -584,13 +734,16 @@ mod tests {
     #[test]
     fn a_call_ends_by_itself_and_popup_ids_stay_in_range() {
         let mut atb = Telematics::new(Network::default(), Fix::PARKED);
-        let start = Instant::now();
+        let mut t = Instant::now();
         for _ in 0..100 {
-            atb.press(Button::Assistance, start);
-            atb.press(Button::Assistance, start);
+            hold_to_start(&mut atb, Button::Assistance, t);
+            t += HOLD_TO_CALL;
+            atb.button(Button::Assistance, true, t);
+            atb.button(Button::Assistance, false, t);
         }
         assert_eq!(atb.next_popup, 1);
-        atb.press(Button::Assistance, start);
+        hold_to_start(&mut atb, Button::Assistance, t);
+        let start = t + HOLD_TO_CALL;
         atb.tick(start + CONNECT_DELAY, utc());
         let (_, events) = atb.tick(start + CALL_DURATION, utc());
         assert_eq!(events, vec![Event::CallEnded(Button::Assistance)]);
@@ -600,9 +753,12 @@ mod tests {
     #[test]
     fn a_tick_after_both_deadlines_ends_the_call_without_replaying_it() {
         let mut atb = Telematics::new(Network::default(), Fix::PARKED);
-        let start = Instant::now();
+        let down_at = Instant::now();
         atb.message(TOPIC_CONNECTION_REQUEST, b"1");
-        atb.press(Button::Sos, start);
+        atb.button(Button::Sos, true, down_at);
+        let start = down_at + HOLD_TO_CALL;
+        assert_eq!(atb.advance_calls(start), [Event::CallStarted(Button::Sos)]);
+        atb.button(Button::Sos, false, start);
         let (messages, events) = atb.tick(start + CALL_DURATION, utc());
         assert_eq!(events, [Event::CallEnded(Button::Sos)]);
         assert!(payload_of(&messages, TOPIC_HMI_REQUEST).unwrap().contains("<Order>Delete<"));
@@ -620,9 +776,10 @@ mod tests {
     #[test]
     fn reconnect_clears_an_alert_that_expired_while_the_broker_was_away() {
         let mut atb = Telematics::new(Network::default(), Fix::PARKED);
-        let start = Instant::now();
-        atb.connected(start);
-        atb.press(Button::Sos, start);
+        let down_at = Instant::now();
+        atb.connected(down_at);
+        hold_to_start(&mut atb, Button::Sos, down_at);
+        let start = down_at + HOLD_TO_CALL;
         atb.disconnected();
         let (messages, events) = atb.connected(start + CALL_DURATION);
         assert_eq!(events, [Event::CallEnded(Button::Sos)]);
@@ -636,13 +793,18 @@ mod tests {
     #[test]
     fn reconnect_replaces_the_old_alert_when_the_call_changed_offline() {
         let mut atb = Telematics::new(Network::default(), Fix::PARKED);
-        let start = Instant::now();
-        atb.connected(start);
-        atb.press(Button::Sos, start);
+        let t0 = Instant::now();
+        atb.connected(t0);
+        hold_to_start(&mut atb, Button::Sos, t0);
+        let t1 = t0 + HOLD_TO_CALL;
         atb.disconnected();
-        atb.press(Button::Sos, start);
-        atb.press(Button::Assistance, start);
-        let (alerts, _) = atb.connected(start);
+        atb.button(Button::Sos, true, t1);
+        atb.button(Button::Sos, false, t1);
+        atb.button(Button::Assistance, true, t1);
+        let t2 = t1 + HOLD_TO_CALL;
+        assert_eq!(atb.advance_calls(t2), [Event::CallStarted(Button::Assistance)]);
+        atb.button(Button::Assistance, false, t2);
+        let (alerts, _) = atb.connected(t2);
         assert_eq!(alerts.len(), 2);
         assert!(String::from_utf8_lossy(&alerts[0].payload).contains("<Id>1</Id><Order>Delete<"));
         assert!(String::from_utf8_lossy(&alerts[1].payload).contains("<Id>2</Id><Order>New<"));
@@ -651,9 +813,10 @@ mod tests {
     #[test]
     fn a_reconnected_box_shows_its_call_again() {
         let mut atb = Telematics::new(Network::default(), Fix::PARKED);
-        let start = Instant::now();
-        assert!(atb.connected(start).0.is_empty(), "no call, nothing to show");
-        atb.press(Button::Sos, start);
+        let down_at = Instant::now();
+        assert!(atb.connected(down_at).0.is_empty(), "no call, nothing to show");
+        hold_to_start(&mut atb, Button::Sos, down_at);
+        let start = down_at + HOLD_TO_CALL;
         atb.disconnected();
         let (shown, events) = atb.connected(start + CONNECT_DELAY);
         assert_eq!(events, [Event::CallConnected(Button::Sos)]);

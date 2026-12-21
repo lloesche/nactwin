@@ -29,8 +29,9 @@ use nactwin::settings::{
 };
 use nactwin::ssh::SshOp;
 
-// Leave room for the wrapped weather disclosure, SSH setting and Files feedback after a Logs click.
-const SCREEN: Rect = Rect { min: Pos2::ZERO, max: Pos2 { x: 1600.0, y: 1120.0 } };
+// Leave room for the battery switch, wrapped weather disclosure, SSH setting and Files feedback
+// after a Logs click.
+const SCREEN: Rect = Rect { min: Pos2::ZERO, max: Pos2 { x: 1600.0, y: 1180.0 } };
 
 struct NullFirmware;
 
@@ -425,6 +426,15 @@ fn sidebar_vehicle_controls_update_bsi_and_persist_after_run_setting() {
     assert!(!h.app.vehicle().locked());
     h.click_text("Central lock");
     assert!(h.app.vehicle().locked());
+
+    // Disconnect battery kills electrical state, flips to Reconnect battery, and restores on click.
+    h.click_text("Disconnect battery");
+    assert!(!h.app.vehicle().battery_connected());
+    assert!(h.find_text("Battery disconnected").is_some());
+    assert!(h.find_text("Battery disconnected — no 12 V power").is_some());
+    h.click_text("Reconnect battery");
+    assert!(h.app.vehicle().battery_connected());
+    assert!(h.find_text("Disconnect battery").is_some());
 
     // While ignition is on, "Central lock" is disabled and clicking it has no effect.
     let mut on = Harness::with_start("vehicle-ignition-on");

@@ -159,8 +159,9 @@ It answers a data-channel request immediately only when it changes something; an
 is answered by the next periodic status. The box ignores a malformed request and leaves the
 channel as it was. Data requires registration, an open request and no active call.
 
-A call is simulated. A pop-up says the call is being connected, a few seconds later that it is
-established, and it ends when its button is pressed again (or after 90 s); the texts say that no
+A call is simulated: holding SOS or assistance for 2 s starts the call live while still held
+(releasing sooner cancels). A pop-up says the call is being connected, a few seconds later that it
+is established, and it ends when its button is pressed again (or after 90 s); the texts say that no
 call is placed. A call continues during broker outages. When the broker returns, the box clears
 any alert it sent for a call that ended while disconnected, then shows the current stage of
 any call still in progress. No call leaves the PC.

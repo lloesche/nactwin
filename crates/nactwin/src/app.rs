@@ -4,6 +4,8 @@
 //! unit. Ties the session (files → boot image → machine), the display and console connections
 //! and the dashboard together.
 
+mod status_bar;
+
 use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -14,11 +16,11 @@ use nac_lvds::host::TouchLink;
 use nac_lvds::panel::Finger;
 
 use eframe::egui::{
-    self, Align, Color32, Context, CornerRadius, Layout, Panel, RichText, Stroke, TextureHandle,
-    Ui, ViewportCommand, vec2,
+    self, Color32, Context, Panel, Stroke, TextureHandle, Ui, ViewportCommand, vec2,
 };
 
-use crate::activity::{self, Board, Monitor, Sources};
+use self::status_bar::{StatusBar, drop_overlay};
+use crate::activity::{Board, Monitor, Sources};
 use crate::bsi::{Bsi, BsiUpdate, PowerDemand};
 use crate::console::SerialLink;
 use crate::dashboard::{ClusterVideo, Dashboard, Displays, Video};
@@ -27,15 +29,13 @@ use crate::events::{
     self, EventLog, InputEvent, InputReceiver, InputSender, Key, KeyAction, PanelKey, Touch,
     TouchPhase, Unit,
 };
-use crate::firmware::FileKind;
-use crate::machine::{ShutdownMode, Stage};
+use crate::machine::ShutdownMode;
 use crate::net::Status;
 use crate::screenshot::Screenshot;
 use crate::session::{Phase, Session};
 use crate::settings::UserSettings;
 use crate::sidebar::{DisplayInfo, Sidebar, SidebarAction, SidebarView};
 use crate::ssh::{SshExecutor, SshForward};
-use crate::ui::{ALERT, BUSY, ChipState, GOOD, MUTED, chip_state, console_toggle, mic_live_pill};
 use crate::usb::UsbPassthrough;
 use crate::vnc::{self, VncClient};
 use crate::vuc::{VucSession, VucStatus};
@@ -314,12 +314,7 @@ impl NactwinApp {
 
     /// Runs a vehicle/BSI interaction `f`, forwards any emitted CAN updates through the VUC
     /// session, and applies the resulting [`PowerDemand`] to `Session`.
-    fn drive_vehicle(
-        &mut self,
-        ctx: &Context,
-        now: Instant,
-        f: impl FnOnce(&mut Bsi) -> BsiUpdate,
-    ) {
+    fn drive_vehicle(&mut self, now: Instant, f: impl FnOnce(&mut Bsi) -> BsiUpdate) {
         let update = f(&mut self.vehicle);
         if !update.messages.is_empty() {
             self.send_vuc(&update.messages);
@@ -335,13 +330,6 @@ impl NactwinApp {
                     self.vehicle.on_power_off(now);
                 }
             }
-            Some(PowerDemand::CutPower) => {
-                self.controls.disconnect();
-                self.vehicle.on_power_off(now);
-                self.session.cut_power();
-                self.update_qmp_services();
-                ctx.request_repaint();
-            }
             _ => {}
         }
     }
@@ -352,16 +340,34 @@ impl NactwinApp {
         for action in actions {
             match action {
                 SidebarAction::DriverDoor(open) => {
-                    self.drive_vehicle(ctx, now, |v| v.set_driver_door(open, now));
+                    self.drive_vehicle(now, |v| v.set_driver_door(open, now));
                 }
                 SidebarAction::Locked(locked) => {
-                    self.drive_vehicle(ctx, now, |v| v.set_locked(locked, now));
+                    self.drive_vehicle(now, |v| v.set_locked(locked, now));
                 }
                 SidebarAction::PowerSave(on) => {
-                    self.drive_vehicle(ctx, now, |v| v.set_economy_mode(on, now));
+                    self.drive_vehicle(now, |v| v.set_economy_mode(on, now));
                 }
                 SidebarAction::SleepBusNow => {
-                    self.drive_vehicle(ctx, now, |v| v.sleep_bus_now(now));
+                    self.drive_vehicle(now, |v| v.sleep_bus_now(now));
+                }
+                SidebarAction::DisconnectBattery => {
+                    if self.attach.is_none() {
+                        if let Some(atb) = self.session.telematics_box() {
+                            atb.cancel_hold();
+                        }
+                        self.controls.disconnect();
+                        self.vehicle.disconnect_battery();
+                        self.session.cut_power();
+                        self.update_qmp_services();
+                        ctx.request_repaint();
+                    }
+                }
+                SidebarAction::ReconnectBattery => {
+                    if self.attach.is_none() {
+                        self.vehicle.reconnect_battery();
+                        ctx.request_repaint();
+                    }
                 }
                 SidebarAction::ResetClock => self.apply_clock_offset(0),
                 SidebarAction::Language(language) => {
@@ -515,14 +521,14 @@ impl NactwinApp {
         for event in events {
             self.log.push(event);
             if matches!(event.owner(), Unit::Vehicle | Unit::Engine) {
-                self.drive_vehicle(ctx, now, |v| v.apply(&event, now));
+                self.drive_vehicle(now, |v| v.apply(&event, now));
                 ctx.request_repaint();
             }
             if self.dashboard.apply_input(&event, &self.vehicle, now) {
                 ctx.request_repaint();
             }
-            if let InputEvent::Key { key: Key::Roof(button), action: KeyAction::Press } = event {
-                self.press_roof_button(button);
+            if let InputEvent::Key { key: Key::Roof(button), action } = event {
+                self.roof_button(button, action == KeyAction::Press);
             }
             if let (InputEvent::Touch(Touch { phase, x, y }), Some(link)) =
                 (event, &self.touchscreen)
@@ -536,7 +542,7 @@ impl NactwinApp {
             }
             match event {
                 InputEvent::Key { key: Key::Panel(PanelKey::Power), action } => {
-                    self.handle_power_knob(ctx, action, now);
+                    self.handle_power_knob(action, now);
                 }
                 InputEvent::Key { key, action } => {
                     if let (Some(key), Some(link)) = (key.vuc_key(), self.controls.link()) {
@@ -558,10 +564,10 @@ impl NactwinApp {
     /// `CDE_M_A_RADIO` on the BSI (waking and booting a parked car into `UserOn`) and with
     /// ignition on forwards `Key::Standby` to Linux, while releasing always clears any pressed
     /// `Key::Standby` even if ignition changed while held.
-    fn handle_power_knob(&mut self, ctx: &Context, action: KeyAction, now: Instant) {
+    fn handle_power_knob(&mut self, action: KeyAction, now: Instant) {
         match action {
             KeyAction::Press => {
-                self.drive_vehicle(ctx, now, |v| v.press_power_knob(now));
+                self.drive_vehicle(now, |v| v.press_power_knob(now));
                 if self.vehicle.can().is_ignition_on() {
                     self.controls.set_power_standby(true);
                 }
@@ -570,13 +576,21 @@ impl NactwinApp {
         }
     }
 
-    /// A roof button goes to the running machine's telematics box, which places the call.
-    fn press_roof_button(&self, button: nac_atb::Button) {
+    /// A roof button goes to the running machine's telematics box, which starts a call once held
+    /// past `HOLD_TO_CALL` (or cancels an active call on press). Only presses (`down == true`) are
+    /// gated on `battery_connected`; releases always forward so a held button can never remain
+    /// armed across a battery disconnect.
+    fn roof_button(&self, button: nac_atb::Button, down: bool) {
+        if down && !self.vehicle.battery_connected() {
+            return;
+        }
         let Some(telematics_box) = self.session.telematics_box() else {
-            log::info!("{} pressed: no telematics box is running", button.label());
+            if down {
+                log::info!("{} pressed: no telematics box is running", button.label());
+            }
             return;
         };
-        telematics_box.press(button);
+        telematics_box.button(button, down);
     }
 
     /// The running machine's QMP endpoint for physical USB passthrough; cleared as soon as the
@@ -660,11 +674,11 @@ impl NactwinApp {
             return;
         }
         if self.attach.is_none() && machine_stopped {
-            self.drive_vehicle(ctx, now, |v| v.on_machine_stopped(now));
+            self.drive_vehicle(now, |v| v.on_machine_stopped(now));
         }
         // Tick the BSI ahead of `update_controls` so `vuc_sync` is populated before any new link
         // thread spawns and can greet.
-        self.drive_vehicle(ctx, now, |v| v.tick(now));
+        self.drive_vehicle(now, |v| v.tick(now));
         self.update_temperature(now);
         self.update_controls(ctx, now);
         if let Some(clock) =
@@ -696,6 +710,9 @@ impl NactwinApp {
     fn finish_screenshot(&mut self, ctx: &Context) {
         if self.attach.is_none() && self.session.has_machine_work() {
             self.closing = Closing::ShuttingDown;
+            if let Some(atb) = self.session.telematics_box() {
+                atb.cancel_hold();
+            }
             self.controls.disconnect();
             self.session.cut_power();
             self.update_qmp_services();
@@ -720,6 +737,9 @@ impl NactwinApp {
                 }
                 self.closing = Closing::ShuttingDown;
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                if let Some(atb) = self.session.telematics_box() {
+                    atb.cancel_hold();
+                }
                 let status = self.controls.status();
                 self.controls.disconnect();
                 self.vehicle.set_ignition(false);
@@ -750,82 +770,21 @@ impl NactwinApp {
     }
 
     fn status_bar(&mut self, ui: &mut Ui, vuc: VucStatus, sidebar_visible: bool) {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if !sidebar_visible
-                && self.sidebar.settings().saved().real_weather
-                && self.weather_available()
-            {
-                ui.label("Weather: Open-Meteo");
-            }
-            console_toggle(
-                ui,
-                &mut self.dashboard.console_enlarged,
-                self.console.is_some(),
-                "Serial console",
-            );
-
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                self.unit_status(ui, vuc);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    show_if_fits(ui, |ui| self.media_chips(ui));
-                });
-            });
-        });
-    }
-
-    fn unit_status(&self, ui: &mut Ui, vuc: VucStatus) {
-        let (dot, text) = if self.closing == Closing::ShuttingDown {
-            (BUSY, "switching off (close again to force)".into())
-        } else {
-            phase_summary(
-                self.session.phase(),
-                self.session.startup(),
-                self.attach.is_some(),
-                vuc.mode,
-            )
-        };
-        let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
-        ui.painter().circle_filled(rect.center(), 4.5, dot);
-        if let Phase::Preparing(progress) = self.session.phase() {
-            let available = (ui.available_width() - ui.spacing().item_spacing.x).max(0.0);
-            let width = available.min(160.0);
-            ui.scope(|ui| {
-                ui.set_max_width(available - width);
-                ui.add(egui::Label::new(text).truncate());
-            });
-            ui.add(
-                egui::ProgressBar::new(progress.fraction).desired_width(width).show_percentage(),
-            );
-        } else {
-            ui.add(egui::Label::new(text).truncate());
+        let show_weather_credit = !sidebar_visible
+            && self.sidebar.settings().saved().real_weather
+            && self.weather_available();
+        StatusBar {
+            session: &self.session,
+            lights: &self.lights,
+            vuc,
+            shutting_down: self.closing == Closing::ShuttingDown,
+            attached: self.attach.is_some(),
+            battery_connected: self.vehicle.battery_connected(),
+            show_weather_credit,
+            console_enlarged: &mut self.dashboard.console_enlarged,
+            console_available: self.console.is_some(),
         }
-        if vuc.mic_capturing {
-            ui.separator();
-            mic_live_pill(ui);
-        }
-        if !self.lights.lights().is_empty() {
-            use activity::lights::Style;
-            let now = Instant::now();
-            let mut show = |style| {
-                show_if_fits(ui, |ui| {
-                    ui.separator();
-                    activity::lights::show(ui, &self.lights, now, style);
-                })
-            };
-            let _ = show(Style::Labeled) || show(Style::Dots);
-        }
-    }
-
-    fn media_chips(&self, ui: &mut Ui) {
-        ui.separator();
-        let (installed, dropped) = (self.session.installed(), self.session.media());
-        for kind in [FileKind::License, FileKind::Key, FileKind::Maps, FileKind::Firmware] {
-            let state = chip_state(installed, dropped, kind);
-            // The license is shown only where there is one.
-            if kind != FileKind::License || !matches!(state, ChipState::Absent) {
-                media_chip(ui, kind, state);
-            }
-        }
+        .show(ui);
     }
 
     /// Runs one complete frame of logic and UI (for headless UI tests).
@@ -1000,108 +959,6 @@ fn close_action(phase: &Phase, status: VucStatus) -> CloseAction {
     }
 }
 
-/// The status bar's summary line. While the unit runs its update system (see `nac_image::update`),
-/// for an update or the factory's initial loading, its screen is the update's, so the line says
-/// so.
-fn phase_summary(
-    phase: &Phase,
-    startup: Option<Stage>,
-    attached: bool,
-    mode: Option<nac_vuc::sys::AppMode>,
-) -> (Color32, String) {
-    let controller = crate::ui::vuc_phase(mode)
-        .map(|(title, busy)| (if busy { BUSY } else { GOOD }, title.to_ascii_lowercase()));
-    match phase {
-        Phase::Collecting if attached => controller.unwrap_or_else(|| {
-            (Color32::from_rgb(64, 190, 210), "attached to a running emulator".into())
-        }),
-        Phase::Collecting => (MUTED, "off".into()),
-        Phase::Preparing(p) => (BUSY, format!("preparing: {}", p.stage)),
-        Phase::Launching => (BUSY, "starting the emulator".into()),
-        Phase::Running { version, .. } => match startup {
-            Some(stage) => (BUSY, stage.label().into()),
-            None => controller.unwrap_or_else(|| {
-                (
-                    GOOD,
-                    match version {
-                        Some(v) => format!("running firmware {v}"),
-                        None => "running".into(),
-                    },
-                )
-            }),
-        },
-        Phase::SwitchingOff { .. } => (BUSY, "switching off".into()),
-        Phase::Stopped { reason } => (MUTED, format!("stopped: {reason}")),
-        Phase::Failed { error } => (ALERT, format!("failed: {error}")),
-    }
-}
-
-/// Measure a whole indicator group before drawing it. Font scaling and the current set of
-/// devices and files determine what fits between the two ends of the status bar.
-fn show_if_fits(ui: &mut Ui, group: impl Fn(&mut Ui)) -> bool {
-    let mut measure = ui.new_child(egui::UiBuilder::new().sizing_pass().invisible());
-    group(&mut measure);
-    if measure.min_size().x > ui.available_width() {
-        return false;
-    }
-    group(ui);
-    true
-}
-
-/// A file kind in the status bar: lit while installed, amber while an update waits for the
-/// next start.
-fn media_chip(ui: &mut Ui, kind: FileKind, state: ChipState) {
-    let color = match state {
-        ChipState::Installed(_) | ChipState::Given => Color32::from_rgb(64, 190, 210),
-        ChipState::Pending(_) => BUSY,
-        ChipState::Absent => Color32::from_gray(90),
-    };
-    let text = kind.to_string();
-    let chip = egui::Frame::new()
-        .stroke(Stroke::new(1.0, color))
-        .corner_radius(CornerRadius::same(9))
-        .inner_margin(egui::Margin::symmetric(7, 1));
-    let response = chip.show(ui, |ui| ui.label(RichText::new(text).small().color(color))).response;
-    if ui.is_sizing_pass() {
-        return;
-    }
-    let hover = match state {
-        ChipState::Installed(file) => format!("Installed: {file}\nfrom {}", file.path.display()),
-        ChipState::Given => "Key provided for this run".to_owned(),
-        ChipState::Pending(file) => {
-            format!("Pending: {file}\n{}", file.path.display())
-        }
-        ChipState::Absent => return,
-    };
-    response.on_hover_text(hover);
-}
-
-/// A hint over the window while files are dragged over it.
-fn drop_overlay(ui: &Ui) {
-    let hovering = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
-    if !hovering {
-        return;
-    }
-    let rect = ui.max_rect();
-    let painter = ui
-        .ctx()
-        .layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop")));
-    painter.rect_filled(rect, 0.0, Color32::from_black_alpha(170));
-    painter.rect_stroke(
-        rect.shrink(24.0),
-        CornerRadius::same(16),
-        Stroke::new(2.0, Color32::from_rgb(64, 190, 210)),
-        egui::StrokeKind::Inside,
-    );
-    painter.text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        "Drop firmware, maps or a key",
-        egui::FontId::proportional(28.0),
-        Color32::WHITE,
-    );
-}
-
 fn style(ctx: &Context) {
     ctx.set_visuals(egui::Visuals::dark());
     ctx.global_style_mut(|style| {
@@ -1115,17 +972,23 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
 
-    use eframe::egui::{Pos2, RawInput, Rect, ViewportEvent, ViewportId, ViewportInfo, pos2};
+    use eframe::egui::{
+        Align, Layout, Pos2, RawInput, Rect, ViewportEvent, ViewportId, ViewportInfo, pos2,
+    };
     use nac_link::{Stop, Traffic};
 
+    use super::status_bar::{media_chip, phase_summary, show_if_fits};
     use super::*;
+    use crate::activity;
     use crate::dashboard::UpperDisplay;
     use crate::firmware::{
-        BootImage, CacheDirs, Firmware, FirmwareError, MediaFile, MediaSet, PrepareEvent, Progress,
+        BootImage, CacheDirs, FileKind, Firmware, FirmwareError, MediaFile, MediaSet, PrepareEvent,
+        Progress,
     };
     use crate::installed::Record;
-    use crate::machine::{Endpoints, Launcher, Machine, MachineError, MachineState};
+    use crate::machine::{Endpoints, Launcher, Machine, MachineError, MachineState, Stage};
     use crate::settings::{EffectiveSettings, UserSettings};
+    use crate::ui::{BUSY, ChipState, GOOD};
 
     // Debug frames can take seconds under load. Only use this bound to catch a stalled test.
     const FRAME_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -1171,6 +1034,7 @@ mod tests {
         force_stopped: Arc<AtomicBool>,
         done: Arc<AtomicBool>,
         startup: Arc<Mutex<Option<Stage>>>,
+        atb: Option<nac_atb::Control>,
     }
 
     impl Machine for ControlledMachine {
@@ -1180,6 +1044,10 @@ mod tests {
 
         fn startup(&self) -> Option<Stage> {
             *self.startup.lock().unwrap()
+        }
+
+        fn telematics_box(&self) -> Option<nac_atb::Control> {
+            self.atb.clone()
         }
 
         fn state(&mut self) -> MachineState {
@@ -1264,6 +1132,7 @@ mod tests {
         startup: Arc<Mutex<Option<Stage>>>,
         touch: Option<SocketAddr>,
         vuc: Option<SocketAddr>,
+        atb: Option<nac_atb::Control>,
     }
 
     impl Launcher for ControlledLauncher {
@@ -1282,6 +1151,7 @@ mod tests {
                 force_stopped: Arc::clone(&self.force_stopped),
                 done: Arc::clone(&self.done),
                 startup: Arc::clone(&self.startup),
+                atb: self.atb.clone(),
             }))
         }
     }
@@ -1309,6 +1179,16 @@ mod tests {
             touch: Option<SocketAddr>,
             vuc: Option<SocketAddr>,
         ) -> Self {
+            Self::new_with_devices(name, start_machine, touch, vuc, None)
+        }
+
+        fn new_with_devices(
+            name: &str,
+            start_machine: bool,
+            touch: Option<SocketAddr>,
+            vuc: Option<SocketAddr>,
+            atb: Option<nac_atb::Control>,
+        ) -> Self {
             let dir =
                 std::env::temp_dir().join(format!("nactwin-app-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
@@ -1328,6 +1208,7 @@ mod tests {
                 startup: Arc::clone(&startup),
                 touch,
                 vuc,
+                atb,
             });
             let ctx = Context::default();
             let session = Session::new(
@@ -1882,20 +1763,33 @@ mod tests {
         vehicle.on_power_off(now);
         assert_eq!(vehicle.upper_display(), UpperDisplay::Dark);
 
-        // Hard power cut (holding START/STOP 3 s after switching off) drives CutPower -> Standby
-        // -> Dark at once.
+        // Sidebar Disconnect battery cuts power immediately -> Dark, blocks START/STOP while
+        // disconnected, and Reconnect battery restores cold-start capability.
         let mut t = TestApp::new("cut-power-dark", true);
-        t.app.drive_vehicle(&t.ctx, now, |v| {
+        t.app.apply_sidebar_actions(&t.ctx, vec![SidebarAction::DisconnectBattery], now);
+        assert!(matches!(t.app.session.phase(), Phase::Stopped { .. }));
+        assert!(!t.app.vehicle.battery_connected());
+        assert_eq!(t.app.vehicle.upper_display(), UpperDisplay::Dark);
+        // Pressing START/STOP while battery is disconnected does nothing.
+        t.app.drive_vehicle(now, |v| {
             v.apply(
                 &InputEvent::Key { key: Key::Panel(PanelKey::StartStop), action: KeyAction::Press },
                 now,
             )
         });
-        assert_eq!(t.app.vehicle.upper_display(), UpperDisplay::PreStart);
-        let cut_at = now + crate::bsi::POWER_CUT_HOLD;
-        t.app.drive_vehicle(&t.ctx, cut_at, |v| v.tick(cut_at));
         assert!(matches!(t.app.session.phase(), Phase::Stopped { .. }));
         assert_eq!(t.app.vehicle.upper_display(), UpperDisplay::Dark);
+        // Reconnecting restores parked Standby so START/STOP boots cleanly again.
+        t.app.apply_sidebar_actions(&t.ctx, vec![SidebarAction::ReconnectBattery], now);
+        assert!(t.app.vehicle.battery_connected());
+        assert_eq!(t.app.vehicle.upper_display(), UpperDisplay::Dark);
+        t.app.drive_vehicle(now, |v| {
+            v.apply(
+                &InputEvent::Key { key: Key::Panel(PanelKey::StartStop), action: KeyAction::Press },
+                now,
+            )
+        });
+        assert_eq!(t.app.vehicle.upper_display(), UpperDisplay::Cluster);
     }
 
     #[test]
@@ -2489,6 +2383,7 @@ mod tests {
                 startup: Arc::new(Mutex::new(None)),
                 touch: None,
                 vuc: None,
+                atb: None,
             }),
             attach_dir.join("cache"),
             Record::new(&attach_dir),
@@ -2647,6 +2542,7 @@ mod tests {
             startup: Arc::new(Mutex::new(None)),
             touch: None,
             vuc: None,
+            atb: None,
         });
         let ctx = Context::default();
         let session = Session::new(firmware, launcher, dir.join("cache"), Record::new(&dir), || {});
@@ -2767,5 +2663,105 @@ mod tests {
         }
         assert!(!dir.join(crate::settings::FILE).exists());
         assert!(!key_cache.exists(), "derived key must not be persisted into key cache");
+    }
+
+    #[test]
+    fn battery_disconnected_status_renders_in_sidebar_and_bar_and_is_ignored_when_attached() {
+        let mut t = TestApp::new("battery-ui", true);
+        let now = Instant::now();
+        t.app.apply_sidebar_actions(&t.ctx, vec![SidebarAction::DisconnectBattery], now);
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_max(Pos2::ZERO, pos2(1400.0, 900.0))),
+            ..Default::default()
+        };
+        let output = crate::ui::test_frame(&t.ctx, input.clone(), |ui| t.app.show(ui));
+        let texts: Vec<&str> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.contains(&"Battery disconnected"), "sidebar title: {texts:?}");
+        assert!(texts.contains(&"battery disconnected"), "status bar: {texts:?}");
+        assert!(texts.contains(&"Reconnect battery"), "vehicle button: {texts:?}");
+
+        // Attached mode ignores DisconnectBattery / ReconnectBattery actions.
+        let mut attached = TestApp::new("battery-attached", false);
+        attached.app.attach = Some("127.0.0.1:5900".parse().unwrap());
+        attached.app.apply_sidebar_actions(
+            &attached.ctx,
+            vec![SidebarAction::DisconnectBattery],
+            now,
+        );
+        assert!(attached.app.vehicle.battery_connected());
+    }
+
+    #[test]
+    fn disconnecting_battery_while_sos_is_held_cancels_hold_and_never_starts_call() {
+        use std::net::{Ipv4Addr, TcpListener};
+
+        let start_box = || {
+            let listen = || TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let (usb, network, mqtt) = (listen(), listen(), listen());
+            let links = nac_atb::Links {
+                usb: usb.local_addr().unwrap(),
+                network: network.local_addr().unwrap(),
+                mqtt: mqtt.local_addr().unwrap(),
+            };
+            nac_atb::TelematicsBox::start(
+                links,
+                nac_atb::Identity::atb2_eu(),
+                nac_atb::Fix::PARKED,
+                None,
+            )
+            .unwrap()
+        };
+
+        let now = Instant::now();
+
+        // Case 1: DisconnectBattery cancels the pending hold via `Control::cancel_hold` even if
+        // no release edge ever arrives afterwards.
+        let mut box_cut = start_box();
+        let control_cut = box_cut.control();
+        let mut t_cut = TestApp::new_with_devices(
+            "sos-battery-cut",
+            true,
+            None,
+            None,
+            Some(control_cut.clone()),
+        );
+        t_cut.app.input.send(InputEvent::Key {
+            key: Key::Roof(nac_atb::Button::Sos),
+            action: KeyAction::Press,
+        });
+        t_cut.app.handle_input(&t_cut.ctx, now);
+        t_cut.app.apply_sidebar_actions(&t_cut.ctx, vec![SidebarAction::DisconnectBattery], now);
+        // Pressing down again while disconnected is ignored.
+        t_cut.app.roof_button(nac_atb::Button::Sos, true);
+
+        // Case 2: If battery_connected flips false before a synthetic release arrives,
+        // `roof_button(..., false)` still forwards the release rather than dropping it.
+        let mut box_rel = start_box();
+        let control_rel = box_rel.control();
+        let mut t_rel = TestApp::new_with_devices(
+            "sos-battery-release",
+            true,
+            None,
+            None,
+            Some(control_rel.clone()),
+        );
+        t_rel.app.roof_button(nac_atb::Button::Sos, true);
+        t_rel.app.vehicle.disconnect_battery();
+        t_rel.app.roof_button(nac_atb::Button::Sos, false);
+        t_rel.app.roof_button(nac_atb::Button::Sos, true);
+
+        // Wait past HOLD_TO_CALL once for both boxes: neither may place a call.
+        thread::sleep(nac_atb::telematics::HOLD_TO_CALL + Duration::from_millis(250));
+        assert_eq!(control_cut.state().call, None);
+        assert_eq!(control_rel.state().call, None);
+        box_cut.stop();
+        box_rel.stop();
     }
 }

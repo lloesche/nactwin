@@ -32,9 +32,10 @@ faintly while touched.
 Where the car has a telematics box (the default; see [atb.md](atb.md)), its commissioned roof
 panel (`overhead.json`) is drawn centred above the cluster: the black assistance button on the
 left and the red SOS button on the right, wired in the car to the box, not to the head unit. Both
-caps press inward on click and forward the press to the emulated box, which places a simulated
-call. Whenever ignition is on, the app draws the matching rest or pressed backlighting overlays
-over both buttons and lights the SOS cap's recessed red status indicator.
+caps press inward while held and forward raw down/up edges to the emulated box, which starts a
+simulated call once held for two seconds (a brief press ends an active call). Whenever ignition is
+on, the app draws the matching rest or pressed backlighting overlays over both buttons and lights
+the SOS cap's recessed red status indicator.
 
 The artwork's cluster shows example readings from the photos (temperature, radio station,
 clock, speed, gear, fuel, trip and odometer, warning lamps). Interactive sessions start parked
@@ -204,11 +205,11 @@ storage and stops QEMU once `power off` arrives ([vuc.md](vuc.md#ignition)). Whi
 or hasn't switched its outputs on, its screens are dark; the app's own messages are in its
 sidebar.
 
-Holding START/STOP for three seconds after its press has switched the ignition off cuts the
-power, as disconnecting the battery would: a shutdown in progress ends there, and the firmware
-only sees its supply's voltage drop ([vlow.md](vlow.md#when-the-power-goes)) before the emulator
-stops. This is the emulator's way out of a unit that doesn't shut down; the car's button does
-nothing like it.
+Holding START/STOP while parked does nothing further: in the real 2017 C4 Grand Picasso II, a
+~3 s hold is only an emergency engine shutoff while moving without the brake pedal or neutral
+(verify on the car), and never cuts 12 V battery power to the head unit. To cut power without a
+shutdown (for example to recover a hung unit or simulate pulling the battery terminal), use
+**Disconnect battery** in the sidebar's **Vehicle** section.
 
 Pressing the power/volume knob flips `CDE_M_A_RADIO` in CAN `0x036`: with the
 ignition on it reaches Linux on `/dev/vuc_key*` (mute/standby); while parked and asleep it wakes
@@ -225,9 +226,9 @@ QEMU. Clicking close a second time cuts the power immediately.
 
 Panel keys and the knob reach the NAC through the VUC's key channel, `/dev/vuc_key` (the HMI)
 and `/dev/vuc_key2` (the audio system adapter: volume, mute, standby): key events with the key's
-HNet code and the kind of press, and rotary steps. The app sends its head-unit controls to the
-emulated VUC ([vuc.md](vuc.md)); the key a control maps to is our reading of the panel, and the
-VUC's long-press timing an assumption **(verify on the unit)**.
+HNet code and the kind of press, and rotary steps. The app sends raw down/up edges to the
+emulated VUC, which classifies press durations live at the real VUC firmware's 50 ms scan
+thresholds ([vuc.md](vuc.md)).
 
 ## Vehicle controls (sidebar)
 
@@ -247,6 +248,12 @@ The sidebar's **Vehicle** section exposes the car-owned BSI inputs (all backed b
   clears power save and resets the timer. Toggle here to enter or clear it immediately for testing.
 - **Sleep bus now**: shown while ignition is off and the bus is awake alongside the remaining
   sleep countdown, triggering `PHASE_VIE = switch-to-standby -> standby` at once.
+- **Disconnect battery** / **Reconnect battery**: cuts 12 V power immediately with no shutdown
+  (as disconnecting the car battery does; the firmware only sees its supply voltage drop before
+  QEMU stops, and unsaved state may be lost). While disconnected, all electrical vehicle controls
+  are inert and the button flips to **Reconnect battery** alongside a **"Battery disconnected"**
+  notice in the sidebar and status bar; reconnecting restores parked `Standby` so the car and head
+  unit can cold-start normally. Disabled when attached to an external emulator via `--vnc`.
 
 ## Steering wheel
 

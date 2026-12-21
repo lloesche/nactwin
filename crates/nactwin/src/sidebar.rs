@@ -45,6 +45,8 @@ pub(crate) enum SidebarAction {
     Locked(bool),
     PowerSave(bool),
     SleepBusNow,
+    DisconnectBattery,
+    ReconnectBattery,
     ResetClock,
     Language(Language),
     ShutdownMediaEvo(bool),
@@ -199,7 +201,7 @@ impl Sidebar {
         });
 
         ui.heading("Vehicle");
-        let mut actions = vehicle_section(ui, vehicle, now);
+        let mut actions = vehicle_section(ui, vehicle, now, attached);
 
         ui.separator();
         usb.show_sidebar(ui, machine_running);
@@ -715,8 +717,9 @@ fn setting_checkbox(
 }
 
 /// Renders the sidebar's BSI / vehicle controls and returns any user actions triggered.
-fn vehicle_section(ui: &mut Ui, vehicle: &Bsi, now: Instant) -> Vec<SidebarAction> {
+fn vehicle_section(ui: &mut Ui, vehicle: &Bsi, now: Instant, attached: bool) -> Vec<SidebarAction> {
     let mut out = Vec::new();
+    let battery = vehicle.battery_connected();
     ui.horizontal(|ui| {
         let mut door_open = vehicle.driver_door_open();
         if ui
@@ -733,13 +736,14 @@ fn vehicle_section(ui: &mut Ui, vehicle: &Bsi, now: Instant) -> Vec<SidebarActio
         let lock_hint = "Locking with the ignition off asserts DMD_EXTINCTION_MEDIA and shortens \
                          the BSI bus sleep delay from 3 min to 1 min (also controlled by the key \
                          fob in the cockpit; unavailable while the ignition is on).";
+        let lock_disabled = if !battery { "Battery is disconnected." } else { lock_hint };
         if ui
             .add_enabled(
-                !vehicle.can().is_ignition_on(),
+                battery && !vehicle.can().is_ignition_on(),
                 egui::Checkbox::new(&mut locked, "Central lock"),
             )
             .on_hover_text(lock_hint)
-            .on_disabled_hover_text(lock_hint)
+            .on_disabled_hover_text(lock_disabled)
             .changed()
         {
             out.push(SidebarAction::Locked(locked));
@@ -748,11 +752,12 @@ fn vehicle_section(ui: &mut Ui, vehicle: &Bsi, now: Instant) -> Vec<SidebarActio
 
     ui.horizontal(|ui| {
         let mut power_save = vehicle.can().electrical_network.is_economy();
+        let eco_hint =
+            "The car switches accessories off to save the battery while the engine is off.";
         if ui
-            .checkbox(&mut power_save, "Power save")
-            .on_hover_text(
-                "The car switches accessories off to save the battery while the engine is off.",
-            )
+            .add_enabled(battery, egui::Checkbox::new(&mut power_save, "Power save"))
+            .on_hover_text(eco_hint)
+            .on_disabled_hover_text("Battery is disconnected.")
             .changed()
         {
             out.push(SidebarAction::PowerSave(power_save));
@@ -784,6 +789,35 @@ fn vehicle_section(ui: &mut Ui, vehicle: &Bsi, now: Instant) -> Vec<SidebarActio
                 out.push(SidebarAction::SleepBusNow);
             }
         });
+    }
+
+    if !battery {
+        ui.horizontal(|ui| {
+            Mark::Missing.show(ui);
+            ui.label("Battery disconnected — no 12 V power");
+        });
+    }
+    let (label, hover, action) = if battery {
+        (
+            "Disconnect battery",
+            "Cuts 12 V power immediately with no shutdown, as disconnecting the car battery does. \
+             Unsaved state may be lost.",
+            SidebarAction::DisconnectBattery,
+        )
+    } else {
+        (
+            "Reconnect battery",
+            "Restores 12 V battery power so the car and head unit can cold-start normally.",
+            SidebarAction::ReconnectBattery,
+        )
+    };
+    if ui
+        .add_enabled(!attached, egui::Button::new(label))
+        .on_hover_text(hover)
+        .on_disabled_hover_text("Unavailable when attached to an external emulator.")
+        .clicked()
+    {
+        out.push(action);
     }
     out
 }
@@ -852,5 +886,71 @@ mod tests {
             ));
             assert_eq!(shows("No reading. Using -17 °C"), !available);
         }
+    }
+
+    #[test]
+    fn battery_switch_flips_labels_emits_actions_and_disables_when_attached() {
+        let ctx = egui::Context::default();
+        let now = Instant::now();
+        let mut vehicle = Bsi::default();
+        vehicle.switch_ignition(true, now);
+
+        let text_rect = |shapes: &[egui::epaint::ClippedShape], label: &str| {
+            shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+        };
+        let click = |pos| egui::RawInput {
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+
+        // Connected: shows "Disconnect battery", clicking emits DisconnectBattery.
+        let frame = crate::ui::test_frame(&ctx, Default::default(), |ui| {
+            vehicle_section(ui, &vehicle, now, false);
+        });
+        let btn_pos = text_rect(&frame.shapes, "Disconnect battery").unwrap();
+        let mut actions = Vec::new();
+        let _ = crate::ui::test_frame(&ctx, click(btn_pos), |ui| {
+            actions = vehicle_section(ui, &vehicle, now, false);
+        });
+        assert_eq!(actions, [SidebarAction::DisconnectBattery]);
+
+        // Attached mode: clicking "Disconnect battery" is disabled and emits nothing.
+        let mut attached_actions = Vec::new();
+        let _ = crate::ui::test_frame(&ctx, click(btn_pos), |ui| {
+            attached_actions = vehicle_section(ui, &vehicle, now, true);
+        });
+        assert!(attached_actions.is_empty());
+
+        // Disconnected: shows warning + "Reconnect battery", clicking emits ReconnectBattery.
+        vehicle.disconnect_battery();
+        let frame = crate::ui::test_frame(&ctx, Default::default(), |ui| {
+            vehicle_section(ui, &vehicle, now, false);
+        });
+        assert!(text_rect(&frame.shapes, "Battery disconnected — no 12 V power").is_some());
+        let reconnect_pos = text_rect(&frame.shapes, "Reconnect battery").unwrap();
+        let mut actions = Vec::new();
+        let _ = crate::ui::test_frame(&ctx, click(reconnect_pos), |ui| {
+            actions = vehicle_section(ui, &vehicle, now, false);
+        });
+        assert_eq!(actions, [SidebarAction::ReconnectBattery]);
     }
 }

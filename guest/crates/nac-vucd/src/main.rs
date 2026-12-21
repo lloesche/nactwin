@@ -187,7 +187,7 @@ fn run() -> io::Result<()> {
             }
             Some(Event::HostGone) => {
                 log!("the host has gone");
-                vuc.host_gone()
+                vuc.host_gone(now)
             }
             Some(Event::Lines(LineEvent::Lifesign(level))) => {
                 lifesign.level(level, now);
@@ -249,6 +249,9 @@ fn run() -> io::Result<()> {
                 }
                 Action::Reset { reason } => {
                     watchdog_reset(config.watchdog, reason, link.as_ref())?;
+                }
+                Action::Log(message) => {
+                    log!("{message}");
                 }
             }
         }

@@ -309,12 +309,14 @@ impl Dashboard {
         if self.console_enlarged
             && let Some(link) = console
         {
+            self.cancel_capture(input);
             self.console.show(ui, rect, link, CONSOLE_FONT_ENLARGED);
             return;
         }
         let fit = Fit::cockpit(rect, ui.ctx().pixels_per_point());
         if !fit.scale().is_normal() {
-            // No room (a minimised window): nothing to draw or point at.
+            // No room (a minimised window): release any held control and draw nothing.
+            self.cancel_capture(input);
             return;
         }
         let hover = self.pointer(ui, &fit, displays.touchscreen.map(|video| video.size), input);
@@ -416,6 +418,13 @@ impl Dashboard {
         }
     }
 
+    /// Releases any active cockpit capture and forwards the resulting release/touch-up events.
+    fn cancel_capture(&mut self, input: &InputSender) {
+        let mut out = Vec::new();
+        self.controls.handle(&self.layout, Pointer::Cancel, &mut out);
+        out.into_iter().for_each(|event| input.send(event));
+    }
+
     /// Takes in this frame's pointer input over the cockpit and shows what the pointer is over;
     /// returns where it is in the scene, unless something lies over the cockpit there.
     fn pointer(
@@ -454,7 +463,8 @@ impl Dashboard {
                     },
                     None => continue,
                 },
-                Event::WindowFocused(false) => Pointer::Cancel,
+                Event::WindowFocused(false)
+                | Event::Touch { phase: egui::TouchPhase::Cancel, .. } => Pointer::Cancel,
                 _ => continue,
             };
             self.controls.handle(&self.layout, pointer, &mut out);
@@ -2855,5 +2865,118 @@ mod tests {
                 cap.push_pivot()
             );
         }
+    }
+
+    #[test]
+    fn held_buttons_send_down_stay_held_and_release_on_up_focus_loss_minimize_or_console_enlarge() {
+        let ctx = egui::Context::default();
+        let mut dashboard = Dashboard::new(&ctx, true);
+        let screen = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 900.0));
+        let fit = Fit::cockpit(screen, 1.0);
+        let media_pos = fit.pos(
+            dashboard.layout.keys.iter().find(|k| k.key == PanelKey::Media).unwrap().area.center(),
+        );
+        let media = Key::Panel(PanelKey::Media);
+
+        // 1. Mouse-down sends Press, idle frame keeps key held, mouse-up sends Release.
+        let (down, _) = cockpit_frame(
+            &ctx,
+            &mut dashboard,
+            screen,
+            vec![Event::PointerMoved(media_pos), primary_button(media_pos, true)],
+            None,
+        );
+        assert_eq!(down, [InputEvent::Key { key: media, action: KeyAction::Press }]);
+        assert!(dashboard.controls.is_held(media));
+        let (held, _) = cockpit_frame(&ctx, &mut dashboard, screen, Vec::new(), None);
+        assert!(held.is_empty());
+        assert!(dashboard.controls.is_held(media));
+        let (up, _) = cockpit_frame(
+            &ctx,
+            &mut dashboard,
+            screen,
+            vec![primary_button(media_pos, false)],
+            None,
+        );
+        assert_eq!(up, [InputEvent::Key { key: media, action: KeyAction::Release }]);
+        assert!(!dashboard.controls.is_held(media));
+
+        // 2. Focus loss releases a held button.
+        let (down, _) = cockpit_frame(
+            &ctx,
+            &mut dashboard,
+            screen,
+            vec![Event::PointerMoved(media_pos), primary_button(media_pos, true)],
+            None,
+        );
+        assert_eq!(down, [InputEvent::Key { key: media, action: KeyAction::Press }]);
+        let (lost, _) =
+            cockpit_frame(&ctx, &mut dashboard, screen, vec![Event::WindowFocused(false)], None);
+        assert_eq!(lost, [InputEvent::Key { key: media, action: KeyAction::Release }]);
+        assert!(!dashboard.controls.is_held(media));
+
+        // 2b. OS touch cancellation releases a held button.
+        let (down, _) = cockpit_frame(
+            &ctx,
+            &mut dashboard,
+            screen,
+            vec![Event::PointerMoved(media_pos), primary_button(media_pos, true)],
+            None,
+        );
+        assert_eq!(down, [InputEvent::Key { key: media, action: KeyAction::Press }]);
+        let (cancelled, _) = cockpit_frame(
+            &ctx,
+            &mut dashboard,
+            screen,
+            vec![Event::Touch {
+                device_id: egui::TouchDeviceId(0),
+                id: egui::TouchId(0),
+                phase: egui::TouchPhase::Cancel,
+                pos: media_pos,
+                force: None,
+            }],
+            None,
+        );
+        assert_eq!(cancelled, [InputEvent::Key { key: media, action: KeyAction::Release }]);
+        assert!(!dashboard.controls.is_held(media));
+
+        // 3. Minimizing the window (zero rect) releases a held button.
+        let (down, _) = cockpit_frame(
+            &ctx,
+            &mut dashboard,
+            screen,
+            vec![Event::PointerMoved(media_pos), primary_button(media_pos, true)],
+            None,
+        );
+        assert_eq!(down, [InputEvent::Key { key: media, action: KeyAction::Press }]);
+        let (minimized, _) = cockpit_frame(&ctx, &mut dashboard, Rect::ZERO, Vec::new(), None);
+        assert_eq!(minimized, [InputEvent::Key { key: media, action: KeyAction::Release }]);
+        assert!(!dashboard.controls.is_held(media));
+
+        // 4. Enlarging the serial console over the cockpit releases a held button.
+        let (down, _) = cockpit_frame(
+            &ctx,
+            &mut dashboard,
+            screen,
+            vec![Event::PointerMoved(media_pos), primary_button(media_pos, true)],
+            None,
+        );
+        assert_eq!(down, [InputEvent::Key { key: media, action: KeyAction::Press }]);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let link = SerialLink::spawn(listener.local_addr().unwrap(), None, || {});
+        dashboard.console_enlarged = true;
+        let (tx, rx) = crate::events::channel();
+        let vehicle = Bsi::default();
+        let displays = Displays { touchscreen: None, cluster_map: None };
+        let raw = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let _ = crate::ui::test_frame(&ctx, raw, |ui| {
+            dashboard.show(ui, screen, &displays, &vehicle, None, &tx, Some(&link), Instant::now());
+        });
+        assert_eq!(
+            rx.drain().collect::<Vec<_>>(),
+            [InputEvent::Key { key: media, action: KeyAction::Release }]
+        );
+        assert!(!dashboard.controls.is_held(media));
+        link.close();
     }
 }

@@ -15,7 +15,9 @@
 //! | `07 02 …`, `07 06 …` | VUC | a log text, a monitored value |
 //! | `07 07 00` / `47 07 01 <version>` | VUC / firmware | the head unit's software version |
 //!
-//! The VUC never asks for a spy (an error-memory dump, `07 04`) on its own.
+//! The VUC asks for a manual spy (an error-memory dump, `07 04 01`) when the driver holds
+//! [`Key::Drive`](crate::keys::Key::Drive) (`VLP`/`VVLP`) or [`Key::Menu`](crate::keys::Key::Menu)
+//! (`VLP`).
 
 use crate::devices;
 
@@ -24,11 +26,20 @@ pub const CHANNEL: u8 = 0x07;
 
 const TYPE_CONFIG: u8 = 0x01;
 const TYPE_TIMESTAMP: u8 = 0x03;
+const TYPE_SPY: u8 = 0x04;
 /// The timestamp synchronisation's steps (byte 2).
 const TIMESTAMP_REQUEST: u8 = 0x01;
 const TIMESTAMP_ANSWER: u8 = 0x02;
 /// The trace configuration's status: accepted.
 const CONFIG_ACCEPTED: u8 = 0x01;
+/// Sub-command of [`TYPE_SPY`] for a user-initiated manual spy (`CREATE_MANUAL_SPY` in
+/// `sem_dm_server`).
+const SPY_MANUAL: u8 = 0x01;
+
+/// Builds the `07 04 01` frame requesting a manual SEM error-memory dump (`CREATE_MANUAL_SPY`).
+pub fn create_manual_spy() -> Vec<u8> {
+    devices::to_head_unit(CHANNEL, TYPE_SPY, &[SPY_MANUAL])
+}
 
 /// The VUC's answer to a frame the SEM daemon wrote, if it has one; `clock` is the VUC's time in
 /// milliseconds.
@@ -64,5 +75,10 @@ mod tests {
         assert_eq!(reply.len(), 7);
         assert_ne!(reply[4], 0, "status OK");
         assert_eq!(answer(&[0x47, 0x05, 0x00, 0x01, 0x01, 0x00], 0), None);
+    }
+
+    #[test]
+    fn manual_spy_request_matches_wire_layout() {
+        assert_eq!(create_manual_spy(), [0x07, 0x04, 0x01]);
     }
 }

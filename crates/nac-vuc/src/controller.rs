@@ -29,7 +29,7 @@ use crate::audio;
 use crate::can::{self, Vehicle};
 use crate::cuse_device::DeviceEvent;
 use crate::devices::{self, VucDevice};
-use crate::keys::{Keypad, rotary_frames};
+use crate::keys::{Key, KeyEvent, Keypad, Press, rotary_frames};
 use crate::lifesign::SocState;
 use crate::power::{PowerEvent, PowerMachine, PowerOutput};
 use crate::protocol::{GuestMessage, HostMessage, VERSION};
@@ -55,9 +55,11 @@ pub enum Action {
     Supply { low: bool },
     /// Enable or disable host PC microphone capture in the guest audio driver.
     Microphone { enabled: bool },
-    /// Reset the SoC because a VUC power/lifecycle watchdog expired (becomes a log entry under
-    /// `--watchdog log`).
+    /// Reset the SoC because a VUC power/lifecycle watchdog expired or the user released a VUC
+    /// reset key (`Phone` `VVLP` / `Source` `VLP`); becomes a log entry under `--watchdog log`.
     Reset { reason: &'static str },
+    /// Write a diagnostic notice to the VUC daemon's journal.
+    Log(&'static str),
 }
 
 impl Action {
@@ -262,24 +264,62 @@ impl Vuc {
             HostMessage::FastShutdown => self.power_event(PowerEvent::RequestFastShutdown, now),
             HostMessage::Supply { low } => vec![Action::Supply { low }],
             HostMessage::Microphone { enabled } => vec![Action::Microphone { enabled }],
-            HostMessage::Key { key, down } => to_key_devices(self.keypad.switch(key, down, now)),
+            HostMessage::Key { key, down } => {
+                let events = self.keypad.switch(key, down, now);
+                self.dispatch_keys(events)
+            }
             HostMessage::Turn { rotary, steps } => to_key_devices(rotary_frames(rotary, steps)),
         }
     }
 
     /// The host has gone: the keys it held are released and host microphone forwarding is disabled
-    /// so no capture continues without a visible host indicator. The vehicle's state stays as it
-    /// was.
-    pub fn host_gone(&mut self) -> Vec<Action> {
-        let mut actions = to_key_devices(self.keypad.release_all());
+    /// so no capture continues without a visible host indicator. Intentionally bypasses
+    /// [`dispatch_keys`](Self::dispatch_keys) so a link drop never triggers a user reset or manual
+    /// SPY dump. The vehicle's state stays as it was.
+    pub fn host_gone(&mut self, now: Instant) -> Vec<Action> {
+        let mut actions =
+            to_key_devices(self.keypad.release_all(now).into_iter().map(KeyEvent::frame));
         actions.push(Action::Microphone { enabled: false });
         actions
     }
 
     /// Acts on any expired deadlines.
     pub fn timer(&mut self, now: Instant) -> Vec<Action> {
-        let mut actions = to_key_devices(self.keypad.timer(now));
+        let events = self.keypad.timer(now);
+        let mut actions = self.dispatch_keys(events);
         actions.extend(self.step_power(|power, _| power.timer(now)));
+        actions
+    }
+
+    /// Sends classified key events to both key devices and triggers VUC-owned special holds.
+    ///
+    /// Both special holds act **on release** (`Press::VeryLong` / `Press::VeryVeryLong`), matching
+    /// `Vuc.bin`: `Drive` `VLP`/`VVLP` or `Menu` `VLP` requests a manual SEM spy on `vuc_tra`;
+    /// `Phone` `VVLP` or `Source` `VLP` triggers a VUC user reset of the SoC (`Source` `VVLP` is
+    /// left for SEM `DIAGNOSIS_0007`). Releasing a user reset key while already powered off is
+    /// logged and ignored instead of resetting.
+    fn dispatch_keys(&self, events: Vec<KeyEvent>) -> Vec<Action> {
+        let mut actions = to_key_devices(events.iter().copied().map(KeyEvent::frame));
+        for event in events {
+            match (event.key, event.press) {
+                (Key::Drive, Press::VeryLong | Press::VeryVeryLong)
+                | (Key::Menu, Press::VeryLong) => {
+                    if !self.power.is_powered_off() {
+                        actions.push(Action::send(VucDevice::Tra, tra::create_manual_spy()));
+                    }
+                }
+                (Key::Phone, Press::VeryVeryLong) | (Key::Source, Press::VeryLong) => {
+                    if self.power.is_powered_off() {
+                        actions.push(Action::Log(
+                            "user reset key released while powered off: ignored",
+                        ));
+                    } else {
+                        actions.push(Action::Reset { reason: "user reset key held" });
+                    }
+                }
+                _ => {}
+            }
+        }
         actions
     }
 
@@ -428,7 +468,7 @@ impl Vuc {
 }
 
 /// Key channel frames, for each device that carries them.
-fn to_key_devices(frames: Vec<Vec<u8>>) -> Vec<Action> {
+fn to_key_devices(frames: impl IntoIterator<Item = Vec<u8>>) -> Vec<Action> {
     frames
         .into_iter()
         .flat_map(|frame| KEY_DEVICES.map(|device| Action::send(device, frame.clone())))
@@ -449,7 +489,10 @@ mod tests {
 
     use super::*;
     use crate::can::{ElectricalNetwork, Ignition, LifePhase};
-    use crate::keys::{Key, LONG_PRESS, Press, Rotary, key_frame};
+    use crate::keys::{
+        Key, LONG_PRESS, MAINTAINED_PRESS, Press, Rotary, VERY_LONG_PRESS, VERY_VERY_LONG_PRESS,
+        key_frame,
+    };
     use crate::power::{
         FAST_SHUTDOWN_TIMEOUT, LVDS_DOWN_TIMEOUT, NORMAL_SHUTDOWN_TIMEOUT, POPUP_DURATION,
         SOC_READY_TIMEOUT,
@@ -915,8 +958,23 @@ mod tests {
             vuc.host_message(&HostMessage::Key { key: Key::WheelMute, down: true }, now),
             [Action::send(VucDevice::Key, press.clone()), Action::send(VucDevice::Key2, press)]
         );
-        assert_eq!(vuc.deadline(), Some(now + LONG_PRESS));
-        assert_eq!(vuc.timer(now + LONG_PRESS).len(), 2, "the long press");
+        assert_eq!(vuc.deadline(), Some(now + MAINTAINED_PRESS));
+        let maintained = vuc.timer(now + MAINTAINED_PRESS);
+        assert!(
+            maintained.contains(&Action::send(
+                VucDevice::Key,
+                key_frame(Key::WheelMute, Press::Maintained)
+            ))
+        );
+        assert!(
+            maintained
+                .contains(&Action::send(VucDevice::Key2, key_frame(Key::WheelMute, Press::Repeat)))
+        );
+        let long_held = vuc.timer(now + LONG_PRESS);
+        assert!(long_held.contains(&Action::send(
+            VucDevice::Key,
+            key_frame(Key::WheelMute, Press::LongWhileHeld)
+        )));
         let turn = HostMessage::Turn { rotary: Rotary::Volume, steps: 1 };
         assert_eq!(vuc.host_message(&turn, now).len(), 2);
     }
@@ -929,23 +987,143 @@ mod tests {
         vuc.host_message(&HostMessage::Key { key: Key::Phone, down: true }, now);
         vuc.timer(now + LONG_PRESS);
         vuc.host_message(&HostMessage::Key { key: Key::Menu, down: false }, now + LONG_PRESS);
-        let release = key_frame(Key::Phone, Press::Release);
-        assert_eq!(
-            vuc.host_gone(),
-            [
-                Action::send(VucDevice::Key, release.clone()),
-                Action::send(VucDevice::Key2, release),
-                Action::Microphone { enabled: false },
-            ],
-            "the key still held, after its long press, and microphone capture disabled"
-        );
+        let gone = vuc.host_gone(now + LONG_PRESS);
+        for press in [Press::Long, Press::LongAll, Press::Release, Press::MaintainedRelease] {
+            let frame = key_frame(Key::Phone, press);
+            assert!(gone.contains(&Action::send(VucDevice::Key, frame.clone())));
+            assert!(gone.contains(&Action::send(VucDevice::Key2, frame)));
+        }
+        assert_eq!(gone.last(), Some(&Action::Microphone { enabled: false }));
         assert_eq!(vuc.deadline(), None);
         assert_eq!(
-            vuc.host_gone(),
+            vuc.host_gone(now + LONG_PRESS),
             [Action::Microphone { enabled: false }],
             "nothing held any more; microphone stays muted on disconnect"
         );
         assert_eq!(vuc.mode(), AppMode::UserOn, "the ignition stays as it was");
+    }
+
+    #[test]
+    fn drive_and_menu_very_long_holds_request_manual_spy_on_vuc_tra() {
+        let now = Instant::now();
+        let mut vuc = booted(now);
+        let spy = Action::send(VucDevice::Tra, tra::create_manual_spy());
+
+        // Drive LP (< 4 s) does NOT trigger SPY; Drive VLP (4–8 s) and VVLP (>= 8 s) DO.
+        vuc.host_message(&HostMessage::Key { key: Key::Drive, down: true }, now);
+        assert!(
+            !vuc.host_message(
+                &HostMessage::Key { key: Key::Drive, down: false },
+                now + VERY_LONG_PRESS - Duration::from_millis(1)
+            )
+            .contains(&spy)
+        );
+
+        let t1 = now + Duration::from_secs(10);
+        vuc.host_message(&HostMessage::Key { key: Key::Drive, down: true }, t1);
+        assert!(
+            vuc.host_message(
+                &HostMessage::Key { key: Key::Drive, down: false },
+                t1 + VERY_LONG_PRESS
+            )
+            .contains(&spy)
+        );
+
+        let t2 = now + Duration::from_secs(20);
+        vuc.host_message(&HostMessage::Key { key: Key::Drive, down: true }, t2);
+        assert!(
+            vuc.host_message(
+                &HostMessage::Key { key: Key::Drive, down: false },
+                t2 + VERY_VERY_LONG_PRESS
+            )
+            .contains(&spy)
+        );
+
+        // Menu VLP triggers SPY; Menu VVLP does not (matching Vuc.bin).
+        let t3 = now + Duration::from_secs(35);
+        vuc.host_message(&HostMessage::Key { key: Key::Menu, down: true }, t3);
+        assert!(
+            vuc.host_message(
+                &HostMessage::Key { key: Key::Menu, down: false },
+                t3 + VERY_LONG_PRESS
+            )
+            .contains(&spy)
+        );
+
+        let t4 = now + Duration::from_secs(45);
+        vuc.host_message(&HostMessage::Key { key: Key::Menu, down: true }, t4);
+        assert!(
+            !vuc.host_message(
+                &HostMessage::Key { key: Key::Menu, down: false },
+                t4 + VERY_VERY_LONG_PRESS
+            )
+            .contains(&spy)
+        );
+    }
+
+    #[test]
+    fn phone_vvlp_and_source_vlp_trigger_vuc_user_reset() {
+        let now = Instant::now();
+        let mut vuc = booted(now);
+        let is_reset =
+            |actions: &[Action]| actions.iter().any(|a| matches!(a, Action::Reset { .. }));
+
+        // Phone VLP (7999 ms) does NOT reset; holding past 8000 ms emits VVLPW live without
+        // resetting, and releasing at 8000 ms emits VVLP and triggers the reset.
+        vuc.host_message(&HostMessage::Key { key: Key::Phone, down: true }, now);
+        assert!(!is_reset(&vuc.host_message(
+            &HostMessage::Key { key: Key::Phone, down: false },
+            now + VERY_VERY_LONG_PRESS - Duration::from_millis(1),
+        )));
+
+        let t1 = now + Duration::from_secs(15);
+        vuc.host_message(&HostMessage::Key { key: Key::Phone, down: true }, t1);
+        assert!(
+            !is_reset(&vuc.timer(t1 + VERY_VERY_LONG_PRESS)),
+            "special reset hold acts on release, not while still held"
+        );
+        assert!(is_reset(&vuc.host_message(
+            &HostMessage::Key { key: Key::Phone, down: false },
+            t1 + VERY_VERY_LONG_PRESS,
+        )));
+
+        // Source LP (3999 ms) does NOT reset; Source VLP (4000 ms) resets on release.
+        let t2 = now + Duration::from_secs(30);
+        vuc.host_message(&HostMessage::Key { key: Key::Source, down: true }, t2);
+        assert!(!is_reset(&vuc.host_message(
+            &HostMessage::Key { key: Key::Source, down: false },
+            t2 + VERY_LONG_PRESS - Duration::from_millis(1),
+        )));
+
+        let t3 = now + Duration::from_secs(40);
+        vuc.host_message(&HostMessage::Key { key: Key::Source, down: true }, t3);
+        assert!(!is_reset(&vuc.timer(t3 + VERY_LONG_PRESS)));
+        assert!(is_reset(&vuc.host_message(
+            &HostMessage::Key { key: Key::Source, down: false },
+            t3 + VERY_LONG_PRESS,
+        )));
+
+        // Source VVLP (>= 8 s) does NOT reset (reserved for SEM DIAGNOSIS_0007 on Source faceplates).
+        let t4 = now + Duration::from_secs(55);
+        vuc.host_message(&HostMessage::Key { key: Key::Source, down: true }, t4);
+        assert!(!is_reset(&vuc.host_message(
+            &HostMessage::Key { key: Key::Source, down: false },
+            t4 + VERY_VERY_LONG_PRESS,
+        )));
+
+        // Releasing a user reset key while powered off logs and ignores instead of resetting.
+        let t5 = now + Duration::from_secs(70);
+        vuc.host_message(&HostMessage::FastShutdown, t5);
+        sys(&mut vuc, &wrote_frame(&[0xc1, 0x12]), t5);
+        vuc.host_message(&HostMessage::Key { key: Key::Phone, down: true }, t5);
+        let ignored = vuc.host_message(
+            &HostMessage::Key { key: Key::Phone, down: false },
+            t5 + VERY_VERY_LONG_PRESS,
+        );
+        assert!(!is_reset(&ignored));
+        assert!(
+            ignored.contains(&Action::Log("user reset key released while powered off: ignored"))
+        );
     }
 
     #[test]

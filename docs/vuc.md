@@ -89,7 +89,7 @@ creates; the audio adapter acts only on frames whose byte 0 is 5). Neither write
 
 | Frame | Meaning |
 |---|---|
-| `05 01 <key> <press>` | a key: its HNet code (the firmware's `EHnetFlux`: 0x01 navigation, 0x03 media, 0x0c/0x0d the wheel's volume, 0x1b mute, 0x1d standby, 0x24 menu, … — all in [`nac_vuc::keys`](../crates/nac-vuc/src/keys.rs)) and the kind of press (`EPressType`: 0 press, 5 short, 6 long, 9 release, …) |
+| `05 01 <key> <press>` | a key: its HNet code (the firmware's `EHnetFlux`: 0x01 navigation, 0x03 media, 0x0c/0x0d the wheel's volume, 0x1b mute, 0x1d standby, 0x24 menu, … — all in [`nac_vuc::keys`](../crates/nac-vuc/src/keys.rs)) and the kind of press (`EPressType`: `0x00` `P`, `0x01` `SUP`, `0x02` `MP`, `0x03` `RP`, `0x05` `SP`, `0x06` `LP`, `0x07` `VLP`, `0x08` `VVLP`, `0x09` release, `0x0a` `SMP`, `0x0b` `MPR`, `0x0c` `LPALL`, `0x0d` `LPW`, `0x0e` `VLPW`, `0x0f` `VVLPW`, `0x10` `VSP`) |
 | `05 02 <rotary> <steps>` | a rotary encoder (0 the panel's volume knob, 1–3 the wheel's thumbwheels) turned by a signed number of steps, positive clockwise |
 | `05 00 <4 bytes>` | the keyboard is ready (logged only) |
 
@@ -306,11 +306,11 @@ What the emulated VUC does on each channel:
 | Channel | The emulated VUC |
 |---|---|
 | `vuc_sys` | asks for the application mode the ignition implies (see [Ignition](#ignition)) |
-| `vuc_key`, `vuc_key2` | sends the host's keys and turns to both. A key going down is a press (0); held for a second (an assumption: the firmware doesn't show the VUC's threshold) a long press (6); its release a short press (5), or after a long press a release (9). A host that goes away releases the keys it held |
+| `vuc_key`, `vuc_key2` | sends the host's keys and turns to both, classifying raw down/up edges at the real VUC's 50 ms scan thresholds: `P` (0) on down (with `SUP` [1] < 600 ms same key, `SMP` [0x0a] < 100 ms other key); live while held `MP` (2) at 600 ms, `RP` (3) every 150 ms from 600 ms, `LPW` (0x0d) at 2 s, `VLPW` (0x0e) at 4 s, `VVLPW` (0x0f) at 8 s; on release `VSP` (0x10) < 600 ms, `SP` (5) < 2 s, `LP` (6) 2–4 s, `VLP` (7) 4–8 s, `VVLP` (8) ≥ 8 s, `LPALL` (0x0c) ≥ 2 s, `Release` (9) always, and `MPR` (0x0b) ≥ 600 ms. Pressing `wheel-volume-up` and `wheel-volume-down` within 100 ms synthesizes `wheel-mute`. Both VUC-owned special holds act on release: `drive` `VLP`/`VVLP` or `menu` `VLP` requests a manual SEM spy (`07 04 01` on `vuc_tra`), and `phone` `VVLP` or `source` `VLP` triggers a VUC user reset of the SoC (logged and ignored while already powered off). A host that goes away releases the keys it held |
 | `vuc_can` | once the plug-in announces itself, and whenever the vehicle changes, sends the state frames above: parked with the ignition on, standing, not in reverse, parking brake on, lights off, daylight, 20 °C before an outside sensor reading, 10 000 km; plus the car's local date and time on `0x276` every second (24-hour format, supplied by the host BSI). Encodings the firmware doesn't show (the ignition state's values, the temperatures' offsets) follow PSA practice. Outgoing frames the firmware writes (`op` 1 standard and `op` 2 segmented USDT) are forwarded to the host as `can <id> <hex>` ([cluster.md](cluster.md)) |
 | `vuc_aud`, `vuc_engsnd`, `vuc_rad` | confirms every request |
 | `vuc_swl` | reports its versions (1.0.0.0, the emulator's own) and refuses updates (`09 2a 00`): a VUC update fails at once, cleanly |
-| `vuc_tra` | completes the timestamp synchronisation with its clock (milliseconds since it started) and accepts the trace configuration; sends no log lines or values |
+| `vuc_tra` | completes the timestamp synchronisation with its clock (milliseconds since it started), accepts the trace configuration, and emits `07 04 01` (`CREATE_MANUAL_SPY`) on release of `drive` `VLP`/`VVLP` or `menu` `VLP`; sends no log lines or values |
 | `vuc_dia` | takes the diagnosis manager's announcement and fault codes; there is no tester |
 | `vuc_canspy`, `vuc_spy`, `vuc_dab`, `rtp_error`, `rtp_trace` | stays silent: no timestamped CAN traffic to copy, no link frames to trace, no DAB module, no link errors; statistics would come after 1000 messages of a link the emulator doesn't have |
 
@@ -454,10 +454,11 @@ Power management is split across two separate components, matching the car:
     `nac-vucd` is up, then `stop()`), since no user state exists yet.
   - **Second close click:** forces an immediate kill (`force_stop()`) and closes the window at
     once.
-- **Hard power cut:** holding START/STOP for 3 s after switching ignition off cuts power without
-  a shutdown; the firmware sees undervoltage first ([vlow.md](vlow.md#when-the-power-goes)), then
-  QEMU stops. (Emergency shutdown `01 07` is decoded in `sys.rs` for protocol completeness, but
-  nothing in the emulator triggers it.)
+- **Hard power cut:** clicking **Disconnect battery** in the sidebar's **Vehicle** section cuts
+  12 V power immediately with no shutdown; the firmware sees undervoltage first
+  ([vlow.md](vlow.md#when-the-power-goes)), then QEMU stops, and **Reconnect battery** restores
+  parked `Standby` for a normal cold start. (Emergency shutdown `01 07` is decoded in `sys.rs` for
+  protocol completeness, but nothing in the emulator triggers it.)
 
 The firmware's node health monitor restarts the whole unit when a service fails for good, as
 the recovery handler asks it to; the emulation leaves its configuration as shipped (see

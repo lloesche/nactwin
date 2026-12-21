@@ -68,17 +68,29 @@ pub struct BoxTraffic {
     pub mqtt: Traffic,
 }
 
+/// Command from [`Control`] to the MQTT / telematics thread.
+#[derive(Clone, Copy, Debug)]
+enum Command {
+    Button(Button, bool, Instant),
+    CancelHold,
+}
+
 /// Presses the box's buttons and reads its state; cheap to clone, usable from any thread.
 #[derive(Clone, Debug)]
 pub struct Control {
-    commands: Sender<Button>,
+    commands: Sender<Command>,
     shared: Arc<Shared>,
 }
 
 impl Control {
-    /// Presses an overhead button: starts its call, or ends the call it started.
-    pub fn press(&self, button: Button) {
-        let _ = self.commands.send(button);
+    /// Reports a raw overhead button edge (`down == true` on press, `false` on release).
+    pub fn button(&self, button: Button, down: bool) {
+        let _ = self.commands.send(Command::Button(button, down, Instant::now()));
+    }
+
+    /// Aborts any pending overhead button hold so a power cut or stop never starts a call.
+    pub fn cancel_hold(&self) {
+        let _ = self.commands.send(Command::CancelHold);
     }
 
     pub fn state(&self) -> State {
@@ -223,6 +235,7 @@ impl TelematicsBox {
 
     /// Stops the box and waits for its threads.
     pub fn stop(&mut self) {
+        self.control.cancel_hold();
         self.shared.stop.stop();
         if let Some(stream) = lock(&self.shared.network).as_ref() {
             let _ = stream.shutdown(Shutdown::Both);
@@ -333,9 +346,23 @@ fn run_network(shared: &Shared, stream: TcpStream) -> io::Result<()> {
     Ok(())
 }
 
+/// Applies one [`Control`] command to `telematics`.
+fn apply_command(
+    telematics: &mut Telematics,
+    command: Command,
+) -> (Vec<Publication>, Option<Event>) {
+    match command {
+        Command::Button(button, down, at) => telematics.button(button, down, at),
+        Command::CancelHold => {
+            telematics.cancel_hold();
+            (Vec::new(), None)
+        }
+    }
+}
+
 /// The MQTT link: connects to the head unit's broker, again whenever it goes away, and runs the
 /// box's behaviour.
-fn serve_mqtt(shared: &Shared, addr: SocketAddr, fix: Fix, presses: &Receiver<Button>) {
+fn serve_mqtt(shared: &Shared, addr: SocketAddr, fix: Fix, commands: &Receiver<Command>) {
     let mut telematics = Telematics::new(Network::default(), fix);
     // A failed handshake is logged once until one succeeds: while the head unit boots, the
     // broker isn't there for minutes.
@@ -346,7 +373,7 @@ fn serve_mqtt(shared: &Shared, addr: SocketAddr, fix: Fix, presses: &Receiver<Bu
                 reported_failure = false;
                 shared.update(|state| state.broker = true);
                 shared.log.line("MQTT: connected to the head unit's broker");
-                let ended = broker.serve(shared, presses, &mut telematics);
+                let ended = broker.serve(shared, commands, &mut telematics);
                 telematics.disconnected();
                 shared.update(|state| state.broker = false);
                 if let Err(err) = ended {
@@ -360,16 +387,30 @@ fn serve_mqtt(shared: &Shared, addr: SocketAddr, fix: Fix, presses: &Receiver<Bu
             }
             Err(_) => {}
         }
-        // Presses while the broker is away still count: the box's calls don't need it, and
-        // the head unit hears of them when the box is back.
-        for event in telematics.advance_calls(Instant::now()) {
-            record(shared, &telematics, Some(event));
+        // Wait for the next reconnect attempt while still servicing button edges and call timers
+        // promptly at `POLL` resolution so offline holds never suffer reconnect-backoff skew.
+        let reconnect_at = Instant::now() + RETRY * 4;
+        while !shared.stopped() {
+            while let Ok(command) = commands.try_recv() {
+                let (_, event) = apply_command(&mut telematics, command);
+                record(shared, &telematics, event);
+            }
+            for event in telematics.advance_calls(Instant::now()) {
+                record(shared, &telematics, Some(event));
+            }
+            let remaining = reconnect_at.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match commands.recv_timeout(remaining.min(POLL)) {
+                Ok(command) => {
+                    let (_, event) = apply_command(&mut telematics, command);
+                    record(shared, &telematics, event);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => shared.pause(remaining.min(POLL)),
+            }
         }
-        while let Ok(button) = presses.try_recv() {
-            let (_, event) = telematics.press(button, Instant::now());
-            record(shared, &telematics, event);
-        }
-        shared.pause(RETRY * 4);
     }
 }
 
@@ -422,7 +463,7 @@ impl Broker {
     fn serve(
         self,
         shared: &Shared,
-        presses: &Receiver<Button>,
+        commands: &Receiver<Command>,
         telematics: &mut Telematics,
     ) -> io::Result<()> {
         let mut stream = self.stream;
@@ -443,8 +484,8 @@ impl Broker {
                     record(shared, telematics, event);
                 }
             }
-            while let Ok(button) = presses.try_recv() {
-                let (answer, event) = telematics.press(button, Instant::now());
+            while let Ok(command) = commands.try_recv() {
+                let (answer, event) = apply_command(telematics, command);
                 publications.extend(answer);
                 record(shared, telematics, event);
             }

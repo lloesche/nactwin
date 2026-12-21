@@ -458,6 +458,9 @@ impl WorkerState {
     fn request_stop(&self, mode: StopMode) {
         {
             let mut shared = self.lock();
+            if let Some(atb) = shared.telematics_box.as_ref() {
+                atb.cancel_hold();
+            }
             shared.stop = Some(shared.stop.map_or(mode, |prev| prev.max(mode)));
             self.changed.notify_all();
         }
@@ -490,7 +493,9 @@ impl WorkerState {
         }
         shared.state = MachineState::Exited { reason };
         shared.system = None;
-        shared.telematics_box = None;
+        if let Some(atb) = shared.telematics_box.take() {
+            atb.cancel_hold();
+        }
         shared.wifi = None;
         self.changed.notify_all();
     }

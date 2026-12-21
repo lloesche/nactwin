@@ -77,6 +77,21 @@ pub(super) fn unit_status(
         Phase::Collecting if attached => {
             display_status(display, vuc_status, power_save, &mut status)
         }
+        Phase::Failed { error } => {
+            status.title = "Could not start the head unit".into();
+            status.lines = vec![line(error.clone(), Mark::Error)];
+            status.lines.extend(ignition.then(restart));
+            status.lines.extend(media_lines(session));
+        }
+        _ if !vehicle.battery_connected() => {
+            status.title = "Battery disconnected".into();
+            status.busy = session.has_machine_work();
+            status.lines.push(line(
+                "Click Reconnect battery in Vehicle to restore power.".into(),
+                Mark::Missing,
+            ));
+            status.lines.extend(media_lines(session));
+        }
         Phase::Collecting => {
             status.title = match (session.plan(), ignition) {
                 (Plan::NoFirmware, true) => {
@@ -120,12 +135,6 @@ pub(super) fn unit_status(
         Phase::Stopped { reason } => {
             status.title = if ignition { "Shut down" } else { "Off" }.into();
             status.lines = vec![line(format!("Last run: {reason}"), Mark::Info)];
-            status.lines.extend(ignition.then(restart));
-            status.lines.extend(media_lines(session));
-        }
-        Phase::Failed { error } => {
-            status.title = "Could not start the head unit".into();
-            status.lines = vec![line(error.clone(), Mark::Error)];
             status.lines.extend(ignition.then(restart));
             status.lines.extend(media_lines(session));
         }
