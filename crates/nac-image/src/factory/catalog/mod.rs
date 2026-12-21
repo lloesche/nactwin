@@ -22,7 +22,6 @@ mod vehicle_identity;
 mod vehicle_settings;
 
 use std::collections::HashMap;
-use std::fmt::Write;
 use std::sync::OnceLock;
 
 use nac_vuc::can::Language;
@@ -182,11 +181,9 @@ pub enum ValueKind {
     Bool,
     /// Single-byte enumerated choice mapping raw byte values to readable labels.
     Enum(&'static [(u8, &'static str)]),
-    /// Single-byte bitmask mapping bit indices (`0` = LSB `0x01`, `7` = MSB `0x80`) to labels.
-    Bitflags(&'static [(u8, &'static str)]),
-    /// Big-endian unsigned integer (`1`, `2`, or `4` bytes) with optional unit and valid bounds.
-    Unsigned { unit: &'static str, min: Option<u32>, max: Option<u32> },
-    /// Raw hexadecimal byte(s) such as an unmapped bitfield, checksum, or unverified scalar.
+    /// Big-endian unsigned integer (`1`, `2`, or `4` bytes) with an optional display unit suffix.
+    Unsigned(&'static str),
+    /// Raw hexadecimal byte(s) such as a packed bitfield, checksum, or unverified scalar.
     Raw,
     /// NUL- or space-padded ASCII text field.
     Ascii,
@@ -197,95 +194,21 @@ pub enum ValueKind {
 impl ValueKind {
     /// Plain-text summary of valid values or encoding, for sidebar tooltips.
     pub fn describe(self) -> String {
-        self.format(false)
-    }
-
-    /// Format valid values or encoding as plain text (`markdown = false`) or Markdown table text.
-    pub(super) fn format(self, markdown: bool) -> String {
-        let esc = |s: &str| {
-            if markdown { s.replace('|', "\\|").replace('\n', " ") } else { s.to_owned() }
-        };
         match self {
-            Self::Bool => {
-                if markdown {
-                    "`00` Off, `01` On".to_owned()
-                } else {
-                    "Values: 00 = Off, 01 = On".to_owned()
-                }
-            }
+            Self::Bool => "Values: 00 = Off, 01 = On".to_owned(),
             Self::Enum(variants) => {
-                let sep = if markdown { "; " } else { ", " };
                 let list = variants
                     .iter()
-                    .map(|(code, label)| {
-                        if markdown {
-                            format!("`{code:02X}` {}", esc(label))
-                        } else {
-                            format!("{code:02X} = {label}")
-                        }
-                    })
+                    .map(|(code, label)| format!("{code:02X} = {label}"))
                     .collect::<Vec<_>>()
-                    .join(sep);
-                if markdown { list } else { format!("Values: {list}") }
+                    .join(", ");
+                format!("Values: {list}")
             }
-            Self::Bitflags(bits) => {
-                let sep = if markdown { "; " } else { ", " };
-                let list = bits
-                    .iter()
-                    .map(|(bit, label)| {
-                        if markdown {
-                            format!("b{bit} {}", esc(label))
-                        } else {
-                            format!("b{bit} = {label}")
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(sep);
-                if markdown { list } else { format!("Bits: {list}") }
-            }
-            Self::Unsigned { unit, min, max } => {
-                let mut out = String::from(if markdown { "Unsigned" } else { "Numeric" });
-                if !unit.is_empty() {
-                    let _ = write!(out, " ({})", esc(unit));
-                }
-                match (min, max) {
-                    (Some(lo), Some(hi)) => {
-                        let prefix = if markdown { ", " } else { ", range " };
-                        let _ = write!(out, "{prefix}{lo}..={hi}");
-                    }
-                    (Some(lo), None) => {
-                        let prefix = if markdown { ", >= " } else { ", min " };
-                        let _ = write!(out, "{prefix}{lo}");
-                    }
-                    (None, Some(hi)) => {
-                        let prefix = if markdown { ", <= " } else { ", max " };
-                        let _ = write!(out, "{prefix}{hi}");
-                    }
-                    (None, None) => {}
-                }
-                out
-            }
-            Self::Raw => {
-                if markdown {
-                    "Raw hex".to_owned()
-                } else {
-                    "Encoding: raw hex".to_owned()
-                }
-            }
-            Self::Ascii => {
-                if markdown {
-                    "ASCII text".to_owned()
-                } else {
-                    "Encoding: ASCII text".to_owned()
-                }
-            }
-            Self::Blob => {
-                if markdown {
-                    "Binary block".to_owned()
-                } else {
-                    "Encoding: binary block".to_owned()
-                }
-            }
+            Self::Unsigned("") => "Numeric".to_owned(),
+            Self::Unsigned(unit) => format!("Numeric ({unit})"),
+            Self::Raw => "Encoding: raw hex".to_owned(),
+            Self::Ascii => "Encoding: ASCII text".to_owned(),
+            Self::Blob => "Encoding: binary block".to_owned(),
         }
     }
 }
@@ -368,32 +291,7 @@ impl CodingKeyInfo {
                 let byte = u8::from_str_radix(hex, 16).ok()?;
                 variants.iter().find_map(|&(code, label)| (code == byte).then(|| label.to_owned()))
             }
-            ValueKind::Bitflags(bits) => {
-                if hex.len() != 2 {
-                    return None;
-                }
-                let byte = u8::from_str_radix(hex, 16).ok()?;
-                if byte == 0 {
-                    return Some("None".to_owned());
-                }
-                let mut active = Vec::new();
-                let mut known_mask = 0u8;
-                for &(bit, label) in bits {
-                    if bit < 8 {
-                        let mask = 1u8 << bit;
-                        known_mask |= mask;
-                        if (byte & mask) != 0 {
-                            active.push(label.to_owned());
-                        }
-                    }
-                }
-                let unknown = byte & !known_mask;
-                if unknown != 0 {
-                    active.push(format!("0x{unknown:02X}"));
-                }
-                Some(active.join(", "))
-            }
-            ValueKind::Unsigned { unit, .. } => {
+            ValueKind::Unsigned(unit) => {
                 let value = match hex.len() {
                     2 => u32::from(u8::from_str_radix(hex, 16).ok()?),
                     4 => u32::from(u16::from_str_radix(hex, 16).ok()?),
@@ -466,9 +364,7 @@ fn lookup_id(id: u16) -> Option<&'static CodingKeyInfo> {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::path::Path;
 
-    use super::reference::{DOC_BEGIN_MARKER, DOC_END_MARKER, render_reference_tables};
     use super::*;
 
     fn has_balanced_parens(text: &str) -> bool {
@@ -534,29 +430,17 @@ mod tests {
                         );
                     }
                 }
-                ValueKind::Bitflags(bits) => {
-                    assert!(!bits.is_empty(), "empty bitflags for {}", item.erg_name);
-                    let mut seen = BTreeSet::new();
-                    for &(bit, label) in bits {
-                        assert!(bit < 8, "bit index {bit} out of range for {}", item.erg_name);
-                        assert!(seen.insert(bit), "duplicate bit {bit} for {}", item.erg_name);
-                        assert!(!label.is_empty(), "empty bit label for {}", item.erg_name);
-                        assert!(
-                            has_balanced_parens(label),
-                            "unbalanced parens in bit label {label:?} for {}",
-                            item.erg_name
-                        );
-                    }
-                }
-                ValueKind::Unsigned { unit, min, max } => {
+                ValueKind::Unsigned(unit) => {
                     assert!(
                         unit != "bitfield" && unit != "CRC-16",
                         "non-decimal unit {unit:?} used with Unsigned for {}",
                         item.erg_name
                     );
-                    if let (Some(lo), Some(hi)) = (min, max) {
-                        assert!(lo < hi, "invalid range {lo}..={hi} for {}", item.erg_name);
-                    }
+                    assert!(
+                        has_balanced_parens(unit),
+                        "unbalanced parens in unit {unit:?} for {}",
+                        item.erg_name
+                    );
                 }
                 ValueKind::Bool | ValueKind::Raw | ValueKind::Ascii | ValueKind::Blob => {}
             }
@@ -579,8 +463,7 @@ mod tests {
         for (key, size) in crate::factory::coding::car_key_sizes() {
             let item = lookup(key).unwrap_or_else(|| panic!("car preset key missing: {key}"));
             assert!(item.is_identified(), "car preset key must be identified: {key}");
-            if matches!(item.values, ValueKind::Bool | ValueKind::Enum(_) | ValueKind::Bitflags(_))
-            {
+            if matches!(item.values, ValueKind::Bool | ValueKind::Enum(_)) {
                 assert_eq!(size, 1, "1-byte ValueKind mismatch for {key} (size={size})");
             }
         }
@@ -598,7 +481,7 @@ mod tests {
     }
 
     #[test]
-    fn describe_value_decodes_valid_inputs_and_preserves_unmapped_bits() {
+    fn describe_value_and_describe_cover_every_value_kind() {
         let sample_bool = entry(
             0x0001,
             "",
@@ -614,53 +497,29 @@ mod tests {
         assert_eq!(sample_bool.describe_value("00").as_deref(), Some("Off"));
         assert_eq!(sample_bool.describe_value("01").as_deref(), Some("On"));
         assert_eq!(sample_bool.describe_value("FF"), None);
+        assert_eq!(ValueKind::Bool.describe(), "Values: 00 = Off, 01 = On");
 
-        let sample_enum = CodingKeyInfo {
-            values: ValueKind::Enum(&[(0x01, "Citroen"), (0x02, "Peugeot")]),
-            ..sample_bool
-        };
+        let enum_kind = ValueKind::Enum(&[(0x01, "Citroen"), (0x02, "Peugeot | DS")]);
+        let sample_enum = CodingKeyInfo { values: enum_kind, ..sample_bool };
         assert_eq!(sample_enum.describe_value("01").as_deref(), Some("Citroen"));
         assert_eq!(sample_enum.describe_value("09"), None);
         assert_eq!(sample_enum.describe_value("0001"), None);
         assert_eq!(sample_enum.describe_value("1"), None);
+        assert_eq!(enum_kind.describe(), "Values: 01 = Citroen, 02 = Peugeot | DS");
 
-        let sample_bits =
-            CodingKeyInfo { values: ValueKind::Bitflags(&[(0, "A"), (2, "C")]), ..sample_bool };
-        assert_eq!(sample_bits.describe_value("00").as_deref(), Some("None"));
-        assert_eq!(sample_bits.describe_value("05").as_deref(), Some("A, C"));
-        assert_eq!(sample_bits.describe_value("25").as_deref(), Some("A, C, 0x20"));
-        assert_eq!(sample_bits.describe_value("20").as_deref(), Some("0x20"));
-
-        let sample_num = CodingKeyInfo {
-            values: ValueKind::Unsigned { unit: "px", min: Some(0), max: Some(800) },
-            ..sample_bool
-        };
+        let sample_num = CodingKeyInfo { values: ValueKind::Unsigned("px"), ..sample_bool };
         assert_eq!(sample_num.describe_value("0180").as_deref(), Some("384 px"));
+        assert_eq!(ValueKind::Unsigned("px").describe(), "Numeric (px)");
+        assert_eq!(ValueKind::Unsigned("").describe(), "Numeric");
 
         let sample_raw = CodingKeyInfo { values: ValueKind::Raw, ..sample_bool };
         assert_eq!(sample_raw.describe_value("84"), None);
+        assert_eq!(ValueKind::Raw.describe(), "Encoding: raw hex");
 
         let sample_ascii = CodingKeyInfo { values: ValueKind::Ascii, ..sample_bool };
         assert_eq!(sample_ascii.describe_value("42545F4349540000").as_deref(), Some("BT_CIT"));
-    }
+        assert_eq!(ValueKind::Ascii.describe(), "Encoding: ASCII text");
 
-    #[test]
-    fn coding_reference_doc_matches_catalog() {
-        let doc_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/coding-reference.md");
-        let doc = std::fs::read_to_string(&doc_path)
-            .unwrap_or_else(|e| panic!("failed to read {}: {e}", doc_path.display()))
-            .replace("\r\n", "\n");
-        let start =
-            doc.find(DOC_BEGIN_MARKER).expect("docs/coding-reference.md missing BEGIN marker")
-                + DOC_BEGIN_MARKER.len();
-        let end = doc.find(DOC_END_MARKER).expect("docs/coding-reference.md missing END marker");
-        assert!(start <= end, "coding-reference markers out of order");
-        let actual = doc[start..end].trim();
-        let expected = render_reference_tables();
-        assert_eq!(
-            actual,
-            expected.trim(),
-            "docs/coding-reference.md is out of sync with crates/nac-image/src/factory/catalog"
-        );
+        assert_eq!(ValueKind::Blob.describe(), "Encoding: binary block");
     }
 }

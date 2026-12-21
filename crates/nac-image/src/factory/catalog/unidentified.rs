@@ -634,7 +634,7 @@ pub(super) const ENTRIES: &[CodingKeyInfo] = &[
         "Internet Calibration Parameter VSOFT (Unverified)",
         "Internet-Kalibrierungsparameter VSOFT (unbestätigt)",
         "Unverified 4-byte parameter in the internet calibration group whose exact behavior and value encoding are not documented.",
-        ValueKind::Unsigned { unit: "", min: None, max: None },
+        ValueKind::Raw,
         CodingGroup::Unidentified,
         EvidenceSource::Unknown,
         KeyScope::SidebarOnly,

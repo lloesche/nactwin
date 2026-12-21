@@ -16,10 +16,26 @@ use nac_vuc::can::Language;
 /// Maximum hex digits shown inline for Car / Factory comparisons (10 bytes).
 const INLINE_HEX_DIGITS: usize = 20;
 
-/// One row in a cached topic group.
-struct CachedRow {
-    key: String,
-    info: Option<&'static CodingKeyInfo>,
+/// One row in a cached topic group, borrowing cataloged keys statically.
+enum CachedRow {
+    Cataloged(&'static CodingKeyInfo),
+    Uncataloged(String),
+}
+
+impl CachedRow {
+    fn key(&self) -> &str {
+        match self {
+            Self::Cataloged(info) => info.erg_name,
+            Self::Uncataloged(key) => key,
+        }
+    }
+
+    fn info(&self) -> Option<&'static CodingKeyInfo> {
+        match self {
+            Self::Cataloged(info) => Some(info),
+            Self::Uncataloged(_) => None,
+        }
+    }
 }
 
 /// One topic group in the cached coding view.
@@ -170,16 +186,18 @@ fn build_groups(catalogue: &Catalogue, query_lower: &str, language: Language) ->
         let info = catalog::lookup(key);
         let group = group_for(info);
         if matches_query(query_lower, key, info, group) {
-            grouped.entry(group).or_default().push(CachedRow { key: key.clone(), info });
+            let row =
+                info.map_or_else(|| CachedRow::Uncataloged(key.clone()), CachedRow::Cataloged);
+            grouped.entry(group).or_default().push(row);
         }
     }
     grouped
         .into_iter()
         .map(|(group, mut rows)| {
             rows.sort_by(|a, b| {
-                display_name(&a.key, a.info, language)
-                    .cmp(display_name(&b.key, b.info, language))
-                    .then_with(|| a.key.cmp(&b.key))
+                display_name(a.key(), a.info(), language)
+                    .cmp(display_name(b.key(), b.info(), language))
+                    .then_with(|| a.key().cmp(b.key()))
             });
             CachedGroup { group, rows }
         })
@@ -271,12 +289,13 @@ impl Editor {
                     .open((!query.is_empty()).then_some(true))
                     .show(ui, |ui| {
                         for row in &section.rows {
-                            let Some(entry) = catalogue.get(&row.key) else {
+                            let key = row.key();
+                            let Some(entry) = catalogue.get(key) else {
                                 continue;
                             };
-                            ui.push_id(&row.key, |ui| {
+                            ui.push_id(key, |ui| {
                                 if let Some(next) =
-                                    self.row(ui, &row.key, entry, row.info, saved, language)
+                                    self.row(ui, key, entry, row.info(), saved, language)
                                 {
                                     changed = Some(next);
                                 }
@@ -666,6 +685,19 @@ mod tests {
             },
         );
         let saved = Coding::new();
+        let groups = build_groups(&catalogue, "", Language::English);
+        let brand_row = groups
+            .iter()
+            .flat_map(|g| &g.rows)
+            .find(|row| row.key() == "ERG_OVIP_DME_BTEL_DAT_DG_BRAND_CFG_000")
+            .unwrap();
+        assert!(matches!(brand_row, CachedRow::Cataloged(_)));
+        let uncataloged_row = groups
+            .iter()
+            .flat_map(|g| &g.rows)
+            .find(|row| row.key() == "ERG_UNCATEGORIZED_DEMO")
+            .unwrap();
+        assert!(matches!(uncataloged_row, CachedRow::Uncataloged(_)));
         for (language, search) in
             [(Language::English, ""), (Language::German, ""), (Language::German, "dme")]
         {
@@ -729,12 +761,7 @@ mod tests {
                             check(item.erg_name, label);
                         }
                     }
-                    ValueKind::Bitflags(bits) => {
-                        for &(_, label) in bits {
-                            check(item.erg_name, label);
-                        }
-                    }
-                    ValueKind::Unsigned { unit, .. } => check(item.erg_name, unit),
+                    ValueKind::Unsigned(unit) => check(item.erg_name, unit),
                     ValueKind::Bool | ValueKind::Raw | ValueKind::Ascii | ValueKind::Blob => {}
                 }
             }

@@ -1014,10 +1014,7 @@ mod tests {
         }
         assert!(cluster_tex.contains(&touch_tex));
         assert!(cluster_tex.contains(&map_tex));
-        assert_eq!(
-            cluster_uv,
-            Some(((0.0, 0.0), ClusterDisplayMode::FullScreen.video_uv_bounds().unwrap()))
-        );
+        assert_eq!(cluster_uv, Some(((0.0, 0.0), (768.0 / 800.0, 400.0 / 480.0))));
         assert!(dashboard.sprites.keys().any(|k| matches!(
             k,
             SpriteKey::Recipe { backdrop: None, recipe: MotionRecipe::Service, translated: false }
@@ -1638,10 +1635,7 @@ mod tests {
         let t_steady = t0 + Duration::from_millis(1200);
         let (_, textures, uv_bounds) = draw_frame(&mut dashboard, &vehicle, None, t_steady);
         assert!(textures.contains(&map_handle.id()), "default Personal must paint Window map");
-        assert_eq!(
-            uv_bounds,
-            Some(((0.0, 0.0), ClusterDisplayMode::Window.video_uv_bounds().unwrap()))
-        );
+        assert_eq!(uv_bounds, Some(((0.0, 0.0), (384.0 / 800.0, 400.0 / 480.0))));
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::IdleNeedle)));
         assert!(
             dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::PersonalLayer("rpm-dial")))
@@ -1673,7 +1667,7 @@ mod tests {
             start + Duration::from_millis(125),
         );
         assert!(fading.contains(&map_handle.id()));
-        assert_eq!(crop, Some(((0.0, 0.0), ClusterDisplayMode::Window.video_uv_bounds().unwrap())));
+        assert_eq!(crop, Some(((0.0, 0.0), (384.0 / 800.0, 400.0 / 480.0))));
         let (_, textures2, max_uv2) = draw_frame(
             &mut dashboard,
             &vehicle,
@@ -1707,10 +1701,7 @@ mod tests {
         );
         let (_, textures3, uv_bounds3) = settled_frame(&mut dashboard, &vehicle, &cluster);
         assert!(textures3.contains(&map_handle.id()));
-        assert_eq!(
-            uv_bounds3,
-            Some(((0.0, 0.0), ClusterDisplayMode::Window.video_uv_bounds().unwrap()))
-        );
+        assert_eq!(uv_bounds3, Some(((0.0, 0.0), (384.0 / 800.0, 400.0 / 480.0))));
         assert!(
             dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::PersonalLayer("temp-symbols")))
         );
