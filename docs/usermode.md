@@ -225,6 +225,7 @@ what the emulator presents in its place):
 | What | Read by (examples) | In user mode |
 |---|---|---|
 | `/proc/cpuinfo` | the lifecycle manager (counts `processor` lines), PulseAudio, the media engine and the navigation (NEON and VFP in `Features`), the build info script (`Hardware`) | `qemu-arm`'s own, which it serves for ARM programs: a Cortex-A9 per machine CPU (the unit's four by default) with the unit's features (from `-cpu cortex-a9`), `Hardware` set unconditionally to `Freescale i.MX6 Quad/DualLite (Device Tree)` by `emu/qemu-arm/nac-cpuinfo.patch`, and `Revision` (`0000`) and `Serial` (`0000000000000000`) from `qemu-arm` |
+| `/proc/<pid>/statm`, `/proc/<pid>/status` | the browser engine (`CStatistics` checks `VmRSS` against a 180 MiB exit threshold), process monitors | virtualized for the calling process and its threads by `emu/qemu-arm/nac-proc-statm.patch` to count only guest VMAs (excluding `qemu-arm`'s ELF, heap, `reserved_va` holes and 128 MiB TCG code-gen buffer), with monotonic per-process `VmPeak` and `VmHWM` sampled on read and reset across `fork` (other processes fall through unchanged) |
 | `uname -m`, the auxiliary vector | the C library, scripts | `armv7l` and the Cortex-A9's capabilities, from `qemu-arm` |
 | `/proc/device-tree` | see [Boot](#boot) | the unit's identity, `/chosen` and our drivers' nodes |
 | `/sys/class/dmi/id` | systemd's machine id setup, the media engine | absent, as on the unit: no `CONFIG_DMIID` |

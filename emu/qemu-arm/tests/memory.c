@@ -2,9 +2,9 @@
  * thread churn does not leak memory, and shared CP15 metadata (TPIDRURO via
  * MRC p15) remains readable and isolated per thread across multiple waves. */
 enum {
-    ARM_EXIT = 1, ARM_READ = 3, ARM_CLOSE = 6, ARM_CLONE = 120,
-    ARM_FUTEX = 240, ARM_EXIT_GROUP = 248, ARM_OPENAT = 322,
-    AT_FDCWD = -100, O_RDONLY = 0,
+    ARM_EXIT = 1, ARM_GETRUSAGE = 77, ARM_CLONE = 120,
+    ARM_FUTEX = 240, ARM_EXIT_GROUP = 248,
+    RUSAGE_SELF = 0,
     CLONE_VM = 0x100, CLONE_FS = 0x200, CLONE_FILES = 0x400,
     CLONE_SIGHAND = 0x800, CLONE_THREAD = 0x10000, CLONE_SYSVSEM = 0x40000,
     CLONE_SETTLS = 0x80000, CLONE_CHILD_CLEARTID = 0x200000,
@@ -34,11 +34,11 @@ static int sys1(int nr, int a)
     return r0;
 }
 
-static int sys3(int nr, int a, int b, int c)
+static int sys2(int nr, int a, int b)
 {
-    register int r0 asm("r0") = a, r1 asm("r1") = b, r2 asm("r2") = c;
+    register int r0 asm("r0") = a, r1 asm("r1") = b;
     register int r7 asm("r7") = nr;
-    asm volatile("svc 0" : "+r"(r0) : "r"(r1), "r"(r2), "r"(r7) : "memory");
+    asm volatile("svc 0" : "+r"(r0) : "r"(r1), "r"(r7) : "memory");
     return r0;
 }
 
@@ -71,32 +71,17 @@ static unsigned roundtrip_tpidrurw(unsigned val)
     return out;
 }
 
+/* Measure host interpreter peak RSS via getrusage(RUSAGE_SELF) (ru_maxrss in
+ * KiB at word 4 of ARM32 struct rusage): /proc/self/statm reports guest-only
+ * VMAs and intentionally excludes QEMU's per-thread host allocations. */
 static int read_rss_pages(void)
 {
-    char buf[128];
-    int fd = sys3(ARM_OPENAT, AT_FDCWD, (int)"/proc/self/statm", O_RDONLY);
-    if (fd < 0) {
+    int rusage[18];
+    if (sys2(ARM_GETRUSAGE, RUSAGE_SELF, (int)rusage) != 0) {
         return -1;
     }
-    int n = sys3(ARM_READ, fd, (int)buf, sizeof(buf) - 1);
-    sys1(ARM_CLOSE, fd);
-    if (n <= 0) {
-        return -1;
-    }
-    buf[n] = 0;
-    int i = 0;
-    while (i < n && buf[i] != ' ') {
-        i++;
-    }
-    while (i < n && buf[i] == ' ') {
-        i++;
-    }
-    int pages = 0;
-    while (i < n && buf[i] >= '0' && buf[i] <= '9') {
-        pages = pages * 10 + (buf[i] - '0');
-        i++;
-    }
-    return pages > 0 ? pages : -1;
+    int kb = rusage[4];
+    return kb > 0 ? kb / 4 : -1;
 }
 
 static void __attribute__((used, noreturn)) worker_entry(int idx)

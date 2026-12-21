@@ -12,3 +12,4 @@ arm-records.patch
 nac-cpuinfo.patch
 nac-syscalls.patch
 nac-netfilter.patch
+nac-proc-statm.patch

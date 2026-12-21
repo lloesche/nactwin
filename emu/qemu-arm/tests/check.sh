@@ -21,7 +21,7 @@ run_probe() {
     "$interpreter" -B 0 "$tmp/$1"
 }
 
-for probe in arm fanotify netfilter memory; do
+for probe in arm fanotify netfilter memory proc_statm; do
     run_probe "$probe"
 done
 # The alignment probe deliberately faults a child process in each instruction set.

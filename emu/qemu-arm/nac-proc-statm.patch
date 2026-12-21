@@ -1,0 +1,785 @@
+SPDX-License-Identifier: GPL-2.0-or-later
+
+linux-user: report guest-only VMA accounting in /proc/<pid>/statm and status
+
+Under qemu-arm, host /proc/<pid>/statm and /proc/<pid>/status include the
+interpreter's own ELF mappings, glibc heap/arenas, and 128 MiB TCG code
+generation buffer alongside the guest's mappings. Guest processes that monitor
+their own memory against the unit's thresholds (such as the browser engine
+reading /proc/<pid>/statm against a 180 MiB RSS limit) observe inflated host
+totals and tear themselves down prematurely.
+
+Intercept read-only opens of the calling process's (and its own threads')
+/proc/<pid>/statm and /proc/<pid>/status (including /proc/self,
+/proc/thread-self, /proc/<pid>/task/<tid>, cwd-relative, and dirfd-relative
+opens) by letting the host kernel validate path resolution, permissions,
+O_NOFOLLOW, and TID existence first, then checking PROC_SUPER_MAGIC and the
+kernel-canonicalized /proc/self/fd/<fd> path. Snapshot guest page-flag
+intervals under mmap_lock(), intersect them with host /proc/self/smaps outside
+the lock, and track monotonic per-process guest VmPeak and VmHWM sampled on
+read (reset automatically after fork). On smaps read error, propagate the error
+rather than falling back to inflated host values; opens for other processes
+fall through unchanged.
+
+--- /dev/null
++++ b/linux-user/nac-proc-statm.c.inc
+@@ -0,0 +1,730 @@
++/*
++ * Guest-only /proc/<pid>/statm and /proc/<pid>/status accounting for ARM32
++ * NAC userland on 64-bit little-endian Linux hosts (self and own threads).
++ */
++#include <sys/vfs.h>
++#include <linux/magic.h>
++
++#define NAC_LIT(s) (s), (sizeof(s) - 1)
++
++typedef struct {
++    uintptr_t hstart;
++    uintptr_t hend;
++} NacGuestRange;
++
++typedef struct {
++    uint64_t vm_size_kb;
++    uint64_t vm_peak_kb;
++    uint64_t vm_rss_kb;
++    uint64_t vm_hwm_kb;
++    uint64_t rss_anon_kb;
++    uint64_t rss_file_kb;
++    uint64_t rss_shmem_kb;
++    uint64_t vm_data_kb;
++    uint64_t vm_stk_kb;
++    uint64_t vm_exe_kb;
++    uint64_t vm_lib_kb;
++    uint64_t vm_swap_kb;
++} NacGuestMem;
++
++enum NacProcMemKind {
++    NAC_PROC_MEM_NONE = 0,
++    NAC_PROC_MEM_STATM,
++    NAC_PROC_MEM_STATUS,
++};
++
++/* Sampled-on-read guest peaks; protected by mmap_lock(), reset across fork. */
++static pid_t nac_guest_hwm_pid;
++static uint64_t nac_guest_vm_peak_kb;
++static uint64_t nac_guest_vm_hwm_kb;
++
++static int nac_openat_retry(int dirfd, const char *path, int flags)
++{
++    int fd;
++
++    do {
++        fd = openat(dirfd, path, flags);
++    } while (fd < 0 && errno == EINTR);
++    return fd;
++}
++
++static ssize_t nac_getline_retry(char **line, size_t *cap, FILE *fp,
++                                 int *err_out)
++{
++    for (;;) {
++        ssize_t n;
++
++        errno = 0;
++        n = getline(line, cap, fp);
++        if (n >= 0) {
++            *err_out = 0;
++            return n;
++        }
++        if (ferror(fp) && errno == EINTR) {
++            clearerr(fp);
++            continue;
++        }
++        if (feof(fp)) {
++            *err_out = 0;
++            return -1;
++        }
++        *err_out = errno ? errno : EIO;
++        return -1;
++    }
++}
++
++/* Parse an unsigned integer in base 10 or 16 starting at an immediate digit
++ * (rejecting leading whitespace, signs, and 0x prefixes). */
++static bool nac_parse_u64(const char **pp, int base, uint64_t *out)
++{
++    const char *s = *pp;
++    char *endp;
++    unsigned long long val;
++    unsigned char c = (unsigned char)*s;
++
++    if (base == 16) {
++        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
++              (c >= 'A' && c <= 'F')) ||
++            (c == '0' && (s[1] == 'x' || s[1] == 'X'))) {
++            return false;
++        }
++    } else if (!(c >= '0' && c <= '9')) {
++        return false;
++    }
++
++    errno = 0;
++    val = strtoull(s, &endp, base);
++    if (errno || endp == s) {
++        return false;
++    }
++    *out = (uint64_t)val;
++    *pp = endp;
++    return true;
++}
++
++static bool nac_parse_pos_pid(const char **pp, pid_t *out)
++{
++    const char *p = *pp;
++    uint64_t val;
++
++    if (*p < '1' || *p > '9') {
++        return false;
++    }
++    if (!nac_parse_u64(&p, 10, &val) || val > INT_MAX || *p != '/') {
++        return false;
++    }
++    *out = (pid_t)val;
++    *pp = p + 1;
++    return true;
++}
++
++static bool nac_path_is_proc_prefix(const char *p)
++{
++    return strcmp(p, "/proc") == 0 || strncmp(p, "/proc/", 6) == 0;
++}
++
++static bool nac_leaf_is_proc_mem(const char *path)
++{
++    const char *slash = strrchr(path, '/');
++    const char *leaf = slash ? slash + 1 : path;
++
++    return strcmp(leaf, "statm") == 0 || strcmp(leaf, "status") == 0;
++}
++
++/* Cheap pre-filter so we never call openat() on arbitrary non-procfs paths
++ * (such as FIFOs or devices). */
++static bool nac_might_be_proc_mem(int dirfd, const char *fname,
++                                  const char *pathname)
++{
++    if (fname[0] == '/') {
++        if (strncmp(fname, "/proc/", 6) == 0) {
++            return nac_leaf_is_proc_mem(fname);
++        }
++        /* Handle symlinks outside /proc pointing to /proc/.../statm|status. */
++        return strncmp(pathname, "/proc/", 6) == 0 &&
++               nac_leaf_is_proc_mem(pathname);
++    }
++    if (!nac_leaf_is_proc_mem(fname)) {
++        return false;
++    }
++    if (dirfd == AT_FDCWD || dirfd >= 0) {
++        char fd_link[64];
++        const char *link_path;
++        char dir_path[128];
++        ssize_t n;
++
++        if (dirfd == AT_FDCWD) {
++            link_path = "/proc/self/cwd";
++        } else {
++            snprintf(fd_link, sizeof(fd_link), "/proc/self/fd/%d", dirfd);
++            link_path = fd_link;
++        }
++        n = readlink(link_path, dir_path, sizeof(dir_path) - 1);
++        if (n > 0 && (size_t)n < sizeof(dir_path) - 1) {
++            dir_path[n] = '\0';
++            return nac_path_is_proc_prefix(dir_path);
++        }
++    }
++    return false;
++}
++
++/* Match kernel-canonicalized /proc/<pid>/[task/<tid>/](statm|status). */
++static enum NacProcMemKind nac_match_canonical_proc_mem(const char *path,
++                                                        pid_t *out_pid)
++{
++    const char *p;
++    pid_t pid;
++
++    if (strncmp(path, "/proc/", 6) != 0) {
++        return NAC_PROC_MEM_NONE;
++    }
++    p = path + 6;
++    if (!nac_parse_pos_pid(&p, &pid)) {
++        return NAC_PROC_MEM_NONE;
++    }
++    if (strncmp(p, "task/", 5) == 0) {
++        pid_t tid;
++        p += 5;
++        if (!nac_parse_pos_pid(&p, &tid)) {
++            return NAC_PROC_MEM_NONE;
++        }
++    }
++    if (strcmp(p, "statm") == 0) {
++        *out_pid = pid;
++        return NAC_PROC_MEM_STATM;
++    }
++    if (strcmp(p, "status") == 0) {
++        *out_pid = pid;
++        return NAC_PROC_MEM_STATUS;
++    }
++    return NAC_PROC_MEM_NONE;
++}
++
++static bool nac_pid_is_self(pid_t pid)
++{
++    char task_path[64];
++
++    if (pid == getpid()) {
++        return true;
++    }
++    snprintf(task_path, sizeof(task_path), "/proc/self/task/%d", (int)pid);
++    return access(task_path, F_OK) == 0;
++}
++
++typedef struct {
++    const struct image_info *info;
++    GArray *ranges;
++    NacGuestMem *mem;
++    uint64_t exec_vm_kb;
++} NacWalkState;
++
++static int nac_walk_guest_cb(void *opaque, vaddr guest_start, vaddr guest_end,
++                             int flags)
++{
++    NacWalkState *st = opaque;
++    uint64_t size_kb;
++    uintptr_t hstart, hend;
++
++    if (guest_end <= guest_start) {
++        return 0;
++    }
++    /* Exclude the ARM kuser helper page (0xffff0000) and anything above
++     * reserved_va (like ARM Linux's [vectors] gate VMA). */
++    if ((reserved_va && guest_start > reserved_va) ||
++        guest_start == 0xffff0000u) {
++        return 0;
++    }
++
++    size_kb = (uint64_t)(guest_end - guest_start) >> 10;
++    st->mem->vm_size_kb += size_kb;
++    if (guest_start <= st->info->start_stack &&
++        st->info->start_stack < guest_end) {
++        st->mem->vm_stk_kb += size_kb;
++    } else if (flags & PAGE_WRITE_ORG) {
++        st->mem->vm_data_kb += size_kb;
++    } else if (flags & PAGE_EXEC) {
++        /* Match Linux is_exec_mapping(): executable, non-writable, non-stack. */
++        st->exec_vm_kb += size_kb;
++    }
++
++    hstart = (uintptr_t)g2h_untagged(guest_start);
++    hend = (uintptr_t)g2h_untagged(guest_end - 1) + 1;
++    if (st->ranges->len > 0) {
++        NacGuestRange *last = &g_array_index(st->ranges, NacGuestRange,
++                                             st->ranges->len - 1);
++        if (last->hend == hstart) {
++            last->hend = hend;
++            return 0;
++        }
++    }
++    {
++        NacGuestRange r = { .hstart = hstart, .hend = hend };
++        g_array_append_val(st->ranges, r);
++    }
++    return 0;
++}
++
++typedef struct {
++    uint64_t start;
++    uint64_t end;
++    uint64_t rss_kb;
++    uint64_t anon_kb;
++    uint64_t swap_kb;
++    bool active;
++    bool is_shmem;
++    bool is_shared_rw;
++} NacSmapsVma;
++
++typedef struct {
++    const NacGuestRange *ranges;
++    size_t nranges;
++    size_t cursor;
++    NacGuestMem *mem;
++    uint64_t shared_rw_kb;
++} NacSmapsCtx;
++
++static bool nac_parse_smaps_header(const char *line, NacSmapsVma *vma)
++{
++    const char *p = line;
++    uint64_t start, end, offset, dev_maj, dev_min, inode;
++    char perms[4];
++
++    if (!((line[0] >= '0' && line[0] <= '9') ||
++          (line[0] >= 'a' && line[0] <= 'f'))) {
++        return false;
++    }
++    if (!nac_parse_u64(&p, 16, &start) || *p != '-') {
++        return false;
++    }
++    p++;
++    if (!nac_parse_u64(&p, 16, &end) || end <= start || *p != ' ') {
++        return false;
++    }
++    p++;
++    if (!p[0] || !p[1] || !p[2] || !p[3] || p[4] != ' ') {
++        return false;
++    }
++    memcpy(perms, p, 4);
++    p += 5;
++
++    if (!nac_parse_u64(&p, 16, &offset) || *p != ' ') {
++        return false;
++    }
++    p++;
++    if (!nac_parse_u64(&p, 16, &dev_maj) || *p != ':') {
++        return false;
++    }
++    p++;
++    if (!nac_parse_u64(&p, 16, &dev_min) || *p != ' ') {
++        return false;
++    }
++    p++;
++    if (!nac_parse_u64(&p, 10, &inode) ||
++        (*p != ' ' && *p != '\t' && *p != '\n' && *p != '\0')) {
++        return false;
++    }
++    while (*p == ' ' || *p == '\t') {
++        p++;
++    }
++
++    memset(vma, 0, sizeof(*vma));
++    vma->start = start;
++    vma->end = end;
++    vma->active = true;
++    vma->is_shared_rw = (perms[1] == 'w' && perms[3] == 's');
++    /* Explicit shmem paths only (overlayfs also has dev_maj == 0). */
++    vma->is_shmem = (dev_maj == 0 && inode != 0 &&
++                     (strncmp(p, NAC_LIT("/dev/zero (deleted)")) == 0 ||
++                      strncmp(p, NAC_LIT("/SYSV")) == 0 ||
++                      strncmp(p, NAC_LIT("/memfd:")) == 0 ||
++                      strncmp(p, NAC_LIT("/dev/shm/")) == 0));
++    return true;
++}
++
++static bool nac_parse_smaps_kb(const char *line, const char *key,
++                               size_t key_len, uint64_t *out)
++{
++    const char *p;
++    uint64_t val;
++
++    if (strncmp(line, key, key_len) != 0) {
++        return false;
++    }
++    p = line + key_len;
++    while (*p == ' ' || *p == '\t') {
++        p++;
++    }
++    if (!nac_parse_u64(&p, 10, &val)) {
++        return false;
++    }
++    while (*p == ' ' || *p == '\t') {
++        p++;
++    }
++    if (strncmp(p, "kB", 2) != 0) {
++        return false;
++    }
++    *out = val;
++    return true;
++}
++
++static uint64_t nac_vma_overlap_kb(const NacSmapsVma *vma, NacSmapsCtx *ctx)
++{
++    uint64_t overlap_bytes = 0;
++    size_t ri = ctx->cursor;
++
++    while (ri < ctx->nranges && ctx->ranges[ri].hend <= vma->start) {
++        ri++;
++    }
++    ctx->cursor = ri;
++    for (size_t j = ri; j < ctx->nranges && ctx->ranges[j].hstart < vma->end;
++         j++) {
++        uint64_t lo = MAX(vma->start, (uint64_t)ctx->ranges[j].hstart);
++        uint64_t hi = MIN(vma->end, (uint64_t)ctx->ranges[j].hend);
++        if (hi > lo) {
++            overlap_bytes += hi - lo;
++        }
++    }
++    return overlap_bytes >> 10;
++}
++
++static void nac_flush_smaps_vma(const NacSmapsVma *vma, NacSmapsCtx *ctx)
++{
++    uint64_t overlap_kb, rss_kb, anon_kb, non_anon_kb;
++
++    if (!vma->active) {
++        return;
++    }
++    overlap_kb = nac_vma_overlap_kb(vma, ctx);
++    if (overlap_kb == 0) {
++        return;
++    }
++    if (vma->is_shared_rw) {
++        ctx->shared_rw_kb += overlap_kb;
++    }
++
++    rss_kb = MIN(vma->rss_kb, overlap_kb);
++    anon_kb = MIN(vma->anon_kb, rss_kb);
++    non_anon_kb = rss_kb - anon_kb;
++
++    ctx->mem->vm_rss_kb += rss_kb;
++    ctx->mem->rss_anon_kb += anon_kb;
++    if (vma->is_shmem) {
++        ctx->mem->rss_shmem_kb += non_anon_kb;
++    } else {
++        ctx->mem->rss_file_kb += non_anon_kb;
++    }
++    ctx->mem->vm_swap_kb += MIN(vma->swap_kb, overlap_kb);
++}
++
++static int nac_scan_self_smaps(NacSmapsCtx *ctx)
++{
++    int fd;
++    FILE *fp;
++    char *line = NULL;
++    size_t cap = 0;
++    NacSmapsVma cur = { 0 };
++    int read_err = 0;
++
++    fd = nac_openat_retry(AT_FDCWD, "/proc/self/smaps", O_RDONLY | O_CLOEXEC);
++    if (fd < 0) {
++        return -1;
++    }
++    fp = fdopen(fd, "r");
++    if (!fp) {
++        int saved = errno;
++        close(fd);
++        errno = saved;
++        return -1;
++    }
++    while (nac_getline_retry(&line, &cap, fp, &read_err) >= 0) {
++        NacSmapsVma next;
++        if (nac_parse_smaps_header(line, &next)) {
++            nac_flush_smaps_vma(&cur, ctx);
++            cur = next;
++        } else if (cur.active) {
++            (void)(nac_parse_smaps_kb(line, NAC_LIT("Rss:"), &cur.rss_kb) ||
++                   nac_parse_smaps_kb(line, NAC_LIT("Anonymous:"), &cur.anon_kb) ||
++                   nac_parse_smaps_kb(line, NAC_LIT("Swap:"), &cur.swap_kb));
++        }
++    }
++    if (read_err == 0) {
++        nac_flush_smaps_vma(&cur, ctx);
++    }
++    free(line);
++    fclose(fp);
++    if (read_err) {
++        errno = read_err;
++        return -1;
++    }
++    return 0;
++}
++
++static int nac_collect_self_mem(CPUArchState *cpu_env, NacGuestMem *out)
++{
++    const struct image_info *info = get_task_state(env_cpu(cpu_env))->info;
++    GArray *ranges;
++    NacWalkState st;
++    NacSmapsCtx ctx;
++    uint64_t code_start, code_end, text_kb;
++    pid_t pid;
++    int rc;
++
++    memset(out, 0, sizeof(*out));
++    ranges = g_array_new(FALSE, FALSE, sizeof(NacGuestRange));
++    st.info = info;
++    st.ranges = ranges;
++    st.mem = out;
++    st.exec_vm_kb = 0;
++
++    /* Snapshot guest intervals under mmap_lock(), then scan /proc/self/smaps
++     * without holding the global lock across the kernel page-table walk. */
++    mmap_lock();
++    walk_memory_regions(&st, nac_walk_guest_cb);
++    mmap_unlock();
++
++    memset(&ctx, 0, sizeof(ctx));
++    ctx.ranges = (const NacGuestRange *)ranges->data;
++    ctx.nranges = ranges->len;
++    ctx.mem = out;
++
++    rc = nac_scan_self_smaps(&ctx);
++    {
++        int saved = errno;
++        g_array_free(ranges, TRUE);
++        if (rc != 0) {
++            errno = saved ? saved : EIO;
++            return -1;
++        }
++    }
++
++    if (out->vm_data_kb > ctx.shared_rw_kb) {
++        out->vm_data_kb -= ctx.shared_rw_kb;
++    } else {
++        out->vm_data_kb = 0;
++    }
++    code_start = (uint64_t)(info->start_code & TARGET_PAGE_MASK);
++    code_end = (uint64_t)TARGET_PAGE_ALIGN(info->end_code);
++    text_kb = (code_end > code_start) ? ((code_end - code_start) >> 10) : 0;
++    if (text_kb > st.exec_vm_kb) {
++        text_kb = st.exec_vm_kb;
++    }
++    out->vm_exe_kb = text_kb;
++    out->vm_lib_kb = st.exec_vm_kb - text_kb;
++
++    pid = getpid();
++    mmap_lock();
++    if (nac_guest_hwm_pid != pid) {
++        nac_guest_hwm_pid = pid;
++        nac_guest_vm_peak_kb = out->vm_size_kb;
++        nac_guest_vm_hwm_kb = out->vm_rss_kb;
++    } else {
++        if (out->vm_size_kb > nac_guest_vm_peak_kb) {
++            nac_guest_vm_peak_kb = out->vm_size_kb;
++        }
++        if (out->vm_rss_kb > nac_guest_vm_hwm_kb) {
++            nac_guest_vm_hwm_kb = out->vm_rss_kb;
++        }
++    }
++    out->vm_peak_kb = nac_guest_vm_peak_kb;
++    out->vm_hwm_kb = nac_guest_vm_hwm_kb;
++    mmap_unlock();
++    return 0;
++}
++
++static int nac_memfd_from_buf(const void *buf, size_t len, int flags)
++{
++    const char *p = buf;
++    int fd = memfd_create("qemu-open", (flags & O_CLOEXEC) ? MFD_CLOEXEC : 0);
++
++    if (fd < 0) {
++        const char *tmpdir;
++        char tmpl[PATH_MAX];
++        int r;
++
++        if (errno != ENOSYS) {
++            return -1;
++        }
++        tmpdir = getenv("TMPDIR");
++        if (!tmpdir) {
++            tmpdir = "/tmp";
++        }
++        r = snprintf(tmpl, sizeof(tmpl), "%s/qemu-open.XXXXXX", tmpdir);
++        if (r < 0 || (size_t)r >= sizeof(tmpl)) {
++            errno = ENAMETOOLONG;
++            return -1;
++        }
++        fd = mkostemp(tmpl, (flags & O_CLOEXEC) ? O_CLOEXEC : 0);
++        if (fd < 0) {
++            return -1;
++        }
++        unlink(tmpl);
++    }
++
++    while (len > 0) {
++        ssize_t n = write(fd, p, len);
++        if (n < 0) {
++            if (errno == EINTR) {
++                continue;
++            }
++            goto fail;
++        }
++        p += n;
++        len -= (size_t)n;
++    }
++    if (lseek(fd, 0, SEEK_SET) < 0) {
++        goto fail;
++    }
++    return fd;
++
++fail:
++    {
++        int saved = errno;
++        close(fd);
++        errno = saved;
++        return -1;
++    }
++}
++
++static int nac_open_proc_statm(const NacGuestMem *mem, int flags)
++{
++    const unsigned shift = TARGET_PAGE_BITS - 10;
++    uint64_t size_p = mem->vm_size_kb >> shift;
++    uint64_t rss_p = mem->vm_rss_kb >> shift;
++    uint64_t shared_p = (mem->rss_file_kb + mem->rss_shmem_kb) >> shift;
++    uint64_t text_p = mem->vm_exe_kb >> shift;
++    uint64_t data_p = (mem->vm_data_kb + mem->vm_stk_kb) >> shift;
++    char buf[160];
++    int len;
++
++    len = snprintf(buf, sizeof(buf),
++                   "%" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64
++                   " 0 %" PRIu64 " 0\n",
++                   size_p, rss_p, shared_p, text_p, data_p);
++    if (len <= 0 || (size_t)len >= sizeof(buf)) {
++        errno = EOVERFLOW;
++        return -1;
++    }
++    return nac_memfd_from_buf(buf, (size_t)len, flags);
++}
++
++/* Consumes src_fd on all return paths. */
++static int nac_open_proc_status(int src_fd, const NacGuestMem *mem, int flags)
++{
++    struct {
++        const char *prefix;
++        size_t len;
++        uint64_t val;
++    } fields[] = {
++        { NAC_LIT("VmPeak:\t"),   mem->vm_peak_kb },
++        { NAC_LIT("VmSize:\t"),   mem->vm_size_kb },
++        { NAC_LIT("VmHWM:\t"),    mem->vm_hwm_kb },
++        { NAC_LIT("VmRSS:\t"),    mem->vm_rss_kb },
++        { NAC_LIT("RssAnon:\t"),  mem->rss_anon_kb },
++        { NAC_LIT("RssFile:\t"),  mem->rss_file_kb },
++        { NAC_LIT("RssShmem:\t"), mem->rss_shmem_kb },
++        { NAC_LIT("VmData:\t"),   mem->vm_data_kb },
++        { NAC_LIT("VmStk:\t"),    mem->vm_stk_kb },
++        { NAC_LIT("VmExe:\t"),    mem->vm_exe_kb },
++        { NAC_LIT("VmLib:\t"),    mem->vm_lib_kb },
++        { NAC_LIT("VmSwap:\t"),   mem->vm_swap_kb },
++    };
++    FILE *fp;
++    g_autoptr(GString) out = g_string_sized_new(2048);
++    char *line = NULL;
++    size_t cap = 0;
++    ssize_t n;
++    int read_err = 0;
++
++    fp = fdopen(src_fd, "r");
++    if (!fp) {
++        int saved = errno;
++        close(src_fd);
++        errno = saved;
++        return -1;
++    }
++    while ((n = nac_getline_retry(&line, &cap, fp, &read_err)) >= 0) {
++        bool replaced = false;
++        for (size_t i = 0; i < ARRAY_SIZE(fields); i++) {
++            if ((size_t)n >= fields[i].len &&
++                memcmp(line, fields[i].prefix, fields[i].len) == 0) {
++                g_string_append_printf(out, "%s%8" PRIu64 " kB\n",
++                                       fields[i].prefix, fields[i].val);
++                replaced = true;
++                break;
++            }
++        }
++        if (!replaced) {
++            g_string_append_len(out, line, n);
++        }
++    }
++    free(line);
++    fclose(fp);
++    if (read_err) {
++        errno = read_err;
++        return -1;
++    }
++    return nac_memfd_from_buf(out->str, out->len, flags);
++}
++
++static int nac_maybe_open_proc_mem(CPUArchState *cpu_env, int dirfd,
++                                   const char *fname, const char *pathname,
++                                   int flags, int openat2_resolve)
++{
++    int src_fd;
++    struct statfs sfs;
++    char fd_link[64];
++    char canon[128];
++    ssize_t n;
++    enum NacProcMemKind kind;
++    pid_t pid;
++    NacGuestMem mem;
++
++    if ((flags & O_ACCMODE) != O_RDONLY ||
++        (flags & (O_DIRECTORY | O_PATH | O_TRUNC | O_CREAT)) ||
++        openat2_resolve != 0) {
++        return -2;
++    }
++    if (!nac_might_be_proc_mem(dirfd, fname, pathname)) {
++        return -2;
++    }
++
++    /* Let the kernel validate path resolution, permissions, O_NOFOLLOW, and
++     * TID existence, then read the kernel-canonicalized procfs path. */
++    src_fd = nac_openat_retry(dirfd, fname,
++                              O_RDONLY | O_CLOEXEC | O_NONBLOCK |
++                              (flags & O_NOFOLLOW));
++    if (src_fd < 0) {
++        return -1;
++    }
++    if (fstatfs(src_fd, &sfs) != 0 || sfs.f_type != PROC_SUPER_MAGIC) {
++        close(src_fd);
++        return -2;
++    }
++    snprintf(fd_link, sizeof(fd_link), "/proc/self/fd/%d", src_fd);
++    n = readlink(fd_link, canon, sizeof(canon) - 1);
++    if (n <= 0 || (size_t)n >= sizeof(canon) - 1) {
++        close(src_fd);
++        return -2;
++    }
++    canon[n] = '\0';
++
++    kind = nac_match_canonical_proc_mem(canon, &pid);
++    if (kind == NAC_PROC_MEM_NONE || !nac_pid_is_self(pid)) {
++        close(src_fd);
++        return -2;
++    }
++
++    /* Never fall back to inflated host procfs values for our own process. */
++    if (nac_collect_self_mem(cpu_env, &mem) != 0) {
++        int saved = errno;
++        close(src_fd);
++        errno = saved ? saved : EIO;
++        return -1;
++    }
++
++    if (kind == NAC_PROC_MEM_STATM) {
++        close(src_fd);
++        return nac_open_proc_statm(&mem, flags);
++    }
++    return nac_open_proc_status(src_fd, &mem, flags);
++}
+--- a/linux-user/syscall.c
++++ b/linux-user/syscall.c
+@@ -8876,6 +8876,10 @@ static int open_net_route(CPUArchState *cpu_env, int fd)
+ }
+ #endif
+ 
++#ifdef NAC_ARM_LP64
++#include "nac-proc-statm.c.inc"
++#endif
++
+ static int maybe_do_fake_open(CPUArchState *cpu_env, int dirfd,
+                               const char *fname, int flags, mode_t mode,
+                               int openat2_resolve, bool safe)
+@@ -8967,5 +8971,15 @@ static int maybe_do_fake_open(CPUArchState *cpu_env, int dirfd,
+         return fd;
+     }
+ 
++#ifdef NAC_ARM_LP64
++    {
++        int nac_fd = nac_maybe_open_proc_mem(cpu_env, dirfd, fname, pathname,
++                                             flags, openat2_resolve);
++        if (nac_fd != -2) {
++            return nac_fd;
++        }
++    }
++#endif
++
+     return -2;
+ }
