@@ -7,7 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 # A static std binary, like nac-gpio-test: a test tool that shares nothing with the firmware's
-# processes (see the Makefile's `guest-x86` target).
+# processes (see the Makefile's `guest-native` target).
 
 [dependencies]
 libc = "0.2"

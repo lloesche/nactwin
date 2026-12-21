@@ -1,6 +1,6 @@
 # The emulator's kernel patches, applied in this order by build.sh to the release it pins.
 # A component that needs a kernel change appends its patch here (-p1, applying cleanly with git apply)
-# and puts the options it needs in nac-x86.config.
+# and puts the options it needs in nac-common.config.
 nac-vlow.patch
 nac-nand.patch
 vuc-bus.patch

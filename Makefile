@@ -4,16 +4,18 @@
 #                 runtime embedded (kernel, guest code, client graphics, QEMU)
 #   make code     build the host tools and guest code only (release)
 #   make guest    build the ARM firmware-side code (needs data/guest-sysroot)
-#   make guest-x86 build the x86-64 static guest init and hardware daemons for the user-mode VM
+#   make guest-native build the static guest init and hardware daemons for the user-mode VM
 #   make download fetch every external file this host needs into vendor/ (the targets that need
 #                 one fetch it themselves if it is missing, so a plain make does too)
 #   make bench    build CoreMark v1.02 and nac-bench for the guest, printing its path
 #   make test     run all tests (guest libraries without FFI are tested on the host)
 #   make check    formatting, lints and tests — the gate before a merge
-#   make kernel   build the x86-64 guest kernel and uapi headers (on Windows in WSL)
+#   make kernel   build the guest kernel and uapi headers (on Windows in WSL)
+#   make kernel-test build the kernel and nac-init and boot them on an emulated CPU
+#                 (KERNEL_TEST_QEMU names the QEMU)
 #   make qemu-arm build the patched static-pie qemu-arm interpreter (on Windows in WSL)
 #   make qemu-arm-test build qemu-arm and run the ARM and native ioctl probes
-#   make openssh  build static x86-64 musl OpenSSH (sshd, sshd-session, sftp-server, ssh-keygen)
+#   make openssh  build static musl OpenSSH (sshd, sshd-session, sftp-server, ssh-keygen)
 #                 (on Windows in WSL)
 #   make mesa     build Mesa for the guest's client graphics (on Windows in WSL)
 #   make run             boot the emulator (settings below, see docs/emulator.md)
@@ -31,6 +33,7 @@
 -include local.mk
 
 CARGO ?= cargo
+PYTHON ?= $(if $(filter Windows_NT,$(OS)),python,python3)
 TARGET_DIR := $(or $(CARGO_TARGET_DIR),target)
 EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
 
@@ -48,6 +51,17 @@ RADIO_TRANSMITTERS := $(RADIO_DATA_DIR)/transmitters/transmitters.tsv
 RADIO_ATTRIBUTION := $(RADIO_DATA_DIR)/transmitters/ATTRIBUTION.md
 RADIO_STREAMS := $(RADIO_DATA_DIR)/streams.tsv
 
+# The architecture of the emulated machine's Linux side (kernel, init, daemons, qemu-arm, OpenSSH):
+# x86_64 or aarch64. The host's hardware virtualization runs the machine, so it is the host's own.
+HOST_ARCH := $(if $(filter Windows_NT,$(OS)),x86_64,$(patsubst arm64,aarch64,$(shell uname -m)))
+GUEST_ARCH ?= $(HOST_ARCH)
+# The build scripts read it.
+export GUEST_ARCH
+# What is built for it, and the folders it is built in, are kept apart by architecture, so that a
+# build or an unpacked archive of the other one never mixes with it. The files are named as in the
+# app's runtime folder.
+GUEST_OUT := data/guest/$(GUEST_ARCH)
+
 # Guest code: no_std libraries for the firmware's userland (the guest workspace's default
 # target), and the static binaries: nac-init, the init of the emulator's initramfs, the emulated
 # components' daemons, nac-vucd (the vehicle controller), nac-lvdsd (the touchscreen's LVDS
@@ -57,17 +71,17 @@ RADIO_STREAMS := $(RADIO_DATA_DIR)/streams.tsv
 # nac-sound-test, the sound cards' test, and nac-bench, the self-contained CPU/memory/system
 # benchmark.
 GUEST_BENCH_TARGET := armv7-unknown-linux-musleabi
-GUEST_X86_TARGET := x86_64-unknown-linux-musl
-GUEST_X86_CRATES := nac-init nac-vucd nac-lvdsd nac-gnssd nac-diranad nac-csrd guest-daemon \
+GUEST_NATIVE_TARGET := $(GUEST_ARCH)-unknown-linux-musl
+GUEST_NATIVE_CRATES := nac-init nac-vucd nac-lvdsd nac-gnssd nac-diranad nac-csrd guest-daemon \
   nac-vlow-test nac-gpio-test nac-sound-test
-GUEST_X86_STATIC := $(addprefix -p ,$(GUEST_X86_CRATES))
-GUEST_LIBRARIES := --workspace --exclude nac-bench $(addprefix --exclude ,$(GUEST_X86_CRATES))
-GUEST_INIT := $(TARGET_DIR)/$(GUEST_X86_TARGET)/release/nac-init
-VUCD := $(TARGET_DIR)/$(GUEST_X86_TARGET)/release/nac-vucd
-LVDSD := $(TARGET_DIR)/$(GUEST_X86_TARGET)/release/nac-lvdsd
-GNSSD := $(TARGET_DIR)/$(GUEST_X86_TARGET)/release/nac-gnssd
-DIRANAD := $(TARGET_DIR)/$(GUEST_X86_TARGET)/release/nac-diranad
-CSRD := $(TARGET_DIR)/$(GUEST_X86_TARGET)/release/nac-csrd
+GUEST_NATIVE := $(addprefix -p ,$(GUEST_NATIVE_CRATES))
+GUEST_LIBRARIES := --workspace --exclude nac-bench $(addprefix --exclude ,$(GUEST_NATIVE_CRATES))
+GUEST_INIT := $(TARGET_DIR)/$(GUEST_NATIVE_TARGET)/release/nac-init
+VUCD := $(TARGET_DIR)/$(GUEST_NATIVE_TARGET)/release/nac-vucd
+LVDSD := $(TARGET_DIR)/$(GUEST_NATIVE_TARGET)/release/nac-lvdsd
+GNSSD := $(TARGET_DIR)/$(GUEST_NATIVE_TARGET)/release/nac-gnssd
+DIRANAD := $(TARGET_DIR)/$(GUEST_NATIVE_TARGET)/release/nac-diranad
+CSRD := $(TARGET_DIR)/$(GUEST_NATIVE_TARGET)/release/nac-csrd
 # Where the emulation overlay runs it (nac-image's boot::CSR_DAEMON_PATH).
 CSRD_GUEST := /usr/lib/nac-emu/csrd
 BENCH_COREMARK_DIR ?= data/bench/coremark
@@ -91,26 +105,28 @@ SOFT_GPU_MESA := $(wildcard $(SOFT_GPU_PAYLOAD)/usr/lib/*.so* $(SOFT_GPU_PAYLOAD
 SOFT_GPU_ARGS := $(if $(SOFT_GPU_MESA),--payload /usr/lib/libEGL.so.1=$(SOFT_GPU) \
   $(foreach f,$(SOFT_GPU_MESA),--payload $(patsubst $(SOFT_GPU_PAYLOAD)%,%,$(f))=$(f)))
 
-# make kernel: the x86-64 guest kernel, built by emu/kernel/build.sh (the pinned release, the
-# patches of emu/kernel/series, nac-x86.config) in KERNEL_WORK and copied to KERNEL, its uapi
-# headers in KERNEL_HEADERS, and the guest's module files (the kernel's module index, the module
-# sets of emu/kernel/modules) as a tree of guest files in KERNEL_MODULES, which make run and
+# make kernel: the guest kernel, built by emu/kernel/build.sh (the pinned release, the patches of
+# emu/kernel/series, nac-common.config and the architecture's) in KERNEL_WORK and copied to KERNEL,
+# its uapi headers in KERNEL_HEADERS, and the guest's module files (the kernel's module index, the
+# module sets of emu/kernel/modules) as a tree of guest files in KERNEL_MODULES, which make run and
 # make runtime install. The build needs a case-sensitive filesystem: on Windows it runs in WSL
-# (distribution KERNEL_WSL, or the default one), with KERNEL_WORK and KERNEL_HEADERS relative to
-# the WSL home.
-KERNEL ?= data/kernel/bzImage
-KERNEL_MODULES ?= data/kernel/modules
-QEMU_ARM ?= data/qemu-arm/qemu-arm
-OPENSSH_DIR ?= data/openssh
+# (distribution KERNEL_WSL, or the default one), with GUEST_WORK, the folder of all the work
+# folders, relative to the WSL home.
+KERNEL ?= $(GUEST_OUT)/kernel
+KERNEL_MODULES ?= $(GUEST_OUT)/modules
+QEMU_ARM ?= $(GUEST_OUT)/qemu-arm
+OPENSSH_DIR ?= $(GUEST_OUT)/openssh
+GUEST_WORK := $(if $(filter Windows_NT,$(OS)),nactwin,data)/guest-build/$(GUEST_ARCH)
+KERNEL_WORK ?= $(GUEST_WORK)/kernel
+KERNEL_HEADERS ?= $(GUEST_WORK)/kernel-headers
+QEMU_ARM_WORK ?= $(GUEST_WORK)/qemu-arm
+OPENSSH_WORK ?= $(GUEST_WORK)/openssh
 KERNEL_WSL ?=
 ifeq ($(OS),Windows_NT)
-KERNEL_WORK ?= nactwin/kernel-build
-KERNEL_HEADERS ?= nactwin/kernel-headers
-QEMU_ARM_WORK ?= nactwin/qemu-arm-build
-OPENSSH_WORK ?= nactwin/openssh-build
 MESA_WORK ?= nactwin/mesa-build
-# MSYS's shells would rewrite the WSL paths passed to wsl.exe as Windows ones.
-WSL := MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' wsl $(if $(KERNEL_WSL),-d $(KERNEL_WSL))
+# MSYS's shells would rewrite the WSL paths passed to wsl.exe as Windows ones; WSLENV names the
+# variables wsl.exe passes on.
+WSL := WSLENV="$$WSLENV:GUEST_ARCH" MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' wsl $(if $(KERNEL_WSL),-d $(KERNEL_WSL))
 wsl_path = "$$($(WSL) --exec wslpath -u '$(subst ','\'',$(abspath $(1)))')"
 KERNEL_BUILD = $(WSL) --cd '~' --exec sh $(call wsl_path,emu/kernel/build.sh) \
   --headers "$(KERNEL_HEADERS)" $(call wsl_path,$(VENDOR_DIR)) "$(KERNEL_WORK)" \
@@ -125,10 +141,6 @@ OPENSSH_BUILD = $(WSL) --cd '~' --exec sh $(call wsl_path,emu/openssh/build.sh) 
 MESA_BUILD = $(WSL) --cd '~' --exec sh $(call wsl_path,guest/crates/soft-gpu/mesa/build.sh) \
   $(call wsl_path,$(VENDOR_DIR)) "$(MESA_WORK)" $(call wsl_path,$(MESA))
 else
-KERNEL_WORK ?= data/kernel-build
-KERNEL_HEADERS ?= data/kernel/headers
-QEMU_ARM_WORK ?= data/qemu-arm-build
-OPENSSH_WORK ?= data/openssh-build
 MESA_WORK ?= data/mesa-build
 KERNEL_BUILD = sh emu/kernel/build.sh --headers "$(KERNEL_HEADERS)" \
   "$(VENDOR_DIR)" "$(KERNEL_WORK)" "$(KERNEL)" "$(KERNEL_MODULES)"
@@ -180,8 +192,8 @@ NAC_CHECK_BUDGET ?= 45m
 NAC_CHECK_HOLD ?= 15m
 NAC_CHECK_ARGS ?=
 
-# make runtime: the emulator's runtime for the nactwin app (its --runtime option): the x86-64 guest
-# kernel (bzImage), nac-init, qemu-arm, nac-vucd, nac-lvdsd, nac-gnssd, nac-diranad, the guest
+# make runtime: the emulator's runtime for the nactwin app (its --runtime option): the guest
+# kernel, nac-init, qemu-arm, nac-vucd, nac-lvdsd, nac-gnssd, nac-diranad, the guest
 # files (payload/, by guest path) and, if NAC_QEMU_DIR names one, qemu-system-x86_64 with its
 # Windows DLLs, licenses and x86 BIOS/boot ROMs/keymaps.
 # It goes next to the release build's executable, which finds it there by itself, so a plain build
@@ -203,8 +215,11 @@ RUNTIME_BUILDS := $(if $(filter $(KERNEL),$(NAC_KERNEL)),kernel) \
   $(if $(filter $(OPENSSH_DIR),$(NAC_OPENSSH_DIR)),openssh) \
   $(if $(filter $(MESA),$(SOFT_GPU_PAYLOAD)),mesa)
 RUNTIME_QEMU := $(if $(filter $(VENDOR_QEMU),$(NAC_QEMU_DIR)),qemu)
-# make run and make check-lifecycle run NAC_QEMU, which local.mk can set on its own.
-RUN_QEMU := $(if $(findstring $(VENDOR_QEMU)/,$(NAC_QEMU)),fetch-qemu)
+# make run and make check-lifecycle run NAC_QEMU, make kernel-test KERNEL_TEST_QEMU, which local.mk
+# can set on their own: by default the one in NAC_QEMU_DIR, or the system's. NAC_QEMU_DIR's emulates
+# the host's architecture, so testing the other architecture's kernel takes the system's.
+KERNEL_TEST_QEMU ?= $(if $(filter $(HOST_ARCH),$(GUEST_ARCH)),$(if $(NAC_QEMU_DIR),$(NAC_QEMU_DIR)/))qemu-system-$(GUEST_ARCH)$(EXE)
+fetch_if_vendored = $(if $(findstring $(VENDOR_QEMU)/,$(1)),fetch-qemu)
 
 # The firmware's libraries that make guest links against. They come out of the user's own firmware
 # update, so nothing here can fetch them.
@@ -223,13 +238,13 @@ DIAGRAMS_DIR := docs/diagrams
 DIAGRAMS_CONFIG := $(DIAGRAMS_DIR)/mermaid.json
 DIAGRAMS_CACHE ?= data/mermaid-cache
 
-.PHONY: all code build guest guest-x86 bench test lint check kernel
-.PHONY: download $(FETCH_TARGETS) qemu-arm qemu-arm-test openssh mesa soft-gpu
+.PHONY: all code build guest guest-native bench test lint check
+.PHONY: download $(FETCH_TARGETS) kernel kernel-test qemu-arm qemu-arm-test openssh mesa soft-gpu
 .PHONY: run check-lifecycle runtime dist radio-data diagrams clean
 
 all: dist
 
-code: build guest guest-x86
+code: build guest guest-native
 
 # qemu-arm is built with the kernel's headers, so it needs the kernel's sources too.
 download:
@@ -247,8 +262,8 @@ guest:
 	cd guest && $(CARGO) build --release $(GUEST_LIBRARIES)
 	cd guest && $(CARGO) build --release -p nac-bench --target $(GUEST_BENCH_TARGET)
 
-guest-x86:
-	cd guest && $(CARGO) build --release $(GUEST_X86_STATIC) --target $(GUEST_X86_TARGET)
+guest-native:
+	cd guest && $(CARGO) build --release $(GUEST_NATIVE) --target $(GUEST_NATIVE_TARGET)
 
 bench: export NAC_BENCH_COREMARK_DIR := $(abspath $(BENCH_COREMARK_DIR))
 bench: fetch-bench
@@ -268,13 +283,17 @@ lint:
 	cd guest && $(CARGO) fmt --all --check
 	cd guest && $(CARGO) clippy --release $(GUEST_LIBRARIES) -- -D warnings
 	cd guest && $(CARGO) clippy --release -p nac-bench --target $(GUEST_BENCH_TARGET) -- -D warnings
-	cd guest && $(CARGO) clippy --release $(GUEST_X86_STATIC) --target $(GUEST_X86_TARGET) -- -D warnings
+	cd guest && $(CARGO) clippy --release $(GUEST_NATIVE) --target $(GUEST_NATIVE_TARGET) -- -D warnings
 	cd guest && $(CARGO) clippy --release -p blit -p nac-bench -p soft-gpu -p soft-video --all-targets --target host-tuple -- -D warnings
 
 check: lint test
 
 kernel: fetch-kernel
 	$(KERNEL_BUILD)
+
+kernel-test: kernel guest-native $(call fetch_if_vendored,$(KERNEL_TEST_QEMU))
+	$(PYTHON) emu/kernel/tests/boot.py --arch $(GUEST_ARCH) --qemu "$(KERNEL_TEST_QEMU)" \
+	  "$(KERNEL)" "$(GUEST_INIT)"
 
 qemu-arm: kernel fetch-qemu-arm
 	$(QEMU_ARM_BUILD)
@@ -305,19 +324,18 @@ NAC_COMMON_ARGS = --kernel $(NAC_KERNEL) --init $(GUEST_INIT) --qemu-arm $(NAC_Q
   --gnssd $(GNSSD) --diranad $(DIRANAD) --payload $(CSRD_GUEST)=$(CSRD) \
   $(SOFT_GPU_ARGS) $(KERNEL_MODULE_ARGS) $(OPENSSH_ARGS) $(NAC_QEMU)
 
-run: build guest guest-x86 $(RUN_QEMU)
+run: build guest guest-native $(call fetch_if_vendored,$(NAC_QEMU))
 	$(TARGET_DIR)/release/nac-boot $(NAC_COMMON_ARGS) --nand $(NAC_NAND) --share . $(NAC_BOOT_ARGS)
 
-check-lifecycle: build guest guest-x86 $(RUN_QEMU)
+check-lifecycle: build guest guest-native $(call fetch_if_vendored,$(NAC_QEMU))
 	$(TARGET_DIR)/release/nac-check $(NAC_COMMON_ARGS) \
 	  --output $(NAC_CHECK_OUT) --budget $(NAC_CHECK_BUDGET) --hold $(NAC_CHECK_HOLD) \
 	  $(NAC_CHECK_ARGS)
 
-# The runtime's x86-64 kernel, qemu-arm, OpenSSH and Mesa are built here unless local.mk names
-# others.
+# The runtime's kernel, qemu-arm, OpenSSH and Mesa are built here unless local.mk names others.
 # Everything is staged into $(RUNTIME_DIR).staging and swapped into place only once every check
 # and copy succeeds, so a failed run never leaves a partial runtime folder behind.
-runtime: guest guest-x86 $(RUNTIME_BUILDS) soft-gpu $(addprefix fetch-,$(RUNTIME_QEMU))
+runtime: guest guest-native $(RUNTIME_BUILDS) soft-gpu $(addprefix fetch-,$(RUNTIME_QEMU))
 	test -d "$(NAC_KERNEL_MODULES)" || { echo "runtime: missing kernel modules dir $(NAC_KERNEL_MODULES)" >&2; exit 1; }
 	for f in payload/usr/bin/sshd payload/usr/bin/sftp-server payload/usr/bin/ssh-keygen \
 	  payload/usr/lib/nac-emu/ssh/sshd-session LICENCE; do \
@@ -335,7 +353,7 @@ ifneq ($(NAC_QEMU_DIR),)
 endif
 	rm -rf "$(RUNTIME_DIR).staging"
 	mkdir -p "$(RUNTIME_DIR).staging/payload/usr/lib/nac-emu"
-	cp "$(NAC_KERNEL)" "$(RUNTIME_DIR).staging/bzImage"
+	cp "$(NAC_KERNEL)" "$(RUNTIME_DIR).staging/kernel"
 	cp "$(GUEST_INIT)" "$(RUNTIME_DIR).staging/nac-init"
 	cp "$(NAC_QEMU_ARM)" "$(RUNTIME_DIR).staging/qemu-arm"
 	cp "$(SW_OUTPUT)" "$(RUNTIME_DIR).staging/payload/usr/lib/libwlxs-sw-output.so"

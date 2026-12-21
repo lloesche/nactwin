@@ -16,7 +16,7 @@
 //!     resources: "ResourceInstallation.tar.gz".into(),
 //! };
 //! let config = MachineConfig::new(
-//!     "bzImage",
+//!     "kernel",
 //!     "nac-init",
 //!     "qemu-arm",
 //!     "rootfs.fsn",

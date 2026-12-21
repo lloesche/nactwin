@@ -15,7 +15,7 @@ use nac_emu::cli::{MachineFlags, SHARED_FLAGS_HELP};
 fn usage() -> String {
     format!(
         "\
-usage: nac-check --kernel <bzImage> --init <nac-init> --qemu-arm <qemu-arm>
+usage: nac-check --kernel <kernel> --init <nac-init> --qemu-arm <qemu-arm>
          --rootfs <rootfs.fsn> --tsw <tsw.fsn> --update-system <seed.tar>
          --medium <medium.img> --resources <rct.tar.gz> --output <dir> [options]
 

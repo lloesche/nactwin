@@ -2,8 +2,8 @@
  * thread churn does not leak memory, and shared CP15 metadata (TPIDRURO via
  * MRC p15) remains readable and isolated per thread across multiple waves. */
 enum {
-    ARM_EXIT = 1, ARM_GETRUSAGE = 77, ARM_CLONE = 120,
-    ARM_FUTEX = 240, ARM_EXIT_GROUP = 248,
+    ARM_EXIT = 1, ARM_WRITE = 4, ARM_GETRUSAGE = 77, ARM_CLONE = 120,
+    ARM_NANOSLEEP = 162, ARM_FUTEX = 240, ARM_EXIT_GROUP = 248,
     RUSAGE_SELF = 0,
     CLONE_VM = 0x100, CLONE_FS = 0x200, CLONE_FILES = 0x400,
     CLONE_SIGHAND = 0x800, CLONE_THREAD = 0x10000, CLONE_SYSVSEM = 0x40000,
@@ -15,8 +15,15 @@ enum {
     /* Unpatched qemu-arm uses ~740 KiB/thread; shared cp_regs + ARM_MAX_VQ=1 +
      * smaller jump cache stays well below 128 KiB/thread. */
     MAX_PAGES_PER_THREAD = 32,
-    /* Slack above Wave 1 high-water mark after 2 more waves (128 thread exits). */
+    /* The heap takes a few waves to reach its size. After those, CHURN_WAVES more (1,280 thread
+     * exits) add some 100 pages at most; a leak of 2 KiB per thread exceeds the limit. */
+    WARM_UP_WAVES = 4,
+    CHURN_WAVES = 20,
     MAX_CHURN_GROWTH_PAGES = 512,
+    /* QEMU wakes the waiter for an exiting thread before it frees the thread's CPU, partly in
+     * an RCU callback. Without a pause a wave overlaps with the one before it, by an amount
+     * that depends on the host's scheduling, and the peak grows without a leak. */
+    TEARDOWN_NS = 100 * 1000 * 1000,
 };
 
 static unsigned char stacks[NTHREADS][4096] __attribute__((aligned(16)));
@@ -42,15 +49,18 @@ static int sys2(int nr, int a, int b)
     return r0;
 }
 
-static int futex(int *addr, int op, int val)
+static int sys4(int nr, int a, int b, int c, int d)
 {
-    register int r0 asm("r0") = (int)addr;
-    register int r1 asm("r1") = op;
-    register int r2 asm("r2") = val;
-    register int r3 asm("r3") = 0;
-    register int r7 asm("r7") = ARM_FUTEX;
+    register int r0 asm("r0") = a, r1 asm("r1") = b, r2 asm("r2") = c;
+    register int r3 asm("r3") = d;
+    register int r7 asm("r7") = nr;
     asm volatile("svc 0" : "+r"(r0) : "r"(r1), "r"(r2), "r"(r3), "r"(r7) : "memory");
     return r0;
+}
+
+static int futex(int *addr, int op, int val)
+{
+    return sys4(ARM_FUTEX, (int)addr, op, val, 0);
 }
 
 /* Both TPIDRURO and TPIDRURW go through do_coproc_insn() -> get_arm_cp_reginfo(s->cp_regs)
@@ -157,11 +167,9 @@ static int run_wave(unsigned base_tls, int *peak_rss)
             return 2;
         }
     }
-    if (peak_rss) {
-        *peak_rss = read_rss_pages();
-        if (*peak_rss < 0) {
-            return 3;
-        }
+    *peak_rss = read_rss_pages();
+    if (*peak_rss < 0) {
+        return 3;
     }
     __atomic_store_n(&release_flag, 1, __ATOMIC_RELEASE);
     futex(&release_flag, FUTEX_WAKE, NTHREADS);
@@ -175,37 +183,73 @@ static int run_wave(unsigned base_tls, int *peak_rss)
             futex(&child_tids[i], FUTEX_WAIT, tid);
         }
     }
+    int pause[2] = { 0, TEARDOWN_NS };
+    sys2(ARM_NANOSLEEP, (int)pause, 0);
+    return 0;
+}
+
+/* Prints a measurement, so that a failure shows by how much. */
+static void report(const char *what, unsigned pages)
+{
+    static const unsigned pow10[] = { 1000000, 100000, 10000, 1000, 100, 10, 1 };
+    char line[64];
+    int len = 0;
+
+    while (*what) {
+        line[len++] = *what++;
+    }
+    for (unsigned i = 0; i < sizeof(pow10) / sizeof(pow10[0]); i++) {
+        char digit = '0';
+        while (pages >= pow10[i]) {
+            pages -= pow10[i];
+            digit++;
+        }
+        line[len++] = digit;
+    }
+    line[len++] = '\n';
+    sys4(ARM_WRITE, 2, (int)line, len, 0);
+}
+
+static int check(int start, int first, int warm, int churned)
+{
+    if (first - start > NTHREADS * MAX_PAGES_PER_THREAD) {
+        return 30;
+    }
+    if (churned - warm > MAX_CHURN_GROWTH_PAGES) {
+        return 60;
+    }
     return 0;
 }
 
 static int run(void)
 {
-    int rss0 = read_rss_pages();
-    int rss_wave1 = 0, rss_wave3 = 0;
-    if (rss0 < 0) {
+    int start = read_rss_pages();
+    int first = 0, warm = 0, churned = 0;
+    if (start < 0) {
         return 10;
     }
 
-    int rc = run_wave(0x12340000u, &rss_wave1);
-    if (rc) {
-        return 20 + rc;
-    }
-    if (rss_wave1 - rss0 > NTHREADS * MAX_PAGES_PER_THREAD) {
-        return 30;
+    for (int wave = 1; wave <= WARM_UP_WAVES + CHURN_WAVES; wave++) {
+        int rc = run_wave(0x01230000u * wave, &churned);
+        if (rc) {
+            return 20 + rc;
+        }
+        if (wave == 1) {
+            first = churned;
+        }
+        if (wave == WARM_UP_WAVES) {
+            warm = churned;
+        }
     }
 
-    rc = run_wave(0x23450000u, 0);
+    int rc = check(start, first, warm, churned);
     if (rc) {
-        return 40 + rc;
+        report("memory: peak pages at the start:       ", start);
+        report("memory: peak pages in the first wave:  ", first);
+        report("memory: peak pages after the warm-up:  ", warm);
+        report("memory: peak pages after the churn:    ", churned);
     }
-    rc = run_wave(0x34560000u, &rss_wave3);
-    if (rc) {
-        return 50 + rc;
-    }
-    if (rss_wave3 > rss_wave1 + MAX_CHURN_GROWTH_PAGES) {
-        return 60;
-    }
-    return 0;
+    return rc;
 }
 
 void _start(void)

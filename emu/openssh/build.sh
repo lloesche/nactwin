@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds static x86-64 musl OpenSSH binaries (sshd, sshd-session, sftp-server and ssh-keygen) for
-# the emulator's x86-64 user-mode VM from the pinned upstream OpenSSH Portable release.
+# Builds static musl OpenSSH binaries (sshd, sshd-session, sftp-server and ssh-keygen) for the
+# emulator's user-mode VM from the pinned upstream OpenSSH Portable release.
 #
 #   build.sh <vendor dir> <work dir> <out dir>
 #
@@ -17,8 +17,13 @@
 # Windows). Built against musl so /etc/passwd resolves in-process without glibc NSS dlopen, and
 # with --without-openssl --without-zlib so OpenSSH uses its built-in Ed25519/Curve25519/ChaCha20
 # and AES cryptography with zero external libraries.
+#
+# $GUEST_ARCH is the architecture, x86_64 or aarch64, and has to be the one musl-gcc compiles for;
+# by default, this machine's.
 set -eu
 export LC_ALL=C
+. "$(dirname "$0")/../guest-arch.sh"
+require_compiler musl-gcc
 
 [ "$#" -eq 3 ] || { echo "usage: build.sh <vendor dir> <work dir> <out dir>" >&2; exit 2; }
 VENDOR=$(realpath "$1")
@@ -49,7 +54,7 @@ tar xf "$VENDOR/openssh.tar.gz" -C "$TREE" --strip-components=1
         CC=musl-gcc \
         CFLAGS="-O2" \
         LDFLAGS="-static" \
-        --host=x86_64-linux-musl \
+        --host="$GUEST_ARCH-linux-musl" \
         --prefix=/usr \
         --sysconfdir=/etc/ssh \
         --libexecdir=/usr/lib/nac-emu/ssh \
@@ -73,10 +78,6 @@ tar xf "$VENDOR/openssh.tar.gz" -C "$TREE" --strip-components=1
 make -C "$BUILD" -j"$JOBS" sshd sshd-session sftp-server ssh-keygen
 
 for bin in sshd sshd-session sftp-server ssh-keygen; do
-    readelf -h "$BUILD/$bin" | grep -q 'Machine:[[:space:]]*Advanced Micro Devices X86-64' || {
-        echo "build.sh: $bin is not an x86-64 ELF binary" >&2
-        exit 1
-    }
     if readelf -l "$BUILD/$bin" | grep -q '[[:space:]]INTERP[[:space:]]' || \
        readelf -d "$BUILD/$bin" | grep -q '(NEEDED)'; then
         echo "build.sh: $bin is not statically linked" >&2
@@ -101,4 +102,4 @@ mv "$stage/payload" "$OUT/payload"
 mv "$stage/LICENCE" "$OUT/LICENCE"
 rmdir "$stage"
 trap - EXIT INT TERM
-echo "build.sh: $OUT ($("$OUT/payload/usr/bin/sshd" -V 2>&1), static x86-64 musl)"
+echo "build.sh: $OUT ($("$OUT/payload/usr/bin/sshd" -V 2>&1), static $GUEST_ARCH musl)"

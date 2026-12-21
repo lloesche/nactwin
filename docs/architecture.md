@@ -150,7 +150,7 @@ Source: [what-runs-where.mmd](diagrams/what-runs-where.mmd)
 | Execution zone | Ours (nactwin) | Firmware's (unchanged) |
 |---|---|---|
 | **Host PC** (Windows / Linux) | `nactwin` (cockpit UI, sidebar, BSI model, `nac-cluster`, car position owner), `nac-emu` (`nac-boot`), `nac-image`, `nac-firmware` (`nac-unpack`), `nac-broadcast`, `nac-csr`, `nac-atb`, `nac-usb-hub`, `nac-usb` (Windows), `nac-factory`, `nac-check`, bundled QEMU and ANGLE (Windows) | Decrypted update inputs on disk only (`rootfs.fsn`, `tsw.fsn`, update seed/medium, map image) |
-| **VM — x86-64 kernel** (Linux 6.6) | Kernel config (`nac-x86.config`), all patches in `emu/kernel/series` (`nac-nand`, `nac-audio`, `nac-i2c`, `nac-gpio`, `nac-positioning`, `caam-blob`, `ecryptfs-blob-key`, `vlow_handler`, `nac-shm-access`, `nac-vuc-bus`, `nac-soc-thermal`, `conti_*`, `nac-ubi-sysfs`, `nac-wext`, `x86-dtb`, `qemu-setup-dtb`), CSR modules, and `cryptodev` | None (the unit's Linux 3.10 kernel and `.ko` binaries never run) |
+| **VM — x86-64 kernel** (Linux 6.6) | Kernel config (`nac-common.config`, `nac-x86_64.config`), all patches in `emu/kernel/series` (`nac-nand`, `nac-audio`, `nac-i2c`, `nac-gpio`, `nac-positioning`, `caam-blob`, `ecryptfs-blob-key`, `vlow_handler`, `nac-shm-access`, `nac-vuc-bus`, `nac-soc-thermal`, `conti_*`, `nac-ubi-sysfs`, `nac-wext`, `x86-dtb`, `qemu-setup-dtb`), CSR modules, and `cryptodev` | None (the unit's Linux 3.10 kernel and `.ko` binaries never run) |
 | **VM — Native x86-64 user space** | `nac-init`, patched static `qemu-arm`, the five static musl hardware daemons (`nac-vucd`, `nac-lvdsd`, `nac-diranad`, `nac-gnssd`, `nac-csrd`), and x86-64 guest test tools (`nac-vlow-test`, `nac-gpio-test`, `nac-sound-test`) | None |
 | **VM — ARMv7 user space** (under `qemu-arm`) | Three ARMv7 replacement/shim shared libraries linked against the firmware's EGLIBC 2.11 (`sw-output` with `blit`/`fbdev`/`guest-runtime`, `soft-gpu` with `guest-runtime` + Mesa, `soft-video` with `guest-runtime`), ARMv7 tools (`nac-bench`, `probe`), and the overlayfs emulation units/udev rules (`nac-image::emulation`) | Everything from `rootfs.fsn`, eMMC datastores, and the update system: `early-init`, systemd 204, D-Bus, GENIVI services, `winston`, Qt 5 HMI, TomTom navigation (`GenKit`, `NavKitApp`), Cinemo media engine, `brsCore`, `avDiranaBoot`, Synergy BT/Wi-Fi stacks, `usbmgr`, `TelematicBoxManagerSvc`, ConnMan, `ups-loader` |
 
@@ -309,7 +309,7 @@ readbacks into 7.36 ms):
 Before moving to user mode, kernel tuning on archived System TCG eliminated `HIGHMEM`
 (`CONFIG_VMSPLIT_1G`, commit `eea1cd0`, which still left `SOC_READY` at 12.6–25.0 s from kernel
 `base running`) and fixed 11.9 s PID 1 cgroup v1 RCU stalls (`CONFIG_PREEMPT` +
-`CONFIG_CGROUP_FAVOR_DYNMODS`, commit `a297e85`, now also enabled in `nac-x86.config`). Switching
+`CONFIG_CGROUP_FAVOR_DYNMODS`, commit `a297e85`, now also enabled in `nac-common.config`). Switching
 to the user-mode VM cut heavy service startup by **3.4×–8.4×**, dropped guest boot load from
 22–46 to ~4, and brought visual HMI startup under one minute. The table below compiles historical
 archived-TCG boot runs alongside 3–4 GiB `nactwin VM` runs (`4a1958e`–`bc4fac3`; see the Storage

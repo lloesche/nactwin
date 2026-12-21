@@ -38,7 +38,7 @@ pub const RUN_DIR: &str = "run";
 
 /// Where QEMU, the guest kernel and the guest components are.
 ///
-/// The folder holds `bzImage`, `nac-init`, `qemu-arm`, `payload/` (files for the guest, by their
+/// The folder holds `kernel`, `nac-init`, `qemu-arm`, `payload/` (files for the guest, by their
 /// guest path, e.g. `payload/usr/lib/libwlxs-sw-output.so`), the emulated components' daemons
 /// `nac-vucd` (the vehicle controller), `nac-lvdsd` (the touchscreen's LVDS back-channel),
 /// `nac-gnssd` (the GNSS receiver) and `nac-diranad` (the Dirana3: AM/FM tuners and audio DSP),
@@ -76,7 +76,7 @@ impl Runtime {
                 (unpacked.dir, Some(Arc::new(unpacked.lock)))
             }
         };
-        for file in ["bzImage", "nac-init", "qemu-arm"] {
+        for file in ["kernel", "nac-init", "qemu-arm"] {
             if !dir.join(file).is_file() {
                 return Err(MachineError::NotFound(format!(
                     "{} has no {file} (see --runtime)",
@@ -186,7 +186,7 @@ impl QemuLauncher {
             resources: image.resources.clone(),
         };
         let mut config = MachineConfig::new(
-            self.runtime.dir.join("bzImage"),
+            self.runtime.dir.join("kernel"),
             self.runtime.dir.join("nac-init"),
             self.runtime.dir.join("qemu-arm"),
             &image.rootfs,
@@ -1215,7 +1215,7 @@ mod tests {
         let dir = temp_dir("runtime");
         assert!(matches!(Runtime::locate(Some(&dir), &dir), Err(MachineError::NotFound(_))));
 
-        std::fs::write(dir.join("bzImage"), b"k").unwrap();
+        std::fs::write(dir.join("kernel"), b"k").unwrap();
         std::fs::write(dir.join("nac-init"), b"i").unwrap();
         std::fs::write(dir.join("qemu-arm"), b"q").unwrap();
         std::fs::create_dir_all(dir.join("payload/usr/lib")).unwrap();
@@ -1240,7 +1240,7 @@ mod tests {
     #[test]
     fn the_machine_keeps_its_nand_and_emmc_in_its_folder_across_versions() {
         let dir = temp_dir("versions");
-        std::fs::write(dir.join("bzImage"), b"k").unwrap();
+        std::fs::write(dir.join("kernel"), b"k").unwrap();
         std::fs::write(dir.join("nac-init"), b"i").unwrap();
         std::fs::write(dir.join("qemu-arm"), b"q").unwrap();
         let launcher =

@@ -152,7 +152,7 @@ mod tests {
 
     fn archive() -> Vec<u8> {
         let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
-        for (path, contents) in [("bzImage", &b"kernel"[..]), ("payload/usr/lib/a.so", b"lib")] {
+        for (path, contents) in [("kernel", &b"image"[..]), ("payload/usr/lib/a.so", b"lib")] {
             let mut header = tar::Header::new_gnu();
             header.set_size(contents.len() as u64);
             header.set_mode(0o755);
@@ -187,9 +187,9 @@ mod tests {
         assert_eq!(unpack_archive(&archive, &dir).unwrap().dir, dir);
         assert_eq!(fs::read(dir.join("payload/usr/lib/a.so")).unwrap(), b"lib");
         // A second start finds it in place and leaves it alone; no staging folder is left.
-        fs::write(dir.join("bzImage"), "changed").unwrap();
+        fs::write(dir.join("kernel"), "changed").unwrap();
         unpack_archive(&archive, &dir).unwrap();
-        assert_eq!(fs::read(dir.join("bzImage")).unwrap(), b"changed");
+        assert_eq!(fs::read(dir.join("kernel")).unwrap(), b"changed");
         assert_eq!(names(&root.join("runtime")), [".lock", "0123"]);
 
         // Another version's runtime and an interrupted start's folder are cleared away.
@@ -209,7 +209,7 @@ mod tests {
         fs::create_dir_all(dir.join("payload")).unwrap();
 
         drop(unpack_archive(&archive(), &dir).unwrap());
-        assert_eq!(fs::read(dir.join("bzImage")).unwrap(), b"kernel");
+        assert_eq!(fs::read(dir.join("kernel")).unwrap(), b"image");
         assert!(is_complete(&dir));
         assert_eq!(names(&root.join("runtime")), [".lock", "0123"]);
 

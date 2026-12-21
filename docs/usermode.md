@@ -52,7 +52,7 @@ surfaces immediately.
 
 Guest files fall into two kinds. The firmware's side (the display output plugin, `soft-gpu`
 and Mesa) is ARMv7 code linked against the firmware's EGLIBC. The machine's side runs on the guest
-kernel's architecture: the kernel (`bzImage`), its modules, `nac-init`, `qemu-arm`, and the
+kernel's architecture: the kernel, its modules, `nac-init`, `qemu-arm`, and the
 emulated parts' daemons. See [the dashboard runtime](dashboard.md) for what ships together.
 
 ## Devices on the x86-64 machine
@@ -131,7 +131,7 @@ did; menus they didn't visit and peripherals they didn't have may add requests.
 | Part | On q35 | Guest side |
 |---|---|---|
 | CPU | the host's, under WHPX or KVM; the firmware's code under `qemu-arm -cpu cortex-a9`, the unit's core | — |
-| Kernel | our 6.6 tree for x86-64, `emu/kernel/nac-x86.config`, `emu/kernel/series` | every patch builds for x86-64; the drivers follow the rules above |
+| Kernel | our 6.6 tree for x86-64, `emu/kernel/nac-common.config` and `nac-x86_64.config`, `emu/kernel/series` | every patch builds for x86-64; the drivers follow the rules above |
 | Debug console | QEMU's 16550, `ttyS0`, on the same TCP port and log | the emulation overlay's udev rule names `ttyS0` `ttymxc0` too |
 | Tool shell, VUC, touch, position, radio and chip links | the same `virtio-serial-pci` ports | daemons built for `x86_64-unknown-linux-musl` |
 | NAND, root filesystems, update system, medium, maps | the same `virtio-blk-pci` disks | `nac-nand` builds as is |
@@ -171,8 +171,8 @@ and returns `EOPNOTSUPP`).
 
 ## Boot
 
-The host starts `qemu-system-x86_64 -M q35 -accel whpx|kvm -cpu host` with the kernel
-(`bzImage`), the initramfs, the kernel command line (`console=ttyS0`), and the device
+The host starts `qemu-system-x86_64 -M q35 -accel whpx|kvm -cpu host` with the kernel,
+the initramfs, the kernel command line (`console=ttyS0`), and the device
 tree with `-dtb`, which QEMU's x86 loader passes to the kernel as a `setup_data` entry of type
 `SETUP_DTB` (boot protocol 2.09 and later).
 
@@ -291,7 +291,7 @@ uses.
 
 `main` runs the x86-64 user-mode VM directly with no system-emulation path (archived on
 `system-emulation`): the x86-64 6.6 kernel (`make kernel`), `nac-init` for
-`x86_64-unknown-linux-musl` (`make guest-x86`, `binfmt_misc` flags `FPC`), the static-pie
+`x86_64-unknown-linux-musl` (`make guest-native`, `binfmt_misc` flags `FPC`), the static-pie
 `qemu-arm` 11.2.0 build (`make qemu-arm`, defaulting to guest base 0, `cortex-a9` and the
 `< 0x3f000000` user address space with the `0xffff0000` helper page, plus
 [memory reductions](../emu/qemu-arm/nac-memory.patch) sharing the read-only ARM

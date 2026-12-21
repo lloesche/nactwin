@@ -1,7 +1,7 @@
 //! Boots the emulated head unit and keeps it running until QEMU exits.
 //!
 //! ```text
-//! nac-boot --kernel <bzImage> --init <nac-init> --qemu-arm <qemu-arm> --rootfs <rootfs.fsn> --nand <nand.img> [options]
+//! nac-boot --kernel <kernel> --init <nac-init> --qemu-arm <qemu-arm> --rootfs <rootfs.fsn> --nand <nand.img> [options]
 //! ```
 //!
 //! See `usage()` (`--help`) for the options.
@@ -16,7 +16,7 @@ use nac_emu::{End, Machine, MachineConfig, QemuBackend};
 fn usage() -> String {
     format!(
         "\
-usage: nac-boot --kernel <bzImage> --init <nac-init> --qemu-arm <qemu-arm> --rootfs <rootfs.fsn>
+usage: nac-boot --kernel <kernel> --init <nac-init> --qemu-arm <qemu-arm> --rootfs <rootfs.fsn>
          --nand <nand.img> --tsw <tsw.fsn> --update-system <seed.tar> --medium <medium.img>
          --resources <rct.tar.gz> [options]
 

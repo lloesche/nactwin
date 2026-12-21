@@ -47,7 +47,7 @@ nactwin compares with the real car, how each hardware part is emulated, and what
 |---|---|
 | `crates/` | Host-side Rust: `nac-firmware` reads update packages and decrypts their payloads (CLI `nac-unpack`); `nac-image` describes the emulated unit's filesystems; `nac-emu` runs it in QEMU (CLI `nac-boot`); `nac-check` runs an automated end-to-end lifecycle check from a fresh unit through factory loading, update and HMI hold; `nac-vuc`, `nac-cluster`, `nac-lvds`, `nac-atb`, `nac-gnss`, `nac-dirana`, `nac-usb-hub` and `nac-usb` are emulated and host-bridged components (the vehicle controller, the instrument cluster, the touchscreen's LVDS back-channel, the telematics box, the positioning hardware, the tuners and audio DSP, the onboard USB 2.0 hub, physical USB passthrough); `nac-broadcast` is what is on air around the car (CLI `nac-broadcast`); `nac-fetch` fetches the external files the build needs, as its `manifest.json` pins them; `nactwin` is the virtual dashboard app |
 | `guest/` | Rust that runs inside the head unit: `no_std` libraries for its ARMv7 soft-float userland, the emulator's initramfs init, guest daemons, and standalone test/benchmark tools (`nac-bench`) |
-| `emu/` | Emulator: the x86-64 guest kernel's build (`make kernel`, `emu/kernel/nac-x86.config`, patches and drivers), the static `qemu-arm` interpreter build (`emu/qemu-arm/`, `make qemu-arm`), and guest tools |
+| `emu/` | Emulator: the guest kernel's build for x86-64 and arm64 (`make kernel`, `emu/kernel/nac-common.config`, patches and drivers), the static `qemu-arm` interpreter build (`emu/qemu-arm/`, `make qemu-arm`), and guest tools |
 
 ## Building
 

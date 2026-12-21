@@ -288,7 +288,7 @@ enlarges it over the cockpit; `--console` does so as soon as the unit starts.
 
 `make dist` builds a single portable `nactwin.exe` (or `nactwin`) with the emulator's runtime
 folder embedded as a compressed archive. The embedded runtime carries the x86-64 guest kernel
-(`bzImage`), its kernel modules and index under `payload/`, `nac-init`, the static `qemu-arm`
+(`kernel`), its kernel modules and index under `payload/`, `nac-init`, the static `qemu-arm`
 interpreter, the emulated components' guest daemons and graphics libraries, and on Windows (or
 when `NAC_QEMU_DIR` is set) `qemu-system-x86_64` with its DLLs, including ANGLE's, licenses, x86
 BIOS/boot ROMs (`share/bios-256k.bin`, `share/linuxboot_dma.bin`, option ROMs and keymaps).

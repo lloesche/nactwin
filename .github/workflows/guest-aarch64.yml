@@ -1,0 +1,119 @@
+name: Guest aarch64
+
+# The Linux side of the emulated machine for Apple silicon and other arm64 hosts, built natively
+# and offered as the artifact guest-aarch64: one archive, guest-aarch64.tar.xz, which unpacks in
+# data/guest/ to the Makefile's output folder for arm64, with nac-init and the daemons beside the
+# rest. The artifact guest-aarch64-kernel has the kernel and nac-init alone.
+#
+# The artifacts are test builds that expire after a week, not a release. qemu-arm links Ubuntu's
+# glib, glibc, pcre2 and zlib statically: a release also has to offer their source packages and
+# licence texts, which the artifact guest-aarch64-sources doesn't hold.
+#
+# Everything is built from this repository and from the releases pinned in
+# crates/nac-fetch/manifest.json, which make fetches. Nothing here needs the vehicle's firmware,
+# and nothing from it may be added: the libraries that link against it are built elsewhere.
+#
+# Runs by hand, and when a push changes the build or the code only the guest has. The crates the
+# daemons share with the host change too often for that; CI checks them for this target.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/guest-aarch64.yml
+      - Makefile
+      - crates/nac-fetch/**
+      - emu/guest-arch.sh
+      - emu/kernel/**
+      - emu/openssh/**
+      - emu/qemu-arm/**
+      - guest/.cargo/**
+      - guest/Cargo.*
+      - guest/crates/guest-daemon/**
+      - guest/crates/nac-*/**
+      - '!guest/crates/nac-bench/**'
+
+permissions:
+  contents: read
+
+# A newer push to a branch replaces the run of the one before.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUSTUP_TOOLCHAIN: '1.100.0'
+  CARGO_TERM_COLOR: always
+  GUEST_ARCH: aarch64
+  ARM_CC: arm-linux-gnueabi-gcc
+  # QEMU's configure step takes its Python packages from its own release and from Ubuntu.
+  PIP_NO_INDEX: '1'
+
+jobs:
+  build:
+    name: Build and test
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install the build tools
+        # In order: the kernel, qemu-arm, its tests, OpenSSH, the kernel's boot test.
+        run: >
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          build-essential flex bison bc libelf-dev kmod
+          ninja-build pkg-config python3-venv python3-setuptools python3-wheel
+          libglib2.0-dev libpcre2-dev zlib1g-dev
+          gcc-arm-linux-gnueabi
+          musl-tools
+          qemu-system-arm
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustup target add "$GUEST_ARCH-unknown-linux-musl" --toolchain "$RUSTUP_TOOLCHAIN"
+      - name: Fetch the sources
+        run: make fetch-kernel fetch-qemu-arm fetch-openssh
+      # The releases the GPL programs below are built from; our changes to them are in emu/.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: guest-aarch64-sources
+          path: vendor
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Build the init and the daemons
+        run: |
+          make guest-native
+          mkdir -p "data/guest/$GUEST_ARCH"
+          for program in nac-init nac-vucd nac-lvdsd nac-gnssd nac-diranad nac-csrd; do
+            install -m 0755 "target/$GUEST_ARCH-unknown-linux-musl/release/$program" "data/guest/$GUEST_ARCH/"
+          done
+      - name: Build the kernel and its modules
+        run: make kernel
+      - name: Boot the kernel as far as nac-init
+        run: make kernel-test
+      # Enough to try the kernel on another hypervisor, whatever becomes of the steps after it.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: guest-aarch64-kernel
+          path: |
+            data/guest/aarch64/kernel
+            data/guest/aarch64/nac-init
+          if-no-files-found: error
+          retention-days: 7
+      - name: Build qemu-arm and run its tests
+        run: make qemu-arm-test
+      - name: Build OpenSSH
+        run: make openssh
+      - name: Pack
+        run: |
+          tar -C data/guest --owner=0 --group=0 --sort=name -cJf guest-aarch64.tar.xz "$GUEST_ARCH"
+          tar -tvf guest-aarch64.tar.xz
+          sha256sum guest-aarch64.tar.xz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: guest-aarch64
+          path: guest-aarch64.tar.xz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

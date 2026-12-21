@@ -1,11 +1,14 @@
 #!/bin/sh
-# Builds the emulator's x86-64 guest kernel: Linux for x86-64 (QEMU "q35", nac-x86.config),
-# configured with exactly what nac-x86.config lists (on top of allnoconfig), and every patch
-# the series file lists, applied in its order; and the guest's module files: the kernel's own
-# modules with their index, and the module sets in modules/.
+# Builds the emulator's guest kernel: Linux for x86-64 (QEMU "q35") or arm64 (QEMU "virt"),
+# configured with exactly what nac-common.config and nac-<arch>.config list (on top of
+# allnoconfig), and every patch the series file lists, applied in its order; and the guest's
+# module files: the kernel's own modules with their index, and the module sets in modules/.
 #
 #   build.sh [--headers <output headers dir>] <vendor dir> <work dir> <output image>
 #            <output module tree>
+#
+# $GUEST_ARCH is the architecture, x86_64 (the image is a bzImage) or aarch64 (an Image), and has
+# to be the one the compiler targets; by default, this machine's.
 #
 # The module tree holds guest files by their path (lib/modules/...), installed into the guest
 # with the kernel:
@@ -28,6 +31,8 @@
 # options, this script or the compiler.
 set -eu
 export LC_ALL=C
+. "$(dirname "$0")/../guest-arch.sh"
+require_compiler "${CROSS_COMPILE:-}gcc"
 
 HEADERS_OUT=
 while [ $# -gt 0 ]; do
@@ -86,11 +91,15 @@ if [ -n "$HEADERS_OUT" ]; then
     fi
 fi
 
-export ARCH=x86_64
+# The kernel's own names for the architecture and its image.
+case "$GUEST_ARCH" in
+    x86_64) ARCH=x86_64 IMAGE_TARGET=bzImage IMAGE_PATH=arch/x86/boot/bzImage ;;
+    aarch64) ARCH=arm64 IMAGE_TARGET=Image IMAGE_PATH=arch/arm64/boot/Image ;;
+esac
+export ARCH
 export CROSS_COMPILE=${CROSS_COMPILE:-}
-OPTIONS=$HERE/nac-x86.config
-IMAGE_TARGET=bzImage
-IMAGE_PATH=arch/x86/boot/bzImage
+OPTIONS=$WORK/options.config
+cat "$HERE/nac-common.config" "$HERE/nac-$GUEST_ARCH.config" >"$OPTIONS"
 # The same sources and configuration give the same image, wherever and whenever it is built
 # (the build time is the release's, below).
 export KBUILD_BUILD_USER=nactwin KBUILD_BUILD_HOST=nactwin KBUILD_BUILD_VERSION=1
@@ -114,7 +123,7 @@ configuration() {
     release_sum=$(sha256sum <"$tarball")
     stamp_in=$WORK/configuration.in
     {
-        printf 'arch=x86_64\nrelease=%s\n' "$release_sum"
+        printf 'arch=%s\nrelease=%s\n' "$GUEST_ARCH" "$release_sum"
         cat "$0" "$SERIES" "$OPTIONS"
         patches | while read -r patch; do cat "$HERE/$patch"; done
         "${CROSS_COMPILE}gcc" --version
@@ -166,7 +175,7 @@ make -C "$TREE" -s -j"$(nproc)" "$IMAGE_TARGET" modules
 mkdir -p "$(dirname "$OUT")"
 cp "$TREE/$IMAGE_PATH" "$OUT.part"
 mv "$OUT.part" "$OUT"
-echo "build.sh: $OUT (Linux $(cat "$TREE/include/config/kernel.release"), x86_64)"
+echo "build.sh: $OUT (Linux $(cat "$TREE/include/config/kernel.release"), $GUEST_ARCH)"
 
 if [ -n "$HEADERS_OUT" ]; then
     hdr_parent=$(dirname "$HEADERS_OUT")

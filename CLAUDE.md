@@ -30,14 +30,15 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   `guest/link/eglibc-2.11.ld` explains a loader quirk). Firmware libraries to link against are
   extracted into the git-ignored `data/guest-sysroot/`. The static binaries use musl.
   `make guest` builds the libraries and the ARMv7 benchmark `nac-bench`
-  (`armv7-unknown-linux-musleabi`). `make guest-x86` builds the initramfs init `nac-init`,
+  (`armv7-unknown-linux-musleabi`). `make guest-native` builds the initramfs init `nac-init`,
   the daemons `nac-vucd` (vehicle controller), `nac-lvdsd` (LVDS back-channel), `nac-gnssd`
   (GNSS receiver), `nac-diranad` (Dirana3) and `nac-csrd` (Bluetooth/Wi-Fi) with their shared
-  `guest-daemon`, and the tests `nac-vlow-test` and `nac-gpio-test` for `x86_64-unknown-linux-musl`.
-- `emu/` — the x86-64 guest kernel (`emu/kernel/`: `build.sh`, run by `make kernel`;
-  `nac-x86.config`; the patches in the order of `series`, where every kernel change goes), the
+  `guest-daemon`, and the tests `nac-vlow-test` and `nac-gpio-test` for
+  `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl` (`GUEST_ARCH`).
+- `emu/` — the guest kernel for x86-64 and arm64 (`emu/kernel/`: `build.sh`, run by `make kernel`;
+  `nac-common.config` and one small config per architecture; the patches in the order of `series`, where every kernel change goes), the
   static `qemu-arm` interpreter (`emu/qemu-arm/`: `build.sh`, run by `make qemu-arm`; patches in
-  `series`), static x86-64 musl OpenSSH (`emu/openssh/`: `build.sh`, run by `make openssh`),
+  `series`), static musl OpenSSH (`emu/openssh/`: `build.sh`, run by `make openssh`),
   guest shell (`nacsh.py`), screenshots.
 
 ## Build and checks
@@ -45,8 +46,9 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   guest code, client graphics, QEMU), `make code` only host and guest code (release),
   `make test` runs all tests, `make check` is formatting + lints (`clippy -D warnings`, both
   workspaces) + tests — the gate before a merge.
-  `make kernel` builds the x86-64 guest kernel (in WSL on Windows), `make qemu-arm` builds the
-  patched static `qemu-arm` interpreter, `make openssh` builds the static x86-64 musl OpenSSH
+  `make kernel` builds the guest kernel (in WSL on Windows), `make kernel-test` boots it as far as
+  `nac-init` on an emulated CPU, `make qemu-arm` builds the
+  patched static `qemu-arm` interpreter, `make openssh` builds the static musl OpenSSH
   binaries (`sshd`, `sshd-session`, `sftp-server`, `ssh-keygen`), `make run` boots the emulator,
   `make check-lifecycle` runs the automated end-to-end lifecycle check from a fresh unit through
   factory loading, update and production HMI hold (`NAC_CHECK_OUT`, `NAC_CHECK_BUDGET`,
@@ -55,6 +57,8 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   git-ignored `vendor/` (targets fetch what they need by themselves),
   `make diagrams` re-renders `docs/diagrams/*.mmd` to SVG with a pinned `mermaid-cli` (keeping its
   downloads and browser cache under git-ignored `data/`).
+  `GUEST_ARCH` (`x86_64` or `aarch64`, by default the host's) is the architecture of the kernel,
+  init, daemons, `qemu-arm` and OpenSSH; the workflow `guest-aarch64.yml` builds the arm64 set.
   Machine settings (rootfs, NAND, QEMU, overrides) go in an untracked `local.mk` that the
   Makefile includes.
 - Release builds only. Checks scale with the change: small edits get their touched tests plus

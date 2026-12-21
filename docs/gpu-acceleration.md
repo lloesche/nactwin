@@ -74,7 +74,7 @@ Attaching both devices avoids that path:
 
 ### Guest kernel, Mesa, and `soft-gpu`
 
-- **Kernel:** [`emu/kernel/nac-x86.config`](../emu/kernel/nac-x86.config) enables `CONFIG_DRM`,
+- **Kernel:** [`emu/kernel/nac-common.config`](../emu/kernel/nac-common.config) enables `CONFIG_DRM`,
   `CONFIG_DRM_VIRTIO_GPU`, `CONFIG_DRM_VIRTIO_GPU_KMS`, and `CONFIG_DRM_FBDEV_EMULATION`. On the
   3D `virtio-gpu-gl-pci` device the kernel reports `features: +virgl +edid -resource_blob
   -host_visible`, `features: +context_init`, `number of scanouts: 1`, and 2 cap sets (v1 and v2).

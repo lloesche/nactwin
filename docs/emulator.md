@@ -12,7 +12,7 @@ and handles touch, steering-wheel and panel input.
 |---|---|---|
 | CPU and ABI | i.MX6 Quad; userland ARMv7, soft-float EABI (`/lib/ld-linux.so.3`) | QEMU `q35`, host CPU under WHPX (Windows) or KVM (Linux), 4 cores as the unit (see [Speed](#speed)); ARMv7 firmware processes run under static `qemu-arm` (`-cpu cortex-a9`, `-B 0`, user mappings below `0x3f000000`; see [usermode.md](usermode.md)) |
 | RAM | 2 GB DDR3 | 5 GiB by default (`--memory 5120`): the unit's 2 GB plus the [emulation's overhead](architecture.md#memory) |
-| Kernel | 3.10.17-rt12 i.MX BSP with Continental drivers | Linux 6.6 LTS (`6.6.165`, built by `make kernel`), the machine's own x86-64 configuration, [`emu/kernel/nac-x86.config`](../emu/kernel/nac-x86.config) (`CONFIG_PREEMPT`, `CONFIG_CGROUP_FAVOR_DYNMODS`, `CONFIG_BINFMT_MISC`, `CONFIG_OF`, legacy cgroups, virtio, 9p, uinput/CUSE, MTD/UBI/UBIFS, overlayfs, sound, I2C, eCryptfs, netfilter, USB device classes), `SETUP_DTB` support ([`x86-dtb.patch`](../emu/kernel/x86-dtb.patch) and [`qemu-setup-dtb.patch`](../emu/kernel/qemu-setup-dtb.patch), see [boot.md](boot.md)), and drivers of ours: the [low-voltage detector](../emu/kernel/nac-vlow.patch), the [NAND](../emu/kernel/nac-nand.patch), the [VUC bus](../emu/kernel/vuc-bus.patch) (see [vuc.md](vuc.md)), the [SoC temperature](../emu/kernel/soc-thermal.patch) (see [thermal.md](thermal.md)), the [SoC's GPIOs](../emu/kernel/nac-gpio.patch) (see [gpio.md](gpio.md)), the [bootloader exchange data](../emu/kernel/nac-shm-access.patch) (see [imageio.md](imageio.md)), the [sound cards](../emu/kernel/nac-audio.patch) (see [sound.md](sound.md)), the [I2C buses](../emu/kernel/nac-i2c.patch) (see [i2c.md](i2c.md)), the [CAAM](../emu/kernel/caam-blob.patch) with the unit's eCryptfs extension for it ([`blob_key`](../emu/kernel/ecryptfs-blob-key.patch)) (see [caam.md](caam.md)) and [Continental's devices](conti-devices.md) (the kernel trace buffer, the telematics box's USB supervision, the watchdog proxy), applied in the order of [`emu/kernel/series`](../emu/kernel/series) |
+| Kernel | 3.10.17-rt12 i.MX BSP with Continental drivers | Linux 6.6 LTS (`6.6.165`, built by `make kernel`), the machine's own configuration, [`emu/kernel/nac-common.config`](../emu/kernel/nac-common.config) and the board's, [`nac-x86_64.config`](../emu/kernel/nac-x86_64.config) (`CONFIG_PREEMPT`, `CONFIG_CGROUP_FAVOR_DYNMODS`, `CONFIG_BINFMT_MISC`, `CONFIG_OF`, legacy cgroups, virtio, 9p, uinput/CUSE, MTD/UBI/UBIFS, overlayfs, sound, I2C, eCryptfs, netfilter, USB device classes), `SETUP_DTB` support ([`x86-dtb.patch`](../emu/kernel/x86-dtb.patch) and [`qemu-setup-dtb.patch`](../emu/kernel/qemu-setup-dtb.patch), see [boot.md](boot.md)), and drivers of ours: the [low-voltage detector](../emu/kernel/nac-vlow.patch), the [NAND](../emu/kernel/nac-nand.patch), the [VUC bus](../emu/kernel/vuc-bus.patch) (see [vuc.md](vuc.md)), the [SoC temperature](../emu/kernel/soc-thermal.patch) (see [thermal.md](thermal.md)), the [SoC's GPIOs](../emu/kernel/nac-gpio.patch) (see [gpio.md](gpio.md)), the [bootloader exchange data](../emu/kernel/nac-shm-access.patch) (see [imageio.md](imageio.md)), the [sound cards](../emu/kernel/nac-audio.patch) (see [sound.md](sound.md)), the [I2C buses](../emu/kernel/nac-i2c.patch) (see [i2c.md](i2c.md)), the [CAAM](../emu/kernel/caam-blob.patch) with the unit's eCryptfs extension for it ([`blob_key`](../emu/kernel/ecryptfs-blob-key.patch)) (see [caam.md](caam.md)) and [Continental's devices](conti-devices.md) (the kernel trace buffer, the telematics box's USB supervision, the watchdog proxy), applied in the order of [`emu/kernel/series`](../emu/kernel/series) |
 | Boot | the bootloader's parameters (`root=`, `run_rsn=`, `boot_inf=`, `img_inf_raw=`), the kernel's initramfs starting the DSP's boot (`avDiranaBoot`) and switching to the root filesystem | the host appends the bootloader's parameters ([`nac-image::bootloader`](../crates/nac-image/src/bootloader.rs)); [`nac-init`](../guest/crates/nac-init) does what the initramfs does ([boot.md](boot.md)) |
 | Init | systemd 204 via `early-init` | unchanged, started by `nac-init` |
 | GPIOs | the i.MX6's seven banks, used by kernel drivers and through sysfs | the same lines at the same numbers, their other end for the emulated peripherals at `/dev/nac-gpio` ([gpio.md](gpio.md)) |
@@ -135,7 +135,7 @@ replacing Windows device drivers; see [usb.md](usb.md).
 The media device monitor (`mms-device-monitor`) also prepares USB device-mode FunctionFS for
 phone role-switching by loading `g_ffs` (using the unit's `carplay_ncm.conf` Ethernet parameters)
 and mounting `functionfs` on `/dev/ffs-conti`. The guest kernel
-([`emu/kernel/nac-x86.config`](../emu/kernel/nac-x86.config)) provides `CONFIG_USB_GADGET`,
+([`emu/kernel/nac-common.config`](../emu/kernel/nac-common.config)) provides `CONFIG_USB_GADGET`,
 `CONFIG_USB_FUNCTIONFS=m` and `CONFIG_USB_FUNCTIONFS_ETH=y` without a UDC or `dummy_hcd`, which
 lets `g_ffs` load and mount `/dev/ffs-conti` cleanly without introducing a loopback host bus.
 
@@ -205,7 +205,7 @@ the `nac-boot` command) starts QEMU with:
 
 | Input | What it is |
 |---|---|
-| kernel | the `bzImage` built by `make kernel` |
+| kernel | the image built by `make kernel` |
 | initramfs | generated at every start: `nac-init` (x86-64) as `/init`, static `qemu-arm` as `/qemu-arm`, plus a payload of guest files below `/payload` (e.g. the display output plugin as `/payload/usr/lib/libwlxs-sw-output.so`, and the emulated components' daemons `nac-vucd`, `nac-lvdsd`, `nac-gnssd` and `nac-diranad`) |
 | device tree | the board's base tree (the root's cell sizes), completed by `device_tree::boot_tree` with the unit's root `model` and `compatible` properties and the bootloader's `/chosen` properties (`device-tree.dtb` in the run folder), passed via `-dtb` (`SETUP_DTB`; see [boot.md](boot.md#in-the-emulator)) |
 | disk `nac-rootfs` (read-only) | the update's decrypted production root filesystem image `rootfs.fsn`, a raw UBIFS image |
@@ -348,7 +348,7 @@ it afresh and says so in its sidebar (the next update installs the datastore aga
 stored on its eMMC is lost).
 
 A blank eMMC (no GPT) makes the host start the update, as only the update sets it up. The guest kernel needs the MMC host driver for it
-(`CONFIG_MMC_SDHCI_PCI`, in [`emu/kernel/nac-x86.config`](../emu/kernel/nac-x86.config)).
+(`CONFIG_MMC_SDHCI_PCI`, in [`emu/kernel/nac-common.config`](../emu/kernel/nac-common.config)).
 The kernel [probes the two controllers synchronously](../emu/kernel/nac-emmc-order.patch)
 because it assigns host numbers at probe time. With concurrent probes the second controller
 can get number zero, leaving early init waiting for a missing `/dev/mmcblk1p2`.
@@ -678,16 +678,17 @@ the head unit's code against. Unpack the root filesystem image (`nac-unpack root
 update package, `nac-unpack tsw`, `update-system` and `medium` the rest of what the machine boots
 from it, and `nac-unpack maps` builds the map image of a map update.
 
-1. **Kernel.** `make kernel` builds `data/kernel/bzImage` (`KERNEL`, the default of `NAC_KERNEL`),
-   `data/kernel/modules` (`KERNEL_MODULES`), and the kernel's UAPI headers (`KERNEL_HEADERS`). It
-   runs [`emu/kernel/build.sh`](../emu/kernel/build.sh) with native x86-64 GCC (on Linux directly,
+1. **Kernel.** `make kernel` builds `data/guest/<arch>/kernel` (`KERNEL`, the default of
+   `NAC_KERNEL`), `modules` beside it (`KERNEL_MODULES`), and the kernel's UAPI headers
+   (`KERNEL_HEADERS`). It runs [`emu/kernel/build.sh`](../emu/kernel/build.sh) with the native GCC (on Linux directly,
    on Windows in WSL: `KERNEL_WSL` names the distribution), which unpacks the pinned Linux 6.6
    release ([External files](#external-files)), applies the patches
    [`emu/kernel/series`](../emu/kernel/series) lists, in that order, configures exactly what
-   [`emu/kernel/nac-x86.config`](../emu/kernel/nac-x86.config) lists, on top of `allnoconfig`
-   (failing if Kconfig drops one of its lines), and builds `bzImage`. Its tree lives in
-   `KERNEL_WORK` (default `data/kernel-build`; on Windows `nactwin/kernel-build` in the WSL home,
-   as the kernel's sources need a case-sensitive filesystem). Builds are incremental; a change to
+   [`emu/kernel/nac-common.config`](../emu/kernel/nac-common.config) and the architecture's
+   options ([`nac-x86_64.config`](../emu/kernel/nac-x86_64.config)) list, on top of `allnoconfig`
+   (failing if Kconfig drops one of its lines), and builds the image. Its tree lives in
+   `KERNEL_WORK` (default `data/guest-build/<arch>/kernel`; on Windows
+   `nactwin/guest-build/<arch>/kernel` in the WSL home, as the kernel's sources need a case-sensitive filesystem). Builds are incremental; a change to
    the series, a patch, the configuration, the script or the compiler makes the tree anew from the
    release.
 
@@ -709,12 +710,12 @@ from it, and `nac-unpack maps` builds the map image of a map update.
 
    A component that needs the kernel changed appends its patch (`-p1`, applying cleanly with
    `git apply` after the ones before it) to `series` and puts the options it needs in
-   `nac-x86.config`, with what it needs from the kernel besides (`allnoconfig` leaves out
+   `nac-common.config`, with what it needs from the kernel besides (`allnoconfig` leaves out
    everything not listed), so every component's change goes into the one kernel.
 
    With the kernel, `make kernel` writes the guest's module files as a tree of guest files to
-   `data/kernel/modules` (`KERNEL_MODULES`), which `make run` and `make runtime` install: the
-   kernel's own modules (the options `nac-x86.config` sets to `m`, as the unit's kernel has
+   `data/guest/<arch>/modules` (`KERNEL_MODULES`), which `make run` and `make runtime` install: the
+   kernel's own modules (the options `nac-common.config` sets to `m`, as the unit's kernel has
    them, such as the loopback sound card the firmware loads by name) and its module index
    (depmod's files for its release, so the firmware's `modprobe` finds those and the modules
    built into it) and the module sets of
@@ -729,19 +730,33 @@ from it, and `nac-unpack maps` builds the map image of a map update.
    the persistence client's `/dev/crypto` that way. Its install path uses `$release`, the guest
    kernel version. The final depmod pass indexes it for the firmware's `modprobe`.
 2. **`qemu-arm`.** `make qemu-arm` builds the static-pie interpreter into
-   `data/qemu-arm/qemu-arm` (`QEMU_ARM`, the default of `NAC_QEMU_ARM`). It runs
+   `data/guest/<arch>/qemu-arm` (`QEMU_ARM`, the default of `NAC_QEMU_ARM`). It runs
    [`emu/qemu-arm/build.sh`](../emu/qemu-arm/build.sh) (on Linux directly, on Windows in WSL) with
    the patches in [`emu/qemu-arm/series`](../emu/qemu-arm/series) and the UAPI headers from
    `KERNEL_HEADERS` (running `make kernel` first when needed).
 3. **Guest code.** `make guest` builds the ARMv7 display output plugin, EGL library and video
    shim (`armv7-unknown-linux-gnueabi`, needing the firmware's libraries in `data/guest-sysroot/`)
    and the static ARMv7 benchmark `nac-bench` (`rustup target add armv7-unknown-linux-musleabi`).
-   `make guest-x86` builds `nac-init`, the guest daemons and GPIO and low-voltage tests
+   `make guest-native` builds `nac-init`, the guest daemons and GPIO and low-voltage tests
    (`rustup target add x86_64-unknown-linux-musl`). They run natively on the guest kernel.
    `make mesa` builds Mesa for client graphics into `data/soft-gpu/payload` (on Linux directly, on
    Windows in WSL, in `MESA_WORK`). It names the packages it needs that are missing. `make runtime`
    runs it, unless `SOFT_GPU_PAYLOAD` names another payload, and then links the EGL library against
    it.
+
+   **Architecture.** `GUEST_ARCH` (`x86_64` or `aarch64`, by default the host's) says what the
+   kernel, `qemu-arm`, `nac-init`, the daemons and OpenSSH are built for. Each architecture has
+   its own output folder, `data/guest/<arch>`, and its own work folders. The arm64 kernel is for
+   QEMU's `virt` machine, with [`nac-aarch64.config`](../emu/kernel/nac-aarch64.config) in place of
+   the x86-64 options. The build scripts compile natively, so on GitHub's arm64 Linux runner the workflow
+   [`guest-aarch64.yml`](../.github/workflows/guest-aarch64.yml) builds the arm64 set and offers it
+   for a week as the artifact `guest-aarch64`, an archive to unpack in `data/guest/`. The emulator
+   itself (`nac-emu`) starts x86-64 machines only.
+
+   `make kernel-test` boots the built kernel with `nac-init` on an emulated CPU
+   ([`boot.py`](../emu/kernel/tests/boot.py)), without firmware or hardware virtualization.
+   `KERNEL_TEST_QEMU` names the QEMU: by default the one in `NAC_QEMU_DIR` for the host's
+   architecture, and otherwise the system's.
 4. **Boot.** Starting the VM requires host hardware virtualization (WHPX on Windows, KVM on Linux);
    if no usable hypervisor is available, startup fails with a platform setup hint. Set
    `NAC_ROOTFS`, `NAC_NAND`, `NAC_QEMU` (`--qemu <exe>`, defaulting to the vendored QEMU on
@@ -751,7 +766,7 @@ from it, and `nac-unpack maps` builds the map image of a map update.
    defaults from `make kernel` / `make qemu-arm`, `NAC_KERNEL` and `NAC_QEMU_ARM` in `local.mk`,
    then `make run`, which runs
    ```sh
-   nac-boot --kernel <bzImage> --init <nac-init> --qemu-arm <qemu-arm> \
+   nac-boot --kernel <kernel> --init <nac-init> --qemu-arm <qemu-arm> \
      --rootfs <rootfs.fsn> --nand <nand.img> \
      [--maps <maps.img>] \
      [--tsw <tsw.fsn> --update-system <update-system.tar> --medium <medium.img> --resources <rct.tar.gz>] \
@@ -762,10 +777,10 @@ from it, and `nac-unpack maps` builds the map image of a map update.
    eMMC images (`emmc.img` next to the NAND's) to start from a factory-fresh unit. Interrupting
    `nac-boot` (Ctrl+C) is a power cut.
 5. **Virtual dashboard.** `make runtime` assembles the folder the `nactwin` app starts machines
-   from (`target/release/runtime`: `bzImage`, `nac-init`, `qemu-arm`, `nac-vucd`, `nac-lvdsd`,
+   from (`target/release/runtime`: `kernel`, `nac-init`, `qemu-arm`, `nac-vucd`, `nac-lvdsd`,
    `nac-gnssd`, `nac-diranad`, `payload/`, and `qemu-system-x86_64` in `qemu/` from
    `NAC_QEMU_DIR`: the vendored QEMU on Windows; unset elsewhere, where the app uses the
-   system's). It builds `guest` and `guest-x86`, and builds `kernel` unless `NAC_KERNEL` is
+   system's). It builds `guest` and `guest-native`, and builds `kernel` unless `NAC_KERNEL` is
    overridden and `qemu-arm` unless `NAC_QEMU_ARM` is overridden (note that `qemu-arm` itself
    depends on `kernel` for `KERNEL_HEADERS`, so `kernel` still runs when `NAC_QEMU_ARM` is not overridden), and
    likewise `openssh` (`NAC_OPENSSH_DIR`) and `mesa` (`SOFT_GPU_PAYLOAD`). It sits next to the
@@ -852,7 +867,7 @@ cluster map in 40 s (versus 32 s with six and 29 s with eight).
 
 Use `--cpus` with `nac-boot` or `nac-check` to override the core count;
 [`MachineConfig::cpus`](../crates/nac-emu/src/machine.rs) accepts 1 to 8 (`MAX_CPUS = 8`, limited
-by `CONFIG_NR_CPUS=8` in [the guest kernel configuration](../emu/kernel/nac-x86.config)).
+by `CONFIG_NR_CPUS=8` in [the guest kernel configuration](../emu/kernel/nac-common.config)).
 
 More cores don't make up for work that only exists in the emulator. On the earlier ARM machine,
 what kept the CPU busy after boot (measured from `/proc` every 15 s, DLT and the crash reports) was mostly
@@ -1017,7 +1032,7 @@ the first production boot right after a fresh install or firmware update.
 - **Firewall:** `iptables.service` loads the modelled rooted-unit firewall rules (see
   [Factory content of `/var`](#factory-content-of-var)) from `/var/oip/{iptables,ip6tables}/nac-emu.rules`
   on both fresh and upgraded units. Without static rules it failed at every start, and its recovery
-  restarts the unit. The guest kernel ([`emu/kernel/nac-x86.config`](../emu/kernel/nac-x86.config))
+  restarts the unit. The guest kernel ([`emu/kernel/nac-common.config`](../emu/kernel/nac-common.config))
   builds the `MARK`, `CONNMARK`, `owner`, `limit`, `connlimit` and Boyer-Moore `string` xtables
   extensions so both ConnMan's `mangle` chains and the unit's static `filter` rules load without
   error.

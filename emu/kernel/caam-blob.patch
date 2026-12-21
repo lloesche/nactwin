@@ -6,9 +6,9 @@ The head unit's firmware seals the key of its encrypted file store with the i.MX
 two interfaces of the unit's kernel: the read-only parameter caam_blob.DataEncryptionKeyBlob (a
 fresh 256-bit key, sealed into an 80-byte blob, as 40 comma-separated unsigned shorts) and the
 cipher aes_blob (cbc(aes_blob)), whose key is such a blob. This driver provides both on QEMU's
-q35 machine. The SoC's one-time-programmable master key is the machine's fw_cfg item
-opt/nactwin/caam-otpmk, which this driver reads at boot and the firmware never does. See
-docs/caam.md.
+q35 (x86-64) and virt (arm64) machines. The SoC's one-time-programmable master key is the
+machine's fw_cfg item opt/nactwin/caam-otpmk, which this driver reads at boot and the firmware
+never does. See docs/caam.md.
 
 diff --git a/drivers/crypto/Kconfig b/drivers/crypto/Kconfig
 index c761952..98465f7 100644
@@ -35,11 +35,11 @@ new file mode 100644
 index 0000000..4cf763c
 --- /dev/null
 +++ b/drivers/crypto/nac-caam/Kconfig
-@@ -0,0 +1,14 @@
+@@ -0,0 +1,15 @@
 +# SPDX-License-Identifier: GPL-2.0
 +config CRYPTO_DEV_NAC_CAAM
 +	bool "Emulated CAAM key sealing of the NAC head unit"
-+	depends on X86
++	depends on X86 || OF
 +	select CRYPTO_ALGAPI
 +	select CRYPTO_LIB_AES
 +	select CRYPTO_HMAC
@@ -47,9 +47,10 @@ index 0000000..4cf763c
 +	select CRYPTO_CBC
 +	help
 +	  The key sealing of the i.MX CAAM as the NAC head unit's firmware uses it, for the
-+	  firmware on QEMU's q35 machine: the caam_blob parameter DataEncryptionKeyBlob (a fresh
-+	  key, sealed) and the cipher aes_blob (AES with the key a blob seals). The SoC's master
-+	  key comes from the machine's fw_cfg item opt/nactwin/caam-otpmk.
++	  firmware on QEMU's q35 and virt machines: the caam_blob parameter
++	  DataEncryptionKeyBlob (a fresh key, sealed) and the cipher aes_blob (AES with the key a
++	  blob seals). The SoC's master key comes from the machine's fw_cfg item
++	  opt/nactwin/caam-otpmk.
 diff --git a/drivers/crypto/nac-caam/Makefile b/drivers/crypto/nac-caam/Makefile
 new file mode 100644
 index 0000000..dd3cf0c
@@ -63,10 +64,10 @@ new file mode 100644
 index 0000000..98a7c7e
 --- /dev/null
 +++ b/drivers/crypto/nac-caam/caam_blob.c
-@@ -0,0 +1,326 @@
+@@ -0,0 +1,383 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
-+ * The key sealing of the NAC head unit's CAAM, for the unit's firmware on QEMU's q35 machine.
++ * The key sealing of the NAC head unit's CAAM, for the unit's firmware on QEMU.
 + *
 + * On the unit (an i.MX6), the CAAM seals keys into blobs with a key it derives from the SoC's
 + * one-time-programmable master key (OTPMK), fused into each chip and readable by no software.
@@ -111,6 +112,8 @@ index 0000000..98a7c7e
 +#include <linux/module.h>
 +#include <linux/moduleparam.h>
 +#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/of_address.h>
 +#include <linux/random.h>
 +#include <linux/sysfs.h>
 +#include <uapi/linux/qemu_fw_cfg.h>
@@ -118,11 +121,6 @@ index 0000000..98a7c7e
 +/* The fw_cfg item with the master key, as the host names it (nac_image::boot). */
 +#define DEVICE_KEY_ITEM "opt/nactwin/caam-otpmk"
 +#define DEVICE_KEY_SIZE 32
-+
-+/* The fw_cfg device's I/O ports (x86 q35): little-endian selector and byte data port. */
-+#define FW_CFG_IO_SELECTOR 0x510
-+#define FW_CFG_IO_DATA 0x511
-+#define FW_CFG_IO_SIZE 2
 +
 +/* Upper bound on fw_cfg directory entries to prevent unbounded scans on malformed data. */
 +#define FW_CFG_MAX_FILES 4096
@@ -152,55 +150,115 @@ index 0000000..98a7c7e
 +	u8 blob[BLOB_SIZE];
 +} published = { .lock = __MUTEX_INITIALIZER(published.lock) };
 +
-+/* Scans fw_cfg's directory for DEVICE_KEY_ITEM and reads the master key over q35 I/O ports. */
-+static int __init read_device_key_from(void __iomem *ctrl, void __iomem *data,
-+				       u8 key[DEVICE_KEY_SIZE])
++/*
++ * The machine's fw_cfg device: a write to the selector picks an item, whose bytes the data
++ * register then gives one after the other.
++ */
++struct fw_cfg {
++	void __iomem *regs;
++	void __iomem *selector;
++	void __iomem *data;
++};
++
++#ifdef CONFIG_X86
++/* q35: two I/O ports, the selector (little-endian) and the data. */
++#define FW_CFG_IO_BASE 0x510
++#define FW_CFG_IO_SIZE 2
++
++static int __init fw_cfg_open(struct fw_cfg *dev)
++{
++	if (!request_region(FW_CFG_IO_BASE, FW_CFG_IO_SIZE, KBUILD_MODNAME))
++		return -EBUSY;
++	dev->regs = ioport_map(FW_CFG_IO_BASE, FW_CFG_IO_SIZE);
++	if (!dev->regs) {
++		release_region(FW_CFG_IO_BASE, FW_CFG_IO_SIZE);
++		return -ENOMEM;
++	}
++	dev->selector = dev->regs;
++	dev->data = dev->regs + 1;
++	return 0;
++}
++
++static void __init fw_cfg_close(struct fw_cfg *dev)
++{
++	ioport_unmap(dev->regs);
++	release_region(FW_CFG_IO_BASE, FW_CFG_IO_SIZE);
++}
++
++static void __init fw_cfg_select(struct fw_cfg *dev, u16 item)
++{
++	iowrite16(item, dev->selector);
++}
++#else
++/* virt: in memory where its device tree says, the data at 0 and the selector (big-endian) at 8. */
++static int __init fw_cfg_open(struct fw_cfg *dev)
++{
++	struct device_node *node = of_find_compatible_node(NULL, NULL, "qemu,fw-cfg-mmio");
++
++	if (!node)
++		return -ENODEV;
++	dev->regs = of_iomap(node, 0);
++	of_node_put(node);
++	if (!dev->regs)
++		return -ENOMEM;
++	dev->data = dev->regs;
++	dev->selector = dev->regs + 8;
++	return 0;
++}
++
++static void __init fw_cfg_close(struct fw_cfg *dev)
++{
++	iounmap(dev->regs);
++}
++
++static void __init fw_cfg_select(struct fw_cfg *dev, u16 item)
++{
++	iowrite16be(item, dev->selector);
++}
++#endif
++
++/* Scans fw_cfg's directory for DEVICE_KEY_ITEM and reads the master key. */
++static int __init read_device_key_from(struct fw_cfg *dev, u8 key[DEVICE_KEY_SIZE])
 +{
 +	struct fw_cfg_file item;
 +	char sig[FW_CFG_SIG_SIZE];
 +	__be32 count_be;
 +	u32 i, count;
 +
-+	iowrite16(FW_CFG_SIGNATURE, ctrl);
-+	ioread8_rep(data, sig, sizeof(sig));
++	fw_cfg_select(dev, FW_CFG_SIGNATURE);
++	ioread8_rep(dev->data, sig, sizeof(sig));
 +	if (memcmp(sig, "QEMU", sizeof(sig)))
 +		return -ENODEV;
 +
-+	iowrite16(FW_CFG_FILE_DIR, ctrl);
-+	ioread8_rep(data, &count_be, sizeof(count_be));
++	fw_cfg_select(dev, FW_CFG_FILE_DIR);
++	ioread8_rep(dev->data, &count_be, sizeof(count_be));
 +	count = be32_to_cpu(count_be);
 +	if (count > FW_CFG_MAX_FILES)
 +		return -EPROTO;
 +
 +	for (i = 0; i < count; i++) {
-+		ioread8_rep(data, &item, sizeof(item));
++		ioread8_rep(dev->data, &item, sizeof(item));
 +		if (strncmp(item.name, DEVICE_KEY_ITEM, sizeof(item.name)))
 +			continue;
 +		if (be32_to_cpu(item.size) != DEVICE_KEY_SIZE)
 +			return -EINVAL;
-+		iowrite16(be16_to_cpu(item.select), ctrl);
-+		ioread8_rep(data, key, DEVICE_KEY_SIZE);
++		fw_cfg_select(dev, be16_to_cpu(item.select));
++		ioread8_rep(dev->data, key, DEVICE_KEY_SIZE);
 +		return 0;
 +	}
 +	return -ENOENT;
 +}
 +
-+/* Reads the master key from q35's fw_cfg I/O ports. */
++/* Reads the master key from the machine's fw_cfg device. */
 +static int __init read_device_key(u8 key[DEVICE_KEY_SIZE])
 +{
-+	void __iomem *regs;
-+	int err;
++	struct fw_cfg dev;
++	int err = fw_cfg_open(&dev);
 +
-+	if (!request_region(FW_CFG_IO_SELECTOR, FW_CFG_IO_SIZE, KBUILD_MODNAME))
-+		return -EBUSY;
-+	regs = ioport_map(FW_CFG_IO_SELECTOR, FW_CFG_IO_SIZE);
-+	if (!regs) {
-+		release_region(FW_CFG_IO_SELECTOR, FW_CFG_IO_SIZE);
-+		return -ENOMEM;
-+	}
-+	err = read_device_key_from(regs, regs + (FW_CFG_IO_DATA - FW_CFG_IO_SELECTOR), key);
-+	ioport_unmap(regs);
-+	release_region(FW_CFG_IO_SELECTOR, FW_CFG_IO_SIZE);
++	if (err)
++		return err;
++	err = read_device_key_from(&dev, key);
++	fw_cfg_close(&dev);
 +	return err;
 +}
 +

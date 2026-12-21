@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the static-pie qemu-arm interpreter embedded in the x86-64 user-mode VM's initramfs:
+# Builds the static-pie qemu-arm interpreter embedded in the user-mode VM's initramfs:
 # QEMU arm-linux-user from the pinned release matching our bundled QEMU, with every patch in
 # emu/qemu-arm/series applied in order.
 #
@@ -18,8 +18,13 @@
 # The release is <vendor dir>/qemu.tar.xz, fetched and checked by nac-fetch (`make qemu-arm` runs
 # it). The patched source tree is <work dir>/qemu; it is rebuilt cleanly whenever the release,
 # script, series, any patch, kernel headers, or compiler changes.
+#
+# $GUEST_ARCH is the architecture, x86_64 or aarch64, and has to be the one gcc compiles for; by
+# default, this machine's.
 set -eu
 export LC_ALL=C
+. "$(dirname "$0")/../guest-arch.sh"
+require_compiler gcc
 
 [ "$#" -eq 5 ] && [ "$1" = --headers ] && [ -n "$2" ] || {
     echo "usage: build.sh --headers <kernel headers dir> <vendor dir> <work dir> <output qemu-arm>" >&2
@@ -73,7 +78,7 @@ configuration() {
     release_sum=$(sha256sum <"$tarball")
     stamp_in=$WORK/configuration.in
     {
-        printf 'release=%s\n' "$release_sum"
+        printf 'arch=%s\nrelease=%s\n' "$GUEST_ARCH" "$release_sum"
         cat "$0" "$SERIES"
         patches | while read -r patch; do cat "$HERE/$patch"; done
         find "$HEADERS_DIR/include/drm" -maxdepth 1 -type f -name '*.h' -print0 | \

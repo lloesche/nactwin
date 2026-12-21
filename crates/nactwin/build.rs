@@ -22,7 +22,7 @@ fn main() -> io::Result<()> {
         return Ok(());
     };
     let dir = PathBuf::from(dir);
-    for file in ["bzImage", "nac-init", "qemu-arm"] {
+    for file in ["kernel", "nac-init", "qemu-arm"] {
         if !dir.join(file).is_file() {
             panic!("{RUNTIME_ENV}={}: the runtime folder has no {file}", dir.display());
         }

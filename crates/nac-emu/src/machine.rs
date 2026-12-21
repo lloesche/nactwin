@@ -78,7 +78,7 @@ fn kernel_command_line(board: Board, boot: Boot, renderer: Renderer, extra: &[St
     append
 }
 
-/// The most CPUs the machine can have (matches `CONFIG_NR_CPUS=8` in `emu/kernel/nac-x86.config`).
+/// The most CPUs the machine can have (matches `CONFIG_NR_CPUS=8` in `emu/kernel/nac-common.config`).
 pub const MAX_CPUS: u32 = 8;
 
 /// The unit's CPU cores (an i.MX6 Quad): the default, so the firmware sees the machine it was
@@ -163,7 +163,7 @@ impl Ports {
 /// Everything a machine is started from. Paths are on the host running `nac-emu`.
 #[derive(Debug, Clone)]
 pub struct MachineConfig {
-    /// The guest kernel (bzImage).
+    /// The guest kernel's image.
     pub kernel: PathBuf,
     /// The `nac-init` binary.
     pub init: PathBuf,
