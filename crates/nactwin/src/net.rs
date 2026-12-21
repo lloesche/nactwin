@@ -402,6 +402,21 @@ mod tests {
         assert_eq!(sent.total().bytes, 5);
     }
 
+    /// Waits for the session to close `peer` within `timeout`, accepting both a clean FIN (`Ok(0)`)
+    /// and a Windows RST (`ConnectionReset` / `ConnectionAborted`), which Winsock can emit when a
+    /// peer closes a socket without a graceful shutdown or with unread/unsent data.
+    fn assert_peer_closed(peer: &mut TcpStream, timeout: Duration) {
+        match io::copy(&mut Deadline::after(timeout).io(peer), &mut io::sink()) {
+            Ok(_) => {}
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+                ) => {}
+            Err(err) => panic!("expected peer close within {timeout:?}, got {err:?}"),
+        }
+    }
+
     #[test]
     fn closing_ends_a_waiting_session_promptly() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -415,8 +430,7 @@ mod tests {
         drop(line);
         assert!(closing.elapsed() < Duration::from_millis(50), "closing doesn't wait");
         // The session's reader notices and lets go of the connection: the peer sees its end.
-        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        assert_eq!(peer.read(&mut [0; 1]).unwrap(), 0);
+        assert_peer_closed(&mut peer, Duration::from_secs(2));
     }
 
     #[test]
