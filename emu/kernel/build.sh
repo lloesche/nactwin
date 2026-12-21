@@ -4,7 +4,8 @@
 # the series file lists, applied in its order; and the guest's module files: the kernel's own
 # modules with their index, and the module sets in modules/.
 #
-#   build.sh [--headers <output headers dir>] <work dir> <output image> <output module tree>
+#   build.sh [--headers <output headers dir>] <vendor dir> <work dir> <output image>
+#            <output module tree>
 #
 # The module tree holds guest files by their path (lib/modules/...), installed into the guest
 # with the kernel:
@@ -12,20 +13,19 @@
 #   the loopback sound card) and its module index (depmod's files), so the firmware's modprobe
 #   finds them and the modules built into the kernel (the Bluetooth service loads tun);
 # - each external module set in modules/<set>, built with Kbuild or, for a set with a source
-#   file (URL and SHA-256), the upstream release's Makefile against KERNEL_DIR. The install file
+#   file (its archive's name in the vendor dir), the upstream release's Makefile against KERNEL_DIR. The install file
 #   gives the guest paths for drivers loaded by path or by name. NAME=value lines define $NAME
 #   for subsequent paths ($release is the guest kernel's release).
 #
 # Needs gcc (or a cross compiler via $CROSS_COMPILE), make, flex, bison, bc,
-# perl, git (to apply the patches), curl and depmod. The work dir must be on a case-sensitive
+# perl, git (to apply the patches) and depmod. The work dir must be on a case-sensitive
 # filesystem (the kernel's sources have names that differ only in case): on Windows, WSL's own
 # disk, not a Windows drive.
 #
-# The release is fetched into <work dir> and checked against the checksum below (from
-# kernel.org's signed sha256sums, the tarball itself signed by its maintainer). The patched,
-# configured tree is <work dir>/linux; it is built incrementally, and made anew from the tarball
-# whenever the configuration changes: the series, a patch, the options, this script or the
-# compiler.
+# The release is <vendor dir>/linux.tar.xz, fetched and checked by nac-fetch (`make kernel` runs
+# it). The patched, configured tree is <work dir>/linux; it is built incrementally, and made anew
+# from the tarball whenever the configuration changes: the release, the series, a patch, the
+# options, this script or the compiler.
 set -eu
 export LC_ALL=C
 
@@ -51,10 +51,12 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-[ $# -eq 3 ] || {
-    echo "usage: build.sh [--headers <dir>] <work dir> <output image> <output module tree>" >&2
+[ $# -eq 4 ] || {
+    echo "usage: build.sh [--headers <dir>] <vendor dir> <work dir> <output image> <output module tree>" >&2
     exit 2
 }
+VENDOR=$(realpath "$1")
+shift
 WORK=$(mkdir -p "$1" && realpath "$1")
 OUT=$(realpath -m "$2")
 MODULES_OUT=$(realpath -m "$3")
@@ -84,10 +86,6 @@ if [ -n "$HEADERS_OUT" ]; then
     fi
 fi
 
-LINUX=linux-6.6.165
-LINUX_URL=https://cdn.kernel.org/pub/linux/kernel/v6.x/$LINUX.tar.xz
-LINUX_SHA256=d843e7bf83dda952fd3630f3eca90130898c96727af8801eaf12b5b27d6b4d08
-
 export ARCH=x86_64
 export CROSS_COMPILE=${CROSS_COMPILE:-}
 OPTIONS=$HERE/nac-x86.config
@@ -108,14 +106,15 @@ patches | while read -r patch; do
     [ -f "$HERE/$patch" ] || { echo "build.sh: series names a missing patch: $patch" >&2; exit 2; }
 done
 
-# Everything the tree depends on besides the release: when any of it changes, the tree is made
+# Everything the tree depends on: when any of it changes, the tree is made
 # anew and built from scratch. Write inputs to a file before hashing so errors aren't masked by
 # the pipe.
 configuration() {
     "${CROSS_COMPILE}gcc" --version >/dev/null
+    release_sum=$(sha256sum <"$tarball")
     stamp_in=$WORK/configuration.in
     {
-        printf 'arch=x86_64\n'
+        printf 'arch=x86_64\nrelease=%s\n' "$release_sum"
         cat "$0" "$SERIES" "$OPTIONS"
         patches | while read -r patch; do cat "$HERE/$patch"; done
         "${CROSS_COMPILE}gcc" --version
@@ -130,18 +129,7 @@ touch "$WORK/case-probe"
 rm -f "$WORK/case-probe"
 [ -z "$case_insensitive" ] || { echo "build.sh: $WORK is case-insensitive" >&2; exit 2; }
 
-# Keep each release in the work directory only after verifying its checksum.
-fetch() {
-    if [ -f "$3" ] && echo "$2  $3" | sha256sum -c --status -; then
-        return
-    fi
-    curl -sSfL "$1" -o "$3.part"
-    echo "$2  $3.part" | sha256sum -c --quiet -
-    mv "$3.part" "$3"
-}
-
-tarball=$WORK/$LINUX.tar.xz
-fetch "$LINUX_URL" "$LINUX_SHA256" "$tarball"
+tarball=$VENDOR/linux.tar.xz
 
 # The tree: unpacked, patched and configured aside, and moved into place only when all that
 # succeeded, so an interrupted run never leaves a half-made tree that looks complete. The stamp
@@ -149,9 +137,9 @@ fetch "$LINUX_URL" "$LINUX_SHA256" "$tarball"
 config=$(configuration)
 if [ "$config" != "$(cat "$WORK/configuration" 2>/dev/null)" ]; then
     rm -rf "$TREE" "$WORK/configuration" "$WORK/unpacking"
-    mkdir "$WORK/unpacking"
-    tar xf "$tarball" -C "$WORK/unpacking"
-    new=$WORK/unpacking/$LINUX
+    new=$WORK/unpacking/linux
+    mkdir -p "$new"
+    tar xf "$tarball" -C "$new" --strip-components=1
     # git apply: all or nothing per patch, and no fuzz. The ceiling keeps it from taking a
     # repository around the work dir for the tree's own.
     patches | while read -r patch; do
@@ -178,7 +166,7 @@ make -C "$TREE" -s -j"$(nproc)" "$IMAGE_TARGET" modules
 mkdir -p "$(dirname "$OUT")"
 cp "$TREE/$IMAGE_PATH" "$OUT.part"
 mv "$OUT.part" "$OUT"
-echo "build.sh: $OUT ($LINUX, x86_64)"
+echo "build.sh: $OUT (Linux $(cat "$TREE/include/config/kernel.release"), x86_64)"
 
 if [ -n "$HEADERS_OUT" ]; then
     hdr_parent=$(dirname "$HEADERS_OUT")
@@ -209,10 +197,8 @@ for set in "$HERE"/modules/*/; do
     build=$WORK/module-sets/$name
     mkdir -p "$build"
     if [ -f "$set/source" ]; then
-        read -r url digest < "$set/source"
-        archive=$WORK/$name-$digest.tar.gz
-        fetch "$url" "$digest" "$archive"
-        tar xf "$archive" -C "$build" --strip-components=1
+        read -r archive <"$set/source"
+        tar xf "$VENDOR/$archive" -C "$build" --strip-components=1
         if [ -f "$set/source.patch" ]; then
             GIT_CEILING_DIRECTORIES="$WORK" git -C "$build" apply "$set/source.patch"
         fi

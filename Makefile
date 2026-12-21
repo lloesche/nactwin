@@ -5,7 +5,9 @@
 #   make code     build the host tools and guest code only (release)
 #   make guest    build the ARM firmware-side code (needs data/guest-sysroot)
 #   make guest-x86 build the x86-64 static guest init and hardware daemons for the user-mode VM
-#   make bench    fetch/build CoreMark v1.02 and build nac-bench for the guest, printing its path
+#   make download fetch every external file this host needs into vendor/ (the targets that need
+#                 one fetch it themselves if it is missing, so a plain make does too)
+#   make bench    build CoreMark v1.02 and nac-bench for the guest, printing its path
 #   make test     run all tests (guest libraries without FFI are tested on the host)
 #   make check    formatting, lints and tests — the gate before a merge
 #   make kernel   build the x86-64 guest kernel and uapi headers (on Windows in WSL)
@@ -13,6 +15,7 @@
 #   make qemu-arm-test build qemu-arm and run the ARM and native ioctl probes
 #   make openssh  build static x86-64 musl OpenSSH (sshd, sshd-session, sftp-server, ssh-keygen)
 #                 (on Windows in WSL)
+#   make mesa     build Mesa for the guest's client graphics (on Windows in WSL)
 #   make run             boot the emulator (settings below, see docs/emulator.md)
 #   make check-lifecycle headless end-to-end check from factory loading through HMI hold
 #   make runtime         assemble the folder the nactwin app starts machines from
@@ -30,6 +33,13 @@
 CARGO ?= cargo
 TARGET_DIR := $(or $(CARGO_TARGET_DIR),target)
 EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
+
+# The external files (sources, tools, QEMU for Windows), as crates/nac-fetch/manifest.json pins
+# them. fetch-<group> fetches what is missing of a group. A target that needs one depends on it;
+# build, guest, test and check need none.
+VENDOR_DIR ?= vendor
+FETCH := $(CARGO) run --release -p nac-fetch -- "$(VENDOR_DIR)"
+FETCH_TARGETS := $(addprefix fetch-,kernel qemu-arm openssh mesa bench qemu)
 
 # Bundled radio data (crates/nac-broadcast/data/): CC BY-SA 4.0 transmitter catalogue + attribution,
 # and prefetched factual stream URLs from radio-browser.info (public domain).
@@ -67,8 +77,8 @@ endif
 SW_OUTPUT := $(TARGET_DIR)/armv7-unknown-linux-gnueabi/release/libwlxs_sw_output.so
 SOFT_VIDEO := $(TARGET_DIR)/armv7-unknown-linux-gnueabi/release/libnme_video_soft_shm.so
 
-# The emulated GPU (guest/crates/soft-gpu): its EGL library, and Mesa, built by
-# guest/crates/soft-gpu/mesa/build.sh into SOFT_GPU_PAYLOAD (a tree of guest files). Both are
+# The emulated GPU (guest/crates/soft-gpu): its EGL library, and Mesa, built by make mesa
+# (guest/crates/soft-gpu/mesa/build.sh) into SOFT_GPU_PAYLOAD (a tree of guest files). Both are
 # installed only together: without Mesa, the firmware keeps Vivante's EGL.
 SOFT_GPU := $(TARGET_DIR)/armv7-unknown-linux-gnueabi/release/libegl.so
 SOFT_GPU_PAYLOAD ?= data/soft-gpu/payload
@@ -95,30 +105,37 @@ KERNEL_WORK ?= nactwin/kernel-build
 KERNEL_HEADERS ?= nactwin/kernel-headers
 QEMU_ARM_WORK ?= nactwin/qemu-arm-build
 OPENSSH_WORK ?= nactwin/openssh-build
+MESA_WORK ?= nactwin/mesa-build
 # MSYS's shells would rewrite the WSL paths passed to wsl.exe as Windows ones.
 WSL := MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' wsl $(if $(KERNEL_WSL),-d $(KERNEL_WSL))
 wsl_path = "$$($(WSL) --exec wslpath -u '$(subst ','\'',$(abspath $(1)))')"
 KERNEL_BUILD = $(WSL) --cd '~' --exec sh $(call wsl_path,emu/kernel/build.sh) \
-  --headers "$(KERNEL_HEADERS)" "$(KERNEL_WORK)" \
+  --headers "$(KERNEL_HEADERS)" $(call wsl_path,$(VENDOR_DIR)) "$(KERNEL_WORK)" \
   $(call wsl_path,$(KERNEL)) $(call wsl_path,$(KERNEL_MODULES))
 QEMU_ARM_BUILD = $(WSL) --cd '~' --exec sh $(call wsl_path,emu/qemu-arm/build.sh) \
-  --headers "$(KERNEL_HEADERS)" "$(QEMU_ARM_WORK)" $(call wsl_path,$(QEMU_ARM))
+  --headers "$(KERNEL_HEADERS)" $(call wsl_path,$(VENDOR_DIR)) "$(QEMU_ARM_WORK)" \
+  $(call wsl_path,$(QEMU_ARM))
 QEMU_ARM_TEST = $(WSL) --cd '~' --exec sh $(call wsl_path,emu/qemu-arm/tests/check.sh) \
   "$(QEMU_ARM_WORK)/qemu" $(call wsl_path,$(QEMU_ARM)) "$(KERNEL_HEADERS)"
 OPENSSH_BUILD = $(WSL) --cd '~' --exec sh $(call wsl_path,emu/openssh/build.sh) \
-  "$(OPENSSH_WORK)" $(call wsl_path,$(OPENSSH_DIR))
+  $(call wsl_path,$(VENDOR_DIR)) "$(OPENSSH_WORK)" $(call wsl_path,$(OPENSSH_DIR))
+MESA_BUILD = $(WSL) --cd '~' --exec sh $(call wsl_path,guest/crates/soft-gpu/mesa/build.sh) \
+  $(call wsl_path,$(VENDOR_DIR)) "$(MESA_WORK)" $(call wsl_path,$(SOFT_GPU_PAYLOAD))
 else
 KERNEL_WORK ?= data/kernel-build
 KERNEL_HEADERS ?= data/kernel/headers
 QEMU_ARM_WORK ?= data/qemu-arm-build
 OPENSSH_WORK ?= data/openssh-build
+MESA_WORK ?= data/mesa-build
 KERNEL_BUILD = sh emu/kernel/build.sh --headers "$(KERNEL_HEADERS)" \
-  "$(KERNEL_WORK)" "$(KERNEL)" "$(KERNEL_MODULES)"
+  "$(VENDOR_DIR)" "$(KERNEL_WORK)" "$(KERNEL)" "$(KERNEL_MODULES)"
 QEMU_ARM_BUILD = sh emu/qemu-arm/build.sh --headers "$(KERNEL_HEADERS)" \
-  "$(QEMU_ARM_WORK)" "$(QEMU_ARM)"
+  "$(VENDOR_DIR)" "$(QEMU_ARM_WORK)" "$(QEMU_ARM)"
 QEMU_ARM_TEST = sh emu/qemu-arm/tests/check.sh "$(QEMU_ARM_WORK)/qemu" "$(QEMU_ARM)" \
   "$(KERNEL_HEADERS)"
-OPENSSH_BUILD = sh emu/openssh/build.sh "$(OPENSSH_WORK)" "$(OPENSSH_DIR)"
+OPENSSH_BUILD = sh emu/openssh/build.sh "$(VENDOR_DIR)" "$(OPENSSH_WORK)" "$(OPENSSH_DIR)"
+MESA_BUILD = sh guest/crates/soft-gpu/mesa/build.sh "$(VENDOR_DIR)" "$(MESA_WORK)" \
+  "$(SOFT_GPU_PAYLOAD)"
 endif
 
 # make run: the guest kernel and its module tree (docs/emulator.md), the firmware's decrypted
@@ -128,7 +145,7 @@ endif
 # the update medium (nac-unpack medium; the update system installs the datastore and the
 # packages from it when the unit doesn't have this firmware yet) and the persistence's resource
 # package (nac-unpack resources; the factory installs it on a new unit), and how to run QEMU
-# (--qemu <exe>).
+# (--qemu <exe>; by default the one in NAC_QEMU_DIR, or the system's).
 NAC_KERNEL ?= $(KERNEL)
 NAC_KERNEL_MODULES ?= $(KERNEL_MODULES)
 NAC_QEMU_ARM ?= $(QEMU_ARM)
@@ -151,7 +168,7 @@ NAC_TSW ?= tsw.fsn
 NAC_UPDATE_SYSTEM ?= update-system.tar
 NAC_MEDIUM ?= medium.img
 NAC_RESOURCES ?= ResourceInstallation.tar.gz
-NAC_QEMU ?= --qemu qemu-system-x86_64
+NAC_QEMU ?= --qemu $(if $(NAC_QEMU_DIR),$(NAC_QEMU_DIR)/)qemu-system-x86_64$(EXE)
 NAC_BOOT_ARGS ?=
 
 # make check-lifecycle: headless end-to-end lifecycle check (factory loading, firmware update,
@@ -168,13 +185,33 @@ NAC_CHECK_ARGS ?=
 # It goes next to the release build's executable, which finds it there by itself, so a plain build
 # of nactwin boots machines too.
 RUNTIME_DIR ?= $(TARGET_DIR)/release/runtime
-NAC_QEMU_DIR ?=
+# On Windows that is the vendored QEMU unless local.mk names another.
+VENDOR_QEMU := $(VENDOR_DIR)/qemu-windows
+NAC_QEMU_DIR ?= $(if $(filter Windows_NT,$(OS)),$(VENDOR_QEMU))
 # ANGLE (BSD-3-Clause) provides libEGL.dll and libGLESv2.dll for Windows QEMU's egl-headless
-# virglrenderer backend. When NAC_ANGLE_DIR is set (e.g. in local.mk, pointing to an MSYS2
-# prefix with bin/libEGL.dll, bin/libGLESv2.dll and share/licenses/angleproject/), make runtime
-# copies both DLLs and the entire share/licenses/angleproject/ directory (currently LICENSE, plus
-# any third-party notices shipped alongside it) into the runtime's qemu/ folder.
+# virglrenderer backend. The vendored QEMU brings both DLLs. For a QEMU without them, set
+# NAC_ANGLE_DIR in local.mk to an MSYS2 prefix with bin/libEGL.dll, bin/libGLESv2.dll and
+# share/licenses/angleproject/: make runtime copies them into the runtime's qemu/ folder.
 NAC_ANGLE_DIR ?=
+
+# What make runtime builds and fetches besides the guest code: whatever local.mk doesn't name a
+# copy of.
+RUNTIME_BUILDS := $(if $(filter $(KERNEL),$(NAC_KERNEL)),kernel) \
+  $(if $(filter $(QEMU_ARM),$(NAC_QEMU_ARM)),qemu-arm) \
+  $(if $(filter $(OPENSSH_DIR),$(NAC_OPENSSH_DIR)),openssh)
+RUNTIME_QEMU := $(if $(filter $(VENDOR_QEMU),$(NAC_QEMU_DIR)),qemu)
+# make run and make check-lifecycle run NAC_QEMU, which local.mk can set on its own.
+RUN_QEMU := $(if $(findstring $(VENDOR_QEMU)/,$(NAC_QEMU)),fetch-qemu)
+
+# The firmware's libraries that make guest links against. They come out of the user's own firmware
+# update, so nothing here can fetch them.
+GUEST_SYSROOT := data/guest-sysroot
+define NO_GUEST_SYSROOT
+
+$(GUEST_SYSROOT)/ has no libc.so. The code for the head unit links against the firmware's own
+libraries, which are not part of this project and are never downloaded: extract them from your
+own firmware update, as docs/emulator.md ("What you have to supply") describes
+endef
 
 # make diagrams: render docs/diagrams/*.mmd to SVG with a pinned mermaid-cli.
 # Package and headless-browser caches stay inside git-ignored data/.
@@ -184,16 +221,26 @@ DIAGRAMS_CONFIG := $(DIAGRAMS_DIR)/mermaid.json
 DIAGRAMS_CACHE ?= data/mermaid-cache
 
 .PHONY: all code build guest guest-x86 bench test lint check kernel
-.PHONY: qemu-arm qemu-arm-test openssh run check-lifecycle runtime dist radio-data diagrams clean
+.PHONY: download $(FETCH_TARGETS) qemu-arm qemu-arm-test openssh mesa
+.PHONY: run check-lifecycle runtime dist radio-data diagrams clean
 
 all: dist
 
 code: build guest guest-x86
 
+# qemu-arm is built with the kernel's headers, so it needs the kernel's sources too.
+download:
+	$(FETCH) $(sort $(RUNTIME_BUILDS) $(if $(filter qemu-arm,$(RUNTIME_BUILDS)),kernel) \
+	  $(RUNTIME_QEMU) mesa bench)
+
+$(FETCH_TARGETS): fetch-%:
+	$(FETCH) $*
+
 build:
 	$(CARGO) build --release --workspace
 
 guest:
+	$(if $(wildcard $(GUEST_SYSROOT)/libc.so),,$(error $(NO_GUEST_SYSROOT)))
 	cd guest && $(CARGO) build --release $(GUEST_LIBRARIES)
 	cd guest && $(CARGO) build --release -p nac-bench --target $(GUEST_BENCH_TARGET)
 
@@ -201,8 +248,8 @@ guest-x86:
 	cd guest && $(CARGO) build --release $(GUEST_X86_STATIC) --target $(GUEST_X86_TARGET)
 
 bench: export NAC_BENCH_COREMARK_DIR := $(abspath $(BENCH_COREMARK_DIR))
-bench:
-	sh guest/crates/nac-bench/coremark/build.sh $(BENCH_COREMARK_DIR)
+bench: fetch-bench
+	sh guest/crates/nac-bench/coremark/build.sh "$(VENDOR_DIR)" "$(BENCH_COREMARK_DIR)"
 	cd guest && $(CARGO) build --release -p nac-bench --target $(GUEST_BENCH_TARGET)
 	@echo $(BENCH_BIN)
 
@@ -223,17 +270,20 @@ lint:
 
 check: lint test
 
-kernel:
+kernel: fetch-kernel
 	$(KERNEL_BUILD)
 
-qemu-arm: kernel
+qemu-arm: kernel fetch-qemu-arm
 	$(QEMU_ARM_BUILD)
 
 qemu-arm-test: qemu-arm
 	$(QEMU_ARM_TEST)
 
-openssh:
+openssh: fetch-openssh
 	$(OPENSSH_BUILD)
+
+mesa: fetch-mesa
+	$(MESA_BUILD)
 
 # Shared firmware, daemon, payload, kernel module and QEMU flags passed to nac-boot and nac-check.
 NAC_COMMON_ARGS = --kernel $(NAC_KERNEL) --init $(GUEST_INIT) --qemu-arm $(NAC_QEMU_ARM) \
@@ -247,10 +297,10 @@ NAC_COMMON_ARGS = --kernel $(NAC_KERNEL) --init $(GUEST_INIT) --qemu-arm $(NAC_Q
   --gnssd $(GNSSD) --diranad $(DIRANAD) --payload $(CSRD_GUEST)=$(CSRD) \
   $(SOFT_GPU_ARGS) $(KERNEL_MODULE_ARGS) $(OPENSSH_ARGS) $(NAC_QEMU)
 
-run: build guest guest-x86
+run: build guest guest-x86 $(RUN_QEMU)
 	$(TARGET_DIR)/release/nac-boot $(NAC_COMMON_ARGS) --nand $(NAC_NAND) --share . $(NAC_BOOT_ARGS)
 
-check-lifecycle: build guest guest-x86
+check-lifecycle: build guest guest-x86 $(RUN_QEMU)
 	$(TARGET_DIR)/release/nac-check $(NAC_COMMON_ARGS) \
 	  --output $(NAC_CHECK_OUT) --budget $(NAC_CHECK_BUDGET) --hold $(NAC_CHECK_HOLD) \
 	  $(NAC_CHECK_ARGS)
@@ -258,7 +308,7 @@ check-lifecycle: build guest guest-x86
 # The runtime's x86-64 kernel and qemu-arm are built here unless local.mk names others.
 # Everything is staged into $(RUNTIME_DIR).staging and swapped into place only once every check
 # and copy succeeds, so a failed run never leaves a partial runtime folder behind.
-runtime: guest guest-x86 $(if $(filter $(KERNEL),$(NAC_KERNEL)),kernel) $(if $(filter $(QEMU_ARM),$(NAC_QEMU_ARM)),qemu-arm) $(if $(filter $(OPENSSH_DIR),$(NAC_OPENSSH_DIR)),openssh)
+runtime: guest guest-x86 $(RUNTIME_BUILDS) $(addprefix fetch-,$(RUNTIME_QEMU))
 	test -d "$(NAC_KERNEL_MODULES)" || { echo "runtime: missing kernel modules dir $(NAC_KERNEL_MODULES)" >&2; exit 1; }
 	for f in payload/usr/bin/sshd payload/usr/bin/sftp-server payload/usr/bin/ssh-keygen \
 	  payload/usr/lib/nac-emu/ssh/sshd-session LICENCE; do \
@@ -295,6 +345,8 @@ endif
 ifneq ($(SOFT_GPU_MESA),)
 	cp -r "$(SOFT_GPU_PAYLOAD)/usr" "$(RUNTIME_DIR).staging/payload/"
 	cp "$(SOFT_GPU)" "$(RUNTIME_DIR).staging/payload/usr/lib/libEGL.so.1"
+else
+	@echo "runtime: no Mesa in $(SOFT_GPU_PAYLOAD), so the firmware keeps Vivante's EGL, which needs the real GPU; run make mesa first" >&2
 endif
 ifneq ($(NAC_QEMU_DIR),)
 	mkdir -p "$(RUNTIME_DIR).staging/qemu/share"
@@ -315,6 +367,9 @@ ifneq ($(NAC_ANGLE_DIR),)
 	cp "$(NAC_ANGLE_DIR)/bin/libEGL.dll" "$(NAC_ANGLE_DIR)/bin/libGLESv2.dll" "$(RUNTIME_DIR).staging/qemu/"
 	mkdir -p "$(RUNTIME_DIR).staging/qemu/licenses"
 	cp -r "$(NAC_ANGLE_DIR)/share/licenses/angleproject" "$(RUNTIME_DIR).staging/qemu/licenses/angle"
+else ifneq ($(RUNTIME_QEMU),)
+	mkdir -p "$(RUNTIME_DIR).staging/qemu/licenses/angle"
+	cp "$(VENDOR_DIR)/angle-LICENSE" "$(RUNTIME_DIR).staging/qemu/licenses/angle/LICENSE"
 endif
 endif
 	rm -rf "$(RUNTIME_DIR)"

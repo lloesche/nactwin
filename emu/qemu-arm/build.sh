@@ -3,30 +3,31 @@
 # QEMU arm-linux-user from the pinned release matching our bundled QEMU, with every patch in
 # emu/qemu-arm/series applied in order.
 #
-#   build.sh --headers <kernel headers dir> <work dir> <output qemu-arm>
+#   build.sh --headers <kernel headers dir> <vendor dir> <work dir> <output qemu-arm>
 #
 # --headers names the directory populated by `make headers_install` from the guest kernel.
 # Its `include/drm/` directory is exposed as `<libdrm/...>` (`drm.h`, `i915_drm.h`,
 # `virtgpu_drm.h`, etc., header-only, no link dependency) so QEMU enables HAVE_DRM_H and upstream
 # DRM_IOCTL_VERSION translation as well as our virtgpu/DRM ioctl patches.
 #
-# Needs gcc, python3, meson, ninja, pkg-config, git, curl, readelf, strip, and static development
+# Needs gcc, python3, meson, ninja, pkg-config, git, readelf, strip, and static development
 # libraries for glibc, glib2, pcre2 and zlib (on Fedora: glibc-static, glib2-static, pcre2-static,
 # zlib-ng-compat-static). The work dir must live on a fast case-sensitive filesystem: on Windows,
 # WSL's own ext4 disk, never a mounted Windows drive (`/mnt/<letter>`).
 #
-# The release is fetched into <work dir> and verified against the SHA-256 checksum below. The
-# patched source tree is <work dir>/qemu; it is rebuilt cleanly whenever the script, series, any
-# patch, kernel headers, or compiler changes.
+# The release is <vendor dir>/qemu.tar.xz, fetched and checked by nac-fetch (`make qemu-arm` runs
+# it). The patched source tree is <work dir>/qemu; it is rebuilt cleanly whenever the release,
+# script, series, any patch, kernel headers, or compiler changes.
 set -eu
 export LC_ALL=C
 
-[ "$#" -eq 4 ] && [ "$1" = --headers ] && [ -n "$2" ] || {
-    echo "usage: build.sh --headers <kernel headers dir> <work dir> <output qemu-arm>" >&2
+[ "$#" -eq 5 ] && [ "$1" = --headers ] && [ -n "$2" ] || {
+    echo "usage: build.sh --headers <kernel headers dir> <vendor dir> <work dir> <output qemu-arm>" >&2
     exit 2
 }
 HEADERS_DIR=$(realpath -m "$2")
-shift 2
+VENDOR=$(realpath "$3")
+shift 3
 WORK=$(mkdir -p "$1" && realpath "$1")
 OUT=$(realpath -m "$2")
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -34,10 +35,6 @@ case "$WORK" in /|"${HOME:-/}"|"$HERE"|"$HERE"/*) echo "build.sh: unsafe work di
 case "$HERE" in "$WORK"|"$WORK"/*) echo "build.sh: unsafe work dir $WORK" >&2; exit 2 ;; esac
 case "$OUT" in "$WORK"/*) echo "build.sh: output $OUT inside the work dir" >&2; exit 2 ;; esac
 [ -d "$OUT" ] && { echo "build.sh: output $OUT is a directory" >&2; exit 2; }
-
-QEMU=qemu-11.2.0
-QEMU_URL=https://download.qemu.org/$QEMU.tar.xz
-QEMU_SHA256=baae6eac4a6dbeffaff194e23f0fe7f72514480071bb2d0f0e9b70c3b4aaded5
 
 SERIES=$HERE/series
 TREE=$WORK/qemu
@@ -73,8 +70,10 @@ check_static_deps() {
 
 # Compute the configuration stamp without masking command errors behind a pipeline.
 configuration() {
+    release_sum=$(sha256sum <"$tarball")
     stamp_in=$WORK/configuration.in
     {
+        printf 'release=%s\n' "$release_sum"
         cat "$0" "$SERIES"
         patches | while read -r patch; do cat "$HERE/$patch"; done
         find "$HEADERS_DIR/include/drm" -maxdepth 1 -type f -name '*.h' -print0 | \
@@ -111,24 +110,13 @@ rm -rf "$UAPI_INC"
 mkdir -p "$UAPI_INC"
 ln -s "$HEADERS_DIR/include/drm" "$UAPI_INC/libdrm"
 
-fetch() {
-    if [ -f "$3" ] && echo "$2  $3" | sha256sum -c --status -; then
-        return
-    fi
-    curl -sSfL "$1" -o "$3.part"
-    echo "$2  $3.part" | sha256sum -c --quiet -
-    mv "$3.part" "$3"
-}
-
-tarball=$WORK/$QEMU.tar.xz
-fetch "$QEMU_URL" "$QEMU_SHA256" "$tarball"
-
+tarball=$VENDOR/qemu.tar.xz
 config=$(configuration)
 if [ "$config" != "$(cat "$WORK/configuration" 2>/dev/null)" ]; then
     rm -rf "$TREE" "$BUILD" "$WORK/configuration" "$WORK/unpacking"
-    mkdir "$WORK/unpacking"
-    tar xf "$tarball" -C "$WORK/unpacking"
-    new=$WORK/unpacking/$QEMU
+    new=$WORK/unpacking/qemu
+    mkdir -p "$new"
+    tar xf "$tarball" -C "$new" --strip-components=1
     patches | while read -r patch; do
         echo "build.sh: applying $patch"
         (cd "$new" && GIT_CEILING_DIRECTORIES="$WORK/unpacking" git apply "$HERE/$patch")
@@ -183,4 +171,4 @@ mkdir -p "$(dirname "$OUT")"
 strip --strip-unneeded -o "$OUT.part" "$bin"
 chmod 0755 "$OUT.part"
 mv "$OUT.part" "$OUT"
-echo "build.sh: $OUT ($QEMU, static-pie)"
+echo "build.sh: $OUT (QEMU $(cat "$TREE/VERSION"), static-pie)"

@@ -23,7 +23,8 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   sensors' motion, the position link), `nac-usb` (physical host USB device passthrough behind a
   cross-platform backend interface, with Windows `usbipd-win` + `usb-redir`), `nac-check` (the
   automated headless end-to-end lifecycle check from a fresh unit through factory loading, update
-  and HMI hold) and `nactwin` (the dashboard app).
+  and HMI hold), `nac-fetch` (the build's downloads: every external file is pinned in its
+  `manifest.json`, never fetched by a script) and `nactwin` (the dashboard app).
 - `guest/` — Rust that runs inside the head unit: `no_std` shared libraries for ARMv7 soft-float
   EABI, linked with rust-lld against the firmware's own EGLIBC 2.11 (`guest/.cargo/config.toml`,
   `guest/link/eglibc-2.11.ld` explains a loader quirk). Firmware libraries to link against are
@@ -50,6 +51,8 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   `make check-lifecycle` runs the automated end-to-end lifecycle check from a fresh unit through
   factory loading, update and production HMI hold (`NAC_CHECK_OUT`, `NAC_CHECK_BUDGET`,
   `NAC_CHECK_HOLD`, `NAC_CHECK_ARGS`), `make runtime` assembles the app's emulator runtime,
+  `make mesa` builds the guest's Mesa, `make download` fetches every external file into
+  git-ignored `vendor/` (targets fetch what they need by themselves),
   `make diagrams` re-renders `docs/diagrams/*.mmd` to SVG with a pinned `mermaid-cli` (keeping its
   downloads and browser cache under git-ignored `data/`).
   Machine settings (rootfs, NAND, QEMU, overrides) go in an untracked `local.mk` that the

@@ -1,6 +1,7 @@
-# build output, scratch and machine-specific settings
+# build output, scratch, downloads (make download) and machine-specific settings
 /target/
 /tmp/
+/vendor/
 /local.mk
 /CLAUDE.local.md
 
