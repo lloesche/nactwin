@@ -125,7 +125,10 @@ chip. Its rules are flash's:
 - every erase and program is on the disk before it completes (written through the block
   device's page cache), and writes and erases are serialised against all accesses, as on flash:
   UBI and UBIFS rely on that order to survive a power cut, which stopping the emulator is.
-  Concurrent reads share the block device's page cache without serialising against each other.
+  Concurrent reads share the block device's page cache without serialising against each other,
+  and backing page reads wait uninterruptibly, as a real NAND controller's I/O does, so a pending
+  fatal signal (such as during shutdown or a thread crash) cannot abort an MTD operation with
+  `-EINTR` and switch UBI read-only.
 
 The device tree overlay is built into the kernel and applied when the driver initialises, so
 `/proc/device-tree/soc/gpmi-nand@00112000` exists from boot, as the unit's bootloader provides it.

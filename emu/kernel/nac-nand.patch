@@ -44,7 +44,7 @@ See docs/nand.md.
  CFLAGS_docg3.o			+= -I$(src)
 --- /dev/null
 +++ b/drivers/mtd/devices/nac-nand.c
-@@ -0,0 +1,719 @@
+@@ -0,0 +1,777 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * The NAND of the emulated NAC head unit.
@@ -98,6 +98,7 @@ See docs/nand.md.
 +#include <linux/slab.h>
 +#include <linux/sort.h>
 +#include <linux/string.h>
++#include <linux/swap.h>
 +#include <linux/writeback.h>
 +
 +/* The compatible string of the NAND's device tree node, which the overlay adds. */
@@ -178,6 +179,63 @@ See docs/nand.md.
 +}
 +
 +/*
++ * Returns an uptodate folio for index in mapping without yielding to fatal signals. When lock is
++ * true (writes and erases), the folio is returned locked and attached to mapping; when false
++ * (concurrent reads under down_read), the folio is always returned unlocked and cached uptodate
++ * hits bypass PG_locked altogether. read_mapping_page() waits in TASK_KILLABLE and returns -EINTR
++ * on a pending fatal signal (for instance SIGKILL during shutdown or a sibling thread's crash
++ * coredump); UBI treats any non-EIO error from an MTD operation as fatal and switches the device
++ * read-only, whereas real NAND controllers complete in-flight flash I/O uninterruptibly.
++ */
++static struct folio *nand_get_folio(struct address_space *mapping, pgoff_t index, bool lock)
++{
++	const fgf_t flags = FGP_LOCK | FGP_CREAT | FGP_ACCESSED | FGP_NOFS;
++	struct folio *folio;
++	int err;
++
++	if (!lock) {
++		folio = filemap_get_folio(mapping, index);
++		if (!IS_ERR(folio)) {
++			if (folio_test_uptodate(folio)) {
++				folio_mark_accessed(folio);
++				return folio;
++			}
++			folio_put(folio);
++		}
++	}
++
++	for (;;) {
++		folio = __filemap_get_folio(mapping, index, flags, mapping_gfp_mask(mapping));
++		if (IS_ERR(folio))
++			return folio;
++		if (!folio_test_uptodate(folio)) {
++			folio_clear_error(folio);
++			err = mapping->a_ops->read_folio(NULL, folio);
++			if (err) {
++				folio_put(folio);
++				if (err == AOP_TRUNCATED_PAGE)
++					continue;
++				return ERR_PTR(err);
++			}
++			folio_lock(folio);
++			if (unlikely(folio->mapping != mapping || !folio_contains(folio, index))) {
++				folio_unlock(folio);
++				folio_put(folio);
++				continue;
++			}
++			if (!folio_test_uptodate(folio)) {
++				folio_unlock(folio);
++				folio_put(folio);
++				return ERR_PTR(-EIO);
++			}
++		}
++		if (!lock)
++			folio_unlock(folio);
++		return folio;
++	}
++}
++
++/*
 + * Reads, programs or erases len bytes of the disk at pos through its page cache. buf is the
 + * destination of a read and the data of a program; an erase takes none.
 + */
@@ -190,20 +248,20 @@ See docs/nand.md.
 +		size_t offset = offset_in_page(pos);
 +		size_t chunk = min_t(size_t, len, PAGE_SIZE - offset);
 +		pgoff_t index = pos >> PAGE_SHIFT;
-+		struct page *page;
++		struct folio *folio;
 +		u8 *cells;
 +		bool changed = false;
 +
 +		if (access == NAND_READ)
 +			nand_readahead(nand, mapping, pos, index);
-+		page = read_mapping_page(mapping, index, NULL);
-+		if (IS_ERR(page))
-+			return PTR_ERR(page);
-+		cells = page_address(page) + offset;
++		folio = nand_get_folio(mapping, index, access != NAND_READ);
++		if (IS_ERR(folio))
++			return PTR_ERR(folio);
++		cells = page_address(folio_file_page(folio, index)) + offset;
 +		if (access == NAND_READ) {
 +			memcpy(buf, cells, chunk);
 +		} else {
-+			lock_page(page);
++			folio_wait_stable(folio);
 +			if (access == NAND_PROGRAM) {
 +				changed = nand_program_cells(cells, buf, chunk);
 +			} else if (memchr_inv(cells, 0xff, chunk)) {
@@ -211,10 +269,10 @@ See docs/nand.md.
 +				changed = true;
 +			}
 +			if (changed)
-+				set_page_dirty(page);
-+			unlock_page(page);
++				folio_mark_dirty(folio);
++			folio_unlock(folio);
 +		}
-+		put_page(page);
++		folio_put(folio);
 +		if (changed)
 +			balance_dirty_pages_ratelimited(mapping);
 +		pos += chunk;
