@@ -29,6 +29,8 @@ pub struct VucStatus {
     pub popup: Option<Popup>,
     /// Startup reached its full operational target (safe for immediate normal shutdown).
     pub operational: bool,
+    /// Guest sound driver is currently capturing from the host PC's microphone.
+    pub mic_capturing: bool,
 }
 
 #[derive(Default)]
@@ -226,6 +228,11 @@ fn apply_event(shared: &Mutex<Shared>, event: Event) -> bool {
             guard.status.operational = true;
             changed
         }
+        Event::Microphone { capturing } => {
+            let changed = guard.status.mic_capturing != capturing;
+            guard.status.mic_capturing = capturing;
+            changed
+        }
         Event::ClusterTheme(theme) => {
             guard.cluster_theme = Some(theme);
             true
@@ -234,6 +241,7 @@ fn apply_event(shared: &Mutex<Shared>, event: Event) -> bool {
             guard.powered_off = true;
             guard.status.mode = Some(AppMode::Shutdown);
             guard.status.popup = None;
+            guard.status.mic_capturing = false;
             true
         }
         Event::Watchdog { reset } => {
@@ -317,6 +325,7 @@ mod tests {
                 mode: Some(AppMode::UserOn),
                 popup: Some(Popup::ModeEco),
                 operational: true,
+                mic_capturing: false,
             }
         );
         assert!(apply_event(&shared, Event::PowerOff));
@@ -522,6 +531,7 @@ mod tests {
                 mode: Some(AppMode::UserOn),
                 popup: Some(Popup::ModeEco),
                 operational: false,
+                mic_capturing: false,
             }
         );
         assert_eq!(session.cluster().unwrap().nav.displayed_speed_limit(), Some(80));

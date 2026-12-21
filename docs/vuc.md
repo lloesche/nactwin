@@ -140,7 +140,7 @@ The frames the emulated VUC sends:
 
 | Id | Signals |
 |---|---|
-| 0x036 | the body controller (`COMMANDES_BSI`): night (`ETAT_JN`, bit 26), brightness (`LUMINOSITE`, bits 28–31), life phase (`PHASE_VIE`, bits 37–39: 0 standby, 1 normal, 2 switch-to-standby, 3 wakeup, 4 com-off), media shutoff request (`DMD_EXTINCTION_MEDIA`, bit 48), facade ON/OFF button toggle (`CDE_M_A_RADIO`, bit 54) and its inhibit flag (bit 55) |
+| 0x036 | the body controller (`COMMANDES_BSI`): night (`ETAT_JN`, bit 26), display blackout (`BLACK_PANEL`, bit 27), brightness (`LUMINOSITE`, bits 28–31), life phase (`PHASE_VIE`, bits 37–39: 0 standby, 1 normal, 2 switch-to-standby, 3 wakeup, 4 com-off), media shutoff request (`DMD_EXTINCTION_MEDIA`, bit 48), facade ON/OFF button toggle (`CDE_M_A_RADIO`, bit 54) and its inhibit flag (bit 55) |
 | 0x0F6 | slow BSI data (`DONNEES_BSI_LENTES`): ignition (`ETAT_PRINCIP_SEV`, bits 3–4: 0 off, 1 on, 2 starter, 3 undefined), coolant temperature (`TEAU`, 8–15), odometer (`KM_TOTAL`, 16–39, 0.1 km), outside temperature (`T_EXT_FILT`, 48–55), reverse gear (`ETAT_MA`, bit 56) |
 | 0x236 | electrical network (`INFOS_BSI_236`): power save (`ETAT_RESEAU_ELEC`, bits 0–3: 0 normal, 1 or 2 power save / energy economy mode active) |
 | 0x0B6 | speed (`VITV`, bits 16–31, 0.01 km/h) |
@@ -339,11 +339,13 @@ The host sends:
 | `ignition <off\|on\|starter\|undefined>` | `ETAT_PRINCIP_SEV` in CAN `0x0F6` |
 | `phase <standby\|normal\|switch-to-standby\|wakeup\|com-off>` | `PHASE_VIE` in CAN `0x036` |
 | `shutdown-media <on\|off>` | `DMD_EXTINCTION_MEDIA` in CAN `0x036` bit 48 |
+| `black-panel <on\|off>` | `BLACK_PANEL` display blackout request in CAN `0x036` bit 27 |
 | `economy <off\|on\|secondary>` | `ETAT_RESEAU_ELEC` in CAN `0x236` bits 0–3 |
 | `radio-toggle <on\|off>` | `CDE_M_A_RADIO` level in CAN `0x036` bit 54 (flipped on each power/volume knob press) |
 | `option shutdown-media-evo <on\|off>` | VUC telecoding `OPTION_SHUTDOWN_MEDIA_EVO` (default off) |
 | `fast-shutdown` | asks the VUC for a fast shutdown without SPY (`01 11`, 12 s) |
 | `supply low`, `supply normal` | the supply voltage, for the board's [low-voltage detector](vlow.md) rather than the VUC |
+| `mic <on\|off>` | enables or mutes host microphone capture on `/sys/class/misc/nac_mic/enabled` ([sound.md](sound.md)) |
 | `key <key> down`, `key <key> up` | a key went down or up: `key wheel-volume-up down`; the names are in [`nac_vuc::keys::Key`](../crates/nac-vuc/src/keys.rs) |
 | `turn <rotary> <steps>` | a rotary encoder turned, positive clockwise: `turn volume -2` (`volume`, `wheel-audio`, `wheel-menu`, `wheel-volume`) |
 
@@ -352,7 +354,8 @@ The VUC answers `hello 1` with `hello 1`, plus its current `mode <mode>` once pa
 pre-wake. It reports boot-target changes (`mode visual-off` / `mode user-on`) as soon as BSI signals
 select them, the mode it asks the SoC for (`mode user-on`), the modes the firmware reaches
 (`reached visual-off`), `operational` once startup completes its full operational target (replayed
-on reconnection), system pop-ups it opens or closes (`popup mode-eco open`), outgoing CAN
+on reconnection), `mic capturing` / `mic idle` while the guest actively captures from the host
+microphone (replayed on reconnection while active), system pop-ups it opens or closes (`popup mode-eco open`), outgoing CAN
 frames transmitted by the head unit (`can 328 30`), unhandled frames the firmware wrote
 (`wrote sys c10c2d`), and, at the end of a shutdown, `power off`. Any raw TCP client can drive
 it (`nac-boot` prints the port):

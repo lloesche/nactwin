@@ -16,7 +16,9 @@ use crate::dashboard::UpperDisplay;
 use crate::dashboard::art::{Artwork, MotionRecipe};
 use crate::events::{InputEvent, Key, KeyAction, Rotary, WheelButton};
 
-pub use self::compose::{ClusterView, HeaderBrickShade, Op, Paint, ReadingGroup, Scene, Telltales};
+pub use self::compose::{
+    AccDistance, ClusterView, HeaderBrickShade, Op, Paint, ReadingGroup, Scene, Telltales,
+};
 use self::compose::{
     RevealOrigin, SelectionBar, drawer_pass, personal_dissolve_frame, required_layers,
     reveal_frame, steady_asleep, steady_cluster, theme_change_frame, view_change_frame, wrap_bars,
@@ -34,6 +36,8 @@ const PERSONAL_FADE: Duration = Duration::from_millis(250);
 
 /// Idle time after the last MODE notch before the drawer applies the highlighted view.
 pub const MENU_TIMEOUT: Duration = Duration::from_secs(4);
+/// Display time of the temporary ACC following-distance callout (`Abstandsregelung`).
+pub const ACC_CALLOUT_DURATION: Duration = Duration::from_secs(4);
 
 /// Verifies that `art` supplies every layer the upper-panel composer emits, that `pre-start.json`
 /// `drawOrder` and `welcomeOrder` plus `cluster-motion.json`'s `recipes.bulbs` match the startup
@@ -70,6 +74,8 @@ pub struct ClusterMotion {
     /// `Change` once that transition finishes so nothing pops mid-transition.
     pending_view: Option<ClusterView>,
     blackout: bool,
+    acc_distance: AccDistance,
+    acc_callout: Option<Instant>,
     last_upper: Option<UpperDisplay>,
     drawer: Option<Drawer>,
     highlight: Highlight,
@@ -152,6 +158,8 @@ impl Default for ClusterMotion {
             personal: None,
             pending_view: None,
             blackout: false,
+            acc_distance: AccDistance::default(),
+            acc_callout: None,
             last_upper: None,
             drawer: None,
             highlight: Highlight { target: ClusterView::Navigation, motion: None },
@@ -170,6 +178,16 @@ impl ClusterMotion {
     /// Whether the cluster's Dark blackout endpoint is active.
     pub fn is_blackout(&self) -> bool {
         self.blackout
+    }
+
+    /// Selected Adaptive Cruise Control target following distance.
+    pub fn acc_distance(&self) -> AccDistance {
+        self.acc_distance
+    }
+
+    /// Active view target on the cluster (`Minimal` while Dark blackout is active).
+    const fn displayed_view(&self) -> ClusterView {
+        if self.blackout { ClusterView::Minimal } else { self.view }
     }
 
     /// Observes the current [`UpperDisplay`] at `now`.
@@ -215,6 +233,23 @@ impl ClusterMotion {
         }
     }
 
+    /// Applies the BSI's `BLACK_PANEL` state at `now` while the cluster is lit, playing the
+    /// 1050 ms mosaic transition between the active view and `Minimal` whenever the state flips.
+    pub fn set_blackout(&mut self, active: bool, now: Instant) -> bool {
+        let target = self.last_upper == Some(UpperDisplay::Cluster) && active;
+        if self.blackout == target {
+            return false;
+        }
+        let from = self.displayed_view();
+        self.blackout = target;
+        let to = self.displayed_view();
+        self.clear_animations();
+        if from != to {
+            self.transition = Some(Transition::start(TransitionKind::Change { from, to }, now));
+        }
+        true
+    }
+
     /// Plays the 1050 ms mosaic brick wipe for a live cluster colour-theme change at `now` when
     /// the cluster is lit, not in Dark blackout, and no reveal or view change is currently active.
     pub fn trigger_theme_change(&mut self, now: Instant) {
@@ -230,19 +265,21 @@ impl ClusterMotion {
         }
     }
 
-    /// Reacts to cluster-relevant steering-wheel inputs (`MODE` roller, `ModeOk`, and display
-    /// blackout `Display`) at `now`. Returns `true` when the cluster state changed.
+    /// Reacts to cluster-owned steering-wheel inputs (`MODE` roller, `ModeOk`, and ACC distance
+    /// `DriverAssist`) at `now`. Display blackout is owned by the BSI and synced via
+    /// [`Self::set_blackout`]. Returns `true` when the cluster state changed.
     pub fn apply(&mut self, event: &InputEvent, now: Instant, timing: &Timing) -> bool {
         self.advance(now, timing);
         if self.last_upper != Some(UpperDisplay::Cluster) {
             return false;
         }
         match *event {
-            InputEvent::Key { key: Key::Wheel(WheelButton::Display), action: KeyAction::Press } => {
-                self.blackout = !self.blackout;
-                if self.blackout {
-                    self.clear_animations();
-                }
+            InputEvent::Key {
+                key: Key::Wheel(WheelButton::DriverAssist),
+                action: KeyAction::Press,
+            } if !self.blackout => {
+                self.acc_distance = self.acc_distance.next();
+                self.acc_callout = Some(now + ACC_CALLOUT_DURATION);
                 true
             }
             InputEvent::Rotate { rotary: Rotary::Mode, steps } if steps != 0 && !self.blackout => {
@@ -303,21 +340,20 @@ impl ClusterMotion {
                 }
                 _ => steady_pre_start(scene.telltales.brake),
             },
-            // Dark blackout shares Minimal's dark layout while keeping live safety telltales.
-            UpperDisplay::Cluster if self.blackout => {
-                steady_cluster(ClusterView::Minimal, scene, timing)
-            }
             UpperDisplay::Cluster => {
-                let scene = self.personal_scene(scene, now);
+                let active_view = self.displayed_view();
+                let scene =
+                    Scene { acc_callout: self.acc_callout.is_some() && !self.blackout, ..scene };
+                let scene = if self.blackout { scene } else { self.personal_scene(scene, now) };
                 let mut ops = match self.transition {
                     Some(Transition { kind: TransitionKind::Reveal { origin }, timeline }) => {
-                        reveal_frame(origin, timeline.elapsed_ms(now), self.view, scene, timing)
+                        reveal_frame(origin, timeline.elapsed_ms(now), active_view, scene, timing)
                     }
                     Some(Transition { kind: TransitionKind::Change { from, to }, timeline }) => {
                         view_change_frame(from, to, timeline.elapsed_ms(now), scene, timing)
                     }
                     Some(Transition { kind: TransitionKind::ThemeChange, timeline }) => {
-                        theme_change_frame(self.view, timeline.elapsed_ms(now), scene, timing)
+                        theme_change_frame(active_view, timeline.elapsed_ms(now), scene, timing)
                     }
                     Some(Transition { kind: TransitionKind::Personal { from }, timeline }) => {
                         let progress = timeline.elapsed_ms(now) / duration_ms(PERSONAL_FADE);
@@ -325,7 +361,7 @@ impl ClusterMotion {
                         personal_dissolve_frame(from, scene, progress, timing)
                     }
                     Some(Transition { kind: TransitionKind::PreStartSplash, .. }) | None => {
-                        steady_cluster(self.view, scene, timing)
+                        steady_cluster(active_view, scene, timing)
                     }
                 };
                 if let Some(self_test) = self.self_test {
@@ -360,6 +396,7 @@ impl ClusterMotion {
         [
             self.transition.and_then(|t| t.timeline.next_change(now)),
             self.self_test.and_then(|t| t.next_change(now)),
+            self.acc_callout.map(|at| at.saturating_duration_since(now)),
             pending,
             highlight,
             drawer,
@@ -373,6 +410,7 @@ impl ClusterMotion {
         self.drawer = None;
         self.personal = None;
         self.pending_view = None;
+        self.acc_callout = None;
         self.self_test = None;
         self.highlight = Highlight { target: self.view, motion: None };
         self.transition.take()
@@ -480,6 +518,9 @@ impl ClusterMotion {
         if self.highlight.motion.is_some_and(|m| m.timeline.ended_at(now).is_some()) {
             self.highlight.motion = None;
         }
+        if self.acc_callout.is_some_and(|at| now >= at) {
+            self.acc_callout = None;
+        }
     }
 
     /// Completes any transition that ended by `at`, starting a queued `pending_view` change at
@@ -562,10 +603,6 @@ mod tests {
 
     fn mode_ok() -> InputEvent {
         InputEvent::Key { key: Key::Wheel(WheelButton::ModeOk), action: KeyAction::Press }
-    }
-
-    fn display_key() -> InputEvent {
-        InputEvent::Key { key: Key::Wheel(WheelButton::Display), action: KeyAction::Press }
     }
 
     fn lit_cluster(t0: Instant) -> ClusterMotion {
@@ -943,25 +980,36 @@ mod tests {
         let _ = m.frame(t_open, scene, t);
         assert!(m.next_change(t_open).is_some());
 
-        // Press Display while drawer is open: enters Dark, drops drawer, next_change is None,
-        // and preserves live safety telltales.
+        // Press Display while drawer is open: enters Dark with the 1050 ms mosaic wipe, drops
+        // the drawer, settles at Minimal with live safety telltales, and stops repainting.
         let t_dark = t_open + Duration::from_millis(50);
-        assert!(m.apply(&display_key(), t_dark, t));
+        assert!(m.set_blackout(true, t_dark));
         assert!(m.is_blackout());
         assert!(m.drawer.is_none());
-        assert_eq!(m.next_change(t_dark), None);
-        let dark_ops = m.frame(t_dark, scene, t);
+        assert_eq!(m.next_change(t_dark), Some(Duration::ZERO));
+        let mid_dark = m.frame(t_dark + Duration::from_millis(400), scene, t);
+        assert!(mid_dark.iter().any(|op| matches!(op.paint, Paint::Brick { .. })));
+        let t_dark_done = t_dark + CHANGE_DURATION;
+        let dark_ops = m.frame(t_dark_done, scene, t);
         assert_eq!(dark_ops, steady_cluster(ClusterView::Minimal, scene, t));
         assert!(dark_ops.iter().any(|op| op.paint == Paint::Layer("cl-brake")));
         assert!(dark_ops.iter().any(|op| op.paint == Paint::Layer("cl-doors")));
-        assert_eq!(m.next_change(t_dark), None);
+        assert_eq!(m.next_change(t_dark_done), None);
 
-        // Toggling Display off returns to steady Cluster without reopening the old drawer.
-        let t_lit = t_dark + Duration::from_millis(100);
-        assert!(m.apply(&display_key(), t_lit, t));
+        // Toggling Display off plays the 1050 ms mosaic back to Navigation without reopening the
+        // old drawer.
+        let t_lit = t_dark_done + Duration::from_millis(100);
+        assert!(m.set_blackout(false, t_lit));
         assert!(!m.is_blackout());
-        assert_eq!(m.next_change(t_lit), None);
-        assert_eq!(m.frame(t_lit, scene, t), steady_cluster(ClusterView::Navigation, scene, t));
+        assert_eq!(m.next_change(t_lit), Some(Duration::ZERO));
+        let mid_lit = m.frame(t_lit + Duration::from_millis(400), scene, t);
+        assert!(mid_lit.iter().any(|op| matches!(op.paint, Paint::Brick { .. })));
+        let t_lit_done = t_lit + CHANGE_DURATION;
+        assert_eq!(
+            m.frame(t_lit_done, scene, t),
+            steady_cluster(ClusterView::Navigation, scene, t)
+        );
+        assert_eq!(m.next_change(t_lit_done), None);
     }
 
     #[test]
@@ -1073,18 +1121,21 @@ mod tests {
         m.apply(&mode_ok(), t0 + Duration::from_millis(20), t);
         assert_eq!(m.view(), ClusterView::Fahrhilfen);
 
-        // Blackout key toggles Dark endpoint immediately and ignores MODE while active.
+        // Blackout starts the 1050 ms mosaic into Dark, settles at Minimal, and ignores MODE
+        // while active.
         let t_dark = t0 + Duration::from_millis(100);
-        assert!(m.apply(&display_key(), t_dark, t));
+        assert!(m.set_blackout(true, t_dark));
         assert!(m.is_blackout());
-        assert_eq!(m.frame(t_dark, scene, t), steady_cluster(ClusterView::Minimal, scene, t));
-        assert_eq!(m.next_change(t_dark), None);
+        assert_eq!(m.next_change(t_dark), Some(Duration::ZERO));
+        let t_dark_done = t_dark + CHANGE_DURATION;
+        assert_eq!(m.frame(t_dark_done, scene, t), steady_cluster(ClusterView::Minimal, scene, t));
+        assert_eq!(m.next_change(t_dark_done), None);
 
-        assert!(!m.apply(&mode_notch(1), t_dark + Duration::from_millis(50), t));
+        assert!(!m.apply(&mode_notch(1), t_dark_done + Duration::from_millis(50), t));
         assert!(m.drawer.is_none());
 
         // Leaving Cluster resets blackout, drawer and animations, but remembers Fahrhilfen.
-        let t_off = t_dark + Duration::from_millis(100);
+        let t_off = t_dark_done + Duration::from_millis(100);
         m.observe(UpperDisplay::PreStart, t_off);
         assert!(!m.is_blackout());
         assert_eq!(m.view(), ClusterView::Fahrhilfen);
@@ -1130,18 +1181,19 @@ mod tests {
         assert_eq!(m.frame(t_done, scene, t), steady_cluster(ClusterView::Navigation, scene, t));
         assert_eq!(m.next_change(t_done), None);
 
-        // Blackout suppresses theme-change animation.
-        assert!(m.apply(&display_key(), t_done, t));
-        m.trigger_theme_change(t_done + Duration::from_millis(10));
+        // Blackout suppresses theme-change animation (once blackout mosaic finishes).
+        assert!(m.set_blackout(true, t_done));
+        let t_blackout_steady = t_done + CHANGE_DURATION;
+        m.trigger_theme_change(t_blackout_steady + Duration::from_millis(10));
         assert!(m.transition.is_none());
 
         // Leaving lit cluster suppresses theme-change animation.
-        m.observe(UpperDisplay::PreStart, t_done + Duration::from_millis(20));
-        m.trigger_theme_change(t_done + Duration::from_millis(30));
+        m.observe(UpperDisplay::PreStart, t_blackout_steady + Duration::from_millis(20));
+        m.trigger_theme_change(t_blackout_steady + Duration::from_millis(30));
         assert!(m.transition.is_none());
 
         // Returning to Cluster starts Reveal; a theme change mid-Reveal does not clobber Reveal.
-        let t_ign = t_done + Duration::from_millis(40);
+        let t_ign = t_blackout_steady + Duration::from_millis(40);
         m.observe(UpperDisplay::Cluster, t_ign);
         assert!(matches!(
             m.transition,

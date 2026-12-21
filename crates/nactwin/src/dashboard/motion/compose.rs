@@ -63,6 +63,50 @@ impl ClusterView {
     }
 }
 
+/// Adaptive Cruise Control target following distance cycled by `WheelButton::DriverAssist`
+/// (`Normal -> Near -> Far -> Normal`, matching the filmed car).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum AccDistance {
+    Near = 0,
+    #[default]
+    Normal = 1,
+    Far = 2,
+}
+
+impl AccDistance {
+    /// Cycles `Normal -> Near -> Far -> Normal` on each press of the steering-wheel ACC button.
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Normal => Self::Near,
+            Self::Near => Self::Far,
+            Self::Far => Self::Normal,
+        }
+    }
+
+    /// Index into `Labels::distance` (`["Near", "Normal", "Far"]`).
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    /// Original German cluster label (`Nah`, `Normal`, `Weit`).
+    pub const fn german_label(self) -> &'static str {
+        match self {
+            Self::Near => "Nah",
+            Self::Normal => "Normal",
+            Self::Far => "Weit",
+        }
+    }
+
+    /// Whether distance band `1..=3` (`1` = farthest/top, `3` = closest/bottom) is active.
+    pub const fn band_active(self, band: u8) -> bool {
+        match self {
+            Self::Near => band >= 3,
+            Self::Normal => band >= 2,
+            Self::Far => band >= 1,
+        }
+    }
+}
+
 /// Logical group of live cluster readings so each group can fade independently during ignition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ReadingGroup {
@@ -111,6 +155,9 @@ pub enum Paint {
     /// One backdrop layer and a named recipe composited into one cached sprite so crossfades never
     /// bleed the backdrop through the foreground layers.
     LayeredRecipe { backdrop: &'static str, recipe: MotionRecipe },
+    /// ACC following-distance artwork (`AssistAcc` or `SplitAcc`) with dynamic active bands,
+    /// perspective-shifted wedges, and localized distance label (reads `UpperContext.acc_distance`).
+    AccOverlay { backdrop: Option<&'static str>, recipe: MotionRecipe },
     /// Solid brick rectangle in one of the 8 shades (`brick-0..7`), pixel-snapped at draw time
     /// and overlaid with `cell`'s 45° diagonal hatch.
     Brick { color: BrickColor, rect: Rect, cell: HatchCell },
@@ -224,6 +271,8 @@ pub struct Scene {
     pub guidance: bool,
     /// Active `[left, right]` widget pair for `ClusterView::Personal`.
     pub personal: [PersonalWidget; 2],
+    /// Temporary ACC following-distance callout is active on the cluster.
+    pub acc_callout: bool,
 }
 
 impl Default for Scene {
@@ -233,6 +282,7 @@ impl Default for Scene {
             feed: None,
             guidance: false,
             personal: PersonalConfig::DEFAULT_SLOTS,
+            acc_callout: false,
         }
     }
 }
@@ -405,8 +455,11 @@ pub(super) fn personal_dissolve_frame(
     progress: f32,
     timing: &Timing,
 ) -> Vec<Op> {
-    cluster_frame(6, ClusterView::Personal.full_gauge_alpha(), to.telltales, |ops| {
-        personal::dissolve(from, to, progress, timing.pane, ops)
+    cluster_frame(8, ClusterView::Personal.full_gauge_alpha(), to.telltales, |ops| {
+        personal::dissolve(from, to, progress, timing.pane, ops);
+        if to.acc_callout && !to.personal.contains(&PersonalWidget::DrivingAids) {
+            push_split_acc_callout(1.0, 1.0, personal::slot_rects(timing.pane)[1], ops);
+        }
     })
 }
 
@@ -744,18 +797,46 @@ fn push_pane(
     pane: Rect,
     ops: &mut Vec<Op>,
 ) {
+    let split_callout = scene.acc_callout
+        && match view {
+            ClusterView::Fahrhilfen => false,
+            ClusterView::Personal => !scene.personal.contains(&PersonalWidget::DrivingAids),
+            ClusterView::Navigation | ClusterView::Anzeigen | ClusterView::Minimal => true,
+        };
+    let [left_slot, right_slot] = personal::slot_rects(pane);
+    let nav_clip = if split_callout { left_slot } else { pane };
     match view {
         ClusterView::Anzeigen => push_clipped(ops, Paint::Anzeigen, tex_alpha, pane),
         ClusterView::Personal => personal::push_content(scene, tex_alpha, road_alpha, pane, ops),
         ClusterView::Navigation if scene.feed == Some(ClusterDisplayMode::FullScreen) => {
-            push_clipped(ops, Paint::Feed { rect: pane }, road_alpha, pane);
+            push_clipped(ops, Paint::Feed { rect: pane }, road_alpha, nav_clip);
         }
         ClusterView::Navigation if scene.guidance => {
-            push_clipped(ops, Paint::Guidance { rect: pane }, road_alpha, pane);
+            push_clipped(ops, Paint::Guidance { rect: pane }, road_alpha, nav_clip);
         }
         ClusterView::Navigation => {
-            push_clipped(ops, Paint::Group(&PERSONAL_BACKGROUND), tex_alpha, pane);
-            push_clipped(ops, Paint::NavigationWaiting, road_alpha, pane);
+            push_clipped(ops, Paint::Group(&PERSONAL_BACKGROUND), tex_alpha, nav_clip);
+            push_clipped(ops, Paint::NavigationWaiting, road_alpha, nav_clip);
+        }
+        ClusterView::Fahrhilfen if scene.acc_callout && tex_alpha == road_alpha => {
+            push_clipped(
+                ops,
+                Paint::AccOverlay {
+                    backdrop: Some("assist-texture"),
+                    recipe: MotionRecipe::AssistAcc,
+                },
+                tex_alpha,
+                pane,
+            );
+        }
+        ClusterView::Fahrhilfen if scene.acc_callout => {
+            push_clipped(ops, Paint::Layer("assist-texture"), tex_alpha, pane);
+            push_clipped(
+                ops,
+                Paint::AccOverlay { backdrop: None, recipe: MotionRecipe::AssistAcc },
+                road_alpha,
+                pane,
+            );
         }
         ClusterView::Fahrhilfen if tex_alpha == road_alpha => {
             push_clipped(
@@ -773,6 +854,19 @@ fn push_pane(
             push_clipped(ops, Paint::Layer("dark-texture"), tex_alpha, pane);
         }
     }
+    if split_callout {
+        push_split_acc_callout(tex_alpha, road_alpha, right_slot, ops);
+    }
+}
+
+fn push_split_acc_callout(tex_alpha: f32, road_alpha: f32, right_slot: Rect, ops: &mut Vec<Op>) {
+    push_clipped(ops, Paint::Layer("pane-night"), tex_alpha, right_slot);
+    push_clipped(
+        ops,
+        Paint::AccOverlay { backdrop: None, recipe: MotionRecipe::SplitAcc },
+        road_alpha,
+        right_slot,
+    );
 }
 
 fn push_view_content(view: ClusterView, scene: Scene, opacity: f32, pane: Rect, ops: &mut Vec<Op>) {

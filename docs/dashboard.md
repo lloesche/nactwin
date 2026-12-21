@@ -112,9 +112,13 @@ The German labels use the original outlines. The other languages use the same le
 with English as the fallback. The fuel gauge
 (`cl-fuel`) is shown as fixed artwork in the four non-*Minimal* views and hidden in *Minimal* and
 *Dark* blackout.
-Pressing the display-blackout key switches the cluster
-immediately to its *Dark* endpoint (sharing *Minimal*'s dark layout) while still forwarding `dark`
-to the NAC. Switching the ignition off returns the upper panel straight to the pre-start prompt
+Pressing the display-blackout key toggles the BSI's CAN `0x036` `BLACK_PANEL` bit (blanking and
+waking the 7" touchscreen cleanly through the firmware's `CBlackPanel` BSI request path) and
+animates the cluster between its current view and the *Minimal* dark layout with the 1.05 s
+6×10 mosaic transition. Pressing the left-lower ACC following-distance key cycles the target
+gap (`Normal` → `Nah` → `Weit`), updating the *Fahrhilfen* road view (with the `Abstandsregelung`
+banner), the *Personal* driving-aids widget, or a temporary 4 s right-half split callout over
+*Navigation* and other views. Switching the ignition off returns the upper panel straight to the pre-start prompt
 (without replaying the Citroën welcome splash) while the comfort CAN bus stays awake; once the bus
 enters standby or power is cut, the upper panel goes dark.
 
@@ -248,7 +252,7 @@ three-position latching selector (positions and behaviour from the car):
 | Pod | Controls | Owner |
 |---|---|---|
 | left, upper | speed limiter / cruise control: `+`/`−` rocker, `\|\|` pause/resume, `LIMIT`/`0`/`CRUISE` 3-position latching switch (plus push), `MEM` | engine ECU (not emulated; animates and logs only) |
-| left, lower | ACC following-distance button, `MODE` scroll wheel (turn + push), display blackout ("Dark") button | ACC distance: cluster (animates and logs only); `MODE` wheel drives the cluster's view drawer and mosaic transitions; blackout toggles the cluster's *Dark* endpoint and sends `dark` to the NAC |
+| left, lower | ACC following-distance button, `MODE` scroll wheel (turn + push), display blackout ("Dark") button | ACC distance: cluster (cycles `Normal` → `Nah` → `Weit` across *Fahrhilfen*, *Personal*, and the 4 s split overlay); `MODE` wheel drives the cluster's view drawer and mosaic transitions; blackout: vehicle BSI (toggles CAN `0x036` `BLACK_PANEL` to blank/wake the 7" touchscreen and plays the cluster's 1.05 s mosaic transition to/from *Minimal*) |
 | right, upper | voice command (`wheel-voice`), `+`/`−` volume rocker (`wheel-volume-up`/`wheel-volume-down` — sole wheel volume control), stored-stations scroll wheel (`wheel-audio` + push `wheel-audio-ok` for `SPEICHER RADIO`), `LIST` (`wheel-list`) | NAC |
 | right, lower | `SRC` (`wheel-source`), source-selection scroll wheel (`wheel-menu` + push `wheel-menu-ok`, active while the `SRC` list is open), phone (`wheel-phone`) | NAC |
 

@@ -35,7 +35,7 @@ use crate::session::{Phase, Session};
 use crate::settings::UserSettings;
 use crate::sidebar::{DisplayInfo, Sidebar, SidebarAction, SidebarView};
 use crate::ssh::{SshExecutor, SshForward};
-use crate::ui::{BUSY, ChipState, GOOD, MUTED, chip_state, console_toggle};
+use crate::ui::{ALERT, BUSY, ChipState, GOOD, MUTED, chip_state, console_toggle, mic_live_pill};
 use crate::usb::UsbPassthrough;
 use crate::vnc::{self, VncClient};
 use crate::vuc::{VucSession, VucStatus};
@@ -377,6 +377,9 @@ impl NactwinApp {
                 SidebarAction::StopSshForward => {
                     self.ssh.stop();
                 }
+                SidebarAction::UsePcMicrophone(enabled) => {
+                    self.send_vuc(&[HostMessage::Microphone { enabled }]);
+                }
             }
         }
     }
@@ -404,6 +407,7 @@ impl NactwinApp {
         let saved = self.sidebar.settings().saved();
         vec![
             HostMessage::ShutdownMediaEvo { enabled: saved.shutdown_media_evo },
+            HostMessage::Microphone { enabled: saved.use_pc_microphone },
             HostMessage::Language(self.vehicle.can().language),
             HostMessage::OutsideTemperature(self.vehicle.can().outside_temperature),
             HostMessage::ClusterTheme(saved.cluster_theme),
@@ -411,6 +415,7 @@ impl NactwinApp {
             HostMessage::Climate(saved.climate),
             self.vehicle.aid_message(),
             self.vehicle.settings_message(),
+            HostMessage::BlackPanel { active: self.vehicle.can().black_panel },
             self.vehicle.sync_message(),
         ]
     }
@@ -511,8 +516,7 @@ impl NactwinApp {
                 self.drive_vehicle(ctx, now, |v| v.apply(&event, now));
                 ctx.request_repaint();
             }
-            let upper = self.vehicle.upper_display();
-            if self.dashboard.apply_input(&event, upper, now) {
+            if self.dashboard.apply_input(&event, &self.vehicle, now) {
                 ctx.request_repaint();
             }
             if let InputEvent::Key { key: Key::Roof(button), action: KeyAction::Press } = event {
@@ -793,6 +797,10 @@ impl NactwinApp {
         } else {
             ui.add(egui::Label::new(text).truncate());
         }
+        if vuc.mic_capturing {
+            ui.separator();
+            mic_live_pill(ui);
+        }
         if !self.lights.lights().is_empty() {
             use activity::lights::Style;
             let now = Instant::now();
@@ -1022,7 +1030,7 @@ fn phase_summary(
         },
         Phase::SwitchingOff { .. } => (BUSY, "switching off".into()),
         Phase::Stopped { reason } => (MUTED, format!("stopped: {reason}")),
-        Phase::Failed { error } => (Color32::from_rgb(232, 52, 44), format!("failed: {error}")),
+        Phase::Failed { error } => (ALERT, format!("failed: {error}")),
     }
 }
 
@@ -1376,6 +1384,30 @@ mod tests {
             input.viewports.insert(ViewportId::ROOT, info);
             let mut output = crate::ui::test_frame(&self.ctx, input, |ui| self.app.show(ui));
             output.viewport_output.remove(&ViewportId::ROOT).map(|v| v.commands).unwrap_or_default()
+        }
+
+        fn frame_texts(&mut self) -> Vec<String> {
+            fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
+                match shape {
+                    egui::Shape::Vec(group) => {
+                        for child in group {
+                            collect(child, out);
+                        }
+                    }
+                    egui::Shape::Text(text) => out.push(text.galley.job.text.clone()),
+                    _ => {}
+                }
+            }
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_max(Pos2::ZERO, pos2(1280.0, 800.0))),
+                ..Default::default()
+            };
+            let output = crate::ui::test_frame(&self.ctx, input, |ui| self.app.show(ui));
+            let mut texts = Vec::new();
+            for clipped in &output.shapes {
+                collect(&clipped.shape, &mut texts);
+            }
+            texts
         }
     }
 
@@ -1865,7 +1897,7 @@ mod tests {
     }
 
     #[test]
-    fn wheel_blackout_key_toggles_cluster_dark_and_still_reaches_vuc() {
+    fn wheel_blackout_key_toggles_cluster_dark_and_bsi_black_panel() {
         use crate::events::WheelButton;
         use nac_vuc::protocol::{GuestMessage, HostMessage, VERSION};
         use std::io::{BufRead, BufReader, Write};
@@ -1874,6 +1906,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (seen_tx, seen_rx) = std::sync::mpsc::channel();
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
@@ -1882,19 +1915,24 @@ mod tests {
             stream.flush().unwrap();
             // Receiving the initial sync lines proves VucSession finished its handshake.
             assert_eq!(lines.next().unwrap().unwrap(), "option shutdown-media-evo off");
+            assert_eq!(lines.next().unwrap().unwrap(), "mic on");
             assert_eq!(lines.next().unwrap().unwrap(), "language german");
             assert_eq!(lines.next().unwrap().unwrap(), "outside-temperature 20");
             let _ = ready_tx.send(());
             for line in lines {
                 let Ok(line) = line else { break };
-                if matches!(
-                    HostMessage::parse(&line),
-                    Ok(Some(HostMessage::Key { key: nac_vuc::keys::Key::Dark, down: true }))
-                ) {
-                    return true;
+                match HostMessage::parse(&line) {
+                    Ok(Some(HostMessage::BlackPanel { active })) => {
+                        let _ = seen_tx.send(active);
+                    }
+                    Ok(Some(HostMessage::Key { key: nac_vuc::keys::Key::Dark, .. })) => {
+                        panic!(
+                            "WheelButton::Display must use CAN 0x036 black-panel, not Key::Dark"
+                        );
+                    }
+                    _ => {}
                 }
             }
-            false
         });
 
         let mut t = TestApp::new("dark-key-vuc", false);
@@ -1912,16 +1950,118 @@ mod tests {
             }
         }
         assert!(!t.app.dashboard.is_cluster_blackout());
+        // Consume initial sync `black-panel off`.
+        assert!(!seen_rx.recv_timeout(Duration::from_secs(2)).unwrap());
 
-        // Dispatch WheelButton::Display: toggles cluster Dark AND forwards `dark` to VUC.
+        // Press 1: enters Dark blackout on cluster AND asserts BSI CAN 0x036 BLACK_PANEL=1.
         t.app.input.send(InputEvent::Key {
             key: Key::Wheel(WheelButton::Display),
             action: KeyAction::Press,
         });
         t.frame(false);
         assert!(t.app.dashboard.is_cluster_blackout());
-        assert!(server.join().unwrap(), "WheelButton::Display must still forward `dark` to VUC");
+        assert!(t.app.vehicle.can().black_panel);
+        assert!(seen_rx.recv_timeout(Duration::from_secs(2)).unwrap());
+
+        // Press 2: exits Dark blackout on cluster AND clears BSI CAN 0x036 BLACK_PANEL=0 (waking
+        // the touchscreen).
+        t.app.input.send(InputEvent::Key {
+            key: Key::Wheel(WheelButton::Display),
+            action: KeyAction::Press,
+        });
+        t.frame(false);
+        assert!(!t.app.dashboard.is_cluster_blackout());
+        assert!(!t.app.vehicle.can().black_panel);
+        assert!(!seen_rx.recv_timeout(Duration::from_secs(2)).unwrap());
+
         drop(t);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn microphone_toggle_and_live_capture_indicator_render_cleanly_even_with_sidebar_collapsed() {
+        use nac_vuc::protocol::{GuestMessage, HostMessage, VERSION};
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
+        let (mic_live_tx, mic_live_rx) = std::sync::mpsc::channel();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "hello 1");
+            stream
+                .write_all(
+                    format!(
+                        "{}{}",
+                        GuestMessage::Hello { version: VERSION }.line(),
+                        GuestMessage::Microphone { capturing: true }.line()
+                    )
+                    .as_bytes(),
+                )
+                .unwrap();
+            stream.flush().unwrap();
+            let _ = mic_live_tx.send(());
+            for line in reader.lines() {
+                let Ok(line) = line else { break };
+                if let Ok(Some(HostMessage::Microphone { enabled })) = HostMessage::parse(&line) {
+                    let _ = cmd_tx.send(enabled);
+                }
+            }
+        });
+
+        let mut t = TestApp::new("mic-ui", false);
+        assert!(t.app.settings().saved().use_pc_microphone, "PC microphone defaults ON");
+        t.app.attach_vuc = Some(addr);
+        t.app.vehicle.set_ignition(true);
+        loop {
+            t.frame(false);
+            match mic_live_rx.recv_timeout(Duration::from_millis(5)) {
+                Ok(()) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    panic!("VUC test server exited before completing handshake");
+                }
+            }
+        }
+        assert!(cmd_rx.recv_timeout(Duration::from_secs(2)).unwrap());
+
+        // Wait until the app observes `mic capturing`.
+        let mut saw_capturing = false;
+        for _ in 0..50 {
+            let texts = t.frame_texts();
+            if texts.iter().any(|s| s == "Mic active")
+                && texts.iter().any(|s| s == "Microphone active (listening)")
+                && texts.iter().any(|s| s == "Use this PC's microphone")
+            {
+                saw_capturing = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(saw_capturing, "must render both sidebar and status-bar live mic indicators");
+
+        // Collapse sidebar: status bar must STILL show the live "Mic active" pill!
+        t.app.sidebar.settings_mut_for_test().set_show_sidebar(false);
+        let collapsed_texts = t.frame_texts();
+        assert!(
+            collapsed_texts.iter().any(|s| s == "Mic active"),
+            "live mic indicator must remain visible when sidebar is collapsed: {collapsed_texts:?}"
+        );
+
+        // Toggle OFF via SidebarAction: sends `mic off` over VUC.
+        t.app.apply_sidebar_actions(
+            &t.ctx.clone(),
+            vec![SidebarAction::UsePcMicrophone(false)],
+            Instant::now(),
+        );
+        assert!(!cmd_rx.recv_timeout(Duration::from_secs(2)).unwrap());
+        drop(t);
+        server.join().unwrap();
     }
 
     /// Spawns a test VUC server that completes `hello 1` + eager initial sync, then forwards

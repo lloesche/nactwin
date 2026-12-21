@@ -91,15 +91,29 @@ What the firmware plays leaves the machine through a **virtio sound device** (QE
   the position by the time since the last completion, as PulseAudio times its writes by it. The streams thus run at the host's
   pace, like DMA at the interface's frame clock, whether the sound reaches speakers or not;
 - QEMU mixes the streams into one output, the part of the DSP's job that matters for listening;
-- capture streams (the DSP's returns, the microphone) and the ASRC front end's playback run on a
-  timer in the driver: capture delivers silence. The device's capture streams are never opened,
-  so nothing on the host is recorded.
+- **the microphone** (`hw:soundsoundgener,1` capture, opened by speech recognition via
+  `/etc/asound.conf`'s `pcm.voice` route plugin) uses the virtio sound device's first capture
+  stream (stream 5) when enabled via `/sys/class/misc/nac_mic/enabled`. For host privacy, stream 5
+  is configured and started only while the guest capture stream is actively running and enabled,
+  and is stopped and released immediately when capture stops, closes, or is muted—so the host's
+  microphone stays closed while the unit is idle or muted. Because `pcm.voice` applies a `16×`
+  (`+24 dB`) linear gain (`ttable { 0.0 16 }`) to compensate for the Dirana3 front end, the driver
+  attenuates captured audio by `1/16` (`-24 dB`) on channel 0 and zeroes channel 1 so speech
+  recognition receives unclipped 16-bit PCM. When muted, the stream runs on a kernel timer
+  delivering silence. Writing raw 16 kHz mono `S16_LE` PCM to `/dev/nac_mic` feeds deterministic
+  test audio into the same capture stream; reading `/dev/nac_mic` reports live capture state
+  transitions (`'1'`/`'0'`) to `nac-vucd` so the app can display a live microphone indicator;
+- other capture streams (the DSP's returns, Bluetooth) and the ASRC front end's playback run on a
+  timer in the driver: capture delivers silence.
 
 Where the sound goes is the machine's choice ([`Sound`](../crates/nac-emu/src/sound.rs)): the
-`nactwin` app plays it on the PC's default output device (QEMU's `dsound` driver on Windows,
-PulseAudio on Linux, CoreAudio on macOS); `nac-boot` keeps it silent unless given
-`--sound host`, so test machines stay quiet. A silent machine still clocks its streams (QEMU's
-`none` driver plays at the real pace).
+`nactwin` app plays it on the PC's default output device and (when "Use this PC's microphone" is
+enabled, default on) captures from the PC's default input device only while the guest opens
+`hw:soundsoundgener,1` capture (QEMU's `dsound` driver on Windows, PulseAudio on Linux, CoreAudio
+on macOS); `nac-boot` keeps it silent unless given `--sound host` and leaves `/sys/class/misc/nac_mic/enabled`
+off (`0`) until enabled over the VUC link (`mic on`), so headless test machines stay quiet and
+never open the host microphone. A silent machine still clocks its streams (QEMU's `none` driver
+plays at the real pace).
 
 The **audio DSP** is the Dirana3, emulated with its AM/FM tuners as a component of its own
 ([dirana.md](dirana.md)): `avDiranaBoot` boots it (reset and handshake GPIOs, RAM patches and

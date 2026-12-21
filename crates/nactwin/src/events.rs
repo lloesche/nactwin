@@ -157,8 +157,8 @@ impl WheelButton {
             | WheelButton::CruiseMemory
             | WheelButton::LimitCruisePush => Unit::Engine,
             WheelButton::DriverAssist | WheelButton::ModeOk => Unit::Cluster,
-            WheelButton::Display
-            | WheelButton::Voice
+            WheelButton::Display => Unit::Vehicle,
+            WheelButton::Voice
             | WheelButton::VolumeUp
             | WheelButton::VolumeDown
             | WheelButton::AudioOk
@@ -170,11 +170,11 @@ impl WheelButton {
     }
 
     /// The button as the head unit's vehicle controller reports it (its HNet code), for the
-    /// head unit's controls (the right pod and display blackout).
+    /// head unit's controls (the right pod). Display blackout goes through the BSI's CAN `0x036`
+    /// `BLACK_PANEL` bit rather than `Key::Dark`.
     pub fn vuc_key(self) -> Option<nac_vuc::keys::Key> {
         use nac_vuc::keys::Key as Vuc;
         match self {
-            WheelButton::Display => Some(Vuc::Dark),
             WheelButton::Voice => Some(Vuc::WheelVoice),
             WheelButton::VolumeUp => Some(Vuc::WheelVolumeUp),
             WheelButton::VolumeDown => Some(Vuc::WheelVolumeDown),
@@ -189,7 +189,8 @@ impl WheelButton {
             | WheelButton::CruiseMemory
             | WheelButton::LimitCruisePush
             | WheelButton::DriverAssist
-            | WheelButton::ModeOk => None,
+            | WheelButton::ModeOk
+            | WheelButton::Display => None,
         }
     }
 }
@@ -502,7 +503,7 @@ mod tests {
         assert_eq!(InputEvent::LimitCruise(LimitCruise::Limit).owner(), Unit::Engine);
         assert_eq!(Key::Wheel(WheelButton::DriverAssist).owner(), Unit::Cluster);
         assert_eq!(Key::Wheel(WheelButton::ModeOk).owner(), Unit::Cluster);
-        assert_eq!(Key::Wheel(WheelButton::Display).owner(), Unit::HeadUnit);
+        assert_eq!(Key::Wheel(WheelButton::Display).owner(), Unit::Vehicle);
         assert_eq!(Key::Wheel(WheelButton::Source).owner(), Unit::HeadUnit);
         assert_eq!(Key::Wheel(WheelButton::AudioOk).owner(), Unit::HeadUnit);
         assert_eq!(Key::Wheel(WheelButton::MenuOk).owner(), Unit::HeadUnit);
@@ -560,7 +561,7 @@ mod tests {
         assert_eq!(Key::Wheel(WheelButton::VolumeUp).vuc_key(), Some(keys::Key::WheelVolumeUp));
         assert_eq!(Key::Wheel(WheelButton::AudioOk).vuc_key(), Some(keys::Key::WheelAudioOk));
         assert_eq!(Key::Wheel(WheelButton::MenuOk).vuc_key(), Some(keys::Key::WheelMenuOk));
-        assert_eq!(Key::Wheel(WheelButton::Display).vuc_key(), Some(keys::Key::Dark));
+        assert_eq!(Key::Wheel(WheelButton::Display).vuc_key(), None, "the BSI's (CAN 0x036)");
         assert_eq!(Key::Wheel(WheelButton::CruisePlus).vuc_key(), None, "the engine's");
         assert_eq!(Key::Wheel(WheelButton::ModeOk).vuc_key(), None, "the cluster's");
         assert_eq!(Key::Panel(PanelKey::Hazard).vuc_key(), None, "the vehicle's");

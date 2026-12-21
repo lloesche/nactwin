@@ -33,6 +33,8 @@ pub enum Event {
     Popup { popup: Popup, open: bool },
     /// Startup reached the full operational target (normal shutdown runs without boot-sync delay).
     Operational,
+    /// Whether the guest is currently capturing from the host PC's microphone.
+    Microphone { capturing: bool },
     /// The head unit has finished shutting down and the host may cut its power.
     PowerOff,
     /// A VUC watchdog fired (lifesign stopped or power-FSM timeout expired); `reset` is true if
@@ -75,6 +77,9 @@ impl ControlLink {
                 on_event(Event::Popup { popup, open });
             }
             Ok(Some(GuestMessage::Operational)) => on_event(Event::Operational),
+            Ok(Some(GuestMessage::Microphone { capturing })) => {
+                on_event(Event::Microphone { capturing });
+            }
             Ok(Some(GuestMessage::ClusterTheme(theme))) => on_event(Event::ClusterTheme(theme)),
             Ok(Some(GuestMessage::PowerOff)) => on_event(Event::PowerOff),
             Ok(Some(GuestMessage::Watchdog { reset })) => on_event(Event::Watchdog { reset }),

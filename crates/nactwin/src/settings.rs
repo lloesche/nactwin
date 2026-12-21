@@ -11,6 +11,7 @@
 //!   "language": "german",
 //!   "cluster_theme": 3,
 //!   "radio_sound": true,
+//!   "use_pc_microphone": true,
 //!   "watchdog": "reset",
 //!   "clock_offset_minutes": 0,
 //!   "shutdown_media_evo": false,
@@ -31,6 +32,9 @@
 //! - `language`: the car's display language (`"german"` by default). See [`Language::ALL`].
 //! - `radio_sound`: whether the radio's station plays on the PC (default: `true`, as in the car);
 //!   `--radio-sound` overrides it for one run without saving.
+//! - `use_pc_microphone`: whether the head unit's microphone forwards this PC's default microphone
+//!   while voice recognition opens capture (default: `true`). When `false`, the unit hears silence
+//!   and the PC's microphone is never opened.
 //! - `watchdog`: what the vehicle controller does when the unit's lifesign stops or a VUC power
 //!   timeout expires — `"reset"` (the default, as in the car) or `"log"` (reports it without
 //!   resetting); `--watchdog` overrides it for one run without saving.
@@ -119,6 +123,8 @@ pub struct Settings {
     pub driving_aids: nac_vuc::can::DrivingAids,
     pub vehicle_settings: nac_vuc::can::VehicleSettings,
     pub radio_sound: bool,
+    /// Forward the PC's default microphone while the head unit captures voice input.
+    pub use_pc_microphone: bool,
     #[serde(with = "watchdog_serde")]
     pub watchdog: Watchdog,
     pub shutdown_media_evo: bool,
@@ -166,6 +172,7 @@ impl Default for Settings {
             driving_aids: Default::default(),
             vehicle_settings: Default::default(),
             radio_sound: true,
+            use_pc_microphone: true,
             watchdog: Watchdog::Reset,
             shutdown_media_evo: false,
             usb_video: false,
@@ -376,6 +383,15 @@ impl UserSettings {
             return false;
         }
         self.saved.watchdog = watchdog;
+        true
+    }
+
+    /// Updates the persisted PC microphone toggle. Returns `true` if the setting changed.
+    pub fn set_use_pc_microphone(&mut self, enabled: bool) -> bool {
+        if self.saved.use_pc_microphone == enabled {
+            return false;
+        }
+        self.saved.use_pc_microphone = enabled;
         true
     }
 
@@ -769,6 +785,7 @@ mod tests {
             climate: nac_vuc::can::climate::Climate { rear: false, ..Default::default() },
             driving_aids: nac_vuc::can::DrivingAids { lane_keeping: true, ..Default::default() },
             radio_sound: false,
+            use_pc_microphone: false,
             watchdog: Watchdog::Log,
             shutdown_media_evo: true,
             usb_video: true,

@@ -19,7 +19,7 @@ use nac_vuc::can::{
 use nac_vuc::protocol::HostMessage;
 
 use crate::dashboard::UpperDisplay;
-use crate::events::{InputEvent, Key, KeyAction, KeyFobButton, PanelKey};
+use crate::events::{InputEvent, Key, KeyAction, KeyFobButton, PanelKey, WheelButton};
 
 /// Holding START/STOP this long after switching the ignition off cuts the unit's power, as a
 /// disconnected battery does (without a shutdown).
@@ -187,6 +187,7 @@ impl Bsi {
         self.can.ignition = if on { Ignition::On } else { Ignition::Off };
         self.can.life_phase = if on { LifePhase::Normal } else { LifePhase::Standby };
         self.can.shutdown_media = false;
+        self.can.black_panel = false;
         self.clock_at = None;
         self.power_cut_at = None;
         self.wakeup_at = None;
@@ -224,6 +225,7 @@ impl Bsi {
             }
         } else {
             let was_on = self.can.is_ignition_on();
+            self.set_black_panel(false, &mut update.messages);
             self.set_can_ignition(Ignition::Off, &mut update.messages);
             if self.can.life_phase.is_awake() {
                 self.resume_economy_budget(now, &mut update.messages);
@@ -335,6 +337,7 @@ impl Bsi {
     pub fn on_power_off(&mut self, now: Instant) {
         self.pause_economy_budget(now);
         self.can.life_phase = LifePhase::Standby;
+        self.can.black_panel = false;
         self.can.radio_toggle = false;
         self.clock_at = None;
         self.power_cut_at = None;
@@ -387,6 +390,7 @@ impl Bsi {
             }
             (Key::KeyFob(KeyFobButton::Lock), KeyAction::Press) => self.set_locked(true, now),
             (Key::KeyFob(KeyFobButton::Unlock), KeyAction::Press) => self.set_locked(false, now),
+            (Key::Wheel(WheelButton::Display), KeyAction::Press) => self.toggle_black_panel(),
             _ => BsiUpdate::default(),
         }
     }
@@ -584,6 +588,25 @@ impl Bsi {
         if self.can.electrical_network != net {
             self.can.electrical_network = net;
             out.push(HostMessage::ElectricalNetwork(net));
+        }
+    }
+
+    /// Toggles the BSI's display blackout request (`BLACK_PANEL` in CAN `0x036` bit 27) when
+    /// ignition is on. Pressing once blanks the touchscreen; pressing again clears the bit and
+    /// wakes the touchscreen, matching the car's steering-wheel dark-screen button.
+    pub fn toggle_black_panel(&mut self) -> BsiUpdate {
+        if !self.can.is_ignition_on() {
+            return BsiUpdate::default();
+        }
+        let mut update = BsiUpdate::default();
+        self.set_black_panel(!self.can.black_panel, &mut update.messages);
+        update
+    }
+
+    fn set_black_panel(&mut self, active: bool, out: &mut Vec<HostMessage>) {
+        if self.can.black_panel != active {
+            self.can.black_panel = active;
+            out.push(HostMessage::BlackPanel { active });
         }
     }
 

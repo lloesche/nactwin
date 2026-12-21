@@ -16,7 +16,7 @@ use super::cluster::labels::{self, Lettering, labels};
 use super::cluster::{self, ClusterSlots};
 use super::fit::Fit;
 use super::hatch;
-use super::motion::{Op, Paint};
+use super::motion::{AccDistance, Op, Paint};
 use super::raster::Sprites;
 use super::theme::ClusterPalette;
 use super::{ClusterVideo, STALE_TINT, SpriteKey};
@@ -29,6 +29,7 @@ pub(super) struct UpperContext<'a> {
     pub cluster: Option<&'a Cluster>,
     pub palette: &'a ClusterPalette,
     pub map: Option<&'a ClusterVideo>,
+    pub acc_distance: AccDistance,
 }
 
 impl UpperContext<'_> {
@@ -36,9 +37,25 @@ impl UpperContext<'_> {
         labels(self.vehicle.language)?.lettering(id)
     }
 
-    fn text_bounds(&self, id: &str) -> Rect {
+    pub(super) fn text_bounds(&self, id: &str) -> Rect {
         self.art.motion_fields.get(id).map_or_else(|| self.art.layer_bounds(id), |f| f.ink_box)
     }
+}
+
+/// Appends a recoloured backdrop layer and its hatched overlay into `shapes`.
+pub(super) fn push_backdrop<'a>(
+    ctx: &UpperContext<'a>,
+    bg: &'static str,
+    shapes: &mut Vec<Cow<'a, Shape>>,
+) {
+    shapes.extend(
+        ctx.art
+            .layer(bg)
+            .iter()
+            .enumerate()
+            .map(|(idx, shape)| ctx.palette.recolor_shape(bg, idx, shape)),
+    );
+    shapes.extend(hatch::static_layer_shapes(ctx.art, ctx.palette, bg).into_iter().map(Cow::Owned));
 }
 
 /// Executes every display-list operation in `ops` back to front.
@@ -98,6 +115,9 @@ pub(super) fn draw(
             }
             Paint::LayeredRecipe { backdrop, recipe } => {
                 draw_recipe(&target, fit, sprites, ctx, Some(backdrop), recipe);
+            }
+            Paint::AccOverlay { backdrop, recipe } => {
+                cluster::draw_acc_overlay(&target, fit, sprites, ctx, backdrop, recipe);
             }
             Paint::Brick { color, rect, cell } => {
                 target.rect_filled(fit.snap_rect(rect), 0.0, ctx.palette.bricks[color.index()]);
@@ -164,16 +184,7 @@ fn draw_recipe(
     sprites.draw(painter, fit, SpriteKey::Recipe { backdrop, recipe, translated }, || {
         let mut shapes: Vec<Cow<'_, Shape>> = Vec::new();
         if let Some(bg) = backdrop {
-            shapes.extend(
-                ctx.art
-                    .layer(bg)
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, shape)| ctx.palette.recolor_shape(bg, idx, shape)),
-            );
-            shapes.extend(
-                hatch::static_layer_shapes(ctx.art, ctx.palette, bg).into_iter().map(Cow::Owned),
-            );
+            push_backdrop(ctx, bg, &mut shapes);
         }
         shapes.extend(ids.iter().filter(|id| !translated || ctx.lettering(id).is_none()).flat_map(
             |id| {

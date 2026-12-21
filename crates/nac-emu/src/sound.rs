@@ -67,7 +67,8 @@ impl fmt::Display for AudioDriver {
 
 /// The device's streams. QEMU makes the first half of them, rounded up, playback streams and
 /// the rest capture streams; the guest driver plays the unit's five playback interfaces on
-/// streams 0 to 4 and never opens a capture stream (nothing of the host is recorded).
+/// streams 0 to 4 and uses stream 5 for the microphone (`hw:soundsoundgener,1` capture) only
+/// while enabled and actively opened by the guest.
 pub const SOUND_STREAMS: u32 = 9;
 
 /// QEMU's id of the machine's audio backend.

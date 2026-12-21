@@ -17,10 +17,12 @@
 //! emulator wording rather than verified cluster strings (see `docs/cluster.md`). Nothing is
 //! drawn for any head-unit field the firmware has not transmitted or has cleared.
 
+mod acc;
 mod dials;
 mod guidance;
 pub(super) mod labels;
 
+pub(super) use self::acc::draw_acc_overlay;
 use self::dials::{AnzeigenGeometry, FuelGeometry, check_dials_artwork};
 pub(super) use self::dials::{draw_anzeigen, draw_fuel, draw_personal_widget};
 

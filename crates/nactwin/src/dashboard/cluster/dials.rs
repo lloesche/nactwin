@@ -12,12 +12,14 @@ use eframe::egui::{Painter, Rect, pos2, vec2};
 use nac_cluster::PersonalWidget;
 use nac_vuc::can::Vehicle as CarState;
 
-use super::labels::labels;
+use super::acc::{ACC_INACTIVE_BAND_ALPHA, acc_band_index, acc_wedge_shift, shift_acc_wedges};
+use super::labels::{Labels, labels};
 use crate::dashboard::SpriteKey;
 use crate::dashboard::art::{Artwork, MotionRecipe, Shape};
 use crate::dashboard::cluster_fonts::{ClusterText, OutlinedLayer, TextAlign, anchored_growth_box};
 use crate::dashboard::fit::Fit;
 use crate::dashboard::hatch;
+use crate::dashboard::motion::AccDistance;
 use crate::dashboard::raster::Sprites;
 use crate::dashboard::upper::UpperContext;
 
@@ -393,8 +395,13 @@ pub(in crate::dashboard) fn draw_personal_widget(
         let id = layer.as_str();
         let paths = ctx.art.personal_layer(id);
 
+        let acc_setting = (id == "assist-setting"
+            && (localized.is_some() || ctx.acc_distance != AccDistance::Normal))
+            .then(|| Labels::acc_distance(ctx.vehicle.language, ctx.acc_distance));
         let reading = personal_trip_reading(id);
-        if let Some(value) = reading.or_else(|| localized.and_then(|l| l.widget(id))) {
+        if let Some(value) =
+            acc_setting.or(reading).or_else(|| localized.and_then(|l| l.widget(id)))
+        {
             text.draw_outlined(
                 ctx.art,
                 sprites,
@@ -416,6 +423,38 @@ pub(in crate::dashboard) fn draw_personal_widget(
                 },
             );
             continue;
+        }
+        if widget == PersonalWidget::DrivingAids {
+            if let Some(band) = acc_band_index(id)
+                && !ctx.acc_distance.band_active(band)
+            {
+                let mut dimmed = painter.clone();
+                dimmed.multiply_opacity(ACC_INACTIVE_BAND_ALPHA);
+                sprites.draw_offset(&dimmed, fit, SpriteKey::PersonalLayer(id), offset, || {
+                    paths.iter().collect()
+                });
+                continue;
+            }
+            if id == "assist-markers" && ctx.acc_distance != AccDistance::Normal {
+                sprites.draw_offset(
+                    painter,
+                    fit,
+                    SpriteKey::PersonalAccMarkers(ctx.acc_distance),
+                    offset,
+                    || {
+                        let band_bounds =
+                            ["assist-band-1", "assist-band-2", "assist-band-3"].map(|b| {
+                                ctx.art
+                                    .personal_layer(b)
+                                    .iter()
+                                    .fold(Rect::NOTHING, |acc, s| acc.union(s.path.bounds()))
+                            });
+                        let (center_x, dx, dy) = acc_wedge_shift(band_bounds, ctx.acc_distance);
+                        paths.iter().map(|s| shift_acc_wedges(s, center_x, dx, dy)).collect()
+                    },
+                );
+                continue;
+            }
         }
         let clipped;
         let target = match id {

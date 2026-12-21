@@ -26,7 +26,7 @@ use crate::machine;
 use crate::session::{Phase, Session};
 use crate::settings::{Language, Place, RadioSound, SettingsError, UserSettings};
 use crate::ssh::{SshForward, SshUiEvent, show_machine_ssh};
-use crate::ui::{ChipState, ERROR_TEXT, chip_state, console_toggle};
+use crate::ui::{ChipState, ERROR_TEXT, Mark, chip_state, console_toggle};
 use crate::usb::UsbPassthrough;
 use crate::vuc::VucStatus;
 
@@ -49,6 +49,7 @@ pub(crate) enum SidebarAction {
     ShutdownMediaEvo(bool),
     StartSshForward,
     StopSshForward,
+    UsePcMicrophone(bool),
 }
 
 /// Borrowed state the sidebar renders and updates during one frame.
@@ -107,6 +108,11 @@ impl Sidebar {
 
     pub(crate) fn settings(&self) -> &UserSettings {
         &self.settings
+    }
+
+    #[cfg(test)]
+    pub(crate) fn settings_mut_for_test(&mut self) -> &mut UserSettings {
+        &mut self.settings
     }
 
     /// Leave room for the cockpit until the user asks for the controls in a narrow window.
@@ -193,7 +199,7 @@ impl Sidebar {
 
         ui.separator();
         ui.heading("Settings");
-        self.settings_section(ui, session, &mut actions, attached, weather_available);
+        self.settings_section(ui, session, &mut actions, attached, weather_available, vuc_status);
         for event in ssh.show_controls(
             ui,
             self.settings.saved().expose_ssh_lan,
@@ -305,6 +311,7 @@ impl Sidebar {
         actions: &mut Vec<SidebarAction>,
         attached: bool,
         weather_available: bool,
+        vuc_status: VucStatus,
     ) {
         let effective = self.settings.effective();
         if let Some(resets) = setting_checkbox(
@@ -340,6 +347,29 @@ impl Sidebar {
         ) && self.settings.set_radio_sound(radio_on)
         {
             self.apply_and_save_settings(session);
+        }
+
+        let mic_enabled = self.settings.saved().use_pc_microphone;
+        if let Some(enabled) = setting_checkbox(
+            ui,
+            "Use this PC's microphone",
+            mic_enabled,
+            None,
+            "On by default: opens your PC's default microphone only while the head unit is \
+             actively listening for voice commands (never while idle). Off: the unit hears \
+             silence and your microphone stays closed. Applies immediately.",
+        ) && self.settings.set_use_pc_microphone(enabled)
+        {
+            self.apply_and_save_settings(session);
+            actions.push(SidebarAction::UsePcMicrophone(enabled));
+        }
+        if vuc_status.mic_capturing {
+            ui.horizontal(|ui| {
+                Mark::Error.show(ui);
+                ui.label(RichText::new("Microphone active (listening)").color(ERROR_TEXT));
+            });
+        } else if !self.settings.saved().use_pc_microphone {
+            ui.label(RichText::new("Microphone muted (unit hears silence)").small().weak());
         }
 
         ui.horizontal(|ui| {

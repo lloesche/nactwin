@@ -76,8 +76,12 @@ pub struct Path {
 const CURVE_STEPS: usize = 12;
 
 impl Path {
+    pub fn map_points(&self, f: impl Fn(Pos2) -> Pos2) -> Path {
+        Path { segments: self.segments.iter().map(|s| s.map(&f)).collect() }
+    }
+
     pub fn transformed(&self, m: &Affine) -> Path {
-        Path { segments: self.segments.iter().map(|s| s.map(|p| m.apply(p))).collect() }
+        self.map_points(|p| m.apply(p))
     }
 
     /// The bounds of all its points, control points included: a box the path is sure to lie in.

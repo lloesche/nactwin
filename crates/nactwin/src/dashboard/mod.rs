@@ -138,7 +138,19 @@ enum SpriteKey {
     PersonalLayer(&'static str),
     LayerSlice(&'static str, usize, usize),
     Group(&'static [&'static str]),
-    Recipe { backdrop: Option<&'static str>, recipe: MotionRecipe, translated: bool },
+    Recipe {
+        backdrop: Option<&'static str>,
+        recipe: MotionRecipe,
+        translated: bool,
+    },
+    AccOverlay {
+        backdrop: Option<&'static str>,
+        recipe: MotionRecipe,
+        distance: motion::AccDistance,
+        replace_title: bool,
+        replace_gap: bool,
+    },
+    PersonalAccMarkers(motion::AccDistance),
     AnzeigenBackdrop,
     AnzeigenRevScale,
     ClusterRadio(RadioArtwork),
@@ -218,7 +230,8 @@ impl Dashboard {
         self.sprites.retain(|key| match key {
             SpriteKey::Layer(id) | SpriteKey::LayerSlice(id, _, _) => !theme::is_themed_layer(id),
             SpriteKey::Group(ids) => !ids.iter().any(|&id| theme::is_themed_layer(id)),
-            SpriteKey::Recipe { backdrop, recipe, .. } => {
+            SpriteKey::Recipe { backdrop, recipe, .. }
+            | SpriteKey::AccOverlay { backdrop, recipe, .. } => {
                 !backdrop.is_some_and(theme::is_themed_layer)
                     && !self.art.recipe(*recipe).iter().any(|id| theme::is_themed_layer(id))
             }
@@ -226,6 +239,7 @@ impl Dashboard {
             SpriteKey::Plate(_)
             | SpriteKey::Pose(_)
             | SpriteKey::PersonalLayer(_)
+            | SpriteKey::PersonalAccMarkers(_)
             | SpriteKey::AnzeigenRevScale
             | SpriteKey::IdleNeedle
             | SpriteKey::ClusterRadio(_) => true,
@@ -233,11 +247,13 @@ impl Dashboard {
     }
 
     /// Feeds cockpit input events to the dashboard's cluster animation state machine at `now`,
-    /// observing `upper` first so input never depends on a prior cockpit paint frame. Returns
-    /// `true` when the cluster's visual state changed and a repaint should be scheduled.
-    pub fn apply_input(&mut self, event: &InputEvent, upper: UpperDisplay, now: Instant) -> bool {
-        self.motion.observe(upper, now);
-        self.motion.apply(event, now, &self.art.motion_timing)
+    /// observing `vehicle` (upper display phase and BSI `BLACK_PANEL` blackout) first so input
+    /// never depends on a prior cockpit paint frame. Returns `true` when the cluster's visual
+    /// state changed and a repaint should be scheduled.
+    pub fn apply_input(&mut self, event: &InputEvent, vehicle: &Bsi, now: Instant) -> bool {
+        self.motion.observe(vehicle.upper_display(), now);
+        let blackout_changed = self.motion.set_blackout(vehicle.can().black_panel, now);
+        self.motion.apply(event, now, &self.art.motion_timing) || blackout_changed
     }
 
     /// Desired LVDS2 video mode for the head unit's cluster display (`0x2d7`): `FullScreen` while
@@ -285,6 +301,7 @@ impl Dashboard {
         now: Instant,
     ) {
         self.motion.observe(vehicle.upper_display(), now);
+        self.motion.set_blackout(vehicle.can().black_panel, now);
         if self.console_enlarged
             && let Some(link) = console
         {
@@ -312,6 +329,7 @@ impl Dashboard {
             feed: displays.cluster_map.as_ref().map(|m| m.mode),
             guidance: self.cluster_guidance && cluster::has_guidance(cluster),
             personal: personal_slots(cluster),
+            ..Scene::default()
         };
         let upper_ops = self.motion.frame(now, scene, &art.motion_timing);
         // The VUC switches to NoVideo as soon as the last navigation slot is deselected.
@@ -330,6 +348,7 @@ impl Dashboard {
             cluster,
             palette: &self.palette,
             map: displays.cluster_map.as_ref().or(self.last_window.as_ref()),
+            acc_distance: self.motion.acc_distance(),
         };
         for step in &self.steps {
             match step {
@@ -699,6 +718,7 @@ mod tests {
                         cluster: None,
                         palette: &dashboard.palette,
                         map: None,
+                        acc_distance: dashboard.motion.acc_distance(),
                     };
                     upper::draw(ui.painter(), &fit, &mut dashboard.sprites, &frame, &ops);
                 },
@@ -994,17 +1014,17 @@ mod tests {
         // 3. MODE drawer + switch to Minimal hides speed-scale outlines/fuel and removes map.
         assert!(dashboard.apply_input(
             &InputEvent::Rotate { rotary: Rotary::Mode, steps: 1 },
-            UpperDisplay::Cluster,
+            &vehicle,
             t_clear + Duration::from_millis(10),
         ));
         assert!(dashboard.apply_input(
             &InputEvent::Rotate { rotary: Rotary::Mode, steps: 2 },
-            UpperDisplay::Cluster,
+            &vehicle,
             t_clear + Duration::from_millis(20),
         ));
         assert!(dashboard.apply_input(
             &InputEvent::Key { key: Key::Wheel(WheelButton::ModeOk), action: KeyAction::Press },
-            UpperDisplay::Cluster,
+            &vehicle,
             t_clear + Duration::from_millis(30),
         ));
         let t_minimal = t_clear + Duration::from_millis(30 + 1050);
@@ -1021,17 +1041,17 @@ mod tests {
         // 4. MODE drawer + switch to Fahrhilfen restores scale/fuel while keeping map off.
         assert!(dashboard.apply_input(
             &InputEvent::Rotate { rotary: Rotary::Mode, steps: 1 },
-            UpperDisplay::Cluster,
+            &vehicle,
             t_minimal + Duration::from_millis(10),
         ));
         assert!(dashboard.apply_input(
             &InputEvent::Rotate { rotary: Rotary::Mode, steps: -3 },
-            UpperDisplay::Cluster,
+            &vehicle,
             t_minimal + Duration::from_millis(20),
         ));
         assert!(dashboard.apply_input(
             &InputEvent::Key { key: Key::Wheel(WheelButton::ModeOk), action: KeyAction::Press },
-            UpperDisplay::Cluster,
+            &vehicle,
             t_minimal + Duration::from_millis(30),
         ));
         let t_assist = t_minimal + Duration::from_millis(30 + 1050);
@@ -1045,14 +1065,22 @@ mod tests {
         assert!(!assist_tex.contains(&map_tex));
         assert!(assist_tex.len() > minimal_tex.len());
 
-        // 5. Blackout key switches instantly to Dark endpoint: omits scale & fuel sprites.
-        assert!(dashboard.apply_input(
-            &InputEvent::Key { key: Key::Wheel(WheelButton::Display), action: KeyAction::Press },
-            UpperDisplay::Cluster,
-            t_assist + Duration::from_millis(10),
-        ));
+        // 5. Blackout key toggles BSI BLACK_PANEL and plays the 1050 ms mosaic transition into
+        //    Dark endpoint, then settles at Minimal (omitting scale & fuel sprites).
+        let t_blackout = t_assist + Duration::from_millis(10);
+        let display_press =
+            InputEvent::Key { key: Key::Wheel(WheelButton::Display), action: KeyAction::Press };
+        vehicle.apply(&display_press, t_blackout);
+        assert!(dashboard.apply_input(&display_press, &vehicle, t_blackout));
+        let (_, blackout_mid_tex, _) =
+            draw_frame(&mut dashboard, &vehicle, t_blackout + Duration::from_millis(400));
+        assert!(
+            blackout_mid_tex.len() > minimal_tex.len(),
+            "blackout must animate through mosaic tiles before settling"
+        );
+        let t_blackout_done = t_blackout + motion::timing::CHANGE_DURATION;
         let (blackout_texts, blackout_tex, _) =
-            draw_frame(&mut dashboard, &vehicle, t_assist + Duration::from_millis(10));
+            draw_frame(&mut dashboard, &vehicle, t_blackout_done);
         assert_eq!(
             dashboard.cluster_display_mode(vehicle.upper_display(), None),
             ClusterDisplayMode::NoVideo
@@ -1070,7 +1098,7 @@ mod tests {
             ClusterDisplayMode::NoVideo
         );
         let (dark_texts, dark_tex, _) =
-            draw_frame(&mut dashboard, &vehicle, t_assist + Duration::from_millis(20));
+            draw_frame(&mut dashboard, &vehicle, t_blackout_done + Duration::from_millis(20));
         assert!(
             dark_texts.is_empty(),
             "asleep view must not paint upper-display text: {dark_texts:?}"
@@ -1300,6 +1328,7 @@ mod tests {
                         cluster: None,
                         palette: &dashboard.palette,
                         map: None,
+                        acc_distance: dashboard.motion.acc_distance(),
                     };
                     upper::draw(ui.painter(), &fit, &mut dashboard.sprites, &frame, ops);
                 },
@@ -1416,12 +1445,12 @@ mod tests {
         // Open MODE drawer on Navigation (3), roll up 3 notches to Anzeigen (0), and confirm.
         assert!(dashboard.apply_input(
             &InputEvent::Rotate { rotary: crate::events::Rotary::Mode, steps: 1 },
-            UpperDisplay::Cluster,
+            &vehicle,
             t0,
         ));
         assert!(dashboard.apply_input(
             &InputEvent::Rotate { rotary: crate::events::Rotary::Mode, steps: 3 },
-            UpperDisplay::Cluster,
+            &vehicle,
             t0 + Duration::from_millis(50),
         ));
         assert!(dashboard.apply_input(
@@ -1429,7 +1458,7 @@ mod tests {
                 key: Key::Wheel(crate::events::WheelButton::ModeOk),
                 action: crate::events::KeyAction::Press,
             },
-            UpperDisplay::Cluster,
+            &vehicle,
             t0 + Duration::from_millis(100),
         ));
         assert_eq!(dashboard.motion.view(), motion::ClusterView::Anzeigen);
@@ -1562,12 +1591,12 @@ mod tests {
         // Open MODE drawer on Navigation (3), roll up 1 notch to Personal (2), and confirm.
         assert!(dashboard.apply_input(
             &InputEvent::Rotate { rotary: crate::events::Rotary::Mode, steps: 1 },
-            UpperDisplay::Cluster,
+            &vehicle,
             t0,
         ));
         assert!(dashboard.apply_input(
             &InputEvent::Rotate { rotary: crate::events::Rotary::Mode, steps: 1 },
-            UpperDisplay::Cluster,
+            &vehicle,
             t0 + Duration::from_millis(50),
         ));
         assert!(dashboard.apply_input(
@@ -1575,7 +1604,7 @@ mod tests {
                 key: Key::Wheel(crate::events::WheelButton::ModeOk),
                 action: crate::events::KeyAction::Press,
             },
-            UpperDisplay::Cluster,
+            &vehicle,
             t0 + Duration::from_millis(100),
         ));
         assert_eq!(dashboard.motion.view(), motion::ClusterView::Personal);
@@ -1936,6 +1965,7 @@ mod tests {
                         cluster: None,
                         palette: &dashboard.palette,
                         map: None,
+                        acc_distance: dashboard.motion.acc_distance(),
                     };
                     upper::draw(ui.painter(), &fit, &mut dashboard.sprites, &frame, ops);
                 },
@@ -2288,5 +2318,95 @@ mod tests {
                 "{button:?}: releasing over an overlay must cancel"
             );
         }
+    }
+
+    #[test]
+    fn driver_assist_button_cycles_acc_distance_across_navigation_fahrhilfen_and_personal() {
+        use crate::events::{KeyAction, WheelButton};
+        use nac_vuc::can::Language;
+        use std::time::Duration;
+
+        let ctx = egui::Context::default();
+        let mut dashboard = Dashboard::new(&ctx, false);
+        let mut vehicle = Bsi::default();
+        vehicle.set_ignition(true);
+        let displays = Displays { touchscreen: None, cluster_map: None };
+        let (input, _rx) = crate::events::channel();
+        let screen = Rect::from_min_max(Pos2::ZERO, pos2(1600.0, 900.0));
+        let t0 = Instant::now();
+        let acc_press = InputEvent::Key {
+            key: Key::Wheel(WheelButton::DriverAssist),
+            action: KeyAction::Press,
+        };
+
+        let draw_texts = |dashboard: &mut Dashboard, vehicle: &Bsi, at: Instant| {
+            let out = crate::ui::test_frame(
+                &ctx,
+                egui::RawInput { screen_rect: Some(screen), ..Default::default() },
+                |ui| {
+                    dashboard.show(ui, screen, &displays, vehicle, None, &input, None, at);
+                },
+            );
+            collect_painted_shapes(&out.shapes).0
+        };
+
+        dashboard.motion.observe(UpperDisplay::Cluster, t0);
+        assert_eq!(dashboard.motion.acc_distance(), motion::AccDistance::Normal);
+
+        // 1. In Navigation (German): press 1 -> Nah, press 2 -> Weit, press 3 -> Normal via SplitAcc
+        //    (German Normal preserves the SVG outline for "Normal", while Nah/Weit draw Questrial).
+        for (idx, (expected_dist, expected_text)) in [
+            (motion::AccDistance::Near, Some("Nah")),
+            (motion::AccDistance::Far, Some("Weit")),
+            (motion::AccDistance::Normal, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let at = t0 + Duration::from_millis(50 * (idx as u64 + 1));
+            assert!(dashboard.apply_input(&acc_press, &vehicle, at));
+            assert_eq!(dashboard.motion.acc_distance(), expected_dist);
+            let texts = draw_texts(&mut dashboard, &vehicle, at);
+            assert!(
+                texts.iter().any(|t| t == "Abstandsregelung"),
+                "German SplitAcc must display Abstandsregelung: {texts:?}"
+            );
+            if let Some(label) = expected_text {
+                assert!(
+                    texts.iter().any(|t| t == label),
+                    "press {} must display {label}: {texts:?}",
+                    idx + 1
+                );
+            }
+        }
+
+        // Auto-dismisses after 4 s.
+        let t_expired = t0 + Duration::from_millis(200) + motion::ACC_CALLOUT_DURATION;
+        let after = draw_texts(&mut dashboard, &vehicle, t_expired);
+        assert!(!after.iter().any(|t| t == "Abstandsregelung"));
+
+        // 2. Switch to English and Fahrhilfen: press -> Near renders "Distance control" + "Near".
+        vehicle.set_language(Language::English);
+        let t_mode = t_expired + Duration::from_millis(10);
+        assert!(dashboard.apply_input(
+            &InputEvent::Rotate { rotary: crate::events::Rotary::Mode, steps: 1 },
+            &vehicle,
+            t_mode,
+        ));
+        assert!(dashboard.apply_input(
+            &InputEvent::Rotate { rotary: crate::events::Rotary::Mode, steps: -1 },
+            &vehicle,
+            t_mode + Duration::from_millis(10),
+        ));
+        assert!(dashboard.apply_input(
+            &InputEvent::Key { key: Key::Wheel(WheelButton::ModeOk), action: KeyAction::Press },
+            &vehicle,
+            t_mode + Duration::from_millis(20),
+        ));
+        let t_assist = t_mode + Duration::from_millis(20) + motion::timing::CHANGE_DURATION;
+        assert!(dashboard.apply_input(&acc_press, &vehicle, t_assist));
+        let en_texts = draw_texts(&mut dashboard, &vehicle, t_assist);
+        assert!(en_texts.iter().any(|t| t == "Distance control"));
+        assert!(en_texts.iter().any(|t| t == "Near"));
     }
 }

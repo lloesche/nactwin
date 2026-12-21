@@ -6,6 +6,7 @@ use nac_vuc::can::Language;
 
 use crate::dashboard::cluster_fonts::{ClusterText, FaceKey};
 use crate::dashboard::fit::Fit;
+use crate::dashboard::motion::AccDistance;
 use crate::dashboard::motion::compose::ITEM_LAYERS;
 use crate::dashboard::motion::timing::VIEW_COUNT;
 
@@ -21,7 +22,7 @@ pub(in crate::dashboard) struct Labels {
     trip_units: [&'static str; 3],
     temperature_unit: &'static str,
     distance_control: &'static str,
-    /// Ordered near, normal and far. The fixed setting uses the middle entry.
+    /// Ordered near, normal and far (`AccDistance::index()`).
     distance: [&'static str; 3],
     rpm: [&'static str; 2],
     rev_unit: &'static str,
@@ -101,6 +102,19 @@ pub(in crate::dashboard) struct Lettering {
 }
 
 impl Labels {
+    /// Localized ACC following-distance heading (`"Abstandsregelung"` in German).
+    pub(in crate::dashboard) fn acc_title(language: Language) -> &'static str {
+        labels(language).map_or("Abstandsregelung", |l| l.distance_control)
+    }
+
+    /// Localized ACC following-distance level (`"Nah"`/`"Normal"`/`"Weit"` in German).
+    pub(in crate::dashboard) fn acc_distance(
+        language: Language,
+        distance: AccDistance,
+    ) -> &'static str {
+        labels(language).map_or_else(|| distance.german_label(), |l| l.distance[distance.index()])
+    }
+
     /// Replaces language-dependent Personal outlines. Scale numbers keep the dial artwork.
     pub(in crate::dashboard) fn widget(&self, layer: &str) -> Option<&'static str> {
         Some(match layer {
@@ -112,7 +126,6 @@ impl Labels {
             "temp-heading" => self.engine_temp,
             "temp-coolant-unit" | "temp-oil-unit" => self.temperature_unit,
             "assist-heading" => self.distance_control,
-            "assist-setting" => self.distance[1],
             "rpm-unit" => self.rpm[0],
             "rpm-factor" => self.rpm[1],
             _ => return None,
@@ -152,6 +165,11 @@ impl Labels {
 }
 
 impl Lettering {
+    /// Constructs a centered pure-white label in `FaceKey::Labels` at `size` scene units.
+    pub(in crate::dashboard) const fn centered(text: &'static str, size: f32) -> Self {
+        Self { text, align: Align::Center, size }
+    }
+
     /// Anchors the translated string to the original German outline's scene bounds.
     pub(in crate::dashboard) fn draw(
         &self,

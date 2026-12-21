@@ -25,11 +25,13 @@
 //! | `ignition <off\|on\|starter\|undefined>` | `ETAT_PRINCIP_SEV` in CAN `0x0F6` |
 //! | `phase <standby\|normal\|switch-to-standby\|wakeup\|com-off>` | `PHASE_VIE` in CAN `0x036` |
 //! | `shutdown-media <on\|off>` | `DMD_EXTINCTION_MEDIA` in CAN `0x036` bit 48 |
+//! | `black-panel <on\|off>` | `BLACK_PANEL` display blackout in CAN `0x036` bit 27 |
 //! | `economy <off\|on\|secondary>` | `ETAT_RESEAU_ELEC` in CAN `0x236` bits 0–3 |
 //! | `radio-toggle <on\|off>` | `CDE_M_A_RADIO` level in CAN `0x036` bit 54 (flipped on each power/volume knob press) |
 //! | `option shutdown-media-evo <on\|off>` | VUC telecoding `OPTION_SHUTDOWN_MEDIA_EVO` (default off) |
 //! | `fast-shutdown` | asks the VUC for a fast shutdown without SPY (`01 11`, 12 s) |
 //! | `supply low`, `supply normal` | the vehicle's supply voltage fell below the head unit's low-voltage threshold, or is back: for the board's low-voltage detector, not the VUC |
+//! | `mic <on\|off>` | whether the emulated microphone forwards the PC's microphone while the guest captures (`off` feeds silence without opening the host mic) |
 //! | `key <key> down`, `key <key> up` | a key went down or up, e.g. `key wheel-volume-up down` (names in [`Key`]) |
 //! | `turn <rotary> <steps>` | a rotary encoder turned, positive clockwise: `turn volume -2` (names in [`Rotary`]) |
 //!
@@ -42,6 +44,7 @@
 //! | `reached <mode>` | the head unit reports that it has reached that mode |
 //! | `popup <name> <open\|close>` | a system pop-up (`01 0b`) the VUC asked the HMI to show or hide |
 //! | `operational` | the head unit finished starting its full user target (normal shutdown runs without a boot-sync delay) |
+//! | `mic <capturing\|idle>` | whether the guest is currently capturing from the host PC microphone |
 //! | `cluster-theme <index>` | a confirmed cluster theme change |
 //! | `power off` | the head unit has shut down: the vehicle cuts its power |
 //! | `watchdog reset`, `watchdog logged` | a VUC watchdog expired (stopped lifesign or power-FSM ready/ack/standby timeout): the VUC resets its SoC now (the link drops), or, with `--watchdog log` ([`crate::config`]), only logged it |
@@ -103,6 +106,10 @@ pub enum HostMessage {
     ShutdownMedia {
         active: bool,
     },
+    /// Display blackout / dark-screen request (`BLACK_PANEL` in CAN `0x036` bit 27).
+    BlackPanel {
+        active: bool,
+    },
     /// Electrical network / economy mode (`ETAT_RESEAU_ELEC` in CAN `0x236` bits 0–3).
     ElectricalNetwork(ElectricalNetwork),
     /// Facade ON/OFF button toggle level (`CDE_M_A_RADIO` in CAN `0x036` bit 54).
@@ -118,6 +125,10 @@ pub enum HostMessage {
     /// The supply voltage is below the low-voltage detector's threshold (`low`), or back above.
     Supply {
         low: bool,
+    },
+    /// Whether the emulated microphone forwards the host PC's microphone when the guest captures.
+    Microphone {
+        enabled: bool,
     },
     Key {
         key: Key,
@@ -149,6 +160,10 @@ pub enum GuestMessage {
     /// Startup reached the full operational target; normal shutdown runs immediately without a
     /// boot-sync delay.
     Operational,
+    /// Whether the guest is currently capturing from the host PC's microphone.
+    Microphone {
+        capturing: bool,
+    },
     /// The head unit has shut down and is to lose power.
     PowerOff,
     /// A VUC watchdog expired (lifesign or power-FSM timeout): resets the SoC (`reset`) or logs.
@@ -214,6 +229,9 @@ impl fmt::Display for HostMessage {
             HostMessage::ShutdownMedia { active } => {
                 write!(f, "shutdown-media {}", on_off(*active))
             }
+            HostMessage::BlackPanel { active } => {
+                write!(f, "black-panel {}", on_off(*active))
+            }
             HostMessage::ElectricalNetwork(mode) => write!(f, "economy {mode}"),
             HostMessage::RadioToggle { active } => {
                 write!(f, "radio-toggle {}", on_off(*active))
@@ -224,6 +242,7 @@ impl fmt::Display for HostMessage {
             HostMessage::FastShutdown => f.write_str("fast-shutdown"),
             HostMessage::Supply { low: true } => f.write_str("supply low"),
             HostMessage::Supply { low: false } => f.write_str("supply normal"),
+            HostMessage::Microphone { enabled } => write!(f, "mic {}", on_off(*enabled)),
             HostMessage::Key { key, down } => {
                 write!(f, "key {} {}", key.name(), if *down { "down" } else { "up" })
             }
@@ -242,6 +261,8 @@ impl fmt::Display for GuestMessage {
                 write!(f, "popup {} {}", popup.name(), if *open { "open" } else { "close" })
             }
             GuestMessage::Operational => f.write_str("operational"),
+            GuestMessage::Microphone { capturing: true } => f.write_str("mic capturing"),
+            GuestMessage::Microphone { capturing: false } => f.write_str("mic idle"),
             GuestMessage::ClusterTheme(theme) => write!(f, "cluster-theme {}", theme.index()),
             GuestMessage::CanShutdown => f.write_str("can-shutdown"),
             GuestMessage::PowerOff => f.write_str("power off"),
@@ -254,7 +275,7 @@ impl fmt::Display for GuestMessage {
     }
 }
 
-const HOST_KEYWORDS: [&str; 20] = [
+const HOST_KEYWORDS: [&str; 22] = [
     "hello",
     "outside-temperature",
     "language",
@@ -268,22 +289,25 @@ const HOST_KEYWORDS: [&str; 20] = [
     "ignition",
     "phase",
     "shutdown-media",
+    "black-panel",
     "economy",
     "radio-toggle",
     "option",
     "fast-shutdown",
     "supply",
+    "mic",
     "key",
     "turn",
 ];
 
-const GUEST_KEYWORDS: [&str; 11] = [
+const GUEST_KEYWORDS: [&str; 12] = [
     "hello",
     "cluster-theme",
     "mode",
     "reached",
     "popup",
     "operational",
+    "mic",
     "power",
     "watchdog",
     "can-shutdown",
@@ -352,6 +376,9 @@ impl HostMessage {
             ["shutdown-media", state] => {
                 parse_on_off(state).map(|active| HostMessage::ShutdownMedia { active })
             }
+            ["black-panel", state] => {
+                parse_on_off(state).map(|active| HostMessage::BlackPanel { active })
+            }
             ["economy", mode] => {
                 ElectricalNetwork::from_name(mode).map(HostMessage::ElectricalNetwork)
             }
@@ -364,6 +391,9 @@ impl HostMessage {
             ["fast-shutdown"] => Some(HostMessage::FastShutdown),
             ["supply", "low"] => Some(HostMessage::Supply { low: true }),
             ["supply", "normal"] => Some(HostMessage::Supply { low: false }),
+            ["mic", state] => {
+                parse_on_off(state).map(|enabled| HostMessage::Microphone { enabled })
+            }
             ["key", key, direction] => Key::from_name(key).and_then(|key| match direction {
                 "down" => Some(HostMessage::Key { key, down: true }),
                 "up" => Some(HostMessage::Key { key, down: false }),
@@ -402,6 +432,8 @@ impl GuestMessage {
             }),
             ["can-shutdown"] => Some(GuestMessage::CanShutdown),
             ["operational"] => Some(GuestMessage::Operational),
+            ["mic", "capturing"] => Some(GuestMessage::Microphone { capturing: true }),
+            ["mic", "idle"] => Some(GuestMessage::Microphone { capturing: false }),
             ["power", "off"] => Some(GuestMessage::PowerOff),
             ["cluster-theme", index] => {
                 index.parse().ok().and_then(ClusterTheme::new).map(GuestMessage::ClusterTheme)
@@ -522,6 +554,8 @@ mod tests {
             HostMessage::LifePhase(LifePhase::ComOff),
             HostMessage::ShutdownMedia { active: true },
             HostMessage::ShutdownMedia { active: false },
+            HostMessage::BlackPanel { active: true },
+            HostMessage::BlackPanel { active: false },
             HostMessage::ElectricalNetwork(ElectricalNetwork::Normal),
             HostMessage::ElectricalNetwork(ElectricalNetwork::Economy),
             HostMessage::ElectricalNetwork(ElectricalNetwork::EconomySecondary),
@@ -532,6 +566,8 @@ mod tests {
             HostMessage::FastShutdown,
             HostMessage::Supply { low: true },
             HostMessage::Supply { low: false },
+            HostMessage::Microphone { enabled: true },
+            HostMessage::Microphone { enabled: false },
             HostMessage::Key { key: Key::WheelVolumeUp, down: true },
             HostMessage::Key { key: Key::Menu, down: false },
             HostMessage::Turn { rotary: Rotary::Volume, steps: -3 },
@@ -555,6 +591,8 @@ mod tests {
             GuestMessage::Popup { popup: Popup::PhoneOngoing, open: false },
             GuestMessage::CanShutdown,
             GuestMessage::Operational,
+            GuestMessage::Microphone { capturing: true },
+            GuestMessage::Microphone { capturing: false },
             GuestMessage::PowerOff,
             GuestMessage::Watchdog { reset: true },
             GuestMessage::Watchdog { reset: false },
@@ -613,6 +651,10 @@ mod tests {
             "phase sleeping",
             "shutdown-media",
             "shutdown-media yes",
+            "black-panel",
+            "black-panel maybe",
+            "mic",
+            "mic maybe",
             "economy",
             "economy turbo",
             "radio-toggle",
@@ -641,6 +683,8 @@ mod tests {
             "popup mode-eco show",
             "power on",
             "operational now",
+            "mic",
+            "mic on",
             "can",
             "can 800 aa",
             "can +328 aa",

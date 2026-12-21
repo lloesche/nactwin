@@ -53,6 +53,8 @@ pub enum Action {
     /// Set the line of the board's low-voltage detector (`low`: undervoltage). The VUC link
     /// carries the vehicle's supply, but the detector is no part of the VUC: it is passed on.
     Supply { low: bool },
+    /// Enable or disable host PC microphone capture in the guest audio driver.
+    Microphone { enabled: bool },
     /// Reset the SoC because a VUC power/lifecycle watchdog expired (becomes a log entry under
     /// `--watchdog log`).
     Reset { reason: &'static str },
@@ -76,6 +78,8 @@ pub struct Vuc {
     can_ready: bool,
     /// Startup reached its full operational target (safe for immediate normal shutdown).
     operational: bool,
+    /// Guest sound driver is currently capturing from the host PC microphone.
+    mic_capturing: bool,
     keypad: Keypad,
 }
 
@@ -88,6 +92,7 @@ impl Vuc {
             vehicle: Vehicle::default(),
             can_ready: false,
             operational: false,
+            mic_capturing: false,
             keypad: Keypad::default(),
         }
     }
@@ -115,6 +120,16 @@ impl Vuc {
         }
         self.operational = true;
         vec![Action::Host(GuestMessage::Operational)]
+    }
+
+    /// Updates whether the guest sound driver is capturing from the host PC microphone and
+    /// notifies the host on transitions (future greetings replay when `capturing` is true).
+    pub fn set_mic_capturing(&mut self, capturing: bool) -> Vec<Action> {
+        if self.mic_capturing == capturing {
+            return Vec::new();
+        }
+        self.mic_capturing = capturing;
+        vec![Action::Host(GuestMessage::Microphone { capturing })]
     }
 
     /// The SoC's GPIO state lines changed (e.g. `OS_BASE_RUNNING` starts `SOC_READY_TIMEOUT`).
@@ -167,6 +182,9 @@ impl Vuc {
                 }
                 if self.operational {
                     actions.push(Action::Host(GuestMessage::Operational));
+                }
+                if self.mic_capturing {
+                    actions.push(Action::Host(GuestMessage::Microphone { capturing: true }));
                 }
                 if self.power.is_powered_off() {
                     actions.push(Action::Host(GuestMessage::PowerOff));
@@ -228,6 +246,10 @@ impl Vuc {
             HostMessage::ShutdownMedia { active } => {
                 self.update_vehicle(now, |v| v.shutdown_media = active)
             }
+            HostMessage::BlackPanel { active } => {
+                self.vehicle.black_panel = active;
+                self.vehicle_frames()
+            }
             HostMessage::ElectricalNetwork(net) => {
                 self.update_vehicle(now, |v| v.electrical_network = net)
             }
@@ -239,14 +261,19 @@ impl Vuc {
             }
             HostMessage::FastShutdown => self.power_event(PowerEvent::RequestFastShutdown, now),
             HostMessage::Supply { low } => vec![Action::Supply { low }],
+            HostMessage::Microphone { enabled } => vec![Action::Microphone { enabled }],
             HostMessage::Key { key, down } => to_key_devices(self.keypad.switch(key, down, now)),
             HostMessage::Turn { rotary, steps } => to_key_devices(rotary_frames(rotary, steps)),
         }
     }
 
-    /// The host has gone: the keys it held are released. The vehicle's state stays as it was.
+    /// The host has gone: the keys it held are released and host microphone forwarding is disabled
+    /// so no capture continues without a visible host indicator. The vehicle's state stays as it
+    /// was.
     pub fn host_gone(&mut self) -> Vec<Action> {
-        to_key_devices(self.keypad.release_all())
+        let mut actions = to_key_devices(self.keypad.release_all());
+        actions.push(Action::Microphone { enabled: false });
+        actions
     }
 
     /// Acts on any expired deadlines.
@@ -905,11 +932,19 @@ mod tests {
         let release = key_frame(Key::Phone, Press::Release);
         assert_eq!(
             vuc.host_gone(),
-            [Action::send(VucDevice::Key, release.clone()), Action::send(VucDevice::Key2, release)],
-            "the key still held, after its long press"
+            [
+                Action::send(VucDevice::Key, release.clone()),
+                Action::send(VucDevice::Key2, release),
+                Action::Microphone { enabled: false },
+            ],
+            "the key still held, after its long press, and microphone capture disabled"
         );
         assert_eq!(vuc.deadline(), None);
-        assert_eq!(vuc.host_gone(), [], "nothing held any more");
+        assert_eq!(
+            vuc.host_gone(),
+            [Action::Microphone { enabled: false }],
+            "nothing held any more; microphone stays muted on disconnect"
+        );
         assert_eq!(vuc.mode(), AppMode::UserOn, "the ignition stays as it was");
     }
 
@@ -1106,6 +1141,59 @@ mod tests {
                 Action::Host(GuestMessage::Mode(AppMode::UserOn)),
                 Action::Host(GuestMessage::Operational),
             ]
+        );
+    }
+
+    #[test]
+    fn black_panel_updates_bsi_can_frame_036() {
+        let now = Instant::now();
+        let mut vuc = booted(now);
+        let ready = wrote_frame(&[0x42, 0, 0, 0, 0, 1]);
+        vuc.device_event(VucDevice::Can, &ready, now);
+
+        let on = vuc.host_message(&HostMessage::BlackPanel { active: true }, now);
+        assert!(vuc.vehicle().black_panel);
+        let bsi_on = vuc.vehicle().frames()[0].clone();
+        assert_ne!(bsi_on[bsi_on.len() - 5] & 0x10, 0);
+        assert!(
+            on.iter()
+                .any(|action| matches!(action, Action::Send { device: VucDevice::Can, frame } if frame == &bsi_on))
+        );
+
+        let off = vuc.host_message(&HostMessage::BlackPanel { active: false }, now);
+        assert!(!vuc.vehicle().black_panel);
+        let bsi_off = vuc.vehicle().frames()[0].clone();
+        assert_eq!(bsi_off[bsi_off.len() - 5] & 0x10, 0);
+        assert!(
+            off.iter()
+                .any(|action| matches!(action, Action::Send { device: VucDevice::Can, frame } if frame == &bsi_off))
+        );
+    }
+
+    #[test]
+    fn microphone_enable_and_capture_state_round_trip() {
+        let now = Instant::now();
+        let mut vuc = booted(now);
+        assert_eq!(
+            vuc.host_message(&HostMessage::Microphone { enabled: true }, now),
+            [Action::Microphone { enabled: true }]
+        );
+        assert_eq!(
+            vuc.set_mic_capturing(true),
+            [Action::Host(GuestMessage::Microphone { capturing: true })]
+        );
+        assert_eq!(vuc.set_mic_capturing(true), [], "idempotent");
+        assert_eq!(
+            vuc.host_message(&HostMessage::Hello { version: VERSION }, now),
+            [
+                Action::Host(GuestMessage::Hello { version: VERSION }),
+                Action::Host(GuestMessage::Mode(AppMode::UserOn)),
+                Action::Host(GuestMessage::Microphone { capturing: true }),
+            ]
+        );
+        assert_eq!(
+            vuc.set_mic_capturing(false),
+            [Action::Host(GuestMessage::Microphone { capturing: false })]
         );
     }
 }

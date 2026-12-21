@@ -478,6 +478,8 @@ pub struct Vehicle {
     pub life_phase: LifePhase,
     /// BSI request to shut off media (`DMD_EXTINCTION_MEDIA`, bit 48 of `0x036`).
     pub shutdown_media: bool,
+    /// Display blackout / dark-screen state (`BLACK_PANEL`, bit 27 of `0x036`).
+    pub black_panel: bool,
     /// Facade ON/OFF button toggle (`CDE_M_A_RADIO`, bit 54 of `0x036`; inhibit bit 55 stays 0).
     pub radio_toggle: bool,
     /// Electrical network / economy mode (`ETAT_RESEAU_ELEC` in `0x236`).
@@ -515,6 +517,7 @@ impl Default for Vehicle {
             ignition: Ignition::On,
             life_phase: LifePhase::Normal,
             shutdown_media: false,
+            black_panel: false,
             radio_toggle: false,
             electrical_network: ElectricalNetwork::Normal,
             language: Language::default(),
@@ -569,6 +572,8 @@ impl Signal {
 pub const ID_BSI: u16 = 0x036;
 /// Day (0) or night (`ETAT_JN`).
 const NIGHT: Signal = Signal::new(26, 1);
+/// Display blackout / dark-screen request (`BLACK_PANEL`, byte 3 `& 0x10`).
+const BLACK_PANEL: Signal = Signal::new(27, 1);
 /// The dashboard's brightness, 0–15 (`LUMINOSITE`).
 const BRIGHTNESS: Signal = Signal::new(28, 4);
 /// The vehicle's life phase (`PHASE_VIE`, byte 4 `& 0x07`).
@@ -878,6 +883,7 @@ impl Vehicle {
                 ID_BSI,
                 frame(&[
                     (NIGHT, 0),
+                    (BLACK_PANEL, u64::from(self.black_panel)),
                     (BRIGHTNESS, 15),
                     (LIFE_PHASE, u64::from(self.life_phase.code())),
                     (SHUTDOWN_MEDIA, u64::from(self.shutdown_media)),
@@ -1055,12 +1061,15 @@ mod tests {
             ignition: Ignition::Starter,
             life_phase: LifePhase::SwitchToStandby,
             shutdown_media: true,
+            black_panel: true,
             radio_toggle: true,
             electrical_network: ElectricalNetwork::Economy,
             ..Vehicle::default()
         };
         let frames = vehicle.frames();
         let bsi = data(&frames, ID_BSI);
+        assert_eq!(bsi[3], 0x10 | 0x0f, "BLACK_PANEL (bit 27) | BRIGHTNESS (15)");
+        assert_eq!(BLACK_PANEL.get(&bsi), 1);
         assert_eq!(bsi[4] & 0x07, 2, "PHASE_VIE = SwitchToStandby");
         assert_eq!(bsi[6], 0x80 | 0x02, "DMD_EXTINCTION_MEDIA | CDE_M_A_RADIO (inhibit bit 0)");
         assert_eq!(SHUTDOWN_MEDIA.get(&bsi), 1);

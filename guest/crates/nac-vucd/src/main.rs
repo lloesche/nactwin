@@ -20,6 +20,7 @@
 //! Messages other than periodic clock ticks are logged (`journalctl -u nac-emu-vuc`).
 
 mod lifesign;
+mod mic;
 mod vlow;
 
 use std::io;
@@ -56,6 +57,8 @@ enum Event {
     Lines(LineEvent),
     /// System startup reached its full operational target.
     Operational,
+    /// Host PC microphone capture started or stopped in `nac-audio`.
+    MicCapturing(bool),
 }
 
 fn main() -> ExitCode {
@@ -124,6 +127,12 @@ fn run() -> io::Result<()> {
     if let Err(err) = watch_operational(events.clone()) {
         log!("watching operational readiness: {err}");
     }
+    let to_vuc = events.clone();
+    if let Err(err) = mic::watch(move |capturing| {
+        let _ = to_vuc.send(Event::MicCapturing(capturing));
+    }) {
+        log!("no microphone control device to watch: {err}");
+    }
     // The vehicle's state outlasts its link: a host that goes away leaves the ignition as it was,
     // but lets go of the keys it held.
     let link = HostPort::open(VUC_PORT_NAME, move |event| match event {
@@ -190,6 +199,7 @@ fn run() -> io::Result<()> {
                 vuc.soc_state(state, now)
             }
             Some(Event::Operational) => vuc.mark_operational(),
+            Some(Event::MicCapturing(capturing)) => vuc.set_mic_capturing(capturing),
             None => Vec::new(),
         };
         if vuc.deadline().is_some_and(|at| now >= at) {
@@ -218,11 +228,17 @@ fn run() -> io::Result<()> {
                         log!("setting the low-voltage detector's line: {err}");
                     }
                 }
+                Action::Microphone { enabled } => {
+                    if let Err(err) = mic::set_enabled(enabled) {
+                        log!("setting microphone capture enable: {err}");
+                    }
+                }
                 Action::Host(message) => {
                     // What the firmware wrote is logged as it arrives.
                     if let GuestMessage::Mode(_)
                     | GuestMessage::Popup { .. }
                     | GuestMessage::Operational
+                    | GuestMessage::Microphone { .. }
                     | GuestMessage::PowerOff = message
                     {
                         log!("{message}");
