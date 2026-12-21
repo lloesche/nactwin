@@ -236,7 +236,7 @@ pub struct Machine {
     gpu_fallback: Option<String>,
     /// The run directory's lock, held for the machine's whole life (and released after QEMU
     /// has stopped: fields drop after [`Drop::drop`]).
-    _lock: File,
+    _lock: RunDirLock,
 }
 
 impl Machine {
@@ -337,19 +337,7 @@ impl Machine {
         }
         let ssh_port = config.atb.then_some(config.ssh_forward).flatten().map(|a| a.port());
         let settle = if ended_stale { Duration::from_secs(5) } else { Duration::ZERO };
-        let ports = match config.ports {
-            Some(ports) => {
-                ensure_ports_free(ports, ssh_port, settle, cancel)?;
-                ports
-            }
-            None => {
-                let free = Ports::free().context(|| "finding free ports".into())?;
-                if ssh_port.is_some() {
-                    ensure_ports_free(free, ssh_port, settle, cancel)?;
-                }
-                free
-            }
-        };
+        let ports = choose_ports(config.ports, ssh_port, settle, cancel)?;
 
         if !config.nand.exists() {
             // A new NAND holds no firmware.
@@ -764,10 +752,24 @@ impl Drop for Machine {
     }
 }
 
-/// Takes the run directory `run_dir` for a machine: an exclusive lock on its lock file, held
-/// as long as the returned file is open. Fails with [`Error::MachineInUse`] while another
-/// program, or another machine of this one, holds it.
-fn lock_run_dir(run_dir: &Path) -> Result<File, Error> {
+/// A run directory taken for a machine, until this is dropped.
+///
+/// Dropping it unlocks the file rather than only closing it: on Unix a child process that this
+/// program is just starting has a copy of the open file until it runs its own program, and a lock
+/// lasts until the last copy is closed. The next machine would find the directory in use.
+#[derive(Debug)]
+struct RunDirLock(File);
+
+impl Drop for RunDirLock {
+    fn drop(&mut self) {
+        // Closing the file is what is left if this fails.
+        let _ = self.0.unlock();
+    }
+}
+
+/// Takes the run directory `run_dir` for a machine: an exclusive lock on its lock file. Fails
+/// with [`Error::MachineInUse`] while another program, or another machine of this one, holds it.
+fn lock_run_dir(run_dir: &Path) -> Result<RunDirLock, Error> {
     let path = run_dir.join(LOCK_FILE);
     let lock = File::options()
         .read(true)
@@ -777,7 +779,7 @@ fn lock_run_dir(run_dir: &Path) -> Result<File, Error> {
         .open(&path)
         .context(|| format!("opening {}", path.display()))?;
     match lock.try_lock() {
-        Ok(()) => Ok(lock),
+        Ok(()) => Ok(RunDirLock(lock)),
         Err(TryLockError::WouldBlock) => Err(Error::MachineInUse { run_dir: run_dir.to_owned() }),
         Err(TryLockError::Error(err)) => Err(err).context(|| format!("locking {}", path.display())),
     }
@@ -821,32 +823,48 @@ fn read_pid_file(pid_file: &Path) -> Result<Option<os::PidFile>, Error> {
     Ok(Some(os::PidFile { pid, path: pid_file.to_string_lossy().into_owned(), written }))
 }
 
-/// Checks that the machine's active ports can be listened on, waiting up to `settle` for them
-/// to be released. QEMU would otherwise fail to start, or the machine's clients reach another
-/// emulator.
-///
-/// Probes always bind `127.0.0.1` (never `0.0.0.0`) so host firewall prompts are not triggered; a
-/// loopback probe cannot detect a conflict held exclusively on a non-loopback LAN address.
-fn ensure_ports_free(
-    ports: Ports,
+/// The machine's ports: those the configuration fixes, or free ones. The fixed ones, SSH's (if
+/// forwarded) among them, must be free or become so within `settle`; the others were just found
+/// free.
+fn choose_ports(
+    fixed: Option<Ports>,
     ssh_port: Option<u16>,
     settle: Duration,
     stop: &Stop,
-) -> Result<(), Error> {
-    let mut active: Vec<(u16, &'static str)> = ports.named().into();
-    if let Some(port) = ssh_port {
-        active.push((port, "SSH"));
-    }
-    for (i, &(port, what)) in active.iter().enumerate() {
+) -> Result<Ports, Error> {
+    let ports = match fixed {
+        Some(ports) => ports,
+        None => Ports::free().context(|| "finding free ports".into())?,
+    };
+    let ssh = ssh_port.map(|port| (port, "SSH"));
+    let named = ports.named();
+    ensure_distinct(&named.iter().copied().chain(ssh).collect::<Vec<_>>())?;
+    let unchecked = fixed.into_iter().flat_map(Ports::named).chain(ssh);
+    await_free(&unchecked.collect::<Vec<_>>(), settle, stop)?;
+    Ok(ports)
+}
+
+/// Refuses port 0 and a port given twice.
+fn ensure_distinct(named: &[(u16, &'static str)]) -> Result<(), Error> {
+    for (i, &(port, what)) in named.iter().enumerate() {
         if port == 0 {
             return Err(Error::Config(format!("port 0 is not a valid fixed port for {what}")));
         }
-        if let Some(&(_, other)) = active[i + 1..].iter().find(|&&(p, _)| p == port) {
+        if let Some(&(_, other)) = named[i + 1..].iter().find(|&&(p, _)| p == port) {
             return Err(Error::Config(format!("port {port} is given for both {what} and {other}")));
         }
     }
+    Ok(())
+}
+
+/// Checks that `ports` can be listened on, waiting up to `settle` for them to be released. QEMU
+/// would otherwise fail to start, or the machine's clients reach another emulator.
+///
+/// Probes always bind `127.0.0.1` (never `0.0.0.0`) so host firewall prompts are not triggered; a
+/// loopback probe cannot detect a conflict held exclusively on a non-loopback LAN address.
+fn await_free(ports: &[(u16, &'static str)], settle: Duration, stop: &Stop) -> Result<(), Error> {
     let deadline = Deadline::after(settle).with_stop(stop);
-    for (port, what) in active {
+    for &(port, what) in ports {
         while TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err() {
             or_timeout(deadline.sleep(Duration::from_millis(200)), || Error::PortInUse {
                 port,
@@ -862,42 +880,55 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_port_in_use_is_reported() {
+    fn a_port_in_use_is_reported_until_it_is_released() {
         let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let busy = taken.local_addr().unwrap().port();
-        let ports = Ports { qmp: busy, ..Ports::free().unwrap() };
         let stop = Stop::default();
-        let err = ensure_ports_free(ports, None, Duration::ZERO, &stop).unwrap_err();
+        let err = await_free(&[(busy, "QMP")], Duration::ZERO, &stop).unwrap_err();
         assert!(matches!(err, Error::PortInUse { port, what: "QMP" } if port == busy), "{err}");
         drop(taken);
-        ensure_ports_free(ports, None, Duration::from_secs(2), &stop).unwrap();
+        // A child process that another test is just starting may hold a copy for a moment.
+        await_free(&[(busy, "QMP")], Duration::from_secs(30), &stop).unwrap();
     }
 
     #[test]
-    fn a_port_given_twice_is_refused() {
-        let free = Ports::free().unwrap();
-        let ports = Ports { serial: free.shell, ..free };
-        let err = ensure_ports_free(ports, None, Duration::ZERO, &Stop::default()).unwrap_err();
-        assert!(matches!(err, Error::Config(_)), "{err}");
-        assert!(err.to_string().contains("shell and serial console"), "{err}");
+    fn a_port_given_twice_or_port_0_is_refused() {
+        let ports = Ports::free().unwrap();
+        let refused = |ports, ssh_port| match choose_ports(
+            Some(ports),
+            ssh_port,
+            Duration::ZERO,
+            &Stop::default(),
+        ) {
+            Err(Error::Config(reason)) => reason,
+            other => panic!("{other:?}"),
+        };
+        let twice = refused(Ports { serial: ports.shell, ..ports }, None);
+        assert!(twice.contains("shell and serial console"), "{twice}");
+        let twice = refused(ports, Some(ports.qmp));
+        assert!(twice.contains("QMP and SSH"), "{twice}");
+        assert!(refused(ports, Some(0)).contains("port 0"));
     }
 
     #[test]
-    fn ssh_port_is_checked_on_loopback_only_when_requested() {
+    fn a_busy_ssh_port_is_reported_while_the_other_ports_are_free_ones() {
         let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let busy = taken.local_addr().unwrap().port();
-        let ports = Ports::free().unwrap();
-        let stop = Stop::default();
-        let err = ensure_ports_free(ports, Some(busy), Duration::ZERO, &stop).unwrap_err();
+        let choose = |ssh_port| choose_ports(None, ssh_port, Duration::ZERO, &Stop::default());
+        let err = choose(Some(busy)).unwrap_err();
         assert!(matches!(err, Error::PortInUse { port, what: "SSH" } if port == busy), "{err}");
-        ensure_ports_free(ports, None, Duration::ZERO, &stop).unwrap();
+        choose(None).unwrap();
+    }
 
-        let err = ensure_ports_free(ports, Some(0), Duration::ZERO, &stop).unwrap_err();
-        assert!(matches!(err, Error::Config(_)), "{err}");
-
-        let err = ensure_ports_free(ports, Some(ports.qmp), Duration::ZERO, &stop).unwrap_err();
-        assert!(matches!(err, Error::Config(_)), "{err}");
-        assert!(err.to_string().contains("QMP and SSH"), "{err}");
+    #[test]
+    fn a_busy_fixed_port_is_reported() {
+        let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        // The first port checked, so no other one can be reported instead.
+        let shell = taken.local_addr().unwrap().port();
+        let ports = Ports { shell, ..Ports::free().unwrap() };
+        assert_eq!(ports.named()[0].0, shell);
+        let err = choose_ports(Some(ports), None, Duration::ZERO, &Stop::default()).unwrap_err();
+        assert!(matches!(err, Error::PortInUse { port, .. } if port == shell), "{err}");
     }
 
     #[test]
@@ -907,8 +938,11 @@ mod tests {
         let first = lock_run_dir(&dir).unwrap();
         let err = lock_run_dir(&dir).unwrap_err();
         assert!(matches!(&err, Error::MachineInUse { run_dir } if *run_dir == dir), "{err}");
+        // As in a child process that is just starting.
+        let copy = first.0.try_clone().unwrap();
         drop(first);
         drop(lock_run_dir(&dir).unwrap());
+        drop(copy);
         fs::remove_dir_all(dir).unwrap();
     }
 

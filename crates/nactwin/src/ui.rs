@@ -105,6 +105,25 @@ pub(crate) fn mic_live_pill(ui: &mut Ui) {
     .on_hover_text("The head unit is currently capturing audio from this PC's microphone.");
 }
 
+/// Draws a row that comes and goes: `add` shows `row`, if there is one.
+///
+/// egui numbers the widgets of a [`Ui`] in order and knows them by that number. Were a row simply
+/// left out, the widgets below it would be renumbered: a click in progress would go to a
+/// neighbour and a text field would lose the focus. This takes up one number either way, and no
+/// space without a row.
+pub(crate) fn optional_row<T, R>(
+    ui: &mut Ui,
+    row: Option<T>,
+    add: impl FnOnce(&mut Ui, T) -> R,
+) -> Option<R> {
+    if let Some(row) = row {
+        Some(ui.scope(|ui| add(ui, row)).inner)
+    } else {
+        ui.skip_ahead_auto_ids(1);
+        None
+    }
+}
+
 /// Runs a headless egui frame. There is no renderer to consume the texture updates.
 #[cfg(test)]
 pub(crate) fn test_frame(
@@ -120,6 +139,17 @@ pub(crate) fn test_frame(
     });
     output.textures_delta.clear();
     output
+}
+
+/// The number egui gives the widget that follows what `draw` draws.
+#[cfg(test)]
+pub(crate) fn next_id_after(draw: impl Fn(&mut Ui)) -> egui::Id {
+    let mut next = None;
+    let _ = test_frame(&egui::Context::default(), Default::default(), |ui| {
+        draw(ui);
+        next = Some(ui.next_auto_id());
+    });
+    next.unwrap()
 }
 
 /// A label can match a test by text while the renderer draws a missing-glyph box.
@@ -145,5 +175,25 @@ fn check_glyphs(fonts: &mut egui::epaint::text::FontsView<'_>, shape: &Shape) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_optional_row_keeps_the_numbering_and_takes_no_space_when_absent() {
+        let draw = |ui: &mut Ui, row: Option<&str>| {
+            let top = ui.next_widget_position();
+            optional_row(ui, row, |ui, text| {
+                ui.label(text);
+                ui.label(text);
+            });
+            let height = ui.next_widget_position().y - top.y;
+            assert_eq!(height > 0.0, row.is_some());
+        };
+        let absent = next_id_after(|ui| draw(ui, None));
+        assert_eq!(next_id_after(|ui| draw(ui, Some("row"))), absent);
     }
 }

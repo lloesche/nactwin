@@ -27,7 +27,7 @@ use crate::machine;
 use crate::session::{Phase, Session};
 use crate::settings::{Language, Place, RadioSound, SettingsError, UserSettings};
 use crate::ssh::{SshForward, SshUiEvent, show_machine_ssh};
-use crate::ui::{ChipState, ERROR_TEXT, Mark, chip_state, console_toggle};
+use crate::ui::{ChipState, ERROR_TEXT, Mark, chip_state, console_toggle, optional_row};
 use crate::usb::UsbPassthrough;
 use crate::vuc::VucStatus;
 
@@ -171,7 +171,7 @@ impl Sidebar {
         unit_status(session, vehicle, attached, display, vuc_status).show(ui);
 
         ui.separator();
-        if let Some(error) = self.settings.read_error() {
+        let overwrite = optional_row(ui, self.settings.read_error(), |ui, error| {
             ui.label(
                 RichText::new(format!(
                     "Could not read settings.json ({error}). Changes below apply to this run \
@@ -180,13 +180,12 @@ impl Sidebar {
                 .small()
                 .color(ERROR_TEXT),
             );
-            if ui
-                .button("Overwrite settings.json")
+            ui.button("Overwrite settings.json")
                 .on_hover_text("Replace the unreadable settings.json with the current settings")
                 .clicked()
-            {
-                self.overwrite_settings(session);
-            }
+        });
+        if overwrite == Some(true) {
+            self.overwrite_settings(session);
         }
 
         self.coding.set_revision(session.coding_revision());
@@ -257,23 +256,24 @@ impl Sidebar {
         ui.separator();
         ui.heading("Files");
         let license = chip_state(session.installed(), session.media(), FileKind::License);
-        match license {
-            ChipState::Installed(_) => {
-                ui.weak("Optional unit license saved");
-            }
-            ChipState::Pending(_) => {
-                ui.weak("Optional unit license pending");
-            }
-            ChipState::Absent | ChipState::Given => {}
-        }
+        let license = match license {
+            ChipState::Installed(_) => Some("Optional unit license saved"),
+            ChipState::Pending(_) => Some("Optional unit license pending"),
+            ChipState::Absent | ChipState::Given => None,
+        };
+        optional_row(ui, license, |ui, text| ui.weak(text));
         egui::ScrollArea::vertical().id_salt("files").show(ui, |ui| {
-            if session.notices().is_empty() {
-                ui.label(RichText::new("Drop firmware, maps or a key onto the window.").weak());
-            }
-            for notice in session.notices().iter().rev() {
-                let text = RichText::new(&notice.text);
-                ui.label(if notice.is_error { text.color(ERROR_TEXT) } else { text });
-            }
+            // One scope for all notices, as `optional_row` has: more of them leave the numbering
+            // of what follows alone.
+            ui.scope(|ui| {
+                if session.notices().is_empty() {
+                    ui.label(RichText::new("Drop firmware, maps or a key onto the window.").weak());
+                }
+                for notice in session.notices().iter().rev() {
+                    let text = RichText::new(&notice.text);
+                    ui.label(if notice.is_error { text.color(ERROR_TEXT) } else { text });
+                }
+            });
             if let Phase::Running { endpoints, version }
             | Phase::SwitchingOff { endpoints, version } = session.phase()
             {
@@ -372,14 +372,17 @@ impl Sidebar {
             self.apply_and_save_settings(session);
             actions.push(SidebarAction::UsePcMicrophone(enabled));
         }
-        if vuc_status.mic_capturing {
+        let capturing = vuc_status.mic_capturing;
+        optional_row(ui, capturing.then_some(()), |ui, ()| {
             ui.horizontal(|ui| {
                 Mark::Error.show(ui);
                 ui.label(RichText::new("Microphone active (listening)").color(ERROR_TEXT));
             });
-        } else if !self.settings.saved().use_pc_microphone {
+        });
+        let muted = !capturing && !self.settings.saved().use_pc_microphone;
+        optional_row(ui, muted.then_some(()), |ui, ()| {
             ui.label(RichText::new("Microphone muted (unit hears silence)").small().weak());
-        }
+        });
 
         ui.horizontal(|ui| {
             ui.label("Language").on_hover_text("The car's display language. Applies immediately.");
@@ -509,12 +512,11 @@ impl Sidebar {
             }
         });
         self.location_button(ui, editable);
-        if !place_overridden && let Some(city) = &self.settings.saved().place_city {
-            ui.label(format!("≈ {city} (from IP)"));
-        }
-        if let Some(error) = &self.place_error {
+        let city = self.settings.saved().place_city.as_ref().filter(|_| !place_overridden);
+        optional_row(ui, city, |ui, city| ui.label(format!("≈ {city} (from IP)")));
+        optional_row(ui, self.place_error.as_ref(), |ui, error| {
             ui.label(RichText::new(error).small().color(ERROR_TEXT));
-        }
+        });
     }
 
     fn location_button(&mut self, ui: &mut Ui, editable: bool) {
@@ -691,12 +693,12 @@ fn weather_controls(
             ui.label(format!("No reading. Using {fixed} °C"));
         }
     });
-    if *real && !attached {
+    optional_row(ui, (*real && !attached).then_some(()), |ui, ()| {
         ui.label(
             "Outside temperature from Open-Meteo for the GPS position (rounded to about 10 km).",
         )
         .on_hover_text("Updated every 15 minutes.");
-    }
+    });
 }
 
 /// Draws a settings checkbox, disabled with `disabled_reason` when pinned or unavailable;
@@ -767,7 +769,8 @@ fn vehicle_section(ui: &mut Ui, vehicle: &Bsi, now: Instant, attached: bool) -> 
         }
     });
 
-    if !vehicle.can().is_ignition_on() && vehicle.can().life_phase.is_awake() {
+    let awake = !vehicle.can().is_ignition_on() && vehicle.can().life_phase.is_awake();
+    optional_row(ui, awake.then_some(()), |ui, ()| {
         ui.horizontal(|ui| {
             let label = match vehicle.can().life_phase {
                 LifePhase::SwitchToStandby => "Bus entering standby…".into(),
@@ -789,14 +792,14 @@ fn vehicle_section(ui: &mut Ui, vehicle: &Bsi, now: Instant, attached: bool) -> 
                 out.push(SidebarAction::SleepBusNow);
             }
         });
-    }
+    });
 
-    if !battery {
+    optional_row(ui, (!battery).then_some(()), |ui, ()| {
         ui.horizontal(|ui| {
             Mark::Missing.show(ui);
             ui.label("Battery disconnected — no 12 V power");
         });
-    }
+    });
     let (label, hover, action) = if battery {
         (
             "Disconnect battery",
@@ -886,6 +889,24 @@ mod tests {
             ));
             assert_eq!(shows("No reading. Using -17 °C"), !available);
         }
+    }
+
+    #[test]
+    fn the_rows_above_the_battery_switch_leave_the_numbering_alone() {
+        let now = Instant::now();
+        let after = |vehicle: &Bsi| {
+            crate::ui::next_id_after(|ui| {
+                vehicle_section(ui, vehicle, now, false);
+            })
+        };
+        let mut vehicle = Bsi::default();
+        vehicle.switch_ignition(true, now);
+        let ignition_on = after(&vehicle);
+        vehicle.switch_ignition(false, now);
+        assert!(vehicle.can().life_phase.is_awake(), "the bus row is shown");
+        assert_eq!(after(&vehicle), ignition_on);
+        vehicle.disconnect_battery();
+        assert_eq!(after(&vehicle), ignition_on);
     }
 
     #[test]

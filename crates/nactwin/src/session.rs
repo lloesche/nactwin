@@ -986,7 +986,7 @@ mod tests {
 
     fn endpoints() -> Endpoints {
         Endpoints {
-            vnc: "127.0.0.1:5900".parse().unwrap(),
+            vnc: "127.0.0.1:1".parse().unwrap(),
             qmp: None,
             shell: None,
             serial: None,

@@ -5,7 +5,7 @@ use nac_csr::wifi::network::{
     DEFAULT_SSID, Network, NetworkError, Security, validate_passphrase, validate_ssid,
 };
 
-use crate::ui::ERROR_TEXT;
+use crate::ui::{ERROR_TEXT, optional_row};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SecurityMode {
@@ -197,7 +197,7 @@ impl Editor {
             }
         });
 
-        if self.mode == SecurityMode::Wpa2 {
+        optional_row(ui, (self.mode == SecurityMode::Wpa2).then_some(()), |ui, ()| {
             ui.horizontal(|ui| {
                 ui.label("Passphrase");
                 let response = ui.add(
@@ -214,7 +214,7 @@ impl Editor {
                     self.show_passphrase = !self.show_passphrase;
                 }
             });
-        }
+        });
 
         let draft = self.draft();
         let validation = draft.validate();
@@ -223,9 +223,9 @@ impl Editor {
             .on_hover_text("Apply SSID and security changes live and save to settings.json")
             .clicked();
 
-        if let Err(err) = validation {
+        optional_row(ui, validation.err(), |ui, err| {
             ui.label(RichText::new(err.to_string()).small().color(ERROR_TEXT));
-        }
+        });
         decide_commit(draft, saved, interaction)
     }
 }

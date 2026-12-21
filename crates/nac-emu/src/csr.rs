@@ -348,8 +348,6 @@ fn connect(port: u16, timeout: Duration, stop: &Stop) -> io::Result<TcpStream> {
 
 #[cfg(test)]
 mod tests {
-    use std::net::TcpListener;
-
     use super::*;
 
     /// One source for the unit's Bluetooth address: its hardware info.
@@ -361,10 +359,9 @@ mod tests {
 
     #[test]
     fn connect_retries_refused_port_until_listener_appears_or_stopped() {
-        // Reserve and immediately release an ephemeral loopback port so the initial attempt hits
-        // ConnectionRefused, then stop before timeout to prove Stop wakes the retry promptly.
-        let port =
-            TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
+        // Nothing listens on this reserved port (one just released could be handed to another
+        // test): the attempts are refused, and stopping before the timeout ends the retries.
+        let port = 1;
         let stop = Stop::default();
         let stopper = stop.clone();
         let trigger = thread::spawn(move || {

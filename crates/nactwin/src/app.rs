@@ -455,6 +455,9 @@ impl NactwinApp {
             // Counting into the unit's VUC traffic, which its shutdown adds to.
             let traffic = self.session.vuc_traffic().cloned().unwrap_or_default();
             self.last_cluster_display = self.cluster_display_mode();
+            // The VUC may greet before this frame ends: it gets this snapshot, and changes made
+            // later in the frame are sent.
+            self.refresh_vuc_sync();
             let sync = Arc::clone(&self.vuc_sync);
             let repaint_ctx = ctx.clone();
             self.controls.set_target(
@@ -676,8 +679,8 @@ impl NactwinApp {
         if self.attach.is_none() && machine_stopped {
             self.drive_vehicle(now, |v| v.on_machine_stopped(now));
         }
-        // Tick the BSI ahead of `update_controls` so `vuc_sync` is populated before any new link
-        // thread spawns and can greet.
+        // Tick the BSI ahead of `update_controls` so a new link greets the VUC with the car's
+        // current state.
         self.drive_vehicle(now, |v| v.tick(now));
         self.update_temperature(now);
         self.update_controls(ctx, now);
@@ -1077,7 +1080,7 @@ mod tests {
 
     fn test_endpoints() -> Endpoints {
         Endpoints {
-            vnc: "127.0.0.1:5900".parse().unwrap(),
+            vnc: "127.0.0.1:1".parse().unwrap(),
             qmp: None,
             shell: None,
             serial: None,
@@ -2066,6 +2069,26 @@ mod tests {
     }
 
     #[test]
+    fn a_vuc_that_greets_within_the_frame_that_connects_it_gets_the_saved_state() {
+        use nac_vuc::protocol::{GuestMessage, VERSION};
+        use std::io::{BufRead, BufReader, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut t = TestApp::new("vuc-early-greeting", false);
+        t.app.attach_vuc = Some(listener.local_addr().unwrap());
+        // Only the step of the first frame that connects: the VUC is faster than the rest.
+        t.app.update_controls(&t.ctx, Instant::now());
+
+        let mut vuc = crate::net::test_support::accept_peer(&listener, FRAME_WAIT_TIMEOUT);
+        vuc.write_all(GuestMessage::Hello { version: VERSION }.line().as_bytes()).unwrap();
+        let mut lines = BufReader::new(vuc).lines().map(Result::unwrap);
+        assert_eq!(lines.next().unwrap(), "hello 1");
+        for message in t.app.vuc_sync_messages() {
+            assert_eq!(lines.next().unwrap(), message.line().trim_end());
+        }
+    }
+
+    #[test]
     fn confirmed_climate_survives_a_restart() {
         let rear = nac_vuc::protocol::GuestMessage::Can {
             id: 0x364,
@@ -2154,7 +2177,7 @@ mod tests {
     #[test]
     fn attach_without_links_and_economy_boot_keep_touchscreen_visible() {
         let mut attached = TestApp::new("touchscreen-attach-vnc-only", false);
-        attached.app.attach = Some("127.0.0.1:5900".parse().unwrap());
+        attached.app.attach = Some("127.0.0.1:1".parse().unwrap());
         attached.frame(false);
         assert!(attached.app.touchscreen.is_none());
         assert_eq!(attached.app.controls.status().mode, None);
@@ -2480,7 +2503,7 @@ mod tests {
         });
 
         let mut t = TestApp::new("attach-power-off", false);
-        t.app.attach = Some("127.0.0.1:5900".parse().unwrap());
+        t.app.attach = Some("127.0.0.1:1".parse().unwrap());
         t.app.attach_vuc = Some(addr);
         t.app.vehicle.set_ignition(true);
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -2689,7 +2712,7 @@ mod tests {
 
         // Attached mode ignores DisconnectBattery / ReconnectBattery actions.
         let mut attached = TestApp::new("battery-attached", false);
-        attached.app.attach = Some("127.0.0.1:5900".parse().unwrap());
+        attached.app.attach = Some("127.0.0.1:1".parse().unwrap());
         attached.app.apply_sidebar_actions(
             &attached.ctx,
             vec![SidebarAction::DisconnectBattery],

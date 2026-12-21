@@ -800,6 +800,66 @@ mod tests {
     }
 
     #[test]
+    fn a_click_stays_on_its_device_when_the_one_above_is_unplugged() {
+        use eframe::egui::{self, Event, PointerButton, RawInput};
+
+        let kept = HostDevice { id: "1-3".into(), ..sample_device(ShareState::NotShared) };
+        let ready = |devices| BackendStatus::Ready { devices, notice: None };
+        let backend =
+            FakeBackend::new(ready(vec![sample_device(ShareState::NotShared), kept.clone()]));
+        let usb = UsbPassthrough::spawn_with(backend.clone(), || {});
+        let shows = |count| {
+            move |s: &Snapshot| {
+                let devices = match &s.status {
+                    BackendStatus::Ready { devices, .. } => devices.len(),
+                    _ => 0,
+                };
+                !s.busy && devices == count
+            }
+        };
+        wait_for(&usb, shows(2));
+
+        let ctx = egui::Context::default();
+        let frame = |events| {
+            let input = RawInput { events, ..Default::default() };
+            crate::ui::test_frame(&ctx, input, |ui| {
+                ui.set_width(280.0);
+                usb.show_sidebar(ui, false);
+            })
+        };
+        // The list's scroll area takes a frame to find its size.
+        let _ = frame(vec![]);
+        let share = |shapes: &[egui::epaint::ClippedShape]| {
+            let mut buttons = shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Share" => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            });
+            (buttons.next(), buttons.next())
+        };
+        let (_, Some(pos)) = share(&frame(vec![]).shapes) else { panic!("two devices to share") };
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = frame(vec![Event::PointerMoved(pos), button(true)]);
+        lock(&backend.inner).status = ready(vec![kept]);
+        usb.refresh();
+        wait_for(&usb, shows(1));
+        let _ = frame(vec![]);
+        let _ = frame(vec![button(false)]);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while lock(&backend.inner).actions.is_empty() {
+            assert!(Instant::now() < deadline, "the click was lost");
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert_eq!(lock(&backend.inner).actions, ["share:1-3"]);
+    }
+
+    #[test]
     fn unsupported_backend_publishes_unsupported_status() {
         let usb = UsbPassthrough::spawn_with(Arc::new(UnsupportedBackend), || {});
         let snap = wait_for(&usb, |s| !s.busy && s.status == BackendStatus::Unsupported);

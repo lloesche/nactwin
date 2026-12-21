@@ -12,7 +12,7 @@ use crate::installed::Plan;
 use crate::machine;
 use crate::net::Status;
 use crate::session::{Phase, Session};
-use crate::ui::{ChipState, Mark, chip_state};
+use crate::ui::{ChipState, Mark, chip_state, optional_row};
 use crate::vuc::VucStatus;
 
 /// Snapshot of the VNC display connection, for describing a running head unit in the sidebar.
@@ -45,15 +45,17 @@ impl UnitStatus {
             }
             ui.add(egui::Label::new(RichText::new(&self.title).strong()).wrap());
         });
-        if let Some(fraction) = self.progress {
+        optional_row(ui, self.progress, |ui, fraction| {
             ui.add(egui::ProgressBar::new(fraction).show_percentage());
-        }
-        for StatusLine { text, mark } in &self.lines {
-            ui.horizontal_wrapped(|ui| {
-                mark.show(ui);
-                ui.label(text);
-            });
-        }
+        });
+        optional_row(ui, (!self.lines.is_empty()).then_some(&self.lines), |ui, lines| {
+            for StatusLine { text, mark } in lines {
+                ui.horizontal_wrapped(|ui| {
+                    mark.show(ui);
+                    ui.label(text);
+                });
+            }
+        });
     }
 }
 

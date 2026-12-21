@@ -4,7 +4,8 @@
 //! the log buttons open the app and machine folders.
 
 use std::fs;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::io::Write;
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -14,6 +15,7 @@ use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, RawInput, R
 use nac_broadcast::geo::Position;
 use nac_link::{Stop, Traffic};
 use nac_vuc::config::Watchdog;
+use nac_vuc::protocol::{GuestMessage, VERSION};
 use nactwin::app::{Config, NactwinApp};
 use nactwin::firmware::{
     BootImage, CacheDirs, FileKind, Firmware, FirmwareError, MediaFile, MediaSet, PrepareEvent,
@@ -32,6 +34,10 @@ use nactwin::ssh::SshOp;
 // Leave room for the battery switch, wrapped weather disclosure, SSH setting and Files feedback
 // after a Logs click.
 const SCREEN: Rect = Rect { min: Pos2::ZERO, max: Pos2 { x: 1600.0, y: 1180.0 } };
+
+/// Where nothing listens: a reserved port, unlike those a real emulator or the system's own screen
+/// sharing serves.
+const UNSERVED: &str = "127.0.0.1:1";
 
 struct NullFirmware;
 
@@ -55,6 +61,13 @@ impl Firmware for NullFirmware {
     }
 }
 
+/// The links of a running emulator to attach to.
+#[derive(Default)]
+struct Emulator {
+    display: Option<SocketAddr>,
+    vuc: Option<SocketAddr>,
+}
+
 struct Harness {
     ctx: egui::Context,
     app: NactwinApp,
@@ -67,26 +80,56 @@ struct Harness {
 impl Harness {
     fn new(name: &str, settings: UserSettings, create_machine_run_dir: bool) -> Self {
         let data_dir = fresh_dir(name);
-        Self::build(data_dir, settings, create_machine_run_dir, false, true, None)
+        Self::build(
+            data_dir,
+            settings,
+            create_machine_run_dir,
+            false,
+            true,
+            None,
+            Emulator::default(),
+        )
     }
 
     fn without_atb(name: &str, settings: UserSettings) -> Self {
         let data_dir = fresh_dir(name);
-        Self::build(data_dir, settings, false, false, false, None)
+        Self::build(data_dir, settings, false, false, false, None, Emulator::default())
     }
 
     fn with_start(name: &str) -> Self {
         let data_dir = fresh_dir(name);
-        Self::build(data_dir, UserSettings::default(), false, true, true, None)
+        Self::build(data_dir, UserSettings::default(), false, true, true, None, Emulator::default())
     }
 
     fn with_startup_error(name: &str, error: &str) -> Self {
         let data_dir = fresh_dir(name);
-        Self::build(data_dir, UserSettings::default(), false, false, true, Some(error))
+        Self::build(
+            data_dir,
+            UserSettings::default(),
+            false,
+            false,
+            true,
+            Some(error),
+            Emulator::default(),
+        )
+    }
+
+    /// Attached to a running emulator.
+    fn attached(name: &str, emulator: Emulator) -> Self {
+        let data_dir = fresh_dir(name);
+        Self::build(data_dir, UserSettings::default(), false, false, true, None, emulator)
     }
 
     fn in_dir(data_dir: PathBuf, settings: UserSettings, create_machine_run_dir: bool) -> Self {
-        Self::build(data_dir, settings, create_machine_run_dir, false, true, None)
+        Self::build(
+            data_dir,
+            settings,
+            create_machine_run_dir,
+            false,
+            true,
+            None,
+            Emulator::default(),
+        )
     }
 
     fn build(
@@ -96,6 +139,7 @@ impl Harness {
         start: bool,
         telematics_box: bool,
         startup_error: Option<&str>,
+        emulator: Emulator,
     ) -> Self {
         let machine_dir = data_dir.join("machines/default");
         let machine_logs_dir = machine_dir.join(machine::RUN_DIR);
@@ -117,10 +161,10 @@ impl Harness {
         }
         let config = Config {
             files: Vec::new(),
-            attach: None,
+            attach: emulator.display,
             attach_console: None,
             attach_touch: None,
-            attach_vuc: None,
+            attach_vuc: emulator.vuc,
             enlarge_console: false,
             telematics_box,
             cluster_guidance: nactwin::dashboard::DEFAULT_CLUSTER_GUIDANCE,
@@ -141,12 +185,7 @@ impl Harness {
         h.frame(vec![]);
         h.frame(vec![]);
         // Discovery changes the position of Settings and Logs. Wait before locating controls.
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while h.find_text("Checking USB devices…").is_some() {
-            assert!(Instant::now() < deadline, "USB discovery timed out");
-            std::thread::sleep(Duration::from_millis(20));
-            h.frame(vec![]);
-        }
+        h.wait_until(|h| h.find_text("Checking USB devices…").is_none(), "USB discovery");
         h
     }
 
@@ -156,6 +195,16 @@ impl Harness {
         output.textures_delta.clear();
         self.last_shapes = output.shapes.into_iter().map(|clipped| clipped.shape).collect();
         assert!(!self.has_text_containing("\u{fffd}"), "missing glyph replacement in sidebar");
+    }
+
+    /// Draws frames until `reached`.
+    fn wait_until(&mut self, reached: impl Fn(&Self) -> bool, what: &str) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !reached(self) {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(10));
+            self.frame(vec![]);
+        }
     }
 
     /// Finds the screen center of the first drawn text matching `needle`.
@@ -168,9 +217,11 @@ impl Harness {
         has_text_containing_in(&self.last_shapes, needle)
     }
 
+    /// Clicks what the last frame drew at `pos`. The press comes with the very next frame, which
+    /// egui matches against the last one: news from another thread may move the controls in any
+    /// frame between the two.
     fn click(&mut self, pos: Pos2) {
-        self.frame(vec![Event::PointerMoved(pos)]);
-        self.frame(vec![pointer(pos, true)]);
+        self.frame(vec![Event::PointerMoved(pos), pointer(pos, true)]);
         self.frame(vec![pointer(pos, false)]);
         self.frame(vec![]);
     }
@@ -251,6 +302,81 @@ fn toggling_watchdog_and_radio_sound_in_the_sidebar_saves_settings_json() {
     let loaded = Settings::load(&h.data_dir).unwrap();
     assert!(loaded.usb_video);
     assert!(h.app.settings().effective().usb_video);
+}
+
+#[test]
+fn a_click_counts_although_the_status_above_grows_while_the_button_is_held() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let vnc = listener.local_addr().unwrap();
+    let display = std::thread::spawn(move || {
+        let (mut viewer, _) = listener.accept().unwrap();
+        // The server's side of the RFB handshake: version, no security, accepted, a 1x1 screen
+        // with a pixel format the viewer ignores and no name.
+        viewer.write_all(b"RFB 003.008\n\x01\x01\0\0\0\0\0\x01\0\x01").unwrap();
+        viewer.write_all(&[0; 16 + 4]).unwrap();
+        (viewer, listener)
+    });
+    let mut h = Harness::attached("held-click", Emulator { display: Some(vnc), vuc: None });
+    h.wait_until(|h| !h.has_text_containing("Waiting for the head unit's display"), "display");
+    let display = display.join().unwrap();
+    // However many frames the button is held for, it stays a click.
+    h.ctx.options_mut(|options| options.input_options.max_click_duration = f64::INFINITY);
+
+    let pos = h.find_text("Radio sound").unwrap();
+    h.frame(vec![Event::PointerMoved(pos), pointer(pos, true)]);
+    // The display goes away: its address and error are further status lines, above the settings.
+    drop(display);
+    h.wait_until(|h| h.has_text_containing("Attempt "), "the display's error");
+    assert_ne!(h.find_text("Radio sound").unwrap(), pos, "the checkbox moved");
+    h.frame(vec![pointer(pos, false)]);
+    assert!(!h.app.settings().saved().radio_sound);
+}
+
+/// A sidebar on a VUC link, and the VUC's end of it.
+fn linked_to_vuc(name: &str) -> (Harness, TcpStream) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let vuc = listener.local_addr().unwrap();
+    let h = Harness::attached(name, Emulator { display: None, vuc: Some(vuc) });
+    let (mut vuc, _) = listener.accept().unwrap();
+    vuc.write_all(GuestMessage::Hello { version: VERSION }.line().as_bytes()).unwrap();
+    (h, vuc)
+}
+
+/// The unit starts listening, which adds a row in the middle of the settings.
+fn show_microphone_row(h: &mut Harness, vuc: &mut TcpStream) {
+    vuc.write_all(GuestMessage::Microphone { capturing: true }.line().as_bytes()).unwrap();
+    h.wait_until(|h| h.has_text_containing("Microphone active (listening)"), "microphone row");
+}
+
+#[test]
+fn a_click_stays_on_its_checkbox_when_a_row_appears_among_the_settings() {
+    let (mut h, mut vuc) = linked_to_vuc("click-below-row");
+    h.ctx.options_mut(|options| options.input_options.max_click_duration = f64::INFINITY);
+    let pos = h.find_text("USB video playback (off in the car)").unwrap();
+    h.frame(vec![Event::PointerMoved(pos), pointer(pos, true)]);
+    show_microphone_row(&mut h, &mut vuc);
+    h.frame(vec![pointer(pos, false)]);
+    let saved = h.app.settings().saved();
+    assert!(saved.usb_video);
+    assert!(!saved.shutdown_media_evo, "the neighbour got the click");
+}
+
+#[test]
+fn typing_a_place_goes_on_when_a_row_appears_above_it() {
+    let (mut h, mut vuc) = linked_to_vuc("typing-below-row");
+    h.click_text(&Place::DEFAULT.format_input());
+    let select_all = Event::Key {
+        key: Key::A,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    };
+    h.frame(vec![select_all, Event::Text("53.5511".into())]);
+    show_microphone_row(&mut h, &mut vuc);
+    h.frame(vec![Event::Text(", 9.9937".into())]);
+    h.frame(vec![]);
+    assert!(h.find_text("53.5511, 9.9937").is_some());
 }
 
 #[test]
@@ -599,7 +725,7 @@ fn ssh_forwarding_starts_stops_respects_lan_toggle_and_clears_on_machine_stop() 
         ) -> Result<Box<dyn Machine>, MachineError> {
             Ok(Box::new(StoppableMachine {
                 endpoints: Endpoints {
-                    vnc: "127.0.0.1:5900".parse().unwrap(),
+                    vnc: UNSERVED.parse().unwrap(),
                     qmp: Some(self.qmp),
                     shell: None,
                     serial: None,
@@ -615,7 +741,7 @@ fn ssh_forwarding_starts_stops_respects_lan_toggle_and_clears_on_machine_stop() 
 
     let data_dir = fresh_dir("ssh-runtime-fwd");
     let machine_dir = data_dir.join("machines/default");
-    let qmp: SocketAddr = "127.0.0.1:4545".parse().unwrap();
+    let qmp: SocketAddr = UNSERVED.parse().unwrap();
     let stopped = Arc::new(AtomicBool::new(false));
     let seen = Arc::new(Mutex::new(Vec::<(SocketAddr, SshOp)>::new()));
     let seen_exec = Arc::clone(&seen);
@@ -657,19 +783,9 @@ fn ssh_forwarding_starts_stops_respects_lan_toggle_and_clears_on_machine_stop() 
         last_shapes: Vec::new(),
     };
 
-    let wait_until = |h: &mut Harness, pred: &dyn Fn(&Harness) -> bool, what: &str| {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !pred(h) {
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
-            std::thread::sleep(Duration::from_millis(10));
-            h.frame(vec![]);
-        }
-    };
-
     // Wait for USB discovery and fake machine start. Nothing is forwarded automatically at start.
-    wait_until(
-        &mut h,
-        &|h| {
+    h.wait_until(
+        |h| {
             h.find_text("Checking USB devices…").is_none() && h.has_text_containing("firmware test")
         },
         "machine running",
@@ -680,7 +796,7 @@ fn ssh_forwarding_starts_stops_respects_lan_toggle_and_clears_on_machine_stop() 
 
     // Start forwarding with LAN off -> 127.0.0.1, button flips to Stop, command shown.
     h.click_text("Start SSH forwarding");
-    wait_until(&mut h, &|h| h.find_text("Stop SSH forwarding").is_some(), "SSH active");
+    h.wait_until(|h| h.find_text("Stop SSH forwarding").is_some(), "SSH active");
     let local_addr = match seen.lock().unwrap()[0] {
         (addr, SshOp::Add(listen)) => {
             assert_eq!(addr, qmp);
@@ -699,7 +815,7 @@ fn ssh_forwarding_starts_stops_respects_lan_toggle_and_clears_on_machine_stop() 
 
     // Stop forwarding -> Remove called, button returns to Start, command hidden.
     h.click_text("Stop SSH forwarding");
-    wait_until(&mut h, &|h| h.find_text("Start SSH forwarding").is_some(), "SSH stopped");
+    h.wait_until(|h| h.find_text("Start SSH forwarding").is_some(), "SSH stopped");
     assert_eq!(seen.lock().unwrap()[1], (qmp, SshOp::Remove(local_addr)));
     assert!(!h.has_text_containing("ssh root@127.0.0.1 -p"));
 
@@ -707,7 +823,7 @@ fn ssh_forwarding_starts_stops_respects_lan_toggle_and_clears_on_machine_stop() 
     h.click_text("Expose SSH on LAN");
     assert!(h.app.settings().saved().expose_ssh_lan);
     h.click_text("Start SSH forwarding");
-    wait_until(&mut h, &|h| h.find_text("Stop SSH forwarding").is_some(), "SSH LAN active");
+    h.wait_until(|h| h.find_text("Stop SSH forwarding").is_some(), "SSH LAN active");
     let lan_addr = match seen.lock().unwrap()[2] {
         (addr, SshOp::Add(listen)) => {
             assert_eq!(addr, qmp);
@@ -721,7 +837,7 @@ fn ssh_forwarding_starts_stops_respects_lan_toggle_and_clears_on_machine_stop() 
 
     // Stopping the machine clears forwarding state immediately.
     stopped.store(true, Ordering::SeqCst);
-    wait_until(&mut h, &|h| h.find_text("Start SSH forwarding").is_some(), "cleared on stop");
+    h.wait_until(|h| h.find_text("Start SSH forwarding").is_some(), "cleared on stop");
     assert!(!h.has_text_containing("ssh root@127.0.0.1 -p"));
 }
 

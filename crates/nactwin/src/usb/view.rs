@@ -1,10 +1,10 @@
 //! Platform-neutral sidebar view for physical USB device passthrough.
 
-use eframe::egui::{self, Align, Color32, Layout, RichText, Ui};
+use eframe::egui::{self, Align, Color32, Layout, RichText, Ui, UiBuilder};
 use nac_usb::{BackendStatus, BridgeStatus, HostDevice, SecurityNotice, ShareState};
 
-use super::{AttachedSummary, Feedback, UsbPassthrough};
-use crate::ui::{ERROR_TEXT, Mark};
+use super::{AttachedSummary, Feedback, Snapshot, UsbPassthrough};
+use crate::ui::{ERROR_TEXT, Mark, optional_row};
 
 /// Warning amber for security notices or devices whose host driver was forcefully replaced.
 const WARN_TEXT: Color32 = Color32::from_rgb(240, 175, 70);
@@ -13,9 +13,7 @@ pub(super) fn show_sidebar(usb: &UsbPassthrough, ui: &mut Ui, machine_running: b
     let snap = usb.snapshot();
     ui.horizontal(|ui| {
         ui.heading("USB");
-        if snap.busy {
-            ui.spinner();
-        }
+        optional_row(ui, snap.busy.then_some(()), |ui, ()| ui.spinner());
         if snap.status != BackendStatus::Unsupported {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add_enabled(!snap.busy, egui::Button::new("Refresh").small()).clicked() {
@@ -25,20 +23,29 @@ pub(super) fn show_sidebar(usb: &UsbPassthrough, ui: &mut Ui, machine_running: b
         }
     });
 
-    match &snap.feedback {
-        Some(Feedback::Note(note)) => {
-            ui.label(RichText::new(note).weak().small());
-        }
-        Some(Feedback::Error(error)) => {
-            ui.label(RichText::new(error).color(ERROR_TEXT).small());
-        }
-        None => {}
-    }
+    optional_row(ui, snap.feedback.as_ref(), |ui, feedback| match feedback {
+        Feedback::Note(note) => ui.label(RichText::new(note).weak().small()),
+        Feedback::Error(error) => ui.label(RichText::new(error).color(ERROR_TEXT).small()),
+    });
 
-    for item in &snap.attached {
-        show_attached_row(usb, ui, item, snap.busy);
-    }
+    optional_row(ui, (!snap.attached.is_empty()).then_some(&snap.attached), |ui, attached| {
+        for item in attached {
+            device_row(ui, &item.device, |ui| show_attached_row(usb, ui, item, snap.busy));
+        }
+    });
 
+    // The backend's state replaces all of this at once.
+    ui.scope(|ui| show_status(usb, ui, &snap, machine_running));
+}
+
+/// Draws a device's row under an id of the device's own: rows of other devices coming and going
+/// above it must not hand a click on its buttons to another device.
+fn device_row(ui: &mut Ui, device: &HostDevice, add: impl FnOnce(&mut Ui)) {
+    let id = ui.make_persistent_id(&device.id);
+    ui.scope_builder(UiBuilder::new().scope_id(id), add);
+}
+
+fn show_status(usb: &UsbPassthrough, ui: &mut Ui, snap: &Snapshot, machine_running: bool) {
     match &snap.status {
         BackendStatus::Unsupported => {
             ui.label(RichText::new("No USB backend on this platform yet.").weak());
@@ -54,11 +61,11 @@ pub(super) fn show_sidebar(usb: &UsbPassthrough, ui: &mut Ui, machine_running: b
             ui.label(RichText::new(err).color(ERROR_TEXT).small());
         }
         BackendStatus::Ready { devices, notice } => {
-            if let Some(notice) = notice {
+            optional_row(ui, notice.as_ref(), |ui, notice| {
                 let sharing = !snap.attached.is_empty()
                     || devices.iter().any(|device| !matches!(device.share, ShareState::NotShared));
                 show_security_notice(usb, ui, notice, snap.busy, sharing);
-            }
+            });
             let available: Vec<_> = devices
                 .iter()
                 .filter(|d| !snap.attached.iter().any(|a| a.device.id == d.id))
@@ -75,7 +82,9 @@ pub(super) fn show_sidebar(usb: &UsbPassthrough, ui: &mut Ui, machine_running: b
             }
             egui::ScrollArea::vertical().id_salt("usb").max_height(140.0).show(ui, |ui| {
                 for device in available {
-                    show_available_row(usb, ui, device, machine_running, snap.busy);
+                    device_row(ui, device, |ui| {
+                        show_available_row(usb, ui, device, machine_running, snap.busy);
+                    });
                 }
             });
         }

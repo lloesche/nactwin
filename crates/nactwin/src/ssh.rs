@@ -24,7 +24,7 @@ use nac_emu::qmp::{Qmp, QmpError};
 use nac_link::Deadline;
 
 use crate::error_chain;
-use crate::ui::ERROR_TEXT;
+use crate::ui::{ERROR_TEXT, optional_row};
 
 /// How long we retry connecting to QEMU's single-client QMP port when it is momentarily busy with
 /// the activity monitor or USB passthrough.
@@ -331,12 +331,10 @@ impl SshForward {
         if !telematics_box && !attached {
             ui.label(RichText::new("SSH requires a telematics box (--no-atb).").small().weak());
         }
-        if let Some(addr) = state.active() {
-            show_ssh_active(ui, addr);
-        }
-        if let Some(err) = self.error() {
+        optional_row(ui, state.active(), show_ssh_active);
+        optional_row(ui, self.error(), |ui, err| {
             ui.label(RichText::new(err).small().color(ERROR_TEXT));
-        }
+        });
         events
     }
 
@@ -555,6 +553,22 @@ mod tests {
 
         let commands = server.join().unwrap();
         assert_eq!(commands, [ssh_hostfwd_add_command(active), ssh_hostfwd_remove_command(active)]);
+    }
+
+    #[test]
+    fn the_rows_below_the_controls_leave_the_numbering_alone() {
+        let mut fwd = SshForward::new(|| {});
+        let mut after = |state, error: Option<&str>| {
+            fwd.state = state;
+            fwd.error = error.map(str::to_owned);
+            crate::ui::next_id_after(|ui| {
+                fwd.show_controls(ui, false, false, true, true);
+            })
+        };
+        let stopped = after(SshForwardState::Stopped, None);
+        let active = SshForwardState::Active("127.0.0.1:4551".parse().unwrap());
+        assert_eq!(after(active, None), stopped);
+        assert_eq!(after(active, Some("failed")), stopped);
     }
 
     #[test]
