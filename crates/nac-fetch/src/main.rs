@@ -11,6 +11,8 @@
 
 use std::{error::Error, io::Read, path::Path, process::ExitCode, time::Duration};
 
+use ureq::tls::{RootCerts, TlsConfig};
+
 use manifest::Entry;
 use vendor::Vendor;
 
@@ -58,11 +60,13 @@ fn run(dir: &Path, groups: &[String]) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// HTTPS only, also after redirects. The time for a whole file is generous (QEMU for Windows is
+/// HTTPS only, also after redirects, with the certificates the system trusts: a company's proxy
+/// may have its own. The time for a whole file is generous (QEMU for Windows is
 /// 190 MB), but a server that stops sending can't hold up a build forever.
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .https_only(true)
+        .tls_config(TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build())
         .user_agent(concat!("nac-fetch/", env!("CARGO_PKG_VERSION")))
         .timeout_connect(Some(Duration::from_secs(30)))
         .timeout_recv_response(Some(Duration::from_secs(60)))

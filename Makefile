@@ -78,10 +78,12 @@ SW_OUTPUT := $(TARGET_DIR)/armv7-unknown-linux-gnueabi/release/libwlxs_sw_output
 SOFT_VIDEO := $(TARGET_DIR)/armv7-unknown-linux-gnueabi/release/libnme_video_soft_shm.so
 
 # The emulated GPU (guest/crates/soft-gpu): its EGL library, and Mesa, built by make mesa
-# (guest/crates/soft-gpu/mesa/build.sh) into SOFT_GPU_PAYLOAD (a tree of guest files). Both are
-# installed only together: without Mesa, the firmware keeps Vivante's EGL.
+# (guest/crates/soft-gpu/mesa/build.sh) into MESA (a tree of guest files). SOFT_GPU_PAYLOAD in
+# local.mk names another such tree to use instead. make run installs both only together: without
+# Mesa, the firmware keeps Vivante's EGL.
 SOFT_GPU := $(TARGET_DIR)/armv7-unknown-linux-gnueabi/release/libegl.so
-SOFT_GPU_PAYLOAD ?= data/soft-gpu/payload
+MESA := data/soft-gpu/payload
+SOFT_GPU_PAYLOAD ?= $(MESA)
 # The EGL library links against Mesa's (see guest/crates/soft-gpu/build.rs).
 export SOFT_GPU_MESA_DIR := $(abspath $(SOFT_GPU_PAYLOAD))/usr/lib/soft-gpu
 SOFT_GPU_MESA := $(wildcard $(SOFT_GPU_PAYLOAD)/usr/lib/*.so* $(SOFT_GPU_PAYLOAD)/usr/lib/soft-gpu/*)
@@ -120,7 +122,7 @@ QEMU_ARM_TEST = $(WSL) --cd '~' --exec sh $(call wsl_path,emu/qemu-arm/tests/che
 OPENSSH_BUILD = $(WSL) --cd '~' --exec sh $(call wsl_path,emu/openssh/build.sh) \
   $(call wsl_path,$(VENDOR_DIR)) "$(OPENSSH_WORK)" $(call wsl_path,$(OPENSSH_DIR))
 MESA_BUILD = $(WSL) --cd '~' --exec sh $(call wsl_path,guest/crates/soft-gpu/mesa/build.sh) \
-  $(call wsl_path,$(VENDOR_DIR)) "$(MESA_WORK)" $(call wsl_path,$(SOFT_GPU_PAYLOAD))
+  $(call wsl_path,$(VENDOR_DIR)) "$(MESA_WORK)" $(call wsl_path,$(MESA))
 else
 KERNEL_WORK ?= data/kernel-build
 KERNEL_HEADERS ?= data/kernel/headers
@@ -134,8 +136,7 @@ QEMU_ARM_BUILD = sh emu/qemu-arm/build.sh --headers "$(KERNEL_HEADERS)" \
 QEMU_ARM_TEST = sh emu/qemu-arm/tests/check.sh "$(QEMU_ARM_WORK)/qemu" "$(QEMU_ARM)" \
   "$(KERNEL_HEADERS)"
 OPENSSH_BUILD = sh emu/openssh/build.sh "$(VENDOR_DIR)" "$(OPENSSH_WORK)" "$(OPENSSH_DIR)"
-MESA_BUILD = sh guest/crates/soft-gpu/mesa/build.sh "$(VENDOR_DIR)" "$(MESA_WORK)" \
-  "$(SOFT_GPU_PAYLOAD)"
+MESA_BUILD = sh guest/crates/soft-gpu/mesa/build.sh "$(VENDOR_DIR)" "$(MESA_WORK)" "$(MESA)"
 endif
 
 # make run: the guest kernel and its module tree (docs/emulator.md), the firmware's decrypted
@@ -198,7 +199,8 @@ NAC_ANGLE_DIR ?=
 # copy of.
 RUNTIME_BUILDS := $(if $(filter $(KERNEL),$(NAC_KERNEL)),kernel) \
   $(if $(filter $(QEMU_ARM),$(NAC_QEMU_ARM)),qemu-arm) \
-  $(if $(filter $(OPENSSH_DIR),$(NAC_OPENSSH_DIR)),openssh)
+  $(if $(filter $(OPENSSH_DIR),$(NAC_OPENSSH_DIR)),openssh) \
+  $(if $(filter $(MESA),$(SOFT_GPU_PAYLOAD)),mesa)
 RUNTIME_QEMU := $(if $(filter $(VENDOR_QEMU),$(NAC_QEMU_DIR)),qemu)
 # make run and make check-lifecycle run NAC_QEMU, which local.mk can set on its own.
 RUN_QEMU := $(if $(findstring $(VENDOR_QEMU)/,$(NAC_QEMU)),fetch-qemu)
@@ -221,7 +223,7 @@ DIAGRAMS_CONFIG := $(DIAGRAMS_DIR)/mermaid.json
 DIAGRAMS_CACHE ?= data/mermaid-cache
 
 .PHONY: all code build guest guest-x86 bench test lint check kernel
-.PHONY: download $(FETCH_TARGETS) qemu-arm qemu-arm-test openssh mesa
+.PHONY: download $(FETCH_TARGETS) qemu-arm qemu-arm-test openssh mesa soft-gpu
 .PHONY: run check-lifecycle runtime dist radio-data diagrams clean
 
 all: dist
@@ -231,7 +233,7 @@ code: build guest guest-x86
 # qemu-arm is built with the kernel's headers, so it needs the kernel's sources too.
 download:
 	$(FETCH) $(sort $(RUNTIME_BUILDS) $(if $(filter qemu-arm,$(RUNTIME_BUILDS)),kernel) \
-	  $(RUNTIME_QEMU) mesa bench)
+	  $(RUNTIME_QEMU) bench)
 
 $(FETCH_TARGETS): fetch-%:
 	$(FETCH) $*
@@ -285,6 +287,11 @@ openssh: fetch-openssh
 mesa: fetch-mesa
 	$(MESA_BUILD)
 
+# The EGL library again, now that Mesa is there to link against: guest builds it with whatever is
+# there, so that it needs no Mesa.
+soft-gpu: guest $(filter mesa,$(RUNTIME_BUILDS))
+	cd guest && $(CARGO) build --release -p soft-gpu
+
 # Shared firmware, daemon, payload, kernel module and QEMU flags passed to nac-boot and nac-check.
 NAC_COMMON_ARGS = --kernel $(NAC_KERNEL) --init $(GUEST_INIT) --qemu-arm $(NAC_QEMU_ARM) \
   --rootfs $(NAC_ROOTFS) \
@@ -305,15 +312,18 @@ check-lifecycle: build guest guest-x86 $(RUN_QEMU)
 	  --output $(NAC_CHECK_OUT) --budget $(NAC_CHECK_BUDGET) --hold $(NAC_CHECK_HOLD) \
 	  $(NAC_CHECK_ARGS)
 
-# The runtime's x86-64 kernel and qemu-arm are built here unless local.mk names others.
+# The runtime's x86-64 kernel, qemu-arm, OpenSSH and Mesa are built here unless local.mk names
+# others.
 # Everything is staged into $(RUNTIME_DIR).staging and swapped into place only once every check
 # and copy succeeds, so a failed run never leaves a partial runtime folder behind.
-runtime: guest guest-x86 $(RUNTIME_BUILDS) $(addprefix fetch-,$(RUNTIME_QEMU))
+runtime: guest guest-x86 $(RUNTIME_BUILDS) soft-gpu $(addprefix fetch-,$(RUNTIME_QEMU))
 	test -d "$(NAC_KERNEL_MODULES)" || { echo "runtime: missing kernel modules dir $(NAC_KERNEL_MODULES)" >&2; exit 1; }
 	for f in payload/usr/bin/sshd payload/usr/bin/sftp-server payload/usr/bin/ssh-keygen \
 	  payload/usr/lib/nac-emu/ssh/sshd-session LICENCE; do \
 	  test -f "$(NAC_OPENSSH_DIR)/$$f" || { echo "runtime: missing $(NAC_OPENSSH_DIR)/$$f" >&2; exit 1; }; \
 	done
+	test -f "$(SOFT_GPU_PAYLOAD)/usr/lib/soft-gpu/libEGL_mesa.so.1" || { \
+	  echo "runtime: $(SOFT_GPU_PAYLOAD) has no Mesa" >&2; exit 1; }
 ifneq ($(NAC_QEMU_DIR),)
 	test -f "$(NAC_QEMU_DIR)/qemu-system-x86_64$(EXE)" || { \
 	  echo "runtime: $(NAC_QEMU_DIR) has no qemu-system-x86_64$(EXE)" >&2; exit 1; }
@@ -342,12 +352,8 @@ endif
 	cp "$(NAC_OPENSSH_DIR)/LICENCE" "$(RUNTIME_DIR).staging/licenses/openssh/"
 	cp -r "$(NAC_OPENSSH_DIR)/payload/." "$(RUNTIME_DIR).staging/payload/"
 	cp -r "$(NAC_KERNEL_MODULES)/." "$(RUNTIME_DIR).staging/payload/"
-ifneq ($(SOFT_GPU_MESA),)
 	cp -r "$(SOFT_GPU_PAYLOAD)/usr" "$(RUNTIME_DIR).staging/payload/"
 	cp "$(SOFT_GPU)" "$(RUNTIME_DIR).staging/payload/usr/lib/libEGL.so.1"
-else
-	@echo "runtime: no Mesa in $(SOFT_GPU_PAYLOAD), so the firmware keeps Vivante's EGL, which needs the real GPU; run make mesa first" >&2
-endif
 ifneq ($(NAC_QEMU_DIR),)
 	mkdir -p "$(RUNTIME_DIR).staging/qemu/share"
 	cp "$(NAC_QEMU_DIR)/qemu-system-x86_64$(EXE)" "$(RUNTIME_DIR).staging/qemu/"

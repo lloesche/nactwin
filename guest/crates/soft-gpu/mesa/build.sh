@@ -8,8 +8,9 @@
 #
 #   build.sh <vendor dir> <work dir> <payload dir>
 #
-# Needs git, meson, ninja, Python with Mako, bison and flex, and an objcopy for ARM ELF files
-# ($OBJCOPY, default arm-linux-gnu-objcopy from the ARM cross binutils; Zig's can't).
+# Needs the build machine's gcc and g++, git, meson, ninja, pkg-config, Python with Mako and
+# PyYAML, bison, flex, readelf, xz, and an objcopy for ARM ELF files ($OBJCOPY, default
+# arm-linux-gnu-objcopy from the ARM cross binutils; Zig's can't).
 #
 # Zig and the sources are archives in <vendor dir>, fetched and checked by nac-fetch (`make mesa`
 # runs it), and unpacked into <work dir>/src. The result is a payload tree for the guest:
@@ -31,6 +32,32 @@ LOADER_FIX=$(realpath "$HERE/../../../link/eglibc-2.11.ld")
 COMPAT=$HERE/eglibc-2.11-compat.h
 
 ZIG=$WORK/src/zig/zig
+
+# Everything that is missing at once, by what is looked for and Fedora's package for it.
+missing=
+need() { # package what command...
+    package=$1 what=$2
+    shift 2
+    "$@" >/dev/null 2>&1 || missing="$missing
+  $what (Fedora: $package)"
+}
+need gcc gcc command -v gcc
+need gcc-c++ g++ command -v g++
+need git git command -v git
+need meson meson command -v meson
+need ninja-build ninja command -v ninja
+need pkgconf-pkg-config pkg-config command -v pkg-config
+need python3-mako "Python's Mako" python3 -c 'import mako'
+need python3-pyyaml "Python's PyYAML" python3 -c 'import yaml'
+need bison bison command -v bison
+need flex flex command -v flex
+need binutils readelf command -v readelf
+need xz xz command -v xz
+need binutils-arm-linux-gnu "$OBJCOPY" command -v "$OBJCOPY"
+[ -z "$missing" ] || {
+    echo "build.sh: building Mesa needs packages this Linux system (on Windows, WSL's) lacks:$missing" >&2
+    exit 1
+}
 
 # The head unit: ARMv7 (Cortex-A9), soft-float EABI, EGLIBC 2.11.
 TARGET=arm-linux-gnueabi.2.11
@@ -128,7 +155,7 @@ EOF
     # layout that the loader fix restores (see guest/link/). The current headers' C23 memchr
     # keeps its argument's const, which Mesa's older code doesn't expect: a warning, not an
     # error.
-    cat >"$WORK/cross.ini" <<EOF
+    cat >"$WORK/cross.ini.new" <<EOF
 [binaries]
 c = '$WORK/bin/cc'
 cpp = '$WORK/bin/c++'
@@ -151,6 +178,12 @@ cpu_family = 'arm'
 cpu = 'armv7'
 endian = 'little'
 EOF
+    # Meson configures anew when the file is newer: replace it only when it changed.
+    if cmp -s "$WORK/cross.ini.new" "$WORK/cross.ini"; then
+        rm "$WORK/cross.ini.new"
+    else
+        mv "$WORK/cross.ini.new" "$WORK/cross.ini"
+    fi
 }
 
 unpack zig
@@ -201,15 +234,22 @@ rm -rf "$WORK/stage"
 DESTDIR="$WORK/stage" ninja -C "$WORK/build-mesa" install
 
 # The payload: every library under its soname, as a plain file (payloads have no symlinks),
-# without debug information (the build tree keeps it).
-rm -rf "$PAYLOAD/usr"
-mkdir -p "$PAYLOAD$GUEST_DIR"
+# without debug information (the build tree keeps it). Made aside, and put in place only when it
+# differs, so that nothing linked against it is built again without need.
+new=$PAYLOAD/new
+rm -rf "$new"
+mkdir -p "$new$GUEST_DIR"
 for library in "$WORK/stage$GUEST_DIR"/*.so*; do
     [ -L "$library" ] && continue
     soname=$(readelf -d "$library" | sed -n 's/.*(SONAME).*\[\(.*\)\]/\1/p')
-    "$OBJCOPY" --strip-debug "$library" "$PAYLOAD$GUEST_DIR/${soname:-$(basename "$library")}"
+    "$OBJCOPY" --strip-debug "$library" "$new$GUEST_DIR/${soname:-$(basename "$library")}"
 done
 for library in libGLESv1_CM.so.1 libGLESv2.so.2; do
-    mv "$PAYLOAD$GUEST_DIR/$library" "$PAYLOAD/usr/lib/$library"
+    mv "$new$GUEST_DIR/$library" "$new/usr/lib/$library"
 done
+if ! diff -r "$new/usr" "$PAYLOAD/usr" >/dev/null 2>&1; then
+    rm -rf "$PAYLOAD/usr"
+    mv "$new/usr" "$PAYLOAD/usr"
+fi
+rm -rf "$new"
 find "$PAYLOAD" -type f | sort

@@ -62,7 +62,6 @@ make check-lifecycle # automated headless lifecycle check from factory load to H
 make runtime         # the emulator runtime, next to the dashboard app's release build
 make dist            # the same as make: the dashboard app as one portable executable
 make radio-data      # refresh the bundled transmitter catalogue, attribution and stream table
-make mesa            # build Mesa, the unit's client graphics (once, before make)
 make diagrams        # re-render docs/diagrams/*.mmd to SVG (needs Node/npx; caches under data/)
 ```
 
@@ -126,8 +125,6 @@ QEMU; on Linux, install `qemu-system-x86_64` from the distribution. You also nee
 - **your own firmware update package.** Firmware, maps, keys and licences are not part of this
   repository and the build never downloads them. `make` needs a few libraries out of the firmware
   in `data/guest-sysroot/`: see [What you have to supply](docs/emulator.md#what-you-have-to-supply).
-
-Run `make mesa` once before `make`: it builds the client graphics that `make` bundles.
 
 ## Related work
 

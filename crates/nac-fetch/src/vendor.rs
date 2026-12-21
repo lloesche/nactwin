@@ -1,8 +1,8 @@
 //! The vendor folder: what is in it, and how an entry gets there.
 //!
 //! An entry is in the folder under its own name only once it is complete and its checksum is
-//! right. Everything before that has another name (`.part`, `.new`), which the next run
-//! overwrites.
+//! right. Everything else has another name: `.part` (the download), `.new` (being unpacked),
+//! `.old` (the folder it replaced). The next fetch clears them or, a complete download, uses it.
 
 use std::{
     error::Error,
@@ -42,44 +42,72 @@ impl Vendor {
     /// checksum; an unpacked folder only by its stamp, as it was checked before unpacking.
     pub fn has(&self, entry: &Entry) -> io::Result<bool> {
         let path = self.dir.join(&entry.path);
-        let found = match &entry.unpack {
-            Some(how) => {
-                fs::read_to_string(path.join(STAMP)).map(|stamp| stamp == stamp_of(entry, how))
-            }
-            None => File::open(path)
-                .and_then(|mut file| copy_hashed(&mut file, &mut io::sink()))
-                .map(|digest| digest == entry.sha256),
-        };
-        match found {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            found => found,
+        match &entry.unpack {
+            Some(how) => if_found(
+                fs::read_to_string(path.join(STAMP)).map(|stamp| stamp == stamp_of(entry, how)),
+            ),
+            None => is_pinned(entry, &path),
         }
     }
 
     /// Fetches `entry`, checks it and puts it in place of what the folder had under its name.
     pub fn fetch(&self, entry: &Entry, open: Open) -> Result<(), Box<dyn Error>> {
-        let path = self.dir.join(&entry.path);
-        let part = self.dir.join(format!("{}.part", entry.path));
-        let digest = copy_hashed(&mut open(&entry.url)?, &mut File::create(&part)?)?;
-        if digest != entry.sha256 {
-            fs::remove_file(&part)?;
-            return Err(format!(
-                "wrong checksum, not used: expected SHA-256 {}, got {digest}",
-                entry.sha256
-            )
-            .into());
+        let part = self.beside(entry, "part");
+        // A complete download is there if unpacking it failed.
+        if !is_pinned(entry, &part)? {
+            let digest = copy_hashed(&mut open(&entry.url)?, &mut File::create(&part)?)?;
+            if digest != entry.sha256 {
+                fs::remove_file(&part)?;
+                return Err(format!(
+                    "wrong checksum, not used: expected SHA-256 {}, got {digest}",
+                    entry.sha256
+                )
+                .into());
+            }
         }
         let Some(how) = &entry.unpack else {
-            return Ok(fs::rename(part, path)?);
+            return Ok(fs::rename(part, self.dir.join(&entry.path))?);
         };
-        let new = self.dir.join(format!("{}.new", entry.path));
+        let new = self.beside(entry, "new");
         remove_dir(&new)?;
         fs::create_dir(&new)?;
         unpack(how, &part, &new)?;
         fs::write(new.join(STAMP), stamp_of(entry, how))?;
-        remove_dir(&path)?;
-        fs::rename(new, path)?;
+        self.replace_folder(entry)?;
         Ok(fs::remove_file(part)?)
+    }
+
+    /// Puts the `.new` folder in place. The one it replaces is moved away whole or, if a program
+    /// in it is running, stays as it is.
+    fn replace_folder(&self, entry: &Entry) -> io::Result<()> {
+        let path = self.dir.join(&entry.path);
+        let old = self.beside(entry, "old");
+        remove_dir(&old)?;
+        if_found(fs::rename(&path, &old).map(|()| true)).map_err(|error| {
+            let path = path.display();
+            io::Error::new(error.kind(), format!("can't replace {path}, is it in use? {error}"))
+        })?;
+        fs::rename(self.beside(entry, "new"), &path)?;
+        remove_dir(&old)
+    }
+
+    /// The path next to `entry`'s with this extension added.
+    fn beside(&self, entry: &Entry, extension: &str) -> PathBuf {
+        self.dir.join(format!("{}.{extension}", entry.path))
+    }
+}
+
+/// Whether there is a file at `path` with the checksum `entry` pins.
+fn is_pinned(entry: &Entry, path: &Path) -> io::Result<bool> {
+    let digest = File::open(path).and_then(|mut file| copy_hashed(&mut file, &mut io::sink()));
+    if_found(digest.map(|digest| digest == entry.sha256))
+}
+
+/// `result`, or false if it failed because there is no such file.
+fn if_found(result: io::Result<bool>) -> io::Result<bool> {
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        result => result,
     }
 }
 
@@ -105,15 +133,13 @@ fn copy_hashed(from: &mut dyn Read, to: &mut dyn Write) -> io::Result<String> {
 }
 
 fn remove_dir(path: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        result => result,
-    }
+    if_found(fs::remove_dir_all(path).map(|()| true)).map(drop)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::manifest::Format;
 
     const HELLO: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
 
@@ -150,6 +176,60 @@ mod tests {
             path: "hello.txt".into(),
             unpack: None,
         }
+    }
+
+    /// An entry whose archive, "hello", is no installer: unpacking it fails.
+    fn folder(only: &[&str]) -> Entry {
+        let only = only.iter().map(ToString::to_string).collect();
+        let unpack = Some(Unpack { format: Format::Nsis, only });
+        Entry { path: "hello".into(), unpack, ..hello() }
+    }
+
+    impl Fixture {
+        /// Puts a folder with one file in place, as if just unpacked.
+        fn place(&self, entry: &Entry, file: &str) {
+            let new = self.dir.join("hello.new");
+            fs::create_dir(&new).unwrap();
+            fs::write(new.join(file), "").unwrap();
+            fs::write(new.join(STAMP), stamp_of(entry, entry.unpack.as_ref().unwrap())).unwrap();
+            self.vendor.replace_folder(entry).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_folder_counts_only_as_it_was_unpacked() {
+        let fixture = Fixture::new("stamp");
+        let entry = folder(&["a"]);
+        assert!(!fixture.vendor.has(&entry).unwrap());
+        fixture.place(&entry, "a");
+        assert!(fixture.vendor.has(&entry).unwrap());
+        assert!(!fixture.vendor.has(&folder(&["a", "b"])).unwrap());
+        let other = Entry { sha256: "0".repeat(64), ..entry };
+        assert!(!fixture.vendor.has(&other).unwrap());
+    }
+
+    #[test]
+    fn a_folder_is_replaced_whole() {
+        let fixture = Fixture::new("replace");
+        fixture.place(&folder(&["a"]), "a");
+        // What an interrupted replacement leaves behind.
+        fs::create_dir(fixture.dir.join("hello.old")).unwrap();
+        fs::write(fixture.dir.join("hello.old/z"), "").unwrap();
+        fixture.place(&folder(&["b"]), "b");
+        assert!(fixture.vendor.has(&folder(&["b"])).unwrap());
+        assert!(fixture.dir.join("hello/b").exists());
+        assert!(!fixture.dir.join("hello/a").exists());
+        assert!(!fixture.dir.join("hello.old").exists());
+        assert!(!fixture.dir.join("hello.new").exists());
+    }
+
+    #[test]
+    fn a_download_that_failed_to_unpack_is_kept() {
+        let fixture = Fixture::new("kept");
+        let entry = folder(&["a"]);
+        assert!(fixture.vendor.fetch(&entry, &|_| Ok(Box::new(&b"hello"[..]))).is_err());
+        assert!(fixture.vendor.fetch(&entry, &|_| panic!("downloads it again")).is_err());
+        assert!(!fixture.vendor.has(&entry).unwrap());
     }
 
     #[test]
