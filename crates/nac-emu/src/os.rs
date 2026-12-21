@@ -1,6 +1,6 @@
 //! The host operating system's platform layer for QEMU: process and file control, host GL library
 //! checks, and host OS identification. This is the only place in the crate with `unsafe` (Windows
-//! API calls).
+//! API calls, and macOS' `sysctlbyname`).
 //!
 //! - [`kill_qemu`]: ends a QEMU left running by an earlier session: the one that wrote a given
 //!   pid file, never a process that has since been given its number;
@@ -10,7 +10,7 @@
 //! - [`restrict_to_owner`]: limits a newly created secret file to owner-only access where supported;
 //! - [`check_host_gl_libraries`]: checks platform-specific host GL libraries for `egl-headless`;
 //! - [`NATIVE_AUDIO_DRIVER`]: QEMU's native audio driver for this host operating system;
-//! - [`probe_host_accel`]: checks whether host hardware virtualization (WHPX / KVM) is usable.
+//! - [`probe_host_accel`]: checks whether host hardware virtualization (WHPX, KVM, HVF) is usable.
 
 #[cfg(any(windows, test))]
 use std::env;
@@ -440,14 +440,14 @@ fn map_kvm_open_error(err: &io::Error) -> crate::accel::AccelUnavailable {
     }
 }
 
-/// Probes whether this host can run hardware-accelerated x86-64 VMs.
+/// Probes whether this host can run hardware-accelerated VMs.
 #[cfg(windows)]
 pub(crate) fn probe_host_accel() -> Result<crate::accel::HostAccel, crate::accel::AccelUnavailable>
 {
     map_whpx_probe(probe_whpx())
 }
 
-/// Probes whether this host can run hardware-accelerated x86-64 VMs.
+/// Probes whether this host can run hardware-accelerated VMs.
 #[cfg(target_os = "linux")]
 pub(crate) fn probe_host_accel() -> Result<crate::accel::HostAccel, crate::accel::AccelUnavailable>
 {
@@ -459,8 +459,41 @@ pub(crate) fn probe_host_accel() -> Result<crate::accel::HostAccel, crate::accel
     }
 }
 
-/// Probes whether this host can run hardware-accelerated x86-64 VMs.
-#[cfg(not(any(windows, target_os = "linux")))]
+/// Probes whether this host can run hardware-accelerated VMs.
+#[cfg(target_os = "macos")]
+pub(crate) fn probe_host_accel() -> Result<crate::accel::HostAccel, crate::accel::AccelUnavailable>
+{
+    let supported = sysctl(c"kern.hv_support").map(|value| value == 1i32.to_ne_bytes());
+    let version = sysctl(c"kern.osproductversion")
+        .map(|value| String::from_utf8_lossy(&value).trim_end_matches('\0').to_owned());
+    check_hvf(std::env::consts::ARCH, supported, version)
+}
+
+/// Reads the kernel state `name`.
+#[cfg(target_os = "macos")]
+fn sysctl(name: &std::ffi::CStr) -> io::Result<Vec<u8>> {
+    let mut value = vec![0u8; 64];
+    let mut len = value.len();
+    // SAFETY: `name` is NUL-terminated, `value` is writable for the `len` bytes given with it, and
+    // null and 0 leave the state as it is.
+    let status = unsafe {
+        libc::sysctlbyname(
+            name.as_ptr(),
+            value.as_mut_ptr().cast(),
+            &raw mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    value.truncate(len);
+    Ok(value)
+}
+
+/// Probes whether this host can run hardware-accelerated VMs.
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub(crate) fn probe_host_accel() -> Result<crate::accel::HostAccel, crate::accel::AccelUnavailable>
 {
     Err(crate::accel::AccelUnavailable {
@@ -470,6 +503,63 @@ pub(crate) fn probe_host_accel() -> Result<crate::accel::HostAccel, crate::accel
         ),
         hint: None,
     })
+}
+
+/// The first macOS release whose Hypervisor framework has the interrupt controller the arm64 board
+/// uses.
+#[cfg(any(target_os = "macos", test))]
+const HVF_MACOS_VERSION: u32 = 15;
+
+/// Whether a Mac can run the machine, given this program's architecture (`arch`, in
+/// [`std::env::consts::ARCH`]'s words), the kernel's word on the Hypervisor framework's support
+/// and the version of macOS (such as `15.1`), as far as they could be read.
+#[cfg(any(target_os = "macos", test))]
+fn check_hvf(
+    arch: &str,
+    supported: io::Result<bool>,
+    version: io::Result<String>,
+) -> Result<crate::accel::HostAccel, crate::accel::AccelUnavailable> {
+    use crate::accel::{AccelUnavailable, HostAccel};
+
+    let unavailable = |reason: String, hint: Option<String>| Err(AccelUnavailable { reason, hint });
+
+    // Intel Macs have the Hypervisor framework too, but the machine isn't made for them.
+    if arch != "aarch64" {
+        return unavailable(
+            "the machine needs a Mac with Apple silicon".into(),
+            Some("On such a Mac, use this program's arm64 build.".into()),
+        );
+    }
+    match supported {
+        Ok(true) => {}
+        Ok(false) => {
+            return unavailable(
+                "this Mac has no hardware virtualization (HVF)".into(),
+                Some(
+                    "In a virtual machine, macOS offers it only where nested virtualization is on."
+                        .into(),
+                ),
+            );
+        }
+        Err(err) => {
+            return unavailable(
+                format!("can't read whether macOS has hardware virtualization (HVF): {err}"),
+                None,
+            );
+        }
+    }
+    let version = match version {
+        Ok(version) => version,
+        Err(err) => return unavailable(format!("can't read the version of macOS: {err}"), None),
+    };
+    match version.split('.').next().and_then(|major| major.parse::<u32>().ok()) {
+        Some(major) if major >= HVF_MACOS_VERSION => Ok(HostAccel::Hvf),
+        Some(_) => unavailable(
+            format!("macOS {version} is too old for the machine"),
+            Some(format!("Update to macOS {HVF_MACOS_VERSION} or later.")),
+        ),
+        None => unavailable(format!("macOS gives no usable version: {version:?}"), None),
+    }
 }
 
 /// Result of probing Windows Hypervisor Platform via `WinHvPlatform.dll`.
@@ -655,6 +745,34 @@ mod tests {
             assert!(err.reason.contains(snippet), "{err}");
             assert!(err.hint.as_deref().is_some_and(|h| h.contains("HypervisorPlatform")));
         }
+    }
+
+    #[test]
+    fn hvf_needs_apple_silicon_hardware_support_and_a_recent_macos() {
+        let check =
+            |arch, supported, version: &str| check_hvf(arch, Ok(supported), Ok(version.to_owned()));
+        for version in ["15.0", "26.5.1", "27"] {
+            let accel = check("aarch64", true, version);
+            assert_eq!(accel, Ok(crate::accel::HostAccel::Hvf), "{version}");
+        }
+        let old = check("aarch64", true, "14.7.1").unwrap_err();
+        assert!(old.reason.contains("14.7.1 is too old"), "{old}");
+        assert!(old.hint.is_some_and(|hint| hint.contains("macOS 15")));
+        let without = check("aarch64", false, "27.3").unwrap_err();
+        assert!(without.reason.contains("no hardware virtualization"), "{without}");
+        let intel = check("x86_64", true, "26.5.1").unwrap_err();
+        assert!(intel.reason.contains("needs a Mac with Apple silicon"), "{intel}");
+    }
+
+    #[test]
+    fn what_macos_doesnt_tell_is_reported_as_that() {
+        let denied = || io::Error::from(io::ErrorKind::PermissionDenied);
+        let supported = check_hvf("aarch64", Err(denied()), Ok("27.3".into())).unwrap_err();
+        assert!(supported.reason.starts_with("can't read whether"), "{supported}");
+        let version = check_hvf("aarch64", Ok(true), Err(denied())).unwrap_err();
+        assert!(version.reason.starts_with("can't read the version"), "{version}");
+        let empty = check_hvf("aarch64", Ok(true), Ok(String::new())).unwrap_err();
+        assert!(empty.reason.contains("no usable version"), "{empty}");
     }
 
     #[test]

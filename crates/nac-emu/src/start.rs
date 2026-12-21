@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::io;
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ExitStatus, Stdio};
+use std::process::{Child, ExitStatus};
 use std::time::Duration;
 
 use nac_factory::Station;
@@ -20,6 +20,7 @@ use crate::board::Board;
 use crate::bootloader::{Choice, Installed};
 use crate::console::{ConsoleWatch, Ending, Said};
 use crate::csr::{self, CsrChip, CsrPorts};
+use crate::fdt::DeviceTree;
 use crate::gpu::Renderer;
 use crate::machine::{self, LaunchBackends, MachineConfig, Ports, UsbLinks};
 use crate::qmp::Qmp;
@@ -40,6 +41,8 @@ pub(crate) struct Setup {
     /// QEMU's pid file on the host.
     pub pid_file: PathBuf,
     pub accel: HostAccel,
+    /// The board's own device tree, which every start completes.
+    pub base_tree: DeviceTree,
     pub audio_driver: AudioDriver,
     pub renderer: Renderer,
     /// Live handle to the emulated chip's virtual Wi-Fi network, shared across restarts.
@@ -90,13 +93,25 @@ impl Start {
         crate::initramfs::write(config, &choice)?;
         let mode = choice.mode;
         let boot = Boot { mode, reason: config.run_reason };
+        let backends = LaunchBackends {
+            board: Board::HOST,
+            accel: setup.accel,
+            audio_driver: setup.audio_driver,
+            renderer: setup.renderer,
+        };
         // The factory loads the unit outside a car: no telematics box.
         let atb_ports = setup.atb_ports.filter(|_| mode != BootMode::FactoryLoad);
         let start_ports = StartPorts::free(mode == BootMode::FactoryLoad)
             .context(|| "finding free ports".into())?;
+        let args =
+            command_line(config, boot, paused, setup.ports, atb_ports, start_ports, backends)
+                .map_err(Error::Config)?;
 
-        // Whatever can fail before QEMU runs does so first. The station connects to the link
-        // once QEMU serves it.
+        // Whatever can fail before QEMU runs does so first.
+        let tree = config.device_tree_path();
+        fs::write(&tree, device_tree::boot_tree(setup.base_tree.clone(), boot))
+            .context(|| format!("writing {}", tree.display()))?;
+        // The factory station connects to its link once QEMU serves it.
         let atb_log = atb_ports.map(|_| create(&config.atb_log_path())).transpose()?;
         let csr_log = create_log(&config.csr_log_path())?;
         let factory = start_ports
@@ -110,9 +125,16 @@ impl Start {
         // QEMU writes the console log afresh; begun before it starts, an earlier start's words
         // can't be taken for this one's.
         create_log(&setup.serial_log)?;
+        if stop.is_stopped() {
+            return Err(Error::Stopped);
+        }
+        let qemu_log = create_log(&setup.qemu_log)?;
         choice.prepare(config).context(|| "forgetting the previous installation".into())?;
         let Choice { firmware, firmware_installed, .. } = choice;
-        let (child, kill_on_exit) = spawn_qemu(setup, boot, paused, atb_ports, start_ports, stop)?;
+        let (child, kill_on_exit) = setup
+            .backend
+            .run(&args, &qemu_log)
+            .context(|| format!("starting QEMU ({:?})", setup.backend))?;
         // From here on, a failure drops `start`, which ends its QEMU.
         let mut start = Self {
             boot,
@@ -370,80 +392,14 @@ fn command_line(
     Ok(args)
 }
 
-/// Starts QEMU for a start that boots `boot`, with the telematics box's links at `atb_ports`
-/// where it has them and this start's per-start ports in `start_ports`, tied to this process.
-fn spawn_qemu(
-    setup: &Setup,
-    boot: Boot,
-    paused: bool,
-    atb_ports: Option<AtbPorts>,
-    start_ports: StartPorts,
-    stop: &Stop,
-) -> Result<(Child, os::KillOnExit), Error> {
-    let config = &setup.config;
-    let Setup { backend, .. } = setup;
-    let board = Board::HOST;
-    let backends = LaunchBackends {
-        board,
-        accel: setup.accel,
-        audio_driver: setup.audio_driver,
-        renderer: setup.renderer,
-    };
-    let args = command_line(config, boot, paused, setup.ports, atb_ports, start_ports, backends)
-        .map_err(Error::Config)?;
-
-    let tree = device_tree::boot_tree(board.device_tree(), boot);
-    let device_tree = config.device_tree_path();
-    fs::write(&device_tree, tree).context(|| format!("writing {}", device_tree.display()))?;
-    if stop.is_stopped() {
-        return Err(Error::Stopped);
-    }
-
-    let log = create_log(&setup.qemu_log)?;
-    let mut child = backend
-        .command(&args)
-        .stdin(Stdio::null())
-        .stdout(log.try_clone().context(|| "duplicating the log handle".into())?)
-        .stderr(log)
-        .spawn()
-        .context(|| format!("starting QEMU ({backend:?})"))?;
-    let kill_on_exit = os::KillOnExit::new(&child).or_else(|err| {
-        let _ = child.kill();
-        let _ = child.wait();
-        Err(err).context(|| "tying QEMU to this process".into())
-    })?;
-    Ok((child, kill_on_exit))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::machine::MAX_CPUS;
-    use crate::machine::tests::{HUB_LINKS, PORTS, SOFTWARE, config};
+    use crate::machine::tests::{HUB_LINKS, PORTS, SOFTWARE, assert_recorded, config};
 
     const START_PORTS: StartPorts =
         StartPorts { factory: None, hub: HUB_LINKS, csr: CsrPorts { link: 4553, wifi_net: 4554 } };
-
-    /// Checks a command line against its recording `testdata/<name>.args`: one argument a line,
-    /// paths with forward slashes on every host.
-    fn assert_recorded(args: Result<Vec<String>, String>, name: &str) {
-        let file = format!("{}/src/testdata/{name}.args", env!("CARGO_MANIFEST_DIR"));
-        let recording = fs::read_to_string(&file).unwrap();
-        let mut recorded = recording.lines();
-        let args: Vec<_> = args.unwrap().iter().map(|arg| arg.replace('\\', "/")).collect();
-        let mut actual = args.iter().map(String::as_str);
-        for line in 1.. {
-            let (recorded, actual) = (recorded.next(), actual.next());
-            assert_eq!(
-                actual, recorded,
-                "{file}:{line}: the command line (left) differs from its recording (right). If \
-                 the change is intended, edit the file to match: it has one argument a line."
-            );
-            if recorded.is_none() {
-                break;
-            }
-        }
-    }
 
     #[test]
     fn the_command_line_of_a_plain_start_is_as_recorded() {
@@ -476,6 +432,69 @@ mod tests {
             LaunchBackends { accel: HostAccel::Kvm, renderer: Renderer::Virgl, ..SOFTWARE };
         let args = command_line(&config, Boot::default(), true, PORTS, atb, START_PORTS, backends);
         assert_recorded(args, "every-option");
+    }
+
+    const AARCH64: LaunchBackends =
+        LaunchBackends { board: Board::AARCH64, accel: HostAccel::Hvf, ..SOFTWARE };
+
+    #[test]
+    fn the_command_line_of_a_plain_start_on_arm64_is_as_recorded() {
+        let boot = Boot::default();
+        let args = command_line(&config(), boot, false, PORTS, None, START_PORTS, AARCH64);
+        assert_recorded(args, "aarch64-plain-start");
+    }
+
+    fn setup(config: MachineConfig, backend: QemuBackend, accel: HostAccel) -> Setup {
+        Setup {
+            qemu_log: config.run_dir.join("qemu.log"),
+            serial_log: config.serial_log_path(),
+            pid_file: config.pid_file_path(),
+            config,
+            backend,
+            ports: PORTS,
+            atb_ports: None,
+            accel,
+            base_tree: device_tree::bare_root(),
+            audio_driver: AudioDriver::None,
+            renderer: Renderer::Software,
+            wifi: nac_csr::wifi::Control::new(Default::default()),
+            stop: Stop::default(),
+        }
+    }
+
+    #[test]
+    fn a_start_that_fails_before_qemu_runs_keeps_the_record_of_the_installed_firmware() {
+        let dir = std::env::temp_dir().join(format!("nac-emu-start-fails-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str| {
+            let path = dir.join(name);
+            fs::write(&path, name).unwrap();
+            path
+        };
+        let mut config = config();
+        config.init = file("nac-init");
+        config.qemu_arm = file("qemu-arm");
+        config.rootfs = file("rootfs.fsn");
+        config.update.test_software = file("tsw.fsn");
+        config.update.system = file("update.tar");
+        config.update.medium = file("medium.img");
+        config.nand = file("nand.img");
+        config.run_dir = dir.clone();
+        config.boot_mode = Some(BootMode::Update);
+        let files = || -> std::collections::BTreeSet<PathBuf> {
+            fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().path()).collect()
+        };
+        let before = files();
+        bootloader::record_installed(&config, &Installed::of(&config).unwrap()).unwrap();
+        let record: Vec<_> = files().difference(&before).cloned().collect();
+        assert_eq!(record.len(), 1, "{record:?}");
+
+        config.cpus = 0;
+        let setup = setup(config, QemuBackend::new("no-qemu"), HostAccel::Hvf);
+        let err = Start::spawn(&setup, false, &setup.stop).err().unwrap();
+        assert!(matches!(err, Error::Config(_)), "{err}");
+        assert!(record[0].is_file());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     fn ended(outcome: Outcome) -> Option<End> {

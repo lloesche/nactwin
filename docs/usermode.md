@@ -2,7 +2,7 @@
 
 How the emulator runs the firmware. The firmware's ARM processes run under `qemu-arm`, QEMU's
 user-mode emulator, inside a virtual machine of the host's own architecture with our own Linux
-kernel, accelerated by the host's hypervisor (WHPX on Windows, KVM on Linux, later HVF on arm64
+kernel, accelerated by the host's hypervisor (WHPX on Windows, KVM on Linux, HVF on
 macOS). There is no system-emulation fallback: a host without a usable hypervisor fails at start
 with an actionable setup hint. This document describes the machine, how each emulated part attaches
 in the virtual machine, the boot, what the firmware sees, and the hosts. See [Status](#status) for
@@ -23,7 +23,7 @@ instead of 22 to 46.
 ## The machine
 
 `nac-emu` boots a single virtual machine of the host's architecture under its hardware hypervisor
-(`HostAccel`: WHPX on Windows, KVM on Linux, later HVF on macOS arm64). Everything outside the
+(`HostAccel`: WHPX on Windows, KVM on Linux, HVF on macOS). Everything outside the
 board stays as it was: the machine's inputs (NAND, eMMC, firmware images), its loopback ports and
 links, the QMP control, the console log, the start sequence through the host's bootloader, and the
 run folder's lock and pid file.
@@ -31,13 +31,24 @@ run folder's lock and pid file.
 | Host architecture | QEMU program | Board, CPU, accelerator and console | Base device tree |
 |---|---|---|---|
 | x86-64 (Windows, Linux) | `qemu-system-x86_64` | `-M q35 -cpu host -accel whpx` or `kvm`, `console=ttyS0` (16550) | a root with nothing but its cell sizes (see [Boot](#boot)) |
-| arm64 (macOS, Linux — later) | `qemu-system-aarch64` | `-M virt -cpu host -accel hvf` or `kvm`, `console=ttyAMA0` | QEMU's own tree for the board, dumped before the start |
+| arm64 (macOS, Linux) | `qemu-system-aarch64` | `-M virt,gic-version=3,msi=gicv2m,dtb-randomness=off -cpu host -accel hvf` or `kvm`, `console=ttyAMA0` (PL011) | QEMU's own tree for the board, dumped before the start |
 
 [`board.rs`](../crates/nac-emu/src/board.rs) describes the board and everything named after
 it. `device_tree::boot_tree` completes the board's base tree with the unit's root `model` and
 `compatible` and the bootloader's `/chosen`, and the result reaches the kernel with `-dtb`. Every
 emulated device below the board is the same PCI/virtio device (`emmc` uses the relative SD bus path
 `pcie.0/mmc1/sd-bus`). The CPU limit is `MAX_CPUS` (8).
+
+On `virt` the kernel knows the hardware from the device tree alone, and QEMU loads a tree given with
+`-dtb` in place of its own. So before a machine's first start, QEMU runs once with the same board,
+CPU, accelerator and memory and `-machine dumpdtb=`, which writes the board's tree
+(`board-tree.dtb` in the run folder) and exits without running a guest; every start completes that
+tree. QEMU pads the file to 1 MiB and doubles a tree's size when it loads one, while the arm64
+kernel takes at most 2 MiB; `fdt` therefore writes it back without the unused space (under 10 KB).
+The interrupt controller is fixed to a GICv3 with GICv2m, which Apple's
+hypervisor provides from macOS 15 on; the start is refused on earlier releases and on Intel Macs.
+KVM offers a GICv3 only on hosts that have one, so arm64 Linux needs such a host (a Raspberry Pi 4,
+for example, has a GICv2).
 
 ### Starting
 
@@ -132,7 +143,7 @@ did; menus they didn't visit and peripherals they didn't have may add requests.
 |---|---|---|
 | CPU | the host's, under WHPX or KVM; the firmware's code under `qemu-arm -cpu cortex-a9`, the unit's core | — |
 | Kernel | our 6.6 tree for x86-64, `emu/kernel/nac-common.config` and `nac-x86_64.config`, `emu/kernel/series` | every patch builds for x86-64; the drivers follow the rules above |
-| Debug console | QEMU's 16550, `ttyS0`, on the same TCP port and log | the emulation overlay's udev rule names `ttyS0` `ttymxc0` too |
+| Debug console | QEMU's 16550, `ttyS0`, on the same TCP port and log | the emulation overlay's udev rule names `ttyS0` (on arm64 `ttyAMA0`) `ttymxc0` too |
 | Tool shell, VUC, touch, position, radio and chip links | the same `virtio-serial-pci` ports | daemons built for `x86_64-unknown-linux-musl` |
 | NAND, root filesystems, update system, medium, maps | the same `virtio-blk-pci` disks | `nac-nand` builds as is |
 | eMMC | the same two `sdhci-pci` hosts and QEMU's `emmc` on the second one's bus | — |
@@ -171,7 +182,7 @@ and returns `EOPNOTSUPP`).
 
 ## Boot
 
-The host starts `qemu-system-x86_64 -M q35 -accel whpx|kvm -cpu host` with the kernel,
+On x86-64, the host starts `qemu-system-x86_64 -M q35 -accel whpx|kvm -cpu host` with the kernel,
 the initramfs, the kernel command line (`console=ttyS0`), and the device
 tree with `-dtb`, which QEMU's x86 loader passes to the kernel as a `setup_data` entry of type
 `SETUP_DTB` (boot protocol 2.09 and later).
@@ -251,8 +262,8 @@ VFP transfers and exclusive accesses still fault.
 |---|---|---|---|
 | Windows, x86-64 | WHPX (the Windows Hypervisor Platform feature) | q35, x86-64 kernel | first |
 | Linux, x86-64 | KVM | q35, x86-64 kernel | first |
-| macOS, arm64 | HVF | `virt`, arm64 kernel, `qemu-arm` built for arm64 | later |
-| Linux, arm64 | KVM | the same | later |
+| macOS 15 or later, arm64 | HVF | `virt`, arm64 kernel, `qemu-arm` built for arm64 | machine described, the unit not booted yet |
+| Linux, arm64, on a host with a GICv3 | KVM | the same | as on macOS |
 | any host without a usable accelerator | — | fails at start with the platform setup hint (no fallback) | by design |
 
 Apple's processors don't run 32-bit ARM code, so arm64 hosts run the firmware under `qemu-arm`
