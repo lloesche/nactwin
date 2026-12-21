@@ -126,6 +126,14 @@ export PATH="$PREFIX/bin:$PATH"
 # installed in for the system's and would leave its folders out of the compiler's options.
 export PKG_CONFIG="$PREFIX/bin/pkgconf" PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
 export PKG_CONFIG_SYSTEM_INCLUDE_PATH=/usr/include PKG_CONFIG_SYSTEM_LIBRARY_PATH=/usr/lib
+# macOS has zlib, but no description of it for pkg-config, which libpng's asks for.
+mkdir -p "$PREFIX/lib/pkgconfig"
+cat >"$PREFIX/lib/pkgconfig/zlib.pc" <<EOF
+Name: zlib
+Description: macOS' own zlib
+Version: $(sed -n 's/^#define ZLIB_VERSION "\(.*\)"$/\1/p' "$(xcrun --show-sdk-path)/usr/include/zlib.h")
+Libs: -lz
+EOF
 
 autotools() ( # name [configure option...]
     cd "$SRC/$1" && shift &&
