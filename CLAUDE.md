@@ -9,7 +9,7 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
 
 ## Repository map
 - `docs/` — findings and design: firmware updates, hardware, connectivity, telematics box,
-  emulator, winston output ABI, dashboard.
+  emulator, winston output ABI, dashboard, coding reference.
 - `crates/` — host-side Rust: `nac-firmware` (update packages, payload decryption), `nac-image`
   (the emulated unit's filesystems: writable partitions and the emulation overlay — the single
   place for every change to firmware files), `nac-emu` (QEMU machine, initramfs, QMP; CLI

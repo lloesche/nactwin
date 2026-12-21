@@ -175,9 +175,10 @@ impl Sidebar {
         }
 
         self.coding.set_revision(session.coding_revision());
+        let language = self.settings.saved().language;
         ui.collapsing("Vehicle coding", |ui| {
             if let Some(changes) =
-                self.coding.show(ui, session.catalogue(), &self.settings.saved().coding)
+                self.coding.show(ui, session.catalogue(), &self.settings.saved().coding, language)
                 && self.settings.set_coding(changes)
             {
                 self.apply_and_save_settings(session);

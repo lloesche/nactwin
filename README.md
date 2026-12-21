@@ -39,6 +39,7 @@ nactwin compares with the real car, how each hardware part is emulated, and what
 | [Telematics box](docs/atb.md) | How the head unit sees the ATB (USB identity, link, MQTT topics, call pop-ups), and the emulated box |
 | [USB](docs/usb.md) | The unit's emulated onboard USB 2.0 hub and passing physical host USB devices from Windows to the emulated unit without replacing Windows drivers |
 | [Virtual dashboard](docs/dashboard.md) | What the front end recreates and which unit owns each control |
+| [Coding reference](docs/coding-reference.md) | The unit's secured and editable vehicle coding keys, grouped by topic |
 
 ## Repository
 
@@ -99,11 +100,14 @@ With radio sound enabled, the app also connects to the tuned station's
 
 ### Vehicle coding
 
-Open **Vehicle coding** in the sidebar after starting a local unit to search its firmware's
-coding keys. A checkbox represents a known switch. Other values use a byte or fixed-length
-hex. Changes apply on the next boot. **Reset to my car** restores the car's settings.
-**Firmware factory defaults** restores the values supplied by the update. Both ask for
-confirmation and keep the unit's data and profiles.
+Open **Vehicle coding** in the sidebar after starting a local unit to browse or search its
+firmware's coding keys by topic group, readable name, PSA code, or hex identifier. Switches use
+checkboxes, documented choices use dropdowns with a raw-hex fallback, and other values use a byte
+or fixed-length hex editor. Hover any key for its description, value meanings, and whether it comes
+from the car's secured coding or the firmware default. Changes apply on the next boot. **Reset to
+my car** restores the car's settings; **Firmware factory defaults** restores the values supplied by
+the update. Both ask for confirmation and keep the unit's data and profiles. See
+[docs/coding-reference.md](docs/coding-reference.md) for the complete key table.
 
 Machine-specific settings (toolchain, cache and temp paths) go in an untracked `local.mk`, which
 the Makefile includes. The emulator targets (`run`, `runtime`, `dist`) need a POSIX shell; on
@@ -115,7 +119,8 @@ Firmware, keys and anything derived from them are not part of this repository.
 ## Related work
 
 - [psa-nac-firmware-reverse-engineering](https://github.com/ludwig-v/psa-nac-firmware-reverse-engineering):
-  decryption keys and scripts for the update media
+  decryption keys, update-media scripts, and public NAC telecoding zone reference used as
+  background when documenting the unit's coding keys
 - [open-my-nac](https://github.com/ludwig-v/open-my-nac): root access over USB
 
 ## License

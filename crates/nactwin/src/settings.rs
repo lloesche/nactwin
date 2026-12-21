@@ -797,6 +797,15 @@ mod tests {
     }
 
     #[test]
+    fn settings_json_without_usb_video_loads_with_default_off() {
+        let dir = temp_dir("legacy_no_usb_video");
+        fs::write(dir.join(FILE), "{\n  \"language\": \"german\"\n}\n").unwrap();
+        let loaded = Settings::load(&dir).unwrap();
+        assert!(!loaded.usb_video);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn cli_overrides_apply_for_one_run_without_persisting_to_settings_json() {
         let dir = temp_dir("overrides");
         let saved = Settings {

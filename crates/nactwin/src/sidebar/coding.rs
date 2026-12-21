@@ -1,9 +1,41 @@
-//! Edits for the next start. Pending hex text stays local until explicitly applied.
+//! Presentation of the unit's vehicle coding editor in the sidebar.
+//!
+//! Edits apply on the next boot; pending hex text stays local until explicitly applied.
+//! Editing and override storage semantics live in `nac_image::factory::coding`; this module
+//! handles topic grouping, localized names, lazy hover descriptions, and value widgets.
+
 use std::collections::BTreeMap;
+use std::fmt::Write;
 
 use eframe::egui::{self, RichText, Ui};
-use nac_image::factory::{Catalogue, Coding, CodingEntry};
+use nac_image::factory::{
+    Catalogue, Coding, CodingEntry, CodingGroup, CodingKeyInfo, ValueKind, catalog,
+};
 use nac_vuc::can::Language;
+
+/// Maximum hex digits shown inline for Car / Factory comparisons (10 bytes).
+const INLINE_HEX_DIGITS: usize = 20;
+
+/// One row in a cached topic group.
+struct CachedRow {
+    key: String,
+    info: Option<&'static CodingKeyInfo>,
+}
+
+/// One topic group in the cached coding view.
+struct CachedGroup {
+    group: CodingGroup,
+    rows: Vec<CachedRow>,
+}
+
+/// Cached grouping and sorting of the active coding catalogue, rebuilt only when inputs change.
+struct CachedView {
+    catalogue_len: usize,
+    revision: u64,
+    language: Language,
+    query: String,
+    groups: Vec<CachedGroup>,
+}
 
 #[derive(Default)]
 pub(super) struct Editor {
@@ -13,6 +45,7 @@ pub(super) struct Editor {
     confirm: Option<Reset>,
     applied: Option<Reset>,
     hex: Option<(String, String)>,
+    cache: Option<CachedView>,
 }
 
 #[derive(Clone, Copy)]
@@ -30,14 +63,97 @@ impl Reset {
     }
 }
 
-fn display_name(key: &str, entry: &CodingEntry) -> &'static str {
-    if entry.group != "Languages" {
-        return entry.group;
+fn display_name<'a>(
+    key: &'a str,
+    info: Option<&'static CodingKeyInfo>,
+    language: Language,
+) -> &'a str {
+    if let Some(info) = info.filter(|item| item.is_identified()) {
+        info.name(language)
+    } else {
+        key
     }
-    Language::ALL
-        .iter()
-        .find_map(|lang| (lang.switch() == key).then(|| lang.label()))
-        .unwrap_or(entry.group)
+}
+
+fn group_for(info: Option<&'static CodingKeyInfo>) -> CodingGroup {
+    info.map_or(CodingGroup::Unidentified, |item| item.group)
+}
+
+fn matches_query(
+    query_lower: &str,
+    key: &str,
+    info: Option<&'static CodingKeyInfo>,
+    group: CodingGroup,
+) -> bool {
+    if query_lower.is_empty() {
+        return true;
+    }
+    let contains = |text: &str| text.to_lowercase().contains(query_lower);
+    if contains(key) || contains(group.label_en()) || contains(group.label_de()) {
+        return true;
+    }
+    let Some(info) = info else {
+        return false;
+    };
+    if contains(info.psa_code) || contains(info.summary) {
+        return true;
+    }
+    if info.is_identified() && (contains(info.name_en) || contains(info.name_de)) {
+        return true;
+    }
+    let hex = format!("{:04x}", info.id);
+    hex.contains(query_lower) || format!("0x{hex}").contains(query_lower)
+}
+
+fn badge_text(info: &CodingKeyInfo) -> String {
+    if info.psa_code.is_empty() {
+        format!("0x{:04X}", info.id)
+    } else {
+        format!("{} (0x{:04X})", info.psa_code, info.id)
+    }
+}
+
+fn hover_text(
+    key: &str,
+    entry: &CodingEntry,
+    info: Option<&CodingKeyInfo>,
+    current: &str,
+) -> String {
+    let mut lines = Vec::new();
+    if let Some(info) = info {
+        lines.push(info.summary.to_owned());
+    }
+    let mut id_line = format!("Key: {key}");
+    if let Some(info) = info {
+        if !info.psa_code.is_empty() {
+            let _ = write!(id_line, " [{}]", info.psa_code);
+        }
+        let _ = write!(id_line, " (0x{:04X})", info.id);
+    }
+    lines.push(id_line);
+    if !info.is_some_and(|item| item.scope.in_car_coding()) {
+        if entry.car == entry.factory {
+            lines.push("Not set in the car's coding (firmware default).".to_owned());
+        } else {
+            lines.push(
+                "Not in the car's secured coding container (set from vehicle hardware \
+                 configuration)."
+                    .to_owned(),
+            );
+        }
+    }
+    if let Some(info) = info.filter(|item| item.is_identified()) {
+        if entry.accepts(current)
+            && let Some(decoded) = info.describe_value(current)
+        {
+            lines.push(format!("Current: {decoded} ({current})"));
+        }
+        lines.push(info.values.describe());
+    }
+    if entry.car.len() > INLINE_HEX_DIGITS {
+        lines.push(format!("Length: {} bytes", entry.car.len() / 2));
+    }
+    lines.join("\n")
 }
 
 fn firmware_changes(catalogue: &Catalogue) -> Coding {
@@ -48,8 +164,30 @@ fn firmware_changes(catalogue: &Catalogue) -> Coding {
         .collect()
 }
 
+fn build_groups(catalogue: &Catalogue, query_lower: &str, language: Language) -> Vec<CachedGroup> {
+    let mut grouped = BTreeMap::<CodingGroup, Vec<CachedRow>>::new();
+    for key in catalogue.keys() {
+        let info = catalog::lookup(key);
+        let group = group_for(info);
+        if matches_query(query_lower, key, info, group) {
+            grouped.entry(group).or_default().push(CachedRow { key: key.clone(), info });
+        }
+    }
+    grouped
+        .into_iter()
+        .map(|(group, mut rows)| {
+            rows.sort_by(|a, b| {
+                display_name(&a.key, a.info, language)
+                    .cmp(display_name(&b.key, b.info, language))
+                    .then_with(|| a.key.cmp(&b.key))
+            });
+            CachedGroup { group, rows }
+        })
+        .collect()
+}
+
 impl Editor {
-    /// Discard confirmations and drafts made against a previous firmware package.
+    /// Discard confirmations, drafts, and cached groupings made against a previous firmware package.
     pub(super) fn set_revision(&mut self, revision: u64) {
         if self.revision != revision {
             *self = Self { revision, ..Self::default() };
@@ -61,6 +199,7 @@ impl Editor {
         ui: &mut Ui,
         catalogue: Option<&Catalogue>,
         saved: &Coding,
+        language: Language,
     ) -> Option<Coding> {
         ui.weak(format!("Coding overrides: {}", saved.len()));
         match self.applied {
@@ -78,6 +217,7 @@ impl Editor {
             if ui.button("Confirm reset").clicked() {
                 self.confirm = None;
                 self.hex = None;
+                self.drag = None;
                 self.applied = Some(reset);
                 return match reset {
                     Reset::Car => Some(Coding::new()),
@@ -100,30 +240,44 @@ impl Editor {
             self.confirm = Some(Reset::Firmware);
         }
         ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search coding keys"));
-        let query = self.search.trim().to_ascii_uppercase();
-        let mut groups = BTreeMap::<_, Vec<_>>::new();
-        for (key, entry) in catalogue {
-            if key.contains(&query)
-                || entry.group.to_ascii_uppercase().contains(&query)
-                || display_name(key, entry).to_ascii_uppercase().contains(&query)
-            {
-                groups.entry(entry.group).or_default().push((key, entry));
-            }
+        let query = self.search.trim().to_lowercase();
+        let needs_rebuild = !matches!(
+            &self.cache,
+            Some(cached)
+                if cached.catalogue_len == catalogue.len()
+                    && cached.revision == self.revision
+                    && cached.language == language
+                    && cached.query == query
+        );
+        if needs_rebuild {
+            self.cache = Some(CachedView {
+                catalogue_len: catalogue.len(),
+                revision: self.revision,
+                language,
+                query: query.clone(),
+                groups: build_groups(catalogue, &query, language),
+            });
         }
-        if groups.is_empty() {
+        let groups = self.cache.take().expect("cache populated above");
+        if groups.groups.is_empty() {
             ui.weak("No matching keys");
         }
         let mut changed = None;
         egui::ScrollArea::vertical().id_salt("coding").max_height(280.0).show(ui, |ui| {
-            for (group, rows) in groups {
-                let title = format!("{group} ({})", rows.len());
+            for section in &groups.groups {
+                let title = format!("{} ({})", section.group.label(language), section.rows.len());
                 egui::CollapsingHeader::new(title)
-                    .id_salt(group)
+                    .id_salt(section.group)
                     .open((!query.is_empty()).then_some(true))
                     .show(ui, |ui| {
-                        for (key, entry) in rows {
-                            ui.push_id(key, |ui| {
-                                if let Some(next) = self.row(ui, key, entry, saved) {
+                        for row in &section.rows {
+                            let Some(entry) = catalogue.get(&row.key) else {
+                                continue;
+                            };
+                            ui.push_id(&row.key, |ui| {
+                                if let Some(next) =
+                                    self.row(ui, &row.key, entry, row.info, saved, language)
+                                {
                                     changed = Some(next);
                                 }
                                 ui.separator();
@@ -132,6 +286,7 @@ impl Editor {
                     });
             }
         });
+        self.cache = Some(groups);
         changed
     }
 
@@ -140,23 +295,32 @@ impl Editor {
         ui: &mut Ui,
         key: &str,
         entry: &CodingEntry,
+        info: Option<&'static CodingKeyInfo>,
         saved: &Coding,
+        language: Language,
     ) -> Option<Coding> {
-        let name = display_name(key, entry);
-        if name != entry.group || !self.search.trim().is_empty() {
-            ui.label(name);
-        }
-        let title = RichText::new(key).small();
-        let title = if saved.contains_key(key) { title.strong() } else { title };
-        ui.add(egui::Label::new(title).wrap());
-        // Keep long binary calibration fields out of the list.
-        // Ten bytes is the longest inline display setting in the emulated car.
-        const INLINE_HEX_DIGITS: usize = 20;
+        let current = saved.get(key).map_or(entry.car.as_str(), String::as_str);
+        let name = display_name(key, info, language);
+        let overridden = saved.contains_key(key);
+
+        ui.horizontal_wrapped(|ui| {
+            let title = if name == key { RichText::new(name).small() } else { RichText::new(name) };
+            let title = if overridden { title.strong() } else { title };
+            ui.add(egui::Label::new(title).wrap()).on_hover_ui(|ui| {
+                ui.label(hover_text(key, entry, info, current));
+            });
+            if let Some(info) = info {
+                ui.label(RichText::new(badge_text(info)).small().weak()).on_hover_ui(|ui| {
+                    ui.label(hover_text(key, entry, Some(info), current));
+                });
+            }
+        });
+
         if entry.car.len() <= INLINE_HEX_DIGITS {
             ui.weak(format!("Car {} / Factory {} (hex)", entry.car, entry.factory));
         }
-        let current = saved.get(key).unwrap_or(&entry.car);
-        let value = self.input(ui, key, entry, current)?;
+
+        let value = self.input(ui, key, entry, info, current)?;
         self.applied = None;
         let mut next = saved.clone();
         if value == entry.car {
@@ -167,11 +331,42 @@ impl Editor {
         Some(next)
     }
 
+    fn clear_drag_for(&mut self, key: &str) {
+        if self.drag.as_ref().is_some_and(|(name, _)| name == key) {
+            self.drag = None;
+        }
+    }
+
+    fn byte_drag(&mut self, ui: &mut Ui, key: &str, current: &str, suffix: &str) -> Option<String> {
+        let mut byte = match &self.drag {
+            Some((name, byte)) if name == key => *byte,
+            _ => u8::from_str_radix(current, 16).ok()?,
+        };
+        ui.horizontal(|ui| {
+            let response = ui.add(
+                egui::DragValue::new(&mut byte)
+                    .hexadecimal(2, false, true)
+                    .update_while_editing(false),
+            );
+            if !suffix.is_empty() {
+                ui.label(suffix);
+            }
+            if response.dragged() {
+                self.drag = Some((key.to_owned(), byte));
+                return None;
+            }
+            self.clear_drag_for(key);
+            (response.drag_stopped() || response.changed()).then(|| format!("{byte:02X}"))
+        })
+        .inner
+    }
+
     fn input(
         &mut self,
         ui: &mut Ui,
         key: &str,
         entry: &CodingEntry,
+        info: Option<&'static CodingKeyInfo>,
         current: &str,
     ) -> Option<String> {
         if !entry.accepts(current) {
@@ -187,29 +382,25 @@ impl Editor {
                 .changed()
                 .then(|| if enabled { "01" } else { "00" }.to_owned());
         }
+        let identified = info.filter(|item| item.is_identified());
         if entry.car.len() == 2 {
-            let mut byte = match &self.drag {
-                Some((name, byte)) if name == key => *byte,
-                _ => u8::from_str_radix(current, 16).ok()?,
-            };
-            return ui
-                .horizontal(|ui| {
-                    let response = ui.add(
-                        egui::DragValue::new(&mut byte)
-                            .hexadecimal(2, false, true)
-                            .update_while_editing(false),
-                    );
-                    ui.label("Value (hex)");
-                    if response.dragged() {
-                        self.drag = Some((key.to_owned(), byte));
-                        return None;
+            if let Some(info) = identified {
+                match info.values {
+                    ValueKind::Bool => {
+                        return self.bool_with_hex_input(ui, key, current);
                     }
-                    if response.drag_stopped() {
-                        self.drag = None;
+                    ValueKind::Enum(variants) if !variants.is_empty() => {
+                        return self.enum_input(ui, key, variants, current);
                     }
-                    (response.drag_stopped() || response.changed()).then(|| format!("{byte:02X}"))
-                })
-                .inner;
+                    _ => {}
+                }
+            }
+            let decoded = identified.and_then(|item| item.describe_value(current));
+            let suffix = decoded.as_deref().unwrap_or("Value (hex)");
+            return self.byte_drag(ui, key, current, suffix);
+        }
+        if let Some(decoded) = identified.and_then(|item| item.describe_value(current)) {
+            ui.weak(decoded);
         }
         if let Some((name, text)) = &mut self.hex
             && name == key
@@ -230,18 +421,156 @@ impl Editor {
         }
         None
     }
+
+    /// Checkbox paired with a raw hex byte fallback for non-`entry.flag` boolean keys so
+    /// arbitrary raw bytes (including factory sentinels like `FF`) remain reachable.
+    fn bool_with_hex_input(&mut self, ui: &mut Ui, key: &str, current: &str) -> Option<String> {
+        let mut enabled = current == "01";
+        let non_binary = !matches!(current, "00" | "01");
+        let label = if non_binary { "Raw" } else { "Enabled" };
+        ui.horizontal_wrapped(|ui| {
+            let toggled = ui
+                .add(egui::Checkbox::new(&mut enabled, label).indeterminate(non_binary))
+                .changed();
+            let raw_change = self.byte_drag(ui, key, current, "hex");
+            if toggled {
+                self.clear_drag_for(key);
+                Some(if enabled { "01" } else { "00" }.to_owned())
+            } else {
+                raw_change
+            }
+        })
+        .inner
+    }
+
+    /// Named dropdown paired with a raw hex byte fallback so any byte `00`..`FF` remains editable.
+    fn enum_input(
+        &mut self,
+        ui: &mut Ui,
+        key: &str,
+        variants: &[(u8, &'static str)],
+        current: &str,
+    ) -> Option<String> {
+        let byte = u8::from_str_radix(current, 16).ok()?;
+        let selected_text = variants
+            .iter()
+            .find_map(|&(code, label)| (code == byte).then(|| format!("{code:02X} - {label}")))
+            .unwrap_or_else(|| format!("{byte:02X} (raw)"));
+        let mut chosen = byte;
+        ui.horizontal_wrapped(|ui| {
+            egui::ComboBox::from_id_salt("enum").selected_text(selected_text).show_ui(ui, |ui| {
+                for &(code, label) in variants {
+                    ui.selectable_value(&mut chosen, code, format!("{code:02X} - {label}"));
+                }
+            });
+            let raw_change = self.byte_drag(ui, key, current, "hex");
+            if chosen != byte {
+                self.clear_drag_for(key);
+                Some(format!("{chosen:02X}"))
+            } else {
+                raw_change
+            }
+        })
+        .inner
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use nac_image::factory::{EvidenceSource, KeyScope};
+
     use super::*;
 
     #[test]
-    fn language_keys_use_the_name_in_the_language_menu() {
-        let entry =
-            CodingEntry { car: "01".into(), factory: "00".into(), group: "Languages", flag: true };
-        assert_eq!(display_name("ERG_OVIP_DAT_DG_DANE", &entry), "Danish");
-        assert_eq!(display_name("unknown", &entry), "Languages");
+    fn language_keys_are_identified_in_catalog_with_en_and_de_names() {
+        let info = catalog::lookup("ERG_OVIP_DAT_DG_DANE").unwrap();
+        assert!(info.is_identified());
+        assert!(display_name(info.erg_name, Some(info), Language::English).contains("Danish"));
+        assert!(display_name(info.erg_name, Some(info), Language::German).contains("Dänisch"));
+        assert_eq!(display_name("unknown", None, Language::English), "unknown");
+    }
+
+    #[test]
+    fn catalog_names_follow_unit_language_and_unknown_keys_fall_under_unidentified() {
+        let brand = catalog::lookup("ERG_OVIP_DME_BTEL_DAT_DG_BRAND_CFG_000").unwrap();
+        assert_eq!(display_name(brand.erg_name, Some(brand), Language::English), brand.name_en);
+        assert_eq!(display_name(brand.erg_name, Some(brand), Language::German), brand.name_de);
+        assert_ne!(brand.name_en, brand.name_de);
+        assert_eq!(group_for(None), CodingGroup::Unidentified);
+    }
+
+    #[test]
+    fn hover_text_marks_sidebar_only_keys_and_skips_invalid_values() {
+        let entry = CodingEntry {
+            car: "00".into(),
+            factory: "00".into(),
+            group: "Telecoding",
+            flag: false,
+        };
+        let in_car = CodingKeyInfo {
+            id: 0x88B2,
+            psa_code: "E3W",
+            erg_name: "ERG_OVIP_E3W_BTEL_DAT_DG_CARLINE_002",
+            name_en: "Vehicle model",
+            name_de: "Fahrzeugmodell",
+            summary: "Selects vehicle graphics.",
+            values: ValueKind::Enum(&[(0x07, "Grand C4 Picasso")]),
+            group: CodingGroup::VehicleIdentity,
+            source: EvidenceSource::Tested,
+            scope: KeyScope::CarAndSidebar,
+        };
+        let sidebar_only = CodingKeyInfo { scope: KeyScope::SidebarOnly, ..in_car };
+
+        let car_hover = hover_text(in_car.erg_name, &entry, Some(&in_car), "07");
+        assert!(car_hover.contains("Selects vehicle graphics."));
+        assert!(car_hover.contains("Grand C4 Picasso"));
+        assert!(!car_hover.contains("Not set in the car's coding"));
+
+        let fw_hover = hover_text(sidebar_only.erg_name, &entry, Some(&sidebar_only), "00");
+        assert!(fw_hover.contains("Not set in the car's coding (firmware default)."));
+
+        let hw_entry = CodingEntry {
+            car: "00000200000000000000".into(),
+            factory: "00000000000000000000".into(),
+            group: "Display",
+            flag: false,
+        };
+        let hw_hover = hover_text("HWCONFIG", &hw_entry, Some(&sidebar_only), &hw_entry.car);
+        assert!(hw_hover.contains("Not in the car's secured coding container"));
+
+        // Corrupt saved value must not be decoded in tooltip.
+        let bad_hover = hover_text(in_car.erg_name, &entry, Some(&in_car), "0007");
+        assert!(!bad_hover.contains("Current:"));
+    }
+
+    #[test]
+    fn search_matches_unicode_german_names_psa_code_hex_id_and_raw_key() {
+        let info = catalog::lookup("ERG_OVIP_E3W_BTEL_DAT_DG_CARLINE_002").unwrap();
+        let group = group_for(Some(info));
+        for query in [
+            "e3w",
+            "88b2",
+            "0x88b2",
+            "carline",
+            &info.name_en.to_lowercase(),
+            &info.name_de.to_lowercase(),
+            "fahrzeugidentität",
+        ] {
+            assert!(
+                matches_query(query, info.erg_name, Some(info), group),
+                "expected query {query:?} to match {}",
+                info.erg_name
+            );
+        }
+        // German umlaut case-folding: uppercase query matches lowercase umlaut and vice versa.
+        let cam = catalog::lookup("ERG_OVIP_SSW_TELECODING_FCT_AVR").unwrap();
+        assert!(matches_query(
+            &"RÜCKFAHRKAMERA".to_lowercase(),
+            cam.erg_name,
+            Some(cam),
+            cam.group
+        ));
+        assert!(!matches_query("zzzzzz", info.erg_name, Some(info), group));
     }
 
     #[test]
@@ -267,7 +596,7 @@ mod tests {
             let input = egui::RawInput { events, ..Default::default() };
             let mut change = None;
             crate::ui::test_frame(&ctx, input, |ui| {
-                change = editor.input(ui, "demo", &entry, &entry.car);
+                change = editor.input(ui, "demo", &entry, None, &entry.car);
             });
             change
         };
@@ -289,9 +618,69 @@ mod tests {
     }
 
     #[test]
-    fn new_firmware_cancels_pending_resets_and_text_edits() {
+    fn non_flag_bool_and_enum_widgets_render_known_and_raw_sentinel_values_cleanly() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::default();
+        let entry =
+            CodingEntry { car: "FF".into(), factory: "FF".into(), group: "Demo", flag: false };
+        let bool_info = catalog::lookup("ERG_OVIP_DG5_BTEL_CLIM_ACTIVATION_000").unwrap();
+        let enum_info = catalog::lookup("ERG_OVIP_DME_BTEL_DAT_DG_BRAND_CFG_000").unwrap();
+        for (info, raw) in [
+            (bool_info, "00"),
+            (bool_info, "01"),
+            (bool_info, "FF"),
+            (enum_info, "01"),
+            (enum_info, "FE"),
+        ] {
+            crate::ui::test_frame(&ctx, egui::RawInput::default(), |ui| {
+                let change = editor.input(ui, info.erg_name, &entry, Some(info), raw);
+                assert_eq!(change, None);
+            });
+        }
+    }
+
+    #[test]
+    fn show_renders_collapsible_groups_in_en_and_de_and_auto_expands_on_search() {
+        let ctx = egui::Context::default();
+        let mut catalogue = Catalogue::new();
+        catalogue.insert(
+            "ERG_OVIP_DME_BTEL_DAT_DG_BRAND_CFG_000".into(),
+            CodingEntry {
+                car: "01".into(),
+                factory: "00".into(),
+                group: "Telecoding",
+                flag: false,
+            },
+        );
+        catalogue.insert(
+            "ERG_OVIP_DG5_BTEL_CLIM_ACTIVATION_000".into(),
+            CodingEntry { car: "01".into(), factory: "00".into(), group: "Climate", flag: true },
+        );
+        catalogue.insert(
+            "ERG_UNCATEGORIZED_DEMO".into(),
+            CodingEntry {
+                car: "00".into(),
+                factory: "00".into(),
+                group: "Telecoding",
+                flag: false,
+            },
+        );
+        let saved = Coding::new();
+        for (language, search) in
+            [(Language::English, ""), (Language::German, ""), (Language::German, "dme")]
+        {
+            let mut editor = Editor { search: search.into(), ..Editor::default() };
+            crate::ui::test_frame(&ctx, egui::RawInput::default(), |ui| {
+                assert_eq!(editor.show(ui, Some(&catalogue), &saved, language), None);
+            });
+        }
+    }
+
+    #[test]
+    fn new_firmware_cancels_pending_resets_drag_and_text_edits() {
         let mut editor = Editor {
             search: "car".into(),
+            drag: Some(("demo".into(), 0x42)),
             confirm: Some(Reset::Firmware),
             applied: Some(Reset::Car),
             hex: Some(("demo".into(), "ff".into())),
@@ -300,6 +689,55 @@ mod tests {
         editor.set_revision(0);
         assert_eq!(editor.search, "car");
         editor.set_revision(1);
-        assert!(editor.confirm.is_none() && editor.hex.is_none() && editor.applied.is_none());
+        assert!(
+            editor.confirm.is_none()
+                && editor.hex.is_none()
+                && editor.drag.is_none()
+                && editor.applied.is_none()
+        );
+    }
+
+    #[test]
+    fn every_catalog_string_has_valid_glyphs_in_egui_default_fonts() {
+        let ctx = egui::Context::default();
+        crate::ui::test_frame(&ctx, egui::RawInput::default(), |ui| {
+            ui.label("init");
+        });
+        let font_id = egui::FontId::default();
+        ctx.fonts_mut(|fonts| {
+            let mut check = |context: &str, text: &str| {
+                for ch in text.chars().filter(|ch| !ch.is_control()) {
+                    assert!(
+                        fonts.has_glyph(&font_id, ch),
+                        "missing glyph {ch:?} (U+{:04X}) in {context}: {text:?}",
+                        ch as u32
+                    );
+                }
+            };
+            for &group in CodingGroup::ALL {
+                check("group.label_en", group.label_en());
+                check("group.label_de", group.label_de());
+            }
+            for item in catalog::all() {
+                check(item.erg_name, item.psa_code);
+                check(item.erg_name, item.name_en);
+                check(item.erg_name, item.name_de);
+                check(item.erg_name, item.summary);
+                match item.values {
+                    ValueKind::Enum(variants) => {
+                        for &(_, label) in variants {
+                            check(item.erg_name, label);
+                        }
+                    }
+                    ValueKind::Bitflags(bits) => {
+                        for &(_, label) in bits {
+                            check(item.erg_name, label);
+                        }
+                    }
+                    ValueKind::Unsigned { unit, .. } => check(item.erg_name, unit),
+                    ValueKind::Bool | ValueKind::Raw | ValueKind::Ascii | ValueKind::Blob => {}
+                }
+            }
+        });
     }
 }

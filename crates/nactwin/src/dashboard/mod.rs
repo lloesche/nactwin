@@ -876,11 +876,12 @@ mod tests {
                 if let egui::Shape::Mesh(mesh) = &clipped.shape
                     && mesh.texture_id == map_tex
                 {
-                    map_uv = mesh
-                        .vertices
-                        .iter()
-                        .map(|v| (v.uv.x, v.uv.y))
-                        .reduce(|(ax, ay), (bx, by)| (ax.max(bx), ay.max(by)));
+                    map_uv =
+                        mesh.vertices.iter().map(|v| ((v.uv.x, v.uv.y), (v.uv.x, v.uv.y))).reduce(
+                            |((min_x, min_y), (max_x, max_y)), ((x, y), _)| {
+                                ((min_x.min(x), min_y.min(y)), (max_x.max(x), max_y.max(y)))
+                            },
+                        );
                 }
             }
             let (texts, textures) = collect_painted_shapes(&out.shapes);
@@ -973,7 +974,10 @@ mod tests {
         }
         assert!(cluster_tex.contains(&touch_tex));
         assert!(cluster_tex.contains(&map_tex));
-        assert_eq!(cluster_uv, ClusterDisplayMode::FullScreen.video_uv_bounds());
+        assert_eq!(
+            cluster_uv,
+            Some(((0.0, 0.0), ClusterDisplayMode::FullScreen.video_uv_bounds().unwrap()))
+        );
         assert!(dashboard.sprites.keys().any(|k| matches!(
             k,
             SpriteKey::Recipe { backdrop: None, recipe: MotionRecipe::Service, translated: false }
@@ -1536,20 +1540,22 @@ mod tests {
                         dashboard.show(ui, screen, current, vehicle, cluster, &input, None, now);
                     },
                 );
-                let mut max_uv = None;
+                let mut uv_bounds = None;
                 for clipped in &out.shapes {
                     if let egui::Shape::Mesh(mesh) = &clipped.shape
                         && mesh.texture_id == map_handle.id()
                     {
-                        max_uv = mesh
+                        uv_bounds = mesh
                             .vertices
                             .iter()
-                            .map(|v| (v.uv.x, v.uv.y))
-                            .reduce(|(ax, ay), (bx, by)| (ax.max(bx), ay.max(by)));
+                            .map(|v| ((v.uv.x, v.uv.y), (v.uv.x, v.uv.y)))
+                            .reduce(|((min_x, min_y), (max_x, max_y)), ((x, y), _)| {
+                                ((min_x.min(x), min_y.min(y)), (max_x.max(x), max_y.max(y)))
+                            });
                     }
                 }
                 let (texts, textures) = collect_painted_shapes(&out.shapes);
-                (texts, textures, max_uv)
+                (texts, textures, uv_bounds)
             };
 
         dashboard.motion.observe(UpperDisplay::Cluster, t0);
@@ -1580,9 +1586,12 @@ mod tests {
             ClusterDisplayMode::Window
         );
         let t_steady = t0 + Duration::from_millis(1200);
-        let (_, textures, max_uv) = draw_frame(&mut dashboard, &vehicle, None, t_steady);
+        let (_, textures, uv_bounds) = draw_frame(&mut dashboard, &vehicle, None, t_steady);
         assert!(textures.contains(&map_handle.id()), "default Personal must paint Window map");
-        assert_eq!(max_uv, ClusterDisplayMode::Window.video_uv_bounds());
+        assert_eq!(
+            uv_bounds,
+            Some(((0.0, 0.0), ClusterDisplayMode::Window.video_uv_bounds().unwrap()))
+        );
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::IdleNeedle)));
         assert!(
             dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::PersonalLayer("rpm-dial")))
@@ -1614,7 +1623,7 @@ mod tests {
             start + Duration::from_millis(125),
         );
         assert!(fading.contains(&map_handle.id()));
-        assert_eq!(crop, ClusterDisplayMode::Window.video_uv_bounds());
+        assert_eq!(crop, Some(((0.0, 0.0), ClusterDisplayMode::Window.video_uv_bounds().unwrap())));
         let (_, textures2, max_uv2) = draw_frame(
             &mut dashboard,
             &vehicle,
@@ -1646,9 +1655,12 @@ mod tests {
             dashboard.cluster_display_mode(UpperDisplay::Cluster, Some(&cluster)),
             ClusterDisplayMode::Window
         );
-        let (_, textures3, max_uv3) = settled_frame(&mut dashboard, &vehicle, &cluster);
+        let (_, textures3, uv_bounds3) = settled_frame(&mut dashboard, &vehicle, &cluster);
         assert!(textures3.contains(&map_handle.id()));
-        assert_eq!(max_uv3, ClusterDisplayMode::Window.video_uv_bounds());
+        assert_eq!(
+            uv_bounds3,
+            Some(((0.0, 0.0), ClusterDisplayMode::Window.video_uv_bounds().unwrap()))
+        );
         assert!(
             dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::PersonalLayer("temp-symbols")))
         );

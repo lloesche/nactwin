@@ -11,9 +11,13 @@
 #[cfg(feature = "calibration")]
 mod calibration;
 #[cfg(feature = "calibration")]
+pub mod catalog;
+#[cfg(feature = "calibration")]
 mod coding;
 #[cfg(feature = "calibration")]
 pub use calibration::vehicle_calibration;
+#[cfg(feature = "calibration")]
+pub use catalog::{CodingGroup, CodingKeyInfo, EvidenceSource, KeyScope, ValueKind};
 #[cfg(feature = "calibration")]
 pub use coding::{Catalogue, Coding, CodingEntry, CodingReport};
 

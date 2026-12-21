@@ -192,16 +192,21 @@ pub enum ClusterDisplayMode {
 }
 
 impl ClusterDisplayMode {
-    /// Physical LVDS2 framebuffer surface dimensions (`800 × 480`).
+    /// Physical LVDS2 framebuffer surface width in pixels (`800 × 480`).
     pub const SURFACE_WIDTH_PX: u16 = 800;
+    /// Physical LVDS2 framebuffer surface height in pixels (`800 × 480`).
     pub const SURFACE_HEIGHT_PX: u16 = 480;
-    /// Full-screen LVDS2 cluster map viewport in pixels (`768 × 400`, matching
-    /// `ERG_OVIP_EXPORT_NAV_VIDEO_FULL_WIDTH = 0x0300` and `FULL_HEIGHT = 0x0190`).
+    /// Full-screen LVDS2 cluster map viewport width in pixels (`768`, matching
+    /// `ERG_OVIP_EXPORT_NAV_VIDEO_FULL_WIDTH = 0x0300`).
     pub const FULL_WIDTH_PX: u16 = 768;
+    /// Full-screen LVDS2 cluster map viewport height in pixels (`400`, matching
+    /// `ERG_OVIP_EXPORT_NAV_VIDEO_FULL_HEIGHT = 0x0190`).
     pub const FULL_HEIGHT_PX: u16 = 400;
-    /// Embedded `Window` LVDS2 map viewport in pixels (`384 × 400`, matching
-    /// `ERG_OVIP_EXPORT_NAV_VIDEO_FENETRE_WIDTH = 0x0180` and `FENETRE_HEIGHT = 0x0190`).
+    /// Embedded `Window` LVDS2 map viewport width in pixels (`384`, matching
+    /// `ERG_OVIP_EXPORT_NAV_VIDEO_FENETRE_WIDTH = 0x0180`).
     pub const WINDOW_WIDTH_PX: u16 = 384;
+    /// Embedded `Window` LVDS2 map viewport height in pixels (`400`, matching
+    /// `ERG_OVIP_EXPORT_NAV_VIDEO_FENETRE_HEIGHT = 0x0190`).
     pub const WINDOW_HEIGHT_PX: u16 = 400;
 
     /// Horizontal and vertical fractions `(u_max, v_max)` of the `800 × 480` LVDS2 surface
@@ -1011,21 +1016,11 @@ mod tests {
         assert_eq!(ClusterDisplayMode::PopUp.video_uv_bounds(), None);
         assert_eq!(
             ClusterDisplayMode::FullScreen.video_uv_bounds(),
-            Some((
-                ClusterDisplayMode::FULL_WIDTH_PX as f32
-                    / ClusterDisplayMode::SURFACE_WIDTH_PX as f32,
-                ClusterDisplayMode::FULL_HEIGHT_PX as f32
-                    / ClusterDisplayMode::SURFACE_HEIGHT_PX as f32,
-            ))
+            Some((768.0 / 800.0, 400.0 / 480.0))
         );
         assert_eq!(
             ClusterDisplayMode::Window.video_uv_bounds(),
-            Some((
-                ClusterDisplayMode::WINDOW_WIDTH_PX as f32
-                    / ClusterDisplayMode::SURFACE_WIDTH_PX as f32,
-                ClusterDisplayMode::WINDOW_HEIGHT_PX as f32
-                    / ClusterDisplayMode::SURFACE_HEIGHT_PX as f32,
-            ))
+            Some((384.0 / 800.0, 400.0 / 480.0))
         );
         assert_eq!(COOLANT.get(&engine), 59, "20 °C coolant");
         assert_eq!(REVERSE.get(&engine), 0);
