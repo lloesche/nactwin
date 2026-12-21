@@ -10,9 +10,11 @@
  *
  * The link is its own module, loaded with the daemon and never unloaded, while the functions
  * load and unload with the firmware's scripts (which power-cycle the chip by unloading its
- * driver). It also registers the persistent SDIO host rescan attribute
- * (/sys/devices/platform/sdhci-esdhc-imx.0/scan) that csr_chip_power.sh writes on both power-up
- * and power-down (after unload_hydra.sh has removed csr_sdio_mmc). Without a holder of the link
+ * driver). It also registers the two SoC-side devices that stay present across Hydra driver
+ * unloads: the SDIO host rescan attribute (/sys/devices/platform/sdhci-esdhc-imx.0/scan,
+ * written by csr_chip_power.sh on power-up and power-down after unload_hydra.sh has removed
+ * csr_sdio_mmc), and the chip's UART (/dev/ttymxc1, a sink tty that accepts load_hydra_extra.sh's
+ * ldattach of uart.ko's line discipline 19 at 2 Mbit/s). Without a holder of the link
  * nothing reaches the chip: sending fails at once rather than piling up, and when the holder
  * goes, or the chip starts afresh (NAC_CSR_CHIP_RESET), the functions are told: what they had
  * with the chip is gone.
@@ -28,6 +30,8 @@
 #include <linux/platform_device.h>
 #include <linux/poll.h>
 #include <linux/slab.h>
+#include <linux/tty.h>
+#include <linux/tty_driver.h>
 #include <linux/uaccess.h>
 #include <asm/unaligned.h>
 
@@ -441,6 +445,115 @@ ATTRIBUTE_GROUPS(sdio_host);
 
 static struct platform_device *sdio_host;
 
+/*
+ * On the unit the chip's second host interface sits on UART2 (/dev/ttymxc1) at 2 Mbit/s with
+ * even parity, and load_hydra_extra.sh attaches uart.ko's line discipline (19) to it with
+ * ldattach. Like the SDIO host, the SoC's UART stays registered across Hydra driver unloads.
+ * The emulated chip carries all traffic over the chip link, so this tty is a sink that accepts
+ * the line settings and line discipline and drops whatever is written to it.
+ */
+#define CSR_UART_NAME "ttymxc"
+#define CSR_UART_LINE 1
+#define CSR_UART_BAUD 2000000
+#define CSR_UART_ROOM 4096
+
+static struct tty_driver *csr_uart_driver;
+static struct tty_port csr_uart_port;
+
+static int csr_uart_open(struct tty_struct *tty, struct file *filp)
+{
+	return tty_port_open(tty->port, tty, filp);
+}
+
+static void csr_uart_close(struct tty_struct *tty, struct file *filp)
+{
+	tty_port_close(tty->port, tty, filp);
+}
+
+static void csr_uart_hangup(struct tty_struct *tty)
+{
+	tty_port_hangup(tty->port);
+}
+
+static ssize_t csr_uart_write(struct tty_struct *tty, const u8 *buf, size_t count)
+{
+	return count;
+}
+
+static unsigned int csr_uart_write_room(struct tty_struct *tty)
+{
+	return CSR_UART_ROOM;
+}
+
+/* Accept whatever termios the caller requests (in particular 2 Mbit/s 8E1 from ldattach). */
+static void csr_uart_set_termios(struct tty_struct *tty, const struct ktermios *old)
+{
+}
+
+static const struct tty_operations csr_uart_ops = {
+	.open = csr_uart_open,
+	.close = csr_uart_close,
+	.hangup = csr_uart_hangup,
+	.write = csr_uart_write,
+	.write_room = csr_uart_write_room,
+	.set_termios = csr_uart_set_termios,
+};
+
+static const struct tty_port_operations csr_uart_port_ops = {};
+
+static int csr_uart_init(void)
+{
+	struct tty_driver *driver;
+	struct device *uart;
+	int err;
+
+	tty_port_init(&csr_uart_port);
+	csr_uart_port.ops = &csr_uart_port_ops;
+	driver = tty_alloc_driver(1, TTY_DRIVER_REAL_RAW | TTY_DRIVER_DYNAMIC_DEV);
+	if (IS_ERR(driver)) {
+		err = PTR_ERR(driver);
+		goto destroy_port;
+	}
+	driver->driver_name = "nac-csr-uart";
+	driver->name = CSR_UART_NAME;
+	driver->name_base = CSR_UART_LINE;
+	driver->type = TTY_DRIVER_TYPE_SERIAL;
+	driver->subtype = SERIAL_TYPE_NORMAL;
+	driver->init_termios = tty_std_termios;
+	driver->init_termios.c_cflag = B2000000 | CS8 | PARENB | CREAD | HUPCL | CLOCAL;
+	driver->init_termios.c_ispeed = CSR_UART_BAUD;
+	driver->init_termios.c_ospeed = CSR_UART_BAUD;
+	tty_set_operations(driver, &csr_uart_ops);
+	err = tty_register_driver(driver);
+	if (err)
+		goto put_driver;
+
+	uart = tty_port_register_device(&csr_uart_port, driver, 0, NULL);
+	if (IS_ERR(uart)) {
+		err = PTR_ERR(uart);
+		goto unregister_driver;
+	}
+	csr_uart_driver = driver;
+	return 0;
+
+unregister_driver:
+	tty_unregister_driver(driver);
+put_driver:
+	tty_driver_kref_put(driver);
+destroy_port:
+	tty_port_destroy(&csr_uart_port);
+	return err;
+}
+
+static void csr_uart_exit(void)
+{
+	tty_port_unregister_device(&csr_uart_port, csr_uart_driver, 0);
+	tty_unregister_driver(csr_uart_driver);
+	tty_driver_kref_put(csr_uart_driver);
+	tty_port_destroy(&csr_uart_port);
+	csr_uart_driver = NULL;
+}
+
 static int __init nac_csr_link_init(void)
 {
 	int err;
@@ -455,15 +568,24 @@ static int __init nac_csr_link_init(void)
 		return err;
 	}
 	err = misc_register(&chip_link);
-	if (err) {
-		platform_device_unregister(sdio_host);
-		return err;
-	}
+	if (err)
+		goto unregister_sdio;
+	/* Register the tty last so it can never be opened before a fallible init step. */
+	err = csr_uart_init();
+	if (err)
+		goto deregister_link;
 	return 0;
+
+deregister_link:
+	misc_deregister(&chip_link);
+unregister_sdio:
+	platform_device_unregister(sdio_host);
+	return err;
 }
 
 static void __exit nac_csr_link_exit(void)
 {
+	csr_uart_exit();
 	misc_deregister(&chip_link);
 	platform_device_unregister(sdio_host);
 }

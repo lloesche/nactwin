@@ -209,8 +209,7 @@ touch reporting, as in the driver. The simulation commands work as on the unit.
 
 **Not emulated:** the display-diagnosis gateway to the VUC (`/dev/vuc_lvds`, `/dev/vuc_dia`),
 whose VUC channels the emulated VUC doesn't serve, and the i.MX6 serializer/deserializer UART
-`/dev/ttymxc4` (omitted like the Bluetooth/Wi-Fi chip's `/dev/ttymxc1`, see
-[bluetooth-wifi-chip.md](bluetooth-wifi-chip.md)); the display manager logs one open error on
+`/dev/ttymxc4`; the display manager logs one open error on
 startup and exits that helper thread without affecting display output.
 
 ### The touch link

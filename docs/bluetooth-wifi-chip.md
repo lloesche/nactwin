@@ -157,7 +157,7 @@ The SME's start, as it runs against the emulated chip:
 | Chip | CSR9300 | [`nac-csr`](../crates/nac-csr), on the host: the Hydra service manager with the Bluetooth subsystem (BCSP link, BCCMD, an HCI controller). `nac-emu` runs it with every start of the machine, on a virtio serial port named `nac-csr`, connects it again (started afresh) if the link breaks, and logs to `csr.log` in the run folder. Its Bluetooth address is the hardware info's (`BT_MACADDR`) |
 | Driver | Hydra kernel modules for the firmware's 3.10 kernel | our modules for the emulator's kernel, under the same names, installed at the paths the scripts load them from (`emu/kernel/modules/csr/install`), so the scripts run unchanged |
 | `hydra_core.ko` | service manager, file server, `/dev/ptap` | creates `/dev/ptap` when it loads and relays it to the chip: opens, requests and closes go to the host as frames ([`link.rs`](../crates/nac-csr/src/link.rs)), the chip's messages come back one read each; loading resets the chip, and when the chip goes, the opens' reads fail |
-| the bus | SDIO and the UART | the chip link `nac_csr_link.ko` (ours, loaded at boot and never unloaded) and [`nac-csrd`](../guest/crates/nac-csrd) (`nac-emu-csr.service`): the link's device `/dev/nac-csr-link` gives the functions' frames one per read and takes the chip's one per write, checking each (a kind the chip sends, its length); `nac_csr_link.ko` also provides the persistent SDIO host rescan `/sys/devices/platform/sdhci-esdhc-imx.0/scan` (which finds nothing new and stays registered when the Hydra driver unloads during power-down recovery); the daemon joins the link to the virtio serial port `nac-csr`, whole frames at a time, dropping the functions' frames while no host is connected |
+| the bus | SDIO and the UART | the chip link `nac_csr_link.ko` (ours, loaded at boot and never unloaded) and [`nac-csrd`](../guest/crates/nac-csrd) (`nac-emu-csr.service`): the link's device `/dev/nac-csr-link` gives the functions' frames one per read and takes the chip's one per write, checking each (a kind the chip sends, its length); `nac_csr_link.ko` also provides the persistent SDIO host rescan `/sys/devices/platform/sdhci-esdhc-imx.0/scan` (which finds nothing new) and the chip's UART `/dev/ttymxc1` (a sink tty that accepts `load_hydra_extra.sh`'s `ldattach` at 2 Mbit/s 8E1 and `uart.ko`'s line discipline 19, and stays registered across Hydra driver unloads during power-down recovery); the daemon joins the link to the virtio serial port `nac-csr`, whole frames at a time, dropping the functions' frames while no host is connected |
 | reset and ready lines | GPIOs | `nac-csrd` holds the chip's end ([GPIOs](gpio.md)): the ready line follows the reset line, the chip being up as soon as it is out of reset |
 | `uart.ko` | the UART host interface, line discipline 19 | line discipline 19, which takes the line and drops what arrives |
 | `btrecovery.ko` | pulses the chip's supply | `/sys/devices/btrecovery/value`, kept: the emulated chip is always ready |
@@ -232,9 +232,6 @@ application's resource table and default data.
 
 ## Open
 
-- **The chip's UART**: the Wave 2's `/dev/ttymxc1` doesn't exist in the emulator; `ldattach`
-  fails on it and the power-up goes on (the emulated chip needs no second host interface). The
-  display serializer's `/dev/ttymxc4` is omitted for the same reason ([lvds.md](lvds.md)).
 - **Wi-Fi configuration layers**: the real driver passes the SME the MIB files of the Wi-Fi
   subsystem's configuration layers that the Hydra driver cached (`MibFileFetchInd`); the
   emulated chip has none cached and confirms the fetch empty, so the SME keeps its defaults.
