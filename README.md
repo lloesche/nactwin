@@ -45,7 +45,7 @@ nactwin compares with the real car, how each hardware part is emulated, and what
 
 | Path | Contents |
 |---|---|
-| `crates/` | Host-side Rust: `nac-firmware` reads update packages and decrypts their payloads (CLI `nac-unpack`); `nac-image` describes the emulated unit's filesystems; `nac-emu` runs it in QEMU (CLI `nac-boot`); `nac-check` runs an automated end-to-end lifecycle check from a fresh unit through factory loading, update and HMI hold; `nac-vuc`, `nac-cluster`, `nac-lvds`, `nac-atb`, `nac-gnss`, `nac-dirana`, `nac-usb-hub` and `nac-usb` are emulated and host-bridged components (the vehicle controller, the instrument cluster, the touchscreen's LVDS back-channel, the telematics box, the positioning hardware, the tuners and audio DSP, the onboard USB 2.0 hub, physical USB passthrough); `nac-broadcast` is what is on air around the car (CLI `nac-broadcast`); `nactwin` is the virtual dashboard app |
+| `crates/` | Host-side Rust: `nac-firmware` reads update packages and decrypts their payloads (CLI `nac-unpack`); `nac-image` describes the emulated unit's filesystems; `nac-emu` runs it in QEMU (CLI `nac-boot`); `nac-check` runs an automated end-to-end lifecycle check from a fresh unit through factory loading, update and HMI hold; `nac-vuc`, `nac-cluster`, `nac-lvds`, `nac-atb`, `nac-gnss`, `nac-dirana`, `nac-usb-hub` and `nac-usb` are emulated and host-bridged components (the vehicle controller, the instrument cluster, the touchscreen's LVDS back-channel, the telematics box, the positioning hardware, the tuners and audio DSP, the onboard USB 2.0 hub, physical USB passthrough); `nac-broadcast` is what is on air around the car (CLI `nac-broadcast`); `nac-fetch` fetches the external files the build needs, as its `manifest.json` pins them; `nactwin` is the virtual dashboard app |
 | `guest/` | Rust that runs inside the head unit: `no_std` libraries for its ARMv7 soft-float userland, the emulator's initramfs init, guest daemons, and standalone test/benchmark tools (`nac-bench`) |
 | `emu/` | Emulator: the x86-64 guest kernel's build (`make kernel`, `emu/kernel/nac-x86.config`, patches and drivers), the static `qemu-arm` interpreter build (`emu/qemu-arm/`, `make qemu-arm`), and guest tools |
 
@@ -53,6 +53,7 @@ nactwin compares with the real car, how each hardware part is emulated, and what
 
 ```sh
 make          # the dashboard app, ready to run: target/dist/nactwin, runtime embedded
+make download # fetch every external file into vendor/ (make fetches what it needs by itself)
 make code     # build host and guest code only (release)
 make test     # run all tests
 make check    # formatting, lints and tests
@@ -112,10 +113,19 @@ the update. Both ask for confirmation and keep the unit's data and profiles. See
 
 Machine-specific settings (toolchain, cache and temp paths) go in an untracked `local.mk`, which
 the Makefile includes. The emulator targets (`run`, `runtime`, `dist`) need a POSIX shell; on
-Windows, MSYS2 provides one, and `mingw32-make` runs the Makefile as is. Guest code
-needs the firmware's libraries in `data/guest-sysroot/`; see [docs/emulator.md](docs/emulator.md).
+Windows, MSYS2 provides one, and `mingw32-make` runs the Makefile as is.
 
-Firmware, keys and anything derived from them are not part of this repository.
+The build fetches the sources and tools it takes from other projects into `vendor/`, pinned and
+checked by checksum ([External files](docs/emulator.md#external-files)). On Windows that includes
+QEMU; on Linux, install `qemu-system-x86_64` from the distribution. You also need:
+
+- compilers and build tools: Rust with the targets `armv7-unknown-linux-gnueabi`,
+  `armv7-unknown-linux-musleabi` and `x86_64-unknown-linux-musl`, and on Linux (on Windows in
+  WSL) the packages that the head comments of `emu/kernel/build.sh`, `emu/qemu-arm/build.sh`,
+  `emu/openssh/build.sh` and `guest/crates/soft-gpu/mesa/build.sh` name;
+- **your own firmware update package.** Firmware, maps, keys and licences are not part of this
+  repository and the build never downloads them. `make` needs a few libraries out of the firmware
+  in `data/guest-sysroot/`: see [What you have to supply](docs/emulator.md#what-you-have-to-supply).
 
 ## Related work
 
@@ -149,6 +159,5 @@ The bundled stream table in `crates/nac-broadcast/data/streams.tsv` holds factua
 URLs prefetched from [radio-browser.info](https://www.radio-browser.info/) (whose accumulated
 directory metadata is dedicated to the public domain; see
 [crates/nac-broadcast/data/README.md](crates/nac-broadcast/data/README.md)).
-`guest/crates/nac-bench/coremark/build.sh` optionally fetches unmodified EEMBC CoreMark v1.02 at
-build time (Apache-2.0 plus the CoreMark Acceptable Use Agreement; CoreMark® is a registered
+`make bench` fetches unmodified EEMBC CoreMark v1.02 at build time (Apache-2.0 plus the CoreMark Acceptable Use Agreement; CoreMark® is a registered
 trademark of EEMBC), which is not committed to this repository.

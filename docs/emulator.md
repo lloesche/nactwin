@@ -182,9 +182,9 @@ Mesa is built for the unit's ABI (ARMv7 soft-float, EGLIBC 2.11) by
 [`mesa/build.sh`](../guest/crates/soft-gpu/mesa/build.sh) with Zig as the cross compiler, which
 links against the C library of a chosen glibc version and brings its own C++ library. Zig's
 headers are newer than that C library; [`eglibc-2.11-compat.h`](../guest/crates/soft-gpu/mesa/eglibc-2.11-compat.h)
-reconciles the two. The script fetches libdrm and Mesa (checked against pinned checksums of the
-signed releases) and writes the guest files as a payload tree; `make run` and `make runtime`
-install the component when that tree exists.
+reconciles the two. `make mesa` runs it on the pinned releases of Zig, libdrm and Mesa
+([External files](#external-files)). It writes the guest files as a payload tree. `make runtime` builds it and
+installs the component; `make run` installs it when the tree exists.
 
 The library logs to the system log under the client's name (`RadioApp: soft-gpu: …`), so its
 messages reach the journal and, through the firmware's journal adapter, DLT (`SYS`/`JOUR`) for
@@ -621,18 +621,68 @@ The first boot of a new unit or after a new production image takes longer by the
 formatting the eMMC, unpacking 1.6 GB of datastore and installing the persistence's several
 thousand keys (minutes in the emulator).
 
+## External files
+
+The sources and tools the build takes from other projects are fetched into `vendor/`
+(git-ignored; `VENDOR_DIR` moves it, to a path without spaces). `make download`
+fetches everything the build host needs. A target that needs a file fetches it by itself if it is
+missing, so a plain `make` does too; `make code`, `make test` and `make check` need none. What is
+there is left alone, and with nothing missing no network is used.
+
+[`crates/nac-fetch/manifest.json`](../crates/nac-fetch/manifest.json) pins each file: version,
+licence, URL, SHA-256, the make target that needs it (`group`) and, if not every build host needs
+it, the hosts. [`nac-fetch`](../crates/nac-fetch) reads it, downloads over HTTPS and puts a file
+in place only once its checksum is right; a wrong one stops the build. To change a version, edit
+its entry: the next build fetches the new file.
+
+| In `vendor/` | For | Used by a plain `make` |
+|---|---|---|
+| `linux.tar.xz`, `cryptodev-linux.tar.gz` | `make kernel` | yes |
+| `qemu.tar.xz` | `make qemu-arm` | yes |
+| `openssh.tar.gz` | `make openssh` | yes |
+| `qemu-windows/`, `angle-LICENSE` | `make runtime`, `make run`; Windows only | yes |
+| `mesa.tar.xz`, `libdrm.tar.xz`, `zig.tar.xz` | `make mesa` | yes |
+| `coremark.tar.gz` | `make bench` | no |
+
+Zig is pinned for x86-64 Linux, so `make mesa`, and with it `make`, runs on x86-64 Linux and on
+x86-64 Windows (in WSL). On another host, set `SOFT_GPU_PAYLOAD` to a Mesa built elsewhere.
+
+`qemu-windows/` holds the files the emulator needs from the
+[QEMU for Windows](https://qemu.weilnetz.de/w64/) installer, which `nac-fetch` reads without
+running it. An unpacked folder isn't checked again: delete it to have it fetched anew. Setting
+`NAC_QEMU_DIR`, `NAC_KERNEL`, `NAC_QEMU_ARM`, `NAC_OPENSSH_DIR` or `SOFT_GPU_PAYLOAD` (Mesa) in
+`local.mk` to files of your own skips the build and download they replace (`NAC_KERNEL` only
+together with `NAC_QEMU_ARM`, as `qemu-arm` is built with the kernel's headers). On Linux, install
+`qemu-system-x86_64` from the distribution.
+
+Unlike cargo's own `vendor` folders, this one holds no crates and no cargo configuration refers
+to it.
+
+### What you have to supply
+
+Vehicle firmware, map packages, keys and licences are never downloaded by the build. You need
+your own update package, which also provides the libraries that `make guest`, and so `make`, link
+the head unit's code against. Unpack the root filesystem image (`nac-unpack rootfs`, see
+[firmware-update.md](firmware-update.md)) with a UBIFS reader such as
+[ubi_reader](https://github.com/onekey-sec/ubi_reader) and copy these files from its `lib/` and
+`usr/lib/` to `data/guest-sysroot/`, as regular files instead of symbolic links:
+
+- `ld-linux.so.3`
+- `libc.so.6`, `libdl.so.2`, `libm.so.6`, `libpthread.so.0`, `librt.so.1`, `libpixman-1.so.0`,
+  `libwayland-client.so.0` and `libwayland-server.so.0`, each also under its name without the
+  version (`libc.so`)
+
 ## Running it
 
-Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
-[firmware-update.md](firmware-update.md)) extracts `rootfs.fsn` from an update package,
-`nac-unpack tsw`, `update-system` and `medium` the rest of what the machine boots from it, and
-`nac-unpack maps` builds the map image of a map update.
+`nac-unpack rootfs` (see [firmware-update.md](firmware-update.md)) extracts `rootfs.fsn` from an
+update package, `nac-unpack tsw`, `update-system` and `medium` the rest of what the machine boots
+from it, and `nac-unpack maps` builds the map image of a map update.
 
 1. **Kernel.** `make kernel` builds `data/kernel/bzImage` (`KERNEL`, the default of `NAC_KERNEL`),
    `data/kernel/modules` (`KERNEL_MODULES`), and the kernel's UAPI headers (`KERNEL_HEADERS`). It
    runs [`emu/kernel/build.sh`](../emu/kernel/build.sh) with native x86-64 GCC (on Linux directly,
-   on Windows in WSL: `KERNEL_WSL` names the distribution), which downloads the pinned Linux 6.6
-   release and checks it against kernel.org's signed checksum, applies the patches
+   on Windows in WSL: `KERNEL_WSL` names the distribution), which unpacks the pinned Linux 6.6
+   release ([External files](#external-files)), applies the patches
    [`emu/kernel/series`](../emu/kernel/series) lists, in that order, configures exactly what
    [`emu/kernel/nac-x86.config`](../emu/kernel/nac-x86.config) lists, on top of `allnoconfig`
    (failing if Kconfig drops one of its lines), and builds `bzImage`. Its tree lives in
@@ -673,9 +723,9 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
    `Kbuild` built against the kernel as external modules, and an `install` file naming each
    module's path in the guest (the Bluetooth and Wi-Fi chip's, see
    [bluetooth-wifi-chip.md](bluetooth-wifi-chip.md)). For an upstream module set, `source`
-   gives the release archive URL and SHA-256 on one line. The build verifies the archive,
-   unpacks its top directory and runs its Makefile with `KERNEL_DIR` pointing at the built
-   kernel. [cryptodev-linux](https://github.com/cryptodev-linux/cryptodev-linux) 1.14 supplies
+   names the release archive in `vendor/`. The build unpacks its top directory and runs its
+   Makefile with `KERNEL_DIR` pointing at the built kernel.
+   [cryptodev-linux](https://github.com/cryptodev-linux/cryptodev-linux) 1.14 supplies
    the persistence client's `/dev/crypto` that way. Its install path uses `$release`, the guest
    kernel version. The final depmod pass indexes it for the firmware's `modprobe`.
 2. **`qemu-arm`.** `make qemu-arm` builds the static-pie interpreter into
@@ -688,18 +738,18 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
    and the static ARMv7 benchmark `nac-bench` (`rustup target add armv7-unknown-linux-musleabi`).
    `make guest-x86` builds `nac-init`, the guest daemons and GPIO and low-voltage tests
    (`rustup target add x86_64-unknown-linux-musl`). They run natively on the guest kernel.
-   Mesa, for client graphics (on Linux; on Windows in WSL; needs meson, ninja, Mako, bison, flex
-   and the ARM cross binutils):
-   ```sh
-   guest/crates/soft-gpu/mesa/build.sh <zig> data/soft-gpu data/soft-gpu/payload
-   ```
+   `make mesa` builds Mesa for client graphics into `data/soft-gpu/payload` (on Linux directly, on
+   Windows in WSL, in `MESA_WORK`). It names the packages it needs that are missing. `make runtime`
+   runs it, unless `SOFT_GPU_PAYLOAD` names another payload, and then links the EGL library against
+   it.
 4. **Boot.** Starting the VM requires host hardware virtualization (WHPX on Windows, KVM on Linux);
    if no usable hypervisor is available, startup fails with a platform setup hint. Set
-   `NAC_ROOTFS`, `NAC_NAND`, `NAC_QEMU` (`--qemu <exe>`, defaulting to `qemu-system-x86_64`), for
-   maps `NAC_MAPS` (the map image), for the rest of the firmware update `NAC_TSW`,
-   `NAC_UPDATE_SYSTEM` and `NAC_MEDIUM` (the test software's image, the update system seed and the
-   update medium) and, to override the defaults from `make kernel` / `make qemu-arm`, `NAC_KERNEL`
-   and `NAC_QEMU_ARM` in `local.mk`, then `make run`, which runs
+   `NAC_ROOTFS`, `NAC_NAND`, `NAC_QEMU` (`--qemu <exe>`, defaulting to the vendored QEMU on
+   Windows and to the system's `qemu-system-x86_64` elsewhere), for maps `NAC_MAPS` (the map
+   image), for the rest of the firmware update `NAC_TSW`, `NAC_UPDATE_SYSTEM` and `NAC_MEDIUM` (the
+   test software's image, the update system seed and the update medium) and, to override the
+   defaults from `make kernel` / `make qemu-arm`, `NAC_KERNEL` and `NAC_QEMU_ARM` in `local.mk`,
+   then `make run`, which runs
    ```sh
    nac-boot --kernel <bzImage> --init <nac-init> --qemu-arm <qemu-arm> \
      --rootfs <rootfs.fsn> --nand <nand.img> \
@@ -713,16 +763,17 @@ Firmware and keys are not part of this repository. `nac-unpack rootfs` (see
    `nac-boot` (Ctrl+C) is a power cut.
 5. **Virtual dashboard.** `make runtime` assembles the folder the `nactwin` app starts machines
    from (`target/release/runtime`: `bzImage`, `nac-init`, `qemu-arm`, `nac-vucd`, `nac-lvdsd`,
-   `nac-gnssd`, `nac-diranad`, `payload/`, and with `NAC_QEMU_DIR` a `qemu-system-x86_64` QEMU
-   build in `qemu/`). It builds `guest` and `guest-x86`, and builds `kernel` unless `NAC_KERNEL`
-   is overridden and `qemu-arm` unless `NAC_QEMU_ARM` is overridden (note that `qemu-arm` itself
-   depends on `kernel` for `KERNEL_HEADERS`, so `kernel` still runs when `NAC_QEMU_ARM` is not
-   overridden). It sits next to the release
-   build's executable, where the app looks first, so `target/release/nactwin` boots machines with
-   it; elsewhere, point the app at it with `--runtime` or `NACTWIN_RUNTIME`, or put it next to the
-   executable as `runtime/`. `make` (or `make dist`) embeds that folder into the executable
-   (`target/dist/nactwin`): a single portable file that unpacks its runtime into its data folder
-   (`nactwin-data/runtime/<id>`) on first start.
+   `nac-gnssd`, `nac-diranad`, `payload/`, and `qemu-system-x86_64` in `qemu/` from
+   `NAC_QEMU_DIR`: the vendored QEMU on Windows; unset elsewhere, where the app uses the
+   system's). It builds `guest` and `guest-x86`, and builds `kernel` unless `NAC_KERNEL` is
+   overridden and `qemu-arm` unless `NAC_QEMU_ARM` is overridden (note that `qemu-arm` itself
+   depends on `kernel` for `KERNEL_HEADERS`, so `kernel` still runs when `NAC_QEMU_ARM` is not overridden), and
+   likewise `openssh` (`NAC_OPENSSH_DIR`) and `mesa` (`SOFT_GPU_PAYLOAD`). It sits next to the
+   release build's executable, where the app looks first, so `target/release/nactwin` boots
+   machines with it; elsewhere, point the app at it with `--runtime` or `NACTWIN_RUNTIME`, or put
+   it next to the executable as `runtime/`. `make` (or `make dist`) embeds that folder into the
+   executable (`target/dist/nactwin`): a single portable file that unpacks its runtime into its
+   data folder (`nactwin-data/runtime/<id>`) on first start.
 
 6. **Automated lifecycle check.** `make check-lifecycle` runs [`nac-check`](../crates/nac-check)
    with the same inputs as `make run` (`NAC_KERNEL`, `NAC_KERNEL_MODULES`, `NAC_QEMU_ARM`,

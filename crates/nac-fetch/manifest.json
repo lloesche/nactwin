@@ -1,0 +1,110 @@
+[
+  {
+    "name": "linux",
+    "version": "6.6.165",
+    "licence": "GPL-2.0-only WITH Linux-syscall-note",
+    "url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.6.165.tar.xz",
+    "sha256": "d843e7bf83dda952fd3630f3eca90130898c96727af8801eaf12b5b27d6b4d08",
+    "group": "kernel",
+    "path": "linux.tar.xz"
+  },
+  {
+    "name": "cryptodev-linux",
+    "version": "1.14",
+    "licence": "GPL-2.0-or-later",
+    "url": "https://codeload.github.com/cryptodev-linux/cryptodev-linux/tar.gz/refs/tags/cryptodev-linux-1.14",
+    "sha256": "67223d5bee4749028e78e87372cee3bca79d9a20f7b6cb915aa080c59d2a2d98",
+    "group": "kernel",
+    "path": "cryptodev-linux.tar.gz"
+  },
+  {
+    "name": "qemu source",
+    "version": "11.2.0",
+    "licence": "GPL-2.0-only",
+    "url": "https://download.qemu.org/qemu-11.2.0.tar.xz",
+    "sha256": "baae6eac4a6dbeffaff194e23f0fe7f72514480071bb2d0f0e9b70c3b4aaded5",
+    "group": "qemu-arm",
+    "path": "qemu.tar.xz"
+  },
+  {
+    "name": "openssh",
+    "version": "9.9p2",
+    "licence": "BSD-style (its LICENCE file)",
+    "url": "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-9.9p2.tar.gz",
+    "sha256": "91aadb603e08cc285eddf965e1199d02585fa94d994d6cae5b41e1721e215673",
+    "group": "openssh",
+    "path": "openssh.tar.gz"
+  },
+  {
+    "name": "qemu for windows",
+    "version": "11.2.0-rc4 (20261213)",
+    "licence": "GPL-2.0-only; its DLLs under their own licences",
+    "url": "https://qemu.weilnetz.de/w64/2026/qemu-w64-setup-20261213.exe",
+    "sha256": "73e7de1beb57a2c7cb8338bc710923b8e87e5761a2f9b9548e3b2a3a99406dbf",
+    "group": "qemu",
+    "hosts": ["windows-x86_64"],
+    "path": "qemu-windows",
+    "unpack": {
+      "format": "nsis",
+      "only": [
+        "qemu-system-x86_64.exe",
+        "*.dll",
+        "COPYING*",
+        "VERSION",
+        "share/bios-256k.bin",
+        "share/linuxboot_dma.bin",
+        "share/kvmvapic.bin",
+        "share/efi-virtio.rom",
+        "share/vgabios-virtio.bin",
+        "share/keymaps/*"
+      ]
+    }
+  },
+  {
+    "name": "angle licence",
+    "version": "2.1.r25748.890b5d8f",
+    "licence": "BSD-3-Clause",
+    "url": "https://raw.githubusercontent.com/google/angle/890b5d8fa2988e3719e0d80421bf3e927db9cd5c/LICENSE",
+    "sha256": "bf4da21bd20bcfb5b60b7ecc67fa864a79be049e21d6178076887f178dd6c71a",
+    "group": "qemu",
+    "hosts": ["windows-x86_64"],
+    "path": "angle-LICENSE"
+  },
+  {
+    "name": "mesa",
+    "version": "24.3.4",
+    "licence": "MIT",
+    "url": "https://archive.mesa3d.org/mesa-24.3.4.tar.xz",
+    "sha256": "e641ae27191d387599219694560d221b7feaa91c900bcec46bf444218ed66025",
+    "group": "mesa",
+    "path": "mesa.tar.xz"
+  },
+  {
+    "name": "libdrm",
+    "version": "2.4.124",
+    "licence": "MIT",
+    "url": "https://dri.freedesktop.org/libdrm/libdrm-2.4.124.tar.xz",
+    "sha256": "ac36293f61ca4aafaf4b16a2a7afff312aa4f5c37c9fbd797de9e3c0863ca379",
+    "group": "mesa",
+    "path": "libdrm.tar.xz"
+  },
+  {
+    "name": "zig for linux",
+    "version": "0.17.1",
+    "licence": "MIT",
+    "url": "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz",
+    "sha256": "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a",
+    "group": "mesa",
+    "hosts": ["linux-x86_64", "windows-x86_64"],
+    "path": "zig.tar.xz"
+  },
+  {
+    "name": "coremark",
+    "version": "1.02",
+    "licence": "Apache-2.0 and the CoreMark Acceptable Use Agreement",
+    "url": "https://codeload.github.com/eembc/coremark/tar.gz/refs/tags/v1.02",
+    "sha256": "83145c1d5dcfe5416f8662a9d33a64214b279afa8eb3dd81db16b689368b4e86",
+    "group": "bench",
+    "path": "coremark.tar.gz"
+  }
+]

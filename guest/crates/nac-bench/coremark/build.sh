@@ -1,16 +1,19 @@
 #!/bin/sh
-# Fetches the pinned EEMBC CoreMark release listed in ./source, verifies its SHA-256 and that the
-# six upstream benchmark files match coremark.md5 unmodified, and compiles libcoremark.a for ARMv7
-# soft-float musl (armv7-unknown-linux-musleabi) using clang with -ffreestanding.
+# Unpacks the EEMBC CoreMark release <vendor dir>/coremark.tar.gz (fetched and checked by
+# nac-fetch, which `make bench` runs), verifies that the six upstream benchmark files match
+# coremark.md5 unmodified, and compiles libcoremark.a for ARMv7 soft-float musl
+# (armv7-unknown-linux-musleabi) using clang with -ffreestanding.
 #
-#   build.sh [work dir]
+#   build.sh <vendor dir> <work dir>
 #
-# Default work dir: <repo>/data/bench/coremark. Override compiler/archiver with CC / AR.
+# Override compiler/archiver with CC / AR.
 set -eu
 
+[ $# -eq 2 ] || { echo "usage: build.sh <vendor dir> <work dir>" >&2; exit 2; }
+ARCHIVE=$(cd "$1" && pwd)/coremark.tar.gz
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../../../.." && pwd)
-WORK=$(mkdir -p "${1:-$REPO/data/bench/coremark}" && cd "${1:-$REPO/data/bench/coremark}" && pwd)
+WORK=$(mkdir -p "$2" && cd "$2" && pwd)
 
 case "$WORK" in /|"${HOME:-/}"|"$REPO"|"$HERE"|"$HERE"/*)
     echo "build.sh: unsafe work dir $WORK" >&2
@@ -18,21 +21,15 @@ case "$WORK" in /|"${HOME:-/}"|"$REPO"|"$HERE"|"$HERE"/*)
     ;;
 esac
 
-read -r URL SHA256 <"$HERE/source"
-ARCHIVE="$WORK/coremark-$SHA256.tar.gz"
 SRC="$WORK/src"
-
-if [ ! -f "$ARCHIVE" ] || ! echo "$SHA256  $ARCHIVE" | sha256sum -c --status -; then
-    curl -sSfL "$URL" -o "$ARCHIVE.part"
-    echo "$SHA256  $ARCHIVE.part" | sha256sum -c --quiet -
-    mv "$ARCHIVE.part" "$ARCHIVE"
-fi
+SHA256=$(sha256sum <"$ARCHIVE")
 
 # Unpack into a temporary staging dir so an interrupted unpack never leaves a partial tree.
 if [ "$(cat "$WORK/unpacked.sha256" 2>/dev/null)" != "$SHA256" ] || [ ! -f "$SRC/core_main.c" ]; then
     rm -rf "$SRC" "$WORK/unpacking" "$WORK/unpacked.sha256"
     mkdir -p "$WORK/unpacking"
-    tar xzf "$ARCHIVE" -C "$WORK/unpacking" --strip-components=1
+    # From stdin: MSYS2's tar takes a Windows path (F:/...) for a file on another machine.
+    tar xzf - -C "$WORK/unpacking" --strip-components=1 <"$ARCHIVE"
     mv "$WORK/unpacking" "$SRC"
     printf '%s\n' "$SHA256" >"$WORK/unpacked.sha256"
 fi
