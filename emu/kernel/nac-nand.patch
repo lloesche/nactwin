@@ -44,7 +44,7 @@ See docs/nand.md.
  CFLAGS_docg3.o			+= -I$(src)
 --- /dev/null
 +++ b/drivers/mtd/devices/nac-nand.c
-@@ -0,0 +1,707 @@
+@@ -0,0 +1,719 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * The NAND of the emulated NAC head unit.
@@ -93,6 +93,7 @@ See docs/nand.md.
 +#include <linux/mutex.h>
 +#include <linux/of.h>
 +#include <linux/pagemap.h>
++#include <linux/rwsem.h>
 +#include <linux/sizes.h>
 +#include <linux/slab.h>
 +#include <linux/sort.h>
@@ -117,11 +118,12 @@ See docs/nand.md.
 +struct nac_nand {
 +	struct mtd_info mtd;
 +	struct bdev_handle *bdev_handle;
-+	/* Serialises every access: an operation is complete, on the disk, before the next. */
-+	struct mutex lock;
++	/* Serialises writes and erases against all accesses; concurrent reads share the page cache. */
++	struct rw_semaphore lock;
 +	u32 pages_per_block;
-+	/* Where the OOB area starts on the disk. */
++	/* Where the OOB area starts and ends on the disk. */
 +	loff_t oob_area;
++	loff_t oob_end;
 +};
 +
 +/*
@@ -156,6 +158,26 @@ See docs/nand.md.
 +}
 +
 +/*
++ * Each miss otherwise waits for a separate 4 KiB request to the virtual disk. Batch 64 KiB to
++ * cut sequential requests sixteenfold while limiting extra reads on random faults, staying
++ * within either the data area or the OOB area.
++ */
++static void nand_readahead(struct nac_nand *nand, struct address_space *mapping, loff_t pos,
++			   pgoff_t index)
++{
++	pgoff_t oob_start = nand->oob_area >> PAGE_SHIFT;
++	pgoff_t area_end = index < oob_start ? oob_start : (nand->oob_end >> PAGE_SHIFT);
++	unsigned long pages;
++	struct file_ra_state ra;
++
++	if (index >= area_end || filemap_range_has_page(mapping, pos, pos))
++		return;
++	pages = min_t(unsigned long, SZ_64K >> PAGE_SHIFT, area_end - index);
++	ra = (struct file_ra_state){ .ra_pages = pages };
++	page_cache_sync_readahead(mapping, &ra, NULL, index, pages);
++}
++
++/*
 + * Reads, programs or erases len bytes of the disk at pos through its page cache. buf is the
 + * destination of a read and the data of a program; an erase takes none.
 + */
@@ -172,19 +194,8 @@ See docs/nand.md.
 +		u8 *cells;
 +		bool changed = false;
 +
-+		/*
-+		 * Each miss otherwise waits for a separate 4 KiB request to the virtual disk.
-+		 * The emulator batches 64 KiB to cut sequential requests sixteenfold
-+		 * while limiting extra reads on random faults. Stop before the OOB area.
-+		 */
-+		if (access == NAND_READ && index < (nand->oob_area >> PAGE_SHIFT) &&
-+		    !filemap_range_has_page(mapping, pos, pos)) {
-+			unsigned long pages = min_t(unsigned long, SZ_64K >> PAGE_SHIFT,
-+						    (nand->oob_area >> PAGE_SHIFT) - index);
-+			struct file_ra_state ra = { .ra_pages = pages };
-+
-+			page_cache_sync_readahead(mapping, &ra, NULL, index, pages);
-+		}
++		if (access == NAND_READ)
++			nand_readahead(nand, mapping, pos, index);
 +		page = read_mapping_page(mapping, index, NULL);
 +		if (IS_ERR(page))
 +			return PTR_ERR(page);
@@ -282,7 +293,7 @@ See docs/nand.md.
 +	if ((instr->addr | instr->len) & mtd->erasesize_mask)
 +		return -EINVAL;
 +
-+	mutex_lock(&nand->lock);
++	down_write(&nand->lock);
 +	for (; block < end; block++) {
 +		err = nand_block_is_bad(nand, block);
 +		if (err > 0) {
@@ -296,7 +307,7 @@ See docs/nand.md.
 +			break;
 +		}
 +	}
-+	mutex_unlock(&nand->lock);
++	up_write(&nand->lock);
 +	return err;
 +}
 +
@@ -378,7 +389,7 @@ See docs/nand.md.
 +	struct nac_nand *nand = mtd->priv;
 +	int err = 0;
 +
-+	mutex_lock(&nand->lock);
++	down_read(&nand->lock);
 +	if (ops->datbuf) {
 +		err = nand_access(nand, from, ops->datbuf, ops->len, NAND_READ);
 +		if (!err)
@@ -386,7 +397,7 @@ See docs/nand.md.
 +	}
 +	if (!err && ops->oobbuf)
 +		err = nand_oob_access(nand, from >> mtd->writesize_shift, ops, NAND_READ);
-+	mutex_unlock(&nand->lock);
++	up_read(&nand->lock);
 +	/* No bit flips: the medium keeps what was written. */
 +	return err;
 +}
@@ -401,7 +412,7 @@ See docs/nand.md.
 +	if (ops->datbuf && ((to | ops->len) & mtd->writesize_mask))
 +		return -EINVAL;
 +
-+	mutex_lock(&nand->lock);
++	down_write(&nand->lock);
 +	if (ops->datbuf) {
 +		err = nand_access(nand, to, ops->datbuf, ops->len, NAND_PROGRAM);
 +		if (!err)
@@ -415,7 +426,7 @@ See docs/nand.md.
 +			err = nand_write_through(nand, nand_oob_pos(nand, page),
 +						 nand_oob_span(nand, ops));
 +	}
-+	mutex_unlock(&nand->lock);
++	up_write(&nand->lock);
 +	return err;
 +}
 +
@@ -424,9 +435,9 @@ See docs/nand.md.
 +	struct nac_nand *nand = mtd->priv;
 +	int bad;
 +
-+	mutex_lock(&nand->lock);
++	down_read(&nand->lock);
 +	bad = nand_block_is_bad(nand, ofs >> mtd->erasesize_shift);
-+	mutex_unlock(&nand->lock);
++	up_read(&nand->lock);
 +	return bad;
 +}
 +
@@ -439,7 +450,7 @@ See docs/nand.md.
 +	u8 marker = 0;
 +	int i, err;
 +
-+	mutex_lock(&nand->lock);
++	down_write(&nand->lock);
 +	err = nand_block_is_bad(nand, block);
 +	if (err)
 +		goto out;
@@ -452,7 +463,7 @@ See docs/nand.md.
 +	if (!err)
 +		mtd->ecc_stats.badblocks++;
 +out:
-+	mutex_unlock(&nand->lock);
++	up_write(&nand->lock);
 +	return err < 0 ? err : 0;
 +}
 +
@@ -592,6 +603,8 @@ See docs/nand.md.
 +{
 +	const blk_mode_t mode = BLK_OPEN_READ | BLK_OPEN_WRITE;
 +	u64 pages = (u64)g->blocks * g->pages_per_block;
++	u64 data_bytes = pages * g->page_size;
++	u64 total_bytes = data_bytes + pages * g->oob_size;
 +	struct mtd_partition *parts = NULL;
 +	struct device_node *np = NULL;
 +	struct nac_nand *nand;
@@ -611,26 +624,27 @@ See docs/nand.md.
 +		pr_err("cannot open %s: %d\n", path, err);
 +		goto err_free;
 +	}
-+	if (bdev_nr_bytes(nand->bdev_handle->bdev) < pages * (g->page_size + g->oob_size)) {
++	if (bdev_nr_bytes(nand->bdev_handle->bdev) < total_bytes) {
 +		pr_err("%s is too small for %llu pages of %u+%u bytes\n", path, pages,
 +		       g->page_size, g->oob_size);
 +		err = -ENOSPC;
 +		goto err_release;
 +	}
-+	mutex_init(&nand->lock);
++	init_rwsem(&nand->lock);
 +	nand->pages_per_block = g->pages_per_block;
-+	nand->oob_area = pages * g->page_size;
++	nand->oob_area = data_bytes;
++	nand->oob_end = total_bytes;
 +
 +	mtd = &nand->mtd;
 +	mtd->name = index ? kasprintf(GFP_KERNEL, "nac-nand.%u", index) :
 +			    kstrdup("nac-nand", GFP_KERNEL);
 +	if (!mtd->name) {
 +		err = -ENOMEM;
-+		goto err_destroy;
++		goto err_release;
 +	}
 +	mtd->type = MTD_NANDFLASH;
 +	mtd->flags = MTD_CAP_NANDFLASH;
-+	mtd->size = pages * g->page_size;
++	mtd->size = data_bytes;
 +	mtd->erasesize = g->page_size * g->pages_per_block;
 +	mtd->writesize = g->page_size;
 +	mtd->writebufsize = g->page_size;
@@ -682,8 +696,6 @@ See docs/nand.md.
 +err_put_node:
 +	of_node_put(np);
 +	kfree(mtd->name);
-+err_destroy:
-+	mutex_destroy(&nand->lock);
 +err_release:
 +	bdev_release(nand->bdev_handle);
 +err_free:

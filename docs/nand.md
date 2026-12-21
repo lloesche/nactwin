@@ -123,8 +123,9 @@ chip. Its rules are flash's:
 - reads report no bit flips, so the ECC statistics stay at zero but for the bad blocks (counted
   at attach for a chip without partitions, by the MTD core for partitions);
 - every erase and program is on the disk before it completes (written through the block
-  device's page cache), and accesses are serialised, as on flash: UBI and UBIFS rely on that
-  order to survive a power cut, which stopping the emulator is.
+  device's page cache), and writes and erases are serialised against all accesses, as on flash:
+  UBI and UBIFS rely on that order to survive a power cut, which stopping the emulator is.
+  Concurrent reads share the block device's page cache without serialising against each other.
 
 The device tree overlay is built into the kernel and applied when the driver initialises, so
 `/proc/device-tree/soc/gpmi-nand@00112000` exists from boot, as the unit's bootloader provides it.
