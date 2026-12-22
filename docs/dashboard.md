@@ -101,12 +101,17 @@ unmapped-area notice (*Nicht kartographierter Bereich* in German, *Unmapped area
 idle; *Fahrhilfen* shows the full driving-assist road view; *Minimal* hides the speed-tape
 graduations, left checkerboard and fuel gauge behind the plain dark left canvas and right-edge dark
 mosaic wallpaper; *Anzeigen* shows the themed checkerboard, `Sofortinformationen` trip-computer card
-(`440 km`, `--- L/100`, `00:00 min:s`) and far-right vertical `tr/minx100` rev tape (`875 RPM`
-idle when ignition is on, `0` when off — fixed artwork for now, not live data from the car);
+(live range, instant consumption — `---` below 30 km/h — and Stop & Start eco timer, defaulting to
+`440 km`, `--- L/100`, `00:00 min:s` when parked) and far-right vertical `tr/minx100` rev tape
+(keeping the parked recipe byte-for-byte unchanged when untouched, and switching to the extended
+0–5 000 RPM `rev-strip` clipped to `strips.rpm.clip` once driving telemetry is active; idling at
+`875 RPM` when ignition is on and `0` when off). Likewise, the left-pane speed scale keeps its
+parked `20 / 10 / 0` artwork untouched when parked and switches to the extended 0–210 km/h
+`speed-strip` clipped to `strips.kmh.clip` behind the fixed red pointer once driving is active.
 *Personal* splits the right pane into two `400 × 480` slots configured by CAN `0x2e9` (defaulting
 to embedded LVDS2 `Window` *Navigation* on the left and the circular `0..7` `tr/min x1000`
-*Drehzahlmesser* on the right before the first `0x2e9`, with idle `875 RPM` when ignition is on
-and `0` when off). Confirming a new pair fades the changed slots over 250 ms. Further
+*Drehzahlmesser* on the right before the first `0x2e9`, tracking live RPM with `875 RPM` idle when
+ignition is on and `0` when off). Confirming a new pair fades the changed slots over 250 ms. Further
 selections take effect when the current fade ends, using the latest pair. If the video
 feed stops when removing *Navigation*, the last map texture stays visible until that fade ends.
 A single hairline divides the slots. The layered instruments in `personal-widgets.json` retain
@@ -115,8 +120,19 @@ slots, including *Leer*. Its dark field and sparse hatched tiles follow the them
 during a change.
 The German labels use the original outlines. The other languages use the same lettering boxes
 with English as the fallback. The fuel gauge
-(`cl-fuel`) is shown as fixed artwork in the four non-*Minimal* views and hidden in *Minimal* and
-*Dark* blackout.
+(`cl-fuel`) renders live fuel level from the simulated vehicle (defaulting to 70 % when parked) in
+the four non-*Minimal* views and is hidden in *Minimal* and *Dark* blackout.
+
+The sidebar's *Vehicle* section exposes transient driving controls (never saved to `settings.json`):
+a `P / R / N / D / M` gear selector (refusing `P` or forward/reverse changes above 5 km/h and
+pulsing CAN `0x3F0` brake switch briefly during shifts), a `0–210 km/h` target-speed slider (`0–30
+km/h` in `R`) with a `Stop` button, a `±540°` steering slider with `Center`, a `0–100 %` fuel-level
+slider, and a live telemetry readout. Active speed regulation (`CRUISE` / `LIMIT`) couples into the
+same motion model: cruise regulates only once already at or above 40 km/h in `D`/`M` (never
+launching from standstill) and the speed limiter caps manual target speed. Odometer, Trip 1/2
+(reset by the host BSI on CAN `0x1A9` pulses from `DriveApplication`), fuel level, and the slow
+autonomy average stay with the car across unit sleep, stop, or restart for the app's lifetime, while
+motion always returns to parked.
 Pressing the display-blackout key toggles the BSI's CAN `0x036` `BLACK_PANEL` bit (blanking and
 waking the 7" touchscreen cleanly through the firmware's `CBlackPanel` BSI request path) and
 animates the cluster between its current view and the *Minimal* dark layout with the 1.05 s

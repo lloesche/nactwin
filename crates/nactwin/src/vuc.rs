@@ -186,10 +186,15 @@ impl VucSession {
 
     pub(crate) fn take_switch_changes(
         &self,
-    ) -> (HashSet<nac_vuc::can::DriveButton>, Option<nac_vuc::can::VehicleSettings>) {
+    ) -> (
+        HashSet<nac_vuc::can::DriveButton>,
+        Vec<crate::bsi::Trip>,
+        Option<nac_vuc::can::VehicleSettings>,
+    ) {
         let Some(active) = &self.active else { return Default::default() };
         let mut guard = active.lock();
-        (guard.buttons.take(), guard.settings_request.take())
+        let (buttons, trips) = guard.buttons.take();
+        (buttons, trips, guard.settings_request.take())
     }
 
     /// Returns a snapshot of the decoded instrument-cluster state while connected.
@@ -376,7 +381,8 @@ mod tests {
         apply_event(&shared, Event::Connected);
         {
             let mut guard = shared.lock().unwrap();
-            assert!(guard.buttons.take().is_empty());
+            let (buttons, trips) = guard.buttons.take();
+            assert!(buttons.is_empty() && trips.is_empty());
             assert!(guard.settings_request.is_none());
         }
         assert!(apply_event(&shared, press()));
@@ -560,5 +566,27 @@ mod tests {
 
         session.disconnect();
         assert!(session.cluster().is_none());
+    }
+
+    #[test]
+    fn can_1a9_bits_6_and_7_emit_rising_edge_trip_resets() {
+        let shared = Mutex::new(Shared::default());
+        assert!(apply_event(
+            &shared,
+            Event::Can { id: 0x1a9, data: vec![0x02, 0, 0, 0, 0, 0, 0, 0] }
+        ));
+        assert!(!apply_event(
+            &shared,
+            Event::Can { id: 0x1a9, data: vec![0x02, 0, 0, 0, 0, 0, 0, 0] }
+        ));
+        assert_eq!(shared.lock().unwrap().buttons.take().1, vec![crate::bsi::Trip::One]);
+
+        // Release then pulse Trip 2 (bit 7 = 0x01).
+        apply_event(&shared, Event::Can { id: 0x1a9, data: vec![0; 8] });
+        assert!(apply_event(
+            &shared,
+            Event::Can { id: 0x1a9, data: vec![0x01, 0, 0, 0, 0, 0, 0, 0] }
+        ));
+        assert_eq!(shared.lock().unwrap().buttons.take().1, vec![crate::bsi::Trip::Two]);
     }
 }

@@ -169,10 +169,12 @@ pub enum MotionRecipe {
     Bulbs,
     Fuel,
     Type,
+    RevStrip,
+    SpeedStrip,
 }
 
 impl MotionRecipe {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::Assist,
         Self::Split,
         Self::AssistAcc,
@@ -183,11 +185,33 @@ impl MotionRecipe {
         Self::Bulbs,
         Self::Fuel,
         Self::Type,
+        Self::RevStrip,
+        Self::SpeedStrip,
     ];
 }
 
+/// Calibration and clip window for one moving scale strip in `cluster-motion.json`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StripDef {
+    pub recipe: MotionRecipe,
+    pub clip: [f32; 4],
+    pub pointer: String,
+    pub pointer_y: f32,
+    pub zero_y: f32,
+    pub step: f32,
+    pub pitch: f32,
+    pub max: f32,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StripsDef {
+    pub rpm: StripDef,
+    pub kmh: StripDef,
+}
+
 /// `cluster-motion.json`: independent upper-cluster animation parts, layer recipes, text boxes,
-/// and measured timing tables.
+/// moving scale strips, and measured timing tables.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MotionFile {
@@ -196,6 +220,7 @@ pub struct MotionFile {
     pub layers: HashMap<String, Vec<ShapeDef>>,
     pub recipes: HashMap<MotionRecipe, Vec<String>>,
     pub fields: HashMap<String, TextFieldDef>,
+    pub strips: StripsDef,
     pub timing: Timing,
 }
 

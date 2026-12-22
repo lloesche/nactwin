@@ -211,6 +211,13 @@ impl Vuc {
                 self.vehicle.aids = aids;
                 self.vehicle_frames()
             }
+            HostMessage::Driving(driving) => {
+                if self.power.is_powered_off() {
+                    return Vec::new();
+                }
+                self.vehicle.apply_driving(driving);
+                self.driving_frames()
+            }
             HostMessage::Settings(settings) => {
                 self.vehicle.settings = settings;
                 self.vehicle_frames()
@@ -273,14 +280,17 @@ impl Vuc {
         }
     }
 
-    /// The host has gone: the keys it held are released and host microphone forwarding is disabled
-    /// so no capture continues without a visible host indicator. Intentionally bypasses
-    /// [`dispatch_keys`](Self::dispatch_keys) so a link drop never triggers a user reset or manual
-    /// SPY dump. The vehicle's state stays as it was.
+    /// The host has gone: the keys it held are released, host microphone forwarding is disabled,
+    /// and any moving vehicle state returns cleanly to parked so the firmware never stays stuck at
+    /// speed without a host. Intentionally bypasses [`dispatch_keys`](Self::dispatch_keys) so a
+    /// link drop never triggers a user reset or manual SPY dump.
     pub fn host_gone(&mut self, now: Instant) -> Vec<Action> {
         let mut actions =
             to_key_devices(self.keypad.release_all(now).into_iter().map(KeyEvent::frame));
         actions.push(Action::Microphone { enabled: false });
+        if self.vehicle.reset_driving_to_parked() {
+            actions.extend(self.driving_frames());
+        }
         actions
     }
 
@@ -414,6 +424,18 @@ impl Vuc {
             return Vec::new();
         }
         self.vehicle.frames().into_iter().map(|frame| Action::send(VucDevice::Can, frame)).collect()
+    }
+
+    /// Periodic driving-only CAN/VUC frames, emitted without per-tick log spam.
+    fn driving_frames(&self) -> Vec<Action> {
+        if !self.can_ready || self.power.is_powered_off() {
+            return Vec::new();
+        }
+        self.vehicle
+            .driving_frames()
+            .into_iter()
+            .map(|frame| Action::SendPeriodic { device: VucDevice::Can, frame })
+            .collect()
     }
 
     fn power_event(&mut self, event: PowerEvent<'_>, now: Instant) -> Vec<Action> {
@@ -1388,5 +1410,63 @@ mod tests {
             vuc.set_mic_capturing(false),
             [Action::Host(GuestMessage::Microphone { capturing: false })]
         );
+    }
+
+    #[test]
+    fn host_gone_returns_moving_vehicle_cleanly_to_parked() {
+        let now = Instant::now();
+        let mut vuc = booted(now);
+        let ready = [0x42, 0x00, 0x00, 0x00, 0x00, 0x01];
+        vuc.device_event(VucDevice::Can, &wrote_frame(&ready), now);
+
+        // Untouched parked car emits no CAN frames on host_gone.
+        assert_eq!(vuc.host_gone(now), [Action::Microphone { enabled: false }]);
+
+        // Moving car emits periodic driving frames, then resets cleanly to parked on host_gone.
+        let moving = can::DrivingState {
+            speed: 8_000,
+            gear: can::Gear::Drive(std::num::NonZeroU8::new(5)),
+            handbrake: false,
+            odometer: 100_050,
+            telemetry: can::DrivingTelemetry {
+                rpm: 1_900,
+                accel_pedal: 55,
+                brake: false,
+                steering_decideg: 300,
+                wheel_ticks_rl: 500,
+                wheel_ticks_rr: 510,
+                fuel_level_pct: 65,
+                instant_consumption_tenths: Some(52),
+                range_km: 500,
+                trip1: can::TripReading::default(),
+                trip2: can::TripReading::default(),
+                stt_secs: 0,
+                battery_voltage_dv: can::RUNNING_VOLTAGE_DV,
+            },
+        };
+        let drive_actions = vuc.host_message(&HostMessage::Driving(moving), now);
+        assert!(
+            drive_actions
+                .iter()
+                .all(|a| matches!(a, Action::SendPeriodic { device: VucDevice::Can, .. }))
+        );
+        assert_eq!(vuc.vehicle().speed, 8_000);
+
+        let gone_actions = vuc.host_gone(now);
+        assert!(
+            gone_actions
+                .iter()
+                .any(|a| matches!(a, Action::SendPeriodic { device: VucDevice::Can, .. }))
+        );
+        assert_eq!(vuc.vehicle().speed, 0);
+        assert_eq!(vuc.vehicle().gear, can::Gear::Park);
+        assert!(vuc.vehicle().handbrake);
+        let parked = vuc.vehicle().driving.unwrap();
+        assert_eq!(parked.steering_decideg, 0);
+        assert_eq!(parked.accel_pedal, 0);
+        assert!(!parked.brake);
+        assert_eq!(parked.instant_consumption_tenths, None);
+        assert_eq!(parked.rpm, can::PARKED_IDLE_RPM);
+        assert_eq!(parked.wheel_ticks_rl, 500, "cumulative wheel ticks preserved");
     }
 }

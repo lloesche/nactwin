@@ -13,7 +13,7 @@ use crate::events::{InputEvent, Key, KeyAction, LimitCruise, WheelButton};
 /// Minimum target speed for the speed limiter (`DSJ = 0x1E`, 30 km/h).
 pub(crate) const LIMIT_MIN_KMH: u8 = 30;
 /// Minimum target speed for cruise control (`DRL`/`DSL = 0x28`, 40 km/h).
-const CRUISE_MIN_KMH: u8 = 40;
+pub(super) const CRUISE_MIN_KMH: u8 = 40;
 /// Maximum target speed for both speed limiter and cruise control (`DSK`/`DRK`/`DSI = 0xB4`).
 pub(crate) const REGULATION_MAX_KMH: u8 = 180;
 /// Default memorized target speeds cycled by `MEM` (`DSW = 01`), filtered by each mode's range.
@@ -184,6 +184,17 @@ impl SpeedRegulation {
         self.last_limit = None;
         self.last_cruise = None;
         self.hold = None;
+    }
+
+    /// Suspends active cruise control (e.g. when braking to a stop or shifting out of `D`),
+    /// retaining the setpoint so `II` can resume it.
+    pub fn pause_cruise(&mut self) {
+        if let Some(display) = &mut self.active
+            && display.mode == RegulationMode::Cruise
+            && let RegulationStatus::Active(v) = display.status
+        {
+            display.status = RegulationStatus::Paused(v);
+        }
     }
 
     /// Applies one engine-owned steering-wheel input at `now`.

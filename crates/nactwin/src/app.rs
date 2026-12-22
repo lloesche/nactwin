@@ -21,7 +21,7 @@ use eframe::egui::{
 
 use self::status_bar::{StatusBar, drop_overlay};
 use crate::activity::{Board, Monitor, Sources};
-use crate::bsi::{Bsi, BsiUpdate, PowerDemand};
+use crate::bsi::{Bsi, BsiUpdate, DrivingCommand, PowerDemand};
 use crate::console::SerialLink;
 use crate::dashboard::{ClusterVideo, Dashboard, Displays, Video};
 use crate::display::{self, Display};
@@ -104,6 +104,8 @@ pub struct NactwinApp {
     vuc_sync: Arc<Mutex<Vec<HostMessage>>>,
     /// Last cluster display mode sent to the VUC and display outputs.
     last_cluster_display: ClusterDisplayMode,
+    /// Last coding catalogue revision synced into `vehicle` wheel geometry.
+    last_coding_revision: Option<u64>,
     /// The devices' activity: what reads it, and the lights it makes.
     activity: Monitor,
     lights: Board,
@@ -181,6 +183,7 @@ impl NactwinApp {
             controls: VucSession::default(),
             vuc_sync: Arc::new(Mutex::new(Vec::new())),
             last_cluster_display: ClusterDisplayMode::default(),
+            last_coding_revision: None,
             activity: {
                 let ctx = ctx.clone();
                 Monitor::spawn(move || ctx.request_repaint())
@@ -408,6 +411,12 @@ impl NactwinApp {
                 SidebarAction::UsePcMicrophone(enabled) => {
                     self.send_vuc(&[HostMessage::Microphone { enabled }]);
                 }
+                SidebarAction::Shift(selector) => {
+                    self.drive_vehicle(now, |v| v.shift(selector, now).unwrap_or_default());
+                }
+                SidebarAction::Driving(cmd) => {
+                    self.drive_vehicle(now, |v| v.apply_driving(cmd, now));
+                }
             }
         }
     }
@@ -433,7 +442,7 @@ impl NactwinApp {
     /// Initial VUC-link messages synced eagerly on every greeting (reusing `Bsi::sync_message`).
     fn vuc_sync_messages(&self) -> Vec<HostMessage> {
         let saved = self.sidebar.settings().saved();
-        vec![
+        let mut messages = vec![
             HostMessage::ShutdownMediaEvo { enabled: saved.shutdown_media_evo },
             HostMessage::Microphone { enabled: saved.use_pc_microphone },
             HostMessage::Language(self.vehicle.can().language),
@@ -445,7 +454,11 @@ impl NactwinApp {
             self.vehicle.settings_message(),
             HostMessage::BlackPanel { active: self.vehicle.can().black_panel },
             self.vehicle.sync_message(),
-        ]
+        ];
+        if let Some(driving) = self.vehicle.can().driving_state() {
+            messages.push(HostMessage::Driving(driving));
+        }
+        messages
     }
 
     fn refresh_vuc_sync(&self) {
@@ -472,6 +485,9 @@ impl NactwinApp {
     fn update_controls(&mut self, ctx: &Context, now: Instant) {
         let target = self.controls_target();
         if self.controls.target() != target {
+            if target.is_none() {
+                self.vehicle.reset_driving_motion();
+            }
             // Counting into the unit's VUC traffic, which its shutdown adds to.
             let traffic = self.session.vuc_traffic().cloned().unwrap_or_default();
             self.last_cluster_display = self.cluster_display_mode();
@@ -498,8 +514,11 @@ impl NactwinApp {
             self.sidebar.save_climate(climate, &mut self.session);
             self.send_vuc(&[HostMessage::Climate(climate)]);
         }
-        let (presses, settings) = self.controls.take_switch_changes();
+        let (presses, trip_resets, settings) = self.controls.take_switch_changes();
         self.apply_switches(presses, settings);
+        for trip in trip_resets {
+            self.drive_vehicle(now, |v| v.apply_driving(DrivingCommand::ResetTrip(trip), now));
+        }
         if let Some(request) = self.controls.take_clock_request()
             && let Some(offset) = self.vehicle.requested_offset(
                 request,
@@ -706,6 +725,7 @@ impl NactwinApp {
         if self.attach.is_none() && machine_stopped {
             self.drive_vehicle(now, |v| v.on_machine_stopped(now));
         }
+        self.sync_wheel_geometry();
         // Tick the BSI ahead of `update_controls` so a new link greets the VUC with the car's
         // current state.
         self.drive_vehicle(now, |v| v.tick(now));
@@ -818,6 +838,18 @@ impl NactwinApp {
 
     fn weather_available(&self) -> bool {
         self.weather.last.is_some() && self.session.place().is_some()
+    }
+
+    fn sync_wheel_geometry(&mut self) {
+        let rev = self.session.coding_revision();
+        if self.last_coding_revision == Some(rev) {
+            return;
+        }
+        let Some(catalogue) = self.session.catalogue() else {
+            return;
+        };
+        self.last_coding_revision = Some(rev);
+        self.vehicle.set_wheel_geometry(self.sidebar.wheel_geometry(catalogue));
     }
 
     fn status_bar(&mut self, ui: &mut Ui, vuc: VucStatus, sidebar_visible: bool) {

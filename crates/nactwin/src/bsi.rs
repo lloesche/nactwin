@@ -8,8 +8,15 @@
 //! instrument cluster) and [`HostMessage`] updates for the VUC link. It does not read the head
 //! unit's application mode or own VUC options.
 
+mod driving;
+mod dynamics;
 mod regulation;
 mod switches;
+use driving::DrivingClock;
+pub use dynamics::{
+    DRIVING_TICK, DrivingCommand, DrivingInputs, GearSelector, MAX_STEERING_DEG, SHIFT_BRAKE_SECS,
+    SHIFT_INTERLOCK_KMH, ShiftRejected, Trip, VehicleDynamics, WheelGeometry,
+};
 pub(crate) use regulation::{LIMIT_MIN_KMH, REGULATION_MAX_KMH};
 pub use regulation::{RegulationDisplay, RegulationMode, RegulationStatus, SpeedRegulation};
 pub(crate) use switches::ButtonInput;
@@ -85,6 +92,10 @@ pub struct Bsi {
     last_requested_minute: Option<i64>,
     /// Simulated engine-ECU cruise control / speed limiter state.
     regulation: SpeedRegulation,
+    /// Pure vehicle kinematics & powertrain simulation (never persisted to settings.json).
+    dynamics: VehicleDynamics,
+    /// Coupled stepping clock while moving, accelerating/braking, or counting Stop & Start.
+    driving_clock: Option<DrivingClock>,
 }
 
 impl Default for Bsi {
@@ -108,6 +119,8 @@ impl Default for Bsi {
             clock_offset_minutes: 0,
             last_requested_minute: None,
             regulation: SpeedRegulation::default(),
+            dynamics: VehicleDynamics::default(),
+            driving_clock: None,
         }
     }
 }
@@ -261,6 +274,11 @@ impl Bsi {
                 // without treating it as an ignition-off toggle, and any fresh VUC boot starts
                 // aligned with `Vehicle::default()` (`radio_toggle == false`).
                 bsi.set_radio_toggle(false, &mut update.messages);
+                if bsi.can.driving.is_some() {
+                    let state = bsi.dynamics.can_state(true, bsi.battery_connected);
+                    bsi.can.apply_driving(state);
+                    update.messages.push(HostMessage::Driving(state));
+                }
                 if needs_boot {
                     update.demand = Some(PowerDemand::Boot);
                 }
@@ -269,6 +287,12 @@ impl Bsi {
                 bsi.regulation.on_ignition_off();
                 bsi.set_black_panel(false, &mut update.messages);
                 bsi.set_can_ignition(Ignition::Off, &mut update.messages);
+                if bsi.can.driving.is_some() {
+                    bsi.reset_driving_motion();
+                    if let Some(driving) = bsi.can.driving_state() {
+                        update.messages.push(HostMessage::Driving(driving));
+                    }
+                }
                 if bsi.can.life_phase.is_awake() {
                     bsi.resume_economy_budget(now, &mut update.messages);
                     bsi.arm_sleep_timer(now);
@@ -394,6 +418,7 @@ impl Bsi {
     }
 
     fn reset_bus_to_standby(&mut self) {
+        self.reset_driving_motion();
         self.can.life_phase = LifePhase::Standby;
         self.can.black_panel = false;
         self.can.radio_toggle = false;
@@ -404,9 +429,11 @@ impl Bsi {
         self.sleep_at = None;
     }
 
-    /// Handles the emulator machine stopping without a restart: puts the comfort CAN bus to sleep
-    /// when ignition is off so door/knob wakes can boot again and the upper display goes Dark.
+    /// Handles the emulator machine stopping without a restart: returns any moving vehicle state
+    /// cleanly to parked, and puts the comfort CAN bus to sleep when ignition is off so door/knob
+    /// wakes can boot again and the upper display goes Dark.
     pub fn on_machine_stopped(&mut self, now: Instant) -> BsiUpdate {
+        self.reset_driving_motion();
         if !self.can.is_ignition_on() {
             self.on_power_off(now);
         }
@@ -433,6 +460,9 @@ impl Bsi {
         // (`SpeedRegulation` already gates powered `+`/`−`/`II`/`MEM` buttons on `ignition_on`).
         if event.owner() == Unit::Engine {
             self.regulation.apply(event, self.can.is_ignition_on(), self.can.speed_kmh(), now);
+            if self.can.driving.is_some() && self.can.is_ignition_on() {
+                self.update_driving_clock(now, false);
+            }
             return BsiUpdate::default();
         }
         let InputEvent::Key { key, action } = event else {
@@ -463,6 +493,7 @@ impl Bsi {
             economy_at,
             self.sleep_at,
             self.clock_at,
+            self.driving_clock.map(|c| c.next_tick),
             self.regulation.deadline(),
         ]
         .into_iter()
@@ -512,6 +543,7 @@ impl Bsi {
     pub fn tick(&mut self, now: Instant) -> BsiUpdate {
         let mut update = BsiUpdate::default();
         self.regulation.tick(self.can.is_ignition_on(), now);
+        self.step_driving_if_due(now, &mut update.messages);
         if self.wakeup_at.is_some_and(|at| now >= at) {
             self.wakeup_at = None;
             if self.can.life_phase == LifePhase::Wakeup {
@@ -672,6 +704,7 @@ impl Bsi {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::events::LimitCruise;
 
     #[test]
     fn clock_follows_bus_wake_and_sleep_without_replaying_missed_ticks() {
@@ -1253,5 +1286,353 @@ mod tests {
         let rewake = bsi.apply(&fob(KeyFobButton::Unlock, KeyAction::Press), t_sleep2);
         assert_eq!(rewake.demand, Some(PowerDemand::Boot));
         assert_eq!(rewake.messages, [HostMessage::LifePhase(LifePhase::Wakeup)]);
+    }
+
+    #[test]
+    fn battery_disconnect_and_machine_stop_park_motion_while_preserving_car_counters() {
+        let mut t = Instant::now();
+        let mut bsi = Bsi::default();
+        bsi.switch_ignition(true, t);
+        bsi.apply_driving(DrivingCommand::Fuel(42), t);
+        bsi.shift(GearSelector::Drive, t).unwrap();
+        bsi.apply_driving(DrivingCommand::TargetSpeed(100), t);
+        bsi.apply_driving(DrivingCommand::Steering(90), t);
+        for _ in 0..500 {
+            t += DRIVING_TICK;
+            bsi.tick(t);
+        }
+        assert!(bsi.can().speed_kmh() > 80);
+        let odo_before = bsi.can().odometer;
+        let trip_before = bsi.can().trip;
+        let state_before = bsi.can().driving_state().unwrap();
+        assert!(odo_before > 100_000);
+        assert!(trip_before >= 10);
+
+        // Machine stop returns moving car cleanly to parked while preserving car-owned counters.
+        bsi.on_machine_stopped(t);
+        assert_eq!(bsi.can().speed, 0);
+        assert_eq!(bsi.can().gear, nac_vuc::can::Gear::Park);
+        assert!(bsi.can().handbrake);
+        assert_eq!(bsi.dynamics().inputs().gear_selector, GearSelector::Park);
+        assert_eq!(bsi.dynamics().inputs().target_speed_kmh, 0.0);
+        assert_eq!(bsi.dynamics().inputs().steering_deg, 0.0);
+        assert_eq!(bsi.can().odometer, odo_before, "odometer belongs to the car across stop");
+        assert_eq!(bsi.can().trip, trip_before, "trip belongs to the car across stop");
+        let after_stop = bsi.can().driving_state().unwrap();
+        assert_eq!(after_stop.telemetry.fuel_level_pct, 42);
+        assert_eq!(after_stop.telemetry.trip1, state_before.telemetry.trip1);
+        assert_eq!(after_stop.telemetry.trip2, state_before.telemetry.trip2);
+
+        // Drive again, then disconnect battery -> parks motion with 0 V / 0 rpm, keeps counters.
+        bsi.shift(GearSelector::Drive, t).unwrap();
+        bsi.apply_driving(DrivingCommand::TargetSpeed(60), t);
+        for _ in 0..30 {
+            t += DRIVING_TICK;
+            bsi.tick(t);
+        }
+        assert!(bsi.can().speed_kmh() > 25);
+        let odo_before_cut = bsi.can().odometer;
+        bsi.disconnect_battery();
+        assert_eq!(bsi.can().speed, 0);
+        assert_eq!(bsi.can().gear, nac_vuc::can::Gear::Park);
+        assert!(bsi.can().handbrake);
+        assert_eq!(bsi.can().odometer, odo_before_cut);
+        assert_eq!(bsi.can().driving_state().unwrap().telemetry.fuel_level_pct, 42);
+        assert_eq!(bsi.can().driving_state().unwrap().telemetry.battery_voltage_dv, 0);
+        assert_eq!(bsi.can().driving_state().unwrap().telemetry.rpm, 0);
+    }
+
+    #[test]
+    fn untouched_parked_state_survives_noop_park_shift_and_trip_resets() {
+        let t = Instant::now();
+        let mut bsi = Bsi::default();
+        bsi.switch_ignition(true, t);
+        let baseline = bsi.can().frames();
+        assert_eq!(bsi.can().driving, None);
+
+        // Pressing P while already in P changes nothing and keeps untouched parked frames.
+        let noop = bsi.shift(GearSelector::Park, t).unwrap();
+        assert!(noop.messages.is_empty());
+        assert_eq!(bsi.can().driving, None);
+        assert_eq!(bsi.can().frames(), baseline);
+
+        // CAN 0x1A9 Trip 1/2 resets while untouched keep can.driving == None and exact baseline.
+        let r1 = bsi.apply_driving(DrivingCommand::ResetTrip(Trip::One), t);
+        let r2 = bsi.apply_driving(DrivingCommand::ResetTrip(Trip::Two), t);
+        assert!(r1.messages.is_empty() && r2.messages.is_empty());
+        assert_eq!(bsi.can().driving, None);
+        assert_eq!(bsi.can().frames(), baseline);
+    }
+
+    #[test]
+    fn refused_shifts_at_speed_never_advance_time_or_wheel_ticks() {
+        let mut t = Instant::now();
+        let mut clean = Bsi::default();
+        let mut spammed = Bsi::default();
+        for b in [&mut clean, &mut spammed] {
+            b.switch_ignition(true, t);
+            b.shift(GearSelector::Drive, t).unwrap();
+            b.apply_driving(DrivingCommand::TargetSpeed(100), t);
+        }
+        // Accelerate both to 100 km/h identically.
+        for _ in 0..150 {
+            t += DRIVING_TICK;
+            clean.tick(t);
+            spammed.tick(t);
+        }
+        assert!(clean.can().speed_kmh() >= 95);
+
+        // Hammer refused Park shifts every 10 ms between normal 100 ms ticks on `spammed`.
+        for _ in 0..20 {
+            for sub in 1..10 {
+                let sub_t = t + Duration::from_millis(sub * 10);
+                assert_eq!(
+                    spammed.shift(GearSelector::Park, sub_t),
+                    Err(ShiftRejected::MovingIntoPark)
+                );
+            }
+            t += DRIVING_TICK;
+            clean.tick(t);
+            spammed.tick(t);
+        }
+        assert_eq!(
+            spammed.can().driving_state(),
+            clean.can().driving_state(),
+            "refused shifts must not double-count elapsed time or skew wheel ticks"
+        );
+    }
+
+    #[test]
+    fn cruise_and_limiter_never_drive_off_from_parked_and_regulate_when_moving() {
+        let mut t = Instant::now();
+        let mut bsi = Bsi::default();
+        bsi.switch_ignition(true, t);
+
+        // Set cruise to 90 km/h while parked, then shift to D: car must NOT drive off by itself.
+        bsi.apply(&InputEvent::LimitCruise(LimitCruise::Cruise), t);
+        bsi.apply(
+            &InputEvent::Key {
+                key: Key::Wheel(WheelButton::CruiseMemory),
+                action: KeyAction::Press,
+            },
+            t,
+        );
+        bsi.shift(GearSelector::Drive, t).unwrap();
+        for _ in 0..30 {
+            t += DRIVING_TICK;
+            bsi.tick(t);
+        }
+        assert_eq!(bsi.can().speed, 0, "parked cruise must never launch the car from standstill");
+
+        // Accelerate manually past 40 km/h -> cruise takes over to memorized speed, '+' steps +1.
+        bsi.apply_driving(DrivingCommand::TargetSpeed(50), t);
+        for _ in 0..80 {
+            t += DRIVING_TICK;
+            bsi.tick(t);
+        }
+        assert!(bsi.can().speed_kmh() >= 45);
+        bsi.apply(
+            &InputEvent::Key {
+                key: Key::Wheel(WheelButton::CruisePause),
+                action: KeyAction::Press,
+            },
+            t,
+        );
+        // Activate cruise at current speed (~50) then press '+' five times -> targets +5 km/h.
+        for _ in 0..5 {
+            bsi.apply(
+                &InputEvent::Key {
+                    key: Key::Wheel(WheelButton::CruisePlus),
+                    action: KeyAction::Press,
+                },
+                t,
+            );
+            bsi.apply(
+                &InputEvent::Key {
+                    key: Key::Wheel(WheelButton::CruisePlus),
+                    action: KeyAction::Release,
+                },
+                t,
+            );
+        }
+        let target_cruise = match bsi.regulation().display() {
+            Some(RegulationDisplay {
+                mode: RegulationMode::Cruise,
+                status: RegulationStatus::Active(v),
+            }) => v,
+            other => panic!("expected active cruise, got {other:?}"),
+        };
+        for _ in 0..80 {
+            t += DRIVING_TICK;
+            bsi.tick(t);
+        }
+        assert_eq!(bsi.can().speed_kmh(), u16::from(target_cruise));
+
+        // Pause -> resumes cleanly while >= 40 km/h.
+        let pause_ev =
+            InputEvent::Key { key: Key::Wheel(WheelButton::CruisePause), action: KeyAction::Press };
+        bsi.apply(&pause_ev, t);
+        assert!(matches!(
+            bsi.regulation().display(),
+            Some(RegulationDisplay { status: RegulationStatus::Paused(_), .. })
+        ));
+        bsi.apply(&pause_ev, t);
+        assert!(matches!(
+            bsi.regulation().display(),
+            Some(RegulationDisplay { status: RegulationStatus::Active(_), .. })
+        ));
+
+        // Stop brakes to 0 and pauses cruise; pressing resume at 0 must NOT launch the car.
+        bsi.apply_driving(DrivingCommand::Stop, t);
+        for _ in 0..100 {
+            t += DRIVING_TICK;
+            bsi.tick(t);
+        }
+        assert_eq!(bsi.can().speed, 0);
+        bsi.apply(&pause_ev, t);
+        for _ in 0..30 {
+            t += DRIVING_TICK;
+            bsi.tick(t);
+        }
+        assert_eq!(bsi.can().speed, 0, "resuming cruise at standstill must not launch the car");
+
+        // Speed limiter caps manual target speed cleanly.
+        bsi.apply(&InputEvent::LimitCruise(LimitCruise::Limit), t);
+        bsi.apply(
+            &InputEvent::Key {
+                key: Key::Wheel(WheelButton::CruiseMemory),
+                action: KeyAction::Press,
+            },
+            t,
+        ); // 30 km/h
+        bsi.apply(
+            &InputEvent::Key {
+                key: Key::Wheel(WheelButton::CruiseMemory),
+                action: KeyAction::Press,
+            },
+            t,
+        ); // 50 km/h
+        bsi.apply_driving(DrivingCommand::TargetSpeed(120), t);
+        for _ in 0..120 {
+            t += DRIVING_TICK;
+            bsi.tick(t);
+        }
+        assert_eq!(bsi.can().speed_kmh(), 50, "active limiter must cap manual speed target");
+    }
+
+    #[test]
+    fn shift_interlock_manual_mode_and_brake_pulse() {
+        let mut t = Instant::now();
+        let mut bsi = Bsi::default();
+
+        // Ignition off and battery disconnected reject shifts with structured reasons.
+        assert_eq!(bsi.shift(GearSelector::Drive, t), Err(ShiftRejected::IgnitionOff));
+        bsi.disconnect_battery();
+        assert_eq!(bsi.shift(GearSelector::Drive, t), Err(ShiftRejected::BatteryDisconnected));
+        bsi.reconnect_battery();
+        bsi.switch_ignition(true, t);
+
+        // Stationary P -> N pulses CAN brake switch on, then releases once SHIFT_BRAKE_SECS elapses.
+        bsi.shift(GearSelector::Neutral, t).unwrap();
+        assert!(bsi.can().driving_state().unwrap().telemetry.brake);
+        for _ in 0..5 {
+            t += DRIVING_TICK;
+            bsi.tick(t);
+        }
+        assert!(!bsi.can().driving_state().unwrap().telemetry.brake);
+
+        // Accelerate forward above 5 km/h: D <-> M and D -> N work; P and R are refused.
+        bsi.shift(GearSelector::Drive, t).unwrap();
+        bsi.apply_driving(DrivingCommand::TargetSpeed(60), t);
+        for _ in 0..40 {
+            t += DRIVING_TICK;
+            bsi.tick(t);
+        }
+        assert!(bsi.can().speed_kmh() > 20);
+        assert_eq!(bsi.shift(GearSelector::Park, t), Err(ShiftRejected::MovingIntoPark));
+        assert_eq!(
+            bsi.shift(GearSelector::Reverse, t),
+            Err(ShiftRejected::DirectionChangeWhileMoving)
+        );
+        bsi.shift(GearSelector::Manual, t).unwrap();
+        assert!(matches!(bsi.can().gear, nac_vuc::can::Gear::Manual(Some(_))));
+        assert!(bsi.can().driving_state().unwrap().telemetry.brake);
+        bsi.shift(GearSelector::Drive, t).unwrap();
+        assert!(matches!(bsi.can().gear, nac_vuc::can::Gear::Drive(Some(_))));
+
+        // Coasting forward in N still blocks P and R, while allowing D or M.
+        bsi.shift(GearSelector::Neutral, t).unwrap();
+        assert_eq!(bsi.shift(GearSelector::Park, t), Err(ShiftRejected::MovingIntoPark));
+        assert_eq!(
+            bsi.shift(GearSelector::Reverse, t),
+            Err(ShiftRejected::DirectionChangeWhileMoving)
+        );
+        bsi.shift(GearSelector::Manual, t).unwrap();
+
+        // Slow below 5 km/h -> R is allowed, then rolling in R blocks D/M/P even via N.
+        bsi.apply_driving(DrivingCommand::Stop, t);
+        for _ in 0..80 {
+            t += DRIVING_TICK;
+            bsi.tick(t);
+        }
+        assert_eq!(bsi.can().speed, 0);
+        bsi.shift(GearSelector::Reverse, t).unwrap();
+        bsi.apply_driving(DrivingCommand::TargetSpeed(20), t);
+        for _ in 0..30 {
+            t += DRIVING_TICK;
+            bsi.tick(t);
+        }
+        assert_eq!(bsi.shift(GearSelector::Park, t), Err(ShiftRejected::MovingIntoPark));
+        assert_eq!(
+            bsi.shift(GearSelector::Drive, t),
+            Err(ShiftRejected::DirectionChangeWhileMoving)
+        );
+        assert_eq!(
+            bsi.shift(GearSelector::Manual, t),
+            Err(ShiftRejected::DirectionChangeWhileMoving)
+        );
+        bsi.shift(GearSelector::Neutral, t).unwrap();
+        assert_eq!(
+            bsi.shift(GearSelector::Drive, t),
+            Err(ShiftRejected::DirectionChangeWhileMoving)
+        );
+        bsi.shift(GearSelector::Reverse, t).unwrap();
+    }
+
+    #[test]
+    fn trip_reset_clears_selected_trip_only_and_ignition_cycle_restores_idle() {
+        let mut t = Instant::now();
+        let mut bsi = Bsi::default();
+        bsi.switch_ignition(true, t);
+        bsi.shift(GearSelector::Drive, t).unwrap();
+        bsi.apply_driving(DrivingCommand::TargetSpeed(100), t);
+        for _ in 0..500 {
+            t += DRIVING_TICK;
+            bsi.tick(t);
+        }
+        let before = bsi.can().driving_state().unwrap();
+        assert!(before.telemetry.trip1.distance_km >= 1);
+        assert_eq!(before.telemetry.trip1.distance_km, before.telemetry.trip2.distance_km);
+
+        // Reset Trip 1 mid-drive (even with elapsed dt since last tick): Trip 1 zeros cleanly.
+        t += Duration::from_millis(50);
+        bsi.apply_driving(DrivingCommand::ResetTrip(Trip::One), t);
+        let after = bsi.can().driving_state().unwrap();
+        assert_eq!(after.telemetry.trip1.distance_km, 0);
+        assert_eq!(bsi.can().trip, 0);
+        assert_eq!(after.telemetry.trip2.distance_km, before.telemetry.trip2.distance_km);
+
+        // Ignition off drops RPM to 0 and voltage to 12.4 V; ignition back on restores 875 RPM / 14.2 V.
+        let off = bsi.switch_ignition(false, t);
+        let parked_off = bsi.can().driving_state().unwrap();
+        assert_eq!(parked_off.telemetry.rpm, 0);
+        assert_eq!(parked_off.telemetry.battery_voltage_dv, nac_vuc::can::IGNITION_OFF_VOLTAGE_DV);
+        assert!(off.messages.contains(&HostMessage::Driving(parked_off)));
+
+        let on = bsi.switch_ignition(true, t);
+        let parked_on = bsi.can().driving_state().unwrap();
+        assert_eq!(parked_on.telemetry.rpm, nac_vuc::can::PARKED_IDLE_RPM);
+        assert_eq!(parked_on.telemetry.battery_voltage_dv, nac_vuc::can::RUNNING_VOLTAGE_DV);
+        assert!(on.messages.contains(&HostMessage::Driving(parked_on)));
     }
 }

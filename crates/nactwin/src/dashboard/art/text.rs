@@ -82,6 +82,7 @@ pub(super) fn validate_text_fields(
     fields: &HashMap<String, TextField>,
     bounds: Rect,
     layers: &HashMap<String, Layer>,
+    allow_offscreen: impl Fn(&str) -> bool,
 ) -> Result<(), String> {
     if fields.is_empty() {
         return Err(format!("{file}: fields must not be empty"));
@@ -89,7 +90,7 @@ pub(super) fn validate_text_fields(
     for (name, field) in fields {
         if field.text.trim().is_empty()
             || !field.ink_box.is_positive()
-            || !bounds.contains_rect(field.ink_box)
+            || (!allow_offscreen(name) && !bounds.contains_rect(field.ink_box))
         {
             return Err(format!("{file}: invalid text field {name}"));
         }

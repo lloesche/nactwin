@@ -17,6 +17,7 @@
 //! | `language <name>` | the BSI's display language |
 //! | `climate <hex> on/off` | front climate frame and rear climate switch |
 //! | `aids <beam> <lane> <parking> <blind-spot> <traction> <stop-start>` | driving aid states (on or off) |
+//! | `driving <speed> <gear> <handbrake> <odometer> <rpm> <accel> <brake> <steering> <rl> <rr> <fuel> <instant> <range> <t1-dist> <t1-spd> <t1-conso> <t2-dist> <t2-spd> <t2-conso> <stt> <vbat>` | live driving, wheel ticks, steering, OBC, STT timer, and 12 V supply voltage |
 //! | `settings <hex>` | vehicle settings fields of 0x260, without units or language |
 //! | `clock <hex>` | the BSI clock broadcast (`0x276`, eight bytes) |
 //! | `cluster-theme <index>` | the cluster's stored theme (1..8) |
@@ -56,8 +57,10 @@ use std::fmt;
 
 use crate::can::climate::Climate;
 use crate::can::{
-    ClusterDisplayMode, ClusterTheme, DrivingAids, ElectricalNetwork, Ignition, Language,
-    LifePhase, MAX_CAN_ID,
+    ClusterDisplayMode, ClusterTheme, DrivingAids, DrivingState, DrivingTelemetry,
+    ElectricalNetwork, Gear, Ignition, Language, LifePhase, MAX_ACCEL_PEDAL, MAX_CAN_ID,
+    MAX_CONSO_TENTHS, MAX_ODOMETER_TENTHS, MAX_RANGE_KM, MAX_RPM, MAX_STT_SECS,
+    MAX_TRIP_DISTANCE_KM, MAX_TRIP_SPEED_KMH, TripReading, WHEEL_TICK_MODULUS,
 };
 use crate::keys::{Key, Rotary};
 use crate::sys::{AppMode, Popup};
@@ -90,6 +93,8 @@ pub enum HostMessage {
     Climate(Climate),
     /// Driving aids confirmed by the BSI.
     Aids(DrivingAids),
+    /// Live driving, chassis, trip-computer, and 12 V battery voltage telemetry.
+    Driving(DrivingState),
     /// Atomic BSI comfort-CAN snapshot sent on initial VUC link synchronization.
     Bsi {
         life_phase: LifePhase,
@@ -208,6 +213,30 @@ impl fmt::Display for HostMessage {
                 on_off(aids.traction),
                 on_off(aids.stop_start)
             ),
+            HostMessage::Driving(d) => {
+                let t = d.telemetry;
+                write!(
+                    f,
+                    "driving {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+                    d.speed,
+                    d.gear.name(),
+                    on_off(d.handbrake),
+                    d.odometer,
+                    t.rpm,
+                    t.accel_pedal,
+                    on_off(t.brake),
+                    t.steering_decideg,
+                    t.wheel_ticks_rl,
+                    t.wheel_ticks_rr,
+                    t.fuel_level_pct,
+                    opt_field(t.instant_consumption_tenths),
+                    t.range_km,
+                    t.trip1,
+                    t.trip2,
+                    t.stt_secs,
+                    t.battery_voltage_dv,
+                )
+            }
             HostMessage::Settings(settings) => write!(f, "settings {}", hex(&settings.snapshot())),
             HostMessage::Clock(bytes) => write!(f, "clock {}", hex(bytes)),
             HostMessage::ClusterTheme(theme) => write!(f, "cluster-theme {}", theme.index()),
@@ -275,13 +304,14 @@ impl fmt::Display for GuestMessage {
     }
 }
 
-const HOST_KEYWORDS: [&str; 22] = [
+const HOST_KEYWORDS: [&str; 23] = [
     "hello",
     "outside-temperature",
     "language",
     "cluster-display",
     "cluster-theme",
     "aids",
+    "driving",
     "climate",
     "settings",
     "clock",
@@ -336,6 +366,7 @@ impl HostMessage {
             ["aids", beam, lane, park, blind, traction, stop] => {
                 parse_aids([beam, lane, park, blind, traction, stop])
             }
+            ["driving", ref rest @ ..] => rest.try_into().ok().and_then(parse_driving),
             ["climate", data, rear] => parse_frame(data)
                 .zip(parse_on_off(rear))
                 .and_then(|(front, rear)| Climate::from_front(front, rear))
@@ -483,6 +514,61 @@ fn parse_can_id(text: &str) -> Option<u16> {
     u16::from_str_radix(text, 16).ok().filter(|&id| id <= MAX_CAN_ID)
 }
 
+struct OptField<T>(Option<T>);
+
+impl<T: fmt::Display> fmt::Display for OptField<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0 {
+            Some(v) => v.fmt(f),
+            None => f.write_str("-"),
+        }
+    }
+}
+
+fn opt_field<T>(v: Option<T>) -> OptField<T> {
+    OptField(v)
+}
+
+fn parse_bounded<T: std::str::FromStr + PartialOrd>(word: &str, max: T) -> Option<T> {
+    word.parse::<T>().ok().filter(|v| *v <= max)
+}
+
+fn parse_opt_bounded<T: std::str::FromStr + PartialOrd>(word: &str, max: T) -> Option<Option<T>> {
+    if word == "-" { Some(None) } else { parse_bounded(word, max).map(Some) }
+}
+
+fn parse_trip(w: &[&str]) -> Option<TripReading> {
+    Some(TripReading {
+        distance_km: parse_bounded(w[0], MAX_TRIP_DISTANCE_KM)?,
+        avg_speed_kmh: parse_opt_bounded(w[1], MAX_TRIP_SPEED_KMH)?,
+        avg_consumption_tenths: parse_opt_bounded(w[2], MAX_CONSO_TENTHS)?,
+    })
+}
+
+fn parse_driving(w: [&str; 21]) -> Option<HostMessage> {
+    Some(HostMessage::Driving(DrivingState {
+        speed: w[0].parse().ok()?,
+        gear: Gear::from_name(w[1])?,
+        handbrake: parse_on_off(w[2])?,
+        odometer: parse_bounded(w[3], MAX_ODOMETER_TENTHS)?,
+        telemetry: DrivingTelemetry {
+            rpm: parse_bounded(w[4], MAX_RPM)?,
+            accel_pedal: parse_bounded(w[5], MAX_ACCEL_PEDAL)?,
+            brake: parse_on_off(w[6])?,
+            steering_decideg: w[7].parse().ok()?,
+            wheel_ticks_rl: parse_bounded(w[8], WHEEL_TICK_MODULUS - 1)?,
+            wheel_ticks_rr: parse_bounded(w[9], WHEEL_TICK_MODULUS - 1)?,
+            fuel_level_pct: parse_bounded(w[10], 100)?,
+            instant_consumption_tenths: parse_opt_bounded(w[11], MAX_CONSO_TENTHS)?,
+            range_km: parse_bounded(w[12], MAX_RANGE_KM)?,
+            trip1: parse_trip(&w[13..16])?,
+            trip2: parse_trip(&w[16..19])?,
+            stt_secs: parse_bounded(w[19], MAX_STT_SECS)?,
+            battery_voltage_dv: w[20].parse().ok()?,
+        },
+    }))
+}
+
 fn parse_aids([beam, lane, park, blind, traction, stop]: [&str; 6]) -> Option<HostMessage> {
     Some(HostMessage::Aids(DrivingAids {
         high_beam: parse_on_off(beam)?,
@@ -529,6 +615,52 @@ mod tests {
             HostMessage::Language(Language::English),
             HostMessage::Climate(Climate::default()),
             HostMessage::Aids(DrivingAids { stop_start: false, ..Default::default() }),
+            HostMessage::Driving(DrivingState {
+                speed: 7_550,
+                gear: Gear::Drive(std::num::NonZeroU8::new(4)),
+                handbrake: false,
+                odometer: 100_123,
+                telemetry: DrivingTelemetry {
+                    rpm: 2_100,
+                    accel_pedal: 80,
+                    brake: false,
+                    steering_decideg: -275,
+                    wheel_ticks_rl: 12_345,
+                    wheel_ticks_rr: 12_390,
+                    fuel_level_pct: 68,
+                    instant_consumption_tenths: Some(54),
+                    range_km: 610,
+                    trip1: TripReading {
+                        distance_km: 42,
+                        avg_speed_kmh: Some(62),
+                        avg_consumption_tenths: Some(58),
+                    },
+                    trip2: TripReading::default(),
+                    stt_secs: 125,
+                    battery_voltage_dv: 142,
+                },
+            }),
+            HostMessage::Driving(DrivingState {
+                speed: 6_000,
+                gear: Gear::Manual(std::num::NonZeroU8::new(3)),
+                handbrake: false,
+                odometer: 100_000,
+                telemetry: DrivingTelemetry {
+                    rpm: 2_040,
+                    accel_pedal: 45,
+                    brake: false,
+                    steering_decideg: 0,
+                    wheel_ticks_rl: 0,
+                    wheel_ticks_rr: 0,
+                    fuel_level_pct: 70,
+                    instant_consumption_tenths: Some(50),
+                    range_km: 440,
+                    trip1: TripReading::default(),
+                    trip2: TripReading::default(),
+                    stt_secs: 0,
+                    battery_voltage_dv: 142,
+                },
+            }),
             HostMessage::Settings(crate::can::VehicleSettings::default()),
             HostMessage::Clock([0x9a, 12, 31, 23, 59, 0, 0, 0]),
             HostMessage::ClusterDisplay(ClusterDisplayMode::NoVideo),
@@ -639,6 +771,14 @@ mod tests {
             "language german extra",
             "cluster-display",
             "aids on off on on off unknown",
+            "driving",
+            "driving 0 p on 100000 875 0 off 0 32767 0 70 - 440 0 - - 0 - - 0 142",
+            "driving 0 x on 100000 875 0 off 0 0 0 70 - 440 0 - - 0 - - 0 142",
+            "driving 0 d+1 on 100000 875 0 off 0 0 0 70 - 440 0 - - 0 - - 0 142",
+            "driving 0 d01 on 100000 875 0 off 0 0 0 70 - 440 0 - - 0 - - 0 142",
+            "driving 0 m0 on 100000 875 0 off 0 0 0 70 - 440 0 - - 0 - - 0 142",
+            "driving 0 m+1 on 100000 875 0 off 0 0 0 70 - 440 0 - - 0 - - 0 142",
+            "driving 0 p on 100000 875 0 off 0 0 0 101 - 440 0 - - 0 - - 0 142",
             "settings ff04000000000000",
             "clock 00",
             "clock 000000000000000z",

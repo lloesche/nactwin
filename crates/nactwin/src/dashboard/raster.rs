@@ -236,9 +236,34 @@ impl<K: Clone + Eq + std::hash::Hash + std::fmt::Debug> Sprites<K> {
         offset: Vec2,
         shapes: impl FnOnce() -> Vec<S>,
     ) {
+        let canvas = Rect::from_min_size(Pos2::ZERO, fit.canvas());
+        self.draw_in_canvas(painter, fit, key, offset, canvas, shapes);
+    }
+
+    /// Draws a moving strip sprite whose source shapes extend into negative scene coordinates,
+    /// preserving negative coordinates until after `offset` is applied (the caller clips `painter`).
+    pub fn draw_strip<S: Borrow<Shape>>(
+        &mut self,
+        painter: &Painter,
+        fit: &Fit,
+        key: K,
+        offset: Vec2,
+        shapes: impl FnOnce() -> Vec<S>,
+    ) {
+        self.draw_in_canvas(painter, fit, key, offset, Rect::EVERYTHING, shapes);
+    }
+
+    fn draw_in_canvas<S: Borrow<Shape>>(
+        &mut self,
+        painter: &Painter,
+        fit: &Fit,
+        key: K,
+        offset: Vec2,
+        canvas: Rect,
+        shapes: impl FnOnce() -> Vec<S>,
+    ) {
         let scale = self.scale;
         let sprite = self.sprites.entry(key.clone()).or_insert_with(|| {
-            let canvas = Rect::from_min_size(Pos2::ZERO, fit.canvas());
             let started = std::time::Instant::now();
             let list = shapes();
             let raster = render(list.iter().map(Borrow::borrow), canvas, scale)?;
@@ -355,6 +380,31 @@ mod tests {
         let red = Paint::Solid(Color { rgb: [255, 0, 0], alpha: 1.0 });
         let canvas = Rect::from_min_size(pos2(50.0, 50.0), vec2(10.0, 10.0));
         assert!(render(&[square(Some(red), None)], canvas, 1.0).is_none());
+    }
+
+    #[test]
+    fn everything_canvas_preserves_negative_strip_coordinates() {
+        let red = Paint::Solid(Color { rgb: [255, 0, 0], alpha: 1.0 });
+        let p = |x, y| pos2(x, y);
+        let negative_square = Shape {
+            path: Path {
+                segments: vec![
+                    Segment::MoveTo(p(10.0, -40.0)),
+                    Segment::LineTo(p(20.0, -40.0)),
+                    Segment::LineTo(p(20.0, -30.0)),
+                    Segment::LineTo(p(10.0, -30.0)),
+                    Segment::Close,
+                ],
+            },
+            rule: FillRule::NonZero,
+            fill: Some(red),
+            stroke: None,
+        };
+        let scene = Rect::from_min_size(Pos2::ZERO, vec2(100.0, 100.0));
+        assert!(render(std::slice::from_ref(&negative_square), scene, 1.0).is_none());
+        let raster = render(&[negative_square], Rect::EVERYTHING, 1.0).unwrap();
+        assert_eq!(raster.area, Rect::from_min_max(pos2(10.0, -40.0), pos2(20.0, -30.0)));
+        assert_eq!(pixel(&raster, 5, 5), [255, 0, 0, 255]);
     }
 
     #[test]

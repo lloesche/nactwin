@@ -98,6 +98,8 @@ pub enum Gear {
     Neutral,
     /// Forward drive (`D`, or `D1`.. when an automatic gear number is active).
     Drive(Option<NonZeroU8>),
+    /// Manual selector mode (`M`, or `M1`.. when a gear number is active).
+    Manual(Option<NonZeroU8>),
 }
 
 /// Each row gives a BSI code, link and settings name, English label and calibration suffix.
@@ -461,12 +463,19 @@ pub struct ClusterThemeState {
 
 pub mod climate;
 mod drive;
+mod driving;
 mod settings;
 /// Only live, standard transmissions can operate vehicle and climate controls.
 pub(crate) fn is_switch_command(id: u16) -> bool {
     matches!(id, CLUSTER_COMMAND | drive::ASSISTANCE_COMMAND | SETTINGS_REQUEST | climate::COMMAND)
 }
 pub use drive::{DriveButton, DrivingAids};
+pub use driving::{
+    DrivingState, DrivingTelemetry, IGNITION_OFF_VOLTAGE_DV, MAX_ACCEL_PEDAL, MAX_CONSO_TENTHS,
+    MAX_ODOMETER_TENTHS, MAX_RANGE_KM, MAX_RPM, MAX_STT_SECS, MAX_TRIP_DISTANCE_KM,
+    MAX_TRIP_SPEED_KMH, OBC_INVALID_U8, OBC_INVALID_U16, PARKED_IDLE_RPM, RUNNING_VOLTAGE_DV,
+    TripReading, WHEEL_TICK_MODULUS, trip_reset_levels,
+};
 pub use settings::{SETTINGS_REQUEST, VehicleSettings};
 
 /// The vehicle as the head unit's CAN frames and the instrument cluster describe it.
@@ -508,6 +517,9 @@ pub struct Vehicle {
     pub odometer: u32,
     /// Outside temperature in °C.
     pub outside_temperature: i8,
+    /// Extended driving telemetry once driving controls have been engaged (`None` keeps the exact
+    /// untouched parked frame baseline; `speed`, `gear`, `handbrake`, and `odometer` live above).
+    pub driving: Option<DrivingTelemetry>,
 }
 
 impl Default for Vehicle {
@@ -532,6 +544,7 @@ impl Default for Vehicle {
             trip: 0,
             odometer: 100_000,
             outside_temperature: 20,
+            driving: None,
         }
     }
 }
@@ -874,11 +887,92 @@ impl Vehicle {
         ((u32::from(self.speed) + 50) / 100) as u16
     }
 
+    /// Packs canonical `Vehicle` fields and active [`DrivingTelemetry`] into a wire snapshot.
+    pub fn driving_state(&self) -> Option<DrivingState> {
+        Some(DrivingState {
+            speed: self.speed,
+            gear: self.gear,
+            handbrake: self.handbrake,
+            odometer: self.odometer,
+            telemetry: self.driving?,
+        })
+    }
+
+    /// Applies live driving telemetry received from the host, keeping canonical `Vehicle` fields
+    /// single-sourced.
+    pub fn apply_driving(&mut self, state: DrivingState) {
+        self.speed = state.speed;
+        self.gear = state.gear;
+        self.handbrake = state.handbrake;
+        self.odometer = state.odometer;
+        self.driving = Some(state.telemetry);
+    }
+
+    /// Returns a moving/engaged vehicle cleanly to parked when the host link drops. Returns `true`
+    /// if driving state changed and should be flushed to the CAN channel.
+    pub fn reset_driving_to_parked(&mut self) -> bool {
+        let Some(current) = self.driving_state() else {
+            return false;
+        };
+        let parked = DrivingState {
+            speed: 0,
+            gear: Gear::Park,
+            handbrake: true,
+            odometer: self.odometer,
+            telemetry: current.telemetry.parked_from(self.is_ignition_on()),
+        };
+        if parked == current {
+            return false;
+        }
+        self.apply_driving(parked);
+        true
+    }
+
+    fn engine_status_frame(&self) -> [u8; 8] {
+        let outside = ((i64::from(self.outside_temperature) + 40) * 2).clamp(0, 255) as u64;
+        frame(&[
+            (IGNITION, u64::from(self.ignition.code())),
+            (COOLANT, (COOLANT_TEMPERATURE + 39) as u64),
+            (ODOMETER, u64::from(self.odometer)),
+            (OUTSIDE, outside),
+            (REVERSE, u64::from(self.is_reverse())),
+        ])
+    }
+
+    /// Only the CAN/VUC frames carrying driving, chassis, OBC, and 12 V voltage telemetry.
+    pub fn driving_frames(&self) -> Vec<Vec<u8>> {
+        let Some(driving) = self.driving else {
+            return Vec::new();
+        };
+        let mut frames = vec![
+            bus_frame(ID_ENGINE_STATUS, &self.engine_status_frame()),
+            bus_frame(SPEED_FRAME, &driving.speed_frame(self.speed)),
+            bus_frame(CLUSTER, &DrivingTelemetry::cluster_frame(self.gear, self.handbrake)),
+            bus_frame(WHEEL_TICKS, &driving.wheel_ticks_frame()),
+            bus_frame(ENGINE, &driving.engine_frame()),
+        ];
+        frames.extend(driving.extra_frames(self.is_ignition_on() && self.aids.stop_start));
+        frames
+    }
+
     /// The vehicle's frames from the bus, as the VUC sends them: what the sensor framework
     /// decodes is set, every other bit clear.
     pub fn frames(&self) -> Vec<Vec<u8>> {
-        let outside = ((i64::from(self.outside_temperature) + 40) * 2).clamp(0, 255) as u64;
-        [
+        let (speed_frame, cluster_frame, wheel_ticks, engine) = match self.driving {
+            Some(d) => (
+                d.speed_frame(self.speed),
+                DrivingTelemetry::cluster_frame(self.gear, self.handbrake),
+                d.wheel_ticks_frame(),
+                d.engine_frame(),
+            ),
+            None => (
+                frame(&[(SPEED, u64::from(self.speed))]),
+                frame(&[(PARKING_BRAKE, u64::from(self.handbrake))]),
+                [0; 8],
+                [0; 8],
+            ),
+        };
+        let mut out: Vec<Vec<u8>> = [
             (
                 ID_BSI,
                 frame(&[
@@ -890,24 +984,15 @@ impl Vehicle {
                     (RADIO_TOGGLE, u64::from(self.radio_toggle)),
                 ]),
             ),
-            (
-                ID_ENGINE_STATUS,
-                frame(&[
-                    (IGNITION, u64::from(self.ignition.code())),
-                    (COOLANT, (COOLANT_TEMPERATURE + 39) as u64),
-                    (ODOMETER, u64::from(self.odometer)),
-                    (OUTSIDE, outside),
-                    (REVERSE, u64::from(self.is_reverse())),
-                ]),
-            ),
+            (ID_ENGINE_STATUS, self.engine_status_frame()),
             (settings::EQUIPMENT, self.settings.equipment()),
             (VEHICLE_SETTINGS, self.vehicle_settings()),
             (
                 ID_ELECTRICAL_NETWORK,
                 frame(&[(ELECTRICAL_NETWORK, u64::from(self.electrical_network.code()))]),
             ),
-            (SPEED_FRAME, frame(&[(SPEED, u64::from(self.speed))])),
-            (CLUSTER, frame(&[(PARKING_BRAKE, u64::from(self.handbrake))])),
+            (SPEED_FRAME, speed_frame),
+            (CLUSTER, cluster_frame),
             (AVAILABLE_THEMES, [1; 8]),
             (ACTIVE_THEME, self.active_theme()),
             (CLUSTER_DISPLAY, self.display_frame(false)),
@@ -915,12 +1000,16 @@ impl Vehicle {
             (climate::REAR, self.climate.rear_frame()),
             (drive::AID_LAMPS, self.aids.lamps()),
             (drive::TRACTION_LAMP, self.aids.traction_lamp()),
-            (WHEEL_TICKS, [0; 8]),
-            (ENGINE, [0; 8]),
+            (WHEEL_TICKS, wheel_ticks),
+            (ENGINE, engine),
         ]
         .into_iter()
         .map(|(id, data)| bus_frame(id, &data))
-        .collect()
+        .collect();
+        if let Some(driving) = self.driving {
+            out.extend(driving.extra_frames(self.is_ignition_on() && self.aids.stop_start));
+        }
+        out
     }
 }
 
@@ -1254,5 +1343,152 @@ mod tests {
         assert_eq!(DateTime::from_unix_seconds(i64::MIN, true), None);
         assert_eq!(DateTime::from_unix_seconds(i64::MAX, true), None);
         assert_eq!(DateTime::from_utc(UNIX_EPOCH - Duration::from_secs(1), 0, true), None);
+    }
+
+    #[test]
+    fn parked_can_frames_are_byte_for_byte_identical_to_baseline() {
+        let frames = Vehicle::default().frames();
+        let expected: [(u16, [u8; 8]); 16] = [
+            (0x036, [0x00, 0x00, 0x00, 0x0f, 0x01, 0x00, 0x00, 0x00]),
+            (0x0f6, [0x08, 0x3b, 0x01, 0x86, 0xa0, 0x00, 0x78, 0x00]),
+            (0x361, [0xb4, 0x6a, 0x04, 0x00, 0x0d, 0x80, 0x00, 0x00]),
+            (0x260, [0x88, 0x04, 0x05, 0x88, 0x30, 0x04, 0x12, 0x00]),
+            (0x236, [0x00; 8]),
+            (0x0b6, [0x00; 8]),
+            (0x128, [0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00]),
+            (0x2e7, [0x01; 8]),
+            (0x217, [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03]),
+            (0x2d7, [0x01, 0xc8, 0x50, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            (0x350, [0x01, 0x00, 0x00, 0x0c, 0x0c, 0x00, 0x00, 0x00]),
+            (0x3d0, [0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00]),
+            (0x227, [0x00, 0x00, 0x01, 0x00, 0x10, 0x00, 0x00, 0x00]),
+            (0x268, [0x00; 8]),
+            (0x0e6, [0x00; 8]),
+            (0x3f0, [0x00; 8]),
+        ];
+        let expected_wire: Vec<Vec<u8>> =
+            expected.into_iter().map(|(id, payload)| bus_frame(id, &payload)).collect();
+        assert_eq!(frames, expected_wire);
+    }
+
+    #[test]
+    fn driving_frames_encode_signed_steering_tick_wrap_inverted_flags_and_obc_sentinels() {
+        use driving::{
+            FUEL_FRAME, OBC_INSTANT_FRAME, OBC_TRIP1_FRAME, OBC_TRIP2_FRAME, STEERING_FRAME,
+            STT_TIMER_FRAME,
+        };
+        let mut car = Vehicle::default();
+        let state = DrivingState {
+            speed: 5_000, // 50.00 km/h
+            gear: Gear::Drive(NonZeroU8::new(3)),
+            handbrake: false,
+            odometer: 100_025,
+            telemetry: DrivingTelemetry {
+                rpm: 1_850,
+                accel_pedal: 64,
+                brake: true,
+                steering_decideg: -1_234, // -123.4° (right / CW)
+                wheel_ticks_rl: WHEEL_TICK_MODULUS - 1, // 32766
+                wheel_ticks_rr: WHEEL_TICK_MODULUS, // wraps to 0
+                fuel_level_pct: 70,
+                instant_consumption_tenths: None, // < 30 km/h invalid sentinel
+                range_km: 520,
+                trip1: TripReading {
+                    distance_km: 12,
+                    avg_speed_kmh: Some(48),
+                    avg_consumption_tenths: Some(61),
+                },
+                trip2: TripReading::default(),
+                stt_secs: 3665, // 1h 01m 05s
+                battery_voltage_dv: RUNNING_VOLTAGE_DV,
+            },
+        };
+        car.apply_driving(state);
+        let frames = car.frames();
+
+        // 0x0B6: RPM (1850 * 8 = 14800 = 0x39D0), speed (5000 = 0x1388), accel 64, speed valid bit.
+        let b6 = data(&frames, SPEED_FRAME);
+        assert_eq!(&b6[0..2], &(1850u16 * 8).to_be_bytes());
+        assert_eq!(&b6[2..4], &5000u16.to_be_bytes());
+        assert_eq!(b6[6], 64);
+        assert_eq!(b6[7] & 0x80, 0x80, "speed valid bit 56");
+
+        // 0x0E6: inverted fault flags (0 = valid) and 15-bit wrap modulo 32767.
+        let e6 = data(&frames, WHEEL_TICKS);
+        assert_eq!(e6[1] & 0x80, 0, "RL fault flag 0 = valid");
+        assert_eq!(u16::from_be_bytes([e6[1] & 0x7f, e6[2]]), 32_766);
+        assert_eq!(e6[3] & 0x80, 0, "RR fault flag 0 = valid");
+        assert_eq!(u16::from_be_bytes([e6[3] & 0x7f, e6[4]]), 0, "32767 wraps to 0");
+
+        // 0x10B: signed i16 steering angle (-1234 = 0xFB2E) and valid bit 31.
+        let steer = data(&frames, STEERING_FRAME);
+        assert_eq!(i16::from_be_bytes([steer[0], steer[1]]), -1_234);
+        assert_eq!(steer[3] & 0x01, 0x01, "steering valid bit");
+
+        // Positive (left / CCW) steering encodes as positive i16.
+        car.apply_driving(DrivingState {
+            telemetry: DrivingTelemetry { steering_decideg: 450, ..state.telemetry },
+            ..state
+        });
+        let steer_pos = data(&car.frames(), STEERING_FRAME);
+        assert_eq!(i16::from_be_bytes([steer_pos[0], steer_pos[1]]), 450);
+
+        // 0x128: gear nibble D3 -> 6 in high nibble of byte 1, handbrake cleared.
+        let cl = data(&frames, CLUSTER);
+        assert_eq!(cl[1] >> 4, 6);
+        assert_eq!(PARKING_BRAKE.get(&cl), 0);
+
+        // Manual gear M4 encodes nibble 13 (9 + 4) in 0x128.
+        car.apply_driving(DrivingState { gear: Gear::Manual(NonZeroU8::new(4)), ..state });
+        assert_eq!(data(&car.frames(), CLUSTER)[1] >> 4, 13);
+
+        // 0x3F0: RPM + brake switch (bit 38 = byte 4 bit 1 = 0x02).
+        let eng = data(&frames, ENGINE);
+        assert_eq!(&eng[0..2], &(1850u16 * 8).to_be_bytes());
+        assert_eq!(eng[4] & 0x02, 0x02, "brake switch set");
+
+        // 0x161: fuel level 70%.
+        assert_eq!(data(&frames, FUEL_FRAME)[3], 70);
+
+        // 0x221: inverted inhibit flags (0 = valid), 0xFFFF instant conso when None, range 520.
+        let obc = data(&frames, OBC_INSTANT_FRAME);
+        assert_eq!(obc[0] & 0xc0, 0, "conso & range inhibit flags 0 = valid");
+        assert_eq!(u16::from_be_bytes([obc[1], obc[2]]), OBC_INVALID_U16);
+        assert_eq!(u16::from_be_bytes([obc[3], obc[4]]), 520);
+        assert_eq!(u16::from_be_bytes([obc[5], obc[6]]), OBC_INVALID_U16);
+
+        // When >= 30 km/h instant consumption is present, 0x221 encodes tenths of L/100km.
+        car.apply_driving(DrivingState {
+            telemetry: DrivingTelemetry { instant_consumption_tenths: Some(58), ..state.telemetry },
+            ..state
+        });
+        let obc_live = data(&car.frames(), OBC_INSTANT_FRAME);
+        assert_eq!(u16::from_be_bytes([obc_live[1], obc_live[2]]), 58);
+
+        // 0x2A1 Trip 1 valid values vs 0x261 Trip 2 invalid sentinels.
+        let t1 = data(&frames, OBC_TRIP1_FRAME);
+        assert_eq!(t1[0], 48);
+        assert_eq!(u16::from_be_bytes([t1[1], t1[2]]), 12);
+        assert_eq!(u16::from_be_bytes([t1[3], t1[4]]), 61);
+        let t2 = data(&frames, OBC_TRIP2_FRAME);
+        assert_eq!(t2[0], OBC_INVALID_U8);
+        assert_eq!(u16::from_be_bytes([t2[1], t2[2]]), 0);
+        assert_eq!(u16::from_be_bytes([t2[3], t2[4]]), OBC_INVALID_U16);
+
+        // 0x3E1 STT timer 1:01:05 + DISPO_FCT_STT_HY = 1 (byte 3 bits 6..7).
+        let stt = data(&frames, STT_TIMER_FRAME);
+        assert_eq!(stt[0] >> 6, 1, "hours");
+        assert_eq!(stt[0] & 0x3f, 1, "minutes");
+        assert_eq!(stt[1] >> 2, 5, "seconds");
+        assert_eq!(stt[3] >> 6, 1, "STT availability valid");
+
+        // VUC 02 07 <u8> 12 V supply voltage frame.
+        assert!(frames.contains(&vec![0x02, 0x07, RUNNING_VOLTAGE_DV]));
+
+        // 0x1A9 Trip 1 (bit 6 = 0x02) & Trip 2 (bit 7 = 0x01) reset pulses.
+        assert_eq!(trip_reset_levels(0x1a9, &[0x02, 0, 0, 0, 0, 0, 0, 0]), Some((true, false)));
+        assert_eq!(trip_reset_levels(0x1a9, &[0x01, 0, 0, 0, 0, 0, 0, 0]), Some((false, true)));
+        assert_eq!(trip_reset_levels(0x1a9, &[0x00; 7]), None);
+        assert_eq!(trip_reset_levels(0x329, &[0x03, 0, 0, 0, 0, 0, 0, 0]), None);
     }
 }

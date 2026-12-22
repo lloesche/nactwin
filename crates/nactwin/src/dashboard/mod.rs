@@ -130,7 +130,7 @@ enum Step {
 
 /// What the sprites are made of: a static plate, one layer of a control's pose, a control's
 /// rotating cap symbol at one discrete step, an upper-panel layer, layer slice, composited layer
-/// group or recipe, the radio emblem, or the idle needle.
+/// group or recipe, the radio emblem, or the tachometer needle at one discrete step.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum SpriteKey {
     Plate(usize),
@@ -155,8 +155,10 @@ enum SpriteKey {
     PersonalAccMarkers(motion::AccDistance),
     AnzeigenBackdrop,
     AnzeigenRevScale,
+    RevStrip,
+    SpeedStrip,
     ClusterRadio(RadioArtwork),
-    IdleNeedle,
+    RpmNeedle(u16),
 }
 
 /// The cockpit and its interaction state.
@@ -245,7 +247,9 @@ impl Dashboard {
             | SpriteKey::PersonalAccMarkers(_)
             | SpriteKey::Regulation(_)
             | SpriteKey::AnzeigenRevScale
-            | SpriteKey::IdleNeedle
+            | SpriteKey::RevStrip
+            | SpriteKey::SpeedStrip
+            | SpriteKey::RpmNeedle(_)
             | SpriteKey::ClusterRadio(_) => true,
         });
     }
@@ -1655,7 +1659,7 @@ mod tests {
         let (_, textures, uv_bounds) = draw_frame(&mut dashboard, &vehicle, None, t_steady);
         assert!(textures.contains(&map_handle.id()), "default Personal must paint Window map");
         assert_eq!(uv_bounds, Some(((0.0, 0.0), (384.0 / 800.0, 400.0 / 480.0))));
-        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::IdleNeedle)));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::RpmNeedle(35))));
         assert!(
             dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::PersonalLayer("rpm-dial")))
         );
@@ -2987,5 +2991,126 @@ mod tests {
         );
         assert!(!dashboard.controls.is_held(media));
         link.close();
+    }
+
+    #[test]
+    fn parked_frame_keeps_original_scales_and_live_driving_draws_pointers_under_clipped_strips() {
+        use motion::compose::{ClusterView, steady_cluster};
+        use nac_vuc::can::DrivingTelemetry;
+
+        let ctx = egui::Context::default();
+        let art = artwork();
+        let timing = &art.motion_timing;
+        let screen = Rect::from_min_size(Pos2::ZERO, art.size);
+        let fit = Fit::cockpit(screen, 1.0);
+        let ops = steady_cluster(ClusterView::Anzeigen, Scene::default(), timing);
+        let regulation = Bsi::default().regulation().display();
+
+        let draw_anzeigen = |dashboard: &mut Dashboard, vehicle: &CarState| {
+            let upper_ctx = upper::UpperContext {
+                art,
+                slots: &dashboard.cluster_slots,
+                vehicle,
+                cluster: None,
+                palette: &dashboard.palette,
+                map: None,
+                acc_distance: motion::AccDistance::Normal,
+                regulation,
+            };
+            crate::ui::test_frame(
+                &ctx,
+                egui::RawInput { screen_rect: Some(screen), ..Default::default() },
+                |ui| {
+                    dashboard.sprites.begin(&ctx, &fit);
+                    upper::draw(ui.painter(), &fit, &mut dashboard.sprites, &upper_ctx, &ops);
+                },
+            )
+        };
+
+        // 1. Untouched parked frame (driving: None) keeps the original parked sprites unchanged.
+        let mut parked_dash = Dashboard::new(&ctx, false);
+        let parked_car = CarState { ignition: nac_vuc::can::Ignition::On, ..Default::default() };
+        let parked_out = draw_anzeigen(&mut parked_dash, &parked_car);
+        assert!(parked_dash.sprites.texture_id(&SpriteKey::RevStrip).is_none());
+        assert!(parked_dash.sprites.texture_id(&SpriteKey::SpeedStrip).is_none());
+        assert!(parked_dash.sprites.texture_id(&SpriteKey::AnzeigenRevScale).is_some());
+        assert!(
+            parked_dash
+                .sprites
+                .texture_id(&SpriteKey::Group(motion::compose::SPEED_SCALE_MARKS))
+                .is_some()
+        );
+        assert!(parked_dash.sprites.texture_id(&SpriteKey::Layer("speed-low")).is_some());
+        let parked_out_again = draw_anzeigen(&mut parked_dash, &parked_car);
+        assert_eq!(parked_out.shapes.len(), parked_out_again.shapes.len());
+
+        // 2. Live driving switches to the extended 0..5000 RPM and 0..210 km/h strips, drawing the
+        //    fixed pointers FIRST and clipping the moving strips to their exact JSON clip rects.
+        let mut live_dash = Dashboard::new(&ctx, false);
+        let find_mesh = |shapes: &[egui::epaint::ClippedShape], tex: TextureId| {
+            shapes.iter().enumerate().find_map(|(idx, clipped)| {
+                let egui::Shape::Mesh(mesh) = &clipped.shape else { return None };
+                if mesh.texture_id != tex {
+                    return None;
+                }
+                let mut bounds = Rect::NOTHING;
+                for v in &mesh.vertices {
+                    bounds.extend_with(v.pos);
+                }
+                Some((idx, clipped.clip_rect, bounds))
+            })
+        };
+
+        let mut prev_speed_y = None;
+        let mut prev_rpm_y = None;
+        let base_telemetry = crate::bsi::VehicleDynamics::default().can_state(true, true).telemetry;
+        for (kmh, rpm) in [(0u16, 0u16), (90, 2000), (210, 5000)] {
+            let live_car = CarState {
+                ignition: nac_vuc::can::Ignition::On,
+                speed: kmh * 100,
+                driving: Some(DrivingTelemetry { rpm, ..base_telemetry }),
+                ..Default::default()
+            };
+            let out = draw_anzeigen(&mut live_dash, &live_car);
+            assert!(live_dash.sprites.texture_id(&SpriteKey::AnzeigenRevScale).is_none());
+            assert!(
+                live_dash
+                    .sprites
+                    .texture_id(&SpriteKey::Group(motion::compose::SPEED_SCALE_MARKS))
+                    .is_none()
+            );
+
+            let speed_ptr = live_dash
+                .sprites
+                .texture_id(&SpriteKey::Layer("speed-pointer"))
+                .expect("speed-pointer");
+            let speed_strip =
+                live_dash.sprites.texture_id(&SpriteKey::SpeedStrip).expect("speed-strip");
+            let (s_ptr_idx, _, _) = find_mesh(&out.shapes, speed_ptr).expect("speed pointer mesh");
+            let (s_strip_idx, s_clip, s_bounds) =
+                find_mesh(&out.shapes, speed_strip).expect("speed strip mesh");
+            assert!(s_ptr_idx < s_strip_idx, "speed-pointer must draw before speed-strip");
+            assert_eq!(s_clip, fit.rect(art.motion_strips.kmh.clip));
+
+            let rev_ptr = live_dash
+                .sprites
+                .texture_id(&SpriteKey::Layer("anzeigen-pointer"))
+                .expect("anzeigen-pointer");
+            let rev_strip = live_dash.sprites.texture_id(&SpriteKey::RevStrip).expect("rev-strip");
+            let (r_ptr_idx, _, _) = find_mesh(&out.shapes, rev_ptr).expect("rev pointer mesh");
+            let (r_strip_idx, r_clip, r_bounds) =
+                find_mesh(&out.shapes, rev_strip).expect("rev strip mesh");
+            assert!(r_ptr_idx < r_strip_idx, "anzeigen-pointer must draw before rev-strip");
+            assert_eq!(r_clip, fit.rect(art.motion_strips.rpm.clip));
+
+            if let Some(prev) = prev_speed_y {
+                assert!(s_bounds.min.y > prev, "higher speed must shift speed-strip downward");
+            }
+            if let Some(prev) = prev_rpm_y {
+                assert!(r_bounds.min.y > prev, "higher RPM must shift rev-strip downward");
+            }
+            prev_speed_y = Some(s_bounds.min.y);
+            prev_rpm_y = Some(r_bounds.min.y);
+        }
     }
 }

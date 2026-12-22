@@ -31,9 +31,9 @@ use nactwin::settings::{
 };
 use nactwin::ssh::SshOp;
 
-// Leave room for the battery switch, wrapped weather disclosure, SSH setting and Files feedback
-// after a Logs click.
-const SCREEN: Rect = Rect { min: Pos2::ZERO, max: Pos2 { x: 1600.0, y: 1180.0 } };
+// Leave room for the battery switch, driving controls, wrapped weather disclosure, SSH setting
+// and Files feedback after a Logs click.
+const SCREEN: Rect = Rect { min: Pos2::ZERO, max: Pos2 { x: 1600.0, y: 1340.0 } };
 
 /// Where nothing listens: a reserved port, unlike those a real emulator or the system's own screen
 /// sharing serves.

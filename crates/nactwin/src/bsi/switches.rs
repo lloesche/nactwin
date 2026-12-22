@@ -2,21 +2,24 @@
 
 use std::collections::HashSet;
 
-use nac_vuc::can::{DriveButton, DrivingAids, VehicleSettings};
+use nac_vuc::can::{DriveButton, DrivingAids, VehicleSettings, trip_reset_levels};
 use nac_vuc::protocol::HostMessage;
 
-use super::Bsi;
+use super::{Bsi, Trip};
 
 /// A pulse can end before the next UI tick. Retain the parity of rising edges
-/// per button, bounded by the number of switches even when the UI stalls.
+/// per toggle button, bounded by the number of switches even when the UI stalls.
+/// Momentary trip-reset commands latch once per press without cancelling on repeats.
 #[derive(Default)]
 pub(crate) struct ButtonInput {
     held: HashSet<DriveButton>,
     pending: HashSet<DriveButton>,
+    trip_reset_held: [bool; 2],
+    trip_reset_pending: [bool; 2],
 }
 
 impl ButtonInput {
-    /// Returns true on a new press, including a press that cancels a pending one.
+    /// Returns true on a new press, including a toggle press that cancels a pending one.
     pub(crate) fn update(&mut self, id: u16, data: &[u8]) -> bool {
         let mut changed = false;
         for (button, down) in DriveButton::levels(id, data) {
@@ -29,11 +32,29 @@ impl ButtonInput {
                 changed = true;
             }
         }
+        if let Some((t1, t2)) = trip_reset_levels(id, data) {
+            for (idx, down) in [t1, t2].into_iter().enumerate() {
+                if down && !self.trip_reset_held[idx] {
+                    self.trip_reset_pending[idx] = true;
+                    changed = true;
+                }
+                self.trip_reset_held[idx] = down;
+            }
+        }
         changed
     }
 
-    pub(crate) fn take(&mut self) -> HashSet<DriveButton> {
-        std::mem::take(&mut self.pending)
+    pub(crate) fn take(&mut self) -> (HashSet<DriveButton>, Vec<Trip>) {
+        let toggles = std::mem::take(&mut self.pending);
+        let resets = std::mem::take(&mut self.trip_reset_pending);
+        let mut trips = Vec::new();
+        if resets[0] {
+            trips.push(Trip::One);
+        }
+        if resets[1] {
+            trips.push(Trip::Two);
+        }
+        (toggles, trips)
     }
 }
 
@@ -95,7 +116,7 @@ mod tests {
         assert!(!input.update(0x1a9, &[0; 7]));
         assert!(!input.update(0x1a9, &press));
         assert!(!input.update(0x1a9, &[0; 8]));
-        assert_eq!(input.take(), HashSet::from([DriveButton::HighBeam]));
+        assert_eq!(input.take(), (HashSet::from([DriveButton::HighBeam]), Vec::new()));
         assert!(input.update(0x1a9, &press));
     }
 
@@ -106,7 +127,19 @@ mod tests {
             input.update(0x329, &[0x10, 0, 0, 0, 0, 0, 0, 0]);
             input.update(0x329, &[0; 8]);
         }
-        assert!(input.take().is_empty());
+        assert!(input.take().0.is_empty());
+    }
+
+    #[test]
+    fn can_1a9_bits_6_and_7_latch_trip_resets_without_cancelling() {
+        let mut input = ButtonInput::default();
+        for _ in 0..2 {
+            assert!(input.update(0x1a9, &[0x02, 0, 0, 0, 0, 0, 0, 0]));
+            assert!(!input.update(0x1a9, &[0x02, 0, 0, 0, 0, 0, 0, 0]));
+            assert!(!input.update(0x1a9, &[0; 8]));
+        }
+        assert!(input.update(0x1a9, &[0x01, 0, 0, 0, 0, 0, 0, 0]));
+        assert_eq!(input.take(), (HashSet::new(), vec![Trip::One, Trip::Two]));
     }
 
     #[test]

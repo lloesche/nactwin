@@ -146,8 +146,14 @@ The frames the emulated VUC sends:
 | 0x036 | the body controller (`COMMANDES_BSI`): night (`ETAT_JN`, bit 26), display blackout (`BLACK_PANEL`, bit 27), brightness (`LUMINOSITE`, bits 28–31), life phase (`PHASE_VIE`, bits 37–39: 0 standby, 1 normal, 2 switch-to-standby, 3 wakeup, 4 com-off), media shutoff request (`DMD_EXTINCTION_MEDIA`, bit 48), facade ON/OFF button toggle (`CDE_M_A_RADIO`, bit 54) and its inhibit flag (bit 55) |
 | 0x0F6 | slow BSI data (`DONNEES_BSI_LENTES`): ignition (`ETAT_PRINCIP_SEV`, bits 3–4: 0 off, 1 on, 2 starter, 3 undefined), coolant temperature (`TEAU`, 8–15), odometer (`KM_TOTAL`, 16–39, 0.1 km), outside temperature (`T_EXT_FILT`, 48–55), reverse gear (`ETAT_MA`, bit 56) |
 | 0x236 | electrical network (`INFOS_BSI_236`): power save (`ETAT_RESEAU_ELEC`, bits 0–3: 0 normal, 1 or 2 power save / energy economy mode active) |
-| 0x0B6 | speed (`VITV`, bits 16–31, 0.01 km/h) |
-| 0x128 | the cluster's lamps: lights, indicators, parking brake (`FRPK`, bit 30) |
+| 0x0B6 | engine RPM (bits 0–15, 0.125 rpm), speed (`VITV`, bits 16–31, 0.01 km/h), accelerator pedal (bits 48–55, 0.5 %), speed valid (bit 56) |
+| 0x10B | steering-wheel angle (bits 0–15, signed `i16` two's complement, 0.1°/LSB) and calibration valid flag (bit 31) |
+| 0x128 | the cluster's lamps: selected gear nibble (bits 8–11), lights, indicators, parking brake (`FRPK`, bit 30) |
+| 0x161 | fuel tank level (bits 24–31, 0–100 %, `0xFF` invalid) |
+| 0x221 | onboard computer instant data: consumption inhibit (bit 0, `0` = valid), range inhibit (bit 1, `0` = valid), instant consumption (bits 8–23, 0.1 L/100 km, `0xFFFF` invalid below 30 km/h), fuel range (bits 24–39, 0–2000 km), remaining distance (bits 40–55, `0xFFFF` unused) |
+| 0x2A1 | onboard computer Trip 1: average speed (bits 0–7, 0–250 km/h, `0xFF` invalid), distance (bits 8–23, 0–50 000 km), average consumption (bits 24–39, 0.1 L/100 km, `0xFFFF` invalid) |
+| 0x261 | onboard computer Trip 2 (same bit layout as `0x2A1`) |
+| 0x3E1 | Stop & Start eco timer: hours (bits 0–1, 0–3), minutes (bits 2–7, 0–59), seconds (bits 8–13, 0–59), availability `DISPO_FCT_STT_HY` (bits 24–25, `1` = ready) |
 | 0x227 | driving aid indicators for parking (bits 0–1), blind spot (22–23), high beam (27), Stop & Start (28–29) and lane keeping (34–35) |
 | 0x268 | traction control indicator (bits 45–46) |
 | 0x260 | units available at bit 0, language at bits 1–5, vehicle settings available at bit 13 and the current choices |
@@ -158,8 +164,36 @@ The frames the emulated VUC sends:
 | 0x2D7 | the instrument cluster's LVDS2 display mode (`NoVideo`, `FullScreen`, `PopUp`, `Window`) at bits 4–5 and theme change acknowledgement at bit 2 |
 | 0x2E7 | the eight themes the cluster supports, one byte per theme (1 for available) |
 | 0x217 | the cluster's current theme in byte 7, initially 3 (blue) |
-| 0x0E6 | the rear wheels' tick counters (dead reckoning) |
-| 0x3F0 | engine speed, brake switch |
+| 0x0E6 | rear wheel tick counters for dead reckoning: RL fault (bit 8, `0` = valid), RL ticks (bits 9–23, mod 32 767), RR fault (bit 24, `0` = valid), RR ticks (bits 25–39, mod 32 767) |
+| 0x3F0 | engine RPM (bits 0–15, 0.125 rpm), brake switch (bit 38) |
+
+When the driving controls have not been touched, the emulated VUC omits the extended frames and keeps
+`0x0B6`, `0x128`, `0x0E6`, and `0x3F0` byte-for-byte identical to the parked baseline. Once live
+driving telemetry is active, the VUC also emits `02 07 <u8>` (12 V supply voltage, `0x2b9`) on
+`/dev/vuc_can` and forwards `0x1A9` so the host BSI resets Trip 1 or Trip 2 on momentary rising
+edges of bit 6 (`0x016`) or bit 7 (`0x017`) sent by `DriveApplication`.
+
+Rear wheel tick distance uses the firmware's own formula `DPP = D × π / TICKS_REVOLUTION` from the
+coded calibration values (`ERG_OVIP_ATT_DG_WHEEL_DIAMETER`, `ERG_OVIP_ATT_DG_TICKS_REVOLUTION`,
+`ERG_OVIP_ATT_DG_VHL_WIDTH`). The default emulator car currently leaves all three keys at `0` in
+`coding.rs`, so the host dynamics fall back to `413` / `48` / `1574` while the guest firmware still
+computes with its coded zeros unless those keys are overridden.
+
+#### Signals to verify on the car
+
+Bit layouts above are observed in Wave 2 firmware `21.08.90.52` (`SensorFramework`, `libCanPlugIn.so`,
+`DriveApplication`, `parkaid`, `libsns.so`, `libaccessLomo.so`). The following scalings and value
+meanings are provisional and remain `(verify on the car)`:
+
+| Frame / Key | Signal | Provisional emulator encoding |
+|---|---|---|
+| `0x0B6` / `0x3F0` | Engine RPM (`0x123` / `0x127`, 16 b) | `0.125 rpm/LSB` (`raw = rpm × 8`) `(verify on the car)` |
+| `0x0B6` | Accelerator pedal (`0x124`, 8 b) | `0.5 %/LSB` (`0..=200`) `(verify on the car)` |
+| `0x10B` | Steering angle (`0x144`, `i16`) & valid (`0x145`, 1 b) | `0.1°/LSB`, `+` left / CCW, `1` = calibrated `(verify on the car)` |
+| `0x128` | Selected gear nibble (`0x17b`, 4 b) | `0=P, 1=R, 2=N, 3=D, 4..9=D1..D6, 10..15=M1..M6` `(verify on the car)` |
+| `0x3F0` | Brake switch (`0x12a`, 1 b) | `1` = pressed (also pulsed briefly during selector shifts; shift interlock threshold `> 5 km/h`) `(verify on the car)` |
+| `02 07 <u8>` | 12 V supply voltage (`0x2b9`, 8 b) | `0.1 V/LSB` (`142` = 14.2 V, `124` = 12.4 V) `(verify on the car)` |
+| `ERG_OVIP_ATT_DG_WHEEL_DIAMETER` | Coded wheel diameter (`0x019D` = `413`) | Exact physical unit/meaning of `413` is unclear; used directly in `DPP = D × π / TICKS_REVOLUTION` `(verify on the car)` |
 
 ### Climate controls
 
@@ -334,6 +368,7 @@ The host sends:
 | `language <name>` | the car's display language, e.g. `language german` |
 | `climate <hex> on/off` | front climate frame (eight bytes) and rear switch |
 | `aids <beam> <lane> <parking> <blind-spot> <traction> <stop-start>` | BSI driving aid states, each `on` or `off` |
+| `driving <speed> <gear> <handbrake> <odometer> <rpm> <accel> <brake> <steering> <rl> <rr> <fuel> <instant> <range> <t1-dist> <t1-spd> <t1-conso> <t2-dist> <t2-spd> <t2-conso> <stt> <vbat>` | live driving telemetry, wheel ticks, steering, fuel, OBC trips, STT timer, and 12 V supply (`-` for unavailable instant/average fields) |
 | `settings <hex>` | the vehicle settings fields of CAN `0x260`, with the units and language bits clear |
 | `clock <hex>` | the host BSI's local date and time (eight bytes for CAN `0x276`) |
 | `cluster-theme <index>` | the last confirmed cluster theme, 1 through 8 |

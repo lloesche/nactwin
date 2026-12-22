@@ -226,6 +226,7 @@ pub(super) fn parse(files: Files<'_>) -> Result<Artwork, String> {
         console: rect(scene.uart.rect),
         motion_recipes: cluster_motion.recipes,
         motion_fields,
+        motion_strips: parse_motion_strips(cluster_motion.strips, scene_rect)?,
         motion_timing,
         brick_colors,
         regulation,
@@ -377,9 +378,66 @@ fn check(art: &Artwork) -> Result<(), String> {
         }
     }
     let scene_rect = Rect::from_min_size(Pos2::ZERO, art.size);
-    validate_text_fields("cluster-motion.json", &art.motion_fields, scene_rect, &art.layers)?;
-    validate_text_fields("pre-start.json", &art.pre_start_fields, scene_rect, &art.layers)?;
+    for (name, strip) in [("rpm", &art.motion_strips.rpm), ("kmh", &art.motion_strips.kmh)] {
+        if art.layer(&strip.pointer).is_empty() {
+            return Err(format!(
+                "cluster-motion.json: strips.{name} pointer layer {} is missing or empty",
+                strip.pointer
+            ));
+        }
+    }
+    let strip_layers: std::collections::HashSet<&str> =
+        [MotionRecipe::RevStrip, MotionRecipe::SpeedStrip]
+            .into_iter()
+            .flat_map(|r| art.recipe(r).iter().map(String::as_str))
+            .collect();
+    validate_text_fields(
+        "cluster-motion.json",
+        &art.motion_fields,
+        scene_rect,
+        &art.layers,
+        |name| strip_layers.contains(name),
+    )?;
+    validate_text_fields("pre-start.json", &art.pre_start_fields, scene_rect, &art.layers, |_| {
+        false
+    })?;
     Ok(())
+}
+
+fn parse_motion_strips(
+    strips: format::StripsDef,
+    scene_rect: Rect,
+) -> Result<super::MotionStrips, String> {
+    let parse_one = |name: &str, def: format::StripDef| -> Result<super::StripSpec, String> {
+        let clip = rect(def.clip);
+        let finite = def.clip.iter().all(|v| v.is_finite())
+            && [def.pointer_y, def.zero_y, def.step, def.pitch, def.max]
+                .iter()
+                .all(|v| v.is_finite());
+        if !finite
+            || !clip.is_positive()
+            || !scene_rect.contains_rect(clip)
+            || def.step <= 0.0
+            || def.pitch <= 0.0
+            || def.max <= 0.0
+        {
+            return Err(format!("cluster-motion.json: invalid strips.{name} calibration"));
+        }
+        Ok(super::StripSpec {
+            recipe: def.recipe,
+            clip,
+            pointer: def.pointer,
+            pointer_y: def.pointer_y,
+            zero_y: def.zero_y,
+            step: def.step,
+            pitch: def.pitch,
+            max: def.max,
+        })
+    };
+    Ok(super::MotionStrips {
+        rpm: parse_one("rpm", strips.rpm)?,
+        kmh: parse_one("kmh", strips.kmh)?,
+    })
 }
 
 fn parse_personal(

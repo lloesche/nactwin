@@ -16,7 +16,8 @@ use super::cluster::labels::{self, Lettering, labels};
 use super::cluster::{self, ClusterSlots};
 use super::fit::Fit;
 use super::hatch;
-use super::motion::{AccDistance, Op, Paint};
+use super::motion::compose::SPEED_SCALE_MARKS;
+use super::motion::{AccDistance, Op, Paint, ReadingGroup};
 use super::raster::Sprites;
 use super::theme::ClusterPalette;
 use super::{ClusterVideo, STALE_TINT, SpriteKey};
@@ -100,17 +101,20 @@ pub(super) fn draw(
                 draw_layer(&target, fit, sprites, ctx, id, offset);
             }
             Paint::Group(ids) => {
-                sprites.draw(&target, fit, SpriteKey::Group(ids), || {
-                    ids.iter()
-                        .flat_map(|&id| {
-                            ctx.art
-                                .layer(id)
-                                .iter()
-                                .enumerate()
-                                .map(move |(idx, shape)| ctx.palette.recolor_shape(id, idx, shape))
-                        })
-                        .collect()
-                });
+                if ids == SPEED_SCALE_MARKS && ctx.vehicle.driving.is_some() {
+                    // Live speed strip replaces `speed-ticks`; draw fixed `speed-pointer` first.
+                    draw_layer(&target, fit, sprites, ctx, "speed-pointer", Vec2::ZERO);
+                } else {
+                    sprites.draw(&target, fit, SpriteKey::Group(ids), || {
+                        ids.iter()
+                            .flat_map(|&id| {
+                                ctx.art.layer(id).iter().enumerate().map(move |(idx, shape)| {
+                                    ctx.palette.recolor_shape(id, idx, shape)
+                                })
+                            })
+                            .collect()
+                    });
+                }
             }
             Paint::Recipe(recipe) => {
                 draw_recipe(&target, fit, sprites, ctx, None, recipe);
@@ -168,7 +172,11 @@ pub(super) fn draw(
                 }
             }
             Paint::Readings(group) => {
-                cluster::draw_group(&target, fit, sprites, ctx, group);
+                if group == ReadingGroup::Scale && ctx.vehicle.driving.is_some() {
+                    cluster::draw_speed_strip(&target, fit, sprites, ctx);
+                } else {
+                    cluster::draw_group(&target, fit, sprites, ctx, group);
+                }
             }
         }
     }

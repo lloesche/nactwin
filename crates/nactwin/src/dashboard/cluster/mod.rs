@@ -25,7 +25,7 @@ mod regulation;
 
 pub(super) use self::acc::{AccOverlayText, draw_acc_overlay};
 use self::dials::{AnzeigenGeometry, FuelGeometry, check_dials_artwork};
-pub(super) use self::dials::{draw_anzeigen, draw_fuel, draw_personal_widget};
+pub(super) use self::dials::{draw_anzeigen, draw_fuel, draw_personal_widget, draw_speed_strip};
 pub(super) use self::regulation::draw_regulation;
 
 use std::ops::Range;
@@ -445,6 +445,8 @@ fn format_gear(gear: Gear) -> String {
         Gear::Neutral => "N".to_owned(),
         Gear::Drive(Some(n)) => format!("D{n}"),
         Gear::Drive(None) => "D".to_owned(),
+        Gear::Manual(Some(n)) => format!("M{n}"),
+        Gear::Manual(None) => "M".to_owned(),
     }
 }
 
@@ -589,6 +591,8 @@ mod tests {
         assert_eq!(format_gear(Gear::Neutral), "N");
         assert_eq!(format_gear(Gear::Drive(None)), "D");
         assert_eq!(format_gear(Gear::Drive(NonZeroU8::new(6))), "D6");
+        assert_eq!(format_gear(Gear::Manual(None)), "M");
+        assert_eq!(format_gear(Gear::Manual(NonZeroU8::new(4))), "M4");
         assert_eq!(format_trip(0), "0.0");
         assert_eq!(format_trip(7310), "731.0");
         assert_eq!(format_trip(99_999), "9999.9");

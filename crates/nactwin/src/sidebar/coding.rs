@@ -494,6 +494,24 @@ impl Editor {
     }
 }
 
+/// Extracts rear-axle wheel geometry from the active coding catalogue and saved overrides.
+pub(super) fn wheel_geometry(
+    catalogue: &Catalogue,
+    overrides: &Coding,
+) -> crate::bsi::WheelGeometry {
+    let hex = |key: &str| {
+        overrides
+            .get(key)
+            .map(String::as_str)
+            .or_else(|| catalogue.get(key).map(|entry| entry.car.as_str()))
+    };
+    crate::bsi::WheelGeometry::from_coding(
+        hex("ERG_OVIP_ATT_DG_WHEEL_DIAMETER").and_then(|s| u16::from_str_radix(s, 16).ok()),
+        hex("ERG_OVIP_ATT_DG_TICKS_REVOLUTION").and_then(|s| u8::from_str_radix(s, 16).ok()),
+        hex("ERG_OVIP_ATT_DG_VHL_WIDTH").and_then(|s| u16::from_str_radix(s, 16).ok()),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use nac_image::factory::{EvidenceSource, KeyScope};

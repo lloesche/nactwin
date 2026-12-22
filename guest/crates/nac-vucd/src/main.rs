@@ -180,7 +180,7 @@ fn run() -> io::Result<()> {
                 vuc.device_event(device, &event, now)
             }
             Some(Event::Host(message)) => {
-                if !matches!(message, HostMessage::Clock(_)) {
+                if !matches!(message, HostMessage::Clock(_) | HostMessage::Driving(_)) {
                     log!("host: {message}");
                 }
                 vuc.host_message(&message, now)

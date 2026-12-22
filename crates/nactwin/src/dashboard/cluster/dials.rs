@@ -1,9 +1,9 @@
 //! Artwork-driven renderer for the 12-inch cluster's `"Anzeigen"` right pane (`recipes.anzeigen`),
 //! bottom-strip fuel gauge (`recipes.fuel`), and `"Personal"` dual-widget slots.
 //!
-//! Because `nac_vuc::can::Vehicle` does not yet model fuel tank level, fuel range, instant
-//! consumption, Stop & Start duration, engine RPM, or coolant/oil temperatures, all fixed readings
-//! live in [`STATIC_DIALS`] as artwork matched to the parked idling car (both rev scales drop to
+//! Live fuel level, range, instant consumption, Stop & Start duration, and engine RPM come from
+//! `nac_vuc::can::Vehicle::driving` once driving controls are active; untouched parked defaults
+//! and unmodelled coolant/oil temperatures come from [`STATIC_DIALS`] (both rev scales drop to
 //! `0` when ignition is off).
 
 use std::borrow::Cow;
@@ -23,15 +23,14 @@ use crate::dashboard::motion::AccDistance;
 use crate::dashboard::raster::Sprites;
 use crate::dashboard::upper::UpperContext;
 
-/// Single home for the fixed artwork readings shown in `"Anzeigen"`, the fuel bar, and `"Personal"`
-/// when no live vehicle telemetry is modelled for those signals.
+/// Single home for the parked artwork defaults shown in `"Anzeigen"`, the fuel bar, and
+/// `"Personal"` before live driving telemetry is activated, plus unmodelled temperature bars.
 struct StaticDialsArt {
     /// `[range, instant consumption, Stop & Start timer]` shared by `Anzeigen` and `Personal`.
     metrics: [&'static str; 3],
     /// Parked idle RPM (`875 RPM`, matching the photographed car).
     idle_rpm: f32,
-    /// Normalized fuel tank level (`0.0..=1.0`). `Vehicle` does not model fuel level yet; `0.70`
-    /// matches the filmed car and `Cluster-fidelity.png`.
+    /// Normalized fuel tank level (`0.0..=1.0`); `0.70` matches the photographed car.
     fuel_level: f32,
     /// Below 50 °C both temperature bars are empty. No temperature signals are modelled yet.
     coolant: f32,
@@ -120,7 +119,9 @@ impl AnzeigenGeometry {
         };
         for layer in recipe {
             let id = layer.as_str();
-            if anzeigen_metric(id).is_some() || super::labels::ENGLISH.anzeigen(id).is_some() {
+            if InstantMetric::from_anzeigen(id).is_some()
+                || super::labels::ENGLISH.anzeigen(id).is_some()
+            {
                 let _ = req_box(id)?;
             }
         }
@@ -211,28 +212,63 @@ impl FuelGeometry {
     }
 }
 
-/// Displayed engine speed in RPM: `0` when ignition is off, otherwise the fixed idle artwork
-/// (`875 RPM`) because `Vehicle` does not model engine RPM yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InstantMetric {
+    Range,
+    Consumption,
+    SttTimer,
+}
+
+impl InstantMetric {
+    fn from_anzeigen(id: &str) -> Option<Self> {
+        match id {
+            "anzeigen-range" => Some(Self::Range),
+            "anzeigen-usage" => Some(Self::Consumption),
+            "anzeigen-timer" => Some(Self::SttTimer),
+            _ => None,
+        }
+    }
+
+    fn from_personal(id: &str) -> Option<Self> {
+        match id {
+            "trip-range" => Some(Self::Range),
+            "trip-consumption" => Some(Self::Consumption),
+            "trip-timer" => Some(Self::SttTimer),
+            _ => None,
+        }
+    }
+
+    fn format(self, vehicle: &CarState) -> String {
+        match (self, vehicle.driving) {
+            (Self::Range, Some(d)) => d.range_km.to_string(),
+            (Self::Consumption, Some(d)) => d
+                .instant_consumption_tenths
+                .map_or_else(|| "---".into(), |t| format!("{}.{}", t / 10, t % 10)),
+            (Self::SttTimer, Some(d)) => {
+                if d.stt_secs >= 3600 {
+                    format!("{}:{:02}", d.stt_secs / 3600, (d.stt_secs / 60) % 60)
+                } else {
+                    format!("{:02}:{:02}", d.stt_secs / 60, d.stt_secs % 60)
+                }
+            }
+            (Self::Range, None) => STATIC_DIALS.metrics[0].to_owned(),
+            (Self::Consumption, None) => STATIC_DIALS.metrics[1].to_owned(),
+            (Self::SttTimer, None) => STATIC_DIALS.metrics[2].to_owned(),
+        }
+    }
+}
+
+/// Displayed engine speed in RPM: `0` when ignition is off, otherwise live RPM (defaulting to
+/// the parked idle artwork `875 RPM` when driving telemetry has not been activated).
 fn displayed_rpm(vehicle: &CarState) -> f32 {
-    if vehicle.ignition.is_on() { STATIC_DIALS.idle_rpm } else { 0.0 }
+    if !vehicle.ignition.is_on() {
+        return 0.0;
+    }
+    vehicle.driving.map_or(STATIC_DIALS.idle_rpm, |d| f32::from(d.rpm))
 }
 
-fn anzeigen_metric(id: &str) -> Option<&'static str> {
-    match id {
-        "anzeigen-range" => Some(STATIC_DIALS.metrics[0]),
-        "anzeigen-usage" => Some(STATIC_DIALS.metrics[1]),
-        "anzeigen-timer" => Some(STATIC_DIALS.metrics[2]),
-        _ => None,
-    }
-}
-
-fn personal_trip_reading(id: &str) -> Option<&'static str> {
-    match id {
-        "trip-range" => Some(STATIC_DIALS.metrics[0]),
-        "trip-consumption" => Some(STATIC_DIALS.metrics[1]),
-        "trip-timer" => Some(STATIC_DIALS.metrics[2]),
-        _ => None,
-    }
+fn displayed_fuel_level(vehicle: &CarState) -> f32 {
+    vehicle.driving.map_or(STATIC_DIALS.fuel_level, |d| f32::from(d.fuel_level_pct) / 100.0)
 }
 
 fn is_anzeigen_rev_label(id: &str) -> bool {
@@ -254,7 +290,8 @@ fn check_widget_fields(art: &Artwork) -> Result<(), String> {
         .into_iter()
         .flatten()
     {
-        if personal_trip_reading(id).is_none() && super::labels::ENGLISH.widget(id).is_none() {
+        if InstantMetric::from_personal(id).is_none() && super::labels::ENGLISH.widget(id).is_none()
+        {
             continue;
         }
         let Some(field) = art.widget_fields.get(id) else {
@@ -295,26 +332,47 @@ pub(in crate::dashboard) fn draw_anzeigen(
             continue;
         }
         if id == "anzeigen-ticks" {
-            let dy = geom.rev_scale_offset_y(displayed_rpm(ctx.vehicle));
-            let clipped =
-                painter.with_clip_rect(painter.clip_rect().intersect(fit.rect(geom.channel)));
-            sprites.draw_offset(&clipped, fit, SpriteKey::AnzeigenRevScale, vec2(0.0, dy), || {
-                recipe
-                    .iter()
-                    .filter(|layer_id| {
-                        layer_id.as_str() == "anzeigen-ticks" || is_anzeigen_rev_label(layer_id)
-                    })
-                    .flat_map(|layer_id| ctx.art.layer(layer_id).iter())
-                    .collect()
-            });
+            if ctx.vehicle.driving.is_some() {
+                let strip = &ctx.art.motion_strips.rpm;
+                let dy = strip.offset_y(displayed_rpm(ctx.vehicle));
+                let clipped =
+                    painter.with_clip_rect(painter.clip_rect().intersect(fit.rect(strip.clip)));
+                sprites.draw_strip(&clipped, fit, SpriteKey::RevStrip, vec2(0.0, dy), || {
+                    ctx.art
+                        .recipe(strip.recipe)
+                        .iter()
+                        .flat_map(|layer_id| ctx.art.layer(layer_id).iter())
+                        .collect()
+                });
+            } else {
+                let dy = geom.rev_scale_offset_y(displayed_rpm(ctx.vehicle));
+                let clipped =
+                    painter.with_clip_rect(painter.clip_rect().intersect(fit.rect(geom.channel)));
+                sprites.draw_offset(
+                    &clipped,
+                    fit,
+                    SpriteKey::AnzeigenRevScale,
+                    vec2(0.0, dy),
+                    || {
+                        recipe
+                            .iter()
+                            .filter(|layer_id| {
+                                layer_id.as_str() == "anzeigen-ticks"
+                                    || is_anzeigen_rev_label(layer_id)
+                            })
+                            .flat_map(|layer_id| ctx.art.layer(layer_id).iter())
+                            .collect()
+                    },
+                );
+            }
             continue;
         }
         if is_anzeigen_rev_label(id) {
             continue;
         }
-        let metric = anzeigen_metric(id);
+        let metric = InstantMetric::from_anzeigen(id).map(|m| m.format(ctx.vehicle));
         let translated = localized.and_then(|l| l.anzeigen(id));
-        if let Some(value) = metric.or(translated) {
+        if let Some(value) = metric.as_deref().or(translated) {
             text.draw_outlined(
                 ctx.art,
                 sprites,
@@ -327,6 +385,26 @@ pub(in crate::dashboard) fn draw_anzeigen(
         }
         sprites.draw(painter, fit, SpriteKey::Layer(id), || ctx.art.layer(id).iter().collect());
     }
+}
+
+/// Draws the live 0–210 km/h moving speed strip (`recipes.speed-strip`) clipped to
+/// `strips.kmh.clip` after the fixed red `speed-pointer` has been drawn underneath.
+pub(in crate::dashboard) fn draw_speed_strip(
+    painter: &Painter,
+    fit: &Fit,
+    sprites: &mut Sprites<SpriteKey>,
+    ctx: &UpperContext<'_>,
+) {
+    let strip = &ctx.art.motion_strips.kmh;
+    let dy = strip.offset_y(f32::from(ctx.vehicle.speed) / 100.0);
+    let clipped = painter.with_clip_rect(painter.clip_rect().intersect(fit.rect(strip.clip)));
+    sprites.draw_strip(&clipped, fit, SpriteKey::SpeedStrip, vec2(0.0, dy), || {
+        ctx.art
+            .recipe(strip.recipe)
+            .iter()
+            .flat_map(|layer_id| ctx.art.layer(layer_id).iter())
+            .collect()
+    });
 }
 
 /// Builds the themed `anzeigen-tiles` layer followed by `tile-hatch` repeated once per tile
@@ -342,8 +420,8 @@ fn anzeigen_backdrop_shapes<'a>(ctx: &'a UpperContext<'_>) -> Vec<Cow<'a, Shape>
     shapes
 }
 
-/// Draws `recipes.fuel` in JSON order, clipping `fuel-fill` horizontally to
-/// `STATIC_DIALS.fuel_level` (`0.70`) while keeping track, pump, reserve bar, ticks, and labels
+/// Draws `recipes.fuel` in JSON order, clipping `fuel-fill` horizontally to the vehicle's live
+/// fuel level (or `0.70` when untouched) while keeping track, pump, reserve bar, ticks, and labels
 /// fixed. Respects any outer clip (including the ignition scissor reveal) and opacity on `painter`.
 pub(in crate::dashboard) fn draw_fuel(
     painter: &Painter,
@@ -355,7 +433,9 @@ pub(in crate::dashboard) fn draw_fuel(
     for layer in recipe {
         let id = layer.as_str();
         if id == "fuel-fill" {
-            let Some((min_x, max_x)) = ctx.slots.fuel.fill_clip_x(STATIC_DIALS.fuel_level) else {
+            let Some((min_x, max_x)) =
+                ctx.slots.fuel.fill_clip_x(displayed_fuel_level(ctx.vehicle))
+            else {
                 continue;
             };
             let win_clip = Rect::from_min_max(
@@ -398,9 +478,9 @@ pub(in crate::dashboard) fn draw_personal_widget(
         let acc_setting = (id == "assist-setting"
             && (localized.is_some() || ctx.acc_distance != AccDistance::Normal))
             .then(|| Labels::acc_distance(ctx.vehicle.language, ctx.acc_distance));
-        let reading = personal_trip_reading(id);
+        let reading = InstantMetric::from_personal(id).map(|m| m.format(ctx.vehicle));
         if let Some(value) =
-            acc_setting.or(reading).or_else(|| localized.and_then(|l| l.widget(id)))
+            acc_setting.or(reading.as_deref()).or_else(|| localized.and_then(|l| l.widget(id)))
         {
             text.draw_outlined(
                 ctx.art,
@@ -459,8 +539,12 @@ pub(in crate::dashboard) fn draw_personal_widget(
         let clipped;
         let target = match id {
             "rpm-needle" if ctx.vehicle.ignition.is_on() => {
-                sprites.draw_offset(painter, fit, SpriteKey::IdleNeedle, offset, || {
-                    let rotation = ctx.art.personal.needle_rotation(STATIC_DIALS.idle_rpm);
+                let rpm = displayed_rpm(ctx.vehicle).clamp(0.0, ctx.art.personal.rpm.max);
+                let step = (rpm / 25.0).round() as u16;
+                sprites.retain(|k| !matches!(k, SpriteKey::RpmNeedle(s) if *s != step));
+                let quantized_rpm = f32::from(step) * 25.0;
+                sprites.draw_offset(painter, fit, SpriteKey::RpmNeedle(step), offset, || {
+                    let rotation = ctx.art.personal.needle_rotation(quantized_rpm);
                     paths.iter().map(|shape| shape.transformed(&rotation)).collect()
                 });
                 continue;
@@ -574,5 +658,49 @@ mod tests {
         assert_eq!(geometry.fill_top(STATIC_DIALS.oil), geometry.fills.bottom);
         assert_eq!(geometry.fill_top(0.5), (geometry.fills.top + geometry.fills.bottom) / 2.0);
         assert_eq!(geometry.fill_top(1.0), geometry.fills.top);
+    }
+
+    #[test]
+    fn extended_rpm_and_speed_strips_align_labels_under_fixed_pointers() {
+        let art = artwork();
+        let rpm = &art.motion_strips.rpm;
+        let kmh = &art.motion_strips.kmh;
+
+        // Exact offset formulas at 0, middle, and max.
+        assert!((rpm.offset_y(0.0) - (-80.0)).abs() < 1e-4);
+        assert!((rpm.offset_y(2500.0) - 155.0).abs() < 1e-4);
+        assert!((rpm.offset_y(5000.0) - 390.0).abs() < 1e-4);
+        assert!((kmh.offset_y(0.0) - 0.0).abs() < 1e-4);
+        assert!((kmh.offset_y(90.0) - 445.5).abs() < 1e-4);
+        assert!((kmh.offset_y(210.0) - 1039.5).abs() < 1e-4);
+
+        // Actual authored strip label ink-boxes land centered on pointer_y after offset_y.
+        let center_y = |id: &str| {
+            art.layer(id)
+                .iter()
+                .fold(Rect::NOTHING, |acc, shape| acc.union(shape.path.bounds()))
+                .center()
+                .y
+        };
+        for (layer, value) in
+            [("anzeigen-rev-0", 0.0), ("anzeigen-rev-25", 2500.0), ("anzeigen-rev-50", 5000.0)]
+        {
+            let y = center_y(layer) + rpm.offset_y(value);
+            assert!(
+                (y - rpm.pointer_y).abs() < 2.0,
+                "{layer} at {value} rpm landed at y={y}, expected near {}",
+                rpm.pointer_y
+            );
+        }
+        for (layer, value) in
+            [("speed-low", 0.0), ("speed-mark-90", 90.0), ("speed-mark-210", 210.0)]
+        {
+            let y = center_y(layer) + kmh.offset_y(value);
+            assert!(
+                (y - kmh.pointer_y).abs() < 2.0,
+                "{layer} at {value} km/h landed at y={y}, expected near {}",
+                kmh.pointer_y
+            );
+        }
     }
 }

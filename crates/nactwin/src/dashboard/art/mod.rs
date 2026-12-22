@@ -145,6 +145,34 @@ impl RotatingCap {
     }
 }
 
+/// Validated moving scale strip from `cluster-motion.json`'s `strips` table.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StripSpec {
+    pub recipe: MotionRecipe,
+    pub clip: Rect,
+    pub pointer: String,
+    pub pointer_y: f32,
+    pub zero_y: f32,
+    pub step: f32,
+    pub pitch: f32,
+    pub max: f32,
+}
+
+impl StripSpec {
+    /// Vertical scene-unit translation placing `value` under `pointer_y`:
+    /// `dy = (pointer_y - zero_y) + clamp(value, 0, max) * pitch / step`.
+    pub fn offset_y(&self, value: f32) -> f32 {
+        (self.pointer_y - self.zero_y) + value.clamp(0.0, self.max) * self.pitch / self.step
+    }
+}
+
+/// Moving RPM and speed scale strips from `cluster-motion.json`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MotionStrips {
+    pub rpm: StripSpec,
+    pub kmh: StripSpec,
+}
+
 /// The artwork, ready to draw.
 #[derive(Debug)]
 pub struct Artwork {
@@ -185,6 +213,8 @@ pub struct Artwork {
     motion_recipes: HashMap<MotionRecipe, Vec<String>>,
     /// Scene-space lettering boxes from `cluster-motion.json`.
     pub motion_fields: HashMap<String, TextField>,
+    /// Validated moving RPM and speed strips from `cluster-motion.json`.
+    pub motion_strips: MotionStrips,
     /// Validated timing tables from `cluster-motion.json`.
     pub motion_timing: Timing,
     /// Solid brick shades read from `brick-0` through `brick-7` in `cluster-motion.json`.
@@ -601,7 +631,15 @@ mod tests {
             assert!(!art.personal_layer(id).is_empty(), "personal layer {id} missing");
             assert_ne!(art.layer(id), art.personal_layer(id), "{id} must stay distinct");
         }
-        assert_eq!(MotionRecipe::ALL.len(), 10);
+        assert_eq!(MotionRecipe::ALL.len(), 12);
+        assert_eq!(art.motion_strips.rpm.offset_y(0.0), -80.0);
+        assert!((art.motion_strips.rpm.offset_y(2500.0) - 155.0).abs() < 1e-4);
+        assert!((art.motion_strips.rpm.offset_y(5000.0) - 390.0).abs() < 1e-4);
+        assert_eq!(art.motion_strips.rpm.offset_y(9000.0), art.motion_strips.rpm.offset_y(5000.0));
+        assert_eq!(art.motion_strips.kmh.offset_y(0.0), 0.0);
+        assert!((art.motion_strips.kmh.offset_y(90.0) - 445.5).abs() < 1e-4);
+        assert!((art.motion_strips.kmh.offset_y(210.0) - 1039.5).abs() < 1e-4);
+        assert_eq!(art.motion_strips.kmh.offset_y(300.0), art.motion_strips.kmh.offset_y(210.0));
         assert!(art.motion_fields.contains_key("speed-value"));
         assert!(art.pre_start_fields.contains_key("message"));
         assert!(art.layer_bounds("pre-parking-brake").is_positive());
