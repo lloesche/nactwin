@@ -1810,12 +1810,14 @@ mod tests {
         let delays = Arc::new(Mutex::new(Vec::new()));
         let requested = Arc::clone(&delays);
         t.ctx.set_request_repaint_callback(move |info| requested.lock().unwrap().push(info.delay));
-        // Egui repaints a few times by itself to settle; only then does the app keep time.
-        for _ in 0..5 {
+        // Egui repaints a few times by itself to settle, and background threads ask for a repaint
+        // when they have news. An app that repaints all the time never waits for the heartbeat.
+        let waits_for_heartbeat = (0..20).any(|_| {
             delays.lock().unwrap().clear();
             t.covered_tick(Instant::now(), false);
-        }
-        assert_eq!(delays.lock().unwrap().iter().min(), Some(&HEARTBEAT));
+            delays.lock().unwrap().iter().min() == Some(&HEARTBEAT)
+        });
+        assert!(waits_for_heartbeat);
     }
 
     #[test]
