@@ -1121,7 +1121,6 @@ the first production boot right after a fresh install or firmware update.
 
 ## Roadmap
 
-The [virtual dashboard](dashboard.md) ships as a single executable on Windows. Linux
-packaging with QEMU and the macOS port remain open. What
-publishing the executable still takes is in
-[What is missing for publishing](distribution.md#what-is-missing-for-publishing).
+The [virtual dashboard](dashboard.md) is a single executable on Windows and Linux and an app on
+macOS. [Publishing](distribution.md#publishing) tells how the downloads are made, and what is still
+open.

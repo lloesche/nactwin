@@ -13,6 +13,8 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+  # release.yml publishes only what passes.
+  workflow_call:
 
 # The Rust version is in the file rust-version.
 

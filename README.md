@@ -32,7 +32,7 @@ The names and logos shown belong to their respective owners. This project does n
 | [GPIOs](docs/gpio.md) | The SoC's GPIO lines as the firmware numbers them, and the emulated peripherals' end of them |
 | [Connectivity](docs/connectivity.md) | Telematics box, Wi-Fi, online services, TLS trust |
 | [Emulator](docs/emulator.md) | Design, how to run it, status and roadmap |
-| [What is in the executable](docs/distribution.md) | Every file `make` embeds in `nactwin`, with origin and licence, and what is missing for publishing it |
+| [What is in the executable](docs/distribution.md) | Every file `make` embeds in `nactwin`, with origin and licence, and how the downloads are published |
 | [User mode](docs/usermode.md) | How the firmware's ARMv7 processes run under `qemu-arm` in a hypervisor-accelerated virtual machine |
 | [I2C buses](docs/i2c.md) | The unit's I2C devices as the firmware reaches them, and the emulator's buses for emulated devices |
 | [Sound](docs/sound.md) | The unit's sound cards and audio DSP, and the emulated sound cards playing on the PC |
@@ -59,6 +59,52 @@ The names and logos shown belong to their respective owners. This project does n
 | `guest/` | Rust that runs inside the head unit: `no_std` libraries for its ARMv7 soft-float userland, the emulator's initramfs init, guest daemons, and standalone test/benchmark tools (`nac-bench`) |
 | `emu/` | Emulator: the guest kernel's build for x86-64 and arm64 (`make kernel`, `emu/kernel/nac-common.config`, patches and drivers), the static `qemu-arm` interpreter build (`emu/qemu-arm/`, `make qemu-arm`), and guest tools |
 
+## Installing
+
+Download nactwin from the [releases](https://github.com/lloesche/nactwin/releases):
+
+| System | File |
+|---|---|
+| Windows 10 or later, x86-64 | `nactwin-<version>-windows-x86_64.zip` |
+| macOS 15 or later, Apple silicon | `nactwin-<version>-macos-aarch64.zip` |
+| Linux, x86-64 | `nactwin-<version>-linux-x86_64.tar.xz` |
+
+"Prebuilt parts" there isn't the app, but what `make` downloads. If it is the only one listed, there
+is no release of the app yet.
+
+You also need your own firmware update file for the NAC, the `.tar` archive; it isn't included and
+can't be downloaded here. A map update is optional.
+
+**Windows**
+
+1. Unpack the zip into a folder of its own: the app keeps its data beside `nactwin.exe`.
+2. In *Turn Windows features on or off*, enable *Windows Hypervisor Platform* and restart.
+3. Start `nactwin.exe`. It isn't signed, so Windows may warn: click *More info*, then *Run anyway*.
+
+**Mac**
+
+1. Unpack the zip and move `nactwin.app` to Applications.
+2. Open it. macOS blocks the app when you first open it, because it isn't notarised by Apple. Click
+   *Done*, not *Move to Trash*.
+3. To allow it, open System Settings > Privacy & Security within an hour, click *Open Anyway* under
+   Security and enter your login password. A Mac managed by a company may not allow it.
+
+**Linux**
+
+Unpack the archive and start `nactwin`. It needs glibc 2.39 or later, ALSA's library
+(`libasound.so.2`) and access to `/dev/kvm`.
+
+Then drop the firmware update file onto the window and press START/STOP. The first start installs
+the firmware, which takes a while. For it, the app fetches the published key of your firmware's
+version from
+[psa-nac-firmware-reverse-engineering](https://github.com/ludwig-v/psa-nac-firmware-reverse-engineering),
+unless you drop a key as well.
+
+**What isn't done yet**
+
+- On the Mac, 3D such as the navigation's map is slow: it is drawn without the graphics card.
+- Nobody has run it on Linux with a real unit's firmware so far.
+
 ## Building
 
 `make` builds the app and downloads the rest, QEMU and what runs in the emulated machine, prebuilt
@@ -72,7 +118,7 @@ A part that isn't published for these sources, for example because you changed i
 here. That takes more Linux packages, and on Windows WSL. `make PREBUILT=no` builds every part
 ([Prebuilt parts](docs/emulator.md#prebuilt-parts)).
 
-The port to Apple silicon Macs is in progress. `make` works there with Apple's command line tools.
+On Apple silicon Macs, `make` works with Apple's command line tools.
 
 ```sh
 make          # the dashboard app, ready to run: target/dist/nactwin, runtime embedded
