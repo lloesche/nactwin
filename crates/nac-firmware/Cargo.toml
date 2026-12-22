@@ -24,7 +24,7 @@ flate2 = "1"
 nac-image = { path = "../nac-image" }
 rand = { version = "0.8", optional = true }
 roxmltree.workspace = true
-rsa = "0.9"
+rsa = "0.10"
 rust-lzo1x = { version = "0.5", default-features = false }
 sha2 = "0.10"
 tar.workspace = true
