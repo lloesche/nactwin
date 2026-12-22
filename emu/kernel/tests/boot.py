@@ -6,12 +6,13 @@
 Needs neither firmware nor hardware virtualization, so any machine can check a kernel built for
 either architecture. The machine's command line names no system to start: nac-init mounts its
 filesystems, says so and halts. The machine has what a kernel can get wrong before that: a master
-key for the CAAM driver, which complains if it can't read it, and a blank card in the eMMC's
-controller, which can't reach all of the memory by DMA.
+key for the CAAM driver, which complains if it can't read it, and a card with a partition in
+the eMMC's controller, which can't reach all of the memory by DMA.
 """
 import argparse
 import platform
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -33,7 +34,7 @@ BOARDS = {
 EXPECTED = [
     f"Total of {CPUS} processors activated",
     "Run /init as init process",
-    "mmcblk1: ",
+    "mmcblk1: p1",
     "nac-init: FATAL: the command line names no start",
 ]
 UNWANTED = ["Kernel panic", "WARNING: ", "swiotlb addr", "caam_blob: no master key"]
@@ -51,6 +52,13 @@ def initramfs(init: bytes) -> bytes:
         return header + bytes(-len(header) % 4) + data + bytes(-len(data) % 4)
 
     return entry("init", 0o100755, init) + entry("TRAILER!!!", 0, b"")
+
+
+def partition_table(size: int) -> bytes:
+    """An MBR with one Linux partition: reading it is the kernel's first transfer from a card."""
+    first = 2048
+    entry = struct.pack("<B3sB3sII", 0, b"", 0x83, b"", first, size // 512 - first)
+    return bytes(446) + entry + bytes(48) + b"\x55\xaa"
 
 
 def boot(command: list[str]) -> list[str]:
@@ -95,10 +103,12 @@ def main() -> int:
         initrd.write_bytes(initramfs(args.init.read_bytes()))
         card = Path(scratch, "card.img")
         with card.open("wb") as image:
+            image.write(partition_table(CARD_BYTES))
             image.truncate(CARD_BYTES)
         output = boot([
             str(Path(qemu).resolve()), *board, "-accel", "tcg", "-smp", str(CPUS),
-            "-m", str(MEMORY_MIB), "-nodefaults", "-display", "none", "-serial", "stdio", "-no-reboot",
+            "-m", str(MEMORY_MIB), "-nodefaults", "-display", "none", "-serial", "stdio",
+            "-no-reboot",
             "-fw_cfg", f"name=opt/nactwin/caam-otpmk,string={'0' * 32}",
             # In the second controller, as the unit's eMMC. Not QEMU's `emmc`, new in 9.1.
             "-device", "sdhci-pci,id=mmc0", "-device", "sdhci-pci,id=mmc1",
