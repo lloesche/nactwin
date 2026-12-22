@@ -367,6 +367,19 @@ impl Sidebar {
             self.apply_and_save_settings(session);
         }
 
+        if let Some(on) = setting_checkbox(
+            ui,
+            "Traffic (off: clear roads)",
+            self.settings.saved().road_traffic,
+            None,
+            "On: simulated jams, roadworks and the odd accident or closure around Hamburg come \
+             and go, and NDR 2 reports them to the navigation. Off: no reports. Applies \
+             immediately; the unit takes a few minutes to hear of changes.",
+        ) && self.settings.set_road_traffic(on)
+        {
+            self.apply_and_save_settings(session);
+        }
+
         let mic_enabled = self.settings.saved().use_pc_microphone;
         if let Some(enabled) = setting_checkbox(
             ui,

@@ -121,17 +121,46 @@ the hr programmes from the Großer Feldberg near 65 dBµV.
 
 ### Simulated traffic
 
-Hamburg NDR 2 (PI `D582`) always carries **one fixed, simulated closure** on the A7 towards
-Hamburg through the Elbtunnel. This message is independent of real traffic and the live audio
-stream. RDS group 3A announces ALERT-C (application `CD46`, German table 1, regional scope,
-emulator service ID 0). Group 8A sends two consecutive copies of event 401 with diversion
-recommended. The separate TP flag identifies NDR 2 as a programme with spoken traffic announcements.
-Northbound travel follows the positive chain. The extent runs back two steps from Othmarschen
-towards Waltershof, so the direction bit in block C is set.
+Hamburg NDR 2 (PI `D582`) reports simulated traffic
+([`nac_broadcast::traffic`](../crates/nac-broadcast/src/traffic.rs)), independent of real traffic
+and the live audio stream. The app's **Traffic** checkbox (`road_traffic` in `settings.json`)
+switches between it and clear roads while the unit runs.
 
-Location 12377 comes from the German TMC import at
-[Othmarschen](https://www.openstreetmap.org/node/496073) and
-[Waltershof](https://www.openstreetmap.org/node/496030)
+With traffic on, there are five reports at first, then three to eight most of the time; a new one
+comes every two to eight minutes. A seeded random source draws the place, the kind and how long
+it lasts:
+
+| Kind | Event | Cancelled by | Share | Lasts |
+|---|---|---|---|---|
+| slow traffic | 115 | 128 | 40 % | 10–30 min |
+| queuing traffic | 108 | 128 | 32 % | 10–40 min |
+| stationary traffic | 101 | 128 | 10 % | 8–25 min |
+| accident | 201 | 334 | 10 % | 25–60 min |
+| roadworks | 701 | 801 | 6 % | 1–3 h |
+| closed | 401 | 625 | 2 % | 30–90 min |
+
+A report that is over is followed for three minutes by the "message cancelled" event of its update
+class at the same location. Clearing the roads cancels all reports that way; after that the station
+sends no 3A or 8A groups.
+
+The unit removes its message of that update class at that location and in that direction. It renews
+a message whenever it hears it again. The messages give no duration (code 0), so one it no longer
+hears lasts 15 minutes, a closure or roadworks an hour. It stores up to 1000 messages and keeps
+them over an orderly shutdown.
+
+RDS group 3A announces ALERT-C (application `CD46`, German table 1, regional scope, emulator
+service ID 0). Each group cycle carries one message as two consecutive 8A groups, the next cycle
+the next message, so more messages come round more slowly and the station name keeps its rate. The
+separate TP flag identifies NDR 2 as a programme with spoken traffic announcements.
+
+The 18 places lie along a loop: Ring 2 from Altona to Moorfleet, the A 1 south to Harburg, the
+A 7 north through the Elbtunnel to Othmarschen, and the Elbchaussee; three are in the other
+direction. A message names the downstream end; its extent runs back against the direction of
+travel, and the direction bit in block C is set for travel along the positive chain. The short
+piece of the A 39 at Maschen has no location of its own.
+
+The location codes and their chain come from the German TMC import in OpenStreetMap, for example
+[Othmarschen](https://www.openstreetmap.org/node/496073)
 (© [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL).
 
 ## The radio link
@@ -144,7 +173,8 @@ frequency and SNR when they change, and the DSP's primary channel (below). Witho
 chip receives its built-in test stations; a host that goes away leaves the last set on air.
 The programme type can be followed by `TP`. The optional station field after alternative
 frequencies carries traffic as
-`event location extent direction` (decimal values followed by `+` or `-`). The extended station line
+`event location extent direction` (decimal values followed by `+` or `-`), several messages
+separated by commas. The extended station line
 requires a matching `nac-diranad`. Older guests reject lines containing the new field.
 
 ## Sound
@@ -238,6 +268,10 @@ frequency, with the name of the station it decodes.
   87.5 MHz under the 12 dB ITU-R BS.412-9 ±100 kHz rejection, putting it just above that
   threshold (level register 92) so the second tuner starts scanning even on 87.5 MHz; on an
   empty channel away from a strong neighbour it stays reserved until a strong station is tuned.
+- Traffic messages need the second tuner to find NDR 2. With NDR 2 alone on air the unit had them
+  within three minutes of a start, and kept receiving them with the whole catalogue back on air.
+  Started with the whole catalogue it found none in nine minutes: the second tuner's scan went on
+  only while the first one was being tuned.
 - Early audio tunes the first tuner to 97.7 MHz on a fresh unit. With the local catalogue and
   the ITU-R BS.412-9 adjacent-channel rejection, the model hears only noise in both Hamburg
   (Berlin at 256 km falls well below the 14.3 dBµV noise floor) and Frankfurt (51.7 dBµV from

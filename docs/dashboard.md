@@ -370,6 +370,7 @@ as an error so typos aren't silently ignored.
   },
   "language": "german",
   "radio_sound": true,
+  "road_traffic": true,
   "watchdog": "reset",
   "clock_offset_minutes": 0,
   "shutdown_media_evo": false,
@@ -386,6 +387,7 @@ as an error so typos aren't silently ignored.
 | `place_city` | omitted | Estimated city shown with an IP-based GPS position. | — |
 | `language` | `"german"` | Display language shared by the cluster and the head unit. Choose it in the sidebar. | — |
 | `radio_sound` | `true` | Play the tuned station's live stream on the PC's default output device at the unit's volume ([broadcast.md](broadcast.md)) | `--radio-sound speakers\|off\|<file.wav>` |
+| `road_traffic` | `true` | Simulated traffic around Hamburg, which NDR 2 reports over RDS-TMC ([broadcast.md](broadcast.md#simulated-traffic)); `false`: clear roads | — |
 | `watchdog` | `"reset"` | What the emulated VUC does when the unit's lifesign stops or a VUC power timeout expires: `"reset"` resets the unit as in the car, `"log"` only reports it | `--watchdog reset\|log` |
 | `clock_offset_minutes` | `0` | Car clock adjustment relative to PC local time. The head unit sets it via `0x39b`. Use **Reset clock to PC time** in the sidebar to clear it. | — |
 | `shutdown_media_evo` | `false` | VUC option `OPTION_SHUTDOWN_MEDIA_EVO`: keeps the head unit in `UserOn` after ignition off until the driver's door opens, the car locks, power save activates, or the simulated BSI's 3-minute bus sleep timer expires (emulator limit: the VUC's CAN keep-awake request to the BSI is not yet identified; applies immediately over the VUC link) | — |
@@ -410,8 +412,8 @@ A failed lookup leaves the position alone. **Default** restores Hamburg. See
 Command-line overrides apply only to the current run and are never saved back to `settings.json`;
 `--quiet` silences the unit's own sound cards for that run too. Changes to `place`, `radio_sound`,
 and `watchdog` apply from the next start; `language` and `shutdown_media_evo` apply immediately
-over the live VUC link, and `expose_ssh_lan` applies the next time **Start SSH forwarding** is
-pressed.
+over the live VUC link, `road_traffic` immediately over the radio link, and `expose_ssh_lan`
+applies the next time **Start SSH forwarding** is pressed.
 
 ## Logs
 

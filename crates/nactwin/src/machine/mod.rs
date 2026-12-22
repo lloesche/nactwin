@@ -195,6 +195,10 @@ pub trait Machine: Send {
         None
     }
 
+    /// Puts simulated traffic on the roads around the running car, or clears them. External
+    /// machines have their own surroundings.
+    fn set_road_traffic(&self, _on: bool) {}
+
     /// Whether the unit has installed what it was started with; only then is it recorded as
     /// installed. Polled while the machine runs; must not block. By default true at once; a
     /// machine that runs the firmware's update first says so once the update system has

@@ -5,8 +5,8 @@
 //! multipath (0–100 %, default [`DEFAULT_MULTIPATH`]); then, for FM, its RDS: programme
 //! identification (hex), programme type (optionally followed by TP), programme service name,
 //! radio text, alternative frequencies (MHz, separated by spaces) and traffic (event location
-//! extent +/-). Fields are separated by `|`, those after the name optional. Blank lines and
-//! lines starting with `#` are skipped.
+//! extent +/-, messages separated by commas). Fields are separated by `|`, those after the name
+//! optional. Blank lines and lines starting with `#` are skipped.
 //!
 //! ```text
 //! # frequency level multipath | PI   | PTY  | name    | radio text                     | AF        | traffic
@@ -136,7 +136,10 @@ pub fn parse_station(line: &str) -> Result<Station, &'static str> {
             };
             let mut programme = Programme::new(pi, pty, name, text).with_af(af);
             programme.tp = tp;
-            programme.traffic = more.get(2).map(|message| parse_traffic(message)).transpose()?;
+            if let Some(messages) = more.get(2) {
+                programme.traffic =
+                    messages.split(',').map(parse_traffic).collect::<Result<_, _>>()?;
+            }
             Some(programme)
         }
         _ => return Err("expected frequency | PI | PTY | name | text | AF | traffic"),
@@ -147,7 +150,7 @@ pub fn parse_station(line: &str) -> Result<Station, &'static str> {
     Ok(Station { khz, level, multipath, programme })
 }
 
-/// Parses the event, location, extent and direction in a station's traffic field.
+/// Parses the event, location, extent and direction of a message in a station's traffic field.
 fn parse_traffic(message: &str) -> Result<Traffic, &'static str> {
     let mut fields = message.split_whitespace();
     let event = fields.next().and_then(|v| v.parse().ok()).ok_or("expected traffic event")?;
@@ -207,9 +210,11 @@ impl fmt::Display for Station {
                 text(&programme.text),
                 af.join(" ")
             )?;
-            if let Some(Traffic { event, location, extent, direction }) = programme.traffic {
-                let sign = if direction == Direction::Positive { '+' } else { '-' };
-                write!(f, " | {event} {location} {extent} {sign}")?;
+            for (index, message) in programme.traffic.iter().enumerate() {
+                let Traffic { event, location, extent, direction } = message;
+                let separator = if index == 0 { " |" } else { "," };
+                let sign = if *direction == Direction::Positive { '+' } else { '-' };
+                write!(f, "{separator} {event} {location} {extent} {sign}")?;
             }
         }
         Ok(())
@@ -255,12 +260,15 @@ mod tests {
     }
 
     #[test]
-    fn a_traffic_message_survives_the_radio_link() {
-        let station = parse_station("91.3 | D123 | 0 TP | ROAD | | | 401 42 2 +").unwrap();
+    fn traffic_messages_survive_the_radio_link() {
+        let station =
+            parse_station("91.3 | D123 | 0 TP | ROAD | | | 401 42 2 +, 108 43 0 -").unwrap();
         assert_eq!(parse_station(&station.to_string()).unwrap(), station);
         let programme = station.programme.unwrap();
         assert!(programme.tp);
-        assert_eq!(programme.traffic.unwrap().direction, Direction::Positive);
+        let directions: Vec<_> =
+            programme.traffic.iter().map(|message| message.direction).collect();
+        assert_eq!(directions, [Direction::Positive, Direction::Negative]);
     }
 
     #[test]
@@ -274,6 +282,7 @@ mod tests {
             "1 1 1 ?",
             "1 1",
             "1 1 1 + x",
+            "1 1 1 +,",
         ] {
             assert!(parse_station(&format!("91.3 | D123 | 0 | ROAD | | | {bad}")).is_err());
         }

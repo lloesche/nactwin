@@ -43,7 +43,8 @@ const NO_TRAFFIC: &[Slot] = &[Slot::Name, Slot::Name, Slot::Name, Slot::Text];
 /// Group mix with ALERT-C traffic (16 groups, ~1.40 s): 68.75% 0A (~7.9/s, above IEC 62106's
 /// 4/s nominal PS rate), 12.5% 2A (~1.4/s, about half the IEC 62106 text rate to make room for
 /// traffic), 6.25% 3A (~0.7/s, alternating the two ISO 14819-1 system variants), and 12.5% 8A
-/// (~1.4/s, sent in consecutive pairs so receivers can confirm the message).
+/// (~1.4/s, sent in consecutive pairs so receivers can confirm the message). Each cycle carries
+/// the next of the station's messages, so more of them only take longer to come round.
 #[rustfmt::skip]
 const WITH_TRAFFIC: &[Slot] = &[
     Slot::Name, Slot::Name,   Slot::Name,    Slot::Text,
@@ -53,8 +54,9 @@ const WITH_TRAFFIC: &[Slot] = &[
 ];
 /// RDS 3A announces the open data application carried on 8A.
 const GROUP_3A: u16 = (3 << 12) | (8 << 1);
-/// RDS 8A single-group message with duration code 3 (emulator choice).
-const GROUP_8A: u16 = (8 << 12) | (1 << 3) | 3;
+/// RDS 8A single-group message with duration code 0: no duration given, so that a receiver soon
+/// forgets a message it no longer hears.
+const GROUP_8A: u16 = (8 << 12) | (1 << 3);
 /// ALERT-C application identifier from the RDS ODA register.
 const ALERT_C: u16 = 0xcd46;
 /// German location table number.
@@ -125,8 +127,8 @@ pub struct Programme {
     pub text: Vec<u8>,
     /// The alternative frequencies of the same programme (kHz, FM), at most [`MAX_AF`].
     pub af: Vec<u32>,
-    /// A traffic message repeated alongside the name and text.
-    pub traffic: Option<Traffic>,
+    /// The traffic messages repeated in turn alongside the name and text.
+    pub traffic: Vec<Traffic>,
 }
 
 impl Programme {
@@ -138,7 +140,15 @@ impl Programme {
             *slot = byte;
         }
         let text = text.bytes().take(64).collect();
-        Programme { pi, pty: pty & 0x1f, tp: false, ps: name, text, af: Vec::new(), traffic: None }
+        Programme {
+            pi,
+            pty: pty & 0x1f,
+            tp: false,
+            ps: name,
+            text,
+            af: Vec::new(),
+            traffic: Vec::new(),
+        }
     }
 
     /// The same, with the alternative frequencies `af` (kHz): those RDS can name (87.6 to
@@ -153,11 +163,10 @@ impl Programme {
         group_type | u16::from(self.tp) << 10 | u16::from(self.pty) << 5
     }
 
-    /// Single-group ALERT-C message with diversion recommended.
+    /// Single-group ALERT-C message, without a diversion recommended.
     fn traffic_group(&self, traffic: Traffic) -> Group {
         // The sign points from the downstream end back to the start, against travel.
-        let details = 1 << 15
-            | u16::from(traffic.direction == Direction::Positive) << 14
+        let details = u16::from(traffic.direction == Direction::Positive) << 14
             | u16::from(traffic.extent) << 11
             | traffic.event;
         [self.pi, self.block_b(GROUP_8A), details, traffic.location]
@@ -228,6 +237,8 @@ pub struct Transmitter {
     name_segment: usize,
     text_segment: usize,
     af_block: usize,
+    /// The traffic message this cycle carries.
+    message: usize,
     /// Which of the two 3A system variants (`SYSTEM[0]` or `SYSTEM[1]`) goes out next.
     system_variant: bool,
     /// The text A/B flag: it changes whenever the text does, telling receivers to clear it.
@@ -244,6 +255,7 @@ impl Transmitter {
             name_segment: 0,
             text_segment: 0,
             af_block: 0,
+            message: 0,
             system_variant: false,
             text_ab: false,
         }
@@ -265,13 +277,15 @@ impl Transmitter {
             self.af_block = 0;
         }
         if programme.traffic != self.programme.traffic {
+            // a message goes out as a pair, never as half of one
             self.step = 0;
+            self.message = 0;
         }
         self.programme = programme;
     }
 
     fn schedule(&self) -> &'static [Slot] {
-        if self.programme.traffic.is_some() { WITH_TRAFFIC } else { NO_TRAFFIC }
+        if self.programme.traffic.is_empty() { NO_TRAFFIC } else { WITH_TRAFFIC }
     }
 
     /// The next group on air.
@@ -281,18 +295,16 @@ impl Transmitter {
         self.step = (self.step + 1) % schedule.len();
         match slot {
             Slot::System => {
-                if self.programme.traffic.is_none() {
-                    return self.next_name();
-                }
                 let info = SYSTEM[usize::from(self.system_variant)];
                 self.system_variant = !self.system_variant;
                 [self.programme.pi, self.programme.block_b(GROUP_3A), info, ALERT_C]
             }
             Slot::Traffic => {
-                let Some(traffic) = self.programme.traffic else {
-                    return self.next_name();
-                };
-                self.programme.traffic_group(traffic)
+                let group = self.programme.traffic_group(self.programme.traffic[self.message]);
+                if self.step == 0 {
+                    self.message = (self.message + 1) % self.programme.traffic.len();
+                }
+                group
             }
             Slot::Text if !self.programme.text.is_empty() => {
                 let group = self.programme.text_group(self.text_segment, self.text_ab);
@@ -360,7 +372,7 @@ mod tests {
     #[test]
     fn traffic_mix_alternates_system_variants_and_pairs_messages() {
         let mut programme = Programme::new(0xd123, 10, "ROAD", "Driving");
-        programme.traffic = Some(Traffic::new(401, 42, 2, Direction::Positive).unwrap());
+        programme.traffic = vec![Traffic::new(401, 42, 2, Direction::Positive).unwrap()];
         let mut transmitter = Transmitter::new(programme);
         let groups: Vec<_> = (0..32).map(|_| transmitter.next_group()).collect();
         assert!(groups.iter().all(|group| group[0] == 0xd123));
@@ -373,7 +385,7 @@ mod tests {
         // Both 3A system variants alternate and each is followed by two identical 8A groups.
         assert_eq!(groups[13], [0xd123, 0x3150, 0x0042, 0xcd46]);
         assert_eq!(groups[29], [0xd123, 0x3150, 0x4000, 0xcd46]);
-        assert_eq!(groups[14], [0xd123, 0x814b, 0xd191, 42]);
+        assert_eq!(groups[14], [0xd123, 0x8148, 0x5191, 42]);
         assert_eq!(groups[15], groups[14]);
         assert_eq!(groups[30..32], groups[14..16]);
         // PS segments cycle 0..4 continuously across the TMC burst and cycle wrap.
@@ -384,9 +396,23 @@ mod tests {
     }
 
     #[test]
+    fn messages_take_turns_in_pairs() {
+        let mut programme = Programme::new(0xd123, 0, "ROAD", "Driving");
+        let message = |at| Traffic::new(108, at, 1, Direction::Negative).unwrap();
+        programme.traffic = [7, 8, 9].map(message).to_vec();
+        let mut transmitter = Transmitter::new(programme);
+        let groups: Vec<_> = (0..4 * 16).map(|_| transmitter.next_group()).collect();
+        let on_air: Vec<u16> =
+            groups.iter().filter(|g| g[1] >> 11 == 0b10000).map(|g| g[3]).collect();
+        assert_eq!(on_air, [7, 7, 8, 8, 9, 9, 7, 7]);
+        let names = groups.iter().filter(|g| g[1] >> 11 == 0).count();
+        assert_eq!(names, 4 * 11, "more messages take nothing from the name");
+    }
+
+    #[test]
     fn traffic_without_text_uses_text_slots_for_name() {
         let mut programme = Programme::new(0xd123, 10, "ROAD", "");
-        programme.traffic = Some(Traffic::new(401, 42, 2, Direction::Positive).unwrap());
+        programme.traffic = vec![Traffic::new(401, 42, 2, Direction::Positive).unwrap()];
         let mut transmitter = Transmitter::new(programme);
         let groups: Vec<_> = (0..16).map(|_| transmitter.next_group()).collect();
         let count = |kind: u16| groups.iter().filter(|g| g[1] >> 11 == kind).count();
@@ -435,9 +461,9 @@ mod tests {
         let msg_a = Traffic::new(401, 42, 2, Direction::Positive).unwrap();
         let msg_b = Traffic::new(402, 99, 1, Direction::Negative).unwrap();
         let mut with_a = base.clone();
-        with_a.traffic = Some(msg_a);
+        with_a.traffic = vec![msg_a];
         let mut with_b = base.clone();
-        with_b.traffic = Some(msg_b);
+        with_b.traffic = vec![msg_b];
 
         // Replacing traffic mid-pair (at step == 15, after the first 8A of msg_a) must restart
         // the schedule so msg_b goes out as a full pair, never a lone unpaired 8A.

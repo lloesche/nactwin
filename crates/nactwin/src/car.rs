@@ -15,7 +15,7 @@ use nac_broadcast::host::{Broadcast, Settings as BroadcastSettings, Sound};
 use nac_broadcast::transmitter::Catalogue;
 use nac_gnss::host::PositionLink;
 
-use crate::settings::{Place, RadioSound};
+use crate::settings::{EffectiveSettings, Place, RadioSound};
 
 /// Optional local transmitter catalogue override in the data folder (`nac-broadcast import`
 /// makes it).
@@ -63,15 +63,19 @@ impl BroadcastSource {
         (BroadcastSource { catalogue: Arc::new(catalogue), streams }, notice)
     }
 
-    /// Builds the radio's broadcast settings for `radio_sound`.
-    pub fn settings(&self, radio_sound: &RadioSound) -> BroadcastSettings {
-        let output = match radio_sound {
+    /// Builds the radio's broadcast settings for a machine started with `settings`.
+    pub fn settings(&self, settings: &EffectiveSettings) -> BroadcastSettings {
+        let output = match &settings.radio_sound {
             RadioSound::Speakers => Some(Output::Speakers),
             RadioSound::Off => None,
             RadioSound::Record(file) => Some(Output::Record(file.clone())),
         };
         let sound = output.map(|output| Sound { output, streams: Some(self.streams.clone()) });
-        BroadcastSettings { catalogue: Arc::clone(&self.catalogue), sound }
+        BroadcastSettings {
+            catalogue: Arc::clone(&self.catalogue),
+            sound,
+            traffic: settings.road_traffic,
+        }
     }
 }
 
@@ -97,7 +101,7 @@ pub struct Car {
     /// The place used by the running GNSS receiver and the outside sensor.
     pub place: Place,
     _position: PositionLink,
-    _broadcast: Option<Broadcast>,
+    broadcast: Option<Broadcast>,
 }
 
 /// The machine's ends of the car's links.
@@ -114,7 +118,14 @@ impl Car {
             .broadcast
             .clone()
             .map(|broadcast| Broadcast::start(broadcast, settings.place.position(), links.radio));
-        Car { place: settings.place, _position: position, _broadcast: broadcast }
+        Car { place: settings.place, _position: position, broadcast }
+    }
+
+    /// Puts simulated traffic on the roads, or clears them.
+    pub fn set_road_traffic(&self, on: bool) {
+        if let Some(broadcast) = &self.broadcast {
+            broadcast.set_traffic(on);
+        }
     }
 }
 

@@ -136,7 +136,7 @@ fn serve(options: Options) -> Result<(), Box<dyn Error>> {
     // the one owner of the car's place: the GNSS receiver and the radio hear the same
     let position = options.position.map(|addr| PositionLink::spawn(addr, fix(place, 0.0, 0.0)));
     let sound = sound.map(|output| Sound { output, streams });
-    let broadcast = Broadcast::start(Settings { catalogue, sound }, place, radio);
+    let broadcast = Broadcast::start(Settings { catalogue, sound, traffic: true }, place, radio);
     let started = Instant::now();
     let deadline = options.duration.map(|duration| started + duration);
     let mut car = place;
