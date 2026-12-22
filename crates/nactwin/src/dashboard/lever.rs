@@ -23,8 +23,7 @@ struct Stop {
 pub(super) struct Gate {
     pivot: Pos2,
     stops: [Stop; 5],
-    covered: tiny_skia::Pixmap,
-    origin: Pos2,
+    fixed: raster::Raster,
     entry: f32,
     detent: Detent,
 }
@@ -45,16 +44,14 @@ impl Gate {
                 hit: Outline::polygon(pose.hit_polygon.iter().copied().map(Pos2::from).collect()),
             }
         });
-        // Render just the overlapping foreground once. This preserves holes in the wheel rim,
-        // strokes on the paddles and the exact contours of the column cover.
+        // Keep the exact contours of the fixed paddles and column cover.
         let foreground = drawing.hit_exclusions.iter().flat_map(|id| art.layer(id));
         let mask = raster::render(foreground, bounds, 1.0)
             .expect("the embedded foreground overlaps the gear lever (tested)");
         Self {
             pivot: drawing.pivot.into(),
             stops,
-            covered: mask.pixmap,
-            origin: mask.area.min,
+            fixed: mask,
             entry: drawing.manual_entry_fraction,
             detent: drawing.manual_detent,
         }
@@ -62,10 +59,7 @@ impl Gate {
 
     /// Tests the uncovered stem and tip of the selected stop.
     pub(super) fn hit(&self, gear: GearSelector, pos: Pos2) -> bool {
-        let local = pos - self.origin;
-        pos.y >= 0.0
-            && self.stops[gear as usize].hit.contains(pos, 0.0)
-            && self.covered.pixel(local.x as u32, local.y as u32).is_none_or(|p| p.alpha() == 0)
+        pos.y >= 0.0 && self.stops[gear as usize].hit.contains(pos, 0.0) && !self.fixed.covers(pos)
     }
 
     /// Places the shaft and its gradient together, including spring travel.
@@ -190,7 +184,14 @@ mod tests {
         }
         let rim = pos2(755., 110.);
         assert!(gate.stops[Park as usize].hit.contains(rim, 0.0));
-        assert!(!gate.hit(Park, rim));
+        let mut layout = crate::dashboard::controls::Layout::new(artwork(), true);
+        assert!(layout.steering.rim(rim));
+        let stem = pos2(713., 186.);
+        assert!(!layout.steering.covers(stem));
+        assert!((1..=36).any(|n| {
+            layout.steering.advance(10. * n as f32, true, 1.);
+            layout.steering.covers(stem)
+        }));
         assert!(!gate.hit(Park, pos2(780., -1.)));
         assert!(!gate.hit(Manual, pos2(792., 44.)));
     }

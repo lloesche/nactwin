@@ -25,10 +25,20 @@ use super::fit::Fit;
 const SETTLE_SECS: f64 = 0.15;
 
 /// Pixels of shapes, and where they go on the canvas.
+#[derive(Debug)]
 pub struct Raster {
     pub pixmap: Pixmap,
     /// The image's area, in scene units.
     pub area: Rect,
+}
+
+impl Raster {
+    /// Tests a mask rendered at one pixel per scene unit.
+    pub(super) fn covers(&self, point: Pos2) -> bool {
+        let local = point - self.area.min;
+        self.area.contains(point)
+            && self.pixmap.pixel(local.x as u32, local.y as u32).is_some_and(|p| p.alpha() > 0)
+    }
 }
 
 /// Renders `shapes` (in scene units) at `scale` pixels per unit into an image covering just
@@ -269,6 +279,25 @@ impl<K: Clone + Eq + std::hash::Hash + std::fmt::Debug> Sprites<K> {
         }
     }
 
+    /// Rotate the cached quad, keeping the texture independent of the angle.
+    pub fn draw_rotated<S: Borrow<Shape>>(
+        &mut self,
+        painter: &Painter,
+        fit: &Fit,
+        key: K,
+        pivot: Pos2,
+        rotation: eframe::egui::emath::Rot2,
+        shapes: impl FnOnce() -> Vec<S>,
+    ) {
+        if let Some(sprite) = self.sprite(painter, key, Rect::EVERYTHING, shapes) {
+            let mut mesh = eframe::egui::Mesh::with_texture(sprite.texture.id());
+            let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            mesh.add_rect_with_uv(fit.rect(sprite.area), uv, Color32::WHITE);
+            mesh.rotate(rotation, fit.pos(pivot));
+            painter.add(mesh);
+        }
+    }
+
     pub(super) fn sprite<S: Borrow<Shape>>(
         &mut self,
         painter: &Painter,
@@ -277,21 +306,23 @@ impl<K: Clone + Eq + std::hash::Hash + std::fmt::Debug> Sprites<K> {
         shapes: impl FnOnce() -> Vec<S>,
     ) -> Option<&Sprite> {
         let scale = self.scale;
-        let sprite = self.sprites.entry(key.clone()).or_insert_with(|| {
-            let started = std::time::Instant::now();
-            let list = shapes();
-            let raster = render(list.iter().map(Borrow::borrow), canvas, scale)?;
-            log::debug!("rendered {key:?} at {scale:.3} px/unit in {:?}", started.elapsed());
-            let size = [raster.pixmap.width() as usize, raster.pixmap.height() as usize];
-            let image = ColorImage::from_rgba_premultiplied(size, raster.pixmap.data());
-            let texture = painter.ctx().load_texture(
-                format!("cockpit {key:?}"),
-                image,
-                TextureOptions::LINEAR,
-            );
-            Some(Sprite { texture, area: raster.area })
-        });
-        sprite.as_ref()
+        self.sprites
+            .entry(key.clone())
+            .or_insert_with(|| {
+                let started = std::time::Instant::now();
+                let list = shapes();
+                let raster = render(list.iter().map(Borrow::borrow), canvas, scale)?;
+                log::debug!("rendered {key:?} at {scale:.3} px/unit in {:?}", started.elapsed());
+                let size = [raster.pixmap.width() as usize, raster.pixmap.height() as usize];
+                let image = ColorImage::from_rgba_premultiplied(size, raster.pixmap.data());
+                let texture = painter.ctx().load_texture(
+                    format!("cockpit {key:?}"),
+                    image,
+                    TextureOptions::LINEAR,
+                );
+                Some(Sprite { texture, area: raster.area })
+            })
+            .as_ref()
     }
 }
 

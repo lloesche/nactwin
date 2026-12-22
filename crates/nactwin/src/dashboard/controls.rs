@@ -38,6 +38,17 @@ pub enum Binding {
     },
 }
 
+impl Binding {
+    pub(super) fn on_wheel(self) -> bool {
+        matches!(
+            self,
+            Self::Key(Key::Wheel(_))
+                | Self::Pair { first: Key::Wheel(_), .. }
+                | Self::Roller { .. }
+        )
+    }
+}
+
 /// The artwork's controls with poses, by id. The right-hand rollers' ids are the artist's
 /// placeholders; they are matched by position.
 const BINDINGS: [(&str, Binding); 19] = [
@@ -133,6 +144,7 @@ pub enum Target {
 /// The controls' places in the scene.
 #[derive(Debug)]
 pub struct Layout {
+    pub(super) steering: super::steering::Steering,
     /// What each control with poses is in the car, by index into `Artwork::controls`.
     bindings: Vec<Binding>,
     /// Controls with poses in the drawing, topmost first.
@@ -177,7 +189,23 @@ impl Layout {
             })
             .collect();
         let (touchscreen, cover) = (art.touchscreen, art.layer_bounds(LAPTOP));
-        Layout { bindings, posed, keys, touchscreen, cover }
+        Layout {
+            steering: super::steering::Steering::new(art),
+            bindings,
+            posed,
+            keys,
+            touchscreen,
+            cover,
+        }
+    }
+
+    /// The laptop hides part of the wheel while the lid is up.
+    pub(super) fn covered(&self, p: Pos2) -> bool {
+        self.cover.contains(p)
+    }
+
+    pub(super) fn project_laptop(&mut self, art: &Artwork, fold: &super::laptop::Fold) {
+        self.cover.min.y = fold.project(art.layer_bounds(LAPTOP).min.y);
     }
 
     /// What the control at `index` in `Artwork::controls` is in the car.
@@ -186,20 +214,26 @@ impl Layout {
     }
 
     /// The control with poses at `p`: the topmost one it is on, else a roller it is beside.
-    fn control_at(&self, p: Pos2) -> Option<(&'static Control, Binding)> {
-        if self.cover.contains(p) {
+    fn control_at(&self, p: Pos2) -> Option<(&'static Control, Binding, Pos2)> {
+        if self.covered(p) {
             return None;
         }
-        let on = self.posed.iter().find(|(control, _)| control.contains(p));
-        on.or_else(|| self.posed.iter().find(|(control, _)| control.is_near(p))).copied()
+        let wheel = self.steering.local(p);
+        let mut controls = self.posed.iter().map(|&(control, binding)| {
+            (control, binding, if binding.on_wheel() { wheel } else { p })
+        });
+        controls
+            .clone()
+            .find(|(c, _, at)| c.contains(*at))
+            .or_else(|| controls.find(|(c, _, at)| c.is_near(*at)))
     }
 
     /// What a press at `p` acts on.
     pub fn press_target(&self, p: Pos2) -> Option<Target> {
-        if self.cover.contains(p) {
+        if self.covered(p) {
             return None;
         }
-        if let Some((control, binding)) = self.control_at(p) {
+        if let Some((control, binding, p)) = self.control_at(p) {
             return match binding {
                 Binding::Key(key) => Some(Target::Key(key)),
                 Binding::Pair { first, second } => {
@@ -548,6 +582,21 @@ mod tests {
     /// A point of the steering-wheel kit, in the scene.
     fn wheel(x: f32, y: f32) -> Pos2 {
         pos2(0.98 * x - 40.0, 0.98 * y - 61.76)
+    }
+
+    #[test]
+    fn turned_rockers_and_rollers_answer_at_their_drawn_positions() {
+        let mut layout = Layout::new(artwork(), true);
+        layout.steering.advance(-90., true, 1.);
+        let turned = |p: Pos2| pos2(548. - (p.y - 538.), 538. + (p.x - 548.));
+        let plus = wheel(305., 520.);
+        let button = Some(Target::Key(Key::Wheel(WheelButton::CruisePlus)));
+        assert_eq!(layout.press_target(turned(plus)), button);
+        assert_ne!(layout.press_target(plus), button);
+        assert_eq!(
+            layout.wheel_target_at(turned(wheel(348., 747.))),
+            Some(WheelTarget::Rotary(Rotary::Mode))
+        );
     }
 
     const SCREEN: Option<Vec2> = Some(vec2(800.0, 480.0));

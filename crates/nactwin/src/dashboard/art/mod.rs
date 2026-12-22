@@ -41,6 +41,8 @@ use crate::dashboard::motion::timing::{BRICK_COLORS, Timing};
 pub(super) const PERSONAL_BACKGROUND: [&str; 3] =
     ["personal-field", "personal-tint", "personal-hatch"];
 
+/// The speaker marking painted over the steering wheel's volume rocker.
+pub(super) const VOLUME_EMBOSS: &str = "volume-emboss";
 /// The scene layer the steering-wheel kit replaces.
 const STEERING_WHEEL: &str = "steering-wheel";
 
@@ -183,6 +185,7 @@ pub struct Artwork {
     pub size: Vec2,
     pub(super) lid: format::Lid,
     pub(super) footwell: Rect,
+    pub(super) wheel_base: String,
     pub(super) lever: format::Drawing,
     layers: HashMap<String, Layer>,
     /// Slot-local layers from `personal-widgets.json`, kept in their own namespace because full-

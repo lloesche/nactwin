@@ -28,6 +28,7 @@ mod laptop;
 mod lever;
 mod motion;
 mod raster;
+mod steering;
 pub mod theme;
 mod upper;
 
@@ -124,8 +125,12 @@ pub enum UpperDisplay {
 enum Step {
     /// The column selector moves between the fixed driver layers.
     Lever,
+    Wheel(&'static str),
     /// Static layers, rendered together into one sprite.
-    Plate { index: usize, layers: Vec<&'static str> },
+    Plate {
+        index: usize,
+        layers: Vec<&'static str>,
+    },
     /// The 12" upper instrument panel, composed as one display list per frame.
     UpperPanel,
     /// A control in its current pose.
@@ -350,9 +355,17 @@ impl Dashboard {
             return None;
         }
         let fold = self.laptop_fold(ui);
-        let gear = vehicle.dynamics().inputs().gear_selector;
-        let (hover, shift) =
-            self.pointer(ui, &fit, displays.touchscreen.map(|video| video.size), input, gear, now);
+        self.layout.project_laptop(self.art, &fold);
+        let driving = vehicle.dynamics().inputs();
+        let gear = driving.gear_selector;
+        let (hover, shift) = self.pointer(
+            ui,
+            &fit,
+            displays.touchscreen.map(|video| video.size),
+            input,
+            driving,
+            now,
+        );
 
         ui.painter_at(rect).rect_filled(rect, 0.0, SURROUNDINGS);
         let painter = ui.painter_at(fit.bounds());
@@ -397,6 +410,16 @@ impl Dashboard {
                         layers.iter().flat_map(|id| art.layer(id).iter()).collect()
                     });
                 }
+                Step::Wheel(layer) => {
+                    self.sprites.draw_rotated(
+                        &painter,
+                        &fit,
+                        SpriteKey::Layer(layer),
+                        steering::PIVOT,
+                        self.layout.steering.rotation(),
+                        || art.layer(layer).iter().collect(),
+                    );
+                }
                 Step::Lever => {
                     let travel = self.lever.travel(gear);
                     self.sprites.draw(&painter, &fit, SpriteKey::Lever(gear, travel), || {
@@ -412,9 +435,19 @@ impl Dashboard {
                 }
                 Step::Control(control, binding) => {
                     let layer = control.layer(self.controls.pose(*binding));
-                    self.sprites.draw(&painter, &fit, SpriteKey::Pose(layer), || {
-                        art.layer(layer).iter().collect()
-                    });
+                    let shapes = || art.layer(layer).iter().collect();
+                    if binding.on_wheel() {
+                        self.sprites.draw_rotated(
+                            &painter,
+                            &fit,
+                            SpriteKey::Pose(layer),
+                            steering::PIVOT,
+                            self.layout.steering.rotation(),
+                            shapes,
+                        );
+                    } else {
+                        self.sprites.draw(&painter, &fit, SpriteKey::Pose(layer), shapes);
+                    }
                     if let Some(cap) = &control.rotating_cap
                         && let Binding::Knob { push, turn } = *binding
                     {
@@ -459,10 +492,26 @@ impl Dashboard {
         shift
     }
 
+    /// Advances the wheel after this frame's pointer events, including a released rim.
+    pub(crate) fn steer(
+        &mut self,
+        ctx: &egui::Context,
+        car: f32,
+        follow: bool,
+    ) -> Option<crate::bsi::DrivingCommand> {
+        let (command, repaint) =
+            self.layout.steering.advance(car, follow, ctx.input(|i| i.stable_dt));
+        if repaint {
+            ctx.request_repaint();
+        }
+        command
+    }
+
     /// Releases any active cockpit capture and forwards the resulting release/touch-up events.
     pub fn cancel_capture(&mut self, input: &InputSender) {
         let mut out = Vec::new();
         self.lever = lever::Lever::default();
+        self.layout.steering.release();
         self.controls.handle(&self.layout, Pointer::Cancel, &mut out);
         out.into_iter().for_each(|event| input.send(event));
     }
@@ -475,9 +524,10 @@ impl Dashboard {
         fit: &Fit,
         touch: Option<Vec2>,
         input: &InputSender,
-        gear: GearSelector,
+        driving: crate::bsi::DrivingInputs,
         now: Instant,
     ) -> (Option<Pos2>, Option<GearSelector>) {
+        let gear = driving.gear_selector;
         let ctx = ui.ctx();
         let gate = &self.gate;
         let mut shift = None;
@@ -514,7 +564,17 @@ impl Dashboard {
                 _ => continue,
             };
             self.controls.handle(&self.layout, pointer, &mut out);
-            if self.controls.has_capture() {
+            if self.controls.has_capture()
+                || matches!(pointer, Pointer::Press(p) if self.layout.covered(p))
+            {
+                self.layout.steering.release();
+            } else {
+                self.layout.steering.handle(pointer, driving.steering_deg);
+            }
+            if self.controls.has_capture()
+                || self.layout.steering.held()
+                || matches!(pointer, Pointer::Press(p) if self.layout.steering.covers(p))
+            {
                 self.lever = lever::Lever::default();
                 continue;
             }
@@ -544,8 +604,14 @@ impl Dashboard {
         }
         let cursor = match target {
             _ if self.controls.is_dragging() => Some(CursorIcon::ResizeVertical),
-            _ if self.lever.dragging() => Some(CursorIcon::Grabbing),
-            None if !self.controls.has_capture() && hover.is_some_and(|p| gate.hit(gear, p)) => {
+            _ if self.lever.dragging() || self.layout.steering.held() => Some(CursorIcon::Grabbing),
+            None if !self.controls.has_capture()
+                && hover.is_some_and(|p| {
+                    !self.layout.covered(p)
+                        && (self.layout.steering.rim(p)
+                            || (gate.hit(gear, p) && !self.layout.steering.covers(p)))
+                }) =>
+            {
                 Some(CursorIcon::Grab)
             }
             Some(Target::Key(_)) => Some(CursorIcon::PointingHand),
@@ -589,6 +655,9 @@ fn steps(art: &'static Artwork, roof_panel: bool, layout: &Layout) -> Vec<Step> 
                 steps.push(Step::Control(&art.controls[*index], layout.binding(*index)));
             }
             Item::Layer(id) if matches!(id.as_str(), "laptop" | "uart-console") => {}
+            Item::Layer(id) if id == &art.wheel_base || id == art::VOLUME_EMBOSS => {
+                steps.push(Step::Wheel(id))
+            }
             Item::Layer(id) if id == "gear-lever" => steps.push(Step::Lever),
             Item::Layer(id) if id == CLUSTER_HEADER => {
                 steps.push(Step::UpperPanel);
@@ -671,7 +740,11 @@ mod tests {
             .iter()
             .filter_map(|s| match s {
                 Step::Plate { layers, .. } => Some(layers),
-                Step::Lever | Step::UpperPanel | Step::Control(..) | Step::OverheadLights => None,
+                Step::Wheel(_)
+                | Step::Lever
+                | Step::UpperPanel
+                | Step::Control(..)
+                | Step::OverheadLights => None,
             })
             .flat_map(|l| l.iter().copied())
             .collect();
@@ -682,6 +755,7 @@ mod tests {
             steps.iter().position(|s| match s {
                 Step::Plate { layers, .. } => layers.contains(&wanted),
                 Step::Control(control, _) => control.id == wanted,
+                Step::Wheel(layer) => wanted == *layer,
                 Step::Lever => wanted == "gear-lever",
                 Step::UpperPanel => wanted == "<upper>",
                 Step::OverheadLights => wanted == "<overhead-lights>",
@@ -694,7 +768,8 @@ mod tests {
         assert!(position("hu-start") < position("key-fob"));
         assert!(position("key-fob") < position("driver"));
         assert!(position("pause") < position("volume-emboss"));
-        assert!(drawn.ends_with(&["volume-emboss", "lvds-touch"]));
+        assert!(steps.iter().any(|s| matches!(s, Step::Wheel("volume-emboss"))));
+        assert!(drawn.ends_with(&["lvds-touch"]));
     }
 
     #[test]
@@ -714,7 +789,7 @@ mod tests {
                     &fit,
                     Some(egui::vec2(800.0, 480.0)),
                     &input,
-                    GearSelector::Park,
+                    Default::default(),
                     Instant::now(),
                 );
             })
@@ -753,7 +828,7 @@ mod tests {
                 ..Default::default()
             };
             let output = crate::ui::test_frame(&ctx, raw, |ui| {
-                dashboard.pointer(ui, &fit, None, &input, GearSelector::Park, Instant::now());
+                dashboard.pointer(ui, &fit, None, &input, Default::default(), Instant::now());
             });
             if output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("brake and START"))) {
                 return;
@@ -770,6 +845,7 @@ mod tests {
                 .iter()
                 .flat_map(|step| match step {
                     Step::Plate { layers, .. } => layers.clone(),
+                    Step::Wheel(layer) => vec![*layer],
                     Step::Lever => vec!["gear-lever"],
                     Step::UpperPanel => vec!["<upper>"],
                     Step::Control(control, _) => vec![control.id.as_str()],
@@ -790,7 +866,11 @@ mod tests {
             .iter()
             .filter_map(|s| match s {
                 Step::Plate { index, .. } => Some(*index),
-                Step::Lever | Step::UpperPanel | Step::Control(..) | Step::OverheadLights => None,
+                Step::Wheel(_)
+                | Step::Lever
+                | Step::UpperPanel
+                | Step::Control(..)
+                | Step::OverheadLights => None,
             })
             .collect();
         assert!(plates.iter().enumerate().all(|(i, index)| i == *index), "{plates:?}");

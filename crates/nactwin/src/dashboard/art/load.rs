@@ -150,10 +150,8 @@ pub(super) fn parse(files: Files<'_>) -> Result<Artwork, String> {
             Affine::from_array([scale, 0.0, 0.0, scale, x + dx * scale, y + dy * scale]);
         insert_layer("pedals.json", name, paths, &pedals.gradients, &placement, &mut layers)?;
     }
-    for id in &mut lever.hit_exclusions {
-        if id == STEERING_WHEEL {
-            id.clone_from(&wheel.base);
-        }
+    lever.hit_exclusions.retain(|id| id != STEERING_WHEEL && id != super::VOLUME_EMBOSS);
+    for id in &lever.hit_exclusions {
         if !layers.contains_key(id) {
             return Err(format!("gear-lever.json: missing layer {id}"));
         }
@@ -239,6 +237,7 @@ pub(super) fn parse(files: Files<'_>) -> Result<Artwork, String> {
     }
 
     let artwork = Artwork {
+        wheel_base: wheel.base,
         size: vec2(scene.view_box[2], scene.view_box[3]),
         lid,
         footwell,

@@ -132,7 +132,7 @@ switch on CAN `0x3F0`.
 
 The sidebar's *Vehicle* section exposes transient driving controls (never saved to
 `settings.json`). These include a `0–210 km/h` target-speed slider (`0–30
-km/h` in `R`) with a `Stop` button, a `±540°` steering slider with `Center`, a `0–100 %` fuel-level
+km/h` in `R`) with a `Stop` button, a `0–100 %` fuel-level
 slider, and a live telemetry readout. Active speed regulation (`CRUISE` / `LIMIT`) couples into the
 same motion model: cruise regulates only once already at or above 40 km/h in `D`/`M` (never
 launching from standstill) and the speed limiter caps manual target speed. Odometer, Trip 1/2
@@ -278,6 +278,12 @@ The sidebar's **Vehicle** section exposes the car-owned BSI inputs (all backed b
   unit can cold-start normally. Disabled when attached to an external emulator via `--vnc`.
 
 ## Steering wheel
+
+Drag the rim to steer up to 558° in either direction (3.1 turns lock to lock). Turn clockwise
+to steer right. At a standstill the car keeps the angle where you let go. The buttons move
+with the wheel. To keep them upright between drags, clear **Steering wheel turns with the car**
+in the sidebar. This saved preference changes only the drawing. Grabbing the rim always
+starts from the car's actual steering angle.
 
 Two control pods with buttons, two rockers, three continuous detent scroll wheels and one
 three-position latching selector (positions and behaviour from the car):

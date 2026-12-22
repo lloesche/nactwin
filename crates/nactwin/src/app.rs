@@ -998,6 +998,14 @@ impl NactwinApp {
                 ctx.request_repaint();
             }
             self.sidebar.save_laptop_closed(self.dashboard.laptop_closed, &mut self.session);
+            if let Some(cmd) = self.dashboard.steer(
+                &ctx,
+                self.vehicle.dynamics().inputs().steering_deg,
+                self.sidebar.settings().saved().turn_steering_wheel,
+            ) && open
+            {
+                self.drive_vehicle(now, |v| v.apply_driving(cmd, now));
+            }
             if open {
                 drop_overlay(ui);
             }

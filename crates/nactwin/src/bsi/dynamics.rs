@@ -20,7 +20,8 @@ use nac_vuc::can::{
 pub const DRIVING_TICK: Duration = Duration::from_millis(100);
 pub const WHEELBASE_M: f64 = 2.840;
 pub const STEERING_RATIO: f64 = 15.5;
-pub const MAX_STEERING_DEG: f32 = 540.0;
+/// Symmetric travel for the Grand C4 Picasso BlueHDi 150 EAT6, 3.1 turns lock to lock.
+pub const MAX_STEERING_DEG: f32 = 558.0;
 pub const MAX_LATERAL_ACCEL_MPS2: f64 = 9.81;
 /// Top speed of the Citroën Grand C4 Picasso II 2.0 BlueHDi 150 EAT6 (public spec: 210 km/h).
 pub const MAX_FORWARD_KMH: f32 = 210.0;

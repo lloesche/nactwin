@@ -19,7 +19,7 @@ pub(super) struct Fold {
 }
 
 impl Fold {
-    fn project(&self, y: f32) -> f32 {
+    pub(super) fn project(&self, y: f32) -> f32 {
         self.hinge + self.drop + (y - self.hinge) * self.height
     }
 }

@@ -169,6 +169,8 @@ pub struct Settings {
     pub show_sidebar: bool,
     /// Whether the serial console laptop is folded down.
     pub laptop_closed: bool,
+    /// Follow the steering angle even when the driver lets go of the rim.
+    pub turn_steering_wheel: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub place: Option<Place>,
     /// Approximate city from the IP lookup, cleared by a manual edit.
@@ -230,6 +232,7 @@ impl Default for Settings {
         Settings {
             show_sidebar: true,
             laptop_closed: false,
+            turn_steering_wheel: true,
             place: None,
             place_city: None,
             real_weather: true,
@@ -302,6 +305,11 @@ impl UserSettings {
     /// Remember an explicit sidebar choice across launches.
     pub(crate) fn set_show_sidebar(&mut self, show: bool) {
         self.saved.show_sidebar = show;
+    }
+
+    /// Changes only the wheel drawing, leaving the car's direction alone.
+    pub(crate) fn set_turn_steering_wheel(&mut self, turn: bool) {
+        self.saved.turn_steering_wheel = turn;
     }
 
     /// Replace the sparse coding overrides for future boots.
@@ -862,6 +870,7 @@ mod tests {
         let first = Settings {
             show_sidebar: false,
             laptop_closed: true,
+            turn_steering_wheel: false,
             place: Some(Place::new(53.5511, 9.9937, 12.0).unwrap()),
             place_city: None,
             real_weather: false,

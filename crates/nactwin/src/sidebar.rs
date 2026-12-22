@@ -17,7 +17,7 @@ use nac_vuc::config::Watchdog;
 pub(crate) use status::DisplayInfo;
 use status::unit_status;
 
-use crate::bsi::{Bsi, DrivingCommand, MAX_STEERING_DEG};
+use crate::bsi::{Bsi, DrivingCommand};
 use crate::error_chain;
 use crate::events::{EventLog, Unit};
 use crate::firmware::FileKind;
@@ -209,6 +209,11 @@ impl Sidebar {
 
         ui.heading("Vehicle");
         let mut actions = vehicle_section(ui, vehicle, now, attached);
+        let mut turn = self.settings.saved().turn_steering_wheel;
+        if ui.checkbox(&mut turn, "Steering wheel turns with the car").changed() {
+            self.settings.set_turn_steering_wheel(turn);
+            report_save_result(self.settings.save(&self.data_dir), session);
+        }
 
         ui.separator();
         usb.show_sidebar(ui, machine_running);
@@ -849,7 +854,7 @@ fn vehicle_section(ui: &mut Ui, vehicle: &Bsi, now: Instant, attached: bool) -> 
     out
 }
 
-/// Compact driving controls (target speed + Stop, steering + Center, fuel level)
+/// Compact driving controls (target speed + Stop, fuel level)
 /// plus a one-line telemetry readout. Never persisted to `settings.json`.
 fn driving_controls(ui: &mut Ui, vehicle: &Bsi, out: &mut Vec<SidebarAction>) {
     let battery = vehicle.battery_connected();
@@ -872,19 +877,6 @@ fn driving_controls(ui: &mut Ui, vehicle: &Bsi, out: &mut Vec<SidebarAction>) {
             .clicked()
         {
             out.push(SidebarAction::Driving(DrivingCommand::Stop));
-        }
-    });
-
-    let mut steering = inputs.steering_deg.round() as i16;
-    let max_steer = MAX_STEERING_DEG as i16;
-    ui.horizontal(|ui| {
-        ui.label("Steer");
-        let slider = egui::Slider::new(&mut steering, -max_steer..=max_steer).suffix("°");
-        if ui.add_enabled(ign_on, slider).changed() {
-            out.push(SidebarAction::Driving(DrivingCommand::Steering(steering)));
-        }
-        if ui.add_enabled(ign_on && steering != 0, egui::Button::new("Center")).clicked() {
-            out.push(SidebarAction::Driving(DrivingCommand::Steering(0)));
         }
     });
 
@@ -1074,7 +1066,7 @@ mod tests {
     }
 
     #[test]
-    fn driving_controls_emit_stop_and_center() {
+    fn driving_controls_emit_stop() {
         let ctx = egui::Context::default();
         let now = Instant::now();
         let mut vehicle = Bsi::default();
@@ -1120,10 +1112,8 @@ mod tests {
         );
 
         let mut actions = Vec::new();
-        // While driving and steering, clicking "Stop" and "Center" emit Stop and Steering(0).
         vehicle.shift(crate::bsi::GearSelector::Drive, now).unwrap();
         vehicle.apply_driving(DrivingCommand::TargetSpeed(60), now);
-        vehicle.apply_driving(DrivingCommand::Steering(120), now);
         let mut t = now;
         for _ in 0..30 {
             t += crate::bsi::DRIVING_TICK;
@@ -1140,14 +1130,9 @@ mod tests {
             "driving controls must keep sidebar widget numbering stable across parked and driving"
         );
         let stop_pos = text_center(&frame.shapes, "Stop").unwrap();
-        let center_pos = text_center(&frame.shapes, "Center").unwrap();
         let _ = crate::ui::test_frame(&ctx, click(stop_pos), |ui| {
             actions = vehicle_section(ui, &vehicle, t, false);
         });
         assert_eq!(actions, [SidebarAction::Driving(DrivingCommand::Stop)]);
-        let _ = crate::ui::test_frame(&ctx, click(center_pos), |ui| {
-            actions = vehicle_section(ui, &vehicle, t, false);
-        });
-        assert_eq!(actions, [SidebarAction::Driving(DrivingCommand::Steering(0))]);
     }
 }
