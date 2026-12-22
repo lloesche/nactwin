@@ -483,6 +483,7 @@ impl Controls {
     }
 
     fn step_axis(&mut self, axis: WheelTarget, delta: f32, out: &mut Vec<InputEvent>) {
+        self.pushed = None;
         match axis {
             WheelTarget::Rotary(rotary) => self.turn(rotary, delta, out),
             WheelTarget::LimitCruise => self.step_latch(delta, out),
@@ -843,6 +844,13 @@ mod tests {
         assert_eq!(controls.settle(now), Some(PUSH_SHOWN));
         assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: true, phase: 0 });
         assert_eq!(controls.settle(now + PUSH_SHOWN), None);
+        assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: false, phase: 0 });
+
+        // Turned right after a click, the roller comes up at once.
+        let click = [Pointer::Press(audio_pos), Pointer::Release(Some(audio_pos))];
+        run(&mut controls, &click, None);
+        let turns = [1.0, -1.0].map(|steps| Pointer::Wheel { at: audio_pos, steps });
+        run(&mut controls, &turns, None);
         assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: false, phase: 0 });
 
         // Scrolling over the held thumbwheel sends scroll steps immediately and cancels the push.

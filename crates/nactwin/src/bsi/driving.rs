@@ -122,8 +122,7 @@ impl Bsi {
         update
     }
 
-    /// Applies one non-gear driving control or CAN `0x1A9` trip reset at `now`.
-    /// No-op commands preserve the untouched parked baseline.
+    /// Applies one non-gear driving control or CAN `0x1A9` trip reset.
     /// Control releases (`Steering(None)` and `Pedals { gas <= 0, brake <= 0 }`) are accepted
     /// regardless of battery or ignition state so a held control never stays stuck across
     /// power-off or battery disconnect.

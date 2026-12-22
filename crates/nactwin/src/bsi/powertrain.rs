@@ -94,14 +94,6 @@ pub(super) fn rpm_for_gear(speed_mps: f64, gear: ForwardGear) -> f64 {
     rpm_for_ratio(speed_mps, EAT6_RATIOS[gear.index()])
 }
 
-pub(super) fn cruising_gear_for_speed(speed_mps: f64) -> ForwardGear {
-    ForwardGear::ALL
-        .into_iter()
-        .rev()
-        .find(|&g| rpm_for_gear(speed_mps, g) >= 1400.0)
-        .unwrap_or(ForwardGear::First)
-}
-
 /// Advances the engaged forward gear for one step in `D` or `M`. Kickdown is only enabled when
 /// the user presses the gas pedal directly (`allow_kickdown`).
 pub(super) fn next_forward_gear(

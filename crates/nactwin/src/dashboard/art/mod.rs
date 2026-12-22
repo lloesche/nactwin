@@ -37,9 +37,11 @@ pub use self::regulation::RegulationArt;
 pub use self::text::TextField;
 use crate::dashboard::motion::timing::{BRICK_COLORS, Timing};
 
+/// The Personal backdrop's plain dark field.
+pub(super) const PERSONAL_FIELD: &str = "personal-field";
 /// Layer IDs in the order of the single cached Personal backdrop.
 pub(super) const PERSONAL_BACKGROUND: [&str; 3] =
-    ["personal-field", "personal-tint", "personal-hatch"];
+    [PERSONAL_FIELD, "personal-tint", "personal-hatch"];
 
 /// The speaker marking painted over the steering wheel's volume rocker.
 pub(super) const VOLUME_EMBOSS: &str = "volume-emboss";

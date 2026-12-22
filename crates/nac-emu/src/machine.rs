@@ -29,6 +29,7 @@
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use nac_image::boot::{
     LVDS_PORT_NAME, NAND_DISK_SERIAL, POSITION_PORT_NAME, RADIO_PORT_NAME, ROOTFS_DISK_SERIAL,
@@ -87,10 +88,13 @@ pub const MAX_CPUS: u32 = 8;
 /// The unit's CPU cores (an i.MX6 Quad), and the fewest the machine gets by default.
 pub const UNIT_CPUS: u32 = 4;
 
-/// The host's logical processors.
+/// The host's logical processors this program may use.
 pub fn host_cpus() -> u32 {
-    let count = std::thread::available_parallelism().map_or(1, usize::from);
-    u32::try_from(count).unwrap_or(u32::MAX)
+    static COUNT: LazyLock<u32> = LazyLock::new(|| {
+        let count = std::thread::available_parallelism().map_or(1, usize::from);
+        u32::try_from(count).unwrap_or(u32::MAX)
+    });
+    *COUNT
 }
 
 /// The machine's CPUs on a host with `host` logical processors.

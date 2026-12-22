@@ -233,7 +233,7 @@ and BSI/climate/park-aid/CDC messages (`0x224`, `0x1a9`, `0x19b`, `0x364`, `0x1d
   when idle, or CAN turn-by-turn guidance (maneuver pictogram or dynamic 15-segment intersection
   rose, 8-segment bargraph, distance, street name and ETA) when a route is active; in `Window`
   mode the *Navigation* half-pane similarly shows CAN turn-by-turn guidance when a route is active
-  and falls back to the sparse hatched backdrop when idle. Passing `--no-cluster-guidance`
+  and falls back to the same plain dark field when idle. Passing `--no-cluster-guidance`
   disables the CAN guidance fallback.
 - **Attach mode (`--vnc <addr> --vuc <addr>`):** attaches `nactwin` to an externally running
   emulator's VUC link (for both controls and cluster CAN frames).

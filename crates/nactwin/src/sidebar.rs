@@ -819,7 +819,7 @@ fn few_cpus_warning(host: u32) -> Option<String> {
     let wanted = nac_emu::MAX_CPUS;
     (host < wanted).then(|| {
         format!(
-            "This computer has only {host} logical processors. The head unit needs {wanted}: it \
+            "Only {host} logical processors are available. The head unit needs {wanted}: it \
              may start slowly, restart by itself or show no map in the instrument cluster."
         )
     })
@@ -993,7 +993,7 @@ mod tests {
 
     #[test]
     fn a_host_with_fewer_processors_than_the_machine_wants_is_warned_about() {
-        assert!(few_cpus_warning(6).unwrap().contains("only 6 logical processors"));
+        assert!(few_cpus_warning(6).unwrap().contains("Only 6 logical processors"));
         assert_eq!([8, 24].map(few_cpus_warning), [None, None]);
     }
 }

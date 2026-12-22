@@ -17,8 +17,7 @@ use nac_vuc::can::{
 
 use super::powertrain::{
     CREEP_HOLD_BRAKE_PCT, MANUAL_MAX_RPM, MANUAL_MIN_RPM, clamp_percent, control_pedals,
-    cruising_gear_for_speed, engine_rpm, fuel_flow_lph, instant_l100, next_forward_gear,
-    rpm_for_gear, step_longitudinal,
+    engine_rpm, fuel_flow_lph, instant_l100, next_forward_gear, rpm_for_gear, step_longitudinal,
 };
 use crate::route::Pose;
 
@@ -368,7 +367,7 @@ impl VehicleDynamics {
     }
 
     /// Actual physical brake pedal travel (`0.0..=100.0`%), including the hold brake against `D`
-    /// creep (does not include the synthetic CAN-only shift brake pulse).
+    /// creep.
     pub const fn brake_pedal(&self) -> f32 {
         self.brake_pedal_pct
     }
@@ -450,22 +449,15 @@ impl VehicleDynamics {
         (self.lat_accel(self.speed_mps) / self.speed_mps) * dir
     }
 
-    /// Puts the transmission in `to`. When it may go there is up to [`super::Bsi::shift`].
+    /// Puts the transmission in `to`. [`super::Bsi::shift`] only allows that at a standstill, or
+    /// between `D` and `M`.
     pub fn shift(&mut self, to: GearSelector) {
         let from = self.gear_selector;
         if to == from {
             return;
         }
-        let reversing_direction = (to == GearSelector::Reverse && !self.is_reverse())
-            || (to.is_forward() && self.is_reverse());
-        if reversing_direction {
-            self.speed_mps = 0.0;
-            self.moving_reverse = false;
-        }
         self.gear_selector = to;
-        if to.is_forward() && !from.is_forward() {
-            self.forward_gear = cruising_gear_for_speed(self.speed_mps);
-        } else if !to.is_forward() {
+        if !(from.is_forward() && to.is_forward()) {
             self.forward_gear = ForwardGear::First;
             self.stt_active = false;
         }
@@ -477,8 +469,8 @@ impl VehicleDynamics {
 
     /// Applies a non-gear command, returning `true` only when dynamics state actually changed.
     /// No-op commands (e.g. `Steering(None)` when not held, `Pedals { 0, 0 }` when no pedal was
-    /// pressed, paddles outside `M`, or resetting an already-zero trip) return `false` so callers
-    /// preserve the untouched parked baseline.
+    /// pressed, paddles outside `M`, or resetting an already-zero trip) return `false`, and
+    /// callers have nothing to report.
     pub fn apply_command(&mut self, cmd: DrivingCommand) -> bool {
         match cmd {
             DrivingCommand::Pedals { gas, brake } => {
@@ -1160,7 +1152,7 @@ mod tests {
     }
 
     #[test]
-    fn braking_to_standstill_in_neutral_clears_brake_and_coasting_reengage_picks_cruising_gear() {
+    fn braking_to_standstill_in_neutral_clears_the_brake() {
         let mut d = VehicleDynamics::default();
         d.shift(GearSelector::Drive);
         for _ in 0..140 {
@@ -1172,12 +1164,6 @@ mod tests {
         for _ in 0..10 {
             step_pedals(&mut d, DRIVING_TICK, true, 0.0, 0.0);
         }
-        let coasting_kmh = d.speed_mps() * 3.6;
-        assert!(coasting_kmh > 75.0);
-        d.shift(GearSelector::Manual);
-        assert!(d.forward_gear() >= ForwardGear::Fourth, "coasting re-engage picks cruising gear");
-
-        d.shift(GearSelector::Neutral);
         for _ in 0..150 {
             step_pedals(&mut d, DRIVING_TICK, true, 0.0, 30.0);
         }
@@ -1457,30 +1443,7 @@ mod tests {
             d.yaw_rate_rad_s().to_degrees()
         );
 
-        // 4. Low-speed (<= 5 km/h) R -> D reversal zeros speed so the car stays stopped under brake
-        //    and 1 Hz IMU sees zero 180 deg yaw spike.
-        for _ in 0..30 {
-            step_target(&mut d, dt, true, 4.0);
-        }
-        assert!(d.speed_mps() > 0.5 && d.speed_mps() <= 5.0 / 3.6);
-        d.shift(GearSelector::Drive);
-        assert_eq!(d.speed_mps(), 0.0);
-        assert_eq!(d.gnss_fix().speed, 0.0);
-        for step in 1..=20 {
-            step_target(&mut d, dt, true, 0.0);
-            t_s += 0.1;
-            if step % 10 == 0 {
-                let inertia = imu.update(t_s, &d.gnss_fix());
-                assert!(
-                    inertia.rate[2].abs() < 1.0,
-                    "low-speed R -> D must stay stopped with zero yaw spike, got {:.2}",
-                    inertia.rate[2]
-                );
-            }
-        }
-        assert_eq!(d.speed_mps(), 0.0);
-
-        // 5. Final stopping tick of a backward coast in Neutral still integrates backward.
+        // 4. Final stopping tick of a backward coast in Neutral still integrates backward.
         d.shift(GearSelector::Reverse);
         d.apply_command(DrivingCommand::Steering(Some(0)));
         for _ in 0..20 {

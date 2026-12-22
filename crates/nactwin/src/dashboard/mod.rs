@@ -1033,12 +1033,7 @@ mod tests {
         ] {
             assert_eq!(english.0.iter().filter(|s| *s == label).count(), 1, "{label}");
         }
-        assert!(
-            dashboard
-                .sprites
-                .keys()
-                .any(|key| *key == SpriteKey::Layer(art::PERSONAL_BACKGROUND[0]))
-        );
+        assert!(dashboard.sprites.keys().any(|key| *key == SpriteKey::Layer(art::PERSONAL_FIELD)));
         let is_translated = |id: &str| {
             cluster::labels::labels(Language::English).is_some_and(|l| l.lettering(id).is_some())
         };
@@ -1133,12 +1128,7 @@ mod tests {
                 }
             }
         }
-        assert!(
-            dashboard
-                .sprites
-                .keys()
-                .any(|key| *key == SpriteKey::Layer(art::PERSONAL_BACKGROUND[0]))
-        );
+        assert!(dashboard.sprites.keys().any(|key| *key == SpriteKey::Layer(art::PERSONAL_FIELD)));
         assert!(!dashboard.sprites.keys().any(|key| match key {
             SpriteKey::Layer("split-road" | "split-texture") => true,
             SpriteKey::Group(ids) => ids.contains(&"split-road") || ids.contains(&"split-texture"),

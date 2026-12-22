@@ -16,7 +16,7 @@ use super::startup;
 use super::timing::{
     BrickColor, DRAWER_ROWS, LEFT_SWEEP_COLS, MOSAIC_COLS, Timing, VIEW_COUNT, smooth,
 };
-use crate::dashboard::art::{MotionRecipe, PERSONAL_BACKGROUND};
+use crate::dashboard::art::{MotionRecipe, PERSONAL_BACKGROUND, PERSONAL_FIELD};
 use crate::dashboard::hatch::HatchCell;
 
 /// Five selectable upper-cluster right-pane views in the MODE drawer's top-to-bottom order.
@@ -441,7 +441,7 @@ pub fn required_layers() -> impl Iterator<Item = &'static str> {
 
 /// The plain dark field in which `Navigation` waits for a picture: the Personal view's without its
 /// tiles.
-const NAVIGATION_FIELD: Paint = Paint::Layer(PERSONAL_BACKGROUND[0]);
+const NAVIGATION_FIELD: Paint = Paint::Layer(PERSONAL_FIELD);
 
 /// Display list for the asleep upper panel (`UpperDisplay::Dark`): only the black map slot.
 pub fn steady_asleep() -> Vec<Op> {
