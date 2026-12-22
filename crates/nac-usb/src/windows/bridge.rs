@@ -782,13 +782,15 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::super::usbip::{OP_REP_IMPORT, USBIP_RET_SUBMIT, USBIP_VERSION};
+    use nac_link::testing::{accept, accept_within};
+
     use super::*;
 
     fn spawn_fake_usbip_server(close_after_first_bulk: bool) -> (SocketAddr, JoinHandle<()>) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let addr = listener.local_addr().unwrap();
         let handle = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept(&listener);
             stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let mut req = [0u8; 40];
             stream.read_exact(&mut req).unwrap();
@@ -951,7 +953,7 @@ mod tests {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let addr = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
-            let (_stream, _) = listener.accept().unwrap();
+            let _stream = accept_within(&listener, Duration::from_secs(5));
             // Hold socket open without replying so UsbBridge::start blocks in OP_REP_IMPORT.
             thread::sleep(Duration::from_secs(2));
         });

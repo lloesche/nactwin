@@ -1016,6 +1016,7 @@ mod tests {
     use eframe::egui::{
         Align, Layout, Pos2, RawInput, Rect, ViewportEvent, ViewportId, ViewportInfo, pos2,
     };
+    use nac_link::testing::accept;
     use nac_link::{Stop, Traffic};
 
     use super::status_bar::{media_chip, phase_summary, show_if_fits};
@@ -1557,7 +1558,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept(&listener);
             stream.set_read_timeout(Some(FRAME_WAIT_TIMEOUT)).unwrap();
             stream.set_write_timeout(Some(FRAME_WAIT_TIMEOUT)).unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -1910,7 +1911,7 @@ mod tests {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let (seen_tx, seen_rx) = std::sync::mpsc::channel();
         let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept(&listener);
             let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
             assert_eq!(lines.next().unwrap().unwrap(), "hello 1");
             stream.write_all(GuestMessage::Hello { version: VERSION }.line().as_bytes()).unwrap();
@@ -1991,7 +1992,7 @@ mod tests {
         let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
         let (mic_live_tx, mic_live_rx) = std::sync::mpsc::channel();
         let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept(&listener);
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
@@ -2147,7 +2148,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept(&listener);
             stream.set_read_timeout(Some(FRAME_WAIT_TIMEOUT)).unwrap();
             stream.set_write_timeout(Some(FRAME_WAIT_TIMEOUT)).unwrap();
             let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
@@ -2324,7 +2325,7 @@ mod tests {
 
         // Explicit LVDS off overrides; disconnect on production -> update restores visibility.
         *normal.startup.lock().unwrap() = None;
-        let (mut guest, _) = listener.accept().unwrap();
+        let mut guest = accept(&listener);
         let mut lines = BufReader::new(guest.try_clone().unwrap()).lines();
         assert_eq!(lines.next().unwrap().unwrap(), format!("hello {LVDS_VERSION}"));
         guest.write_all(format!("hello {LVDS_VERSION}\ndisplay off on\n").as_bytes()).unwrap();
@@ -2349,7 +2350,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept(&listener);
             stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
             let now = Instant::now();
@@ -2411,7 +2412,7 @@ mod tests {
         }
         assert!(!prewake.app.touchscreen_on(), "VUC VisualOff keeps touchscreen dark");
 
-        let (mut guest, _) = lvds_listener.accept().unwrap();
+        let mut guest = accept(&lvds_listener);
         let mut lines = BufReader::new(guest.try_clone().unwrap()).lines();
         assert_eq!(lines.next().unwrap().unwrap(), format!("hello {LVDS_VERSION}"));
         guest
@@ -2575,7 +2576,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept(&listener);
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut line = String::new();
             assert!(reader.read_line(&mut line).unwrap() > 0);

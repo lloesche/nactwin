@@ -231,6 +231,8 @@ mod tests {
     use std::net::TcpListener;
     use std::thread;
 
+    use nac_link::testing::{accept, accept_within};
+
     use super::*;
 
     /// Runs a minimal fake guest shell that answers the ready ping and executes a canned response.
@@ -238,7 +240,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let handle = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept(&listener);
             let mut reader = io::BufReader::new(stream.try_clone().unwrap());
             let mut line = String::new();
             let mut begin_marker = None;
@@ -287,7 +289,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
-            let (_stream, _) = listener.accept().unwrap();
+            let _stream = accept_within(&listener, Duration::from_secs(5));
             thread::sleep(Duration::from_millis(600));
         });
         let stop = AtomicBool::new(false);
@@ -305,7 +307,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept(&listener);
             let _ = stream.set_nonblocking(true);
             let mut sink = [0u8; 256];
             let junk = vec![b'x'; 16 * 1024];

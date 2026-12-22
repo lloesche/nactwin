@@ -95,7 +95,7 @@ mod tests {
 
     /// The guest's end of a connection: its stream and the lines from the host.
     fn accept(listener: &TcpListener) -> (TcpStream, Lines<BufReader<TcpStream>>) {
-        let (guest, _) = listener.accept().unwrap();
+        let guest = nac_link::testing::accept(listener);
         let mut lines = BufReader::new(guest.try_clone().unwrap()).lines();
         assert_eq!(lines.next().unwrap().unwrap(), format!("hello {VERSION}"));
         (guest, lines)

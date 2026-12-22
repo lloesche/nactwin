@@ -185,6 +185,7 @@ mod tests {
     use std::thread;
     use std::time::Instant;
 
+    use nac_link::testing::accept;
     use nac_link::usbredir::{Codec, HostPacket, Status};
 
     use super::*;
@@ -220,22 +221,9 @@ mod tests {
     const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
     fn accept_peer(listener: &TcpListener) -> TcpStream {
-        listener.set_nonblocking(true).unwrap();
-        let deadline = Instant::now() + TEST_TIMEOUT;
-        loop {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    stream.set_nonblocking(false).unwrap();
-                    stream.set_read_timeout(Some(TEST_TIMEOUT)).unwrap();
-                    return stream;
-                }
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                    assert!(Instant::now() < deadline, "peer did not connect in time");
-                    thread::sleep(Duration::from_millis(10));
-                }
-                Err(err) => panic!("accept failed: {err}"),
-            }
-        }
+        let stream = accept(listener);
+        stream.set_read_timeout(Some(TEST_TIMEOUT)).unwrap();
+        stream
     }
 
     fn read_hello(stream: &mut TcpStream) {

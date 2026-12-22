@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape};
 use nac_broadcast::geo::Position;
+use nac_link::testing::accept;
 use nac_link::{Stop, Traffic};
 use nac_vuc::config::Watchdog;
 use nac_vuc::protocol::{GuestMessage, VERSION};
@@ -309,7 +310,7 @@ fn a_click_counts_although_the_status_above_grows_while_the_button_is_held() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let vnc = listener.local_addr().unwrap();
     let display = std::thread::spawn(move || {
-        let (mut viewer, _) = listener.accept().unwrap();
+        let mut viewer = accept(&listener);
         // The server's side of the RFB handshake: version, no security, accepted, a 1x1 screen
         // with a pixel format the viewer ignores and no name.
         viewer.write_all(b"RFB 003.008\n\x01\x01\0\0\0\0\0\x01\0\x01").unwrap();
@@ -337,7 +338,7 @@ fn linked_to_vuc(name: &str) -> (Harness, TcpStream) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let vuc = listener.local_addr().unwrap();
     let h = Harness::attached(name, Emulator { display: None, vuc: Some(vuc) });
-    let (mut vuc, _) = listener.accept().unwrap();
+    let mut vuc = accept(&listener);
     vuc.write_all(GuestMessage::Hello { version: VERSION }.line().as_bytes()).unwrap();
     (h, vuc)
 }

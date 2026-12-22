@@ -614,6 +614,7 @@ mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::{Ipv4Addr, TcpListener};
 
+    use nac_link::testing::accept_within;
     use nac_usb::{SecurityNotice, SetupAction, ShareState, UnsupportedBackend};
 
     use super::*;
@@ -743,8 +744,10 @@ mod tests {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let addr = listener.local_addr().unwrap();
         let handle = thread::spawn(move || {
-            for stream in listener.incoming().take(2) {
-                let Ok(mut stream) = stream else { break };
+            for _ in 0..2 {
+                let Some(mut stream) = accept_within(&listener, Duration::from_secs(5)) else {
+                    break;
+                };
                 stream.write_all(b"{\"QMP\":{\"version\":{},\"capabilities\":[]}}\r\n").unwrap();
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut line = String::new();

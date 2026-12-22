@@ -252,7 +252,7 @@ fn listen(
 
 #[cfg(test)]
 mod tests {
-    use crate::testing::wait_for;
+    use crate::testing::{accept, wait_for};
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
 
@@ -265,7 +265,7 @@ mod tests {
         let traffic = Arc::new(Traffic::default());
         let addr = listener.local_addr().unwrap();
         let link = LinkClient::spawn(addr, "hi\n".into(), |line| line == "hi", traffic.clone());
-        let (mut guest, _) = listener.accept().unwrap();
+        let mut guest = accept(&listener);
         let mut lines = BufReader::new(guest.try_clone().unwrap()).lines();
         assert_eq!(lines.next().unwrap().unwrap(), "hi");
 
@@ -281,7 +281,7 @@ mod tests {
 
         drop((guest, lines));
         wait_for(|| !link.is_ready());
-        let (again, _) = listener.accept().unwrap();
+        let again = accept(&listener);
         let mut lines = BufReader::new(again).lines();
         assert_eq!(lines.next().unwrap().unwrap(), "hi");
         drop(link);
@@ -310,7 +310,7 @@ mod tests {
                 }
             },
         );
-        let (mut guest, _) = listener.accept().unwrap();
+        let mut guest = accept(&listener);
         let mut lines = BufReader::new(guest.try_clone().unwrap()).lines();
         assert_eq!(lines.next().unwrap().unwrap(), "hi");
         guest.write_all(b"before\nhi\nafter\n").unwrap();
@@ -334,7 +334,7 @@ mod tests {
             |_| {},
         );
         for _ in 0..2 {
-            let (mut guest, _) = listener.accept().unwrap();
+            let mut guest = accept(&listener);
             let mut lines = BufReader::new(guest.try_clone().unwrap()).lines();
             assert_eq!(lines.next().unwrap().unwrap(), "hi");
             // Sent before greeting: dropped, never interleaves ahead of `on_greet`.

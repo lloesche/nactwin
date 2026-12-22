@@ -148,6 +148,8 @@ mod tests {
     use std::net::TcpListener;
     use std::thread;
 
+    use nac_link::testing::accept;
+
     use super::*;
 
     #[test]
@@ -155,7 +157,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept(&listener);
             let mut reader = io::BufReader::new(stream.try_clone().unwrap());
             let mut hello = String::new();
             reader.read_line(&mut hello).unwrap();

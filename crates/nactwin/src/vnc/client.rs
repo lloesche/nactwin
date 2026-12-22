@@ -88,6 +88,8 @@ fn session(
 
 #[cfg(test)]
 mod tests {
+    use nac_link::testing::accept;
+
     use super::*;
     use std::io::Read;
     use std::net::TcpListener;
@@ -96,7 +98,7 @@ mod tests {
 
     /// A tiny RFB server: handshake, then one 2×1 raw update.
     fn serve_once(listener: &TcpListener) {
-        let (mut s, _) = listener.accept().unwrap();
+        let mut s = accept(listener);
         s.write_all(b"RFB 003.008\n").unwrap();
         let mut buf = [0u8; 12];
         s.read_exact(&mut buf).unwrap();

@@ -81,8 +81,43 @@ impl LineBuffer {
 /// Helpers for tests of links.
 #[cfg(any(test, feature = "testing"))]
 pub mod testing {
+    use std::io;
+    use std::net::{TcpListener, TcpStream};
     use std::thread;
     use std::time::{Duration, Instant};
+
+    /// How long [`accept`] waits: long enough for a busy machine, as only a failing test waits
+    /// this long.
+    const ACCEPT_LIMIT: Duration = Duration::from_secs(30);
+
+    /// The next connection to `listener`; panics if none comes. Tests use this in place of
+    /// [`TcpListener::accept`], which could wait for good, and with it whoever joins its thread.
+    /// The listener stays non-blocking; the connection is blocking.
+    pub fn accept(listener: &TcpListener) -> TcpStream {
+        accept_within(listener, ACCEPT_LIMIT).expect("a client connects")
+    }
+
+    /// The next connection to `listener`, if one comes within `limit`. For clients that may give
+    /// up while they connect: on macOS such a connection never reaches the listener.
+    pub fn accept_within(listener: &TcpListener, limit: Duration) -> Option<TcpStream> {
+        listener.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + limit;
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    stream.set_nonblocking(false).unwrap();
+                    return Some(stream);
+                }
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    if Instant::now() >= deadline {
+                        return None;
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(err) => panic!("accepting a connection: {err}"),
+            }
+        }
+    }
 
     /// Waits up to five seconds for `condition`, which a link's thread makes true; panics
     /// after that.
@@ -98,6 +133,24 @@ pub mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_test_waits_for_a_client_only_so_long() {
+        use std::io::Read;
+        use std::net::{TcpListener, TcpStream};
+        use std::time::Duration;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        assert!(testing::accept_within(&listener, Duration::from_millis(20)).is_none());
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut accepted = testing::accept(&listener);
+        let closing = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(client);
+        });
+        assert_eq!(accepted.read(&mut [0]).unwrap(), 0, "the connection blocks until it closes");
+        closing.join().unwrap();
+    }
 
     #[test]
     fn a_byte_stream_splits_into_lines() {

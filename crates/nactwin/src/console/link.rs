@@ -99,6 +99,8 @@ mod tests {
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
+    use nac_link::testing::accept;
+
     use super::*;
 
     /// Waits until `done` holds for the link, polling on its notifications.
@@ -126,7 +128,7 @@ mod tests {
             let _ = net::lock(&tx).send(());
         });
 
-        let (mut guest, _) = listener.accept().unwrap();
+        let mut guest = accept(&listener);
         guest.write_all(b"Booting Linux\r\n").unwrap();
         wait_for(&link, &rx, |link| screen_text(link).starts_with("Booting Linux"));
         link.send(b"uname\r");
@@ -138,7 +140,7 @@ mod tests {
 
         // The emulator drops the connection: the link comes back, keeping what it had.
         drop(guest);
-        let (mut guest, _) = listener.accept().unwrap();
+        let mut guest = accept(&listener);
         guest.write_all(b"login: ").unwrap();
         wait_for(&link, &rx, |link| screen_text(link).contains("login:"));
         assert!(screen_text(&link).starts_with("Booting Linux"));

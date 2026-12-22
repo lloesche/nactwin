@@ -279,6 +279,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use nac_link::deadline::{Stop, stopped};
+    use nac_link::testing::{accept, accept_within};
 
     use super::*;
 
@@ -287,7 +288,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
+            let stream = accept(&listener);
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut writer = stream;
             writer.write_all(b"{\"QMP\": {\"version\": {}}}\n").unwrap();
@@ -415,9 +416,8 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
-            let (s1, _) = listener.accept().unwrap();
-            let (s2, _) = listener.accept().unwrap();
-            (s1, s2)
+            // Kept open; a client that gives up while it connects may never arrive.
+            [(); 2].map(|()| accept_within(&listener, Duration::from_secs(5)))
         });
 
         let start = Instant::now();
@@ -451,7 +451,7 @@ mod tests {
         let done = Stop::default();
         let server_done = done.clone();
         let server = thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
+            let stream = accept(&listener);
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut writer = stream;
             writer.write_all(b"{\"QMP\": {\"version\": {}}}\n").unwrap();
@@ -487,7 +487,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
             // 1. Unterminated stream exceeding MAX_LINE.
-            let (mut writer, _) = listener.accept().unwrap();
+            let mut writer = accept(&listener);
             let chunk = vec![b'x'; 64 * 1024];
             for _ in 0..((MAX_LINE / chunk.len()) + 2) {
                 if writer.write_all(&chunk).is_err() {
@@ -496,7 +496,7 @@ mod tests {
             }
             drop(writer);
             // 2. Single newline-terminated line whose length exceeds MAX_LINE by 1 byte.
-            let (mut writer, _) = listener.accept().unwrap();
+            let mut writer = accept(&listener);
             let mut line = vec![b'y'; MAX_LINE];
             line.push(b'\n');
             let _ = writer.write_all(&line);

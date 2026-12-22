@@ -291,6 +291,8 @@ mod tests {
     use std::sync::mpsc;
     use std::thread;
 
+    use nac_link::testing::accept;
+
     use super::*;
 
     /// Generous deadline for loopback handshakes that must succeed regardless of host load.
@@ -320,7 +322,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let guest = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept(&listener);
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut received = read_line(&mut reader);
             stream.write_all(format!("hello {version}\nmode user-on\n").as_bytes()).unwrap();
@@ -376,7 +378,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let guest = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept(&listener);
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             assert_eq!(read_line(&mut reader), "hello 1\n");
             stream.write_all(b"hello 1\n").unwrap();
@@ -397,7 +399,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let (waiting_tx, waiting_rx) = mpsc::channel();
         let guest = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept(&listener);
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             assert_eq!(read_line(&mut reader), "hello 1\n");
             stream.write_all(b"hello 1\n").unwrap();
@@ -430,7 +432,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let (waiting_tx, waiting_rx) = mpsc::channel();
         let guest = thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
+            let stream = accept(&listener);
             let mut reader = BufReader::new(stream);
             assert_eq!(read_line(&mut reader), "hello 1\n");
             waiting_tx.send(()).unwrap();
@@ -462,7 +464,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let (announced_tx, announced_rx) = mpsc::channel();
         let guest = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept(&listener);
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             assert_eq!(read_line(&mut reader), "hello 1\n");
             stream.write_all(b"hello 1\nmode user-on\n").unwrap();
@@ -529,7 +531,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let guest = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept(&listener);
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             assert_eq!(read_line(&mut reader), "hello 1\n");
             stream.write_all(b"hello 1\nmode shutdown\npower off\n").unwrap();
@@ -550,7 +552,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let guest = thread::spawn(move || {
-            let (mut first, _) = listener.accept().unwrap();
+            let mut first = accept(&listener);
             let mut reader = BufReader::new(first.try_clone().unwrap());
             assert_eq!(read_line(&mut reader), "hello 1\n");
             first.write_all(b"hello 1\nmode shutdown\n").unwrap();
@@ -558,7 +560,7 @@ mod tests {
             drain_until_eof(&mut reader);
             drop((reader, first));
 
-            let (mut second, _) = listener.accept().unwrap();
+            let mut second = accept(&listener);
             let mut reader = BufReader::new(second.try_clone().unwrap());
             assert_eq!(read_line(&mut reader), "hello 1\n");
             second.write_all(b"hello 1\n").unwrap();
@@ -595,7 +597,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let guest = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept(&listener);
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut received = read_line(&mut reader);
             stream.write_all(b"hello 1\nmode user-on\n").unwrap();
@@ -627,7 +629,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let guest = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept(&listener);
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             assert_eq!(read_line(&mut reader), "hello 1\n");
             stream.write_all(b"hello 1\nmode shutdown\npower off\n").unwrap();
@@ -644,7 +646,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let (sent_tx, sent_rx) = mpsc::channel();
         let guest = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept(&listener);
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             assert_eq!(read_line(&mut reader), "hello 1\n");
             stream.write_all(b"hello 1\nmode user-on\n").unwrap();
