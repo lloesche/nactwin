@@ -1219,12 +1219,16 @@ mod tests {
         app.vehicle.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 20.0 });
     }
 
+    fn idle() -> (Color32, String) {
+        unreachable!("the unit isn't idle")
+    }
+
     #[test]
     fn sleeping_the_bus_reports_shutdown_while_the_emulator_is_running() {
         let phase = Phase::Running { endpoints: test_endpoints(), version: Some("21".into()) };
         for (phase, attached) in [(&phase, false), (&Phase::Collecting, true)] {
             assert_eq!(
-                phase_summary(phase, None, attached, Some(nac_vuc::sys::AppMode::Shutdown)),
+                phase_summary(phase, None, attached, Some(nac_vuc::sys::AppMode::Shutdown), idle),
                 (BUSY, "switching off".into())
             );
         }
@@ -1240,16 +1244,16 @@ mod tests {
             (Some(System::FactoryLoading), "loading the new unit in the factory"),
             (Some(System::Update), "installing the firmware update"),
         ] {
-            let (dot, message) = phase_summary(&phase, Stage::local(system), false, None);
+            let (dot, message) = phase_summary(&phase, Stage::local(system), false, None, idle);
             assert_ne!(dot, GOOD);
             assert_eq!(message, expected);
         }
         assert_eq!(
-            phase_summary(&phase, Stage::local(Some(System::Production)), false, None),
+            phase_summary(&phase, Stage::local(Some(System::Production)), false, None, idle),
             (GOOD, "running firmware 21".into())
         );
         assert_eq!(
-            phase_summary(&Phase::Collecting, None, true, None).1,
+            phase_summary(&Phase::Collecting, None, true, None, idle).1,
             "attached to a running emulator"
         );
     }

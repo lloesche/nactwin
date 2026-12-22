@@ -129,10 +129,11 @@ As in the car, the lever only moves while the car stands and the brake is presse
 and `M` it moves freely.
 
 The sidebar's *Autopilot* button hands the car to a driver who follows the route from where the car
-is: both pedals are released, the lever goes to `D` if the car stands, and it sets off. Off, the car
-is yours. It keeps to speed limits as people do: mostly closely, now and then up to 10 km/h slower
-or 20 faster, never changing abruptly. It is off at every start. *Hamburg loop* and a new destination put the car at the start of
-that route and switch it on.
+is: both pedals are released, the lever goes to `D` if the car stands, and it sets off. That needs
+the ignition on. Off, the car is yours; `P`, `R`, `N` and switching the ignition off end it, too. It
+keeps to speed limits as people do: mostly closely, now and then up to 10 km/h slower or 20 faster,
+never changing abruptly. *Hamburg loop* and a new destination put the car at the start of that route
+and, with the ignition on, let it drive.
 
 The sidebar's *Vehicle* section has a fuel slider and live telemetry. The accelerator and
 brake control speed independently of steering. With the autopilot on, it keeps steering while
@@ -316,15 +317,15 @@ the keyboard (a frame marks it), a press elsewhere in the cockpit takes it away;
 wheel scrolls back, a drag selects for copying. The app's "Serial console" button
 enlarges it over the cockpit; `--console` does so as soon as the unit starts.
 
-Click the top bezel to fold the laptop down and reveal the pedals. Click the thin lower edge
-to open it again. At the first start it is closed; the app remembers its position in `settings.json`
-(`laptop_closed`). The console keeps running with the lid closed. Press the accelerator or brake and drag up to increase pressure,
-down to ease off. Letting go holds the setting. Pressing the other pedal releases the first.
-Below 20% the brake eases into a soft stop at 8% for creeping. Pull farther down to release it.
-The left and right paddles request one downshift and upshift per pull. Only their exposed
-parts respond. The picture follows your foot even when the limiter reduces engine
-power. With both pedals released it shows automatic acceleration and braking. Covering the
-window or losing focus ends a drag and keeps the selected pressure.
+Click the top bezel to fold the laptop down and reveal the pedals. Click the thin lower edge to open
+it again. At the first start it is closed; the app remembers its position in `settings.json`
+(`laptop_closed`). The console keeps running with the lid closed. Press the accelerator or brake and
+drag up to increase pressure, down to ease off. Letting go holds the setting. Pressing the other
+pedal releases the first. Below 20% the brake eases into a soft stop at 8% for creeping. Pull
+farther down to release it. The left and right paddles request one downshift and upshift per pull.
+Only their exposed parts respond. The picture follows your foot even when the limiter reduces engine
+power. With both pedals released it shows automatic acceleration and braking. Covering the window or
+losing focus ends a drag and keeps the selected pressure.
 
 ## Standalone app (`make dist`)
 
@@ -466,6 +467,7 @@ applies the next time **Start SSH forwarding** is pressed.
 
 ## Logs
 
+The log says where the simulated car drives, a typed address included, and stays on this computer.
 The app writes its `log` output (UTC timestamps, level, module) synchronously both to stderr (for
 terminal runs) and to one unbuffered file per run in `nactwin-data/logs/`, named by UTC start time
 (`nactwin-YYYY-MM-DD_HH-MM-SSZ.log`). Panics are logged to the same file before the default panic

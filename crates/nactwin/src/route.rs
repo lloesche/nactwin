@@ -1,9 +1,10 @@
 //! Driving the simulated car along a list of points, the way a calm driver would.
 //!
 //! A [`Route`] is planned once: its points, corners and all, become a line a car can drive
-//! (`line`), and every place on it gets the speed that its bends, the road's speed limit and the
-//! braking ahead allow. A [`Follower`] then looks at the car's [`Pose`] ten times a second and answers
-//! with the steering wheel's angle and a target speed.
+//! (`line`), and every place on it gets the speed that its bends allow and the one that the road's
+//! limits allow, each with the braking ahead. A [`Follower`] then looks at the car's [`Pose`] ten
+//! times a second and answers with the steering wheel's angle and a target speed. How closely it
+//! keeps to the limits is up to its [`Mood`].
 //!
 //! All geometry happens in metres on a Mercator projection scaled at the route's start (`plane`),
 //! keeping headings conformal over long routes.

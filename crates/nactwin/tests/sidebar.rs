@@ -418,10 +418,8 @@ fn editing_and_resetting_the_car_place_in_the_sidebar_validates_and_saves() {
     let mut h = Harness::new("place", UserSettings::default(), false);
     assert!(h.app.vehicle().has_route(), "starts on the bundled Hamburg loop");
 
-    // The autopilot drives the default Hamburg loop without writing settings.json.
+    // With the ignition off and nothing typed, the autopilot button does nothing.
     h.click_text("Autopilot off");
-    assert!(h.app.vehicle().autopilot());
-    h.click_text("Autopilot on");
     assert!(!h.app.vehicle().autopilot());
     assert!(!h.data_dir.join(nactwin::settings::FILE).exists(), "default loop is a no-op");
 

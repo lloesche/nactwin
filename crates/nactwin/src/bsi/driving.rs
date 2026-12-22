@@ -53,18 +53,16 @@ impl Bsi {
     }
 
     /// Hands the car to the autopilot, which drives the route from where the car is, or back to
-    /// the user. Taking over, it lifts the user's feet off the pedals, and in a standing car it
-    /// shifts to `D`. Without a route it stays off.
+    /// the user. Taking over, it lifts the user's feet off the pedals and shifts a standing car
+    /// to `D`. It stays off where [`Self::autopilot_refusal`] has a reason.
     pub fn set_autopilot(&mut self, on: bool) -> BsiUpdate {
-        let on = on && self.route_driver.is_some();
-        if on == self.autopilot {
-            return BsiUpdate::default();
-        }
-        log::info!("driving: autopilot {}", if on { "on" } else { "off" });
-        self.autopilot = on;
-        if on {
+        if !on {
+            self.end_autopilot();
+        } else if !self.autopilot && self.autopilot_refusal().is_none() {
+            log::info!("driving: autopilot on");
+            self.autopilot = true;
             self.dynamics.apply_command(DrivingCommand::Pedals { gas: 0.0, brake: 0.0 });
-            if self.runs() && self.dynamics.speed_mps() == 0.0 {
+            if !self.dynamics.inputs().gear_selector.is_forward() {
                 self.dynamics.shift(GearSelector::Drive);
             }
             self.route_driver_takes_over();
@@ -72,9 +70,31 @@ impl Bsi {
         self.project_driving()
     }
 
-    /// Whether the autopilot is on. It drives in `D` and `M`.
+    /// Whether the autopilot drives the car. Leaving `D` and `M`, switching the ignition off and
+    /// moving the car to another place end that.
     pub const fn autopilot(&self) -> bool {
         self.autopilot
+    }
+
+    /// Why the autopilot can't take over now.
+    pub fn autopilot_refusal(&self) -> Option<&'static str> {
+        if self.route_driver.is_none() {
+            Some("Enter a destination or choose the Hamburg loop first.")
+        } else if !self.runs() {
+            Some("Start the car first.")
+        } else if self.dynamics.speed_mps() > 0.0
+            && !self.dynamics.inputs().gear_selector.is_forward()
+        {
+            Some("Stop the car first.")
+        } else {
+            None
+        }
+    }
+
+    fn end_autopilot(&mut self) {
+        if std::mem::take(&mut self.autopilot) {
+            log::info!("driving: autopilot off");
+        }
     }
 
     /// The autopilot's hands take the wheel at its present angle.
@@ -91,10 +111,9 @@ impl Bsi {
         self.project_driving()
     }
 
-    /// Parks the car at `origin` with no foot on the pedals and the autopilot off.
+    /// Parks the car at `origin` with no foot on the pedals.
     fn reset_to_origin(&mut self, origin: nac_gnss::fix::Fix) {
         log::info!("driving: the car moves to {:.5}, {:.5}", origin.latitude, origin.longitude);
-        self.autopilot = false;
         self.dynamics.apply_command(DrivingCommand::Pedals { gas: 0.0, brake: 0.0 });
         self.reset_driving_motion();
         self.dynamics.set_origin(origin);
@@ -134,8 +153,7 @@ impl Bsi {
         self.dynamics.shift(to);
         if !to.is_forward() {
             self.regulation.pause_cruise();
-        } else if !from.is_forward() {
-            self.route_driver_takes_over();
+            self.end_autopilot();
         }
         log::info!("driving: {from:?} -> {to:?}");
         Ok(self.project_driving())
@@ -175,15 +193,17 @@ impl Bsi {
         if foot != foot_was {
             log::info!("driving: pedals {}", if foot { "pressed" } else { "released" });
         }
-        if was_held && !held {
+        if was_held && !held && self.autopilot {
             self.route_driver_takes_over();
         }
         self.when_powered(Self::project_driving)
     }
 
     /// Returns moving vehicle state cleanly to parked while preserving cumulative car counters
-    /// (odometer, Trip 1/2, wheel ticks, fuel level, and range average) and held user pedals.
+    /// (odometer, Trip 1/2, wheel ticks, fuel level, and range average) and held user pedals. The
+    /// autopilot ends.
     pub fn reset_driving_motion(&mut self) {
+        self.end_autopilot();
         self.dynamics.reset_motion_to_parked();
         self.regulation.pause_cruise();
         self.driving_tick_at = None;
@@ -231,16 +251,6 @@ impl Bsi {
         } else {
             LongitudinalInput::pedals(0.0, 0.0)
         }
-    }
-
-    /// Whether the route driver is active (route loaded, forward gear `D`/`M`, ignition on, and
-    /// 12 V battery connected). Independent of whether the user is holding the steering wheel:
-    /// holding the wheel takes only steering while the route driver keeps the speed.
-    fn route_driving(&self) -> bool {
-        self.route_driver.is_some()
-            && self.autopilot
-            && self.dynamics.inputs().gear_selector.is_forward()
-            && self.runs()
     }
 
     /// Whether the user's foot is on the brake.
@@ -310,11 +320,11 @@ impl Bsi {
 
     /// Computes longitudinal demand and optional route-driver steering for one [`DRIVING_TICK`].
     ///
-    /// Hands and feet are independent: in `D`/`M` with a route loaded, holding the steering wheel
+    /// Hands and feet are independent: while the autopilot drives, holding the steering wheel
     /// takes only steering (the route driver keeps the road's speed), pressing a pedal takes only
     /// speed (the route driver keeps steering), and releasing either hands it back.
     fn step_route_and_control(&mut self) -> (LongitudinalInput, Option<i16>) {
-        if self.route_driving() {
+        if self.autopilot {
             let pose = self.dynamics.pose();
             let wheel_held = self.dynamics.steering_wheel_held();
             if let Some(driver) = self.route_driver.as_mut() {
@@ -436,6 +446,41 @@ mod tests {
             bsi.tick(now);
         }
         assert!(bsi.can().speed_kmh() > 20, "{} km/h", bsi.can().speed_kmh());
+    }
+
+    #[test]
+    fn the_autopilot_is_only_on_while_it_can_drive() {
+        let mut now = Instant::now();
+        let mut bsi = Bsi::default();
+        bsi.set_route(Route::hamburg_loop());
+        bsi.set_autopilot(true);
+        assert!(!bsi.autopilot(), "the ignition is off");
+        bsi.switch_ignition(true, now);
+        bsi.set_autopilot(true);
+        assert!(bsi.autopilot());
+        bsi.switch_ignition(false, now);
+        bsi.switch_ignition(true, now);
+        assert!(!bsi.autopilot(), "the ignition was off");
+
+        bsi.brake_and_shift(GearSelector::Reverse);
+        for _ in 0..30 {
+            now += DRIVING_TICK;
+            bsi.tick(now);
+        }
+        assert!(bsi.dynamics().speed_mps() > 0.0);
+        bsi.set_autopilot(true);
+        assert!(!bsi.autopilot(), "the car rolls backwards");
+
+        bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 50.0 });
+        for _ in 0..30 {
+            now += DRIVING_TICK;
+            bsi.tick(now);
+        }
+        bsi.set_autopilot(true);
+        assert!(bsi.autopilot());
+        bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 50.0 });
+        bsi.shift(GearSelector::Park).unwrap();
+        assert!(!bsi.autopilot(), "P stops it");
     }
 
     #[test]

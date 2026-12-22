@@ -91,7 +91,8 @@ impl Pedal {
 }
 
 impl Pedals {
-    /// Start each frame with the pressure the car has, never the automatic driver's output. Later events in this frame see earlier requests.
+    /// Start each frame with the pressure the car has, never the automatic driver's output. Later
+    /// events in this frame see earlier requests.
     pub(super) fn begin_frame(&mut self, vehicle: &super::Bsi, exposed: bool) {
         self.exposed = exposed;
         if !self.exposed {

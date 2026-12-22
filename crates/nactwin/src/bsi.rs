@@ -97,9 +97,9 @@ pub struct Bsi {
     dynamics: VehicleDynamics,
     /// When the simulated car moves on by a tick, while the ignition is on.
     driving_tick_at: Option<Instant>,
-    /// Active route autopilot state (optional; active only in forward gear `D` / `M`).
+    /// The route, if there is one, and who can drive it.
     route_driver: Option<RouteDriver>,
-    /// Whether the route's driver drives, or the user.
+    /// Whether `route_driver` drives, or the user: only with the ignition on, in `D` or `M`.
     autopilot: bool,
     /// When the trip was last written to the log.
     trip_logged_at: Option<Instant>,

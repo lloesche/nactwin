@@ -1,16 +1,19 @@
 //! How a human keeps to a speed limit: sometimes something is in the way, sometimes the road is
 //! free and the foot gets heavy.
 
+use crate::bsi::DRIVING_TICK;
+
 /// At most this much slower and faster than the limit (km/h), at limits from [`FULL_FROM`] up;
 /// below them, less in proportion. The farther from the limit, the rarer.
 const SLOWER: f64 = 10.0;
 const FASTER: f64 = 20.0;
 const FULL_FROM: f64 = 50.0;
+const TICKS_PER_SECOND: f64 = 1.0 / DRIVING_TICK.as_secs_f64();
 /// How long a mood lasts, in ticks: 10 to 50 seconds.
-const SHORTEST: u64 = 100;
-const LONGEST: u64 = 500;
-/// How fast one mood turns into the next (km/h per tick).
-const CHANGE: f64 = 0.08;
+const SHORTEST: u64 = (10.0 * TICKS_PER_SECOND) as u64;
+const LONGEST: u64 = (50.0 * TICKS_PER_SECOND) as u64;
+/// How fast one mood turns into the next (km/h per tick): by 0.8 km/h in a second.
+const CHANGE: f64 = 0.8 / TICKS_PER_SECOND;
 
 /// Wanders around the speed limit, the same way at every start.
 #[derive(Clone, Debug)]

@@ -50,18 +50,18 @@ impl StatusBar<'_> {
         } else if !self.battery_connected && !matches!(self.session.phase(), Phase::Failed { .. }) {
             let dot = if self.session.has_machine_work() { BUSY } else { MUTED };
             (dot, "battery disconnected".into())
-        } else if matches!(self.session.phase(), Phase::Collecting) && !self.attached {
+        } else {
             // The sidebar, which says so too, may be hidden.
-            match self.session.notices().last().filter(|notice| notice.is_error) {
+            let idle = || match self.session.notices().last().filter(|notice| notice.is_error) {
                 Some(notice) => (ALERT, notice.text.clone()),
                 None => (MUTED, idle_title(self.session, self.ignition_on).into()),
-            }
-        } else {
+            };
             phase_summary(
                 self.session.phase(),
                 self.session.startup(),
                 self.attached,
                 self.vuc.mode,
+                idle,
             )
         };
         let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
@@ -117,6 +117,7 @@ pub(super) fn phase_summary(
     startup: Option<Stage>,
     attached: bool,
     mode: Option<nac_vuc::sys::AppMode>,
+    idle: impl FnOnce() -> (Color32, String),
 ) -> (Color32, String) {
     let controller = crate::ui::vuc_phase(mode)
         .map(|(title, busy)| (if busy { BUSY } else { GOOD }, title.to_ascii_lowercase()));
@@ -124,7 +125,7 @@ pub(super) fn phase_summary(
         Phase::Collecting if attached => controller.unwrap_or_else(|| {
             (Color32::from_rgb(64, 190, 210), "attached to a running emulator".into())
         }),
-        Phase::Collecting => (MUTED, "off".into()),
+        Phase::Collecting => idle(),
         Phase::Preparing(p) => (BUSY, format!("preparing: {}", p.stage)),
         Phase::Launching => (BUSY, "starting the emulator".into()),
         Phase::Running { version, .. } => match startup {

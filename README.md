@@ -152,19 +152,18 @@ Sources and tools of other projects are pinned, checked and, like the parts, kep
 repository; [what is in the executable](docs/distribution.md) lists what is.
 
 The dashboard app is `nactwin` (`nactwin --help`): drop the firmware and map update packages onto
-the executable or its window, then press the brake and START/STOP as in the car (or start it with `--start`): the
-head unit powers on, the firmware is decrypted and booted in the emulator, and the cockpit shows its
-two outputs. By default STOP blanks the screens and mutes audio. Before the bus sleeps, START
-resumes the session. The power/volume knob can also resume it unless power save is active.
-The app's own messages appear in the sidebar. `make` bundles the emulator runtime in the portable
-executable. The app keeps its data in `nactwin-data` alongside it, or as a Mac app bundle in
-`~/Library/Application Support/nactwin` ([Data folder](docs/dashboard.md#data-folder), also on how
-to remove everything). Like the car, the unit keeps
-what is installed on it: once the firmware (and maps) are installed, START boots them without the
-packages, and a package dropped later is an update, installed at the next start. A fresh unit
-goes through factory loading and update before the first production boot. Later starts reuse
-the NAND and eMMC. A laptop in the cockpit shows the debug UART's boot messages and
-provides a root shell. See [docs/emulator.md](docs/emulator.md) for the
+the executable or its window, then press the brake and START/STOP as in the car (or start it with
+`--start`): the head unit powers on, the firmware is decrypted and booted in the emulator, and the
+cockpit shows its two outputs. By default STOP blanks the screens and mutes audio. Before the bus
+sleeps, START resumes the session. The power/volume knob can also resume it unless power save is
+active. The app's own messages appear in the sidebar. `make` bundles the emulator runtime in the
+portable executable. The app keeps its data in `nactwin-data` alongside it, or as a Mac app bundle
+in `~/Library/Application Support/nactwin` ([Data folder](docs/dashboard.md#data-folder), also on
+how to remove everything). Like the car, the unit keeps what is installed on it: once the firmware
+(and maps) are installed, START boots them without the packages, and a package dropped later is an
+update, installed at the next start. A fresh unit goes through factory loading and update before the
+first production boot. Later starts reuse the NAND and eMMC. A laptop in the cockpit shows the debug
+UART's boot messages and provides a root shell. See [docs/emulator.md](docs/emulator.md) for the
 runtime and `--vnc` to show an emulator started separately.
 
 ### Dashboard network requests

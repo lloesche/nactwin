@@ -203,8 +203,7 @@ impl Sidebar {
 
         ui.heading("Vehicle");
         let mut actions = vehicle_section(ui, vehicle, now, attached);
-        let autopilot = vehicle.has_route().then(|| vehicle.autopilot());
-        let (place_changed, route_cmd) = self.place.show(ui, &mut self.settings, autopilot);
+        let (place_changed, route_cmd) = self.place.show(ui, &mut self.settings, vehicle);
         if place_changed {
             self.apply_and_save_settings(session);
         }
