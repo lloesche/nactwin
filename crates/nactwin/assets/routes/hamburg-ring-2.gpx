@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<gpx version="1.1" creator="nactwin" xmlns="http://www.topografix.com/GPX/1/1">
+<gpx version="1.1" creator="nactwin" xmlns="http://www.topografix.com/GPX/1/1" xmlns:nactwin="https://github.com/lloesche/nactwin">
   <metadata><name>Hamburg: Ring 2, A 1, A 7, Elbchaussee</name><copyright author="OpenStreetMap contributors"><license>https://opendatacommons.org/licenses/odbl/1-0/</license></copyright></metadata>
+  <!-- maxspeed (km/h, or none) holds from its point to the next one that has it. -->
   <trk><trkseg>
-    <trkpt lat="53.548016" lon="9.954446"/>
+    <trkpt lat="53.548016" lon="9.954446"><extensions><nactwin:maxspeed>50</nactwin:maxspeed></extensions></trkpt>
     <trkpt lat="53.548025" lon="9.954454"/>
     <trkpt lat="53.548610" lon="9.954883"/>
     <trkpt lat="53.549203" lon="9.955255"/>
@@ -875,7 +876,7 @@
     <trkpt lat="53.541042" lon="10.083641"/>
     <trkpt lat="53.540736" lon="10.083734"/>
     <trkpt lat="53.540381" lon="10.083745"/>
-    <trkpt lat="53.540245" lon="10.083754"/>
+    <trkpt lat="53.540245" lon="10.083754"><extensions><nactwin:maxspeed>60</nactwin:maxspeed></extensions></trkpt>
     <trkpt lat="53.539572" lon="10.083759"/>
     <trkpt lat="53.539398" lon="10.083721"/>
     <trkpt lat="53.539258" lon="10.083694"/>
@@ -1022,7 +1023,7 @@
     <trkpt lat="53.514109" lon="10.084659"/>
     <trkpt lat="53.513002" lon="10.086433"/>
     <trkpt lat="53.512860" lon="10.086661"/>
-    <trkpt lat="53.512668" lon="10.086978"/>
+    <trkpt lat="53.512668" lon="10.086978"><extensions><nactwin:maxspeed>50</nactwin:maxspeed></extensions></trkpt>
     <trkpt lat="53.512545" lon="10.087107"/>
     <trkpt lat="53.512164" lon="10.087664"/>
     <trkpt lat="53.512102" lon="10.087755"/>
@@ -1044,7 +1045,7 @@
     <trkpt lat="53.509839" lon="10.090314"/>
     <trkpt lat="53.509639" lon="10.090359"/>
     <trkpt lat="53.509438" lon="10.090382"/>
-    <trkpt lat="53.509145" lon="10.090395"/>
+    <trkpt lat="53.509145" lon="10.090395"><extensions><nactwin:maxspeed>60</nactwin:maxspeed></extensions></trkpt>
     <trkpt lat="53.508941" lon="10.090364"/>
     <trkpt lat="53.508822" lon="10.090322"/>
     <trkpt lat="53.508692" lon="10.090238"/>
@@ -1056,7 +1057,7 @@
     <trkpt lat="53.507979" lon="10.088575"/>
     <trkpt lat="53.507852" lon="10.087804"/>
     <trkpt lat="53.507739" lon="10.087005"/>
-    <trkpt lat="53.507684" lon="10.086484"/>
+    <trkpt lat="53.507684" lon="10.086484"><extensions><nactwin:maxspeed>80</nactwin:maxspeed></extensions></trkpt>
     <trkpt lat="53.507672" lon="10.086385"/>
     <trkpt lat="53.507658" lon="10.086277"/>
     <trkpt lat="53.507626" lon="10.085982"/>
@@ -1067,7 +1068,7 @@
     <trkpt lat="53.507250" lon="10.080769"/>
     <trkpt lat="53.507282" lon="10.080047"/>
     <trkpt lat="53.507323" lon="10.079332"/>
-    <trkpt lat="53.507422" lon="10.078222"/>
+    <trkpt lat="53.507422" lon="10.078222"><extensions><nactwin:maxspeed>60</nactwin:maxspeed></extensions></trkpt>
     <trkpt lat="53.507499" lon="10.077515"/>
     <trkpt lat="53.507592" lon="10.076784"/>
     <trkpt lat="53.507610" lon="10.076654"/>
@@ -1093,7 +1094,7 @@
     <trkpt lat="53.509511" lon="10.054246"/>
     <trkpt lat="53.509517" lon="10.053989"/>
     <trkpt lat="53.509534" lon="10.053181"/>
-    <trkpt lat="53.509591" lon="10.050982"/>
+    <trkpt lat="53.509591" lon="10.050982"><extensions><nactwin:maxspeed>80</nactwin:maxspeed></extensions></trkpt>
     <trkpt lat="53.509673" lon="10.047679"/>
     <trkpt lat="53.509692" lon="10.047011"/>
     <trkpt lat="53.509692" lon="10.045681"/>
@@ -1147,7 +1148,7 @@
     <trkpt lat="53.501181" lon="10.038779"/>
     <trkpt lat="53.500961" lon="10.038752"/>
     <trkpt lat="53.500668" lon="10.038696"/>
-    <trkpt lat="53.500153" lon="10.038554"/>
+    <trkpt lat="53.500153" lon="10.038554"><extensions><nactwin:maxspeed>100</nactwin:maxspeed></extensions></trkpt>
     <trkpt lat="53.499746" lon="10.038368"/>
     <trkpt lat="53.499380" lon="10.038165"/>
     <trkpt lat="53.499220" lon="10.038069"/>
@@ -1155,7 +1156,7 @@
     <trkpt lat="53.498736" lon="10.037742"/>
     <trkpt lat="53.498647" lon="10.037673"/>
     <trkpt lat="53.496900" lon="10.036230"/>
-    <trkpt lat="53.496269" lon="10.035740"/>
+    <trkpt lat="53.496269" lon="10.035740"><extensions><nactwin:maxspeed>120</nactwin:maxspeed></extensions></trkpt>
     <trkpt lat="53.494186" lon="10.033998"/>
     <trkpt lat="53.494138" lon="10.033957"/>
     <trkpt lat="53.493639" lon="10.033536"/>
@@ -1253,7 +1254,7 @@
     <trkpt lat="53.397457" lon="10.025347"/>
     <trkpt lat="53.396501" lon="10.024918"/>
     <trkpt lat="53.396357" lon="10.024798"/>
-    <trkpt lat="53.395124" lon="10.024076"/>
+    <trkpt lat="53.395124" lon="10.024076"><extensions><nactwin:maxspeed>100</nactwin:maxspeed></extensions></trkpt>
     <trkpt lat="53.394969" lon="10.023949"/>
     <trkpt lat="53.394382" lon="10.023564"/>
     <trkpt lat="53.394089" lon="10.023353"/>
@@ -1268,7 +1269,7 @@
     <trkpt lat="53.391755" lon="10.019275"/>
     <trkpt lat="53.391727" lon="10.019018"/>
     <trkpt lat="53.391716" lon="10.018726"/>
-    <trkpt lat="53.391750" lon="10.017865"/>
+    <trkpt lat="53.391750" lon="10.017865"><extensions><nactwin:maxspeed>120</nactwin:maxspeed></extensions></trkpt>
     <trkpt lat="53.392136" lon="10.014842"/>
     <trkpt lat="53.392164" lon="10.014619"/>
     <trkpt lat="53.392233" lon="10.014076"/>
@@ -1549,16 +1550,16 @@
     <trkpt lat="53.512469" lon="9.914950"/>
     <trkpt lat="53.512605" lon="9.915071"/>
     <trkpt lat="53.513105" lon="9.915544"/>
-    <trkpt lat="53.513258" lon="9.915691"/>
+    <trkpt lat="53.513258" lon="9.915691"><extensions><nactwin:maxspeed>100</nactwin:maxspeed></extensions></trkpt>
     <trkpt lat="53.513469" lon="9.915905"/>
     <trkpt lat="53.514356" lon="9.916852"/>
     <trkpt lat="53.515106" lon="9.917723"/>
     <trkpt lat="53.516053" lon="9.918923"/>
     <trkpt lat="53.516760" lon="9.919818"/>
     <trkpt lat="53.517586" lon="9.920878"/>
-    <trkpt lat="53.518115" lon="9.921562"/>
+    <trkpt lat="53.518115" lon="9.921562"><extensions><nactwin:maxspeed>80</nactwin:maxspeed></extensions></trkpt>
     <trkpt lat="53.519186" lon="9.922937"/>
-    <trkpt lat="53.519636" lon="9.923517"/>
+    <trkpt lat="53.519636" lon="9.923517"><extensions><nactwin:maxspeed>120</nactwin:maxspeed></extensions></trkpt>
     <trkpt lat="53.519883" lon="9.923836"/>
     <trkpt lat="53.519977" lon="9.923961"/>
     <trkpt lat="53.520331" lon="9.924414"/>
@@ -1567,7 +1568,7 @@
     <trkpt lat="53.522392" lon="9.927062"/>
     <trkpt lat="53.522885" lon="9.927696"/>
     <trkpt lat="53.523511" lon="9.928499"/>
-    <trkpt lat="53.524155" lon="9.929318"/>
+    <trkpt lat="53.524155" lon="9.929318"><extensions><nactwin:maxspeed>80</nactwin:maxspeed></extensions></trkpt>
     <trkpt lat="53.524810" lon="9.930105"/>
     <trkpt lat="53.525330" lon="9.930693"/>
     <trkpt lat="53.525772" lon="9.931160"/>
@@ -1646,8 +1647,8 @@
     <trkpt lat="53.554361" lon="9.897604"/>
     <trkpt lat="53.554422" lon="9.897603"/>
     <trkpt lat="53.554482" lon="9.897600"/>
-    <trkpt lat="53.555001" lon="9.897575"/>
-    <trkpt lat="53.555695" lon="9.897650"/>
+    <trkpt lat="53.555001" lon="9.897575"><extensions><nactwin:maxspeed>none</nactwin:maxspeed></extensions></trkpt>
+    <trkpt lat="53.555695" lon="9.897650"><extensions><nactwin:maxspeed>60</nactwin:maxspeed></extensions></trkpt>
     <trkpt lat="53.555957" lon="9.897796"/>
     <trkpt lat="53.556222" lon="9.897946"/>
     <trkpt lat="53.556401" lon="9.898029"/>
@@ -1667,7 +1668,7 @@
     <trkpt lat="53.557247" lon="9.898685"/>
     <trkpt lat="53.557249" lon="9.898717"/>
     <trkpt lat="53.557250" lon="9.898759"/>
-    <trkpt lat="53.557223" lon="9.899135"/>
+    <trkpt lat="53.557223" lon="9.899135"><extensions><nactwin:maxspeed>50</nactwin:maxspeed></extensions></trkpt>
     <trkpt lat="53.557191" lon="9.899257"/>
     <trkpt lat="53.557170" lon="9.899321"/>
     <trkpt lat="53.557144" lon="9.899414"/>
@@ -1752,7 +1753,7 @@
     <trkpt lat="53.549589" lon="9.898617"/>
     <trkpt lat="53.549580" lon="9.898523"/>
     <trkpt lat="53.549577" lon="9.898495"/>
-    <trkpt lat="53.549548" lon="9.898270"/>
+    <trkpt lat="53.549548" lon="9.898270"><extensions><nactwin:maxspeed>30</nactwin:maxspeed></extensions></trkpt>
     <trkpt lat="53.549502" lon="9.898062"/>
     <trkpt lat="53.549499" lon="9.898044"/>
     <trkpt lat="53.549479" lon="9.897898"/>
@@ -1766,7 +1767,7 @@
     <trkpt lat="53.547920" lon="9.896790"/>
     <trkpt lat="53.546824" lon="9.896579"/>
     <trkpt lat="53.546331" lon="9.896485"/>
-    <trkpt lat="53.546241" lon="9.896468"/>
+    <trkpt lat="53.546241" lon="9.896468"><extensions><nactwin:maxspeed>50</nactwin:maxspeed></extensions></trkpt>
     <trkpt lat="53.546218" lon="9.896666"/>
     <trkpt lat="53.546138" lon="9.897369"/>
     <trkpt lat="53.546084" lon="9.897785"/>
@@ -1857,7 +1858,7 @@
     <trkpt lat="53.548129" lon="9.917632"/>
     <trkpt lat="53.548309" lon="9.917650"/>
     <trkpt lat="53.548361" lon="9.917655"/>
-    <trkpt lat="53.548451" lon="9.917664"/>
+    <trkpt lat="53.548451" lon="9.917664"><extensions><nactwin:maxspeed>30</nactwin:maxspeed></extensions></trkpt>
     <trkpt lat="53.548448" lon="9.917759"/>
     <trkpt lat="53.548446" lon="9.917813"/>
     <trkpt lat="53.548444" lon="9.917862"/>
@@ -1923,7 +1924,7 @@
     <trkpt lat="53.547673" lon="9.935493"/>
     <trkpt lat="53.547689" lon="9.935754"/>
     <trkpt lat="53.547694" lon="9.935813"/>
-    <trkpt lat="53.547714" lon="9.936081"/>
+    <trkpt lat="53.547714" lon="9.936081"><extensions><nactwin:maxspeed>50</nactwin:maxspeed></extensions></trkpt>
     <trkpt lat="53.547534" lon="9.936074"/>
     <trkpt lat="53.547342" lon="9.936074"/>
     <trkpt lat="53.547160" lon="9.936073"/>

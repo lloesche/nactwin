@@ -64,7 +64,8 @@ impl Follower {
         Self { route, progress: None, steering_deg: 0.0 }
     }
 
-    /// What to do for the next [`DRIVING_TICK`], at no more than `limit_kmh`.
+    /// What to do for the next [`DRIVING_TICK`], at no more than `limit_kmh` and the road's own
+    /// limit.
     pub fn drive(&mut self, pose: &Pose, limit_kmh: u16) -> Drive {
         let Pose { latitude, longitude, heading_deg, speed_mps } = *pose;
         let car = self.route.plane.project(Position { latitude, longitude });
@@ -166,7 +167,9 @@ fn course_to_end(line: &Line, progress: usize, car: Vector, speed: f64) -> Optio
     missing.then(|| Course {
         heading: way.heading(),
         curvature: 0.0,
-        speed: stopping_speed(braking_distance).min(JOINING_SPEED),
+        speed: stopping_speed(braking_distance)
+            .min(JOINING_SPEED)
+            .min(line.samples()[progress].limit),
     })
 }
 

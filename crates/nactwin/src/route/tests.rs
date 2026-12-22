@@ -84,25 +84,33 @@ struct Watcher {
     points: Vec<Vector>,
     /// Each point's distance from the first one along the route (m).
     stations: Vec<f64>,
+    /// The speed limit from each point to the next (km/h).
+    limits: Vec<f64>,
     leg: usize,
 }
 
 impl Watcher {
     /// Watches a drive that goes along the points of `gpx` `laps` times.
     fn of(gpx: &str, laps: usize) -> Self {
-        let positions = gpx::track_points(gpx).unwrap();
-        let plane = Plane::at(positions[0]);
-        let lap: Vec<Vector> = positions.into_iter().map(|p| plane.project(p)).collect();
+        let track = gpx::track_points(gpx).unwrap();
+        let plane = Plane::at(track[0].position);
+        let lap: Vec<Vector> = track.iter().map(|point| plane.project(point.position)).collect();
         let points = lap.repeat(laps);
+        let mut limit = f64::INFINITY;
+        let limits = track.iter().cycle().take(points.len()).map(|point| {
+            limit = point.limit.map_or(limit, |mps| mps * 3.6);
+            limit
+        });
+        let limits = limits.collect();
         let mut stations = vec![0.0];
         for leg in points.windows(2) {
             stations.push(stations[stations.len() - 1] + (leg[1] - leg[0]).length());
         }
-        Self { plane, points, stations, leg: 0 }
+        Self { plane, points, stations, limits, leg: 0 }
     }
 
-    /// Notes where the car is now and checks that it is close to the leg it is on: the nearest
-    /// of the last one and those that begin in the next metres.
+    /// Notes where the car is now and checks that it is close to the leg it is on and within its
+    /// speed limit: the nearest of the last one and those that begin in the next metres.
     fn watch(&mut self, car: &Car) {
         const VIEW: f64 = 15.0;
         let position = self.plane.project(car.position());
@@ -115,14 +123,21 @@ impl Watcher {
             .unwrap();
         let distance = distance(&self.leg);
         assert!(distance <= MAX_DISTANCE, "{distance} m from the route at {:?}", car.pose);
+        let (speed, limit) = (car.speed_kmh(), self.limit());
+        assert!(speed < limit + 0.01, "{speed} km/h at a limit of {limit} at {:?}", car.pose);
+    }
+
+    /// The speed limit where the car is (km/h).
+    fn limit(&self) -> f64 {
+        self.limits[self.leg]
     }
 
     fn at_last_leg(&self) -> bool {
         self.leg + 2 == self.points.len()
     }
 
-    /// Whether the route has been nearly straight long enough to reach 130 km/h, and stays so
-    /// long enough to need no braking.
+    /// Whether the route has been nearly straight and under the same speed limit long enough to
+    /// reach 130 km/h, and stays so long enough to need no braking.
     fn is_clear(&self) -> bool {
         const CHORD: f64 = 50.0;
         const TIGHTEST_RADIUS: f64 = 600.0;
@@ -131,15 +146,20 @@ impl Watcher {
             let middle = here + f64::from(step) * CHORD;
             let [from, via, to] = [-CHORD, 0.0, CHORD].map(|way| self.point_at(middle + way));
             let turned = wrap_angle((to - via).heading() - (via - from).heading());
-            turned.abs() < CHORD / TIGHTEST_RADIUS
+            let is_straight = turned.abs() < CHORD / TIGHTEST_RADIUS;
+            is_straight && self.limits[self.leg_at(middle)] == self.limit()
         })
     }
 
+    fn leg_at(&self, station: f64) -> usize {
+        self.stations.partition_point(|&s| s <= station).clamp(1, self.points.len() - 1) - 1
+    }
+
     fn point_at(&self, station: f64) -> Vector {
-        let next = self.stations.partition_point(|&s| s <= station).clamp(1, self.points.len() - 1);
-        let (from, to) = (self.points[next - 1], self.points[next]);
-        let length = self.stations[next] - self.stations[next - 1];
-        from + (to - from) * ((station - self.stations[next - 1]) / length)
+        let leg = self.leg_at(station);
+        let (from, to) = (self.points[leg], self.points[leg + 1]);
+        let length = self.stations[leg + 1] - self.stations[leg];
+        from + (to - from) * ((station - self.stations[leg]) / length)
     }
 }
 
@@ -160,12 +180,28 @@ fn place(east: f64, north: f64) -> Position {
 
 /// A GPX track through places given in metres east and north.
 fn track(places: &[(f64, f64)]) -> String {
-    let mut gpx = String::from("<gpx><trk><trkseg>");
-    for &(east, north) in places {
+    let places: Vec<_> = places.iter().map(|&place| (place, None)).collect();
+    track_with_limits(&places)
+}
+
+/// The same with a `maxspeed` at some of the places.
+fn track_with_limits(places: &[((f64, f64), Option<&str>)]) -> String {
+    let mut gpx =
+        String::from(r#"<gpx xmlns:n="https://github.com/lloesche/nactwin"><trk><trkseg>"#);
+    for &((east, north), limit) in places {
         let Position { latitude, longitude } = place(east, north);
-        write!(gpx, r#"<trkpt lat="{latitude}" lon="{longitude}"/>"#).unwrap();
+        write!(gpx, r#"<trkpt lat="{latitude}" lon="{longitude}">"#).unwrap();
+        if let Some(limit) = limit {
+            write!(gpx, "<extensions><n:maxspeed>{limit}</n:maxspeed></extensions>").unwrap();
+        }
+        gpx.push_str("</trkpt>");
     }
     gpx + "</trkseg></trk></gpx>"
+}
+
+/// `gpx` with its speed limits made into something a route doesn't know.
+fn without_limits(gpx: &str) -> String {
+    gpx.replace("maxspeed", "unknown")
 }
 
 /// Drives an open route from its first point until the car stands, close to the route all the
@@ -192,24 +228,96 @@ fn drive_to_the_end(places: &[(f64, f64)]) {
     }
 }
 
-#[test]
-fn two_laps_around_hamburg_stay_on_the_line_and_within_comfort() {
-    const LIMIT: u16 = 130;
-    let route = Route::from_gpx(HAMBURG).unwrap();
-    let mut watcher = Watcher::of(HAMBURG, 2);
+/// Drives two laps around Hamburg from the first point, and returns how many metres were clear.
+/// There the car goes as fast as `limit_kmh` and the road allow, and nowhere faster.
+fn drive_around_hamburg(gpx: &str, limit_kmh: u16) -> f64 {
+    let route = Route::from_gpx(gpx).unwrap();
+    let mut watcher = Watcher::of(gpx, 2);
     let mut car = Car::at(HAMBURG_ORIGIN, 25.0, &route);
     let mut clear_way = 0.0;
     while !watcher.at_last_leg() {
-        car.tick(LIMIT);
+        car.tick(limit_kmh);
         watcher.watch(&car);
-        assert!(car.speed_kmh() < f64::from(LIMIT) + 0.01, "{} km/h", car.speed_kmh());
+        let speed = car.speed_kmh();
+        assert!(speed < f64::from(limit_kmh) + 0.01, "{speed} km/h");
         if watcher.is_clear() {
             clear_way += car.pose.speed_mps * DRIVING_TICK.as_secs_f64();
-            let speed = car.speed_kmh();
-            assert!(speed > f64::from(LIMIT) - 0.5, "{speed} km/h on a clear stretch");
+            let allowed = watcher.limit().min(f64::from(limit_kmh));
+            assert!(speed > allowed - 0.5, "{speed} of {allowed} km/h on a clear stretch");
         }
     }
+    clear_way
+}
+
+#[test]
+fn two_laps_around_hamburg_stay_on_the_line_and_within_comfort() {
+    let clear_way = drive_around_hamburg(&without_limits(HAMBURG), 130);
     assert!(clear_way > 10_000.0, "only {clear_way} m were clear");
+}
+
+#[test]
+fn two_laps_around_hamburg_keep_to_the_speed_limits() {
+    let clear_way = drive_around_hamburg(HAMBURG, 130);
+    assert!(clear_way > 10_000.0, "only {clear_way} m were clear");
+}
+
+/// Each stretch is long enough to reach its limit, or 90 km/h where there is none.
+#[test]
+fn the_car_slows_down_before_a_lower_limit_and_speeds_up_after_a_higher_one() {
+    let gpx = track_with_limits(&[
+        ((0.0, 0.0), None),
+        ((0.0, 600.0), Some("50")),
+        ((0.0, 700.0), None),
+        ((0.0, 900.0), Some("none")),
+        ((0.0, 1500.0), Some("30")),
+        ((200.0, 1500.0), Some("70")),
+        ((600.0, 1500.0), Some("10")),
+        ((700.0, 1500.0), None),
+    ]);
+    let mut watcher = Watcher::of(&gpx, 1);
+    let mut car = Car::at(place(0.0, 0.0), 0.0, &Route::from_gpx(&gpx).unwrap());
+    let mut fastest = [0.0_f64; 7];
+    loop {
+        car.tick(90);
+        watcher.watch(&car);
+        fastest[watcher.leg] = fastest[watcher.leg].max(car.speed_kmh());
+        if car.pose.speed_mps == 0.0 {
+            break;
+        }
+    }
+    assert!(watcher.at_last_leg());
+    assert_eq!(fastest.map(f64::round), [90.0, 50.0, 50.0, 90.0, 30.0, 70.0, 10.0]);
+}
+
+#[test]
+fn around_a_loop_the_last_limit_holds_on_across_the_start() {
+    let gpx = track_with_limits(&[
+        ((0.0, 0.0), None),
+        ((0.0, 300.0), Some("70")),
+        ((300.0, 300.0), None),
+        ((300.0, 0.0), Some("30")),
+        ((0.0, 0.0), None),
+    ]);
+    let mut car = Car::at(place(0.0, 0.0), 0.0, &Route::from_gpx(&gpx).unwrap());
+    let mut fastest = 0.0_f64;
+    for _ in 0..200 {
+        car.tick(90);
+        fastest = fastest.max(car.speed_kmh());
+    }
+    assert_eq!(fastest.round(), 30.0);
+}
+
+/// Also where the car leaves the line to get to the end.
+#[test]
+fn a_car_beside_the_end_keeps_to_the_limit_there() {
+    let gpx = track_with_limits(&[((0.0, 0.0), Some("10")), ((0.0, 200.0), None)]);
+    let mut car = Car::at(place(0.0, 230.0), 0.0, &Route::from_gpx(&gpx).unwrap());
+    for _ in 0..600 {
+        car.tick(50);
+        assert!(car.speed_kmh() < 10.01, "{} km/h", car.speed_kmh());
+    }
+    let missed = Plane::at(place(0.0, 200.0)).project(car.position()).length();
+    assert!(car.pose.speed_mps == 0.0 && missed < 5.0, "stands {missed} m from the end");
 }
 
 /// Every so often along the loop, on both sides, facing eight ways.
@@ -353,4 +461,17 @@ fn only_track_points_make_a_route() {
     assert!(matches!(Route::from_gpx("no XML"), Err(RouteError::Xml(_))));
     let off_the_earth = r#"<gpx><trk><trkseg><trkpt lat="1" lon="2"/><trkpt lat="91" lon="2"/></trkseg></trk></gpx>"#;
     assert!(matches!(Route::from_gpx(off_the_earth), Err(RouteError::InvalidPoint(2))));
+}
+
+#[test]
+fn a_speed_limit_is_whole_kmh_above_zero_or_none() {
+    let with_limit = |limit| {
+        Route::from_gpx(&track_with_limits(&[((0.0, 0.0), None), ((0.0, 99.0), Some(limit))]))
+    };
+    for valid in ["30", " 120 ", "none"] {
+        assert!(with_limit(valid).is_ok(), "{valid:?}");
+    }
+    for invalid in ["", "0", "-30", "fast"] {
+        assert!(matches!(with_limit(invalid), Err(RouteError::InvalidLimit(2))), "{invalid:?}");
+    }
 }

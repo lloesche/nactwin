@@ -35,6 +35,13 @@ const COMFORTABLE_LATERAL: f64 = 2.5;
 /// Braking the speeds are planned for (m/s²).
 const COMFORTABLE_BRAKING: f64 = 1.5;
 
+/// The car keeps to a speed limit until this far after it ends (m): rounding shifts places
+/// along the line by up to 3 m, and the car isn't quite where its sample is.
+const LIMIT_MARGIN: f64 = 5.0;
+/// It does so from this far before the limit begins (m). When the braking is over, the car is
+/// still a little too fast for 0.3 s, which is 17 m at 200 km/h.
+const LIMIT_LEAD: f64 = 25.0;
+
 /// The curvature (1/m) the car drives with the steering wheel turned as far as it goes.
 pub(super) fn tightest_bend() -> f64 {
     (f64::from(MAX_STEERING_DEG) / STEERING_RATIO).to_radians().tan() / WHEELBASE_M
@@ -50,6 +57,14 @@ pub(super) fn stopping_speed(distance: f64) -> f64 {
     (2.0 * COMFORTABLE_BRAKING * distance.max(0.0)).sqrt()
 }
 
+/// One of the points a line is made from.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Waypoint {
+    pub(super) point: Vector,
+    /// The speed limit from here on (m/s), infinite for none; `None` if it stays as it was.
+    pub(super) limit: Option<f64>,
+}
+
 /// One place on the line.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Sample {
@@ -58,7 +73,9 @@ pub(super) struct Sample {
     pub(super) heading: f64,
     /// Of the bend, 1/m; positive to the left. Never tighter than the car can drive.
     pub(super) curvature: f64,
-    /// The highest comfortable speed (m/s).
+    /// The speed limit (m/s), infinite for none.
+    pub(super) limit: f64,
+    /// The highest speed (m/s) that is comfortable and within the limits here and ahead.
     pub(super) speed: f64,
 }
 
@@ -71,10 +88,10 @@ pub(super) struct Line {
 }
 
 impl Line {
-    /// The line along `points`, or `None` if they have no length.
-    pub(super) fn through(points: &[Vector]) -> Option<Self> {
-        let is_loop = (*points.last()? - *points.first()?).length() < LOOP_GAP;
-        let track = Track::sampled(points, is_loop)?;
+    /// The line along `waypoints`, or `None` if they have no length.
+    pub(super) fn through(waypoints: &[Waypoint]) -> Option<Self> {
+        let is_loop = (waypoints.last()?.point - waypoints.first()?.point).length() < LOOP_GAP;
+        let track = Track::sampled(&corners(waypoints, is_loop), is_loop)?;
         let track = Track::sampled(&track.rounded().outline(), is_loop)?;
         Some(Self { samples: plan(&track), spacing: track.spacing, is_loop })
     }
@@ -115,47 +132,85 @@ fn neighbour(len: usize, is_loop: bool, index: usize, steps: isize) -> usize {
     }
 }
 
+/// A point where a line may change its direction or its speed limit.
+#[derive(Clone, Copy)]
+struct Corner {
+    point: Vector,
+    /// The speed limit from here to the next corner (m/s).
+    limit: f64,
+}
+
+/// The waypoints, each with the limit that holds there. Around a loop, the last limit holds on
+/// across the start.
+fn corners(waypoints: &[Waypoint], is_loop: bool) -> Vec<Corner> {
+    let last_limit = waypoints.iter().rev().find_map(|waypoint| waypoint.limit);
+    let mut limit = last_limit.filter(|_| is_loop).unwrap_or(f64::INFINITY);
+    waypoints
+        .iter()
+        .map(|waypoint| {
+            limit = waypoint.limit.unwrap_or(limit);
+            Corner { point: waypoint.point, limit }
+        })
+        .collect()
+}
+
 /// Evenly spaced points along a line. A loop's first point is not repeated at its end.
 struct Track {
     points: Vec<Vector>,
+    /// The speed limit at each point (m/s).
+    limits: Vec<f64>,
     spacing: f64,
     is_loop: bool,
 }
 
 impl Track {
     /// Samples the line that connects `corners`; `None` if it has no length.
-    fn sampled(corners: &[Vector], is_loop: bool) -> Option<Self> {
-        let length: f64 = corners.windows(2).map(|leg| (leg[1] - leg[0]).length()).sum();
+    fn sampled(corners: &[Corner], is_loop: bool) -> Option<Self> {
+        let way = |leg: &[Corner]| leg[1].point - leg[0].point;
+        let length: f64 = corners.windows(2).map(|leg| way(leg).length()).sum();
         if length < SPACING {
             return None;
         }
         let steps = (length / SPACING).round();
         let spacing = length / steps;
         let mut points = Vec::with_capacity(steps as usize + 1);
+        let mut limits = Vec::with_capacity(steps as usize + 1);
         let mut leg_start = 0.0;
         for leg in corners.windows(2) {
-            let way = leg[1] - leg[0];
+            let way = way(leg);
             let leg_end = leg_start + way.length();
             while points.len() as f64 * spacing < leg_end {
                 let along = points.len() as f64 * spacing - leg_start;
-                points.push(leg[0] + way * (along / way.length()));
+                points.push(leg[0].point + way * (along / way.length()));
+                limits.push(leg[0].limit);
             }
             leg_start = leg_end;
         }
         // Rounding decides whether the very end was still sampled.
         points.truncate(steps as usize);
+        limits.truncate(steps as usize);
         if !is_loop {
-            points.extend(corners.last());
+            let end = corners.last()?;
+            points.push(end.point);
+            limits.push(end.limit);
         }
-        Some(Self { points, spacing, is_loop })
+        Some(Self { points, limits, spacing, is_loop })
     }
 
-    /// The points of the whole line, a loop's first one also at its end.
-    fn outline(mut self) -> Vec<Vector> {
-        if self.is_loop {
-            self.points.extend_from_within(..1);
-        }
-        self.points
+    /// The corners of the whole line, a loop's first one also at its end.
+    fn outline(&self) -> Vec<Corner> {
+        let corners = self.points.iter().zip(&self.limits);
+        let closing = corners.clone().take(usize::from(self.is_loop));
+        corners.chain(closing).map(|(&point, &limit)| Corner { point, limit }).collect()
+    }
+
+    /// The speed limit the car keeps to at `index`: the lowest one from a little before there to
+    /// some way ahead.
+    fn limit_around(&self, index: usize) -> f64 {
+        let steps = |distance: f64| (distance / self.spacing).ceil() as isize;
+        (-steps(LIMIT_MARGIN)..=steps(LIMIT_LEAD))
+            .map(|steps| self.limits[self.neighbour(index, steps)])
+            .fold(f64::INFINITY, f64::min)
     }
 
     fn neighbour(&self, index: usize, steps: isize) -> usize {
@@ -287,12 +342,14 @@ fn plan(track: &Track) -> Vec<Sample> {
     let mut samples: Vec<Sample> = (0..track.points.len())
         .map(|index| {
             let curvature = curvature(index);
+            let limit = track.limit_around(index);
             Sample {
                 point: track.points[index],
                 heading: headings[index],
                 // Where the line turns back, its heading alone tells the driver what to do.
                 curvature: if curvature.abs() > tightest_bend() { 0.0 } else { curvature },
-                speed: bend_speed(curvature),
+                limit,
+                speed: bend_speed(curvature).min(limit),
             }
         })
         .collect();
