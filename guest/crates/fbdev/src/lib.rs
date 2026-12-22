@@ -8,6 +8,7 @@ use core::fmt;
 use core::ptr::NonNull;
 
 use blit::{PixelsMut, Rect, Region, span};
+use firmware_stubs as _;
 
 /// Refresh rate assumed when the fbdev reports no timings (virtual framebuffers), in mHz.
 const DEFAULT_REFRESH_MHZ: i32 = 60_000;

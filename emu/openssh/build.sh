@@ -12,16 +12,17 @@
 #   <out dir>/payload/usr/lib/nac-emu/ssh/sshd-session
 #   <out dir>/LICENCE
 #
-# Needs musl-gcc + musl-libc-static (Fedora: `dnf install musl-gcc musl-libc-static`), make, tar,
-# readelf and strip. Run with <work dir> on a fast case-sensitive filesystem (WSL ext4 on
-# Windows). Built against musl so /etc/passwd resolves in-process without glibc NSS dlopen, and
-# with --without-openssl --without-zlib so OpenSSH uses its built-in Ed25519/Curve25519/ChaCha20
-# and AES cryptography with zero external libraries.
+# Needs musl-gcc with a static musl and the tools emu/check-tools.sh lists. Run with <work dir> on
+# a fast case-sensitive filesystem (WSL ext4 on Windows). Built against musl so /etc/passwd
+# resolves in-process without glibc NSS dlopen, and with --without-openssl --without-zlib so
+# OpenSSH uses its built-in Ed25519/Curve25519/ChaCha20 and AES cryptography with zero external
+# libraries.
 #
 # $GUEST_ARCH is the architecture, x86_64 or aarch64, and has to be the one musl-gcc compiles for;
 # by default, this machine's.
 set -eu
 export LC_ALL=C
+sh "$(dirname "$0")/../check-tools.sh" openssh
 . "$(dirname "$0")/../guest-arch.sh"
 require_compiler musl-gcc
 
@@ -30,13 +31,6 @@ VENDOR=$(realpath "$1")
 shift
 WORK=$(mkdir -p "$1" && realpath "$1")
 OUT=$(mkdir -p "$2" && realpath "$2")
-
-for tool in musl-gcc make tar readelf strip; do
-    command -v "$tool" >/dev/null 2>&1 || {
-        echo "build.sh: missing required tool: $tool" >&2
-        exit 1
-    }
-done
 
 JOBS=${JOBS:-$(nproc)}
 

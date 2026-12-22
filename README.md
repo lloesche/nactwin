@@ -23,6 +23,7 @@ nactwin compares with the real car, how each hardware part is emulated, and what
 | [GPIOs](docs/gpio.md) | The SoC's GPIO lines as the firmware numbers them, and the emulated peripherals' end of them |
 | [Connectivity](docs/connectivity.md) | Telematics box, Wi-Fi, online services, TLS trust |
 | [Emulator](docs/emulator.md) | Design, how to run it, status and roadmap |
+| [What is in the executable](docs/distribution.md) | Every file `make` embeds in `nactwin`, with origin and licence, and what is missing for publishing it |
 | [User mode](docs/usermode.md) | How the firmware's ARMv7 processes run under `qemu-arm` in a hypervisor-accelerated virtual machine |
 | [I2C buses](docs/i2c.md) | The unit's I2C devices as the firmware reaches them, and the emulator's buses for emulated devices |
 | [Sound](docs/sound.md) | The unit's sound cards and audio DSP, and the emulated sound cards playing on the PC |
@@ -51,6 +52,12 @@ nactwin compares with the real car, how each hardware part is emulated, and what
 
 ## Building
 
+`make` downloads and builds everything. The result is one file: `target/dist/nactwin.exe`
+(`target/dist/nactwin` on Linux). `target/release/` is cargo's working folder. `make` needs no
+firmware. First it checks for what it can't fetch by itself and names all that is missing with the
+commands that install it: Rust, on Windows GCC (in an MSYS2 UCRT64 shell, where `make` is
+`mingw32-make`) and WSL with a Linux distribution, and some Linux packages.
+
 ```sh
 make          # the dashboard app, ready to run: target/dist/nactwin, runtime embedded
 make download # fetch every external file into vendor/ (make fetches what it needs by itself)
@@ -59,11 +66,16 @@ make test     # run all tests
 make check    # formatting, lints and tests
 make run             # boot the emulator (settings in local.mk, see docs/emulator.md)
 make check-lifecycle # automated headless lifecycle check from factory load to HMI hold
-make runtime         # the emulator runtime, next to the dashboard app's release build
-make dist            # the same as make: the dashboard app as one portable executable
+make release         # make for publishing: refuses parts of the runtime replaced in local.mk
 make radio-data      # refresh the bundled transmitter catalogue, attribution and stream table
 make diagrams        # re-render docs/diagrams/*.mmd to SVG (needs Node/npx; caches under data/)
 ```
+
+Sources and tools of other projects are pinned, checked and kept in `vendor/`
+([External files](docs/emulator.md#external-files)). Machine-specific settings go in an untracked
+`local.mk`, which the Makefile includes. On Linux, install `qemu-system-x86_64` from the
+distribution to run the app. Firmware, keys and anything derived from them are not part of this
+repository; [what is in the executable](docs/distribution.md) lists what is.
 
 The dashboard app is `nactwin` (`nactwin --help`): drop the firmware and map update packages onto
 the executable or its window, then press START/STOP as in the car (or start it with `--start`): the
@@ -110,22 +122,6 @@ from the car's secured coding or the firmware default. Changes apply on the next
 my car** restores the car's settings; **Firmware factory defaults** restores the values supplied by
 the update. Both ask for confirmation and keep the unit's data and profiles. See
 [docs/coding-reference.md](docs/coding-reference.md) for the complete key table.
-
-Machine-specific settings (toolchain, cache and temp paths) go in an untracked `local.mk`, which
-the Makefile includes. The emulator targets (`run`, `runtime`, `dist`) need a POSIX shell; on
-Windows, MSYS2 provides one, and `mingw32-make` runs the Makefile as is.
-
-The build fetches the sources and tools it takes from other projects into `vendor/`, pinned and
-checked by checksum ([External files](docs/emulator.md#external-files)). On Windows that includes
-QEMU; on Linux, install `qemu-system-x86_64` from the distribution. You also need:
-
-- compilers and build tools: Rust with the targets `armv7-unknown-linux-gnueabi`,
-  `armv7-unknown-linux-musleabi` and `x86_64-unknown-linux-musl`, and on Linux (on Windows in
-  WSL) the packages that the head comments of `emu/kernel/build.sh`, `emu/qemu-arm/build.sh`,
-  `emu/openssh/build.sh` and `guest/crates/soft-gpu/mesa/build.sh` name;
-- **your own firmware update package.** Firmware, maps, keys and licences are not part of this
-  repository and the build never downloads them. `make` needs a few libraries out of the firmware
-  in `data/guest-sysroot/`: see [What you have to supply](docs/emulator.md#what-you-have-to-supply).
 
 ## Related work
 

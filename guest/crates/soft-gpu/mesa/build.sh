@@ -8,9 +8,9 @@
 #
 #   build.sh <vendor dir> <work dir> <payload dir>
 #
-# Needs the build machine's gcc and g++, git, meson, ninja, pkg-config, Python with Mako and
-# PyYAML, bison, flex, readelf, xz, and an objcopy for ARM ELF files ($OBJCOPY, default
-# arm-linux-gnu-objcopy from the ARM cross binutils; Zig's can't).
+# Needs the tools emu/check-tools.sh lists, among them an objcopy for ARM ELF files ($OBJCOPY,
+# default arm-linux-gnu-objcopy from the ARM cross binutils; Zig's can't). Nothing of the
+# firmware's: Zig makes the C library's stubs and brings its headers.
 #
 # Zig and the sources are archives in <vendor dir>, fetched and checked by nac-fetch (`make mesa`
 # runs it), and unpacked into <work dir>/src. The result is a payload tree for the guest:
@@ -27,37 +27,12 @@ PAYLOAD=$(mkdir -p "$3" && realpath "$3")
 # The payload's usr/ is replaced below: never a top-level directory.
 case "$PAYLOAD" in /|/usr|"$WORK") echo "build.sh: unsafe payload dir $PAYLOAD" >&2; exit 2 ;; esac
 HERE=$(cd "$(dirname "$0")" && pwd)
+sh "$HERE/../../../../emu/check-tools.sh" mesa
 OBJCOPY=${OBJCOPY:-arm-linux-gnu-objcopy}
 LOADER_FIX=$(realpath "$HERE/../../../link/eglibc-2.11.ld")
 COMPAT=$HERE/eglibc-2.11-compat.h
 
 ZIG=$WORK/src/zig/zig
-
-# Everything that is missing at once, by what is looked for and Fedora's package for it.
-missing=
-need() { # package what command...
-    package=$1 what=$2
-    shift 2
-    "$@" >/dev/null 2>&1 || missing="$missing
-  $what (Fedora: $package)"
-}
-need gcc gcc command -v gcc
-need gcc-c++ g++ command -v g++
-need git git command -v git
-need meson meson command -v meson
-need ninja-build ninja command -v ninja
-need pkgconf-pkg-config pkg-config command -v pkg-config
-need python3-mako "Python's Mako" python3 -c 'import mako'
-need python3-pyyaml "Python's PyYAML" python3 -c 'import yaml'
-need bison bison command -v bison
-need flex flex command -v flex
-need binutils readelf command -v readelf
-need xz xz command -v xz
-need binutils-arm-linux-gnu "$OBJCOPY" command -v "$OBJCOPY"
-[ -z "$missing" ] || {
-    echo "build.sh: building Mesa needs packages this Linux system (on Windows, WSL's) lacks:$missing" >&2
-    exit 1
-}
 
 # The head unit: ARMv7 (Cortex-A9), soft-float EABI, EGLIBC 2.11.
 TARGET=arm-linux-gnueabi.2.11
@@ -113,8 +88,8 @@ patch_contents() {
     )
 }
 
-# What the builds depend on: this script, the compat header, local Mesa
-# patches, the generated toolchain and the unpacked releases. When any changes, everything is rebuilt.
+# What the builds depend on: this script, the compat header, local Mesa patches, the generated
+# toolchain and the unpacked releases. When any changes, everything is rebuilt.
 configuration() {
     {
         cat "$0" "$COMPAT"

@@ -6,6 +6,8 @@
 
 #![no_std]
 
+use firmware_stubs as _;
+
 #[link(name = "c")]
 unsafe extern "C" {
     fn write(fd: i32, buf: *const u8, count: usize) -> isize;

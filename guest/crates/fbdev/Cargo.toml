@@ -7,3 +7,4 @@ publish.workspace = true
 
 [dependencies]
 blit = { path = "../blit" }
+firmware-stubs = { path = "../firmware-stubs" }

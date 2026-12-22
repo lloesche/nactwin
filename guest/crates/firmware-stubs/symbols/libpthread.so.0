@@ -1,0 +1,3 @@
+pthread_getspecific GLIBC_2.4
+pthread_key_create GLIBC_2.4
+pthread_setspecific GLIBC_2.4

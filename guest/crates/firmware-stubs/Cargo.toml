@@ -1,0 +1,7 @@
+[package]
+name = "firmware-stubs"
+version = "0.1.0"
+description = "Stand-ins for the firmware's shared libraries to link guest libraries against"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true

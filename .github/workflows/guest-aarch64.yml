@@ -11,7 +11,7 @@ name: Guest aarch64
 #
 # Everything is built from this repository and from the releases pinned in
 # crates/nac-fetch/manifest.json, which make fetches. Nothing here needs the vehicle's firmware,
-# and nothing from it may be added: the libraries that link against it are built elsewhere.
+# and nothing from it may be added.
 #
 # Runs by hand, and when a push changes the build or the code only the guest has. The crates the
 # daemons share with the host change too often for that; CI checks them for this target.
@@ -21,7 +21,9 @@ on:
     paths:
       - .github/workflows/guest-aarch64.yml
       - Makefile
+      - rust-version
       - crates/nac-fetch/**
+      - emu/check-tools.sh
       - emu/guest-arch.sh
       - emu/kernel/**
       - emu/openssh/**
@@ -41,7 +43,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RUSTUP_TOOLCHAIN: '1.100.0'
   CARGO_TERM_COLOR: always
   GUEST_ARCH: aarch64
   ARM_CC: arm-linux-gnueabi-gcc
@@ -69,8 +70,10 @@ jobs:
           qemu-system-arm
       - name: Install Rust
         run: |
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-          rustup target add "$GUEST_ARCH-unknown-linux-musl" --toolchain "$RUSTUP_TOOLCHAIN"
+          toolchain=$(cat rust-version)
+          rustup toolchain install "$toolchain" --no-self-update --profile minimal \
+            --target "$GUEST_ARCH-unknown-linux-musl"
+          echo "RUSTUP_TOOLCHAIN=$toolchain" >>"$GITHUB_ENV"
       - name: Fetch the sources
         run: make fetch-kernel fetch-qemu-arm fetch-openssh
       # The releases the GPL programs below are built from; our changes to them are in emu/.

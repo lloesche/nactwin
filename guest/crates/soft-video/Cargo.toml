@@ -11,4 +11,5 @@ name = "nme_video_soft_shm"
 crate-type = ["cdylib"]
 
 [target.'cfg(all(target_arch = "arm", target_os = "linux"))'.dependencies]
+firmware-stubs = { path = "../firmware-stubs" }
 guest-runtime = { path = "../guest-runtime" }
