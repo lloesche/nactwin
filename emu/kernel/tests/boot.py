@@ -114,7 +114,10 @@ def main() -> int:
             "-device", "sdhci-pci,id=mmc0", "-device", "sdhci-pci,id=mmc1",
             "-drive", f"if=none,id=card,format=raw,file={card}",
             "-device", "sd-card,drive=card,bus=pcie.0/mmc1/sd-bus",
-            "-kernel", str(args.kernel), "-initrd", str(initrd), "-append", f"console={console}",
+            "-kernel", str(args.kernel), "-initrd", str(initrd),
+            # Bounce buffers for every transfer: which ones need them depends on where the kernel
+            # happens to put its data.
+            "-append", f"console={console} swiotlb=force",
         ])
 
     problems = [f"missing: {text}" for text in EXPECTED if not any(text in line for line in output)]
