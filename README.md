@@ -3,9 +3,8 @@
 A digital twin of the Continental NAC head unit.
 
 The NAC is the infotainment head unit of many Peugeot, Citroën, DS and Opel cars from the late
-2010s; this project starts from a Wave 2 unit in a 2017 Citroën C4 Grand Picasso. These units no
-longer receive updates. nactwin documents what's inside and builds the tooling to run and modify
-the original software on a desk.
+2010s; this project starts from a Wave 2 unit in a 2017 Citroën C4 Grand Picasso. nactwin documents
+what's inside and builds the tooling to run and modify the original software on a desk.
 
 The virtual dashboard boots the original update packages in an emulator. You can use both
 screens, the steering-wheel and panel buttons and the vehicle signals, with a fast edit-and-test
