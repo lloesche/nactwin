@@ -385,7 +385,9 @@ impl NactwinApp {
                     self.weather_place = place;
                 }
                 self.drive_vehicle(now, |v| v.set_route(route));
+                self.drive_vehicle(now, |v| v.set_autopilot(true));
             }
+            RouteCommand::Autopilot(on) => self.drive_vehicle(now, |v| v.set_autopilot(on)),
             RouteCommand::FreeDriving(place) => {
                 self.weather_place = place;
                 self.drive_vehicle(now, |v| v.set_free_driving_place(place));
@@ -1520,7 +1522,11 @@ mod tests {
         let mut t = TestApp::new("first-start", false);
         t.app.sidebar.set_show_sidebar(false);
         let mut bar_says = |text: &str| {
-            let output = crate::ui::test_frame(&t.ctx, Default::default(), |ui| t.app.show_ui(ui));
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0))),
+                ..Default::default()
+            };
+            let output = crate::ui::test_frame(&t.ctx, input, |ui| t.app.show_ui(ui));
             let shown = output.shapes.iter().any(
                 |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains(text)),
             );
@@ -3204,9 +3210,9 @@ mod tests {
         let mut app = NactwinApp::new(&ctx, session, config);
         let mut now = Instant::now();
 
-        // Ignition on, lever to D, nothing else: car drives off by itself along the Hamburg loop.
+        // Ignition and autopilot on, nothing else: the car drives off along the Hamburg loop.
         app.drive_vehicle(now, |v| v.switch_ignition(true, now));
-        app.drive_vehicle(now, |v| v.brake_and_shift(GearSelector::Drive));
+        app.apply_route_command(RouteCommand::Autopilot(true), now);
 
         let start_pos = app.vehicle.dynamics().pose().position;
         let mut max_kmh = 0.0_f64;

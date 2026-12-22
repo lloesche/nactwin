@@ -99,6 +99,10 @@ pub struct Bsi {
     driving_tick_at: Option<Instant>,
     /// Active route autopilot state (optional; active only in forward gear `D` / `M`).
     route_driver: Option<RouteDriver>,
+    /// Whether the route's driver drives, or the user.
+    autopilot: bool,
+    /// When the trip was last written to the log.
+    trip_logged_at: Option<Instant>,
 }
 
 impl Default for Bsi {
@@ -124,6 +128,8 @@ impl Default for Bsi {
             dynamics: VehicleDynamics::default(),
             driving_tick_at: None,
             route_driver: None,
+            autopilot: false,
+            trip_logged_at: None,
         }
     }
 }

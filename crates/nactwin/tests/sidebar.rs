@@ -418,12 +418,15 @@ fn editing_and_resetting_the_car_place_in_the_sidebar_validates_and_saves() {
     let mut h = Harness::new("place", UserSettings::default(), false);
     assert!(h.app.vehicle().has_route(), "starts on the bundled Hamburg loop");
 
-    // Clicking Go with empty inputs on the default Hamburg loop does not write settings.json.
-    h.click_text("Go");
+    // The autopilot drives the default Hamburg loop without writing settings.json.
+    h.click_text("Autopilot off");
+    assert!(h.app.vehicle().autopilot());
+    h.click_text("Autopilot on");
+    assert!(!h.app.vehicle().autopilot());
     assert!(!h.data_dir.join(nactwin::settings::FILE).exists(), "default loop is a no-op");
 
     // Click inside the Place / Start text field, enter valid coordinates without a destination,
-    // and click Go: saved to settings.json and switches to free driving.
+    // and turn the autopilot on: saved to settings.json and switches to free driving.
     h.click_text("Hamburg loop start (or address / lat, lon)");
     let select_all = Event::Key {
         key: Key::A,
@@ -433,7 +436,7 @@ fn editing_and_resetting_the_car_place_in_the_sidebar_validates_and_saves() {
         modifiers: Modifiers::COMMAND,
     };
     h.frame(vec![select_all, Event::Text("53.5511, 9.9937, 15".into())]);
-    h.click_text("Go");
+    h.click_text("Autopilot off");
     let loaded = Settings::load(&h.data_dir).unwrap();
     assert_eq!(loaded.place, Some(Place::new(53.5511, 9.9937, 15.0).unwrap()));
     assert!(!h.app.vehicle().has_route(), "place without destination leaves driving to the user");

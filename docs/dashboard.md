@@ -128,12 +128,13 @@ A refused shift leaves the lever at the car's gear.
 As in the car, the lever only moves while the car stands and the brake is pressed; between `D`
 and `M` it moves freely.
 
-*Go* and *Hamburg loop* in the sidebar put the car at the start of the route. With the ignition on,
-the driver takes over from there: both pedals are released, the lever goes to `D` and the car sets
-off.
+The sidebar's *Autopilot* button hands the car to a driver who follows the route from where the car
+is: both pedals are released, the lever goes to `D` if the car stands, and it sets off. Off, the car
+is yours. It is off at every start. *Hamburg loop* and a new destination put the car at the start of
+that route and switch it on.
 
 The sidebar's *Vehicle* section has a fuel slider and live telemetry. The accelerator and
-brake control speed independently of steering. On a route the driver keeps steering while
+brake control speed independently of steering. With the autopilot on, it keeps steering while
 you use the pedals and takes back speed when both are released. Braking pauses cruise
 control. Accelerating overrides it until you release the pedal. Odometer, Trip 1/2
 (reset by the host BSI on CAN `0x1A9` pulses from `DriveApplication`), fuel level, and the slow
@@ -437,13 +438,13 @@ as an error so typos aren't silently ignored.
 | `expose_ssh_lan` | `false` | When **Start SSH forwarding** is pressed in the sidebar, bind the forwarded SSH port on all interfaces (`0.0.0.0`) instead of `127.0.0.1` only. Nothing is forwarded automatically at start; forwarding starts and stops at runtime over QMP without restarting the head unit. Warning: the rooted unit accepts root login with no password. Unavailable (and greyed out in the sidebar) under `--no-atb`. | — |
 
 Without a saved `place` or `--place`, the car starts at the beginning of the bundled 70.5 km
-Hamburg loop (`Ring 2, A 1, A 7, Elbtunnel, Elbchaussee`) and drives it lap after lap once in a
-forward gear. The sidebar combines **Place / Start** with an optional **Destination** and **Go**
-button: entering a place alone parks the car there for free driving, entering a destination fetches
-a car route and puts the car at its start, and **Hamburg loop** resets to the bundled loop. A
+Hamburg loop (`Ring 2, A 1, A 7, Elbtunnel, Elbchaussee`), which the autopilot drives lap after
+lap. The sidebar combines **Place / Start** with an optional **Destination**, both confirmed with
+Enter: entering a place alone parks the car there for free driving, entering a destination fetches
+a car route and puts the car at its start, and **Hamburg loop** returns to the bundled loop. A
 restarted or woken head unit finds the car where it stands. The radio uses the local stations from
 the bundled transmitter catalogue or `nactwin-data/broadcast/transmitters.tsv` if present.
-A manual **Go** or **Hamburg loop** clears the city.
+A new place or **Hamburg loop** clears the city.
 
 **Real weather** fetches the outside temperature from [Open-Meteo](https://open-meteo.com/)
 every 15 minutes while the head unit runs, for the GPS position rounded to 0.1° (about 10 km).

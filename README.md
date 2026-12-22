@@ -188,13 +188,13 @@ back on or fix the settings file.
 With radio sound enabled, the app also connects to the tuned station's
 [live stream](docs/broadcast.md).
 
-**Place / Start** and **Destination** only query the network when you explicitly press **Go** or
-Enter (never while typing): [Nominatim](https://nominatim.openstreetmap.org/) receives the entered
-address text and [FOSSGIS OSRM](https://routing.openstreetmap.de/) receives the start and
-destination coordinates, both rate-limited to ≤ 1 request/s with an identifying `User-Agent` and
-local caching. Both service base URLs can be overridden in `settings.json` (`geocode_url`,
-`route_url`). Report OpenStreetMap data errors at
-[openstreetmap.org/fixthemap](https://www.openstreetmap.org/fixthemap).
+**Place / Start** and **Destination** only query the network when you press Enter in them, or switch
+the autopilot on after changing them (never while typing):
+[Nominatim](https://nominatim.openstreetmap.org/) receives the entered address text and [FOSSGIS
+OSRM](https://routing.openstreetmap.de/) receives the start and destination coordinates, both
+rate-limited to ≤ 1 request/s with an identifying `User-Agent` and local caching. Both service base
+URLs can be overridden in `settings.json` (`geocode_url`, `route_url`). Report OpenStreetMap data
+errors at [openstreetmap.org/fixthemap](https://www.openstreetmap.org/fixthemap).
 
 ### Vehicle coding
 

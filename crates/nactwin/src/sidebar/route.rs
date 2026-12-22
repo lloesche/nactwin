@@ -17,14 +17,17 @@ pub(crate) enum RouteCommand {
     FreeDriving(Place),
     /// Place the car at the route's start immediately and follow it.
     Route(Arc<Route>),
+    /// Let the autopilot drive the route from where the car is, or the user.
+    Autopilot(bool),
 }
 
 /// Sidebar state for the unified Place / Start, optional Destination, and IP location lookup.
 pub(crate) struct Editor {
     place_input: String,
     destination_input: String,
+    /// The fields were changed since they last chose where to drive.
+    edited: bool,
     route_label: String,
-    using_hamburg_loop: bool,
     error: Option<String>,
     ip_lookup: location::Lookup,
     route_lookup: RouteLookup,
@@ -41,24 +44,26 @@ impl Editor {
                 String::new()
             },
             destination_input: String::new(),
+            edited: false,
             route_label: if has_custom_place {
                 "Free driving".into()
             } else {
                 "Hamburg loop".into()
             },
-            using_hamburg_loop: !has_custom_place,
             error: None,
             ip_lookup: location::Lookup::default(),
             route_lookup: RouteLookup::new(geocode_url, route_url),
         }
     }
 
-    /// Renders the Place / Start, Destination + Go, Hamburg loop reset, and IP location controls.
+    /// Renders the Place / Start, Destination, autopilot, Hamburg loop reset, and IP location
+    /// controls. `autopilot` says whether it is on, `None` without a route.
     /// Returns `(settings_changed, immediate_route_command)`.
     pub(crate) fn show(
         &mut self,
         ui: &mut Ui,
         settings: &mut UserSettings,
+        autopilot: Option<bool>,
     ) -> (bool, Option<RouteCommand>) {
         let place_overridden = settings.overrides().place.is_some();
         let busy = self.ip_lookup.is_running() || self.route_lookup.is_running();
@@ -91,16 +96,13 @@ impl Editor {
                 .on_disabled_hover_text(place_hover);
             if edit.changed() {
                 self.error = None;
+                self.edited = true;
             }
             if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 submit = true;
             }
         });
         let (geocode_url, route_url) = service_urls(settings);
-        let go_hover = format!(
-            "Sends entered address text to {geocode_url} and start/destination coordinates to \
-             {route_url}."
-        );
         ui.horizontal(|ui| {
             let dest = ui
                 .add_enabled(
@@ -109,28 +111,43 @@ impl Editor {
                         .desired_width(145.0)
                         .hint_text("Destination (optional)"),
                 )
-                .on_hover_text(
+                .on_hover_text(format!(
                     "Optional destination address or lat, lon. Leave empty to park at Start and \
-                     drive freely.",
-                )
+                     drive freely. Press Enter to go there. Sends entered address text to \
+                     {geocode_url} and start/destination coordinates to {route_url}."
+                ))
                 .on_disabled_hover_text(place_hover);
             if dest.changed() {
                 self.error = None;
+                self.edited = true;
             }
             if dest.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                submit = true;
-            }
-            if ui
-                .add_enabled(editable, egui::Button::new("Go"))
-                .on_hover_text(go_hover)
-                .on_disabled_hover_text(place_hover)
-                .clicked()
-            {
                 submit = true;
             }
         });
         let mut changed = false;
         let mut command = None;
+        let on = autopilot == Some(true);
+        let label = if on { "Autopilot on" } else { "Autopilot off" };
+        if ui
+            .add_enabled(
+                !busy && (autopilot.is_some() || self.edited),
+                egui::Button::new(label).selected(on),
+            )
+            .on_hover_text(
+                "On: drives the route from where the car is. Off: you drive. While it is on, you \
+                 can still use the pedals and the steering wheel, and P or N stops it.",
+            )
+            .on_disabled_hover_text("Enter a destination or choose the Hamburg loop first.")
+            .clicked()
+        {
+            // A new destination that wasn't confirmed with Enter is meant, too.
+            if !on && self.edited {
+                submit = true;
+            } else {
+                command = Some(RouteCommand::Autopilot(!on));
+            }
+        }
         if editable && submit {
             let (c, cmd) = self.submit(settings);
             changed |= c;
@@ -138,11 +155,10 @@ impl Editor {
         }
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("Route: {}", self.route_label)).small().weak());
-            let can_reset = editable && !self.using_hamburg_loop;
             if ui
-                .add_enabled(can_reset, egui::Button::new("Hamburg loop"))
-                .on_hover_text("Reset to the default 70.5 km Hamburg loop")
-                .on_disabled_hover_text("Already on the default Hamburg loop")
+                .add_enabled(editable, egui::Button::new("Hamburg loop"))
+                .on_hover_text("Drive the default 70.5 km Hamburg loop from its start")
+                .on_disabled_hover_text(place_hover)
                 .clicked()
             {
                 let (c, cmd) = self.reset_hamburg_loop(settings);
@@ -168,7 +184,6 @@ impl Editor {
             match result {
                 Ok(estimate) => {
                     self.route_label = format!("Free driving ({})", estimate.city);
-                    self.using_hamburg_loop = false;
                     command = Some(RouteCommand::FreeDriving(estimate.place));
                     changed |=
                         self.update_place(settings, Some(estimate.place), Some(estimate.city));
@@ -184,14 +199,12 @@ impl Editor {
                 Ok(LookupOutcome::PlaceOnly { label, place }) => {
                     self.error = None;
                     self.route_label = format!("Free driving ({label})");
-                    self.using_hamburg_loop = false;
                     changed |= settings.set_place(Some(place), None);
                     command = Some(RouteCommand::FreeDriving(place));
                 }
                 Ok(LookupOutcome::Route { label, route, start }) => {
                     self.error = None;
                     self.route_label = label;
-                    self.using_hamburg_loop = false;
                     changed |= settings.set_place(Some(start), None);
                     command = Some(RouteCommand::Route(route));
                 }
@@ -221,6 +234,7 @@ impl Editor {
 
     fn submit(&mut self, settings: &mut UserSettings) -> (bool, Option<RouteCommand>) {
         self.error = None;
+        self.edited = false;
 
         let start = self.place_input.trim().to_owned();
         let dest = self.destination_input.trim().to_owned();
@@ -231,7 +245,6 @@ impl Editor {
             }
             if let Ok(place) = Place::parse_input(&start) {
                 self.route_label = "Free driving".into();
-                self.using_hamburg_loop = false;
                 let changed = self.update_place(settings, Some(place), None);
                 return (changed, Some(RouteCommand::FreeDriving(place)));
             }
@@ -251,8 +264,8 @@ impl Editor {
     fn reset_hamburg_loop(&mut self, settings: &mut UserSettings) -> (bool, RouteCommand) {
         self.destination_input.clear();
         self.error = None;
+        self.edited = false;
         self.route_label = "Hamburg loop".into();
-        self.using_hamburg_loop = true;
         self.place_input.clear();
         (settings.set_place(None, None), RouteCommand::Route(Route::hamburg_loop()))
     }

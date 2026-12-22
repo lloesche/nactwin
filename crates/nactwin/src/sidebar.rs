@@ -203,6 +203,14 @@ impl Sidebar {
 
         ui.heading("Vehicle");
         let mut actions = vehicle_section(ui, vehicle, now, attached);
+        let autopilot = vehicle.has_route().then(|| vehicle.autopilot());
+        let (place_changed, route_cmd) = self.place.show(ui, &mut self.settings, autopilot);
+        if place_changed {
+            self.apply_and_save_settings(session);
+        }
+        if let Some(cmd) = route_cmd {
+            actions.push(SidebarAction::Route(cmd));
+        }
         let mut turn = self.settings.saved().turn_steering_wheel;
         if ui.checkbox(&mut turn, "Steering wheel turns with the car").changed() {
             self.settings.set_turn_steering_wheel(turn);
@@ -474,14 +482,6 @@ impl Sidebar {
         {
             self.settings.set_weather(real, fixed);
             report_save_result(self.settings.save(&self.data_dir), session);
-        }
-
-        let (place_changed, route_cmd) = self.place.show(ui, &mut self.settings);
-        if place_changed {
-            self.apply_and_save_settings(session);
-        }
-        if let Some(cmd) = route_cmd {
-            actions.push(SidebarAction::Route(cmd));
         }
 
         if let Some(updated) = self.wifi.show(ui, &self.settings.saved().wifi, attached)

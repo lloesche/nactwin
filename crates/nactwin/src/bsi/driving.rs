@@ -6,7 +6,7 @@
 //! place again when the wheel ticks pause and return.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use nac_vuc::can::DrivingState;
 use nac_vuc::protocol::HostMessage;
@@ -44,15 +44,43 @@ impl Bsi {
         self.dynamics.set_geometry(geometry);
     }
 
-    /// Puts the car at the start of `route`. With the ignition on, the driver takes over right
-    /// away, in `D` and with the user's feet off the pedals; otherwise the car stands in `P`.
+    /// Parks the car at the start of `route`, with the autopilot off.
     pub fn set_route(&mut self, route: Arc<Route>) -> BsiUpdate {
         self.reset_to_origin(route.start_fix());
         self.route_driver = Some(RouteDriver::new(route, self.dynamics.pose().position));
-        if self.runs() {
-            self.dynamics.shift(GearSelector::Drive);
+        self.project_driving()
+    }
+
+    /// Hands the car to the autopilot, which drives the route from where the car is, or back to
+    /// the user. Taking over, it lifts the user's feet off the pedals, and in a standing car it
+    /// shifts to `D`. Without a route it stays off.
+    pub fn set_autopilot(&mut self, on: bool) -> BsiUpdate {
+        let on = on && self.route_driver.is_some();
+        if on == self.autopilot {
+            return BsiUpdate::default();
+        }
+        log::info!("driving: autopilot {}", if on { "on" } else { "off" });
+        self.autopilot = on;
+        if on {
+            self.dynamics.apply_command(DrivingCommand::Pedals { gas: 0.0, brake: 0.0 });
+            if self.runs() && self.dynamics.speed_mps() == 0.0 {
+                self.dynamics.shift(GearSelector::Drive);
+            }
+            self.route_driver_takes_over();
         }
         self.project_driving()
+    }
+
+    /// Whether the autopilot is on. It drives in `D` and `M`.
+    pub const fn autopilot(&self) -> bool {
+        self.autopilot
+    }
+
+    /// The autopilot's hands take the wheel at its present angle.
+    fn route_driver_takes_over(&mut self) {
+        if let Some(driver) = &mut self.route_driver {
+            driver.follower.take_over(f64::from(self.dynamics.inputs().steering_deg));
+        }
     }
 
     /// Parks the car at `place` for free driving, without a route.
@@ -62,14 +90,16 @@ impl Bsi {
         self.project_driving()
     }
 
-    /// Parks the car at `origin` with no foot on the pedals.
+    /// Parks the car at `origin` with no foot on the pedals and the autopilot off.
     fn reset_to_origin(&mut self, origin: nac_gnss::fix::Fix) {
+        log::info!("driving: the car moves to {:.5}, {:.5}", origin.latitude, origin.longitude);
+        self.autopilot = false;
         self.dynamics.apply_command(DrivingCommand::Pedals { gas: 0.0, brake: 0.0 });
         self.reset_driving_motion();
         self.dynamics.set_origin(origin);
     }
 
-    /// Whether a route autopilot is currently loaded.
+    /// Whether there is a route for the autopilot.
     pub fn has_route(&self) -> bool {
         self.route_driver.is_some()
     }
@@ -103,12 +133,10 @@ impl Bsi {
         self.dynamics.shift(to);
         if !to.is_forward() {
             self.regulation.pause_cruise();
-        } else if !from.is_forward()
-            && let Some(driver) = &mut self.route_driver
-        {
-            // Entering D/M from P/R/N (not D <-> M) takes over from the wheel's present angle.
-            driver.follower.take_over(f64::from(self.dynamics.inputs().steering_deg));
+        } else if !from.is_forward() {
+            self.route_driver_takes_over();
         }
+        log::info!("driving: {from:?} -> {to:?}");
         Ok(self.project_driving())
     }
 
@@ -133,16 +161,21 @@ impl Bsi {
         if matches!(cmd, DrivingCommand::Pedals { brake, .. } if brake > 0.0) {
             self.regulation.pause_cruise();
         }
-        let was_held = self.dynamics.steering_wheel_held();
+        let (was_held, foot_was) =
+            (self.dynamics.steering_wheel_held(), self.dynamics.user_pedals().is_some());
         if !self.dynamics.apply_command(cmd) {
             return BsiUpdate::default();
         }
-        if was_held
-            && !self.dynamics.steering_wheel_held()
-            && let Some(driver) = &mut self.route_driver
-        {
-            // Letting go of the wheel takes over steering from the wheel's present angle.
-            driver.follower.take_over(f64::from(self.dynamics.inputs().steering_deg));
+        let (held, foot) =
+            (self.dynamics.steering_wheel_held(), self.dynamics.user_pedals().is_some());
+        if held != was_held {
+            log::info!("driving: steering wheel {}", if held { "held" } else { "let go" });
+        }
+        if foot != foot_was {
+            log::info!("driving: pedals {}", if foot { "pressed" } else { "released" });
+        }
+        if was_held && !held {
+            self.route_driver_takes_over();
         }
         self.when_powered(Self::project_driving)
     }
@@ -204,6 +237,7 @@ impl Bsi {
     /// holding the wheel takes only steering while the route driver keeps the speed.
     fn route_driving(&self) -> bool {
         self.route_driver.is_some()
+            && self.autopilot
             && self.dynamics.inputs().gear_selector.is_forward()
             && self.runs()
     }
@@ -245,7 +279,32 @@ impl Bsi {
         }
         let next = due + DRIVING_TICK * steps;
         self.driving_tick_at = Some(if next > now { next } else { now + DRIVING_TICK });
+        self.log_trip(now);
         out.push(HostMessage::Driving(self.project_driving_state()));
+    }
+
+    /// Writes down where the moving car is, to compare with what the navigation shows.
+    fn log_trip(&mut self, now: Instant) {
+        const EVERY: Duration = Duration::from_secs(10);
+        let car = &self.dynamics;
+        if car.speed_mps() == 0.0 || self.trip_logged_at.is_some_and(|at| now < at + EVERY) {
+            return;
+        }
+        self.trip_logged_at = Some(now);
+        let pose = car.pose();
+        log::info!(
+            "driving: at {:.5}, {:.5}, heading {:.0}, {:.0} km/h, {:?}, wheel {:.0}{}, pedals {:?}, \
+             autopilot {}",
+            pose.position.latitude,
+            pose.position.longitude,
+            pose.heading_deg,
+            pose.speed_mps * 3.6,
+            car.inputs().gear_selector,
+            car.inputs().steering_deg,
+            if car.steering_wheel_held() { " held" } else { "" },
+            car.user_pedals(),
+            self.autopilot,
+        );
     }
 
     /// Computes longitudinal demand and optional route-driver steering for one [`DRIVING_TICK`].
@@ -296,8 +355,6 @@ impl Bsi {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
     use crate::route::RoutePoint;
     use nac_broadcast::geo::Position;
@@ -365,19 +422,45 @@ mod tests {
     }
 
     #[test]
-    fn a_new_route_drives_off_even_if_the_brake_was_still_pressed() {
+    fn the_autopilot_drives_off_even_if_the_brake_was_still_pressed() {
         let mut now = Instant::now();
         let mut bsi = Bsi::default();
         bsi.set_route(Route::hamburg_loop());
-        assert_eq!(bsi.dynamics().inputs().gear_selector, GearSelector::Park, "ignition off");
         bsi.switch_ignition(true, now);
         bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 20.0 });
-        bsi.set_route(Route::hamburg_loop());
+        bsi.set_autopilot(true);
         for _ in 0..50 {
             now += DRIVING_TICK;
             bsi.tick(now);
         }
         assert!(bsi.can().speed_kmh() > 20, "{} km/h", bsi.can().speed_kmh());
+    }
+
+    #[test]
+    fn switched_off_the_autopilot_leaves_the_car_where_it_is_and_on_it_drives_on() {
+        let mut now = Instant::now();
+        let mut bsi = Bsi::default();
+        bsi.switch_ignition(true, now);
+        bsi.set_autopilot(true);
+        assert!(!bsi.autopilot(), "there is no route");
+        bsi.set_route(Route::hamburg_loop());
+        bsi.brake_and_shift(GearSelector::Drive);
+        let mut drive = |bsi: &mut Bsi, seconds: u32| {
+            for _ in 0..seconds * 10 {
+                now += DRIVING_TICK;
+                bsi.tick(now);
+            }
+            bsi.can().speed_kmh()
+        };
+        assert!(drive(&mut bsi, 10) < 10, "off, the car only creeps");
+        bsi.set_autopilot(true);
+        assert!(drive(&mut bsi, 20) > 40);
+        let place = bsi.dynamics().pose().position;
+        bsi.set_autopilot(false);
+        assert_eq!(bsi.dynamics().pose().position, place);
+        assert!(drive(&mut bsi, 60) < 10, "nobody presses the accelerator");
+        bsi.set_autopilot(true);
+        assert!(drive(&mut bsi, 40) > 40);
     }
 
     #[test]
@@ -401,6 +484,7 @@ mod tests {
         let mut now = Instant::now();
         bsi.switch_ignition(true, now);
         let _ = bsi.set_route(short_tunnel_route());
+        bsi.set_autopilot(true);
 
         // The car drives off by itself at 50 km/h.
         for _ in 0..80 {
@@ -502,6 +586,7 @@ mod tests {
             .unwrap(),
         );
         let _ = bsi.set_route(route);
+        bsi.set_autopilot(true);
         bsi.brake_and_shift(GearSelector::Drive);
 
         // Accelerate past 40 km/h so cruise can engage, then engage cruise at current speed (~45-50 km/h).
