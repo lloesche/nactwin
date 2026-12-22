@@ -67,7 +67,7 @@ fn run(dir: &Path, groups: &[String]) -> Result<(), Box<dyn Error>> {
             continue;
         }
         println!("nac-fetch: fetching {name} {version} ({licence}) from {url}");
-        vendor.fetch(entry, &open).map_err(|error| format!("{name} {version} ({url}): {error}"))?;
+        vendor.fetch(entry, &open).map_err(|error| format!("{name} {version}: {error}"))?;
         println!("nac-fetch: {place} is ready");
     }
     Ok(())
@@ -91,6 +91,7 @@ fn fetch_part(dir: &Path, name: &str, key: &str) -> Result<bool, Box<dyn Error>>
         hosts: None,
         path: format!("{name}.tar.xz"),
         url,
+        mirrors: Vec::new(),
     };
     println!("nac-fetch: fetching {}", entry.url);
     let vendor = open_vendor(dir)?;

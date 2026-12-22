@@ -38,13 +38,15 @@ impl Vendor {
     }
 
     /// Fetches `entry`, checks it and puts it in place of what the folder had under its name.
+    /// Only an address that doesn't deliver is made up for by the next one. A file with the wrong
+    /// checksum ends the fetch: that is no outage, and somebody should look at it.
     pub fn fetch(&self, entry: &Entry, open: Open) -> Result<(), Box<dyn Error>> {
         let part = self.dir.join(format!("{}.part", entry.path));
-        let digest = copy_hashed(&mut open(&entry.url)?, &mut File::create(&part)?)?;
+        let (url, digest) = download(entry, &part, open)?;
         if digest != entry.sha256 {
             fs::remove_file(&part)?;
             return Err(format!(
-                "wrong checksum, not used: expected SHA-256 {}, got {digest}",
+                "wrong checksum, not used: expected SHA-256 {}, got {digest} from {url}",
                 entry.sha256
             )
             .into());
@@ -70,6 +72,23 @@ impl Vendor {
         unless_missing(fs::remove_dir_all(&old))?;
         Ok(fs::remove_file(archive)?)
     }
+}
+
+/// Downloads `entry` to `part` from the first of its addresses that delivers a whole file. Returns
+/// that address and the file's SHA-256; those that failed are reported.
+fn download<'a>(
+    entry: &'a Entry,
+    part: &Path,
+    open: Open,
+) -> Result<(&'a str, String), Box<dyn Error>> {
+    for url in entry.addresses() {
+        let mut file = File::create(part)?;
+        match open(url).and_then(|mut from| Ok(copy_hashed(&mut from, &mut file)?)) {
+            Ok(digest) => return Ok((url, digest)),
+            Err(error) => eprintln!("nac-fetch: {url}: {error}"),
+        }
+    }
+    Err("no address delivered it".into())
 }
 
 /// `result`, but no error if it is that there is no such file.
@@ -140,6 +159,7 @@ mod tests {
             version: "1".into(),
             licence: "MIT".into(),
             url: "https://example.com/hello".into(),
+            mirrors: vec!["https://example.org/hello".into()],
             sha256: HELLO.into(),
             group: "test".into(),
             hosts: None,
@@ -177,11 +197,29 @@ mod tests {
     }
 
     #[test]
+    fn a_dead_address_is_survived() {
+        let fixture = Fixture::new("mirror");
+        let open = |url: &str| -> Result<Box<dyn Read>, Box<dyn Error>> {
+            match url {
+                "https://example.org/hello" => Ok(Box::new(&b"hello"[..])),
+                _ => Err("timeout".into()),
+            }
+        };
+        fixture.vendor.fetch(&hello(), &open).unwrap();
+        assert!(fixture.vendor.has(&hello()).unwrap());
+        assert!(fixture.vendor.fetch(&hello(), &|_| Err("timeout".into())).is_err());
+    }
+
+    #[test]
     fn a_wrong_download_is_refused_and_leaves_nothing() {
         let fixture = Fixture::new("wrong");
-        let result = fixture.vendor.fetch(&hello(), &|_| Ok(Box::new(&b"hell"[..])));
+        // The mirror's right file doesn't make up for it.
+        let result = fixture.vendor.fetch(&hello(), &|url| match url {
+            "https://example.com/hello" => Ok(Box::new(&b"hell"[..])),
+            _ => Ok(Box::new(&b"hello"[..])),
+        });
         let error = result.unwrap_err().to_string();
-        assert!(error.contains(HELLO), "{error}");
+        assert!(error.contains(HELLO) && error.contains("example.com"), "{error}");
         assert!(!fixture.dir.join("hello.txt").exists());
         assert!(!fixture.dir.join("hello.txt.part").exists());
     }
