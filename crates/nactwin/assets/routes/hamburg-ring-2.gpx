@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <gpx version="1.1" creator="nactwin" xmlns="http://www.topografix.com/GPX/1/1" xmlns:nactwin="https://github.com/lloesche/nactwin">
   <metadata><name>Hamburg: Ring 2, A 1, A 7, Elbchaussee</name><copyright author="OpenStreetMap contributors"><license>https://opendatacommons.org/licenses/odbl/1-0/</license></copyright></metadata>
-  <!-- maxspeed (km/h, or none) holds from its point to the next one that has it. -->
+  <!-- maxspeed (km/h, or none) and tunnel (yes, or no) hold from their point to the next one that sets them. -->
   <trk><trkseg>
     <trkpt lat="53.548016" lon="9.954446"><extensions><nactwin:maxspeed>50</nactwin:maxspeed></extensions></trkpt>
     <trkpt lat="53.548025" lon="9.954454"/>
@@ -1625,7 +1625,7 @@
     <trkpt lat="53.536974" lon="9.929908"/>
     <trkpt lat="53.537093" lon="9.929690"/>
     <trkpt lat="53.537268" lon="9.929351"/>
-    <trkpt lat="53.537497" lon="9.928898"/>
+    <trkpt lat="53.537497" lon="9.928898"><extensions><nactwin:tunnel>yes</nactwin:tunnel></extensions></trkpt>
     <trkpt lat="53.541277" lon="9.919944"/>
     <trkpt lat="53.546451" lon="9.907669"/>
     <trkpt lat="53.547764" lon="9.904497"/>
@@ -1641,7 +1641,7 @@
     <trkpt lat="53.553035" lon="9.897937"/>
     <trkpt lat="53.553078" lon="9.897922"/>
     <trkpt lat="53.553535" lon="9.897761"/>
-    <trkpt lat="53.553828" lon="9.897688"/>
+    <trkpt lat="53.553828" lon="9.897688"><extensions><nactwin:tunnel>no</nactwin:tunnel></extensions></trkpt>
     <trkpt lat="53.553833" lon="9.897687"/>
     <trkpt lat="53.554115" lon="9.897638"/>
     <trkpt lat="53.554361" lon="9.897604"/>

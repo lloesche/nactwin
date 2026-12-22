@@ -105,7 +105,6 @@ struct Launch {
 
 /// The running machine, and what it installs until it has (see [`Machine::install_complete`]).
 struct Unit {
-    boot_id: u64,
     machine: Box<dyn Machine>,
     /// What every host connection to its VUC link carries (see [`Launcher::launch`]).
     vuc_traffic: Arc<Traffic>,
@@ -121,7 +120,6 @@ type Notify = Arc<dyn Fn() + Send + Sync>;
 pub struct Session {
     catalogue: Option<Catalogue>,
     coding_revision: u64,
-    next_boot_id: u64,
     /// Rear axle geometry resolved from the launched boot's coding; handed out once via
     /// [`take_wheel_geometry`].
     pending_wheel_geometry: Option<crate::bsi::WheelGeometry>,
@@ -219,7 +217,6 @@ impl Session {
         let mut session = Session {
             catalogue: None,
             coding_revision: 0,
-            next_boot_id: 0,
             pending_wheel_geometry: None,
             themes: None,
             firmware,
@@ -486,26 +483,17 @@ impl Session {
         self.unit.as_ref()?.machine.place()
     }
 
-    /// Hands out the starting GNSS place captured when the current boot began, once per boot.
-    /// The running machine's boot sequence number and initial GNSS place, if running.
-    pub(crate) fn boot_origin(&self) -> Option<(u64, crate::settings::Place)> {
-        if !self.is_running() {
-            return None;
-        }
-        let unit = self.unit.as_ref()?;
-        Some((unit.boot_id, unit.machine.place()?))
-    }
-
     /// Hands out the wheel geometry resolved from the last successful launch's coding, once per
     /// launch (picking up coding edits even when the firmware catalogue itself did not change).
     pub(crate) fn take_wheel_geometry(&mut self) -> Option<crate::bsi::WheelGeometry> {
         self.pending_wheel_geometry.take()
     }
 
-    /// Moves the local car's GNSS receiver and radio surroundings to `fix` while a unit exists.
-    pub(crate) fn move_car(&mut self, fix: nac_gnss::fix::Fix) {
+    /// Moves the local car's GNSS receiver and radio surroundings to `fix` while a unit exists,
+    /// with `sky_open == false` inside tunnels so GNSS reports no fix while IMU keeps updating.
+    pub(crate) fn move_car(&mut self, fix: nac_gnss::fix::Fix, sky_open: bool) {
         if let Some(unit) = &mut self.unit {
-            unit.machine.move_car(fix);
+            unit.machine.move_car(fix, sky_open);
         }
     }
 
@@ -698,13 +686,7 @@ impl Session {
                 if let Some(wifi) = machine.wifi() {
                     wifi.set(self.settings.wifi.clone());
                 }
-                self.next_boot_id += 1;
-                self.unit = Some(Unit {
-                    boot_id: self.next_boot_id,
-                    machine,
-                    vuc_traffic,
-                    installing: Some(media),
-                });
+                self.unit = Some(Unit { machine, vuc_traffic, installing: Some(media) });
                 Phase::Running { endpoints, version }
             }
             RunEvent::Prepared(Err(error)) => {
@@ -1672,8 +1654,7 @@ mod tests {
     }
 
     #[test]
-    fn boot_origin_and_wheel_geometry_hand_out_once_per_boot_and_move_car_works_while_unit_exists()
-    {
+    fn wheel_geometry_hands_out_once_per_boot_and_move_car_works_while_unit_exists() {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
         struct CarSpy {
@@ -1710,7 +1691,7 @@ mod tests {
             fn place(&self) -> Option<crate::settings::Place> {
                 Some(crate::settings::Place::DEFAULT)
             }
-            fn move_car(&mut self, _fix: nac_gnss::fix::Fix) {
+            fn move_car(&mut self, _fix: nac_gnss::fix::Fix, _sky_open: bool) {
                 self.moves.fetch_add(1, Ordering::SeqCst);
             }
             fn install_complete(&mut self) -> bool {
@@ -1775,18 +1756,15 @@ mod tests {
         s.power_on();
         poll_until(&mut s, |s| s.is_running());
 
-        let (boot1, place1) = s.boot_origin().expect("running boot 1 origin");
-        assert_eq!(place1, crate::settings::Place::DEFAULT);
         assert_eq!(s.take_wheel_geometry(), Some(crate::bsi::WheelGeometry::default()));
         assert_eq!(s.take_wheel_geometry(), None, "wheel geometry handed out once per launch");
 
-        s.move_car(nac_gnss::fix::Fix::PARKED);
+        s.move_car(nac_gnss::fix::Fix::PARKED, true);
         assert_eq!(moves.load(Ordering::SeqCst), 1);
 
         // Shutdown keeps the unit alive so closing can still park the GNSS receiver.
         s.shutdown(ShutdownMode::Normal);
-        assert_eq!(s.boot_origin(), None);
-        s.move_car(nac_gnss::fix::Fix::PARKED);
+        s.move_car(nac_gnss::fix::Fix::PARKED, true);
         assert_eq!(moves.load(Ordering::SeqCst), 2);
 
         // Editing wheel coding and rebooting picks up the edited geometry on the next launch even
@@ -1798,12 +1776,11 @@ mod tests {
         s.set_settings(edited);
         s.power_on();
         poll_until(&mut s, |s| s.is_running());
-        let (boot2, place2) = s.boot_origin().expect("running boot 2 origin");
-        assert_eq!(place2, place1);
-        assert!(boot2 > boot1, "boot_id must increment across boots at the same place");
         assert_eq!(
             s.take_wheel_geometry(),
             Some(crate::bsi::WheelGeometry { diameter_mm: 650, ticks_per_rev: 48, track_mm: 1574 })
         );
+        s.move_car(nac_gnss::fix::Fix::PARKED, true);
+        assert_eq!(moves.load(Ordering::SeqCst), 3);
     }
 }

@@ -114,7 +114,7 @@ runtime and `--vnc` to show an emulator started separately.
 **Use my IP-based location** asks [IPWhois](https://ipwhois.io/) once per click for an
 approximate GPS position based on your public IP address. The app saves the city and coordinates
 rounded to 0.1° in `settings.json` for the next start and later boots. Set a position manually
-or choose **Default** to return to Hamburg. The app never runs the lookup automatically.
+or choose **Hamburg loop** to return to Hamburg. The app never runs the lookup automatically.
 
 **Real weather** is on by default for local machines. While the head unit runs, the app fetches
 the outside temperature from [Open-Meteo](https://open-meteo.com/) every 15 minutes for the GPS
@@ -129,6 +129,14 @@ back on or fix the settings file.
 
 With radio sound enabled, the app also connects to the tuned station's
 [live stream](docs/broadcast.md).
+
+**Place / Start** and **Destination** only query the network when you explicitly press **Go** or
+Enter (never while typing): [Nominatim](https://nominatim.openstreetmap.org/) receives the entered
+address text and [FOSSGIS OSRM](https://routing.openstreetmap.de/) receives the start and
+destination coordinates, both rate-limited to ≤ 1 request/s with an identifying `User-Agent` and
+local caching. Both service base URLs can be overridden in `settings.json` (`geocode_url`,
+`route_url`). Report OpenStreetMap data errors at
+[openstreetmap.org/fixthemap](https://www.openstreetmap.org/fixthemap).
 
 ### Vehicle coding
 

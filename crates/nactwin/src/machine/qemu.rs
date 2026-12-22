@@ -594,9 +594,9 @@ impl Machine for QemuMachine {
         self.car.as_ref().map(|car| car.place)
     }
 
-    fn move_car(&mut self, fix: nac_gnss::fix::Fix) {
+    fn move_car(&mut self, fix: nac_gnss::fix::Fix, sky_open: bool) {
         if let Some(car) = &mut self.car {
-            car.move_to(fix);
+            car.move_to(fix, sky_open);
         }
     }
 

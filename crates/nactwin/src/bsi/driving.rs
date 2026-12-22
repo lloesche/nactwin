@@ -1,19 +1,21 @@
 //! [`Bsi`]'s driving-loop orchestration: gear shifts, non-gear controls, cruise/limiter coupling,
-//! and fixed-tick stepping of [`VehicleDynamics`].
+//! route following, and fixed-tick stepping of [`VehicleDynamics`].
 //!
 //! Only the fixed tick (`step_driving_if_due`) advances simulation time; commands (`shift` and
 //! `apply_driving`) only mutate inputs and schedule the clock in one place.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use nac_vuc::protocol::HostMessage;
 
 use super::dynamics::{
-    DRIVING_TICK, DrivingCommand, GearSelector, LongitudinalInput, MAX_STEP_SECS, ShiftRejected,
-    VehicleDynamics, WheelGeometry,
+    DRIVING_TICK, DrivingCommand, GearSelector, LongitudinalInput, MAX_FORWARD_KMH, MAX_STEP_SECS,
+    ShiftRejected, VehicleDynamics, WheelGeometry,
 };
 use super::regulation::CRUISE_MIN_KMH;
 use super::{Bsi, BsiUpdate, RegulationDisplay, RegulationMode, RegulationStatus};
+use crate::route::{Follower, Route};
 
 /// Coupled stepping clock so a stale timestamp without an active `next_tick` is unrepresentable.
 #[derive(Clone, Copy, Debug)]
@@ -22,6 +24,20 @@ pub(super) struct DrivingClock {
     /// A command updated driving state while the clock was already ticking; emit it on the next
     /// tick instead of sending an out-of-band `HostMessage::Driving` with unchanged wheel ticks.
     pub(super) pending_emit: bool,
+}
+
+/// Active route autopilot state owned by [`Bsi`].
+#[derive(Clone, Debug)]
+pub(super) struct RouteDriver {
+    follower: Follower,
+    in_tunnel: bool,
+}
+
+impl RouteDriver {
+    fn new(route: Arc<Route>, position: nac_broadcast::geo::Position) -> Self {
+        let in_tunnel = route.in_tunnel(position);
+        Self { follower: Follower::new(route), in_tunnel }
+    }
 }
 
 impl Bsi {
@@ -35,9 +51,41 @@ impl Bsi {
         self.dynamics.set_geometry(geometry);
     }
 
-    /// Resets geographic pose to parked at `place` for a fresh boot.
-    pub fn set_origin(&mut self, place: crate::settings::Place) {
-        self.dynamics.set_origin(place.parked());
+    /// Atomically parks the car, installs `route` at its start, and projects any active CAN
+    /// driving state so dynamics, cruise, driving clock, and VUC stay consistent.
+    pub fn set_route(&mut self, route: Arc<Route>) -> BsiUpdate {
+        let start_fix = route.start_fix();
+        self.reset_to_origin(start_fix, Some(route))
+    }
+
+    /// Atomically parks the car at `place`, clears any active route, and projects updated CAN
+    /// driving state for free driving.
+    pub fn set_free_driving_place(&mut self, place: crate::settings::Place) -> BsiUpdate {
+        self.reset_to_origin(place.parked(), None)
+    }
+
+    fn reset_to_origin(
+        &mut self,
+        origin: nac_gnss::fix::Fix,
+        route: Option<Arc<Route>>,
+    ) -> BsiUpdate {
+        let was_moving = self.dynamics.speed_mps() > 0.0
+            || self.dynamics.inputs().gear_selector != GearSelector::Park;
+        self.reset_driving_motion();
+        self.dynamics.set_origin(origin);
+        self.route_driver = route.map(|r| RouteDriver::new(r, self.dynamics.pose().position));
+        let messages = if was_moving { self.flush_driving_to_can(true, false) } else { Vec::new() };
+        BsiUpdate { messages, demand: None }
+    }
+
+    /// Whether a route autopilot is currently loaded.
+    pub fn has_route(&self) -> bool {
+        self.route_driver.is_some()
+    }
+
+    /// Whether the car is currently inside a tunnel on its active route (no GNSS sky view).
+    pub fn in_tunnel(&self) -> bool {
+        self.route_driver.as_ref().is_some_and(|driver| driver.in_tunnel)
     }
 
     /// Applies a gear change requested with the cockpit lever.
@@ -49,12 +97,18 @@ impl Bsi {
         if !self.can.is_ignition_on() {
             return Err(ShiftRejected::IgnitionOff);
         }
-        if to == self.dynamics.inputs().gear_selector {
+        let from = self.dynamics.inputs().gear_selector;
+        if to == from {
             return Ok(BsiUpdate::default());
         }
         self.dynamics.shift(to)?;
         if !to.is_forward() {
             self.regulation.pause_cruise();
+        } else if !from.is_forward()
+            && let Some(driver) = &mut self.route_driver
+        {
+            // Entering D/M from P/R/N (not D <-> M) takes over from the wheel's present angle.
+            driver.follower.take_over(f64::from(self.dynamics.inputs().steering_deg));
         }
         Ok(BsiUpdate { messages: self.sync_driving_to_can(now), demand: None })
     }
@@ -71,8 +125,16 @@ impl Bsi {
             {
                 bsi.regulation.pause_cruise();
             }
+            let was_held = bsi.dynamics.steering_wheel_held();
             if !bsi.dynamics.apply_command(cmd) {
                 return BsiUpdate::default();
+            }
+            if was_held
+                && !bsi.dynamics.steering_wheel_held()
+                && let Some(driver) = &mut bsi.route_driver
+            {
+                // Letting go of the wheel takes over steering from the wheel's present angle.
+                driver.follower.take_over(f64::from(bsi.dynamics.inputs().steering_deg));
             }
             BsiUpdate { messages: bsi.sync_driving_to_can(now), demand: None }
         })
@@ -89,27 +151,31 @@ impl Bsi {
         );
     }
 
-    /// Longitudinal demand priority: direct user pedals (with cruise floor / limiter gas cap) ->
-    /// active cruise control (>= 40 km/h in D/M, coasting on overspeed) -> sidebar target speed
-    /// (capped by limiter) -> nobody active (coasts in N, creeps gently in D/M/R).
-    fn longitudinal_input(&self) -> LongitudinalInput {
-        let (active_cruise, active_limit) = if self.dynamics.inputs().gear_selector.is_forward() {
-            match self.regulation.display() {
-                Some(RegulationDisplay {
-                    mode: RegulationMode::Cruise,
-                    status: RegulationStatus::Active(set),
-                }) if self.dynamics.speed_mps() * 3.6 >= f64::from(CRUISE_MIN_KMH) - 0.5 => {
-                    (Some(f32::from(set)), None)
-                }
-                Some(RegulationDisplay {
-                    mode: RegulationMode::Limit,
-                    status: RegulationStatus::Active(limit),
-                }) => (None, Some(f32::from(limit))),
-                _ => (None, None),
+    fn active_regulation(&self) -> (Option<f32>, Option<f32>) {
+        if !self.dynamics.inputs().gear_selector.is_forward() {
+            return (None, None);
+        }
+        match self.regulation.display() {
+            Some(RegulationDisplay {
+                mode: RegulationMode::Cruise,
+                status: RegulationStatus::Active(set),
+            }) if self.dynamics.speed_mps() * 3.6 >= f64::from(CRUISE_MIN_KMH) - 0.5 => {
+                (Some(f32::from(set)), None)
             }
-        } else {
-            (None, None)
-        };
+            Some(RegulationDisplay {
+                mode: RegulationMode::Limit,
+                status: RegulationStatus::Active(limit),
+            }) => (None, Some(f32::from(limit))),
+            _ => (None, None),
+        }
+    }
+
+    /// Longitudinal demand priority: direct user pedals (with cruise floor / limiter gas cap) ->
+    /// active cruise control (>= 40 km/h in D/M, coasting on overspeed) -> route driver's road
+    /// speed (capped by limiter) -> sidebar target speed (capped by limiter) -> nobody active
+    /// (coasts in N, creeps gently in D/M/R).
+    fn longitudinal_input(&self, route_speed_kmh: Option<f32>) -> LongitudinalInput {
+        let (active_cruise, active_limit) = self.active_regulation();
 
         if let Some((gas, brake)) = self.dynamics.user_pedals() {
             LongitudinalInput::Pedals {
@@ -120,6 +186,8 @@ impl Bsi {
             }
         } else if let Some(cruise) = active_cruise {
             LongitudinalInput::Cruise(cruise)
+        } else if let Some(speed) = route_speed_kmh {
+            LongitudinalInput::TargetSpeed(speed)
         } else if let Some(target) = self.dynamics.target_speed() {
             LongitudinalInput::TargetSpeed(active_limit.map_or(target, |limit| target.min(limit)))
         } else {
@@ -127,10 +195,23 @@ impl Bsi {
         }
     }
 
+    /// Whether the route driver is active (route loaded, forward gear `D`/`M`, ignition on, and
+    /// 12 V battery connected). Independent of whether the user is holding the steering wheel:
+    /// holding the wheel takes only steering while the route driver keeps the speed.
+    fn route_driving(&self) -> bool {
+        self.route_driver.is_some()
+            && self.dynamics.inputs().gear_selector.is_forward()
+            && self.can.is_ignition_on()
+            && self.battery_connected
+    }
+
     fn needs_driving_tick(&self) -> bool {
         self.battery_connected
             && self.can.is_ignition_on()
-            && self.dynamics.needs_tick(self.longitudinal_input(), self.can.aids.stop_start)
+            && (self.route_driving()
+                || self
+                    .dynamics
+                    .needs_tick(self.longitudinal_input(None), self.can.aids.stop_start))
     }
 
     /// Single owner of `self.driving_clock`: arms or preserves the clock while ticks are needed,
@@ -163,8 +244,13 @@ impl Bsi {
         let steps =
             (overdue.as_nanos() / DRIVING_TICK.as_nanos() + 1).min(u128::from(max_steps)) as u32;
         for _ in 0..steps {
-            let control = self.longitudinal_input();
-            self.dynamics.step(DRIVING_TICK, self.can.aids.stop_start, control);
+            let (control, route_steering) = self.step_route_and_control();
+            self.dynamics.step_with_steering(
+                DRIVING_TICK,
+                self.can.aids.stop_start,
+                control,
+                route_steering,
+            );
         }
         if !self.needs_driving_tick() {
             self.driving_clock = None;
@@ -174,6 +260,36 @@ impl Bsi {
             self.driving_clock = Some(DrivingClock { next_tick, pending_emit: false });
         }
         out.extend(self.flush_driving_to_can(clock.pending_emit, false));
+    }
+
+    /// Computes longitudinal demand and optional route-driver steering for one [`DRIVING_TICK`].
+    ///
+    /// Hands and feet are independent: in `D`/`M` with a route loaded, holding the steering wheel
+    /// takes only steering (the route driver keeps the road's speed), pressing a pedal takes only
+    /// speed (the route driver keeps steering), and releasing either hands it back.
+    fn step_route_and_control(&mut self) -> (LongitudinalInput, Option<i16>) {
+        if self.route_driving() {
+            let limiter_kmh = self
+                .active_regulation()
+                .1
+                .map_or(MAX_FORWARD_KMH as u16, |limit| limit.round() as u16);
+            let pose = self.dynamics.pose();
+            let wheel_held = self.dynamics.steering_wheel_held();
+            if let Some(driver) = self.route_driver.as_mut() {
+                let drive = driver.follower.drive(&pose, limiter_kmh);
+                driver.in_tunnel = drive.in_tunnel;
+                let steering = (!wheel_held).then_some(drive.steering_deg);
+                return (self.longitudinal_input(Some(drive.speed_kmh)), steering);
+            }
+        }
+
+        if self.dynamics.speed_mps() > 0.0
+            && let Some(driver) = &mut self.route_driver
+        {
+            let pos = self.dynamics.pose().position;
+            driver.in_tunnel = driver.follower.route().in_tunnel(pos);
+        }
+        (self.longitudinal_input(None), None)
     }
 
     fn sync_driving_to_can(&mut self, now: Instant) -> Vec<HostMessage> {
@@ -201,5 +317,124 @@ impl Bsi {
         } else {
             Vec::new()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::route::RoutePoint;
+    use nac_broadcast::geo::Position;
+
+    fn short_tunnel_route() -> Arc<Route> {
+        Arc::new(
+            Route::from_points(&[
+                RoutePoint {
+                    position: Position::new(53.5400, 9.9500),
+                    limit_mps: Some(50.0 / 3.6),
+                    tunnel: Some(false),
+                },
+                RoutePoint {
+                    position: Position::new(53.5420, 9.9500),
+                    limit_mps: Some(50.0 / 3.6),
+                    tunnel: Some(true),
+                },
+                RoutePoint {
+                    position: Position::new(53.5450, 9.9500),
+                    limit_mps: Some(50.0 / 3.6),
+                    tunnel: Some(false),
+                },
+                RoutePoint {
+                    position: Position::new(53.5470, 9.9500),
+                    limit_mps: Some(50.0 / 3.6),
+                    tunnel: Some(false),
+                },
+            ])
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn route_driver_keeps_speed_while_wheel_held_and_hands_back_steering_on_release() {
+        let mut bsi = Bsi::default();
+        let mut now = Instant::now();
+        bsi.switch_ignition(true, now);
+        let _ = bsi.set_route(short_tunnel_route());
+
+        // In Park, ticking does not move the car even with a route loaded.
+        let _ = bsi.tick(now + DRIVING_TICK);
+        assert_eq!(bsi.dynamics().speed_mps(), 0.0);
+
+        // Shift to Drive with NO target speed or pedal input: car drives off by itself at 50 km/h.
+        bsi.shift(GearSelector::Drive, now).unwrap();
+        for _ in 0..80 {
+            now += DRIVING_TICK;
+            let _ = bsi.tick(now);
+        }
+        let kmh = bsi.dynamics().speed_mps() * 3.6;
+        assert!(kmh > 30.0 && kmh <= 52.0, "expected ~50 km/h under road limit, got {kmh}");
+
+        // Pressing a pedal takes ONLY speed; route driver keeps steering.
+        let _ = bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 60.0 }, now);
+        for _ in 0..15 {
+            now += DRIVING_TICK;
+            let _ = bsi.tick(now);
+        }
+        let kmh_after_brake = bsi.dynamics().speed_mps() * 3.6;
+        assert!(
+            kmh_after_brake < kmh - 15.0,
+            "brake pedal must override route speed: before {kmh}, after {kmh_after_brake}"
+        );
+        assert!(
+            bsi.dynamics().inputs().steering_deg.abs() < 30.0,
+            "route driver must keep steering while brake pedal is held, got {}°",
+            bsi.dynamics().inputs().steering_deg
+        );
+
+        // Releasing pedals while holding the steering wheel: user owns steering (5°), and the
+        // route driver actively accelerates back toward the 50 km/h road limit (not coasting).
+        let _ = bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 0.0 }, now);
+        let _ = bsi.apply_driving(DrivingCommand::Steering(Some(5)), now);
+        let mut saw_gas = false;
+        for _ in 0..50 {
+            now += DRIVING_TICK;
+            let _ = bsi.tick(now);
+            saw_gas |= bsi.dynamics().gas_pedal() > 0.0;
+        }
+        assert_eq!(bsi.dynamics().inputs().steering_deg.round() as i16, 5);
+        let kmh_while_held = bsi.dynamics().speed_mps() * 3.6;
+        assert!(
+            kmh_while_held > kmh_after_brake + 5.0 && kmh_while_held <= 52.0,
+            "route driver must actively accelerate back to road speed while wheel is held: \
+             after brake {kmh_after_brake}, while held {kmh_while_held}"
+        );
+        assert!(saw_gas, "route driver must apply gas while wheel is held");
+
+        // Holding a larger angle then releasing hands steering back smoothly (<= 45°/tick) and
+        // actively steers back toward the route.
+        let _ = bsi.apply_driving(DrivingCommand::Steering(Some(60)), now);
+        let _ = bsi.apply_driving(DrivingCommand::Steering(None), now);
+        now += DRIVING_TICK;
+        let _ = bsi.tick(now);
+        let after_release = bsi.dynamics().inputs().steering_deg.round() as i16;
+        assert!(
+            after_release < 60 && (60 - after_release) <= 45,
+            "take_over must actively steer back smoothly from 60°, got {after_release}°"
+        );
+
+        // A huge sleep jump (e.g. 1 hour) advances at most MAX_STEP_SECS (1 s) of distance.
+        let pos_before = bsi.dynamics().pose().position;
+        now += Duration::from_secs(3600);
+        let _ = bsi.tick(now);
+        let jumped_m = pos_before.distance_km(&bsi.dynamics().pose().position) * 1000.0;
+        assert!(jumped_m < 25.0, "1 hour sleep must cap catch-up to <= 1 s, moved {jumped_m} m");
+
+        // Switching to free driving while moving atomically stops the car and emits CAN update.
+        let update = bsi.set_free_driving_place(crate::settings::Place::DEFAULT);
+        assert_eq!(bsi.dynamics().speed_mps(), 0.0);
+        assert!(!bsi.has_route());
+        assert!(!update.messages.is_empty(), "must project parked CAN update to VUC");
     }
 }

@@ -31,10 +31,11 @@ use crate::events::{
 };
 use crate::machine::ShutdownMode;
 use crate::net::Status;
+use crate::route::Route;
 use crate::screenshot::Screenshot;
 use crate::session::{Phase, Session};
 use crate::settings::UserSettings;
-use crate::sidebar::{DisplayInfo, Sidebar, SidebarAction, SidebarView};
+use crate::sidebar::{DisplayInfo, RouteCommand, Sidebar, SidebarAction, SidebarView};
 use crate::ssh::{SshExecutor, SshForward};
 use crate::usb::UsbPassthrough;
 use crate::vnc::{self, VncClient};
@@ -104,8 +105,6 @@ pub struct NactwinApp {
     vuc_sync: Arc<Mutex<Vec<HostMessage>>>,
     /// Last cluster display mode sent to the VUC and display outputs.
     last_cluster_display: ClusterDisplayMode,
-    /// Running boot whose starting GNSS place has already been loaded into `vehicle`.
-    last_boot_id: Option<u64>,
     /// The devices' activity: what reads it, and the lights it makes.
     activity: Monitor,
     lights: Board,
@@ -154,6 +153,13 @@ impl NactwinApp {
         vehicle.set_clock_offset(saved.clock_offset_minutes);
         vehicle.set_language(saved.language);
         vehicle.set_outside_temperature(saved.fixed_temperature);
+        // The car's place belongs to the car: set once at app start (saved place, --place, or
+        // the bundled Hamburg loop start) and updated only on explicit route/place commands.
+        if sidebar.settings().has_custom_place() {
+            let _ = vehicle.set_free_driving_place(sidebar.settings().effective().place);
+        } else {
+            let _ = vehicle.set_route(Route::hamburg_loop());
+        }
         // A unit attached to or launched with `--start` is running, so the car is unlocked and
         // ignition is on; interactive sessions otherwise start parked and centrally locked.
         if config.start || config.attach.is_some() {
@@ -184,7 +190,6 @@ impl NactwinApp {
             controls: VucSession::default(),
             vuc_sync: Arc::new(Mutex::new(Vec::new())),
             last_cluster_display: ClusterDisplayMode::default(),
-            last_boot_id: None,
             activity: {
                 let ctx = ctx.clone();
                 Monitor::spawn(move || ctx.request_repaint())
@@ -358,17 +363,20 @@ impl NactwinApp {
         }
     }
 
-    fn sync_car_origin(&mut self) {
-        let Some((boot_id, place)) = self.session.boot_origin() else {
-            self.last_boot_id = None;
-            return;
-        };
-        if self.last_boot_id != Some(boot_id) {
-            self.last_boot_id = Some(boot_id);
-            self.vehicle.set_origin(place);
-        }
+    fn sync_car_position(&mut self) {
+        self.session.move_car(self.vehicle.dynamics().gnss_fix(), !self.vehicle.in_tunnel());
     }
 
+    fn apply_route_command(&mut self, command: RouteCommand, now: Instant) {
+        match command {
+            RouteCommand::Route(route) => {
+                self.drive_vehicle(now, |v| v.set_route(route));
+            }
+            RouteCommand::FreeDriving(place) => {
+                self.drive_vehicle(now, |v| v.set_free_driving_place(place));
+            }
+        }
+    }
     /// Applies typed actions returned by the sidebar: BSI interactions go through
     /// [`Self::drive_vehicle`], while settings changes go straight to the VUC session.
     fn apply_sidebar_actions(&mut self, ctx: &Context, actions: Vec<SidebarAction>, now: Instant) {
@@ -393,7 +401,7 @@ impl NactwinApp {
                         }
                         self.controls.disconnect();
                         self.vehicle.disconnect_battery();
-                        self.session.move_car(self.vehicle.dynamics().gnss_fix());
+                        self.sync_car_position();
                         self.session.cut_power();
                         self.update_qmp_services();
                         ctx.request_repaint();
@@ -426,6 +434,9 @@ impl NactwinApp {
                 }
                 SidebarAction::Driving(cmd) => {
                     self.drive_vehicle(now, |v| v.apply_driving(cmd, now));
+                }
+                SidebarAction::Route(cmd) => {
+                    self.apply_route_command(cmd, now);
                 }
             }
         }
@@ -719,7 +730,9 @@ impl NactwinApp {
     /// clock and input stand still then. Each tick schedules the next, as drawing may not.
     fn step_logic(&mut self, ctx: &Context, now: Instant) {
         ctx.request_repaint_after(HEARTBEAT);
-        self.sidebar.poll_location(&mut self.session);
+        if let Some(route_cmd) = self.sidebar.poll_background(&mut self.session) {
+            self.apply_route_command(route_cmd, now);
+        }
         let machine_stopped = self.session.poll();
         self.handle_close(ctx);
         self.update_screenshot(ctx, now);
@@ -731,7 +744,6 @@ impl NactwinApp {
         if self.attach.is_none() && machine_stopped {
             self.drive_vehicle(now, |v| v.on_machine_stopped(now));
         }
-        self.sync_car_origin();
         if let Some(geometry) = self.session.take_wheel_geometry() {
             self.vehicle.set_wheel_geometry(geometry);
         }
@@ -741,7 +753,7 @@ impl NactwinApp {
         self.drive_vehicle(now, |v| v.tick(now));
         self.update_temperature(now);
         self.update_controls(ctx, now);
-        self.session.move_car(self.vehicle.dynamics().gnss_fix());
+        self.sync_car_position();
         if let Some(clock) =
             self.vehicle.clock(now, || (SystemTime::now(), crate::os::local_utc_offset_secs()))
         {
@@ -797,7 +809,7 @@ impl NactwinApp {
             }
             self.controls.disconnect();
             self.vehicle.reset_driving_motion();
-            self.session.move_car(self.vehicle.dynamics().gnss_fix());
+            self.sync_car_position();
             self.session.cut_power();
             self.update_qmp_services();
             ctx.request_repaint_after(CLOSE_POLL_INTERVAL);
@@ -827,7 +839,7 @@ impl NactwinApp {
                 let status = self.controls.status();
                 self.controls.disconnect();
                 self.vehicle.set_ignition(false);
-                self.session.move_car(self.vehicle.dynamics().gnss_fix());
+                self.sync_car_position();
                 match close_action(self.session.phase(), status) {
                     CloseAction::CancelLaunch => self.session.cancel_launch(),
                     CloseAction::CutPower => self.session.cut_power(),
@@ -2955,7 +2967,7 @@ mod tests {
             fn place(&self) -> Option<Place> {
                 Some(self.place)
             }
-            fn move_car(&mut self, fix: nac_gnss::fix::Fix) {
+            fn move_car(&mut self, fix: nac_gnss::fix::Fix, _sky_open: bool) {
                 self.moves.lock().unwrap().push(fix);
             }
             fn state(&mut self) -> MachineState {
@@ -3060,7 +3072,7 @@ mod tests {
         let driven = *moves.lock().unwrap().last().expect("live fix forwarded");
         assert!(driven.speed > 5.0 && driven.latitude > munich.latitude(), "{driven:?}");
 
-        // Stopping and rebooting at the same Place resets pose back to parked Munich.
+        // Stopping and rebooting finds the car where it stopped (parked at driven position, not reset).
         done.store(true, Ordering::SeqCst);
         now += Duration::from_millis(10);
         app.step_logic(&ctx, now);
@@ -3073,7 +3085,101 @@ mod tests {
             app.step_logic(&ctx, now);
             thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(app.vehicle.dynamics().gnss_fix(), munich.parked());
+        let after_reboot = app.vehicle.dynamics().gnss_fix();
+        assert_eq!(after_reboot.speed, 0.0);
+        assert!(
+            (after_reboot.latitude - driven.latitude).abs() < 1e-6,
+            "restarted unit must find the car where it stood: {after_reboot:?} vs {driven:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn fresh_app_in_d_drives_hamburg_loop_at_speed_limits_and_stops_in_p() {
+        use crate::bsi::{DrivingCommand, GearSelector};
+
+        let root =
+            std::env::temp_dir().join(format!("nactwin-app-hamburg-loop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let ctx = Context::default();
+        let session = Session::new(
+            Arc::new(TestFirmware),
+            Arc::new(ControlledLauncher {
+                stopped: Arc::new(AtomicBool::new(false)),
+                switched_off: Arc::new(AtomicBool::new(false)),
+                shutdown_modes: Arc::new(Mutex::new(Vec::new())),
+                force_stopped: Arc::new(AtomicBool::new(false)),
+                done: Arc::new(AtomicBool::new(false)),
+                startup: Arc::new(Mutex::new(None)),
+                endpoints: test_endpoints(),
+                atb: None,
+            }),
+            root.join("cache"),
+            Record::new(root.join("machine")),
+            || {},
+        );
+        let config = Config {
+            files: Vec::new(),
+            attach: None,
+            attach_console: None,
+            attach_touch: None,
+            attach_vuc: None,
+            enlarge_console: false,
+            telematics_box: false,
+            cluster_guidance: crate::dashboard::DEFAULT_CLUSTER_GUIDANCE,
+            start: false,
+            screenshot: None,
+            data_dir: root.join("data"),
+            machine_dir: root.join("machine"),
+            settings: UserSettings::default(),
+        };
+        let mut app = NactwinApp::new(&ctx, session, config);
+        let mut now = Instant::now();
+
+        // Ignition on, lever to D, nothing else: car drives off by itself along the Hamburg loop.
+        app.drive_vehicle(now, |v| v.switch_ignition(true, now));
+        app.drive_vehicle(now, |v| v.shift(GearSelector::Drive, now).unwrap());
+
+        let start_pos = app.vehicle.dynamics().pose().position;
+        let mut max_kmh = 0.0_f64;
+        // 3 minutes (180 s) of simulated driving along Ring 2 (50 km/h urban stretch).
+        for _ in 0..1800 {
+            now += Duration::from_millis(100);
+            app.step_logic(&ctx, now);
+            max_kmh = max_kmh.max(app.vehicle.dynamics().speed_mps() * 3.6);
+        }
+        let end_pos = app.vehicle.dynamics().pose().position;
+        let straight_km = start_pos.distance_km(&end_pos);
+        assert!(
+            max_kmh > 42.0 && max_kmh <= 53.0,
+            "expected Ring 2 50 km/h speed limit, peaked at {max_kmh:.1} km/h"
+        );
+        assert!(
+            straight_km > 1.5,
+            "car should have driven > 1.5 km along Hamburg Ring 2 in 3 min, moved {straight_km:.2} km"
+        );
+
+        // Brake to a halt, then shift lever to P: car stops and stays stopped in P.
+        app.drive_vehicle(now, |v| {
+            v.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 100.0 }, now)
+        });
+        for _ in 0..50 {
+            now += Duration::from_millis(100);
+            app.step_logic(&ctx, now);
+        }
+        assert_eq!(app.vehicle.dynamics().speed_mps(), 0.0);
+        app.drive_vehicle(now, |v| {
+            v.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 0.0 }, now)
+        });
+        app.drive_vehicle(now, |v| v.shift(GearSelector::Park, now).unwrap());
+        let parked_pos = app.vehicle.dynamics().pose().position;
+        for _ in 0..20 {
+            now += Duration::from_millis(100);
+            app.step_logic(&ctx, now);
+        }
+        assert_eq!(app.vehicle.dynamics().speed_mps(), 0.0);
+        assert_eq!(app.vehicle.dynamics().pose().position, parked_pos);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

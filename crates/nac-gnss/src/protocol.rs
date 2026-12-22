@@ -9,7 +9,7 @@
 //! | both | `hello 1` | the link is up |
 //! | host | `time <seconds> <milliseconds>` | the host's true UTC wall clock since the Unix epoch, so GPS time stays on UTC even when the firmware adjusts the guest's clock to local time |
 //! | host | `fix <lat> <lon> <alt> <speed> <course>` | the car is here: degrees north and east, metres above sea level, m/s over ground, degrees from north |
-//! | host | `nofix` | the sky is hidden (a tunnel, a car park): the receiver tracks nothing, the car moves on as it last did |
+//! | host | `blind <lat> <lon> <alt> <speed> <course>` | the sky is hidden (e.g. a tunnel): the receiver tracks nothing (no fix, 0 SVs, UTC keeps running), while the inertial sensors keep feeling the car's live motion |
 //! | guest | `receiver <state>` | the receiver module is in `reset`, in its `boot-loader`, `hibernating` or `running` |
 //!
 //! The receiver reports the last fix every second, until the next. Without a host it reports
@@ -43,8 +43,9 @@ pub enum HostMessage {
     Time(SystemTime),
     /// Where the car is, under an open sky.
     Fix(Fix),
-    /// The sky is hidden.
-    NoFix,
+    /// Where the car is while the sky is hidden: GNSS reports no fix (0 SVs, UTC running),
+    /// while the inertial sensors keep feeling live motion.
+    BlindFix(Fix),
 }
 
 /// A message from the guest.
@@ -69,17 +70,8 @@ impl fmt::Display for HostMessage {
                 let since = utc.duration_since(UNIX_EPOCH).unwrap_or_default();
                 write!(f, "time {} {}", since.as_secs(), since.subsec_millis())
             }
-            HostMessage::Fix(fix @ Fix { latitude, longitude, altitude, speed, course }) => {
-                // `Fix::is_valid()` requires `0.0..360.0`; round via `course_centidegrees` so
-                // values in `[359.995, 360.0)` wrap to `0.00` instead of formatting as `360.00`.
-                let course = if (0.0..360.0).contains(course) {
-                    f64::from(fix.course_centidegrees()) / 100.0
-                } else {
-                    *course
-                };
-                write!(f, "fix {latitude:.7} {longitude:.7} {altitude:.2} {speed:.2} {course:.2}")
-            }
-            HostMessage::NoFix => f.write_str("nofix"),
+            HostMessage::Fix(fix) => write_fix(f, "fix", fix),
+            HostMessage::BlindFix(fix) => write_fix(f, "blind", fix),
         }
     }
 }
@@ -115,18 +107,14 @@ impl HostMessage {
                 Ok(Some(HostMessage::Time(utc)))
             }
             ["fix", latitude, longitude, altitude, speed, course] => {
-                let number = |word: &str| word.parse::<f64>().map_err(|_| malformed());
-                let fix = Fix {
-                    latitude: number(latitude)?,
-                    longitude: number(longitude)?,
-                    altitude: number(altitude)?,
-                    speed: number(speed)?,
-                    course: number(course)?,
-                };
-                if fix.is_valid() { Ok(Some(HostMessage::Fix(fix))) } else { Err(malformed()) }
+                let fix = parse_fix(latitude, longitude, altitude, speed, course, malformed)?;
+                Ok(Some(HostMessage::Fix(fix)))
             }
-            ["nofix"] => Ok(Some(HostMessage::NoFix)),
-            ["hello" | "time" | "fix" | "nofix", ..] => Err(malformed()),
+            ["blind", latitude, longitude, altitude, speed, course] => {
+                let fix = parse_fix(latitude, longitude, altitude, speed, course, malformed)?;
+                Ok(Some(HostMessage::BlindFix(fix)))
+            }
+            ["hello" | "time" | "fix" | "blind", ..] => Err(malformed()),
             _ => Ok(None),
         }
     }
@@ -161,6 +149,37 @@ impl GuestMessage {
     }
 }
 
+fn write_fix(f: &mut fmt::Formatter<'_>, tag: &str, fix: &Fix) -> fmt::Result {
+    let Fix { latitude, longitude, altitude, speed, course } = *fix;
+    // `Fix::is_valid()` requires `0.0..360.0`; round via `course_centidegrees` so
+    // values in `[359.995, 360.0)` wrap to `0.00` instead of formatting as `360.00`.
+    let course = if (0.0..360.0).contains(&course) {
+        f64::from(fix.course_centidegrees()) / 100.0
+    } else {
+        course
+    };
+    write!(f, "{tag} {latitude:.7} {longitude:.7} {altitude:.2} {speed:.2} {course:.2}")
+}
+
+fn parse_fix(
+    latitude: &str,
+    longitude: &str,
+    altitude: &str,
+    speed: &str,
+    course: &str,
+    malformed: impl Fn() -> MalformedMessage,
+) -> Result<Fix, MalformedMessage> {
+    let number = |word: &str| word.parse::<f64>().map_err(|_| malformed());
+    let fix = Fix {
+        latitude: number(latitude)?,
+        longitude: number(longitude)?,
+        altitude: number(altitude)?,
+        speed: number(speed)?,
+        course: number(course)?,
+    };
+    if fix.is_valid() { Ok(fix) } else { Err(malformed()) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,7 +194,7 @@ mod tests {
             HostMessage::Time(sample_time),
             HostMessage::Time(max_time),
             HostMessage::Fix(moving),
-            HostMessage::NoFix,
+            HostMessage::BlindFix(moving),
         ] {
             assert_eq!(HostMessage::parse(message.line().trim_end()), Ok(Some(message)));
         }
@@ -209,7 +228,7 @@ mod tests {
             "fix 50 8 100 0 360",
             "fix 50 8 100 -1 0",
             "fix north 8 100 0 0",
-            "nofix now",
+            "blind 1 2",
             "hello",
             "time",
             "time 100",

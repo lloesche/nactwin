@@ -148,7 +148,7 @@ drivers are there from boot, as the unit's modules are once loaded.
   seconds), UTC, a Kalman filter solution with four or more satellites, its errors and DOPs,
   and twelve GPS and GLONASS satellites turning slowly with the time of day
   ([`message`](../crates/nac-gnss/src/message.rs), [`sky`](../crates/nac-gnss/src/sky.rs)).
-  Without satellites (`nofix`) it reports an invalid solution and none in view.
+  Without satellites (`blind`) it reports an invalid solution and none in view.
 - **Commands:** the software version answers MID 132 (the emulated receiver names itself: the
   firmware only records the answer, and the unit's receiver's version isn't known); the
   location technology poll (MID 222 SID 17) is answered with GPS and GLONASS; every other
@@ -164,8 +164,8 @@ drivers are there from boot, as the unit's modules are once loaded.
   the car and maps them through the mountings the device tree gives (as the firmware reads
   them) onto the sensors' axes ([`motion`](../crates/nac-gnss/src/motion.rs)); at rest the
   gyroscope reads zero and the accelerometer 1 g up. Standing, the course means nothing. Under
-  a hidden sky the sensors keep feeling the car's last motion, as the dead reckoning needs in a
-  tunnel.
+  a hidden sky (`blind`) the sensors keep feeling the car's live motion, as the dead reckoning
+  needs in a tunnel.
 - **Timing:** a timetable on the steady clock, aligned to UTC seconds
   ([`schedule`](../crates/nac-gnss/src/schedule.rs)); after a stall the late epoch still
   comes, and missed seconds aren't made up for. UTC is anchored to the steady clock at startup and
@@ -182,9 +182,10 @@ module's lines and the SoC's commands (`journalctl -u nac-emu-gnss`).
 
 Text lines; both sides start with `hello 1`. The host sends `time <seconds> <milliseconds>` (its
 true UTC wall clock since the Unix epoch, on greet and every 10 s), `fix <lat> <lon> <alt> <speed>
-<course>` (degrees, metres above sea level, m/s, degrees from north) whenever the car moves, or
-`nofix` under a hidden sky (the car moving on as it last did); the guest reports the module's
-state (`receiver running`). Without a host the car is parked at Hamburg's Jungfernstieg
+<course>` (degrees, metres above sea level, m/s, degrees from north) whenever the car moves under
+an open sky, or `blind <lat> <lon> <alt> <speed> <course>` inside tunnels (suppressing the SiRF
+GNSS fix and reporting 0 satellites while UTC time and the I2C gyroscope/accelerometer keep
+tracking live motion); the guest reports the module's state (`receiver running`). Without a host the car is parked at Hamburg's Jungfernstieg
 (`Fix::PARKED`); a host that goes away leaves the car parked where it was (zeroing speed and
 inertial readings). Any raw TCP client can drive
 it (`nac-boot` prints the port):

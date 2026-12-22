@@ -63,6 +63,8 @@ pub(super) struct Waypoint {
     pub(super) point: Vector,
     /// The speed limit from here on (m/s), infinite for none; `None` if it stays as it was.
     pub(super) limit: Option<f64>,
+    /// Whether a tunnel starts (`Some(true)`) or ends (`Some(false)`) here; `None` keeps state.
+    pub(super) tunnel: Option<bool>,
 }
 
 /// One place on the line.
@@ -77,6 +79,8 @@ pub(super) struct Sample {
     pub(super) limit: f64,
     /// The highest speed (m/s) that is comfortable and within the limits here and ahead.
     pub(super) speed: f64,
+    /// Whether this sample is inside a tunnel (no GNSS sky view).
+    pub(super) in_tunnel: bool,
 }
 
 /// The line as evenly spaced samples. Places on it are given in metres from its start.
@@ -132,24 +136,29 @@ fn neighbour(len: usize, is_loop: bool, index: usize, steps: isize) -> usize {
     }
 }
 
-/// A point where a line may change its direction or its speed limit.
+/// A point where a line may change its direction, speed limit, or tunnel state.
 #[derive(Clone, Copy)]
 struct Corner {
     point: Vector,
     /// The speed limit from here to the next corner (m/s).
     limit: f64,
+    /// Whether the stretch from here to the next corner is inside a tunnel.
+    in_tunnel: bool,
 }
 
-/// The waypoints, each with the limit that holds there. Around a loop, the last limit holds on
-/// across the start.
+/// The waypoints, each with the limit and tunnel state that hold there. Around a loop, the last
+/// values hold on across the start.
 fn corners(waypoints: &[Waypoint], is_loop: bool) -> Vec<Corner> {
     let last_limit = waypoints.iter().rev().find_map(|waypoint| waypoint.limit);
+    let last_tunnel = waypoints.iter().rev().find_map(|waypoint| waypoint.tunnel);
     let mut limit = last_limit.filter(|_| is_loop).unwrap_or(f64::INFINITY);
+    let mut in_tunnel = last_tunnel.filter(|_| is_loop).unwrap_or(false);
     waypoints
         .iter()
         .map(|waypoint| {
             limit = waypoint.limit.unwrap_or(limit);
-            Corner { point: waypoint.point, limit }
+            in_tunnel = waypoint.tunnel.unwrap_or(in_tunnel);
+            Corner { point: waypoint.point, limit, in_tunnel }
         })
         .collect()
 }
@@ -159,6 +168,8 @@ struct Track {
     points: Vec<Vector>,
     /// The speed limit at each point (m/s).
     limits: Vec<f64>,
+    /// Whether each point is inside a tunnel.
+    tunnels: Vec<bool>,
     spacing: f64,
     is_loop: bool,
 }
@@ -175,6 +186,7 @@ impl Track {
         let spacing = length / steps;
         let mut points = Vec::with_capacity(steps as usize + 1);
         let mut limits = Vec::with_capacity(steps as usize + 1);
+        let mut tunnels = Vec::with_capacity(steps as usize + 1);
         let mut leg_start = 0.0;
         for leg in corners.windows(2) {
             let way = way(leg);
@@ -183,25 +195,31 @@ impl Track {
                 let along = points.len() as f64 * spacing - leg_start;
                 points.push(leg[0].point + way * (along / way.length()));
                 limits.push(leg[0].limit);
+                tunnels.push(leg[0].in_tunnel);
             }
             leg_start = leg_end;
         }
         // Rounding decides whether the very end was still sampled.
         points.truncate(steps as usize);
         limits.truncate(steps as usize);
+        tunnels.truncate(steps as usize);
         if !is_loop {
             let end = corners.last()?;
             points.push(end.point);
             limits.push(end.limit);
+            tunnels.push(end.in_tunnel);
         }
-        Some(Self { points, limits, spacing, is_loop })
+        Some(Self { points, limits, tunnels, spacing, is_loop })
     }
 
     /// The corners of the whole line, a loop's first one also at its end.
     fn outline(&self) -> Vec<Corner> {
-        let corners = self.points.iter().zip(&self.limits);
+        let corners = self.points.iter().zip(&self.limits).zip(&self.tunnels);
         let closing = corners.clone().take(usize::from(self.is_loop));
-        corners.chain(closing).map(|(&point, &limit)| Corner { point, limit }).collect()
+        corners
+            .chain(closing)
+            .map(|((&point, &limit), &in_tunnel)| Corner { point, limit, in_tunnel })
+            .collect()
     }
 
     /// The speed limit the car keeps to at `index`: the lowest one from a little before there to
@@ -350,6 +368,7 @@ fn plan(track: &Track) -> Vec<Sample> {
                 curvature: if curvature.abs() > tightest_bend() { 0.0 } else { curvature },
                 limit,
                 speed: bend_speed(curvature).min(limit),
+                in_tunnel: track.tunnels[index],
             }
         })
         .collect();

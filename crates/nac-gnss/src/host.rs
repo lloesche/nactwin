@@ -29,7 +29,10 @@ pub struct PositionLink {
 enum Command {
     /// The receiver greeted.
     Greeted,
-    Moved(Fix),
+    Moved {
+        fix: Fix,
+        sky_open: bool,
+    },
     Close,
 }
 
@@ -51,11 +54,13 @@ impl PositionLink {
         );
         thread::spawn(move || {
             let mut fix = fix;
+            let mut sky_open = true;
             let mut last_time: Option<Instant> = None;
             loop {
                 let due_time = match inbox.recv_timeout(REPEAT) {
-                    Ok(Command::Moved(moved)) => {
+                    Ok(Command::Moved { fix: moved, sky_open: open }) => {
                         fix = moved;
+                        sky_open = open;
                         last_time.is_some_and(|sent| sent.elapsed() >= REPEAT)
                     }
                     Ok(Command::Greeted) | Err(RecvTimeoutError::Timeout) => true,
@@ -66,15 +71,16 @@ impl PositionLink {
                     link.send(HostMessage::Time(SystemTime::now()).line());
                     last_time = Some(Instant::now());
                 }
-                link.send(HostMessage::Fix(fix).line());
+                let msg = if sky_open { HostMessage::Fix(fix) } else { HostMessage::BlindFix(fix) };
+                link.send(msg.line());
             }
         });
         PositionLink { commands }
     }
 
-    /// The car is at `fix` now.
-    pub fn move_to(&self, fix: Fix) {
-        let _ = self.commands.send(Command::Moved(fix));
+    /// The car is at `fix` now, with `sky_open` indicating whether GNSS satellites are visible.
+    pub fn move_to(&self, fix: Fix, sky_open: bool) {
+        let _ = self.commands.send(Command::Moved { fix, sky_open });
     }
 }
 
@@ -118,8 +124,11 @@ mod tests {
         );
         assert_eq!(lines.next().unwrap().unwrap(), HostMessage::Fix(Fix::PARKED).to_string());
         let moved = Fix { latitude: 53.55, longitude: 9.99, ..Fix::PARKED };
-        link.move_to(moved);
+        link.move_to(moved, true);
         assert_eq!(lines.next().unwrap().unwrap(), HostMessage::Fix(moved).to_string());
+        let tunnel = Fix { latitude: 53.54, longitude: 9.92, speed: 22.0, ..Fix::PARKED };
+        link.move_to(tunnel, false);
+        assert_eq!(lines.next().unwrap().unwrap(), HostMessage::BlindFix(tunnel).to_string());
         drop(link);
         assert!(lines.next().is_none(), "closed with the owner");
     }

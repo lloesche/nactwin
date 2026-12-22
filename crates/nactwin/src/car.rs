@@ -104,6 +104,7 @@ pub struct Car {
     position: PositionLink,
     broadcast: Option<Broadcast>,
     last_fix: Fix,
+    last_sky_open: bool,
     last_broadcast: Position,
 }
 
@@ -128,18 +129,21 @@ impl Car {
             position,
             broadcast,
             last_fix: parked,
+            last_sky_open: true,
             last_broadcast: start_pos,
         }
     }
 
-    /// Moves the GNSS receiver to `fix` (deduplicating identical fixes) and updates the radio's
-    /// surroundings once the car has travelled far enough for reception to change.
-    pub fn move_to(&mut self, fix: Fix) {
-        if self.last_fix == fix {
+    /// Moves the GNSS receiver to `fix` with `sky_open` (`false` inside tunnels so GNSS drops its
+    /// fix while the inertial sensors keep feeling live motion), deduplicating identical updates
+    /// and refreshing the radio's surroundings once the car has travelled far enough.
+    pub fn move_to(&mut self, fix: Fix, sky_open: bool) {
+        if self.last_fix == fix && self.last_sky_open == sky_open {
             return;
         }
         self.last_fix = fix;
-        self.position.move_to(fix);
+        self.last_sky_open = sky_open;
+        self.position.move_to(fix, sky_open);
         let pos = Position::new(fix.latitude, fix.longitude);
         if let Some(broadcast) = &self.broadcast
             && self.last_broadcast.distance_km(&pos) >= BROADCAST_STEP_KM
@@ -262,8 +266,8 @@ mod tests {
         // repeating the exact same fix is deduplicated by `Car::move_to`.
         let nearby =
             Fix { latitude: start.parked().latitude + 0.00045, speed: 10.0, ..start.parked() };
-        car.move_to(nearby);
-        car.move_to(nearby);
+        car.move_to(nearby, true);
+        car.move_to(nearby, true);
         assert_eq!(
             pos_lines.next().unwrap().unwrap(),
             nac_gnss::protocol::HostMessage::Fix(nearby).to_string()
@@ -295,7 +299,7 @@ mod tests {
             speed: 20.0,
             course: 180.0,
         };
-        car.move_to(munich);
+        car.move_to(munich, true);
         assert_eq!(
             pos_lines.next().unwrap().unwrap(),
             nac_gnss::protocol::HostMessage::Fix(munich).to_string()

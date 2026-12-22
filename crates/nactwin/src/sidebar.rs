@@ -2,6 +2,7 @@
 //! and dropped-file notices / running machine endpoints.
 
 mod coding;
+mod route;
 mod status;
 mod wifi;
 
@@ -15,6 +16,7 @@ use nac_vuc::can::{ClusterTheme, LifePhase};
 use nac_vuc::config::Watchdog;
 
 pub(crate) use coding::wheel_geometry;
+pub(crate) use route::RouteCommand;
 pub(crate) use status::DisplayInfo;
 use status::unit_status;
 
@@ -22,11 +24,10 @@ use crate::bsi::{Bsi, DrivingCommand};
 use crate::error_chain;
 use crate::events::{EventLog, Unit};
 use crate::firmware::FileKind;
-use crate::location;
 use crate::logging;
 use crate::machine;
 use crate::session::{Phase, Session};
-use crate::settings::{Language, Place, RadioSound, SettingsError, UserSettings};
+use crate::settings::{Language, RadioSound, SettingsError, UserSettings};
 use crate::ssh::{SshForward, SshUiEvent, show_machine_ssh};
 use crate::ui::{ChipState, ERROR_TEXT, Mark, chip_state, console_toggle, optional_row};
 use crate::usb::UsbPassthrough;
@@ -40,7 +41,7 @@ pub type FolderOpener = Arc<dyn Fn(&Path) -> io::Result<()> + Send + Sync>;
 
 /// Typed user action emitted by the sidebar so [`crate::app::NactwinApp`] stays the sole owner
 /// of [`Bsi`] mutations and VUC protocol sends.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) enum SidebarAction {
     DriverDoor(bool),
     Locked(bool),
@@ -55,6 +56,7 @@ pub(crate) enum SidebarAction {
     StopSshForward,
     UsePcMicrophone(bool),
     Driving(DrivingCommand),
+    Route(RouteCommand),
 }
 
 /// Borrowed state the sidebar renders and updates during one frame.
@@ -75,7 +77,7 @@ pub(crate) struct SidebarView<'a> {
     pub machine_running: bool,
 }
 
-/// Sidebar state: user settings editor, place input buffer, and log folder opener.
+/// Sidebar state: user settings editor, unified place/start & route editor, and log folder opener.
 pub(crate) struct Sidebar {
     data_dir: PathBuf,
     machine_logs_dir: PathBuf,
@@ -83,17 +85,13 @@ pub(crate) struct Sidebar {
     expanded_narrow: bool,
     coding: coding::Editor,
     wifi: wifi::Editor,
-    default_place_input: String,
-    place_input: String,
-    place_error: Option<String>,
-    lookup: location::Lookup,
+    place: route::Editor,
     open_folder: FolderOpener,
 }
 
 impl Sidebar {
     pub(crate) fn new(data_dir: PathBuf, machine_dir: PathBuf, settings: UserSettings) -> Self {
-        let default_place_input = Place::DEFAULT.format_input();
-        let place_input = settings.effective().place.format_input();
+        let place = route::Editor::new(&settings);
         let wifi = wifi::Editor::new(&settings.saved().wifi);
         Sidebar {
             data_dir,
@@ -102,10 +100,7 @@ impl Sidebar {
             expanded_narrow: false,
             coding: coding::Editor::default(),
             wifi,
-            default_place_input,
-            place_input,
-            place_error: None,
-            lookup: location::Lookup::default(),
+            place,
             open_folder: Arc::new(crate::os::open_folder),
         }
     }
@@ -324,6 +319,14 @@ impl Sidebar {
                 .small()
                 .weak(),
             );
+            ui.label(
+                RichText::new(
+                    "Route & place data © OpenStreetMap contributors, licensed under ODbL 1.0 \
+                     (opendatacommons.org/licenses/odbl/1-0/).",
+                )
+                .small()
+                .weak(),
+            );
         });
         actions
     }
@@ -453,7 +456,13 @@ impl Sidebar {
             report_save_result(self.settings.save(&self.data_dir), session);
         }
 
-        self.place_controls(ui, session);
+        let (place_changed, route_cmd) = self.place.show(ui, &mut self.settings);
+        if place_changed {
+            self.apply_and_save_settings(session);
+        }
+        if let Some(cmd) = route_cmd {
+            actions.push(SidebarAction::Route(cmd));
+        }
 
         if let Some(updated) = self.wifi.show(ui, &self.settings.saved().wifi, attached)
             && self.settings.set_wifi(updated)
@@ -462,99 +471,13 @@ impl Sidebar {
         }
     }
 
-    fn place_controls(&mut self, ui: &mut Ui, session: &mut Session) {
-        let place_overridden = self.settings.overrides().place.is_some();
-        let editable = !place_overridden && !self.lookup.is_running();
-        let place_hover = if place_overridden {
-            "Overridden by --place for this run."
-        } else if self.lookup.is_running() {
-            "Looking up your approximate location…"
-        } else {
-            "Latitude, longitude[, altitude in m]."
-        };
-        ui.horizontal(|ui| {
-            ui.label("GPS position").on_hover_text(place_hover);
-            ui.small("Applies on the next boot.");
-        });
-        ui.horizontal(|ui| {
-            let edit = ui
-                .add_enabled(
-                    editable,
-                    egui::TextEdit::singleline(&mut self.place_input)
-                        .desired_width(135.0)
-                        .hint_text("lat, lon[, alt]"),
-                )
-                .on_hover_text(place_hover)
-                .on_disabled_hover_text(place_hover);
-            if edit.changed() {
-                self.place_error = None;
-            }
-            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let set_clicked = ui
-                .add_enabled(editable, egui::Button::new("Set"))
-                .on_hover_text("Save this place to settings.json")
-                .on_disabled_hover_text(place_hover)
-                .clicked();
-            if editable && (enter || set_clicked) {
-                self.apply_place_input(session);
-            }
-            let is_custom = self.settings.saved().place.is_some_and(|p| p != Place::DEFAULT);
-            let can_reset = editable
-                && (is_custom
-                    || self.place_error.is_some()
-                    || self.place_input != self.default_place_input);
-            let reset_disabled_hover =
-                if !editable { place_hover } else { "Already using the default place (Hamburg)" };
-            if ui
-                .add_enabled(can_reset, egui::Button::new("Default"))
-                .on_hover_text("Reset to the default place (Hamburg)")
-                .on_disabled_hover_text(reset_disabled_hover)
-                .clicked()
-            {
-                self.set_manual_place(None, session);
-            }
-        });
-        self.location_button(ui, editable);
-        let city = self.settings.saved().place_city.as_ref().filter(|_| !place_overridden);
-        optional_row(ui, city, |ui, city| ui.label(format!("≈ {city} (from IP)")));
-        optional_row(ui, self.place_error.as_ref(), |ui, error| {
-            ui.label(RichText::new(error).small().color(ERROR_TEXT));
-        });
-    }
-
-    fn location_button(&mut self, ui: &mut Ui, editable: bool) {
-        if self.lookup.is_running() {
-            ui.label("Looking up your approximate location…");
-        } else if ui
-            .add_enabled(editable, egui::Button::new("Use my IP-based location"))
-            .on_hover_text("Asks ipwho.is for your approximate location from your IP address.")
-            .clicked()
-        {
-            self.place_error = None;
-            if let Err(message) = self.lookup.start() {
-                self.place_error = Some(message.into());
-            }
-        }
-    }
-
-    /// Apply a completed lookup even if the sidebar has since been collapsed.
-    pub(crate) fn poll_location(&mut self, session: &mut Session) {
-        if let Some(result) = self.lookup.poll()
-            && self.finish_location(result)
-        {
+    /// Polls background IP-location and route/address lookups even if the sidebar is collapsed.
+    pub(crate) fn poll_background(&mut self, session: &mut Session) -> Option<RouteCommand> {
+        let (cmd, changed) = self.place.poll(&mut self.settings);
+        if changed {
             self.apply_and_save_settings(session);
         }
-    }
-
-    fn finish_location(&mut self, result: Result<location::Estimate, &'static str>) -> bool {
-        match result {
-            Ok(estimate) => self.update_place(Some(estimate.place), Some(estimate.city)),
-            Err(message) => {
-                log::warn!("{message}");
-                self.place_error = Some(message.into());
-                false
-            }
-        }
+        cmd
     }
 
     fn logs_section(&self, ui: &mut Ui, session: &mut Session) {
@@ -621,29 +544,6 @@ impl Sidebar {
     fn overwrite_settings(&mut self, session: &mut Session) {
         session.set_settings(self.settings.effective());
         report_save_result(self.settings.overwrite(&self.data_dir), session);
-    }
-
-    fn apply_place_input(&mut self, session: &mut Session) {
-        let trimmed = self.place_input.trim();
-        let parsed =
-            if trimmed.is_empty() { Ok(None) } else { Place::parse_input(trimmed).map(Some) };
-        match parsed {
-            Ok(place) => self.set_manual_place(place, session),
-            Err(err) => self.place_error = Some(err),
-        }
-    }
-
-    fn set_manual_place(&mut self, place: Option<Place>, session: &mut Session) {
-        if self.update_place(place, None) {
-            self.apply_and_save_settings(session);
-        }
-    }
-
-    fn update_place(&mut self, place: Option<Place>, city: Option<String>) -> bool {
-        self.place_error = None;
-        let changed = self.settings.set_place(place, city);
-        self.place_input = self.settings.effective().place.format_input();
-        changed
     }
 
     fn open_app_logs(&self, session: &mut Session) {
@@ -921,32 +821,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_failed_lookup_keeps_the_saved_position_city_and_edit_buffer() {
-        let mut settings = UserSettings::default();
-        let place = Place::new(48.1, 11.6, 0.0).unwrap();
-        settings.set_place(Some(place), Some("Munich".into()));
-        let mut sidebar = Sidebar::new(PathBuf::new(), PathBuf::new(), settings);
-        sidebar.place_input = "48.15,".into();
-        assert!(!sidebar.finish_location(Err("Invalid location response.")));
-        assert_eq!(sidebar.settings.saved().place_city.as_deref(), Some("Munich"));
-        assert_eq!(sidebar.settings.effective().place, place);
-        assert_eq!(sidebar.place_input, "48.15,");
-        assert!(sidebar.place_error.is_some());
-    }
-
-    #[test]
-    fn showing_the_location_button_does_not_start_a_request() {
-        let mut sidebar = Sidebar::new(PathBuf::new(), PathBuf::new(), UserSettings::default());
-        let ctx = egui::Context::default();
-        for _ in 0..2 {
-            let _ = crate::ui::test_frame(&ctx, Default::default(), |ui| {
-                sidebar.location_button(ui, true);
-            });
-            assert!(!sidebar.lookup.is_running());
-        }
-    }
-
-    #[test]
     fn a_missing_reading_is_told_from_a_unit_that_is_not_running() {
         assert_eq!(weather_fallback(true, true), None);
         assert_eq!(weather_fallback(false, true), Some("No reading"));
@@ -1036,7 +910,7 @@ mod tests {
         let _ = crate::ui::test_frame(&ctx, click(btn_pos), |ui| {
             actions = vehicle_section(ui, &vehicle, now, false);
         });
-        assert_eq!(actions, [SidebarAction::DisconnectBattery]);
+        assert!(matches!(actions.as_slice(), [SidebarAction::DisconnectBattery]));
 
         // Attached mode: clicking "Disconnect battery" is disabled and emits nothing.
         let mut attached_actions = Vec::new();
@@ -1056,7 +930,7 @@ mod tests {
         let _ = crate::ui::test_frame(&ctx, click(reconnect_pos), |ui| {
             actions = vehicle_section(ui, &vehicle, now, false);
         });
-        assert_eq!(actions, [SidebarAction::ReconnectBattery]);
+        assert!(matches!(actions.as_slice(), [SidebarAction::ReconnectBattery]));
     }
 
     #[test]
@@ -1128,6 +1002,9 @@ mod tests {
         let _ = crate::ui::test_frame(&ctx, click(stop_pos), |ui| {
             actions = vehicle_section(ui, &vehicle, t, false);
         });
-        assert_eq!(actions, [SidebarAction::Driving(DrivingCommand::TargetSpeed(0))]);
+        assert!(matches!(
+            actions.as_slice(),
+            [SidebarAction::Driving(DrivingCommand::TargetSpeed(0))]
+        ));
     }
 }

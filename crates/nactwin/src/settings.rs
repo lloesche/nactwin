@@ -207,6 +207,20 @@ pub struct Settings {
     /// Single emulated Wi-Fi network (off by default, saved only when changed from default).
     #[serde(with = "wifi_serde", skip_serializing_if = "nac_csr::wifi::Network::is_default")]
     pub wifi: nac_csr::wifi::Network,
+    /// Optional Nominatim-compatible address lookup base URL (defaults to public Nominatim).
+    #[serde(
+        default,
+        deserialize_with = "read_optional_url",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub geocode_url: Option<String>,
+    /// Optional OSRM-compatible car routing base URL (defaults to FOSSGIS OSRM).
+    #[serde(
+        default,
+        deserialize_with = "read_optional_url",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub route_url: Option<String>,
 }
 
 fn read_temperature<'de, D: serde::Deserializer<'de>>(data: D) -> Result<i8, D::Error> {
@@ -225,6 +239,25 @@ fn read_climate<'de, D: serde::Deserializer<'de>>(
         return Err(serde::de::Error::custom("MONO requires matching temperatures"));
     }
     Ok(climate)
+}
+
+fn read_optional_url<'de, D: serde::Deserializer<'de>>(
+    data: D,
+) -> Result<Option<String>, D::Error> {
+    let value = Option::<String>::deserialize(data)?;
+    if let Some(url) = &value {
+        let trimmed = url.trim();
+        if !(trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+            || trimmed.len() <= "https://".len()
+            || trimmed.chars().any(char::is_whitespace)
+        {
+            return Err(serde::de::Error::custom(
+                "service URL must start with http:// or https://",
+            ));
+        }
+        return Ok(Some(trimmed.to_owned()));
+    }
+    Ok(None)
 }
 
 impl Default for Settings {
@@ -250,6 +283,8 @@ impl Default for Settings {
             clock_offset_minutes: 0,
             coding: Default::default(),
             wifi: nac_csr::wifi::Network::default(),
+            geocode_url: None,
+            route_url: None,
         }
     }
 }
@@ -488,6 +523,11 @@ impl UserSettings {
         }
         self.saved.radio_sound = radio_sound;
         true
+    }
+
+    /// Whether the user configured a custom starting place (either saved or via `--place`).
+    pub fn has_custom_place(&self) -> bool {
+        self.overrides.place.is_some() || self.saved.place.is_some()
     }
 
     /// Updates the GPS position and optional city unless overridden on the command line.
@@ -891,6 +931,8 @@ mod tests {
             clock_offset_minutes: 60,
             coding: [("demo".into(), "02".into())].into(),
             wifi: nac_csr::wifi::Network::default(),
+            geocode_url: Some("http://127.0.0.1:8080/search".into()),
+            route_url: Some("http://127.0.0.1:8081/route/v1/driving".into()),
         };
         first.save(&dir).unwrap();
         assert_eq!(Settings::load(&dir).unwrap(), first);

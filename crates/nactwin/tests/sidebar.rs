@@ -357,7 +357,7 @@ fn a_click_stays_on_its_checkbox_when_a_row_appears_among_the_settings() {
 #[test]
 fn typing_a_place_goes_on_when_a_row_appears_above_it() {
     let (mut h, mut vuc) = linked_to_vuc("typing-below-row");
-    h.click_text(&Place::DEFAULT.format_input());
+    h.click_text("Hamburg loop start (or address / lat, lon)");
     let select_all = Event::Key {
         key: Key::A,
         physical_key: None,
@@ -394,7 +394,7 @@ fn a_saved_ip_location_shows_the_estimated_city_until_reset() {
     let mut h = Harness::new("ip-city", settings, false);
     assert!(h.has_text_containing("≈ Munich (from IP)"));
     assert!(h.has_text_containing("Use my IP-based location"));
-    h.click_text("Default");
+    h.click_text("Hamburg loop");
     let saved = Settings::load(&h.data_dir).unwrap();
     assert_eq!(saved.place, None);
     assert_eq!(saved.place_city, None);
@@ -403,15 +403,15 @@ fn a_saved_ip_location_shows_the_estimated_city_until_reset() {
 #[test]
 fn editing_and_resetting_the_car_place_in_the_sidebar_validates_and_saves() {
     let mut h = Harness::new("place", UserSettings::default(), false);
+    assert!(h.app.vehicle().has_route(), "starts on the bundled Hamburg loop");
 
-    // Clicking Set on the unchanged default coordinates does not write settings.json.
-    h.click_text("Set");
-    assert!(!h.data_dir.join(nactwin::settings::FILE).exists(), "default place is a no-op");
+    // Clicking Go with empty inputs on the default Hamburg loop does not write settings.json.
+    h.click_text("Go");
+    assert!(!h.data_dir.join(nactwin::settings::FILE).exists(), "default loop is a no-op");
 
-    // Click inside the Place text field, replace the default coordinates with
-    // invalid text, and click Set: settings.json must not be created and an error is shown.
-    let default_text = Place::DEFAULT.format_input();
-    h.click_text(&default_text);
+    // Click inside the Place / Start text field, enter valid coordinates without a destination,
+    // and click Go: saved to settings.json and switches to free driving.
+    h.click_text("Hamburg loop start (or address / lat, lon)");
     let select_all = Event::Key {
         key: Key::A,
         physical_key: None,
@@ -419,25 +419,18 @@ fn editing_and_resetting_the_car_place_in_the_sidebar_validates_and_saves() {
         repeat: false,
         modifiers: Modifiers::COMMAND,
     };
-    h.frame(vec![select_all.clone(), Event::Text("not a place".into())]);
-    h.click_text("Set");
-    assert!(h.has_text_containing("Check latitude"));
-    assert!(!h.data_dir.join(nactwin::settings::FILE).exists(), "invalid place is never saved");
-    assert_eq!(h.app.settings().saved().place, None);
-
-    // Replace with valid coordinates and click Set: saved to settings.json.
-    let field_pos = h.find_text("not a place").unwrap();
-    h.click(field_pos);
     h.frame(vec![select_all, Event::Text("53.5511, 9.9937, 15".into())]);
-    h.click_text("Set");
+    h.click_text("Go");
     let loaded = Settings::load(&h.data_dir).unwrap();
     assert_eq!(loaded.place, Some(Place::new(53.5511, 9.9937, 15.0).unwrap()));
+    assert!(!h.app.vehicle().has_route(), "place without destination leaves driving to the user");
 
-    // Clicking Default clears the custom place.
-    h.click_text("Default");
+    // Clicking Hamburg loop clears the custom place and restores the default loop immediately.
+    h.click_text("Hamburg loop");
     let loaded = Settings::load(&h.data_dir).unwrap();
     assert_eq!(loaded.place, None);
     assert_eq!(h.app.settings().effective().place, Place::DEFAULT);
+    assert!(h.app.vehicle().has_route(), "Hamburg loop restored");
 }
 
 #[test]

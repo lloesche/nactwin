@@ -1,6 +1,7 @@
 //! The driver: from where the car is to what its hands and feet do.
 
 use std::f64::consts::FRAC_PI_2;
+use std::sync::Arc;
 
 use nac_broadcast::geo::Position;
 
@@ -47,6 +48,8 @@ pub struct Drive {
     pub steering_deg: i16,
     /// The speed to aim for.
     pub speed_kmh: f32,
+    /// Whether the car's current place on the route is inside a tunnel.
+    pub in_tunnel: bool,
 }
 
 /// Drives a car along a [`Route`], from the place nearest to it. Off the route, it returns to
@@ -54,7 +57,7 @@ pub struct Drive {
 /// At the end of a route that is no loop, it stops and stays.
 #[derive(Clone, Debug)]
 pub struct Follower {
-    route: Route,
+    route: Arc<Route>,
     /// The sample of the line the car has come to; unknown before the first call. It only
     /// moves on along the line, so the car isn't misled where the route meets itself.
     progress: Option<usize>,
@@ -62,8 +65,20 @@ pub struct Follower {
 }
 
 impl Follower {
-    pub fn new(route: Route) -> Self {
+    pub fn new(route: Arc<Route>) -> Self {
         Self { route, progress: None, steering_deg: 0.0 }
+    }
+
+    /// Takes over steering from the wheel's present angle and re-acquires the nearest
+    /// forward-matching sample on the route (called when entering D/M from P/R/N or releasing
+    /// manual steering).
+    pub fn take_over(&mut self, steering_deg: f64) {
+        self.progress = None;
+        self.steering_deg = steering_deg;
+    }
+
+    pub fn route(&self) -> &Route {
+        &self.route
     }
 
     /// What to do for the next [`DRIVING_TICK`], at no more than `limit_kmh` and the road's own
@@ -92,9 +107,11 @@ impl Follower {
             .clamp(-MAX_STEERING_STEP_DEG, MAX_STEERING_STEP_DEG);
 
         let speed = course.speed.min(bend_speed(curvature));
+        let sample = &line.samples()[progress];
         Drive {
             steering_deg: self.steering_deg.round() as i16,
             speed_kmh: ((speed * 3.6) as f32).min(f32::from(limit_kmh)),
+            in_tunnel: sample.in_tunnel,
         }
     }
 }

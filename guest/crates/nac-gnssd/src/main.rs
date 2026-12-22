@@ -97,9 +97,10 @@ fn run() -> io::Result<()> {
     let mut module = Module { uart, lines, link, receiver: Receiver::default() };
     module.lines.set(module.receiver.outputs())?;
     module.say_hello();
-    // Where the car is and whether the sky is open; the motion the sensors feel, which goes on
-    // under a hidden sky as it last was. Each fix carries its arrival time so inertia divides by
-    // the actual elapsed time between compared fixes rather than the 1 Hz time-pulse interval.
+    // Where the car is and whether the sky is open; under a hidden sky (`BlindFix`) GNSS reports
+    // no fix while the inertial sensors keep feeling live motion. Each fix carries its arrival
+    // time so inertia divides by the actual elapsed time between compared fixes rather than the
+    // 1 Hz time-pulse interval.
     let mut fix = Fix::PARKED;
     let mut fix_at = 0.0;
     let mut last_sampled_at = 0.0;
@@ -120,14 +121,11 @@ fn run() -> io::Result<()> {
                     if module.receiver.time_pulse() {
                         module.lines.time_pulse()?;
                     }
-                    if sky_open {
-                        if fix_at > last_sampled_at {
-                            inertia = motion.update(fix_at, &fix);
-                            last_sampled_at = fix_at;
-                        } else if fix.speed < 0.5 || started.elapsed().as_secs_f64() - fix_at >= 2.0
-                        {
-                            inertia = Inertia::AT_REST;
-                        }
+                    if fix_at > last_sampled_at {
+                        inertia = motion.update(fix_at, &fix);
+                        last_sampled_at = fix_at;
+                    } else if fix.speed < 0.5 || started.elapsed().as_secs_f64() - fix_at >= 2.0 {
+                        inertia = Inertia::AT_REST;
                     }
                     sensors.feel(&inertia);
                 }
@@ -161,10 +159,12 @@ fn run() -> io::Result<()> {
                 fix = new;
                 fix_at = started.elapsed().as_secs_f64();
             }
-            Event::Host(HostMessage::NoFix) => {
+            Event::Host(HostMessage::BlindFix(new)) => {
                 if std::mem::replace(&mut sky_open, false) {
-                    log!("no satellites in view; the car moves on as it did");
+                    log!("no satellites in view; dead reckoning on inertial sensors");
                 }
+                fix = new;
+                fix_at = started.elapsed().as_secs_f64();
             }
             Event::HostGone => {
                 fix.speed = 0.0;

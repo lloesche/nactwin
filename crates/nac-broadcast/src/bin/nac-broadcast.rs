@@ -157,7 +157,7 @@ fn serve(options: Options) -> Result<(), Box<dyn Error>> {
         let arrived = step >= left;
         broadcast.move_to(car);
         if let Some(position) = &position {
-            position.move_to(fix(car, if arrived { 0.0 } else { speed }, course));
+            position.move_to(fix(car, if arrived { 0.0 } else { speed }, course), true);
         }
     }
 }

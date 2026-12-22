@@ -13,7 +13,7 @@ mod dynamics;
 mod powertrain;
 mod regulation;
 mod switches;
-use driving::DrivingClock;
+use driving::{DrivingClock, RouteDriver};
 pub use dynamics::{
     DRIVING_TICK, DrivingCommand, DrivingInputs, GearSelector, LongitudinalInput, MAX_STEERING_DEG,
     SHIFT_BRAKE_SECS, SHIFT_INTERLOCK_KMH, STEERING_RATIO, ShiftRejected, Trip, VehicleDynamics,
@@ -98,6 +98,8 @@ pub struct Bsi {
     dynamics: VehicleDynamics,
     /// Coupled stepping clock while moving, accelerating/braking, or counting Stop & Start.
     driving_clock: Option<DrivingClock>,
+    /// Active route autopilot state (optional; active only in forward gear `D` / `M`).
+    route_driver: Option<RouteDriver>,
 }
 
 impl Default for Bsi {
@@ -122,6 +124,7 @@ impl Default for Bsi {
             regulation: SpeedRegulation::default(),
             dynamics: VehicleDynamics::default(),
             driving_clock: None,
+            route_driver: None,
         }
     }
 }

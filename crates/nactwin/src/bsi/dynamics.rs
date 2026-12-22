@@ -694,6 +694,22 @@ impl VehicleDynamics {
     /// Advances vehicle kinematics, EAT6 gearbox, and cumulative counters by `dt` (clamped to
     /// [`MAX_STEP_SECS`]). Callers gate ignition and 12 V battery state before stepping.
     pub fn step(&mut self, dt: Duration, stt_enabled: bool, control: LongitudinalInput) {
+        self.step_with_steering(dt, stt_enabled, control, None);
+    }
+
+    /// Advances vehicle kinematics like [`Self::step`], optionally applying route-driver steering
+    /// (`route_steering = Some(deg)`) without marking the rim user-held or letting self-centering
+    /// fight it.
+    pub(super) fn step_with_steering(
+        &mut self,
+        dt: Duration,
+        stt_enabled: bool,
+        control: LongitudinalInput,
+        route_steering: Option<i16>,
+    ) {
+        if let Some(deg) = route_steering {
+            self.steering_deg = f32::from(deg).clamp(-MAX_STEERING_DEG, MAX_STEERING_DEG);
+        }
         let dt_s = dt.as_secs_f64().clamp(0.0, MAX_STEP_SECS);
         let sel = self.gear_selector;
         let (gas_pct, brake_pct) =
@@ -745,7 +761,12 @@ impl VehicleDynamics {
                 next_forward_gear(sel, self.forward_gear, self.speed_mps, gas_frac, allow_kickdown);
         }
 
-        if !self.steering_held && self.speed_mps > 0.5 && self.steering_deg != 0.0 && dt_s > 0.0 {
+        if !self.steering_held
+            && route_steering.is_none()
+            && self.speed_mps > 0.5
+            && self.steering_deg != 0.0
+            && dt_s > 0.0
+        {
             let rate_deg_s = (self.speed_mps * 45.0).clamp(120.0, 420.0) as f32;
             let delta = rate_deg_s * dt_s as f32;
             if self.steering_deg.abs() <= delta {

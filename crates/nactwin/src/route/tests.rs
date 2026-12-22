@@ -33,8 +33,8 @@ impl Car {
         Self {
             dynamics,
             pose: Pose { position, heading_deg, speed_mps: 0.0 },
-            follower: Follower::new(route.clone()),
-            last: Drive { steering_deg: 0, speed_kmh: 0.0 },
+            follower: Follower::new(std::sync::Arc::new(route.clone())),
+            last: Drive { steering_deg: 0, speed_kmh: 0.0, in_tunnel: false },
         }
     }
 
@@ -96,7 +96,7 @@ impl Watcher {
         let points = lap.repeat(laps);
         let mut limit = f64::INFINITY;
         let limits = track.iter().cycle().take(points.len()).map(|point| {
-            limit = point.limit.map_or(limit, |mps| mps * 3.6);
+            limit = point.limit_mps.map_or(limit, |mps| mps * 3.6);
             limit
         });
         let limits = limits.collect();
@@ -472,4 +472,20 @@ fn a_speed_limit_is_whole_kmh_above_zero_or_none() {
     for invalid in ["", "0", "-30", "fast"] {
         assert!(matches!(with_limit(invalid), Err(RouteError::InvalidLimit(2))), "{invalid:?}");
     }
+}
+
+#[test]
+fn hamburg_loop_marks_elbtunnel_and_rejects_invalid_tunnel_tag() {
+    let route = Route::hamburg_loop();
+    // Outside before Waltershof south portal, inside Elbtunnel, outside after Othmarschen portal.
+    assert!(!route.in_tunnel(Position::new(53.536389, 9.930811)));
+    assert!(route.in_tunnel(Position::new(53.541277, 9.919944)));
+    assert!(route.in_tunnel(Position::new(53.546451, 9.907669)));
+    assert!(!route.in_tunnel(Position::new(53.555001, 9.897575)));
+
+    let bad_tunnel = r#"<gpx xmlns:nactwin="https://github.com/lloesche/nactwin"><trk><trkseg>
+        <trkpt lat="53.54" lon="9.92"><extensions><nactwin:tunnel>maybe</nactwin:tunnel></extensions></trkpt>
+        <trkpt lat="53.55" lon="9.92"/>
+    </trkseg></trk></gpx>"#;
+    assert!(matches!(Route::from_gpx(bad_tunnel), Err(RouteError::InvalidTunnel(1))));
 }

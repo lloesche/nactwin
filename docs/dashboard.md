@@ -413,8 +413,10 @@ as an error so typos aren't silently ignored.
 | `show_sidebar` | `true` | Show the sidebar at 1024 points or wider. Only the sidebar button changes this setting. | — |
 | `real_weather` | `true` | Fetch the outside temperature for the GPS position. | — |
 | `fixed_temperature` | `20` | Outside temperature in °C with real weather off or before the first reading (−40 to 87). | — |
-| `place` | Hamburg | GPS position for the receiver and radio. | `--place <lat>,<lon>` |
+| `place` | Hamburg loop | Saved GPS position for free driving (without it the car starts on the bundled 70.5 km Hamburg loop). | `--place <lat>,<lon>` |
 | `place_city` | omitted | Estimated city shown with an IP-based GPS position. | — |
+| `geocode_url` | omitted | Optional Nominatim-compatible address lookup base URL. | — |
+| `route_url` | omitted | Optional OSRM-compatible car routing base URL. | — |
 | `language` | `"german"` | Display language shared by the cluster and the head unit. Choose it in the sidebar. | — |
 | `radio_sound` | `true` | Play the tuned station's live stream on the PC's default output device at the unit's volume ([broadcast.md](broadcast.md)) | `--radio-sound speakers\|off\|<file.wav>` |
 | `watchdog` | `"reset"` | What the emulated VUC does when the unit's lifesign stops or a VUC power timeout expires: `"reset"` resets the unit as in the car, `"log"` only reports it | `--watchdog reset\|log` |
@@ -422,10 +424,14 @@ as an error so typos aren't silently ignored.
 | `shutdown_media_evo` | `false` | VUC option `OPTION_SHUTDOWN_MEDIA_EVO`: keeps the head unit in `UserOn` after ignition off until the driver's door opens, the car locks, power save activates, or the simulated BSI's 3-minute bus sleep timer expires (emulator limit: the VUC's CAN keep-awake request to the BSI is not yet identified; applies immediately over the VUC link) | — |
 | `expose_ssh_lan` | `false` | When **Start SSH forwarding** is pressed in the sidebar, bind the forwarded SSH port on all interfaces (`0.0.0.0`) instead of `127.0.0.1` only. Nothing is forwarded automatically at start; forwarding starts and stops at runtime over QMP without restarting the head unit. Warning: the rooted unit accepts root login with no password. Unavailable (and greyed out in the sidebar) under `--no-atb`. | — |
 
-The default GPS position is Jungfernstieg in Hamburg (`53.5531`, `9.9925`, `8` m), omitted
-from the file. The emulated GNSS receiver reports it, and the radio uses the local stations
-from the bundled transmitter catalogue or `nactwin-data/broadcast/transmitters.tsv` if present.
-A manual **Set** or **Default** clears the city.
+Without a saved `place` or `--place`, the car starts at the beginning of the bundled 70.5 km
+Hamburg loop (`Ring 2, A 1, A 7, Elbtunnel, Elbchaussee`) and drives it lap after lap once in a
+forward gear. The sidebar combines **Place / Start** with an optional **Destination** and **Go**
+button: entering a place alone parks the car there for free driving, entering a destination fetches
+a car route and puts the car at its start, and **Hamburg loop** resets to the bundled loop. A
+restarted or woken head unit finds the car where it stands. The radio uses the local stations from
+the bundled transmitter catalogue or `nactwin-data/broadcast/transmitters.tsv` if present.
+A manual **Go** or **Hamburg loop** clears the city.
 
 **Real weather** fetches the outside temperature from [Open-Meteo](https://open-meteo.com/)
 every 15 minutes while the head unit runs, for the GPS position rounded to 0.1° (about 10 km).
@@ -435,8 +441,8 @@ arrives. If a refresh fails, the last reading for that place stays in use.
 **Use my IP-based location** makes one HTTPS request to `ipwho.is` only when clicked. The
 service estimates your city and coordinates from your public IP address. The app saves the
 city and GPS position rounded to 0.1° at sea level for the next start and later boots.
-A failed lookup leaves the position alone. **Default** restores Hamburg. See
-[Dashboard network requests](../README.md#dashboard-network-requests).
+A failed lookup leaves the position and active route alone. **Hamburg loop** restores the default
+Hamburg loop. See [Dashboard network requests](../README.md#dashboard-network-requests).
 
 Command-line overrides apply only to the current run and are never saved back to `settings.json`;
 `--quiet` silences the unit's own sound cards for that run too. Changes to `place`, `radio_sound`,
