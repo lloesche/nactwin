@@ -1289,7 +1289,7 @@ mod tests {
         bsi.switch_ignition(true, t);
         bsi.apply_driving(DrivingCommand::Fuel(42), t);
         bsi.shift(GearSelector::Drive, t).unwrap();
-        bsi.apply_driving(DrivingCommand::TargetSpeed(100), t);
+        bsi.apply_driving(DrivingCommand::Pedals { gas: 60.0, brake: 0.0 }, t);
         bsi.apply_driving(DrivingCommand::Steering(Some(90)), t);
         for _ in 0..500 {
             t += DRIVING_TICK;
@@ -1308,7 +1308,6 @@ mod tests {
         assert_eq!(bsi.can().gear, nac_vuc::can::Gear::Park);
         assert!(bsi.can().handbrake);
         assert_eq!(bsi.dynamics().inputs().gear_selector, GearSelector::Park);
-        assert_eq!(bsi.dynamics().inputs().target_speed_kmh, 0.0);
         assert_eq!(bsi.dynamics().inputs().steering_deg, 0.0);
         assert_eq!(bsi.can().odometer, odo_before, "odometer belongs to the car across stop");
         assert_eq!(bsi.can().trip, trip_before, "trip belongs to the car across stop");
@@ -1319,7 +1318,7 @@ mod tests {
 
         // Drive again, then disconnect battery -> parks motion with 0 V / 0 rpm, keeps counters.
         bsi.shift(GearSelector::Drive, t).unwrap();
-        bsi.apply_driving(DrivingCommand::TargetSpeed(60), t);
+        bsi.apply_driving(DrivingCommand::Pedals { gas: 50.0, brake: 0.0 }, t);
         for _ in 0..50 {
             t += DRIVING_TICK;
             bsi.tick(t);
@@ -1366,7 +1365,7 @@ mod tests {
         for b in [&mut clean, &mut spammed] {
             b.switch_ignition(true, t);
             b.shift(GearSelector::Drive, t).unwrap();
-            b.apply_driving(DrivingCommand::TargetSpeed(100), t);
+            b.apply_driving(DrivingCommand::Pedals { gas: 100.0, brake: 0.0 }, t);
         }
         // Accelerate both to 100 km/h identically.
         for _ in 0..150 {
@@ -1416,23 +1415,21 @@ mod tests {
             t += DRIVING_TICK;
             bsi.tick(t);
         }
-        assert_eq!(bsi.can().speed, 0, "parked cruise must never launch the car from standstill");
+        assert!(
+            bsi.can().speed_kmh() <= 10,
+            "parked cruise must only allow D creep, never launch to 90 km/h (got {})",
+            bsi.can().speed_kmh()
+        );
 
-        // Accelerate manually past 40 km/h -> cruise takes over to memorized speed, '+' steps +1.
-        bsi.apply_driving(DrivingCommand::TargetSpeed(50), t);
-        for _ in 0..80 {
+        // Accelerate manually past 40 km/h -> release pedals; cruise takes over at its memorized
+        // speed (50 km/h), and '+' five times steps it to 55 km/h.
+        bsi.apply_driving(DrivingCommand::Pedals { gas: 80.0, brake: 0.0 }, t);
+        for _ in 0..60 {
             t += DRIVING_TICK;
             bsi.tick(t);
         }
+        bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 0.0 }, t);
         assert!(bsi.can().speed_kmh() >= 45);
-        bsi.apply(
-            &InputEvent::Key {
-                key: Key::Wheel(WheelButton::CruisePause),
-                action: KeyAction::Press,
-            },
-            t,
-        );
-        // Activate cruise at current speed (~50) then press '+' five times -> targets +5 km/h.
         for _ in 0..5 {
             bsi.apply(
                 &InputEvent::Key {
@@ -1476,8 +1473,8 @@ mod tests {
             Some(RegulationDisplay { status: RegulationStatus::Active(_), .. })
         ));
 
-        // TargetSpeed(0) brakes to 0 and pauses cruise; pressing resume at 0 must NOT launch.
-        bsi.apply_driving(DrivingCommand::TargetSpeed(0), t);
+        // Braking to 0 pauses cruise; pressing resume at 0 must NOT launch.
+        bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 50.0 }, t);
         for _ in 0..100 {
             t += DRIVING_TICK;
             bsi.tick(t);
@@ -1490,7 +1487,7 @@ mod tests {
         }
         assert_eq!(bsi.can().speed, 0, "resuming cruise at standstill must not launch the car");
 
-        // Speed limiter caps manual target speed cleanly.
+        // Speed limiter caps manual gas pedal cleanly.
         bsi.apply(&InputEvent::LimitCruise(LimitCruise::Limit), t);
         bsi.apply(
             &InputEvent::Key {
@@ -1506,12 +1503,12 @@ mod tests {
             },
             t,
         ); // 50 km/h
-        bsi.apply_driving(DrivingCommand::TargetSpeed(120), t);
+        bsi.apply_driving(DrivingCommand::Pedals { gas: 80.0, brake: 0.0 }, t);
         for _ in 0..120 {
             t += DRIVING_TICK;
             bsi.tick(t);
         }
-        assert_eq!(bsi.can().speed_kmh(), 50, "active limiter must cap manual speed target");
+        assert_eq!(bsi.can().speed_kmh(), 50, "active limiter must cap manual gas pedal");
     }
 
     #[test]
@@ -1537,7 +1534,7 @@ mod tests {
 
         // Accelerate forward above 5 km/h: D <-> M and D -> N work; P and R are refused.
         bsi.shift(GearSelector::Drive, t).unwrap();
-        bsi.apply_driving(DrivingCommand::TargetSpeed(60), t);
+        bsi.apply_driving(DrivingCommand::Pedals { gas: 50.0, brake: 0.0 }, t);
         for _ in 0..40 {
             t += DRIVING_TICK;
             bsi.tick(t);
@@ -1564,14 +1561,14 @@ mod tests {
         bsi.shift(GearSelector::Manual, t).unwrap();
 
         // Slow below 5 km/h -> R is allowed, then rolling in R blocks D/M/P even via N.
-        bsi.apply_driving(DrivingCommand::TargetSpeed(0), t);
+        bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 50.0 }, t);
         for _ in 0..80 {
             t += DRIVING_TICK;
             bsi.tick(t);
         }
         assert_eq!(bsi.can().speed, 0);
         bsi.shift(GearSelector::Reverse, t).unwrap();
-        bsi.apply_driving(DrivingCommand::TargetSpeed(20), t);
+        bsi.apply_driving(DrivingCommand::Pedals { gas: 40.0, brake: 0.0 }, t);
         for _ in 0..50 {
             t += DRIVING_TICK;
             bsi.tick(t);
@@ -1599,7 +1596,7 @@ mod tests {
         let mut bsi = Bsi::default();
         bsi.switch_ignition(true, t);
         bsi.shift(GearSelector::Drive, t).unwrap();
-        bsi.apply_driving(DrivingCommand::TargetSpeed(100), t);
+        bsi.apply_driving(DrivingCommand::Pedals { gas: 60.0, brake: 0.0 }, t);
         for _ in 0..500 {
             t += DRIVING_TICK;
             bsi.tick(t);
@@ -1667,7 +1664,7 @@ mod tests {
         for msg in &shift.messages {
             vuc.host_message(msg, t);
         }
-        bsi.apply_driving(DrivingCommand::TargetSpeed(72), t);
+        bsi.apply_driving(DrivingCommand::Pedals { gas: 50.0, brake: 0.0 }, t);
 
         // Drive up to speed so ticks advance on every 100 ms tick and the VUC is time-synced.
         for _ in 0..80 {
@@ -1714,7 +1711,7 @@ mod tests {
         for b in [&mut stepped, &mut batched] {
             b.switch_ignition(true, t0);
             b.shift(GearSelector::Drive, t0).unwrap();
-            b.apply_driving(DrivingCommand::TargetSpeed(90), t0);
+            b.apply_driving(DrivingCommand::Pedals { gas: 60.0, brake: 0.0 }, t0);
         }
 
         // Five 100 ms ticks vs one 500 ms hidden-window heartbeat must yield identical physics
@@ -1741,14 +1738,16 @@ mod tests {
         let mut bsi = Bsi::default();
         bsi.switch_ignition(true, t);
         bsi.shift(GearSelector::Drive, t).unwrap();
-        bsi.apply_driving(DrivingCommand::TargetSpeed(70), t);
-        for _ in 0..120 {
+        bsi.apply_driving(DrivingCommand::Pedals { gas: 100.0, brake: 0.0 }, t);
+        for _ in 0..80 {
             t += DRIVING_TICK;
             bsi.tick(t);
         }
-        assert_eq!(bsi.can().speed_kmh(), 70);
+        bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 0.0 }, t);
+        let cruise_set = bsi.can().speed_kmh() as u8;
+        assert!(cruise_set >= 60);
 
-        // Engage cruise at 70 km/h.
+        // Engage cruise at current speed.
         bsi.apply(&InputEvent::LimitCruise(LimitCruise::Cruise), t);
         bsi.apply(
             &InputEvent::Key {
@@ -1761,8 +1760,8 @@ mod tests {
             bsi.regulation().display(),
             Some(RegulationDisplay {
                 mode: RegulationMode::Cruise,
-                status: RegulationStatus::Active(70),
-            })
+                status: RegulationStatus::Active(v),
+            }) if v == cruise_set
         ));
 
         // Pressing gas overrides cruise while held, without pausing it.
@@ -1772,16 +1771,19 @@ mod tests {
             t += DRIVING_TICK;
             bsi.tick(t);
         }
-        assert!(bsi.can().speed_kmh() > 80, "gas overrides cruise while held");
+        assert!(
+            bsi.can().speed_kmh() > u16::from(cruise_set) + 10,
+            "gas overrides cruise while held"
+        );
         assert!(matches!(
             bsi.regulation().display(),
-            Some(RegulationDisplay { status: RegulationStatus::Active(70), .. })
+            Some(RegulationDisplay { status: RegulationStatus::Active(v), .. }) if v == cruise_set
         ));
 
-        // Releasing both pedals clears user_pedals -> cruise coasts back down (zero brake) to 70.
+        // Releasing both pedals clears user_pedals -> cruise coasts back down (zero brake) to setpoint.
         bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 0.0 }, t);
         assert_eq!(bsi.dynamics().user_pedals(), None);
-        for _ in 0..160 {
+        for _ in 0..200 {
             t += DRIVING_TICK;
             bsi.tick(t);
             assert_eq!(
@@ -1790,13 +1792,17 @@ mod tests {
                 "cruise coasts back down without braking"
             );
         }
-        assert_eq!(bsi.can().speed_kmh(), 70, "cruise resumes seamlessly after coasting back down");
+        assert_eq!(
+            bsi.can().speed_kmh(),
+            u16::from(cruise_set),
+            "cruise resumes seamlessly after coasting back down"
+        );
 
         // Pressing brake pauses cruise; releasing brake leaves nobody active -> coasts to D creep.
         bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 30.0 }, t);
         assert!(matches!(
             bsi.regulation().display(),
-            Some(RegulationDisplay { status: RegulationStatus::Paused(70), .. })
+            Some(RegulationDisplay { status: RegulationStatus::Paused(v), .. }) if v == cruise_set
         ));
         for _ in 0..100 {
             t += DRIVING_TICK;
@@ -1871,11 +1877,14 @@ mod tests {
         let mut bsi = Bsi::default();
         bsi.switch_ignition(true, t);
         bsi.shift(GearSelector::Drive, t).unwrap();
-        bsi.apply_driving(DrivingCommand::TargetSpeed(70), t);
-        for _ in 0..120 {
+        bsi.apply_driving(DrivingCommand::Pedals { gas: 100.0, brake: 0.0 }, t);
+        for _ in 0..80 {
             t += DRIVING_TICK;
             bsi.tick(t);
         }
+        bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 0.0 }, t);
+        let cruise_set = f64::from(bsi.can().speed_kmh());
+        assert!(cruise_set >= 60.0);
         bsi.apply(&InputEvent::LimitCruise(LimitCruise::Cruise), t);
         bsi.apply(
             &InputEvent::Key {
@@ -1892,13 +1901,13 @@ mod tests {
         }
         let kmh = bsi.dynamics().speed_mps() * 3.6;
         assert!(
-            (68.0..=72.0).contains(&kmh),
-            "light gas while on cruise keeps cruise speed: {kmh:.2}"
+            (cruise_set - 2.0..=cruise_set + 2.0).contains(&kmh),
+            "light gas while on cruise keeps cruise speed ({cruise_set}): {kmh:.2}"
         );
     }
 
     #[test]
-    fn noop_commands_preserve_untouched_parked_baseline_and_active_target() {
+    fn noop_commands_preserve_untouched_parked_baseline() {
         let t = Instant::now();
         let mut bsi = Bsi::default();
         bsi.switch_ignition(true, t);
@@ -1916,13 +1925,6 @@ mod tests {
             assert!(upd.messages.is_empty(), "no-op {cmd:?} should emit nothing");
             assert!(!bsi.can().has_been_driven, "no-op {cmd:?} must keep parked baseline");
         }
-
-        // While driving on TargetSpeed(80), sending Pedals { 0, 0 } must not clear the target.
-        bsi.shift(GearSelector::Drive, t).unwrap();
-        bsi.apply_driving(DrivingCommand::TargetSpeed(80), t);
-        assert_eq!(bsi.dynamics().inputs().target_speed_kmh, 80.0);
-        bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 0.0 }, t);
-        assert_eq!(bsi.dynamics().inputs().target_speed_kmh, 80.0);
     }
 
     #[test]

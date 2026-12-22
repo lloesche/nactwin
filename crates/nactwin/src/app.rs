@@ -3099,7 +3099,7 @@ mod tests {
         app.drive_vehicle(now, |v| v.shift(GearSelector::Drive, now).unwrap());
         app.apply_sidebar_actions(
             &ctx,
-            vec![SidebarAction::Driving(DrivingCommand::TargetSpeed(72))],
+            vec![SidebarAction::Driving(DrivingCommand::Pedals { gas: 50.0, brake: 0.0 })],
             now,
         );
         for _ in 0..35 {

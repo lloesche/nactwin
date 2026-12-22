@@ -123,9 +123,7 @@ impl Bsi {
             if !self.battery_connected || (cmd.needs_ignition() && !self.can.is_ignition_on()) {
                 return BsiUpdate::default();
             }
-            if matches!(cmd, DrivingCommand::TargetSpeed(_))
-                || matches!(cmd, DrivingCommand::Pedals { brake, .. } if brake > 0.0)
-            {
+            if matches!(cmd, DrivingCommand::Pedals { brake, .. } if brake > 0.0) {
                 self.regulation.pause_cruise();
             }
         }
@@ -175,8 +173,8 @@ impl Bsi {
 
     /// Longitudinal demand priority: direct user pedals (with cruise floor / limiter gas cap) ->
     /// route driver's road speed (lowered only by active cruise or limiter) -> active cruise
-    /// control without a route (>= 40 km/h in D/M, coasting on overspeed) -> sidebar target speed
-    /// (capped by limiter) -> nobody active (coasts in N, creeps gently in D/M/R).
+    /// control without a route (>= 40 km/h in D/M, coasting on overspeed) -> nobody active
+    /// (coasts in N, creeps gently in D/M/R).
     fn longitudinal_input(&self, route_speed_kmh: Option<f32>) -> LongitudinalInput {
         let (active_cruise, active_limit) = self.active_regulation();
 
@@ -192,8 +190,6 @@ impl Bsi {
             LongitudinalInput::TargetSpeed(cap.map_or(speed, |c| speed.min(c)))
         } else if let Some(cruise) = active_cruise {
             LongitudinalInput::Cruise(cruise)
-        } else if let Some(target) = self.dynamics.target_speed() {
-            LongitudinalInput::TargetSpeed(active_limit.map_or(target, |limit| target.min(limit)))
         } else {
             LongitudinalInput::pedals(0.0, 0.0)
         }
@@ -367,7 +363,7 @@ mod tests {
         let _ = bsi.tick(now + DRIVING_TICK);
         assert_eq!(bsi.dynamics().speed_mps(), 0.0);
 
-        // Shift to Drive with NO target speed or pedal input: car drives off by itself at 50 km/h.
+        // Shift to Drive with no pedal input: car drives off by itself at 50 km/h.
         bsi.shift(GearSelector::Drive, now).unwrap();
         for _ in 0..80 {
             now += DRIVING_TICK;
@@ -549,22 +545,35 @@ mod tests {
     }
 
     #[test]
-    fn shifting_d_to_n_rolls_without_braking_and_re_engaging_takes_present_speed() {
+    fn free_driving_in_d_creeps_from_start_and_d_to_n_rolls_without_braking() {
         let mut bsi = Bsi::default();
         let mut now = Instant::now();
         bsi.switch_ignition(true, now);
         bsi.shift(GearSelector::Drive, now).unwrap();
-        let _ = bsi.apply_driving(DrivingCommand::TargetSpeed(60), now);
-        for _ in 0..100 {
+
+        // Without a route, shifting to D creeps gently from the start instead of holding 25% brake.
+        for _ in 0..40 {
+            now += DRIVING_TICK;
+            let _ = bsi.tick(now);
+            assert_eq!(bsi.dynamics().brake_pedal(), 0.0, "free driving in D must not hold brake");
+        }
+        let creep_kmh = bsi.dynamics().speed_mps() * 3.6;
+        assert!(
+            (4.0..=8.0).contains(&creep_kmh),
+            "free driving in D must creep from the start, got {creep_kmh:.2} km/h"
+        );
+
+        // Accelerate with gas pedal, release, then shift D -> N: car rolls without service braking.
+        let _ = bsi.apply_driving(DrivingCommand::Pedals { gas: 60.0, brake: 0.0 }, now);
+        for _ in 0..70 {
             now += DRIVING_TICK;
             let _ = bsi.tick(now);
         }
+        let _ = bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 0.0 }, now);
         let speed_before_n = bsi.dynamics().speed_mps() * 3.6;
         assert!(speed_before_n > 50.0, "expected > 50 km/h, got {speed_before_n}");
 
-        // Shifting D -> N drops TargetSpeed to Idle so the car rolls without service braking.
         bsi.shift(GearSelector::Neutral, now).unwrap();
-        assert_eq!(bsi.dynamics().target_speed(), None);
         for _ in 0..20 {
             now += DRIVING_TICK;
             let _ = bsi.tick(now);
@@ -574,14 +583,6 @@ mod tests {
         assert!(
             rolling_kmh > speed_before_n - 10.0,
             "car should only lose drag in N: before {speed_before_n:.1}, after 2 s {rolling_kmh:.1}"
-        );
-
-        // Leaving N back into D while rolling takes the present speed.
-        bsi.shift(GearSelector::Drive, now).unwrap();
-        let taken = bsi.dynamics().target_speed().expect("N -> D while rolling must take speed");
-        assert!(
-            (f64::from(taken) - rolling_kmh).abs() <= 1.0,
-            "N -> D must take present speed ({rolling_kmh:.1}), got {taken}"
         );
     }
 }

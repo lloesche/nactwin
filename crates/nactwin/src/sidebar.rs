@@ -955,7 +955,7 @@ mod tests {
         );
 
         vehicle.shift(crate::bsi::GearSelector::Drive, now).unwrap();
-        vehicle.apply_driving(DrivingCommand::TargetSpeed(60), now);
+        vehicle.apply_driving(DrivingCommand::Pedals { gas: 50.0, brake: 0.0 }, now);
 
         let mut t = now;
         for _ in 0..30 {

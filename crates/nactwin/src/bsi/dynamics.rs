@@ -139,8 +139,8 @@ pub enum Trip {
 }
 
 /// Longitudinal demand fed into [`VehicleDynamics::step`]: a wanted speed with service braking
-/// (sidebar slider / route follower), non-adaptive cruise control (coasts when above setpoint), or
-/// direct user pedal percentages (`0..=100`) with optional Cruise floor and Speed Limiter gas cap.
+/// (route follower), non-adaptive cruise control (coasts when above setpoint), or direct user
+/// pedal percentages (`0..=100`) with optional Cruise floor and Speed Limiter gas cap.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LongitudinalInput {
     TargetSpeed(f32),
@@ -155,11 +155,11 @@ impl LongitudinalInput {
     }
 }
 
-/// Non-gear driving control change routed from the sidebar, cockpit pedals/paddles/wheel, or
-/// CAN `0x1A9` trip reset. Selector changes go through the single [`super::Bsi::shift`] entry point.
+/// Non-gear driving control change routed from the cockpit pedals/paddles/wheel, sidebar fuel
+/// control, or CAN `0x1A9` trip reset. Selector changes go through the single [`super::Bsi::shift`]
+/// entry point.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DrivingCommand {
-    TargetSpeed(u16),
     Pedals {
         gas: f32,
         brake: f32,
@@ -167,8 +167,8 @@ pub enum DrivingCommand {
     GearUp,
     GearDown,
     /// Steering angle (`+` left/CCW, `-` right/CW, clamped to `±558°`): `Some(deg)` holds the
-    /// wheel at `deg` (sidebar slider or held cockpit rim); `None` releases the rim so it stays
-    /// put at standstill and self-centers smoothly toward `0°` once rolling.
+    /// wheel at `deg` (held cockpit rim); `None` releases the rim so it stays put at standstill
+    /// and self-centers smoothly toward `0°` once rolling.
     Steering(Option<i16>),
     Fuel(u8),
     ResetTrip(Trip),
@@ -176,14 +176,7 @@ pub enum DrivingCommand {
 
 impl DrivingCommand {
     pub(super) const fn needs_ignition(self) -> bool {
-        matches!(
-            self,
-            Self::TargetSpeed(_)
-                | Self::Pedals { .. }
-                | Self::GearUp
-                | Self::GearDown
-                | Self::Steering(_)
-        )
+        matches!(self, Self::Pedals { .. } | Self::GearUp | Self::GearDown | Self::Steering(_))
     }
 
     pub(super) fn is_release(self) -> bool {
@@ -198,7 +191,6 @@ impl DrivingCommand {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DrivingInputs {
     pub gear_selector: GearSelector,
-    pub target_speed_kmh: f32,
     pub steering_deg: f32,
     pub fuel_level_pct: u8,
 }
@@ -207,7 +199,6 @@ impl Default for DrivingInputs {
     fn default() -> Self {
         Self {
             gear_selector: GearSelector::Park,
-            target_speed_kmh: 0.0,
             steering_deg: 0.0,
             fuel_level_pct: DEFAULT_FUEL_PCT,
         }
@@ -299,15 +290,6 @@ impl GeoPose {
     }
 }
 
-/// Exclusive longitudinal driver demand so pedal hold, wanted-speed slider, and released
-/// ("nobody active") states can never disagree.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum DriverDemand {
-    Pedals { gas: f32, brake: f32 },
-    TargetSpeed(f32),
-    Idle,
-}
-
 /// Pure time-stepped vehicle dynamics state.
 #[derive(Clone, Debug)]
 pub struct VehicleDynamics {
@@ -316,7 +298,7 @@ pub struct VehicleDynamics {
     gear_selector: GearSelector,
     steering_deg: f32,
     fuel_level_pct: u8,
-    demand: DriverDemand,
+    user_pedals: Option<(f32, f32)>,
     steering_held: bool,
     forward_gear: ForwardGear,
     speed_mps: f64,
@@ -348,7 +330,7 @@ impl VehicleDynamics {
             gear_selector: GearSelector::Park,
             steering_deg: 0.0,
             fuel_level_pct: DEFAULT_FUEL_PCT,
-            demand: DriverDemand::TargetSpeed(0.0),
+            user_pedals: None,
             steering_held: false,
             forward_gear: ForwardGear::First,
             speed_mps: 0.0,
@@ -371,10 +353,6 @@ impl VehicleDynamics {
     pub const fn inputs(&self) -> DrivingInputs {
         DrivingInputs {
             gear_selector: self.gear_selector,
-            target_speed_kmh: match self.demand {
-                DriverDemand::TargetSpeed(kmh) => kmh,
-                DriverDemand::Pedals { .. } | DriverDemand::Idle => 0.0,
-            },
             steering_deg: self.steering_deg,
             fuel_level_pct: self.fuel_level_pct,
         }
@@ -389,8 +367,8 @@ impl VehicleDynamics {
         self.forward_gear
     }
 
-    /// Actual applied gas pedal travel (`0.0..=100.0`%), whether driven by direct pedals, the
-    /// sidebar speed slider, cruise control, or the route follower.
+    /// Actual applied gas pedal travel (`0.0..=100.0`%), whether driven by direct pedals, cruise
+    /// control, or the route follower.
     pub const fn gas_pedal(&self) -> f32 {
         self.gas_pedal_pct
     }
@@ -403,19 +381,7 @@ impl VehicleDynamics {
 
     /// Driver's foot on a pedal (`Some((gas, brake))`), or `None` when both pedals are released.
     pub const fn user_pedals(&self) -> Option<(f32, f32)> {
-        match self.demand {
-            DriverDemand::Pedals { gas, brake } => Some((gas, brake)),
-            DriverDemand::TargetSpeed(_) | DriverDemand::Idle => None,
-        }
-    }
-
-    /// Wanted-speed target set by the sidebar slider / `Stop`, or `None` when direct pedals or
-    /// nobody is driving.
-    pub const fn target_speed(&self) -> Option<f32> {
-        match self.demand {
-            DriverDemand::TargetSpeed(kmh) => Some(kmh),
-            DriverDemand::Pedals { .. } | DriverDemand::Idle => None,
-        }
+        self.user_pedals
     }
 
     /// True while steering is actively held (`DrivingCommand::Steering(Some(_))`), false once
@@ -512,18 +478,14 @@ impl VehicleDynamics {
     }
 
     /// Single gear-shift entry point for the pure dynamics model: enforces the moving interlock,
-    /// takes over current speed when re-engaging `D`/`M`/`R` from coasting `N` in target-speed
-    /// mode, and pulses the synthetic shift brake window on selector transitions.
+    /// picks a cruising gear when re-engaging `D`/`M` while rolling, and pulses the synthetic
+    /// shift brake window on selector transitions.
     pub fn shift(&mut self, to: GearSelector) -> Result<(), ShiftRejected> {
         self.check_shift(to)?;
         let from = self.gear_selector;
         if to == from {
             return Ok(());
         }
-        let coasting_takeover = from == GearSelector::Neutral
-            && self.speed_mps > 0.1
-            && ((to.is_forward() && !self.moving_reverse)
-                || (to == GearSelector::Reverse && self.moving_reverse));
         let reversing_direction = (to == GearSelector::Reverse && !self.is_reverse())
             || (to.is_forward() && self.is_reverse());
         if reversing_direction {
@@ -537,27 +499,9 @@ impl VehicleDynamics {
             self.forward_gear = ForwardGear::First;
             self.stt_active = false;
         }
-        if matches!(to, GearSelector::Park | GearSelector::Neutral)
-            && !matches!(self.demand, DriverDemand::Pedals { .. })
-        {
+        if matches!(to, GearSelector::Park | GearSelector::Neutral) && self.user_pedals.is_none() {
             self.gas_pedal_pct = 0.0;
             self.brake_pedal_pct = 0.0;
-        }
-        if to == GearSelector::Neutral {
-            if matches!(self.demand, DriverDemand::TargetSpeed(_)) {
-                self.demand = DriverDemand::Idle;
-            }
-        } else if coasting_takeover && !matches!(self.demand, DriverDemand::Pedals { .. }) {
-            let present_kmh =
-                ((self.speed_mps * 3.6).round() as f32).clamp(0.0, to.max_speed_kmh());
-            self.demand = DriverDemand::TargetSpeed(present_kmh);
-        } else if let DriverDemand::TargetSpeed(cur) = self.demand {
-            let next_target = if to == GearSelector::Park || reversing_direction {
-                0.0
-            } else {
-                cur.clamp(0.0, to.max_speed_kmh())
-            };
-            self.demand = DriverDemand::TargetSpeed(next_target);
         }
         self.shift_brake_remaining_s = SHIFT_BRAKE_SECS;
         Ok(())
@@ -569,34 +513,14 @@ impl VehicleDynamics {
     /// preserve the untouched parked baseline.
     pub fn apply_command(&mut self, cmd: DrivingCommand) -> bool {
         match cmd {
-            DrivingCommand::TargetSpeed(kmh) => {
-                let clamped = f32::from(kmh).clamp(0.0, self.gear_selector.max_speed_kmh());
-                let next = DriverDemand::TargetSpeed(clamped);
-                if self.demand == next {
-                    return false;
-                }
-                self.demand = next;
-                true
-            }
             DrivingCommand::Pedals { gas, brake } => {
-                let gas = clamp_percent(gas);
-                let brake = clamp_percent(brake);
-                if gas <= 0.0 && brake <= 0.0 {
-                    if self.user_pedals().is_none() {
-                        return false;
-                    }
-                    self.demand = DriverDemand::Idle;
-                    self.gas_pedal_pct = 0.0;
-                    self.brake_pedal_pct = 0.0;
-                    return true;
-                }
-                let next = DriverDemand::Pedals { gas, brake };
-                if self.demand == next {
+                let (gas, brake) = (clamp_percent(gas), clamp_percent(brake));
+                let next = (gas > 0.0 || brake > 0.0).then_some((gas, brake));
+                if self.user_pedals == next {
                     return false;
                 }
-                self.demand = next;
-                self.gas_pedal_pct = gas;
-                self.brake_pedal_pct = brake;
+                self.user_pedals = next;
+                (self.gas_pedal_pct, self.brake_pedal_pct) = next.unwrap_or((0.0, 0.0));
                 true
             }
             DrivingCommand::GearUp => {
@@ -654,25 +578,15 @@ impl VehicleDynamics {
         }
     }
 
-    /// Returns motion and wanted speed to parked while preserving cumulative car counters
-    /// (odometer, trips, wheel ticks, STT time, fuel level, range average) and held user pedals.
+    /// Returns motion to parked while preserving cumulative car counters (odometer, trips, wheel
+    /// ticks, STT time, fuel level, range average) and held user pedals.
     pub fn reset_motion_to_parked(&mut self) {
         self.gear_selector = GearSelector::Park;
         self.steering_deg = 0.0;
         self.steering_held = false;
         self.forward_gear = ForwardGear::First;
         self.speed_mps = 0.0;
-        match self.demand {
-            DriverDemand::Pedals { gas, brake } => {
-                self.gas_pedal_pct = gas;
-                self.brake_pedal_pct = brake;
-            }
-            DriverDemand::TargetSpeed(_) | DriverDemand::Idle => {
-                self.demand = DriverDemand::TargetSpeed(0.0);
-                self.gas_pedal_pct = 0.0;
-                self.brake_pedal_pct = 0.0;
-            }
-        }
+        (self.gas_pedal_pct, self.brake_pedal_pct) = self.user_pedals.unwrap_or((0.0, 0.0));
         self.stt_active = false;
         self.has_driven = false;
         self.moving_reverse = false;
@@ -921,7 +835,6 @@ mod tests {
         {
             let mut dyn_state = VehicleDynamics::new(geom);
             dyn_state.shift(GearSelector::Drive).unwrap();
-            dyn_state.apply_command(DrivingCommand::TargetSpeed(90));
             dyn_state.apply_command(DrivingCommand::Steering(Some(90)));
 
             let dt = Duration::from_millis(100);
@@ -1221,11 +1134,11 @@ mod tests {
         assert_eq!(d.user_pedals(), Some((0.0, 40.0)), "motion reset keeps held user pedals");
         assert_eq!(d.brake_pedal(), 40.0);
 
-        // Wanted speed still resets to 0 on shift to P / motion reset.
+        // Releasing pedals clears them; motion reset keeps them cleared.
+        d.apply_command(DrivingCommand::Pedals { gas: 0.0, brake: 0.0 });
         d.shift(GearSelector::Drive).unwrap();
-        d.apply_command(DrivingCommand::TargetSpeed(80));
         d.reset_motion_to_parked();
-        assert_eq!(d.target_speed(), Some(0.0));
+        assert_eq!(d.user_pedals(), None);
         assert_eq!(d.brake_pedal(), 0.0);
     }
 
@@ -1273,13 +1186,11 @@ mod tests {
     fn top_speed_210_clamps_lateral_accel_to_one_g_and_hides_conso_below_30() {
         let mut d = VehicleDynamics::default();
         d.shift(GearSelector::Drive).unwrap();
-        d.apply_command(DrivingCommand::TargetSpeed(25));
         for _ in 0..80 {
             step_target(&mut d, DRIVING_TICK, true, 25.0);
         }
         assert_eq!(d.can_state(true, true).telemetry.instant_consumption_tenths, None);
 
-        d.apply_command(DrivingCommand::TargetSpeed(210));
         d.apply_command(DrivingCommand::Steering(Some(558)));
         for _ in 0..1200 {
             step_target(&mut d, DRIVING_TICK, true, 210.0);
@@ -1305,7 +1216,6 @@ mod tests {
     fn large_dt_gap_is_clamped_so_vehicle_never_jumps() {
         let mut d = VehicleDynamics::default();
         d.shift(GearSelector::Drive).unwrap();
-        d.apply_command(DrivingCommand::TargetSpeed(120));
         step_target(&mut d, Duration::from_secs(60), true, 120.0);
         assert!(
             d.speed_mps() <= MAX_TRACTION_ACCEL_MPS2 * MAX_STEP_SECS + 1e-6,
@@ -1315,10 +1225,9 @@ mod tests {
     }
 
     #[test]
-    fn braking_to_standstill_in_neutral_clears_brake_and_coasting_reengage_keeps_speed() {
+    fn braking_to_standstill_in_neutral_clears_brake_and_coasting_reengage_picks_cruising_gear() {
         let mut d = VehicleDynamics::default();
         d.shift(GearSelector::Drive).unwrap();
-        d.apply_command(DrivingCommand::TargetSpeed(90));
         for _ in 0..140 {
             step_target(&mut d, DRIVING_TICK, true, 90.0);
         }
@@ -1326,16 +1235,11 @@ mod tests {
 
         d.shift(GearSelector::Neutral).unwrap();
         for _ in 0..10 {
-            step_target(&mut d, DRIVING_TICK, true, 0.0);
+            step_pedals(&mut d, DRIVING_TICK, true, 0.0, 0.0);
         }
         let coasting_kmh = d.speed_mps() * 3.6;
-        assert!(coasting_kmh > 60.0);
+        assert!(coasting_kmh > 75.0);
         d.shift(GearSelector::Manual).unwrap();
-        assert!(
-            (f64::from(d.inputs().target_speed_kmh) - coasting_kmh).abs() <= 1.0,
-            "N -> M must take over coasting speed ({coasting_kmh:.1}), got {}",
-            d.inputs().target_speed_kmh
-        );
         assert!(d.forward_gear() >= ForwardGear::Fourth, "coasting re-engage picks cruising gear");
 
         d.shift(GearSelector::Neutral).unwrap();
@@ -1352,7 +1256,6 @@ mod tests {
         let mut d = VehicleDynamics::default();
         assert_eq!(d.can_state(true, true).telemetry.range_km, 440);
         d.shift(GearSelector::Drive).unwrap();
-        d.apply_command(DrivingCommand::TargetSpeed(100));
         for _ in 0..290 {
             step_target(&mut d, DRIVING_TICK, true, 100.0);
         }
@@ -1393,7 +1296,6 @@ mod tests {
         for &(target, steer, steps) in
             &[(210u16, 558i16, 15usize), (210, -558, 600), (0, 0, 150), (40, 180, 60)]
         {
-            d.apply_command(DrivingCommand::TargetSpeed(target));
             d.apply_command(DrivingCommand::Steering(Some(steer)));
             for _ in 0..steps {
                 step_target(&mut d, DRIVING_TICK, true, f32::from(target));
@@ -1402,7 +1304,6 @@ mod tests {
         }
         d.reset_motion_to_parked();
         d.shift(GearSelector::Reverse).unwrap();
-        d.apply_command(DrivingCommand::TargetSpeed(30));
         d.apply_command(DrivingCommand::Steering(Some(-360)));
         for _ in 0..40 {
             step_target(&mut d, DRIVING_TICK, true, 30.0);
@@ -1410,7 +1311,6 @@ mod tests {
         }
         d.reset_motion_to_parked();
         d.shift(GearSelector::Manual).unwrap();
-        d.apply_command(DrivingCommand::TargetSpeed(130));
         for _ in 0..100 {
             step_target(&mut d, DRIVING_TICK, true, 130.0);
             assert_round_trip(d.can_state(true, true));
@@ -1421,7 +1321,6 @@ mod tests {
     fn reverse_flips_yaw_sign_and_stt_stops_ticking_when_disabled() {
         let mut d = VehicleDynamics::default();
         d.shift(GearSelector::Reverse).unwrap();
-        d.apply_command(DrivingCommand::TargetSpeed(20));
         d.apply_command(DrivingCommand::Steering(Some(180)));
         for _ in 0..40 {
             step_target(&mut d, DRIVING_TICK, true, 20.0);
@@ -1430,11 +1329,9 @@ mod tests {
 
         d.reset_motion_to_parked();
         d.shift(GearSelector::Drive).unwrap();
-        d.apply_command(DrivingCommand::TargetSpeed(40));
         for _ in 0..60 {
             step_target(&mut d, DRIVING_TICK, true, 40.0);
         }
-        d.apply_command(DrivingCommand::TargetSpeed(0));
         for _ in 0..80 {
             step_target(&mut d, DRIVING_TICK, true, 0.0);
         }
@@ -1511,7 +1408,6 @@ mod tests {
 
         // 1. Straight drive north at 90 km/h: GNSS path matches rear wheel ticks.
         d.shift(GearSelector::Drive).unwrap();
-        d.apply_command(DrivingCommand::TargetSpeed(90));
         let mut prev_pos = Position::new(munich.latitude, munich.longitude);
         let mut gnss_path_m = 0.0;
         let mut total_rl: u64 = 0;
@@ -1552,7 +1448,6 @@ mod tests {
         assert!(straight_end.latitude > munich.latitude);
 
         // 2. Curved drive (72 km/h, 180 deg left): GNSS arc, wheel ticks, and 1 Hz IMU match.
-        d.apply_command(DrivingCommand::TargetSpeed(72));
         d.apply_command(DrivingCommand::Steering(Some(180)));
         let mut curve_gnss_m = 0.0;
         let mut curve_rl: u64 = 0;
@@ -1601,7 +1496,6 @@ mod tests {
 
         // 3. Continuous single-Motion D -> stop -> R transition: zero 180 deg gyro spike and
         //    exact negative (CW) yaw rate when reversing with left lock.
-        d.apply_command(DrivingCommand::TargetSpeed(0));
         for step in 0..100 {
             step_target(&mut d, dt, true, 0.0);
             t_s += 0.1;
@@ -1611,7 +1505,6 @@ mod tests {
         }
         assert_eq!(d.gnss_fix().speed, 0.0);
         d.shift(GearSelector::Reverse).unwrap();
-        d.apply_command(DrivingCommand::TargetSpeed(20));
         d.apply_command(DrivingCommand::Steering(Some(180)));
         let mut rev_inertia = Inertia::AT_REST;
         for step in 1..=40 {
@@ -1634,20 +1527,17 @@ mod tests {
             d.yaw_rate_rad_s().to_degrees()
         );
 
-        // 4. Low-speed (<= 5 km/h) R -> D reversal zeros both speed and target speed so the car
-        //    stays stopped and 1 Hz IMU sees zero 180 deg yaw spike.
-        d.apply_command(DrivingCommand::TargetSpeed(4));
+        // 4. Low-speed (<= 5 km/h) R -> D reversal zeros speed so the car stays stopped under brake
+        //    and 1 Hz IMU sees zero 180 deg yaw spike.
         for _ in 0..30 {
             step_target(&mut d, dt, true, 4.0);
         }
         assert!(d.speed_mps() > 0.5 && d.speed_mps() <= SHIFT_INTERLOCK_MPS);
         d.shift(GearSelector::Drive).unwrap();
         assert_eq!(d.speed_mps(), 0.0);
-        assert_eq!(d.inputs().target_speed_kmh, 0.0);
         assert_eq!(d.gnss_fix().speed, 0.0);
         for step in 1..=20 {
-            let target = d.inputs().target_speed_kmh;
-            step_target(&mut d, dt, true, target);
+            step_target(&mut d, dt, true, 0.0);
             t_s += 0.1;
             if step % 10 == 0 {
                 let inertia = imu.update(t_s, &d.gnss_fix());
@@ -1663,7 +1553,6 @@ mod tests {
         // 5. Final stopping tick of a backward coast in Neutral still integrates backward.
         d.shift(GearSelector::Reverse).unwrap();
         d.apply_command(DrivingCommand::Steering(Some(0)));
-        d.apply_command(DrivingCommand::TargetSpeed(2));
         for _ in 0..20 {
             step_target(&mut d, dt, true, 2.0);
         }
