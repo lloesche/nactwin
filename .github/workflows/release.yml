@@ -3,13 +3,11 @@ name: Release
 # Builds the app for download, for Windows, Linux and macOS, from the prebuilt parts parts.yml
 # publishes. release/pack-app.sh packs it with its licences.
 #
-# - A tag v<version> puts the downloads, and the sources of the GPL and LGPL programs in them, on a
-#   release that stays a draft until someone publishes it.
-# - A push to main puts them on the pre-release "latest", in place of the ones before.
+# - A push to main leaves the latest downloads as artifacts of its run.
+# - A tag v<version> also publishes them as a release, with the sources of the GPL and LGPL programs
+#   in them, once the checks of ci.yml pass.
 #
-# Both only if the repository's variable PUBLISH_APPS is "yes" and the checks of ci.yml pass. Without
-# the variable, the app is built and packed, as a test, but offered nowhere: a run's artifacts are
-# open to everyone who is signed in to GitHub. A branch named <someone>/release tries this out.
+# A branch named <someone>/release tries the build out.
 on:
   push:
     branches: [main, '*/release']
@@ -18,11 +16,10 @@ on:
 permissions:
   contents: read
 
-# Only the newest push counts, but a run that may be publishing is never broken off: on main, the
-# newest one waits for it.
+# Only the newest push counts; a tag is always built.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref_type != 'tag' && github.ref != 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -113,9 +110,7 @@ jobs:
         run: ${{ matrix.make }} release
       - name: Pack it with its licences
         run: sh release/pack-app.sh pack "$NAME" out
-      # The publishing job takes it from there.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: vars.PUBLISH_APPS == 'yes'
         with:
           name: nactwin-${{ matrix.system }}
           path: out
@@ -123,20 +118,16 @@ jobs:
           compression-level: 0
           retention-days: 7
 
-  # ci.yml runs for every push by itself; here again, so that publishing can wait for it.
+  # ci.yml runs for every push by itself; here again, so that a release waits for it.
   checks:
     name: Checks
-    if: >-
-      vars.PUBLISH_APPS == 'yes' &&
-      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    if: github.ref_type == 'tag'
     uses: ./.github/workflows/ci.yml
 
   publish:
     name: Publish
     needs: [parts, app, checks]
-    if: >-
-      vars.PUBLISH_APPS == 'yes' &&
-      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     # The only job that may write, and it runs nothing from the repository.
     permissions:
@@ -146,7 +137,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'latest' }}
+      TAG: ${{ github.ref_name }}
       SOURCES: ${{ needs.parts.outputs.sources }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -163,44 +154,14 @@ jobs:
           cd out
           sha256sum -- * >SHA256SUMS
           cat SHA256SUMS
-      - name: Put them on the release
+      # GitHub shows the release only when all its files are there.
+      - name: Publish the release
         run: |
-          if [ "$TAG" = latest ]; then
-            title="Latest build" kind=--prerelease
-            about="Built from main at $GITHUB_SHA, and replaced with every change."
-          else
-            title="nactwin $TAG" kind=--draft
-            about=
-          fi
           cat >notes.md <<END
-          $about
-
-          The [README](https://github.com/$GH_REPO/blob/$GITHUB_SHA/README.md#installing) says how to
+          The [README](https://github.com/$GH_REPO/blob/$TAG/README.md#installing) says how to
           install it and what you need: above all, your own firmware update file.
 
           The \`-sources.tar\` files are the sources of the GPL and LGPL programs in the downloads.
           The licences are in each download.
           END
-          draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || echo none)
-          if [ "$draft" = none ]; then
-            gh release create "$TAG" "$kind" --target "$GITHUB_SHA" --title "$title" --notes-file notes.md
-          elif [ "$TAG" != latest ] && [ "$draft" = false ]; then
-            echo "::error::$TAG is published already"
-            exit 1
-          fi
-          # The names of sources have a hash of their content in them: what is there stays.
-          present=$(gh release view "$TAG" --json assets \
-            --jq '.assets[] | select(.state == "uploaded") | .name')
-          # The checksums come last, when all they name is there.
-          for file in out/nactwin-* out/*-sources.tar out/SHA256SUMS; do
-            case $file in
-              *-sources.tar) ! printf '%s\n' "$present" | grep -qxF "$(basename "$file")" || continue ;;
-            esac
-            gh release upload "$TAG" "$file" --clobber
-          done
-          [ "$TAG" = latest ] || exit 0
-          gh api --silent -X PATCH "repos/$GH_REPO/git/refs/tags/latest" -f sha="$GITHUB_SHA" -F force=true
-          gh release edit latest --notes-file notes.md
-          for file in $present; do
-            [ -f "out/$file" ] || gh release delete-asset latest "$file" --yes
-          done
+          gh release create "$TAG" out/* --verify-tag --title "nactwin $TAG" --notes-file notes.md
