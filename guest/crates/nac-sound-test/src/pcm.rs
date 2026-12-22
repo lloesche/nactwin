@@ -4,9 +4,10 @@
 use std::ffi::{c_long, c_ulong};
 use std::fs::{self, File, OpenOptions};
 use std::io;
+use std::ops::RangeInclusive;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
@@ -106,17 +107,26 @@ impl Pcm {
         Ok(Self { file, direction })
     }
 
-    /// Plays, or records, a second at `rate`: several times the stream's buffer, so it only ends
-    /// if the stream runs. Fails if the stream makes no progress for `stalled`. Returns what it
+    /// Plays, or records, a second at `rate`: several times the stream's buffer, so it only ends if
+    /// the stream runs. The stream works in periods of `period` samples. Fails if it makes no
+    /// progress for `stalled`, or takes much less or more than the second. Returns what it
     /// recorded, or the silence it played.
-    pub fn run_for_a_second(&self, rate: u32, stalled: Duration) -> io::Result<Vec<Sample>> {
-        const BUFFER_PERIODS: u32 = 4;
-        let period = rate / 25;
-        self.set_parameters(rate, period, BUFFER_PERIODS)?;
+    pub fn run_for_a_second(
+        &self,
+        rate: u32,
+        period: u32,
+        stalled: Duration,
+    ) -> io::Result<Vec<Sample>> {
+        const PACE: RangeInclusive<Duration> =
+            Duration::from_millis(700)..=Duration::from_millis(1500);
+        /// The buffer holds a sixth of a second: four of the long periods.
+        const BUFFERS_PER_SECOND: u32 = 6;
+        let periods = rate / BUFFERS_PER_SECOND / period;
+        self.set_parameters(rate, period, periods)?;
         self.control(PREPARE)?;
         match self.direction {
             Direction::Playback => {
-                self.transfer(&mut vec![0; (BUFFER_PERIODS * period) as usize], stalled)?;
+                self.transfer(&mut vec![0; (periods * period) as usize], stalled)?;
                 // The write above may have started it (the default start threshold).
                 match self.control(START) {
                     Err(err) if err.raw_os_error() == Some(libc::EBADFD) => {}
@@ -125,9 +135,15 @@ impl Pcm {
             }
             Direction::Capture => self.control(START)?,
         }
+        let started = Instant::now();
         let mut second = vec![0; rate as usize];
         for samples in second.chunks_mut(period as usize) {
             self.transfer(samples, stalled)?;
+        }
+        let took = started.elapsed();
+        if !PACE.contains(&took) {
+            let problem = format!("a second took {took:.1?} in periods of {period} samples");
+            return Err(io::Error::other(problem));
         }
         Ok(second)
     }

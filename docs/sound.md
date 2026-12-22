@@ -86,10 +86,13 @@ What the firmware plays leaves the machine through a **virtio sound device** (QE
 - each playback interface is a stream of the device: `imxesai` 0 and 1, the Bluetooth, speech
   and sound generator outputs are its streams 0 to 4 ([`nac_emu::sound`](../crates/nac-emu/src/sound.rs)
   gives the device nine streams; QEMU makes the first five playback streams);
-- the driver hands the device up to four periods at a time; QEMU completes each as its audio
-  system plays it, which advances the stream by one period; within a period the driver reports
-  the position by the time since the last completion, as PulseAudio times its writes by it. The streams thus run at the host's
-  pace, like DMA at the interface's frame clock, whether the sound reaches speakers or not;
+- the driver hands the device the periods of about the next 40 ms (4 to 32 of them, and no more than
+  the stream's buffer has), as QEMU looks for sound every 10 ms and the speech output's periods are
+  only 1.5 ms long; QEMU completes each as its audio system plays it, which advances the stream by
+  one period; within a period the driver reports the position by the time since the last completion,
+  as PulseAudio times its writes by it (periods shorter than 10 ms return several at a time, and the
+  position moves in such steps). The streams thus run at the host's pace, like DMA at the
+  interface's frame clock, whether the sound reaches speakers or not;
 - QEMU mixes the streams into one output, the part of the DSP's job that matters for listening;
 - **the microphone** (`hw:soundsoundgener,1` capture, opened by speech recognition via
   `/etc/asound.conf`'s `pcm.voice` route plugin) uses the virtio sound device's first capture
@@ -142,7 +145,8 @@ second program with "busy" (or lets it wait, if it opened the device blocking) u
 closes it.
 
 [`nac-sound-test`](../guest/crates/nac-sound-test) checks the streams the firmware uses: that a
-second open is refused, that the first still runs at its pace, and that the stream works again
+second open is refused, that the first still runs at its pace, with long periods and with
+short ones, and that the stream works again
 after a close. It plays silence, and skips streams the unit's programs hold. It also writes test
 audio to `/dev/nac_mic` and expects it back sample for sample, from the driver and from
 `pcm.voice` as the firmware's `arecord` records it. Install it with

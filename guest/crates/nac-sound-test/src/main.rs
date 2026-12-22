@@ -76,8 +76,9 @@ enum Outcome {
 /// driver returns it when an earlier release got stuck.
 fn check_stream(card: &str, device: u32, direction: Direction, rate: u32) -> io::Result<Outcome> {
     let open = || Pcm::open(card, device, direction);
-    // Twice: a closed stream has to work for the next program too.
-    for pass in 0..2 {
+    // Twice: a closed stream has to work for the next program too. With long periods, and with
+    // about the shortest the cards take.
+    for (pass, period) in [rate / 25, 96].into_iter().enumerate() {
         let first = match open() {
             Err(err) if pass == 0 && is_busy(&err) => {
                 return Ok(Outcome::Skipped("in use"));
@@ -90,7 +91,7 @@ fn check_stream(card: &str, device: u32, direction: Direction, rate: u32) -> io:
             Err(err) => return Err(err),
             Ok(_) => return Err(io::Error::other("a second program could open it")),
         }
-        first.run_for_a_second(rate, STALLED)?;
+        first.run_for_a_second(rate, period, STALLED)?;
     }
     Ok(Outcome::Passed)
 }

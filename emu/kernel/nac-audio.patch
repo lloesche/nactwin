@@ -50,7 +50,7 @@ diff --git a/sound/nac-audio/nac-audio.h b/sound/nac-audio/nac-audio.h
 new file mode 100644
 --- /dev/null
 +++ b/sound/nac-audio/nac-audio.h
-@@ -0,0 +1,157 @@
+@@ -0,0 +1,169 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +#ifndef _NAC_AUDIO_H
 +#define _NAC_AUDIO_H
@@ -68,12 +68,24 @@ new file mode 100644
 +
 +/* How long the host has to answer a control request. */
 +#define NAC_CTL_TIMEOUT_MS	1000
-+/* How many periods of a stream are handed to the host at a time, at most. */
-+#define NAC_TX_WINDOW		4
++/*
++ * How far ahead a stream's periods are handed to the host. QEMU looks for sound every 10 ms, so
++ * it needs a good deal more than that at hand, however short the periods are: the unit's speech
++ * output has periods of 1.5 ms.
++ */
++#define NAC_TX_AHEAD_MS		40
++/* The least and the most periods that makes, where the stream's buffer has as many. */
++#define NAC_TX_WINDOW_MIN	4
++#define NAC_TX_WINDOW_MAX	32
 +/* The virtio sound device streams: 0..4 playback, 5 microphone capture. */
 +#define NAC_HOST_PLAYBACK_STREAMS	5
 +#define NAC_HOST_MIC_STREAM		5
 +#define NAC_HOST_STREAMS		6
++/*
++ * The playback streams share a queue of 64 transfers. What each needs at least stays free: a
++ * stream that finds no room has nothing in flight whose return would fill it again.
++ */
++#define NAC_TX_RESERVED		(NAC_HOST_PLAYBACK_STREAMS * NAC_TX_WINDOW_MIN)
 +#define NAC_NUM_CARDS			4
 +/* Deterministic PCM injection buffer for /dev/nac_mic (8 s at 16 kHz mono S16_LE). */
 +#define NAC_MIC_INJECT_BYTES	(256 * 1024)
@@ -131,7 +143,7 @@ new file mode 100644
 +	unsigned int queued;		/* periods handed to the host since the prepare/start */
 +	unsigned int in_flight;
 +	ktime_t last_return;		/* when the host last returned a period, or the start */
-+	struct nac_xfer xfers[NAC_TX_WINDOW];
++	struct nac_xfer xfers[NAC_TX_WINDOW_MAX];
 +};
 +
 +struct nac_ctl_msg {
@@ -212,7 +224,7 @@ diff --git a/sound/nac-audio/nac-audio.c b/sound/nac-audio/nac-audio.c
 new file mode 100644
 --- /dev/null
 +++ b/sound/nac-audio/nac-audio.c
-@@ -0,0 +1,910 @@
+@@ -0,0 +1,923 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * nac-audio: the head unit's sound cards, for the emulator.
@@ -555,12 +567,22 @@ new file mode 100644
 +
 +/* --- host streams -------------------------------------------------------------------------- */
 +
++/* How many periods the host holds at a time: those of NAC_TX_AHEAD_MS, within the limits. */
++static unsigned int nac_tx_window(const struct snd_pcm_runtime *runtime)
++{
++	unsigned int ahead = DIV_ROUND_UP(runtime->rate * NAC_TX_AHEAD_MS,
++					  runtime->period_size * MSEC_PER_SEC);
++
++	return min_t(unsigned int, runtime->periods,
++		     clamp_t(unsigned int, ahead, NAC_TX_WINDOW_MIN, NAC_TX_WINDOW_MAX));
++}
++
 +/* Hands the host the periods that follow those it holds. Under tx_lock. */
 +void nac_vq_fill(struct nac_host_stream *hs)
 +{
 +	struct snd_pcm_runtime *runtime = hs->substream->runtime;
 +	size_t period_bytes = snd_pcm_lib_period_bytes(hs->substream);
-+	unsigned int window = min_t(unsigned int, runtime->periods, NAC_TX_WINDOW);
++	unsigned int window = nac_tx_window(runtime);
 +	struct virtqueue *vq = hs->capture ? hs->audio->rx_vq : hs->audio->tx_vq;
 +	unsigned int out_sgs = hs->capture ? 1 : 2;
 +	unsigned int in_sgs = hs->capture ? 2 : 1;
@@ -573,7 +595,9 @@ new file mode 100644
 +		struct scatterlist *sgs[] = { &hdr, &data, &status };
 +		unsigned int i;
 +
-+		for (i = 0; i < NAC_TX_WINDOW && !xfer; i++)
++		if (hs->in_flight >= NAC_TX_WINDOW_MIN && vq->num_free <= NAC_TX_RESERVED)
++			break;
++		for (i = 0; i < NAC_TX_WINDOW_MAX && !xfer; i++)
 +			if (!hs->xfers[i].busy)
 +				xfer = &hs->xfers[i];
 +		if (!xfer)
@@ -781,6 +805,7 @@ new file mode 100644
 +/*
 + * The position: the periods the host has returned, and within the next one the time since the
 + * last return, as the host plays it at the stream's rate (PulseAudio times its writes by this).
++ * Periods shorter than the host's 10 ms return several at a time, and the position moves so, too.
 + */
 +static snd_pcm_uframes_t nac_host_pointer(struct snd_pcm_substream *substream)
 +{
@@ -1018,7 +1043,7 @@ new file mode 100644
 +		hs->capture = (i == NAC_HOST_MIC_STREAM);
 +		INIT_WORK(&hs->elapsed, nac_host_elapsed);
 +		init_waitqueue_head(&hs->idle);
-+		for (j = 0; j < NAC_TX_WINDOW; j++) {
++		for (j = 0; j < NAC_TX_WINDOW_MAX; j++) {
 +			hs->xfers[j].hdr.stream_id = cpu_to_le32(i);
 +			hs->xfers[j].hs = hs;
 +		}

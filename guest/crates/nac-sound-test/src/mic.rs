@@ -26,7 +26,7 @@ const PATTERN: [Sample; 8] = [1, -1, 0x100, -0x100, 0x1000, -0x1000, Sample::MAX
 pub fn check_driver(stalled: Duration) -> io::Result<()> {
     let microphone = Pcm::open(CARD, DEVICE, Direction::Capture)?;
     let injected = inject()?;
-    compare(&injected, &microphone.run_for_a_second(RATE, stalled)?)
+    compare(&injected, &microphone.run_for_a_second(RATE, RATE / 25, stalled)?)
 }
 
 /// Whether the system has the firmware's recorder (a bare kernel doesn't).
