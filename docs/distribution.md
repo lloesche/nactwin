@@ -110,10 +110,10 @@ only `efi-virtio.rom` and `keymaps/`. zlib and everything else is the system's.
 
 [`release.yml`](../.github/workflows/release.yml) builds a download for each system, with
 `make release` and [`release/pack-app.sh`](../release/pack-app.sh): `nactwin.exe`, the program for
-Linux on x86-64, and `nactwin.app`. A push to `main` leaves the latest ones as artifacts of its run,
-which are open to everyone who is signed in to GitHub, for a week. A tag `v<version>`, which has to
-be the version in `crates/nactwin/Cargo.toml`, publishes them as a release, once the checks of
-[`ci.yml`](../.github/workflows/ci.yml) have passed.
+Linux on x86-64, and `nactwin.app`. A push to `main` publishes them as the pre-release `latest`, in
+place of the last. A tag `v<version>`, which has to be the version in `crates/nactwin/Cargo.toml`,
+publishes them as a release of its own, with the sources beside them. Both wait for the checks of
+[`ci.yml`](../.github/workflows/ci.yml).
 
 **Licences.** Each download has a folder `licenses/`, on a Mac in the app's `Contents/Resources/`:
 

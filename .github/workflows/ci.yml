@@ -10,10 +10,11 @@ name: CI
 #
 # Every check runs whether the one before passed or not, so a run shows every failure at once.
 on:
+  # For main and for tags, release.yml calls it: it publishes only what passes.
   push:
+    branches-ignore: [main]
   pull_request:
   workflow_dispatch:
-  # release.yml publishes only what passes.
   workflow_call:
 
 # The Rust version is in the file rust-version.

@@ -69,8 +69,8 @@ Download nactwin from the [releases](https://github.com/lloesche/nactwin/release
 | macOS 15 or later, Apple silicon | `nactwin-<version>-macos-aarch64.zip` |
 | Linux, x86-64 | `nactwin-<version>-linux-x86_64.tar.xz` |
 
-"Prebuilt parts" there isn't the app, but what `make` downloads. If it is the only one listed, there
-is no release of the app yet.
+"Latest build" is the newest state of the project, rebuilt with every change. "Prebuilt parts" isn't
+the app, but what `make` downloads.
 
 You also need your own firmware update file for the NAC, the `.tar` archive; it isn't included and
 can't be downloaded here. A map update is optional.
