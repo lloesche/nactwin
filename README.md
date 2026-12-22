@@ -58,6 +58,10 @@ firmware. First it checks for what it can't fetch by itself and names all that i
 commands that install it: Rust, on Windows GCC (in an MSYS2 UCRT64 shell, where `make` is
 `mingw32-make`) and WSL with a Linux distribution, and some Linux packages.
 
+The port to Apple silicon Macs is in progress. `make` works there with Apple's command line tools,
+but takes what runs in the machine prebuilt from `data/guest/`
+([Guest code](docs/emulator.md#running-it)).
+
 ```sh
 make          # the dashboard app, ready to run: target/dist/nactwin, runtime embedded
 make download # fetch every external file into vendor/ (make fetches what it needs by itself)
@@ -83,7 +87,9 @@ head unit powers on, the firmware is decrypted and booted in the emulator, and t
 two outputs. By default STOP blanks the screens and mutes audio. Before the bus sleeps, START
 resumes the session. The power/volume knob can also resume it unless power save is active.
 The app's own messages appear in the sidebar. `make` bundles the emulator runtime in the portable
-executable. The app keeps its data in `nactwin-data` alongside it. Like the car, the unit keeps
+executable. The app keeps its data in `nactwin-data` alongside it, or as a Mac app bundle in
+`~/Library/Application Support/nactwin` ([Data folder](docs/dashboard.md#data-folder), also on how
+to remove everything). Like the car, the unit keeps
 what is installed on it: once the firmware (and maps) are installed, START boots them without the
 packages, and a package dropped later is an update, installed at the next start. A fresh unit
 goes through factory loading and update before the first production boot. Later starts reuse

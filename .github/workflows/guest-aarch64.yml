@@ -1,9 +1,11 @@
 name: Guest aarch64
 
-# The Linux side of the emulated machine for Apple silicon and other arm64 hosts, built natively
-# and offered as the artifact guest-aarch64: one archive, guest-aarch64.tar.xz, which unpacks in
-# data/guest/ to the Makefile's output folder for arm64, with nac-init and the daemons beside the
-# rest. The artifact guest-aarch64-kernel has the kernel and nac-init alone.
+# Everything that runs in the emulated machine on Apple silicon and other arm64 hosts, as two
+# archives that unpack in the Makefile's GUEST_PREBUILT folder (data/guest/):
+# - guest-aarch64.tar.xz, the Linux side, built natively: the kernel, nac-init, the daemons,
+#   qemu-arm and OpenSSH. The artifact guest-aarch64-kernel has the kernel and nac-init alone.
+# - guest-armv7.tar.xz, our libraries for the firmware's processes, and Mesa. They are the same on
+#   every host and cross-compiled on x86-64, for which Zig is pinned.
 #
 # The artifacts are test builds that expire after a week, not a release. qemu-arm links Ubuntu's
 # glib, glibc, pcre2 and zlib statically: a release also has to offer their source packages and
@@ -30,8 +32,8 @@ on:
       - emu/qemu-arm/**
       - guest/.cargo/**
       - guest/Cargo.*
-      - guest/crates/guest-daemon/**
-      - guest/crates/nac-*/**
+      - guest/crates/**
+      - guest/link/**
       - '!guest/crates/nac-bench/**'
 
 permissions:
@@ -50,8 +52,57 @@ env:
   PIP_NO_INDEX: '1'
 
 jobs:
-  build:
-    name: Build and test
+  armv7:
+    name: Build the libraries for the firmware's processes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      GUEST_ARCH: x86_64
+      OBJCOPY: arm-linux-gnueabi-objcopy
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install the build tools
+        run: >
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          build-essential ninja-build pkg-config python3-mako python3-yaml bison flex
+          binutils-arm-linux-gnueabi python3-pip
+      # Ubuntu's Meson is too old to know Zig as a compiler.
+      - name: Install Meson
+        env:
+          PIP_NO_INDEX: '0'
+        run: sudo -E pip3 install --break-system-packages meson==1.7.2
+      - name: Install Rust
+        run: |
+          toolchain=$(cat rust-version)
+          rustup toolchain install "$toolchain" --no-self-update --profile minimal \
+            --target armv7-unknown-linux-gnueabi,armv7-unknown-linux-musleabi
+          echo "RUSTUP_TOOLCHAIN=$toolchain" >>"$GITHUB_ENV"
+      - name: Build Mesa and the libraries
+        run: make soft-gpu
+      - name: Check what the output plugin imports
+        run: sh guest/check-imports.sh target/armv7-unknown-linux-gnueabi/release/libwlxs_sw_output.so
+      - name: Pack
+        run: |
+          mkdir -p data/guest/armv7
+          for library in libegl.so libwlxs_sw_output.so libnme_video_soft_shm.so; do
+            install -m 0755 "target/armv7-unknown-linux-gnueabi/release/$library" data/guest/armv7/
+          done
+          cp -r data/soft-gpu/payload data/guest/armv7/soft-gpu
+          tar -C data/guest --owner=0 --group=0 --sort=name -cJf guest-armv7.tar.xz armv7
+          tar -tvf guest-armv7.tar.xz
+          sha256sum guest-armv7.tar.xz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: guest-armv7
+          path: guest-armv7.tar.xz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  aarch64:
+    name: Build and test the Linux side
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:

@@ -63,12 +63,19 @@ RADIO_STREAMS := $(RADIO_DATA_DIR)/streams.tsv
 # x86_64 or aarch64. The host's hardware virtualization runs the machine, so it is the host's own.
 HOST_ARCH := $(if $(filter Windows_NT,$(OS)),x86_64,$(patsubst arm64,aarch64,$(shell uname -m)))
 GUEST_ARCH ?= $(HOST_ARCH)
+MACOS := $(if $(filter Windows_NT,$(OS)),,$(filter Darwin,$(shell uname -s)))
 # The build scripts read it.
 export GUEST_ARCH
 # What is built for it, and the folders it is built in, are kept apart by architecture, so that a
 # build or an unpacked archive of the other one never mixes with it. The files are named as in the
 # app's runtime folder.
-GUEST_OUT := data/guest/$(GUEST_ARCH)
+#
+# GUEST_PREBUILT names a folder with everything that runs in the machine, built elsewhere; make run
+# and make runtime then build none of it. It holds what .github/workflows/guest-aarch64.yml packs:
+# <arch>/, this architecture's part, and armv7/, the part for the firmware's own processes. macOS
+# can't build either, so there it is the folder below unless local.mk names another.
+GUEST_PREBUILT ?= $(if $(MACOS),data/guest)
+GUEST_OUT := $(or $(GUEST_PREBUILT),data/guest)/$(GUEST_ARCH)
 
 # Guest code: no_std libraries for the firmware's userland (the guest workspace's default
 # target), and the static binaries: nac-init, the init of the emulator's initramfs, the emulated
@@ -84,12 +91,13 @@ GUEST_NATIVE_CRATES := nac-init nac-vucd nac-lvdsd nac-gnssd nac-diranad nac-csr
   nac-vlow-test nac-gpio-test nac-sound-test
 GUEST_NATIVE := $(addprefix -p ,$(GUEST_NATIVE_CRATES))
 GUEST_LIBRARIES := --workspace --exclude nac-bench $(addprefix --exclude ,$(GUEST_NATIVE_CRATES))
-GUEST_INIT := $(TARGET_DIR)/$(GUEST_NATIVE_TARGET)/release/nac-init
-VUCD := $(TARGET_DIR)/$(GUEST_NATIVE_TARGET)/release/nac-vucd
-LVDSD := $(TARGET_DIR)/$(GUEST_NATIVE_TARGET)/release/nac-lvdsd
-GNSSD := $(TARGET_DIR)/$(GUEST_NATIVE_TARGET)/release/nac-gnssd
-DIRANAD := $(TARGET_DIR)/$(GUEST_NATIVE_TARGET)/release/nac-diranad
-CSRD := $(TARGET_DIR)/$(GUEST_NATIVE_TARGET)/release/nac-csrd
+GUEST_PROGRAMS := $(if $(GUEST_PREBUILT),$(GUEST_OUT),$(TARGET_DIR)/$(GUEST_NATIVE_TARGET)/release)
+GUEST_INIT := $(GUEST_PROGRAMS)/nac-init
+VUCD := $(GUEST_PROGRAMS)/nac-vucd
+LVDSD := $(GUEST_PROGRAMS)/nac-lvdsd
+GNSSD := $(GUEST_PROGRAMS)/nac-gnssd
+DIRANAD := $(GUEST_PROGRAMS)/nac-diranad
+CSRD := $(GUEST_PROGRAMS)/nac-csrd
 # Where the emulation overlay runs it (nac-image's boot::CSR_DAEMON_PATH).
 CSRD_GUEST := /usr/lib/nac-emu/csrd
 BENCH_COREMARK_DIR ?= data/bench/coremark
@@ -97,16 +105,17 @@ BENCH_BIN := $(TARGET_DIR)/$(GUEST_BENCH_TARGET)/release/nac-bench
 ifneq ($(wildcard $(BENCH_COREMARK_DIR)/libcoremark.a),)
 export NAC_BENCH_COREMARK_DIR := $(abspath $(BENCH_COREMARK_DIR))
 endif
-SW_OUTPUT := $(TARGET_DIR)/armv7-unknown-linux-gnueabi/release/libwlxs_sw_output.so
-SOFT_VIDEO := $(TARGET_DIR)/armv7-unknown-linux-gnueabi/release/libnme_video_soft_shm.so
+FIRMWARE_LIBRARIES := $(if $(GUEST_PREBUILT),$(GUEST_PREBUILT)/armv7,$(TARGET_DIR)/armv7-unknown-linux-gnueabi/release)
+SW_OUTPUT := $(FIRMWARE_LIBRARIES)/libwlxs_sw_output.so
+SOFT_VIDEO := $(FIRMWARE_LIBRARIES)/libnme_video_soft_shm.so
 
 # The emulated GPU (guest/crates/soft-gpu): its EGL library, and Mesa, built by make mesa
 # (guest/crates/soft-gpu/mesa/build.sh) into MESA (a tree of guest files). SOFT_GPU_PAYLOAD in
 # local.mk names another such tree to use instead. make run installs both only together: without
 # Mesa, the firmware keeps Vivante's EGL.
-SOFT_GPU := $(TARGET_DIR)/armv7-unknown-linux-gnueabi/release/libegl.so
+SOFT_GPU := $(FIRMWARE_LIBRARIES)/libegl.so
 MESA := data/soft-gpu/payload
-SOFT_GPU_PAYLOAD ?= $(MESA)
+SOFT_GPU_PAYLOAD ?= $(if $(GUEST_PREBUILT),$(GUEST_PREBUILT)/armv7/soft-gpu,$(MESA))
 # The EGL library links against Mesa's (see guest/crates/soft-gpu/build.rs).
 export SOFT_GPU_MESA_DIR := $(abspath $(SOFT_GPU_PAYLOAD))/usr/lib/soft-gpu
 SOFT_GPU_MESA := $(wildcard $(SOFT_GPU_PAYLOAD)/usr/lib/*.so* $(SOFT_GPU_PAYLOAD)/usr/lib/soft-gpu/*)
@@ -226,12 +235,14 @@ QEMU_PROGRAM := qemu-system-$(HOST_ARCH)$(EXE)
 # are make mesa's.
 QEMU_GROUPS := qemu qemu-arm $(if $(filter macos,$(QEMU_SYSTEM)),,mesa)
 
-# What make runtime builds and fetches besides the guest code: whatever local.mk doesn't name a
-# copy of.
-RUNTIME_BUILDS := $(if $(filter $(KERNEL),$(NAC_KERNEL)),kernel) \
+# What make runtime builds and fetches: the guest code, and whatever else local.mk doesn't name a
+# copy of. Nothing of either if everything comes from GUEST_PREBUILT.
+GUEST_CODE := $(if $(GUEST_PREBUILT),,guest guest-native)
+RUNTIME_BUILDS := $(if $(GUEST_PREBUILT),,\
+  $(if $(filter $(KERNEL),$(NAC_KERNEL)),kernel) \
   $(if $(filter $(QEMU_ARM),$(NAC_QEMU_ARM)),qemu-arm) \
   $(if $(filter $(OPENSSH_DIR),$(NAC_OPENSSH_DIR)),openssh) \
-  $(if $(filter $(MESA),$(SOFT_GPU_PAYLOAD)),mesa)
+  $(if $(filter $(MESA),$(SOFT_GPU_PAYLOAD)),mesa))
 # The same with what they build on: qemu-arm is built with the kernel's headers.
 LINUX_BUILDS := $(sort $(RUNTIME_BUILDS) $(if $(filter qemu-arm,$(RUNTIME_BUILDS)),kernel))
 RUNTIME_QEMU := $(if $(filter $(QEMU),$(NAC_QEMU_DIR)),qemu)
@@ -335,10 +346,10 @@ NAC_COMMON_ARGS = --kernel $(NAC_KERNEL) --init $(GUEST_INIT) --qemu-arm $(NAC_Q
   --gnssd $(GNSSD) --diranad $(DIRANAD) --payload $(CSRD_GUEST)=$(CSRD) \
   $(SOFT_GPU_ARGS) $(KERNEL_MODULE_ARGS) $(OPENSSH_ARGS) $(NAC_QEMU)
 
-run: build guest guest-native $(call qemu_if_ours,$(NAC_QEMU))
+run: build $(GUEST_CODE) $(call qemu_if_ours,$(NAC_QEMU))
 	$(TARGET_DIR)/release/nac-boot $(NAC_COMMON_ARGS) --nand $(NAC_NAND) --share . $(NAC_BOOT_ARGS)
 
-check-lifecycle: build guest guest-native $(call qemu_if_ours,$(NAC_QEMU))
+check-lifecycle: build $(GUEST_CODE) $(call qemu_if_ours,$(NAC_QEMU))
 	$(TARGET_DIR)/release/nac-check $(NAC_COMMON_ARGS) \
 	  --output $(NAC_CHECK_OUT) --budget $(NAC_CHECK_BUDGET) --hold $(NAC_CHECK_HOLD) \
 	  $(NAC_CHECK_ARGS)
@@ -349,13 +360,15 @@ runtime: preflight
 	$(MAKE) runtime-files
 
 preflight: export KERNEL_WSL := $(KERNEL_WSL)
-preflight: export RUST_TARGETS := armv7-unknown-linux-gnueabi $(GUEST_BENCH_TARGET) $(GUEST_NATIVE_TARGET)
+preflight: export RUST_TARGETS := $(if $(GUEST_PREBUILT),,\
+  armv7-unknown-linux-gnueabi $(GUEST_BENCH_TARGET) $(GUEST_NATIVE_TARGET))
+preflight: export GUEST_PREBUILT := $(GUEST_PREBUILT)
 preflight:
 	@sh preflight.sh $(LINUX_BUILDS) $(if $(filter macos,$(QEMU_SYSTEM)),,$(RUNTIME_QEMU))
 
 # Everything is staged into $(RUNTIME_DIR).staging and swapped into place only once every check
 # and copy succeeds, so a failed run never leaves a partial runtime folder behind.
-runtime-files: guest guest-native $(RUNTIME_BUILDS) soft-gpu $(RUNTIME_QEMU)
+runtime-files: $(GUEST_CODE) $(RUNTIME_BUILDS) $(if $(GUEST_CODE),soft-gpu) $(RUNTIME_QEMU)
 	test -d "$(NAC_KERNEL_MODULES)" || { echo "runtime: missing kernel modules dir $(NAC_KERNEL_MODULES)" >&2; exit 1; }
 	for f in payload/usr/bin/sshd payload/usr/bin/sftp-server payload/usr/bin/ssh-keygen \
 	  payload/usr/lib/nac-emu/ssh/sshd-session LICENCE; do \

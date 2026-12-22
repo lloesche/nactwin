@@ -773,10 +773,16 @@ from it, and `nac-unpack maps` builds the map image of a map update.
    QEMU's `virt` machine, with [`nac-aarch64.config`](../emu/kernel/nac-aarch64.config) in place of
    the x86-64 options. The build scripts compile natively, so on GitHub's arm64 Linux runner the workflow
    [`guest-aarch64.yml`](../.github/workflows/guest-aarch64.yml) builds the arm64 set and offers it
-   for a week as the artifact `guest-aarch64`, an archive to unpack in `data/guest/`. The emulator
-   (`nac-emu`) starts a machine of the host's architecture, so it needs the guest set and the QEMU
-   for that one (see [usermode.md](usermode.md)). An arm64 machine has booted our kernel as far as
-   `nac-init`, not the unit yet.
+   for a week as the artifact `guest-aarch64`, an archive to unpack in `data/guest/`. The artifact
+   `guest-armv7` beside it holds the libraries of `make guest` and Mesa. The emulator (`nac-emu`)
+   starts a machine of the host's architecture, so it needs the guest set and the QEMU for that one
+   (see [usermode.md](usermode.md)). An arm64 machine has booted our kernel as far as `nac-init`,
+   not the unit yet.
+
+   **Building none of it.** `GUEST_PREBUILT` names a folder with those two archives unpacked, that
+   is with the folders `aarch64/` and `armv7/`. `make run` and `make runtime` then take everything
+   that runs in the machine from there. macOS can't build it, so there `GUEST_PREBUILT` is
+   `data/guest` unless `local.mk` names another folder.
 
    `make kernel-test` boots the built kernel with `nac-init` on an emulated CPU
    ([`boot.py`](../emu/kernel/tests/boot.py)), without firmware or hardware virtualization.

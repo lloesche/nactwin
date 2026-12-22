@@ -162,11 +162,12 @@ fn launcher(
 
 /// Where prepared firmware and keys are kept. nactwin is portable: by default its data lives in
 /// `nactwin-data` next to the executable, so the program and everything it made move (or go)
-/// together. Where that folder can't be written (an installed or read-only location), the
-/// platform's place for application data is used instead.
+/// together. A Mac app bundle keeps it in the platform's place for application data instead, and
+/// so does a program whose folder can't be written (an installed or read-only location).
 fn default_data_dir() -> PathBuf {
     let portable = std::env::current_exe()
         .ok()
+        .filter(|exe| !(cfg!(target_os = "macos") && is_in_app_bundle(exe)))
         .and_then(|exe| Some(exe.parent()?.join("nactwin-data")))
         .filter(|dir| is_writable_dir(dir));
     portable.unwrap_or_else(|| {
@@ -175,10 +176,39 @@ fn default_data_dir() -> PathBuf {
     })
 }
 
+/// Whether `exe` is the program of a Mac app bundle, `<name>.app/Contents/MacOS/<program>`. Files
+/// added in there would break the bundle's signature, and macOS may run a downloaded bundle from a
+/// read-only copy, so its data can't be beside it either.
+fn is_in_app_bundle(exe: &Path) -> bool {
+    exe.parent()
+        .filter(|dir| dir.ends_with("Contents/MacOS"))
+        .and_then(|dir| dir.ancestors().nth(2))
+        .and_then(Path::extension)
+        .is_some_and(|extension| extension == "app")
+}
+
 /// Creates `dir` if needed and checks that files can be written into it.
 fn is_writable_dir(dir: &Path) -> bool {
     let probe = dir.join(".write-test");
     let writable = std::fs::create_dir_all(dir).is_ok() && std::fs::write(&probe, b"").is_ok();
     let _ = std::fs::remove_file(probe);
     writable
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_program_of_an_app_bundle_is_in_one() {
+        assert!(is_in_app_bundle(Path::new("/Users/me/nactwin.app/Contents/MacOS/nactwin")));
+        for exe in [
+            "/Users/me/nactwin/target/dist/nactwin",
+            "/Users/me/nactwin.app/nactwin",
+            "/Users/me/nactwin/Contents/MacOS/nactwin",
+            "nactwin",
+        ] {
+            assert!(!is_in_app_bundle(Path::new(exe)), "{exe}");
+        }
+    }
 }
