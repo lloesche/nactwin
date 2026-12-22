@@ -13,7 +13,10 @@ pub struct Entry {
     /// The upstream licence, for whoever redistributes a build.
     pub licence: String,
     pub url: String,
-    /// SHA-256 of the file at `url`, in lower-case hex.
+    /// Other servers' addresses of the same file, for when `url` doesn't answer.
+    #[serde(default)]
+    pub mirrors: Vec<String>,
+    /// SHA-256 of the file, whichever address it comes from, in lower-case hex.
     pub sha256: String,
     /// What needs it: the make target of the same name fetches it.
     pub group: String,
@@ -22,6 +25,13 @@ pub struct Entry {
     /// Its name in the vendor folder, without the version, so that nothing outside the manifest
     /// changes with it.
     pub path: String,
+}
+
+impl Entry {
+    /// Where the file can be fetched from, in the order to try.
+    pub fn addresses(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(&self.url).chain(&self.mirrors).map(String::as_str)
+    }
 }
 
 /// The tracked manifest.
@@ -62,7 +72,12 @@ mod tests {
         let mut paths = HashSet::new();
         for entry in &entries {
             let name = &entry.name;
-            assert!(entry.url.starts_with("https://"), "{name}");
+            let mut servers = HashSet::new();
+            for url in entry.addresses() {
+                let server = url.strip_prefix("https://").and_then(|rest| rest.split('/').next());
+                assert!(server.is_some(), "{name}: {url}");
+                assert!(servers.insert(server), "{name}: two addresses on one server");
+            }
             assert_eq!(entry.sha256.len(), 64, "{name}");
             assert!(entry.sha256.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')), "{name}");
             assert!(!entry.path.contains(['/', '\\']) && !entry.path.starts_with('.'), "{name}");

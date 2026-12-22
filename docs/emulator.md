@@ -636,9 +636,10 @@ left alone, and with nothing missing no network is used.
 
 [`crates/nac-fetch/manifest.json`](../crates/nac-fetch/manifest.json) pins each file: version,
 licence, URL, SHA-256, the make target that needs it (`group`) and, if not every build host needs
-it, the hosts. [`nac-fetch`](../crates/nac-fetch) reads it, downloads over HTTPS and puts a file
-in place only once its checksum is right; a wrong one stops the build. To change a version, edit
-its entry: the next build fetches the new file.
+it, the hosts. `mirrors` lists other servers' addresses of the same file, tried in turn when the
+URL doesn't deliver. [`nac-fetch`](../crates/nac-fetch) reads it, downloads over HTTPS and puts a
+file in place only once its checksum is right; a wrong one stops the build. To change a version,
+edit its entry, mirrors included: the next build fetches the new file.
 
 | In `vendor/` | For | Prebuilt in |
 |---|---|---|
