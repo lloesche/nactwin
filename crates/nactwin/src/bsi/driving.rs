@@ -17,19 +17,20 @@ use super::dynamics::{
 };
 use super::regulation::CRUISE_MIN_KMH;
 use super::{Bsi, BsiUpdate, RegulationDisplay, RegulationMode, RegulationStatus};
-use crate::route::{Follower, Route};
+use crate::route::{Follower, Mood, Route};
 
 /// Active route autopilot state owned by [`Bsi`].
 #[derive(Clone, Debug)]
 pub(super) struct RouteDriver {
     follower: Follower,
+    mood: Mood,
     in_tunnel: bool,
 }
 
 impl RouteDriver {
     fn new(route: Arc<Route>, position: nac_broadcast::geo::Position) -> Self {
         let in_tunnel = route.in_tunnel(position);
-        Self { follower: Follower::new(route), in_tunnel }
+        Self { follower: Follower::new(route), mood: Mood::default(), in_tunnel }
     }
 }
 
@@ -317,7 +318,8 @@ impl Bsi {
             let pose = self.dynamics.pose();
             let wheel_held = self.dynamics.steering_wheel_held();
             if let Some(driver) = self.route_driver.as_mut() {
-                let drive = driver.follower.drive(&pose);
+                driver.mood.tick();
+                let drive = driver.follower.drive(&pose, |limit| driver.mood.take(limit));
                 driver.in_tunnel = drive.in_tunnel;
                 let steering = (!wheel_held).then_some(drive.steering_deg);
                 return (self.longitudinal_input(Some(drive.speed_kmh)), steering);
@@ -492,7 +494,7 @@ mod tests {
             let _ = bsi.tick(now);
         }
         let kmh = bsi.dynamics().speed_mps() * 3.6;
-        assert!(kmh > 30.0 && kmh <= 52.0, "expected ~50 km/h under road limit, got {kmh}");
+        assert!(kmh > 30.0 && kmh <= 70.0, "expected about 50 km/h, got {kmh}");
 
         // Pressing a pedal takes ONLY speed; route driver keeps steering.
         let _ = bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 60.0 });
@@ -524,7 +526,7 @@ mod tests {
         assert_eq!(bsi.dynamics().inputs().steering_deg.round() as i16, 5);
         let kmh_while_held = bsi.dynamics().speed_mps() * 3.6;
         assert!(
-            kmh_while_held > kmh_after_brake + 5.0 && kmh_while_held <= 52.0,
+            kmh_while_held > kmh_after_brake + 5.0 && kmh_while_held <= 70.0,
             "route driver must actively accelerate back to road speed while wheel is held: \
              after brake {kmh_after_brake}, while held {kmh_while_held}"
         );

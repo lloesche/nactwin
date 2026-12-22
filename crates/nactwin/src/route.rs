@@ -11,12 +11,14 @@
 mod follower;
 mod gpx;
 mod line;
+mod mood;
 pub mod online;
 mod plane;
 #[cfg(test)]
 mod tests;
 
 pub use follower::{Drive, Follower, Pose};
+pub use mood::Mood;
 
 use std::sync::{Arc, OnceLock};
 

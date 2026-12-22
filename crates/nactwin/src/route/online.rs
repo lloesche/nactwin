@@ -638,11 +638,14 @@ mod tests {
         }"#;
         let short_route = Arc::new(parse_osrm(short_seg_body.as_bytes()).unwrap());
         let mut follower = crate::route::Follower::new(short_route);
-        let drive = follower.drive(&crate::route::Pose {
-            position: Position::new(53.5449, 9.90),
-            heading_deg: 0.0,
-            speed_mps: 20.0,
-        });
+        let drive = follower.drive(
+            &crate::route::Pose {
+                position: Position::new(53.5449, 9.90),
+                heading_deg: 0.0,
+                speed_mps: 20.0,
+            },
+            |limit| limit,
+        );
         assert!(
             (drive.speed_kmh - 80.0).abs() < 1.0,
             "short segment should keep 80 km/h limit, got {drive:?}"

@@ -94,13 +94,14 @@ impl Follower {
         &self.route
     }
 
-    /// What to do for the next [`DRIVING_TICK`], at no more than the road's own limit.
+    /// What to do for the next [`DRIVING_TICK`]. `keep` turns a speed limit into the speed the
+    /// driver takes it for (both m/s); bends and the destination slow the car down regardless.
     ///
     /// Must be called once per `DRIVING_TICK` of simulated time: the follower expects the car to
     /// have moved on by one tick since the last call, and turns the steering wheel by at most one
     /// tick's step. If more time has passed, the caller splits it into ticks and moves the car
     /// after each.
-    pub fn drive(&mut self, pose: &Pose) -> Drive {
+    pub fn drive(&mut self, pose: &Pose, keep: impl Fn(f64) -> f64) -> Drive {
         let Pose { position, heading_deg, speed_mps } = *pose;
         let car = self.route.plane.project(position);
         let heading = heading_deg.to_radians();
@@ -112,8 +113,8 @@ impl Follower {
         };
         self.progress = Progress::At(progress);
 
-        let course = course_to_end(line, progress, car, speed_mps)
-            .unwrap_or_else(|| course_along(line, progress, car, speed_mps));
+        let course = course_to_end(line, progress, car, speed_mps, &keep)
+            .unwrap_or_else(|| course_along(line, progress, car, speed_mps, &keep));
         let curvature = steer(&course, heading, speed_mps);
         self.steering_deg += (steering_for(curvature) - self.steering_deg)
             .clamp(-MAX_STEERING_STEP_DEG, MAX_STEERING_STEP_DEG);
@@ -183,7 +184,13 @@ struct Course {
 }
 
 /// The course along the line, and back to it if the car is beside it.
-fn course_along(line: &Line, progress: usize, car: Vector, speed: f64) -> Course {
+fn course_along(
+    line: &Line,
+    progress: usize,
+    car: Vector,
+    speed: f64,
+    keep: impl Fn(f64) -> f64,
+) -> Course {
     let here = &line.samples()[progress];
     let offset_to_left = Vector::towards(here.heading).cross(car - here.point);
     // The car drives this curve until the next call: take the bend from the middle of the way.
@@ -194,14 +201,20 @@ fn course_along(line: &Line, progress: usize, car: Vector, speed: f64) -> Course
         curvature: line.samples()[line.index_after(progress, middle)].curvature,
         speed: line
             .ahead(progress, (speed * SPEED_LAG_SECS).max(STOPPING_DISTANCE))
-            .map(|sample| sample.speed)
+            .map(|sample| sample.speed.min(keep(sample.limit)))
             .fold(highest, f64::min),
     }
 }
 
 /// The course straight to the line's end, for a car that isn't there although its place on the
 /// line is: it came from the side or from beyond.
-fn course_to_end(line: &Line, progress: usize, car: Vector, speed: f64) -> Option<Course> {
+fn course_to_end(
+    line: &Line,
+    progress: usize,
+    car: Vector,
+    speed: f64,
+    keep: impl Fn(f64) -> f64,
+) -> Option<Course> {
     let (end, way_left) = line.end_from(progress)?;
     let way = end - car;
     let missing = way_left < ARRIVAL_DISTANCE && way.length() > ARRIVAL_DISTANCE;
@@ -211,7 +224,7 @@ fn course_to_end(line: &Line, progress: usize, car: Vector, speed: f64) -> Optio
         curvature: 0.0,
         speed: stopping_speed(braking_distance)
             .min(JOINING_SPEED)
-            .min(line.samples()[progress].limit),
+            .min(keep(line.samples()[progress].limit)),
     })
 }
 

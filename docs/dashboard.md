@@ -130,7 +130,8 @@ and `M` it moves freely.
 
 The sidebar's *Autopilot* button hands the car to a driver who follows the route from where the car
 is: both pedals are released, the lever goes to `D` if the car stands, and it sets off. Off, the car
-is yours. It is off at every start. *Hamburg loop* and a new destination put the car at the start of
+is yours. It keeps to speed limits as people do: mostly closely, now and then up to 10 km/h slower
+or 20 faster, never changing abruptly. It is off at every start. *Hamburg loop* and a new destination put the car at the start of
 that route and switch it on.
 
 The sidebar's *Vehicle* section has a fuel slider and live telemetry. The accelerator and

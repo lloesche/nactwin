@@ -40,7 +40,7 @@ impl Car {
 
     /// One tick of driving; checks what holds for every one.
     fn tick(&mut self, limit_kmh: u16) {
-        let drive = self.follower.drive(&self.pose);
+        let drive = self.follower.drive(&self.pose, |limit| limit);
         let turned = drive.steering_deg - self.last.steering_deg;
         assert!(turned.abs() <= MAX_STEERING_STEP, "steering turned {turned}° at {:?}", self.pose);
         let speed_kmh = drive.speed_kmh.min(f32::from(limit_kmh));

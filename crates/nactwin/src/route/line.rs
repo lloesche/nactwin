@@ -75,9 +75,9 @@ pub(super) struct Sample {
     pub(super) heading: f64,
     /// Of the bend, 1/m; positive to the left. Never tighter than the car can drive.
     pub(super) curvature: f64,
-    /// The speed limit (m/s), infinite for none.
+    /// The highest speed (m/s) within the speed limits here and ahead, infinite for none.
     pub(super) limit: f64,
-    /// The highest speed (m/s) that is comfortable and within the limits here and ahead.
+    /// The highest speed (m/s) that is comfortable here and ahead, whatever the limits.
     pub(super) speed: f64,
     /// Whether this sample is inside a tunnel (no GNSS sky view).
     pub(super) in_tunnel: bool,
@@ -360,14 +360,13 @@ fn plan(track: &Track) -> Vec<Sample> {
     let mut samples: Vec<Sample> = (0..track.points.len())
         .map(|index| {
             let curvature = curvature(index);
-            let limit = track.limit_around(index);
             Sample {
                 point: track.points[index],
                 heading: headings[index],
                 // Where the line turns back, its heading alone tells the driver what to do.
                 curvature: if curvature.abs() > tightest_bend() { 0.0 } else { curvature },
-                limit,
-                speed: bend_speed(curvature).min(limit),
+                limit: track.limit_around(index),
+                speed: bend_speed(curvature),
                 in_tunnel: track.tunnels[index],
             }
         })
@@ -379,10 +378,11 @@ fn plan(track: &Track) -> Vec<Sample> {
     }
     // Brake in time for what comes; around a loop, also for what comes after its start.
     for index in (0..samples.len()).chain(0..samples.len()).rev() {
-        let next = samples[track.neighbour(index, 1)].speed;
-        let braking = (next * next + 2.0 * COMFORTABLE_BRAKING * track.spacing).sqrt();
+        let next = samples[track.neighbour(index, 1)];
+        let braking = |to: f64| (to * to + 2.0 * COMFORTABLE_BRAKING * track.spacing).sqrt();
         if index + 1 < samples.len() || track.is_loop {
-            samples[index].speed = samples[index].speed.min(braking);
+            samples[index].speed = samples[index].speed.min(braking(next.speed));
+            samples[index].limit = samples[index].limit.min(braking(next.limit));
         }
     }
     samples
