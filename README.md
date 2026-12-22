@@ -15,7 +15,8 @@ nactwin compares with the real car, how each hardware part is emulated, and what
 
 nactwin is an independent hobby and research project. It is not affiliated with or endorsed by
 Citroën, Stellantis, Continental or TomTom. The app replicates the cockpit of a real car.
-You need your own firmware update file to run the head unit.
+You need your own firmware update file to run the head unit, and a map update file for its
+navigation.
 
 The MIT license covers our code and drawings, with the [exceptions listed below](#license).
 The names and logos shown belong to their respective owners. This project does not license them.
@@ -71,8 +72,12 @@ Download nactwin from the [releases](https://github.com/lloesche/nactwin/release
 "Latest build" is the newest state of the project, rebuilt with every change. "Prebuilt parts" isn't
 the app, but what `make` downloads.
 
-You also need your own firmware update file for the NAC, the `.tar` archive; it isn't included and
-can't be downloaded here. A map update is optional.
+You also need two update files of your own for the NAC, both `.tar` archives. They aren't included and
+can't be downloaded here:
+
+- the **firmware**, without which nothing runs;
+- the **maps**, without which the navigation stays empty, on the touchscreen and in the instrument
+  cluster. Everything else works without them.
 
 **Windows**
 
@@ -93,9 +98,8 @@ can't be downloaded here. A map update is optional.
 Unpack the archive and start `nactwin`. It needs glibc 2.39 or later, ALSA's library
 (`libasound.so.2`) and access to `/dev/kvm`.
 
-Then drop the firmware update file onto the window and press START/STOP. The first start installs
-the firmware, which takes a while. For it, the app fetches the published key of your firmware's
-version from
+Then drop both files onto the window and press START/STOP. The first start installs the firmware,
+which takes a while. For it, the app fetches the published key of your firmware's version from
 [psa-nac-firmware-reverse-engineering](https://github.com/ludwig-v/psa-nac-firmware-reverse-engineering),
 unless you drop a key as well.
 

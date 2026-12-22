@@ -160,7 +160,7 @@ jobs:
         run: |
           cat >notes.md <<END
           The [README](https://github.com/$GH_REPO/blob/$GITHUB_SHA/README.md#installing) says how to
-          install it and what you need: above all, your own firmware update file.
+          install it and what you need: your own firmware and map update files.
 
           The licences are in each download. \`SOURCES.txt\` there names the sources of its GPL and
           LGPL programs.
