@@ -47,18 +47,14 @@ Attaching both devices avoids that path:
 
 ### Host graphics stack and fallback
 
-- **Windows:** Bundled QEMU 11.x (`qemu-system-x86_64.exe`) ships `virtio-gpu-gl-pci`,
-  `-display egl-headless`, `libvirglrenderer-1.dll` (1.3.0), and `libepoxy-0.dll`. `libepoxy-0.dll`
-  loads `libEGL.dll` and `libGLESv2.dll` dynamically via `LoadLibraryA`. The vendored QEMU
-  ([External files](emulator.md#external-files)) brings both; `make runtime` adds ANGLE's
-  BSD-3-Clause `LICENSE` in `qemu/licenses/angle/`. For a QEMU of your own without ANGLE, set
-  `NAC_ANGLE_DIR` in `local.mk` to the MSYS2 `mingw-w64-clang-x86_64-angleproject` prefix. QEMU's
-  Windows EGL helper initializes ANGLE on Direct3D
-  11 (`egl_init_d3d11_device`); forcing `ANGLE_DEFAULT_PLATFORM=vulkan` crashes on startup because
-  the helper queries the D3D11 device handle. On a Windows host with no hardware Direct3D 11
-  adapter (a VM without GPU passthrough, headless RDP, or a missing GPU driver), ANGLE falls back
-  to Microsoft's WARP software rasterizer (`Microsoft Basic Render Driver`), which runs on the host
-  CPU even though `virgl` stays active.
+- **Windows:** [The project's QEMU](emulator.md#qemu) has `virtio-gpu-gl-pci`,
+  `-display egl-headless` and virglrenderer 1.3.0. `libepoxy-0.dll` loads ANGLE's `libEGL.dll` and
+  `libGLESv2.dll` dynamically via `LoadLibraryA`; both lie beside the program. QEMU's Windows EGL
+  helper initializes ANGLE on Direct3D 11 (`egl_init_d3d11_device`); forcing
+  `ANGLE_DEFAULT_PLATFORM=vulkan` crashes on startup because the helper queries the D3D11 device
+  handle. On a Windows host with no hardware Direct3D 11 adapter (a VM without GPU passthrough,
+  headless RDP, or a missing GPU driver), ANGLE falls back to Microsoft's WARP software rasterizer
+  (`Microsoft Basic Render Driver`), which runs on the host CPU even though `virgl` stays active.
 - **Linux:** QEMU's `egl-headless` and `virglrenderer` use the host's native Mesa/EGL and DRM
   render node directly, without ANGLE or Direct3D 11 translation.
 - **Detection and fallback:** [`crates/nac-emu/src/gpu.rs`](../crates/nac-emu/src/gpu.rs) probes

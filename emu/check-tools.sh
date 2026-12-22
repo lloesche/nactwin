@@ -2,7 +2,7 @@
 # Checks that this Linux system (on Windows, the WSL distribution) has what the builds need, and
 # names everything that is missing at once, with Fedora's packages for it.
 #
-#   check-tools.sh (kernel | qemu-arm | openssh | mesa | app)...
+#   check-tools.sh (kernel | qemu-arm | openssh | mesa | qemu | app)...
 #
 # The build scripts run it for themselves, and `make` for all of them before it builds anything.
 set -eu
@@ -90,6 +90,18 @@ for build do
             tool bison bison
             tool flex flex
             tool binutils-arm-linux-gnu "${OBJCOPY:-arm-linux-gnu-objcopy}"
+            ;;
+        qemu)
+            # The compiler and everything else comes from the vendor folder.
+            tool binutils objdump
+            tool make make
+            tool tar tar
+            tool xz xz
+            tool gzip gzip
+            tool bzip2 bzip2
+            tool zstd zstd
+            tool diffutils cmp
+            tool gawk awk
             ;;
         app)
             tool gcc gcc

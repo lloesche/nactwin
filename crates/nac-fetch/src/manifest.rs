@@ -15,31 +15,13 @@ pub struct Entry {
     pub url: String,
     /// SHA-256 of the file at `url`, in lower-case hex.
     pub sha256: String,
-    /// What needs it: the make target of the same name fetches it (`qemu`: `make runtime`).
+    /// What needs it: the make target of the same name fetches it.
     pub group: String,
     /// The build hosts that need it (`<os>-<arch>`, as Rust names them); every host if absent.
     pub hosts: Option<Vec<String>>,
-    /// Its name in the vendor folder: of the file, or of the folder it is unpacked into. Without
-    /// the version, so that nothing outside the manifest changes with it.
+    /// Its name in the vendor folder, without the version, so that nothing outside the manifest
+    /// changes with it.
     pub path: String,
-    /// How to unpack it; without this the file is kept as it is.
-    pub unpack: Option<Unpack>,
-}
-
-/// How an archive becomes a folder.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Unpack {
-    pub format: Format,
-    /// The files to unpack, by path in the archive; `*` stands for any characters.
-    pub only: Vec<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Format {
-    /// A Windows installer made with NSIS: read, never run.
-    Nsis,
 }
 
 /// The tracked manifest.
@@ -95,8 +77,11 @@ mod tests {
             let groups: Vec<String> = groups.iter().map(ToString::to_string).collect();
             select(&entries, &groups, host).unwrap().iter().map(|e| e.path.as_str()).collect()
         };
-        assert_eq!(paths(&["qemu"], "windows-x86_64"), ["qemu-windows", "angle-LICENSE"]);
-        assert!(paths(&["qemu"], "linux-x86_64").is_empty());
+        let (linux, macos) = (paths(&["qemu"], "linux-x86_64"), paths(&["qemu"], "macos-aarch64"));
+        assert!(linux.contains(&"glib.tar.xz") && macos.contains(&"glib.tar.xz"));
+        assert!(linux.contains(&"python-linux.tar.gz") && !macos.contains(&"python-linux.tar.gz"));
+        // Windows builds QEMU in WSL.
+        assert_eq!(paths(&["qemu"], "windows-x86_64"), linux);
         assert_eq!(paths(&["kernel"], "macos-aarch64"), ["linux.tar.xz", "cryptodev-linux.tar.gz"]);
         assert!(select(&entries, &["kernle".into()], "linux-x86_64").is_err());
     }

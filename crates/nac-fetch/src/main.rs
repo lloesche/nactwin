@@ -1,4 +1,4 @@
-//! Fetches the external files nactwin is built with (sources, tools, QEMU for Windows) into the
+//! Fetches the external files nactwin is built with (sources and tools) into the
 //! vendor folder, as `manifest.json` pins them. What is there already is left alone, so a run
 //! with nothing missing needs no network.
 //!
@@ -17,7 +17,6 @@ use manifest::Entry;
 use vendor::Vendor;
 
 mod manifest;
-mod unpack;
 mod vendor;
 
 const USAGE: &str = "usage: nac-fetch <vendor dir> [<group>...]";
@@ -61,8 +60,8 @@ fn run(dir: &Path, groups: &[String]) -> Result<(), Box<dyn Error>> {
 }
 
 /// HTTPS only, also after redirects, with the certificates the system trusts: a company's proxy
-/// may have its own. The time for a whole file is generous (QEMU for Windows is
-/// 190 MB), but a server that stops sending can't hold up a build forever.
+/// may have its own. The time for a whole file is generous (QEMU's source is
+/// 180 MB), but a server that stops sending can't hold up a build forever.
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .https_only(true)

@@ -39,7 +39,8 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
 - `emu/` — the guest kernel for x86-64 and arm64 (`emu/kernel/`: `build.sh`, run by `make kernel`;
   `nac-common.config` and one small config per architecture; the patches in the order of `series`, where every kernel change goes), the
   static `qemu-arm` interpreter (`emu/qemu-arm/`: `build.sh`, run by `make qemu-arm`; patches in
-  `series`), static musl OpenSSH (`emu/openssh/`: `build.sh`, run by `make openssh`),
+  `series`), static musl OpenSSH (`emu/openssh/`: `build.sh`, run by `make openssh`), the host's
+  QEMU with only what the machine uses (`emu/qemu/`: `build.sh`, run by `make qemu`),
   guest shell (`nacsh.py`), screenshots.
 
 ## Build and checks
@@ -55,7 +56,8 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   factory loading, update and production HMI hold (`NAC_CHECK_OUT`, `NAC_CHECK_BUDGET`,
   `NAC_CHECK_HOLD`, `NAC_CHECK_ARGS`), `make runtime` assembles the app's emulator runtime,
   `make release` is `make` without `local.mk`'s replacements of runtime parts, for publishing,
-  `make mesa` builds the guest's Mesa, `make download` fetches every external file into
+  `make mesa` builds the guest's Mesa, `make qemu` the host's QEMU (in WSL on Windows),
+  `make download` fetches every external file into
   git-ignored `vendor/` (targets fetch what they need by themselves),
   `make diagrams` re-renders `docs/diagrams/*.mmd` to SVG with a pinned `mermaid-cli` (keeping its
   downloads and browser cache under git-ignored `data/`).

@@ -641,25 +641,50 @@ its entry: the next build fetches the new file.
 | In `vendor/` | For | Used by a plain `make` |
 |---|---|---|
 | `linux.tar.xz`, `cryptodev-linux.tar.gz` | `make kernel` | yes |
-| `qemu.tar.xz` | `make qemu-arm` | yes |
+| `qemu.tar.xz` | `make qemu-arm`, `make qemu` | yes |
 | `openssh.tar.gz` | `make openssh` | yes |
-| `qemu-windows/`, `angle-LICENSE` | `make runtime`, `make run`; Windows only | yes |
-| `mesa.tar.xz`, `libdrm.tar.xz`, `zig.tar.xz` | `make mesa` | yes |
+| the libraries and build tools of QEMU: `glib.tar.xz`, `python-linux.tar.gz`, … | `make qemu` | yes |
+| `mesa.tar.xz`, `libdrm.tar.xz`, `zig.tar.xz` | `make mesa`, `make qemu` | yes |
 | `coremark.tar.gz` | `make bench` | no |
 
 Zig is pinned for x86-64 Linux, so `make mesa`, and with it `make`, runs on x86-64 Linux and on
 x86-64 Windows (in WSL). On another host, set `SOFT_GPU_PAYLOAD` to a Mesa built elsewhere.
 
-`qemu-windows/` holds the files the emulator needs from the
-[QEMU for Windows](https://qemu.weilnetz.de/w64/) installer, which `nac-fetch` reads without
-running it. An unpacked folder isn't checked again: delete it to have it fetched anew. Setting
-`NAC_QEMU_DIR`, `NAC_KERNEL`, `NAC_QEMU_ARM`, `NAC_OPENSSH_DIR` or `SOFT_GPU_PAYLOAD` (Mesa) in
-`local.mk` to files of your own skips the build and download they replace (`NAC_KERNEL` only
-together with `NAC_QEMU_ARM`, as `qemu-arm` is built with the kernel's headers). On Linux, install
-`qemu-system-x86_64` from the distribution.
+Setting `NAC_QEMU_DIR` ([QEMU](#qemu)), `NAC_KERNEL`, `NAC_QEMU_ARM`, `NAC_OPENSSH_DIR` or
+`SOFT_GPU_PAYLOAD` (Mesa) in `local.mk` to files of your own skips the build and download they
+replace (`NAC_KERNEL` only together with `NAC_QEMU_ARM`, as `qemu-arm` is built with the kernel's
+headers).
 
 Unlike cargo's own `vendor` folders, this one holds no crates and no cargo configuration refers
 to it.
+
+### QEMU
+
+[`make qemu`](../emu/qemu/build.sh) builds QEMU from the pinned sources with the parts the machine
+uses and nothing else, into `data/qemu/<system>`. `make run` and `make runtime` run it by
+themselves, and it builds again only when a source, a script or the compiler changes. The result is
+a folder that works in any place; the build checks that it needs no other libraries than those
+below and has the devices and backends the machine uses.
+
+| | Windows | Linux | macOS |
+|---|---|---|---|
+| Runs on | x86-64, Windows 10 or later | x86-64, glibc 2.28 (2018) or later | Apple silicon, macOS 15 or later |
+| Built on | x86-64 Linux, or Windows in WSL, with Zig | x86-64 Linux with Zig | Apple silicon with Apple's command line tools |
+| Accelerator | WHPX | KVM | HVF |
+| Client graphics (virgl) | ANGLE on Direct3D 11 | the system's EGL and GBM | none |
+| Sound | DirectSound | PulseAudio, PipeWire, ALSA | Core Audio |
+| Libraries beside the program | libepoxy, ANGLE's `libEGL` and `libGLESv2` with `libc++` and `zlib1` | glib, gmodule and libepoxy in `lib/` | none |
+| Libraries of the system | Windows' own | glibc; loaded when used: `libgbm`, `libEGL`, `libpulse`, `libpipewire`, `libasound` | macOS' own |
+
+The compiler, Python, meson, ninja and pkgconf are among the pinned files; the few other tools it
+needs are checked first. `QEMU_SYSTEM=windows` builds the one for Windows on Linux too. ANGLE and its
+two libraries aren't built from source: they are MSYS2's packages. On other hosts, install
+`qemu-system-<arch>` from the distribution.
+
+A device or backend the machine starts using has to be switched on: devices in
+[`devices-x86_64.mak`](../emu/qemu/devices-x86_64.mak), everything else in the options of
+`build.sh` and the system's file, along with the check there. For a QEMU of your own, point
+`NAC_QEMU_DIR` at a folder with the program and what it needs: `make runtime` copies it whole.
 
 ### No firmware
 
@@ -758,13 +783,12 @@ from it, and `nac-unpack maps` builds the map image of a map update.
    `KERNEL_TEST_QEMU` names the QEMU: by default the one in `NAC_QEMU_DIR` for the host's
    architecture, and otherwise the system's.
 4. **Boot.** Starting the VM requires host hardware virtualization (WHPX on Windows, KVM on Linux);
-   if no usable hypervisor is available, startup fails with a platform setup hint. Set
-   `NAC_ROOTFS`, `NAC_NAND`, `NAC_QEMU` (`--qemu <exe>`, defaulting to the vendored QEMU on
-   Windows and to the system's `qemu-system-x86_64` elsewhere), for maps `NAC_MAPS` (the map
-   image), for the rest of the firmware update `NAC_TSW`, `NAC_UPDATE_SYSTEM` and `NAC_MEDIUM` (the
-   test software's image, the update system seed and the update medium) and, to override the
-   defaults from `make kernel` / `make qemu-arm`, `NAC_KERNEL` and `NAC_QEMU_ARM` in `local.mk`,
-   then `make run`, which runs
+   if no usable hypervisor is available, startup fails with a platform setup hint. Set `NAC_ROOTFS`,
+   `NAC_NAND`, `NAC_QEMU` (`--qemu <exe>`, by default the one [`make qemu`](#qemu) builds), for maps
+   `NAC_MAPS` (the map image), for the rest of the firmware update `NAC_TSW`, `NAC_UPDATE_SYSTEM`
+   and `NAC_MEDIUM` (the test software's image, the update system seed and the update medium) and,
+   to override the defaults from `make kernel` / `make qemu-arm`, `NAC_KERNEL` and `NAC_QEMU_ARM` in
+   `local.mk`, then `make run`, which runs
    ```sh
    nac-boot --kernel <kernel> --init <nac-init> --qemu-arm <qemu-arm> \
      --rootfs <rootfs.fsn> --nand <nand.img> \
@@ -776,19 +800,18 @@ from it, and `nac-unpack maps` builds the map image of a map update.
    (`nac-boot --help` for ports, sizes, the eMMC image and the run folder). Delete the NAND and
    eMMC images (`emmc.img` next to the NAND's) to start from a factory-fresh unit. Interrupting
    `nac-boot` (Ctrl+C) is a power cut.
-5. **Virtual dashboard.** `make runtime` assembles the folder the `nactwin` app starts machines
-   from (`target/release/runtime`: `kernel`, `nac-init`, `qemu-arm`, `nac-vucd`, `nac-lvdsd`,
-   `nac-gnssd`, `nac-diranad`, `payload/`, and `qemu-system-x86_64` in `qemu/` from
-   `NAC_QEMU_DIR`: the vendored QEMU on Windows; unset elsewhere, where the app uses the
-   system's). It builds `guest` and `guest-native`, and builds `kernel` unless `NAC_KERNEL` is
-   overridden and `qemu-arm` unless `NAC_QEMU_ARM` is overridden (note that `qemu-arm` itself
-   depends on `kernel` for `KERNEL_HEADERS`, so `kernel` still runs when `NAC_QEMU_ARM` is not overridden), and
-   likewise `openssh` (`NAC_OPENSSH_DIR`) and `mesa` (`SOFT_GPU_PAYLOAD`). It sits next to the
-   release build's executable, where the app looks first, so `target/release/nactwin` boots
-   machines with it; elsewhere, point the app at it with `--runtime` or `NACTWIN_RUNTIME`, or put
-   it next to the executable as `runtime/`. `make` (or `make dist`) embeds that folder into the
-   executable (`target/dist/nactwin`): a single portable file that unpacks its runtime into its
-   data folder (`nactwin-data/runtime/<id>`) on first start.
+5. **Virtual dashboard.** `make runtime` assembles the folder the `nactwin` app starts machines from
+   (`target/release/runtime`: `kernel`, `nac-init`, `qemu-arm`, `nac-vucd`, `nac-lvdsd`,
+   `nac-gnssd`, `nac-diranad`, `payload/`, and QEMU in `qemu/`). It builds `guest` and
+   `guest-native`, and builds `kernel` unless `NAC_KERNEL` is overridden and `qemu-arm` unless
+   `NAC_QEMU_ARM` is overridden (note that `qemu-arm` itself depends on `kernel` for
+   `KERNEL_HEADERS`, so `kernel` still runs when `NAC_QEMU_ARM` is not overridden), and likewise
+   `openssh` (`NAC_OPENSSH_DIR`), `mesa` (`SOFT_GPU_PAYLOAD`) and `qemu` (`NAC_QEMU_DIR`). It sits
+   next to the release build's executable, where the app looks first, so `target/release/nactwin`
+   boots machines with it; elsewhere, point the app at it with `--runtime` or `NACTWIN_RUNTIME`, or
+   put it next to the executable as `runtime/`. `make` (or `make dist`) embeds that folder into the
+   executable (`target/dist/nactwin`): a single portable file that unpacks its runtime into its data
+   folder (`nactwin-data/runtime/<id>`) on first start.
 
 6. **Automated lifecycle check.** `make check-lifecycle` runs [`nac-check`](../crates/nac-check)
    with the same inputs as `make run` (`NAC_KERNEL`, `NAC_KERNEL_MODULES`, `NAC_QEMU_ARM`,
@@ -824,8 +847,8 @@ from it, and `nac-unpack maps` builds the map image of a map update.
 
 Each start needs only QEMU and host hardware virtualization (WHPX on Windows, KVM on Linux); no
 root rights, image tools or Linux host. The shared folder
-(`--share`, at `/mnt/host` in the guest) needs a QEMU with 9p support, which builds for Windows
-lack; nothing depends on it.
+(`--share`, at `/mnt/host` in the guest) needs a QEMU with 9p support, which QEMU doesn't have on
+Windows; nothing depends on it.
 
 While it runs, the machine serves its loopback ports, free ones picked on `127.0.0.1` at every
 start (or fixed with `nac-boot`'s port options); `nac-boot` prints them, and the `nactwin` app

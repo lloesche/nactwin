@@ -40,105 +40,32 @@ made from lists of symbol names ([`firmware-stubs`](../guest/crates/firmware-stu
 
 ## QEMU for Windows
 
-Only in the Windows executable, in `qemu/`: files of the installer that
-[qemu.weilnetz.de](https://qemu.weilnetz.de/w64/) publishes, unchanged.
+In the Windows executable, in `qemu/`: QEMU 11.2.0 with only the parts the machine uses, built by
+[`make qemu`](emulator.md#qemu). Its licence texts are in `qemu/COPYING`, `qemu/COPYING.LIB` and
+`qemu/licenses/`.
 
-- `qemu-system-x86_64.exe`: QEMU, GPL-2.0-only (`COPYING`, `COPYING.LIB`).
-- `share/bios-256k.bin`, `share/vgabios-virtio.bin`: SeaBIOS, LGPL-3.0-only.
-  `share/efi-virtio.rom`: iPXE, GPL-2.0-or-later.
-  `share/linuxboot_dma.bin`, `share/kvmvapic.bin`, `share/keymaps/`: QEMU.
-- `licenses/angle/LICENSE`: ANGLE's licence, from its repository.
-- The DLLs, which come from MSYS2's CLANG64 packages. The licences are those the packages state
-  for all they contain; a library alone may have a more permissive one.
-
-| Package | Files | Licence |
+| File in `qemu/` | Source | Licence |
 |---|---|---|
-| angleproject | `libEGL.dll`, `libEGL_vulkan_secondaries.dll`, `libGLESv1_CM.dll`, `libGLESv2.dll`, `libGLESv2_vulkan_secondaries.dll`, `libGLESv2_with_capture.dll`, `libVkICD_mock_icd.dll`, `libfeature_support.dll`, `libvk_swiftshader.dll` | BSD-3-Clause |
-| aom | `libaom.dll` | BSD-2-Clause |
-| atk | `libatk-1.0-0.dll` | LGPL-2.1-or-later |
-| brltty | `brlapi-0.8.dll` | LGPL-2.1-or-later |
-| brotli | `libbrotlicommon.dll`, `libbrotlidec.dll`, `libbrotlienc.dll` | MIT |
-| bzip2 | `libbz2-1.dll` | its own (BSD-style) |
-| cairo | `libcairo-2.dll`, `libcairo-gobject-2.dll` | LGPL-2.1-or-later OR MPL-1.1 |
-| capstone | `libcapstone.dll` | BSD-3-Clause |
-| curl | `libcurl-4.dll` | MIT |
-| cyrus-sasl | `libsasl2-3.dll` | its own (BSD-style) |
-| dav1d | `libdav1d-7.dll` | BSD-2-Clause |
-| db | `libdb-6.2.dll` | AGPL-3.0-or-later |
-| dtc | `libfdt-1.dll` | GPL-2.0-or-later |
-| expat | `libexpat-1.dll` | MIT |
-| fontconfig | `libfontconfig-1.dll` | its own (MIT-style) |
-| freetype | `libfreetype-6.dll` | GPL-2.0-or-later OR FTL |
-| fribidi | `libfribidi-0.dll` | LGPL-2.1-or-later |
-| gdk-pixbuf2 | `libgdk_pixbuf-2.0-0.dll` | LGPL-2.1-or-later |
-| gettext-runtime | `libintl-8.dll` | GPL-3.0-or-later AND LGPL-2.1-or-later |
-| glib2 | `libgio-2.0-0.dll`, `libglib-2.0-0.dll`, `libgmodule-2.0-0.dll`, `libgobject-2.0-0.dll` | LGPL-2.1-or-later |
-| gmp | `libgmp-10.dll` | LGPL-3.0-or-later AND GPL-2.0-or-later |
-| gnutls | `libgnutls-30.dll` | GPL-3.0-or-later and LGPL-2.1-or-later |
-| graphite2 | `libgraphite2.dll` | LGPL-2.1-or-later |
-| gst-plugins-base | `libgstapp-1.0-0.dll` | LGPL-2.1-or-later |
-| gstreamer | `libgstbase-1.0-0.dll`, `libgstreamer-1.0-0.dll` | LGPL-2.1-or-later |
-| gtk3 | `libgdk-3-0.dll`, `libgtk-3-0.dll` | LGPL-2.1-or-later |
-| harfbuzz | `libharfbuzz-0.dll` | MIT |
-| highway | `libhwy.dll` | Apache-2.0 |
-| jack2 | `libjack64.dll` | GPL-2.0-or-later AND LGPL-2.1-or-later |
-| jbigkit | `libjbig-0.dll` | GPL-2.0 |
-| jsoncpp | `libjsoncpp-27.dll` | MIT |
-| lcms2 | `liblcms2-2.dll` | MIT AND GPL-3.0-or-later |
-| lerc | `libLerc.dll` | Apache-2.0 |
-| libavif | `libavif-16.dll` | BSD-2-Clause |
-| libc++-runtime | `libc++.dll` | Apache-2.0 WITH LLVM-exception |
-| libcacard | `libcacard-0.dll` | LGPL-2.1-or-later |
-| libdatrie | `libdatrie-1.dll` | LGPL |
-| libdeflate | `libdeflate.dll` | MIT |
-| libepoxy | `libepoxy-0.dll` | MIT |
-| libffi | `libffi-8.dll` | MIT |
-| libiconv | `libiconv-2.dll` | LGPL-2.1-or-later |
-| libidn2 | `libidn2-0.dll` | GPL-2.0-or-later and LGPL-3.0-or-later |
-| libjpeg-turbo | `libjpeg-8.dll` | its own (BSD-style) |
-| libjxl | `libjxl.dll`, `libjxl_cms.dll` | BSD-3-Clause |
-| libnfs | `libnfs-16.dll` | BSD-2-Clause AND LGPL-2.1-or-later AND GPL-3.0-or-later |
-| libpng | `libpng16-16.dll` | its own (libpng) |
-| libpsl | `libpsl-5.dll` | MIT |
-| libslirp | `libslirp-0.dll` | BSD-3-Clause |
-| libssh | `libssh.dll` | LGPL-2.1-or-later |
-| libssh2 | `libssh2-1.dll` | BSD-3-Clause |
-| libsystre | `libsystre-0.dll` | BSD-2-Clause |
-| libtasn1 | `libtasn1-6.dll` | GPL-3.0-or-later AND LGPL-2.1-or-later |
-| libthai | `libthai-0.dll` | LGPL-2.1-or-later |
-| libtiff | `libtiff-6.dll` | MIT |
-| libtre | `libtre-5.dll` | BSD |
-| libu2f-emu | `libu2f-emu-0.dll` | GPL-2.0-or-later |
-| libunistring | `libunistring-5.dll` | LGPL-3.0-or-later OR GPL-3.0-or-later |
-| libusb | `libusb-1.0.dll` | LGPL-2.1 |
-| libwebp | `libsharpyuv-0.dll`, `libwebp-7.dll`, `libwebpdemux-2.dll` | BSD-3-Clause |
-| libwinpthread | `libwinpthread-1.dll` | MIT AND BSD-3-Clause |
-| libyuv | `libyuv.dll` | BSD-3-Clause |
-| lz4 | `liblz4.dll` | BSD-2-Clause AND GPL-2.0-or-later |
-| lzo2 | `liblzo2-2.dll` | GPL-2.0-or-later |
-| ncurses | `libncursesw6.dll` | MIT |
-| nettle | `libhogweed-7.dll`, `libnettle-9.dll` | GPL-2.0-or-later and LGPL-3.0-or-later |
-| nspr | `libnspr4.dll`, `libplc4.dll`, `libplds4.dll` | MPL-2.0 |
-| nss | `nss3.dll`, `nssutil3.dll` | MPL-2.0 |
-| openssl | `libcrypto-4-x64.dll`, `libssl-4-x64.dll` | Apache-2.0 |
-| opus | `libopus-0.dll` | BSD-3-Clause |
-| orc | `liborc-0.4-0.dll` | its own (BSD-style) |
-| p11-kit | `libp11-kit-0.dll` | BSD-3-Clause |
-| pango | `libpango-1.0-0.dll`, `libpangocairo-1.0-0.dll`, `libpangoft2-1.0-0.dll`, `libpangowin32-1.0-0.dll` | LGPL-2.1 |
-| pcre2 | `libpcre2-8-0.dll` | BSD-3-Clause |
-| pixman | `libpixman-1-0.dll` | MIT |
-| rav1e | `librav1e.dll` | BSD-2-Clause |
-| sdl2-compat | `SDL2.dll` | Zlib |
-| sdl2-image | `SDL2_image.dll` | Zlib |
-| sdl3 | `SDL3.dll` | Zlib |
-| snappy | `libsnappy.dll` | BSD-3-Clause |
-| spice | `libspice-server-1.dll` | LGPL-2.1-or-later |
-| svt-av1 | `libSvtAv1Enc-4.dll` | BSD-3-Clause-Clear |
-| usbredir | `libusbredirparser-1.dll` | GPL-2.0-or-later AND LGPL-2.1-or-later |
-| virglrenderer | `libvirglrenderer-1.dll` | MIT |
-| xz | `liblzma-5.dll` | 0BSD AND LGPL-2.1-or-later AND GPL-2.0-or-later |
-| zlib | `libz-1.dll`, `zlib1.dll` | Zlib |
-| zstd | `libzstd.dll` | BSD-3-Clause OR GPL-2.0-or-later |
+| `qemu-system-x86_64.exe` | QEMU 11.2.0 | GPL-2.0-only |
+| linked into it | GLib 2.90.3, usbredir 0.15.0 (its parser) | LGPL-2.1-or-later |
+| | proxy-libintl 0.5 | LGPL-2.0-or-later |
+| | libslirp 4.9.8, PCRE2 10.50 | BSD-3-Clause |
+| | libfdt, of dtc | GPL-2.0-or-later OR BSD-2-Clause |
+| | pixman 0.46.4, virglrenderer 1.3.0 | MIT |
+| | libpng 1.6.59 | libpng-2.0 |
+| | zlib 1.4 | Zlib |
+| | Zig's compiler runtime; mingw-w64's C runtime | MIT; its own (permissive) |
+| `libepoxy-0.dll` | libepoxy 1.5.10 | MIT |
+| `libEGL.dll`, `libGLESv2.dll` | ANGLE 2.1.r25748, MSYS2's package | BSD-3-Clause |
+| `libc++.dll` | libc++ 23.1.8, MSYS2's package | Apache-2.0 WITH LLVM-exception |
+| `zlib1.dll` | zlib 1.4, MSYS2's package | Zlib |
+| `share/bios-256k.bin` | SeaBIOS, as QEMU's release has it | LGPL-3.0-only |
+| `share/efi-virtio.rom` | iPXE, as QEMU's release has it | GPL-2.0-or-later |
+| `share/linuxboot_dma.bin`, `share/kvmvapic.bin`, `share/keymaps/` | QEMU | GPL-2.0-only |
+
+The sources of the GPL and LGPL parts are the archives that
+[`manifest.json`](../crates/nac-fetch/manifest.json) pins, built with
+[`emu/qemu`](../emu/qemu); QEMU's release also holds those of SeaBIOS and iPXE.
 
 ## In the program
 
@@ -152,19 +79,15 @@ Only in the Windows executable, in `qemu/`: files of the installer that
 
 ## What is missing for publishing
 
-The runtime carries the licence texts of QEMU, ANGLE, OpenSSH and the transmitter data only. To
-publish the executable, these are still needed:
+The runtime carries the licence texts of QEMU and its libraries, OpenSSH and the transmitter data
+only. To publish the executable, these are still needed:
 
 1. The source of the GPL and LGPL parts, or a written offer of it: the kernel with our patches and
-   modules, cryptodev-linux, both QEMUs, the firmware of `qemu/share/`, and the DLLs under the
-   GPL and LGPL. For what `make` builds, that is this repository at the released version and the
-   pinned archives. For the DLLs, the source packages of the versions in the installer have to be
-   found.
+   modules, cryptodev-linux, both QEMUs with the LGPL libraries linked into them, and the firmware of
+   `qemu/share/`. That is this repository at the released version and the pinned archives, but for
+   `qemu-arm`'s glibc and GLib, which are the build system's.
 2. The licence texts and copyright notices of everything else: Linux, cryptodev-linux, Mesa,
-   libdrm, musl, glibc, GLib, PCRE2, zlib-ng, LLVM's libraries, SeaBIOS, iPXE, every DLL, the Rust
+   libdrm, musl, glibc, GLib, PCRE2, zlib-ng, LLVM's libraries, Zig's compiler runtime, the Rust
    crates and the fonts, and this project's own `LICENSE`.
-3. A check of `libdb-6.2.dll` (Berkeley DB): its AGPL-3.0 can't be combined with QEMU's
-   GPL-2.0-only files. QEMU loads it through JACK (`libjack64.dll`), so leaving it out needs a
-   QEMU built without JACK. GPL-3.0 and LGPL-3.0 libraries next to QEMU need the same check.
-4. A decision about trademarks: the artwork shows Citroën's name and chevrons on the cockpit's
+3. A decision about trademarks: the artwork shows Citroën's name and chevrons on the cockpit's
    start screen, and names such as "Citroën" and "Continental" appear in the program.

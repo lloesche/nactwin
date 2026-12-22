@@ -68,13 +68,13 @@ make run             # boot the emulator (settings in local.mk, see docs/emulato
 make check-lifecycle # automated headless lifecycle check from factory load to HMI hold
 make release         # make for publishing: refuses parts of the runtime replaced in local.mk
 make radio-data      # refresh the bundled transmitter catalogue, attribution and stream table
+make qemu            # build the QEMU that runs the machine; make does it too
 make diagrams        # re-render docs/diagrams/*.mmd to SVG (needs Node/npx; caches under data/)
 ```
 
 Sources and tools of other projects are pinned, checked and kept in `vendor/`
 ([External files](docs/emulator.md#external-files)). Machine-specific settings go in an untracked
-`local.mk`, which the Makefile includes. On Linux, install `qemu-system-x86_64` from the
-distribution to run the app. Firmware, keys and anything derived from them are not part of this
+`local.mk`, which the Makefile includes. Firmware, keys and anything derived from them are not part of this
 repository; [what is in the executable](docs/distribution.md) lists what is.
 
 The dashboard app is `nactwin` (`nactwin --help`): drop the firmware and map update packages onto

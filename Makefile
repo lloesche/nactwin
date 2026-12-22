@@ -18,6 +18,7 @@
 #   make openssh  build static musl OpenSSH (sshd, sshd-session, sftp-server, ssh-keygen)
 #                 (on Windows in WSL)
 #   make mesa     build Mesa for the guest's client graphics (on Windows in WSL)
+#   make qemu     build the QEMU that runs the machine (on Windows in WSL)
 #   make run             boot the emulator (settings below, see docs/emulator.md)
 #   make check-lifecycle headless end-to-end check from factory loading through HMI hold
 #   make runtime         assemble the folder the nactwin app starts machines from
@@ -37,16 +38,16 @@
 # What replaces a part of the runtime that is built or fetched here, if local.mk, the command line
 # or the environment sets it. make release accepts none of them.
 OVERRIDES := $(strip $(foreach name,NAC_KERNEL NAC_KERNEL_MODULES NAC_QEMU_ARM NAC_OPENSSH_DIR \
-  SOFT_GPU_PAYLOAD NAC_QEMU_DIR NAC_ANGLE_DIR,$(if $(filter-out undefined,$(origin $(name))),$(name))))
+  SOFT_GPU_PAYLOAD NAC_QEMU_DIR,$(if $(filter-out undefined,$(origin $(name))),$(name))))
 
 CARGO ?= cargo
 PYTHON ?= $(if $(filter Windows_NT,$(OS)),python,python3)
 TARGET_DIR := $(or $(CARGO_TARGET_DIR),target)
 EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
 
-# The external files (sources, tools, QEMU for Windows), as crates/nac-fetch/manifest.json pins
-# them. fetch-<group> fetches what is missing of a group. A target that needs one depends on it;
-# build, guest, test and check need none.
+# The external files (sources and tools), as crates/nac-fetch/manifest.json pins them.
+# fetch-<group> fetches what is missing of a group. A target that needs one depends on it; build,
+# guest, test and check need none.
 VENDOR_DIR ?= vendor
 FETCH := $(CARGO) run --release -p nac-fetch -- "$(VENDOR_DIR)"
 FETCH_TARGETS := $(addprefix fetch-,kernel qemu-arm openssh mesa bench qemu)
@@ -131,6 +132,7 @@ OPENSSH_WORK ?= $(GUEST_WORK)/openssh
 KERNEL_WSL ?=
 ifeq ($(OS),Windows_NT)
 MESA_WORK ?= nactwin/mesa-build
+QEMU_WORK ?= nactwin/qemu-build
 # MSYS's shells would rewrite the WSL paths passed to wsl.exe as Windows ones; WSLENV names the
 # variables wsl.exe passes on.
 WSL := WSLENV="$$WSLENV:GUEST_ARCH" MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' wsl $(if $(KERNEL_WSL),-d $(KERNEL_WSL))
@@ -147,8 +149,11 @@ OPENSSH_BUILD = $(WSL) --cd '~' --exec sh $(call wsl_path,emu/openssh/build.sh) 
   $(call wsl_path,$(VENDOR_DIR)) "$(OPENSSH_WORK)" $(call wsl_path,$(OPENSSH_DIR))
 MESA_BUILD = $(WSL) --cd '~' --exec sh $(call wsl_path,guest/crates/soft-gpu/mesa/build.sh) \
   $(call wsl_path,$(VENDOR_DIR)) "$(MESA_WORK)" $(call wsl_path,$(MESA))
+QEMU_BUILD = $(WSL) --cd '~' --exec sh $(call wsl_path,emu/qemu/build.sh) $(QEMU_SYSTEM) \
+  $(call wsl_path,$(VENDOR_DIR)) "$(QEMU_WORK)/$(QEMU_SYSTEM)" $(call wsl_path,$(QEMU))
 else
 MESA_WORK ?= data/mesa-build
+QEMU_WORK ?= data/qemu-build
 KERNEL_BUILD = sh emu/kernel/build.sh --headers "$(KERNEL_HEADERS)" \
   "$(VENDOR_DIR)" "$(KERNEL_WORK)" "$(KERNEL)" "$(KERNEL_MODULES)"
 QEMU_ARM_BUILD = sh emu/qemu-arm/build.sh --headers "$(KERNEL_HEADERS)" \
@@ -157,6 +162,8 @@ QEMU_ARM_TEST = sh emu/qemu-arm/tests/check.sh "$(QEMU_ARM_WORK)/qemu" "$(QEMU_A
   "$(KERNEL_HEADERS)"
 OPENSSH_BUILD = sh emu/openssh/build.sh "$(VENDOR_DIR)" "$(OPENSSH_WORK)" "$(OPENSSH_DIR)"
 MESA_BUILD = sh guest/crates/soft-gpu/mesa/build.sh "$(VENDOR_DIR)" "$(MESA_WORK)" "$(MESA)"
+QEMU_BUILD = sh emu/qemu/build.sh $(QEMU_SYSTEM) "$(VENDOR_DIR)" "$(QEMU_WORK)/$(QEMU_SYSTEM)" \
+  "$(QEMU)"
 endif
 
 # make run: the guest kernel and its module tree (docs/emulator.md), the firmware's decrypted
@@ -189,7 +196,7 @@ NAC_TSW ?= tsw.fsn
 NAC_UPDATE_SYSTEM ?= update-system.tar
 NAC_MEDIUM ?= medium.img
 NAC_RESOURCES ?= ResourceInstallation.tar.gz
-NAC_QEMU ?= --qemu $(if $(NAC_QEMU_DIR),$(NAC_QEMU_DIR)/)qemu-system-x86_64$(EXE)
+NAC_QEMU ?= --qemu $(if $(NAC_QEMU_DIR),$(NAC_QEMU_DIR)/)$(QEMU_PROGRAM)
 NAC_BOOT_ARGS ?=
 
 # make check-lifecycle: headless end-to-end lifecycle check (factory loading, firmware update,
@@ -201,19 +208,23 @@ NAC_CHECK_ARGS ?=
 
 # make runtime: the emulator's runtime for the nactwin app (its --runtime option): the guest
 # kernel, nac-init, qemu-arm, nac-vucd, nac-lvdsd, nac-gnssd, nac-diranad, the guest
-# files (payload/, by guest path) and, if NAC_QEMU_DIR names one, qemu-system-x86_64 with its
-# Windows DLLs, licenses and x86 BIOS/boot ROMs/keymaps.
+# files (payload/, by guest path) and QEMU (qemu/).
 # It goes next to the release build's executable, which finds it there by itself, so a plain build
 # of nactwin boots machines too.
 RUNTIME_DIR ?= $(TARGET_DIR)/release/runtime
-# On Windows that is the vendored QEMU unless local.mk names another.
-VENDOR_QEMU := $(VENDOR_DIR)/qemu-windows
-NAC_QEMU_DIR ?= $(if $(filter Windows_NT,$(OS)),$(VENDOR_QEMU))
-# ANGLE (BSD-3-Clause) provides libEGL.dll and libGLESv2.dll for Windows QEMU's egl-headless
-# virglrenderer backend. The vendored QEMU brings both DLLs. For a QEMU without them, set
-# NAC_ANGLE_DIR in local.mk to an MSYS2 prefix with bin/libEGL.dll, bin/libGLESv2.dll and
-# share/licenses/angleproject/: make runtime copies them into the runtime's qemu/ folder.
-NAC_ANGLE_DIR ?=
+# QEMU is built by make qemu (emu/qemu/build.sh) for QEMU_SYSTEM, windows, linux or macos, into QEMU.
+# By default that is this host's system; Linux also builds the one for Windows. On other hosts it is
+# empty and the system's QEMU is used. NAC_QEMU_DIR in local.mk names another QEMU to use instead: a
+# folder like the one make qemu makes, which make runtime copies whole.
+QEMU_FOR_Linux-x86_64 := linux
+QEMU_FOR_Darwin-arm64 := macos
+QEMU_SYSTEM ?= $(if $(filter Windows_NT,$(OS)),windows,$(QEMU_FOR_$(shell uname -s)-$(shell uname -m)))
+QEMU := $(if $(QEMU_SYSTEM),data/qemu/$(QEMU_SYSTEM))
+NAC_QEMU_DIR ?= $(QEMU)
+QEMU_PROGRAM := qemu-system-$(HOST_ARCH)$(EXE)
+# The groups of files it is built from: the release is qemu-arm's, and Zig, Mesa's headers and libdrm
+# are make mesa's.
+QEMU_GROUPS := qemu qemu-arm $(if $(filter macos,$(QEMU_SYSTEM)),,mesa)
 
 # What make runtime builds and fetches besides the guest code: whatever local.mk doesn't name a
 # copy of.
@@ -223,12 +234,12 @@ RUNTIME_BUILDS := $(if $(filter $(KERNEL),$(NAC_KERNEL)),kernel) \
   $(if $(filter $(MESA),$(SOFT_GPU_PAYLOAD)),mesa)
 # The same with what they build on: qemu-arm is built with the kernel's headers.
 LINUX_BUILDS := $(sort $(RUNTIME_BUILDS) $(if $(filter qemu-arm,$(RUNTIME_BUILDS)),kernel))
-RUNTIME_QEMU := $(if $(filter $(VENDOR_QEMU),$(NAC_QEMU_DIR)),qemu)
+RUNTIME_QEMU := $(if $(filter $(QEMU),$(NAC_QEMU_DIR)),qemu)
 # make run and make check-lifecycle run NAC_QEMU, make kernel-test KERNEL_TEST_QEMU, which local.mk
 # can set on their own: by default the one in NAC_QEMU_DIR, or the system's. NAC_QEMU_DIR's emulates
 # the host's architecture, so testing the other architecture's kernel takes the system's.
 KERNEL_TEST_QEMU ?= $(if $(filter $(HOST_ARCH),$(GUEST_ARCH)),$(if $(NAC_QEMU_DIR),$(NAC_QEMU_DIR)/))qemu-system-$(GUEST_ARCH)$(EXE)
-fetch_if_vendored = $(if $(findstring $(VENDOR_QEMU)/,$(1)),fetch-qemu)
+qemu_if_ours = $(if $(QEMU),$(if $(findstring $(QEMU)/,$(1)),qemu))
 
 # make diagrams: render docs/diagrams/*.mmd to SVG with a pinned mermaid-cli.
 # Package and headless-browser caches stay inside git-ignored data/.
@@ -238,7 +249,7 @@ DIAGRAMS_CONFIG := $(DIAGRAMS_DIR)/mermaid.json
 DIAGRAMS_CACHE ?= data/mermaid-cache
 
 .PHONY: all code build guest guest-native bench test lint check
-.PHONY: download $(FETCH_TARGETS) kernel kernel-test qemu-arm qemu-arm-test openssh mesa soft-gpu
+.PHONY: download $(FETCH_TARGETS) kernel kernel-test qemu-arm qemu-arm-test openssh mesa qemu soft-gpu
 .PHONY: run check-lifecycle preflight runtime runtime-files dist release
 .PHONY: radio-data diagrams clean
 
@@ -247,7 +258,7 @@ all: dist
 code: build guest guest-native
 
 download:
-	$(FETCH) $(LINUX_BUILDS) $(RUNTIME_QEMU) bench
+	$(FETCH) $(sort $(LINUX_BUILDS) $(if $(RUNTIME_QEMU),$(QEMU_GROUPS))) bench
 
 $(FETCH_TARGETS): fetch-%:
 	$(FETCH) $*
@@ -288,7 +299,7 @@ check: lint test
 kernel: fetch-kernel
 	$(KERNEL_BUILD)
 
-kernel-test: kernel guest-native $(call fetch_if_vendored,$(KERNEL_TEST_QEMU))
+kernel-test: kernel guest-native $(call qemu_if_ours,$(KERNEL_TEST_QEMU))
 	$(PYTHON) emu/kernel/tests/boot.py --arch $(GUEST_ARCH) --qemu "$(KERNEL_TEST_QEMU)" \
 	  "$(KERNEL)" "$(GUEST_INIT)"
 
@@ -303,6 +314,9 @@ openssh: fetch-openssh
 
 mesa: fetch-mesa
 	$(MESA_BUILD)
+
+qemu: $(addprefix fetch-,$(QEMU_GROUPS))
+	$(QEMU_BUILD)
 
 # The EGL library again, now that Mesa is there to link against: guest builds it with whatever is
 # there, so that it needs no Mesa.
@@ -321,15 +335,15 @@ NAC_COMMON_ARGS = --kernel $(NAC_KERNEL) --init $(GUEST_INIT) --qemu-arm $(NAC_Q
   --gnssd $(GNSSD) --diranad $(DIRANAD) --payload $(CSRD_GUEST)=$(CSRD) \
   $(SOFT_GPU_ARGS) $(KERNEL_MODULE_ARGS) $(OPENSSH_ARGS) $(NAC_QEMU)
 
-run: build guest guest-native $(call fetch_if_vendored,$(NAC_QEMU))
+run: build guest guest-native $(call qemu_if_ours,$(NAC_QEMU))
 	$(TARGET_DIR)/release/nac-boot $(NAC_COMMON_ARGS) --nand $(NAC_NAND) --share . $(NAC_BOOT_ARGS)
 
-check-lifecycle: build guest guest-native $(call fetch_if_vendored,$(NAC_QEMU))
+check-lifecycle: build guest guest-native $(call qemu_if_ours,$(NAC_QEMU))
 	$(TARGET_DIR)/release/nac-check $(NAC_COMMON_ARGS) \
 	  --output $(NAC_CHECK_OUT) --budget $(NAC_CHECK_BUDGET) --hold $(NAC_CHECK_HOLD) \
 	  $(NAC_CHECK_ARGS)
 
-# The runtime's kernel, qemu-arm, OpenSSH and Mesa are built here unless local.mk names others.
+# The runtime's kernel, qemu-arm, OpenSSH, Mesa and QEMU are built here unless local.mk names others.
 # The preflight comes first, alone, so that nothing is built when something is missing.
 runtime: preflight
 	$(MAKE) runtime-files
@@ -337,11 +351,11 @@ runtime: preflight
 preflight: export KERNEL_WSL := $(KERNEL_WSL)
 preflight: export RUST_TARGETS := armv7-unknown-linux-gnueabi $(GUEST_BENCH_TARGET) $(GUEST_NATIVE_TARGET)
 preflight:
-	@sh preflight.sh $(LINUX_BUILDS)
+	@sh preflight.sh $(LINUX_BUILDS) $(if $(filter macos,$(QEMU_SYSTEM)),,$(RUNTIME_QEMU))
 
 # Everything is staged into $(RUNTIME_DIR).staging and swapped into place only once every check
 # and copy succeeds, so a failed run never leaves a partial runtime folder behind.
-runtime-files: guest guest-native $(RUNTIME_BUILDS) soft-gpu $(addprefix fetch-,$(RUNTIME_QEMU))
+runtime-files: guest guest-native $(RUNTIME_BUILDS) soft-gpu $(RUNTIME_QEMU)
 	test -d "$(NAC_KERNEL_MODULES)" || { echo "runtime: missing kernel modules dir $(NAC_KERNEL_MODULES)" >&2; exit 1; }
 	for f in payload/usr/bin/sshd payload/usr/bin/sftp-server payload/usr/bin/ssh-keygen \
 	  payload/usr/lib/nac-emu/ssh/sshd-session LICENCE; do \
@@ -350,12 +364,8 @@ runtime-files: guest guest-native $(RUNTIME_BUILDS) soft-gpu $(addprefix fetch-,
 	test -f "$(SOFT_GPU_PAYLOAD)/usr/lib/soft-gpu/libEGL_mesa.so.1" || { \
 	  echo "runtime: $(SOFT_GPU_PAYLOAD) has no Mesa" >&2; exit 1; }
 ifneq ($(NAC_QEMU_DIR),)
-	test -f "$(NAC_QEMU_DIR)/qemu-system-x86_64$(EXE)" || { \
-	  echo "runtime: $(NAC_QEMU_DIR) has no qemu-system-x86_64$(EXE)" >&2; exit 1; }
-	test -f "$(NAC_QEMU_DIR)/share/bios-256k.bin" || { \
-	  echo "runtime: $(NAC_QEMU_DIR)/share has no bios-256k.bin" >&2; exit 1; }
-	test -f "$(NAC_QEMU_DIR)/share/linuxboot_dma.bin" || { \
-	  echo "runtime: $(NAC_QEMU_DIR)/share has no linuxboot_dma.bin" >&2; exit 1; }
+	test -f "$(NAC_QEMU_DIR)/$(QEMU_PROGRAM)" || { \
+	  echo "runtime: $(NAC_QEMU_DIR) has no $(QEMU_PROGRAM)" >&2; exit 1; }
 endif
 	rm -rf "$(RUNTIME_DIR).staging"
 	mkdir -p "$(RUNTIME_DIR).staging/payload/usr/lib/nac-emu"
@@ -380,28 +390,8 @@ endif
 	cp -r "$(SOFT_GPU_PAYLOAD)/usr" "$(RUNTIME_DIR).staging/payload/"
 	cp "$(SOFT_GPU)" "$(RUNTIME_DIR).staging/payload/usr/lib/libEGL.so.1"
 ifneq ($(NAC_QEMU_DIR),)
-	mkdir -p "$(RUNTIME_DIR).staging/qemu/share"
-	cp "$(NAC_QEMU_DIR)/qemu-system-x86_64$(EXE)" "$(RUNTIME_DIR).staging/qemu/"
-	for f in "$(NAC_QEMU_DIR)"/*.dll "$(NAC_QEMU_DIR)"/COPYING* "$(NAC_QEMU_DIR)"/LICENSE*; do \
-	  if [ -f "$$f" ]; then cp "$$f" "$(RUNTIME_DIR).staging/qemu/" || exit 1; fi; \
-	done
-	if [ -d "$(NAC_QEMU_DIR)/licenses" ]; then \
-	  cp -r "$(NAC_QEMU_DIR)/licenses" "$(RUNTIME_DIR).staging/qemu/"; \
-	fi
-	for rom in bios-256k.bin linuxboot_dma.bin kvmvapic.bin efi-virtio.rom vgabios-virtio.bin; do \
-	  if [ -f "$(NAC_QEMU_DIR)/share/$$rom" ]; then cp "$(NAC_QEMU_DIR)/share/$$rom" "$(RUNTIME_DIR).staging/qemu/share/" || exit 1; fi; \
-	done
-	if [ -d "$(NAC_QEMU_DIR)/share/keymaps" ]; then \
-	  cp -r "$(NAC_QEMU_DIR)/share/keymaps" "$(RUNTIME_DIR).staging/qemu/share/"; \
-	fi
-ifneq ($(NAC_ANGLE_DIR),)
-	cp "$(NAC_ANGLE_DIR)/bin/libEGL.dll" "$(NAC_ANGLE_DIR)/bin/libGLESv2.dll" "$(RUNTIME_DIR).staging/qemu/"
-	mkdir -p "$(RUNTIME_DIR).staging/qemu/licenses"
-	cp -r "$(NAC_ANGLE_DIR)/share/licenses/angleproject" "$(RUNTIME_DIR).staging/qemu/licenses/angle"
-else ifneq ($(RUNTIME_QEMU),)
-	mkdir -p "$(RUNTIME_DIR).staging/qemu/licenses/angle"
-	cp "$(VENDOR_DIR)/angle-LICENSE" "$(RUNTIME_DIR).staging/qemu/licenses/angle/LICENSE"
-endif
+	cp -r "$(NAC_QEMU_DIR)" "$(RUNTIME_DIR).staging/qemu"
+	rm -f "$(RUNTIME_DIR).staging/qemu/.built"
 endif
 	rm -rf "$(RUNTIME_DIR)"
 	mv "$(RUNTIME_DIR).staging" "$(RUNTIME_DIR)"

@@ -36,39 +36,261 @@
     "path": "openssh.tar.gz"
   },
   {
-    "name": "qemu for windows",
-    "version": "11.2.0-rc4 (20261213)",
-    "licence": "GPL-2.0-only; its DLLs under their own licences",
-    "url": "https://qemu.weilnetz.de/w64/2026/qemu-w64-setup-20261213.exe",
-    "sha256": "73e7de1beb57a2c7cb8338bc710923b8e87e5761a2f9b9548e3b2a3a99406dbf",
+    "name": "dtc",
+    "version": "1.6.1",
+    "licence": "GPL-2.0-or-later; its libfdt also BSD-2-Clause",
+    "url": "https://mirrors.edge.kernel.org/pub/software/utils/dtc/dtc-1.6.1.tar.xz",
+    "sha256": "65cec529893659a49a89740bb362f507a3b94fc8cd791e76a8d6a2b6f3203473",
     "group": "qemu",
-    "hosts": ["windows-x86_64"],
-    "path": "qemu-windows",
-    "unpack": {
-      "format": "nsis",
-      "only": [
-        "qemu-system-x86_64.exe",
-        "*.dll",
-        "COPYING*",
-        "VERSION",
-        "share/bios-256k.bin",
-        "share/linuxboot_dma.bin",
-        "share/kvmvapic.bin",
-        "share/efi-virtio.rom",
-        "share/vgabios-virtio.bin",
-        "share/keymaps/*"
-      ]
-    }
+    "path": "dtc.tar.xz"
   },
   {
-    "name": "angle licence",
-    "version": "2.1.r25748.890b5d8f",
-    "licence": "BSD-3-Clause",
-    "url": "https://raw.githubusercontent.com/google/angle/890b5d8fa2988e3719e0d80421bf3e927db9cd5c/LICENSE",
-    "sha256": "bf4da21bd20bcfb5b60b7ecc67fa864a79be049e21d6178076887f178dd6c71a",
+    "name": "glib",
+    "version": "2.90.3",
+    "licence": "LGPL-2.1-or-later",
+    "url": "https://download.gnome.org/sources/glib/2.90/glib-2.90.3.tar.xz",
+    "sha256": "03210c169b2e5f122fd7e12070c7423f4fbf9139cecdeb9c6a11ef4d46773574",
     "group": "qemu",
-    "hosts": ["windows-x86_64"],
-    "path": "angle-LICENSE"
+    "path": "glib.tar.xz"
+  },
+  {
+    "name": "libpng",
+    "version": "1.6.59",
+    "licence": "libpng-2.0",
+    "url": "https://downloads.sourceforge.net/project/libpng/libpng16/1.6.59/libpng-1.6.59.tar.xz",
+    "sha256": "d80dd2a38a37f803cb9b6ac7b14bd6e74ddc3b654780a8380bdf93523fdb4389",
+    "group": "qemu",
+    "path": "libpng.tar.xz"
+  },
+  {
+    "name": "libslirp",
+    "version": "4.9.8",
+    "licence": "BSD-3-Clause",
+    "url": "https://gitlab.freedesktop.org/slirp/libslirp/-/archive/v4.9.8/libslirp-v4.9.8.tar.gz",
+    "sha256": "8e6419aba575d9b35a188ae3c1f2c4ba5140469100823561122bd890e5b94bae",
+    "group": "qemu",
+    "path": "libslirp.tar.gz"
+  },
+  {
+    "name": "libusb",
+    "version": "1.0.30",
+    "licence": "LGPL-2.1-or-later",
+    "url": "https://github.com/libusb/libusb/releases/download/v1.0.30/libusb-1.0.30.tar.bz2",
+    "sha256": "fea36f34f9156400209595e300840767ab1a385ede1dc7ee893015aea9c6dbaf",
+    "group": "qemu",
+    "path": "libusb.tar.bz2"
+  },
+  {
+    "name": "pcre2",
+    "version": "10.50",
+    "licence": "BSD-3-Clause",
+    "url": "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.50/pcre2-10.50.tar.bz2",
+    "sha256": "7fab184d17d8f24f52deb4eb3782af7484541913cbc75295c5d292b1cf9e1a1d",
+    "group": "qemu",
+    "path": "pcre2.tar.bz2"
+  },
+  {
+    "name": "pixman",
+    "version": "0.46.4",
+    "licence": "MIT",
+    "url": "https://cairographics.org/releases/pixman-0.46.4.tar.gz",
+    "sha256": "d09c44ebc3bd5bee7021c79f922fe8fb2fb57f7320f55e97ff9914d2346a591c",
+    "group": "qemu",
+    "path": "pixman.tar.gz"
+  },
+  {
+    "name": "pkgconf",
+    "version": "3.0.11",
+    "licence": "ISC",
+    "url": "https://distfiles.ariadne.space/pkgconf/pkgconf-3.0.11.tar.xz",
+    "sha256": "d0cd841bc8e55b9da888106c00dc256d05b7d1d8e5a46f4be4eb4c5125bd2dc4",
+    "group": "qemu",
+    "path": "pkgconf.tar.xz"
+  },
+  {
+    "name": "proxy-libintl",
+    "version": "0.5",
+    "licence": "LGPL-2.0-or-later",
+    "url": "https://github.com/frida/proxy-libintl/archive/refs/tags/0.5.tar.gz",
+    "sha256": "f7a1cbd7579baaf575c66f9d99fb6295e9b0684a28b095967cfda17857595303",
+    "group": "qemu",
+    "path": "proxy-libintl.tar.gz"
+  },
+  {
+    "name": "usbredir",
+    "version": "0.15.0",
+    "licence": "LGPL-2.1-or-later; its tools GPL-2.0-or-later",
+    "url": "https://www.spice-space.org/download/usbredir/usbredir-0.15.0.tar.xz",
+    "sha256": "6dc2a380277688a068191245dac2ab7063a552999d8ac3ad8e841c10ff050961",
+    "group": "qemu",
+    "path": "usbredir.tar.xz"
+  },
+  {
+    "name": "python for macos",
+    "version": "3.13.18 (20261215)",
+    "licence": "PSF-2.0; its libraries under their own licences",
+    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-aarch64-apple-darwin-install_only_stripped.tar.gz",
+    "sha256": "d48c41b0e03bb060c3a87e18b00e4b1947671fb0286fa6c9066e1637f40c82c8",
+    "group": "qemu",
+    "hosts": ["macos-aarch64"],
+    "path": "python-macos.tar.gz"
+  },
+  {
+    "name": "ninja for macos",
+    "version": "1.13.2",
+    "licence": "Apache-2.0",
+    "url": "https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-mac.zip",
+    "sha256": "c99048673aa765960a99cf10c6ddb9f1fad506099ff0a0e137ad8960a88f321b",
+    "group": "qemu",
+    "hosts": ["macos-aarch64"],
+    "path": "ninja-macos.zip"
+  },
+  {
+    "name": "python packaging",
+    "version": "26.4",
+    "licence": "Apache-2.0 or BSD-2-Clause",
+    "url": "https://files.pythonhosted.org/packages/ba/7b/5504f91c9c2733f693d7759e50ede5d27119d4da7e5836c46d3b5ff81d56/packaging-26.4-py3-none-any.whl",
+    "sha256": "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2",
+    "group": "qemu",
+    "path": "python-packaging.whl"
+  },
+  {
+    "name": "python setuptools",
+    "version": "84.2.1",
+    "licence": "MIT",
+    "url": "https://files.pythonhosted.org/packages/ef/55/6dc6d6bb953bdfc52519a0059592c52b6e3b8ad51cf8256dffceb55b0610/setuptools-84.2.1-py3-none-any.whl",
+    "sha256": "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2",
+    "group": "qemu",
+    "path": "python-setuptools.whl"
+  },
+  {
+    "name": "python wheel",
+    "version": "0.48.0",
+    "licence": "MIT",
+    "url": "https://files.pythonhosted.org/packages/2e/29/69cfbb602cd91690c55d38ba9fe53e6a7e76a6fa647bf38f19c138d25449/wheel-0.48.0-py3-none-any.whl",
+    "sha256": "3217dcc807155e45db462d7ef2431f5ddda0d7273b700d05a67b271ceb1287ab",
+    "group": "qemu",
+    "path": "python-wheel.whl"
+  },
+  {
+    "name": "zlib",
+    "version": "1.4",
+    "licence": "Zlib",
+    "url": "https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz",
+    "sha256": "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584",
+    "group": "qemu",
+    "hosts": ["linux-x86_64", "windows-x86_64"],
+    "path": "zlib.tar.gz"
+  },
+  {
+    "name": "libepoxy",
+    "version": "1.5.10",
+    "licence": "MIT",
+    "url": "https://github.com/anholt/libepoxy/archive/1.5.10/libepoxy-1.5.10.tar.gz",
+    "sha256": "a7ced37f4102b745ac86d6a70a9da399cc139ff168ba6b8002b4d8d43c900c15",
+    "group": "qemu",
+    "hosts": ["linux-x86_64", "windows-x86_64"],
+    "path": "libepoxy.tar.gz"
+  },
+  {
+    "name": "virglrenderer",
+    "version": "1.3.0",
+    "licence": "MIT",
+    "url": "https://gitlab.freedesktop.org/virgl/virglrenderer/-/archive/1.3.0/virglrenderer-1.3.0.tar.bz2",
+    "sha256": "088040d130eaa0458a978fe7867fbfb1fcf1fdff52bf3b27a00658828bc4189f",
+    "group": "qemu",
+    "hosts": ["linux-x86_64", "windows-x86_64"],
+    "path": "virglrenderer.tar.bz2"
+  },
+  {
+    "name": "alsa-lib",
+    "version": "1.2.16.1",
+    "licence": "LGPL-2.1-or-later",
+    "url": "https://www.alsa-project.org/files/pub/lib/alsa-lib-1.2.16.1.tar.bz2",
+    "sha256": "f740db7f488255944ffd4428416ee3390a96742856916433df468c281436480e",
+    "group": "qemu",
+    "hosts": ["linux-x86_64", "windows-x86_64"],
+    "path": "alsa-lib.tar.bz2"
+  },
+  {
+    "name": "pulseaudio",
+    "version": "17.0",
+    "licence": "LGPL-2.1-or-later",
+    "url": "https://freedesktop.org/software/pulseaudio/releases/pulseaudio-17.0.tar.xz",
+    "sha256": "053794d6671a3e397d849e478a80b82a63cb9d8ca296bd35b73317bb5ceb87b5",
+    "group": "qemu",
+    "hosts": ["linux-x86_64", "windows-x86_64"],
+    "path": "pulseaudio.tar.xz"
+  },
+  {
+    "name": "pipewire",
+    "version": "1.0.9",
+    "licence": "MIT",
+    "url": "https://gitlab.freedesktop.org/pipewire/pipewire/-/archive/1.0.9/pipewire-1.0.9.tar.gz",
+    "sha256": "a295b3856bc7f55f70be5273f6bad4410cc7893f9ae376f0c04c64357ff824ce",
+    "group": "qemu",
+    "hosts": ["linux-x86_64", "windows-x86_64"],
+    "path": "pipewire.tar.gz"
+  },
+  {
+    "name": "angle for windows",
+    "version": "2.1.r25748.890b5d8f-6 (MSYS2)",
+    "licence": "BSD-3-Clause",
+    "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-angleproject-2.1.r25748.890b5d8f-6-any.pkg.tar.zst",
+    "sha256": "6c2208dff82f19ba16528b2db5b7db7994b65d257a0c02bf9376ee9ecadd7fda",
+    "group": "qemu",
+    "hosts": ["linux-x86_64", "windows-x86_64"],
+    "path": "angle-windows.pkg.tar.zst"
+  },
+  {
+    "name": "libc++ for windows",
+    "version": "23.1.8-1 (MSYS2)",
+    "licence": "Apache-2.0 WITH LLVM-exception",
+    "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-libc%2B%2B-runtime-23.1.8-1-any.pkg.tar.zst",
+    "sha256": "4a5930642e2763b04c2d217d2c65fd07cf803ea5e99c4c190a7f73ecc14bc7c1",
+    "group": "qemu",
+    "hosts": ["linux-x86_64", "windows-x86_64"],
+    "path": "libcxx-windows.pkg.tar.zst"
+  },
+  {
+    "name": "zlib for windows",
+    "version": "1.4-3 (MSYS2)",
+    "licence": "Zlib",
+    "url": "https://repo.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-zlib-1.4-3-any.pkg.tar.zst",
+    "sha256": "7aa94952f051c8fc18af1d0eb893f29935fba83fc9f1a5dc7714e77ad64dac0d",
+    "group": "qemu",
+    "hosts": ["linux-x86_64", "windows-x86_64"],
+    "path": "zlib-windows.pkg.tar.zst"
+  },
+  {
+    "name": "python for linux",
+    "version": "3.13.18 (20261215)",
+    "licence": "PSF-2.0; its libraries under their own licences",
+    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.13.18%2B20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+    "sha256": "ff74eb4cbfedf13968cb04545b4626bbcd1c05bf976f7dbaa625cb5143ef44b7",
+    "group": "qemu",
+    "hosts": ["linux-x86_64", "windows-x86_64"],
+    "path": "python-linux.tar.gz"
+  },
+  {
+    "name": "ninja for linux",
+    "version": "1.13.2",
+    "licence": "Apache-2.0",
+    "url": "https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-linux.zip",
+    "sha256": "5749cbc4e668273514150a80e387a957f933c6ed3f5f11e03fb30955e2bbead6",
+    "group": "qemu",
+    "hosts": ["linux-x86_64", "windows-x86_64"],
+    "path": "ninja-linux.zip"
+  },
+  {
+    "name": "python yaml for linux",
+    "version": "6.0.5",
+    "licence": "MIT",
+    "url": "https://files.pythonhosted.org/packages/6d/02/123fb71a562339d0d384f474ebd0020cf4abb4520716ba5e68b52aa69a43/pyyaml-6.0.5-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+    "sha256": "7ff4001d34d9ff63ad938638843db68848258d6c7f5d3590b2fd95ace847002e",
+    "group": "qemu",
+    "hosts": ["linux-x86_64", "windows-x86_64"],
+    "path": "python-yaml-linux.whl"
   },
   {
     "name": "mesa",
