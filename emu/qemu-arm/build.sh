@@ -10,10 +10,9 @@
 # `virtgpu_drm.h`, etc., header-only, no link dependency) so QEMU enables HAVE_DRM_H and upstream
 # DRM_IOCTL_VERSION translation as well as our virtgpu/DRM ioctl patches.
 #
-# Needs gcc, python3, meson, ninja, pkg-config, git, readelf, strip, and static development
-# libraries for glibc, glib2, pcre2 and zlib (on Fedora: glibc-static, glib2-static, pcre2-static,
-# zlib-ng-compat-static). The work dir must live on a fast case-sensitive filesystem: on Windows,
-# WSL's own ext4 disk, never a mounted Windows drive (`/mnt/<letter>`).
+# Needs static libraries of glibc, glib2, pcre2 and zlib and the tools emu/check-tools.sh lists.
+# The work dir must live on a fast case-sensitive filesystem: on Windows, WSL's own ext4 disk,
+# never a mounted Windows drive (`/mnt/<letter>`).
 #
 # The release is <vendor dir>/qemu.tar.xz, fetched and checked by nac-fetch (`make qemu-arm` runs
 # it). The patched source tree is <work dir>/qemu; it is rebuilt cleanly whenever the release,
@@ -23,6 +22,7 @@
 # default, this machine's.
 set -eu
 export LC_ALL=C
+sh "$(dirname "$0")/../check-tools.sh" qemu-arm
 . "$(dirname "$0")/../guest-arch.sh"
 require_compiler gcc
 
@@ -54,25 +54,6 @@ patches | while read -r patch; do
     [ -f "$HERE/$patch" ] || { echo "build.sh: series names a missing patch: $patch" >&2; exit 2; }
 done
 
-# Fail fast with a clear message if the host lacks static libraries needed by `configure --static`.
-check_static_deps() {
-    if ! printf 'int main(void){return 0;}\n' | gcc -x c -fPIE -static-pie - -o "$WORK/static-probe" 2>/dev/null; then
-        rm -f "$WORK/static-probe"
-        echo "build.sh: static-pie linking failed (missing glibc-static?)" >&2
-        exit 1
-    fi
-    rm -f "$WORK/static-probe"
-    glib_flags=$(pkg-config --static --cflags --libs glib-2.0 2>/dev/null || true)
-    if [ -z "$glib_flags" ] || \
-        ! printf '#include <glib.h>\nint main(void){return (int)g_get_monotonic_time() & 0;}\n' | \
-        gcc -x c -fPIE -static-pie - $glib_flags -o "$WORK/glib-probe" 2>/dev/null; then
-        rm -f "$WORK/glib-probe"
-        echo "build.sh: static glib-2.0 linking failed (missing glib2-static / pcre2-static / zlib-ng-compat-static?)" >&2
-        exit 1
-    fi
-    rm -f "$WORK/glib-probe"
-}
-
 # Compute the configuration stamp without masking command errors behind a pipeline.
 configuration() {
     release_sum=$(sha256sum <"$tarball")
@@ -93,8 +74,6 @@ touch "$WORK/case-probe"
 [ -e "$WORK/CASE-PROBE" ] && case_insensitive=1 || case_insensitive=
 rm -f "$WORK/case-probe"
 [ -z "$case_insensitive" ] || { echo "build.sh: $WORK is case-insensitive" >&2; exit 2; }
-
-check_static_deps
 
 # Stage <libdrm/...> from our kernel's uapi headers so QEMU's configure sets HAVE_DRM_H without
 # requiring host libdrm-devel.

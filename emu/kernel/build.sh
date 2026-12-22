@@ -16,14 +16,13 @@
 #   the loopback sound card) and its module index (depmod's files), so the firmware's modprobe
 #   finds them and the modules built into the kernel (the Bluetooth service loads tun);
 # - each external module set in modules/<set>, built with Kbuild or, for a set with a source
-#   file (its archive's name in the vendor dir), the upstream release's Makefile against KERNEL_DIR. The install file
-#   gives the guest paths for drivers loaded by path or by name. NAME=value lines define $NAME
-#   for subsequent paths ($release is the guest kernel's release).
+#   file (its archive's name in the vendor dir), the upstream release's Makefile against
+#   KERNEL_DIR. The install file gives the guest paths for drivers loaded by path or by name.
+#   NAME=value lines define $NAME for subsequent paths ($release is the guest kernel's release).
 #
-# Needs gcc (or a cross compiler via $CROSS_COMPILE), make, flex, bison, bc,
-# perl, git (to apply the patches) and depmod. The work dir must be on a case-sensitive
-# filesystem (the kernel's sources have names that differ only in case): on Windows, WSL's own
-# disk, not a Windows drive.
+# Needs gcc (or a cross compiler via $CROSS_COMPILE) and the tools emu/check-tools.sh lists. The
+# work dir must be on a case-sensitive filesystem (the kernel's sources have names that differ
+# only in case): on Windows, WSL's own disk, not a Windows drive.
 #
 # The release is <vendor dir>/linux.tar.xz, fetched and checked by nac-fetch (`make kernel` runs
 # it). The patched, configured tree is <work dir>/linux; it is built incrementally, and made anew
@@ -31,6 +30,7 @@
 # options, this script or the compiler.
 set -eu
 export LC_ALL=C
+sh "$(dirname "$0")/../check-tools.sh" kernel
 . "$(dirname "$0")/../guest-arch.sh"
 require_compiler "${CROSS_COMPILE:-}gcc"
 

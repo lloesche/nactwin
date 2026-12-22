@@ -86,6 +86,7 @@ name = "fbdev"
 version = "0.1.0"
 dependencies = [
  "blit",
+ "firmware-stubs",
 ]
 
 [[package]]
@@ -97,6 +98,10 @@ dependencies = [
  "cfg-if",
  "libc",
 ]
+
+[[package]]
+name = "firmware-stubs"
+version = "0.1.0"
 
 [[package]]
 name = "generic-array"
@@ -133,6 +138,9 @@ dependencies = [
 [[package]]
 name = "guest-runtime"
 version = "0.1.0"
+dependencies = [
+ "firmware-stubs",
+]
 
 [[package]]
 name = "hmac"
@@ -365,6 +373,9 @@ dependencies = [
 [[package]]
 name = "probe"
 version = "0.1.0"
+dependencies = [
+ "firmware-stubs",
+]
 
 [[package]]
 name = "proc-macro2"
@@ -433,6 +444,7 @@ version = "0.1.0"
 dependencies = [
  "blit",
  "fbdev",
+ "firmware-stubs",
  "guest-runtime",
 ]
 
@@ -440,6 +452,7 @@ dependencies = [
 name = "soft-video"
 version = "0.1.0"
 dependencies = [
+ "firmware-stubs",
  "guest-runtime",
 ]
 
@@ -455,6 +468,7 @@ version = "0.1.0"
 dependencies = [
  "blit",
  "fbdev",
+ "firmware-stubs",
  "guest-runtime",
 ]
 

@@ -6,6 +6,8 @@
 use core::alloc::{GlobalAlloc, Layout};
 use core::ffi::c_void;
 
+use firmware_stubs as _;
+
 mod libc {
     use core::ffi::c_void;
 

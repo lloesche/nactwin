@@ -26,9 +26,10 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   and HMI hold), `nac-fetch` (the build's downloads: every external file is pinned in its
   `manifest.json`, never fetched by a script) and `nactwin` (the dashboard app).
 - `guest/` — Rust that runs inside the head unit: `no_std` shared libraries for ARMv7 soft-float
-  EABI, linked with rust-lld against the firmware's own EGLIBC 2.11 (`guest/.cargo/config.toml`,
-  `guest/link/eglibc-2.11.ld` explains a loader quirk). Firmware libraries to link against are
-  extracted into the git-ignored `data/guest-sysroot/`. The static binaries use musl.
+  EABI for the firmware's own EGLIBC 2.11 (`guest/.cargo/config.toml`,
+  `guest/link/eglibc-2.11.ld` explains a loader quirk), linked with rust-lld against stand-ins for
+  the firmware's libraries that `firmware-stubs` makes from lists of the symbols we use: the build
+  needs no firmware. The static binaries use musl.
   `make guest` builds the libraries and the ARMv7 benchmark `nac-bench`
   (`armv7-unknown-linux-musleabi`). `make guest-native` builds the initramfs init `nac-init`,
   the daemons `nac-vucd` (vehicle controller), `nac-lvdsd` (LVDS back-channel), `nac-gnssd`
@@ -53,6 +54,7 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   `make check-lifecycle` runs the automated end-to-end lifecycle check from a fresh unit through
   factory loading, update and production HMI hold (`NAC_CHECK_OUT`, `NAC_CHECK_BUDGET`,
   `NAC_CHECK_HOLD`, `NAC_CHECK_ARGS`), `make runtime` assembles the app's emulator runtime,
+  `make release` is `make` without `local.mk`'s replacements of runtime parts, for publishing,
   `make mesa` builds the guest's Mesa, `make download` fetches every external file into
   git-ignored `vendor/` (targets fetch what they need by themselves),
   `make diagrams` re-renders `docs/diagrams/*.mmd` to SVG with a pinned `mermaid-cli` (keeping its

@@ -661,19 +661,13 @@ together with `NAC_QEMU_ARM`, as `qemu-arm` is built with the kernel's headers).
 Unlike cargo's own `vendor` folders, this one holds no crates and no cargo configuration refers
 to it.
 
-### What you have to supply
+### No firmware
 
-Vehicle firmware, map packages, keys and licences are never downloaded by the build. You need
-your own update package, which also provides the libraries that `make guest`, and so `make`, link
-the head unit's code against. Unpack the root filesystem image (`nac-unpack rootfs`, see
-[firmware-update.md](firmware-update.md)) with a UBIFS reader such as
-[ubi_reader](https://github.com/onekey-sec/ubi_reader) and copy these files from its `lib/` and
-`usr/lib/` to `data/guest-sysroot/`, as regular files instead of symbolic links:
-
-- `ld-linux.so.3`
-- `libc.so.6`, `libdl.so.2`, `libm.so.6`, `libpthread.so.0`, `librt.so.1`, `libpixman-1.so.0`,
-  `libwayland-client.so.0` and `libwayland-server.so.0`, each also under its name without the
-  version (`libc.so`)
+Vehicle firmware, map packages, keys and licences are never downloaded by the build, and it needs
+none. The libraries that run in the firmware's processes link against stand-ins made from lists of
+the symbols they use ([`firmware-stubs`](../guest/crates/firmware-stubs)); the head unit's loader
+then finds the firmware's own. [What is in the executable](distribution.md) lists what `make`
+embeds. To run the machine you need your own update package.
 
 ## Running it
 
@@ -738,7 +732,8 @@ from it, and `nac-unpack maps` builds the map image of a map update.
    the patches in [`emu/qemu-arm/series`](../emu/qemu-arm/series) and the UAPI headers from
    `KERNEL_HEADERS` (running `make kernel` first when needed).
 3. **Guest code.** `make guest` builds the ARMv7 display output plugin, EGL library and video
-   shim (`armv7-unknown-linux-gnueabi`, needing the firmware's libraries in `data/guest-sysroot/`)
+   shim (`armv7-unknown-linux-gnueabi`, linked against stand-ins for the firmware's libraries, see
+   [`firmware-stubs`](../guest/crates/firmware-stubs))
    and the static ARMv7 benchmark `nac-bench` (`rustup target add armv7-unknown-linux-musleabi`).
    `make guest-native` builds `nac-init`, the guest daemons and GPIO and low-voltage tests
    (`rustup target add x86_64-unknown-linux-musl`). They run natively on the guest kernel.

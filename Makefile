@@ -3,7 +3,7 @@
 #   make          the nactwin app, ready to run: target/dist/nactwin.exe with the emulator's
 #                 runtime embedded (kernel, guest code, client graphics, QEMU)
 #   make code     build the host tools and guest code only (release)
-#   make guest    build the ARM firmware-side code (needs data/guest-sysroot)
+#   make guest    build the ARM firmware-side code
 #   make guest-native build the static guest init and hardware daemons for the user-mode VM
 #   make download fetch every external file this host needs into vendor/ (the targets that need
 #                 one fetch it themselves if it is missing, so a plain make does too)
@@ -22,6 +22,8 @@
 #   make check-lifecycle headless end-to-end check from factory loading through HMI hold
 #   make runtime         assemble the folder the nactwin app starts machines from
 #   make dist            the nactwin app as one portable executable, runtime embedded
+#   make release         the same for publishing: refuses parts that local.mk replaces, so that
+#                        docs/distribution.md describes the result
 #   make radio-data      refresh the bundled transmitter catalogue, attribution and stream table
 #   make diagrams        render docs/diagrams/*.mmd to SVG with a pinned mermaid-cli
 #   make clean           remove build output
@@ -31,6 +33,11 @@
 # on Windows, run make from a POSIX shell such as MSYS2's.
 
 -include local.mk
+
+# What replaces a part of the runtime that is built or fetched here, if local.mk, the command line
+# or the environment sets it. make release accepts none of them.
+OVERRIDES := $(strip $(foreach name,NAC_KERNEL NAC_KERNEL_MODULES NAC_QEMU_ARM NAC_OPENSSH_DIR \
+  SOFT_GPU_PAYLOAD NAC_QEMU_DIR NAC_ANGLE_DIR,$(if $(filter-out undefined,$(origin $(name))),$(name))))
 
 CARGO ?= cargo
 PYTHON ?= $(if $(filter Windows_NT,$(OS)),python,python3)
@@ -214,22 +221,14 @@ RUNTIME_BUILDS := $(if $(filter $(KERNEL),$(NAC_KERNEL)),kernel) \
   $(if $(filter $(QEMU_ARM),$(NAC_QEMU_ARM)),qemu-arm) \
   $(if $(filter $(OPENSSH_DIR),$(NAC_OPENSSH_DIR)),openssh) \
   $(if $(filter $(MESA),$(SOFT_GPU_PAYLOAD)),mesa)
+# The same with what they build on: qemu-arm is built with the kernel's headers.
+LINUX_BUILDS := $(sort $(RUNTIME_BUILDS) $(if $(filter qemu-arm,$(RUNTIME_BUILDS)),kernel))
 RUNTIME_QEMU := $(if $(filter $(VENDOR_QEMU),$(NAC_QEMU_DIR)),qemu)
 # make run and make check-lifecycle run NAC_QEMU, make kernel-test KERNEL_TEST_QEMU, which local.mk
 # can set on their own: by default the one in NAC_QEMU_DIR, or the system's. NAC_QEMU_DIR's emulates
 # the host's architecture, so testing the other architecture's kernel takes the system's.
 KERNEL_TEST_QEMU ?= $(if $(filter $(HOST_ARCH),$(GUEST_ARCH)),$(if $(NAC_QEMU_DIR),$(NAC_QEMU_DIR)/))qemu-system-$(GUEST_ARCH)$(EXE)
 fetch_if_vendored = $(if $(findstring $(VENDOR_QEMU)/,$(1)),fetch-qemu)
-
-# The firmware's libraries that make guest links against. They come out of the user's own firmware
-# update, so nothing here can fetch them.
-GUEST_SYSROOT := data/guest-sysroot
-define NO_GUEST_SYSROOT
-
-$(GUEST_SYSROOT)/ has no libc.so. The code for the head unit links against the firmware's own
-libraries, which are not part of this project and are never downloaded: extract them from your
-own firmware update, as docs/emulator.md ("What you have to supply") describes
-endef
 
 # make diagrams: render docs/diagrams/*.mmd to SVG with a pinned mermaid-cli.
 # Package and headless-browser caches stay inside git-ignored data/.
@@ -240,16 +239,15 @@ DIAGRAMS_CACHE ?= data/mermaid-cache
 
 .PHONY: all code build guest guest-native bench test lint check
 .PHONY: download $(FETCH_TARGETS) kernel kernel-test qemu-arm qemu-arm-test openssh mesa soft-gpu
-.PHONY: run check-lifecycle runtime dist radio-data diagrams clean
+.PHONY: run check-lifecycle preflight runtime runtime-files dist release
+.PHONY: radio-data diagrams clean
 
 all: dist
 
 code: build guest guest-native
 
-# qemu-arm is built with the kernel's headers, so it needs the kernel's sources too.
 download:
-	$(FETCH) $(sort $(RUNTIME_BUILDS) $(if $(filter qemu-arm,$(RUNTIME_BUILDS)),kernel) \
-	  $(RUNTIME_QEMU) bench)
+	$(FETCH) $(LINUX_BUILDS) $(RUNTIME_QEMU) bench
 
 $(FETCH_TARGETS): fetch-%:
 	$(FETCH) $*
@@ -258,7 +256,6 @@ build:
 	$(CARGO) build --release --workspace
 
 guest:
-	$(if $(wildcard $(GUEST_SYSROOT)/libc.so),,$(error $(NO_GUEST_SYSROOT)))
 	cd guest && $(CARGO) build --release $(GUEST_LIBRARIES)
 	cd guest && $(CARGO) build --release -p nac-bench --target $(GUEST_BENCH_TARGET)
 
@@ -333,9 +330,18 @@ check-lifecycle: build guest guest-native $(call fetch_if_vendored,$(NAC_QEMU))
 	  $(NAC_CHECK_ARGS)
 
 # The runtime's kernel, qemu-arm, OpenSSH and Mesa are built here unless local.mk names others.
+# The preflight comes first, alone, so that nothing is built when something is missing.
+runtime: preflight
+	$(MAKE) runtime-files
+
+preflight: export KERNEL_WSL := $(KERNEL_WSL)
+preflight: export RUST_TARGETS := armv7-unknown-linux-gnueabi $(GUEST_BENCH_TARGET) $(GUEST_NATIVE_TARGET)
+preflight:
+	@sh preflight.sh $(LINUX_BUILDS)
+
 # Everything is staged into $(RUNTIME_DIR).staging and swapped into place only once every check
 # and copy succeeds, so a failed run never leaves a partial runtime folder behind.
-runtime: guest guest-native $(RUNTIME_BUILDS) soft-gpu $(addprefix fetch-,$(RUNTIME_QEMU))
+runtime-files: guest guest-native $(RUNTIME_BUILDS) soft-gpu $(addprefix fetch-,$(RUNTIME_QEMU))
 	test -d "$(NAC_KERNEL_MODULES)" || { echo "runtime: missing kernel modules dir $(NAC_KERNEL_MODULES)" >&2; exit 1; }
 	for f in payload/usr/bin/sshd payload/usr/bin/sftp-server payload/usr/bin/ssh-keygen \
 	  payload/usr/lib/nac-emu/ssh/sshd-session LICENCE; do \
@@ -409,6 +415,11 @@ dist: runtime
 	$(CARGO) build --release -p nactwin
 	mkdir -p $(DIST_DIR)
 	cp $(TARGET_DIR)/release/nactwin$(EXE) $(DIST_DIR)/
+	@echo "Ready: $(DIST_DIR)/nactwin$(EXE)"
+
+release:
+	$(if $(OVERRIDES),$(error make release: unset $(OVERRIDES), so that every part is built or fetched here))
+	$(MAKE) dist
 
 radio-data:
 	$(CARGO) build --release -p nac-broadcast
