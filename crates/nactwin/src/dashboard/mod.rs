@@ -129,6 +129,8 @@ pub enum UpperDisplay {
 enum Step {
     /// The column selector moves between the fixed driver layers.
     Lever,
+    /// The footwell's pedals, below the wheel: turned, it reaches over them.
+    Pedals,
     Wheel(&'static str),
     Paddle(Blade),
     /// Static layers, rendered together into one sprite.
@@ -429,6 +431,12 @@ impl Dashboard {
                         layers.iter().flat_map(|id| art.layer(id).iter()).collect()
                     });
                 }
+                // The open laptop hides them.
+                Step::Pedals if fold.openness < 1. => {
+                    let (gas, brake) = pedals::positions(vehicle);
+                    pedals::draw(&mut self.sprites, art, &painter, &fit, brake, gas);
+                }
+                Step::Pedals => {}
                 Step::Wheel(layer) => {
                     self.sprites.draw_rotated(
                         &painter,
@@ -505,10 +513,6 @@ impl Dashboard {
             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
             let tint = if video.live { Color32::WHITE } else { STALE_TINT };
             painter.image(video.texture, fit.rect(art.touchscreen), uv, tint);
-        }
-        if fold.openness < 1. {
-            let (gas, brake) = pedals::positions(vehicle);
-            self.draw_pedals(&painter, &fit, brake, gas);
         }
         self.show_laptop(ui, &fit, console, fold);
         if let Some(delay) = self.motion.next_change(now) {
@@ -732,9 +736,10 @@ fn steps(art: &'static Artwork, roof_panel: bool, layout: &Layout) -> Vec<Step> 
                 steps.push(Step::Control(&art.controls[*index], layout.binding(*index)));
             }
             Item::Layer(id) if matches!(id.as_str(), "laptop" | "uart-console") => {}
-            Item::Layer(id) if id == &art.wheel_base || id == art::VOLUME_EMBOSS => {
-                steps.push(Step::Wheel(id))
+            Item::Layer(id) if id == &art.wheel_base => {
+                steps.extend([Step::Pedals, Step::Wheel(id)]);
             }
+            Item::Layer(id) if id == art::VOLUME_EMBOSS => steps.push(Step::Wheel(id)),
             Item::Layer(id) if id == "paddle-left" => steps.push(Step::Paddle(Blade::Left)),
             Item::Layer(id) if id == "paddle-right" => steps.push(Step::Paddle(Blade::Right)),
             Item::Layer(id) if id == "gear-lever" => steps.push(Step::Lever),
@@ -819,7 +824,8 @@ mod tests {
             .iter()
             .filter_map(|s| match s {
                 Step::Plate { layers, .. } => Some(layers),
-                Step::Wheel(_)
+                Step::Pedals
+                | Step::Wheel(_)
                 | Step::Paddle(_)
                 | Step::Lever
                 | Step::UpperPanel
@@ -835,6 +841,7 @@ mod tests {
             steps.iter().position(|s| match s {
                 Step::Plate { layers, .. } => layers.contains(&wanted),
                 Step::Control(control, _) => control.id == wanted,
+                Step::Pedals => wanted == "<pedals>",
                 Step::Wheel(layer) => wanted == *layer,
                 Step::Paddle(blade) => wanted == blade.layer(),
                 Step::Lever => wanted == "gear-lever",
@@ -848,6 +855,8 @@ mod tests {
         assert!(position("hu-car") < position("hu-start"));
         assert!(position("hu-start") < position("key-fob"));
         assert!(position("key-fob") < position("driver"));
+        assert!(position("driver") < position("<pedals>"));
+        assert!(position("<pedals>") < position(&art.wheel_base), "a turned wheel covers them");
         assert!(position("pause") < position("volume-emboss"));
         assert!(steps.iter().any(|s| matches!(s, Step::Wheel("volume-emboss"))));
         assert!(drawn.ends_with(&["lvds-touch"]));
@@ -926,6 +935,7 @@ mod tests {
                 .iter()
                 .flat_map(|step| match step {
                     Step::Plate { layers, .. } => layers.clone(),
+                    Step::Pedals => vec!["<pedals>"],
                     Step::Wheel(layer) => vec![*layer],
                     Step::Paddle(blade) => vec![blade.layer()],
                     Step::Lever => vec!["gear-lever"],
@@ -948,7 +958,8 @@ mod tests {
             .iter()
             .filter_map(|s| match s {
                 Step::Plate { index, .. } => Some(*index),
-                Step::Wheel(_)
+                Step::Pedals
+                | Step::Wheel(_)
                 | Step::Paddle(_)
                 | Step::Lever
                 | Step::UpperPanel

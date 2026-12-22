@@ -2,7 +2,7 @@
 //! Only a drag remembers travel beyond the creep point.
 
 use super::{
-    Dashboard, Fit, SpriteKey,
+    Fit, SpriteKey, Sprites,
     art::{self, Artwork, Pedal},
     controls::Pointer,
 };
@@ -177,58 +177,58 @@ pub(super) fn positions(vehicle: &super::Bsi) -> (f32, f32) {
     car.user_pedals().unwrap_or_else(|| (car.gas_pedal(), car.brake_pedal()))
 }
 
-impl Dashboard {
-    pub(super) fn draw_pedals(&mut self, painter: &Painter, fit: &Fit, brake: f32, gas: f32) {
-        let art = self.art;
-        let painter = painter.with_clip_rect(fit.rect(art.footwell));
-        for (name, pedal, pressure) in
-            [("brake", &art.pedals.brake, brake), ("accelerator", &art.pedals.accelerator, gas)]
+pub(super) fn draw(
+    sprites: &mut Sprites<SpriteKey>,
+    art: &'static Artwork,
+    painter: &Painter,
+    fit: &Fit,
+    brake: f32,
+    gas: f32,
+) {
+    let painter = painter.with_clip_rect(fit.rect(art.footwell));
+    for (name, pedal, pressure) in
+        [("brake", &art.pedals.brake, brake), ("accelerator", &art.pedals.accelerator, gas)]
+    {
+        // Keep the full arm above the canvas until after travel and scaling.
+        let sprite = sprites
+            .sprite(&painter, SpriteKey::Layer(name), Rect::EVERYTHING, || {
+                art.layer(name).iter().collect()
+            })
+            .expect("embedded pedal has a silhouette");
+        let t = pedal.depth(pressure);
+        let pivot = Pos2::from(pedal.pivot);
+        let scale = vec2(1. - t * pedal.scale_loss[0], 1. - t * pedal.scale_loss[1]);
+        let project = |p: Pos2| pivot + (p - pivot) * scale + vec2(0., t * pedal.travel);
+        let area = Rect::from_min_max(project(sprite.area.min), project(sprite.area.max));
+        let offset = SHADOW_REST + (SHADOW_PRESSED - SHADOW_REST) * t;
+        let brightness = Color32::from_gray(((1. - DIMMING * t) * 255.) as u8);
+        for (area, tint) in
+            [(area.translate(offset), Color32::from_black_alpha(SHADOW_ALPHA)), (area, brightness)]
         {
-            // Keep the full arm above the canvas until after travel and scaling.
-            let sprite = self
-                .sprites
-                .sprite(&painter, SpriteKey::Layer(name), Rect::EVERYTHING, || {
-                    art.layer(name).iter().collect()
-                })
-                .expect("embedded pedal has a silhouette");
-            let t = pedal.depth(pressure);
-            let pivot = Pos2::from(pedal.pivot);
-            let scale = vec2(1. - t * pedal.scale_loss[0], 1. - t * pedal.scale_loss[1]);
-            let project = |p: Pos2| pivot + (p - pivot) * scale + vec2(0., t * pedal.travel);
-            let area = Rect::from_min_max(project(sprite.area.min), project(sprite.area.max));
-            let offset = SHADOW_REST + (SHADOW_PRESSED - SHADOW_REST) * t;
-            let brightness = Color32::from_gray(((1. - DIMMING * t) * 255.) as u8);
-            for (area, tint) in [
-                (area.translate(offset), Color32::from_black_alpha(SHADOW_ALPHA)),
-                (area, brightness),
-            ] {
-                let mut mesh = Mesh::with_texture(sprite.texture.id());
-                // The arms fade under the column across the first 15% of the footwell.
-                let start = art.footwell.top().max(area.top());
-                let fade = art.footwell.top() + ARM_FADE * art.footwell.height();
-                for (y, color) in
-                    [(start, Color32::TRANSPARENT), (fade, tint), (area.bottom(), tint)]
-                {
-                    let v = (y - area.top()) / area.height();
-                    for u in [0., 1.] {
-                        let uv = pos2(u, v);
-                        mesh.vertices.push(Vertex {
-                            pos: fit.pos(area.lerp_inside(uv.to_vec2())),
-                            uv,
-                            color,
-                        });
-                    }
+            let mut mesh = Mesh::with_texture(sprite.texture.id());
+            // The arms fade under the column across the first 15% of the footwell.
+            let start = art.footwell.top().max(area.top());
+            let fade = art.footwell.top() + ARM_FADE * art.footwell.height();
+            for (y, color) in [(start, Color32::TRANSPARENT), (fade, tint), (area.bottom(), tint)] {
+                let v = (y - area.top()) / area.height();
+                for u in [0., 1.] {
+                    let uv = pos2(u, v);
+                    mesh.vertices.push(Vertex {
+                        pos: fit.pos(area.lerp_inside(uv.to_vec2())),
+                        uv,
+                        color,
+                    });
                 }
-                mesh.indices.extend([0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4]);
-                painter.add(mesh);
             }
+            mesh.indices.extend([0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4]);
+            painter.add(mesh);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Bsi, Command, Displays, DrivingCommand};
+    use super::super::{Bsi, Command, Dashboard, Displays, DrivingCommand};
     use super::*;
     use eframe::egui::{self, Event};
     use std::time::Instant;
