@@ -96,6 +96,10 @@ and not in the executable.
 | FM transmitters, from German Wikipedia (also `licenses/transmitters/`) | CC BY-SA 4.0 |
 | radio streams, from radio-browser.info | public domain |
 
+The route `crates/nactwin/assets/routes/hamburg-ring-2.gpx` holds OpenStreetMap data under the
+ODbL 1.0. Only the tests use it so far; a program that offers it would have it in the executable,
+and would have to name "© OpenStreetMap contributors" and the licence.
+
 ## What is missing for publishing
 
 The runtime carries the licence texts of QEMU and its libraries, OpenSSH and the transmitter data

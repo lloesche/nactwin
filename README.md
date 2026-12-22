@@ -143,7 +143,10 @@ the update. Both ask for confirmation and keep the unit's data and profiles. See
   `crates/nac-broadcast/data/transmitters/transmitters.tsv`, which is adapted from German
   Wikipedia articles on transmitter sites and licensed under
   [CC BY-SA 4.0](crates/nac-broadcast/data/transmitters/LICENSE) (see
-  [ATTRIBUTION.md](crates/nac-broadcast/data/transmitters/ATTRIBUTION.md)).
+  [ATTRIBUTION.md](crates/nac-broadcast/data/transmitters/ATTRIBUTION.md));
+- the route `crates/nactwin/assets/routes/hamburg-ring-2.gpx`, which holds data
+  © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors and is licensed under
+  the [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/) (ODbL).
 
 IP location estimates by [IPWhois](https://ipwhois.io/terms) via `ipwho.is`.
 
