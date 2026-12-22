@@ -142,6 +142,13 @@ impl Harness {
         startup_error: Option<&str>,
         emulator: Emulator,
     ) -> Self {
+        // These tests use the sidebar, which starts hidden.
+        let settings = if settings.read_error().is_none() {
+            let saved = Settings { show_sidebar: true, ..settings.saved().clone() };
+            UserSettings::new(saved, settings.overrides().clone())
+        } else {
+            settings
+        };
         let machine_dir = data_dir.join("machines/default");
         let machine_logs_dir = machine_dir.join(machine::RUN_DIR);
         if create_machine_run_dir {
@@ -481,8 +488,11 @@ fn the_language_picker_updates_the_bsi_and_restores_the_selection() {
 
 #[test]
 fn cli_overrides_stay_locked_in_the_sidebar_and_never_save_to_settings_json() {
-    let saved =
-        Settings { place: Some(Place::new(48.137, 11.576, 519.0).unwrap()), ..Settings::default() };
+    let saved = Settings {
+        place: Some(Place::new(48.137, 11.576, 519.0).unwrap()),
+        show_sidebar: true,
+        ..Settings::default()
+    };
     let overrides = Overrides {
         place: Some(Place::at(Position::new(53.55, 9.99)).unwrap()),
         radio_sound: Some(RadioSound::Off),
@@ -616,6 +626,7 @@ fn resetting_coding_requires_confirmation_and_preserves_other_settings() {
     let saved = Settings {
         coding: [("demo".into(), "02".into())].into(),
         radio_sound: false,
+        show_sidebar: true,
         ..Settings::default()
     };
     let mut h =
@@ -630,7 +641,7 @@ fn resetting_coding_requires_confirmation_and_preserves_other_settings() {
     h.click_text("Reset to my car");
     h.click_text("Confirm reset");
     assert!(h.find_text("My car selected for the next start.").is_some());
-    let reset = Settings { radio_sound: false, ..Settings::default() };
+    let reset = Settings { radio_sound: false, show_sidebar: true, ..Settings::default() };
     assert_eq!(Settings::load(&h.data_dir).unwrap(), reset);
 }
 
@@ -759,7 +770,10 @@ fn ssh_forwarding_starts_stops_respects_lan_toggle_and_clears_on_machine_stop() 
         screenshot: None,
         data_dir: data_dir.clone(),
         machine_dir: machine_dir.clone(),
-        settings: UserSettings::default(),
+        settings: UserSettings::new(
+            Settings { show_sidebar: true, ..Settings::default() },
+            Overrides::default(),
+        ),
     };
     let app =
         NactwinApp::new(&ctx, session, config).with_ssh_executor(Arc::new(move |addr, op, _| {

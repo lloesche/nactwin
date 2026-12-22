@@ -59,6 +59,21 @@ impl UnitStatus {
     }
 }
 
+/// What a unit that isn't running waits for.
+pub(crate) fn idle_title(session: &Session, ignition: bool) -> &'static str {
+    match (session.plan(), ignition) {
+        (Plan::NoFirmware, true) => {
+            "Ignition on. Head unit off. Drop a firmware update onto the window."
+        }
+        (Plan::NoFirmware, false) => "Off: drop a firmware update onto the window",
+        (Plan::PackagesNeeded(_), _) => {
+            "The prepared firmware is gone: drop its update package again"
+        }
+        (Plan::Boot { .. }, true) => "On",
+        (Plan::Boot { .. }, false) => "Off: press the brake and START to power it on",
+    }
+}
+
 /// The head unit's state in words, for the sidebar.
 pub(super) fn unit_status(
     session: &Session,
@@ -100,18 +115,7 @@ pub(super) fn unit_status(
             status.lines.extend(media_lines(session));
         }
         Phase::Collecting => {
-            status.title = match (session.plan(), ignition) {
-                (Plan::NoFirmware, true) => {
-                    "Ignition on. Head unit off. Drop a firmware update onto the window."
-                }
-                (Plan::NoFirmware, false) => "Off: drop a firmware update onto the window",
-                (Plan::PackagesNeeded(_), _) => {
-                    "The prepared firmware is gone: drop its update package again"
-                }
-                (Plan::Boot { .. }, true) => "On",
-                (Plan::Boot { .. }, false) => "Off: press the brake and START to power it on",
-            }
-            .into();
+            status.title = idle_title(session, ignition).into();
             status.lines = media_lines(session);
         }
         Phase::Preparing(progress) => {

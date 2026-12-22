@@ -268,8 +268,8 @@ fn read_optional_url<'de, D: serde::Deserializer<'de>>(
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            show_sidebar: true,
-            laptop_closed: false,
+            show_sidebar: false,
+            laptop_closed: true,
             turn_steering_wheel: true,
             place: None,
             place_city: None,
@@ -377,8 +377,10 @@ impl UserSettings {
             Err(err) => {
                 let message = error_chain(&err);
                 log::error!("{message}");
-                // A broken file may contain an opt-out. Do not send even a CLI location.
-                let saved = Settings { real_weather: false, ..Settings::default() };
+                // A broken file may contain an opt-out. Do not send even a CLI location. The
+                // sidebar has the error and the way out.
+                let saved =
+                    Settings { real_weather: false, show_sidebar: true, ..Settings::default() };
                 UserSettings { saved, overrides, read_error: Some(message) }
             }
         }

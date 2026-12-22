@@ -315,8 +315,8 @@ wheel scrolls back, a drag selects for copying. The app's "Serial console" butto
 enlarges it over the cockpit; `--console` does so as soon as the unit starts.
 
 Click the top bezel to fold the laptop down and reveal the pedals. Click the thin lower edge
-to open it again. The console keeps running with the lid closed. The app remembers the lid
-position in `settings.json` (`laptop_closed`). Press the accelerator or brake and drag up to increase pressure,
+to open it again. At the first start it is closed; the app remembers its position in `settings.json`
+(`laptop_closed`). The console keeps running with the lid closed. Press the accelerator or brake and drag up to increase pressure,
 down to ease off. Letting go holds the setting. Pressing the other pedal releases the first.
 Below 20% the brake eases into a soft stop at 8% for creeping. Pull farther down to release it.
 The left and right paddles request one downshift and upshift per pull. Only their exposed
@@ -421,7 +421,7 @@ as an error so typos aren't silently ignored.
 
 | Key | Default | Meaning | One-run override |
 |---|---|---|---|
-| `show_sidebar` | `true` | Show the sidebar at 1024 points or wider. Only the sidebar button changes this setting. | — |
+| `show_sidebar` | `false` | Show the sidebar at 1024 points or wider. Only the sidebar button changes this setting. | — |
 | `real_weather` | `true` | Fetch the outside temperature for the GPS position. | — |
 | `fixed_temperature` | `20` | Outside temperature in °C with real weather off or before the first reading (−40 to 87). | — |
 | `place` | Hamburg loop | Saved GPS position for free driving (without it the car starts on the bundled 70.5 km Hamburg loop). | `--place <lat>,<lon>` |

@@ -18,6 +18,7 @@ use nac_vuc::config::Watchdog;
 pub(crate) use coding::wheel_geometry;
 pub(crate) use route::RouteCommand;
 pub(crate) use status::DisplayInfo;
+pub(crate) use status::idle_title;
 use status::unit_status;
 
 use crate::bsi::{Bsi, DrivingCommand};

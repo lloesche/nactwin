@@ -106,9 +106,9 @@ can't be downloaded here:
 Unpack the archive and start `nactwin`. It needs glibc 2.39 or later, ALSA's library
 (`libasound.so.2`) and access to `/dev/kvm`.
 
-Then drop both files onto the window. As in the car, press the brake and START/STOP: click the top
-edge of the laptop's screen to close it, then the brake pedal, then the button. The first start
-installs the firmware, which takes a while. For it, the app fetches the published key of your firmware's version from
+Then drop both files onto the window. As in the car, press the brake and START/STOP: click the brake
+pedal, then the button. The first start installs the firmware, which takes a while. For it, the app
+fetches the published key of your firmware's version from
 [psa-nac-firmware-reverse-engineering](https://github.com/ludwig-v/psa-nac-firmware-reverse-engineering),
 unless you drop a key as well.
 

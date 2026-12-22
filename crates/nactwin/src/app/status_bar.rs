@@ -9,6 +9,7 @@ use crate::activity::{self, Board};
 use crate::firmware::FileKind;
 use crate::machine::Stage;
 use crate::session::{Phase, Session};
+use crate::sidebar::idle_title;
 use crate::ui::{ALERT, BUSY, ChipState, GOOD, MUTED, chip_state, console_toggle, mic_live_pill};
 use crate::vuc::VucStatus;
 
@@ -20,6 +21,7 @@ pub(super) struct StatusBar<'a> {
     pub shutting_down: bool,
     pub attached: bool,
     pub battery_connected: bool,
+    pub ignition_on: bool,
     pub show_weather_credit: bool,
     pub console_enlarged: &'a mut bool,
     pub console_available: bool,
@@ -48,6 +50,12 @@ impl StatusBar<'_> {
         } else if !self.battery_connected && !matches!(self.session.phase(), Phase::Failed { .. }) {
             let dot = if self.session.has_machine_work() { BUSY } else { MUTED };
             (dot, "battery disconnected".into())
+        } else if matches!(self.session.phase(), Phase::Collecting) && !self.attached {
+            // The sidebar, which says so too, may be hidden.
+            match self.session.notices().last().filter(|notice| notice.is_error) {
+                Some(notice) => (ALERT, notice.text.clone()),
+                None => (MUTED, idle_title(self.session, self.ignition_on).into()),
+            }
         } else {
             phase_summary(
                 self.session.phase(),

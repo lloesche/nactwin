@@ -896,6 +896,7 @@ impl NactwinApp {
             shutting_down: self.closing == Closing::ShuttingDown,
             attached: self.attach.is_some(),
             battery_connected: self.vehicle.battery_connected(),
+            ignition_on: self.vehicle.can().is_ignition_on(),
             show_weather_credit,
             console_enlarged: &mut self.dashboard.console_enlarged,
             console_available: self.console.is_some(),
@@ -1110,7 +1111,7 @@ mod tests {
     };
     use crate::installed::Record;
     use crate::machine::{Endpoints, Launcher, Machine, MachineError, MachineState, Stage};
-    use crate::settings::{EffectiveSettings, UserSettings};
+    use crate::settings::{EffectiveSettings, Settings, UserSettings};
     use crate::ui::{BUSY, ChipState, GOOD};
 
     // Debug frames can take seconds under load. Only use this bound to catch a stalled test.
@@ -1357,7 +1358,10 @@ mod tests {
                 screenshot: None,
                 data_dir: dir.clone(),
                 machine_dir: dir.clone(),
-                settings: UserSettings::default(),
+                settings: UserSettings::new(
+                    Settings { show_sidebar: true, ..Default::default() },
+                    Default::default(),
+                ),
             };
             let mut test = Self {
                 app: NactwinApp::new(&ctx, session, config),
@@ -1509,6 +1513,25 @@ mod tests {
     }
 
     #[test]
+    fn a_first_start_shows_the_whole_cockpit_and_what_to_do() {
+        let defaults = Settings::default();
+        assert!(!defaults.show_sidebar && defaults.laptop_closed);
+
+        let mut t = TestApp::new("first-start", false);
+        t.app.sidebar.set_show_sidebar(false);
+        let mut bar_says = |text: &str| {
+            let output = crate::ui::test_frame(&t.ctx, Default::default(), |ui| t.app.show_ui(ui));
+            let shown = output.shapes.iter().any(
+                |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains(text)),
+            );
+            t.app.session.report_error("not a firmware update");
+            shown
+        };
+        assert!(bar_says("drop a firmware update onto the window"));
+        assert!(bar_says("not a firmware update"));
+    }
+
+    #[test]
     fn resizing_collapses_the_sidebar_without_saving_a_preference() {
         let mut t = TestApp::new("sidebar-width", false);
         sidebar_toggle(&mut t, 1024.0, vec![], "> Sidebar");
@@ -1581,9 +1604,9 @@ mod tests {
         t.app.lights.update(&readings, Instant::now());
         for (width, chips, labels, dots) in [
             (1600.0, true, true, 12),
-            (650.0, false, true, 12),
-            (430.0, false, false, 12),
-            (300.0, false, false, 0),
+            (900.0, false, true, 12),
+            (690.0, false, false, 12),
+            (480.0, false, false, 0),
             (1600.0, true, true, 12),
         ] {
             let input = RawInput {
@@ -2323,7 +2346,6 @@ mod tests {
 
     #[test]
     fn confirmed_cluster_theme_survives_a_restart() {
-        use crate::settings::Settings;
         use nac_vuc::can::ClusterTheme;
         let brown = ClusterTheme::new(4).unwrap();
         let t = confirm_on_link(
