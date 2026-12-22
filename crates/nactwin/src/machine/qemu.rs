@@ -834,6 +834,8 @@ fn fail_supply(vuc: SocketAddr, stop: &Stop, traffic: Arc<Traffic>) {
 
 #[cfg(test)]
 mod tests {
+    use nac_link::testing::accept;
+
     use super::*;
     use std::io::{self, Read, Write};
     use std::net::TcpListener;
@@ -960,7 +962,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let (greeted_tx, greeted_rx) = mpsc::channel();
         let guest = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept(&listener);
             let mut buf = [0; 64];
             let _ = stream.read(&mut buf);
             let _ = stream.write_all(b"hello 1\n");
@@ -1269,7 +1271,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let guest = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept(&listener);
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut lines = Vec::new();
             let mut line = String::new();
@@ -1332,7 +1334,7 @@ mod tests {
         let guest = thread::spawn(move || {
             // First connection: normal_shutdown sends ignition off + standby, VUC drops without
             // sending `power off`.
-            let (mut first, _) = listener.accept().unwrap();
+            let mut first = accept(&listener);
             let mut reader = BufReader::new(first.try_clone().unwrap());
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
@@ -1344,7 +1346,7 @@ mod tests {
             drop((reader, first));
 
             // Second connection: host falls back to `supply low`.
-            let (mut second, _) = listener.accept().unwrap();
+            let mut second = accept(&listener);
             let mut reader = BufReader::new(second.try_clone().unwrap());
             line.clear();
             reader.read_line(&mut line).unwrap();
@@ -1414,7 +1416,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let guest = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept(&listener);
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();

@@ -277,6 +277,7 @@ fn serve(
 mod tests {
     use std::net::{Ipv4Addr, TcpListener};
 
+    use nac_link::testing::accept;
     use smoltcp::wire::IpAddress;
 
     use super::*;
@@ -331,7 +332,7 @@ mod tests {
         let rct: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
         let mut station =
             Station::start(link, Files::for_update("rct.tar.gz", rct.clone()), io::sink());
-        let (stream, _) = qemu.accept().unwrap();
+        let stream = accept(&qemu);
         stream.set_read_timeout(Some(TICK)).unwrap();
 
         let mut link = StreamLink::new(stream);

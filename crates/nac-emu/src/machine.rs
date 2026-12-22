@@ -209,7 +209,7 @@ pub struct MachineConfig {
     /// pid file.
     pub run_dir: PathBuf,
     /// Virtual CPUs, from 1 to [`MAX_CPUS`]; defaults to the unit's [`UNIT_CPUS`]. Each vCPU runs
-    /// on a host thread (WHPX/KVM); the firmware runs on up to [`MAX_CPUS`] cores as well.
+    /// on a host thread; the firmware runs on up to [`MAX_CPUS`] cores as well.
     pub cpus: u32,
     /// Guest RAM in MiB; defaults to [`DEFAULT_MEMORY_MIB`].
     pub memory_mib: u32,
@@ -223,7 +223,9 @@ pub struct MachineConfig {
     pub run_reason: RunReason,
     /// Appended to the kernel command line, after the bootloader's parameters.
     pub kernel_args: Vec<String>,
-    /// Appended to the QEMU command line.
+    /// Appended to the QEMU command line. On a board whose device tree QEMU dumps before the
+    /// first start (arm64), arguments that change the board, its CPUs or its memory don't reach
+    /// that tree: use [`Self::cpus`] and [`Self::memory_mib`].
     pub qemu_args: Vec<String>,
     /// Where the unit's sound goes.
     pub sound: Sound,
@@ -327,6 +329,11 @@ impl MachineConfig {
         self.run_dir.join("factory.log")
     }
 
+    /// The board's own device tree, where QEMU dumps it (see [`device_tree_dump_args`]).
+    pub(crate) fn board_tree_path(&self) -> PathBuf {
+        self.run_dir.join("board-tree.dtb")
+    }
+
     /// The device tree the machine boots with.
     pub(crate) fn device_tree_path(&self) -> PathBuf {
         self.run_dir.join("device-tree.dtb")
@@ -373,6 +380,44 @@ pub(crate) struct UsbLinks {
     pub atb: Option<AtbPorts>,
 }
 
+/// The arguments that make the board. Its device tree follows from them.
+fn board_args(
+    config: &MachineConfig,
+    board: Board,
+    accel: HostAccel,
+) -> Result<Vec<String>, String> {
+    if !(1..=MAX_CPUS).contains(&config.cpus) {
+        return Err(format!("{} CPUs: the machine has 1 to {MAX_CPUS}", config.cpus));
+    }
+    let mut args = Vec::from(board.qemu_args(accel));
+    args.extend([
+        "-smp".into(),
+        config.cpus.to_string(),
+        "-m".into(),
+        config.memory_mib.to_string(),
+    ]);
+    Ok(args)
+}
+
+/// The QEMU command line that writes the device tree of `board`, as the machine has it under
+/// `accel`, to [`MachineConfig::board_tree_path`] and exits, without running a guest.
+pub(crate) fn device_tree_dump_args(
+    config: &MachineConfig,
+    board: Board,
+    accel: HostAccel,
+) -> Result<Vec<String>, String> {
+    let mut args = board_args(config, board, accel)?;
+    // A second `-machine` adds to the options of the first.
+    args.extend([
+        "-machine".into(),
+        format!("dumpdtb={}", escape_path(&config.board_tree_path())),
+        "-nodefaults".into(),
+        "-display".into(),
+        "none".into(),
+    ]);
+    Ok(args)
+}
+
 /// The machine's part of the QEMU command line for a start that boots `boot`, which
 /// [`crate::start`] completes with the start's own links; `usb_links`
 /// carries the onboard USB4604 hub and HFC ports and the telematics box's links where the machine
@@ -387,9 +432,6 @@ pub(crate) fn qemu_args(
     usb_links: UsbLinks,
     backends: LaunchBackends,
 ) -> Result<Vec<String>, String> {
-    if !(1..=MAX_CPUS).contains(&config.cpus) {
-        return Err(format!("{} CPUs: the machine has 1 to {MAX_CPUS}", config.cpus));
-    }
     let vnc_display = ports
         .vnc
         .checked_sub(VNC_BASE_PORT)
@@ -397,12 +439,8 @@ pub(crate) fn qemu_args(
     let path_str = |path: &Path| path.to_string_lossy().into_owned();
     let append = kernel_command_line(backends.board, boot, backends.renderer, &config.kernel_args);
 
-    let mut args = Vec::from(backends.board.qemu_args(backends.accel));
+    let mut args = board_args(config, backends.board, backends.accel)?;
     args.extend([
-        "-smp".into(),
-        config.cpus.to_string(),
-        "-m".into(),
-        config.memory_mib.to_string(),
         "-kernel".into(),
         path_str(&config.kernel),
         "-initrd".into(),
@@ -585,6 +623,27 @@ pub(crate) mod tests {
         config.device_key = "/m/device-key,1.bin".into();
         config.emmc.image = "/m/emmc,1.img".into();
         config
+    }
+
+    /// Checks a command line against its recording `testdata/<name>.args`: one argument a line,
+    /// paths with forward slashes on every host.
+    pub(crate) fn assert_recorded(args: Result<Vec<String>, String>, name: &str) {
+        let file = format!("{}/src/testdata/{name}.args", env!("CARGO_MANIFEST_DIR"));
+        let recording = std::fs::read_to_string(&file).unwrap();
+        let mut recorded = recording.lines();
+        let args: Vec<_> = args.unwrap().iter().map(|arg| arg.replace('\\', "/")).collect();
+        let mut actual = args.iter().map(String::as_str);
+        for line in 1.. {
+            let (recorded, actual) = (recorded.next(), actual.next());
+            assert_eq!(
+                actual, recorded,
+                "{file}:{line}: the command line (left) differs from its recording (right). If \
+                 the change is intended, edit the file to match: it has one argument a line."
+            );
+            if recorded.is_none() {
+                break;
+            }
+        }
     }
 
     /// The value following `flag`, for each occurrence.

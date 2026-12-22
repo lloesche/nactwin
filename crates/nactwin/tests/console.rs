@@ -7,6 +7,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect};
+use nac_link::testing::accept;
 use nactwin::bsi::Bsi;
 use nactwin::console::{GridSize, SerialLink, Terminal};
 use nactwin::dashboard::{Dashboard, Displays, Fit};
@@ -45,7 +46,7 @@ fn typing_on_the_laptop_reaches_the_guest() {
     let link = SerialLink::spawn(addr, Some(TcpStream::connect(addr).unwrap()), move || {
         let _ = tx.send(());
     });
-    let (mut guest, _) = emulator.accept().unwrap();
+    let mut guest = accept(&emulator);
     guest.write_all(BOOT).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while !link.terminal().screen().contents().contains("root@nac:~#") {

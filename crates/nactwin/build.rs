@@ -31,13 +31,17 @@ fn main() -> io::Result<()> {
     if qemu_dir.exists() {
         let target = |key: &str| env::var(format!("CARGO_CFG_TARGET_{key}")).expect("set by cargo");
         let exe_suffix = if target("OS") == "windows" { ".exe" } else { "" };
-        for file in [
-            // `nac_emu::QEMU_PROGRAM`: QEMU names its programs by architecture, as Rust does.
-            format!("qemu-system-{}{exe_suffix}", target("ARCH")),
-            "share/bios-256k.bin".into(),
-            "share/linuxboot_dma.bin".into(),
-        ] {
-            if !qemu_dir.join(&file).is_file() {
+        let arch = target("ARCH");
+        // `nac_emu::QEMU_PROGRAM`: QEMU names its programs by architecture, as Rust does.
+        let program = format!("qemu-system-{arch}{exe_suffix}");
+        // The arm64 board starts the kernel without any boot ROM.
+        let boot_roms: &[&str] = if arch == "x86_64" {
+            &["share/bios-256k.bin", "share/linuxboot_dma.bin"]
+        } else {
+            &[]
+        };
+        for file in [program.as_str()].iter().chain(boot_roms) {
+            if !qemu_dir.join(file).is_file() {
                 panic!("{RUNTIME_ENV}={}: bundled qemu/ has no {file}", dir.display());
             }
         }

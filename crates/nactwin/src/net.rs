@@ -297,30 +297,17 @@ impl Reconnect {
 
 #[cfg(test)]
 pub(crate) mod test_support {
-    use std::io::ErrorKind;
     use std::net::{TcpListener, TcpStream};
-    use std::thread;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
-    /// Accepts a test connection with bounded waits for both the handshake and subsequent I/O.
+    use nac_link::testing::accept_within;
+
+    /// Accepts a test connection with bounded waits for both the connection and subsequent I/O.
     pub(crate) fn accept_peer(listener: &TcpListener, timeout: Duration) -> TcpStream {
-        listener.set_nonblocking(true).unwrap();
-        let deadline = Instant::now() + timeout;
-        loop {
-            match listener.accept() {
-                Ok((peer, _)) => {
-                    peer.set_nonblocking(false).unwrap();
-                    peer.set_read_timeout(Some(timeout)).unwrap();
-                    peer.set_write_timeout(Some(timeout)).unwrap();
-                    return peer;
-                }
-                Err(err) if err.kind() == ErrorKind::WouldBlock => {
-                    assert!(Instant::now() < deadline, "line did not connect");
-                    thread::sleep(Duration::from_millis(20));
-                }
-                Err(err) => panic!("{err}"),
-            }
-        }
+        let peer = accept_within(listener, timeout).expect("the line connects");
+        peer.set_read_timeout(Some(timeout)).unwrap();
+        peer.set_write_timeout(Some(timeout)).unwrap();
+        peer
     }
 }
 

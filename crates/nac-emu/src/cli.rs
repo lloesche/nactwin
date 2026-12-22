@@ -22,7 +22,8 @@ pub const SHARED_FLAGS_HELP: &str = "\
   --gnssd <file>             the emulated GNSS receiver (nac-gnssd) to install
   --diranad <file>           the emulated Dirana3, AM/FM tuners and audio DSP (nac-diranad),
                              to install
-  --qemu <path>              QEMU executable (default: qemu-system-x86_64)
+  --qemu <path>              QEMU executable (default: qemu-system-x86_64, or
+                             qemu-system-aarch64 on an arm64 host)
   --maps <maps.img>          give the unit maps: the map image of a map update
                              (`nac-unpack maps`)
   --atb present|absent       whether the car has a telematics box (default present); its log
@@ -416,7 +417,7 @@ mod tests {
         assert_eq!(config.ssh_forward, None);
         assert!(SHARED_FLAGS_HELP.contains(&format!("default {}", crate::DEFAULT_MEMORY_MIB)));
         assert_eq!(backend, QemuBackend::new(QEMU_PROGRAM));
-        assert!(SHARED_FLAGS_HELP.contains(&format!("(default: {QEMU_PROGRAM})")));
+        assert!(SHARED_FLAGS_HELP.contains(QEMU_PROGRAM));
     }
 
     #[test]

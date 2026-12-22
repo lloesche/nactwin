@@ -1,10 +1,10 @@
-//! Host hardware-virtualization detection for the x86-64 user-mode VM.
+//! Host hardware-virtualization detection for the machine.
 //!
-//! Running the firmware's ARMv7 userland under static `qemu-arm` inside an x86-64 Linux VM relies
-//! on host hardware virtualization: WHPX on Windows and KVM on Linux. This module probes both
-//! host availability (via [`crate::os::probe_host_accel`]) and whether the selected QEMU binary
-//! was built with that accelerator, returning actionable setup hints when acceleration is
-//! unavailable.
+//! Running the firmware's ARMv7 userland under static `qemu-arm` inside a Linux VM of the host's
+//! architecture relies on host hardware virtualization: WHPX on Windows, KVM on Linux and HVF on
+//! macOS. This module probes both host availability (via [`crate::os::probe_host_accel`]) and
+//! whether the selected QEMU binary was built with that accelerator, returning actionable setup
+//! hints when acceleration is unavailable.
 
 use std::fmt;
 use std::time::Duration;
@@ -17,13 +17,15 @@ const ACCEL_PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 /// Maximum bytes read from `qemu -accel help` stdout (actual output is ~100 bytes).
 const MAX_ACCEL_HELP_BYTES: u64 = 64 * 1024;
 
-/// Hardware accelerator backing the x86-64 user-mode VM on this host.
+/// Hardware accelerator backing the machine on this host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostAccel {
     /// Windows Hypervisor Platform (`-accel whpx`).
     Whpx,
     /// Linux Kernel-based Virtual Machine (`-accel kvm`).
     Kvm,
+    /// macOS' Hypervisor framework (`-accel hvf`).
+    Hvf,
 }
 
 impl HostAccel {
@@ -32,6 +34,7 @@ impl HostAccel {
         match self {
             Self::Whpx => "whpx",
             Self::Kvm => "kvm",
+            Self::Hvf => "hvf",
         }
     }
 }
@@ -41,6 +44,7 @@ impl fmt::Display for HostAccel {
         match self {
             Self::Whpx => f.write_str("WHPX"),
             Self::Kvm => f.write_str("KVM"),
+            Self::Hvf => f.write_str("HVF"),
         }
     }
 }
@@ -75,7 +79,8 @@ fn probe_qemu_accel(backend: &QemuBackend, accel: HostAccel) -> Result<bool, Err
 }
 
 /// Probes whether this host has a usable hardware virtualization accelerator (WHPX on Windows,
-/// KVM on Linux), returning [`Error::Accel`] with platform setup instructions when unavailable.
+/// KVM on Linux, HVF on macOS), returning [`Error::Accel`] with platform setup instructions when
+/// unavailable.
 pub fn check_host_accel() -> Result<HostAccel, Error> {
     os::probe_host_accel().map_err(|err| Error::Accel(err.to_string()))
 }
@@ -130,5 +135,7 @@ mod tests {
         assert_eq!(HostAccel::Kvm.qemu_name(), "kvm");
         assert_eq!(HostAccel::Whpx.to_string(), "WHPX");
         assert_eq!(HostAccel::Kvm.to_string(), "KVM");
+        assert_eq!(HostAccel::Hvf.qemu_name(), "hvf");
+        assert_eq!(HostAccel::Hvf.to_string(), "HVF");
     }
 }

@@ -446,6 +446,7 @@ mod tests {
     use std::sync::Mutex;
 
     use nac_emu::qmp::{ssh_hostfwd_add_command, ssh_hostfwd_remove_command};
+    use nac_link::testing::accept;
     use serde_json::Value;
 
     use super::*;
@@ -518,7 +519,7 @@ mod tests {
         let server = thread::spawn(move || {
             let mut commands = Vec::new();
             for step in 0..2 {
-                let (stream, _) = listener.accept().unwrap();
+                let stream = accept(&listener);
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut writer = stream;
                 writer.write_all(b"{\"QMP\": {\"version\": {}}}\n").unwrap();

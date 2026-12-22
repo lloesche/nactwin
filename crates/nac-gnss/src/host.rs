@@ -94,13 +94,15 @@ mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
 
+    use nac_link::testing::accept;
+
     use super::*;
 
     #[test]
     fn the_receiver_is_told_the_fix_when_it_greets_and_when_the_car_moves() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let link = PositionLink::spawn(listener.local_addr().unwrap(), Fix::PARKED);
-        let (mut guest, _) = listener.accept().unwrap();
+        let mut guest = accept(&listener);
         let mut lines = BufReader::new(guest.try_clone().unwrap()).lines();
         assert_eq!(lines.next().unwrap().unwrap(), "hello 1");
         let before = SystemTime::now();

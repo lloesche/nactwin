@@ -1,8 +1,9 @@
 //! How QEMU is invoked natively on the host.
 
+use std::fs::File;
 use std::io;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::os;
@@ -24,6 +25,21 @@ impl QemuBackend {
         let mut command = os::background_command(&self.qemu_path);
         command.args(args);
         command
+    }
+
+    /// Runs QEMU with `args`, tied to this process, its output going to `log`.
+    pub(crate) fn run(&self, args: &[String], log: &File) -> io::Result<(Child, os::KillOnExit)> {
+        let mut child = self
+            .command(args)
+            .stdin(Stdio::null())
+            .stdout(log.try_clone()?)
+            .stderr(log.try_clone()?)
+            .spawn()?;
+        let kill_on_exit = os::KillOnExit::new(&child).inspect_err(|_| {
+            let _ = child.kill();
+            let _ = child.wait();
+        })?;
+        Ok((child, kill_on_exit))
     }
 
     /// Whether this QEMU has a device, e.g. `virtio-9p-pci` (not every build has 9p).

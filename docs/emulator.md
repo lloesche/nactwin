@@ -749,7 +749,9 @@ from it, and `nac-unpack maps` builds the map image of a map update.
    the x86-64 options. The build scripts compile natively, so on GitHub's arm64 Linux runner the workflow
    [`guest-aarch64.yml`](../.github/workflows/guest-aarch64.yml) builds the arm64 set and offers it
    for a week as the artifact `guest-aarch64`, an archive to unpack in `data/guest/`. The emulator
-   itself (`nac-emu`) starts x86-64 machines only.
+   (`nac-emu`) starts a machine of the host's architecture, so it needs the guest set and the QEMU
+   for that one (see [usermode.md](usermode.md)). An arm64 machine has booted our kernel as far as
+   `nac-init`, not the unit yet.
 
    `make kernel-test` boots the built kernel with `nac-init` on an emulated CPU
    ([`boot.py`](../emu/kernel/tests/boot.py)), without firmware or hardware virtualization.

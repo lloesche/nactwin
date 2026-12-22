@@ -436,6 +436,7 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+    use crate::testing::accept;
     use crate::usbredir::{DeviceConnect, EndpointInfo, InterfaceInfo, Setup, Speed, Status};
 
     struct NoObserver;
@@ -535,7 +536,7 @@ mod tests {
         let (seen_pipelined, wait_pipelined) = std::sync::mpsc::channel();
 
         let peer = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept(&listener);
             stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let mut hello = [0u8; 80];
             stream.read_exact(&mut hello).unwrap();
@@ -602,7 +603,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let peer = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept(&listener);
             stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let mut hello = [0u8; 80];
             stream.read_exact(&mut hello).unwrap();
@@ -636,7 +637,7 @@ mod tests {
         let stop = Stop::new();
         let stopper = stop.clone();
         let peer = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept(&listener);
             stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let mut hello = [0u8; 80];
             stream.read_exact(&mut hello).unwrap();
@@ -689,7 +690,7 @@ mod tests {
         let detached = Arc::new(AtomicUsize::new(0));
 
         let peer = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept(&listener);
             stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             complete_handshake(&mut stream);
             let mut bad = Vec::new();
@@ -733,7 +734,7 @@ mod tests {
         let (closed_peer, wait_closed) = std::sync::mpsc::channel();
 
         let peer = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept(&listener);
             stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             complete_handshake(&mut stream);
             drop(stream);

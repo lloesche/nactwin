@@ -135,6 +135,8 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::mpsc;
 
+    use nac_link::testing::accept;
+
     use super::*;
 
     #[test]
@@ -151,7 +153,7 @@ mod tests {
                 }
             },
         );
-        let (mut vuc, _) = listener.accept().unwrap();
+        let mut vuc = accept(&listener);
         let mut lines = BufReader::new(vuc.try_clone().unwrap()).lines();
         assert_eq!(lines.next().unwrap().unwrap(), "hello 1");
 
@@ -180,7 +182,7 @@ mod tests {
                 let _ = tx.send(ev);
             },
         );
-        let (mut vuc, _) = listener.accept().unwrap();
+        let mut vuc = accept(&listener);
         let mut lines = BufReader::new(vuc.try_clone().unwrap()).lines();
         assert_eq!(lines.next().unwrap().unwrap(), "hello 1");
 

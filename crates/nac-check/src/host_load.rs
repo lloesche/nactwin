@@ -197,6 +197,7 @@ fn count_qemu_processes() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nac_emu::QEMU_PROGRAM;
 
     #[test]
     fn computes_cpu_percent_from_tick_deltas() {
@@ -227,17 +228,13 @@ mod tests {
         assert_eq!(parse_proc_cmdline_exe(b"/usr/bin/qemu-system-arm\0"), Some("qemu-system-arm"));
         assert_eq!(parse_proc_cmdline_exe(b""), None);
         assert_eq!(parse_proc_cmdline_exe(b"\0-M\0q35\0"), None);
-        assert!(
-            parse_proc_cmdline_exe(b"/usr/bin/qemu-system-x86_64\0-M\0q35\0")
-                .is_some_and(is_machine_qemu)
-        );
     }
 
     #[test]
     fn matches_only_the_machines_qemu() {
-        assert!(is_machine_qemu("qemu-system-x86_64"));
-        assert!(is_machine_qemu("qemu-system-x86_64.exe"));
-        assert!(is_machine_qemu("QEMU-SYSTEM-X86_64.EXE"));
+        assert!(is_machine_qemu(QEMU_PROGRAM));
+        assert!(is_machine_qemu(&format!("{QEMU_PROGRAM}.exe")));
+        assert!(is_machine_qemu(&format!("{QEMU_PROGRAM}.exe").to_uppercase()));
         assert!(!is_machine_qemu("qemu-system-arm.exe"));
         assert!(!is_machine_qemu("qemu-img.exe"));
     }

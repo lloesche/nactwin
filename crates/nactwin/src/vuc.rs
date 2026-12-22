@@ -293,6 +293,7 @@ fn apply_event(shared: &Mutex<Shared>, event: Event) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use nac_link::testing::accept;
     use nac_vuc::can::{ClusterDisplayMode, ElectricalNetwork, Ignition, Language, LifePhase};
 
     use super::*;
@@ -421,7 +422,7 @@ mod tests {
             },
         );
         assert_eq!(session.target(), Some(addr));
-        let (vuc, _) = listener.accept().unwrap();
+        let vuc = accept(&listener);
         vuc.set_read_timeout(Some(TIMEOUT)).unwrap();
         vuc.set_write_timeout(Some(TIMEOUT)).unwrap();
         (session, vuc, wake_rx)

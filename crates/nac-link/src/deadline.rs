@@ -291,6 +291,7 @@ mod tests {
     use std::process::{Command, Stdio};
 
     use super::*;
+    use crate::testing::accept;
 
     /// Reaps a spawned test child on drop so a failing assertion never leaves an orphan process.
     struct ChildGuard(Child);
@@ -353,8 +354,8 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
-            let (s1, _) = listener.accept().unwrap();
-            let (s2, _) = listener.accept().unwrap();
+            let s1 = accept(&listener);
+            let s2 = accept(&listener);
             // Keep both peers open without sending anything until the test finishes.
             (s1, s2)
         });
@@ -398,7 +399,7 @@ mod tests {
         let done = Stop::new();
         let server_done = done.clone();
         let server = thread::spawn(move || {
-            let (mut peer, _) = listener.accept().unwrap();
+            let mut peer = accept(&listener);
             while !server_done.is_stopped() {
                 if peer.write_all(b"x").is_err() {
                     break;
@@ -432,8 +433,8 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
-            let (s1, _) = listener.accept().unwrap();
-            let (s2, _) = listener.accept().unwrap();
+            let s1 = accept(&listener);
+            let s2 = accept(&listener);
             (s1, s2)
         });
 
@@ -508,10 +509,7 @@ mod tests {
     fn deadline_io_restores_only_the_timeout_direction_it_changed() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = thread::spawn(move || {
-            let (peer, _) = listener.accept().unwrap();
-            peer
-        });
+        let server = thread::spawn(move || accept(&listener));
 
         let mut writer = Deadline::after(Duration::from_secs(5)).connect(addr).unwrap();
         let sibling = writer.try_clone().unwrap();

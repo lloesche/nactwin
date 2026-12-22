@@ -53,21 +53,23 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use nac_link::deadline::{Stop, stopped};
+    use nac_link::testing::accept_within;
 
     use super::*;
 
-    /// A fake guest shell that echoes the command and then answers with `reply`.
-    fn shell(reply: &'static [u8]) -> (SocketAddr, thread::JoinHandle<Vec<u8>>) {
+    /// A fake guest shell that echoes the command and then answers with `reply`. It returns the
+    /// command, or nothing if the client gave up before it was connected.
+    fn shell(reply: &'static [u8]) -> (SocketAddr, thread::JoinHandle<Option<Vec<u8>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let guest = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = accept_within(&listener, Duration::from_secs(5))?;
             let mut command = vec![0; SYNC_COMMAND.len()];
             stream.read_exact(&mut command).unwrap();
             stream.write_all(&command).unwrap();
             stream.write_all(reply).unwrap();
             thread::sleep(Duration::from_millis(300));
-            command
+            Some(command)
         });
         (addr, guest)
     }
@@ -76,7 +78,7 @@ mod tests {
     fn waits_for_the_guest_to_have_synced() {
         let (addr, guest) = shell(b"nac-emu-synced\r\n");
         sync_filesystems(addr, Deadline::after(Duration::from_secs(5))).unwrap();
-        assert_eq!(guest.join().unwrap(), SYNC_COMMAND);
+        assert_eq!(guest.join().unwrap().unwrap(), SYNC_COMMAND);
     }
 
     #[test]
@@ -93,9 +95,9 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let guest = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut sink = Vec::new();
-            let _ = stream.read_to_end(&mut sink);
+            if let Some(mut stream) = accept_within(&listener, Duration::from_secs(5)) {
+                let _ = stream.read_to_end(&mut Vec::new());
+            }
         });
         let stop = Stop::default();
         let stopper = stop.clone();

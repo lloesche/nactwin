@@ -559,6 +559,8 @@ impl Log {
 mod tests {
     use std::net::{Ipv4Addr, TcpListener};
 
+    use nac_link::testing::accept;
+
     use super::*;
 
     /// A packet's type and body, read off QEMU's side of the USB link (`header` bytes of
@@ -571,26 +573,6 @@ mod tests {
         let mut body = vec![0; length as usize];
         stream.read_exact(&mut body).unwrap();
         (kind, body)
-    }
-
-    /// The next connection to `listener`, within a deadline: a box that doesn't connect fails
-    /// the test rather than hanging it.
-    fn accept(listener: &TcpListener) -> TcpStream {
-        listener.set_nonblocking(true).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    stream.set_nonblocking(false).unwrap();
-                    return stream;
-                }
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                    assert!(Instant::now() < deadline, "the box didn't connect");
-                    thread::sleep(Duration::from_millis(20));
-                }
-                Err(err) => panic!("{err}"),
-            }
-        }
     }
 
     /// The box attaches to QEMU's links as they appear, and stops at once with its threads.

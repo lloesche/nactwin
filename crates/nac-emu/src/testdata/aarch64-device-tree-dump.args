@@ -1,0 +1,15 @@
+-M
+virt,gic-version=3,msi=gicv2m,dtb-randomness=off
+-cpu
+host
+-accel
+hvf
+-smp
+4
+-m
+5120
+-machine
+dumpdtb=/run/board-tree.dtb
+-nodefaults
+-display
+none

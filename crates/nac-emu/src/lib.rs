@@ -87,6 +87,7 @@ use std::time::Duration;
 pub use accel::{HostAccel, check_host_accel};
 use atb::AtbPorts;
 pub use backend::QemuBackend;
+use board::Board;
 pub use board::QEMU_PROGRAM;
 pub use console::{Ending, Said};
 pub use emmc::Emmc;
@@ -335,6 +336,9 @@ impl Machine {
         if cancel.is_stopped() {
             return Err(Error::Stopped);
         }
+        // QEMU may have to run for the tree: that comes before the ports are chosen, which nothing
+        // holds until the first start's QEMU serves them, and before anything of the unit changes.
+        let base_tree = device_tree::base_tree(config, backend, Board::HOST, accel, cancel)?;
         let ssh_port = config.atb.then_some(config.ssh_forward).flatten().map(|a| a.port());
         let settle = if ended_stale { Duration::from_secs(5) } else { Duration::ZERO };
         let ports = choose_ports(config.ports, ssh_port, settle, cancel)?;
@@ -367,6 +371,7 @@ impl Machine {
             atb_ports,
             pid_file,
             accel,
+            base_tree,
             audio_driver: driver,
             renderer,
             wifi: nac_csr::wifi::Control::new(config.wifi.clone()),
@@ -600,8 +605,8 @@ impl Machine {
                 Ok(next)
             }
             Err(err) => {
-                // `Start::spawn` rotates `serial.log` early and `qemu.log` later inside
-                // `spawn_qemu`; pick age 1 when rotated so callers get the ended start's logs.
+                // `Start::spawn` rotates `serial.log` and later `qemu.log`; pick age 1 when
+                // rotated so callers get the ended start's logs.
                 let serial_age = u32::from(
                     fs::metadata(&self.setup.serial_log).is_ok_and(|m| m.len() == 0)
                         && start::earlier_log(&self.setup.serial_log, 1).is_file(),
