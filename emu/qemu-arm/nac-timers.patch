@@ -1,0 +1,27 @@
+SPDX-License-Identifier: GPL-2.0-or-later
+
+linux-user: as many POSIX timers per process as Linux allows
+
+QEMU numbers a process's POSIX timers in a table of 32 and fails timer_create()
+with EAGAIN beyond that. Linux has no such limit, only RLIMIT_SIGPENDING. The
+firmware's AM/FM core creates more than 60 timers at its start and goes on without
+those it can't have: timeouts that never come, such as the one that takes the
+second tuner on from a station without traffic messages.
+
+Size the table for every number a guest timer ID has room for (its low 16 bits),
+so that the kernel's own limit is the one that applies. Slots are taken from the
+start, so the unused rest of the table takes no memory.
+
+--- a/linux-user/syscall.c
++++ b/linux-user/syscall.c
+@@ -531,8 +531,8 @@
+ 
+ 
+ #if defined(TARGET_NR_timer_create)
+-/* Maximum of 32 active POSIX timers allowed at any one time. */
+-#define GUEST_TIMER_MAX 32
++/* What the low 16 bits of a timer ID can number (TIMER_MAGIC has the others). */
++#define GUEST_TIMER_MAX 0x10000
+ static timer_t g_posix_timers[GUEST_TIMER_MAX];
+ static int g_posix_timer_allocated[GUEST_TIMER_MAX];
+ 

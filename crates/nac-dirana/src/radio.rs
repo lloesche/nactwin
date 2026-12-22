@@ -14,12 +14,16 @@
 //! from [`STEREO_SNR`] on, RDS from [`RDS_SNR`], every group only from [`RDS_CLEAN_SNR`] on.
 //! When the stations change (the car moves), the tuners keep their frequency and receive anew.
 //!
+//! An AF update is the exception to tuning: the tuner looks at the frequency for a few
+//! milliseconds and goes back to its own. The status then says that the quality registers hold
+//! that sample, until the host has read them or tunes.
+//!
 //! The tuner's read registers, from subaddress 0 (FM; AM stops after the quality):
 //!
 //! | Byte | Register | Here |
 //! |---|---|---|
-//! | 0 | status: quality read status (bits 7–5: 5 for FM, 7 for AM once measured), RDS data available (bit 4), stereo (bit 3) | measured at once |
-//! | 1 | level, 16 + dBµV | everything at the frequency, wanted or not |
+//! | 0 | status: quality read status (bits 7–5: 5 for FM, 7 for AM once measured; 7 on FM for an AF update's sample), RDS data available (bit 4), stereo (bit 3) | measured at once |
+//! | 1 | level, 16 + 2 × dBµV (0.5 dB/LSB from −8 dBµV) | everything at the frequency, wanted or not |
 //! | 2 | ultrasonic noise | from the SNR: low on a clean signal, high on noise |
 //! | 3 | multipath | the wanted station's, high on noise |
 //! | 4 | frequency offset | 0 on a station |
@@ -42,6 +46,8 @@ use crate::stations::{Band, Station};
 pub const STATUS_SIZE: usize = 19;
 /// Where the RDS blocks are among them.
 const RDS_BLOCKS: Range<usize> = 8..16;
+/// Where the quality registers are among them.
+const QUALITY: Range<usize> = 1..7;
 /// The time between two RDS groups.
 const GROUP_INTERVAL: Duration = Duration::from_micros(87_600);
 
@@ -118,6 +124,8 @@ enum Command {
     /// No tuning action, or a band the firmware doesn't use (1, 5, 6): the tuner stays.
     Keep,
     Off,
+    /// Samples another frequency's quality; the tuner stays on its own.
+    Sample(Channel),
     Tune(Channel),
 }
 
@@ -127,6 +135,7 @@ impl Command {
         match ((mode >> 4) & 7, mode & 7) {
             (_, 7) => Command::Off,
             (0, _) => Command::Keep,
+            (3, 0) => Command::Sample(Channel { band: Band::Fm, khz: frequency * 10 }),
             (_, 0) => Command::Tune(Channel { band: Band::Fm, khz: frequency * 10 }),
             (_, 2..=4) => Command::Tune(Channel { band: Band::Am, khz: frequency }),
             _ => Command::Keep,
@@ -190,7 +199,8 @@ impl Reception {
 
     /// The quality registers, bytes 1 to 6.
     fn registers(&self) -> [u8; 6] {
-        let level = (16.0 + self.level).round().clamp(0.0, 255.0) as u8;
+        // Dirana3 (SAF775x / TEF6638) LEVEL register: 0.5 dB/LSB with −8 dBµV at 0 (0 dBµV at 16).
+        let level = (16.0 + 2.0 * self.level).round().clamp(0.0, 255.0) as u8;
         match self.snr() {
             Some(snr) => {
                 let noise = (90.0 - (snr - 6.0) * 2.2).round().clamp(4.0, 90.0) as u8;
@@ -199,6 +209,11 @@ impl Reception {
             None => [level, 90, 70, 45, 0x80, 0x08],
         }
     }
+}
+
+/// Whether a read of `range` takes in any of `registers`.
+fn overlap(range: &Range<usize>, registers: &Range<usize>) -> bool {
+    range.start < registers.end && range.end > registers.start
 }
 
 /// Signal power relative to 1 µV², from dBµV, and back.
@@ -222,6 +237,8 @@ pub struct Tuner {
 struct Tuned {
     channel: Channel,
     reception: Reception,
+    /// What an AF update found at another frequency, until the host reads it or tunes.
+    sample: Option<Reception>,
     /// The station's RDS, where it sends any.
     rds: Option<Transmitter>,
     /// The group waiting to be read, and when the next one comes.
@@ -259,8 +276,8 @@ impl Tuner {
     }
 
     /// The host writes `data` from register `register` on (what runs past the last one is
-    /// lost). Writing MODE tunes, with the frequency written with it or before. Returns whether
-    /// the tuner went to another frequency or off.
+    /// lost). Writing MODE tunes, or samples another frequency, with the frequency written with
+    /// it or before. Returns whether the tuner went to another frequency or off.
     pub fn write(
         &mut self,
         register: usize,
@@ -278,8 +295,17 @@ impl Tuner {
         match Command::decode(self.registers[MODE], frequency) {
             Command::Keep => false,
             Command::Off => self.on.take().is_some(),
-            Command::Tune(channel) if self.channel() == Some(channel) => false,
+            Command::Sample(channel) => {
+                if let Some(tuned) = &mut self.on {
+                    tuned.sample = Some(Reception::at(channel, stations));
+                }
+                false
+            }
             Command::Tune(channel) => {
+                if let Some(tuned) = self.on.as_mut().filter(|tuned| tuned.channel == channel) {
+                    tuned.sample = None;
+                    return false;
+                }
                 self.on = Some(Tuned::new(channel, stations, now));
                 true
             }
@@ -308,6 +334,7 @@ impl Tuned {
         let mut tuned = Tuned {
             channel,
             reception: Reception::at(channel, stations),
+            sample: None,
             rds: None,
             waiting: None,
             next_group: now + GROUP_INTERVAL,
@@ -339,23 +366,26 @@ impl Tuned {
 
     fn read(&mut self, range: Range<usize>, now: Instant) -> [u8; STATUS_SIZE] {
         self.receive_rds(now);
-        let measured: u8 = match self.channel.band {
-            Band::Fm => 5,
-            Band::Am => 7,
+        let measured: u8 = match (self.channel.band, self.sample) {
+            (Band::Fm, None) => 5,
+            (Band::Am, _) | (Band::Fm, Some(_)) => 7,
         };
         let stereo = self.channel.band == Band::Fm
             && self.reception.snr().is_some_and(|snr| snr >= STEREO_SNR);
         let mut registers = [0; STATUS_SIZE];
         registers[0] =
             measured << 5 | u8::from(self.waiting.is_some()) << 4 | u8::from(stereo) << 3;
-        registers[1..7].copy_from_slice(&self.reception.registers());
+        registers[QUALITY].copy_from_slice(&self.sample.unwrap_or(self.reception).registers());
+        if overlap(&range, &QUALITY) {
+            self.sample = None;
+        }
         if let Some(group) = self.waiting {
             // available and synchronised
             registers[7] = 0x90;
             for (i, block) in group.iter().enumerate() {
                 registers[8 + 2 * i..10 + 2 * i].copy_from_slice(&block.to_be_bytes());
             }
-            if range.start < RDS_BLOCKS.end && range.end > RDS_BLOCKS.start {
+            if overlap(&range, &RDS_BLOCKS) {
                 self.waiting = None;
             }
         }
@@ -434,9 +464,24 @@ mod tests {
         let status = tuner.read(0..6, now);
         assert_eq!(status[0] >> 5, 5, "FM quality measured");
         assert_ne!(status[0] & 0x08, 0, "stereo");
-        assert_eq!(status[1], 66);
+        assert_eq!(status[1], 116, "16 + 2 * 50 dBµV");
         assert!(status[2] < 30 && status[3] < 20);
         assert_eq!(tuner.station_name().as_deref(), Some("TWIN FM"));
+    }
+
+    #[test]
+    fn level_register_uses_dirana3_half_db_scale() {
+        let now = Instant::now();
+        let level_byte = |dbuv: f32| {
+            let mut tuner = Tuner::default();
+            tune_in(&mut tuner, 0, 9030, &[fm(90_300, dbuv)], now);
+            tuner.read(0..2, now)[1]
+        };
+        // 0.5 dB/LSB from -8 dBµV (0 dBµV = 16, 45 dBµV = 106, clamped at 255).
+        assert_eq!(level_byte(45.0), 106);
+        assert_eq!(level_byte(67.9), 152);
+        assert_eq!(level_byte(87.6), 191);
+        assert_eq!(level_byte(130.0), 255);
     }
 
     #[test]
@@ -444,7 +489,7 @@ mod tests {
         let (mut tuner, now) = tuned(8800);
         let status = tuner.read(0..6, now);
         assert_eq!(status[0] & 0x18, 0, "no stereo, no RDS");
-        assert_eq!(status[1], 30, "16 + 14.3 dBµV FM noise floor");
+        assert_eq!(status[1], 45, "16 + 2 * 14.3 dBµV FM noise floor");
         assert!(status[2] > 50);
         assert!(tuner.station_name().is_none());
         assert_eq!(tuner.reception().unwrap().snr(), None);
@@ -484,7 +529,7 @@ mod tests {
         let stations = [fm(90_300, 75.0), fm(90_400, 30.0)];
         tune_in(&mut tuner, 0, 9040, &stations, now);
         let status = tuner.read(0..7, now);
-        assert!(status[1] > 70, "the neighbour's level: {}", status[1]);
+        assert!(status[1] > 140, "the neighbour's level: {}", status[1]);
         assert!(status[2] > 50, "noise");
         assert!(status[3] > 50, "multipath");
     }
@@ -585,10 +630,40 @@ mod tests {
         tune(&mut tuner, 4, 1440, now);
         let status = tuner.read(0..5, now);
         assert_eq!(status[0] >> 5, 7, "AM quality measured");
-        assert_eq!(status[1], 66);
+        assert_eq!(status[1], 116, "16 + 2 * 50 dBµV");
         assert!(tune(&mut tuner, 7, 0, now), "off");
         assert_eq!(tuner.khz(), None);
         assert_eq!(tuner.read(0..5, now)[0], 0);
+    }
+
+    #[test]
+    fn an_af_update_samples_another_frequency_and_stays() {
+        let now = Instant::now();
+        let mut tuner = Tuner::default();
+        let list = [fm(94_200, 68.0), fm(95_600, 39.0)];
+        let af_update = [3 << 4, 0x25, 0x58];
+        assert!(!tuner.write(MODE, &af_update, &list, now), "off, there is nothing to go back to");
+        assert_eq!(tuner.khz(), None);
+        tune_in(&mut tuner, 0, 9420, &list, now);
+        assert!(!tuner.write(MODE, &af_update, &list, now));
+        assert_eq!(tuner.khz(), Some(94_200));
+        assert_eq!(tuner.read(0..1, now)[0] >> 5, 7, "the sample is there");
+        let sample = tuner.read(0..5, now);
+        assert_eq!((sample[0] >> 5, sample[1]), (7, 94), "95.6 MHz, until it is read");
+        let own = tuner.read(0..5, now);
+        assert_eq!((own[0] >> 5, own[1]), (5, 152), "94.2 MHz again");
+    }
+
+    #[test]
+    fn tuning_to_the_same_frequency_drops_an_unread_sample() {
+        let now = Instant::now();
+        let mut tuner = Tuner::default();
+        let list = [fm(94_200, 68.0), fm(95_600, 39.0)];
+        tune_in(&mut tuner, 0, 9420, &list, now);
+        tuner.write(MODE, &[3 << 4, 0x25, 0x58], &list, now);
+        assert!(!tune_in(&mut tuner, 0, 9420, &list, now), "it stays where it is");
+        let own = tuner.read(0..5, now);
+        assert_eq!((own[0] >> 5, own[1]), (5, 152), "94.2 MHz, not the sample of 95.6 MHz");
     }
 
     #[test]

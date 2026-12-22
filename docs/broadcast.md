@@ -109,11 +109,12 @@ frequency and receive anew; a station that keeps its PI keeps sending, with a ne
 radio text (2A), scheduled at standard broadcast proportions (11.4 groups/s total): 75 % 0A
 (~8.6 groups/s, above IEC 62106 / EN 50067's nominal 4 groups/s PS rate) and 25 % 2A (~2.9
 groups/s, close to IEC 62106's 0.2 full 64-character RadioText messages/s). Stations carrying
-ALERT-C traffic use a 16-group cycle: 68.75 % 0A, 12.5 % 2A (about half the IEC text rate to
-make room for traffic), 6.25 % 3A (alternating the two ISO 14819-1 system variants) and 12.5 %
-8A (sent in consecutive pairs for message confirmation). The radio text is the title the
-station's stream announces (its ICY metadata), as broadcasters' RDS encoders send the title
-playing, else the programme's name.
+ALERT-C traffic use a 16-group cycle: 62.5 % 0A (~7.1 groups/s, above IEC 62106's 4 groups/s PS
+rate), 12.5 % 2A (about half the IEC text rate to make room for traffic), 12.5 % 3A (alternating
+the two ISO 14819-1 system variants every 8 groups / ~700 ms so a scanning tuner sees 3A within
+its dwell window) and 12.5 % 8A (sent in consecutive pairs for message confirmation). The radio
+text is the title the station's stream announces (its ICY metadata), as broadcasters' RDS encoders
+send the title playing, else the programme's name.
 
 At a parked car in Hamburg's centre about 250 transmitters reach the antenna above 0 dBµV, the
 city's own (NDR 2, NDR 90,3, Radio Hamburg from Billwerder-Moorfleet) near 87 dBµV; in Frankfurt
@@ -121,31 +122,64 @@ the hr programmes from the Großer Feldberg near 65 dBµV.
 
 ### Simulated traffic
 
-Hamburg NDR 2 (PI `D582`) always carries **one fixed, simulated closure** on the A7 towards
-Hamburg through the Elbtunnel. This message is independent of real traffic and the live audio
-stream. RDS group 3A announces ALERT-C (application `CD46`, German table 1, regional scope,
-emulator service ID 0). Group 8A sends two consecutive copies of event 401 with diversion
-recommended. The separate TP flag identifies NDR 2 as a programme with spoken traffic announcements.
-Northbound travel follows the positive chain. The extent runs back two steps from Othmarschen
-towards Waltershof, so the direction bit in block C is set.
+Stations marked `TMC` in the transmitter catalogue (those with RDS of NDR 1, NDR 2, NDR 90,3, NDR
+Info, N-Joy and Deutschlandfunk, which the German Wikipedia's article
+[Traffic Message Channel](https://de.wikipedia.org/wiki/Traffic_Message_Channel) lists as senders)
+report simulated traffic ([`nac_broadcast::traffic`](../crates/nac-broadcast/src/traffic.rs)),
+independent of real traffic and the live audio stream. The app's **Traffic** checkbox
+(`road_traffic` in `settings.json`) switches between it and clear roads while the unit runs.
 
-Location 12377 comes from the German TMC import at
-[Othmarschen](https://www.openstreetmap.org/node/496073) and
-[Waltershof](https://www.openstreetmap.org/node/496030)
+With traffic on, there are five reports at first, then three to eight most of the time; a new one
+comes every two to eight minutes. A seeded random source draws the place, the kind and how long
+it lasts:
+
+| Kind | Event | Cancelled by | Share | Lasts |
+|---|---|---|---|---|
+| slow traffic | 115 | 128 | 40 % | 10–30 min |
+| queuing traffic | 108 | 128 | 32 % | 10–40 min |
+| stationary traffic | 101 | 128 | 10 % | 8–25 min |
+| accident | 201 | 334 | 10 % | 25–60 min |
+| roadworks | 701 | 801 | 6 % | 1–3 h |
+| closed | 401 | 625 | 2 % | 30–90 min |
+
+A report that is over is followed for three minutes by the "message cancelled" event of its update
+class at the same location. Clearing the roads cancels all reports that way; after that those
+stations send no 3A or 8A groups.
+
+The unit removes its message of that update class at that location and in that direction. It renews
+a message whenever it hears it again. The messages give no duration (code 0), so one it no longer
+hears lasts 15 minutes, a closure or roadworks an hour. It stores up to 1000 messages and keeps
+them over an orderly shutdown. So with traffic switched off the unit may show old reports for a
+while, if it wasn't listening during the cancellation or was restarted; they expire by themselves.
+
+RDS group 3A announces ALERT-C (application `CD46`, German table 1, regional scope, emulator
+service ID 0). Each group cycle carries one message as two consecutive 8A groups, the next cycle
+the next message, so more messages come round more slowly and the station name keeps its rate. The
+separate TP flag identifies those stations as programmes with spoken traffic announcements.
+
+The 18 places lie along a loop: Ring 2 from Altona to Moorfleet, the A 1 south to Harburg, the
+A 7 north through the Elbtunnel to Othmarschen, and the Elbchaussee; three are in the other
+direction. A message names the downstream end; its extent runs back against the direction of
+travel, and the direction bit in block C is set for travel along the positive chain. The short
+piece of the A 39 at Maschen has no location of its own.
+
+The location codes and their chain come from the German TMC import in OpenStreetMap, for example
+[Othmarschen](https://www.openstreetmap.org/node/496073)
 (© [OpenStreetMap contributors](https://www.openstreetmap.org/copyright), ODbL).
 
 ## The radio link
 
-A virtio serial port, `nac-radio`, carrying text lines ([`nac_dirana::link`](../crates/nac-dirana/src/link.rs)
-has the protocol). The host sends the stations on air as a set (`air`, a `station` line each,
-`end`), when it connects and whenever the car moves or a radio text changes; the guest daemon
-`nac-diranad` puts the set on air for both tuners at once. The guest reports each tuner's
-frequency and SNR when they change, and the DSP's primary channel (below). Without a host the
-chip receives its built-in test stations; a host that goes away leaves the last set on air.
-The programme type can be followed by `TP`. The optional station field after alternative
-frequencies carries traffic as
-`event location extent direction` (decimal values followed by `+` or `-`). The extended station line
-requires a matching `nac-diranad`. Older guests reject lines containing the new field.
+A virtio serial port, `nac-radio`, carrying text lines
+([`nac_dirana::link`](../crates/nac-dirana/src/link.rs) has the protocol). The host sends the
+stations on air as a set (`air`, a `station` line each, `end`), when it connects and whenever the
+car moves or a radio text changes; the guest daemon `nac-diranad` puts the set on air for both
+tuners at once. The guest reports each tuner's frequency and SNR when they change, and the DSP's
+primary channel (below). Without a host the chip receives its built-in test stations; a host that
+goes away leaves the last set on air. The programme type can be followed by `TP`. The optional
+station field after alternative frequencies carries traffic as `event location extent direction`
+(decimal values followed by `+` or `-`), several messages separated by commas. The extended
+station line requires a matching `nac-diranad`. Older guests reject lines containing the new
+field.
 
 ## Sound
 
@@ -202,8 +236,9 @@ internet, for the directory and the streams; nothing in the guest gets a network
 If `nactwin-data/broadcast/transmitters.tsv` exists (for example, refreshed with `nac-broadcast
 import --catalogue <that file>`), it overrides the bundled catalogue; if an override file is
 unreadable or malformed, `nactwin` logs the error, shows a notice once, and falls back to the
-bundled catalogue. The car is parked at the place in `nactwin-data/settings.json`, for both the
-GNSS receiver and the radio:
+bundled catalogue. A file from an older import has no `TMC` column, so its stations carry no
+[traffic](#simulated-traffic); import it again. The car is parked at the place in
+`nactwin-data/settings.json`, for both the GNSS receiver and the radio:
 
 ```json
 { "place": { "latitude": 53.5531, "longitude": 9.9925, "altitude": 8 }, "radio_sound": true }
@@ -232,12 +267,17 @@ frequency, with the name of the station it decodes.
 ## Status
 
 - The [FM station list and seek](dirana.md#fm-station-list-and-seek) work through the HMI.
-- Phase diversity reserves the second tuner whenever the first tuner's level sits below the
-  shipped calibration's release threshold (level register 90, i.e. 74 dBµV at the tuner input).
-  In Hamburg, 87.6 MHz (87.6 dBµV) leaks about 75.6 dBµV into the adjacent empty channel
-  87.5 MHz under the 12 dB ITU-R BS.412-9 ±100 kHz rejection, putting it just above that
-  threshold (level register 92) so the second tuner starts scanning even on 87.5 MHz; on an
-  empty channel away from a strong neighbour it stays reserved until a strong station is tuned.
+- Phase diversity reserves the second tuner whenever the first tuner's field strength sits at or
+  below the shipped calibration's release threshold (45 dBµV, i.e. 90 in the chip's 0.5 dBµV
+  units above 0 dBµV, level register 106). On a strong local station in Hamburg (above 45 dBµV
+  with clean SNR), phase diversity releases the second tuner to scan the band; on a weak station
+  or empty channel away from a strong neighbour it stays reserved until a strong station is tuned.
+- Traffic messages come over the second tuner. After its sweep of the band the AM/FM core stops at
+  each programme it found: two seconds at one that sends no RDS 3A group for ALERT-C (AID
+  `0xCD46`), ten at one that does. Every 15 seconds it leaves for another frequency of the
+  programme playing. Then the navigation picks a station with traffic messages and the tuner
+  stays there. With all of Hamburg's stations on air this takes until about three and a half
+  minutes after the start, and longer the more stations carry `TMC`.
 - Early audio tunes the first tuner to 97.7 MHz on a fresh unit. With the local catalogue and
   the ITU-R BS.412-9 adjacent-channel rejection, the model hears only noise in both Hamburg
   (Berlin at 256 km falls well below the 14.3 dBµV noise floor) and Frankfurt (51.7 dBµV from

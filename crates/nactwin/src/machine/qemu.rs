@@ -271,7 +271,7 @@ impl Launcher for QemuLauncher {
         log::info!("the car is parked at {:?}", settings.place);
         let car_settings = CarSettings {
             place: settings.place,
-            broadcast: self.broadcast.as_ref().map(|b| b.settings(&settings.radio_sound)),
+            broadcast: self.broadcast.as_ref().map(|b| b.settings(settings)),
         };
         let car = Car::start(
             &car_settings,
@@ -622,6 +622,12 @@ impl Machine for QemuMachine {
 
     fn wifi(&self) -> Option<nac_csr::wifi::Control> {
         self.worker_state.lock().wifi.clone()
+    }
+
+    fn set_road_traffic(&self, on: bool) {
+        if let Some(car) = &self.car {
+            car.set_road_traffic(on);
+        }
     }
 
     /// The production system has started: what the machine was started with is installed.

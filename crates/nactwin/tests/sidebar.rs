@@ -297,6 +297,12 @@ fn toggling_watchdog_and_radio_sound_in_the_sidebar_saves_settings_json() {
     let loaded = Settings::load(&h.data_dir).unwrap();
     assert_eq!(loaded.watchdog, Watchdog::Log);
     assert!(!loaded.radio_sound);
+    assert!(loaded.road_traffic);
+
+    h.click_text("Traffic (off: clear roads)");
+    let loaded = Settings::load(&h.data_dir).unwrap();
+    assert!(!loaded.road_traffic);
+    assert!(!h.app.settings().effective().road_traffic);
 }
 
 #[test]

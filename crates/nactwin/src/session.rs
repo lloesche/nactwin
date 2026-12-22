@@ -247,14 +247,19 @@ impl Session {
     }
 
     /// Sets the effective settings for the machines started from now on, and pushes live settings
-    /// (such as the virtual Wi-Fi network) to a running local machine immediately.
+    /// (the virtual Wi-Fi network, the traffic) to a running local machine immediately.
     pub fn set_settings(&mut self, settings: EffectiveSettings) {
-        if let Some(unit) = &self.unit
-            && let Some(wifi) = unit.machine.wifi()
-        {
-            wifi.set(settings.wifi.clone());
-        }
         self.settings = settings;
+        if let Some(unit) = &self.unit {
+            self.apply_live_settings(unit.machine.as_ref());
+        }
+    }
+
+    fn apply_live_settings(&self, machine: &dyn Machine) {
+        if let Some(wifi) = machine.wifi() {
+            wifi.set(self.settings.wifi.clone());
+        }
+        machine.set_road_traffic(self.settings.road_traffic);
     }
 
     /// Powers the head unit on (boots the firmware as soon as there is one and nothing else is in
@@ -682,10 +687,8 @@ impl Session {
                     self.notice(text, false);
                 }
                 let endpoints = machine.endpoints().clone();
-                // Sync any live Wi-Fi edits made while the machine was preparing or launching.
-                if let Some(wifi) = machine.wifi() {
-                    wifi.set(self.settings.wifi.clone());
-                }
+                // Sync any live edits made while the machine was preparing or launching.
+                self.apply_live_settings(machine.as_ref());
                 self.unit = Some(Unit { machine, vuc_traffic, installing: Some(media) });
                 Phase::Running { endpoints, version }
             }
@@ -1291,6 +1294,7 @@ mod tests {
             coding: Default::default(),
             place: crate::settings::Place::new(53.55, 9.99, 10.0).unwrap(),
             radio_sound: crate::settings::RadioSound::Off,
+            road_traffic: false,
             watchdog: nac_vuc::config::Watchdog::Log,
             wifi: nac_csr::wifi::Network::default(),
         };

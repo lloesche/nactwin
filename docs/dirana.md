@@ -3,8 +3,9 @@
 The NAC's radio front end is not a tuner chip of its own: it is the NXP **Dirana3** (SAF775x),
 one chip that holds the unit's two AM/FM tuners and its audio DSP. The i.MX talks to it over
 I2C, with two GPIOs (reset and handshake). The firmware boots it (`avDiranaBoot`), the AM/FM
-core (`brsCore`, unit `brs-amfmcore`) drives its tuners, and the audio manager its DSP. (`/dev/spidev2.1`, which
-`brsCore` also names, is the DAB module's link, on units with DAB: a part of its own.)
+core (`brsCore`, unit `brs-amfmcore`) drives its tuners, and the audio manager its DSP.
+(`/dev/spidev2.1`, which `brsCore` also names, is the DAB module's link, on units with DAB: a part
+of its own.)
 
 From the root filesystem of firmware 21.08.90.52: strings and disassembly of `brsCore`,
 `avDiranaBoot.exe`, `libavDiranaCom.so`, `libprodDiranaDomainCfg.so`,
@@ -58,11 +59,17 @@ The first byte of a message tells what it addresses:
 | `f0`–`ff` + 2 bytes | DSP memories | coefficients and tables |
 
 A tuner's read registers, from its base: status (quality read status in bits 7–5: 5 for FM, 7
-for AM once measured; RDS data waiting, bit 4; stereo, bit 3), level (16 + dBµV), ultrasonic
-noise, multipath, frequency offset, IF bandwidth, modulation, RDS status (data available,
-synchronised), RDS blocks A–D (big-endian), RDS block errors (two bits a block). The AM/FM core
-searches by tuning frequency after frequency and judging each by these; it reads RDS by polling
-the status for "data waiting", then the 19 bytes.
+for AM once measured; RDS data waiting, bit 4; stereo, bit 3), level (16 + 2 × dBµV, 0.5 dB/LSB
+from −8 dBµV), ultrasonic noise, multipath, frequency offset, IF bandwidth, modulation, RDS status
+(data available, synchronised), RDS blocks A–D (big-endian), RDS block errors (two bits a block).
+The AM/FM core searches by tuning frequency after frequency and judging each by these; it reads RDS
+by polling the status for "data waiting", then the 19 bytes.
+
+MODE's tuning actions are preset, search, AF update, jump and check. With an **AF update** (3) the
+tuner samples another frequency for a few milliseconds and returns to its own, which plays on. The
+quality registers then hold the sample, with quality read status 7. The AM/FM core polls for that
+status for up to 12 ms, and expects its own frequency's (4 or 5) again after it. It compares a
+programme's alternative frequencies this way, every quarter of a minute or so.
 
 ## In the emulator
 

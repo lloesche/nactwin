@@ -11,6 +11,7 @@
 //!   "language": "german",
 //!   "cluster_theme": 3,
 //!   "radio_sound": true,
+//!   "road_traffic": true,
 //!   "use_pc_microphone": true,
 //!   "watchdog": "reset",
 //!   "clock_offset_minutes": 0,
@@ -32,6 +33,8 @@
 //! - `language`: the car's display language (`"german"` by default). See [`Language::ALL`].
 //! - `radio_sound`: whether the radio's station plays on the PC (default: `true`, as in the car);
 //!   `--radio-sound` overrides it for one run without saving.
+//! - `road_traffic`: whether there is simulated traffic around Hamburg, which the NDR stations and
+//!   Deutschlandfunk report over RDS-TMC (default: `true`); `false` clears the roads. Applies live.
 //! - `use_pc_microphone`: whether the head unit's microphone forwards this PC's default microphone
 //!   while voice recognition opens capture (default: `true`). When `false`, the unit hears silence
 //!   and the PC's microphone is never opened.
@@ -192,6 +195,8 @@ pub struct Settings {
     pub driving_aids: nac_vuc::can::DrivingAids,
     pub vehicle_settings: nac_vuc::can::VehicleSettings,
     pub radio_sound: bool,
+    /// Simulated traffic on the roads around Hamburg, reported over RDS-TMC.
+    pub road_traffic: bool,
     /// Forward the PC's default microphone while the head unit captures voice input.
     pub use_pc_microphone: bool,
     #[serde(with = "watchdog_serde")]
@@ -276,6 +281,7 @@ impl Default for Settings {
             driving_aids: Default::default(),
             vehicle_settings: Default::default(),
             radio_sound: true,
+            road_traffic: true,
             use_pc_microphone: true,
             watchdog: Watchdog::Reset,
             shutdown_media_evo: false,
@@ -306,6 +312,8 @@ pub struct EffectiveSettings {
     pub coding: nac_image::factory::Coding,
     pub place: Place,
     pub radio_sound: RadioSound,
+    /// Whether there is simulated traffic at the start (changes also apply live while running).
+    pub road_traffic: bool,
     pub watchdog: Watchdog,
     /// Initial virtual Wi-Fi network configuration (changes also apply live while running).
     pub wifi: nac_csr::wifi::Network,
@@ -403,6 +411,7 @@ impl UserSettings {
         EffectiveSettings {
             place,
             radio_sound,
+            road_traffic: self.saved.road_traffic,
             watchdog,
             coding: self.saved.coding.clone(),
             wifi: self.saved.wifi.clone(),
@@ -528,6 +537,15 @@ impl UserSettings {
     /// Whether the user configured a custom starting place (either saved or via `--place`).
     pub fn has_custom_place(&self) -> bool {
         self.overrides.place.is_some() || self.saved.place.is_some()
+    }
+
+    /// Updates the persisted simulated-traffic toggle. Returns `true` if the setting changed.
+    pub fn set_road_traffic(&mut self, on: bool) -> bool {
+        if self.saved.road_traffic == on {
+            return false;
+        }
+        self.saved.road_traffic = on;
+        true
     }
 
     /// Updates the GPS position and optional city unless overridden on the command line.
@@ -924,6 +942,7 @@ mod tests {
             climate: nac_vuc::can::climate::Climate { rear: false, ..Default::default() },
             driving_aids: nac_vuc::can::DrivingAids { lane_keeping: true, ..Default::default() },
             radio_sound: false,
+            road_traffic: false,
             use_pc_microphone: false,
             watchdog: Watchdog::Log,
             shutdown_media_evo: true,

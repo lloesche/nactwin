@@ -388,7 +388,7 @@ mod tests {
         assert_eq!(chip.tuners()[0].khz(), Some(99_900));
         assert_eq!(chip.tuners()[0].station_name().as_deref(), Some("POP HITS"));
         let status = read(&mut chip, &[0x00], 6);
-        assert_eq!(status[1], 66, "the station's level");
+        assert_eq!(status[1], 116, "the station's level");
         assert_eq!(read(&mut chip, &[0xe0, 0x00], 3), [0x10, 0x27, 0x06], "read back");
         // the second tuner is apart
         assert_eq!(chip.tuners()[1].khz(), None);
@@ -401,15 +401,15 @@ mod tests {
     fn new_stations_on_air_are_received_where_the_tuners_are() {
         let mut chip = chip();
         write(&mut chip, &[0x00, 0x10, 0x27, 0x06]);
-        assert_eq!(read(&mut chip, &[0x00], 2)[1], 66);
+        assert_eq!(read(&mut chip, &[0x00], 2)[1], 116);
         chip.take_events();
         let louder = stations::parse_station("99.9 70 3 | D451 | 0 | NDR 90,3").unwrap();
         chip.set_stations(vec![louder]);
-        assert_eq!(read(&mut chip, &[0x00], 2)[1], 86, "the new level");
+        assert_eq!(read(&mut chip, &[0x00], 2)[1], 156, "the new level");
         assert_eq!(chip.tuners()[0].station_name().as_deref(), Some("NDR 90,3"));
         assert_eq!(chip.take_events(), [], "the tuner stayed where it was");
         chip.set_stations(Vec::new());
-        assert_eq!(read(&mut chip, &[0x00], 2)[1], 30, "noise");
+        assert_eq!(read(&mut chip, &[0x00], 2)[1], 45, "noise");
     }
 
     #[test]

@@ -17,7 +17,7 @@ use nac_broadcast::transmitter::Catalogue;
 use nac_gnss::fix::Fix;
 use nac_gnss::host::PositionLink;
 
-use crate::settings::{Place, RadioSound};
+use crate::settings::{EffectiveSettings, Place, RadioSound};
 
 /// Optional local transmitter catalogue override in the data folder (`nac-broadcast import`
 /// makes it).
@@ -65,15 +65,19 @@ impl BroadcastSource {
         (BroadcastSource { catalogue: Arc::new(catalogue), streams }, notice)
     }
 
-    /// Builds the radio's broadcast settings for `radio_sound`.
-    pub fn settings(&self, radio_sound: &RadioSound) -> BroadcastSettings {
-        let output = match radio_sound {
+    /// Builds the radio's broadcast settings for a machine started with `settings`.
+    pub fn settings(&self, settings: &EffectiveSettings) -> BroadcastSettings {
+        let output = match &settings.radio_sound {
             RadioSound::Speakers => Some(Output::Speakers),
             RadioSound::Off => None,
             RadioSound::Record(file) => Some(Output::Record(file.clone())),
         };
         let sound = output.map(|output| Sound { output, streams: Some(self.streams.clone()) });
-        BroadcastSettings { catalogue: Arc::clone(&self.catalogue), sound }
+        BroadcastSettings {
+            catalogue: Arc::clone(&self.catalogue),
+            sound,
+            traffic: settings.road_traffic,
+        }
     }
 }
 
@@ -152,6 +156,13 @@ impl Car {
             broadcast.move_to(pos);
         }
     }
+
+    /// Puts simulated traffic on the roads, or clears them.
+    pub fn set_road_traffic(&self, on: bool) {
+        if let Some(broadcast) = &self.broadcast {
+            broadcast.set_traffic(on);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -221,7 +232,11 @@ mod tests {
         .unwrap();
         let settings = CarSettings {
             place: start,
-            broadcast: Some(BroadcastSettings { catalogue: Arc::new(catalogue), sound: None }),
+            broadcast: Some(BroadcastSettings {
+                catalogue: Arc::new(catalogue),
+                sound: None,
+                traffic: false,
+            }),
         };
         let mut car = Car::start(
             &settings,

@@ -5,19 +5,22 @@
 //! and plays the station the first tuner receives or the hiss between FM stations
 //! ([`crate::audio`]) when the DSP selects the tuner, at the volume and mute it sets. The titles
 //! the station's stream announces become its radio text, as the broadcasters' own RDS encoders
-//! do. Where the car is belongs to its owner (the app, the `nac-broadcast` tool), which also
-//! tells the GNSS receiver.
+//! do; the simulated traffic ([`crate::traffic`]) goes out with the stations that report it. Where
+//! the car is belongs to its owner (the app, the `nac-broadcast` tool), which also tells the GNSS
+//! receiver.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nac_dirana::dsp::Primary;
 use nac_dirana::link::{GuestMessage, HostMessage, TunerState, VERSION};
 use nac_dirana::radio::Reception as TunerReception;
+use nac_dirana::rds::Traffic as TrafficMessage;
 use nac_dirana::stations::{Band, Station};
 use nac_link::{LinkClient, Traffic};
 
@@ -25,11 +28,15 @@ use crate::audio::{Output, Player, Reception, Tuning};
 use crate::geo::Position;
 use crate::reception::{self, Received};
 use crate::streams::Directory;
+use crate::traffic::Roads;
 use crate::transmitter::Catalogue;
 
 /// Emulator choice: the car's amplifier, calibrated so the unit's maximum volume (30,
 /// a DSP gain of 0.0630 on FM) reaches full scale on the PC.
 const AMPLIFIER_GAIN: f32 = 1.0 / 0.0630;
+
+/// How often the simulated traffic is looked at.
+const TRAFFIC_TICK: Duration = Duration::from_secs(5);
 
 /// The gain at the amplifier's output, before the player limits it to full scale.
 fn output_gain(primary: Primary) -> f32 {
@@ -42,6 +49,8 @@ pub struct Settings {
     pub catalogue: Arc<Catalogue>,
     /// Where the radio's sound goes; `None`: silence.
     pub sound: Option<Sound>,
+    /// Whether there is simulated traffic on the roads.
+    pub traffic: bool,
 }
 
 /// Where the radio's sound goes, and the optional local cache for stream lookups layered over
@@ -61,6 +70,8 @@ enum Event {
     /// A line from the emulated tuners.
     Radio(String),
     Moved(Position),
+    /// Traffic on the roads, or clear ones.
+    Traffic(bool),
     /// A programme's stream announced a title.
     Title {
         programme: String,
@@ -95,12 +106,18 @@ impl Broadcast {
                 Arc::new(titles),
             )
         });
+        let since_1970 = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        let mut roads = Roads::new(since_1970.as_nanos() as u64);
+        roads.switch(settings.traffic);
         let service = Service {
             catalogue: settings.catalogue,
             place,
             air: Vec::new(),
             told: Vec::new(),
             titles: HashMap::new(),
+            started: Instant::now(),
+            roads,
+            messages: Vec::new(),
             tuner: TunerState { channel: None, snr: None },
             primary: Primary::RESET,
             radio,
@@ -117,6 +134,11 @@ impl Broadcast {
     /// The car is at `place` now.
     pub fn move_to(&self, place: Position) {
         let _ = self.events.send(Event::Moved(place));
+    }
+
+    /// Puts simulated traffic on the roads, or clears them.
+    pub fn set_traffic(&self, on: bool) {
+        let _ = self.events.send(Event::Traffic(on));
     }
 }
 
@@ -136,6 +158,10 @@ struct Service {
     told: Vec<Received>,
     /// The titles programmes' streams last announced.
     titles: HashMap<String, String>,
+    /// The clock of `roads`, the traffic on them, and the messages on air about it.
+    started: Instant,
+    roads: Roads,
+    messages: Vec<TrafficMessage>,
     /// What the first tuner receives, and the DSP's channel it plays on.
     tuner: TunerState,
     primary: Primary,
@@ -145,24 +171,39 @@ struct Service {
 
 impl Service {
     fn run(mut self, inbox: &Receiver<Event>) {
+        self.messages = self.roads.messages();
         self.receive_where_the_car_is();
         loop {
-            match inbox.recv() {
+            self.pass_time();
+            match inbox.recv_timeout(TRAFFIC_TICK) {
                 Ok(Event::Radio(line)) => self.radio_says(&line),
                 Ok(Event::Moved(place)) => {
                     self.place = place;
                     self.receive_where_the_car_is();
                 }
+                Ok(Event::Traffic(on)) => self.roads.switch(on),
                 Ok(Event::Title { programme, title }) => {
                     log::info!("radio: {programme} plays {title}");
                     self.titles.insert(programme, title);
                     self.tell_air();
                 }
-                Ok(Event::Close) | Err(_) => {
+                Err(RecvTimeoutError::Timeout) => {}
+                Ok(Event::Close) | Err(RecvTimeoutError::Disconnected) => {
                     log::info!("radio: the broadcast service stopped");
                     return;
                 }
             }
+        }
+    }
+
+    /// Lets time pass on the roads, and tells the tuners what is new there.
+    fn pass_time(&mut self) {
+        self.roads.advance(self.started.elapsed().as_secs() as u32);
+        let messages = self.roads.messages();
+        if messages != self.messages {
+            log::info!("radio: {} traffic messages on air", messages.len());
+            self.messages = messages;
+            self.tell_air();
         }
     }
 
@@ -196,19 +237,22 @@ impl Service {
         }
     }
 
-    /// Sends the stations on air, each with the title its programme plays as its radio text,
-    /// unless the tuners would receive them as they do.
+    /// Sends the stations on air, each with the title its programme plays as its radio text and
+    /// the traffic messages if it reports them, unless the tuners would receive them as they do.
     fn tell_air(&mut self) {
         let air: Vec<Received> = self
             .air
             .iter()
             .cloned()
             .map(|mut received| {
-                let programme = &self.catalogue.transmitters()[received.transmitter].programme;
-                if let (Some(rds), Some(title)) =
-                    (&mut received.station.programme, self.titles.get(programme))
-                {
-                    rds.text = reception::rds_text(title);
+                let transmitter = &self.catalogue.transmitters()[received.transmitter];
+                if let Some(rds) = &mut received.station.programme {
+                    if let Some(title) = self.titles.get(&transmitter.programme) {
+                        rds.text = reception::rds_text(title);
+                    }
+                    if transmitter.tmc {
+                        rds.traffic.clone_from(&self.messages);
+                    }
                 }
                 received
             })

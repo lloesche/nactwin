@@ -150,6 +150,7 @@ impl Site<'_> {
                         .filter(|ps| !ps.trim().is_empty()),
                     programme: name,
                     site: self.name.to_owned(),
+                    tmc: false,
                 })
             })
             .collect()
