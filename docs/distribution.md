@@ -4,14 +4,16 @@
 which it unpacks on first start. This page lists every file in it with its origin and licence, as
 a basis for publishing the executable. It describes what `make release` builds: `make` lets
 `local.mk` replace parts of the runtime (its kernel, QEMU, Mesa and others) with files from
-elsewhere, `make release` refuses that.
+elsewhere, `make release` refuses that. The page covers the executables for Windows and Linux, not
+yet the one for macOS.
 
 **Nothing in it comes from the vehicle's firmware or another proprietary source.** The build needs
 no firmware ([External files](emulator.md#external-files)), and everything is built from this
-repository or from files that [`manifest.json`](../crates/nac-fetch/manifest.json) pins. Some
-files have the names of firmware files because the firmware looks for them there; they are our
-own. What the emulator needs of the firmware, it takes at run time from the update package the
-user supplies.
+repository or from files that [`manifest.json`](../crates/nac-fetch/manifest.json) pins, except for
+the static libraries that `qemu-arm` (glibc, GLib, PCRE2 and zlib-ng) and OpenSSH (musl) take from
+the Linux system that builds them. Some files have the names of firmware files because the firmware
+looks for them there; they are our own. What the emulator needs of the firmware, it takes at run
+time from the update package the user supplies.
 
 ## Built from this repository
 
@@ -66,6 +68,23 @@ In the Windows executable, in `qemu/`: QEMU 11.2.0 with only the parts the machi
 The sources of the GPL and LGPL parts are the archives that
 [`manifest.json`](../crates/nac-fetch/manifest.json) pins, built with
 [`emu/qemu`](../emu/qemu); QEMU's release also holds those of SeaBIOS and iPXE.
+
+## QEMU for Linux
+
+In the Linux executable, `qemu/` differs from the one for Windows in this:
+
+| File in `qemu/` | Source | Licence |
+|---|---|---|
+| `qemu-system-x86_64` | as on Windows, but without GLib, PCRE2, usbredir and virglrenderer, which are in the files below, and without proxy-libintl and mingw-w64's C runtime | GPL-2.0-only |
+| `lib/libglib-2.0.so.0`, `lib/libgmodule-2.0.so.0` | GLib 2.90.3 | LGPL-2.1-or-later |
+| linked into GLib | PCRE2 10.50 | BSD-3-Clause |
+| `lib/libepoxy.so.0` | libepoxy 1.5.10, in place of `libepoxy-0.dll` | MIT |
+| `share/*.so` | QEMU's modules for sound, graphics and USB redirection | GPL-2.0-only |
+| linked into the modules | usbredir 0.15.0 (its parser) | LGPL-2.1-or-later |
+| | libdrm 2.4.124, pixman 0.46.4, virglrenderer 1.3.0 | MIT |
+
+It has no ANGLE, libc++ or `zlib1.dll`. glibc, `libgbm`, `libEGL` and `libpulse` are the system's
+and not in the executable.
 
 ## In the program
 

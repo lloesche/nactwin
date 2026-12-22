@@ -80,8 +80,10 @@ mod tests {
         let (linux, macos) = (paths(&["qemu"], "linux-x86_64"), paths(&["qemu"], "macos-aarch64"));
         assert!(linux.contains(&"glib.tar.xz") && macos.contains(&"glib.tar.xz"));
         assert!(linux.contains(&"python-linux.tar.gz") && !macos.contains(&"python-linux.tar.gz"));
-        // Windows builds QEMU in WSL.
-        assert_eq!(paths(&["qemu"], "windows-x86_64"), linux);
+        // Windows builds its own QEMU in WSL, without the sound of the one for Linux.
+        let mut windows = linux.clone();
+        windows.retain(|path| *path != "pulseaudio.tar.xz");
+        assert_eq!(paths(&["qemu"], "windows-x86_64"), windows);
         assert_eq!(paths(&["kernel"], "macos-aarch64"), ["linux.tar.xz", "cryptodev-linux.tar.gz"]);
         assert!(select(&entries, &["kernle".into()], "linux-x86_64").is_err());
     }

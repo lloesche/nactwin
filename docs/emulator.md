@@ -672,9 +672,9 @@ below and has the devices and backends the machine uses.
 | Built on | x86-64 Linux, or Windows in WSL, with Zig | x86-64 Linux with Zig | Apple silicon with Apple's command line tools |
 | Accelerator | WHPX | KVM | HVF |
 | Client graphics (virgl) | ANGLE on Direct3D 11 | the system's EGL and GBM | none |
-| Sound | DirectSound | PulseAudio, PipeWire, ALSA | Core Audio |
+| Sound | DirectSound | PulseAudio | Core Audio |
 | Libraries beside the program | libepoxy, ANGLE's `libEGL` and `libGLESv2` with `libc++` and `zlib1` | glib, gmodule and libepoxy in `lib/` | none |
-| Libraries of the system | Windows' own | glibc; loaded when used: `libgbm`, `libEGL`, `libpulse`, `libpipewire`, `libasound` | macOS' own |
+| Libraries of the system | Windows' own | glibc; loaded when used: `libgbm`, `libEGL`, `libpulse` | macOS' own |
 
 The compiler, Python, meson, ninja and pkgconf are among the pinned files; the few other tools it
 needs are checked first. `QEMU_SYSTEM=windows` builds the one for Windows on Linux too. ANGLE and its
@@ -1079,4 +1079,6 @@ the first production boot right after a fresh install or firmware update.
 ## Roadmap
 
 The [virtual dashboard](dashboard.md) ships as a single executable on Windows. Linux
-packaging with QEMU and the macOS port remain open. QEMU (GPL-2) ships with its source offer.
+packaging with QEMU and the macOS port remain open. What
+publishing the executable still takes is in
+[What is missing for publishing](distribution.md#what-is-missing-for-publishing).

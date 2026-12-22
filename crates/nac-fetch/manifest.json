@@ -203,34 +203,14 @@
     "path": "virglrenderer.tar.bz2"
   },
   {
-    "name": "alsa-lib",
-    "version": "1.2.16.1",
-    "licence": "LGPL-2.1-or-later",
-    "url": "https://www.alsa-project.org/files/pub/lib/alsa-lib-1.2.16.1.tar.bz2",
-    "sha256": "f740db7f488255944ffd4428416ee3390a96742856916433df468c281436480e",
-    "group": "qemu",
-    "hosts": ["linux-x86_64", "windows-x86_64"],
-    "path": "alsa-lib.tar.bz2"
-  },
-  {
     "name": "pulseaudio",
     "version": "17.0",
     "licence": "LGPL-2.1-or-later",
     "url": "https://freedesktop.org/software/pulseaudio/releases/pulseaudio-17.0.tar.xz",
     "sha256": "053794d6671a3e397d849e478a80b82a63cb9d8ca296bd35b73317bb5ceb87b5",
     "group": "qemu",
-    "hosts": ["linux-x86_64", "windows-x86_64"],
+    "hosts": ["linux-x86_64"],
     "path": "pulseaudio.tar.xz"
-  },
-  {
-    "name": "pipewire",
-    "version": "1.0.9",
-    "licence": "MIT",
-    "url": "https://gitlab.freedesktop.org/pipewire/pipewire/-/archive/1.0.9/pipewire-1.0.9.tar.gz",
-    "sha256": "a295b3856bc7f55f70be5273f6bad4410cc7893f9ae376f0c04c64357ff824ce",
-    "group": "qemu",
-    "hosts": ["linux-x86_64", "windows-x86_64"],
-    "path": "pipewire.tar.gz"
   },
   {
     "name": "angle for windows",
