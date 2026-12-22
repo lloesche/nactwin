@@ -14,11 +14,15 @@
 //! from [`STEREO_SNR`] on, RDS from [`RDS_SNR`], every group only from [`RDS_CLEAN_SNR`] on.
 //! When the stations change (the car moves), the tuners keep their frequency and receive anew.
 //!
+//! An AF update is the exception to tuning: the tuner looks at the frequency for a few
+//! milliseconds and goes back to its own. The status then says that the quality registers hold
+//! that sample, until the host has read them.
+//!
 //! The tuner's read registers, from subaddress 0 (FM; AM stops after the quality):
 //!
 //! | Byte | Register | Here |
 //! |---|---|---|
-//! | 0 | status: quality read status (bits 7–5: 5 for FM, 7 for AM once measured), RDS data available (bit 4), stereo (bit 3) | measured at once |
+//! | 0 | status: quality read status (bits 7–5: 5 for FM, 7 for AM once measured; 7 on FM for an AF update's sample), RDS data available (bit 4), stereo (bit 3) | measured at once |
 //! | 1 | level, 16 + 2 × dBµV (0.5 dB/LSB from −8 dBµV) | everything at the frequency, wanted or not |
 //! | 2 | ultrasonic noise | from the SNR: low on a clean signal, high on noise |
 //! | 3 | multipath | the wanted station's, high on noise |
@@ -42,6 +46,8 @@ use crate::stations::{Band, Station};
 pub const STATUS_SIZE: usize = 19;
 /// Where the RDS blocks are among them.
 const RDS_BLOCKS: Range<usize> = 8..16;
+/// Where the quality registers are among them.
+const QUALITY: Range<usize> = 1..7;
 /// The time between two RDS groups.
 const GROUP_INTERVAL: Duration = Duration::from_micros(87_600);
 
@@ -118,6 +124,8 @@ enum Command {
     /// No tuning action, or a band the firmware doesn't use (1, 5, 6): the tuner stays.
     Keep,
     Off,
+    /// Samples another frequency's quality; the tuner stays on its own.
+    Sample(Channel),
     Tune(Channel),
 }
 
@@ -127,6 +135,7 @@ impl Command {
         match ((mode >> 4) & 7, mode & 7) {
             (_, 7) => Command::Off,
             (0, _) => Command::Keep,
+            (3, 0) => Command::Sample(Channel { band: Band::Fm, khz: frequency * 10 }),
             (_, 0) => Command::Tune(Channel { band: Band::Fm, khz: frequency * 10 }),
             (_, 2..=4) => Command::Tune(Channel { band: Band::Am, khz: frequency }),
             _ => Command::Keep,
@@ -202,6 +211,11 @@ impl Reception {
     }
 }
 
+/// Whether a read of `range` takes in any of `registers`.
+fn overlap(range: &Range<usize>, registers: &Range<usize>) -> bool {
+    range.start < registers.end && range.end > registers.start
+}
+
 /// Signal power relative to 1 µV², from dBµV, and back.
 fn power(dbuv: f32) -> f64 {
     10f64.powf(f64::from(dbuv) / 10.0)
@@ -223,6 +237,8 @@ pub struct Tuner {
 struct Tuned {
     channel: Channel,
     reception: Reception,
+    /// What an AF update found at another frequency, until the host reads it.
+    sample: Option<Reception>,
     /// The station's RDS, where it sends any.
     rds: Option<Transmitter>,
     /// The group waiting to be read, and when the next one comes.
@@ -260,8 +276,8 @@ impl Tuner {
     }
 
     /// The host writes `data` from register `register` on (what runs past the last one is
-    /// lost). Writing MODE tunes, with the frequency written with it or before. Returns whether
-    /// the tuner went to another frequency or off.
+    /// lost). Writing MODE tunes, or samples another frequency, with the frequency written with
+    /// it or before. Returns whether the tuner went to another frequency or off.
     pub fn write(
         &mut self,
         register: usize,
@@ -279,6 +295,12 @@ impl Tuner {
         match Command::decode(self.registers[MODE], frequency) {
             Command::Keep => false,
             Command::Off => self.on.take().is_some(),
+            Command::Sample(channel) => {
+                if let Some(tuned) = &mut self.on {
+                    tuned.sample = Some(Reception::at(channel, stations));
+                }
+                false
+            }
             Command::Tune(channel) if self.channel() == Some(channel) => false,
             Command::Tune(channel) => {
                 self.on = Some(Tuned::new(channel, stations, now));
@@ -309,6 +331,7 @@ impl Tuned {
         let mut tuned = Tuned {
             channel,
             reception: Reception::at(channel, stations),
+            sample: None,
             rds: None,
             waiting: None,
             next_group: now + GROUP_INTERVAL,
@@ -340,23 +363,26 @@ impl Tuned {
 
     fn read(&mut self, range: Range<usize>, now: Instant) -> [u8; STATUS_SIZE] {
         self.receive_rds(now);
-        let measured: u8 = match self.channel.band {
-            Band::Fm => 5,
-            Band::Am => 7,
+        let measured: u8 = match (self.channel.band, self.sample) {
+            (Band::Fm, None) => 5,
+            (Band::Am, _) | (Band::Fm, Some(_)) => 7,
         };
         let stereo = self.channel.band == Band::Fm
             && self.reception.snr().is_some_and(|snr| snr >= STEREO_SNR);
         let mut registers = [0; STATUS_SIZE];
         registers[0] =
             measured << 5 | u8::from(self.waiting.is_some()) << 4 | u8::from(stereo) << 3;
-        registers[1..7].copy_from_slice(&self.reception.registers());
+        registers[QUALITY].copy_from_slice(&self.sample.unwrap_or(self.reception).registers());
+        if overlap(&range, &QUALITY) {
+            self.sample = None;
+        }
         if let Some(group) = self.waiting {
             // available and synchronised
             registers[7] = 0x90;
             for (i, block) in group.iter().enumerate() {
                 registers[8 + 2 * i..10 + 2 * i].copy_from_slice(&block.to_be_bytes());
             }
-            if range.start < RDS_BLOCKS.end && range.end > RDS_BLOCKS.start {
+            if overlap(&range, &RDS_BLOCKS) {
                 self.waiting = None;
             }
         }
@@ -605,6 +631,24 @@ mod tests {
         assert!(tune(&mut tuner, 7, 0, now), "off");
         assert_eq!(tuner.khz(), None);
         assert_eq!(tuner.read(0..5, now)[0], 0);
+    }
+
+    #[test]
+    fn an_af_update_samples_another_frequency_and_stays() {
+        let now = Instant::now();
+        let mut tuner = Tuner::default();
+        let list = [fm(94_200, 68.0), fm(95_600, 39.0)];
+        let af_update = [3 << 4, 0x25, 0x58];
+        assert!(!tuner.write(MODE, &af_update, &list, now), "off, there is nothing to go back to");
+        assert_eq!(tuner.khz(), None);
+        tune_in(&mut tuner, 0, 9420, &list, now);
+        assert!(!tuner.write(MODE, &af_update, &list, now));
+        assert_eq!(tuner.khz(), Some(94_200));
+        assert_eq!(tuner.read(0..1, now)[0] >> 5, 7, "the sample is there");
+        let sample = tuner.read(0..5, now);
+        assert_eq!((sample[0] >> 5, sample[1]), (7, 94), "95.6 MHz, until it is read");
+        let own = tuner.read(0..5, now);
+        assert_eq!((own[0] >> 5, own[1]), (5, 152), "94.2 MHz again");
     }
 
     #[test]

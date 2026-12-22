@@ -27,7 +27,7 @@
 87700	50.556439	6.236077	100	50	H	ND	-	-	WDR 5	Rundfunksender Monschau
 87700	49.457215	8.968878	100	0.01	H	ND	D3A2	SWR Kult	SWR Kultur	Sender Eberbach
 87700	54.791839	9.503394	100	10	H	200-210,260-290	D384	NDR Info	NDR Info	Sender Flensburg	TMC
-87700	48.633650	9.831340	100	0.2	H	120-250	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Geislingen an der Steige	TMC
+87700	48.633650	9.831340	100	0.2	H	120-250	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Geislingen an der Steige
 87700	50.622358	12.870269	100	100	H	ND	D3C3	  MDR   	MDR Kultur	Sender Geyer
 87700	51.914639	10.468286	100	0.5	H	160-110	D38A	RADIO 21	Radio 21	Sender Goslar
 87700	50.022558	8.277069	100	1	H	ND	D3A1	SWR1 RP 	SWR1 Rheinland-Pfalz	Sender Mainz-Kastel
@@ -48,7 +48,7 @@
 87800	48.191664	16.255064	100	0.8	M	80-150,280-340	A201	  OE 1  	Ö1	Sender Himmelhof
 87800	47.478513	10.641948	100	0.15	H	70-100,180-200,280-320	A201	  OE 1  	Ö1	Sender Reutte-Hahnenkamm
 87800	47.723000	13.009000	100	0.1	H	ND	-	BR24    	BR24	Sender Untersberg
-87800	52.977306	9.606733	100	2	H	100-180	D383	NDR Kult	NDR Kultur	Sender Visselhövede	TMC
+87800	52.977306	9.606733	100	2	H	100-180	D383	NDR Kult	NDR Kultur	Sender Visselhövede
 87900	52.520803	13.409450	100	1	H	ND	1023	STAR FM 	Star FM	Berliner Fernsehturm
 87900	47.571761	7.687110	100	5	H	20-110	D301	SWR1 BW 	SWR1 Baden-Württemberg	Fernsehturm St. Chrischona
 87900	48.515061	8.365483	100	0.1	H	ND	DB04	SWR4 FR 	SWR4 Baden-Württemberg	Rinkenturm
@@ -63,7 +63,7 @@
 88000	48.946406	11.428764	100	10	V	ND	D314	BR-KLASS	BR-Klassik	Sender Gelbelsee
 88000	50.126794	11.845194	100	5	H	350-290	DA1A	EUROHERZ	Radio Euroherz	Sender Großer Waldstein
 88000	49.340669	7.015742	100	100	H	280-130	D3B1	  SR 1  	SR 1 Europawelle	Sender Göttelborner Höhe
-88000	53.858525	10.688828	100	0.5	H	ND	D383	NDR Kult	NDR Kultur	Sender Lübeck-Wallanlagen	TMC
+88000	53.858525	10.688828	100	0.5	H	ND	D383	NDR Kult	NDR Kultur	Sender Lübeck-Wallanlagen
 88000	52.902794	6.403537	100	93	H	ND	-	-	NPO Radio 2	Sendeturm Smilde
 88100	53.499581	10.190611	100	0.1	H	90-150	1451	8090OAHH	Oldie Antenne Hamburg	Fernmeldeturm Hamburg-Lohbrügge
 88100	51.621912	8.996885	100	4	H	ND	-	-	Radio Hochstift	Fernmeldeturm Willebadessen
@@ -85,7 +85,7 @@
 88200	51.914639	10.468286	100	0.1	H	90-310	D881	NDR 1 BS	NDR 1 Niedersachsen	Sender Goslar	TMC
 88200	50.585649	8.454049	100	0.5	H	ND	-	RADIOBOB	Radio Bob	Sender Klein Altenstädten
 88200	55.122822	9.186148	100	5	V	280-350,60-90	9619	THEVOICE	The Voice	Sender Rangstrup
-88200	54.129459	12.126515	100	160	H	40-140	D383	NDR Kult	NDR Kultur	Sender Rostock-Toitenwinkel	TMC
+88200	54.129459	12.126515	100	160	H	40-140	D383	NDR Kult	NDR Kultur	Sender Rostock-Toitenwinkel
 88200	48.521747	13.487375	100	3	H	160-220	A203	  OE 3  	Hitradio Ö3	Sender Schardenberg
 88200	50.884881	8.040294	100	0.5	H	ND	DB9D	  SIEGEN	Radio Siegen	Sender Siegen-Giersberg
 88200	47.629028	15.859111	100	9	H	30-80	A203	  OE 3  	Hitradio Ö3	Sender Sonnwendstein
@@ -134,7 +134,7 @@
 88600	49.466386	6.396903	100	5	H	300-60	D3B2	SRkultur	SR kultur	Sender Moseltal
 88600	50.612414	10.745042	100	1	H	190-160	D7F9	LANDESW.	Landeswelle Thüringen	Sender Suhl-Erleshügel
 88600	56.098771	10.216746	100	0.65	V	220-40	9205	NOVA fm 	Nova fm	Sender Søsterhøj
-88600	49.242625	6.817842	100	0.1	H	20-160	D220	DKULTUR 	Deutschlandradio Kultur	Sender Völklingen	TMC
+88600	49.242625	6.817842	100	0.1	H	20-160	D220	DKULTUR 	Deutschlandradio Kultur	Sender Völklingen
 88600	47.729167	7.348889	100	100	H	200-40	F202	 CULTURE	France Culture	Sendeturm Mulhouse-Belvédère
 88600	52.902794	6.403537	100	40	H	ND	-	-	NPO 3FM	Sendeturm Smilde
 88700	53.205056	8.235072	100	0.2	H	ND	1888	NORDSEE 	Radio Nordseewelle	Fernmeldeturm Wahnbek
@@ -150,9 +150,9 @@
 88800	54.332506	8.788957	100	0.5	H	60-90,190-240,270-340	D385	 N-JOY  	N-Joy	Sender Garding	TMC
 88800	51.356300	7.134100	270.9	100	H	ND	D395	WDR 5   	WDR 5	Sender Langenberg
 88800	48.384678	14.254575	100	100	H	ND	A203	  OE 3  	Hitradio Ö3	Sender Lichtenberg
-88800	52.977306	9.606733	100	1	H	100-180	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Visselhövede	TMC
+88800	52.977306	9.606733	100	1	H	100-180	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Visselhövede
 88900	54.071444	12.077942	100	2	H	130-250,290-300,340-90	D385	 N-JOY  	N-Joy	Fernmeldeturm Rostock	TMC
-88900	50.186078	7.604397	100	0.1	H	260-30	D220	DKULTUR 	Deutschlandradio Kultur	Sender Boppard-Fleckertshöhe	TMC
+88900	50.186078	7.604397	100	0.1	H	260-30	D220	DKULTUR 	Deutschlandradio Kultur	Sender Boppard-Fleckertshöhe
 88900	49.323000	11.381000	175.5	25	H	ND	D511	B1 Fran 	Bayern 1	Sender Dillberg
 88900	49.463395	6.095921	100	100	H	270-40	7210	 RTL.lu 	RTL Radio Lëtzebuerg	Sender Düdelingen
 88900	54.180408	7.883275	100	0.16	H	310-110	D3E1	NDR 1 SH	NDR 1 Welle Nord	Sender Helgoland	TMC
@@ -178,7 +178,7 @@
 89100	47.548611	10.570278	100	0.05	H	ND	D312	Bayern 2	Bayern 2	Breitenberg (Tannheimer Berge)
 89100	48.903028	11.162583	100	0.01	H	ND	-	BAYERN 1	Bayern 1	Eichstätt
 89100	49.111692	9.251006	100	0.5	H	ND	D40A	ANTENNE1	Antenne 1	Fernmeldeturm Heilbronn
-89100	53.563056	9.975833	100	0.05	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Heinrich-Hertz-Turm	TMC
+89100	53.563056	9.975833	100	0.05	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Heinrich-Hertz-Turm
 89100	49.246503	7.279911	100	5	H	ND	D3B3	  SR 3  	SR 3 Saarlandwelle	Sender Blieskastel
 89100	52.382811	14.425831	100	5	H	ND	D332	 radio1 	Radio Eins	Sender Booßen
 89100	46.505650	9.841011	100	2	H	20-60,200-240	43A1	 RR-SRG 	Radio Rumantsch	Sender Celerina
@@ -187,7 +187,7 @@
 89100	48.693894	8.394047	100	0.05	H	ND	D301	SWR1 BW 	SWR1 Baden-Württemberg	Sender Murgtal
 89200	52.417467	13.127679	100	0.5	H	240-290	103B	POTSDAM 	Radio Potsdam	Fernmeldeturm Berlin-Schäferberg
 89200	51.040000	13.838889	100	2	H	ND	14C2	  R.SA  	R.SA	Fernsehturm Dresden
-89200	53.592611	11.457833	100	30	H	50-310	D383	NDR Kult	NDR Kultur	Schweriner Fernsehturm	TMC
+89200	53.592611	11.457833	100	30	H	50-310	D383	NDR Kult	NDR Kultur	Schweriner Fernsehturm
 89200	47.777806	7.701553	100	8.4	H	340-200	D301	SWR1 BW 	SWR1	Sender Blauen
 89200	50.253122	10.984831	100	0.5	H	ND	D78E	  EINS  	Radio Eins (Coburg)	Sender Coburg-Eckardtsberg
 89200	47.452500	11.066389	100	0.1	H	310-60	D411	B1 Obb  	Bayern 1	Sender Kreuzeck
@@ -202,7 +202,7 @@
 89300	47.621389	13.021111	100	0.1	H	ND	-	BAYWELLE	Bayernwelle SüdOst	Obersalzberg
 89300	50.232200	8.458800	100	100	H	ND	D363	  hr3   	hr3	Sendeanlagen auf dem Großen Feldberg
 89300	48.486625	9.396950	100	0.025	H	10-310	D60A	antenne1	Antenne 1	Sender Bad Urach (Hanner Felsen)
-89300	50.126794	11.845194	100	20	H	160-220,340-40	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Großer Waldstein	TMC
+89300	50.126794	11.845194	100	20	H	160-220,340-40	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Großer Waldstein
 89300	49.433761	6.596192	100	0.1	H	20-90	D3B1	  SR 1  	SR 1 Europawelle	Sender Merzig
 89300	55.122822	9.186148	100	5	V	270-20	9205	NOVA   	Nova fm	Sender Rangstrup
 89300	46.799167	12.783056	100	2.6	M	250-100	A201	  OE 1  	Ö1	Sender Rauchkofel
@@ -226,7 +226,7 @@
 89500	48.586345	7.795656	100	4	V	220-350	F219	 VIRGIN 	Virgin Radio	Sender Straßburg (Rheinhafen)
 89500	47.703750	12.012667	100	100	H	290-70	D312	Bayern 2	Bayern 2	Sender Wendelstein
 89500	48.763619	9.205758	100	20	H	270-240	-	-	bigFM	Stuttgarter Fernmeldeturm
-89600	52.520803	13.409450	100	20	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Berliner Fernsehturm	TMC
+89600	52.520803	13.409450	100	20	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Berliner Fernsehturm
 89600	52.241470	8.936710	100	0.1	H	ND	C380	BFBS R2 	BFBS Radio 2	Fernmeldeturm Jakobsberg
 89600	47.365278	15.183333	100	8	H	10-70,230-280	A952	 SOUND- 	Radio Soundportal	Mugel
 89600	49.888939	11.062411	100	25	H	ND	D312	Bayern 2	Bayern 2	Sender Bamberg (Geisberg)
@@ -237,7 +237,7 @@
 89600	52.902794	6.403537	100	5	H	ND	-	-	BNR Nieuwsradio	Sendeturm Smilde
 89700	49.826867	7.833822	100	0.1	H	ND	D6A8	RPR1. MZ	RPR1	Fernmeldeturm Bad Kreuznach
 89700	50.149826	9.667411	100	0.01	H	ND	D312	Bayern 2	Bayern 2	Sender Burgsinn
-89700	51.421056	14.283794	100	0.5	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Hoyerswerda/Zeißig	TMC
+89700	51.421056	14.283794	100	0.5	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Hoyerswerda/Zeißig
 89700	51.965014	7.359972	100	25	H	ND	D393	WDR 3   	WDR 3	Sender Nottuln
 89700	48.993342	12.075361	100	0.3	H	ND	-	GONG FM	Gong FM	Sender Regensburg-Ziegetsberg
 89700	54.129459	12.126515	100	0.32	H	140-200	DA7A	PARADISO	Radio Paradiso	Sender Rostock-Toitenwinkel
@@ -266,10 +266,10 @@
 89900	49.376240	8.121100	100	25	H	ND	D3A1	SWR1 RLP	SWR1 Rheinland-Pfalz	Sender Weinbiet
 89900	49.376240	8.121100	100	25	H	ND	-	-	SWF3	Sender Weinbiet
 90000	49.780544	9.906283	100	5	H	ND	D312	Bayern 2	Bayern 2	Frankenwarte
-90000	53.461600	7.506922	100	25	H	ND	D383	NDR Kult	NDR Kultur	Sender Aurich-Popens	TMC
+90000	53.461600	7.506922	100	25	H	ND	D383	NDR Kult	NDR Kultur	Sender Aurich-Popens
 90000	49.845558	7.054153	100	50	H	250-140	D3A3	  SWR3  	SWR3	Sender Haardtkopf
 90000	48.250000	11.752000	103.5	25	H	ND	D315	BR24    	BR24	Sender Ismaning
-90000	53.396017	12.463794	100	3	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Röbel-Woldzegarten	TMC
+90000	53.396017	12.463794	100	3	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Röbel-Woldzegarten
 90000	47.386080	8.568211	100	0.1	V	80-210	4F15	RADIO 24	Radio 24	Sendeturm Zürichberg
 90100	49.905058	8.773611	100	1	H	220-110	D369	 planet 	Planet Radio	Fernmeldeturm Mainzer Berg
 90100	50.824844	8.794092	100	0.1	H	0-50,150-170,190-230	1463	RUM 90.1	Radio Unerhört Marburg	Fernmeldeturm Marburg
@@ -286,8 +286,8 @@
 90200	50.395519	8.023092	100	0.2	H	30-50,110-340	D46A	RADIOBOB	Radio Bob	Fernmeldeturm Staffel
 90200	48.569300	12.112706	100	0.25	H	50-210	D311	BAYERN 1	Bayern 1	Sender Altdorf
 90200	50.851458	10.465400	100	80	H	ND	D3C2	MDR JUMP	MDR JUMP	Sender Inselsberg
-90200	52.535039	7.353167	100	15	H	ND	D383	NDR Kult	NDR Kultur	Sender Lingen	TMC
-90200	50.030556	7.785278	100	0.2	H	ND	D220	DKULTUR 	Deutschlandradio Kultur	Sender Lorch (Rheingau)	TMC
+90200	52.535039	7.353167	100	15	H	ND	D383	NDR Kult	NDR Kultur	Sender Lingen
+90200	50.030556	7.785278	100	0.2	H	ND	D220	DKULTUR 	Deutschlandradio Kultur	Sender Lorch (Rheingau)
 90200	52.516939	13.241167	100	50	H	ND	-	-	BBC World Service	Sender Olympiastadion
 90200	54.129459	12.126515	100	0.1	H	70-80,140-280	1073	 LOHRO  	LOHRO	Sender Rostock-Toitenwinkel
 90200	48.652532	14.813451	100	3	H	ND	A3FF	-	kronehit	Sender Wachberg
@@ -335,7 +335,7 @@
 90700	53.858525	10.688828	100	0.5	H	ND	DE82	NDR 2 SH	NDR 2	Sender Lübeck-Wallanlagen	TMC
 90700	50.030031	11.808550	100	100	H	ND	D311	BAYERN 1	Bayern 1	Sender Ochsenkopf
 90700	47.208772	11.461697	100	0.63	H	ND	AA54	-	–	Sender Patscherkofel
-90700	50.531792	9.727683	100	0.3	H	ND	D220	DKULTUR 	Deutschlandradio Kultur	Sendeturm Künzell (DFMG)	TMC
+90700	50.531792	9.727683	100	0.3	H	ND	D220	DKULTUR 	Deutschlandradio Kultur	Sendeturm Künzell (DFMG)
 90800	49.561092	7.542850	100	25	H	310-210,240-280	D3A1	SWR1 RP 	SWR1 Rheinland-Pfalz	Fernmeldeturm Bornberg
 90800	51.741881	13.941964	100	20	H	ND	-	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Calau
 90800	52.794918	13.385942	323.73	1.3	H	90-140	D631	Antenne 	Antenne Brandenburg	Rundfunksendestelle Zehlendorf
@@ -410,13 +410,13 @@
 91400	47.337060	10.202110	100	0.1	H	330-30,220-280,300-310	A201	  OE 1  	Ö1	Sender Mittelberg 1
 91400	48.904910	8.720340	100	0.5	H	30-240,290-310	D60C	die neue	Die neue Welle	Wasserturm Wartberg
 91500	48.903028	11.162583	100	0.01	H	ND	D313	BAYERN 3	Bayern 3	Eichstätt
-91500	53.264006	7.436417	100	0.5	H	70-170,230-310,340-350	D220	DLF Kult	Deutschlandfunk Kultur	Fernmeldeturm Nüttermoor	TMC
+91500	53.264006	7.436417	100	0.5	H	70-170,230-310,340-350	D220	DLF Kult	Deutschlandfunk Kultur	Fernmeldeturm Nüttermoor
 91500	51.800178	10.614369	47.7	100	H	ND	D3C2	MDR JUMP	MDR Jump	Sendeanlagen auf dem Brocken
 91500	50.832000	5.925755	100	10.7	V	300-330	83D1	  BNR   	BNR Nieuwsradio	Sender Eys
 91500	47.841769	12.653644	100	5	H	ND	D312	Bayern 2	Bayern 2	Sender Hochberg
 91500	45.976944	8.946669	100	20	H	ND	-	-	RSI Rete Due	Sender Monte San Salvatore
 91500	48.586345	7.795656	100	1	V	240-320	F7A0	LIBERTE 	Radio Liberté	Sender Straßburg (Rheinhafen)
-91500	48.390347	9.895706	100	1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Ulm-Ermingen	TMC
+91500	48.390347	9.895706	100	1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Ulm-Ermingen
 91500	47.681097	8.646814	100	0.5	V	ND	4F0C	MUNOT   	Radio Munot	Sendeturm Cholfirst
 91500	50.338256	9.527029	100	0.32	H	ND	D367	hr-iNFO 	hr-info	Sendeturm Schlüchtern
 91600	51.698016	14.272885	100	0.5	H	ND	-	-	Schlager Radio (Berlin/Brandenburg)	Funkturm Klein Oßnig
@@ -478,8 +478,8 @@
 92100	51.801521	10.532278	100	100	H	ND	-	-	NDR 2	Sender Harz-West
 92100	50.875068	5.846606	100	10	V	ND	83D3	100% NL 	100% NL	Sender Hulsberg
 92100	49.433761	6.596192	100	0.1	H	20-90	D3B2	SRkultur	SR kultur	Sender Merzig
-92100	54.833831	9.409514	100	0.16	H	110-160	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Wassersleben	TMC
-92200	54.207400	9.097300	100	0.1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Heide	TMC
+92100	54.833831	9.409514	100	0.16	H	110-160	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Wassersleben
+92200	54.207400	9.097300	100	0.1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Heide
 92200	51.040000	13.838889	100	100	H	ND	D4C1	MDR SN D	MDR Sachsen	Fernsehturm Dresden
 92200	50.149826	9.667411	100	0.01	H	ND	D711	BAYERN 1	Bayern 1	Sender Burgsinn
 92200	47.586111	11.103056	100	0.01	H	160-210,260-310	D312	Bayern 2	Bayern 2	Sender Oberammergau
@@ -532,7 +532,7 @@
 92700	50.737167	6.403472	100	0.5	H	ND	-	-	Radio Rur	Fernmeldeturm Großhau
 92700	48.082956	12.363798	100	0.3	H	ND	-	ISW 	Radio ISW	Fernmeldeturm Schnaitsee
 92700	53.461600	7.506922	100	1.6	H	160-0,30-50,80-130	D385	 N-JOY  	N-Joy	Sender Aurich-Popens	TMC
-92700	52.382811	14.425831	100	5	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Booßen	TMC
+92700	52.382811	14.425831	100	5	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Booßen
 92700	49.249111	12.890956	100	0.4	H	ND	-	CHARVARI	Radio Charivari	Sender Hoher Bogen
 92700	51.838214	9.395875	100	0.5	H	160-190	D881	NDR 1 BS	NDR 1 Niedersachsen	Sender Holzminden	TMC
 92700	51.319300	9.470000	100	0.1	H	20-320	D210	  Dlf   	Deutschlandfunk	Sender Kassel (Tannenwäldchen)	TMC
@@ -579,12 +579,12 @@
 93100	49.147777	9.262309	100	0.15	H	70-0	D3A5	DASDING 	DASDING	Sender Weinsberg
 93100	47.729167	7.348889	100	1	V	220-10	F216	RMC INFO	Radio Monte Carlo	Sendeturm Mulhouse-Belvédère
 93200	49.486936	8.492175	100	1	H	ND	-	-	Rockland Radio	Fernmeldeturm Mannheim
-93200	51.040000	13.838889	100	1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernsehturm Dresden	TMC
+93200	51.040000	13.838889	100	1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernsehturm Dresden
 93200	47.365278	15.183333	100	20	H	10-70,230-280	A902	RADIO-ST	Radio Steiermark	Mugel
 93200	48.569300	12.112706	100	0.25	H	50-210	D314	BR-KLASS	BR-Klassik	Sender Altdorf
 93200	49.507408	9.782433	100	25	H	ND	-	-	SWR Kultur	Sender Bad Mergentheim (Löffelstelzen)
 93200	54.791839	9.503394	100	25	H	ND	D382	 NDR 2  	NDR 2	Sender Flensburg	TMC
-93200	47.750000	11.574444	100	0.1	H	150-210	D220	DKULTUR 	Deutschlandradio Kultur	Sender Gaißach	TMC
+93200	47.750000	11.574444	100	0.1	H	150-210	D220	DKULTUR 	Deutschlandradio Kultur	Sender Gaißach
 93200	50.585649	8.454049	100	0.32	H	ND	-	hr-info 	hr-info	Sender Klein Altenstädten
 93200	47.692350	8.613094	100	0.2	V	170-230	4F38	RADIO 1 	Radio 1	Sender Neuhausen am Rheinfall (Engiwald)
 93200	48.562831	13.459086	100	0.5	H	ND	D312	Bayern 2	Bayern 2	Sender Passau
@@ -593,7 +593,7 @@
 93200	51.906044	8.821789	100	100	H	ND	D592	WDR 2 OW	WDR 2	Sender Teutoburger Wald
 93200	46.105536	7.054003	100	2	H	50-80	43D1	RTS-1ERE	La Première	Sendeturm Ravoire
 93300	48.903028	11.162583	100	0.01	H	ND	-	BR-KLASS	BR-Klassik	Eichstätt
-93300	50.824844	8.794092	100	0.05	H	180-320	D220	DKULTUR 	Deutschlandradio Kultur	Fernmeldeturm Marburg	TMC
+93300	50.824844	8.794092	100	0.05	H	180-320	D220	DKULTUR 	Deutschlandradio Kultur	Fernmeldeturm Marburg
 93300	50.083056	17.230972	100	20	H	ND	-	-	Radio Proglas	Fernsehturm Praděd
 93300	48.174444	11.553611	100	0.32	H	ND	101A	 ENERGY 	Energy München	Olympiaturm
 93300	50.504689	7.016369	100	0.1	H	ND	D6A4	SWR4 KO 	SWR4 Rheinland-Pfalz	Sender Altenahr
@@ -681,7 +681,7 @@
 94200	51.967958	9.215147	100	0.05	H	30-70	D385	 N-JOY  	N-Joy	Sender Bad Pyrmont	TMC
 94200	47.618203	12.992439	100	0.3	H	ND	-	BAYERN 3	Bayern 3	Sender Berchtesgaden
 94200	53.519228	10.102836	272.7	1	H	280-40	D385	 N-JOY  	N-Joy	Sender Billwerder-Moorfleet	TMC
-94200	50.446822	11.004367	100	100	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Bleßberg	TMC
+94200	50.446822	11.004367	100	100	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Bleßberg
 94200	54.791839	9.503394	100	0.5	V	320-20	9201	DR P1   	DR P1 / DR P2	Sender Flensburg
 94200	49.222806	7.032486	100	1	H	290-0	10B2	 bigFM  	big FM	Sender Halberg
 94200	47.801105	11.024580	100	12.5	H	ND	D312	Bayern 2	Bayern 2	Sender Hohenpeißenberg
@@ -693,8 +693,8 @@
 94300	52.520803	13.409450	100	25	H	ND	D32B	94,3 RS2	94,3 RS2	Berliner Fernsehturm
 94300	48.858222	2.294500	100	4	V	ND	F22B	 ORIENT 	Radio Orient	Eiffelturm
 94300	51.188056	7.077222	100	0.2	H	90-130	D47D	   RSG  	Radio RSG	Fernmeldeturm Solingen
-94300	49.754397	6.664911	100	0.2	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Trier-Petrisberg	TMC
-94300	49.434650	10.312750	100	0.32	H	60-200,230-340	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Burgbernheim	TMC
+94300	49.754397	6.664911	100	0.2	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Trier-Petrisberg
+94300	49.434650	10.312750	100	0.32	H	60-200,230-340	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Burgbernheim
 94300	54.106503	11.766177	81	0.2	H	ND	-	NDR 1 MV	NDR 1 Radio MV	Sender Diedrichshagen
 94300	48.780556	8.565278	100	0.1	H	60-340	D3A3	  SWR3  	SWR3	Sender Enztal
 94300	47.337060	10.202110	100	0.1	H	330-30,220-280,300-310	AB02	RADIO-V 	Radio Vorarlberg	Sender Mittelberg 1
@@ -705,10 +705,10 @@
 94400	50.232200	8.458800	100	100	H	ND	D361	  hr1   	hr1	Sendeanlagen auf dem Großen Feldberg
 94400	48.816964	13.217583	100	100	H	ND	-	BAYERN 3	Bayern 3	Sender Brotjacklriegel
 94400	53.794300	12.691850	100	1	H	ND	-	-	N-Joy	Sender Hardtberg
-94400	53.043328	8.458681	100	100	H	ND	D383	NDR Kult	NDR Kultur	Sender Steinkimmen	TMC
+94400	53.043328	8.458681	100	100	H	ND	D383	NDR Kult	NDR Kultur	Sender Steinkimmen
 94400	53.475278	14.543889	100	0.5	H	ND	-	-	Radio Szczecin.fm	Sender Warszewo
 94400	46.186472	7.288911	100	2	H	ND	43D1	RTS-1ERE	La Première	Sendeturm Haute-Nendaz
-94500	47.671389	9.181111	100	0.2	H	210-330	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldegebäude Konstanz	TMC
+94500	47.671389	9.181111	100	0.2	H	210-330	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldegebäude Konstanz
 94500	49.425961	11.038953	100	0.32	H	ND	101C	RADIO F 	Radio F/Jazztime Nürnberg	Fernmeldeturm Nürnberg
 94500	48.147425	11.549794	100	0.1	H	ND	1016	ROCKANBY	Rock Antenne	Fernmeldeturm der Oberpostdirektion München
 94500	51.183937	5.975646	100	100	V	ND	8204	RADIO4NL	NPO Radio 4	Fernsehturm Roermond
@@ -723,7 +723,7 @@
 94600	47.351368	8.490244	100	1.8	H	270-170	48B1	SRF 1 ZH	Radio SRF 1	Fernsehturm Uetliberg
 94600	51.800178	10.614369	47.7	60	H	ND	D4D1	MDR S-AN	MDR Sachsen-Anhalt	Sendeanlagen auf dem Brocken
 94600	50.240103	6.336486	100	0.1	H	ND	DCA4	SWR4 TR 	SWR4 Rheinland-Pfalz	Sender Bleialf
-94600	53.833722	8.648311	100	1	H	290-340	D383	NDR Kult	NDR Kultur	Sender Cuxhaven	TMC
+94600	53.833722	8.648311	100	1	H	290-340	D383	NDR Kult	NDR Kultur	Sender Cuxhaven
 94600	49.756666	9.523055	100	0.1	H	ND	D3A3	  SWR3  	SWR3	Sender Wertheim (Schloßberg)
 94700	50.510961	9.226608	100	0.1	H	240-350	D46A	RADIOBOB	Radio BOB! Hessen Rock’n Pop	Fernmeldeturm Hoherodskopf
 94700	53.753317	20.518147	100	0.5	H	ND	-	-	Radio WAWA WAWA S.A.	Sendemast Olsztyn-Pieczewo
@@ -733,10 +733,10 @@
 94700	47.801105	11.024580	100	0.05	H	280-320	D210	  DLF   	Deutschlandfunk	Sender Hohenpeißenberg	TMC
 94700	49.249111	12.890956	100	50	H	ND	-	BAYERN 3	Bayern 3	Sender Hoher Bogen
 94700	51.421056	14.283794	100	1	H	ND	D3C3	MDR     	MDR Kultur	Sender Hoyerswerda/Zeißig
-94700	49.681150	7.328036	100	0.2	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Idar-Oberstein-Hillschied	TMC
+94700	49.681150	7.328036	100	0.2	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Idar-Oberstein-Hillschied
 94700	48.276472	16.333361	100	3	H	ND	A404	-	Burgenland	Sender Kahlenberg
 94700	47.478513	10.641948	100	0.15	H	70-100,180-200,280-320	AA0A	ORF Tiro	Radio Tirol	Sender Reutte-Hahnenkamm
-94700	53.396017	12.463794	100	10	H	ND	D383	NDR Kult	NDR Kultur	Sender Röbel-Woldzegarten	TMC
+94700	53.396017	12.463794	100	10	H	ND	D383	NDR Kult	NDR Kultur	Sender Röbel-Woldzegarten
 94700	54.864036	8.920547	100	0.2	H	110-250	D75B	KLASSIK 	Klassik Radio	Sender Süderlügum
 94700	50.799925	12.965756	100	0.5	H	ND	-	-	MDR Aktuell	Sendeturm Chemnitz-Reichenhain
 94800	52.417467	13.127679	100	4	H	0-100,160-240	D02E	BBCWorld	BBC World Service	Fernmeldeturm Berlin-Schäferberg
@@ -745,7 +745,7 @@
 94800	47.805231	13.112036	100	100	H	ND	A802	*Radio S	Radio Salzburg	Sender Gaisberg
 94800	50.915389	11.601142	100	0.2	H	220-300	DAFA	*TOP 40*	Radio Top 40	Sender Jena
 94800	50.577000	7.340300	140.4	50	H	ND	D3A3	  SWR3  	SWR3	Sender Linz am Rhein
-94800	49.943819	9.193540	100	0.1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Stengerts	TMC
+94800	49.943819	9.193540	100	0.1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Stengerts
 94800	47.729167	7.348889	100	1	V	220-10	F213	EUROPE 1	Europe 1	Sendeturm Mulhouse-Belvédère
 94800	52.902794	6.403537	100	93	H	ND	-	-	NPO Radio Klassiek	Sendeturm Smilde
 94900	52.829167	11.689167	100	10	H	ND	D6D1	MDR S-AN	MDR Sachsen-Anhalt	Fernsehturm Dequede
@@ -762,7 +762,7 @@
 95000	49.602542	14.671093	100	94	H	ND	-	BLANIK	Rádio Blaník (Střední Čechy)	Mezivrata
 95000	51.808333	11.722778	100	1	H	10-340	D3DA	ROCKLAND	Rockland Sachsen-Anhalt	Sender Bernburg
 95000	49.039681	12.171600	100	25	H	ND	D811	B1 NbOpf	Bayern 1	Sender Hohe Linie
-95000	47.601082	7.639949	100	0.2	H	330-180	D220	DKULTUR 	Deutschlandradio Kultur	Sender Lörrach (Obertüllingen)	TMC
+95000	47.601082	7.639949	100	0.2	H	330-180	D220	DKULTUR 	Deutschlandradio Kultur	Sender Lörrach (Obertüllingen)
 95000	48.640417	7.486583	100	48	H	ND	F203	MUSIQUE 	France Musique	Sender Nordheim
 95000	50.797394	9.461219	100	50	H	ND	D367	hr-info 	hr-info	Sender Rimberg
 95000	47.258822	10.185064	100	0.012	V	ND	AB02	RADIO-V 	Radio Vorarlberg	Sender Warth
@@ -771,7 +771,7 @@
 95100	52.414186	10.774333	100	0.1	H	210-180	D38A	RADIO 21	Radio 21	Fernmeldeturm Klieversberg
 95100	48.860828	10.137419	100	50	H	ND	D301	SWR1 BW 	SWR1 Baden-Württemberg	Sender Aalen
 95100	50.049561	7.151253	100	0.01	H	ND	D3A2	SWR Kult	SWR Kultur	Sender Alf-Bullay
-95100	51.914639	10.468286	100	0.1	H	90-310	D383	NDR Kult	NDR Kultur	Sender Goslar	TMC
+95100	51.914639	10.468286	100	0.1	H	90-310	D383	NDR Kult	NDR Kultur	Sender Goslar
 95100	51.356300	7.134100	270.9	100	H	ND	D393	WDR 3   	WDR 3	Sender Langenberg
 95100	49.697322	7.321211	100	0.01	H	ND	D3A2	SWR Kult	SWR Kultur	Sender Nahetal
 95100	55.122822	9.186148	100	60	H	ND	9201	DR P1   	DR P1/DR P2	Sender Rangstrup
@@ -785,9 +785,9 @@
 95200	48.384678	14.254575	100	100	H	ND	A707	*RADIO* 	Radio Oberösterreich	Sender Lichtenberg
 95200	48.872135	8.683923	100	0.5	H	ND	-	-	Deutschlandfunk Kultur	Sender Pforzheim-Dillweissenstein
 95200	48.154611	8.659139	100	2	H	ND	DB04	SWR4 FR 	SWR4 Baden-Württemberg	Sender Rottweil-Stadt
-95300	49.963633	6.523194	100	0.1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Bitburg	TMC
+95300	49.963633	6.523194	100	0.1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Bitburg
 95300	51.595462	11.957315	100	2	H	20-90,140-260,290-320	D3D5	  MDR   	MDR Aktuell	Fernmeldeturm Petersberg
-95300	53.592611	11.457833	100	100	H	60-300	D220	Dlf Kult	Deutschlandfunk Kultur	Schweriner Fernsehturm	TMC
+95300	53.592611	11.457833	100	100	H	60-300	D220	Dlf Kult	Deutschlandfunk Kultur	Schweriner Fernsehturm
 95300	53.753317	20.518147	100	60	H	ND	-	-	RMF FM Radio Muzyka Fakty Sp. z o.o.	Sendemast Olsztyn-Pieczewo
 95300	48.569300	12.112706	100	0.25	H	50-210	D313	BAYERN 3	Bayern 3	Sender Altdorf
 95300	49.508761	12.004831	100	1	H	ND	-	RAMASURI	Radio Ramasuri	Sender Amberg
@@ -813,7 +813,7 @@
 95500	49.340669	7.015742	100	100	H	280-130	D3B3	  SR 3  	SR 3 Saarlandwelle	Sender Göttelborner Höhe
 95500	51.207800	9.846880	198	100	H	ND	D362	  hr2   	hr2-kultur	Sender Hoher Meißner
 95500	48.618015	9.785440	100	0.5	H	ND	D3A3	  SWR3  	SWR3	Sender Oberböhringen
-95500	52.888244	7.849903	100	0.1	H	290-190	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Peheim	TMC
+95500	52.888244	7.849903	100	0.1	H	290-190	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Peheim
 95500	48.993342	12.075361	100	0.2	H	ND	-	Dlf	DLF	Sender Regensburg-Ziegetsberg
 95600	47.671389	9.181111	100	0.05	H	180-220	43B3	 SRF 3  	Radio SRF 3	Fernmeldegebäude Konstanz
 95600	53.095728	8.791867	100	0.2	H	90-170	D343	COSMO   	Cosmo	Fernmeldeturm Bremen
@@ -831,11 +831,11 @@
 95700	52.241470	8.936710	100	0.5	H	ND	DA9C	R WESTF 	Radio Westfalica	Fernmeldeturm Jakobsberg
 95700	52.062050	9.960856	100	0.5	H	330-50	D385	 N-JOY  	N-Joy	Fernmeldeturm Sibbesse	TMC
 95700	51.125547	7.109801	100	1	H	ND	DC92	WDR 2 W 	WDR 2	Fernmeldeturm Witzhelden
-95700	51.967958	9.215147	100	0.05	H	30-70	D383	NDR Kult	NDR Kultur	Sender Bad Pyrmont	TMC
+95700	51.967958	9.215147	100	0.05	H	30-70	D383	NDR Kult	NDR Kultur	Sender Bad Pyrmont
 95700	50.416783	7.590503	100	2	H	90-290	D3A5	DASDING 	DASDING	Sender Bendorf-Vierwindenhöhe
 95700	51.021111	3.235556	100	50	H	ND	-	-	VRT Radio 1	Sender Egem
 95700	47.750000	11.574444	100	0.1	H	150-210	D412	Bayern2S	Bayern 2	Sender Gaißach
-95700	54.332700	10.068000	171.9	1	H	ND	D383	NDR Kult	NDR Kultur	Sender Kiel	TMC
+95700	54.332700	10.068000	171.9	1	H	ND	D383	NDR Kult	NDR Kultur	Sender Kiel
 95700	48.941000	8.852000	245.7	2	H	ND	D804	SWR4 KA 	SWR 4 Baden-Württemberg	Sender Mühlacker
 95700	50.773690	11.182840	100	10	H	330-190,250-270	-	 LW-THUE	Landeswelle Thüringen	Sender Remda
 95700	47.056567	8.485119	100	1	V	120-240	4F0D	PILATUS 	Radio Pilatus	Sender Rigi
@@ -863,7 +863,7 @@
 95900	49.376240	8.121100	100	25	H	ND	D8A4	SWR4 LU 	SWR4 Rheinland-Pfalz	Sender Weinbiet
 95900	49.376240	8.121100	100	25	H	ND	-	-	SWF1 Rheinland-Pfalz	Sender Weinbiet
 96000	48.858222	2.294500	100	10	V	ND	F214	SKYROCK 	Skyrock	Eiffelturm
-96000	53.483586	13.602283	100	100	H	10-80	D383	NDR Kult	NDR Kultur	Fernmeldeturm Helpterberg	TMC
+96000	53.483586	13.602283	100	100	H	10-80	D383	NDR Kult	NDR Kultur	Fernmeldeturm Helpterberg
 96000	53.521769	8.649169	100	0.1	H	0-60,240-340	D381	NDR1 NDS	NDR 1 Niedersachsen	Fernmeldeturm Schiffdorf	TMC
 96000	53.563056	9.975833	100	0.05	H	250-150	1056	TIDE96.0	TIDE.radio	Heinrich-Hertz-Turm
 96000	53.231111	23.026111	100	30	H	ND	-	-	PR3	Sendemast Krynice
@@ -878,12 +878,12 @@
 96100	53.095728	8.791867	100	0.2	H	90-170	1441	ROLAND  	Radio Roland	Fernmeldeturm Bremen
 96100	51.183937	5.975646	100	0.3	V	ND	-	QMusic-L	Qmusic Limburg	Fernsehturm Roermond
 96100	46.320833	7.673056	100	1.5	H	90-120,240-270	43D2	ESPACE 2	Espace 2	Sender Feschel
-96100	54.791839	9.503394	100	25	H	ND	D383	NDR Kult	NDR Kultur	Sender Flensburg	TMC
+96100	54.791839	9.503394	100	25	H	ND	D383	NDR Kult	NDR Kultur	Sender Flensburg
 96100	48.785542	10.668209	44.1	25	H	ND	D312	Bayern 2	Bayern 2	Sender Hühnerberg (Schwaben)
 96100	50.260050	7.520897	100	10	H	ND	D3A1	SWR1 RP 	SWR1 Rheinland-Pfalz	Sender Koblenz (Dieblich-Naßheck)
 96100	49.466386	6.396903	100	5	H	300-60	D3B3	  SR 3  	SR 3 Saarlandwelle	Sender Moseltal
 96100	47.586111	11.103056	100	0.01	H	160-210,260-310	D313	BAYERN 3	Bayern 3	Sender Oberammergau
-96100	51.303983	13.009564	100	0.32	H	70-150	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Oschatz	TMC
+96100	51.303983	13.009564	100	0.32	H	70-150	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Oschatz
 96100	47.723000	13.009000	100	0.1	H	ND	-	BAYERN 3	Bayern 3	Sender Untersberg
 96100	50.742800	4.584100	100	35	M	ND	6351	La 1ere 	La Première	Sender Wavre
 96100	51.278556	11.463247	100	0.1	H	30-300,320-0	D4F1	MDR THUE	MDR Thüringen	Sender Wendelstein (Sachsen-Anhalt)
@@ -920,7 +920,7 @@
 96500	48.816964	13.217583	100	100	H	ND	-	Bayern 2	Bayern 2	Sender Brotjacklriegel
 96500	55.734778	12.491751	100	60	H	ND	9602	DRP4 KBH	DR P4	Sender Gladsaxe
 96500	51.914639	10.468286	100	0.1	H	90-310	D385	 N-JOY  	N-Joy	Sender Goslar	TMC
-96500	51.356300	7.134100	270.9	45	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Langenberg	TMC
+96500	51.356300	7.134100	270.9	45	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Langenberg
 96500	51.356300	7.134100	270.9	50	H	ND	-	-	BFBS Radio 1	Sender Langenberg
 96500	47.203056	10.166667	100	0.02	H	ND	AB02	RADIO-V 	Radio Vorarlberg	Sender Lech
 96500	43.424874	2.463153	100	80	H	ND	F202	CULTURE 	France Culture	Sender Pic de Nore
@@ -944,9 +944,9 @@
 96700	46.271036	7.935772	100	2.4	H	20-70	43E1	RETE UNO	Rete Uno	Sender Gebidem
 96700	46.797222	14.959722	100	1.5	H	190-250	A201	  OE 1  	Ö1	Sender Koralpe
 96700	48.384678	14.254575	100	4	H	ND	A755	ARABELLA	Radio Arabella	Sender Lichtenberg
-96700	54.129459	12.126515	100	40	H	30-140	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Rostock-Toitenwinkel	TMC
+96700	54.129459	12.126515	100	40	H	30-140	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Rostock-Toitenwinkel
 96700	51.010915	4.463197	100	2	V	ND	-	-	Joe FM	Wasserturm Mechelen-Zuid
-96800	48.147425	11.549794	100	0.32	H	160-260,340-80	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm der Oberpostdirektion München	TMC
+96800	48.147425	11.549794	100	0.32	H	160-260,340-80	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm der Oberpostdirektion München
 96800	52.382811	14.425831	100	5	H	ND	D323	 radio3 	radio3	Sender Booßen
 96800	49.139200	8.928528	100	0.32	H	ND	-	-	Radio Ton	Sender Eppingen
 96800	55.283090	10.474751	100	60	H	130-320	9B02	DRP4 FYN	DR P4	Sender Fünen
@@ -955,7 +955,7 @@
 96900	48.858222	2.294500	100	4	V	ND	FE45	VOLTAGE 	Voltage FM	Eiffelturm
 96900	54.207400	9.097300	100	0.3	H	ND	D3EA	RADIOBOB	Radio BOB!	Fernmeldeturm Heide
 96900	49.412583	7.740639	100	0.5	H	310-10,50-210	1AA2	ANTENNE 	Antenne Kaiserslautern	Fernmeldeturm Kaiserslautern
-96900	52.829167	11.689167	100	10	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernsehturm Dequede	TMC
+96900	52.829167	11.689167	100	10	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernsehturm Dequede
 96900	48.860828	10.137419	100	5	H	ND	DE04	SWR4 UL 	SWR4 Baden-Württemberg	Sender Aalen
 96900	47.618203	12.992439	100	0.3	H	ND	-	Bayern 2	Bayern 2	Sender Berchtesgaden
 96900	50.446822	11.004367	100	20	H	340-70,100-110,170-180	D3C2	MDR JUMP	MDR Jump	Sender Bleßberg
@@ -974,9 +974,9 @@
 97000	50.020731	6.104819	100	100	H	ND	-	-	RTL – Deutschlands Hit-Radio	Sender Hosingen
 97000	51.906044	8.821789	100	100	H	ND	D393	WDR 3   	WDR 3	Sender Teutoburger Wald
 97000	48.940000	8.427222	100	20	H	350-150	D804	SWR4 KA 	SWR4 Baden-Württemberg	Sender Wattkopf
-97100	53.483586	13.602283	100	30	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Helpterberg	TMC
+97100	53.483586	13.602283	100	30	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Helpterberg
 97100	49.425961	11.038953	100	0.32	H	ND	171E	 GONG   	Radio Gong 97,1	Fernmeldeturm Nürnberg
-97100	52.992600	10.531300	100	0.2	H	120-190	D220	DKULTUR 	Deutschlandradio Kultur	Fernmeldeturm Uelzen	TMC
+97100	52.992600	10.531300	100	0.2	H	120-190	D220	DKULTUR 	Deutschlandradio Kultur	Fernmeldeturm Uelzen
 97100	49.780544	9.906283	100	0.3	H	ND	-	-	derzeit ungenutzt	Frankenwarte
 97100	53.563056	9.975833	100	0.1	H	ND	1B16	 ENERGY 	Energy Hamburg	Heinrich-Hertz-Turm
 97100	53.938180	21.845620	100	6	V	ND	-	-	Polskie Radio 1	RTCN Miłki
@@ -993,13 +993,13 @@
 97200	52.495750	13.357718	100	0.16	H	ND	-	-	Radio Golos Berlina 97.2 FM	Sender Berlin-Schöneberg
 97200	49.471933	10.039089	100	0.01	H	ND	D3A3	  SWR3  	SWR3	Sender Creglingen
 97200	50.832000	5.925755	100	13	V	300-330	8202	RADIO 2 	NPO Radio 2	Sender Eys
-97200	50.851458	10.465400	100	100	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Inselsberg	TMC
+97200	50.851458	10.465400	100	100	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Inselsberg
 97200	47.689617	13.580069	100	0.6	H	ND	A201	  OE 1  	Ö1	Sender Katrin
 97200	49.753611	9.307778	100	0.01	H	20-180	D3A2	SWR Kult	SWR Kultur	Sender Kirschfurt
 97200	55.122822	9.186148	100	60	H	95-210	9203	DR P3   	DR P3	Sender Rangstrup
 97200	49.241047	8.850578	100	0.5	H	70-130,270-320	D8A9	 bigFM  	bigFM	Sender Sinsheim
 97200	48.563333	9.635833	100	0.01	H	ND	D3A2	SWR Kult	SWR Kultur	Sender Wiesensteig
-97300	49.474436	8.423928	100	0.1	H	180-310	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Ludwigshafen am Rhein	TMC
+97300	49.474436	8.423928	100	0.1	H	180-310	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Ludwigshafen am Rhein
 97300	54.071444	12.077942	100	2	H	60-40	D378	 ANT MV 	Antenne MV	Fernmeldeturm Rostock
 97300	53.606556	9.416028	100	0.19	H	60-190	D38A	RADIO 21	Radio 21	Fernmeldeturm Stade
 97300	53.523658	8.104733	100	0.3	H	70-30	D385	 N-JOY  	N-Joy	Fernmeldeturm Wilhelmshaven	TMC
@@ -1018,7 +1018,7 @@
 97400	48.858222	2.294500	100	4	V	ND	F226	 RIRE & 	Rire et Chansons	Eiffelturm
 97400	54.300588	10.118282	100	0.25	H	260-30,80-230	D75B	KLASSIK 	Klassik Radio	Fernmeldeturm Kiel
 97400	47.345378	16.379050	100	7.5	H	190-250	A213	  FM4   	FM4	Sendeanlage Hirschenstein
-97400	51.800178	10.614369	47.7	100	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sendeanlagen auf dem Brocken	TMC
+97400	51.800178	10.614369	47.7	100	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sendeanlagen auf dem Brocken
 97400	50.188056	19.116944	100	0.2	H	ND	-	-	TOK FM	Sendemast Kosztowy
 97400	49.888939	11.062411	100	5	H	20-250	D315	BR24    	BR24	Sender Bamberg (Geisberg)
 97400	50.577000	7.340300	140.4	50	H	ND	D6A4	SWR4 KO 	SWR4 Rheinland-Pfalz	Sender Linz am Rhein
@@ -1028,7 +1028,7 @@
 97400	48.381969	9.948672	100	10	H	ND	-	-	SWR3	Sender Ulm-Kuhberg
 97400	49.657644	9.068961	100	5	H	240-0	D362	  hr2   	hr2-kultur	Sender Würzberg
 97500	49.561092	7.542850	100	25	H	340-210,240-290	D3A3	  SWR3  	SWR3	Fernmeldeturm Bornberg
-97500	51.949925	7.666342	100	0.1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Münster	TMC
+97500	51.949925	7.666342	100	0.1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Münster
 97500	47.351368	8.490244	100	1	M	ND	4001	LORA    	Radio LoRa	Fernsehturm Uetliberg
 97500	48.728072	9.310408	100	0.5	H	160-80	130A	DIE NEUE	Die Neue 107.7	Sender Esslingen (Zollberg)
 97500	47.974444	7.908611	100	1	H	310-260	D608	REGNBOGN	Radio Regenbogen	Sender Freiburg-Littenweiler
@@ -1062,7 +1062,7 @@
 97700	47.649186	13.088853	100	0.08	H	ND	A201	  OE 1  	Ö1	Sender Hallein-Zinkenkogel
 97700	47.452500	11.066389	100	0.1	H	310-60	D313	BAYERN 3	Bayern 3	Sender Kreuzeck
 97700	47.283510	13.097990	100	0.2	H	10-70,150-180,270-290	A213	  FM4   	FM4	Sender Luxkogel
-97700	48.562831	13.459086	100	0.5	H	220-90	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Passau	TMC
+97700	48.562831	13.459086	100	0.5	H	220-90	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Passau
 97700	48.495417	9.231803	100	2	H	170-320	D3A5	DASDING 	DASDING	Sender Reutlingen (Scheibengipfel)
 97700	50.797394	9.461219	100	50	H	ND	D366	 DASDING	DASDING	Sender Rimberg
 97700	46.977794	7.528642	100	1	M	200-250	4F08	 BERN1  	Radio Bern 1	Sendeturm Bern-Bantiger
@@ -1094,7 +1094,7 @@
 98000	45.763611	4.822222	100	2	H	ND	-	-	France Musique	Tour métallique de Fourvière
 98100	47.501935	8.702459	100	0.15	V	80-190	4F15	RADIO 24	Radio 24	Brühlbergturm
 98100	54.643836	8.943936	100	0.15	H	240-190	D4EA	RADIOBOB	Radio BOB!	Fernmeldeturm Bredstedt
-98100	49.412583	7.740639	100	0.16	H	330-150	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Kaiserslautern	TMC
+98100	49.412583	7.740639	100	0.16	H	330-150	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Kaiserslautern
 98100	53.563056	9.975833	100	0.16	H	ND	D75B	Radio TE	Radio Teddy	Heinrich-Hertz-Turm
 98100	53.231111	23.026111	100	120	H	ND	-	-	Radio Racja	Sendemast Krynice
 98100	48.860828	10.137419	100	50	H	ND	D3A3	  SWR3  	SWR3	Sender Aalen
@@ -1132,7 +1132,7 @@
 98400	53.833722	8.648311	100	1	H	290-340	D451	NDR 90,3	NDR 90,3	Sender Cuxhaven	TMC
 98400	50.495019	11.367822	100	0.05	H	ND	D511	B1 Fran 	Bayern 1	Sender Ebersdorf
 98400	53.956332	14.149999	100	0.5	H	170-290	D210	  Dlf   	Deutschlandfunk	Sender Heringsdorf	TMC
-98400	51.838214	9.395875	100	0.5	H	160-190	D383	NDR Kult	NDR Kultur	Sender Holzminden	TMC
+98400	51.838214	9.395875	100	0.5	H	160-190	D383	NDR Kult	NDR Kultur	Sender Holzminden
 98400	48.610778	8.201839	100	80	H	320-230	-	-	SWR3	Sender Hornisgrinde
 98400	47.145833	10.625278	100	0.15	H	ND	A213	  FM4   	FM4	Sender Landeck 1
 98400	49.869839	8.383614	100	0.25	H	200-270	D3A5	DASDING 	DASDING	Sender Nierstein
@@ -1161,7 +1161,7 @@
 98700	47.553333	10.317097	100	30	H	280-350	D301	SWR1 BW 	SWR 1 Baden-Württemberg	Sender Grünten
 98700	53.794300	12.691850	100	0.1	H	ND	-	-	Mediatop Radio	Sender Hardtberg
 98700	53.979622	9.849711	100	0.5	H	160-270	D385	 N-JOY  	N-Joy	Sender Hasenkrug	TMC
-98700	52.327678	9.736758	100	15	H	ND	D383	NDR Kult	NDR Kultur	Sender Hemmingen	TMC
+98700	52.327678	9.736758	100	15	H	ND	D383	NDR Kult	NDR Kultur	Sender Hemmingen
 98700	50.875068	5.846606	100	10	V	ND	8204	RADIO4NL	NPO Radio 4	Sender Hulsberg
 98700	50.683353	11.368617	100	0.1	H	170-250,280-0	D210	  Dlf   	Deutschlandfunk	Sender Saalfeld	TMC
 98700	50.400510	12.350290	100	3	H	ND	D3C3	  MDR   	MDR Kultur	Sender Schöneck
@@ -1172,7 +1172,7 @@
 98800	53.906969	10.642094	100	0.5	H	40-120,170-350	-	Lueb FM 	Offener Kanal Lübeck	Sender Lübeck
 98800	52.516939	13.241167	100	1.5	H	ND	-	-	BFBS Radio 1	Sender Olympiastadion
 98800	52.072778	20.883056	100	120	V	ND	-	-	PR3	Sender Raszyn
-98800	52.374586	8.029953	100	8	H	ND	D383	NDR Kult	NDR Kultur	Sender Schleptruper Egge	TMC
+98800	52.374586	8.029953	100	8	H	ND	D383	NDR Kult	NDR Kultur	Sender Schleptruper Egge
 98800	48.226127	8.378116	100	0.01	H	320-220	D3A2	SWR Kult	SWR Kultur	Sender Schramberg
 98800	50.612414	10.745042	100	0.1	H	140-100	D210	  Dlf   	Deutschlandfunk	Sender Suhl-Erleshügel	TMC
 98800	49.756794	6.611989	100	0.1	H	100-140	DCA4	SWR4 TR 	SWR4 Rheinland-Pfalz	Sender Trier-Markusberg
@@ -1182,7 +1182,7 @@
 98900	48.764444	8.280556	100	0.8	H	180-210	D3A2	SWR Kult	SWR Kultur	Merkurturm
 98900	50.416783	7.590503	100	0.63	H	110-300	D3A9	ANTENNE 	Antenne Koblenz 98.0	Sender Bendorf-Vierwindenhöhe
 98900	50.240103	6.336486	100	0.1	H	ND	D3A3	  SWR3  	SWR3	Sender Bleialf
-98900	50.708067	7.096673	100	0.1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Bonn-Venusberg	TMC
+98900	50.708067	7.096673	100	0.1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Bonn-Venusberg
 98900	51.303983	13.009564	100	0.5	H	20-100	D3C3	  MDR   	MDR Kultur	Sender Oschatz
 98900	48.381969	9.948672	100	1	H	ND	-	-	Dasding (SWR)	Sender Ulm-Kuhberg
 99000	47.571761	7.687110	100	33	H	90-260	43B2	 SRF 2  	Radio SRF 2 Kultur	Fernsehturm St. Chrischona
@@ -1206,7 +1206,7 @@
 99100	47.198311	15.465400	100	60	M	ND	A943	ANTENNE 	Antenne Steiermark	Sender Schöckl
 99100	48.420533	9.247331	100	0.1	H	330-180	D301	SWR1 BW 	SWR1 Baden-Württemberg	Sender Unterhausen
 99100	52.244920	8.899379	100	0.1	H	ND	-	-	WDR 2	Sender Wittekindsberg
-99200	53.519228	10.102836	272.7	80	H	ND	D383	NDR Kult	NDR Kultur	Sender Billwerder-Moorfleet	TMC
+99200	53.519228	10.102836	272.7	80	H	ND	D383	NDR Kult	NDR Kultur	Sender Billwerder-Moorfleet
 99200	50.253122	10.984831	100	5	H	ND	D313	BAYERN 3	Bayern 3	Sender Coburg-Eckardtsberg
 99200	50.959025	11.022850	100	0.5	H	0-40	1B2E	 RADIO  	Radio Teddy	Sender Erfurt (Chamissostr.)
 99200	48.013392	7.793678	100	0.5	H	10-210	D3A3	  SWR3  	SWR3	Sender Freiburg-Lehen
@@ -1227,7 +1227,7 @@
 99300	48.904910	8.720340	100	0.5	H	ND	D3A3	  SWR3  	SWR3	Wasserturm Wartberg
 99400	53.231111	23.026111	100	30	H	ND	-	-	rb (Radio Białystok)	Sendemast Krynice
 99400	50.504689	7.016369	100	0.1	H	ND	D3A3	  SWR3  	SWR3	Sender Altenahr
-99400	54.195467	9.248333	100	15	H	ND	D383	NDR Kult	NDR Kultur	Sender Heide	TMC
+99400	54.195467	9.248333	100	15	H	ND	D383	NDR Kult	NDR Kultur	Sender Heide
 99400	51.319300	9.470000	100	0.5	H	70-110,150-250,290-20	D46A	RADIOBOB	Radio BOB! Deutschlands Rockradio	Sender Kassel (Tannenwäldchen)
 99400	50.260050	7.520897	100	0.2	H	ND	D3A5	DASDING 	DASDING	Sender Koblenz (Dieblich-Naßheck)
 99400	54.160272	12.566053	100	0.3	H	ND	D385	 N-JOY  	N-Joy	Sender Marlow	TMC
@@ -1305,7 +1305,7 @@
 100000	55.734778	12.491751	100	77.6	V	200-330	9206	 POP FM 	Pop FM	Sender Gladsaxe
 100000	54.180408	7.883275	100	0.05	H	310-110	D3E8	  R.SH  	R.SH	Sender Helgoland
 100000	51.965014	7.359972	100	25	H	ND	D394	WDR 4   	WDR 4	Sender Nottuln
-100000	48.447917	10.718331	100	15	H	80-160	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Welden	TMC
+100000	48.447917	10.718331	100	15	H	80-160	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Welden
 100000	49.306944	19.940278	100	10	H	ND	-	-	Radio Kraków	Sendeturm Gubałówka
 100000	52.392994	9.799656	100	0.3	H	ND	1B82	HANNOVER	Radio Hannover	Telemax
 100100	47.595248	13.189776	100	0.066	H	ND	AC41	-	VM1	Haarberg (Osterhorngruppe)
@@ -1325,7 +1325,7 @@
 100200	48.946406	11.428764	100	25	H	ND	D318	ANTENNE 	Antenne Bayern	Sender Gelbelsee
 100200	47.689617	13.580069	100	0.8	H	ND	A753	FRS     	Freies Radio Salzkammergut	Sender Katrin
 100300	48.858222	2.294500	100	10	V	ND	F220	  NRJ   	NRJ	Eiffelturm
-100300	53.095728	8.791867	100	1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Bremen	TMC
+100300	53.095728	8.791867	100	1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Bremen
 100300	50.886370	9.512400	100	50	H	ND	D369	 planet 	Planet Radio	Fernmeldeturm Eisenberg
 100300	48.664472	9.865222	100	5	H	ND	-	-	bigFM	Fernmeldeturm Schnittlingen
 100300	51.183937	5.975646	100	100	V	ND	851D	L1 Radio	L1 Radio	Fernsehturm Roermond
@@ -1340,7 +1340,7 @@
 100300	50.030031	11.808550	100	100	H	ND	D210	  Dlf   	Deutschlandfunk	Sender Ochsenkopf	TMC
 100300	54.864036	8.920547	100	2	H	150-190	14E3	ANT-SYLT	Antenne Sylt	Sender Süderlügum
 100300	47.133244	7.060489	100	20	H	70-230	43D2	ESPACE2 	Espace 2	Sendeturm Chasseral
-100400	51.316743	12.448200	100	2	H	240-10	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Leipzig	TMC
+100400	51.316743	12.448200	100	2	H	240-10	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Leipzig
 100400	50.708067	7.096673	100	50	H	ND	D992	WDR 2 RL	WDR 2	Sender Bonn-Venusberg
 100400	50.374814	8.014399	100	0.1	H	40-230	D3A9	 big FM 	bigFM	Sender Diez-Hain
 100400	46.759167	13.458889	100	3	H	250-90	A502	RADIO-K 	Radio Kärnten	Sender Goldeck
@@ -1388,7 +1388,7 @@
 100800	48.147425	11.549794	100	0.3	H	ND	1014	 egoFM  	egoFM	Fernmeldeturm der Oberpostdirektion München
 100800	50.778808	6.243647	100	20	H	ND	D492	WDR 2 AC	WDR 2	Sender Aachen-Stolberg
 100800	49.434650	10.312750	100	0.1	H	ND	D41E	RADIO 8 	Radio 8	Sender Burgbernheim
-100800	48.683331	10.160089	100	0.1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Heidenheim (Schmittenberg)	TMC
+100800	48.683331	10.160089	100	0.1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Heidenheim (Schmittenberg)
 100800	49.145425	7.586933	100	5	H	220-180	D3A1	SWR1 RP 	SWR1 Rheinland-Pfalz	Sender Kettrichhof
 100800	47.387906	7.231347	100	7	H	190-230	4F1B	RFJ-BNJ 	Radio Fréquence Jura	Sender Les Ordons
 100800	54.129459	12.126515	100	130	H	40-140	D378	 80s80s 	80s80s MV	Sender Rostock-Toitenwinkel
@@ -1431,11 +1431,11 @@
 101200	48.087869	8.469953	100	0.1	H	ND	-	-	Radio 7	Sender Villingen-Schwenningen (Wöschhalde)
 101200	49.756666	9.523055	100	0.1	H	ND	DD04	SWR4 HN 	SWR4 Baden-Württemberg	Sender Wertheim (Schloßberg)
 101300	52.520803	13.409450	100	4	H	ND	D75B	KLASSIK 	Klassik Radio	Berliner Fernsehturm
-101300	49.780544	9.906283	100	0.1	H	330-100	D220	Dlf Kult	Deutschlandfunk Kultur	Frankenwarte	TMC
+101300	49.780544	9.906283	100	0.1	H	330-100	D220	Dlf Kult	Deutschlandfunk Kultur	Frankenwarte
 101300	48.174444	11.553611	100	0.32	H	ND	D318	ANTENNE 	Antenne Bayern	Olympiaturm
 101300	53.592611	11.457833	100	100	H	210-180	1378	Schlager	Schlager Radio	Schweriner Fernsehturm
 101300	48.191664	16.255064	100	0.8	M	80-150,280-340	A203	  OE 3  	Hitradio Ö3	Sender Himmelhof
-101300	49.039681	12.171600	100	0.2	H	230-180	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Hohe Linie	TMC
+101300	49.039681	12.171600	100	0.2	H	230-180	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Hohe Linie
 101300	50.585649	8.454049	100	0.32	H	ND	-	harmony 	80er-Radio Harmony	Sender Klein Altenstädten
 101300	51.356300	7.134100	270.9	100	H	ND	D394	WDR 4   	WDR 4	Sender Langenberg
 101300	50.612414	10.745042	100	1.3	H	200-340	DAFA	*TOP 40*	Radio Top 40	Sender Suhl-Erleshügel
@@ -1571,11 +1571,11 @@
 102700	50.745636	6.043192	100	0.5	H	340-200	D210	  Dlf   	Deutschlandfunk	Mulleklenkes	TMC
 102700	50.446822	11.004367	100	60	H	ND	D7F8	AT-SUED 	Antenne Thüringen	Sender Bleßberg
 102700	53.065497	10.897275	100	25	H	ND	-	   ffn  	Radio FFN	Sender Dannenberg/Zernien
-102700	53.956332	14.149999	100	1	H	ND	D383	NDR Kult	NDR Kultur	Sender Heringsdorf	TMC
+102700	53.956332	14.149999	100	1	H	ND	D383	NDR Kult	NDR Kultur	Sender Heringsdorf
 102700	51.148086	7.756700	100	20	H	ND	D210	Dlf     	Deutschlandfunk	Sender Nordhelle	TMC
 102700	50.799925	12.965756	100	1	H	ND	-	-	apollo radio/Radio T	Sendeturm Chemnitz-Reichenhain
 102800	51.583017	9.956145	100	5	H	ND	-	-	Radio ffn	Fernmeldeturm Bovenden
-102800	53.205056	8.235072	100	1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Wahnbek	TMC
+102800	53.205056	8.235072	100	1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Wahnbek
 102800	47.351368	8.490244	100	1	M	ND	4F15	RADIO 24	Radio 24	Fernsehturm Uetliberg
 102800	47.595248	13.189776	100	0.2	H	ND	A3E0	-	Servus Radio	Haarberg (Osterhorngruppe)
 102800	50.815460	8.788882	100	1	H	220-320	D764	hr4Mitte	hr4	Sender Marburg
@@ -1602,7 +1602,7 @@
 103100	48.858222	2.294500	100	10	V	ND	F216	   RMC  	Radio Monte Carlo	Eiffelturm
 103100	49.561092	7.542850	100	25	H	260-220	D8A8	RPR1. KL	RPR1	Fernmeldeturm Bornberg
 103100	52.226978	10.474236	100	15	H	80-20	D588	ffn BS-H	Radio ffn	Fernmeldeturm Broitzem
-103100	54.209451	10.724126	100	0.2	H	160-120	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Bungsberg	TMC
+103100	54.209451	10.724126	100	0.2	H	160-120	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Bungsberg
 103100	50.931052	11.107361	100	2	H	40-330	D220	  Dlf   	Deutschlandfunk	Fernmeldeturm Windischholzhausen	TMC
 103100	53.461600	7.506922	100	25	H	ND	DC88	ffn Meer	Radio ffn	Sender Aurich-Popens
 103100	53.105322	12.180058	100	60	H	240-220	D333	 Fritz  	Fritz	Sender Pritzwalk
@@ -1659,7 +1659,7 @@
 103600	50.578618	5.552126	100	5	V	280-230	6370	BEL RTL	Bel RTL	Sendeturm Bol d’Air
 103700	46.608953	14.144869	100	1	H	ND	A3FF	kronehit	kronehit	Aussichtsturm Pyramidenkogel
 103700	51.314064	9.345886	100	20	H	110-240,320-60	D468	 FFH-KS 	Hitradio FFH	Fernmeldeturm Habichtswald
-103700	49.679392	12.235403	100	0.1	H	140-90	D220	DLF Kult	Deutschlandfunk Kultur	Fernmeldeturm Weiden	TMC
+103700	49.679392	12.235403	100	0.1	H	140-90	D220	DLF Kult	Deutschlandfunk Kultur	Fernmeldeturm Weiden
 103700	50.188056	19.116944	100	3	H	ND	-	-	Radio Maryja	Sendemast Kosztowy
 103700	48.860828	10.137419	100	50	H	ND	D40B	RADIO7  	Radio7	Sender Aalen
 103700	54.106503	11.766177	81	5	H	ND	-	 N-JOY  	N-JOY	Sender Diedrichshagen
@@ -1749,7 +1749,7 @@
 104400	47.553333	10.317097	100	100	H	300-100	D318	ANTENNE 	Antenne Bayern	Sender Grünten
 104400	49.249111	12.890956	100	50	H	ND	-	BR24    	BR24	Sender Hoher Bogen
 104400	48.640417	7.486583	100	38	H	ND	F206	  INFO  	France Info	Sender Nordheim
-104400	52.258900	9.201069	100	25	H	ND	D383	NDR Kult	NDR Kultur	Sender Stadthagen	TMC
+104400	52.258900	9.201069	100	25	H	ND	D383	NDR Kult	NDR Kultur	Sender Stadthagen
 104500	51.949925	7.666342	100	0.3	H	10-100,130-250	D210	  Dlf   	Deutschlandfunk	Fernmeldeturm Münster	TMC
 104500	53.264006	7.436417	100	0.32	H	20-40,60-160,190-250,280-0	D38A	RADIO 21	Radio 21	Fernmeldeturm Nüttermoor
 104500	49.942189	8.171361	100	20	H	ND	D3A9	 big FM 	bigFM	Fernmeldeturm Ober-Olm
@@ -1814,11 +1814,11 @@
 105000	49.039681	12.171600	100	25	H	ND	D315	BR24    	BR24	Sender Hohe Linie
 105000	50.020731	6.104819	100	0.1	V	ND	-	-	Eldoradio (Luxemburg)	Sender Hosingen
 105000	50.585649	8.454049	100	0.5	H	ND	-	FRANKFRT	Radio Frankfurt	Sender Klein Altenstädten
-105000	49.361308	7.193533	100	5	H	ND	D220	DKULTUR 	Deutschlandradio Kultur	Sender Neunkirchen (Saar)-Kuchenberg	TMC
+105000	49.361308	7.193533	100	5	H	ND	D220	DKULTUR 	Deutschlandradio Kultur	Sender Neunkirchen (Saar)-Kuchenberg
 105000	49.684050	8.730725	100	20	H	100-350	D668	 FFH-DA 	Hit Radio FFH	Sendeturm Krehberg
 105100	48.858222	2.294500	100	10	V	ND	F204	  F I P 	FIP	Eiffelturm
 105100	53.396682	9.865599	100	20	H	ND	D789	HH-LG   	Antenne Niedersachsen	Fernmeldeturm Rosengarten
-105100	50.395519	8.023092	100	0.5	H	90-140,180-350	D220	DKULTUR 	Deutschlandradio Kultur	Fernmeldeturm Staffel	TMC
+105100	50.395519	8.023092	100	0.5	H	90-140,180-350	D220	DKULTUR 	Deutschlandradio Kultur	Fernmeldeturm Staffel
 105100	48.695722	13.917680	100	0.1	H	ND	A3FF	kronehit	kronehit	Sender Aigen-Ulrichsberg
 105100	47.777806	7.701553	100	10	H	340-200	D210	  DLF   	Deutschlandfunk	Sender Blauen	TMC
 105100	48.785820	9.954050	100	0.75	H	340-300	D8A9	 bigFM  	big fm	Sender Heubach
@@ -1837,7 +1837,7 @@
 105200	49.306944	19.940278	100	3.2	V	ND	-	-	Radio ALEX	Sendeturm Gubałówka
 105300	50.860833	21.050556	100	60	V	ND	3205	RadioZET	Radio Zet	Fernsehturm Święty Krzyż
 105300	53.592611	11.457833	100	100	H	50-300	D384	NDR Info	NDR Info	Schweriner Fernsehturm	TMC
-105300	50.416783	7.590503	100	0.32	H	300-240	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Bendorf-Vierwindenhöhe	TMC
+105300	50.416783	7.590503	100	0.32	H	300-240	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Bendorf-Vierwindenhöhe
 105300	50.875068	5.846606	100	10	V	ND	8201	RADIO 1 	NPO Radio 1	Sender Hulsberg
 105300	47.805811	12.904353	100	1	H	240-60	D318	ANTENNE 	Antenne Bayern	Sender Högl
 105300	50.369439	9.980508	100	100	H	40-260	D315	BR24    	BR24	Sender Kreuzberg
@@ -1862,7 +1862,7 @@
 105500	48.662336	12.700093	100	0.32	H	ND	-	  MAXIMA	Maximal Radio	Sender Landau an der Isar
 105500	51.906044	8.821789	100	100	H	ND	D391	1LIVE   	1Live	Sender Teutoburger Wald
 105500	47.729167	7.348889	100	100	H	200-40	F206	  INFO  	France Info	Sendeturm Mulhouse-Belvédère
-105600	49.425961	11.038953	100	0.1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Nürnberg	TMC
+105600	49.425961	11.038953	100	0.1	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Nürnberg
 105600	54.071444	12.077942	100	0.16	H	350-110	D379	 OSTSEE 	Ostseewelle	Fernmeldeturm Rostock
 105600	50.188056	19.116944	100	60	H	ND	-	-	Polskie Radio Program II	Sendemast Kosztowy
 105600	49.624610	7.923680	100	60	H	ND	D7A4	SWR4 KL 	SWR4 Rheinland-Pfalz	Sender Donnersberg
@@ -1912,23 +1912,23 @@
 106100	47.345378	16.379050	100	3	H	220-310	A943	ANTENNE 	Antenne Steiermark	Sendeanlage Hirschenstein
 106100	53.229492	14.207636	100	63	H	150-250	D332	 radio1 	Radio Eins	Sender Casekow
 106100	53.065497	10.897275	100	25	H	ND	-	ANTENNE 	Antenne Niedersachsen	Sender Dannenberg/Zernien
-106100	50.422578	6.459003	100	20	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Eifel-Bärbelkreuz	TMC
+106100	50.422578	6.459003	100	20	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Eifel-Bärbelkreuz
 106100	48.946406	11.428764	100	10	H	ND	D315	BR24    	BR24	Sender Gelbelsee
 106100	49.778669	7.459272	100	0.1	H	ND	DCA4	SWR4 TR 	SWR4 Rheinland-Pfalz	Sender Kirn-Gauskopf
 106100	49.488814	6.585561	100	0.1	H	20-80	D3BA	RadioRSL	Radio Saarschleifenland	Sender Mettlach
-106100	51.339094	8.504733	100	10	H	ND	D220	DLF Kult	Deutschlandfunk Kultur	Sender Olsberg	TMC
+106100	51.339094	8.504733	100	10	H	ND	D220	DLF Kult	Deutschlandfunk Kultur	Sender Olsberg
 106100	47.304722	9.539722	100	1	H	ND	-	-	Radio Liechtenstein	Sender Rüthi/Bismer
 106100	52.258900	9.201069	100	1	H	300-140	D210	  Dlf   	Deutschlandfunk	Sender Stadthagen	TMC
-106200	53.521769	8.649169	100	5	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Schiffdorf	TMC
+106200	53.521769	8.649169	100	5	H	ND	D220	Dlf Kult	Deutschlandfunk Kultur	Fernmeldeturm Schiffdorf
 106200	52.194717	12.560828	100	100	H	60-300,350-30	D431	Antenne 	Antenne Brandenburg	Sender Belzig-Weitzgrund
 106200	47.805231	13.112036	100	2	H	ND	A851	* 88.6 *	radio 88.6	Sender Gaisberg
 106200	50.460500	10.006836	100	50	H	240-20,70-100	D363	  hr3   	hr3	Sender Heidelstein
 106200	47.452500	11.066389	100	0.2	H	260-120	D91E	OBERLAND	Radio Oberland	Sender Kreuzeck
-106200	49.466386	6.396903	100	5	H	300-60	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Moseltal	TMC
+106200	49.466386	6.396903	100	5	H	300-60	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Moseltal
 106200	47.056567	8.485119	100	22.5	H	30-50,260-310,340-350	43E1	RETE UNO	Rete Uno	Sender Rigi
 106300	53.592611	11.457833	100	2	H	310-180,210-260	D210	Dlf   	Deutschlandfunk	Schweriner Fernsehturm	TMC
 106300	50.663678	7.959272	100	25	H	ND	D6A4	SWR4 KO 	SWR4 Rheinland-Pfalz	Sender Bad Marienberg
-106300	49.958983	7.900806	100	0.2	H	ND	D220	Dlf Kult	Deutschlandradio Kultur	Sender Bingen	TMC
+106300	49.958983	7.900806	100	0.2	H	ND	D220	Dlf Kult	Deutschlandradio Kultur	Sender Bingen
 106300	49.434650	10.312750	100	0.2	H	60-200,230-340	D210	  Dlf   	Deutschlandfunk	Sender Burgbernheim	TMC
 106300	46.505650	9.841011	100	2	H	20-60,200-240	43B3	 SRF 3  	Radio SRF 3	Sender Celerina
 106300	47.698286	16.305272	100	1	H	30-90	AC47	* 88.6 *	Radio 88.6	Sender Heuberg
@@ -2005,7 +2005,7 @@
 107100	48.860828	10.137419	100	20	H	70-20	DD0D	RadioTon	Radio Ton	Sender Aalen
 107100	47.731222	12.894944	100	0.05	H	ND	-	-	BR24	Sender Bad Reichenhall
 107100	49.845558	7.054153	100	50	H	350-290	DCA4	SWR4 TR 	SWR4 Rheinland-Pfalz	Sender Haardtkopf
-107100	53.956332	14.149999	100	0.5	H	170-290	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Heringsdorf	TMC
+107100	53.956332	14.149999	100	0.5	H	170-290	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Heringsdorf
 107100	47.841769	12.653644	100	5	H	ND	D315	BR24    	BR24	Sender Hochberg
 107100	50.030031	11.808550	100	30	H	ND	D315	BR24    	BR24	Sender Ochsenkopf
 107100	47.208772	11.461697	100	0.68	H	ND	AA64	-	Tirol	Sender Patscherkofel
@@ -2016,7 +2016,7 @@
 107200	43.601651	1.473026	100	1	V	ND	F227	  BFM   	BFM Business	Sender Bonhoure
 107200	50.943992	8.212781	100	15	H	ND	D391	 1LIVE  	1 Live	Sender Ederkopf
 107200	49.145425	7.586933	100	5	H	250-130	D3A3	  SWR3  	SWR3	Sender Kettrichhof
-107200	50.022558	8.277069	100	0.4	H	150-210	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Mainz-Kastel	TMC
+107200	50.022558	8.277069	100	0.4	H	150-210	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Mainz-Kastel
 107200	51.013793	11.258650	100	0.25	H	40-120,200-320	DAFA	*TOP 40*	Radio Top 40	Sender Weimar (Ettersberg)
 107200	47.808561	9.585839	100	0.1	H	ND	-	-	Dasding (SWR)	Sender Weingarten (Schussental)
 107300	48.240236	16.410094	100	2	V	160-270	AC52	 RADIO  	radio klassik Stephansdom	Donauturm
@@ -2041,7 +2041,7 @@
 107500	52.793936	10.532544	100	0.5	H	130-220,260-80	D210	  Dlf   	Deutschlandfunk	Sender Behren-Bokel	TMC
 107500	49.530942	9.332961	100	25	H	ND	DC04	SWR4 MA 	SWR4 Baden-Württemberg	Sender Buchen
 107500	48.993342	12.075361	100	0.32	H	ND	-	egoFM	egoFM	Sender Regensburg-Ziegetsberg
-107500	49.220478	7.003022	100	0.4	H	300-90	D220	DKULTUR 	Deutschlandradio Kultur	Sender Saarbrücken-Winterberg	TMC
+107500	49.220478	7.003022	100	0.4	H	300-90	D220	DKULTUR 	Deutschlandradio Kultur	Sender Saarbrücken-Winterberg
 107500	50.884881	8.040294	100	0.5	H	ND	D391	 1LIVE  	1Live	Sender Siegen-Giersberg
 107500	47.723000	13.009000	100	0.5	H	ND	-	R-FABRIK	Radiofabrik 107,5	Sender Untersberg
 107600	49.561092	7.542850	100	25	H	300-70,120-250	D5A9	 bigFM  	bigFM	Fernmeldeturm Bornberg
@@ -2054,7 +2054,7 @@
 107600	52.374586	8.029953	100	0.1	H	ND	D48F	.ROS.   	Radio Osnabrück	Sender Schleptruper Egge
 107600	47.965500	8.821328	100	0.1	H	230-90	-	-	antenne 1 Neckarburg Rock & Pop	Sender Tuttlingen (Witthohsteige)
 107600	51.648894	6.577897	100	0.2	H	60-90	D499	RADIO KW	Radio K.W.	Sender Wesel
-107700	53.809019	8.883739	100	20	H	80-240	D220	DKULTUR 	Deutschlandradio Kultur	Fernmeldeturm Otterndorf	TMC
+107700	53.809019	8.883739	100	20	H	80-240	D220	DKULTUR 	Deutschlandradio Kultur	Fernmeldeturm Otterndorf
 107700	47.345378	16.379050	100	0.5	H	220-310	A3E0	'Servus 	Servus Radio	Sendeanlage Hirschenstein
 107700	53.753317	20.518147	100	20	H	ND	-	-	Radio Maryja Prowincja Warszawska Zgromadzenia O.O. Redemptorystów	Sendemast Olsztyn-Pieczewo
 107700	50.805381	7.918852	100	0.5	H	ND	D3A9	 bigFM  	bigFM	Sender Betzdorf-Weißenstein
@@ -2062,8 +2062,8 @@
 107700	47.974444	7.908611	100	0.5	H	60-140,240-320	1702	baden.fm	baden.fm	Sender Freiburg-Littenweiler
 107700	47.748047	12.249928	100	50	H	250-110	-	ANTENNE 	Antenne Bayern	Sender Hochries
 107700	52.244920	8.899379	100	0.1	H	ND	-	-	1 Live	Sender Wittekindsberg
-107700	51.905011	12.580733	100	0.5	H	120-180	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Wittenberg	TMC
-107700	50.175800	8.833344	100	0.32	H	100-160	D220	Dlf Kult	Deutschlandfunk Kultur	Sendeturm Hühnerberg (Main-Kinzig-Kreis)	TMC
+107700	51.905011	12.580733	100	0.5	H	120-180	D220	Dlf Kult	Deutschlandfunk Kultur	Sender Wittenberg
+107700	50.175800	8.833344	100	0.32	H	100-160	D220	Dlf Kult	Deutschlandfunk Kultur	Sendeturm Hühnerberg (Main-Kinzig-Kreis)
 107700	46.105536	7.054003	100	2	H	50-80	44B1	SRF 1 BE	Radio SRF 1	Sendeturm Ravoire
 107700	48.763619	9.205758	100	4	H	350-100,120-320	-	-	Die Neue 107.7	Stuttgarter Fernmeldeturm
 107800	47.548611	10.570278	100	0.05	H	ND	D315	BR24    	BR24	Breitenberg (Tannheimer Berge)
@@ -2076,7 +2076,7 @@
 107900	49.963633	6.523194	100	0.1	H	220-140	D3AA	Rockland	Rockland Radio	Fernmeldeturm Bitburg
 107900	50.109122	8.133403	100	6.2	H	120-250	D3AA	ROCKLAND	Rockland Radio	Fernmeldeturm Hohe Wurzel
 107900	53.521769	8.649169	100	0.32	H	140-30	DB89	 RADIO  	Radio Teddy	Fernmeldeturm Schiffdorf
-107900	48.752761	8.202344	100	0.1	H	30-90	D220	Dlf Kult	Deutschlandfunk Kultur	Fremersbergturm	TMC
+107900	48.752761	8.202344	100	0.1	H	30-90	D220	Dlf Kult	Deutschlandfunk Kultur	Fremersbergturm
 107900	52.794918	13.385942	323.73	5	H	330-20	D338	BB RADIO	BB Radio	Rundfunksendestelle Zehlendorf
 107900	48.816964	13.217583	100	0.21	H	ND	-	UNSRADIO	Unser Radio Deggendorf	Sender Brotjacklriegel
 107900	47.689617	13.580069	100	0.32	H	ND	A3FF	kronehit	kronehit	Sender Katrin

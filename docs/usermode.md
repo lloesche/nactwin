@@ -307,6 +307,12 @@ The dashboard plays FM streams on the host ([broadcast.md](broadcast.md)).
 `make check-lifecycle` checks the sequence and watches for HMI restarts
 ([emulator.md](emulator.md)).
 
+QEMU's table of a process's POSIX timers has 32 entries, and `timer_create` fails beyond them.
+Linux limits them by `RLIMIT_SIGPENDING` only, and the AM/FM core (`brsCore`) creates more than 60.
+It goes on without the ones it doesn't get, so its timeouts for them never come.
+[A patch](../emu/qemu-arm/nac-timers.patch) sizes the table for every timer ID, which leaves the
+kernel's limit.
+
 The ARM ioctl patches translate the observed PCM and control requests, watchdog, standard
 framebuffer operations, virtio GPU, input, I2C, flash, cryptodev, autofs and network setup,
 plus the unit commands. The record patch converts evdev and uinput events and timestamped

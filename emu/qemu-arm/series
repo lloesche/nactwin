@@ -13,3 +13,4 @@ nac-cpuinfo.patch
 nac-syscalls.patch
 nac-netfilter.patch
 nac-proc-statm.patch
+nac-timers.patch

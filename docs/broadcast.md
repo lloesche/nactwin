@@ -123,8 +123,9 @@ the hr programmes from the Großer Feldberg near 65 dBµV.
 
 ### Simulated traffic
 
-Stations marked `TMC` in the transmitter catalogue (RDS-bearing NDR and Deutschlandradio
-programmes: NDR 1/2/90,3/Info/Kultur/N-Joy, Deutschlandfunk and Deutschlandfunk Kultur)
+Stations marked `TMC` in the transmitter catalogue (those with RDS of NDR 1, NDR 2, NDR 90,3, NDR
+Info, N-Joy and Deutschlandfunk, which the German Wikipedia's article
+[Traffic Message Channel](https://de.wikipedia.org/wiki/Traffic_Message_Channel) lists as senders)
 report simulated traffic
 ([`nac_broadcast::traffic`](../crates/nac-broadcast/src/traffic.rs)), independent of real traffic
 and the live audio stream. The app's **Traffic** checkbox (`road_traffic` in `settings.json`)
@@ -271,12 +272,12 @@ frequency, with the name of the station it decodes.
   units above 0 dBµV, level register 106). On a strong local station in Hamburg (above 45 dBµV
   with clean SNR), phase diversity releases the second tuner to scan the band; on a weak station
   or empty channel away from a strong neighbour it stays reserved until a strong station is tuned.
-- Traffic messages need the second tuner to find a TMC-bearing station during its FM scan and
-  receive an RDS 3A (ALERT-C, AID `0xCD46`) group within the firmware's 800 ms RDS-sync dwell
-  window, which extends the dwell so both 3A variants are learned and 8A traffic reception starts.
-  With the full Hamburg station catalogue on air (where RDS-bearing NDR and Deutschlandradio
-  programmes carry the `TMC` flag), the unit finds a TMC service and displays its traffic messages
-  within three minutes of starting.
+- Traffic messages come over the second tuner. After its sweep of the band the AM/FM core stops at
+  each programme it found: two seconds at one that sends no RDS 3A group for ALERT-C (AID
+  `0xCD46`), ten at one that does. Every 15 seconds it leaves for another frequency of the
+  programme playing. Then the navigation picks a station with traffic messages and the tuner
+  stays there. With all of Hamburg's stations on air this takes until about three and a half
+  minutes after the start, and longer the more stations carry `TMC`.
 - Early audio tunes the first tuner to 97.7 MHz on a fresh unit. With the local catalogue and
   the ITU-R BS.412-9 adjacent-channel rejection, the model hears only noise in both Hamburg
   (Berlin at 256 km falls well below the 14.3 dBµV noise floor) and Frankfurt (51.7 dBµV from
