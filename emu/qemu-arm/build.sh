@@ -122,7 +122,8 @@ if [ "$config" != "$(cat "$WORK/configuration" 2>/dev/null)" ]; then
             --disable-plugins \
             --disable-selinux \
             --disable-werror \
-            "--extra-cflags=-I$UAPI_INC"
+            "--extra-cflags=-I$UAPI_INC" \
+            "--extra-ldflags=-Wl,-Map=$BUILD/qemu-arm.map"
         "$TREE/configure" "$@"
     )
     if ! grep -qE '^#define HAVE_DRM_H([[:space:]]|$)' "$BUILD/config-host.h"; then
@@ -132,6 +133,7 @@ if [ "$config" != "$(cat "$WORK/configuration" 2>/dev/null)" ]; then
     echo "$config" >"$WORK/configuration"
 fi
 
+# The linker writes down what it took from which library, for release/licenses.py.
 ninja -C "$BUILD" -j"$(nproc)" qemu-arm
 
 # Verify the output is a true static-pie (ET_DYN) executable with no PT_INTERP and zero NEEDED

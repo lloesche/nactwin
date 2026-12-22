@@ -1,8 +1,8 @@
-name: QEMU
+name: QEMU for macOS
 
-# The project's own QEMU for every system, built as `make qemu` does it. emu/qemu/build.sh checks
-# at its end that the program needs no other libraries than it should and has what the machine
-# uses. Nothing is offered for download here.
+# The project's own QEMU for macOS, built as `make qemu` does it; parts.yml builds those for Windows
+# and Linux. emu/qemu/build.sh checks at its end that the program needs no other libraries than it
+# should and has what the machine uses. Nothing is offered for download here.
 #
 # Runs by hand, and when a push changes the build. Everything comes from the releases pinned in
 # crates/nac-fetch/manifest.json, which make fetches.
@@ -30,16 +30,9 @@ env:
 
 jobs:
   build:
-    name: Build for ${{ matrix.system }}
-    runs-on: ${{ matrix.runner }}
+    name: Build
+    runs-on: macos-15
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { system: windows, runner: ubuntu-24.04 }
-          - { system: linux, runner: ubuntu-24.04 }
-          - { system: macos, runner: macos-15 }
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -50,6 +43,6 @@ jobs:
           rustup toolchain install "$toolchain" --no-self-update --profile minimal
           echo "RUSTUP_TOOLCHAIN=$toolchain" >>"$GITHUB_ENV"
       - name: Build QEMU
-        run: make qemu QEMU_SYSTEM=${{ matrix.system }}
+        run: make qemu
       - name: List what it is made of
-        run: cd data/qemu/${{ matrix.system }} && du -sk . && find . -type f | sort | xargs ls -l
+        run: cd data/qemu/macos && du -sk . && find . -type f | sort | xargs ls -l

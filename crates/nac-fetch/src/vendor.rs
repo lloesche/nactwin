@@ -1,7 +1,8 @@
 //! The vendor folder: what is in it, and how an entry gets there.
 //!
 //! An entry is in the folder under its own name only once it is complete and its checksum is
-//! right. Until then the download has another name, with `.part` added.
+//! right. Until then the download has another name, with `.part` added. A prebuilt part is a
+//! folder; `.new` (being unpacked) and `.old` (the one it replaced) are cleared by the next fetch.
 
 use std::{
     error::Error,
@@ -12,7 +13,7 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
-use crate::manifest::Entry;
+use crate::{manifest::Entry, unpack};
 
 /// Opens a URL for reading.
 pub type Open<'a> = &'a dyn Fn(&str) -> Result<Box<dyn Read>, Box<dyn Error>>;
@@ -50,6 +51,33 @@ impl Vendor {
         }
         Ok(fs::rename(part, self.dir.join(&entry.path))?)
     }
+
+    /// Unpacks an archive in the folder to `folder` beside it, replacing the one there, and
+    /// deletes the archive. The old folder is moved away whole or, if a program in it is running,
+    /// stays as it is.
+    pub fn unpack(&self, archive: &str, folder: &str) -> Result<(), Box<dyn Error>> {
+        let archive = self.dir.join(archive);
+        let path = self.dir.join(folder);
+        let new = self.dir.join(format!("{folder}.new"));
+        let old = self.dir.join(format!("{folder}.old"));
+        unless_missing(fs::remove_dir_all(&new))?;
+        fs::create_dir(&new)?;
+        unpack::tar_xz(&archive, &new)?;
+        unless_missing(fs::remove_dir_all(&old))?;
+        unless_missing(fs::rename(&path, &old))
+            .map_err(|error| format!("can't replace {}, is it in use? {error}", path.display()))?;
+        fs::rename(&new, &path)?;
+        unless_missing(fs::remove_dir_all(&old))?;
+        Ok(fs::remove_file(archive)?)
+    }
+}
+
+/// `result`, but no error if it is that there is no such file.
+fn unless_missing(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
 }
 
 /// Whether there is a file at `path` with the checksum `entry` pins.
@@ -81,6 +109,7 @@ fn copy_hashed(from: &mut dyn Read, to: &mut dyn Write) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::unpack::tests::write_tar_xz;
 
     const HELLO: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
 
@@ -129,6 +158,22 @@ mod tests {
         assert!(!vendor.has(&hello()).unwrap());
         vendor.fetch(&hello(), &|_| Ok(Box::new(&b"hello"[..]))).unwrap();
         assert_eq!(fs::read(file).unwrap(), b"hello");
+    }
+
+    #[test]
+    fn an_unpacked_folder_replaces_the_old_one_whole() {
+        let fixture = Fixture::new("folder");
+        let (vendor, dir) = (&fixture.vendor, &fixture.dir);
+        for file in ["old", "new"] {
+            write_tar_xz(&dir.join("part.tar.xz"), &[(&format!("part/{file}"), file)]);
+            vendor.unpack("part.tar.xz", "part").unwrap();
+            assert_eq!(fs::read_to_string(dir.join("part").join(file)).unwrap(), file);
+        }
+        assert!(!dir.join("part/old").exists());
+        // A broken archive leaves the folder alone.
+        fs::write(dir.join("part.tar.xz"), "hello").unwrap();
+        assert!(vendor.unpack("part.tar.xz", "part").is_err());
+        assert!(dir.join("part/new").exists());
     }
 
     #[test]

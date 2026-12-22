@@ -1,0 +1,289 @@
+name: Parts
+
+# Builds the prebuilt parts (release/parts.sh) of the emulated machine, for hosts that can't build
+# them, and for everyone else who doesn't want to.
+# - guest-linux-<arch>: the kernel, qemu-arm and OpenSSH, built natively for x86-64 and arm64;
+# - guest-code: our programs for both architectures, our libraries for the firmware's processes,
+#   and Mesa;
+# - qemu-<system>-x86_64: the QEMU that runs the machine, for Windows and Linux.
+#
+# A part is named for a hash of its inputs, and one that is published already isn't built again. A
+# push to main publishes the others in the release "parts", if the repository's variable
+# PUBLISH_PARTS is "yes". Other branches only build them, and offer them as artifacts for a week.
+#
+# Everything is built from this repository and from the releases pinned in
+# crates/nac-fetch/manifest.json, which make fetches. Nothing here needs the vehicle's firmware, and
+# release/pack.sh refuses files it doesn't expect.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+    paths:
+      - .github/workflows/parts.yml
+      - Makefile
+      - rust-version
+      - crates/nac-*/**
+      - emu/**
+      - guest/**
+      - release/**
+
+permissions:
+  contents: read
+
+# A newer push to a branch replaces the run of the one before, but not on main, where each may have
+# parts to publish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  missing:
+    name: Find out what to build
+    runs-on: ubuntu-24.04
+    outputs:
+      linux: ${{ steps.parts.outputs.linux }}
+      code: ${{ steps.parts.outputs.code }}
+      qemu: ${{ steps.parts.outputs.qemu }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - id: parts
+        run: |
+          # Whether a part has yet to be published. The checksum is uploaded last.
+          missing() {
+            archive=$1-$(sh release/parts.sh key "$1").tar.xz
+            url=https://github.com/$GITHUB_REPOSITORY/releases/download/parts/$archive.sha256
+            if curl -sSfIL -o /dev/null "$url"; then
+              echo "$archive is published" >&2
+              return 1
+            fi
+            echo "$archive has to be built" >&2
+          }
+          linux=
+          if missing guest-linux-x86_64; then
+            linux='{"arch":"x86_64","runner":"ubuntu-24.04","qemu":"qemu-system-x86"}'
+          fi
+          if missing guest-linux-aarch64; then
+            linux="${linux:+$linux,}"'{"arch":"aarch64","runner":"ubuntu-24.04-arm","qemu":"qemu-system-arm"}'
+          fi
+          code=no
+          if missing guest-code; then code=yes; fi
+          qemu=
+          for system in windows linux; do
+            if missing "qemu-$system-x86_64"; then qemu="${qemu:+$qemu,}\"$system\""; fi
+          done
+          echo "linux=[$linux]" >>"$GITHUB_OUTPUT"
+          echo "code=$code" >>"$GITHUB_OUTPUT"
+          echo "qemu=[$qemu]" >>"$GITHUB_OUTPUT"
+
+  linux:
+    name: guest-linux-${{ matrix.arch }}
+    needs: missing
+    if: needs.missing.outputs.linux != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.missing.outputs.linux) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    env:
+      GUEST_ARCH: ${{ matrix.arch }}
+      PART: guest-linux-${{ matrix.arch }}
+      ARM_CC: arm-linux-gnueabi-gcc
+      # QEMU's configure step takes its Python packages from its own release and from Ubuntu.
+      PIP_NO_INDEX: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install the build tools
+        # In order: the kernel, qemu-arm, its tests, OpenSSH, the kernel's boot test. The source
+        # repositories are for release/sources.sh, which finds only the current versions: naming a
+        # package that is there already, such as libc6-dev, updates it.
+        run: >
+          sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources &&
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          build-essential flex bison bc libelf-dev kmod
+          ninja-build pkg-config python3-venv python3-setuptools python3-wheel
+          libc6-dev libglib2.0-dev libpcre2-dev zlib1g-dev
+          gcc-arm-linux-gnueabi
+          musl-tools
+          ${{ matrix.qemu }}
+      - name: Install Rust
+        run: |
+          toolchain=$(cat rust-version)
+          rustup toolchain install "$toolchain" --no-self-update --profile minimal \
+            --target "$GUEST_ARCH-unknown-linux-musl"
+          echo "RUSTUP_TOOLCHAIN=$toolchain" >>"$GITHUB_ENV"
+      # Before anything is built, and again if a server doesn't answer.
+      - name: Fetch the sources
+        run: for try in 1 2 3; do make fetch-kernel fetch-qemu-arm fetch-openssh && exit; sleep 30; done; exit 1
+      - name: Build the kernel and boot it as far as nac-init
+        run: make kernel-test KERNEL_TEST_QEMU="qemu-system-$GUEST_ARCH"
+      - name: Build qemu-arm and run its tests
+        run: make qemu-arm-test
+      - name: Build OpenSSH
+        run: make openssh
+      - name: Pack it with its licences and sources
+        run: |
+          sh release/pack.sh "$PART" "data/guest/$GUEST_ARCH" out
+          sh release/sources.sh "$PART" vendor out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.PART }}
+          path: out
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  code:
+    name: guest-code
+    needs: missing
+    if: needs.missing.outputs.code == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      OBJCOPY: arm-linux-gnueabi-objcopy
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install the build tools
+        run: >
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          build-essential ninja-build pkg-config python3-mako python3-yaml bison flex
+          binutils-arm-linux-gnueabi python3-pip
+      # Ubuntu's Meson is too old to know Zig as a compiler.
+      - name: Install Meson
+        run: sudo pip3 install --break-system-packages meson==1.7.2
+      - name: Install Rust
+        run: |
+          toolchain=$(cat rust-version)
+          rustup toolchain install "$toolchain" --no-self-update --profile minimal \
+            --target armv7-unknown-linux-gnueabi,armv7-unknown-linux-musleabi,x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+          echo "RUSTUP_TOOLCHAIN=$toolchain" >>"$GITHUB_ENV"
+      # Before anything is built, and again if a server doesn't answer.
+      - name: Fetch the sources
+        run: for try in 1 2 3; do make fetch-mesa && exit; sleep 30; done; exit 1
+      - name: Build Mesa and the libraries for the firmware's processes
+        run: make soft-gpu
+      - name: Check what the output plugin imports
+        run: sh guest/check-imports.sh target/armv7-unknown-linux-gnueabi/release/libwlxs_sw_output.so
+      - name: Build the init and the daemons
+        run: |
+          make guest-native GUEST_ARCH=x86_64
+          make guest-native GUEST_ARCH=aarch64
+      - name: Pack it with its licences
+        run: |
+          part=data/guest-code
+          for arch in x86_64 aarch64; do
+            for program in nac-init nac-vucd nac-lvdsd nac-gnssd nac-diranad nac-csrd; do
+              install -Dm 0755 "target/$arch-unknown-linux-musl/release/$program" "$part/$arch/$program"
+            done
+          done
+          for library in libegl.so libwlxs_sw_output.so libnme_video_soft_shm.so; do
+            install -Dm 0755 "target/armv7-unknown-linux-gnueabi/release/$library" "$part/armv7/$library"
+          done
+          mkdir "$part/armv7/soft-gpu"
+          cp -r data/soft-gpu/payload/usr "$part/armv7/soft-gpu/"
+          sh release/pack.sh guest-code "$part" out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: guest-code
+          path: out
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  qemu:
+    name: qemu-${{ matrix.system }}-x86_64
+    needs: missing
+    if: needs.missing.outputs.qemu != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ${{ fromJSON(needs.missing.outputs.qemu) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      PART: qemu-${{ matrix.system }}-x86_64
+      QEMU_SYSTEM: ${{ matrix.system }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          toolchain=$(cat rust-version)
+          rustup toolchain install "$toolchain" --no-self-update --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$toolchain" >>"$GITHUB_ENV"
+      # Before anything is built, and again if a server doesn't answer.
+      - name: Fetch the sources
+        run: for try in 1 2 3; do make fetch-qemu fetch-qemu-arm fetch-mesa && exit; sleep 30; done; exit 1
+      # It checks at its end that the program needs no other libraries than it should and has what
+      # the machine uses.
+      - name: Build QEMU
+        run: make qemu
+      - name: Pack it with its licences and sources
+        run: |
+          sh release/pack.sh "$PART" "data/qemu/$QEMU_SYSTEM" out
+          sh release/sources.sh "$PART" vendor out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.PART }}
+          path: out
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    name: Publish
+    needs: [missing, linux, code, qemu]
+    # Also what was built if another part failed.
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && vars.PUBLISH_PARTS == 'yes' &&
+      needs.missing.result == 'success'
+    runs-on: ubuntu-24.04
+    # The only job that may write, and it runs nothing from the repository.
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: out
+          merge-multiple: true
+      # The steps from here on are skipped if nothing was built.
+      - if: hashFiles('out/*.sha256') != ''
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: out/*.tar*
+      - name: Add them to the release
+        if: hashFiles('out/*.sha256') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view parts >/dev/null 2>&1 || gh release create parts --prerelease \
+            --title "Prebuilt parts" --notes "Files that \`make\` downloads by itself. Each belongs \
+          to one state of the sources, and is kept for as long as that is in use. The licences are \
+          in the archives, the sources of the GPL and LGPL parts beside them."
+          published=$(gh release view parts --json assets \
+            --jq '.assets[] | select(.state == "uploaded") | .name')
+          # A part is published once its checksum is, which comes last. Without it, the other files
+          # are left from a run that broke off, and are replaced.
+          for checksum in out/*.sha256; do
+            if printf '%s\n' "$published" | grep -qxF "$(basename "$checksum")"; then
+              echo "$(basename "$checksum" .sha256) is published"
+              continue
+            fi
+            archive=${checksum%.sha256}
+            for file in "${archive%.tar.xz}-sources.tar" "$archive" "$checksum"; do
+              [ ! -f "$file" ] || gh release upload parts "$file" --clobber
+            done
+          done

@@ -5,8 +5,9 @@
 #   make code     build the host tools and guest code only (release)
 #   make guest    build the ARM firmware-side code
 #   make guest-native build the static guest init and hardware daemons for the user-mode VM
-#   make download fetch every external file this host needs into vendor/ (the targets that need
-#                 one fetch it themselves if it is missing, so a plain make does too)
+#   make download fetch into vendor/ what make needs: the prebuilt parts, and the sources of those
+#                 that aren't published (the targets that need a file fetch it themselves if it is
+#                 missing, so a plain make does too)
 #   make bench    build CoreMark v1.02 and nac-bench for the guest, printing its path
 #   make test     run all tests (guest libraries without FFI are tested on the host)
 #   make check    formatting, lints and tests — the gate before a merge
@@ -21,7 +22,9 @@
 #   make qemu     build the QEMU that runs the machine (on Windows in WSL)
 #   make run             boot the emulator (settings below, see docs/emulator.md)
 #   make check-lifecycle headless end-to-end check from factory loading through HMI hold
-#   make runtime         assemble the folder the nactwin app starts machines from
+#   make runtime         assemble the folder the nactwin app starts machines from; its parts are
+#                        fetched prebuilt where they are published for these sources
+#                        (PREBUILT=no builds everything)
 #   make dist            the nactwin app as one portable executable, runtime embedded
 #   make release         the same for publishing: refuses parts that local.mk replaces, so that
 #                        docs/distribution.md describes the result
@@ -38,7 +41,7 @@
 # What replaces a part of the runtime that is built or fetched here, if local.mk, the command line
 # or the environment sets it. make release accepts none of them.
 OVERRIDES := $(strip $(foreach name,NAC_KERNEL NAC_KERNEL_MODULES NAC_QEMU_ARM NAC_OPENSSH_DIR \
-  SOFT_GPU_PAYLOAD NAC_QEMU_DIR,$(if $(filter-out undefined,$(origin $(name))),$(name))))
+  SOFT_GPU_PAYLOAD NAC_QEMU_DIR GUEST_PREBUILT GUEST_OUTDATED,$(if $(filter-out undefined,$(origin $(name))),$(name))))
 
 CARGO ?= cargo
 PYTHON ?= $(if $(filter Windows_NT,$(OS)),python,python3)
@@ -65,10 +68,49 @@ HOST_ARCH := $(if $(filter Windows_NT,$(OS)),x86_64,$(patsubst arm64,aarch64,$(s
 GUEST_ARCH ?= $(HOST_ARCH)
 # The build scripts read it.
 export GUEST_ARCH
+MACOS := $(if $(filter Windows_NT,$(OS)),,$(filter Darwin,$(shell uname -s)))
 # What is built for it, and the folders it is built in, are kept apart by architecture, so that a
 # build or an unpacked archive of the other one never mixes with it. The files are named as in the
 # app's runtime folder.
 GUEST_OUT := data/guest/$(GUEST_ARCH)
+
+# The system the QEMU of make qemu is for: this host's by default. Linux also builds the one for
+# Windows. On other hosts it is empty.
+QEMU_FOR_Linux-x86_64 := linux
+QEMU_FOR_Darwin-arm64 := macos
+QEMU_SYSTEM ?= $(if $(filter Windows_NT,$(OS)),windows,$(QEMU_FOR_$(shell uname -s)-$(shell uname -m)))
+
+# What runs in the machine and, for Windows and Linux, the QEMU that runs it are also published
+# prebuilt, in parts (release/parts.sh). make runtime and make run fetch those that belong to this
+# checkout's sources, and build what isn't published, such as a part with local changes; macOS can't
+# build the guest's. PREBUILT=no builds everything. GUEST_PREBUILT names a folder with all the
+# parts, to use as they are instead of fetching any.
+PREBUILT ?= yes
+GUEST_PREBUILT ?=
+# QEMU for macOS is always built, and a NAC_QEMU_DIR from local.mk needs no part.
+PREBUILT_PARTS := $(if $(filter no,$(PREBUILT)),,guest-linux-$(GUEST_ARCH) guest-code \
+  $(if $(filter undefined,$(origin NAC_QEMU_DIR)),$(addsuffix -x86_64,$(addprefix qemu-,$(filter windows linux,$(QEMU_SYSTEM))))))
+# These targets find out which parts there are, and run make again with them in PARTS.
+PARTS ?=
+part = $(addprefix $(or $(GUEST_PREBUILT),$(VENDOR_DIR))/,$(filter $(1),$(PARTS)))
+LINUX_PART := $(call part,guest-linux-$(GUEST_ARCH))
+CODE_PART := $(call part,guest-code)
+QEMU_PART := $(call part,qemu-$(QEMU_SYSTEM)-x86_64)
+FETCHED_PARTS := $(if $(GUEST_PREBUILT),,$(PREBUILT_PARTS))
+# Shell code that sets $$parts. For parts that can't be had (status 3), it says what the target does
+# instead, $(1), or on macOS stops.
+find_parts = $(if $(GUEST_PREBUILT),$(OWN_PARTS),\
+  parts="$$(CARGO="$(CARGO)" GUEST_OUTDATED="$(GUEST_OUTDATED)" sh release/parts.sh fetch \
+  "$(VENDOR_DIR)" $(FETCHED_PARTS))" || { [ $$? -eq 3 ] && \
+  $(if $(MACOS),$(NO_PARTS),echo "make: $(1)" >&2); })
+OWN_PARTS = $(foreach p,$(PREBUILT_PARTS),$(if $(wildcard $(GUEST_PREBUILT)/$(p)/.),,\
+  $(error GUEST_PREBUILT: the folder $(GUEST_PREBUILT) has no $(p))))parts="$(PREBUILT_PARTS)"
+NO_PARTS = { printf '%s\n' \
+  "make: stopped, as macOS can't build what runs in the machine. A part is published a few minutes" \
+  "after a change reaches main. Your own changes to its files need a build on Linux" \
+  "(docs/emulator.md, \"Prebuilt parts\"). To use an older part that is in $(VENDOR_DIR) all the" \
+  "same: make GUEST_OUTDATED=yes" >&2; false; }
+BUILDING := building what isn't there prebuilt
 
 # Guest code: no_std libraries for the firmware's userland (the guest workspace's default
 # target), and the static binaries: nac-init, the init of the emulator's initramfs, the emulated
@@ -84,12 +126,13 @@ GUEST_NATIVE_CRATES := nac-init nac-vucd nac-lvdsd nac-gnssd nac-diranad nac-csr
   nac-vlow-test nac-gpio-test nac-sound-test
 GUEST_NATIVE := $(addprefix -p ,$(GUEST_NATIVE_CRATES))
 GUEST_LIBRARIES := --workspace --exclude nac-bench $(addprefix --exclude ,$(GUEST_NATIVE_CRATES))
-GUEST_INIT := $(TARGET_DIR)/$(GUEST_NATIVE_TARGET)/release/nac-init
-VUCD := $(TARGET_DIR)/$(GUEST_NATIVE_TARGET)/release/nac-vucd
-LVDSD := $(TARGET_DIR)/$(GUEST_NATIVE_TARGET)/release/nac-lvdsd
-GNSSD := $(TARGET_DIR)/$(GUEST_NATIVE_TARGET)/release/nac-gnssd
-DIRANAD := $(TARGET_DIR)/$(GUEST_NATIVE_TARGET)/release/nac-diranad
-CSRD := $(TARGET_DIR)/$(GUEST_NATIVE_TARGET)/release/nac-csrd
+GUEST_PROGRAMS := $(if $(CODE_PART),$(CODE_PART)/$(GUEST_ARCH),$(TARGET_DIR)/$(GUEST_NATIVE_TARGET)/release)
+GUEST_INIT := $(GUEST_PROGRAMS)/nac-init
+VUCD := $(GUEST_PROGRAMS)/nac-vucd
+LVDSD := $(GUEST_PROGRAMS)/nac-lvdsd
+GNSSD := $(GUEST_PROGRAMS)/nac-gnssd
+DIRANAD := $(GUEST_PROGRAMS)/nac-diranad
+CSRD := $(GUEST_PROGRAMS)/nac-csrd
 # Where the emulation overlay runs it (nac-image's boot::CSR_DAEMON_PATH).
 CSRD_GUEST := /usr/lib/nac-emu/csrd
 BENCH_COREMARK_DIR ?= data/bench/coremark
@@ -97,16 +140,17 @@ BENCH_BIN := $(TARGET_DIR)/$(GUEST_BENCH_TARGET)/release/nac-bench
 ifneq ($(wildcard $(BENCH_COREMARK_DIR)/libcoremark.a),)
 export NAC_BENCH_COREMARK_DIR := $(abspath $(BENCH_COREMARK_DIR))
 endif
-SW_OUTPUT := $(TARGET_DIR)/armv7-unknown-linux-gnueabi/release/libwlxs_sw_output.so
-SOFT_VIDEO := $(TARGET_DIR)/armv7-unknown-linux-gnueabi/release/libnme_video_soft_shm.so
+FIRMWARE_LIBRARIES := $(if $(CODE_PART),$(CODE_PART)/armv7,$(TARGET_DIR)/armv7-unknown-linux-gnueabi/release)
+SW_OUTPUT := $(FIRMWARE_LIBRARIES)/libwlxs_sw_output.so
+SOFT_VIDEO := $(FIRMWARE_LIBRARIES)/libnme_video_soft_shm.so
 
 # The emulated GPU (guest/crates/soft-gpu): its EGL library, and Mesa, built by make mesa
 # (guest/crates/soft-gpu/mesa/build.sh) into MESA (a tree of guest files). SOFT_GPU_PAYLOAD in
 # local.mk names another such tree to use instead. make run installs both only together: without
 # Mesa, the firmware keeps Vivante's EGL.
-SOFT_GPU := $(TARGET_DIR)/armv7-unknown-linux-gnueabi/release/libegl.so
+SOFT_GPU := $(FIRMWARE_LIBRARIES)/libegl.so
 MESA := data/soft-gpu/payload
-SOFT_GPU_PAYLOAD ?= $(MESA)
+SOFT_GPU_PAYLOAD ?= $(if $(CODE_PART),$(CODE_PART)/armv7/soft-gpu,$(MESA))
 # The EGL library links against Mesa's (see guest/crates/soft-gpu/build.rs).
 export SOFT_GPU_MESA_DIR := $(abspath $(SOFT_GPU_PAYLOAD))/usr/lib/soft-gpu
 SOFT_GPU_MESA := $(wildcard $(SOFT_GPU_PAYLOAD)/usr/lib/*.so* $(SOFT_GPU_PAYLOAD)/usr/lib/soft-gpu/*)
@@ -174,14 +218,15 @@ endif
 # packages from it when the unit doesn't have this firmware yet) and the persistence's resource
 # package (nac-unpack resources; the factory installs it on a new unit), and how to run QEMU
 # (--qemu <exe>; by default the one in NAC_QEMU_DIR, or the system's).
-NAC_KERNEL ?= $(KERNEL)
-NAC_KERNEL_MODULES ?= $(KERNEL_MODULES)
-NAC_QEMU_ARM ?= $(QEMU_ARM)
-NAC_OPENSSH_DIR ?= $(OPENSSH_DIR)
+NAC_KERNEL ?= $(if $(LINUX_PART),$(LINUX_PART)/kernel,$(KERNEL))
+NAC_KERNEL_MODULES ?= $(if $(LINUX_PART),$(LINUX_PART)/modules,$(KERNEL_MODULES))
+NAC_QEMU_ARM ?= $(if $(LINUX_PART),$(LINUX_PART)/qemu-arm,$(QEMU_ARM))
+NAC_OPENSSH_DIR ?= $(if $(LINUX_PART),$(LINUX_PART)/openssh,$(OPENSSH_DIR))
 # Windows find.exe searches text. Walk the guest tree with make regardless of the host shell.
 module_files = $(foreach path,$(wildcard $(1)/*),\
   $(if $(wildcard $(path)/.),$(call module_files,$(path)),$(path)))
-# run and check-lifecycle use a prebuilt kernel, so its files are known at parse time.
+# run and check-lifecycle build what is missing in a make of its own before the one that uses these,
+# so the files are known at parse time.
 KERNEL_MODULE_FILES := $(if $(NAC_KERNEL_MODULES),$(call module_files,$(NAC_KERNEL_MODULES)))
 KERNEL_MODULE_ARGS := $(foreach f,$(KERNEL_MODULE_FILES),\
   --payload $(patsubst $(NAC_KERNEL_MODULES)%,%,$(f))=$(f))
@@ -212,22 +257,19 @@ NAC_CHECK_ARGS ?=
 # It goes next to the release build's executable, which finds it there by itself, so a plain build
 # of nactwin boots machines too.
 RUNTIME_DIR ?= $(TARGET_DIR)/release/runtime
-# QEMU is built by make qemu (emu/qemu/build.sh) for QEMU_SYSTEM, windows, linux or macos, into QEMU.
-# By default that is this host's system; Linux also builds the one for Windows. On other hosts it is
-# empty and the system's QEMU is used. NAC_QEMU_DIR in local.mk names another QEMU to use instead: a
-# folder like the one make qemu makes, which make runtime copies whole.
-QEMU_FOR_Linux-x86_64 := linux
-QEMU_FOR_Darwin-arm64 := macos
-QEMU_SYSTEM ?= $(if $(filter Windows_NT,$(OS)),windows,$(QEMU_FOR_$(shell uname -s)-$(shell uname -m)))
+# QEMU is built by make qemu (emu/qemu/build.sh) for QEMU_SYSTEM, windows, linux or macos, into
+# QEMU. On hosts without one the system's QEMU is used. NAC_QEMU_DIR in local.mk names another QEMU
+# to use instead: a folder like the one make qemu makes, which make runtime copies whole.
 QEMU := $(if $(QEMU_SYSTEM),data/qemu/$(QEMU_SYSTEM))
-NAC_QEMU_DIR ?= $(QEMU)
+NAC_QEMU_DIR ?= $(or $(QEMU_PART),$(QEMU))
 QEMU_PROGRAM := qemu-system-$(HOST_ARCH)$(EXE)
-# The groups of files it is built from: the release is qemu-arm's, and Zig, Mesa's headers and libdrm
-# are make mesa's.
+# The groups of files it is built from: the release is qemu-arm's, and Zig, Mesa's headers and
+# libdrm are make mesa's.
 QEMU_GROUPS := qemu qemu-arm $(if $(filter macos,$(QEMU_SYSTEM)),,mesa)
 
-# What make runtime builds and fetches besides the guest code: whatever local.mk doesn't name a
-# copy of.
+# What make runtime builds: the guest code, and whatever else is neither a prebuilt part nor
+# named by local.mk.
+GUEST_CODE := $(if $(CODE_PART),,guest guest-native)
 RUNTIME_BUILDS := $(if $(filter $(KERNEL),$(NAC_KERNEL)),kernel) \
   $(if $(filter $(QEMU_ARM),$(NAC_QEMU_ARM)),qemu-arm) \
   $(if $(filter $(OPENSSH_DIR),$(NAC_OPENSSH_DIR)),openssh) \
@@ -257,7 +299,11 @@ all: dist
 
 code: build guest guest-native
 
+.PHONY: download-now
 download:
+	@$(call find_parts,fetching the sources of what isn't there prebuilt) && \
+	  $(MAKE) download-now PARTS="$$parts"
+download-now:
 	$(FETCH) $(sort $(LINUX_BUILDS) $(if $(RUNTIME_QEMU),$(QEMU_GROUPS))) bench
 
 $(FETCH_TARGETS): fetch-%:
@@ -335,27 +381,40 @@ NAC_COMMON_ARGS = --kernel $(NAC_KERNEL) --init $(GUEST_INIT) --qemu-arm $(NAC_Q
   --gnssd $(GNSSD) --diranad $(DIRANAD) --payload $(CSRD_GUEST)=$(CSRD) \
   $(SOFT_GPU_ARGS) $(KERNEL_MODULE_ARGS) $(OPENSSH_ARGS) $(NAC_QEMU)
 
-run: build guest guest-native $(call qemu_if_ours,$(NAC_QEMU))
+# What runs in the machine, as far as it is neither a prebuilt part nor named by local.mk.
+.PHONY: machine-builds
+machine-builds: $(GUEST_CODE) $(RUNTIME_BUILDS) $(if $(GUEST_CODE),soft-gpu)
+
+.PHONY: run-now check-lifecycle-now
+run check-lifecycle:
+	@$(call find_parts,$(BUILDING)) && $(MAKE) machine-builds PARTS="$$parts" && \
+	  $(MAKE) $@-now PARTS="$$parts"
+
+run-now: build $(call qemu_if_ours,$(NAC_QEMU))
 	$(TARGET_DIR)/release/nac-boot $(NAC_COMMON_ARGS) --nand $(NAC_NAND) --share . $(NAC_BOOT_ARGS)
 
-check-lifecycle: build guest guest-native $(call qemu_if_ours,$(NAC_QEMU))
+check-lifecycle-now: build $(call qemu_if_ours,$(NAC_QEMU))
 	$(TARGET_DIR)/release/nac-check $(NAC_COMMON_ARGS) \
 	  --output $(NAC_CHECK_OUT) --budget $(NAC_CHECK_BUDGET) --hold $(NAC_CHECK_HOLD) \
 	  $(NAC_CHECK_ARGS)
 
-# The runtime's kernel, qemu-arm, OpenSSH, Mesa and QEMU are built here unless local.mk names others.
-# The preflight comes first, alone, so that nothing is built when something is missing.
-runtime: preflight
-	$(MAKE) runtime-files
+# The preflight comes first, alone, so that nothing is built when something is missing: at once
+# with what every build needs, and again if parts have to be built.
+runtime:
+	@$(MAKE) preflight PARTS="$(PREBUILT_PARTS)"
+	@$(call find_parts,$(BUILDING)) && $(MAKE) preflight PARTS="$$parts" && \
+	  $(MAKE) runtime-files PARTS="$$parts"
 
 preflight: export KERNEL_WSL := $(KERNEL_WSL)
-preflight: export RUST_TARGETS := armv7-unknown-linux-gnueabi $(GUEST_BENCH_TARGET) $(GUEST_NATIVE_TARGET)
+preflight: export FETCHED_PARTS := $(FETCHED_PARTS)
+preflight: export RUST_TARGETS := $(if $(GUEST_CODE),\
+  armv7-unknown-linux-gnueabi $(GUEST_BENCH_TARGET) $(GUEST_NATIVE_TARGET))
 preflight:
 	@sh preflight.sh $(LINUX_BUILDS) $(if $(filter macos,$(QEMU_SYSTEM)),,$(RUNTIME_QEMU))
 
 # Everything is staged into $(RUNTIME_DIR).staging and swapped into place only once every check
 # and copy succeeds, so a failed run never leaves a partial runtime folder behind.
-runtime-files: guest guest-native $(RUNTIME_BUILDS) soft-gpu $(RUNTIME_QEMU)
+runtime-files: machine-builds $(RUNTIME_QEMU)
 	test -d "$(NAC_KERNEL_MODULES)" || { echo "runtime: missing kernel modules dir $(NAC_KERNEL_MODULES)" >&2; exit 1; }
 	for f in payload/usr/bin/sshd payload/usr/bin/sftp-server payload/usr/bin/ssh-keygen \
 	  payload/usr/lib/nac-emu/ssh/sshd-session LICENCE; do \
@@ -385,13 +444,15 @@ endif
 	cp "$(RADIO_DATA_DIR)/transmitters/LICENSE" "$(RADIO_ATTRIBUTION)" "$(RUNTIME_DIR).staging/licenses/transmitters/"
 	mkdir -p "$(RUNTIME_DIR).staging/licenses/openssh"
 	cp "$(NAC_OPENSSH_DIR)/LICENCE" "$(RUNTIME_DIR).staging/licenses/openssh/"
+	for part in $(LINUX_PART) $(CODE_PART) $(QEMU_PART); do \
+	  cp "$$part/LICENSES.txt" "$(RUNTIME_DIR).staging/licenses/$$(basename "$$part").txt" || exit 1; done
 	cp -r "$(NAC_OPENSSH_DIR)/payload/." "$(RUNTIME_DIR).staging/payload/"
 	cp -r "$(NAC_KERNEL_MODULES)/." "$(RUNTIME_DIR).staging/payload/"
 	cp -r "$(SOFT_GPU_PAYLOAD)/usr" "$(RUNTIME_DIR).staging/payload/"
 	cp "$(SOFT_GPU)" "$(RUNTIME_DIR).staging/payload/usr/lib/libEGL.so.1"
 ifneq ($(NAC_QEMU_DIR),)
 	cp -r "$(NAC_QEMU_DIR)" "$(RUNTIME_DIR).staging/qemu"
-	rm -f "$(RUNTIME_DIR).staging/qemu/.built"
+	cd "$(RUNTIME_DIR).staging/qemu" && rm -f .built INPUTS LICENSES.txt
 endif
 	rm -rf "$(RUNTIME_DIR)"
 	mv "$(RUNTIME_DIR).staging" "$(RUNTIME_DIR)"

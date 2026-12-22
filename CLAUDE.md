@@ -57,12 +57,14 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   `NAC_CHECK_HOLD`, `NAC_CHECK_ARGS`), `make runtime` assembles the app's emulator runtime,
   `make release` is `make` without `local.mk`'s replacements of runtime parts, for publishing,
   `make mesa` builds the guest's Mesa, `make qemu` the host's QEMU (in WSL on Windows),
-  `make download` fetches every external file into
+  `make download` fetches what `make` needs into
   git-ignored `vendor/` (targets fetch what they need by themselves),
   `make diagrams` re-renders `docs/diagrams/*.mmd` to SVG with a pinned `mermaid-cli` (keeping its
   downloads and browser cache under git-ignored `data/`).
   `GUEST_ARCH` (`x86_64` or `aarch64`, by default the host's) is the architecture of the kernel,
-  init, daemons, `qemu-arm` and OpenSSH; the workflow `guest-aarch64.yml` builds the arm64 set.
+  init, daemons, `qemu-arm` and OpenSSH.
+  `make` and `make run` fetch these parts and QEMU prebuilt where the workflow `parts.yml` has
+  published them for the sources at hand (`release/`); `PREBUILT=no` builds everything.
   Machine settings (rootfs, NAND, QEMU, overrides) go in an untracked `local.mk` that the
   Makefile includes.
 - Release builds only. Checks scale with the change: small edits get their touched tests plus

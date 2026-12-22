@@ -4,8 +4,9 @@
 which it unpacks on first start. This page lists every file in it with its origin and licence, as
 a basis for publishing the executable. It describes what `make release` builds: `make` lets
 `local.mk` replace parts of the runtime (its kernel, QEMU, Mesa and others) with files from
-elsewhere, `make release` refuses that. The page covers the executables for Windows and Linux, not
-yet the one for macOS.
+elsewhere, `make release` refuses that. The [prebuilt parts](emulator.md#prebuilt-parts) it may
+fetch are built by GitHub from exactly the same sources. The page covers the executables for Windows
+and Linux, not yet the one for macOS.
 
 **Nothing in it comes from the vehicle's firmware or another proprietary source.** The build needs
 no firmware ([External files](emulator.md#external-files)), and everything is built from this
@@ -98,8 +99,9 @@ and not in the executable.
 
 ## What is missing for publishing
 
-The runtime carries the licence texts of QEMU and its libraries, OpenSSH and the transmitter data
-only. To publish the executable, these are still needed:
+Of a runtime built here, only QEMU, its libraries, OpenSSH and the transmitter data have their
+licence texts in it. Prebuilt parts bring all of theirs (`licenses/<part>.txt`), and the sources of
+point 1 are published beside them. To publish the executable, these are still needed:
 
 1. The source of the GPL and LGPL parts, or a written offer of it: the kernel with our patches and
    modules, cryptodev-linux, both QEMUs with the LGPL libraries linked into them, and the firmware of

@@ -5,8 +5,9 @@
 #   preflight.sh <build>...      the builds of emu/check-tools.sh that will run
 #
 # On Windows these run in WSL, in the distribution $KERNEL_WSL or the default one. $RUST_TARGETS
-# are the Rust targets the guest's code is built for (the Makefile sets both). It only looks and
-# never installs anything.
+# are the Rust targets the guest's code is built for, and empty if it is prebuilt. $FETCHED_PARTS
+# are the prebuilt parts to be fetched. (The Makefile sets them all.) It only looks and never
+# installs anything.
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -51,7 +52,7 @@ else
     if [ -n "$wrong" ]; then
         missing "Rust $RUST or newer${windows:+, the GNU toolchain} (this is ${version:-none} for ${host:-no host})" \
             "rustup toolchain install $toolchain --profile minimal" \
-            "rustup target add $RUST_TARGETS --toolchain $toolchain" \
+            ${RUST_TARGETS:+"rustup target add $RUST_TARGETS --toolchain $toolchain"} \
             "rustup override set $toolchain"
     else
         absent=
@@ -60,6 +61,12 @@ else
         done
         [ -z "$absent" ] || missing "Rust targets:$absent" "rustup target add$absent"
     fi
+fi
+
+if [ -n "${FETCHED_PARTS:-}" ] && ! command -v git >/dev/null; then
+    missing "git on PATH, which finds the prebuilt parts for these sources" \
+        "install it${windows:+ from https://git-scm.com, or in MSYS2: pacman -S git}" \
+        "or build everything: make PREBUILT=no"
 fi
 
 if [ -n "$windows" ]; then
@@ -79,8 +86,8 @@ if [ -n "$windows" ]; then
 elif [ "$(uname -s)" = Darwin ]; then
     xcrun --find clang >/dev/null 2>&1 ||
         missing "Apple's command line tools" "xcode-select --install"
-    [ $# -eq 0 ] || missing "Linux, to build the guest's parts ($*): macOS can't" \
-        "build them on Linux or Windows and name them in local.mk (see the Makefile)"
+    [ $# -eq 0 ] || missing "prebuilt parts: macOS can't build what runs in the machine" \
+        "leave out PREBUILT=no"
 else
     sh "$HERE/emu/check-tools.sh" app "$@" || failed=1
 fi

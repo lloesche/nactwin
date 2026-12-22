@@ -627,10 +627,12 @@ thousand keys (minutes in the emulator).
 ## External files
 
 The sources and tools the build takes from other projects are fetched into `vendor/`
-(git-ignored; `VENDOR_DIR` moves it, to a path without spaces). `make download`
-fetches everything the build host needs. A target that needs a file fetches it by itself if it is
-missing, so a plain `make` does too; `make code`, `make test` and `make check` need none. What is
-there is left alone, and with nothing missing no network is used.
+(git-ignored; `VENDOR_DIR` moves it, to a path without spaces). A plain `make` takes the results
+[prebuilt](#prebuilt-parts) instead, and needs the sources only of what it builds itself: parts that
+aren't published for the sources at hand, or with `PREBUILT=no` all of them. `make download` fetches
+what `make` would, parts and sources, and builds none of them. A target that needs a file fetches it
+by itself if it is missing; `make code`, `make test` and `make check` need none. What is there is
+left alone, and with nothing missing no network is used.
 
 [`crates/nac-fetch/manifest.json`](../crates/nac-fetch/manifest.json) pins each file: version,
 licence, URL, SHA-256, the make target that needs it (`group`) and, if not every build host needs
@@ -638,17 +640,18 @@ it, the hosts. [`nac-fetch`](../crates/nac-fetch) reads it, downloads over HTTPS
 in place only once its checksum is right; a wrong one stops the build. To change a version, edit
 its entry: the next build fetches the new file.
 
-| In `vendor/` | For | Used by a plain `make` |
+| In `vendor/` | For | Prebuilt in |
 |---|---|---|
-| `linux.tar.xz`, `cryptodev-linux.tar.gz` | `make kernel` | yes |
-| `qemu.tar.xz` | `make qemu-arm`, `make qemu` | yes |
-| `openssh.tar.gz` | `make openssh` | yes |
-| the libraries and build tools of QEMU: `glib.tar.xz`, `python-linux.tar.gz`, … | `make qemu` | yes |
-| `mesa.tar.xz`, `libdrm.tar.xz`, `zig.tar.xz` | `make mesa`, `make qemu` | yes |
-| `coremark.tar.gz` | `make bench` | no |
+| `linux.tar.xz`, `cryptodev-linux.tar.gz` | `make kernel` | `guest-linux` |
+| `qemu.tar.xz` | `make qemu-arm`, `make qemu` | `guest-linux`, `qemu` |
+| `openssh.tar.gz` | `make openssh` | `guest-linux` |
+| QEMU's libraries and build tools: `glib.tar.xz`, `python-linux.tar.gz`, … | `make qemu` | `qemu` |
+| `mesa.tar.xz`, `libdrm.tar.xz`, `zig.tar.xz` | `make mesa`, `make qemu` | `guest-code`, `qemu` |
+| `coremark.tar.gz` | `make bench` | |
 
-Zig is pinned for x86-64 Linux, so `make mesa`, and with it `make`, runs on x86-64 Linux and on
-x86-64 Windows (in WSL). On another host, set `SOFT_GPU_PAYLOAD` to a Mesa built elsewhere.
+Zig is pinned for x86-64 Linux, so `make mesa` runs on x86-64 Linux and on x86-64 Windows (in WSL).
+On another host Mesa comes prebuilt; with `PREBUILT=no`, set `SOFT_GPU_PAYLOAD` to one built
+elsewhere.
 
 Setting `NAC_QEMU_DIR` ([QEMU](#qemu)), `NAC_KERNEL`, `NAC_QEMU_ARM`, `NAC_OPENSSH_DIR` or
 `SOFT_GPU_PAYLOAD` (Mesa) in `local.mk` to files of your own skips the build and download they
@@ -660,11 +663,12 @@ to it.
 
 ### QEMU
 
-[`make qemu`](../emu/qemu/build.sh) builds QEMU from the pinned sources with the parts the machine
-uses and nothing else, into `data/qemu/<system>`. `make run` and `make runtime` run it by
-themselves, and it builds again only when a source, a script or the compiler changes. The result is
-a folder that works in any place; the build checks that it needs no other libraries than those
-below and has the devices and backends the machine uses.
+The QEMU that runs the machine is our own build, for Windows and Linux usually fetched as a
+[prebuilt part](#prebuilt-parts). [`make qemu`](../emu/qemu/build.sh) builds it from the pinned
+sources with the parts the machine uses and nothing else, into `data/qemu/<system>`. `make run` and
+`make runtime` do that by themselves if they need to, and it builds again only when a source, a
+script or the compiler changes. The result is a folder that works in any place; the build checks
+that it needs no other libraries than those below and has the devices and backends the machine uses.
 
 | | Windows | Linux | macOS |
 |---|---|---|---|
@@ -685,6 +689,45 @@ A device or backend the machine starts using has to be switched on: devices in
 [`devices-x86_64.mak`](../emu/qemu/devices-x86_64.mak), everything else in the options of
 `build.sh` and the system's file, along with the check there. For a QEMU of your own, point
 `NAC_QEMU_DIR` at a folder with the program and what it needs: `make runtime` copies it whole.
+
+### Prebuilt parts
+
+What runs in the machine, and the QEMU that runs it, take long to build and on Windows need WSL.
+What runs in the machine can't be built on macOS at all. GitHub builds both
+([`parts.yml`](../.github/workflows/parts.yml)) and publishes them in the release
+[`parts`](https://github.com/lloesche/nactwin/releases/tag/parts):
+
+| Part | Contents |
+|---|---|
+| `guest-linux-x86_64`, `guest-linux-aarch64` | the kernel with its modules, `qemu-arm` and OpenSSH |
+| `guest-code` | `nac-init` and the daemons for both architectures, the libraries for the firmware's processes, Mesa |
+| `qemu-windows-x86_64`, `qemu-linux-x86_64` | [QEMU](#qemu) |
+
+`make`, `make runtime` and `make run` fetch them into `vendor/`. An archive's name ends in a hash of
+everything the part is built from ([`release/parts.sh`](../release/parts.sh)): files in the working
+tree, committed or not, and pinned sources. So only the parts that belong to the sources at hand are
+ever taken. If a part isn't published for them, because of local changes or because a push to `main`
+is only minutes old, `make` names the files that differ from the part it has and builds that part
+here. **On Windows that needs WSL.** Git finds the files, so this takes a clone of the repository.
+
+The hash doesn't cover what is around these files: the Makefile, `emu/check-tools.sh`, the workflow
+and the tools it installs. After a change there that has to reach the parts, raise `RECIPE` in
+`parts.sh`: every part is then built again.
+
+**`make PREBUILT=no` builds everything here**; put `PREBUILT := no` in `local.mk` to keep it that
+way.
+The targets for a single part, such as `make kernel`, always build it.
+
+A Mac builds its QEMU itself, but can't build the guest parts, so there `make` stops instead;
+`make GUEST_OUTDATED=yes` uses the part it has all the same. To try changes to those files on a Mac,
+push them to a branch (in a fork, Actions have to be enabled). The workflow offers what it builds as
+artifacts. Unpack the archives in a folder and name it in `GUEST_PREBUILT`: the parts there are used
+unchecked, and nothing is fetched. It must have all the parts the host uses, or `make` stops.
+
+Each archive has its licence texts in `LICENSES.txt`, QEMU's also in `licenses/`, and beside the
+`guest-linux` and `qemu` parts are their complete sources.
+[`release/contents/`](../release/contents) lists the files a part has, and packing fails if there is
+one more or less.
 
 ### No firmware
 
@@ -771,10 +814,9 @@ from it, and `nac-unpack maps` builds the map image of a map update.
    kernel, `qemu-arm`, `nac-init`, the daemons and OpenSSH are built for. Each architecture has
    its own output folder, `data/guest/<arch>`, and its own work folders. The arm64 kernel is for
    QEMU's `virt` machine, with [`nac-aarch64.config`](../emu/kernel/nac-aarch64.config) in place of
-   the x86-64 options. The build scripts compile natively, so on GitHub's arm64 Linux runner the workflow
-   [`guest-aarch64.yml`](../.github/workflows/guest-aarch64.yml) builds the arm64 set and offers it
-   for a week as the artifact `guest-aarch64`, an archive to unpack in `data/guest/`. The emulator
-   (`nac-emu`) starts a machine of the host's architecture, so it needs the guest set and the QEMU
+   the x86-64 options. The build scripts compile natively, so each architecture is built on a
+   host of its own. What a host can't build comes as [prebuilt parts](#prebuilt-parts). The emulator
+   (`nac-emu`) starts a machine of the host's architecture, so it needs the guest parts and the QEMU
    for that one (see [usermode.md](usermode.md)). An arm64 machine has booted our kernel as far as
    `nac-init`, not the unit yet.
 
