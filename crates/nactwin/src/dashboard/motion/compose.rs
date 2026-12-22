@@ -355,8 +355,8 @@ impl ClusterSlot {
 
 pub(in crate::dashboard) const ITEM_LAYERS: [&str; VIEW_COUNT] =
     ["item-0", "item-1", "item-2", "item-3", "item-4"];
-/// Speed-tape graduation ticks and fixed red pointer drawn behind the three scale numerals.
-pub(in crate::dashboard) const SPEED_SCALE_MARKS: &[&str] = &["speed-ticks", "speed-pointer"];
+/// Fixed red pointer drawn underneath the moving 0–210 km/h speed strip.
+const SPEED_POINTER: Paint = Paint::Layer("speed-pointer");
 const STATIC_BACKDROPS: [&str; 9] = [
     "lvds-navigation",
     "cl-fixed-instruments",
@@ -405,7 +405,7 @@ const CLUSTER_CHROME: [ClusterSlot; 7] = [
 /// Left-pane foreground instruments drawn above the body sweep / backgrounds.
 const CLUSTER_FOREGROUND: [ClusterSlot; 5] = [
     ClusterSlot::always(Paint::Readings(ReadingGroup::Gear), Fade::In(1400.0, 1580.0)),
-    ClusterSlot::full_gauges(Paint::Group(SPEED_SCALE_MARKS), Fade::In(1770.0, 1980.0)),
+    ClusterSlot::full_gauges(SPEED_POINTER, Fade::In(1770.0, 1980.0)),
     ClusterSlot::full_gauges(Paint::Readings(ReadingGroup::Scale), Fade::In(1770.0, 1980.0)),
     ClusterSlot::always(Paint::Layer("speed-unit"), Fade::In(1830.0, 2050.0)),
     ClusterSlot::always(Paint::Readings(ReadingGroup::Speed), Fade::In(1830.0, 2050.0)),
@@ -1131,11 +1131,7 @@ mod tests {
                 let steady = steady_cluster(view, scene, t);
                 let has = |paint: Paint| steady.iter().any(|op| op.paint == paint);
                 assert_eq!(has(Paint::Fuel), view.shows_full_gauges(), "{view:?}");
-                assert_eq!(
-                    has(Paint::Group(SPEED_SCALE_MARKS)),
-                    view.shows_full_gauges(),
-                    "{view:?}"
-                );
+                assert_eq!(has(SPEED_POINTER), view.shows_full_gauges(), "{view:?}");
                 assert_eq!(
                     has(Paint::Readings(ReadingGroup::Scale)),
                     view.shows_full_gauges(),
@@ -1285,8 +1281,7 @@ mod tests {
             mid_to_min.iter().find(|op| op.paint == Paint::Layer("pane-divider")).unwrap();
         let halo_in =
             mid_to_min.iter().find(|op| op.paint == Paint::Layer("minimal-halo")).unwrap();
-        let grad_out =
-            mid_to_min.iter().find(|op| op.paint == Paint::Group(SPEED_SCALE_MARKS)).unwrap();
+        let grad_out = mid_to_min.iter().find(|op| op.paint == SPEED_POINTER).unwrap();
         let scale_out =
             mid_to_min.iter().find(|op| op.paint == Paint::Readings(ReadingGroup::Scale)).unwrap();
         assert!(fuel_out.opacity > 0.0 && fuel_out.opacity < 1.0);
@@ -1310,7 +1305,7 @@ mod tests {
         // Theme wipe in Minimal never flashes speed tape, fuel gauge, divider, or left-tiles.
         let wipe = theme_change_frame(ClusterView::Minimal, 400.0, scene, t);
         assert!(!wipe.iter().any(|op| op.paint == Paint::Fuel));
-        assert!(!wipe.iter().any(|op| op.paint == Paint::Group(SPEED_SCALE_MARKS)));
+        assert!(!wipe.iter().any(|op| op.paint == SPEED_POINTER));
         assert!(!wipe.iter().any(|op| op.paint == LEFT_BASE));
         assert!(!wipe.iter().any(|op| op.paint == Paint::Layer("left-tiles")));
         assert!(!wipe.iter().any(|op| op.paint == Paint::Layer("pane-divider")));

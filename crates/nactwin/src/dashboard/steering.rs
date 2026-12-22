@@ -22,6 +22,7 @@ pub(super) struct Steering {
     wheel: raster::Raster,
     shown: f32,
     grip: Option<Grip>,
+    released: bool,
 }
 
 impl Steering {
@@ -29,7 +30,7 @@ impl Steering {
         // Any part of the wheel can sweep over the selector.
         let wheel = raster::render(art.layer(&art.wheel_base), Rect::EVERYTHING, 1.)
             .expect("the embedded wheel has visible paths (tested)");
-        Self { wheel, shown: 0., grip: None }
+        Self { wheel, shown: 0., grip: None, released: false }
     }
 
     pub(super) fn rotation(&self) -> Rot2 {
@@ -53,15 +54,21 @@ impl Steering {
     }
 
     pub(super) fn release(&mut self) {
-        self.grip = None;
+        if self.grip.take().is_some() {
+            self.released = true;
+        }
     }
 
     pub(super) fn handle(&mut self, pointer: Pointer, car: f32) {
         match pointer {
             Pointer::Press(p) => {
                 // A pinned or still moving drawing need not match the actual road wheels.
-                self.grip =
-                    self.rim(p).then(|| Grip { direction: (p - PIVOT).angle(), degrees: -car });
+                if self.rim(p) {
+                    self.grip = Some(Grip { direction: (p - PIVOT).angle(), degrees: -car });
+                    self.released = false;
+                } else {
+                    self.release();
+                }
             }
             Pointer::Move(p) if p.is_finite() && p != PIVOT => {
                 if let Some(grip) = &mut self.grip {
@@ -96,8 +103,13 @@ impl Steering {
         if (target - self.shown).abs() < 0.01 {
             self.shown = target;
         }
-        let command =
-            self.grip.as_ref().map(|grip| DrivingCommand::Steering(-grip.degrees.round() as i16));
+        let command = if let Some(grip) = &self.grip {
+            Some(DrivingCommand::Steering(Some(-grip.degrees.round() as i16)))
+        } else if std::mem::take(&mut self.released) {
+            Some(DrivingCommand::Steering(None))
+        } else {
+            None
+        };
         (command, self.shown != previous)
     }
 }
@@ -117,8 +129,9 @@ mod tests {
         let mut wheel = Steering::new(artwork());
         wheel.handle(Pointer::Press(TOP), 0.);
         wheel.handle(Pointer::Move(RIGHT), 0.);
-        assert_eq!(wheel.advance(0., true, 0.1).0, Some(DrivingCommand::Steering(-90)));
+        assert_eq!(wheel.advance(0., true, 0.1).0, Some(DrivingCommand::Steering(Some(-90))));
         wheel.handle(Pointer::Release(None), -90.);
+        assert_eq!(wheel.advance(-90., true, 1.).0, Some(DrivingCommand::Steering(None)));
         assert_eq!(wheel.advance(-90., true, 1.).0, None);
         assert_eq!(wheel.shown, 90.);
     }
@@ -130,24 +143,25 @@ mod tests {
         for p in [RIGHT, BOTTOM, LEFT, TOP, RIGHT, BOTTOM, LEFT] {
             wheel.handle(Pointer::Move(p), 0.);
         }
-        assert_eq!(wheel.advance(0., false, 0.).0, Some(DrivingCommand::Steering(-558)));
+        assert_eq!(wheel.advance(0., false, 0.).0, Some(DrivingCommand::Steering(Some(-558))));
         for _ in 0..4 {
             for p in [BOTTOM, RIGHT, TOP, LEFT] {
                 wheel.handle(Pointer::Move(p), -558.);
             }
         }
-        assert_eq!(wheel.advance(-558., false, 0.).0, Some(DrivingCommand::Steering(558)));
+        assert_eq!(wheel.advance(-558., false, 0.).0, Some(DrivingCommand::Steering(Some(558))));
     }
 
     #[test]
     fn grabbing_the_pinned_wheel_preserves_the_cars_angle() {
         let mut wheel = Steering::new(artwork());
         wheel.handle(Pointer::Press(TOP), 200.);
-        assert_eq!(wheel.advance(200., false, 0.1).0, Some(DrivingCommand::Steering(200)));
+        assert_eq!(wheel.advance(200., false, 0.1).0, Some(DrivingCommand::Steering(Some(200))));
         assert!((-200.0..0.).contains(&wheel.shown));
         wheel.handle(Pointer::Move(RIGHT), 200.);
-        assert_eq!(wheel.advance(200., false, 0.1).0, Some(DrivingCommand::Steering(110)));
+        assert_eq!(wheel.advance(200., false, 0.1).0, Some(DrivingCommand::Steering(Some(110))));
         wheel.handle(Pointer::Cancel, 110.);
+        assert_eq!(wheel.advance(110., false, 1.).0, Some(DrivingCommand::Steering(None)));
         assert_eq!(wheel.advance(110., false, 1.).0, None);
         assert_eq!(wheel.shown, 0.);
     }

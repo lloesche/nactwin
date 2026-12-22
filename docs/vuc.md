@@ -190,7 +190,7 @@ meanings are provisional and remain `(verify on the car)`:
 | `0x0B6` / `0x3F0` | Engine RPM (`0x123` / `0x127`, 16 b) | `0.125 rpm/LSB` (`raw = rpm × 8`) `(verify on the car)` |
 | `0x0B6` | Accelerator pedal (`0x124`, 8 b) | `0.5 %/LSB` (`0..=200`) `(verify on the car)` |
 | `0x10B` | Steering angle (`0x144`, `i16`) & valid (`0x145`, 1 b) | `0.1°/LSB`, `+` left / CCW, `1` = calibrated `(verify on the car)` |
-| `0x128` | Selected gear nibble (`0x17b`, 4 b) | `0=P, 1=R, 2=N, 3=D, 4..9=D1..D6, 10..15=M1..M6` `(verify on the car)` |
+| `0x128` | Selected gear nibble (`0x17b`, 4 b) | `0=P, 1=R, 2=N, 4..9=D1..D6, 10..15=M1..M6` `(verify on the car)` |
 | `0x3F0` | Brake switch (`0x12a`, 1 b) | `1` = pressed (also pulsed briefly during selector shifts; shift interlock threshold `> 5 km/h`) `(verify on the car)` |
 | `02 07 <u8>` | 12 V supply voltage (`0x2b9`, 8 b) | `0.1 V/LSB` (`142` = 14.2 V, `124` = 12.4 V) `(verify on the car)` |
 | `ERG_OVIP_ATT_DG_WHEEL_DIAMETER` | Coded wheel diameter (`0x019D` = `413`) | Exact physical unit/meaning of `413` is unclear; used directly in `DPP = D × π / TICKS_REVOLUTION` `(verify on the car)` |

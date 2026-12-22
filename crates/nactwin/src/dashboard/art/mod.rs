@@ -66,11 +66,6 @@ impl format::PersonalGeometry {
         let [x, y] = self.rpm.pivot;
         Affine::rotation_around(pos2(x, y), degrees)
     }
-
-    /// Top of a bottom-up temperature fill in scene units.
-    pub fn fill_top(&self, fraction: f32) -> f32 {
-        self.fills.bottom - (self.fills.bottom - self.fills.top) * fraction.clamp(0.0, 1.0)
-    }
 }
 
 impl format::LightPoses {

@@ -25,7 +25,7 @@ mod regulation;
 
 pub(super) use self::acc::{AccOverlayText, draw_acc_overlay};
 use self::dials::{AnzeigenGeometry, FuelGeometry, check_dials_artwork};
-pub(super) use self::dials::{draw_anzeigen, draw_fuel, draw_personal_widget, draw_speed_strip};
+pub(super) use self::dials::{draw_anzeigen, draw_fuel, draw_personal_widget};
 pub(super) use self::regulation::draw_regulation;
 
 use std::ops::Range;
@@ -246,10 +246,7 @@ pub(super) fn draw_group(
             text.draw_type_field(ctx.art, sprites, FieldId::Gear, &format_gear(ctx.vehicle.gear));
         }
         ReadingGroup::Scale => {
-            let [scale_top, scale_mid, scale_bottom] = speed_scale(ctx.vehicle.speed_kmh());
-            text.draw_type_field(ctx.art, sprites, FieldId::ScaleTop, &scale_top.to_string());
-            text.draw_type_field(ctx.art, sprites, FieldId::ScaleMiddle, &scale_mid.to_string());
-            text.draw_type_field(ctx.art, sprites, FieldId::ScaleBottom, &scale_bottom.to_string());
+            dials::draw_speed_strip(painter, fit, sprites, ctx);
         }
         ReadingGroup::Speed => {
             text.draw_type_field(
@@ -263,13 +260,6 @@ pub(super) fn draw_group(
             draw_trip_and_odometer(ctx.art, sprites, &mut text, ctx.vehicle);
         }
     }
-}
-
-/// Returns the three 10 km/h speed-tape labels `[top, middle, bottom]` around `speed_kmh`, with
-/// `bottom` at the red pointer bar (`(speed_kmh / 10) * 10`).
-fn speed_scale(speed_kmh: u16) -> [u16; 3] {
-    let bottom = (speed_kmh / 10) * 10;
-    [bottom.saturating_add(20), bottom.saturating_add(10), bottom]
 }
 
 fn draw_source_icon(
@@ -443,10 +433,8 @@ fn format_gear(gear: Gear) -> String {
         Gear::Park => "P".to_owned(),
         Gear::Reverse => "R".to_owned(),
         Gear::Neutral => "N".to_owned(),
-        Gear::Drive(Some(n)) => format!("D{n}"),
-        Gear::Drive(None) => "D".to_owned(),
-        Gear::Manual(Some(n)) => format!("M{n}"),
-        Gear::Manual(None) => "M".to_owned(),
+        Gear::Drive(g) => format!("D{}", g.number()),
+        Gear::Manual(g) => format!("M{}", g.number()),
     }
 }
 
@@ -510,8 +498,6 @@ fn format_projection(proj: &ProjectionInfo) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU8;
-
     use super::*;
     use crate::dashboard::art::artwork;
 
@@ -571,17 +557,9 @@ mod tests {
     }
 
     #[test]
-    fn speed_scale_tracks_10_kmh_steps() {
-        assert_eq!(speed_scale(0), [20, 10, 0]);
-        assert_eq!(speed_scale(9), [20, 10, 0]);
-        assert_eq!(speed_scale(10), [30, 20, 10]);
-        assert_eq!(speed_scale(74), [90, 80, 70]);
-        assert_eq!(speed_scale(128), [140, 130, 120]);
-        assert_eq!(speed_scale(655), [670, 660, 650]);
-    }
-
-    #[test]
     fn formats_header_audio_frequencies_gear_trip_and_clock() {
+        use nac_vuc::can::ForwardGear;
+
         assert_eq!(format_hm(0, 5), "0:05");
         assert_eq!(format_hm(3, 40), "3:40");
         assert_eq!(format_hm(9, 5), "9:05");
@@ -589,10 +567,8 @@ mod tests {
         assert_eq!(format_gear(Gear::Park), "P");
         assert_eq!(format_gear(Gear::Reverse), "R");
         assert_eq!(format_gear(Gear::Neutral), "N");
-        assert_eq!(format_gear(Gear::Drive(None)), "D");
-        assert_eq!(format_gear(Gear::Drive(NonZeroU8::new(6))), "D6");
-        assert_eq!(format_gear(Gear::Manual(None)), "M");
-        assert_eq!(format_gear(Gear::Manual(NonZeroU8::new(4))), "M4");
+        assert_eq!(format_gear(Gear::Drive(ForwardGear::Sixth)), "D6");
+        assert_eq!(format_gear(Gear::Manual(ForwardGear::Fourth)), "M4");
         assert_eq!(format_trip(0), "0.0");
         assert_eq!(format_trip(7310), "731.0");
         assert_eq!(format_trip(99_999), "9999.9");

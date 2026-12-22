@@ -104,8 +104,6 @@ pub struct NactwinApp {
     vuc_sync: Arc<Mutex<Vec<HostMessage>>>,
     /// Last cluster display mode sent to the VUC and display outputs.
     last_cluster_display: ClusterDisplayMode,
-    /// Last coding catalogue revision synced into `vehicle` wheel geometry.
-    last_coding_revision: Option<u64>,
     /// Running boot whose starting GNSS place has already been loaded into `vehicle`.
     last_boot_id: Option<u64>,
     /// The devices' activity: what reads it, and the lights it makes.
@@ -186,7 +184,6 @@ impl NactwinApp {
             controls: VucSession::default(),
             vuc_sync: Arc::new(Mutex::new(Vec::new())),
             last_cluster_display: ClusterDisplayMode::default(),
-            last_coding_revision: None,
             last_boot_id: None,
             activity: {
                 let ctx = ctx.clone();
@@ -359,7 +356,6 @@ impl NactwinApp {
             }
             _ => {}
         }
-        self.sync_car_position();
     }
 
     fn sync_car_origin(&mut self) {
@@ -370,12 +366,6 @@ impl NactwinApp {
         if self.last_boot_id != Some(boot_id) {
             self.last_boot_id = Some(boot_id);
             self.vehicle.set_origin(place);
-        }
-    }
-
-    fn sync_car_position(&mut self) {
-        if self.session.is_running() {
-            self.session.move_car(self.vehicle.dynamics().gnss_fix());
         }
     }
 
@@ -403,6 +393,7 @@ impl NactwinApp {
                         }
                         self.controls.disconnect();
                         self.vehicle.disconnect_battery();
+                        self.session.move_car(self.vehicle.dynamics().gnss_fix());
                         self.session.cut_power();
                         self.update_qmp_services();
                         ctx.request_repaint();
@@ -461,7 +452,7 @@ impl NactwinApp {
     /// Initial VUC-link messages synced eagerly on every greeting (reusing `Bsi::sync_message`).
     fn vuc_sync_messages(&self) -> Vec<HostMessage> {
         let saved = self.sidebar.settings().saved();
-        let mut messages = vec![
+        vec![
             HostMessage::ShutdownMediaEvo { enabled: saved.shutdown_media_evo },
             HostMessage::Microphone { enabled: saved.use_pc_microphone },
             HostMessage::Language(self.vehicle.can().language),
@@ -473,11 +464,8 @@ impl NactwinApp {
             self.vehicle.settings_message(),
             HostMessage::BlackPanel { active: self.vehicle.can().black_panel },
             self.vehicle.sync_message(),
-        ];
-        if let Some(driving) = self.vehicle.can().driving_state() {
-            messages.push(HostMessage::Driving(driving));
-        }
-        messages
+            HostMessage::Driving(self.vehicle.can().driving_state()),
+        ]
     }
 
     fn refresh_vuc_sync(&self) {
@@ -744,14 +732,16 @@ impl NactwinApp {
             self.drive_vehicle(now, |v| v.on_machine_stopped(now));
         }
         self.sync_car_origin();
-        self.sync_wheel_geometry();
+        if let Some(geometry) = self.session.take_wheel_geometry() {
+            self.vehicle.set_wheel_geometry(geometry);
+        }
         self.release_lost_controls(ctx, now);
         // Tick the BSI ahead of `update_controls` so a new link greets the VUC with the car's
         // current state.
         self.drive_vehicle(now, |v| v.tick(now));
         self.update_temperature(now);
         self.update_controls(ctx, now);
-        self.sync_car_position();
+        self.session.move_car(self.vehicle.dynamics().gnss_fix());
         if let Some(clock) =
             self.vehicle.clock(now, || (SystemTime::now(), crate::os::local_utc_offset_secs()))
         {
@@ -806,6 +796,8 @@ impl NactwinApp {
                 atb.cancel_hold();
             }
             self.controls.disconnect();
+            self.vehicle.reset_driving_motion();
+            self.session.move_car(self.vehicle.dynamics().gnss_fix());
             self.session.cut_power();
             self.update_qmp_services();
             ctx.request_repaint_after(CLOSE_POLL_INTERVAL);
@@ -835,6 +827,7 @@ impl NactwinApp {
                 let status = self.controls.status();
                 self.controls.disconnect();
                 self.vehicle.set_ignition(false);
+                self.session.move_car(self.vehicle.dynamics().gnss_fix());
                 match close_action(self.session.phase(), status) {
                     CloseAction::CancelLaunch => self.session.cancel_launch(),
                     CloseAction::CutPower => self.session.cut_power(),
@@ -859,18 +852,6 @@ impl NactwinApp {
 
     fn weather_available(&self) -> bool {
         self.weather.last.is_some() && self.session.place().is_some()
-    }
-
-    fn sync_wheel_geometry(&mut self) {
-        let rev = self.session.coding_revision();
-        if self.last_coding_revision == Some(rev) {
-            return;
-        }
-        let Some(catalogue) = self.session.catalogue() else {
-            return;
-        };
-        self.last_coding_revision = Some(rev);
-        self.vehicle.set_wheel_geometry(self.sidebar.wheel_geometry(catalogue));
     }
 
     fn status_bar(&mut self, ui: &mut Ui, vuc: VucStatus, sidebar_visible: bool) {
@@ -3030,6 +3011,8 @@ mod tests {
             Record::new(root.join("machine")),
             || {},
         );
+        let mut settings = UserSettings::default();
+        settings.set_place(Some(munich), None);
         let config = Config {
             files: vec![PathBuf::from("fw.tar")],
             attach: None,
@@ -3043,7 +3026,7 @@ mod tests {
             screenshot: None,
             data_dir: root.join("data"),
             machine_dir: root.join("machine"),
-            settings: UserSettings::default(),
+            settings,
         };
         let mut app = NactwinApp::new(&ctx, session, config);
 
@@ -3070,7 +3053,7 @@ mod tests {
             vec![SidebarAction::Driving(DrivingCommand::TargetSpeed(72))],
             now,
         );
-        for _ in 0..20 {
+        for _ in 0..35 {
             now += Duration::from_millis(100);
             app.step_logic(&ctx, now);
         }

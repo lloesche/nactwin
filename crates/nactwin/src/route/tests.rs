@@ -7,7 +7,7 @@ use nac_broadcast::geo::Position;
 
 use super::plane::{Plane, Vector, wrap_angle};
 use super::*;
-use crate::bsi::{DRIVING_TICK, DrivingCommand, GearSelector, VehicleDynamics};
+use crate::bsi::{DRIVING_TICK, DrivingCommand, GearSelector, LongitudinalInput, VehicleDynamics};
 
 const HAMBURG: &str = include_str!("../../assets/routes/hamburg-ring-2.gpx");
 const HAMBURG_ORIGIN: Position = Position::new(53.548016, 9.954446);
@@ -49,8 +49,8 @@ impl Car {
         );
         self.last = drive;
 
-        self.dynamics.apply_command(DrivingCommand::Steering(drive.steering_deg));
-        self.dynamics.step(DRIVING_TICK, true, true, false, drive.speed_kmh);
+        self.dynamics.apply_command(DrivingCommand::Steering(Some(drive.steering_deg)));
+        self.dynamics.step(DRIVING_TICK, false, LongitudinalInput::TargetSpeed(drive.speed_kmh));
         let lateral = self.dynamics.lateral_accel_mps2();
         assert!(lateral.abs() < MAX_LATERAL, "{lateral} m/s² sideways at {:?}", self.pose);
         self.roll();

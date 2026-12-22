@@ -649,17 +649,11 @@ impl Machine for QemuMachine {
     /// Stops QEMU without a shutdown, as a supply that fails does; a VUC shutdown in progress is
     /// cut short, and the supply fails then.
     fn stop(&mut self) {
-        if let Some(car) = &mut self.car {
-            car.park_in_place();
-        }
         self.worker_state.request_stop(StopMode::CutPower);
     }
 
     /// Shuts down the firmware according to `mode` and cuts power (stops QEMU).
     fn shutdown(&mut self, mode: ShutdownMode) {
-        if let Some(car) = &mut self.car {
-            car.park_in_place();
-        }
         let stop = match mode {
             ShutdownMode::Normal => StopMode::NormalShutdown,
             ShutdownMode::Fast => StopMode::FastShutdown,
@@ -671,9 +665,6 @@ impl Machine for QemuMachine {
     /// Forces QEMU to stop right away, cutting any VUC shutdown or hold-up short and skipping
     /// the guest filesystem sync and QMP wait.
     fn force_stop(&mut self) {
-        if let Some(car) = &mut self.car {
-            car.park_in_place();
-        }
         self.worker_state.request_stop(StopMode::ForceKill);
     }
 

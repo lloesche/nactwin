@@ -167,7 +167,6 @@ enum SpriteKey {
     Regulation(RegulationDisplay),
     PersonalAccMarkers(motion::AccDistance),
     AnzeigenBackdrop,
-    AnzeigenRevScale,
     RevStrip,
     SpeedStrip,
     ClusterRadio(RadioArtwork),
@@ -268,7 +267,6 @@ impl Dashboard {
             | SpriteKey::PersonalLayer(_)
             | SpriteKey::PersonalAccMarkers(_)
             | SpriteKey::Regulation(_)
-            | SpriteKey::AnzeigenRevScale
             | SpriteKey::RevStrip
             | SpriteKey::SpeedStrip
             | SpriteKey::RpmNeedle(_)
@@ -1195,16 +1193,17 @@ mod tests {
         let t_steady = t_ign + Duration::from_millis(2050);
         let (cluster_texts, cluster_tex, cluster_uv) =
             draw_frame(&mut dashboard, &vehicle, t_steady);
-        // Sample-matching values (`P`, `20`/`10`/`0`, `0`) use crisp `recipes.type` outlines,
-        // while differing readings (`20` °C vs `10`, `0.0` km vs `731.0`, `10000` vs `76738`)
-        // render via pure-white font text.
+        // Sample-matching values (`P`, `0`) use crisp `recipes.type` outlines, the speed scale uses
+        // the moving `SpeedStrip` over fixed `speed-pointer`, and differing readings (`20` °C vs
+        // `10`, `0.0` km vs `731.0`, `10000` vs `76738`) render via pure-white font text.
         assert_eq!(cluster_texts, ["20", "0.0", "10000"]);
-        for outline in ["speed-gear", "speed-top", "speed-mid", "speed-low", "speed-value"] {
+        for outline in ["speed-gear", "speed-value", "speed-pointer"] {
             assert!(
                 dashboard.sprites.keys().any(|k| *k == SpriteKey::Layer(outline)),
                 "missing sample outline sprite {outline}"
             );
         }
+        assert!(dashboard.sprites.keys().any(|k| *k == SpriteKey::SpeedStrip));
         assert!(cluster_tex.contains(&touch_tex));
         assert!(cluster_tex.contains(&map_tex));
         assert_eq!(cluster_uv, Some(((0.0, 0.0), (768.0 / 800.0, 400.0 / 480.0))));
@@ -1446,10 +1445,8 @@ mod tests {
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Pose(_))));
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::ClusterRadio(_))));
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("cl-header-art"))));
-        assert!(dashboard.sprites.keys().any(|k| matches!(
-            k,
-            SpriteKey::Group(ids) if *ids == motion::compose::SPEED_SCALE_MARKS
-        )));
+        assert!(dashboard.sprites.keys().any(|k| *k == SpriteKey::SpeedStrip));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("speed-pointer"))));
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("fuel-fill"))));
 
         // 2. First themed palette sets baseline without triggering a wipe and evicts only
@@ -1468,10 +1465,8 @@ mod tests {
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Plate(_))));
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Pose(_))));
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::ClusterRadio(_))));
-        assert!(dashboard.sprites.keys().any(|k| matches!(
-            k,
-            SpriteKey::Group(ids) if *ids == motion::compose::SPEED_SCALE_MARKS
-        )));
+        assert!(dashboard.sprites.keys().any(|k| *k == SpriteKey::SpeedStrip));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("speed-pointer"))));
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("fuel-fill"))));
         assert!(
             !dashboard
@@ -1490,10 +1485,8 @@ mod tests {
         assert_eq!(dashboard.motion.next_change(t2), Some(Duration::ZERO));
         assert_ne!(dashboard.palette, first_palette);
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Plate(_))));
-        assert!(dashboard.sprites.keys().any(|k| matches!(
-            k,
-            SpriteKey::Group(ids) if *ids == motion::compose::SPEED_SCALE_MARKS
-        )));
+        assert!(dashboard.sprites.keys().any(|k| *k == SpriteKey::SpeedStrip));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("speed-pointer"))));
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("fuel-fill"))));
         assert!(
             !dashboard
@@ -1689,12 +1682,10 @@ mod tests {
             },
         );
         assert!(dashboard.sprites.keys().any(|k| *k == SpriteKey::AnzeigenBackdrop));
-        assert!(dashboard.sprites.keys().any(|k| *k == SpriteKey::AnzeigenRevScale));
+        assert!(dashboard.sprites.keys().any(|k| *k == SpriteKey::RevStrip));
+        assert!(dashboard.sprites.keys().any(|k| *k == SpriteKey::SpeedStrip));
         assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("fuel-fill"))));
-        assert!(dashboard.sprites.keys().any(|k| matches!(
-            k,
-            SpriteKey::Group(ids) if *ids == motion::compose::SPEED_SCALE_MARKS
-        )));
+        assert!(dashboard.sprites.keys().any(|k| matches!(k, SpriteKey::Layer("speed-pointer"))));
         for layer in [
             "anzeigen-discs",
             "anzeigen-icons",
@@ -1726,7 +1717,7 @@ mod tests {
         assert!(en_texts.iter().any(|t| t == "Current information"), "{en_texts:?}");
         assert!(en_texts.iter().any(|t| t == "rpmx100"), "{en_texts:?}");
 
-        // Switching themes evicts `AnzeigenBackdrop` while keeping `AnzeigenRevScale` cached.
+        // Switching themes evicts `AnzeigenBackdrop` while keeping `RevStrip` cached.
         let theme_red = theme::ThemeColors {
             header_fill: [0, 0, 0],
             accent: [220, 32, 32],
@@ -1738,7 +1729,7 @@ mod tests {
             t_steady + Duration::from_millis(20),
         );
         assert!(!dashboard.sprites.keys().any(|k| *k == SpriteKey::AnzeigenBackdrop));
-        assert!(dashboard.sprites.keys().any(|k| *k == SpriteKey::AnzeigenRevScale));
+        assert!(dashboard.sprites.keys().any(|k| *k == SpriteKey::RevStrip));
     }
 
     #[test]
@@ -3310,25 +3301,8 @@ mod tests {
             )
         };
 
-        // 1. Untouched parked frame (driving: None) keeps the original parked sprites unchanged.
-        let mut parked_dash = Dashboard::new(&ctx, false);
-        let parked_car = CarState { ignition: nac_vuc::can::Ignition::On, ..Default::default() };
-        let parked_out = draw_anzeigen(&mut parked_dash, &parked_car);
-        assert!(parked_dash.sprites.texture_id(&SpriteKey::RevStrip).is_none());
-        assert!(parked_dash.sprites.texture_id(&SpriteKey::SpeedStrip).is_none());
-        assert!(parked_dash.sprites.texture_id(&SpriteKey::AnzeigenRevScale).is_some());
-        assert!(
-            parked_dash
-                .sprites
-                .texture_id(&SpriteKey::Group(motion::compose::SPEED_SCALE_MARKS))
-                .is_some()
-        );
-        assert!(parked_dash.sprites.texture_id(&SpriteKey::Layer("speed-low")).is_some());
-        let parked_out_again = draw_anzeigen(&mut parked_dash, &parked_car);
-        assert_eq!(parked_out.shapes.len(), parked_out_again.shapes.len());
-
-        // 2. Live driving switches to the extended 0..5000 RPM and 0..210 km/h strips, drawing the
-        //    fixed pointers FIRST and clipping the moving strips to their exact JSON clip rects.
+        // Both parked defaults and live driving use the single moving-strip path, drawing fixed
+        // pointers FIRST and clipping the moving strips to their exact JSON clip rects.
         let mut live_dash = Dashboard::new(&ctx, false);
         let find_mesh = |shapes: &[egui::epaint::ClippedShape], tex: TextureId| {
             shapes.iter().enumerate().find_map(|(idx, clipped)| {
@@ -3344,25 +3318,22 @@ mod tests {
             })
         };
 
+        let parked_car = CarState { ignition: nac_vuc::can::Ignition::On, ..Default::default() };
+        let parked_out = draw_anzeigen(&mut live_dash, &parked_car);
+        let parked_out_again = draw_anzeigen(&mut live_dash, &parked_car);
+        assert_eq!(parked_out.shapes.len(), parked_out_again.shapes.len());
+
         let mut prev_speed_y = None;
         let mut prev_rpm_y = None;
-        let base_telemetry = crate::bsi::VehicleDynamics::default().can_state(true, true).telemetry;
-        for (kmh, rpm) in [(0u16, 0u16), (90, 2000), (210, 5000)] {
+        let base_telemetry = DrivingTelemetry::default();
+        for (kmh, rpm) in [(0u16, 0u16), (0, 875), (90, 2000), (210, 5000)] {
             let live_car = CarState {
                 ignition: nac_vuc::can::Ignition::On,
                 speed: kmh * 100,
-                driving: Some(DrivingTelemetry { rpm, ..base_telemetry }),
+                driving: DrivingTelemetry { rpm, ..base_telemetry },
                 ..Default::default()
             };
             let out = draw_anzeigen(&mut live_dash, &live_car);
-            assert!(live_dash.sprites.texture_id(&SpriteKey::AnzeigenRevScale).is_none());
-            assert!(
-                live_dash
-                    .sprites
-                    .texture_id(&SpriteKey::Group(motion::compose::SPEED_SCALE_MARKS))
-                    .is_none()
-            );
-
             let speed_ptr = live_dash
                 .sprites
                 .texture_id(&SpriteKey::Layer("speed-pointer"))
@@ -3386,7 +3357,9 @@ mod tests {
             assert!(r_ptr_idx < r_strip_idx, "anzeigen-pointer must draw before rev-strip");
             assert_eq!(r_clip, fit.rect(art.motion_strips.rpm.clip));
 
-            if let Some(prev) = prev_speed_y {
+            if let Some(prev) = prev_speed_y
+                && kmh > 0
+            {
                 assert!(s_bounds.min.y > prev, "higher speed must shift speed-strip downward");
             }
             if let Some(prev) = prev_rpm_y {

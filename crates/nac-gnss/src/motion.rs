@@ -13,6 +13,10 @@ use crate::fix::Fix;
 const G: f64 = 9.806_65;
 /// Below this speed the course is noise: the car doesn't turn.
 const MIN_TURNING_SPEED: f64 = 0.5;
+/// Shortest arrival gap accepted as a valid finite-difference step (50 ms = half of a 10 Hz tick).
+/// Smaller gaps come from socket/virtio coalescing or immediate stop fixes and must not divide a
+/// heading or speed step by a near-zero denominator.
+const MIN_DT_SECS: f64 = 0.05;
 
 /// A sensor's mounting: row `i` gives sensor axis `i` in vehicle axes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,7 +109,7 @@ impl Motion {
     /// first, the car is taken to be at rest.
     pub fn update(&mut self, seconds: f64, fix: &Fix) -> Inertia {
         let inertia = match self.last {
-            Some((then, last)) if seconds > then => {
+            Some((then, last)) if seconds - then >= MIN_DT_SECS => {
                 let dt = seconds - then;
                 let turned = (fix.course - last.course + 540.0) % 360.0 - 180.0;
                 let yaw =
@@ -167,5 +171,29 @@ mod tests {
         let mut standing = Motion::default();
         standing.update(0.0, &Fix::PARKED);
         assert_eq!(standing.update(1.0, &Fix { course: 90.0, ..Fix::PARKED }).rate, [0.0; 3]);
+
+        // Off-grid arrival times divide by the actual fix Δt, and a repeated timestamp rests.
+        let mut off_grid = Motion::default();
+        let a = Fix { speed: 20.0, course: 10.0, ..Fix::PARKED };
+        let b = Fix { speed: 18.0, course: 13.0, ..Fix::PARKED };
+        assert_eq!(off_grid.update(0.9, &a), Inertia::AT_REST);
+        let turn = off_grid.update(1.1, &b);
+        assert!(
+            (turn.rate[2] - -15.0).abs() < 1e-9,
+            "3° right over 0.2 s = -15°/s: {:?}",
+            turn.rate
+        );
+        assert!(
+            (turn.acceleration[0] - -10.0).abs() < 1e-9,
+            "-2 m/s over 0.2 s = -10 m/s²: {:?}",
+            turn.acceleration
+        );
+        assert_eq!(off_grid.update(1.1, &b), Inertia::AT_REST, "unchanged fix timestamp rests");
+        // Coalesced sub-50 ms arrival bursts never divide by a near-zero dt.
+        assert_eq!(
+            off_grid.update(1.103, &Fix { speed: 0.0, course: 90.0, ..b }),
+            Inertia::AT_REST,
+            "3 ms burst arrival must not spike IMU"
+        );
     }
 }

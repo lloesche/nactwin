@@ -100,6 +100,7 @@ struct Launch {
     version: Option<String>,
     media: MediaSet,
     themes: Option<ThemeTable>,
+    coding: nac_image::factory::Coding,
 }
 
 /// The running machine, and what it installs until it has (see [`Machine::install_complete`]).
@@ -121,6 +122,9 @@ pub struct Session {
     catalogue: Option<Catalogue>,
     coding_revision: u64,
     next_boot_id: u64,
+    /// Rear axle geometry resolved from the launched boot's coding; handed out once via
+    /// [`take_wheel_geometry`].
+    pending_wheel_geometry: Option<crate::bsi::WheelGeometry>,
     themes: Option<ThemeTable>,
     firmware: Arc<dyn Firmware>,
     launcher: Arc<dyn Launcher>,
@@ -216,6 +220,7 @@ impl Session {
             catalogue: None,
             coding_revision: 0,
             next_boot_id: 0,
+            pending_wheel_geometry: None,
             themes: None,
             firmware,
             launcher,
@@ -458,6 +463,7 @@ impl Session {
             report(RunEvent::Prepared(Ok(())));
             if !cancel.is_stopped() {
                 let vuc_traffic = Arc::new(Traffic::default());
+                let coding = settings.coding.clone();
                 let launched = launcher
                     .launch(&image, &settings, Arc::clone(&vuc_traffic), &cancel)
                     .map(|machine| {
@@ -467,6 +473,7 @@ impl Session {
                             version: image.version,
                             media,
                             themes: image.themes,
+                            coding,
                         })
                     });
                 report(RunEvent::Launched(launched));
@@ -479,7 +486,8 @@ impl Session {
         self.unit.as_ref()?.machine.place()
     }
 
-    /// The running boot's monotonic id and starting GNSS place (absent while stopping/stopped).
+    /// Hands out the starting GNSS place captured when the current boot began, once per boot.
+    /// The running machine's boot sequence number and initial GNSS place, if running.
     pub(crate) fn boot_origin(&self) -> Option<(u64, crate::settings::Place)> {
         if !self.is_running() {
             return None;
@@ -488,11 +496,15 @@ impl Session {
         Some((unit.boot_id, unit.machine.place()?))
     }
 
-    /// Moves the running local car's GNSS receiver and radio surroundings to `fix`.
+    /// Hands out the wheel geometry resolved from the last successful launch's coding, once per
+    /// launch (picking up coding edits even when the firmware catalogue itself did not change).
+    pub(crate) fn take_wheel_geometry(&mut self) -> Option<crate::bsi::WheelGeometry> {
+        self.pending_wheel_geometry.take()
+    }
+
+    /// Moves the local car's GNSS receiver and radio surroundings to `fix` while a unit exists.
     pub(crate) fn move_car(&mut self, fix: nac_gnss::fix::Fix) {
-        if self.is_running()
-            && let Some(unit) = &mut self.unit
-        {
+        if let Some(unit) = &mut self.unit {
             unit.machine.move_car(fix);
         }
     }
@@ -668,8 +680,15 @@ impl Session {
             RunEvent::Prepared(Ok(())) => Phase::Launching,
             RunEvent::Notice(_) => unreachable!("handled above"),
             RunEvent::Launched(Ok(launch)) => {
-                let Launch { mut machine, vuc_traffic, version, media, themes } = *launch;
+                let Launch { mut machine, vuc_traffic, version, media, themes, coding } = *launch;
                 self.replace_catalogue(machine.take_coding());
+                self.pending_wheel_geometry = Some(
+                    self.catalogue
+                        .as_ref()
+                        .map_or_else(crate::bsi::WheelGeometry::default, |catalogue| {
+                            crate::sidebar::wheel_geometry(catalogue, &coding)
+                        }),
+                );
                 self.themes = themes;
                 for text in machine.take_notices() {
                     self.notice(text, false);
@@ -1653,12 +1672,14 @@ mod tests {
     }
 
     #[test]
-    fn boot_origin_increments_each_boot_and_shutdown_gates_move_car() {
+    fn boot_origin_and_wheel_geometry_hand_out_once_per_boot_and_move_car_works_while_unit_exists()
+    {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
         struct CarSpy {
             exited: Arc<AtomicBool>,
             moves: Arc<AtomicUsize>,
+            coding: Option<CodingReport>,
         }
         impl Machine for CarSpy {
             fn endpoints(&self) -> &Endpoints {
@@ -1676,6 +1697,9 @@ mod tests {
             }
             fn take_console(&mut self) -> Option<std::net::TcpStream> {
                 None
+            }
+            fn take_coding(&mut self) -> Option<CodingReport> {
+                self.coding.take()
             }
             fn take_notices(&mut self) -> Vec<String> {
                 Vec::new()
@@ -1717,9 +1741,26 @@ mod tests {
                 _cancel: &Stop,
             ) -> Result<Box<dyn Machine>, MachineError> {
                 self.exited.store(false, Ordering::SeqCst);
+                let mut catalogue = Catalogue::new();
+                for (key, car) in [
+                    ("ERG_OVIP_ATT_DG_WHEEL_DIAMETER", "019d"),
+                    ("ERG_OVIP_ATT_DG_TICKS_REVOLUTION", "30"),
+                    ("ERG_OVIP_ATT_DG_VHL_WIDTH", "0626"),
+                ] {
+                    catalogue.insert(
+                        key.into(),
+                        nac_image::factory::CodingEntry {
+                            car: car.into(),
+                            factory: car.into(),
+                            flag: false,
+                            group: "wheel",
+                        },
+                    );
+                }
                 Ok(Box::new(CarSpy {
                     exited: Arc::clone(&self.exited),
                     moves: Arc::clone(&self.moves),
+                    coding: Some(CodingReport { catalogue, ignored: Vec::new() }),
                 }))
             }
         }
@@ -1736,22 +1777,33 @@ mod tests {
 
         let (boot1, place1) = s.boot_origin().expect("running boot 1 origin");
         assert_eq!(place1, crate::settings::Place::DEFAULT);
+        assert_eq!(s.take_wheel_geometry(), Some(crate::bsi::WheelGeometry::default()));
+        assert_eq!(s.take_wheel_geometry(), None, "wheel geometry handed out once per launch");
+
         s.move_car(nac_gnss::fix::Fix::PARKED);
         assert_eq!(moves.load(Ordering::SeqCst), 1);
 
-        // Shutdown blocks further move_car calls while SwitchingOff.
+        // Shutdown keeps the unit alive so closing can still park the GNSS receiver.
         s.shutdown(ShutdownMode::Normal);
         assert_eq!(s.boot_origin(), None);
         s.move_car(nac_gnss::fix::Fix::PARKED);
-        assert_eq!(moves.load(Ordering::SeqCst), 1);
+        assert_eq!(moves.load(Ordering::SeqCst), 2);
 
-        // Reboot at the exact same Place yields a strictly newer boot_id so origin resets.
+        // Editing wheel coding and rebooting picks up the edited geometry on the next launch even
+        // though the firmware's coding catalogue itself did not change.
         exited.store(true, Ordering::SeqCst);
         poll_until(&mut s, |s| matches!(s.phase(), Phase::Stopped { .. }));
+        let mut edited = EffectiveSettings::default();
+        edited.coding.insert("ERG_OVIP_ATT_DG_WHEEL_DIAMETER".into(), "028a".into()); // 650 mm
+        s.set_settings(edited);
         s.power_on();
         poll_until(&mut s, |s| s.is_running());
         let (boot2, place2) = s.boot_origin().expect("running boot 2 origin");
         assert_eq!(place2, place1);
         assert!(boot2 > boot1, "boot_id must increment across boots at the same place");
+        assert_eq!(
+            s.take_wheel_geometry(),
+            Some(crate::bsi::WheelGeometry { diameter_mm: 650, ticks_per_rev: 48, track_mm: 1574 })
+        );
     }
 }

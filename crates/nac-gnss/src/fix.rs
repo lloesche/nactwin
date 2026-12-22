@@ -30,6 +30,15 @@ impl Fix {
             && (0.0..=200.0).contains(&self.speed)
             && (0.0..360.0).contains(&self.course)
     }
+
+    /// Course rounded to hundredths of a degree in `0..36_000`, wrapping values in
+    /// `[359.995, 360.0)` to `0` so text and SiRF OSP encodings stay strictly below `360°`.
+    pub fn course_centidegrees(&self) -> u16 {
+        if !self.course.is_finite() {
+            return 0;
+        }
+        ((self.course.rem_euclid(360.0) * 100.0).round() as u32 % 36_000) as u16
+    }
 }
 
 /// The geoid's height above the WGS84 ellipsoid, in metres: an approximation for central

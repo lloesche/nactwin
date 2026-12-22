@@ -235,9 +235,6 @@ impl Vuc {
                 self.vehicle_frames(now)
             }
             HostMessage::Driving(driving) => {
-                if self.power.is_powered_off() {
-                    return Vec::new();
-                }
                 self.vehicle.apply_driving(driving);
                 self.driving_frames(now)
             }
@@ -269,12 +266,14 @@ impl Vuc {
                 radio_toggle,
             } => self.update_vehicle(now, |v| {
                 v.life_phase = life_phase;
-                v.ignition = ignition;
+                v.set_ignition(ignition);
                 v.shutdown_media = shutdown_media;
                 v.electrical_network = electrical_network;
                 v.radio_toggle = radio_toggle;
             }),
-            HostMessage::Ignition(ignition) => self.update_vehicle(now, |v| v.ignition = ignition),
+            HostMessage::Ignition(ignition) => {
+                self.update_vehicle(now, |v| v.set_ignition(ignition))
+            }
             HostMessage::LifePhase(phase) => self.update_vehicle(now, |v| v.life_phase = phase),
             HostMessage::ShutdownMedia { active } => {
                 self.update_vehicle(now, |v| v.shutdown_media = active)
@@ -1470,7 +1469,7 @@ mod tests {
         // Moving car emits periodic driving frames, then resets cleanly to parked on host_gone.
         let moving = can::DrivingState {
             speed: 8_000,
-            gear: can::Gear::Drive(std::num::NonZeroU8::new(5)),
+            gear: can::Gear::Drive(can::ForwardGear::Fifth),
             handbrake: false,
             odometer: 100_050,
             telemetry: can::DrivingTelemetry {
@@ -1563,7 +1562,7 @@ mod tests {
         assert_eq!(vuc.vehicle().speed, 0);
         assert_eq!(vuc.vehicle().gear, can::Gear::Park);
         assert!(vuc.vehicle().handbrake);
-        let parked = vuc.vehicle().driving.unwrap();
+        let parked = vuc.vehicle().driving;
         assert_eq!(parked.steering_decideg, 0);
         assert_eq!(parked.accel_pedal, 0);
         assert!(!parked.brake);
@@ -1594,7 +1593,7 @@ mod tests {
         let mut vuc = Vuc::new(start);
         let moving = can::DrivingState {
             speed: 5_000,
-            gear: can::Gear::Drive(std::num::NonZeroU8::new(3)),
+            gear: can::Gear::Drive(can::ForwardGear::Third),
             handbrake: false,
             odometer: 100_010,
             telemetry: can::DrivingTelemetry {
@@ -1628,11 +1627,15 @@ mod tests {
         let synced = vuc.host_message(&HostMessage::Driving(moving), wrapped_at);
         assert_eq!(synced.first(), Some(&Action::send(VucDevice::Can, can::time_sync_frame(4))));
 
-        // After PowerOff, Driving and host_gone emit neither 02 0a nor 02 03 frames.
+        // After PowerOff, Driving still stores vehicle state (like Climate/Aids) while withholding
+        // CAN frames, and host_gone emits neither 02 0a nor 02 03 frames.
         vuc.device_event(VucDevice::Sys, &wrote_frame(&[0xc1, 0x00, 0, 0, 0, 0]), wrapped_at);
         vuc.host_message(&HostMessage::FastShutdown, wrapped_at);
         vuc.device_event(VucDevice::Sys, &wrote_frame(&[0xc1, 0x12, 0x00]), wrapped_at);
-        assert!(vuc.host_message(&HostMessage::Driving(moving), wrapped_at).is_empty());
+        let faster = can::DrivingState { speed: 9_000, ..moving };
+        assert!(vuc.host_message(&HostMessage::Driving(faster), wrapped_at).is_empty());
+        assert_eq!(vuc.vehicle().speed, 9_000, "driving state stored even while powered off");
         assert_eq!(vuc.host_gone(wrapped_at), [Action::Microphone { enabled: false }]);
+        assert_eq!(vuc.vehicle().speed, 0, "host_gone still parks stored state");
     }
 }

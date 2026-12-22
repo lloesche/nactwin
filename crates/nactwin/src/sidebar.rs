@@ -14,6 +14,7 @@ use eframe::egui::{self, Color32, RichText, Ui};
 use nac_vuc::can::{ClusterTheme, LifePhase};
 use nac_vuc::config::Watchdog;
 
+pub(crate) use coding::wheel_geometry;
 pub(crate) use status::DisplayInfo;
 use status::unit_status;
 
@@ -39,7 +40,7 @@ pub type FolderOpener = Arc<dyn Fn(&Path) -> io::Result<()> + Send + Sync>;
 
 /// Typed user action emitted by the sidebar so [`crate::app::NactwinApp`] stays the sole owner
 /// of [`Bsi`] mutations and VUC protocol sends.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum SidebarAction {
     DriverDoor(bool),
     Locked(bool),
@@ -115,13 +116,6 @@ impl Sidebar {
 
     pub(crate) fn settings(&self) -> &UserSettings {
         &self.settings
-    }
-
-    pub(crate) fn wheel_geometry(
-        &self,
-        catalogue: &nac_image::factory::Catalogue,
-    ) -> crate::bsi::WheelGeometry {
-        coding::wheel_geometry(catalogue, &self.settings.saved().coding)
     }
 
     /// Updates whether the sidebar is expanded (persisted on the next save).
@@ -876,7 +870,7 @@ fn driving_controls(ui: &mut Ui, vehicle: &Bsi, out: &mut Vec<SidebarAction>) {
             .on_hover_text("Brake to 0 km/h and pause cruise control")
             .clicked()
         {
-            out.push(SidebarAction::Driving(DrivingCommand::Stop));
+            out.push(SidebarAction::Driving(DrivingCommand::TargetSpeed(0)));
         }
     });
 
@@ -888,7 +882,7 @@ fn driving_controls(ui: &mut Ui, vehicle: &Bsi, out: &mut Vec<SidebarAction>) {
         }
     });
 
-    let snap = vehicle.dynamics().can_state(vehicle.can().is_ignition_on(), battery).telemetry;
+    let snap = vehicle.can().driving;
     let conso = snap
         .instant_consumption_tenths
         .map_or_else(|| "---".into(), |t| format!("{}.{} L/100", t / 10, t % 10));
@@ -1114,6 +1108,7 @@ mod tests {
         let mut actions = Vec::new();
         vehicle.shift(crate::bsi::GearSelector::Drive, now).unwrap();
         vehicle.apply_driving(DrivingCommand::TargetSpeed(60), now);
+
         let mut t = now;
         for _ in 0..30 {
             t += crate::bsi::DRIVING_TICK;
@@ -1133,6 +1128,6 @@ mod tests {
         let _ = crate::ui::test_frame(&ctx, click(stop_pos), |ui| {
             actions = vehicle_section(ui, &vehicle, t, false);
         });
-        assert_eq!(actions, [SidebarAction::Driving(DrivingCommand::Stop)]);
+        assert_eq!(actions, [SidebarAction::Driving(DrivingCommand::TargetSpeed(0))]);
     }
 }

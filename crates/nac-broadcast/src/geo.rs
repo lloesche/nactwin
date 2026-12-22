@@ -7,6 +7,12 @@ use std::str::FromStr;
 /// The Earth's mean radius (km).
 const EARTH_RADIUS_KM: f64 = 6371.0;
 
+/// Normalizes an angle in degrees into `[0.0, 360.0)` without `-0.0` or `360.0`.
+pub fn wrap_degrees(degrees: f64) -> f64 {
+    let deg = degrees.rem_euclid(360.0);
+    if deg == 0.0 || deg >= 360.0 { 0.0 } else { deg }
+}
+
 /// A place: degrees north and east.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Position {
@@ -40,8 +46,7 @@ impl Position {
         let dlambda = (other.longitude - self.longitude).to_radians();
         let y = dlambda.sin() * phi2.cos();
         let x = phi1.cos() * phi2.sin() - phi1.sin() * phi2.cos() * dlambda.cos();
-        let deg = y.atan2(x).to_degrees().rem_euclid(360.0);
-        if deg == 0.0 || deg >= 360.0 { 0.0 } else { deg }
+        wrap_degrees(y.atan2(x).to_degrees())
     }
 
     /// The place `km` away in direction `bearing` (degrees from north).

@@ -4,7 +4,6 @@
 //! are consolidated in `docs/vuc.md`.
 
 use std::fmt;
-use std::num::NonZeroU8;
 
 use super::{CLUSTER_COMMAND, Gear, PARKING_BRAKE, Signal, bus_frame, frame};
 use crate::devices;
@@ -13,6 +12,8 @@ pub const WHEEL_TICK_MODULUS: u16 = 0x7fff;
 pub const OBC_INVALID_U16: u16 = 0xffff;
 pub const OBC_INVALID_U8: u8 = 0xff;
 pub const PARKED_IDLE_RPM: u16 = 875;
+pub const DEFAULT_FUEL_PCT: u8 = 70;
+pub const DEFAULT_RANGE_KM: u16 = 440;
 pub const RUNNING_VOLTAGE_DV: u8 = 142;
 pub const IGNITION_OFF_VOLTAGE_DV: u8 = 124;
 
@@ -70,54 +71,98 @@ const STT_AVAIL: Signal = Signal::new(24, 2);
 const TRIP1_RESET: Signal = Signal::new(6, 1);
 const TRIP2_RESET: Signal = Signal::new(7, 1);
 
+/// Engaged forward ratio of the six-speed automatic transmission (`1..=6`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum ForwardGear {
+    #[default]
+    First = 1,
+    Second = 2,
+    Third = 3,
+    Fourth = 4,
+    Fifth = 5,
+    Sixth = 6,
+}
+
+impl ForwardGear {
+    pub const ALL: [Self; 6] =
+        [Self::First, Self::Second, Self::Third, Self::Fourth, Self::Fifth, Self::Sixth];
+
+    /// One-based gear number (`1..=6`).
+    pub const fn number(self) -> u8 {
+        self as u8
+    }
+
+    /// Zero-based table index (`0..6`).
+    pub const fn index(self) -> usize {
+        (self as u8 - 1) as usize
+    }
+
+    /// Parses a one-based gear number (`1..=6`).
+    pub const fn from_number(number: u8) -> Option<Self> {
+        match number {
+            1 => Some(Self::First),
+            2 => Some(Self::Second),
+            3 => Some(Self::Third),
+            4 => Some(Self::Fourth),
+            5 => Some(Self::Fifth),
+            6 => Some(Self::Sixth),
+            _ => None,
+        }
+    }
+
+    /// Next higher gear, or `None` in 6th.
+    pub const fn up(self) -> Option<Self> {
+        Self::from_number(self.number() + 1)
+    }
+
+    /// Next lower gear, or `None` in 1st.
+    pub const fn down(self) -> Option<Self> {
+        Self::from_number(self.number() - 1)
+    }
+}
+
 const DRIVE_NAMES: [&str; 6] = ["d1", "d2", "d3", "d4", "d5", "d6"];
 const MANUAL_NAMES: [&str; 6] = ["m1", "m2", "m3", "m4", "m5", "m6"];
 
 impl Gear {
-    /// 4-bit `0x128` (`0x17b`) gear nibble (`0=P, 1=R, 2=N, 3=D, 4..9=D1..D6, 10..15=M1..M6`).
+    /// 4-bit `0x128` (`0x17b`) gear nibble (`0=P, 1=R, 2=N, 4..9=D1..D6, 10..15=M1..M6`).
     pub(super) const fn nibble(self) -> u8 {
         match self {
             Gear::Park => 0,
             Gear::Reverse => 1,
             Gear::Neutral => 2,
-            Gear::Drive(None) => 3,
-            Gear::Drive(Some(n)) if n.get() <= 6 => 3 + n.get(),
-            Gear::Drive(Some(_)) => 3,
-            Gear::Manual(Some(n)) if n.get() <= 6 => 9 + n.get(),
-            Gear::Manual(_) => 10,
+            Gear::Drive(g) => 3 + g.number(),
+            Gear::Manual(g) => 9 + g.number(),
         }
     }
 
-    /// Canonical token on the VUC link (`p`, `r`, `n`, `d`, `d1`..`d6`, `m`, `m1`..`m6`).
+    /// Canonical token on the VUC link (`p`, `r`, `n`, `d1`..`d6`, `m1`..`m6`).
     pub const fn name(self) -> &'static str {
         match self {
             Gear::Park => "p",
             Gear::Reverse => "r",
             Gear::Neutral => "n",
-            Gear::Drive(Some(n)) if n.get() <= 6 => DRIVE_NAMES[(n.get() - 1) as usize],
-            Gear::Drive(_) => "d",
-            Gear::Manual(Some(n)) if n.get() <= 6 => MANUAL_NAMES[(n.get() - 1) as usize],
-            Gear::Manual(_) => "m",
+            Gear::Drive(g) => DRIVE_NAMES[g.index()],
+            Gear::Manual(g) => MANUAL_NAMES[g.index()],
         }
     }
 
-    /// Parses a strict canonical VUC-link gear token (`p`, `r`, `n`, `d`, `d1`..`d6`, `m`, `m1`..`m6`).
+    /// Parses a strict canonical VUC-link gear token (`p`, `r`, `n`, `d1`..`d6`, `m1`..`m6`).
     pub fn from_name(word: &str) -> Option<Self> {
         match word {
             "p" => Some(Gear::Park),
             "r" => Some(Gear::Reverse),
             "n" => Some(Gear::Neutral),
-            "d" => Some(Gear::Drive(None)),
-            "m" => Some(Gear::Manual(None)),
             _ => DRIVE_NAMES
                 .iter()
                 .position(|&name| name == word)
-                .map(|i| Gear::Drive(NonZeroU8::new((i + 1) as u8)))
+                .map(|i| Gear::Drive(ForwardGear::ALL[i]))
                 .or_else(|| {
                     MANUAL_NAMES
                         .iter()
                         .position(|&name| name == word)
-                        .map(|i| Gear::Manual(NonZeroU8::new((i + 1) as u8)))
+                        .map(|i| Gear::Manual(ForwardGear::ALL[i]))
                 }),
         }
     }
@@ -179,6 +224,27 @@ pub struct DrivingTelemetry {
     pub trip2: TripReading,
     pub stt_secs: u16,
     pub battery_voltage_dv: u8,
+}
+
+impl Default for DrivingTelemetry {
+    /// Parked car with ignition on (`875 rpm`, `70%` fuel, `440 km` range, `14.2 V`).
+    fn default() -> Self {
+        Self {
+            rpm: PARKED_IDLE_RPM,
+            accel_pedal: 0,
+            brake: false,
+            steering_decideg: 0,
+            wheel_ticks_rl: 0,
+            wheel_ticks_rr: 0,
+            fuel_level_pct: DEFAULT_FUEL_PCT,
+            instant_consumption_tenths: None,
+            range_km: DEFAULT_RANGE_KM,
+            trip1: TripReading::default(),
+            trip2: TripReading::default(),
+            stt_secs: 0,
+            battery_voltage_dv: RUNNING_VOLTAGE_DV,
+        }
+    }
 }
 
 impl DrivingTelemetry {

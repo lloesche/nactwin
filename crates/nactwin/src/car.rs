@@ -148,11 +148,6 @@ impl Car {
             broadcast.move_to(pos);
         }
     }
-
-    /// Parks the GNSS receiver at the car's current coordinates with zero speed (used on shutdown).
-    pub fn park_in_place(&mut self) {
-        self.move_to(Fix { speed: 0.0, ..self.last_fix });
-    }
 }
 
 #[cfg(test)]
@@ -309,13 +304,6 @@ mod tests {
         assert!(
             munich_air.iter().any(|l| l.contains("91.3")),
             "moving >= 250 m updates Broadcast reception to Munich 91.3 FM: {munich_air:?}"
-        );
-
-        // Parking in place zeros speed at the current coordinates (shutdown path).
-        car.park_in_place();
-        assert_eq!(
-            pos_lines.next().unwrap().unwrap(),
-            nac_gnss::protocol::HostMessage::Fix(Fix { speed: 0.0, ..munich }).to_string()
         );
     }
 }

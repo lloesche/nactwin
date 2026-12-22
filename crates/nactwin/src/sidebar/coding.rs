@@ -495,7 +495,7 @@ impl Editor {
 }
 
 /// Extracts rear-axle wheel geometry from the active coding catalogue and saved overrides.
-pub(super) fn wheel_geometry(
+pub(crate) fn wheel_geometry(
     catalogue: &Catalogue,
     overrides: &Coding,
 ) -> crate::bsi::WheelGeometry {

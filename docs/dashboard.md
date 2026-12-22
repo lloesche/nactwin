@@ -103,11 +103,9 @@ graduations, left checkerboard and fuel gauge behind the plain dark left canvas 
 mosaic wallpaper; *Anzeigen* shows the themed checkerboard, `Sofortinformationen` trip-computer card
 (live range, instant consumption — `---` below 30 km/h — and Stop & Start eco timer, defaulting to
 `440 km`, `--- L/100`, `00:00 min:s` when parked) and far-right vertical `tr/minx100` rev tape
-(keeping the parked recipe byte-for-byte unchanged when untouched, and switching to the extended
-0–5 000 RPM `rev-strip` clipped to `strips.rpm.clip` once driving telemetry is active; idling at
-`875 RPM` when ignition is on and `0` when off). Likewise, the left-pane speed scale keeps its
-parked `20 / 10 / 0` artwork untouched when parked and switches to the extended 0–210 km/h
-`speed-strip` clipped to `strips.kmh.clip` behind the fixed red pointer once driving is active.
+(using the 0–5 000 RPM `rev-strip` clipped to `strips.rpm.clip` behind `anzeigen-pointer`; idling at
+`875 RPM` when ignition is on and `0` when off). Likewise, the left-pane speed scale uses the
+0–210 km/h `speed-strip` clipped to `strips.kmh.clip` behind the fixed red `speed-pointer`.
 *Personal* splits the right pane into two `400 × 480` slots configured by CAN `0x2e9` (defaulting
 to embedded LVDS2 `Window` *Navigation* on the left and the circular `0..7` `tr/min x1000`
 *Drehzahlmesser* on the right before the first `0x2e9`, tracking live RPM with `875 RPM` idle when

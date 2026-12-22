@@ -69,15 +69,14 @@ impl fmt::Display for HostMessage {
                 let since = utc.duration_since(UNIX_EPOCH).unwrap_or_default();
                 write!(f, "time {} {}", since.as_secs(), since.subsec_millis())
             }
-            HostMessage::Fix(Fix { latitude, longitude, altitude, speed, course }) => {
-                // `Fix::is_valid()` requires `0.0..360.0`; wrap values in `[359.995, 360.0)`
-                // that would otherwise format as `"360.00"` and be rejected on parse.
-                let course =
-                    if (0.0..360.0).contains(course) && (course * 100.0).round() >= 36_000.0 {
-                        0.0
-                    } else {
-                        *course
-                    };
+            HostMessage::Fix(fix @ Fix { latitude, longitude, altitude, speed, course }) => {
+                // `Fix::is_valid()` requires `0.0..360.0`; round via `course_centidegrees` so
+                // values in `[359.995, 360.0)` wrap to `0.00` instead of formatting as `360.00`.
+                let course = if (0.0..360.0).contains(course) {
+                    f64::from(fix.course_centidegrees()) / 100.0
+                } else {
+                    *course
+                };
                 write!(f, "fix {latitude:.7} {longitude:.7} {altitude:.2} {speed:.2} {course:.2}")
             }
             HostMessage::NoFix => f.write_str("nofix"),

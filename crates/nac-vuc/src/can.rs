@@ -25,7 +25,6 @@
 //! firmware doesn't show.
 
 use std::fmt;
-use std::num::NonZeroU8;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::devices;
@@ -102,10 +101,10 @@ pub enum Gear {
     Reverse,
     /// Neutral (`N`).
     Neutral,
-    /// Forward drive (`D`, or `D1`.. when an automatic gear number is active).
-    Drive(Option<NonZeroU8>),
-    /// Manual selector mode (`M`, or `M1`.. when a gear number is active).
-    Manual(Option<NonZeroU8>),
+    /// Forward drive (`D1`..`D6`).
+    Drive(ForwardGear),
+    /// Manual selector mode (`M1`..`M6`).
+    Manual(ForwardGear),
 }
 
 /// Each row gives a BSI code, link and settings name, English label and calibration suffix.
@@ -477,10 +476,11 @@ pub(crate) fn is_switch_command(id: u16) -> bool {
 }
 pub use drive::{DriveButton, DrivingAids};
 pub use driving::{
-    DrivingState, DrivingTelemetry, IGNITION_OFF_VOLTAGE_DV, MAX_ACCEL_PEDAL, MAX_CONSO_TENTHS,
-    MAX_ODOMETER_TENTHS, MAX_RANGE_KM, MAX_RPM, MAX_STT_SECS, MAX_TRIP_DISTANCE_KM,
-    MAX_TRIP_SPEED_KMH, OBC_INVALID_U8, OBC_INVALID_U16, PARKED_IDLE_RPM, RUNNING_VOLTAGE_DV,
-    TripReading, WHEEL_TICK_MODULUS, trip_reset_levels,
+    DEFAULT_FUEL_PCT, DEFAULT_RANGE_KM, DrivingState, DrivingTelemetry, ForwardGear,
+    IGNITION_OFF_VOLTAGE_DV, MAX_ACCEL_PEDAL, MAX_CONSO_TENTHS, MAX_ODOMETER_TENTHS, MAX_RANGE_KM,
+    MAX_RPM, MAX_STT_SECS, MAX_TRIP_DISTANCE_KM, MAX_TRIP_SPEED_KMH, OBC_INVALID_U8,
+    OBC_INVALID_U16, PARKED_IDLE_RPM, RUNNING_VOLTAGE_DV, TripReading, WHEEL_TICK_MODULUS,
+    trip_reset_levels,
 };
 pub use settings::{SETTINGS_REQUEST, VehicleSettings};
 
@@ -523,9 +523,12 @@ pub struct Vehicle {
     pub odometer: u32,
     /// Outside temperature in °C.
     pub outside_temperature: i8,
-    /// Extended driving telemetry once driving controls have been engaged (`None` keeps the exact
-    /// untouched parked frame baseline; `speed`, `gear`, `handbrake`, and `odometer` live above).
-    pub driving: Option<DrivingTelemetry>,
+    /// Extended chassis, powertrain, OBC, and 12 V supply telemetry (`speed`, `gear`, `handbrake`,
+    /// and `odometer` live above).
+    pub driving: DrivingTelemetry,
+    /// Set once non-baseline driving telemetry has been applied; read only where CAN frames are
+    /// chosen so an untouched parked car stays byte-for-byte on its 16-frame baseline.
+    pub has_been_driven: bool,
 }
 
 impl Default for Vehicle {
@@ -550,7 +553,8 @@ impl Default for Vehicle {
             trip: 0,
             odometer: 100_000,
             outside_temperature: 20,
-            driving: None,
+            driving: DrivingTelemetry::default(),
+            has_been_driven: false,
         }
     }
 }
@@ -893,33 +897,62 @@ impl Vehicle {
         ((u32::from(self.speed) + 50) / 100) as u16
     }
 
-    /// Packs canonical `Vehicle` fields and active [`DrivingTelemetry`] into a wire snapshot.
-    pub fn driving_state(&self) -> Option<DrivingState> {
-        Some(DrivingState {
+    /// Packs canonical `Vehicle` fields and [`DrivingTelemetry`] into a wire snapshot.
+    pub fn driving_state(&self) -> DrivingState {
+        DrivingState {
             speed: self.speed,
             gear: self.gear,
             handbrake: self.handbrake,
             odometer: self.odometer,
-            telemetry: self.driving?,
-        })
+            telemetry: self.driving,
+        }
+    }
+
+    fn parked_baseline(&self) -> DrivingState {
+        let base = Vehicle::default();
+        DrivingState {
+            speed: 0,
+            gear: Gear::Park,
+            handbrake: true,
+            odometer: base.odometer,
+            telemetry: base.driving.parked_from(self.is_ignition_on()),
+        }
+    }
+
+    /// Updates ignition state and adjusts parked idle RPM / 12 V supply voltage (returning any
+    /// moving vehicle to parked when ignition is switched off).
+    pub fn set_ignition(&mut self, ignition: Ignition) {
+        self.ignition = ignition;
+        if !ignition.is_on() {
+            self.speed = 0;
+            self.gear = Gear::Park;
+            self.handbrake = true;
+            self.driving = self.driving.parked_from(false);
+        } else if self.speed == 0 {
+            self.driving = self.driving.parked_from(true);
+        }
     }
 
     /// Applies live driving telemetry received from the host, keeping canonical `Vehicle` fields
-    /// single-sourced.
+    /// single-sourced. Untouched parked baseline states leave `has_been_driven` clear.
     pub fn apply_driving(&mut self, state: DrivingState) {
+        if state != self.parked_baseline() {
+            self.has_been_driven = true;
+        }
         self.speed = state.speed;
         self.gear = state.gear;
         self.handbrake = state.handbrake;
         self.odometer = state.odometer;
-        self.driving = Some(state.telemetry);
+        self.driving = state.telemetry;
     }
 
     /// Returns a moving/engaged vehicle cleanly to parked when the host link drops. Returns `true`
     /// if driving state changed and should be flushed to the CAN channel.
     pub fn reset_driving_to_parked(&mut self) -> bool {
-        let Some(current) = self.driving_state() else {
+        if !self.has_been_driven {
             return false;
-        };
+        }
+        let current = self.driving_state();
         let parked = DrivingState {
             speed: 0,
             gear: Gear::Park,
@@ -951,9 +984,10 @@ impl Vehicle {
     /// with VUC millisecond timestamps (`02 03`) so the CAN plug-in forwards monotonic sample
     /// timestamps to the positioning stack instead of zero.
     pub fn driving_frames(&self, timestamp_ms: u32) -> Vec<Vec<u8>> {
-        let Some(driving) = self.driving else {
+        if !self.has_been_driven {
             return Vec::new();
-        };
+        }
+        let driving = self.driving;
         let mut frames = vec![
             timestamped_bus_frame(timestamp_ms, ID_ENGINE_STATUS, &self.engine_status_frame()),
             bus_frame(SPEED_FRAME, &driving.speed_frame(self.speed)),
@@ -975,19 +1009,20 @@ impl Vehicle {
     /// driving session), timestamps `0x0F6` (reverse gear) with `02 03` and omits `0x0E6` (rear
     /// wheel ticks) so only `driving_frames` ever emits `0x0E6` once time-synced.
     pub fn frames_at(&self, timestamp_ms: Option<u32>) -> Vec<Vec<u8>> {
-        let (speed_frame, cluster_frame, wheel_ticks, engine) = match self.driving {
-            Some(d) => (
-                d.speed_frame(self.speed),
+        let (speed_frame, cluster_frame, wheel_ticks, engine) = if self.has_been_driven {
+            (
+                self.driving.speed_frame(self.speed),
                 DrivingTelemetry::cluster_frame(self.gear, self.handbrake),
-                d.wheel_ticks_frame(),
-                d.engine_frame(),
-            ),
-            None => (
+                self.driving.wheel_ticks_frame(),
+                self.driving.engine_frame(),
+            )
+        } else {
+            (
                 frame(&[(SPEED, u64::from(self.speed))]),
                 frame(&[(PARKING_BRAKE, u64::from(self.handbrake))]),
                 [0; 8],
                 [0; 8],
-            ),
+            )
         };
         let mut out: Vec<Vec<u8>> = [
             (
@@ -1027,8 +1062,8 @@ impl Vehicle {
             _ => Some(bus_frame(id, &data)),
         })
         .collect();
-        if let Some(driving) = self.driving {
-            out.extend(driving.extra_frames(self.is_ignition_on() && self.aids.stop_start));
+        if self.has_been_driven {
+            out.extend(self.driving.extra_frames(self.is_ignition_on() && self.aids.stop_start));
         }
         out
     }
@@ -1417,7 +1452,7 @@ mod tests {
         let mut car = Vehicle::default();
         let state = DrivingState {
             speed: 5_000, // 50.00 km/h
-            gear: Gear::Drive(NonZeroU8::new(3)),
+            gear: Gear::Drive(ForwardGear::Third),
             handbrake: false,
             odometer: 100_025,
             telemetry: DrivingTelemetry {
@@ -1476,7 +1511,7 @@ mod tests {
         assert_eq!(PARKING_BRAKE.get(&cl), 0);
 
         // Manual gear M4 encodes nibble 13 (9 + 4) in 0x128.
-        car.apply_driving(DrivingState { gear: Gear::Manual(NonZeroU8::new(4)), ..state });
+        car.apply_driving(DrivingState { gear: Gear::Manual(ForwardGear::Fourth), ..state });
         assert_eq!(data(&car.frames(), CLUSTER)[1] >> 4, 13);
 
         // 0x3F0: RPM + brake switch (bit 38 = byte 4 bit 1 = 0x02).

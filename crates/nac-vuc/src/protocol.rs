@@ -617,7 +617,7 @@ mod tests {
             HostMessage::Aids(DrivingAids { stop_start: false, ..Default::default() }),
             HostMessage::Driving(DrivingState {
                 speed: 7_550,
-                gear: Gear::Drive(std::num::NonZeroU8::new(4)),
+                gear: Gear::Drive(crate::can::ForwardGear::Fourth),
                 handbrake: false,
                 odometer: 100_123,
                 telemetry: DrivingTelemetry {
@@ -642,7 +642,7 @@ mod tests {
             }),
             HostMessage::Driving(DrivingState {
                 speed: 6_000,
-                gear: Gear::Manual(std::num::NonZeroU8::new(3)),
+                gear: Gear::Manual(crate::can::ForwardGear::Third),
                 handbrake: false,
                 odometer: 100_000,
                 telemetry: DrivingTelemetry {
@@ -774,6 +774,9 @@ mod tests {
             "driving",
             "driving 0 p on 100000 875 0 off 0 32767 0 70 - 440 0 - - 0 - - 0 142",
             "driving 0 x on 100000 875 0 off 0 0 0 70 - 440 0 - - 0 - - 0 142",
+            "driving 0 d on 100000 875 0 off 0 0 0 70 - 440 0 - - 0 - - 0 142",
+            "driving 0 m on 100000 875 0 off 0 0 0 70 - 440 0 - - 0 - - 0 142",
+            "driving 0 d7 on 100000 875 0 off 0 0 0 70 - 440 0 - - 0 - - 0 142",
             "driving 0 d+1 on 100000 875 0 off 0 0 0 70 - 440 0 - - 0 - - 0 142",
             "driving 0 d01 on 100000 875 0 off 0 0 0 70 - 440 0 - - 0 - - 0 142",
             "driving 0 m0 on 100000 875 0 off 0 0 0 70 - 440 0 - - 0 - - 0 142",

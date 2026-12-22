@@ -98,12 +98,15 @@ fn run() -> io::Result<()> {
     module.lines.set(module.receiver.outputs())?;
     module.say_hello();
     // Where the car is and whether the sky is open; the motion the sensors feel, which goes on
-    // under a hidden sky as it last was.
+    // under a hidden sky as it last was. Each fix carries its arrival time so inertia divides by
+    // the actual elapsed time between compared fixes rather than the 1 Hz time-pulse interval.
     let mut fix = Fix::PARKED;
+    let mut fix_at = 0.0;
+    let mut last_sampled_at = 0.0;
     let mut sky_open = true;
     let started = Instant::now();
     let mut motion = Motion::default();
-    let mut inertia = motion.update(0.0, &fix);
+    let mut inertia = motion.update(fix_at, &fix);
     sensors.feel(&inertia);
     notify_ready();
     log!("GNSS receiver {} on its wires; the car is at {fix:?}", module.receiver.power());
@@ -118,7 +121,13 @@ fn run() -> io::Result<()> {
                         module.lines.time_pulse()?;
                     }
                     if sky_open {
-                        inertia = motion.update(started.elapsed().as_secs_f64(), &fix);
+                        if fix_at > last_sampled_at {
+                            inertia = motion.update(fix_at, &fix);
+                            last_sampled_at = fix_at;
+                        } else if fix.speed < 0.5 || started.elapsed().as_secs_f64() - fix_at >= 2.0
+                        {
+                            inertia = Inertia::AT_REST;
+                        }
                     }
                     sensors.feel(&inertia);
                 }
@@ -150,6 +159,7 @@ fn run() -> io::Result<()> {
                     log!("satellites in view");
                 }
                 fix = new;
+                fix_at = started.elapsed().as_secs_f64();
             }
             Event::Host(HostMessage::NoFix) => {
                 if std::mem::replace(&mut sky_open, false) {
@@ -158,6 +168,8 @@ fn run() -> io::Result<()> {
             }
             Event::HostGone => {
                 fix.speed = 0.0;
+                fix_at = started.elapsed().as_secs_f64();
+                last_sampled_at = fix_at;
                 motion = Motion::default();
                 inertia = Inertia::AT_REST;
                 sensors.feel(&inertia);
