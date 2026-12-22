@@ -44,8 +44,6 @@
 //!   head unit stays in `UserOn` after ignition off until the driver's door opens, the car locks,
 //!   power save activates, or the simulated BSI's 3-minute bus sleep timer expires
 //!   (emulator limit: the VUC's CAN keep-awake request to the BSI is not yet identified).
-//! - `usb_video`: whether `MMS_VIDEO_ENABLED` (`0x8118`) in hardware info enables USB video
-//!   indexing and software-decoded playback (`0x01`). Default `false` (`0x00`, off in the car).
 //! - `expose_ssh_lan`: whether the forwarded SSH port listens on all interfaces (`0.0.0.0`)
 //!   instead of loopback only (`127.0.0.1`). Off by default because the rooted unit accepts root
 //!   login without a password.
@@ -62,6 +60,7 @@ use nac_gnss::fix::Fix;
 use nac_vuc::can::ClusterTheme;
 pub use nac_vuc::can::Language;
 use nac_vuc::config::Watchdog;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -191,9 +190,9 @@ pub struct Settings {
     #[serde(with = "watchdog_serde")]
     pub watchdog: Watchdog,
     pub shutdown_media_evo: bool,
-    /// Enable USB video indexing and playback (`MMS_VIDEO_ENABLED = 0x01` in hardware info);
-    /// off by default, matching the car (`0x00`).
-    pub usb_video: bool,
+    /// Removed setting: files that still have it load, and the next save drops it.
+    #[serde(skip_serializing)]
+    pub usb_video: IgnoredAny,
     /// Listen on `0.0.0.0` for the forwarded SSH port instead of `127.0.0.1` only.
     pub expose_ssh_lan: bool,
     /// Adjustment requested by the head unit, relative to the PC's local clock.
@@ -241,7 +240,7 @@ impl Default for Settings {
             use_pc_microphone: true,
             watchdog: Watchdog::Reset,
             shutdown_media_evo: false,
-            usb_video: false,
+            usb_video: IgnoredAny,
             expose_ssh_lan: false,
             clock_offset_minutes: 0,
             coding: Default::default(),
@@ -265,8 +264,6 @@ pub struct Overrides {
 pub struct EffectiveSettings {
     /// The saved vehicle coding takes effect on the next boot.
     pub coding: nac_image::factory::Coding,
-    /// Hardware-info `MMS_VIDEO_ENABLED` toggle for the next boot (`false` = `0x00`, off in car).
-    pub usb_video: bool,
     pub place: Place,
     pub radio_sound: RadioSound,
     pub watchdog: Watchdog,
@@ -354,7 +351,6 @@ impl UserSettings {
             radio_sound,
             watchdog,
             coding: self.saved.coding.clone(),
-            usb_video: self.saved.usb_video,
             wifi: self.saved.wifi.clone(),
         }
     }
@@ -404,16 +400,6 @@ impl UserSettings {
             return false;
         }
         self.saved.language = language;
-        true
-    }
-
-    /// Updates the persisted `MMS_VIDEO_ENABLED` opt-in flag (`false` = `0x00`, off in the car).
-    /// Returns `true` if the persisted setting changed.
-    pub fn set_usb_video(&mut self, enabled: bool) -> bool {
-        if self.saved.usb_video == enabled {
-            return false;
-        }
-        self.saved.usb_video = enabled;
         true
     }
 
@@ -868,7 +854,7 @@ mod tests {
             use_pc_microphone: false,
             watchdog: Watchdog::Log,
             shutdown_media_evo: true,
-            usb_video: true,
+            usb_video: IgnoredAny,
             expose_ssh_lan: true,
             clock_offset_minutes: 60,
             coding: [("demo".into(), "02".into())].into(),
@@ -879,7 +865,6 @@ mod tests {
         let text = fs::read_to_string(dir.join(FILE)).unwrap();
         assert!(text.contains('\n') && text.ends_with('\n'), "hand-editable pretty JSON");
         assert!(text.contains("\"watchdog\": \"log\""));
-        assert!(text.contains("\"usb_video\": true"));
 
         // Overwriting an existing settings.json must succeed cleanly (including on Windows)
         // and leave no temporary files behind.
@@ -895,11 +880,13 @@ mod tests {
     }
 
     #[test]
-    fn settings_json_without_usb_video_loads_with_default_off() {
-        let dir = temp_dir("legacy_no_usb_video");
-        fs::write(dir.join(FILE), "{\n  \"language\": \"german\"\n}\n").unwrap();
+    fn settings_json_with_the_removed_usb_video_setting_still_loads() {
+        let dir = temp_dir("removed_usb_video");
+        fs::write(dir.join(FILE), r#"{ "language": "english", "usb_video": true }"#).unwrap();
         let loaded = Settings::load(&dir).unwrap();
-        assert!(!loaded.usb_video);
+        assert_eq!(loaded, Settings { language: Language::English, ..Settings::default() });
+        loaded.save(&dir).unwrap();
+        assert!(!fs::read_to_string(dir.join(FILE)).unwrap().contains("usb_video"));
         fs::remove_dir_all(dir).unwrap();
     }
 

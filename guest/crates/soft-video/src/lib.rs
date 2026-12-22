@@ -1,11 +1,12 @@
 //! `libNmeVideoSoftShm.so`: thin Cinemo NME video-device factory shim that forces the
-//! `Wayland-SHM` swap-chain on `NmeCreateDeviceSoftVideo`.
+//! `Wayland-SHM` swap-chain on `NmeCreateDeviceSoftVideo`, for the phone's picture in CarPlay and
+//! Android Auto.
 //!
 //! Cinemo's `NmeDeviceSoftVideo` opens its swap-chain synchronously during factory construction,
 //! picking from the `swap-chain=` query parameter in `NmeClassAttributes::url`. When callers omit
-//! that parameter (USB video, CarPlay, Android Auto), `libNmeVideoDevice.so` selects `Wayland-VIV`
+//! that parameter, as CarPlay and Android Auto do, `libNmeVideoDevice.so` selects `Wayland-VIV`
 //! first without probing for `wl_viv` or `/dev/galcore`, then fails on buffer allocation and leaves
-//! the video viewport black.
+//! the phone's picture black.
 //!
 //! The emulation overlay points `NmeDeviceVIV` in `/usr/lib/cinemo/cinemo_classes.xml` here. We
 //! append `swap-chain=Wayland-SHM` when absent, forward synchronously to `libNmeVideoDevice.so`'s

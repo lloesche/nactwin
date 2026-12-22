@@ -198,8 +198,6 @@ pub struct MachineConfig {
     pub vuc: VucConfig,
     /// Vehicle coding overrides for the next calibration installation.
     pub coding: nac_image::factory::Coding,
-    /// Host-configurable factory hardware-info options applied when preparing the NAND image.
-    pub provision: nac_image::factory::ProvisionOptions,
     /// Initial virtual Wi-Fi network configuration (off by default; live-adjustable via
     /// [`Machine::wifi`](crate::Machine::wifi)).
     pub wifi: nac_csr::wifi::Network,
@@ -266,7 +264,6 @@ impl MachineConfig {
             update,
             vuc: VucConfig::default(),
             coding: Default::default(),
-            provision: Default::default(),
             wifi: nac_csr::wifi::Network::default(),
             payload: Vec::new(),
             share: None,

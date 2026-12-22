@@ -1261,7 +1261,6 @@ mod tests {
         let mut s = TestSession::new(RecordingLauncher(Arc::clone(&seen)));
         let custom = EffectiveSettings {
             coding: Default::default(),
-            usb_video: true,
             place: crate::settings::Place::new(53.55, 9.99, 10.0).unwrap(),
             radio_sound: crate::settings::RadioSound::Off,
             watchdog: nac_vuc::config::Watchdog::Log,

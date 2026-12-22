@@ -296,12 +296,6 @@ fn toggling_watchdog_and_radio_sound_in_the_sidebar_saves_settings_json() {
     let loaded = Settings::load(&h.data_dir).unwrap();
     assert_eq!(loaded.watchdog, Watchdog::Log);
     assert!(!loaded.radio_sound);
-    assert!(!loaded.usb_video);
-
-    h.click_text("USB video playback (off in the car)");
-    let loaded = Settings::load(&h.data_dir).unwrap();
-    assert!(loaded.usb_video);
-    assert!(h.app.settings().effective().usb_video);
 }
 
 #[test]
@@ -352,13 +346,11 @@ fn show_microphone_row(h: &mut Harness, vuc: &mut TcpStream) {
 fn a_click_stays_on_its_checkbox_when_a_row_appears_among_the_settings() {
     let (mut h, mut vuc) = linked_to_vuc("click-below-row");
     h.ctx.options_mut(|options| options.input_options.max_click_duration = f64::INFINITY);
-    let pos = h.find_text("USB video playback (off in the car)").unwrap();
+    let pos = h.find_text("Keep radio on until door opens").unwrap();
     h.frame(vec![Event::PointerMoved(pos), pointer(pos, true)]);
     show_microphone_row(&mut h, &mut vuc);
     h.frame(vec![pointer(pos, false)]);
-    let saved = h.app.settings().saved();
-    assert!(saved.usb_video);
-    assert!(!saved.shutdown_media_evo, "the neighbour got the click");
+    assert!(h.app.settings().saved().shutdown_media_evo);
 }
 
 #[test]

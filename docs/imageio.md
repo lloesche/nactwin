@@ -225,10 +225,9 @@ the blocks it writes ([`nac_iio::nba`](../crates/nac-iio/src/nba.rs)):
   - **Hardware info** (`0x0606`, LEB 3): written into the first erased usable PEB (PEB 16 on a
     fresh NAND, sequence 1), in use, byte for byte as the image I/O library writes it. If an
     existing NAND already holds `0x0606` or `0x0635`, provisioning merges any newly added factory
-    keys without overwriting existing ones, and synchronises the user-configurable
-    `MMS_VIDEO_ENABLED` (`0x8118`) key with the app's `usb_video` setting (`0x00` by default,
-    matching the car; `0x01` when opted in), writing the updated container as the next LEB update
-    and marking the superseded PEB discarded.
+    keys without overwriting existing ones, except that `MMS_VIDEO_ENABLED` (`0x8118`) always
+    goes back to the car's `0x00`, and writes the updated container as the next LEB update,
+    marking the superseded PEB discarded.
   - **Secured container** (`0x0636`, LEB 5, [`nac_iio::secured`](../crates/nac-iio/src/secured.rs)):
     an FLI image (version `[1, 0, 0, 0]`) carrying the 16-byte `LILI` header, the 256-slot key
     directory, and grouped coding objects (`0x01000000` group header and `'['`-tagged records
@@ -252,7 +251,7 @@ The emulated unit's hardware info ([`factory::hwinfo`](../crates/nac-image/src/f
 | `SERIAL_NUMBER_DEVICE` | `NACTWIN000000001`: the machine id `4e41435457494e303030303030303031` |
 | `BT_MACADDR`, `WIFI_MACADDR` | `02:4E:41:43:01:02`, locally administered, and `00:00:5E:00:53:10`, universal, from the block for documentation (RFC 7042; CSR's Wi-Fi SME refuses a locally administered address), each unicast in either byte order |
 | `DIRANA_HERO_CONFIG` | version 2 (33 bytes): two antennas (phase diversity), `agc1`, `agc2`, `ab`, `co` 0, the GPIOs unused (`0xFF`: the tuner is polled) |
-| `MMS_VIDEO_ENABLED` | `0` by default (matching the car: USB video indexing and playback off); set to `1` when the sidebar option `"USB video playback (off in the car)"` (`usb_video` in `settings.json`) is enabled |
+| `MMS_VIDEO_ENABLED` | `0`, as in the car: USB video indexing and playback off |
 | `DAB` | version 1, no DAB module (the emulator has none) |
 
 Keys of hardware the emulator lacks (the TEF tuner, Apple authentication, the touchscreen

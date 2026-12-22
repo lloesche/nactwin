@@ -343,7 +343,7 @@ impl Machine {
             // A new NAND holds no firmware.
             bootloader::forget_installed(config).context(|| "forgetting the old NAND".into())?;
         }
-        nand::prepare(&config.nand, config.provision)
+        nand::prepare(&config.nand)
             .context(|| format!("preparing the NAND image {}", config.nand.display()))?;
         device_key::create(&config.device_key)
             .context(|| format!("creating the SoC's master key {}", config.device_key.display()))?;

@@ -207,7 +207,8 @@ pub fn overlay(rootfs: &Path, install_language: bool) -> Result<Layout, Emulatio
         // plugin (from nac-init's payload) driving the touchscreen output.
         .file(WAYLAND_DROP_IN, without_gpu_wait(&pristine(WAYLAND_DROP_IN)?)?, file.clone())
         .file(COMPOSITOR_CONF, software_outputs(&pristine(COMPOSITOR_CONF)?)?, file.clone())
-        // Software video decoding and Wayland-SHM presentation in the Cinemo media engine.
+        // CarPlay's and Android Auto's picture: software decoding and Wayland-SHM presentation
+        // in the Cinemo media engine.
         .file(
             media::CINEMO_CLASSES,
             media::software_video(&pristine(media::CINEMO_CLASSES)?)?,

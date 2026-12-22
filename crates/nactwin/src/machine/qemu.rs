@@ -218,7 +218,6 @@ impl Launcher for QemuLauncher {
     ) -> Result<Box<dyn Machine>, MachineError> {
         let mut config = self.config(image)?;
         config.coding.clone_from(&settings.coding);
-        config.provision.usb_video = settings.usb_video;
         config.wifi = settings.wifi.clone();
         config.vuc = VucConfig { watchdog: settings.watchdog };
         config.atb_location = settings.place.parked();

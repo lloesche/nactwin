@@ -1,7 +1,7 @@
 //! The media engine's software video path: Cinemo NME's class registry
-//! (`/usr/lib/cinemo/cinemo_classes.xml`) edited from the pristine firmware file so video playback
-//! (USB mass storage, CarPlay, Android Auto) decodes and renders in software without Vivante 2D,
-//! IPU, or VPU hardware.
+//! (`/usr/lib/cinemo/cinemo_classes.xml`) edited from the pristine firmware file so the phone's
+//! picture in CarPlay and Android Auto decodes and renders in software without Vivante 2D, IPU, or
+//! VPU hardware.
 
 use std::ops::Range;
 
