@@ -11,14 +11,6 @@ use std::ops::RangeInclusive;
 
 use nac_dirana::rds::{Direction, Traffic};
 
-/// Hamburg NDR 2, Billwerder-Moorfleet: the station that reports the traffic.
-const NDR_2_HAMBURG: u16 = 0xd582;
-
-/// Whether the station with programme identification `pi` reports the traffic.
-pub(crate) fn reported_by(pi: u16) -> bool {
-    pi == NDR_2_HAMBURG
-}
-
 /// A stretch of road: its downstream end in the German location table 1, the direction of
 /// travel along the table's chain, and how many points back it reaches. Stretches of the same
 /// direction don't overlap; a cancellation is about one location and direction.
@@ -263,12 +255,6 @@ mod tests {
     }
 
     #[test]
-    fn only_the_hamburg_edition_of_ndr_2_reports_the_traffic() {
-        assert!(reported_by(0xd582));
-        assert!(!reported_by(0xd382));
-    }
-
-    #[test]
     fn every_place_and_kind_makes_a_valid_message() {
         for place in PLACES {
             for event in KINDS.iter().flat_map(|kind| [kind.event, kind.cancelled]) {
@@ -375,7 +361,7 @@ mod tests {
 
     #[test]
     fn a_message_at_every_place_fits_the_radio_link() {
-        let mut programme = Programme::new(NDR_2_HAMBURG, 0, "NDR 2", &"x".repeat(64))
+        let mut programme = Programme::new(0xd582, 0, "NDR 2", &"x".repeat(64))
             .with_af((0..25).map(|i| 100_000 + i * 100));
         programme.traffic = PLACES
             .iter()

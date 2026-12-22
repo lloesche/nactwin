@@ -19,7 +19,7 @@
 //! | Byte | Register | Here |
 //! |---|---|---|
 //! | 0 | status: quality read status (bits 7–5: 5 for FM, 7 for AM once measured), RDS data available (bit 4), stereo (bit 3) | measured at once |
-//! | 1 | level, 16 + dBµV | everything at the frequency, wanted or not |
+//! | 1 | level, 16 + 2 × dBµV (0.5 dB/LSB from −8 dBµV) | everything at the frequency, wanted or not |
 //! | 2 | ultrasonic noise | from the SNR: low on a clean signal, high on noise |
 //! | 3 | multipath | the wanted station's, high on noise |
 //! | 4 | frequency offset | 0 on a station |
@@ -190,7 +190,8 @@ impl Reception {
 
     /// The quality registers, bytes 1 to 6.
     fn registers(&self) -> [u8; 6] {
-        let level = (16.0 + self.level).round().clamp(0.0, 255.0) as u8;
+        // Dirana3 (SAF775x / TEF6638) LEVEL register: 0.5 dB/LSB with −8 dBµV at 0 (0 dBµV at 16).
+        let level = (16.0 + 2.0 * self.level).round().clamp(0.0, 255.0) as u8;
         match self.snr() {
             Some(snr) => {
                 let noise = (90.0 - (snr - 6.0) * 2.2).round().clamp(4.0, 90.0) as u8;
@@ -434,9 +435,24 @@ mod tests {
         let status = tuner.read(0..6, now);
         assert_eq!(status[0] >> 5, 5, "FM quality measured");
         assert_ne!(status[0] & 0x08, 0, "stereo");
-        assert_eq!(status[1], 66);
+        assert_eq!(status[1], 116, "16 + 2 * 50 dBµV");
         assert!(status[2] < 30 && status[3] < 20);
         assert_eq!(tuner.station_name().as_deref(), Some("TWIN FM"));
+    }
+
+    #[test]
+    fn level_register_uses_dirana3_half_db_scale() {
+        let now = Instant::now();
+        let level_byte = |dbuv: f32| {
+            let mut tuner = Tuner::default();
+            tune_in(&mut tuner, 0, 9030, &[fm(90_300, dbuv)], now);
+            tuner.read(0..2, now)[1]
+        };
+        // 0.5 dB/LSB from -8 dBµV (0 dBµV = 16, 45 dBµV = 106, clamped at 255).
+        assert_eq!(level_byte(45.0), 106);
+        assert_eq!(level_byte(67.9), 152);
+        assert_eq!(level_byte(87.6), 191);
+        assert_eq!(level_byte(130.0), 255);
     }
 
     #[test]
@@ -444,7 +460,7 @@ mod tests {
         let (mut tuner, now) = tuned(8800);
         let status = tuner.read(0..6, now);
         assert_eq!(status[0] & 0x18, 0, "no stereo, no RDS");
-        assert_eq!(status[1], 30, "16 + 14.3 dBµV FM noise floor");
+        assert_eq!(status[1], 45, "16 + 2 * 14.3 dBµV FM noise floor");
         assert!(status[2] > 50);
         assert!(tuner.station_name().is_none());
         assert_eq!(tuner.reception().unwrap().snr(), None);
@@ -484,7 +500,7 @@ mod tests {
         let stations = [fm(90_300, 75.0), fm(90_400, 30.0)];
         tune_in(&mut tuner, 0, 9040, &stations, now);
         let status = tuner.read(0..7, now);
-        assert!(status[1] > 70, "the neighbour's level: {}", status[1]);
+        assert!(status[1] > 140, "the neighbour's level: {}", status[1]);
         assert!(status[2] > 50, "noise");
         assert!(status[3] > 50, "multipath");
     }
@@ -585,7 +601,7 @@ mod tests {
         tune(&mut tuner, 4, 1440, now);
         let status = tuner.read(0..5, now);
         assert_eq!(status[0] >> 5, 7, "AM quality measured");
-        assert_eq!(status[1], 66);
+        assert_eq!(status[1], 116, "16 + 2 * 50 dBµV");
         assert!(tune(&mut tuner, 7, 0, now), "off");
         assert_eq!(tuner.khz(), None);
         assert_eq!(tuner.read(0..5, now)[0], 0);

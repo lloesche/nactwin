@@ -58,7 +58,7 @@ The first byte of a message tells what it addresses:
 | `f0`–`ff` + 2 bytes | DSP memories | coefficients and tables |
 
 A tuner's read registers, from its base: status (quality read status in bits 7–5: 5 for FM, 7
-for AM once measured; RDS data waiting, bit 4; stereo, bit 3), level (16 + dBµV), ultrasonic
+for AM once measured; RDS data waiting, bit 4; stereo, bit 3), level (16 + 2 × dBµV, 0.5 dB/LSB from −8 dBµV), ultrasonic
 noise, multipath, frequency offset, IF bandwidth, modulation, RDS status (data available,
 synchronised), RDS blocks A–D (big-endian), RDS block errors (two bits a block). The AM/FM core
 searches by tuning frequency after frequency and judging each by these; it reads RDS by polling

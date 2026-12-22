@@ -109,9 +109,11 @@ frequency and receive anew; a station that keeps its PI keeps sending, with a ne
 radio text (2A), scheduled at standard broadcast proportions (11.4 groups/s total): 75 % 0A
 (~8.6 groups/s, above IEC 62106 / EN 50067's nominal 4 groups/s PS rate) and 25 % 2A (~2.9
 groups/s, close to IEC 62106's 0.2 full 64-character RadioText messages/s). Stations carrying
-ALERT-C traffic use a 16-group cycle: 68.75 % 0A, 12.5 % 2A (about half the IEC text rate to
-make room for traffic), 6.25 % 3A (alternating the two ISO 14819-1 system variants) and 12.5 %
-8A (sent in consecutive pairs for message confirmation). The radio text is the title the
+ALERT-C traffic use a 16-group cycle: 62.5 % 0A (~7.1 groups/s, above IEC 62106's 4 groups/s PS
+rate), 12.5 % 2A (about half the IEC text rate to make room for traffic), 12.5 % 3A (alternating
+the two ISO 14819-1 system variants every 8 groups / ~700 ms so a scanning tuner sees 3A within
+its dwell window) and 12.5 % 8A (sent in consecutive pairs for message confirmation). The radio
+text is the title the
 station's stream announces (its ICY metadata), as broadcasters' RDS encoders send the title
 playing, else the programme's name.
 
@@ -121,7 +123,9 @@ the hr programmes from the Großer Feldberg near 65 dBµV.
 
 ### Simulated traffic
 
-Hamburg NDR 2 (PI `D582`) reports simulated traffic
+Stations marked `TMC` in the transmitter catalogue (RDS-bearing NDR and Deutschlandradio
+programmes: NDR 1/2/90,3/Info/Kultur/N-Joy, Deutschlandfunk and Deutschlandfunk Kultur)
+report simulated traffic
 ([`nac_broadcast::traffic`](../crates/nac-broadcast/src/traffic.rs)), independent of real traffic
 and the live audio stream. The app's **Traffic** checkbox (`road_traffic` in `settings.json`)
 switches between it and clear roads while the unit runs.
@@ -140,8 +144,8 @@ it lasts:
 | closed | 401 | 625 | 2 % | 30–90 min |
 
 A report that is over is followed for three minutes by the "message cancelled" event of its update
-class at the same location. Clearing the roads cancels all reports that way; after that the station
-sends no 3A or 8A groups.
+class at the same location. Clearing the roads cancels all reports that way; after that those
+stations send no 3A or 8A groups.
 
 The unit removes its message of that update class at that location and in that direction. It renews
 a message whenever it hears it again. The messages give no duration (code 0), so one it no longer
@@ -151,7 +155,7 @@ them over an orderly shutdown.
 RDS group 3A announces ALERT-C (application `CD46`, German table 1, regional scope, emulator
 service ID 0). Each group cycle carries one message as two consecutive 8A groups, the next cycle
 the next message, so more messages come round more slowly and the station name keeps its rate. The
-separate TP flag identifies NDR 2 as a programme with spoken traffic announcements.
+separate TP flag identifies those stations as programmes with spoken traffic announcements.
 
 The 18 places lie along a loop: Ring 2 from Altona to Moorfleet, the A 1 south to Harburg, the
 A 7 north through the Elbtunnel to Othmarschen, and the Elbchaussee; three are in the other
@@ -262,16 +266,17 @@ frequency, with the name of the station it decodes.
 ## Status
 
 - The [FM station list and seek](dirana.md#fm-station-list-and-seek) work through the HMI.
-- Phase diversity reserves the second tuner whenever the first tuner's level sits below the
-  shipped calibration's release threshold (level register 90, i.e. 74 dBµV at the tuner input).
-  In Hamburg, 87.6 MHz (87.6 dBµV) leaks about 75.6 dBµV into the adjacent empty channel
-  87.5 MHz under the 12 dB ITU-R BS.412-9 ±100 kHz rejection, putting it just above that
-  threshold (level register 92) so the second tuner starts scanning even on 87.5 MHz; on an
-  empty channel away from a strong neighbour it stays reserved until a strong station is tuned.
-- Traffic messages need the second tuner to find NDR 2. With NDR 2 alone on air the unit had them
-  within three minutes of a start, and kept receiving them with the whole catalogue back on air.
-  Started with the whole catalogue it found none in nine minutes: the second tuner's scan went on
-  only while the first one was being tuned.
+- Phase diversity reserves the second tuner whenever the first tuner's field strength sits at or
+  below the shipped calibration's release threshold (45 dBµV, i.e. 90 in the chip's 0.5 dBµV
+  units above 0 dBµV, level register 106). On a strong local station in Hamburg (above 45 dBµV
+  with clean SNR), phase diversity releases the second tuner to scan the band; on a weak station
+  or empty channel away from a strong neighbour it stays reserved until a strong station is tuned.
+- Traffic messages need the second tuner to find a TMC-bearing station during its FM scan and
+  receive an RDS 3A (ALERT-C, AID `0xCD46`) group within the firmware's 800 ms RDS-sync dwell
+  window, which extends the dwell so both 3A variants are learned and 8A traffic reception starts.
+  With the full Hamburg station catalogue on air (where RDS-bearing NDR and Deutschlandradio
+  programmes carry the `TMC` flag), the unit finds a TMC service and displays its traffic messages
+  within three minutes of starting.
 - Early audio tunes the first tuner to 97.7 MHz on a fresh unit. With the local catalogue and
   the ITU-R BS.412-9 adjacent-channel rejection, the model hears only noise in both Hamburg
   (Berlin at 256 km falls well below the 14.3 dBµV noise floor) and Frankfurt (51.7 dBµV from

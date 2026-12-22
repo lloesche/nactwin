@@ -49,6 +49,23 @@ mod tests {
             !header.contains("for this machine's use only"),
             "stale local-only wording in header: {header}"
         );
+        let tmc_stations: Vec<_> = catalogue.transmitters().iter().filter(|t| t.tmc).collect();
+        assert!(
+            tmc_stations.iter().any(|t| t.programme == "NDR 2")
+                && tmc_stations.iter().any(|t| t.programme == "NDR 90,3")
+                && tmc_stations.iter().any(|t| t.programme == "N-Joy")
+                && tmc_stations.iter().any(|t| t.programme == "Deutschlandfunk"),
+            "expected NDR programmes and Deutschlandfunk to carry TMC"
+        );
+        assert!(tmc_stations.iter().all(|t| t.pi.is_some()), "TMC flag requires RDS (a PI)");
+        assert!(
+            catalogue
+                .transmitters()
+                .iter()
+                .filter(|t| t.programme == "Radio Hamburg")
+                .all(|t| !t.tmc),
+            "commercial stations should not carry the public-broadcaster TMC flag"
+        );
     }
 
     #[test]

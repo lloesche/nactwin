@@ -5,7 +5,7 @@
 //! and plays the station the first tuner receives or the hiss between FM stations
 //! ([`crate::audio`]) when the DSP selects the tuner, at the volume and mute it sets. The titles
 //! the station's stream announces become its radio text, as the broadcasters' own RDS encoders
-//! do; the simulated traffic ([`crate::traffic`]) goes out with the station that reports it. Where
+//! do; the simulated traffic ([`crate::traffic`]) goes out with the stations that report it. Where
 //! the car is belongs to its owner (the app, the `nac-broadcast` tool), which also tells the GNSS
 //! receiver.
 
@@ -28,7 +28,7 @@ use crate::audio::{Output, Player, Reception, Tuning};
 use crate::geo::Position;
 use crate::reception::{self, Received};
 use crate::streams::Directory;
-use crate::traffic::{self, Roads};
+use crate::traffic::Roads;
 use crate::transmitter::Catalogue;
 
 /// Emulator choice: the car's amplifier, calibrated so the unit's maximum volume (30,
@@ -245,12 +245,12 @@ impl Service {
             .iter()
             .cloned()
             .map(|mut received| {
-                let programme = &self.catalogue.transmitters()[received.transmitter].programme;
+                let transmitter = &self.catalogue.transmitters()[received.transmitter];
                 if let Some(rds) = &mut received.station.programme {
-                    if let Some(title) = self.titles.get(programme) {
+                    if let Some(title) = self.titles.get(&transmitter.programme) {
                         rds.text = reception::rds_text(title);
                     }
-                    if traffic::reported_by(rds.pi) {
+                    if transmitter.tmc {
                         rds.traffic.clone_from(&self.messages);
                     }
                 }

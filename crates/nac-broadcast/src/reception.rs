@@ -84,7 +84,7 @@ pub fn on_air(catalogue: &Catalogue, place: &Position) -> Vec<Received> {
                 let mut programme =
                     Programme::new(pi, 0, &ascii(name), &ascii(&transmitter.programme))
                         .with_af(catalogue.alternatives(index).iter().copied());
-                programme.tp = crate::traffic::reported_by(pi);
+                programme.tp = transmitter.tmc;
                 programme
             });
             let station = Station {
@@ -201,8 +201,12 @@ mod tests {
         assert!((ndr.level - 93.0).abs() < 0.1, "{}", ndr.level);
         let programme = ndr.programme.as_ref().unwrap();
         assert_eq!(
-            (programme.pi, &programme.ps, programme.text.as_slice()),
-            (0xd451, b"NDR 90,3", &b"NDR 90,3"[..])
+            (programme.pi, &programme.ps, programme.text.as_slice(), programme.tp),
+            (0xd451, b"NDR 90,3", &b"NDR 90,3"[..], true)
+        );
+        assert!(
+            !near[1].station.programme.as_ref().unwrap().tp,
+            "stations without the TMC flag keep TP clear"
         );
         assert!(near[0].station.programme.is_none(), "no RDS on AM");
         assert_eq!(

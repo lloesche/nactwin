@@ -40,17 +40,18 @@ enum Slot {
 /// IEC 62106's nominal 4/s PS rate) and 25% 2A (~2.9/s, near IEC 62106's 0.2 full 64-character
 /// RadioText messages/s).
 const NO_TRAFFIC: &[Slot] = &[Slot::Name, Slot::Name, Slot::Name, Slot::Text];
-/// Group mix with ALERT-C traffic (16 groups, ~1.40 s): 68.75% 0A (~7.9/s, above IEC 62106's
+/// Group mix with ALERT-C traffic (16 groups, ~1.40 s): 62.5% 0A (~7.1/s, above IEC 62106's
 /// 4/s nominal PS rate), 12.5% 2A (~1.4/s, about half the IEC 62106 text rate to make room for
-/// traffic), 6.25% 3A (~0.7/s, alternating the two ISO 14819-1 system variants), and 12.5% 8A
-/// (~1.4/s, sent in consecutive pairs so receivers can confirm the message). Each cycle carries
-/// the next of the station's messages, so more of them only take longer to come round.
+/// traffic), 12.5% 3A (~1.4/s, alternating the two ISO 14819-1 system variants every 8 groups /
+/// ~700 ms so a scanning tuner catches 3A within its dwell window), and 12.5% 8A (~1.4/s, sent
+/// in consecutive pairs so receivers can confirm the message). Each cycle carries the next of
+/// the station's messages, so more of them only take longer to come round.
 #[rustfmt::skip]
 const WITH_TRAFFIC: &[Slot] = &[
-    Slot::Name, Slot::Name,   Slot::Name,    Slot::Text,
-    Slot::Name, Slot::Name,   Slot::Name,    Slot::Name,
-    Slot::Name, Slot::Text,   Slot::Name,    Slot::Name,
-    Slot::Name, Slot::System, Slot::Traffic, Slot::Traffic,
+    Slot::Name,   Slot::Name, Slot::Name,    Slot::Name,
+    Slot::System, Slot::Text, Slot::Name,    Slot::Name,
+    Slot::Name,   Slot::Name, Slot::Name,    Slot::Text,
+    Slot::System, Slot::Name, Slot::Traffic, Slot::Traffic,
 ];
 /// RDS 3A announces the open data application carried on 8A.
 const GROUP_3A: u16 = (3 << 12) | (8 << 1);
@@ -376,22 +377,33 @@ mod tests {
         let mut transmitter = Transmitter::new(programme);
         let groups: Vec<_> = (0..32).map(|_| transmitter.next_group()).collect();
         assert!(groups.iter().all(|group| group[0] == 0xd123));
-        // Over two 16-group cycles: 22x 0A (68.75%), 4x 2A (12.5%), 2x 3A (6.25%), 4x 8A (12.5%).
+        // Over two 16-group cycles: 20x 0A (62.5%), 4x 2A (12.5%), 4x 3A (12.5%), 4x 8A (12.5%).
         let count = |kind: u16| groups.iter().filter(|g| g[1] >> 11 == kind).count();
-        assert_eq!(count(0b00000), 22);
+        assert_eq!(count(0b00000), 20);
         assert_eq!(count(0b00100), 4);
-        assert_eq!(count(0b00110), 2);
+        assert_eq!(count(0b00110), 4);
         assert_eq!(count(0b10000), 4);
-        // Both 3A system variants alternate and each is followed by two identical 8A groups.
-        assert_eq!(groups[13], [0xd123, 0x3150, 0x0042, 0xcd46]);
-        assert_eq!(groups[29], [0xd123, 0x3150, 0x4000, 0xcd46]);
+        // Both 3A system variants alternate every 8 groups (~700 ms); paired 8A groups end each cycle.
+        assert_eq!(groups[4], [0xd123, 0x3150, 0x0042, 0xcd46]);
+        assert_eq!(groups[12], [0xd123, 0x3150, 0x4000, 0xcd46]);
+        assert_eq!(groups[20], groups[4]);
+        assert_eq!(groups[28], groups[12]);
+        let system_positions: Vec<usize> = groups
+            .iter()
+            .enumerate()
+            .filter_map(|(i, g)| (g[1] >> 11 == 0b00110).then_some(i))
+            .collect();
+        assert!(
+            system_positions.windows(2).all(|w| w[1] - w[0] <= 8),
+            "3A interval must stay within 8 groups (~701 ms): {system_positions:?}"
+        );
         assert_eq!(groups[14], [0xd123, 0x8148, 0x5191, 42]);
         assert_eq!(groups[15], groups[14]);
         assert_eq!(groups[30..32], groups[14..16]);
         // PS segments cycle 0..4 continuously across the TMC burst and cycle wrap.
         let segments: Vec<u16> =
             groups.iter().filter(|g| g[1] >> 11 == 0).map(|g| g[1] & 3).collect();
-        let expected: Vec<u16> = (0..22).map(|i| (i % 4) as u16).collect();
+        let expected: Vec<u16> = (0..20).map(|i| (i % 4) as u16).collect();
         assert_eq!(segments, expected);
     }
 
@@ -406,7 +418,7 @@ mod tests {
             groups.iter().filter(|g| g[1] >> 11 == 0b10000).map(|g| g[3]).collect();
         assert_eq!(on_air, [7, 7, 8, 8, 9, 9, 7, 7]);
         let names = groups.iter().filter(|g| g[1] >> 11 == 0).count();
-        assert_eq!(names, 4 * 11, "more messages take nothing from the name");
+        assert_eq!(names, 4 * 10, "more messages take nothing from the name");
     }
 
     #[test]
@@ -416,9 +428,9 @@ mod tests {
         let mut transmitter = Transmitter::new(programme);
         let groups: Vec<_> = (0..16).map(|_| transmitter.next_group()).collect();
         let count = |kind: u16| groups.iter().filter(|g| g[1] >> 11 == kind).count();
-        assert_eq!(count(0b00000), 13);
+        assert_eq!(count(0b00000), 12);
         assert_eq!(count(0b00100), 0);
-        assert_eq!(count(0b00110), 1);
+        assert_eq!(count(0b00110), 2);
         assert_eq!(count(0b10000), 2);
     }
 
@@ -488,7 +500,8 @@ mod tests {
         // Turning traffic back on resumes 3A and paired 8A.
         transmitter.update(with_a);
         let resumed: Vec<Group> = (0..16).map(|_| transmitter.next_group()).collect();
-        assert_eq!(resumed[13][1] >> 11, 0b00110);
+        assert_eq!(resumed[4][1] >> 11, 0b00110);
+        assert_eq!(resumed[12][1] >> 11, 0b00110);
         assert_eq!(resumed[14][3], 42);
         assert_eq!(resumed[15], resumed[14]);
     }

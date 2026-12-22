@@ -81,6 +81,9 @@ pub fn import(
     // a site described twice (an article and its redirect) counts once
     let mut seen = HashSet::new();
     transmitters.retain(|t| seen.insert((t.khz, t.position.to_string(), t.programme.clone())));
+    for t in &mut transmitters {
+        t.tmc = carries_tmc(t);
+    }
     transmitters.sort_by(|a, b| a.khz.cmp(&b.khz).then(a.site.cmp(&b.site)));
     let date = UtcTime::from_system(SystemTime::now());
     let source = vec![
@@ -98,6 +101,26 @@ pub fn import(
         format!("Imported {:04}-{:02}-{:02}", date.year, date.month, date.day),
     ];
     Ok(Catalogue::new(transmitters, source))
+}
+
+/// Whether an imported transmitter carries RDS-TMC in the bundled catalogue: RDS-bearing NDR and
+/// Deutschlandradio programmes.
+fn carries_tmc(transmitter: &Transmitter) -> bool {
+    if transmitter.pi.is_none() {
+        return false;
+    }
+    let name = transmitter.programme.trim();
+    name.starts_with("NDR")
+        || name.eq_ignore_ascii_case("N-Joy")
+        || matches!(
+            name,
+            "Deutschlandfunk"
+                | "Deutschlandfunk Kultur"
+                | "Deutschlandradio Kultur"
+                | "DLF"
+                | "Deutschlandfunk (DLF)"
+                | "Deutschlandfunk DLF"
+        )
 }
 
 /// Canonical German Wikipedia article URL for `title`, percent-encoded for Markdown links.
@@ -273,6 +296,22 @@ fn query(agent: &ureq::Agent, parameters: &[(&str, &str)]) -> Result<Value, Impo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn carries_tmc_marks_rds_ndr_and_deutschlandradio_only() {
+        let base = crate::transmitter::tests::catalogue().transmitters()[0].clone();
+        let make = |programme: &str, pi: Option<u16>| Transmitter {
+            programme: programme.to_owned(),
+            pi,
+            ..base.clone()
+        };
+        assert!(carries_tmc(&make("NDR 2", Some(0xd582))));
+        assert!(carries_tmc(&make("N-Joy", Some(0xd385))));
+        assert!(carries_tmc(&make("Deutschlandfunk", Some(0xd210))));
+        assert!(carries_tmc(&make("Deutschlandfunk Kultur", Some(0xd220))));
+        assert!(!carries_tmc(&make("NDR 2", None)), "TMC requires RDS PI");
+        assert!(!carries_tmc(&make("Radio Hamburg", Some(0xd358))));
+    }
 
     #[test]
     fn wikipedia_urls_encode_spaces_umlauts_and_parentheses() {

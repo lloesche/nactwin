@@ -16,6 +16,7 @@
 //! | PS | `NDR 90,3` or `-` | RDS programme service name |
 //! | programme | `NDR 90,3` | the programme's name |
 //! | site | `Sender Billwerder-Moorfleet` | where the transmitter is |
+//! | TMC (optional) | `TMC` or `-` | whether the transmitter carries RDS-TMC traffic messages |
 
 use std::collections::HashMap;
 use std::fmt::{self, Write as _};
@@ -75,6 +76,8 @@ pub struct Transmitter {
     pub programme: String,
     /// The site's name.
     pub site: String,
+    /// Whether this transmitter carries RDS-TMC traffic messages.
+    pub tmc: bool,
 }
 
 /// A catalogue line that isn't a transmitter.
@@ -172,6 +175,9 @@ impl fmt::Display for Catalogue {
                 field(&t.programme),
                 field(&t.site)
             )?;
+            if t.tmc {
+                line.push_str("\tTMC");
+            }
             writeln!(f, "{line}")?;
         }
         Ok(())
@@ -180,9 +186,16 @@ impl fmt::Display for Catalogue {
 
 fn parse_line(line: &str) -> Result<Transmitter, &'static str> {
     let fields: Vec<&str> = line.split('\t').collect();
-    let [khz, lat, lon, height, erp, polarisation, pattern, pi, ps, programme, site] = fields[..]
+    let [khz, lat, lon, height, erp, polarisation, pattern, pi, ps, programme, site, rest @ ..] =
+        fields.as_slice()
     else {
-        return Err("expected eleven fields separated by tabs");
+        return Err("expected eleven or twelve fields separated by tabs");
+    };
+    let tmc = match rest {
+        [] | ["-"] => false,
+        ["TMC"] => true,
+        [_] => return Err("TMC flag is TMC or -"),
+        _ => return Err("expected eleven or twelve fields separated by tabs"),
     };
     let number =
         |text: &str, problem| text.parse::<f64>().ok().filter(|n| n.is_finite()).ok_or(problem);
@@ -190,18 +203,25 @@ fn parse_line(line: &str) -> Result<Transmitter, &'static str> {
     if !position.is_valid() {
         return Err("not a place on Earth");
     }
+    let pi = match *pi {
+        "-" => None,
+        pi => Some(u16::from_str_radix(pi, 16).map_err(|_| "PI isn't hex")?),
+    };
+    if tmc && pi.is_none() {
+        return Err("TMC requires a PI");
+    }
     Ok(Transmitter {
         khz: khz.parse().map_err(|_| "not a frequency")?,
         position,
         height: number(height, "not a height")? as f32,
         erp_kw: number(erp, "not a power")? as f32,
-        polarisation: match polarisation {
+        polarisation: match *polarisation {
             "H" => Polarisation::Horizontal,
             "V" => Polarisation::Vertical,
             "M" => Polarisation::Mixed,
             _ => return Err("polarisation is H, V or M"),
         },
-        pattern: match pattern {
+        pattern: match *pattern {
             "ND" => Pattern::Omnidirectional,
             sectors => Pattern::Directional(
                 sectors
@@ -214,13 +234,11 @@ fn parse_line(line: &str) -> Result<Transmitter, &'static str> {
                     .ok_or("not a pattern")?,
             ),
         },
-        pi: match pi {
-            "-" => None,
-            pi => Some(u16::from_str_radix(pi, 16).map_err(|_| "PI isn't hex")?),
-        },
-        ps: (ps != "-").then(|| ps.to_owned()),
-        programme: programme.to_owned(),
-        site: site.to_owned(),
+        pi,
+        ps: (*ps != "-").then(|| (*ps).to_owned()),
+        programme: (*programme).to_owned(),
+        site: (*site).to_owned(),
+        tmc,
     })
 }
 
@@ -303,8 +321,8 @@ pub(crate) mod tests {
     /// station.
     pub const CATALOGUE: &str = "\
 # synthetic test data
-90300\t53.519228\t10.102836\t280\t80\tH\tND\tD451\tNDR 90,3\tNDR 90,3\tTower East
-89500\t53.519228\t10.102836\t280\t10\tH\t280-40\tD8E1\tNDR 1 SH\tNDR 1 Welle Nord\tTower East
+90300\t53.519228\t10.102836\t280\t80\tH\tND\tD451\tNDR 90,3\tNDR 90,3\tTower East\tTMC
+89500\t53.519228\t10.102836\t280\t10\tH\t280-40\tD8E1\tNDR 1 SH\tNDR 1 Welle Nord\tTower East\t-
 92300\t53.519228\t10.102836\t280\t6.3\tH\t350-310\tD384\tNDR Info\tNDR Info\tTower East
 92300\t53.090000\t8.800000\t200\t25\tH\tND\tD384\tNDR Info\tNDR Info\tTower South
 93000\t53.563056\t9.975833\t230\t0.05\tH\t40-130,160-250\t1054\t-\tLocal FM\tCity Tower
@@ -320,6 +338,9 @@ pub(crate) mod tests {
         let catalogue = catalogue();
         assert_eq!(catalogue.transmitters().len(), 6);
         assert_eq!(catalogue.source, ["synthetic test data"]);
+        assert!(catalogue.transmitters()[0].tmc);
+        assert!(!catalogue.transmitters()[1].tmc);
+        assert!(!catalogue.transmitters()[2].tmc);
         let local = &catalogue.transmitters()[4];
         assert_eq!(local.pattern, Pattern::Directional(vec![(40, 130), (160, 250)]));
         assert_eq!((local.pi, local.ps.as_deref()), (Some(0x1054), None));
@@ -331,11 +352,15 @@ pub(crate) mod tests {
     fn broken_lines_are_named() {
         assert_eq!(Catalogue::parse("#x\n\n1\t2").unwrap_err().line, 3);
         let line = CATALOGUE.lines().nth(1).unwrap();
-        for (field, bad) in [(1, "91.5"), (5, "X"), (6, "10-"), (7, "XYZW")] {
+        for (field, bad) in [(1, "91.5"), (5, "X"), (6, "10-"), (7, "XYZW"), (11, "YES")] {
             let mut fields: Vec<&str> = line.split('\t').collect();
             fields[field] = bad;
             assert!(Catalogue::parse(&fields.join("\t")).is_err(), "{bad}");
         }
+        // TMC without RDS PI is rejected at parse time.
+        let mut no_pi_tmc: Vec<&str> = line.split('\t').collect();
+        no_pi_tmc[7] = "-";
+        assert!(Catalogue::parse(&no_pi_tmc.join("\t")).is_err());
     }
 
     #[test]
