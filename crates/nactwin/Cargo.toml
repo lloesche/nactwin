@@ -35,7 +35,13 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 vt100 = "0.18.1"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_System_Time"] }
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = [
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Time",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", default-features = false }

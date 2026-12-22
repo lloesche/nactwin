@@ -98,6 +98,7 @@ pack() { # name out
             plutil -lint "$app/Contents/Info.plist"
             printf 'APPL????' >"$app/Contents/PkgInfo"
             cp "$dist/nactwin" "$app/Contents/MacOS/"
+            cp crates/nactwin/assets/icon/nactwin.icns "$app/Contents/Resources/"
             licences "$app/Contents/Resources/licenses"
             # Last, as it covers everything in the bundle. Without a valid signature, macOS calls a
             # downloaded app damaged and offers no way to open it.

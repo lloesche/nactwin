@@ -3,12 +3,15 @@
 //! components. The folder is packed as a gzip-compressed tar archive; the program unpacks it on
 //! first use (see `src/machine/embedded.rs`). Without the variable nothing is embedded and the
 //! program looks for a runtime folder instead.
+//!
+//! On Windows, the executable also gets its icon.
 
 use std::env;
 use std::fs::File;
 use std::hash::{DefaultHasher, Hasher};
 use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -16,6 +19,29 @@ use flate2::write::GzEncoder;
 const RUNTIME_ENV: &str = "NACTWIN_EMBED_RUNTIME";
 
 fn main() -> io::Result<()> {
+    if env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        embed_icon()?;
+    }
+    embed_runtime()
+}
+
+/// Links the icon into the program as resource 1, which `os::set_window_icon` loads.
+fn embed_icon() -> io::Result<()> {
+    const ICON: &str = "assets/icon/nactwin.ico";
+    println!("cargo::rerun-if-changed={ICON}");
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("set by cargo"));
+    let (script, object) = (out.join("icon.rc"), out.join("icon.o"));
+    std::fs::write(&script, format!("1 ICON \"{ICON}\"\n"))?;
+    let status = Command::new("windres")
+        .args([&script, &object])
+        .status()
+        .map_err(|error| io::Error::other(format!("windres, part of MSYS2's GCC: {error}")))?;
+    assert!(status.success(), "windres: {status}");
+    println!("cargo::rustc-link-arg-bins={}", object.display());
+    Ok(())
+}
+
+fn embed_runtime() -> io::Result<()> {
     println!("cargo::rerun-if-env-changed={RUNTIME_ENV}");
     println!("cargo::rustc-check-cfg=cfg(embedded_runtime)");
     let Some(dir) = env::var_os(RUNTIME_ENV).filter(|dir| !dir.is_empty()) else {

@@ -3,6 +3,7 @@
 //!
 //! - [`attach_parent_console`]: connects a Windows GUI-subsystem release build back to a parent
 //!   terminal so `--help`, errors and logs are visible when started from a shell;
+//! - [`set_window_icon`]: gives the window the program's icon on Windows;
 //! - [`open_folder`]: opens a directory in the host's file manager;
 //! - [`local_utc_offset_secs`]: the host's current signed offset from UTC to local wall-clock time.
 
@@ -27,6 +28,41 @@ pub fn attach_parent_console() {
 /// Attaches the process to its parent's console on Windows; a no-op elsewhere.
 #[cfg(not(windows))]
 pub fn attach_parent_console() {}
+
+/// Gives the window the icon in the executable (`build.rs`), for its title bar and the taskbar.
+/// Windows picks the drawing made for each size, where eframe would scale a single picture.
+#[cfg(windows)]
+pub fn set_window_icon(window: &impl raw_window_handle::HasWindowHandle) {
+    use raw_window_handle::RawWindowHandle;
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED, LoadImageW, SM_CXICON,
+        SM_CXSMICON, SendMessageW, WM_SETICON,
+    };
+
+    let Ok(RawWindowHandle::Win32(window)) = window.window_handle().map(|handle| handle.as_raw())
+    else {
+        return;
+    };
+    for (kind, metric) in [(ICON_BIG, SM_CXICON), (ICON_SMALL, SM_CXSMICON)] {
+        // SAFETY: the window handle is valid while `window` is borrowed. The name is resource
+        // number 1, which Win32 takes in place of a pointer. The system owns a shared icon, and
+        // a null one, when the program has none, only leaves the window without.
+        unsafe {
+            let size = GetSystemMetrics(metric);
+            let program = GetModuleHandleW(std::ptr::null());
+            let icon = LoadImageW(
+                program,
+                std::ptr::without_provenance(1),
+                IMAGE_ICON,
+                size,
+                size,
+                LR_SHARED,
+            );
+            SendMessageW(window.hwnd.get() as _, WM_SETICON, kind as usize, icon as isize);
+        }
+    }
+}
 
 /// Opens `path` in the platform's file manager without blocking the caller.
 pub fn open_folder(path: &Path) -> io::Result<()> {

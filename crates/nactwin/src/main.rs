@@ -58,7 +58,8 @@ fn main() -> ExitCode {
         .with_app_id("nactwin")
         .with_inner_size(options.size.unwrap_or([1600.0, 940.0]))
         .with_min_inner_size([800.0, 480.0])
-        .with_drag_and_drop(true);
+        .with_drag_and_drop(true)
+        .with_icon(window_icon());
     let native = eframe::NativeOptions { viewport, ..Default::default() };
     let config = Config {
         files: options.files,
@@ -80,6 +81,8 @@ fn main() -> ExitCode {
         "nactwin",
         native,
         Box::new(move |cc| {
+            #[cfg(windows)]
+            nactwin::os::set_window_icon(cc);
             if let Some(state) = &cc.wgpu_render_state {
                 let adapter = eframe::egui_wgpu::adapter_info_summary(&state.adapter.get_info());
                 log::info!("dashboard renderer: {adapter}");
@@ -109,6 +112,16 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The icon eframe gives the window. On Windows and the Mac that is none, which keeps eframe's own
+/// away: there it comes from the executable (`os::set_window_icon`) and from the app bundle.
+fn window_icon() -> egui::IconData {
+    if cfg!(any(windows, target_os = "macos")) {
+        return egui::IconData::default();
+    }
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon/nactwin.png"))
+        .expect("the bundled icon is a PNG")
 }
 
 /// The machine's folder name below `machines/` in the data folder.
