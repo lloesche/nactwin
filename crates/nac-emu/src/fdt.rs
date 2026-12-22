@@ -13,10 +13,10 @@ const BEGIN_NODE: u32 = 1;
 const END_NODE: u32 = 2;
 const PROP: u32 = 3;
 const NOP: u32 = 4;
+const END: u32 = 9;
 
 /// How deep nodes may nest in a blob, the root being the first level.
 const MAX_DEPTH: usize = 64;
-const END: u32 = 9;
 
 /// A device tree node: its properties in order, and its children.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

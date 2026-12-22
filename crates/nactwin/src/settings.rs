@@ -60,14 +60,17 @@ use nac_gnss::fix::Fix;
 use nac_vuc::can::ClusterTheme;
 pub use nac_vuc::can::Language;
 use nac_vuc::config::Watchdog;
-use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use thiserror::Error;
 
 use crate::{error_chain, fsutil};
 
 /// The settings file in the data folder.
 pub const FILE: &str = "settings.json";
+
+/// Settings of earlier versions: files that still have them load, and the next save drops them.
+const RETIRED: [&str; 1] = ["usb_video"];
 
 /// Where the radio's sound goes for a run.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,7 +161,7 @@ mod wifi_serde {
 /// The persisted user settings stored in `settings.json`.
 ///
 /// Unknown fields are rejected so typos in hand-edited files are caught instead of silently
-/// ignored; missing fields take the unit's faithful defaults.
+/// ignored, except for the [`RETIRED`] ones; missing fields take the unit's faithful defaults.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Settings {
@@ -190,9 +193,6 @@ pub struct Settings {
     #[serde(with = "watchdog_serde")]
     pub watchdog: Watchdog,
     pub shutdown_media_evo: bool,
-    /// Removed setting: files that still have it load, and the next save drops it.
-    #[serde(skip_serializing)]
-    pub usb_video: IgnoredAny,
     /// Listen on `0.0.0.0` for the forwarded SSH port instead of `127.0.0.1` only.
     pub expose_ssh_lan: bool,
     /// Adjustment requested by the head unit, relative to the PC's local clock.
@@ -240,7 +240,6 @@ impl Default for Settings {
             use_pc_microphone: true,
             watchdog: Watchdog::Reset,
             shutdown_media_evo: false,
-            usb_video: IgnoredAny,
             expose_ssh_lan: false,
             clock_offset_minutes: 0,
             coding: Default::default(),
@@ -632,12 +631,24 @@ impl Settings {
             Err(source) => return Err(SettingsError::Io { path, source }),
         };
         let mut settings: Self =
-            serde_json::from_str(&text).map_err(|source| SettingsError::Json { path, source })?;
+            Self::parse(&text).map_err(|source| SettingsError::Json { path, source })?;
         // A stale label in a hand-edited file must never describe Hamburg or hide a valid place.
         settings.place_city = settings.place_city.filter(|city| {
             settings.place.is_some_and(|p| p != Place::DEFAULT) && crate::location::valid_city(city)
         });
         Ok(settings)
+    }
+
+    /// Parses the file's text without its [`RETIRED`] settings.
+    fn parse(text: &str) -> serde_json::Result<Self> {
+        match serde_json::from_str::<Map<String, Value>>(text) {
+            Ok(mut fields) if RETIRED.iter().any(|&key| fields.contains_key(key)) => {
+                fields.retain(|key, _| !RETIRED.contains(&key.as_str()));
+                serde_json::from_value(Value::Object(fields))
+            }
+            // Straight from the text, so that an error names its line and column.
+            _ => serde_json::from_str(text),
+        }
     }
 
     /// Atomically writes `settings.json` into `data_dir` via a unique temporary file in the same
@@ -854,7 +865,6 @@ mod tests {
             use_pc_microphone: false,
             watchdog: Watchdog::Log,
             shutdown_media_evo: true,
-            usb_video: IgnoredAny,
             expose_ssh_lan: true,
             clock_offset_minutes: 60,
             coding: [("demo".into(), "02".into())].into(),
