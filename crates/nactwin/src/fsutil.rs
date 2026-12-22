@@ -1,7 +1,7 @@
 //! Small filesystem helpers shared by persistent state files (`installed.json`, `settings.json`).
 
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -12,6 +12,24 @@ pub(crate) fn write_atomically(
     path: &Path,
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> io::Result<()> {
+    write_with(OpenOptions::new(), path, write)
+}
+
+/// The same for a secret: the file is its owner's alone from the start, where the platform has
+/// such permissions.
+pub(crate) fn write_private_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    nac_emu::restrict_to_owner(&mut options);
+    write_with(options, path, |file| file.write_all(bytes))
+}
+
+/// [`write_atomically`], creating the temporary file with `options`.
+fn write_with(
+    mut options: OpenOptions,
+    path: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
+    options.write(true).create_new(true);
     static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
     let pid = std::process::id();
     let (tmp, mut file) = loop {
@@ -19,7 +37,7 @@ pub(crate) fn write_atomically(
         let mut name = path.as_os_str().to_owned();
         name.push(format!(".{pid}-{seq}.tmp"));
         let candidate = PathBuf::from(name);
-        match OpenOptions::new().write(true).create_new(true).open(&candidate) {
+        match options.open(&candidate) {
             Ok(file) => break (candidate, file),
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(err) => return Err(err),
@@ -41,7 +59,6 @@ pub(crate) fn write_atomically(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
     use std::sync::atomic::AtomicUsize;
 
     #[test]
@@ -66,6 +83,19 @@ mod tests {
         assert_eq!(fs::read_to_string(&target).unwrap(), "original");
         let entries: Vec<_> = fs::read_dir(&dir).unwrap().flatten().collect();
         assert_eq!(entries.len(), 1, "temporary file was removed after failure");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_owner_may_read_a_secret() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("nactwin-private-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("secret");
+        fs::write(&path, "an earlier one, readable by all").unwrap();
+        write_private_atomically(&path, b"secret").unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         fs::remove_dir_all(dir).unwrap();
     }
 }

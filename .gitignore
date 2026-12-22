@@ -9,6 +9,8 @@
 /firmware_and_maps/
 /data/
 *.key
+*.pk8
+*.p7b
 *.tar
 *.img
 *.FRG

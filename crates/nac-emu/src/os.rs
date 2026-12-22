@@ -308,13 +308,13 @@ pub fn make_sparse(_file: &std::fs::File) -> io::Result<()> {
 
 /// Restricts a newly created file to owner-only read/write where the platform supports it.
 #[cfg(unix)]
-pub(crate) fn restrict_to_owner(options: &mut std::fs::OpenOptions) {
+pub fn restrict_to_owner(options: &mut std::fs::OpenOptions) {
     std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
 }
 
 /// Restricts a newly created file to owner-only read/write where the platform supports it.
 #[cfg(not(unix))]
-pub(crate) fn restrict_to_owner(_options: &mut std::fs::OpenOptions) {}
+pub fn restrict_to_owner(_options: &mut std::fs::OpenOptions) {}
 
 /// ANGLE libraries required beside `qemu-system-x86_64.exe` (or on `PATH`) for
 /// `-display egl-headless` on Windows.

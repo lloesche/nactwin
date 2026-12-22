@@ -8,6 +8,7 @@ use std::sync::Arc;
 use eframe::egui;
 use nactwin::app::{Config, NactwinApp};
 use nactwin::car::BroadcastSource;
+use nactwin::carplay::IdentityStore;
 use nactwin::cli::{self, Command, Options};
 use nactwin::firmware::PackageFirmware;
 use nactwin::installed::Record;
@@ -50,7 +51,9 @@ fn main() -> ExitCode {
     let firmware = Arc::new(PackageFirmware::new(data_dir.join("keys")));
     // The car's head unit: its NAND and eMMC, and the record of what is installed on it.
     let machine = folder::open(&data_dir.join("machines"), MACHINE);
-    let (launcher, launcher_error, car_notice) = launcher(&options, &data_dir, &machine.dir);
+    let identity = IdentityStore::new(&data_dir);
+    let (launcher, launcher_error, car_notice) =
+        launcher(&options, &data_dir, &machine.dir, identity.clone());
     let record = Record::new(&machine.dir);
 
     let viewport = egui::ViewportBuilder::default()
@@ -95,7 +98,9 @@ fn main() -> ExitCode {
             }
             let ctx = cc.egui_ctx.clone();
             let mut session =
-                Session::new(firmware, launcher, data_dir, record, move || ctx.request_repaint());
+                Session::new(firmware, launcher, data_dir, record, identity, move || {
+                    ctx.request_repaint()
+                });
             for notice in machine.notices.into_iter().chain(car_notice) {
                 session.report_info(notice);
             }
@@ -134,6 +139,7 @@ fn launcher(
     options: &Options,
     data_dir: &Path,
     machine_dir: &Path,
+    identity: IdentityStore,
 ) -> (Arc<dyn Launcher>, Option<String>, Option<String>) {
     if let Some(vnc) = options.vnc {
         let endpoints = Endpoints {
@@ -156,7 +162,8 @@ fn launcher(
     match Runtime::locate(options.runtime.as_deref(), data_dir) {
         Ok(runtime) => {
             let (broadcast, notice) = BroadcastSource::load(data_dir);
-            let launcher = QemuLauncher::new(runtime, machine_dir, Some(broadcast));
+            let launcher =
+                QemuLauncher::new(runtime, machine_dir, Some(broadcast)).with_identity(identity);
             let launcher =
                 if options.telematics_box { launcher } else { launcher.without_telematics_box() };
             let launcher = if options.quiet { launcher.quiet() } else { launcher };

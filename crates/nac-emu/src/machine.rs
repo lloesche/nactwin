@@ -32,9 +32,9 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use nac_image::boot::{
-    LVDS_PORT_NAME, NAND_DISK_SERIAL, POSITION_PORT_NAME, RADIO_PORT_NAME, ROOTFS_DISK_SERIAL,
-    SHARE_TAG, TSW_DISK_SERIAL, UPDATE_MEDIUM_DISK_SERIAL, UPDATE_SYSTEM_DISK_SERIAL,
-    VUC_PORT_NAME,
+    LVDS_PORT_NAME, MFI_PORT_NAME, NAND_DISK_SERIAL, POSITION_PORT_NAME, RADIO_PORT_NAME,
+    ROOTFS_DISK_SERIAL, SHARE_TAG, TSW_DISK_SERIAL, UPDATE_MEDIUM_DISK_SERIAL,
+    UPDATE_SYSTEM_DISK_SERIAL, VUC_PORT_NAME,
 };
 use nac_image::bootloader::{Boot, BootMode, RunReason};
 use nac_usb_hub::HubLinks;
@@ -132,11 +132,14 @@ pub struct Ports {
     /// The radio link: what is on air where the car is, for the emulated Dirana3's tuners (the
     /// `nac-dirana` crate's protocol). One client at a time.
     pub radio: u16,
+    /// The chip link: the Apple authentication chip, which the host connects here if the user has
+    /// an identity for it (the `nac-mfi` crate's protocol). One client at a time.
+    pub mfi: u16,
 }
 
 impl Ports {
     /// Each port with what it serves, e.g. for error messages.
-    pub fn named(self) -> [(u16, &'static str); 8] {
+    pub fn named(self) -> [(u16, &'static str); 9] {
         [
             (self.shell, "shell"),
             (self.qmp, "QMP"),
@@ -146,6 +149,7 @@ impl Ports {
             (self.touch, "touch link"),
             (self.position, "position link"),
             (self.radio, "radio link"),
+            (self.mfi, "authentication chip link"),
         ]
     }
 
@@ -173,6 +177,7 @@ impl Ports {
             touch: take(0)?,
             position: take(0)?,
             radio: take(0)?,
+            mfi: take(0)?,
         })
     }
 }
@@ -313,6 +318,7 @@ impl MachineConfig {
             touch: local(ports.touch),
             position: local(ports.position),
             radio: local(ports.radio),
+            mfi: local(ports.mfi),
             ssh: self.atb.then_some(self.ssh_forward).flatten(),
         }
     }
@@ -374,6 +380,8 @@ pub struct Endpoints {
     pub position: SocketAddr,
     /// The radio link (see [`Ports::radio`]).
     pub radio: SocketAddr,
+    /// The Apple authentication chip's link (see [`Ports::mfi`]).
+    pub mfi: SocketAddr,
     /// The rooted unit's SSH/SFTP port forwarded from startup over the telematics box's link
     /// (`None` unless [`MachineConfig::ssh_forward`] was set and [`MachineConfig::atb`] is true).
     pub ssh: Option<SocketAddr>,
@@ -519,6 +527,11 @@ pub(crate) fn qemu_args(
             &format!("socket,id=radio,host=127.0.0.1,port={},server=on,wait=off", ports.radio),
             "-device",
             &format!("virtserialport,chardev=radio,name={RADIO_PORT_NAME}"),
+            // the chip link: a named port for the Apple authentication chip
+            "-chardev",
+            &format!("socket,id=mfi,host=127.0.0.1,port={},server=on,wait=off", ports.mfi),
+            "-device",
+            &format!("virtserialport,chardev=mfi,name={MFI_PORT_NAME}"),
         ]
         .map(str::to_owned),
     );
@@ -617,6 +630,7 @@ pub(crate) mod tests {
         touch: 4548,
         position: 4549,
         radio: 4550,
+        mfi: 4551,
     };
 
     pub(crate) fn config() -> MachineConfig {

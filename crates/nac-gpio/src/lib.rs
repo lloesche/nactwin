@@ -223,6 +223,12 @@ pub const UNIT_LINES: &[NamedLine] = &[
         "csr_chip_power (sysfs): low holds the Bluetooth and Wi-Fi chip in reset",
     ),
     named("csr-ready", line(1, 21), false, "csr_chip_power (sysfs): high once the chip is up"),
+    named(
+        "mfi-reset",
+        line(1, 9),
+        false,
+        "libiap (sysfs): low holds the Apple authentication chip in reset",
+    ),
 ];
 
 /// The board's line called `name`.

@@ -81,6 +81,13 @@ impl Transfer {
 }
 
 impl Answer {
+    /// The transfer this answers.
+    pub fn seq(&self) -> u32 {
+        match self {
+            Self::Done { seq, .. } | Self::Failed { seq, .. } => *seq,
+        }
+    }
+
     /// The answer as the kernel takes it.
     pub fn encode(&self) -> Vec<u8> {
         let (seq, status, read): (u32, u32, &[u8]) = match self {

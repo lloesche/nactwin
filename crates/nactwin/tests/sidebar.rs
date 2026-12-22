@@ -18,6 +18,7 @@ use nac_link::{Stop, Traffic};
 use nac_vuc::config::Watchdog;
 use nac_vuc::protocol::{GuestMessage, VERSION};
 use nactwin::app::{Config, NactwinApp};
+use nactwin::carplay::IdentityStore;
 use nactwin::firmware::{
     BootImage, CacheDirs, FileKind, Firmware, FirmwareError, MediaFile, MediaSet, PrepareEvent,
 };
@@ -162,6 +163,7 @@ impl Harness {
             Arc::new(UnavailableLauncher::new(startup_error.unwrap_or("test"))),
             data_dir.clone(),
             Record::new(&machine_dir),
+            IdentityStore::new(&data_dir),
             || {},
         );
         if let Some(error) = startup_error {
@@ -756,6 +758,7 @@ fn ssh_forwarding_starts_stops_respects_lan_toggle_and_clears_on_machine_stop() 
         Arc::new(ReadyLauncher { qmp, stopped: Arc::clone(&stopped) }),
         data_dir.clone(),
         Record::new(&machine_dir),
+        IdentityStore::new(&data_dir),
         || {},
     );
     let config = Config {

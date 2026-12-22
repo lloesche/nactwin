@@ -14,8 +14,8 @@ nactwin — virtual cockpit for the emulated Continental NAC head unit
 
 usage: nactwin [options] [files...]
 
-Files are firmware update packages, map update packages, keys and unit licenses; they can also be
-dropped onto the executable or into the window.
+Files are firmware update packages, map update packages, keys, unit licenses, and your own CarPlay
+key and certificate; they can also be dropped onto the executable or into the window.
 
 options:
   --vnc <addr>         attach to an emulator already running with its display at <addr>

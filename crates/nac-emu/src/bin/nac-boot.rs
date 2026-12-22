@@ -42,7 +42,8 @@ update or the production system as the unit needs.
   --sound <none|host>        where the unit's sound goes: nowhere (default) or the host's
                              default output device
   --shell-port <port>, --qmp-port <port>, --vnc-port <port>, --serial-port <port>,
-  --vuc-port <port>, --touch-port <port>, --position-port <port>, --radio-port <port>
+  --vuc-port <port>, --touch-port <port>, --position-port <port>, --radio-port <port>,
+  --mfi-port <port>
                              fixed ports (default: free ones on 127.0.0.1, printed at the
                              start; the VNC port must be 5900 or above)
   --ssh-port <port>          forward the rooted unit's SSH port from startup on 127.0.0.1:<port>
@@ -62,7 +63,8 @@ position port tells the emulated GNSS receiver where the car is (a line protocol
 nac-gnss crate), e.g. `fix 48.1374 11.5755 519 0 0`; without it the car is parked in Hamburg.
 The radio port tells the emulated Dirana3 what is on air (a line protocol, see the nac-dirana
 crate); `nac-broadcast serve` feeds it and the position port from a place, and plays the
-station the radio is on."
+station the radio is on. The mfi port is where `nac-mfi` connects an Apple authentication chip
+with your own key and certificate; without it the unit has none."
     )
 }
 
@@ -106,6 +108,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
     println!("  touch   {}", endpoints.touch);
     println!("  position {}", endpoints.position);
     println!("  radio   {}", endpoints.radio);
+    println!("  mfi     {}", endpoints.mfi);
     if let Some(ssh) = endpoints.ssh {
         let lan = if ssh.ip().is_unspecified() { ", exposed on LAN" } else { "" };
         println!("  SSH     {ssh}  (ssh root@127.0.0.1 -p {}{lan})", ssh.port());

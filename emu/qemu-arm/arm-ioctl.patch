@@ -344,7 +344,7 @@ new file mode 100644
 index 0000000..b3ac046
 --- /dev/null
 +++ b/linux-user/nac-ioctl.c.inc
-@@ -0,0 +1,495 @@
+@@ -0,0 +1,496 @@
 +/* ARM EABI requests used by the NAC on a little-endian LP64 kernel. */
 +#include "nac-fd.c.inc"
 +#include <linux/watchdog.h>
@@ -591,6 +591,7 @@ index 0000000..b3ac046
 +    HANDLE(ARM_DELAY, arm_delay),
 +    HANDLE(ARM_CHANNEL_INFO, arm_channel_info),
 +    HANDLE(I2C_RDWR, arm_i2c),
++    { I2C_SLAVE, ARM_VALUE },
 +    { ARM_WRITEOOB, ARM_HANDLER, .access = VERIFY_READ,
 +      .native = MEMWRITEOOB, .handler = arm_oob_ioctl },
 +    { ARM_READOOB, ARM_HANDLER, .access = VERIFY_WRITE,

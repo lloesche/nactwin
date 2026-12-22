@@ -118,14 +118,15 @@ BUILDING := building what isn't there prebuilt
 # target), and the static binaries: nac-init, the init of the emulator's initramfs, the emulated
 # components' daemons, nac-vucd (the vehicle controller), nac-lvdsd (the touchscreen's LVDS
 # back-channel), nac-gnssd (the GNSS receiver), nac-diranad (the Dirana3: AM/FM tuners and audio
-# DSP) and nac-csrd (the Bluetooth and Wi-Fi chip's link and lines), with the library they share,
-# nac-vlow-test, the low-voltage detector's test, nac-gpio-test, the GPIOs' smoke test,
-# nac-sound-test, the sound cards' test, and nac-bench, the self-contained CPU/memory/system
-# benchmark.
+# DSP), nac-csrd (the Bluetooth and Wi-Fi chip's link and lines) and nac-mfid (the Apple
+# authentication chip's link), with the library they share, nac-vlow-test, the low-voltage
+# detector's test, nac-gpio-test, the GPIOs' smoke test, nac-sound-test, the sound cards' test,
+# nac-mfi-test, the authentication chip's test, and nac-bench, the self-contained
+# CPU/memory/system benchmark.
 GUEST_BENCH_TARGET := armv7-unknown-linux-musleabi
 GUEST_NATIVE_TARGET := $(GUEST_ARCH)-unknown-linux-musl
-GUEST_NATIVE_CRATES := nac-init nac-vucd nac-lvdsd nac-gnssd nac-diranad nac-csrd guest-daemon \
-  nac-vlow-test nac-gpio-test nac-sound-test
+GUEST_NATIVE_CRATES := nac-init nac-vucd nac-lvdsd nac-gnssd nac-diranad nac-csrd nac-mfid \
+  guest-daemon nac-vlow-test nac-gpio-test nac-sound-test nac-mfi-test
 GUEST_NATIVE := $(addprefix -p ,$(GUEST_NATIVE_CRATES))
 GUEST_LIBRARIES := --workspace --exclude nac-bench $(addprefix --exclude ,$(GUEST_NATIVE_CRATES))
 GUEST_PROGRAMS := $(if $(CODE_PART),$(CODE_PART)/$(GUEST_ARCH),$(TARGET_DIR)/$(GUEST_NATIVE_TARGET)/release)
@@ -137,6 +138,9 @@ DIRANAD := $(GUEST_PROGRAMS)/nac-diranad
 CSRD := $(GUEST_PROGRAMS)/nac-csrd
 # Where the emulation overlay runs it (nac-image's boot::CSR_DAEMON_PATH).
 CSRD_GUEST := /usr/lib/nac-emu/csrd
+MFID := $(GUEST_PROGRAMS)/nac-mfid
+# The same for the authentication chip's link (boot::MFI_DAEMON_PATH).
+MFID_GUEST := /usr/lib/nac-emu/mfid
 BENCH_COREMARK_DIR ?= data/bench/coremark
 BENCH_BIN := $(TARGET_DIR)/$(GUEST_BENCH_TARGET)/release/nac-bench
 ifneq ($(wildcard $(BENCH_COREMARK_DIR)/libcoremark.a),)
@@ -381,6 +385,7 @@ NAC_COMMON_ARGS = --kernel $(NAC_KERNEL) --init $(GUEST_INIT) --qemu-arm $(NAC_Q
   --payload /usr/lib/cinemo/libNmeVideoSoftShm.so=$(SOFT_VIDEO) \
   --vucd $(VUCD) --lvdsd $(LVDSD) \
   --gnssd $(GNSSD) --diranad $(DIRANAD) --payload $(CSRD_GUEST)=$(CSRD) \
+  --payload $(MFID_GUEST)=$(MFID) \
   $(SOFT_GPU_ARGS) $(KERNEL_MODULE_ARGS) $(OPENSSH_ARGS) $(NAC_QEMU)
 
 # What runs in the machine, as far as it is neither a prebuilt part nor named by local.mk.
@@ -448,6 +453,7 @@ endif
 	cp "$(DIRANAD)" "$(RUNTIME_DIR).staging/nac-diranad"
 	mkdir -p "$(RUNTIME_DIR).staging/payload$(dir $(CSRD_GUEST))"
 	cp "$(CSRD)" "$(RUNTIME_DIR).staging/payload$(CSRD_GUEST)"
+	cp "$(MFID)" "$(RUNTIME_DIR).staging/payload$(MFID_GUEST)"
 	mkdir -p "$(RUNTIME_DIR).staging/licenses/transmitters"
 	cp "$(RADIO_DATA_DIR)/transmitters/LICENSE" "$(RADIO_ATTRIBUTION)" "$(RUNTIME_DIR).staging/licenses/transmitters/"
 	mkdir -p "$(RUNTIME_DIR).staging/licenses/openssh"

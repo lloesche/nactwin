@@ -1,0 +1,36 @@
+[package]
+name = "nac-mfi"
+version = "0.1.0"
+description = "The Continental NAC head unit's Apple authentication coprocessor: its place on the board, the link that carries it to the host, and a chip in software for the user's own identity"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["software"]
+# the chip in software: it holds the identity and signs (host only; the guest passes accesses on)
+software = ["dep:der", "dep:p256", "dep:rsa", "dep:spki", "dep:zeroize"]
+# throwaway identities for the tests of crates built on this one
+testing = ["software", "dep:rand"]
+
+[dependencies]
+der = { version = "0.7", features = ["alloc", "oid"], optional = true }
+log = "0.4"
+nac-gpio = { path = "../nac-gpio" }
+nac-i2c = { path = "../nac-i2c" }
+nac-link = { path = "../nac-link" }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8", "std"], optional = true }
+rand = { version = "0.8", optional = true }
+rsa = { version = "0.9", optional = true }
+spki = { version = "0.7", optional = true }
+thiserror.workspace = true
+zeroize = { version = "1", optional = true }
+
+[dev-dependencies]
+nac-link = { path = "../nac-link", features = ["testing"] }
+nac-mfi = { path = ".", features = ["testing"] }
+
+[[bin]]
+name = "nac-mfi"
+path = "src/bin/nac-mfi.rs"
+required-features = ["software"]

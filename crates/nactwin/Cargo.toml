@@ -23,6 +23,7 @@ nac-gnss = { path = "../nac-gnss" }
 nac-image = { path = "../nac-image", features = ["calibration", "themes"] }
 nac-link = { path = "../nac-link" }
 nac-lvds = { path = "../nac-lvds" }
+nac-mfi = { path = "../nac-mfi" }
 nac-usb = { path = "../nac-usb" }
 nac-vuc = { path = "../nac-vuc", features = ["serde"] }
 png = "0.18"
@@ -33,6 +34,7 @@ thiserror.workspace = true
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 vt100 = "0.18.1"
+zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
@@ -59,3 +61,4 @@ winit = { version = "0.30", default-features = false, features = ["wayland-dlope
 # The tests use the link and firmware test helpers, which only build with this feature.
 nac-firmware = { path = "../nac-firmware", features = ["testing"] }
 nac-link = { path = "../nac-link", features = ["testing"] }
+nac-mfi = { path = "../nac-mfi", features = ["testing"] }

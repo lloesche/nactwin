@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 use nac_emu::{GuestFile, MachineConfig, QEMU_PROGRAM, QemuBackend, Sound, Update};
 use nac_image::boot::{DIRANA_DAEMON_PATH, GNSS_DAEMON_PATH, LVDS_DAEMON_PATH, VUC_DAEMON_PATH};
 use nac_link::{Deadline, Stop, Traffic};
+use nac_mfi::host::{Chip, ChipLink};
+use nac_mfi::software::SoftwareChip;
 use nac_vuc::config::VucConfig;
 use nac_vuc::host::{Shutdown, SupplyFail};
 use nac_vuc::power::{FAST_SHUTDOWN_TIMEOUT, MODE_ACK_TIMEOUT, NORMAL_SHUTDOWN_TIMEOUT};
@@ -24,6 +26,7 @@ use super::{
     Endpoints, Launcher, Machine, MachineError, MachineState, ShutdownMode, Stage, embedded,
 };
 use crate::car::{BroadcastSource, Car, CarLinks, CarSettings};
+use crate::carplay::{IdentityStore, Stored};
 use crate::error_chain;
 use crate::firmware::BootImage;
 use crate::settings::EffectiveSettings;
@@ -146,6 +149,7 @@ pub struct QemuLauncher {
     /// The unit's sound plays on the PC (else nowhere).
     sound: bool,
     broadcast: Option<BroadcastSource>,
+    identity: Option<IdentityStore>,
 }
 
 impl QemuLauncher {
@@ -164,7 +168,14 @@ impl QemuLauncher {
             telematics_box: true,
             sound: true,
             broadcast,
+            identity: None,
         }
+    }
+
+    /// Machines whose Apple authentication chip has the user's identity in `store`, as it is when
+    /// they start; none while that isn't complete.
+    pub fn with_identity(self, store: IdentityStore) -> Self {
+        Self { identity: Some(store), ..self }
     }
 
     /// Machines whose sound plays nowhere (test runs).
@@ -175,6 +186,21 @@ impl QemuLauncher {
     /// Machines for a car without a telematics box.
     pub fn without_telematics_box(self) -> Self {
         Self { telematics_box: false, ..self }
+    }
+
+    /// The chip with the user's identity. What is wrong with one was said when it was dropped.
+    fn authentication_chip(&self) -> Option<Box<dyn Chip>> {
+        match self.identity.as_ref()?.load() {
+            Ok(Stored::Complete(identity)) => {
+                log::info!("authentication chip with an {} key", identity.key());
+                Some(Box::new(SoftwareChip::new(*identity)))
+            }
+            Ok(_) => None,
+            Err(err) => {
+                log::warn!("no authentication chip: {}", error_chain(&err));
+                None
+            }
+        }
     }
 
     fn config(&self, image: &BootImage) -> Result<MachineConfig, MachineError> {
@@ -222,6 +248,7 @@ impl Launcher for QemuLauncher {
         config.vuc = VucConfig { watchdog: settings.watchdog };
         config.atb_location = settings.place.parked();
         config.paused = true;
+        let chip = self.authentication_chip();
         let mut notices = renew_unusable_nand(&config.nand)?;
         notices.extend(renew_unusable_emmc(&config.emmc)?);
         log::info!("starting QEMU ({:?}) for {}", self.runtime.qemu, image.rootfs.display());
@@ -277,10 +304,12 @@ impl Launcher for QemuLauncher {
             &car_settings,
             CarLinks { position: started.position, radio: started.radio },
         );
+        let chip = chip.map(|chip| ChipLink::spawn(started.mfi, chip));
         let coding = machine.take_coding();
         let mut running =
             QemuMachine::spawn(machine, Some(car), vuc_traffic, endpoints, console, notices)?;
         running.coding = coding;
+        running.authentication_chip = chip;
         Ok(Box::new(running))
     }
 }
@@ -527,6 +556,8 @@ impl Drop for FinishGuard<'_> {
 
 struct QemuMachine {
     coding: Option<CodingReport>,
+    /// The Apple authentication chip, if the user has an identity for it.
+    authentication_chip: Option<ChipLink>,
     worker_state: Arc<WorkerState>,
     worker: Option<thread::JoinHandle<()>>,
     /// Where the car is, and what its radio receives; they end with the machine.
@@ -563,6 +594,7 @@ impl QemuMachine {
             .map_err(|err| MachineError::Launch(format!("starting the machine worker: {err}")))?;
         Ok(Self {
             coding: None,
+            authentication_chip: None,
             worker_state,
             worker: Some(worker),
             car,

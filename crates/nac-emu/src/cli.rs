@@ -73,8 +73,8 @@ pub struct MachineFlags {
     ssh_port: Option<u16>,
     /// Whether the forwarded SSH port listens on `0.0.0.0` instead of `127.0.0.1` (`--ssh-lan`).
     ssh_lan: bool,
-    /// Fixed ports in the order: shell, QMP, VNC, serial, VUC, touch, position, radio.
-    fixed_ports: [Option<u16>; 8],
+    /// Fixed ports in the order: shell, QMP, VNC, serial, VUC, touch, position, radio, mfi.
+    fixed_ports: [Option<u16>; 9],
 }
 
 impl MachineFlags {
@@ -99,6 +99,7 @@ impl MachineFlags {
                 | "--touch-port"
                 | "--position-port"
                 | "--radio-port"
+                | "--mfi-port"
                 | "--ssh-port"
                 | "--ssh-lan"
         )
@@ -203,6 +204,7 @@ impl MachineFlags {
             "--touch-port" => self.fixed_ports[5] = Some(number(flag, &next()?)?),
             "--position-port" => self.fixed_ports[6] = Some(number(flag, &next()?)?),
             "--radio-port" => self.fixed_ports[7] = Some(number(flag, &next()?)?),
+            "--mfi-port" => self.fixed_ports[8] = Some(number(flag, &next()?)?),
             "--ssh-port" => self.ssh_port = Some(number(flag, &next()?)?),
             "--ssh-lan" => self.ssh_lan = true,
             _ => return Ok(false),
@@ -288,7 +290,7 @@ impl MachineFlags {
         config.memory_mib = self.memory.unwrap_or(config.memory_mib);
         if self.fixed_ports.iter().any(Option::is_some) {
             let free = Ports::free().map_err(|err| format!("finding free ports: {err}"))?;
-            let [shell, qmp, vnc, serial, vuc, touch, position, radio] = self.fixed_ports;
+            let [shell, qmp, vnc, serial, vuc, touch, position, radio, mfi] = self.fixed_ports;
             config.ports = Some(Ports {
                 shell: shell.unwrap_or(free.shell),
                 qmp: qmp.unwrap_or(free.qmp),
@@ -298,6 +300,7 @@ impl MachineFlags {
                 touch: touch.unwrap_or(free.touch),
                 position: position.unwrap_or(free.position),
                 radio: radio.unwrap_or(free.radio),
+                mfi: mfi.unwrap_or(free.mfi),
             });
         }
         if self.ssh_port.is_some() || self.ssh_lan {

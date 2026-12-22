@@ -43,7 +43,7 @@ inputs() { # part
             # licenses.py checks that the crates are all the guest's code depends on.
             paths="Cargo.toml guest crates/nac-csr crates/nac-cuse crates/nac-dirana crates/nac-gnss
                 crates/nac-gpio crates/nac-i2c crates/nac-iio crates/nac-image crates/nac-link
-                crates/nac-lvds crates/nac-vuc"
+                crates/nac-lvds crates/nac-mfi crates/nac-vuc"
             groups="mesa"
             rust=$(cat "$ROOT/rust-version")
             ;;

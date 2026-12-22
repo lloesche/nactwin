@@ -21,7 +21,7 @@ each `i2c-config-data@<n>` entry gives a device number the firmware uses (`devic
 | 0x2f, 0x30 | `/dev/i2c-0` | `0x18` | the accelerometer (part unknown; see [positioning.md](positioning.md)) |
 | 0x14, 0x15 | `/dev/i2c-1` | `0x21` | the ADV7182 video decoder (rear camera) |
 | 0x31, 0x32 | `/dev/i2c-1` | `0x2d` | the USB hub (`ovipusbhub@2d`) |
-| 0x1b, 0x1c | `/dev/i2c-3` | `0x10` | not identified |
+| 0x1b, 0x1c | `/dev/i2c-3` | `0x10` | not identified; perhaps the Apple authentication chip (see [carplay-chip.md](carplay-chip.md)) |
 
 A transfer is a combined write-then-read (`i2cSendReceive`: the register or memory address, a
 repeated start, the data), a plain write, or a plain read; the library opens the bus for every
@@ -72,8 +72,10 @@ transfer in order (a repeated start between them), then a stop for every device 
 reached; a device that refuses a message ends the transfer with a NACK.
 
 Emulated so far: the gyroscope (0x68) and the accelerometer (0x18) on bus 0, hosted by the GNSS
-receiver's daemon `nac-gnssd` ([positioning.md](positioning.md)), and the Dirana3 on bus 2 (audio
-DSP and tuners), hosted by `nac-diranad` ([dirana.md](dirana.md)).
+receiver's daemon `nac-gnssd` ([positioning.md](positioning.md)), the Dirana3 on bus 2 (audio
+DSP and tuners), hosted by `nac-diranad` ([dirana.md](dirana.md)), and the Apple authentication chip
+(0x10) on bus 3, hosted by `nac-mfid` for the chip on the host
+([carplay-chip.md](carplay-chip.md)).
 Checked in a booted guest: `/dev/i2c-0` … `3` and `/proc/device-tree/i2c-config` exist; a write and
 a read on `/dev/i2c-2` reach a host on `/dev/nac-i2c-2` as records and fail with `ENXIO` when it
 answers so; a transfer on a bus without a host fails with `ENXIO` at once.

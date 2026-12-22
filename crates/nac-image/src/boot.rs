@@ -107,6 +107,14 @@ pub const RADIO_PORT_NAME: &str = "nac-radio";
 /// which the emulation overlay's `nac-emu-dirana.service` runs.
 pub const DIRANA_DAEMON_PATH: &str = "/usr/lib/nac-emu/diranad";
 
+/// The name of the virtio serial port carrying the chip link between the guest's daemon for the
+/// Apple authentication chip and the chip on the host (see the `nac-mfi` crate).
+pub const MFI_PORT_NAME: &str = "nac-mfi";
+
+/// Where the payload installs the Apple authentication chip's daemon, `nac-mfid`, which the
+/// emulation overlay's `nac-emu-mfi.service` runs.
+pub const MFI_DAEMON_PATH: &str = "/usr/lib/nac-emu/mfid";
+
 /// The fw_cfg item holding the SoC's master key: the 32-byte one-time-programmable key from
 /// which the CAAM derives the keys that seal blobs. The guest kernel's emulated CAAM
 /// (`emu/kernel/caam-blob.patch`) reads it at boot; the firmware never does, as it never reads

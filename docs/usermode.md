@@ -119,7 +119,7 @@ before calling the kernel.
 | ALSA PCM, layouts with `long` fields | `DELAY` (17,110), `HW_REFINE`, `HW_PARAMS`, `SW_PARAMS`, `CHANNEL_INFO` | patch |
 | ALSA timer records | `TREAD`, then the records it reads | raw; the records patched |
 | Watchdog | `WDIOC_KEEPALIVE` (46,293), `SETTIMEOUT`, `SETOPTIONS`, `GETSUPPORT` | raw |
-| I2C | `I2C_RDWR` (22,418): messages with buffer pointers | patch |
+| I2C | `I2C_RDWR` (22,418): messages with buffer pointers; `I2C_SLAVE` (the Apple authentication chip's library): a plain value | patch |
 | Our drivers and daemons | the gyroscope (about 45,000), the touch daemon, the low-voltage detector, the image I/O | raw (the rules above) |
 | MTD and UBI | `MEMGETBADBLOCK`, `ECCGETSTATS`, `MEMGETINFO`, `MEMERASE`, `MEMREADOOB64`, `MTDFILEMODE`, `UBI_IOC*` | raw |
 | MTD's old out-of-band requests | `MEMREADOOB`, `MEMWRITEOOB`: a buffer pointer | patch |
@@ -152,7 +152,7 @@ did; menus they didn't visit and peripherals they didn't have may add requests.
 | Key sealing | fw_cfg at q35's I/O ports `0x510`–`0x511` (its selector little-endian), the same `-fw_cfg` item | `caam-blob` reads the master key privately through those I/O ports rather than through the kernel's fw_cfg sysfs driver, which would let the firmware read it |
 | Low-voltage detector, image I/O, kernel trace buffer, USB supervision, SoC temperature, GPIOs, VUC bus | none: devices of the guest kernel alone | build for x86-64; `soc-thermal` stays thermal zone 0 (no ACPI or package thermal driver in the x86 configuration); the GPIO banks keep their numbers (no other GPIO chip) |
 | Watchdog | none: the guest kernel's | the standard requests reach `conti_wdog` through `qemu-arm` |
-| I2C buses and their devices | none: `nac-i2c`'s buses, the devices in the daemons | `nac-i2c` builds; no `i2c-i801` for q35's SMBus, which would take `/dev/i2c-0`; `I2C_RDWR` translated by `qemu-arm` |
+| I2C buses and their devices | none: `nac-i2c`'s buses, the devices in the daemons | `nac-i2c` builds; no `i2c-i801` for q35's SMBus, which would take `/dev/i2c-0`; `I2C_RDWR` translated and `I2C_SLAVE` passed on by `qemu-arm` |
 | Radio and audio DSP | the radio link | `nac-diranad` for x86-64 |
 | Positioning | the position link | `nac-positioning` with its gyroscope's and time pulse's own requests in ARM32 layout, passed through raw; `nac-gnssd` for x86-64 |
 | Touch, display control | the touch link | `nac-lvdsd` for x86-64; its input devices read through `qemu-arm`'s evdev conversion |

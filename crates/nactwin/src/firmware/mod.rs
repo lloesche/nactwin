@@ -271,7 +271,11 @@ pub enum FirmwareError {
         #[source]
         source: std::io::Error,
     },
-    #[error("{}: not a firmware update, map update, key or license", path.display())]
+    #[error(
+        "{}: not a firmware update, map update, key, license, CarPlay key (PKCS#8, DER) or CarPlay \
+         certificate (PKCS#7, DER)",
+        path.display()
+    )]
     Unrecognised { path: PathBuf },
     #[error("no firmware update loaded")]
     NoFirmware,

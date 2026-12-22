@@ -381,6 +381,9 @@ firmware it replaced is removed then. A package of what is installed changes not
 unit, an older firmware than the installed one is refused unless its update allows downgrades
 (see [firmware-update.md](firmware-update.md#downgrades)); map updates aren't checked.
 
+A CarPlay key and certificate of the user's own, dropped onto the window, go into the data folder
+(`nactwin-data/carplay`) for the unit's authentication chip ([carplay-chip.md](carplay-chip.md)).
+
 Where the cache no longer holds what the boot needs prepared (deleted, or made by another version
 of the app) and the package isn't where it was installed from, the sidebar asks for the package:
 nothing half-prepared is booted. A package whose prepared form is in the cache is never asked

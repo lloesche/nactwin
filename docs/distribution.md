@@ -20,7 +20,7 @@ time from the update package the user supplies.
 | File in the runtime folder | What it is | Licence |
 |---|---|---|
 | (the program) | `nactwin` and its crates, the cockpit artwork, the coding catalogue (our descriptions of the firmware's keys) | MIT; other parts [below](#in-the-program) |
-| `nac-init`, `nac-vucd`, `nac-lvdsd`, `nac-gnssd`, `nac-diranad`, `payload/usr/lib/nac-emu/csrd` | the guest's init and hardware daemons, static, with musl (MIT) and Rust crates (MIT, Apache-2.0 or BSD-3-Clause) | MIT |
+| `nac-init`, `nac-vucd`, `nac-lvdsd`, `nac-gnssd`, `nac-diranad`, `payload/usr/lib/nac-emu/csrd`, `payload/usr/lib/nac-emu/mfid` | the guest's init and hardware daemons, static, with musl (MIT) and Rust crates (MIT, Apache-2.0 or BSD-3-Clause) | MIT |
 | `payload/usr/lib/libEGL.so.1` | [`soft-gpu`](../guest/crates/soft-gpu), in place of Vivante's | MIT |
 | `payload/usr/lib/libwlxs-sw-output.so` | [`sw-output`](../guest/crates/sw-output) | MIT |
 | `payload/usr/lib/cinemo/libNmeVideoSoftShm.so` | [`soft-video`](../guest/crates/soft-video) | MIT |

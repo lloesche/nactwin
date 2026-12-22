@@ -25,6 +25,7 @@ mod lifecycle;
 mod lvds;
 mod maps;
 mod media;
+mod mfi;
 mod positioning;
 mod splash;
 mod ssh;
@@ -250,6 +251,8 @@ pub fn overlay(rootfs: &Path, install_language: bool) -> Result<Layout, Emulatio
     layout = positioning::overlay(layout);
     // The Dirana3 (AM/FM tuners, audio DSP) on its I2C bus.
     layout = dirana::overlay(layout);
+    // The Apple authentication chip on its I2C bus.
+    layout = mfi::overlay(layout, &pristine(mfi::MMS_CONF)?)?;
     // The Bluetooth and Wi-Fi chip's link to the host.
     layout = connectivity::overlay(layout);
     // Rooted SSH/SFTP daemon, persistent host key preparation, terminfo and ConnMan filter.
@@ -399,6 +402,7 @@ mod tests {
                 "nac-emu-dirana.service",
                 "nac-emu-gnss.service",
                 "nac-emu-lvds.service",
+                "nac-emu-mfi.service",
                 "nac-emu-vuc.service",
             ]
         );
@@ -416,10 +420,11 @@ mod tests {
                                fs.mqueue.msgsize_max = 32768\n";
 
     /// The firmware files the overlay starts from, in their expected shape.
-    const FIRMWARE: [(&str, &str); 9] = [
+    const FIRMWARE: [(&str, &str); 10] = [
         (WAYLAND_DROP_IN, DROP_IN),
         (COMPOSITOR_CONF, CONF),
         (media::CINEMO_CLASSES, media::SAMPLE_CLASSES),
+        (mfi::MMS_CONF, mfi::SAMPLE_CONF),
         (MEMORY_SYSCTL, MEMORY_CONF),
         (SERIAL_GETTY, "[Unit]\n"),
         (ssh::CONNMAN_SERVICE, ssh::SAMPLE_CONNMAN),

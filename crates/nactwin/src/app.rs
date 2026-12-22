@@ -1125,6 +1125,7 @@ mod tests {
     use super::status_bar::{media_chip, phase_summary, show_if_fits};
     use super::*;
     use crate::activity;
+    use crate::carplay::IdentityStore;
     use crate::dashboard::UpperDisplay;
     use crate::firmware::{
         BootImage, CacheDirs, FileKind, Firmware, FirmwareError, MediaFile, MediaSet, PrepareEvent,
@@ -1368,6 +1369,7 @@ mod tests {
                 launcher,
                 dir.join("cache"),
                 Record::new(&dir),
+                IdentityStore::new(&dir),
                 || {},
             );
             let config = Config {
@@ -2697,6 +2699,7 @@ mod tests {
             }),
             attach_dir.join("cache"),
             Record::new(&attach_dir),
+            IdentityStore::new(&attach_dir),
             || {},
         );
         let attached = NactwinApp::new(
@@ -2854,7 +2857,14 @@ mod tests {
             atb: None,
         });
         let ctx = Context::default();
-        let session = Session::new(firmware, launcher, dir.join("cache"), Record::new(&dir), || {});
+        let session = Session::new(
+            firmware,
+            launcher,
+            dir.join("cache"),
+            Record::new(&dir),
+            IdentityStore::new(&dir),
+            || {},
+        );
         let config = Config {
             files: Vec::new(),
             attach: None,
@@ -3144,6 +3154,7 @@ mod tests {
             }),
             root.join("cache"),
             Record::new(root.join("machine")),
+            IdentityStore::new(&root),
             || {},
         );
         let mut settings = UserSettings::default();
@@ -3240,6 +3251,7 @@ mod tests {
             }),
             root.join("cache"),
             Record::new(root.join("machine")),
+            IdentityStore::new(&root),
             || {},
         );
         let config = Config {
@@ -3388,6 +3400,7 @@ mod tests {
             Arc::new(PlaceLauncher(munich)),
             root.join("cache"),
             Record::new(root.join("machine")),
+            IdentityStore::new(&root),
             || {},
         );
         let mut settings = UserSettings::default();

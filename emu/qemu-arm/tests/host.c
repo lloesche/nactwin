@@ -247,6 +247,9 @@ static int device(unsigned cmd, void *p)
     case 0xaa06:
         assert(p == page);
         break;
+    case I2C_SLAVE:
+        assert((uintptr_t)p == 0x10);
+        break;
     case I2C_RDWR: {
         struct i2c_rdwr_ioctl_data *data = p;
         assert(data->nmsgs == 1 && data->msgs[0].addr == 0x68);
@@ -317,6 +320,7 @@ static void test_i2c(void)
     assert(nac_ioctl(0, I2C_RDWR, 4096) == -EFAULT);
     page[4] = 43;
     assert(nac_ioctl(0, I2C_RDWR, 4096) == -EINVAL);
+    assert(nac_ioctl(0, I2C_SLAVE, 0x10) == 0);
 }
 
 static void test_oob(void)

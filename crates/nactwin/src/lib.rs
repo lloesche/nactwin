@@ -5,6 +5,7 @@
 //! - [`machine`]: starting and watching the emulator (seam to `nac-emu`).
 //! - [`bsi`]: simulated vehicle body controller (ignition, doors, lock, power save, bus sleep).
 //! - [`car`]: the car around a running machine: its place and its radio's surroundings.
+//! - [`carplay`]: the user's own key and certificate for the unit's Apple authentication chip.
 //! - [`session`]: the way from dropped files to a running head unit.
 //! - [`route`]: driving the simulated car along a recorded route.
 //! - [`net`]: connections to the emulator's servers that keep themselves up.
@@ -27,6 +28,7 @@ pub mod activity;
 pub mod app;
 pub mod bsi;
 pub mod car;
+pub mod carplay;
 pub mod cli;
 pub mod console;
 pub mod dashboard;

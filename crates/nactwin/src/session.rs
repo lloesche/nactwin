@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use nac_image::factory::{Catalogue, CodingReport};
 use nac_image::theme::ThemeTable;
 use nac_link::{Stop, Traffic};
+use nac_mfi::software::IdentityError;
 
+use crate::carplay::{self, IdentityStore, StoreError, Stored};
 use crate::error_chain;
 use crate::firmware::{
     CacheDirs, FileKind, Firmware, FirmwareError, MediaFile, MediaSet, PrepareEvent, Progress,
@@ -80,6 +82,8 @@ pub struct Notice {
 
 enum WorkerMessage {
     Inspected(Result<MediaFile, FirmwareError>),
+    /// A dropped file was one of the CarPlay identity's.
+    Identity(Result<carplay::DroppedFile, IdentityError>),
     /// News from the boot run (there is at most one: see [`Session::run_in_flight`]).
     Run(RunEvent),
 }
@@ -141,6 +145,10 @@ pub struct Session {
     rx: mpsc::Receiver<WorkerMessage>,
     /// Files being inspected.
     inspecting: usize,
+    /// The user's CarPlay identity, and the files dropped for it while others dropped with them are
+    /// still being inspected.
+    identity: IdentityStore,
+    identity_files: Vec<carplay::DroppedFile>,
     /// Set to cancel the boot run; its news is then ignored.
     cancel: Stop,
     /// Whether the active boot run's cancellation came from [`force_stop`](Self::force_stop), so
@@ -199,12 +207,14 @@ impl Session {
     }
 
     /// `cache_root` holds one directory per firmware; `record` is the launcher's machine's;
-    /// `notify` is called from worker threads when there is news (e.g. to request a repaint).
+    /// `identity` keeps the user's CarPlay key and certificate; `notify` is called from worker
+    /// threads when there is news (e.g. to request a repaint).
     pub fn new(
         firmware: Arc<dyn Firmware>,
         launcher: Arc<dyn Launcher>,
         cache_root: PathBuf,
         record: Record,
+        identity: IdentityStore,
         notify: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
@@ -232,6 +242,8 @@ impl Session {
             tx,
             rx,
             inspecting: 0,
+            identity,
+            identity_files: Vec::new(),
             cancel: Stop::default(),
             cancel_forced: false,
             run_in_flight: false,
@@ -422,7 +434,11 @@ impl Session {
             let tx = self.tx.clone();
             let notify = Arc::clone(&self.notify);
             spawn_worker("inspect", move || {
-                let _ = tx.send(WorkerMessage::Inspected(firmware.inspect(&path)));
+                let message = match carplay::DroppedFile::recognise(&path) {
+                    Some(file) => WorkerMessage::Identity(file),
+                    None => WorkerMessage::Inspected(firmware.inspect(&path)),
+                };
+                let _ = tx.send(message);
                 notify();
             });
         }
@@ -612,7 +628,18 @@ impl Session {
 
     fn handle(&mut self, message: WorkerMessage) {
         match message {
-            WorkerMessage::Inspected(result) => self.inspected(result),
+            WorkerMessage::Inspected(result) => {
+                self.inspected(result);
+                self.keep_identity();
+            }
+            WorkerMessage::Identity(file) => {
+                self.inspecting -= 1;
+                match file {
+                    Ok(file) => self.identity_files.push(file),
+                    Err(error) => self.notice(format!("CarPlay identity: {error}"), true),
+                }
+                self.keep_identity();
+            }
             WorkerMessage::Run(RunEvent::Finished) => self.run_in_flight = false,
             WorkerMessage::Run(event) => {
                 let cancelled = self.cancel.is_stopped();
@@ -662,6 +689,37 @@ impl Session {
             }
             Err(error) => self.notice(error_chain(&error), true),
         }
+    }
+
+    /// Keeps the dropped files of the CarPlay identity, once every file dropped with them has been
+    /// looked at, and says what is there now.
+    fn keep_identity(&mut self) {
+        if self.is_inspecting() || self.identity_files.is_empty() {
+            return;
+        }
+        let files = std::mem::take(&mut self.identity_files);
+        let (text, is_error) = match self.identity.keep(files) {
+            Ok(Stored::Complete(identity)) => (
+                format!(
+                    "CarPlay key ({}) and certificate stored: the head unit has an authentication \
+                     chip with them from its next start",
+                    identity.key()
+                ),
+                false,
+            ),
+            Ok(Stored::KeyOnly) => {
+                ("CarPlay key stored; its certificate (PKCS#7) is missing".to_owned(), false)
+            }
+            Ok(Stored::CertificateOnly) => {
+                ("CarPlay certificate stored; its key (PKCS#8) is missing".to_owned(), false)
+            }
+            Ok(Stored::Nothing) => return,
+            Err(error @ StoreError::Identity(_)) => {
+                (format!("{}. Nothing was stored or replaced.", error_chain(&error)), true)
+            }
+            Err(error) => (error_chain(&error), true),
+        };
+        self.notice(text, is_error);
     }
 
     fn advance(&mut self, event: RunEvent) {
@@ -984,7 +1042,8 @@ mod tests {
             machine_dir: &Path,
         ) -> Session {
             let (record, cache) = (Record::new(machine_dir), machine_dir.join("cache"));
-            Session::new(firmware.clone(), Arc::new(launcher), cache, record, || {})
+            let identity = IdentityStore::new(&cache);
+            Session::new(firmware.clone(), Arc::new(launcher), cache, record, identity, || {})
         }
     }
 
@@ -1212,6 +1271,42 @@ mod tests {
         poll_until(&mut again, |s| matches!(s.phase(), Phase::Running { .. }));
         let Phase::Running { version, .. } = again.phase() else { unreachable!() };
         assert_eq!(version.as_deref(), Some("fw.tar"));
+    }
+
+    #[test]
+    fn a_dropped_carplay_identity_is_kept_and_checked_once_all_its_files_are_in() {
+        use nac_mfi::software::testing;
+        let mut s = session();
+        std::fs::create_dir_all(&s.machine_dir).unwrap();
+        let drop_files = |s: &mut TestSession, files: &[(&str, &[u8])]| {
+            let before = s.notices().len();
+            let paths = files.iter().map(|(name, bytes)| {
+                let path = s.machine_dir.join(name);
+                std::fs::write(&path, bytes).unwrap();
+                path
+            });
+            let paths: Vec<_> = paths.collect();
+            s.add_files(paths);
+            poll_until(s, |s| !s.is_inspecting());
+            let notices = s.notices()[before..].to_vec();
+            let [notice] = &notices[..] else { panic!("one notice: {notices:?}") };
+            (notice.text.clone(), notice.is_error)
+        };
+        let (ours, other) = (testing::ec(), testing::ec());
+        let (text, is_error) = drop_files(&mut s, &[("a", &ours.pkcs8)]);
+        assert_eq!(text, "CarPlay key stored; its certificate (PKCS#7) is missing");
+        assert!(!is_error);
+        let (text, is_error) = drop_files(&mut s, &[("b", &other.pkcs7)]);
+        assert_eq!(
+            text,
+            "CarPlay identity: the private key and the certificate don't belong together. Nothing \
+             was stored or replaced."
+        );
+        assert!(is_error);
+        let (text, is_error) = drop_files(&mut s, &[("a", &other.pkcs8), ("b", &other.pkcs7)]);
+        assert!(text.starts_with("CarPlay key (EC P-256) and certificate stored"), "{text}");
+        assert!(!is_error);
+        assert_eq!(s.media(), &MediaSet::default());
     }
 
     #[test]
