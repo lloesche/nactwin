@@ -145,8 +145,7 @@ impl Watcher {
 
 fn distance_to_leg(point: Vector, from: Vector, to: Vector) -> f64 {
     let way = to - from;
-    let dot = |a: Vector, b: Vector| a.east * b.east + a.north * b.north;
-    let along = dot(point - from, way) / dot(way, way).max(f64::MIN_POSITIVE);
+    let along = (point - from).dot(way) / way.dot(way).max(f64::MIN_POSITIVE);
     (from + way * along.clamp(0.0, 1.0) - point).length()
 }
 
@@ -251,13 +250,23 @@ fn an_open_route_ends_with_the_car_standing_at_its_last_point() {
     drive_to_the_end(&[(0.0, 0.0), (0.0, 200.0), (150.0, 200.0), (150.0, 210.0)]);
 }
 
+/// Around the end and beyond it, facing eight ways.
 #[test]
-fn a_car_that_starts_beside_the_end_has_arrived() {
+fn a_car_that_starts_beside_the_end_drives_to_it() {
     let route = Route::from_gpx(&track(&[(0.0, 0.0), (0.0, 200.0)])).unwrap();
-    let mut car = Car::at(place(30.0, 200.0), 0.0, &route);
-    for _ in 0..100 {
-        car.tick(50);
-        assert_eq!(car.pose.speed_mps, 0.0);
+    for (east, north) in (-6..=6).flat_map(|e| (-1..=6).map(move |n| (e * 5, 200 + n * 5))) {
+        let start = place(f64::from(east), f64::from(north));
+        for heading in (0..360).step_by(45) {
+            let mut car = Car::at(start, f64::from(heading), &route);
+            for _ in 0..400 {
+                car.tick(50);
+            }
+            let missed = Plane::at(place(0.0, 200.0)).project(car.position()).length();
+            assert!(
+                car.pose.speed_mps == 0.0 && missed < 5.0,
+                "{missed} m from the end after starting at {east}, {north} facing {heading}°"
+            );
+        }
     }
 }
 
@@ -289,17 +298,51 @@ fn where_the_route_touches_itself_the_car_carries_on_in_order() {
     ]);
 }
 
-/// No car can turn round within 4 m of a line, but it finds the way back.
+/// Drives north to `far_end` and back in one or more laps, and returns how often the car turned
+/// round. No car can do that within 4 m of a line, but it needs little more.
+fn drive_out_and_back(car: &mut Car, far_end: f64, ticks: usize) -> usize {
+    let plane = Plane::at(HAMBURG_ORIGIN);
+    let mut turns = 0;
+    let mut is_northbound = true;
+    for _ in 0..ticks {
+        car.tick(50);
+        let Vector { east, north } = plane.project(car.position());
+        let is_turning = north < 30.0 || north > far_end - 30.0;
+        let allowed = if is_turning { 10.0 } else { 1.0 };
+        assert!(east.abs() < allowed, "{east} m beside the road at {:?}", car.pose);
+        assert!((-10.0..far_end + 10.0).contains(&north), "beyond the road at {:?}", car.pose);
+        let faces_north = car.pose.heading_deg.to_radians().cos() > 0.0;
+        if !is_turning && faces_north != is_northbound {
+            is_northbound = faces_north;
+            turns += 1;
+        }
+    }
+    turns
+}
+
+/// With roads of several lengths, as the turn comes at another place between the line's samples
+/// each time, and with a way back that is a little beside the way there.
 #[test]
 fn where_the_route_turns_back_on_itself_the_car_turns_round() {
-    let route = Route::from_gpx(&track(&[(0.0, 0.0), (0.0, 200.0), (0.0, 50.0)])).unwrap();
-    let mut car = Car::at(place(0.0, 0.0), 0.0, &route);
-    for _ in 0..1000 {
-        car.tick(50);
+    for far_end in (0..40).map(|step| 480.0 + 0.13 * f64::from(step)) {
+        for aside in [0.0, 0.4] {
+            let places = [(0.0, 0.0), (0.0, far_end), (aside, far_end), (aside, 250.0)];
+            let route = Route::from_gpx(&track(&places)).unwrap();
+            let mut car = Car::at(place(0.0, 0.0), 0.0, &route);
+            assert_eq!(drive_out_and_back(&mut car, far_end, 1000), 1);
+            let missed = Plane::at(place(aside, 250.0)).project(car.position()).length();
+            assert_eq!(car.pose.speed_mps, 0.0);
+            assert!(missed < 5.0, "stands {missed} m from the last point");
+        }
     }
-    let missed = Plane::at(place(0.0, 50.0)).project(car.position()).length();
-    assert_eq!(car.pose.speed_mps, 0.0);
-    assert!(missed < 5.0, "stands {missed} m from the last point");
+}
+
+#[test]
+fn a_loop_out_and_back_is_driven_lap_after_lap() {
+    let route = Route::from_gpx(&track(&[(0.0, 0.0), (0.0, 500.0), (0.0, 0.0)])).unwrap();
+    let mut car = Car::at(place(0.0, 0.0), 0.0, &route);
+    let turns = drive_out_and_back(&mut car, 500.0, 3000);
+    assert!(turns >= 5, "only {turns} turns in five minutes");
 }
 
 #[test]

@@ -6,10 +6,14 @@
 //! both; the longer the stretch, the smoother the bend and the farther it cuts the corner. So
 //! each place gets the longest stretch that stays close to the points: some metres at a street
 //! corner, a hundred on a motorway.
+//!
+//! Where the route turns back on itself, the line does so too, on the spot: no line close to the
+//! points would do. The driver turns the car round there, in as tight a bend as it can.
 
 use std::ops::{Add, Mul, Sub};
 
 use super::plane::{Vector, wrap_angle};
+use crate::bsi::{MAX_STEERING_DEG, STEERING_RATIO, WHEELBASE_M};
 
 /// Distance between the line's samples (m), roughly: they divide its length evenly.
 const SPACING: f64 = 1.0;
@@ -27,9 +31,24 @@ const REACH_SLOPE: f64 = 0.15;
 const REACH_BLENDING: f64 = 12.0;
 
 /// Sideways acceleration the speeds are planned for (m/s²).
-pub(super) const COMFORTABLE_LATERAL: f64 = 2.5;
+const COMFORTABLE_LATERAL: f64 = 2.5;
 /// Braking the speeds are planned for (m/s²).
 const COMFORTABLE_BRAKING: f64 = 1.5;
+
+/// The curvature (1/m) the car drives with the steering wheel turned as far as it goes.
+pub(super) fn tightest_bend() -> f64 {
+    (f64::from(MAX_STEERING_DEG) / STEERING_RATIO).to_radians().tan() / WHEELBASE_M
+}
+
+/// The highest comfortable speed (m/s) in a bend, taken as tight as the car can.
+pub(super) fn bend_speed(curvature: f64) -> f64 {
+    (COMFORTABLE_LATERAL / curvature.abs().min(tightest_bend())).sqrt()
+}
+
+/// The highest speed (m/s) from which the car comfortably stops within `distance` metres.
+pub(super) fn stopping_speed(distance: f64) -> f64 {
+    (2.0 * COMFORTABLE_BRAKING * distance.max(0.0)).sqrt()
+}
 
 /// One place on the line.
 #[derive(Clone, Copy, Debug)]
@@ -37,7 +56,7 @@ pub(super) struct Sample {
     pub(super) point: Vector,
     /// Radians, clockwise from north.
     pub(super) heading: f64,
-    /// Of the bend, 1/m; positive to the left.
+    /// Of the bend, 1/m; positive to the left. Never tighter than the car can drive.
     pub(super) curvature: f64,
     /// The highest comfortable speed (m/s).
     pub(super) speed: f64,
@@ -66,6 +85,12 @@ impl Line {
 
     pub(super) fn spacing(&self) -> f64 {
         self.spacing
+    }
+
+    /// Where the line ends, unless it is a loop, and how far that is along it from `index`.
+    pub(super) fn end_from(&self, index: usize) -> Option<(Vector, f64)> {
+        let end = self.samples.last().filter(|_| !self.is_loop)?;
+        Some((end.point, (self.samples.len() - 1 - index) as f64 * self.spacing))
     }
 
     /// The index `steps` samples on from `index`: around a loop, else at most the last one.
@@ -234,13 +259,27 @@ impl<T: Summable> RunningSum<T> {
     }
 }
 
+/// The line's heading at every point.
+fn headings(track: &Track) -> Vec<f64> {
+    let way = |index| {
+        let (from, to) = (track.neighbour(index, -1), track.neighbour(index, 1));
+        track.points[to] - track.points[from]
+    };
+    let mut headings: Vec<f64> =
+        (0..track.points.len()).map(|index| way(index).heading()).collect();
+    // Where the line turns back, the points around the turn all but coincide and their way has
+    // no direction. The line already goes the new way there.
+    for index in (0..headings.len()).rev() {
+        if way(index).length() < 0.5 * track.spacing {
+            headings[index] = headings[track.neighbour(index, 1)];
+        }
+    }
+    headings
+}
+
 /// Gives every point its heading, bend and speed.
 fn plan(track: &Track) -> Vec<Sample> {
-    let heading = |index| {
-        let (from, to) = (track.neighbour(index, -1), track.neighbour(index, 1));
-        (track.points[to] - track.points[from]).heading()
-    };
-    let headings: Vec<f64> = (0..track.points.len()).map(heading).collect();
+    let headings = headings(track);
     let curvature = |index| {
         let (from, to) = (track.neighbour(index, -1), track.neighbour(index, 1));
         -wrap_angle(headings[to] - headings[from]) / (2.0 * track.spacing)
@@ -251,8 +290,9 @@ fn plan(track: &Track) -> Vec<Sample> {
             Sample {
                 point: track.points[index],
                 heading: headings[index],
-                curvature,
-                speed: (COMFORTABLE_LATERAL / curvature.abs()).sqrt(),
+                // Where the line turns back, its heading alone tells the driver what to do.
+                curvature: if curvature.abs() > tightest_bend() { 0.0 } else { curvature },
+                speed: bend_speed(curvature),
             }
         })
         .collect();

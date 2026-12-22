@@ -33,6 +33,11 @@ impl Vector {
         Self { east: heading.sin(), north: heading.cos() }
     }
 
+    /// How far `other` goes in this direction, times this vector's length.
+    pub(super) fn dot(self, other: Self) -> f64 {
+        self.east * other.east + self.north * other.north
+    }
+
     /// How far `other` lies to the left of this direction, times this vector's length.
     pub(super) fn cross(self, other: Self) -> f64 {
         self.east * other.north - self.north * other.east
