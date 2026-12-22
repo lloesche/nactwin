@@ -2,7 +2,8 @@
 //! system, the scene's 2688 × 1512 canvas, and the controls whose layers change with their
 //! state.
 //!
-//! Ten files make it up. The scene draws the whole cockpit at rest. The head unit's poses
+//! Eleven files make it up. The scene draws the whole cockpit at rest. `gear-lever.json`
+//! supplies the column selector poses and manual detent. The head unit's poses
 //! replace its START/STOP and volume-knob layers, the steering-wheel kit replaces its steering
 //! wheel (a base drawing plus one pose per control, drawn in the wheel's own coordinates and
 //! placed by the scene's wheel matrix), `pre-start.json` supplies the alternate pre-start upper
@@ -27,6 +28,7 @@ use std::sync::LazyLock;
 use eframe::egui::{Color32, Pos2, Rect, Vec2, pos2};
 
 pub use self::format::{Cap, FillRule, Join, MotionRecipe, RegulationRecipe};
+pub(super) use self::format::{Detent, Positions};
 use self::geometry::{Affine, Outline, Path};
 pub(super) use self::load::parse_hex_rgb;
 use self::load::{insert_layers, rect};
@@ -178,6 +180,7 @@ pub struct MotionStrips {
 pub struct Artwork {
     /// The canvas, in scene units.
     pub size: Vec2,
+    pub(super) lever: format::Drawing,
     layers: HashMap<String, Layer>,
     /// Slot-local layers from `personal-widgets.json`, kept in their own namespace because full-
     /// pane `cluster-motion.json` shares five `assist-*` layer IDs at different scene coordinates.
@@ -562,6 +565,17 @@ mod tests {
 
     fn control(id: &str) -> &'static Control {
         artwork().controls.iter().find(|c| c.id == id).unwrap()
+    }
+
+    #[test]
+    fn a_missing_selector_pose_or_occluding_layer_fails_at_startup() {
+        for invalid in [
+            EMBEDDED.lever.replace(r#""pivot""#, r#""extra":1,"pivot""#),
+            EMBEDDED.lever.replace(r#""M":{"degrees""#, r#""X":{"degrees""#),
+            EMBEDDED.lever.replace("steering-wheel", "unknown-wheel"),
+        ] {
+            assert!(parse(Files { lever: &invalid, ..EMBEDDED }).is_err());
+        }
     }
 
     #[test]

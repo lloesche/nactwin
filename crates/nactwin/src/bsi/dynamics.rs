@@ -104,7 +104,7 @@ impl WheelGeometry {
 }
 
 /// Driver's transmission selector position (`P`, `R`, `N`, `D`, `M`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum GearSelector {
     #[default]
     Park,
@@ -117,16 +117,6 @@ pub enum GearSelector {
 impl GearSelector {
     pub const ALL: [Self; 5] =
         [Self::Park, Self::Reverse, Self::Neutral, Self::Drive, Self::Manual];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Park => "P",
-            Self::Reverse => "R",
-            Self::Neutral => "N",
-            Self::Drive => "D",
-            Self::Manual => "M",
-        }
-    }
 
     pub const fn is_forward(self) -> bool {
         matches!(self, Self::Drive | Self::Manual)
@@ -148,17 +138,6 @@ pub enum ShiftRejected {
     IgnitionOff,
     MovingIntoPark,
     DirectionChangeWhileMoving,
-}
-
-impl ShiftRejected {
-    pub const fn reason(self) -> &'static str {
-        match self {
-            Self::BatteryDisconnected => "Battery is disconnected.",
-            Self::IgnitionOff => "Switch the ignition on before shifting.",
-            Self::MovingIntoPark => "Slow below 5 km/h before shifting to Park.",
-            Self::DirectionChangeWhileMoving => "Slow below 5 km/h before reversing direction.",
-        }
-    }
 }
 
 /// Which onboard computer trip counter (`0x2A1` Trip 1 or `0x261` Trip 2) to reset.

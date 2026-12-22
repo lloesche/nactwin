@@ -123,9 +123,15 @@ with English as the fallback. The fuel gauge
 (`cl-fuel`) renders live fuel level from the simulated vehicle (defaulting to 70 % when parked) in
 the four non-*Minimal* views and is hidden in *Minimal* and *Dark* blackout.
 
-The sidebar's *Vehicle* section exposes transient driving controls (never saved to `settings.json`):
-a `P / R / N / D / M` gear selector (refusing `P` or forward/reverse changes above 5 km/h and
-pulsing CAN `0x3F0` brake switch briefly during shifts), a `0–210 km/h` target-speed slider (`0–30
+Drag the exposed part of the gear lever behind the steering wheel clockwise through
+`P / R / N / D / M` or back the other way. The lever resists just past `D`. To enter `M`,
+drag at least 88% of the way from `D` to `M` and hold for 320 ms, or pull farther past `M`.
+A refused shift leaves the lever at the car's gear.
+The car refuses `P` and direction changes above 5 km/h. Shifts briefly pulse the brake
+switch on CAN `0x3F0`.
+
+The sidebar's *Vehicle* section exposes transient driving controls (never saved to
+`settings.json`). These include a `0–210 km/h` target-speed slider (`0–30
 km/h` in `R`) with a `Stop` button, a `±540°` steering slider with `Center`, a `0–100 %` fuel-level
 slider, and a live telemetry readout. Active speed regulation (`CRUISE` / `LIMIT`) couples into the
 same motion model: cruise regulates only once already at or above 40 km/h in `D`/`M` (never

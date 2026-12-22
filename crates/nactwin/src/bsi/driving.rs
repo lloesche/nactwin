@@ -38,7 +38,7 @@ impl Bsi {
         self.dynamics.set_origin(place.parked());
     }
 
-    /// Checks whether shifting to `to` is allowed right now (used by sidebar and cockpit lever).
+    /// Checks whether shifting to `to` is allowed right now.
     pub fn can_shift(&self, to: GearSelector) -> Result<(), ShiftRejected> {
         if !self.battery_connected {
             return Err(ShiftRejected::BatteryDisconnected);
@@ -49,7 +49,7 @@ impl Bsi {
         self.dynamics.check_shift(to)
     }
 
-    /// Single gear-shift entry point shared by the sidebar buttons and cockpit gear lever.
+    /// Applies a gear change requested with the cockpit lever.
     /// A refused or no-op shift changes nothing (and preserves untouched parked CAN state).
     pub fn shift(&mut self, to: GearSelector, now: Instant) -> Result<BsiUpdate, ShiftRejected> {
         self.can_shift(to)?;

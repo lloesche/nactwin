@@ -432,9 +432,6 @@ impl NactwinApp {
                 SidebarAction::UsePcMicrophone(enabled) => {
                     self.send_vuc(&[HostMessage::Microphone { enabled }]);
                 }
-                SidebarAction::Shift(selector) => {
-                    self.drive_vehicle(now, |v| v.shift(selector, now).unwrap_or_default());
-                }
                 SidebarAction::Driving(cmd) => {
                     self.drive_vehicle(now, |v| v.apply_driving(cmd, now));
                 }
@@ -985,7 +982,7 @@ impl NactwinApp {
         self.dashboard.set_theme_colors(theme_colors, upper, now);
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let rect = ui.max_rect();
-            self.dashboard.show(
+            if let Some(gear) = self.dashboard.show(
                 ui,
                 rect,
                 &displays,
@@ -994,7 +991,11 @@ impl NactwinApp {
                 &self.input,
                 self.console.as_ref(),
                 now,
-            );
+            ) && open
+            {
+                self.drive_vehicle(now, |v| v.shift(gear, now).unwrap_or_default());
+                ctx.request_repaint();
+            }
             if open {
                 drop_overlay(ui);
             }
@@ -3053,12 +3054,10 @@ mod tests {
         );
 
         // Driving forward streams moving fixes northward from Munich.
+        app.drive_vehicle(now, |v| v.shift(GearSelector::Drive, now).unwrap());
         app.apply_sidebar_actions(
             &ctx,
-            vec![
-                SidebarAction::Shift(GearSelector::Drive),
-                SidebarAction::Driving(DrivingCommand::TargetSpeed(72)),
-            ],
+            vec![SidebarAction::Driving(DrivingCommand::TargetSpeed(72))],
             now,
         );
         for _ in 0..20 {

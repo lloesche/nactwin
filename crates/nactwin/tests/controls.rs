@@ -43,7 +43,7 @@ impl Harness {
                 &tx,
                 None,
                 std::time::Instant::now(),
-            )
+            );
         });
         // Nothing renders here, so the frame's texture uploads are dropped on purpose.
         output.textures_delta.clear();

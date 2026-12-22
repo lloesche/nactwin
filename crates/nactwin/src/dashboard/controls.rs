@@ -320,6 +320,11 @@ impl Controls {
         }
     }
 
+    /// Whether a foreground control owns the current press.
+    pub fn has_capture(&self) -> bool {
+        self.capture.is_some()
+    }
+
     /// Takes in one pointer input.
     pub fn handle(&mut self, layout: &Layout, pointer: Pointer, out: &mut Vec<InputEvent>) {
         let touch = self.touchscreen;

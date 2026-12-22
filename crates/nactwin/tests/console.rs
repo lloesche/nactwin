@@ -73,7 +73,7 @@ fn typing_on_the_laptop_reaches_the_guest() {
                 &input,
                 Some(&link),
                 Instant::now(),
-            )
+            );
         });
         // Nothing renders here, so the frame's texture uploads are dropped on purpose.
         output.textures_delta.clear();

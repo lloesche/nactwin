@@ -1,4 +1,4 @@
-//! Loads and cross-validates the cockpit's ten JSON artwork files (`assets/cockpit`) into a
+//! Loads and cross-validates the cockpit's eleven JSON artwork files (`assets/cockpit`) into a
 //! typed [`Artwork`] ready for rasterisation and hit testing.
 
 use std::collections::HashMap;
@@ -17,6 +17,7 @@ use crate::dashboard::motion::timing::BRICK_COLORS;
 
 pub(super) const SCENE: &str = include_str!("../../../assets/cockpit/cockpit.json");
 pub(super) const HEAD_UNIT: &str = include_str!("../../../assets/cockpit/head-unit.json");
+pub(super) const LEVER: &str = include_str!("../../../assets/cockpit/gear-lever.json");
 pub(super) const WHEEL: &str = include_str!("../../../assets/cockpit/wheel.json");
 pub(super) const PRE_START: &str = include_str!("../../../assets/cockpit/pre-start.json");
 pub(super) const CLUSTER_MOTION: &str = include_str!("../../../assets/cockpit/cluster-motion.json");
@@ -36,6 +37,7 @@ const MAX_STEPS_PER_TURN: u16 = 360;
 pub(super) struct Files<'a> {
     pub(super) scene: &'a str,
     pub(super) head_unit: &'a str,
+    pub(super) lever: &'a str,
     pub(super) wheel: &'a str,
     pub(super) pre_start: &'a str,
     pub(super) cluster_motion: &'a str,
@@ -49,6 +51,7 @@ pub(super) struct Files<'a> {
 pub(super) const EMBEDDED: Files<'static> = Files {
     scene: SCENE,
     head_unit: HEAD_UNIT,
+    lever: LEVER,
     wheel: WHEEL,
     pre_start: PRE_START,
     cluster_motion: CLUSTER_MOTION,
@@ -62,6 +65,7 @@ pub(super) const EMBEDDED: Files<'static> = Files {
 pub(super) fn parse(files: Files<'_>) -> Result<Artwork, String> {
     let scene: format::SceneFile = read("cockpit.json", files.scene)?;
     let head_unit: format::PosesFile = read("head-unit.json", files.head_unit)?;
+    let mut lever: format::Drawing = read("gear-lever.json", files.lever)?;
     let wheel: format::WheelFile = read("wheel.json", files.wheel)?;
     let pre_start: format::PreStartFile = read("pre-start.json", files.pre_start)?;
     let cluster_motion: format::MotionFile = read("cluster-motion.json", files.cluster_motion)?;
@@ -86,6 +90,7 @@ pub(super) fn parse(files: Files<'_>) -> Result<Artwork, String> {
         }
     }
     for (file, view_box) in [
+        ("gear-lever.json", lever.view_box),
         ("head-unit.json", head_unit.view_box),
         ("pre-start.json", pre_start.view_box),
         ("cluster-motion.json", cluster_motion.view_box),
@@ -117,6 +122,14 @@ pub(super) fn parse(files: Files<'_>) -> Result<Artwork, String> {
         ("key-fob.json", &key_fob.layers, &key_fob.gradients, &in_scene),
     ] {
         insert_layers(file, defs, gradients, placement, &mut layers)?;
+    }
+    for id in &mut lever.hit_exclusions {
+        if id == STEERING_WHEEL {
+            id.clone_from(&wheel.base);
+        }
+        if !layers.contains_key(id) {
+            return Err(format!("gear-lever.json: missing layer {id}"));
+        }
     }
     let personal_layers = parse_personal(&personal, &background, navigation, &mut layers)?;
     let regulation = parse_regulation(cluster_regulation)?;
@@ -200,6 +213,7 @@ pub(super) fn parse(files: Files<'_>) -> Result<Artwork, String> {
 
     let artwork = Artwork {
         size: vec2(scene.view_box[2], scene.view_box[3]),
+        lever,
         layers,
         personal_layers,
         personal: personal.geometry,

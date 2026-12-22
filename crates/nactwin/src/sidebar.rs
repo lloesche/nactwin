@@ -17,7 +17,7 @@ use nac_vuc::config::Watchdog;
 pub(crate) use status::DisplayInfo;
 use status::unit_status;
 
-use crate::bsi::{Bsi, DrivingCommand, GearSelector, MAX_STEERING_DEG};
+use crate::bsi::{Bsi, DrivingCommand, MAX_STEERING_DEG};
 use crate::error_chain;
 use crate::events::{EventLog, Unit};
 use crate::firmware::FileKind;
@@ -53,7 +53,6 @@ pub(crate) enum SidebarAction {
     StartSshForward,
     StopSshForward,
     UsePcMicrophone(bool),
-    Shift(GearSelector),
     Driving(DrivingCommand),
 }
 
@@ -844,7 +843,7 @@ fn vehicle_section(ui: &mut Ui, vehicle: &Bsi, now: Instant, attached: bool) -> 
     out
 }
 
-/// Compact driving controls (gear selector, target speed + Stop, steering + Center, fuel level)
+/// Compact driving controls (target speed + Stop, steering + Center, fuel level)
 /// plus a one-line telemetry readout. Never persisted to `settings.json`.
 fn driving_controls(ui: &mut Ui, vehicle: &Bsi, out: &mut Vec<SidebarAction>) {
     let battery = vehicle.battery_connected();
@@ -852,20 +851,13 @@ fn driving_controls(ui: &mut Ui, vehicle: &Bsi, out: &mut Vec<SidebarAction>) {
     let inputs = vehicle.dynamics().inputs();
 
     ui.add_space(4.0);
+    let max_speed = inputs.gear_selector.max_speed_kmh() as u16;
+    let mut target_speed = inputs.target_speed_kmh.round() as u16;
     ui.horizontal(|ui| {
-        ui.label("Gear");
-        for sel in GearSelector::ALL {
-            let shift_check = vehicle.can_shift(sel);
-            let mut resp = ui.add_enabled(
-                shift_check.is_ok(),
-                egui::Button::selectable(inputs.gear_selector == sel, sel.label()),
-            );
-            if let Err(err) = shift_check {
-                resp = resp.on_disabled_hover_text(err.reason());
-            }
-            if resp.clicked() {
-                out.push(SidebarAction::Shift(sel));
-            }
+        ui.label("Speed");
+        let slider = egui::Slider::new(&mut target_speed, 0..=max_speed.max(1)).suffix(" km/h");
+        if ui.add_enabled(ign_on && max_speed > 0, slider).changed() {
+            out.push(SidebarAction::Driving(DrivingCommand::TargetSpeed(target_speed)));
         }
         let moving = inputs.target_speed_kmh > 0.0 || vehicle.can().speed > 0;
         if ui
@@ -874,16 +866,6 @@ fn driving_controls(ui: &mut Ui, vehicle: &Bsi, out: &mut Vec<SidebarAction>) {
             .clicked()
         {
             out.push(SidebarAction::Driving(DrivingCommand::Stop));
-        }
-    });
-
-    let max_speed = inputs.gear_selector.max_speed_kmh() as u16;
-    let mut target_speed = inputs.target_speed_kmh.round() as u16;
-    ui.horizontal(|ui| {
-        ui.label("Speed");
-        let slider = egui::Slider::new(&mut target_speed, 0..=max_speed.max(1)).suffix(" km/h");
-        if ui.add_enabled(ign_on && max_speed > 0, slider).changed() {
-            out.push(SidebarAction::Driving(DrivingCommand::TargetSpeed(target_speed)));
         }
     });
 
@@ -1086,7 +1068,7 @@ mod tests {
     }
 
     #[test]
-    fn driving_controls_emit_gear_stop_center_and_disable_when_ignition_off() {
+    fn driving_controls_emit_stop_and_center() {
         let ctx = egui::Context::default();
         let now = Instant::now();
         let mut vehicle = Bsi::default();
@@ -1131,21 +1113,9 @@ mod tests {
             "parked telemetry readout must match idle defaults"
         );
 
-        // Clicking "D" and "M" emit SidebarAction::Shift.
-        let d_pos = text_center(&frame.shapes, "D").unwrap();
-        let m_pos = text_center(&frame.shapes, "M").unwrap();
         let mut actions = Vec::new();
-        let _ = crate::ui::test_frame(&ctx, click(d_pos), |ui| {
-            actions = vehicle_section(ui, &vehicle, now, false);
-        });
-        assert_eq!(actions, [SidebarAction::Shift(GearSelector::Drive)]);
-        let _ = crate::ui::test_frame(&ctx, click(m_pos), |ui| {
-            actions = vehicle_section(ui, &vehicle, now, false);
-        });
-        assert_eq!(actions, [SidebarAction::Shift(GearSelector::Manual)]);
-
         // While driving and steering, clicking "Stop" and "Center" emit Stop and Steering(0).
-        vehicle.shift(GearSelector::Drive, now).unwrap();
+        vehicle.shift(crate::bsi::GearSelector::Drive, now).unwrap();
         vehicle.apply_driving(DrivingCommand::TargetSpeed(60), now);
         vehicle.apply_driving(DrivingCommand::Steering(120), now);
         let mut t = now;
@@ -1163,19 +1133,8 @@ mod tests {
             parked_next_id,
             "driving controls must keep sidebar widget numbering stable across parked and driving"
         );
-        let p_pos = text_center(&frame.shapes, "P").unwrap();
-        let r_pos = text_center(&frame.shapes, "R").unwrap();
         let stop_pos = text_center(&frame.shapes, "Stop").unwrap();
         let center_pos = text_center(&frame.shapes, "Center").unwrap();
-        // Moving above 5 km/h: P and R are disabled; M and N stay clickable.
-        let _ = crate::ui::test_frame(&ctx, click(p_pos), |ui| {
-            actions = vehicle_section(ui, &vehicle, t, false);
-        });
-        assert!(actions.is_empty());
-        let _ = crate::ui::test_frame(&ctx, click(r_pos), |ui| {
-            actions = vehicle_section(ui, &vehicle, t, false);
-        });
-        assert!(actions.is_empty());
         let _ = crate::ui::test_frame(&ctx, click(stop_pos), |ui| {
             actions = vehicle_section(ui, &vehicle, t, false);
         });
@@ -1184,12 +1143,5 @@ mod tests {
             actions = vehicle_section(ui, &vehicle, t, false);
         });
         assert_eq!(actions, [SidebarAction::Driving(DrivingCommand::Steering(0))]);
-
-        // With ignition off, clicking "D" is disabled and emits nothing.
-        vehicle.switch_ignition(false, t);
-        let _ = crate::ui::test_frame(&ctx, click(d_pos), |ui| {
-            actions = vehicle_section(ui, &vehicle, t, false);
-        });
-        assert!(actions.is_empty());
     }
 }

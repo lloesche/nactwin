@@ -165,6 +165,11 @@ pub struct Outline {
 }
 
 impl Outline {
+    /// An already flattened contour in scene coordinates.
+    pub fn polygon(points: Vec<Pos2>) -> Self {
+        Self { rings: vec![points] }
+    }
+
     pub fn new(path: &Path) -> Self {
         Outline { rings: path.flatten() }
     }

@@ -11,6 +11,47 @@ use serde::de::{self, SeqAccess, Visitor};
 
 use crate::dashboard::motion::timing::Timing;
 
+/// One stop, with its scene transform and continuous hit polygon.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Pose {
+    pub matrix: [f32; 6],
+    pub degrees: f32,
+    pub hit_polygon: Vec<[f32; 2]>,
+}
+
+/// Stops in physical gate order.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "UPPERCASE")]
+pub struct Positions {
+    pub p: Pose,
+    pub r: Pose,
+    pub n: Pose,
+    pub d: Pose,
+    pub m: Pose,
+}
+
+/// Selector metadata in the commissioned gear-lever drawing.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Drawing {
+    pub view_box: [f32; 4],
+    pub pivot: [f32; 2],
+    pub positions: Positions,
+    pub hit_exclusions: Vec<String>,
+    pub manual_entry_fraction: f32,
+    pub manual_detent: Detent,
+}
+
+/// Spring travel and hold threshold for entry into manual mode.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Detent {
+    pub hold_fraction: f32,
+    pub hold_ms: u64,
+    pub travel_degrees: f32,
+}
+
 /// `cockpit.json`: the whole scene.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
