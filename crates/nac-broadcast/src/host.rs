@@ -172,7 +172,8 @@ struct Service {
 impl Service {
     fn run(mut self, inbox: &Receiver<Event>) {
         self.messages = self.roads.messages();
-        self.receive_where_the_car_is();
+        // The tuners are told once they say hello.
+        self.air = reception::on_air(&self.catalogue, &self.place);
         loop {
             self.pass_time();
             match inbox.recv_timeout(TRAFFIC_TICK) {
