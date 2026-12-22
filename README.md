@@ -61,15 +61,22 @@ The names and logos shown belong to their respective owners. This project does n
 
 ## Building
 
-`make` downloads and builds everything. The result is one file: `target/dist/nactwin.exe`
+`make` builds the app and downloads the rest, QEMU and what runs in the emulated machine, prebuilt
+for exactly the sources at hand. The result is one file: `target/dist/nactwin.exe`
 (`target/dist/nactwin` on Linux). `target/release/` is cargo's working folder. `make` needs no
 firmware. First it checks for what it can't fetch by itself and names all that is missing with the
-commands that install it: Rust, on Windows GCC (in an MSYS2 UCRT64 shell, where `make` is
-`mingw32-make`) and WSL with a Linux distribution, and some Linux packages.
+commands that install it: Rust, Git, some packages on Linux, and GCC on Windows (in an MSYS2 UCRT64
+shell, where `make` is `mingw32-make`).
+
+A part that isn't published for these sources, for example because you changed its files, is built
+here. That takes more Linux packages, and on Windows WSL. `make PREBUILT=no` builds every part
+([Prebuilt parts](docs/emulator.md#prebuilt-parts)).
+
+The port to Apple silicon Macs is in progress. `make` works there with Apple's command line tools.
 
 ```sh
 make          # the dashboard app, ready to run: target/dist/nactwin, runtime embedded
-make download # fetch every external file into vendor/ (make fetches what it needs by itself)
+make download # only fetch what make needs into vendor/ (make does it by itself)
 make code     # build host and guest code only (release)
 make test     # run all tests
 make check    # formatting, lints and tests
@@ -81,7 +88,7 @@ make qemu            # build the QEMU that runs the machine; make does it too
 make diagrams        # re-render docs/diagrams/*.mmd to SVG (needs Node/npx; caches under data/)
 ```
 
-Sources and tools of other projects are pinned, checked and kept in `vendor/`
+Sources and tools of other projects are pinned, checked and, like the parts, kept in `vendor/`
 ([External files](docs/emulator.md#external-files)). Machine-specific settings go in an untracked
 `local.mk`, which the Makefile includes. Firmware, keys and anything derived from them are not part of this
 repository; [what is in the executable](docs/distribution.md) lists what is.
@@ -92,7 +99,9 @@ head unit powers on, the firmware is decrypted and booted in the emulator, and t
 two outputs. By default STOP blanks the screens and mutes audio. Before the bus sleeps, START
 resumes the session. The power/volume knob can also resume it unless power save is active.
 The app's own messages appear in the sidebar. `make` bundles the emulator runtime in the portable
-executable. The app keeps its data in `nactwin-data` alongside it. Like the car, the unit keeps
+executable. The app keeps its data in `nactwin-data` alongside it, or as a Mac app bundle in
+`~/Library/Application Support/nactwin` ([Data folder](docs/dashboard.md#data-folder), also on how
+to remove everything). Like the car, the unit keeps
 what is installed on it: once the firmware (and maps) are installed, START boots them without the
 packages, and a package dropped later is an update, installed at the next start. A fresh unit
 goes through factory loading and update before the first production boot. Later starts reuse

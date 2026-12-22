@@ -316,6 +316,24 @@ or disabled, the app logs and displays the platform setup hint in the sidebar on
 when starting the head unit (on Windows, enabling the Windows Hypervisor Platform optional
 feature and restarting).
 
+## Data folder
+
+Everything the app writes is in one folder: the unpacked runtime, the prepared firmware and its
+keys, the emulated unit's storage, the settings and the logs. These documents call it
+`nactwin-data`.
+
+- **By default** it is `nactwin-data` beside the executable, on every platform.
+- **As a Mac app bundle** (`nactwin.app`) the app uses `~/Library/Application Support/nactwin`.
+  Files added inside the bundle would break its signature, and macOS may run a downloaded app from a
+  read-only copy. The same program outside a bundle keeps its data beside itself.
+- **If the executable's folder can't be written**, it is the platform's folder for application data:
+  `%LOCALAPPDATA%\nactwin\data` on Windows, `~/.local/share/nactwin` on Linux, and the folder above
+  on a Mac.
+- **`--data-dir <dir>`** takes precedence over all of these.
+
+To remove everything, quit the app and delete that folder and the executable or the app. In the
+Mac's Finder, Go > Go to Folder opens the path above.
+
 ## What is installed
 
 Like the unit in the car, the emulated one keeps what is installed on it: the firmware, the
