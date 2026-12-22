@@ -96,7 +96,7 @@ right-hand drawer (*Anzeigen, Minimal, Personal, Navigation, Fahrhilfen*; 770 ms
 animation), moves the highlight bar with an interruptible 183 ms glide or 249 ms wrap, and switches
 views with the 1.05 s 6×10 mosaic transition on push or after a 4 s idle timeout. In *Navigation*
 when no live LVDS2 picture is shown, active CAN turn-by-turn guidance renders by default (disable
-with `--no-cluster-guidance`), falling back to the dark waiting backdrop with sparse bricks and the
+with `--no-cluster-guidance`), falling back to a plain dark field with the
 unmapped-area notice (*Nicht kartographierter Bereich* in German, *Unmapped area* in English) when
 idle; *Fahrhilfen* shows the full driving-assist road view; *Minimal* hides the speed-tape
 graduations, left checkerboard and fuel gauge behind the plain dark left canvas and right-edge dark

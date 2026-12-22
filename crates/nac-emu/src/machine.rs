@@ -78,12 +78,25 @@ fn kernel_command_line(board: Board, boot: Boot, renderer: Renderer, extra: &[St
     append
 }
 
-/// The most CPUs the machine can have (matches `CONFIG_NR_CPUS=8` in `emu/kernel/nac-common.config`).
+/// The most CPUs the machine can have (matches `CONFIG_NR_CPUS=8` in `emu/kernel/nac-common.config`),
+/// and what it gets on a host that has them. The unit has [`UNIT_CPUS`], but translating its
+/// programs costs so much that as many here leave a boot no reserve: services miss their start
+/// timeouts, the unit restarts itself or the cluster's map stays away.
 pub const MAX_CPUS: u32 = 8;
 
-/// The unit's CPU cores (an i.MX6 Quad): the default, so the firmware sees the machine it was
-/// built for.
+/// The unit's CPU cores (an i.MX6 Quad), and the fewest the machine gets by default.
 pub const UNIT_CPUS: u32 = 4;
+
+/// The host's logical processors.
+pub fn host_cpus() -> u32 {
+    let count = std::thread::available_parallelism().map_or(1, usize::from);
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+/// The machine's CPUs on a host with `host` logical processors.
+fn default_cpus(host: u32) -> u32 {
+    host.clamp(UNIT_CPUS, MAX_CPUS)
+}
 
 /// Default guest RAM in MiB (5 GiB): the unit's 2 GB plus the emulation's overhead.
 pub const DEFAULT_MEMORY_MIB: u32 = 5120;
@@ -208,8 +221,8 @@ pub struct MachineConfig {
     /// Where the machine's working files go: the initramfs, the device tree, the logs and QEMU's
     /// pid file.
     pub run_dir: PathBuf,
-    /// Virtual CPUs, from 1 to [`MAX_CPUS`]; defaults to the unit's [`UNIT_CPUS`]. Each vCPU runs
-    /// on a host thread; the firmware runs on up to [`MAX_CPUS`] cores as well.
+    /// Virtual CPUs, from 1 to [`MAX_CPUS`]; by default as many as the host has, but at least
+    /// [`UNIT_CPUS`]. Each vCPU runs on a host thread.
     pub cpus: u32,
     /// Guest RAM in MiB; defaults to [`DEFAULT_MEMORY_MIB`].
     pub memory_mib: u32,
@@ -239,7 +252,7 @@ pub struct MachineConfig {
 
 impl MachineConfig {
     /// A configuration with the defaults: the unit's NAND, its eMMC and the master key
-    /// (`device-key.bin`) next to it, a telematics box, [`UNIT_CPUS`] virtual CPUs,
+    /// (`device-key.bin`) next to it, a telematics box, up to [`MAX_CPUS`] virtual CPUs,
     /// [`DEFAULT_MEMORY_MIB`] MiB RAM, free ports,
     /// no payload, no share, no sound and [`Gpu::Auto`] graphics.
     pub fn new(
@@ -270,9 +283,7 @@ impl MachineConfig {
             payload: Vec::new(),
             share: None,
             run_dir: run_dir.into(),
-            // After the legacy cgroup controller-order fix, the unit's four cores meet the car's
-            // boot and map timeline with lower host CPU use and no stalls.
-            cpus: UNIT_CPUS,
+            cpus: default_cpus(host_cpus()),
             memory_mib: DEFAULT_MEMORY_MIB,
             ports: None,
             boot_mode: None,
@@ -622,6 +633,7 @@ pub(crate) mod tests {
         );
         config.device_key = "/m/device-key,1.bin".into();
         config.emmc.image = "/m/emmc,1.img".into();
+        config.cpus = MAX_CPUS; // whatever this host has
         config
     }
 
@@ -676,7 +688,7 @@ pub(crate) mod tests {
         let bootloader = Boot::default().parameters().join(" ");
         let expected = format!("console=ttyS0 {KERNEL_PARAMETERS} {bootloader}");
         assert_eq!(values(&args, "-append"), [expected]);
-        assert_eq!(values(&args, "-smp"), ["4"]);
+        assert_eq!(values(&args, "-smp"), ["8"]);
         assert_eq!(values(&args, "-m"), [DEFAULT_MEMORY_MIB.to_string()]);
         assert_eq!(values(&args, "-dtb"), [config.device_tree_path().to_string_lossy()]);
         assert!(args.contains(&"-no-reboot".to_owned()), "each start goes through the host");
@@ -684,6 +696,11 @@ pub(crate) mod tests {
         assert_eq!(values(&args, "-cpu"), ["host"]);
         assert_eq!(values(&args, "-accel"), ["whpx"]);
         assert_eq!(values(&args, "-pidfile"), [config.pid_file_path().to_string_lossy()]);
+    }
+
+    #[test]
+    fn the_machine_gets_the_hosts_processors_within_limits() {
+        assert_eq!([2, 4, 6, 8, 24].map(default_cpus), [4, 4, 6, 8, 8]);
     }
 
     #[test]

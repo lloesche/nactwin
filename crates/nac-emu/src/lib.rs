@@ -95,7 +95,7 @@ pub use gpu::Gpu;
 use gpu::Renderer;
 pub use initramfs::GuestFile;
 pub use machine::{
-    DEFAULT_MEMORY_MIB, Endpoints, MAX_CPUS, MachineConfig, Ports, UNIT_CPUS, Update,
+    DEFAULT_MEMORY_MIB, Endpoints, MAX_CPUS, MachineConfig, Ports, UNIT_CPUS, Update, host_cpus,
 };
 use nac_image::bootloader::BootMode;
 use nac_image::factory::{CodingReport, vehicle_calibration};

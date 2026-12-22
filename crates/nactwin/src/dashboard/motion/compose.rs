@@ -439,6 +439,10 @@ pub fn required_layers() -> impl Iterator<Item = &'static str> {
         .chain(startup::required_layers())
 }
 
+/// The plain dark field in which `Navigation` waits for a picture: the Personal view's without its
+/// tiles.
+const NAVIGATION_FIELD: Paint = Paint::Layer(PERSONAL_BACKGROUND[0]);
+
 /// Display list for the asleep upper panel (`UpperDisplay::Dark`): only the black map slot.
 pub fn steady_asleep() -> Vec<Op> {
     vec![Op::layer("lvds-navigation")]
@@ -820,7 +824,7 @@ fn push_pane(
             push_clipped(ops, Paint::Guidance { rect: pane }, road_alpha, nav_clip);
         }
         ClusterView::Navigation => {
-            push_clipped(ops, Paint::Group(&PERSONAL_BACKGROUND), tex_alpha, nav_clip);
+            push_clipped(ops, NAVIGATION_FIELD, tex_alpha, nav_clip);
             push_clipped(ops, Paint::NavigationWaiting, road_alpha, nav_clip);
         }
         ClusterView::Fahrhilfen if scene.acc_callout && tex_alpha == road_alpha => {
@@ -1338,10 +1342,10 @@ mod tests {
         assert_eq!(open.clip, None);
     }
     #[test]
-    fn navigation_waiting_uses_sparse_backdrop_and_notice_without_split_road() {
+    fn navigation_waiting_shows_a_plain_field_and_a_notice() {
         let t = timing();
         let waiting = steady_cluster(ClusterView::Navigation, Scene::default(), t);
-        assert!(waiting.contains(&Op::clipped(Paint::Group(&PERSONAL_BACKGROUND), 1.0, t.pane)));
+        assert!(waiting.contains(&Op::clipped(NAVIGATION_FIELD, 1.0, t.pane)));
         assert!(waiting.contains(&Op::clipped(Paint::NavigationWaiting, 1.0, t.pane)));
         assert!(!waiting.iter().any(|op| match op.paint {
             Paint::Layer(id) => matches!(id, "split-road" | "split-texture"),
@@ -1349,7 +1353,7 @@ mod tests {
             _ => false,
         }));
 
-        // During ignition reveal, the sparse backdrop fades in ahead of the waiting notice.
+        // During ignition reveal, the plain field fades in ahead of the waiting notice.
         let mid_reveal = reveal_frame(
             RevealOrigin::STEADY_PRE_START,
             1550.0,
@@ -1359,8 +1363,8 @@ mod tests {
         );
         let bg = mid_reveal
             .iter()
-            .find(|op| op.paint == Paint::Group(&PERSONAL_BACKGROUND))
-            .expect("sparse backdrop must fade in during reveal");
+            .find(|op| op.paint == NAVIGATION_FIELD)
+            .expect("plain field must fade in during reveal");
         let notice = mid_reveal
             .iter()
             .find(|op| op.paint == Paint::NavigationWaiting)
@@ -1376,7 +1380,7 @@ mod tests {
         ] {
             let ops = steady_cluster(ClusterView::Navigation, active, t);
             assert!(!ops.iter().any(|op| op.paint == Paint::NavigationWaiting));
-            assert!(!ops.iter().any(|op| op.paint == Paint::Group(&PERSONAL_BACKGROUND)));
+            assert!(!ops.iter().any(|op| op.paint == NAVIGATION_FIELD));
         }
     }
 

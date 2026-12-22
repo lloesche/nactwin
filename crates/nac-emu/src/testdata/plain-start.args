@@ -5,7 +5,7 @@ host
 -accel
 whpx
 -smp
-4
+8
 -m
 5120
 -kernel

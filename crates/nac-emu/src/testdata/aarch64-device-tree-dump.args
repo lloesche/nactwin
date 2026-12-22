@@ -5,7 +5,7 @@ host
 -accel
 hvf
 -smp
-4
+8
 -m
 5120
 -machine

@@ -228,7 +228,7 @@ and BSI/climate/park-aid/CDC messages (`0x224`, `0x1a9`, `0x19b`, `0x364`, `0x1d
   and `0x129` guidance frames, while `0x1e9` leaves the map speed-limit field invalid (`0xff`,
   display authorization `0`) because the car's front camera (MFC, not yet emulated) supplies road
   sign limits instead of the map database (**seen live**). Until a live LVDS2 frame arrives in
-  `FullScreen`, the right pane shows the dark waiting backdrop with sparse hatched bricks and the
+  `FullScreen`, the right pane shows a plain dark field with the
   unmapped-area notice (*Nicht kartographierter Bereich* in German, *Unmapped area* in English)
   when idle, or CAN turn-by-turn guidance (maneuver pictogram or dynamic 15-segment intersection
   rose, 8-segment bargraph, distance, street name and ETA) when a route is active; in `Window`

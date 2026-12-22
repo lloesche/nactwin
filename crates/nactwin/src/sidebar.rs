@@ -166,6 +166,10 @@ impl Sidebar {
             machine_running,
         } = view;
         unit_status(session, vehicle, attached, display, vuc_status).show(ui);
+        let warning = if attached { None } else { few_cpus_warning(nac_emu::host_cpus()) };
+        optional_row(ui, warning, |ui, warning| {
+            ui.label(RichText::new(warning).color(ERROR_TEXT));
+        });
 
         ui.separator();
         let overwrite = optional_row(ui, self.settings.read_error(), |ui, error| {
@@ -810,6 +814,17 @@ fn unit_color(unit: Unit) -> Color32 {
     }
 }
 
+/// Warns about a host with too few logical processors for a reliable boot.
+fn few_cpus_warning(host: u32) -> Option<String> {
+    let wanted = nac_emu::MAX_CPUS;
+    (host < wanted).then(|| {
+        format!(
+            "This computer has only {host} logical processors. The head unit needs {wanted}: it \
+             may start slowly, restart by itself or show no map in the instrument cluster."
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -974,5 +989,11 @@ mod tests {
         );
         assert!(text_center(&frame.shapes, "Stop").is_none());
         assert!(text_center(&frame.shapes, "Speed").is_none());
+    }
+
+    #[test]
+    fn a_host_with_fewer_processors_than_the_machine_wants_is_warned_about() {
+        assert!(few_cpus_warning(6).unwrap().contains("only 6 logical processors"));
+        assert_eq!([8, 24].map(few_cpus_warning), [None, None]);
     }
 }

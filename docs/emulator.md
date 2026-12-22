@@ -924,12 +924,15 @@ first line; a client attaching later sees what follows (and `serial.log` has the
 
 The x86-64 virtual machine runs the guest kernel natively on the host CPU under WHPX (Windows) or
 KVM (Linux), while the firmware's ARMv7 userland processes are translated by `qemu-arm` (see
-[usermode.md](usermode.md)). The machine has the unit's four cores by default. With
-[`nac-cgroup-proc-order.patch`](../emu/kernel/nac-cgroup-proc-order.patch) removing the boot
-cgroup retry storm, four virtual CPUs meet the car's timeline with zero stalls and lower host
-CPU use: on warm WHPX boots, Navigation-last reaches the touchscreen map in 25 s (cluster 21 s,
-operational 61 s) versus 22 s with six and 21 s with eight, and Radio-last renders the unprompted
-cluster map in 40 s (versus 32 s with six and 29 s with eight).
+[usermode.md](usermode.md)). The machine has eight virtual CPUs, or as many as the host has logical
+processors, but at least the unit's four; the app warns below eight. With four, the translated
+programs keep every CPU busy for half a minute after the start, with up to 60 of them waiting, and
+it is down to chance who misses a time limit: in about four of ten warm WHPX boots
+`keyprovider.service` exceeded its 10 s (the unit then restarts itself), and in some the navigation's
+`GenKit` never started its cluster display, so the instrument cluster stayed without a map. With
+eight, `keyprovider` takes 2 to 3 s and the firmware reports its HMI ready after 9 s instead of 20.
+[`nac-cgroup-proc-order.patch`](../emu/kernel/nac-cgroup-proc-order.patch) removes a retry storm
+that wasted more of that time.
 
 Use `--cpus` with `nac-boot` or `nac-check` to override the core count;
 [`MachineConfig::cpus`](../crates/nac-emu/src/machine.rs) accepts 1 to 8 (`MAX_CPUS = 8`, limited
