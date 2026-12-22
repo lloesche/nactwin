@@ -6,9 +6,11 @@
 //! ```
 //!
 //! Each stream has to run at its pace while another program is refused it, and be free again once
-//! closed. Playback is silence. A stream some program of the unit holds is skipped. It prints
-//! each check and fails if one does. See `docs/sound.md`.
+//! closed. Playback is silence. A stream some program of the unit holds is skipped. Audio injected
+//! into the microphone has to come back at its level. It prints each check and fails if one does.
+//! See `docs/sound.md`.
 
+mod mic;
 mod pcm;
 
 use std::io;
@@ -27,48 +29,55 @@ const STREAMS: [(&str, u32, Direction, u32); 8] = [
     ("imxesai", 2, Direction::Capture, 48_000),
     ("soundbluetooth", 0, Direction::Capture, 8_000),
     // The microphone, as speech recognition opens it.
-    ("soundsoundgener", 1, Direction::Capture, 16_000),
+    (mic::CARD, mic::DEVICE, Direction::Capture, mic::RATE),
 ];
 /// How long a running stream may take to have room, or data, for the next period.
 const STALLED: Duration = Duration::from_secs(2);
 
 fn main() -> ExitCode {
-    let mut failed = 0;
-    for (card, device, direction, rate) in STREAMS {
-        let stream = format!("{card},{device} {direction:?}");
-        let verdict = match check(card, device, direction, rate) {
+    let mut failed = false;
+    let mut report = |check: &str, result: io::Result<Outcome>| {
+        let verdict = match result {
             Ok(Outcome::Passed) => "ok".to_owned(),
-            Ok(Outcome::InUse) => "skipped (in use)".to_owned(),
-            Ok(Outcome::Shared) => "FAILED: a second program could open it".to_owned(),
-            Err(err) => format!("FAILED: {err}"),
+            Ok(Outcome::Skipped(why)) => format!("skipped ({why})"),
+            Err(err) if is_busy(&err) => "skipped (in use)".to_owned(),
+            Err(err) => {
+                failed = true;
+                format!("FAILED: {err}")
+            }
         };
-        failed += usize::from(verdict.starts_with("FAILED"));
-        println!("{stream}: {verdict}");
+        println!("{check}: {verdict}");
+    };
+    for (card, device, direction, rate) in STREAMS {
+        let check = format!("{card},{device} {direction:?}");
+        report(&check, check_stream(card, device, direction, rate));
     }
-    if failed == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+    report("microphone level", mic::check_driver(STALLED).map(|()| Outcome::Passed));
+    let voice = if mic::has_voice() {
+        mic::check_voice().map(|()| Outcome::Passed)
+    } else {
+        Ok(Outcome::Skipped("no arecord"))
+    };
+    report("microphone level through pcm.voice", voice);
+    if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS }
 }
 
 enum Outcome {
     Passed,
-    /// Another program held the stream from the start.
-    InUse,
-    /// The stream could be opened twice.
-    Shared,
+    Skipped(&'static str),
 }
 
-fn check(card: &str, device: u32, direction: Direction, rate: u32) -> io::Result<Outcome> {
+/// Fails with `EBUSY` if another program holds the stream from the start.
+fn check_stream(card: &str, device: u32, direction: Direction, rate: u32) -> io::Result<Outcome> {
     let open = || Pcm::open(card, device, direction);
     // Twice: a closed stream has to work for the next program too.
     for _ in 0..2 {
-        let first = match open() {
-            Err(err) if is_busy(&err) => return Ok(Outcome::InUse),
-            first => first?,
-        };
+        let first = open()?;
         // As on the unit, a stream has one user; refusing the second must not disturb the first.
         match open() {
             Err(err) if is_busy(&err) => {}
             Err(err) => return Err(err),
-            Ok(_) => return Ok(Outcome::Shared),
+            Ok(_) => return Err(io::Error::other("a second program could open it")),
         }
         first.run_for_a_second(rate, STALLED)?;
     }

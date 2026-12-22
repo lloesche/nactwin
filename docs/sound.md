@@ -96,12 +96,12 @@ What the firmware plays leaves the machine through a **virtio sound device** (QE
   stream (stream 5) when enabled via `/sys/class/misc/nac_mic/enabled`. For host privacy, stream 5
   is configured and started only while the guest capture stream is actively running and enabled,
   and is stopped and released immediately when capture stops, closes, or is muted—so the host's
-  microphone stays closed while the unit is idle or muted. Because `pcm.voice` applies a `16×`
-  (`+24 dB`) linear gain (`ttable { 0.0 16 }`) to compensate for the Dirana3 front end, the driver
-  downmixes stereo host capture (`(L + R) / 2`) to mono while attenuating by `1/16` (`-24 dB`,
-  i.e. `(L + R) / 32` for multi-channel or `s / 16` for mono) on channel 0 and zeroes remaining
-  channels so speech recognition receives unclipped 16-bit PCM. When muted, the stream runs on a
-  kernel timer delivering silence. Writing raw 16 kHz mono `S16_LE` PCM to `/dev/nac_mic` feeds
+  microphone stays closed while the unit is idle or muted. `pcm.voice` reads channel 0 at its
+  recorded level: the firmware's ALSA library is built without floating point and counts route
+  gains in sixteenths, so the `16` of `ttable { 0.0 16 }` is 100 %, not a 16-fold gain. The driver
+  therefore passes the level through: it averages a stereo host capture onto channel 0 and
+  silences the other channels. When muted, the stream runs on a kernel timer delivering
+  silence. Writing raw 16 kHz mono `S16_LE` PCM to `/dev/nac_mic` feeds
   deterministic test audio into the same capture stream (immediately pausing host capture while
   queued and restoring it when drained); reading `/dev/nac_mic` reports live capture state
   transitions (`'1'`/`'0'`) to `nac-vucd` so the app can display a live microphone indicator;
@@ -143,6 +143,8 @@ closes it.
 
 [`nac-sound-test`](../guest/crates/nac-sound-test) checks the streams the firmware uses: that a
 second open is refused, that the first still runs at its pace, and that the stream works again
-after a close. It plays silence, and skips streams the unit's programs hold. Install it with
+after a close. It plays silence, and skips streams the unit's programs hold. It also writes test
+audio to `/dev/nac_mic` and expects it back sample for sample, from the driver and from
+`pcm.voice` as the firmware's `arecord` records it. Install it with
 `nac-boot --payload /usr/bin/nac-sound-test=<target>/x86_64-unknown-linux-musl/release/nac-sound-test`
 and run `nac-sound-test` in the guest's root shell.

@@ -15,7 +15,7 @@ pub enum Direction {
 }
 
 /// Every stream here is mono `S16_LE`.
-type Sample = i16;
+pub type Sample = i16;
 
 /// `struct snd_interval`: a parameter's range.
 #[repr(C)]
@@ -107,18 +107,16 @@ impl Pcm {
     }
 
     /// Plays, or records, a second at `rate`: several times the stream's buffer, so it only ends
-    /// if the stream runs. Fails if the stream makes no progress for `stalled`.
-    pub fn run_for_a_second(&self, rate: u32, stalled: Duration) -> io::Result<()> {
+    /// if the stream runs. Fails if the stream makes no progress for `stalled`. Returns what it
+    /// recorded, or the silence it played.
+    pub fn run_for_a_second(&self, rate: u32, stalled: Duration) -> io::Result<Vec<Sample>> {
         const BUFFER_PERIODS: u32 = 4;
         let period = rate / 25;
         self.set_parameters(rate, period, BUFFER_PERIODS)?;
         self.control(PREPARE)?;
-        let mut samples = vec![0; period as usize];
         match self.direction {
             Direction::Playback => {
-                for _ in 0..BUFFER_PERIODS {
-                    self.transfer(&mut samples, stalled)?;
-                }
+                self.transfer(&mut vec![0; (BUFFER_PERIODS * period) as usize], stalled)?;
                 // The write above may have started it (the default start threshold).
                 match self.control(START) {
                     Err(err) if err.raw_os_error() == Some(libc::EBADFD) => {}
@@ -127,10 +125,11 @@ impl Pcm {
             }
             Direction::Capture => self.control(START)?,
         }
-        for _ in 0..rate / period {
-            self.transfer(&mut samples, stalled)?;
+        let mut second = vec![0; rate as usize];
+        for samples in second.chunks_mut(period as usize) {
+            self.transfer(samples, stalled)?;
         }
-        Ok(())
+        Ok(second)
     }
 
     fn set_parameters(&self, rate: u32, period: u32, periods: u32) -> io::Result<()> {

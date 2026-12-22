@@ -202,8 +202,8 @@ new file mode 100644
 +int nac_host_release(struct nac_host_stream *hs);
 +
 +extern const struct snd_pcm_ops nac_mic_ops;
-+/* Downmixes L+R to mono (when channels >= 2) and scales by 1/16 onto ch0, zeroing other ch. */
-+void nac_mic_attenuate(void *buf, size_t bytes, unsigned int channels);
++/* Averages L and R onto channel 0 and silences the other channels; mono stays as it is. */
++void nac_mic_downmix(void *buf, size_t bytes, unsigned int channels);
 +void nac_mic_init(struct nac_audio *audio);
 +void nac_mic_cleanup(struct nac_audio *audio);
 +
@@ -621,8 +621,8 @@ new file mode 100644
 +						    xfer->period * period_bytes;
 +
 +					if (le32_to_cpu(xfer->status.status) == VIRTIO_SND_S_OK)
-+						nac_mic_attenuate(dst, period_bytes,
-+								  substream->runtime->channels);
++						nac_mic_downmix(dst, period_bytes,
++								substream->runtime->channels);
 +					else
 +						memset(dst, 0, period_bytes);
 +				}
@@ -1127,18 +1127,18 @@ diff --git a/sound/nac-audio/nac-mic.c b/sound/nac-audio/nac-mic.c
 new file mode 100644
 --- /dev/null
 +++ b/sound/nac-audio/nac-mic.c
-@@ -0,0 +1,671 @@
+@@ -0,0 +1,660 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * nac-mic: microphone capture stream (hw:soundsoundgener,1) and /dev/nac_mic.
 + *
-+ * Speech recognition opens pcm.voice (/etc/asound.conf), which routes channel 0 of
-+ * hw:soundsoundgener,1 capture with a 16x (+24 dB) linear gain. When enabled via
++ * Speech recognition opens pcm.voice (/etc/asound.conf), which takes channel 0 of
++ * hw:soundsoundgener,1 capture at 100% (the ttable's 16, in the firmware's integer-only ALSA
++ * library), so the level passes through here unchanged. When enabled via
 + * /sys/class/misc/nac_mic/enabled, this module forwards QEMU virtio-sound capture stream 5
-+ * (downmixing L+R to mono when channels >= 2 and attenuating by 1/16 on channel 0) only while
-+ * ALSA has the stream triggered START, and stops and releases stream 5 immediately on stop,
-+ * close, or mute so the host microphone never stays open while idle. Deterministic 16 kHz mono
-+ * S16_LE PCM may be written to /dev/nac_mic for tests.
++ * (L and R averaged onto channel 0) only while ALSA has the stream triggered START, and stops
++ * and releases stream 5 immediately on stop, close, or mute so the host microphone never stays
++ * open while idle. Deterministic 16 kHz mono S16_LE PCM may be written to /dev/nac_mic for tests.
 + */
 +
 +#include <linux/fs.h>
@@ -1149,33 +1149,23 @@ new file mode 100644
 +#include "nac-audio.h"
 +
 +/*
-+ * Downmixes L+R to mono when channels >= 2 ((l + r) / 32), or scales mono by 1/16 (s / 16),
-+ * placing the -24 dB result on channel 0 and zeroing remaining channels to compensate for
-+ * /etc/asound.conf's pcm.voice ttable { 0.0 16 } (+24 dB linear gain on Mic1 = channel 0).
++ * pcm.voice reads channel 0 only, so a stereo capture's average goes there and the other channels
++ * are silent. The average of two samples always fits a sample; their sum needs the s32.
 + */
-+void nac_mic_attenuate(void *buf, size_t bytes, unsigned int channels)
++void nac_mic_downmix(void *buf, size_t bytes, unsigned int channels)
 +{
 +	__le16 *p = buf;
 +	size_t samples = bytes / sizeof(__le16);
 +	size_t i;
 +
-+	if (channels >= 2) {
-+		for (i = 0; i + channels <= samples; i += channels) {
-+			s32 l = (s16)le16_to_cpu(p[i]);
-+			s32 r = (s16)le16_to_cpu(p[i + 1]);
-+			s32 mono = (l + r) / 32;
-+			unsigned int c;
++	if (channels < 2)
++		return;
++	for (i = 0; i + channels <= samples; i += channels) {
++		s32 l = (s16)le16_to_cpu(p[i]);
++		s32 r = (s16)le16_to_cpu(p[i + 1]);
 +
-+			p[i] = cpu_to_le16((u16)(s16)mono);
-+			for (c = 1; c < channels; c++)
-+				p[i + c] = 0;
-+		}
-+	} else {
-+		for (i = 0; i < samples; i++) {
-+			s32 s = (s16)le16_to_cpu(p[i]);
-+
-+			p[i] = cpu_to_le16((u16)(s16)(s / 16));
-+		}
++		memset(&p[i], 0, channels * sizeof(__le16));
++		p[i] = cpu_to_le16((u16)((l + r) / 2));
 +	}
 +}
 +
@@ -1205,7 +1195,7 @@ new file mode 100644
 +	return has;
 +}
 +
-+/* Fills one DMA period from the injection ring buffer (attenuated by 1/16) or silence. */
++/* Fills one DMA period from the injection ring buffer or with silence. */
 +static void nac_mic_fill_timer_period(struct nac_audio *audio, struct snd_pcm_substream *substream,
 +				      unsigned int period_idx)
 +{
@@ -1224,11 +1214,10 @@ new file mode 100644
 +	for (frame = 0; frame < runtime->period_size && mic->inject_len >= sizeof(__le16); frame++) {
 +		u8 lo = mic->inject_buf[mic->inject_tail];
 +		u8 hi = mic->inject_buf[(mic->inject_tail + 1) % NAC_MIC_INJECT_BYTES];
-+		s32 sample = (s16)((u16)lo | ((u16)hi << 8));
 +
 +		mic->inject_tail = (mic->inject_tail + 2) % NAC_MIC_INJECT_BYTES;
 +		mic->inject_len -= 2;
-+		dst[frame * channels] = cpu_to_le16((u16)(s16)(sample / 16));
++		dst[frame * channels] = cpu_to_le16((u16)lo | ((u16)hi << 8));
 +	}
 +}
 +
@@ -1523,8 +1512,8 @@ new file mode 100644
 +}
 +
 +/*
-+ * Capture position advances strictly on completed, attenuated periods so ALSA never reads an
-+ * in-flight QEMU buffer before nac_vq_done finishes attenuating it, and switching backends on
++ * Capture position advances strictly on completed, downmixed periods so ALSA never reads an
++ * in-flight QEMU buffer before nac_vq_done finishes downmixing it, and switching backends on
 + * mute never moves hw_ptr backwards.
 + */
 +static snd_pcm_uframes_t nac_mic_pointer(struct snd_pcm_substream *substream)
