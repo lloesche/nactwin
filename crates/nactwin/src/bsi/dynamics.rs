@@ -185,6 +185,14 @@ impl DrivingCommand {
                 | Self::Steering(_)
         )
     }
+
+    pub(super) fn is_release(self) -> bool {
+        match self {
+            Self::Steering(None) => true,
+            Self::Pedals { gas, brake } => clamp_percent(gas) <= 0.0 && clamp_percent(brake) <= 0.0,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -535,11 +543,17 @@ impl VehicleDynamics {
             self.gas_pedal_pct = 0.0;
             self.brake_pedal_pct = 0.0;
         }
-        if let DriverDemand::TargetSpeed(cur) = self.demand {
+        if to == GearSelector::Neutral {
+            if matches!(self.demand, DriverDemand::TargetSpeed(_)) {
+                self.demand = DriverDemand::Idle;
+            }
+        } else if coasting_takeover && !matches!(self.demand, DriverDemand::Pedals { .. }) {
+            let present_kmh =
+                ((self.speed_mps * 3.6).round() as f32).clamp(0.0, to.max_speed_kmh());
+            self.demand = DriverDemand::TargetSpeed(present_kmh);
+        } else if let DriverDemand::TargetSpeed(cur) = self.demand {
             let next_target = if to == GearSelector::Park || reversing_direction {
                 0.0
-            } else if coasting_takeover {
-                ((self.speed_mps * 3.6).round() as f32).clamp(0.0, to.max_speed_kmh())
             } else {
                 cur.clamp(0.0, to.max_speed_kmh())
             };

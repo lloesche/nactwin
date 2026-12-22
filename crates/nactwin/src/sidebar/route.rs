@@ -221,8 +221,6 @@ impl Editor {
 
     fn submit(&mut self, settings: &mut UserSettings) -> (bool, Option<RouteCommand>) {
         self.error = None;
-        let (geocode_url, route_url) = service_urls(settings);
-        self.route_lookup.set_urls(geocode_url, route_url);
 
         let start = self.place_input.trim().to_owned();
         let dest = self.destination_input.trim().to_owned();

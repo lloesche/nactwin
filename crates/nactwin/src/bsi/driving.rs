@@ -10,8 +10,8 @@ use std::time::Instant;
 use nac_vuc::protocol::HostMessage;
 
 use super::dynamics::{
-    DRIVING_TICK, DrivingCommand, GearSelector, LongitudinalInput, MAX_FORWARD_KMH, MAX_STEP_SECS,
-    ShiftRejected, VehicleDynamics, WheelGeometry,
+    DRIVING_TICK, DrivingCommand, GearSelector, LongitudinalInput, MAX_STEP_SECS, ShiftRejected,
+    VehicleDynamics, WheelGeometry,
 };
 use super::regulation::CRUISE_MIN_KMH;
 use super::{Bsi, BsiUpdate, RegulationDisplay, RegulationMode, RegulationStatus};
@@ -115,29 +115,32 @@ impl Bsi {
 
     /// Applies one non-gear driving control or CAN `0x1A9` trip reset at `now`.
     /// No-op commands preserve the untouched parked baseline.
+    /// Control releases (`Steering(None)` and `Pedals { gas <= 0, brake <= 0 }`) are accepted
+    /// regardless of battery or ignition state so a held control never stays stuck across
+    /// power-off or battery disconnect.
     pub fn apply_driving(&mut self, cmd: DrivingCommand, now: Instant) -> BsiUpdate {
-        self.when_powered(|bsi| {
-            if cmd.needs_ignition() && !bsi.can.is_ignition_on() {
+        if !cmd.is_release() {
+            if !self.battery_connected || (cmd.needs_ignition() && !self.can.is_ignition_on()) {
                 return BsiUpdate::default();
             }
             if matches!(cmd, DrivingCommand::TargetSpeed(_))
                 || matches!(cmd, DrivingCommand::Pedals { brake, .. } if brake > 0.0)
             {
-                bsi.regulation.pause_cruise();
+                self.regulation.pause_cruise();
             }
-            let was_held = bsi.dynamics.steering_wheel_held();
-            if !bsi.dynamics.apply_command(cmd) {
-                return BsiUpdate::default();
-            }
-            if was_held
-                && !bsi.dynamics.steering_wheel_held()
-                && let Some(driver) = &mut bsi.route_driver
-            {
-                // Letting go of the wheel takes over steering from the wheel's present angle.
-                driver.follower.take_over(f64::from(bsi.dynamics.inputs().steering_deg));
-            }
-            BsiUpdate { messages: bsi.sync_driving_to_can(now), demand: None }
-        })
+        }
+        let was_held = self.dynamics.steering_wheel_held();
+        if !self.dynamics.apply_command(cmd) {
+            return BsiUpdate::default();
+        }
+        if was_held
+            && !self.dynamics.steering_wheel_held()
+            && let Some(driver) = &mut self.route_driver
+        {
+            // Letting go of the wheel takes over steering from the wheel's present angle.
+            driver.follower.take_over(f64::from(self.dynamics.inputs().steering_deg));
+        }
+        self.when_powered(|bsi| BsiUpdate { messages: bsi.sync_driving_to_can(now), demand: None })
     }
 
     /// Returns moving vehicle state cleanly to parked while preserving cumulative car counters
@@ -171,9 +174,9 @@ impl Bsi {
     }
 
     /// Longitudinal demand priority: direct user pedals (with cruise floor / limiter gas cap) ->
-    /// active cruise control (>= 40 km/h in D/M, coasting on overspeed) -> route driver's road
-    /// speed (capped by limiter) -> sidebar target speed (capped by limiter) -> nobody active
-    /// (coasts in N, creeps gently in D/M/R).
+    /// route driver's road speed (lowered only by active cruise or limiter) -> active cruise
+    /// control without a route (>= 40 km/h in D/M, coasting on overspeed) -> sidebar target speed
+    /// (capped by limiter) -> nobody active (coasts in N, creeps gently in D/M/R).
     fn longitudinal_input(&self, route_speed_kmh: Option<f32>) -> LongitudinalInput {
         let (active_cruise, active_limit) = self.active_regulation();
 
@@ -184,10 +187,11 @@ impl Bsi {
                 cruise_kmh: active_cruise,
                 limit_kmh: active_limit,
             }
+        } else if let Some(speed) = route_speed_kmh {
+            let cap = active_cruise.or(active_limit);
+            LongitudinalInput::TargetSpeed(cap.map_or(speed, |c| speed.min(c)))
         } else if let Some(cruise) = active_cruise {
             LongitudinalInput::Cruise(cruise)
-        } else if let Some(speed) = route_speed_kmh {
-            LongitudinalInput::TargetSpeed(speed)
         } else if let Some(target) = self.dynamics.target_speed() {
             LongitudinalInput::TargetSpeed(active_limit.map_or(target, |limit| target.min(limit)))
         } else {
@@ -269,14 +273,10 @@ impl Bsi {
     /// speed (the route driver keeps steering), and releasing either hands it back.
     fn step_route_and_control(&mut self) -> (LongitudinalInput, Option<i16>) {
         if self.route_driving() {
-            let limiter_kmh = self
-                .active_regulation()
-                .1
-                .map_or(MAX_FORWARD_KMH as u16, |limit| limit.round() as u16);
             let pose = self.dynamics.pose();
             let wheel_held = self.dynamics.steering_wheel_held();
             if let Some(driver) = self.route_driver.as_mut() {
-                let drive = driver.follower.drive(&pose, limiter_kmh);
+                let drive = driver.follower.drive(&pose);
                 driver.in_tunnel = drive.in_tunnel;
                 let steering = (!wheel_held).then_some(drive.steering_deg);
                 return (self.longitudinal_input(Some(drive.speed_kmh)), steering);
@@ -436,5 +436,152 @@ mod tests {
         assert_eq!(bsi.dynamics().speed_mps(), 0.0);
         assert!(!bsi.has_route());
         assert!(!update.messages.is_empty(), "must project parked CAN update to VUC");
+    }
+
+    #[test]
+    fn cruise_on_route_only_lowers_road_speed_and_stops_at_destination() {
+        use crate::events::{InputEvent, Key, KeyAction, LimitCruise, WheelButton};
+
+        let mut bsi = Bsi::default();
+        let mut now = Instant::now();
+        bsi.switch_ignition(true, now);
+        // 500 m at 50 km/h, then a sharp 90° corner and a destination 120 m later.
+        let route = Arc::new(
+            Route::from_points(&[
+                RoutePoint {
+                    position: Position::new(53.5400, 9.9500),
+                    limit_mps: Some(50.0 / 3.6),
+                    tunnel: Some(false),
+                },
+                RoutePoint {
+                    position: Position::new(53.5445, 9.9500),
+                    limit_mps: Some(50.0 / 3.6),
+                    tunnel: Some(false),
+                },
+                RoutePoint {
+                    position: Position::new(53.5445, 9.9518),
+                    limit_mps: Some(50.0 / 3.6),
+                    tunnel: Some(false),
+                },
+            ])
+            .unwrap(),
+        );
+        let _ = bsi.set_route(route);
+        bsi.shift(GearSelector::Drive, now).unwrap();
+
+        // Accelerate past 40 km/h so cruise can engage, then engage cruise at current speed (~45-50 km/h).
+        for _ in 0..70 {
+            now += DRIVING_TICK;
+            let _ = bsi.tick(now);
+        }
+        assert!(bsi.dynamics().speed_mps() * 3.6 >= 42.0);
+        let _ = bsi.apply(&InputEvent::LimitCruise(LimitCruise::Cruise), now);
+        let _ = bsi.apply(
+            &InputEvent::Key {
+                key: Key::Wheel(WheelButton::CruisePause),
+                action: KeyAction::Press,
+            },
+            now,
+        );
+        assert!(matches!(
+            bsi.regulation().display(),
+            Some(RegulationDisplay {
+                mode: RegulationMode::Cruise,
+                status: RegulationStatus::Active(_),
+            })
+        ));
+
+        // Even with cruise active, the route driver slows for the 90° corner and stops at the end.
+        let mut stopped = false;
+        for _ in 0..800 {
+            now += DRIVING_TICK;
+            let _ = bsi.tick(now);
+            if bsi.dynamics().speed_mps() == 0.0 {
+                stopped = true;
+                break;
+            }
+        }
+        assert!(stopped, "active cruise must not prevent stopping at the route destination");
+    }
+
+    #[test]
+    fn pedal_and_wheel_releases_apply_with_ignition_or_battery_off() {
+        let mut bsi = Bsi::default();
+        let now = Instant::now();
+        bsi.switch_ignition(true, now);
+        bsi.shift(GearSelector::Drive, now).unwrap();
+
+        // Hold gas pedal and steering wheel, then switch ignition off and release both.
+        let _ = bsi.apply_driving(DrivingCommand::Pedals { gas: 40.0, brake: 0.0 }, now);
+        let _ = bsi.apply_driving(DrivingCommand::Steering(Some(30)), now);
+        assert_eq!(bsi.dynamics().user_pedals(), Some((40.0, 0.0)));
+        assert!(bsi.dynamics().steering_wheel_held());
+
+        let _ = bsi.switch_ignition(false, now);
+        let _ = bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 0.0 }, now);
+        let _ = bsi.apply_driving(DrivingCommand::Steering(None), now);
+        assert_eq!(
+            bsi.dynamics().user_pedals(),
+            None,
+            "pedal release must apply even with ignition off"
+        );
+        assert!(
+            !bsi.dynamics().steering_wheel_held(),
+            "wheel release must apply even with ignition off"
+        );
+
+        // Repeat with 12 V battery disconnected.
+        let _ = bsi.switch_ignition(true, now);
+        let _ = bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 50.0 }, now);
+        let _ = bsi.apply_driving(DrivingCommand::Steering(Some(-25)), now);
+        bsi.disconnect_battery();
+        let _ = bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 0.0 }, now);
+        let _ = bsi.apply_driving(DrivingCommand::Steering(None), now);
+        assert_eq!(
+            bsi.dynamics().user_pedals(),
+            None,
+            "pedal release must apply even with battery disconnected"
+        );
+        assert!(
+            !bsi.dynamics().steering_wheel_held(),
+            "wheel release must apply even with battery disconnected"
+        );
+    }
+
+    #[test]
+    fn shifting_d_to_n_rolls_without_braking_and_re_engaging_takes_present_speed() {
+        let mut bsi = Bsi::default();
+        let mut now = Instant::now();
+        bsi.switch_ignition(true, now);
+        bsi.shift(GearSelector::Drive, now).unwrap();
+        let _ = bsi.apply_driving(DrivingCommand::TargetSpeed(60), now);
+        for _ in 0..100 {
+            now += DRIVING_TICK;
+            let _ = bsi.tick(now);
+        }
+        let speed_before_n = bsi.dynamics().speed_mps() * 3.6;
+        assert!(speed_before_n > 50.0, "expected > 50 km/h, got {speed_before_n}");
+
+        // Shifting D -> N drops TargetSpeed to Idle so the car rolls without service braking.
+        bsi.shift(GearSelector::Neutral, now).unwrap();
+        assert_eq!(bsi.dynamics().target_speed(), None);
+        for _ in 0..20 {
+            now += DRIVING_TICK;
+            let _ = bsi.tick(now);
+            assert_eq!(bsi.dynamics().brake_pedal(), 0.0, "D -> N must coast without braking");
+        }
+        let rolling_kmh = bsi.dynamics().speed_mps() * 3.6;
+        assert!(
+            rolling_kmh > speed_before_n - 10.0,
+            "car should only lose drag in N: before {speed_before_n:.1}, after 2 s {rolling_kmh:.1}"
+        );
+
+        // Leaving N back into D while rolling takes the present speed.
+        bsi.shift(GearSelector::Drive, now).unwrap();
+        let taken = bsi.dynamics().target_speed().expect("N -> D while rolling must take speed");
+        assert!(
+            (f64::from(taken) - rolling_kmh).abs() <= 1.0,
+            "N -> D must take present speed ({rolling_kmh:.1}), got {taken}"
+        );
     }
 }

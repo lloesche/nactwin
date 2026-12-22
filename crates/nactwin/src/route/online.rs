@@ -200,8 +200,6 @@ pub enum LookupOutcome {
 
 /// At most one in-flight address/route lookup worker, owning no app state.
 pub struct RouteLookup {
-    geocode_url: String,
-    route_url: String,
     addresses: Arc<NominatimService>,
     routes: Arc<OsrmService>,
     pending: Option<JoinHandle<Result<LookupOutcome, LookupError>>>,
@@ -215,23 +213,9 @@ impl Default for RouteLookup {
 
 impl RouteLookup {
     pub fn new(geocode_url: impl Into<String>, route_url: impl Into<String>) -> Self {
-        let geocode_url = geocode_url.into();
-        let route_url = route_url.into();
-        let addresses = Arc::new(NominatimService::new(geocode_url.clone()));
-        let routes = Arc::new(OsrmService::new(route_url.clone()));
-        Self { geocode_url, route_url, addresses, routes, pending: None }
-    }
-
-    /// Updates service URLs when settings change, rebuilding service instances only if changed.
-    pub fn set_urls(&mut self, geocode_url: &str, route_url: &str) {
-        if self.geocode_url != geocode_url {
-            self.geocode_url = geocode_url.to_owned();
-            self.addresses = Arc::new(NominatimService::new(geocode_url));
-        }
-        if self.route_url != route_url {
-            self.route_url = route_url.to_owned();
-            self.routes = Arc::new(OsrmService::new(route_url));
-        }
+        let addresses = Arc::new(NominatimService::new(geocode_url));
+        let routes = Arc::new(OsrmService::new(route_url));
+        Self { addresses, routes, pending: None }
     }
 
     pub fn is_running(&self) -> bool {
@@ -654,14 +638,11 @@ mod tests {
         }"#;
         let short_route = Arc::new(parse_osrm(short_seg_body.as_bytes()).unwrap());
         let mut follower = crate::route::Follower::new(short_route);
-        let drive = follower.drive(
-            &crate::route::Pose {
-                position: Position::new(53.5449, 9.90),
-                heading_deg: 0.0,
-                speed_mps: 20.0,
-            },
-            180,
-        );
+        let drive = follower.drive(&crate::route::Pose {
+            position: Position::new(53.5449, 9.90),
+            heading_deg: 0.0,
+            speed_mps: 20.0,
+        });
         assert!(
             (drive.speed_kmh - 80.0).abs() < 1.0,
             "short segment should keep 80 km/h limit, got {drive:?}"

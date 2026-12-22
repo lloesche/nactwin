@@ -52,28 +52,41 @@ pub struct Drive {
     pub in_tunnel: bool,
 }
 
+/// How far along the line the follower has progressed.
+#[derive(Clone, Copy, Debug)]
+enum Progress {
+    /// Picking the nearest passage on start (`0`) or after [`Follower::take_over`]: among equally
+    /// near passages in the car's direction, prefer the first at or after this sample.
+    Reacquire(usize),
+    /// Actively following along the line from this sample.
+    At(usize),
+}
+
 /// Drives a car along a [`Route`], from the place nearest to it. Off the route, it returns to
 /// it in a forward curve, and where the route turns back on itself, it turns round the same way.
 /// At the end of a route that is no loop, it stops and stays.
 #[derive(Clone, Debug)]
 pub struct Follower {
     route: Arc<Route>,
-    /// The sample of the line the car has come to; unknown before the first call. It only
-    /// moves on along the line, so the car isn't misled where the route meets itself.
-    progress: Option<usize>,
+    /// The sample of the line the car has come to. It only moves on along the line, so the car
+    /// isn't misled where the route meets itself.
+    progress: Progress,
     steering_deg: f64,
 }
 
 impl Follower {
     pub fn new(route: Arc<Route>) -> Self {
-        Self { route, progress: None, steering_deg: 0.0 }
+        Self { route, progress: Progress::Reacquire(0), steering_deg: 0.0 }
     }
 
     /// Takes over steering from the wheel's present angle and re-acquires the nearest
-    /// forward-matching sample on the route (called when entering D/M from P/R/N or releasing
-    /// manual steering).
+    /// forward-matching sample on the route, preferring passages at or after the previous
+    /// progress so streets used twice don't send the car back.
     pub fn take_over(&mut self, steering_deg: f64) {
-        self.progress = None;
+        let from = match self.progress {
+            Progress::Reacquire(from) | Progress::At(from) => from,
+        };
+        self.progress = Progress::Reacquire(from);
         self.steering_deg = steering_deg;
     }
 
@@ -81,24 +94,23 @@ impl Follower {
         &self.route
     }
 
-    /// What to do for the next [`DRIVING_TICK`], at no more than `limit_kmh` and the road's own
-    /// limit.
+    /// What to do for the next [`DRIVING_TICK`], at no more than the road's own limit.
     ///
     /// Must be called once per `DRIVING_TICK` of simulated time: the follower expects the car to
     /// have moved on by one tick since the last call, and turns the steering wheel by at most one
     /// tick's step. If more time has passed, the caller splits it into ticks and moves the car
     /// after each.
-    pub fn drive(&mut self, pose: &Pose, limit_kmh: u16) -> Drive {
+    pub fn drive(&mut self, pose: &Pose) -> Drive {
         let Pose { position, heading_deg, speed_mps } = *pose;
         let car = self.route.plane.project(position);
         let heading = heading_deg.to_radians();
         let line = &self.route.line;
 
         let progress = match self.progress {
-            Some(progress) => advance(line, progress, car, speed_mps),
-            None => nearest_place(line, car, heading),
+            Progress::At(progress) => advance(line, progress, car, speed_mps),
+            Progress::Reacquire(from) => nearest_place(line, car, heading, from),
         };
-        self.progress = Some(progress);
+        self.progress = Progress::At(progress);
 
         let course = course_to_end(line, progress, car, speed_mps)
             .unwrap_or_else(|| course_along(line, progress, car, speed_mps));
@@ -110,15 +122,16 @@ impl Follower {
         let sample = &line.samples()[progress];
         Drive {
             steering_deg: self.steering_deg.round() as i16,
-            speed_kmh: ((speed * 3.6) as f32).min(f32::from(limit_kmh)),
+            speed_kmh: (speed * 3.6) as f32,
             in_tunnel: sample.in_tunnel,
         }
     }
 }
 
 /// Where to begin: the place nearest to the car. If the route comes by there several times,
-/// the first time it goes the car's way, or else the first.
-fn nearest_place(line: &Line, car: Vector, heading: f64) -> usize {
+/// among equally near passages in the car's direction take the first at or after `from` (or the
+/// first overall), falling back to the first passage.
+fn nearest_place(line: &Line, car: Vector, heading: f64, from: usize) -> usize {
     let distances: Vec<f64> =
         line.samples().iter().map(|sample| (sample.point - car).length()).collect();
     let nearest = distances.iter().copied().fold(f64::INFINITY, f64::min);
@@ -133,7 +146,13 @@ fn nearest_place(line: &Line, car: Vector, heading: f64) -> usize {
         .collect();
     let same_way =
         |index: &&usize| wrap_angle(line.samples()[**index].heading - heading).abs() < FRAC_PI_2;
-    passages.iter().find(same_way).or(passages.first()).copied().unwrap_or(0)
+    passages
+        .iter()
+        .find(|index| **index >= from && same_way(index))
+        .or_else(|| passages.iter().find(same_way))
+        .or(passages.first())
+        .copied()
+        .unwrap_or(0)
 }
 
 /// The place nearest to the car on the stretch it can have come along since the last call.

@@ -34,7 +34,7 @@ use crate::net::Status;
 use crate::route::Route;
 use crate::screenshot::Screenshot;
 use crate::session::{Phase, Session};
-use crate::settings::UserSettings;
+use crate::settings::{Place, UserSettings};
 use crate::sidebar::{DisplayInfo, RouteCommand, Sidebar, SidebarAction, SidebarView};
 use crate::ssh::{SshExecutor, SshForward};
 use crate::usb::UsbPassthrough;
@@ -80,6 +80,10 @@ pub struct NactwinApp {
     session: Session,
     sidebar: Sidebar,
     weather: crate::weather::Weather,
+    /// Place used for outside weather lookups: starts at the car's initial origin and updates on
+    /// each [`RouteCommand`], rather than staying at the machine's boot place or following live
+    /// driving position.
+    weather_place: Place,
     attach: Option<SocketAddr>,
     attach_console: Option<SocketAddr>,
     attach_touch: Option<SocketAddr>,
@@ -155,11 +159,16 @@ impl NactwinApp {
         vehicle.set_outside_temperature(saved.fixed_temperature);
         // The car's place belongs to the car: set once at app start (saved place, --place, or
         // the bundled Hamburg loop start) and updated only on explicit route/place commands.
-        if sidebar.settings().has_custom_place() {
-            let _ = vehicle.set_free_driving_place(sidebar.settings().effective().place);
+        let weather_place = if sidebar.settings().has_custom_place() {
+            let place = sidebar.settings().effective().place;
+            let _ = vehicle.set_free_driving_place(place);
+            place
         } else {
-            let _ = vehicle.set_route(Route::hamburg_loop());
-        }
+            let route = Route::hamburg_loop();
+            let start = route.start_fix();
+            let _ = vehicle.set_route(route);
+            Place::new(start.latitude, start.longitude, start.altitude).unwrap_or(Place::DEFAULT)
+        };
         // A unit attached to or launched with `--start` is running, so the car is unlocked and
         // ignition is on; interactive sessions otherwise start parked and centrally locked.
         if config.start || config.attach.is_some() {
@@ -174,6 +183,7 @@ impl NactwinApp {
             session,
             sidebar,
             weather: Default::default(),
+            weather_place,
             attach: config.attach,
             attach_console: config.attach_console,
             attach_touch: config.attach_touch,
@@ -370,9 +380,14 @@ impl NactwinApp {
     fn apply_route_command(&mut self, command: RouteCommand, now: Instant) {
         match command {
             RouteCommand::Route(route) => {
+                let start = route.start_fix();
+                if let Ok(place) = Place::new(start.latitude, start.longitude, start.altitude) {
+                    self.weather_place = place;
+                }
                 self.drive_vehicle(now, |v| v.set_route(route));
             }
             RouteCommand::FreeDriving(place) => {
+                self.weather_place = place;
                 self.drive_vehicle(now, |v| v.set_free_driving_place(place));
             }
         }
@@ -442,11 +457,14 @@ impl NactwinApp {
         }
     }
 
+    fn weather_place(&self) -> Option<Place> {
+        self.session.place().map(|_| self.weather_place)
+    }
+
     fn update_temperature(&mut self, now: Instant) {
         let saved = self.sidebar.settings().saved();
         let degrees = self
-            .session
-            .place()
+            .weather_place()
             .and_then(|place| self.weather.poll(place, saved.real_weather, now))
             .unwrap_or(saved.fixed_temperature);
         if degrees != self.vehicle.can().outside_temperature {
@@ -775,6 +793,7 @@ impl NactwinApp {
         if ctx.input(|i| i.viewport().visible() == Some(false) || !i.raw.focused) {
             self.dashboard.cancel_capture(&self.input);
             self.handle_input(ctx, now);
+            self.drive_vehicle(now, |v| v.apply_driving(DrivingCommand::Steering(None), now));
         }
     }
 
@@ -863,7 +882,7 @@ impl NactwinApp {
     }
 
     fn weather_available(&self) -> bool {
-        self.weather.last.is_some() && self.session.place().is_some()
+        self.weather.last.is_some() && self.weather_place().is_some()
     }
 
     fn status_bar(&mut self, ui: &mut Ui, vuc: VucStatus, sidebar_visible: bool) {
@@ -3180,6 +3199,155 @@ mod tests {
         }
         assert_eq!(app.vehicle.dynamics().speed_mps(), 0.0);
         assert_eq!(app.vehicle.dynamics().pose().position, parked_pos);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn release_lost_controls_releases_held_wheel_and_keeps_pedals_without_drawing() {
+        use crate::bsi::{DrivingCommand, GearSelector};
+
+        let mut test = TestApp::new("lost-controls-driving", false);
+        let now = Instant::now();
+        test.app.drive_vehicle(now, |v| v.switch_ignition(true, now));
+        test.app.drive_vehicle(now, |v| v.shift(GearSelector::Drive, now).unwrap());
+        test.app.drive_vehicle(now, |v| v.apply_driving(DrivingCommand::Steering(Some(45)), now));
+        test.app.drive_vehicle(now, |v| {
+            v.apply_driving(DrivingCommand::Pedals { gas: 30.0, brake: 0.0 }, now)
+        });
+        assert!(test.app.vehicle().dynamics().steering_wheel_held());
+        assert_eq!(test.app.vehicle().dynamics().user_pedals(), Some((30.0, 0.0)));
+
+        // Window loses focus (no UI draw): step_logic releases the wheel directly while pedals
+        // keep their pressure.
+        let mut raw = egui::RawInput { focused: false, ..Default::default() };
+        raw.viewports.entry(egui::ViewportId::ROOT).or_default().focused = Some(false);
+        test.ctx.begin_pass(raw);
+        test.app.step_logic(&test.ctx, now + Duration::from_millis(100));
+        let mut output = test.ctx.end_pass();
+        output.textures_delta.clear();
+
+        assert!(
+            !test.app.vehicle().dynamics().steering_wheel_held(),
+            "held wheel must be released when window loses focus without drawing"
+        );
+        assert_eq!(
+            test.app.vehicle().dynamics().user_pedals(),
+            Some((30.0, 0.0)),
+            "pedals must keep their pressure when window loses focus"
+        );
+    }
+
+    #[test]
+    fn weather_place_follows_last_route_command_not_boot_or_live_position() {
+        use crate::bsi::GearSelector;
+        use crate::route::RoutePoint;
+        use nac_broadcast::geo::Position;
+
+        struct PlaceMachine {
+            endpoints: Endpoints,
+            place: Place,
+        }
+        impl Machine for PlaceMachine {
+            fn endpoints(&self) -> &Endpoints {
+                &self.endpoints
+            }
+            fn place(&self) -> Option<Place> {
+                Some(self.place)
+            }
+            fn state(&mut self) -> MachineState {
+                MachineState::Running
+            }
+            fn stop(&mut self) {}
+        }
+        struct PlaceLauncher(Place);
+        impl Launcher for PlaceLauncher {
+            fn launch(
+                &self,
+                _image: &BootImage,
+                _settings: &EffectiveSettings,
+                _vuc_traffic: Arc<Traffic>,
+                _cancel: &Stop,
+            ) -> Result<Box<dyn Machine>, MachineError> {
+                Ok(Box::new(PlaceMachine { endpoints: test_endpoints(), place: self.0 }))
+            }
+        }
+
+        let munich = Place::new(48.1351, 11.5820, 519.0).unwrap();
+        let berlin = Place::new(52.5200, 13.4050, 34.0).unwrap();
+        let root =
+            std::env::temp_dir().join(format!("nactwin-app-weather-place-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let ctx = Context::default();
+        let session = Session::new(
+            Arc::new(TestFirmware),
+            Arc::new(PlaceLauncher(munich)),
+            root.join("cache"),
+            Record::new(root.join("machine")),
+            || {},
+        );
+        let mut settings = UserSettings::default();
+        settings.set_place(Some(munich), None);
+        let config = Config {
+            files: vec![PathBuf::from("fw.tar")],
+            attach: None,
+            attach_console: None,
+            attach_touch: None,
+            attach_vuc: None,
+            enlarge_console: false,
+            telematics_box: false,
+            cluster_guidance: crate::dashboard::DEFAULT_CLUSTER_GUIDANCE,
+            start: true,
+            screenshot: None,
+            data_dir: root.join("data"),
+            machine_dir: root.join("machine"),
+            settings,
+        };
+        let mut app = NactwinApp::new(&ctx, session, config);
+        let mut now = Instant::now();
+        // Wait for test launcher to reach Running so session.place() is Some(munich).
+        for _ in 0..50 {
+            app.session.poll();
+            if app.session.is_running() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(app.session.is_running());
+        assert_eq!(app.weather_place(), Some(munich));
+
+        // FreeDriving command updates weather place away from the machine's boot place.
+        app.apply_route_command(RouteCommand::FreeDriving(berlin), now);
+        assert_eq!(app.weather_place(), Some(berlin));
+
+        // Route command updates weather place to the route's start and keeps it there while driving.
+        let route = Arc::new(
+            Route::from_points(&[
+                RoutePoint {
+                    position: Position::new(53.5400, 9.9500),
+                    limit_mps: Some(50.0 / 3.6),
+                    tunnel: Some(false),
+                },
+                RoutePoint {
+                    position: Position::new(53.5600, 9.9500),
+                    limit_mps: Some(50.0 / 3.6),
+                    tunnel: Some(false),
+                },
+            ])
+            .unwrap(),
+        );
+        let expected_start = Place::new(53.5400, 9.9500, 0.0).unwrap();
+        app.apply_route_command(RouteCommand::Route(route), now);
+        assert_eq!(app.weather_place(), Some(expected_start));
+
+        // Drive away from the start: weather place stays at the route's start, not live position.
+        app.drive_vehicle(now, |v| v.shift(GearSelector::Drive, now).unwrap());
+        for _ in 0..80 {
+            now += Duration::from_millis(100);
+            app.drive_vehicle(now, |v| v.tick(now));
+        }
+        assert!(app.vehicle().dynamics().pose().position.latitude > 53.5405);
+        assert_eq!(app.weather_place(), Some(expected_start));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

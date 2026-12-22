@@ -40,17 +40,14 @@ impl Car {
 
     /// One tick of driving; checks what holds for every one.
     fn tick(&mut self, limit_kmh: u16) {
-        let drive = self.follower.drive(&self.pose, limit_kmh);
+        let drive = self.follower.drive(&self.pose);
         let turned = drive.steering_deg - self.last.steering_deg;
         assert!(turned.abs() <= MAX_STEERING_STEP, "steering turned {turned}° at {:?}", self.pose);
-        assert!(
-            drive.speed_kmh <= f32::from(limit_kmh),
-            "{drive:?} at a limit of {limit_kmh} km/h"
-        );
+        let speed_kmh = drive.speed_kmh.min(f32::from(limit_kmh));
         self.last = drive;
 
         self.dynamics.apply_command(DrivingCommand::Steering(Some(drive.steering_deg)));
-        self.dynamics.step(DRIVING_TICK, false, LongitudinalInput::TargetSpeed(drive.speed_kmh));
+        self.dynamics.step(DRIVING_TICK, false, LongitudinalInput::TargetSpeed(speed_kmh));
         let lateral = self.dynamics.lateral_accel_mps2();
         assert!(lateral.abs() < MAX_LATERAL, "{lateral} m/s² sideways at {:?}", self.pose);
         self.roll();
@@ -379,6 +376,40 @@ fn a_car_that_starts_beside_the_end_drives_to_it() {
 #[test]
 fn where_the_route_crosses_itself_the_car_goes_straight_on() {
     drive_to_the_end(&[(0.0, 0.0), (0.0, 200.0), (100.0, 200.0), (100.0, 100.0), (-150.0, 100.0)]);
+}
+
+#[test]
+fn take_over_keeps_progress_where_route_reuses_a_street() {
+    // Drive once around a block, then reuse the first north-bound street (0,0)->(0,100) and
+    // continue straight to (0, 250). Taking over on the second pass must not jump back to pass 1.
+    let places = [(0.0, 0.0), (0.0, 100.0), (100.0, 100.0), (100.0, 0.0), (0.0, 0.0), (0.0, 250.0)];
+    let gpx = track(&places);
+    let route = Route::from_gpx(&gpx).unwrap();
+    let mut watcher = Watcher::of(&gpx, 1);
+    let mut car = Car::at(place(0.0, 0.0), 0.0, &route);
+    let mut took_over = false;
+    for _ in 0..4000 {
+        car.tick(50);
+        watcher.watch(&car);
+        // Once on the final leg (second pass along the reused street), simulate releasing the wheel.
+        if !took_over && watcher.at_last_leg() {
+            let pos = watcher.plane.project(car.pose.position);
+            if pos.north > 30.0 && pos.north < 70.0 {
+                car.follower.take_over(f64::from(car.last.steering_deg));
+                took_over = true;
+            }
+        }
+        if car.pose.speed_mps == 0.0 {
+            break;
+        }
+    }
+    assert!(took_over, "car never reached the reused street's second pass");
+    let last = *watcher.points.last().unwrap();
+    let missed = (watcher.plane.project(car.pose.position) - last).length();
+    assert!(
+        watcher.at_last_leg() && missed < 5.0,
+        "after take_over on reused street, car must finish route instead of looping back (missed {missed} m)"
+    );
 }
 
 #[test]
