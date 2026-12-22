@@ -355,6 +355,7 @@ name = "nac-vucd"
 version = "0.1.0"
 dependencies = [
  "guest-daemon",
+ "libc",
  "nac-gpio",
  "nac-image",
  "nac-vuc",

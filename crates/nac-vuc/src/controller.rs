@@ -56,6 +56,8 @@ pub enum Action {
     Supply { low: bool },
     /// Enable or disable host PC microphone capture in the guest audio driver.
     Microphone { enabled: bool },
+    /// Tell the debug console's tty how large the terminal on it is, in characters.
+    ConsoleSize { rows: u16, cols: u16 },
     /// Reset the SoC because a VUC power/lifecycle watchdog expired or the user released a VUC
     /// reset key (`Phone` `VVLP` / `Source` `VLP`); becomes a log entry under `--watchdog log`.
     Reset { reason: &'static str },
@@ -294,6 +296,7 @@ impl Vuc {
             HostMessage::FastShutdown => self.power_event(PowerEvent::RequestFastShutdown, now),
             HostMessage::Supply { low } => vec![Action::Supply { low }],
             HostMessage::Microphone { enabled } => vec![Action::Microphone { enabled }],
+            HostMessage::ConsoleSize { rows, cols } => vec![Action::ConsoleSize { rows, cols }],
             HostMessage::Key { key, down } => {
                 let events = self.keypad.switch(key, down, now);
                 self.dispatch_keys(events)

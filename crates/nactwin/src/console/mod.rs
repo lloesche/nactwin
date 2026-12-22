@@ -10,8 +10,8 @@
 //! - [`ConsoleView`] (`view`): the terminal drawn into the space it is given (the laptop's
 //!   screen, or the whole cockpit when enlarged).
 //!
-//! The terminal takes the size of that space. As on a real serial line, the guest isn't told:
-//! programs that need the size learn it from `stty rows <r> cols <c>`.
+//! The terminal takes the size of that space. A serial line can't carry it, so the app tells the
+//! guest over the VUC link, whose daemon sets it on the console's tty.
 
 mod keys;
 mod link;

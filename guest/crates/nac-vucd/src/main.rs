@@ -12,13 +12,15 @@
 //!   machine has one and a host is connected;
 //! - the behaviour in between is [`nac_vuc::controller::Vuc`];
 //! - the vehicle's supply voltage, which the link carries as well, goes to the board's
-//!   low-voltage detector ([`vlow`]), not to the VUC;
+//!   low-voltage detector ([`vlow`]), and the size of the host's terminal to the debug console's
+//!   tty ([`console`]), not to the VUC;
 //! - it is the head unit's watchdog: it watches the SoC's lifesign on its GPIOs ([`lifesign`])
 //!   and resets the machine when the lifesign stops ([`nac_vuc::lifesign`]), or only logs it
 //!   when the host's settings say so ([`nac_vuc::config`]).
 //!
 //! Messages other than periodic clock ticks are logged (`journalctl -u nac-emu-vuc`).
 
+mod console;
 mod lifesign;
 mod mic;
 mod vlow;
@@ -42,6 +44,7 @@ use nac_vuc::devices::VucDevice;
 use nac_vuc::lifesign::{Lifesign, SocState};
 use nac_vuc::protocol::{GuestMessage, HostMessage};
 
+use crate::console::Console;
 use crate::lifesign::LineEvent;
 
 /// Local datagram socket where `nac-emu-operational.service` reports full startup completion.
@@ -153,6 +156,7 @@ fn run() -> io::Result<()> {
     report_synchronised();
     notify_ready();
 
+    let console = Console::open().inspect_err(|err| log!("no debug console to size: {err}")).ok();
     let config = read_config();
     let mut vuc = Vuc::new(Instant::now());
     let mut lifesign = Lifesign::new();
@@ -180,7 +184,12 @@ fn run() -> io::Result<()> {
                 vuc.device_event(device, &event, now)
             }
             Some(Event::Host(message)) => {
-                if !matches!(message, HostMessage::Clock(_) | HostMessage::Driving(_)) {
+                if !matches!(
+                    message,
+                    HostMessage::Clock(_)
+                        | HostMessage::Driving(_)
+                        | HostMessage::ConsoleSize { .. }
+                ) {
                     log!("host: {message}");
                 }
                 vuc.host_message(&message, now)
@@ -231,6 +240,13 @@ fn run() -> io::Result<()> {
                 Action::Microphone { enabled } => {
                     if let Err(err) = mic::set_enabled(enabled) {
                         log!("setting microphone capture enable: {err}");
+                    }
+                }
+                Action::ConsoleSize { rows, cols } => {
+                    if let Some(console) = &console
+                        && let Err(err) = console.set_size(rows, cols)
+                    {
+                        log!("setting the debug console's size: {err}");
                     }
                 }
                 Action::Host(message) => {

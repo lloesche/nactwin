@@ -22,7 +22,7 @@ use eframe::egui::{
 use self::status_bar::{StatusBar, drop_overlay};
 use crate::activity::{Board, Monitor, Sources};
 use crate::bsi::{Bsi, BsiUpdate, DrivingCommand, PowerDemand};
-use crate::console::SerialLink;
+use crate::console::{GridSize, SerialLink};
 use crate::dashboard::{ClusterVideo, Dashboard, Displays, Video};
 use crate::display::{self, Display};
 use crate::events::{
@@ -109,6 +109,8 @@ pub struct NactwinApp {
     vuc_sync: Arc<Mutex<Vec<HostMessage>>>,
     /// Last cluster display mode sent to the VUC and display outputs.
     last_cluster_display: ClusterDisplayMode,
+    /// The console terminal's size as last reported to the unit.
+    console_size: Option<GridSize>,
     /// The devices' activity: what reads it, and the lights it makes.
     activity: Monitor,
     lights: Board,
@@ -200,6 +202,7 @@ impl NactwinApp {
             controls: VucSession::default(),
             vuc_sync: Arc::new(Mutex::new(Vec::new())),
             last_cluster_display: ClusterDisplayMode::default(),
+            console_size: None,
             activity: {
                 let ctx = ctx.clone();
                 Monitor::spawn(move || ctx.request_repaint())
@@ -483,7 +486,7 @@ impl NactwinApp {
     /// Initial VUC-link messages synced eagerly on every greeting (reusing `Bsi::sync_message`).
     fn vuc_sync_messages(&self) -> Vec<HostMessage> {
         let saved = self.sidebar.settings().saved();
-        vec![
+        let mut messages = vec![
             HostMessage::ShutdownMediaEvo { enabled: saved.shutdown_media_evo },
             HostMessage::Microphone { enabled: saved.use_pc_microphone },
             HostMessage::Language(self.vehicle.can().language),
@@ -496,7 +499,9 @@ impl NactwinApp {
             HostMessage::BlackPanel { active: self.vehicle.can().black_panel },
             self.vehicle.sync_message(),
             HostMessage::Driving(self.vehicle.can().driving_state()),
-        ]
+        ];
+        messages.extend(self.console_size_message());
+        messages
     }
 
     fn refresh_vuc_sync(&self) {
@@ -1030,6 +1035,20 @@ impl NactwinApp {
         });
         self.dispatch_open(&ctx, sidebar_actions, now);
         self.sync_cluster_display();
+        self.sync_console_size();
+    }
+
+    /// Tells the unit how large the console's terminal is now, for the programs on it.
+    fn sync_console_size(&mut self) {
+        let size = self.console.as_ref().map(|console| console.terminal().size());
+        if size != self.console_size {
+            self.console_size = size;
+            self.send_vuc(self.console_size_message().as_slice());
+        }
+    }
+
+    fn console_size_message(&self) -> Option<HostMessage> {
+        self.console_size.map(|GridSize { rows, cols }| HostMessage::ConsoleSize { rows, cols })
     }
 
     fn sync_cluster_display(&mut self) {
@@ -2413,6 +2432,30 @@ mod tests {
         assert_eq!(t.app.cluster_display_mode(), ClusterDisplayMode::NoVideo);
         drop(t);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn the_unit_follows_the_size_of_the_console() {
+        let console = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut t = TestApp::new("console-size", false);
+        assert_eq!(t.app.console_size_message(), None, "there is no console");
+        t.app.attach_console = Some(console.local_addr().unwrap());
+        t.app.dashboard.laptop_closed = false;
+        let mut reported = |window: egui::Vec2| {
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, window));
+            for _ in 0..3 {
+                let input = RawInput { screen_rect, ..Default::default() };
+                let _ = crate::ui::test_frame(&t.ctx, input, |ui| t.app.show(ui));
+            }
+            let GridSize { rows, cols } = t.app.console.as_ref().unwrap().terminal().size();
+            assert!(
+                t.app.vuc_sync_messages().contains(&HostMessage::ConsoleSize { rows, cols }),
+                "a unit that connects later is told, too"
+            );
+            assert_eq!(t.app.console_size, Some(GridSize { rows, cols }));
+            (rows, cols)
+        };
+        assert_ne!(reported(vec2(1280.0, 800.0)), reported(vec2(2000.0, 900.0)));
     }
 
     #[test]

@@ -33,6 +33,7 @@
 //! | `fast-shutdown` | asks the VUC for a fast shutdown without SPY (`01 11`, 12 s) |
 //! | `supply low`, `supply normal` | the vehicle's supply voltage fell below the head unit's low-voltage threshold, or is back: for the board's low-voltage detector, not the VUC |
 //! | `mic <on\|off>` | whether the emulated microphone forwards the PC's microphone while the guest captures (`off` feeds silence without opening the host mic) |
+//! | `console <rows> <cols>` | the size of the terminal on the debug console, in characters: for the console's tty, not the VUC |
 //! | `key <key> down`, `key <key> up` | a key went down or up, e.g. `key wheel-volume-up down` (names in [`Key`]) |
 //! | `turn <rotary> <steps>` | a rotary encoder turned, positive clockwise: `turn volume -2` (names in [`Rotary`]) |
 //!
@@ -134,6 +135,11 @@ pub enum HostMessage {
     /// Whether the emulated microphone forwards the host PC's microphone when the guest captures.
     Microphone {
         enabled: bool,
+    },
+    /// The size of the terminal on the debug console, in characters.
+    ConsoleSize {
+        rows: u16,
+        cols: u16,
     },
     Key {
         key: Key,
@@ -272,6 +278,7 @@ impl fmt::Display for HostMessage {
             HostMessage::Supply { low: true } => f.write_str("supply low"),
             HostMessage::Supply { low: false } => f.write_str("supply normal"),
             HostMessage::Microphone { enabled } => write!(f, "mic {}", on_off(*enabled)),
+            HostMessage::ConsoleSize { rows, cols } => write!(f, "console {rows} {cols}"),
             HostMessage::Key { key, down } => {
                 write!(f, "key {} {}", key.name(), if *down { "down" } else { "up" })
             }
@@ -304,7 +311,7 @@ impl fmt::Display for GuestMessage {
     }
 }
 
-const HOST_KEYWORDS: [&str; 23] = [
+const HOST_KEYWORDS: [&str; 24] = [
     "hello",
     "outside-temperature",
     "language",
@@ -326,6 +333,7 @@ const HOST_KEYWORDS: [&str; 23] = [
     "fast-shutdown",
     "supply",
     "mic",
+    "console",
     "key",
     "turn",
 ];
@@ -402,6 +410,10 @@ impl HostMessage {
                     _ => None,
                 }
             }
+            ["console", rows, cols] => match (rows.parse(), cols.parse()) {
+                (Ok(rows @ 1..), Ok(cols @ 1..)) => Some(HostMessage::ConsoleSize { rows, cols }),
+                _ => None,
+            },
             ["ignition", state] => Ignition::from_name(state).map(HostMessage::Ignition),
             ["phase", phase] => LifePhase::from_name(phase).map(HostMessage::LifePhase),
             ["shutdown-media", state] => {
@@ -699,6 +711,7 @@ mod tests {
             HostMessage::Supply { low: true },
             HostMessage::Supply { low: false },
             HostMessage::Microphone { enabled: true },
+            HostMessage::ConsoleSize { rows: 30, cols: 98 },
             HostMessage::Microphone { enabled: false },
             HostMessage::Key { key: Key::WheelVolumeUp, down: true },
             HostMessage::Key { key: Key::Menu, down: false },
@@ -757,6 +770,8 @@ mod tests {
         assert_eq!(HostMessage::parse(""), Ok(None));
         assert_eq!(GuestMessage::parse("signal speed 50"), Ok(None));
         for line in [
+            "console 24",
+            "console 0 80",
             "bsi",
             "bsi normal on off off",
             "bsi normal on off off maybe",
