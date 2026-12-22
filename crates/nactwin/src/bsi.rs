@@ -1636,4 +1636,69 @@ mod tests {
         assert_eq!(parked_on.telemetry.battery_voltage_dv, nac_vuc::can::RUNNING_VOLTAGE_DV);
         assert!(on.messages.contains(&HostMessage::Driving(parked_on)));
     }
+
+    #[test]
+    fn steering_and_temperature_between_driving_ticks_send_no_extra_wheel_ticks() {
+        use nac_vuc::controller::{Action, Vuc};
+        use nac_vuc::cuse_device::DeviceEvent;
+        use nac_vuc::devices::VucDevice;
+
+        let is_wheel_ticks = |action: &Action| match action {
+            Action::Send { device: VucDevice::Can, frame }
+            | Action::SendPeriodic { device: VucDevice::Can, frame } => {
+                (frame.starts_with(&[0x02, 0x01]) && frame.get(2..4) == Some(&[0x00, 0xe6]))
+                    || (frame.starts_with(&[0x02, 0x03]) && frame.get(6..8) == Some(&[0x00, 0xe6]))
+            }
+            _ => false,
+        };
+
+        let mut t = Instant::now();
+        let mut bsi = Bsi::default();
+        let mut vuc = Vuc::new(t);
+        let ready = DeviceEvent::Wrote { handle: 1, frame: vec![0x42, 0x00, 0, 0, 0, 1] };
+        vuc.device_event(VucDevice::Can, &ready, t);
+
+        bsi.switch_ignition(true, t);
+        let shift = bsi.shift(GearSelector::Drive, t).unwrap();
+        for msg in &shift.messages {
+            vuc.host_message(msg, t);
+        }
+        bsi.apply_driving(DrivingCommand::TargetSpeed(72), t);
+
+        // Drive up to speed so ticks advance on every 100 ms tick and the VUC is time-synced.
+        for _ in 0..80 {
+            t += DRIVING_TICK;
+            for msg in bsi.tick(t).messages {
+                vuc.host_message(&msg, t);
+            }
+        }
+        let ticks_at_prev = bsi.can().driving_state().unwrap().telemetry.wheel_ticks_rl;
+
+        // Mid-tick steering command AND outside-temperature update must send zero 0x0E6 frames.
+        let mid = t + Duration::from_millis(50);
+        let steer_update = bsi.apply_driving(DrivingCommand::Steering(180), mid);
+        assert!(steer_update.messages.is_empty(), "steering while ticking must wait for next tick");
+        assert_eq!(
+            bsi.can().driving_state().unwrap().telemetry.steering_decideg,
+            1800,
+            "local CAN snapshot still updates immediately for the UI"
+        );
+        let temp_actions = vuc.host_message(&HostMessage::OutsideTemperature(14), mid);
+        assert!(
+            !temp_actions.iter().any(is_wheel_ticks),
+            "temperature change while time-synced must send no 0x0E6 frame"
+        );
+
+        // Next scheduled tick carries both the stepped wheel ticks and the new steering angle once.
+        t += DRIVING_TICK;
+        let tick_msgs = bsi.tick(t).messages;
+        assert_eq!(tick_msgs.len(), 1);
+        let HostMessage::Driving(sent) = tick_msgs[0] else {
+            panic!("expected HostMessage::Driving, got {:?}", tick_msgs[0]);
+        };
+        assert_eq!(sent.telemetry.steering_decideg, 1800);
+        assert_ne!(sent.telemetry.wheel_ticks_rl, ticks_at_prev);
+        let vuc_actions = vuc.host_message(&tick_msgs[0], t);
+        assert_eq!(vuc_actions.iter().filter(|a| is_wheel_ticks(a)).count(), 1);
+    }
 }

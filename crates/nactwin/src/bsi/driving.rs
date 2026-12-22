@@ -20,6 +20,9 @@ use super::{Bsi, BsiUpdate, RegulationDisplay, RegulationMode, RegulationStatus}
 pub(super) struct DrivingClock {
     pub(super) last_step: Instant,
     pub(super) next_tick: Instant,
+    /// A command updated driving state while the clock was already ticking; emit it on the next
+    /// tick instead of sending an out-of-band `HostMessage::Driving` with unchanged wheel ticks.
+    pub(super) pending_emit: bool,
 }
 
 impl Bsi {
@@ -132,8 +135,11 @@ impl Bsi {
         if !active {
             self.driving_clock = None;
         } else if reset_period || self.driving_clock.is_none() {
-            self.driving_clock =
-                Some(DrivingClock { last_step: now, next_tick: now + DRIVING_TICK });
+            self.driving_clock = Some(DrivingClock {
+                last_step: now,
+                next_tick: now + DRIVING_TICK,
+                pending_emit: false,
+            });
         }
     }
 
@@ -158,10 +164,26 @@ impl Bsi {
             target,
         );
         self.update_driving_clock(now, true);
-        out.extend(self.project_driving_to_can(false));
+        out.extend(self.project_driving_to_can(clock.pending_emit));
     }
 
     fn sync_driving_to_can(&mut self, now: Instant, force_emit: bool) -> Vec<HostMessage> {
+        if self.driving_clock.is_some() {
+            let state = self.dynamics.can_state(self.can.is_ignition_on(), self.battery_connected);
+            self.can.trip = self.dynamics.trip_tenths_km();
+            let changed = self.can.driving_state() != Some(state);
+            self.can.apply_driving(state);
+            self.update_driving_clock(now, false);
+            if let Some(clock) = &mut self.driving_clock {
+                clock.pending_emit |= changed;
+                return Vec::new();
+            }
+            return if (force_emit || changed) && self.can.life_phase.is_awake() {
+                vec![HostMessage::Driving(state)]
+            } else {
+                Vec::new()
+            };
+        }
         let msgs = self.project_driving_to_can(force_emit);
         self.update_driving_clock(now, false);
         msgs

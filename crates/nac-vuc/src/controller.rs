@@ -1527,8 +1527,8 @@ mod tests {
         assert_eq!(ts_frames.len(), 2);
         assert!(ts_frames.iter().all(|f| f[2..6] == expected_ts));
 
-        // Mid-drive vehicle updates (e.g. outside temperature) preserve 02 03 timestamps for
-        // 0x0F6 and 0x0E6 instead of injecting untimestamped 02 01 frames.
+        // Mid-drive vehicle updates (e.g. outside temperature) keep 0x0F6 timestamped and omit
+        // 0x0E6 so they never inject duplicate unchanged wheel ticks between driving ticks.
         let temp_actions = vuc.host_message(&HostMessage::OutsideTemperature(15), later);
         let temp_ts: Vec<&[u8]> = temp_actions
             .iter()
@@ -1539,8 +1539,20 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(temp_ts.len(), 2);
-        assert!(temp_ts.iter().all(|f| f[2..6] == expected_ts));
+        assert_eq!(temp_ts.len(), 1);
+        assert_eq!(&temp_ts[0][2..6], &expected_ts);
+        assert_eq!(u16::from_be_bytes([temp_ts[0][6], temp_ts[0][7]]), can::ID_ENGINE_STATUS);
+        assert!(
+            !temp_actions.iter().any(|a| match a {
+                Action::Send { frame, .. } | Action::SendPeriodic { frame, .. } => {
+                    (frame.starts_with(&[0x02, 0x01]) && frame.get(2..4) == Some(&[0x00, 0xe6]))
+                        || (frame.starts_with(&[0x02, 0x03])
+                            && frame.get(6..8) == Some(&[0x00, 0xe6]))
+                }
+                _ => false,
+            }),
+            "outside-temperature update between driving ticks must send no 0x0E6 frame"
+        );
 
         let gone_actions = vuc.host_gone(later);
         assert!(

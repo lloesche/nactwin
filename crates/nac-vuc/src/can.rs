@@ -971,9 +971,9 @@ impl Vehicle {
         self.frames_at(None)
     }
 
-    /// Like [`frames`](Self::frames), but timestamps `0x0F6` (reverse gear) and `0x0E6` (rear
-    /// wheel ticks) with `02 03` when `timestamp_ms` is `Some` so mid-drive vehicle updates stay
-    /// consistent with an active timestamped driving stream.
+    /// Like [`frames`](Self::frames), but when `timestamp_ms` is `Some` (an active time-synced
+    /// driving session), timestamps `0x0F6` (reverse gear) with `02 03` and omits `0x0E6` (rear
+    /// wheel ticks) so only `driving_frames` ever emits `0x0E6` once time-synced.
     pub fn frames_at(&self, timestamp_ms: Option<u32>) -> Vec<Vec<u8>> {
         let (speed_frame, cluster_frame, wheel_ticks, engine) = match self.driving {
             Some(d) => (
@@ -1021,11 +1021,10 @@ impl Vehicle {
             (ENGINE, engine),
         ]
         .into_iter()
-        .map(|(id, data)| match timestamp_ms {
-            Some(ts) if matches!(id, ID_ENGINE_STATUS | WHEEL_TICKS) => {
-                timestamped_bus_frame(ts, id, &data)
-            }
-            _ => bus_frame(id, &data),
+        .filter_map(|(id, data)| match timestamp_ms {
+            Some(_) if id == WHEEL_TICKS => None,
+            Some(ts) if id == ID_ENGINE_STATUS => Some(timestamped_bus_frame(ts, id, &data)),
+            _ => Some(bus_frame(id, &data)),
         })
         .collect();
         if let Some(driving) = self.driving {
@@ -1559,23 +1558,35 @@ mod tests {
             },
         });
 
-        for frames in [car.driving_frames(ts), car.frames_at(Some(ts))] {
-            let ts_frames: Vec<&Vec<u8>> =
-                frames.iter().filter(|f| f.starts_with(&[0x02, 0x03])).collect();
-            assert_eq!(ts_frames.len(), 2, "0x0F6 and 0x0E6 use 02 03 timestamped framing");
-            for f in &ts_frames {
-                assert_eq!(&f[2..6], &ts.to_be_bytes(), "big-endian VUC ms timestamp");
-                assert_eq!(f[8], 8, "8-byte CAN payload");
-                assert_eq!(f.len(), 17);
-            }
-            let ids: Vec<u16> =
-                ts_frames.iter().map(|f| u16::from_be_bytes([f[6], f[7]])).collect();
-            assert_eq!(ids, vec![ID_ENGINE_STATUS, WHEEL_TICKS]);
-            let f6 = &ts_frames[0][9..17];
-            assert_eq!(f6[7] & 0x80, 0x80, "0x0F6 reverse-gear bit set inside 02 03 payload");
-            let e6 = &ts_frames[1][9..17];
-            assert_eq!(u16::from_be_bytes([e6[1] & 0x7f, e6[2]]), 123);
-            assert_eq!(u16::from_be_bytes([e6[3] & 0x7f, e6[4]]), 124);
+        let ts_frames: Vec<Vec<u8>> =
+            car.driving_frames(ts).into_iter().filter(|f| f.starts_with(&[0x02, 0x03])).collect();
+        assert_eq!(ts_frames.len(), 2, "driving_frames uses 02 03 for 0x0F6 and 0x0E6");
+        for f in &ts_frames {
+            assert_eq!(&f[2..6], &ts.to_be_bytes(), "big-endian VUC ms timestamp");
+            assert_eq!(f[8], 8, "8-byte CAN payload");
+            assert_eq!(f.len(), 17);
         }
+        let ids: Vec<u16> = ts_frames.iter().map(|f| u16::from_be_bytes([f[6], f[7]])).collect();
+        assert_eq!(ids, vec![ID_ENGINE_STATUS, WHEEL_TICKS]);
+        let f6 = &ts_frames[0][9..17];
+        assert_eq!(f6[7] & 0x80, 0x80, "0x0F6 reverse-gear bit set inside 02 03 payload");
+        let e6 = &ts_frames[1][9..17];
+        assert_eq!(u16::from_be_bytes([e6[1] & 0x7f, e6[2]]), 123);
+        assert_eq!(u16::from_be_bytes([e6[3] & 0x7f, e6[4]]), 124);
+
+        // Once time-synced, frames_at(Some(ts)) keeps 0x0F6 timestamped and omits 0x0E6 so
+        // non-driving vehicle updates never inject duplicate unchanged wheel ticks.
+        let full = car.frames_at(Some(ts));
+        let full_ts: Vec<&Vec<u8>> = full.iter().filter(|f| f.starts_with(&[0x02, 0x03])).collect();
+        assert_eq!(full_ts.len(), 1, "only 0x0F6 is timestamped in frames_at");
+        assert_eq!(u16::from_be_bytes([full_ts[0][6], full_ts[0][7]]), ID_ENGINE_STATUS);
+        assert!(
+            !full.iter().any(|f| {
+                (f.starts_with(&[0x02, 0x01]) && f.get(2..4) == Some(&WHEEL_TICKS.to_be_bytes()))
+                    || (f.starts_with(&[0x02, 0x03])
+                        && f.get(6..8) == Some(&WHEEL_TICKS.to_be_bytes()))
+            }),
+            "frames_at(Some(_)) must never emit 0x0E6"
+        );
     }
 }
