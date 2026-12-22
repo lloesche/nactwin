@@ -5,7 +5,7 @@ use eframe::egui::{
     self, Event, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, RawInput, Rect,
     TouchPhase, pos2, vec2,
 };
-use nactwin::bsi::Bsi;
+use nactwin::bsi::{Bsi, DrivingCommand};
 use nactwin::dashboard::{Dashboard, Displays, Fit};
 use nactwin::events::{
     self, InputEvent, Key, KeyAction, KeyFobButton, LimitCruise, PanelKey, Rotary, WheelButton,
@@ -102,15 +102,18 @@ fn a_tap_within_one_frame_still_presses_the_key() {
 }
 
 #[test]
-fn start_stop_toggles_the_ignition() {
+fn start_stop_with_the_brake_switches_the_ignition_on() {
     let mut h = Harness::new();
     assert!(!h.vehicle.can().is_ignition_on(), "the car starts switched off");
     let got = h.click(at(START.0, START.1));
     assert_eq!(got, press_release(Key::Panel(PanelKey::StartStop)));
-    for event in &got {
-        h.vehicle.apply(event, std::time::Instant::now());
+    for (brake, on) in [(0.0, false), (20.0, true)] {
+        h.vehicle.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake });
+        for event in &got {
+            h.vehicle.apply(event, std::time::Instant::now());
+        }
+        assert_eq!(h.vehicle.can().is_ignition_on(), on);
     }
-    assert!(h.vehicle.can().is_ignition_on());
 }
 
 #[test]

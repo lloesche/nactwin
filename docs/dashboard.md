@@ -204,7 +204,9 @@ control keeps its place relative to the driver. The German (left-hand-drive) lay
 | far right | power/volume knob (press = on/off/mute, turn = volume) |
 | above the screen | hazard switch: vehicle, not the NAC |
 
-START/STOP drives the simulated BSI's ignition ([`nactwin::bsi`](../crates/nactwin/src/bsi.rs)):
+START/STOP drives the simulated BSI's ignition ([`nactwin::bsi`](../crates/nactwin/src/bsi.rs)). As
+in the car, it starts only with the brake pressed and does nothing without; stopping needs no brake.
+The pedals move whether the ignition is on or not:
 interactive sessions start parked and locked (bus asleep, unit off, screens dark) while `--start`
 opens with the car unlocked and ignition on. Clicking **Unlock** on the key fob wakes the BSI and
 boots the unit silently in `VisualOff` (upper panel on the pre-start prompt, touchscreen dark) so

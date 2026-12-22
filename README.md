@@ -106,8 +106,9 @@ can't be downloaded here:
 Unpack the archive and start `nactwin`. It needs glibc 2.39 or later, ALSA's library
 (`libasound.so.2`) and access to `/dev/kvm`.
 
-Then drop both files onto the window and press START/STOP. The first start installs the firmware,
-which takes a while. For it, the app fetches the published key of your firmware's version from
+Then drop both files onto the window. As in the car, press the brake and START/STOP: click the top
+edge of the laptop's screen to close it, then the brake pedal, then the button. The first start
+installs the firmware, which takes a while. For it, the app fetches the published key of your firmware's version from
 [psa-nac-firmware-reverse-engineering](https://github.com/ludwig-v/psa-nac-firmware-reverse-engineering),
 unless you drop a key as well.
 
@@ -151,7 +152,7 @@ Sources and tools of other projects are pinned, checked and, like the parts, kep
 repository; [what is in the executable](docs/distribution.md) lists what is.
 
 The dashboard app is `nactwin` (`nactwin --help`): drop the firmware and map update packages onto
-the executable or its window, then press START/STOP as in the car (or start it with `--start`): the
+the executable or its window, then press the brake and START/STOP as in the car (or start it with `--start`): the
 head unit powers on, the firmware is decrypted and booted in the emulator, and the cockpit shows its
 two outputs. By default STOP blanks the screens and mutes audio. Before the bus sleeps, START
 resumes the session. The power/volume knob can also resume it unless power save is active.

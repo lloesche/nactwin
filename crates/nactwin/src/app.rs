@@ -1211,6 +1211,11 @@ mod tests {
         }
     }
 
+    /// START only starts the car with the brake pressed.
+    fn press_brake(app: &mut NactwinApp) {
+        app.vehicle.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 20.0 });
+    }
+
     #[test]
     fn sleeping_the_bus_reports_shutdown_while_the_emulator_is_running() {
         let phase = Phase::Running { endpoints: test_endpoints(), version: Some("21".into()) };
@@ -1988,6 +1993,7 @@ mod tests {
         t.app.apply_sidebar_actions(&t.ctx, vec![SidebarAction::ReconnectBattery], now);
         assert!(t.app.vehicle.battery_connected());
         assert_eq!(t.app.vehicle.upper_display(), UpperDisplay::Dark);
+        press_brake(&mut t.app);
         t.app.drive_vehicle(now, |v| {
             v.apply(
                 &InputEvent::Key { key: Key::Panel(PanelKey::StartStop), action: KeyAction::Press },
@@ -2346,6 +2352,7 @@ mod tests {
         t.app.attach_vuc = Some(addr);
         wait_for_cluster_mode(&mut t, &rx, ClusterDisplayMode::NoVideo);
 
+        press_brake(&mut t.app);
         t.app.input.send(InputEvent::Key {
             key: Key::Panel(PanelKey::StartStop),
             action: KeyAction::Press,
@@ -2571,6 +2578,7 @@ mod tests {
         ));
 
         // Pressing START moves to UserOn; pressing Lock on the fob while ignition is on is ignored.
+        press_brake(&mut parked.app);
         parked.app.input.send(InputEvent::Key {
             key: Key::Panel(PanelKey::StartStop),
             action: KeyAction::Press,

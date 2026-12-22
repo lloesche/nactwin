@@ -655,7 +655,12 @@ impl Dashboard {
                 egui::PopupAnchor::Pointer,
             )
             .show(|ui| {
-                ui.label("In the car, press the brake and START. Here, click START/STOP.");
+                ui.label(if self.pedals.exposed {
+                    "To start, press the brake and START."
+                } else {
+                    "To start, press the brake and START. The laptop covers the pedals: click the \
+                     top edge of its screen to close it."
+                });
             });
         }
         let cursor = match target {
@@ -1453,6 +1458,7 @@ mod tests {
         );
         assert!(!vehicle.locked());
         assert_eq!(vehicle.upper_display(), UpperDisplay::PreStart);
+        vehicle.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 20.0 });
         vehicle.apply(&panel(PanelKey::StartStop, KeyAction::Press), now);
         assert!(vehicle.can().is_ignition_on());
         assert_eq!(vehicle.upper_display(), UpperDisplay::Cluster);

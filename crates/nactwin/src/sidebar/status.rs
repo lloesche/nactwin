@@ -69,7 +69,12 @@ pub(super) fn unit_status(
 ) -> UnitStatus {
     let ignition = vehicle.can().is_ignition_on();
     let power_save = vehicle.can().electrical_network.is_economy();
-    let restart = || line("Press START/STOP twice to start it again".into(), Mark::Info);
+    let restart = || {
+        line(
+            "Press START/STOP, then the brake and START/STOP, to start it again".into(),
+            Mark::Info,
+        )
+    };
     let mut status = UnitStatus::default();
     match session.phase() {
         _ if session.is_inspecting() => {
@@ -104,7 +109,7 @@ pub(super) fn unit_status(
                     "The prepared firmware is gone: drop its update package again"
                 }
                 (Plan::Boot { .. }, true) => "On",
-                (Plan::Boot { .. }, false) => "Off: press START to power it on",
+                (Plan::Boot { .. }, false) => "Off: press the brake and START to power it on",
             }
             .into();
             status.lines = media_lines(session);
@@ -201,9 +206,9 @@ fn display_status(
         status.busy = busy;
         if vuc.mode == Some(AppMode::VisualOff) {
             let wake = if power_save {
-                "Power save is on. Press START/STOP to wake the touchscreen."
+                "Power save is on. Press the brake and START/STOP to wake the touchscreen."
             } else {
-                "Press START/STOP or the volume knob to wake the touchscreen."
+                "Press the volume knob, or the brake and START/STOP, to wake the touchscreen."
             };
             status.lines.push(line(wake.into(), Mark::Info));
         }

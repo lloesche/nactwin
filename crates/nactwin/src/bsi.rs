@@ -462,8 +462,12 @@ impl Bsi {
         };
         self.when_powered(|bsi| match (key, action) {
             (Key::Panel(PanelKey::StartStop), KeyAction::Press) => {
-                let next_on = !bsi.can.is_ignition_on();
-                bsi.switch_ignition(next_on, now)
+                let on = bsi.can.is_ignition_on();
+                if on || bsi.brake_pressed() {
+                    bsi.switch_ignition(!on, now)
+                } else {
+                    BsiUpdate::default()
+                }
             }
             (Key::Panel(PanelKey::Hazard), KeyAction::Press) => {
                 bsi.hazard = !bsi.hazard;
@@ -1123,6 +1127,7 @@ mod tests {
         let later = |secs| now + Duration::from_secs(secs);
         let start_stop = |action| panel(PanelKey::StartStop, action);
 
+        bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 20.0 });
         bsi.apply(&start_stop(KeyAction::Press), now);
         assert!(bsi.can().is_ignition_on());
         assert_eq!(bsi.tick(later(10)).demand, None);
@@ -1189,6 +1194,7 @@ mod tests {
         assert!(bsi.battery_connected());
         assert_eq!(bsi.upper_display(), UpperDisplay::Dark);
         assert!(!bsi.wants_unit());
+        bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 20.0 });
         let boot = bsi.apply(&panel(PanelKey::StartStop, KeyAction::Press), t1);
         assert_eq!(boot.demand, Some(PowerDemand::Boot));
         assert!(bsi.can().is_ignition_on());

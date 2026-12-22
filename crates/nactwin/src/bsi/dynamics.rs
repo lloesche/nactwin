@@ -171,15 +171,12 @@ pub enum DrivingCommand {
 
 impl DrivingCommand {
     pub(super) const fn needs_ignition(self) -> bool {
-        matches!(self, Self::Pedals { .. } | Self::GearUp | Self::GearDown | Self::Steering(_))
+        matches!(self, Self::GearUp | Self::GearDown | Self::Steering(_))
     }
 
-    pub(super) fn is_release(self) -> bool {
-        match self {
-            Self::Steering(None) => true,
-            Self::Pedals { gas, brake } => clamp_percent(gas) <= 0.0 && clamp_percent(brake) <= 0.0,
-            _ => false,
-        }
+    /// Pedals move and a wheel is let go in a car without power, too.
+    pub(super) const fn is_mechanical(self) -> bool {
+        matches!(self, Self::Pedals { .. } | Self::Steering(None))
     }
 }
 

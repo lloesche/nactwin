@@ -96,7 +96,7 @@ impl Bsi {
             if self.dynamics.speed_mps() > 0.0 {
                 return Err(ShiftRejected::Rolling);
             }
-            if !self.dynamics.user_pedals().is_some_and(|(_, brake)| brake > 0.0) {
+            if !self.brake_pressed() {
                 return Err(ShiftRejected::BrakeReleased);
             }
         }
@@ -123,17 +123,15 @@ impl Bsi {
     }
 
     /// Applies one non-gear driving control or CAN `0x1A9` trip reset.
-    /// Control releases (`Steering(None)` and `Pedals { gas <= 0, brake <= 0 }`) are accepted
-    /// regardless of battery or ignition state so a held control never stays stuck across
-    /// power-off or battery disconnect.
+    /// The pedals and letting go of the wheel work regardless of battery and ignition.
     pub fn apply_driving(&mut self, cmd: DrivingCommand) -> BsiUpdate {
-        if !cmd.is_release() {
-            if !self.battery_connected || (cmd.needs_ignition() && !self.can.is_ignition_on()) {
-                return BsiUpdate::default();
-            }
-            if matches!(cmd, DrivingCommand::Pedals { brake, .. } if brake > 0.0) {
-                self.regulation.pause_cruise();
-            }
+        let powered =
+            self.battery_connected && (!cmd.needs_ignition() || self.can.is_ignition_on());
+        if !powered && !cmd.is_mechanical() {
+            return BsiUpdate::default();
+        }
+        if matches!(cmd, DrivingCommand::Pedals { brake, .. } if brake > 0.0) {
+            self.regulation.pause_cruise();
         }
         let was_held = self.dynamics.steering_wheel_held();
         if !self.dynamics.apply_command(cmd) {
@@ -208,6 +206,11 @@ impl Bsi {
         self.route_driver.is_some()
             && self.dynamics.inputs().gear_selector.is_forward()
             && self.runs()
+    }
+
+    /// Whether the user's foot is on the brake.
+    pub(super) fn brake_pressed(&self) -> bool {
+        self.dynamics.user_pedals().is_some_and(|(_, brake)| brake > 0.0)
     }
 
     /// Whether the car's electronics and engine run.
@@ -578,6 +581,29 @@ mod tests {
             !bsi.dynamics().steering_wheel_held(),
             "wheel release must apply even with battery disconnected"
         );
+    }
+
+    #[test]
+    fn the_brake_moves_without_ignition_and_start_needs_it() {
+        use crate::events::{InputEvent, Key, KeyAction, PanelKey};
+        let now = Instant::now();
+        let mut bsi = Bsi::default();
+        let start =
+            InputEvent::Key { key: Key::Panel(PanelKey::StartStop), action: KeyAction::Press };
+        bsi.set_locked(false, now);
+        assert_eq!(bsi.apply(&start, now), BsiUpdate::default());
+        bsi.apply_driving(DrivingCommand::Pedals { gas: 20.0, brake: 0.0 });
+        bsi.apply(&start, now);
+        assert!(!bsi.can().is_ignition_on(), "the accelerator isn't the brake");
+
+        bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 20.0 });
+        bsi.apply(&start, now);
+        assert!(bsi.can().is_ignition_on());
+        bsi.shift(GearSelector::Drive).unwrap();
+
+        bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 0.0 });
+        bsi.apply(&start, now);
+        assert!(!bsi.can().is_ignition_on(), "switching off needs no brake");
     }
 
     #[test]
