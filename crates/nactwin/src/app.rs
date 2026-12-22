@@ -1446,6 +1446,7 @@ mod tests {
             output.viewport_commands.remove(&ViewportId::ROOT).unwrap_or_default()
         }
 
+        /// The texts of a frame high enough for the whole sidebar, whatever rows the PC gives it.
         fn frame_texts(&mut self) -> Vec<String> {
             fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
                 match shape {
@@ -1459,7 +1460,7 @@ mod tests {
                 }
             }
             let input = RawInput {
-                screen_rect: Some(Rect::from_min_max(Pos2::ZERO, pos2(1280.0, 800.0))),
+                screen_rect: Some(Rect::from_min_max(Pos2::ZERO, pos2(1280.0, 1600.0))),
                 ..Default::default()
             };
             let output = crate::ui::test_frame(&self.ctx, input, |ui| self.app.show(ui));
@@ -2176,6 +2177,8 @@ mod tests {
         let mut t = TestApp::new("mic-ui", false);
         assert!(t.app.settings().saved().use_pc_microphone, "PC microphone defaults ON");
         t.app.attach_vuc = Some(addr);
+        // The status bar shows errors, and this one is longer than it is wide.
+        t.app.session.report_error("The emulator can't start on this PC. ".repeat(12));
         t.app.vehicle.set_ignition(true);
         loop {
             t.frame(false);

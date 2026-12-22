@@ -66,6 +66,10 @@ impl StatusBar<'_> {
         };
         let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
         ui.painter().circle_filled(rect.center(), 4.5, dot);
+        // Before the text, which may take all the room there is.
+        if self.vuc.mic_capturing {
+            mic_live_pill(ui);
+        }
         if let Phase::Preparing(progress) = self.session.phase() {
             let available = (ui.available_width() - ui.spacing().item_spacing.x).max(0.0);
             let width = available.min(160.0);
@@ -78,10 +82,6 @@ impl StatusBar<'_> {
             );
         } else {
             ui.add(egui::Label::new(text).truncate());
-        }
-        if self.vuc.mic_capturing {
-            ui.separator();
-            mic_live_pill(ui);
         }
         if !self.lights.lights().is_empty() {
             use activity::lights::Style;
