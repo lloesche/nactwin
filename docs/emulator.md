@@ -715,9 +715,9 @@ The hash doesn't cover what is around these files: the Makefile, `emu/check-tool
 and the tools it installs. After a change there that has to reach the parts, raise `RECIPE` in
 `parts.sh`: every part is then built again.
 
-**`make PREBUILT=no` builds everything here**; put `PREBUILT := no` in `local.mk` to keep it that
-way.
-The targets for a single part, such as `make kernel`, always build it.
+**`make prebuilt` builds all parts for this system here**, and `make PREBUILT=no` makes the app with
+them, building what is missing; put `PREBUILT := no` in `local.mk` to keep it that way. The targets
+for a single part, such as `make kernel`, always build it.
 
 A Mac builds its QEMU itself, but can't build the guest parts, so there `make` stops instead;
 `make GUEST_OUTDATED=yes` uses the part it has all the same. To try changes to those files on a Mac,

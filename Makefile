@@ -8,6 +8,8 @@
 #   make download fetch into vendor/ what make needs: the prebuilt parts, and the sources of those
 #                 that aren't published (the targets that need a file fetch it themselves if it is
 #                 missing, so a plain make does too)
+#   make prebuilt build here what make download fetches prebuilt (on Windows in WSL, not on macOS);
+#                 make PREBUILT=no then uses it
 #   make bench    build CoreMark v1.02 and nac-bench for the guest, printing its path
 #   make test     run all tests (guest libraries without FFI are tested on the host)
 #   make check    formatting, lints and tests — the gate before a merge
@@ -384,6 +386,12 @@ NAC_COMMON_ARGS = --kernel $(NAC_KERNEL) --init $(GUEST_INIT) --qemu-arm $(NAC_Q
 # What runs in the machine, as far as it is neither a prebuilt part nor named by local.mk.
 .PHONY: machine-builds
 machine-builds: $(GUEST_CODE) $(RUNTIME_BUILDS) $(if $(GUEST_CODE),soft-gpu)
+
+# The prebuilt parts, built here instead of fetched.
+.PHONY: prebuilt
+prebuilt:
+	@$(MAKE) preflight PREBUILT=no
+	@$(MAKE) machine-builds $(RUNTIME_QEMU) PREBUILT=no
 
 .PHONY: run-now check-lifecycle-now
 run check-lifecycle:

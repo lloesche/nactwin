@@ -115,8 +115,8 @@ commands that install it: Rust, Git, some packages on Linux, and GCC on Windows 
 shell, where `make` is `mingw32-make`).
 
 A part that isn't published for these sources, for example because you changed its files, is built
-here. That takes more Linux packages, and on Windows WSL. `make PREBUILT=no` builds every part
-([Prebuilt parts](docs/emulator.md#prebuilt-parts)).
+here. That takes more Linux packages, and on Windows WSL. `make prebuilt` builds every part, and
+`make PREBUILT=no` the app with them ([Prebuilt parts](docs/emulator.md#prebuilt-parts)).
 
 On Apple silicon Macs, `make` works with Apple's command line tools.
 

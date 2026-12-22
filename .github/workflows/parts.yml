@@ -269,10 +269,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release view parts >/dev/null 2>&1 || gh release create parts --prerelease \
-            --title "Prebuilt parts" --notes "Files that \`make\` downloads by itself. Each belongs \
-          to one state of the sources, and is kept for as long as that is in use. The licences are \
-          in the archives, the sources of the GPL and LGPL parts beside them."
+          cat >notes.md <<END
+          This isn't the app, but what \`make\` downloads by itself to build it: the software that runs
+          in the emulated machine, and QEMU. Each part belongs to one state of the sources.
+
+          To build them yourself: \`make prebuilt\`, then \`make PREBUILT=no\` for the app with them.
+          [More about it](https://github.com/$GH_REPO/blob/main/docs/emulator.md#prebuilt-parts)
+
+          The licences are in the archives, the sources of the GPL and LGPL parts beside them.
+          END
+          if gh release view parts >/dev/null 2>&1; then
+            gh release edit parts --notes-file notes.md
+          else
+            gh release create parts --prerelease --title "Prebuilt parts" --notes-file notes.md
+          fi
           published=$(gh release view parts --json assets \
             --jq '.assets[] | select(.state == "uploaded") | .name')
           # A part is published once its checksum is, which comes last. Without it, the other files
