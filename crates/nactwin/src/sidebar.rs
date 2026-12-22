@@ -318,6 +318,14 @@ impl Sidebar {
                 }
                 show_machine_ssh(ui, ssh.state().active(), telematics_box, attached);
             }
+            ui.label(
+                RichText::new(
+                    "An independent project, not affiliated with Citroën, Stellantis, Continental \
+                     or TomTom.",
+                )
+                .small()
+                .weak(),
+            );
         });
         actions
     }
