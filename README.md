@@ -11,12 +11,20 @@ screens, the steering-wheel and panel buttons and the vehicle signals, with a fa
 loop for custom changes. See [Architecture](docs/architecture.md) for diagrams of how
 nactwin compares with the real car, how each hardware part is emulated, and what runs where.
 
+## About this project
+
+nactwin exists because I wanted a development environment for the entertainment system in my own
+car. That is still its main purpose. If it's useful to anyone else, great, and contributions are
+welcome.
+
+The cockpit was recreated with AI from photos of that car, so there is only this one model: a
+left-hand-drive Citroën C4 Grand Picasso II with an automatic gearbox. I have no others to go by.
+
 ## Independent project
 
 nactwin is an independent hobby and research project. It is not affiliated with or endorsed by
-Citroën, Stellantis, Continental or TomTom. The app replicates the cockpit of a real car.
-You need your own firmware update file to run the head unit, and a map update file for its
-navigation.
+Citroën, Stellantis, Continental or TomTom. You need your own firmware update file to run the head
+unit, and a map update file for its navigation.
 
 The MIT license covers our code and drawings, with the [exceptions listed below](#license).
 The names and logos shown belong to their respective owners. This project does not license them.
