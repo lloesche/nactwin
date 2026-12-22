@@ -11,8 +11,10 @@ use std::sync::Arc;
 
 use nac_broadcast::audio::Output;
 use nac_broadcast::bundled;
+use nac_broadcast::geo::Position;
 use nac_broadcast::host::{Broadcast, Settings as BroadcastSettings, Sound};
 use nac_broadcast::transmitter::Catalogue;
+use nac_gnss::fix::Fix;
 use nac_gnss::host::PositionLink;
 
 use crate::settings::{Place, RadioSound};
@@ -92,12 +94,17 @@ pub struct CarSettings {
     pub broadcast: Option<BroadcastSettings>,
 }
 
+/// Minimum movement before recalculating FM/AM reception across the transmitter catalogue.
+const BROADCAST_STEP_KM: f64 = 0.25;
+
 /// A running machine's car.
 pub struct Car {
-    /// The place used by the running GNSS receiver and the outside sensor.
+    /// The starting place used by the outside-temperature weather poller for this boot.
     pub place: Place,
-    _position: PositionLink,
-    _broadcast: Option<Broadcast>,
+    position: PositionLink,
+    broadcast: Option<Broadcast>,
+    last_fix: Fix,
+    last_broadcast: Position,
 }
 
 /// The machine's ends of the car's links.
@@ -109,12 +116,42 @@ pub struct CarLinks {
 
 impl Car {
     pub fn start(settings: &CarSettings, links: CarLinks) -> Self {
-        let position = PositionLink::spawn(links.position, settings.place.parked());
+        let parked = settings.place.parked();
+        let start_pos = settings.place.position();
+        let position = PositionLink::spawn(links.position, parked);
         let broadcast = settings
             .broadcast
             .clone()
-            .map(|broadcast| Broadcast::start(broadcast, settings.place.position(), links.radio));
-        Car { place: settings.place, _position: position, _broadcast: broadcast }
+            .map(|broadcast| Broadcast::start(broadcast, start_pos, links.radio));
+        Car {
+            place: settings.place,
+            position,
+            broadcast,
+            last_fix: parked,
+            last_broadcast: start_pos,
+        }
+    }
+
+    /// Moves the GNSS receiver to `fix` (deduplicating identical fixes) and updates the radio's
+    /// surroundings once the car has travelled far enough for reception to change.
+    pub fn move_to(&mut self, fix: Fix) {
+        if self.last_fix == fix {
+            return;
+        }
+        self.last_fix = fix;
+        self.position.move_to(fix);
+        let pos = Position::new(fix.latitude, fix.longitude);
+        if let Some(broadcast) = &self.broadcast
+            && self.last_broadcast.distance_km(&pos) >= BROADCAST_STEP_KM
+        {
+            self.last_broadcast = pos;
+            broadcast.move_to(pos);
+        }
+    }
+
+    /// Parks the GNSS receiver at the car's current coordinates with zero speed (used on shutdown).
+    pub fn park_in_place(&mut self) {
+        self.move_to(Fix { speed: 0.0, ..self.last_fix });
     }
 }
 
@@ -167,5 +204,118 @@ mod tests {
         let notice = notice.expect("corrupt override should report a notice");
         assert!(notice.contains("Using the bundled catalogue"), "{notice}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn moving_car_updates_position_link_and_throttles_broadcast_by_distance() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::time::Duration;
+
+        let pos_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let radio_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let start = Place::DEFAULT;
+        let catalogue = Catalogue::parse(
+            "90300\t53.553100\t9.992500\t100\t80\tH\tND\tD451\tNDR 90,3\tNDR 90,3\tHamburg\n\
+             91300\t48.135100\t11.582000\t100\t80\tH\tND\tD311\tBAYERN 1\tBAYERN 1\tMunich\n",
+        )
+        .unwrap();
+        let settings = CarSettings {
+            place: start,
+            broadcast: Some(BroadcastSettings { catalogue: Arc::new(catalogue), sound: None }),
+        };
+        let mut car = Car::start(
+            &settings,
+            CarLinks {
+                position: pos_listener.local_addr().unwrap(),
+                radio: radio_listener.local_addr().unwrap(),
+            },
+        );
+        let (mut pos_guest, _) = pos_listener.accept().unwrap();
+        pos_guest.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut pos_lines = BufReader::new(pos_guest.try_clone().unwrap()).lines();
+        assert_eq!(pos_lines.next().unwrap().unwrap(), "hello 1");
+        pos_guest.write_all(b"hello 1\n").unwrap();
+        let _time = pos_lines.next().unwrap().unwrap();
+        let _initial_fix = pos_lines.next().unwrap().unwrap();
+
+        let read_air = |lines: &mut std::io::Lines<BufReader<std::net::TcpStream>>| {
+            assert_eq!(lines.next().unwrap().unwrap(), "air");
+            let mut stations = Vec::new();
+            loop {
+                let line = lines.next().unwrap().unwrap();
+                if line == "end" {
+                    return stations;
+                }
+                stations.push(line);
+            }
+        };
+
+        let (mut radio_guest, _) = radio_listener.accept().unwrap();
+        radio_guest.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut radio_lines = BufReader::new(radio_guest.try_clone().unwrap()).lines();
+        assert_eq!(radio_lines.next().unwrap().unwrap(), "hello 1");
+        radio_guest.write_all(b"hello 1\n").unwrap();
+        // Initial Hamburg station list arrives on greet.
+        let initial_air = read_air(&mut radio_lines);
+        assert!(
+            initial_air.iter().any(|l| l.contains("90.3")),
+            "initial reception should list Hamburg 90.3 FM: {initial_air:?}"
+        );
+
+        // Moving 50 m updates PositionLink immediately without pushing a new Broadcast list;
+        // repeating the exact same fix is deduplicated by `Car::move_to`.
+        let nearby =
+            Fix { latitude: start.parked().latitude + 0.00045, speed: 10.0, ..start.parked() };
+        car.move_to(nearby);
+        car.move_to(nearby);
+        assert_eq!(
+            pos_lines.next().unwrap().unwrap(),
+            nac_gnss::protocol::HostMessage::Fix(nearby).to_string()
+        );
+        pos_guest.set_read_timeout(Some(Duration::from_millis(120))).unwrap();
+        radio_guest.set_read_timeout(Some(Duration::from_millis(120))).unwrap();
+        let is_timeout = |res: Option<std::io::Result<String>>| {
+            matches!(
+                res,
+                Some(Err(err))
+                    if matches!(
+                        err.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    )
+            )
+        };
+        assert!(is_timeout(pos_lines.next()), "identical fix must be deduplicated");
+        assert!(
+            is_timeout(radio_lines.next()),
+            "moving < 250 m must not push a new Broadcast station list"
+        );
+        pos_guest.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        radio_guest.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+
+        let munich = Fix {
+            latitude: 48.1351,
+            longitude: 11.5820,
+            altitude: 519.0,
+            speed: 20.0,
+            course: 180.0,
+        };
+        car.move_to(munich);
+        assert_eq!(
+            pos_lines.next().unwrap().unwrap(),
+            nac_gnss::protocol::HostMessage::Fix(munich).to_string()
+        );
+        let munich_air = read_air(&mut radio_lines);
+        assert!(
+            munich_air.iter().any(|l| l.contains("91.3")),
+            "moving >= 250 m updates Broadcast reception to Munich 91.3 FM: {munich_air:?}"
+        );
+
+        // Parking in place zeros speed at the current coordinates (shutdown path).
+        car.park_in_place();
+        assert_eq!(
+            pos_lines.next().unwrap().unwrap(),
+            nac_gnss::protocol::HostMessage::Fix(Fix { speed: 0.0, ..munich }).to_string()
+        );
     }
 }

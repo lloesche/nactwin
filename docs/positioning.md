@@ -185,7 +185,8 @@ true UTC wall clock since the Unix epoch, on greet and every 10 s), `fix <lat> <
 <course>` (degrees, metres above sea level, m/s, degrees from north) whenever the car moves, or
 `nofix` under a hidden sky (the car moving on as it last did); the guest reports the module's
 state (`receiver running`). Without a host the car is parked at Hamburg's Jungfernstieg
-(`Fix::PARKED`); a host that goes away leaves the car where it was. Any raw TCP client can drive
+(`Fix::PARKED`); a host that goes away leaves the car parked where it was (zeroing speed and
+inertial readings). Any raw TCP client can drive
 it (`nac-boot` prints the port):
 
 ```text
@@ -196,15 +197,16 @@ receiver running
 fix 48.1374000 11.5755000 519.00 13.90 90.00
 ```
 
-This is the seam for the dashboard app to drive a route: a route player connects to the port
-and sends a fix as the car moves along ([`HostMessage::line`](../crates/nac-gnss/src/protocol.rs)),
-and the receiver and the inertial sensors follow. The host's end is
-[`nac_gnss::host::PositionLink`](../crates/nac-gnss/src/host.rs): it tells the receiver the host's
-UTC time and the fix whenever it greets, sends the fix when the car moves, and repeats both at
-least every 10 s. The `nactwin` app's car connects it
-([broadcast.md](broadcast.md)) and puts the car at the place the user set, where the radio
-receives what is on air; `nac-broadcast serve --position` does the same for a machine started
-otherwise, and drives a straight route with `--drive-to`.
+This is the seam for the dashboard app to drive the car: `nactwin`'s unified vehicle dynamics
+model streams live fixes over [`nac_gnss::host::PositionLink`](../crates/nac-gnss/src/host.rs)
+and updates the radio's surroundings from the car's position ([broadcast.md](broadcast.md),
+throttled by distance) using the same motion state that drives CAN speed and rear wheel ticks,
+while `nac-gnssd` derives the gyroscope and accelerometer readings from the fix stream. (Because
+`Fix.speed` is unsigned scalar ground speed, reverse turns derive the exact gyro yaw sign while
+accelerometer x/y signs follow scalar speed; Wave 2 firmware does not ship `libaccel3dPlugIn`.)
+`PositionLink` tells the receiver the host's UTC time and the fix whenever it greets, sends the
+fix when the car moves, and repeats both at least every 10 s; `nac-broadcast serve --position`
+does the same for a machine started otherwise, and drives a straight route with `--drive-to`.
 
 ### On a booted machine
 

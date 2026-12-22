@@ -10,6 +10,8 @@
 //! | `42 0d` | firmware | the plug-in shuts down |
 //! | `42 <op> <id> <len> <data>` | firmware | a frame for the bus (`op` 1 standard, `op` 2 segmented USDT / diagnosis), 11-bit id big-endian |
 //! | `02 01 <id> <len> <data>` | VUC | a frame from the bus |
+//! | `02 03 <ts:u32be> <id> <len> <data>` | VUC | a timestamped frame from the bus (VUC clock ms, big-endian) |
+//! | `02 0a <ts:u32le>` | VUC | clock synchronization for timestamped frames (VUC clock ms, little-endian) |
 //!
 //! The plug-in only starts once the driver reports the link synchronised
 //! (`/sys/bus/vuc/drivers/vuc_rtp/sync_state` reads `1`), and then announces itself. The
@@ -39,6 +41,10 @@ const TYPE_READY: u8 = 0x00;
 const TYPE_FRAME: u8 = 0x01;
 /// Message type of a segmented USDT / diagnostic CAN frame from the firmware.
 const TYPE_USDT: u8 = 0x02;
+/// Message type of a standard CAN frame carrying a 32-bit big-endian VUC millisecond timestamp.
+const TYPE_TIMESTAMPED_FRAME: u8 = 0x03;
+/// Message type of the VUC-to-SoC clock synchronization frame (32-bit little-endian milliseconds).
+const TYPE_TIME_SYNC: u8 = 0x0a;
 /// Message type of the plug-in's farewell.
 const TYPE_SHUTDOWN: u8 = 0x0d;
 
@@ -940,15 +946,19 @@ impl Vehicle {
     }
 
     /// Only the CAN/VUC frames carrying driving, chassis, OBC, and 12 V voltage telemetry.
-    pub fn driving_frames(&self) -> Vec<Vec<u8>> {
+    ///
+    /// Frames consumed by dead reckoning (`0x0E6` wheel ticks and `0x0F6` reverse gear) are sent
+    /// with VUC millisecond timestamps (`02 03`) so the CAN plug-in forwards monotonic sample
+    /// timestamps to the positioning stack instead of zero.
+    pub fn driving_frames(&self, timestamp_ms: u32) -> Vec<Vec<u8>> {
         let Some(driving) = self.driving else {
             return Vec::new();
         };
         let mut frames = vec![
-            bus_frame(ID_ENGINE_STATUS, &self.engine_status_frame()),
+            timestamped_bus_frame(timestamp_ms, ID_ENGINE_STATUS, &self.engine_status_frame()),
             bus_frame(SPEED_FRAME, &driving.speed_frame(self.speed)),
             bus_frame(CLUSTER, &DrivingTelemetry::cluster_frame(self.gear, self.handbrake)),
-            bus_frame(WHEEL_TICKS, &driving.wheel_ticks_frame()),
+            timestamped_bus_frame(timestamp_ms, WHEEL_TICKS, &driving.wheel_ticks_frame()),
             bus_frame(ENGINE, &driving.engine_frame()),
         ];
         frames.extend(driving.extra_frames(self.is_ignition_on() && self.aids.stop_start));
@@ -958,6 +968,13 @@ impl Vehicle {
     /// The vehicle's frames from the bus, as the VUC sends them: what the sensor framework
     /// decodes is set, every other bit clear.
     pub fn frames(&self) -> Vec<Vec<u8>> {
+        self.frames_at(None)
+    }
+
+    /// Like [`frames`](Self::frames), but timestamps `0x0F6` (reverse gear) and `0x0E6` (rear
+    /// wheel ticks) with `02 03` when `timestamp_ms` is `Some` so mid-drive vehicle updates stay
+    /// consistent with an active timestamped driving stream.
+    pub fn frames_at(&self, timestamp_ms: Option<u32>) -> Vec<Vec<u8>> {
         let (speed_frame, cluster_frame, wheel_ticks, engine) = match self.driving {
             Some(d) => (
                 d.speed_frame(self.speed),
@@ -1004,7 +1021,12 @@ impl Vehicle {
             (ENGINE, engine),
         ]
         .into_iter()
-        .map(|(id, data)| bus_frame(id, &data))
+        .map(|(id, data)| match timestamp_ms {
+            Some(ts) if matches!(id, ID_ENGINE_STATUS | WHEEL_TICKS) => {
+                timestamped_bus_frame(ts, id, &data)
+            }
+            _ => bus_frame(id, &data),
+        })
         .collect();
         if let Some(driving) = self.driving {
             out.extend(driving.extra_frames(self.is_ignition_on() && self.aids.stop_start));
@@ -1019,6 +1041,22 @@ pub fn bus_frame(id: u16, data: &[u8]) -> Vec<u8> {
     parameters.push(data.len() as u8);
     parameters.extend(data);
     devices::to_head_unit(CHANNEL, TYPE_FRAME, &parameters)
+}
+
+/// A standard CAN frame prefixed with a 32-bit big-endian VUC millisecond timestamp (`02 03`).
+pub fn timestamped_bus_frame(timestamp_ms: u32, id: u16, data: &[u8]) -> Vec<u8> {
+    let mut parameters = Vec::with_capacity(7 + data.len());
+    parameters.extend_from_slice(&timestamp_ms.to_be_bytes());
+    parameters.extend_from_slice(&id.to_be_bytes());
+    parameters.push(data.len() as u8);
+    parameters.extend_from_slice(data);
+    devices::to_head_unit(CHANNEL, TYPE_TIMESTAMPED_FRAME, &parameters)
+}
+
+/// Clock-synchronization frame (`02 0a`) aligning the CAN plug-in's timestamp translation with the
+/// VUC's 32-bit millisecond counter (encoded little-endian).
+pub fn time_sync_frame(timestamp_ms: u32) -> Vec<u8> {
+    devices::to_head_unit(CHANNEL, TYPE_TIME_SYNC, &timestamp_ms.to_le_bytes())
 }
 
 #[cfg(test)]
@@ -1490,5 +1528,54 @@ mod tests {
         assert_eq!(trip_reset_levels(0x1a9, &[0x01, 0, 0, 0, 0, 0, 0, 0]), Some((false, true)));
         assert_eq!(trip_reset_levels(0x1a9, &[0x00; 7]), None);
         assert_eq!(trip_reset_levels(0x329, &[0x03, 0, 0, 0, 0, 0, 0, 0]), None);
+    }
+
+    #[test]
+    fn driving_frames_timestamp_wheel_ticks_and_reverse_gear_for_dead_reckoning() {
+        let ts: u32 = 0x4000_1234;
+        assert_eq!(time_sync_frame(ts), vec![0x02, 0x0a, 0x34, 0x12, 0x00, 0x40]);
+        assert!(Vehicle::default().driving_frames(ts).is_empty(), "untouched parked emits none");
+
+        let mut car = Vehicle::default();
+        car.apply_driving(DrivingState {
+            speed: 1_500,
+            gear: Gear::Reverse,
+            handbrake: false,
+            odometer: 100_005,
+            telemetry: DrivingTelemetry {
+                rpm: 1_450,
+                accel_pedal: 30,
+                brake: false,
+                steering_decideg: 0,
+                wheel_ticks_rl: 123,
+                wheel_ticks_rr: 124,
+                fuel_level_pct: 70,
+                instant_consumption_tenths: None,
+                range_km: 580,
+                trip1: TripReading::default(),
+                trip2: TripReading::default(),
+                stt_secs: 0,
+                battery_voltage_dv: RUNNING_VOLTAGE_DV,
+            },
+        });
+
+        for frames in [car.driving_frames(ts), car.frames_at(Some(ts))] {
+            let ts_frames: Vec<&Vec<u8>> =
+                frames.iter().filter(|f| f.starts_with(&[0x02, 0x03])).collect();
+            assert_eq!(ts_frames.len(), 2, "0x0F6 and 0x0E6 use 02 03 timestamped framing");
+            for f in &ts_frames {
+                assert_eq!(&f[2..6], &ts.to_be_bytes(), "big-endian VUC ms timestamp");
+                assert_eq!(f[8], 8, "8-byte CAN payload");
+                assert_eq!(f.len(), 17);
+            }
+            let ids: Vec<u16> =
+                ts_frames.iter().map(|f| u16::from_be_bytes([f[6], f[7]])).collect();
+            assert_eq!(ids, vec![ID_ENGINE_STATUS, WHEEL_TICKS]);
+            let f6 = &ts_frames[0][9..17];
+            assert_eq!(f6[7] & 0x80, 0x80, "0x0F6 reverse-gear bit set inside 02 03 payload");
+            let e6 = &ts_frames[1][9..17];
+            assert_eq!(u16::from_be_bytes([e6[1] & 0x7f, e6[2]]), 123);
+            assert_eq!(u16::from_be_bytes([e6[3] & 0x7f, e6[4]]), 124);
+        }
     }
 }

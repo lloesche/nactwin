@@ -136,7 +136,7 @@ pub fn nav_data(gps: GpsTime, utc: UtcTime, fix: Option<&Fix>, sky: &[Satellite]
         .i32(hae_cm)
         .i32(msl_cm)
         .u16((fix.speed * 100.0).round() as u16)
-        .u16((fix.course * 100.0).round() as u16)
+        .u16(((fix.course * 100.0).round() as u32 % 36_000) as u16)
         // Climb rate, heading rate, distance travelled; heading and distance errors.
         .i16(0)
         .i16(0)
@@ -277,6 +277,10 @@ mod tests {
         assert_eq!(be16(&data, 70), 1390);
         assert_eq!(be16(&data, 72), 27_150);
         assert_eq!(data[101] as usize, sky.iter().filter(|s| s.used).count());
+
+        let near_north = Fix { course: 359.999, ..frankfurt };
+        let wrapped = nav_data(GPS, UTC, Some(&near_north), &sky);
+        assert_eq!(be16(&wrapped, 72), 0);
     }
 
     #[test]

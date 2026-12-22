@@ -109,8 +109,8 @@ The sensor framework's plug-in opens the device, then waits (polling every 200 m
 | Frame | Meaning |
 |---|---|
 | `02 01 <id: 2 bytes> <length> <data>` | a CAN frame from the bus (also types 0, 2, 5, 0x0d–0x80); 104 ids are known to the plug-in |
-| `02 03 <time: 4 bytes> <id> <length> <data>` | the same with the VUC's timestamp |
-| `02 0a <time: 4 bytes>` | the VUC's clock, to convert timestamps |
+| `02 03 <time: 4 bytes BE> <id> <length> <data>` | the same with the VUC's 32-bit big-endian millisecond timestamp (used for live `0x0E6` wheel ticks and `0x0F6` reverse gear so dead reckoning receives monotonic sample timestamps) |
+| `02 0a <time: 4 bytes LE>` | the VUC's 32-bit little-endian millisecond clock, sent once before the first timestamped driving burst so the plug-in translates `02 03` timestamps onto the SoC's monotonic clock |
 | `02 06`–`02 0c` | temperatures, supply voltage, USB and GNSS errors, the telecoded hardware information |
 | type with bit 7 | a frame is missing from the bus: its sensors become absent |
 | `42 <op> <id> <length> <data>` | (firmware) a frame for the bus; `42 0d` the plug-in stops |
@@ -174,10 +174,10 @@ driving telemetry is active, the VUC also emits `02 07 <u8>` (12 V supply voltag
 edges of bit 6 (`0x016`) or bit 7 (`0x017`) sent by `DriveApplication`.
 
 Rear wheel tick distance uses the firmware's own formula `DPP = D × π / TICKS_REVOLUTION` from the
-coded calibration values (`ERG_OVIP_ATT_DG_WHEEL_DIAMETER`, `ERG_OVIP_ATT_DG_TICKS_REVOLUTION`,
-`ERG_OVIP_ATT_DG_VHL_WIDTH`). The default emulator car currently leaves all three keys at `0` in
-`coding.rs`, so the host dynamics fall back to `413` / `48` / `1574` while the guest firmware still
-computes with its coded zeros unless those keys are overridden.
+coded diameter and pulses per revolution (`ERG_OVIP_ATT_DG_WHEEL_DIAMETER = 019D`,
+`ERG_OVIP_ATT_DG_TICKS_REVOLUTION = 30`), alongside the car's coded track width
+(`ERG_OVIP_ATT_DG_VHL_WIDTH = 0626`), keeping host wheel-tick distance aligned with the guest
+wheel-speed service and avoiding a zero-division `NaN` when those keys are left unset.
 
 #### Signals to verify on the car
 
@@ -349,7 +349,7 @@ What the emulated VUC does on each channel:
 | `vuc_swl` | reports its versions (1.0.0.0, the emulator's own) and refuses updates (`09 2a 00`): a VUC update fails at once, cleanly |
 | `vuc_tra` | completes the timestamp synchronisation with its clock (milliseconds since it started), accepts the trace configuration, and emits `07 04 01` (`CREATE_MANUAL_SPY`) on release of `drive` `VLP`/`VVLP` or `menu` `VLP`; sends no log lines or values |
 | `vuc_dia` | takes the diagnosis manager's announcement and fault codes; there is no tester |
-| `vuc_canspy`, `vuc_spy`, `vuc_dab`, `rtp_error`, `rtp_trace` | stays silent: no timestamped CAN traffic to copy, no link frames to trace, no DAB module, no link errors; statistics would come after 1000 messages of a link the emulator doesn't have |
+| `vuc_canspy`, `vuc_spy`, `vuc_dab`, `rtp_error`, `rtp_trace` | stays silent: timestamped CAN traffic is not mirrored to `vuc_canspy`, no link frames to trace, no DAB module, no link errors; statistics would come after 1000 messages of a link the emulator doesn't have |
 
 Only standard climate, driving aid and vehicle settings commands on a ready bus reach the BSI.
 Before readiness and for diagnostic transmissions these commands remain raw `wrote can`

@@ -69,6 +69,29 @@ impl Action {
     }
 }
 
+/// Base offset added to the VUC's CAN clock (`02 0a` / `02 03`) so the translated offset
+/// (`vuc_ms - soc_ms`) stays positive and strictly smaller than subsequent VUC timestamps even if
+/// the VUC daemon starts long after kernel boot.
+const CAN_CLOCK_EPOCH_MS: u32 = 0x4000_0000;
+
+/// Lifecycle of the sensor framework's CAN plug-in session on `/dev/vuc_can`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CanSession {
+    /// Plug-in has not announced readiness (or has shut down).
+    Offline,
+    /// Plug-in is listening, using untimestamped `02 01` frames only.
+    Ready,
+    /// Plug-in has received `02 0a` clock synchronization for this session and expects `02 03`
+    /// timestamps on dead-reckoning frames (`0x0F6`, `0x0E6`).
+    TimeSynced,
+}
+
+impl CanSession {
+    const fn is_ready(self) -> bool {
+        !matches!(self, Self::Offline)
+    }
+}
+
 /// The VUC's state.
 #[derive(Debug)]
 pub struct Vuc {
@@ -77,8 +100,8 @@ pub struct Vuc {
     power: PowerMachine,
     /// Last BSI CAN state received from the host (mirrored directly to `/dev/vuc_can`).
     vehicle: Vehicle,
-    /// The sensor framework's CAN plug-in has announced itself.
-    can_ready: bool,
+    /// State of the sensor framework's CAN plug-in session.
+    can: CanSession,
     /// Startup reached its full operational target (safe for immediate normal shutdown).
     operational: bool,
     /// Guest sound driver is currently capturing from the host PC microphone.
@@ -93,7 +116,7 @@ impl Vuc {
             started: now,
             power: PowerMachine::new(false),
             vehicle: Vehicle::default(),
-            can_ready: false,
+            can: CanSession::Offline,
             operational: false,
             mic_capturing: false,
             keypad: Keypad::default(),
@@ -195,7 +218,7 @@ impl Vuc {
                 actions
             }
             HostMessage::Clock(bytes) => {
-                if !self.can_ready || self.power.is_powered_off() {
+                if !self.can.is_ready() || self.power.is_powered_off() {
                     return Vec::new();
                 }
                 vec![Action::SendPeriodic {
@@ -205,38 +228,38 @@ impl Vuc {
             }
             HostMessage::Climate(climate) => {
                 self.vehicle.climate = climate;
-                self.vehicle_frames()
+                self.vehicle_frames(now)
             }
             HostMessage::Aids(aids) => {
                 self.vehicle.aids = aids;
-                self.vehicle_frames()
+                self.vehicle_frames(now)
             }
             HostMessage::Driving(driving) => {
                 if self.power.is_powered_off() {
                     return Vec::new();
                 }
                 self.vehicle.apply_driving(driving);
-                self.driving_frames()
+                self.driving_frames(now)
             }
             HostMessage::Settings(settings) => {
                 self.vehicle.settings = settings;
-                self.vehicle_frames()
+                self.vehicle_frames(now)
             }
             HostMessage::OutsideTemperature(value) => {
                 self.vehicle.outside_temperature = value;
-                self.vehicle_frames()
+                self.vehicle_frames(now)
             }
             HostMessage::Language(language) => {
                 self.vehicle.language = language;
-                self.vehicle_frames()
+                self.vehicle_frames(now)
             }
             HostMessage::ClusterTheme(theme) => {
                 self.vehicle.cluster_themes.current = theme;
-                self.vehicle_frames()
+                self.vehicle_frames(now)
             }
             HostMessage::ClusterDisplay(mode) => {
                 self.vehicle.cluster_display = mode;
-                self.vehicle_frames()
+                self.vehicle_frames(now)
             }
             HostMessage::Bsi {
                 life_phase,
@@ -258,7 +281,7 @@ impl Vuc {
             }
             HostMessage::BlackPanel { active } => {
                 self.vehicle.black_panel = active;
-                self.vehicle_frames()
+                self.vehicle_frames(now)
             }
             HostMessage::ElectricalNetwork(net) => {
                 self.update_vehicle(now, |v| v.electrical_network = net)
@@ -289,7 +312,7 @@ impl Vuc {
             to_key_devices(self.keypad.release_all(now).into_iter().map(KeyEvent::frame));
         actions.push(Action::Microphone { enabled: false });
         if self.vehicle.reset_driving_to_parked() {
-            actions.extend(self.driving_frames());
+            actions.extend(self.driving_frames(now));
         }
         actions
     }
@@ -344,7 +367,7 @@ impl Vuc {
             return Vec::new();
         }
         let mut actions = self.power_event(PowerEvent::VehicleChanged { prev: &prev }, now);
-        actions.extend(self.vehicle_frames());
+        actions.extend(self.vehicle_frames(now));
         actions
     }
 
@@ -352,7 +375,7 @@ impl Vuc {
         let channel = frame.first().map_or(0, |first| first & devices::CHANNEL_BITS);
         let answered = match channel {
             sys::CHANNEL => return self.lifecycle_frame(device, frame, now),
-            can::CHANNEL if device == VucDevice::Can => return self.can_frame(device, frame),
+            can::CHANNEL if device == VucDevice::Can => return self.can_frame(device, frame, now),
             swl::CHANNEL => swl::answer(frame).map(|answer| Action::send(VucDevice::Swl, answer)),
             tra::CHANNEL => tra::answer(frame, self.clock(now))
                 .map(|answer| Action::send(VucDevice::Tra, answer)),
@@ -387,19 +410,19 @@ impl Vuc {
     }
 
     /// The firmware wrote on the CAN channel.
-    fn can_frame(&mut self, device: VucDevice, frame: &[u8]) -> Vec<Action> {
+    fn can_frame(&mut self, device: VucDevice, frame: &[u8], now: Instant) -> Vec<Action> {
         match can::FirmwareFrame::parse(frame) {
             Some(can::FirmwareFrame::Ready) => {
                 self.vehicle.reset_cluster_request();
-                self.can_ready = true;
-                self.vehicle_frames()
+                self.can = CanSession::Ready;
+                self.vehicle_frames(now)
             }
             Some(can::FirmwareFrame::Shutdown) => {
-                self.can_ready = false;
+                self.can = CanSession::Offline;
                 vec![Action::Host(GuestMessage::CanShutdown)]
             }
             Some(can::FirmwareFrame::Transmit { kind, id, data }) => {
-                let live = self.can_ready && kind == can::Transmission::Standard;
+                let live = self.can.is_ready() && kind == can::Transmission::Standard;
                 if !live && can::is_switch_command(id) {
                     // Preserve diagnostic traffic without presenting it as a physical button.
                     return vec![wrote(device, frame)];
@@ -419,23 +442,45 @@ impl Vuc {
     }
 
     /// The vehicle's CAN frames, if the sensor framework is listening.
-    fn vehicle_frames(&self) -> Vec<Action> {
-        if !self.can_ready {
+    fn vehicle_frames(&self, now: Instant) -> Vec<Action> {
+        if !self.can.is_ready() {
             return Vec::new();
         }
-        self.vehicle.frames().into_iter().map(|frame| Action::send(VucDevice::Can, frame)).collect()
+        let timestamp = (self.can == CanSession::TimeSynced).then(|| self.can_timestamp_ms(now));
+        self.vehicle
+            .frames_at(timestamp)
+            .into_iter()
+            .map(|frame| Action::send(VucDevice::Can, frame))
+            .collect()
     }
 
     /// Periodic driving-only CAN/VUC frames, emitted without per-tick log spam.
-    fn driving_frames(&self) -> Vec<Action> {
-        if !self.can_ready || self.power.is_powered_off() {
+    ///
+    /// Sends the one-shot CAN clock-synchronization frame (`02 0a`) before the first timestamped
+    /// driving burst of a CAN plug-in session so the guest translates `02 03` timestamps onto its
+    /// monotonic clock.
+    fn driving_frames(&mut self, now: Instant) -> Vec<Action> {
+        if !self.can.is_ready() || self.power.is_powered_off() {
             return Vec::new();
         }
-        self.vehicle
-            .driving_frames()
-            .into_iter()
-            .map(|frame| Action::SendPeriodic { device: VucDevice::Can, frame })
-            .collect()
+        let timestamp_ms = self.can_timestamp_ms(now);
+        let frames = self.vehicle.driving_frames(timestamp_ms);
+        if frames.is_empty() {
+            return Vec::new();
+        }
+        let mut actions = Vec::new();
+        if self.can == CanSession::Ready {
+            self.can = CanSession::TimeSynced;
+            actions.push(Action::send(VucDevice::Can, can::time_sync_frame(timestamp_ms)));
+        }
+        actions.extend(
+            frames.into_iter().map(|frame| Action::SendPeriodic { device: VucDevice::Can, frame }),
+        );
+        actions
+    }
+
+    fn can_timestamp_ms(&self, now: Instant) -> u32 {
+        CAN_CLOCK_EPOCH_MS.wrapping_add(self.clock(now))
     }
 
     fn power_event(&mut self, event: PowerEvent<'_>, now: Instant) -> Vec<Action> {
@@ -1445,14 +1490,59 @@ mod tests {
             },
         };
         let drive_actions = vuc.host_message(&HostMessage::Driving(moving), now);
+        assert_eq!(
+            drive_actions.first(),
+            Some(&Action::send(VucDevice::Can, can::time_sync_frame(CAN_CLOCK_EPOCH_MS))),
+            "first driving burst syncs the CAN plug-in clock once"
+        );
         assert!(
-            drive_actions
+            drive_actions[1..]
                 .iter()
                 .all(|a| matches!(a, Action::SendPeriodic { device: VucDevice::Can, .. }))
         );
         assert_eq!(vuc.vehicle().speed, 8_000);
 
-        let gone_actions = vuc.host_gone(now);
+        // Subsequent driving ticks skip redundant time-sync frames and advance the 02 03 timestamp.
+        let later = now + Duration::from_millis(100);
+        let expected_ts = (CAN_CLOCK_EPOCH_MS + 100).to_be_bytes();
+        let second_actions = vuc.host_message(&HostMessage::Driving(moving), later);
+        assert!(
+            second_actions
+                .iter()
+                .all(|a| matches!(a, Action::SendPeriodic { device: VucDevice::Can, .. }))
+        );
+        assert!(second_actions.iter().all(|a| match a {
+            Action::SendPeriodic { frame, .. } => !frame.starts_with(&[0x02, 0x0a]),
+            _ => false,
+        }));
+        let ts_frames: Vec<&[u8]> = second_actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::SendPeriodic { frame, .. } if frame.starts_with(&[0x02, 0x03]) => {
+                    Some(frame.as_slice())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ts_frames.len(), 2);
+        assert!(ts_frames.iter().all(|f| f[2..6] == expected_ts));
+
+        // Mid-drive vehicle updates (e.g. outside temperature) preserve 02 03 timestamps for
+        // 0x0F6 and 0x0E6 instead of injecting untimestamped 02 01 frames.
+        let temp_actions = vuc.host_message(&HostMessage::OutsideTemperature(15), later);
+        let temp_ts: Vec<&[u8]> = temp_actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::Send { frame, .. } if frame.starts_with(&[0x02, 0x03]) => {
+                    Some(frame.as_slice())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(temp_ts.len(), 2);
+        assert!(temp_ts.iter().all(|f| f[2..6] == expected_ts));
+
+        let gone_actions = vuc.host_gone(later);
         assert!(
             gone_actions
                 .iter()
@@ -1468,5 +1558,69 @@ mod tests {
         assert_eq!(parked.instant_consumption_tenths, None);
         assert_eq!(parked.rpm, can::PARKED_IDLE_RPM);
         assert_eq!(parked.wheel_ticks_rl, 500, "cumulative wheel ticks preserved");
+
+        // CAN shutdown clears sync state and suppresses driving frames until Ready returns.
+        let shutdown = [0x42, 0x0d];
+        assert_eq!(
+            vuc.device_event(VucDevice::Can, &wrote_frame(&shutdown), later),
+            [Action::Host(GuestMessage::CanShutdown)]
+        );
+        assert!(vuc.host_message(&HostMessage::Driving(moving), later).is_empty());
+
+        // Re-announcing CAN ready resets sync state so the next driving session syncs once again.
+        vuc.device_event(VucDevice::Can, &wrote_frame(&ready), later);
+        let resync_actions = vuc.host_message(&HostMessage::Driving(moving), later);
+        assert_eq!(
+            resync_actions.first(),
+            Some(&Action::send(VucDevice::Can, can::time_sync_frame(CAN_CLOCK_EPOCH_MS + 100)))
+        );
+    }
+
+    #[test]
+    fn can_time_sync_handles_pre_ready_driving_power_off_and_u32_wrap() {
+        let start = Instant::now();
+        let mut vuc = Vuc::new(start);
+        let moving = can::DrivingState {
+            speed: 5_000,
+            gear: can::Gear::Drive(std::num::NonZeroU8::new(3)),
+            handbrake: false,
+            odometer: 100_010,
+            telemetry: can::DrivingTelemetry {
+                rpm: 1_800,
+                accel_pedal: 40,
+                brake: false,
+                steering_decideg: 0,
+                wheel_ticks_rl: 10,
+                wheel_ticks_rr: 10,
+                fuel_level_pct: 70,
+                instant_consumption_tenths: Some(50),
+                range_km: 500,
+                trip1: can::TripReading::default(),
+                trip2: can::TripReading::default(),
+                stt_secs: 0,
+                battery_voltage_dv: can::RUNNING_VOLTAGE_DV,
+            },
+        };
+
+        // Driving before CAN Ready emits nothing and does not mark the session synced.
+        assert!(vuc.host_message(&HostMessage::Driving(moving), start).is_empty());
+
+        // u32 wraparound across u32::MAX wraps cleanly without panicking.
+        let wrapped_at =
+            start + Duration::from_millis(u64::from(u32::MAX - CAN_CLOCK_EPOCH_MS) + 5);
+        assert_eq!(vuc.can_timestamp_ms(wrapped_at), 4);
+
+        // Once Ready arrives, the first Driving burst still emits 02 0a.
+        let ready = [0x42, 0x00, 0x00, 0x00, 0x00, 0x01];
+        vuc.device_event(VucDevice::Can, &wrote_frame(&ready), wrapped_at);
+        let synced = vuc.host_message(&HostMessage::Driving(moving), wrapped_at);
+        assert_eq!(synced.first(), Some(&Action::send(VucDevice::Can, can::time_sync_frame(4))));
+
+        // After PowerOff, Driving and host_gone emit neither 02 0a nor 02 03 frames.
+        vuc.device_event(VucDevice::Sys, &wrote_frame(&[0xc1, 0x00, 0, 0, 0, 0]), wrapped_at);
+        vuc.host_message(&HostMessage::FastShutdown, wrapped_at);
+        vuc.device_event(VucDevice::Sys, &wrote_frame(&[0xc1, 0x12, 0x00]), wrapped_at);
+        assert!(vuc.host_message(&HostMessage::Driving(moving), wrapped_at).is_empty());
+        assert_eq!(vuc.host_gone(wrapped_at), [Action::Microphone { enabled: false }]);
     }
 }

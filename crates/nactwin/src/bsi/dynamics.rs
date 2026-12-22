@@ -7,6 +7,8 @@
 use std::num::NonZeroU8;
 use std::time::Duration;
 
+use nac_broadcast::geo::Position;
+use nac_gnss::fix::Fix;
 use nac_vuc::can::{
     DrivingState, DrivingTelemetry, Gear, IGNITION_OFF_VOLTAGE_DV, MAX_ACCEL_PEDAL,
     MAX_CONSO_TENTHS, MAX_ODOMETER_TENTHS, MAX_RANGE_KM, MAX_RPM, MAX_STT_SECS,
@@ -60,9 +62,9 @@ const REVERSE_RPM_PER_KMH: f64 = 82.3;
 
 /// Rear axle geometry read from vehicle coding (`ERG_OVIP_ATT_DG_*`).
 ///
-/// The default emulator car currently leaves all three keys at `0` in `coding.rs`; when a key is
-/// unset or `0`, `from_coding` falls back to the real-car values (`413` / `48` / `1574`) while the
-/// guest firmware still computes with its coded zeros unless those keys are overridden.
+/// The default emulator car provides the reference car's values (`019D` = 413, `30` = 48, `0626` =
+/// 1574 mm); `from_coding` falls back to those same values only if a key is absent or overridden to
+/// zero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WheelGeometry {
     pub diameter_mm: u16,
@@ -245,11 +247,63 @@ impl TripAccumulator {
     }
 }
 
+/// Wraps an angle in degrees strictly into `[0.0, 360.0)`, avoiding IEEE-754 `-0.0` and the
+/// `(-2.84e-14, 0.0).rem_euclid(360.0) == 360.0` rounding corner case.
+fn wrap_degrees(deg: f64) -> f64 {
+    let wrapped = deg.rem_euclid(360.0);
+    if wrapped == 0.0 || wrapped >= 360.0 { 0.0 } else { wrapped }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct GeoPose {
+    position: Position,
+    altitude_m: f64,
+    heading_deg: f64,
+}
+
+impl Default for GeoPose {
+    fn default() -> Self {
+        Self::at(Fix::PARKED)
+    }
+}
+
+impl GeoPose {
+    fn at(origin: Fix) -> Self {
+        Self {
+            position: Position::new(origin.latitude, origin.longitude),
+            altitude_m: origin.altitude,
+            heading_deg: wrap_degrees(origin.course),
+        }
+    }
+
+    fn advance(&mut self, ds_m: f64, omega: f64, dt_s: f64, reverse: bool) {
+        let dir = if reverse { -1.0 } else { 1.0 };
+        let d_heading_deg = -(omega * dir).to_degrees() * dt_s;
+        let mid_heading = wrap_degrees(self.heading_deg + 0.5 * d_heading_deg);
+        let bearing = if reverse { wrap_degrees(mid_heading + 180.0) } else { mid_heading };
+        self.position = self.position.moved(bearing, ds_m / 1000.0);
+        self.heading_deg = wrap_degrees(self.heading_deg + d_heading_deg);
+    }
+
+    fn fix(&self, speed_mps: f64, reverse: bool) -> Fix {
+        let course =
+            if reverse { wrap_degrees(self.heading_deg + 180.0) } else { self.heading_deg };
+        Fix {
+            latitude: self.position.latitude,
+            longitude: self.position.longitude,
+            altitude: self.altitude_m,
+            speed: speed_mps,
+            course,
+        }
+    }
+}
+
 /// Pure time-stepped vehicle dynamics state; derived outputs (gear, RPM, pedals, consumption,
-/// lateral acceleration, yaw rate) are pure functions of this state.
+/// lateral acceleration, yaw rate, GNSS fix) are pure functions of this state.
 #[derive(Clone, Debug)]
 pub struct VehicleDynamics {
     geometry: WheelGeometry,
+    pose: GeoPose,
     inputs: DrivingInputs,
     speed_mps: f64,
     accel_mps2: f64,
@@ -275,6 +329,7 @@ impl VehicleDynamics {
     pub fn new(geometry: WheelGeometry) -> Self {
         Self {
             geometry,
+            pose: GeoPose::default(),
             inputs: DrivingInputs::default(),
             speed_mps: 0.0,
             accel_mps2: 0.0,
@@ -301,6 +356,18 @@ impl VehicleDynamics {
 
     pub fn set_geometry(&mut self, geometry: WheelGeometry) {
         self.geometry = geometry;
+    }
+
+    /// Resets geographic pose to parked at `origin` for a fresh boot.
+    pub fn set_origin(&mut self, origin: Fix) {
+        if origin.is_valid() {
+            self.pose = GeoPose::at(origin);
+        }
+    }
+
+    /// Current GNSS fix projected from the same motion state that drives wheel ticks and CAN speed.
+    pub fn gnss_fix(&self) -> Fix {
+        self.pose.fix(self.speed_mps, self.is_reverse())
     }
 
     /// True whenever the car is in Reverse or still rolling backward in Neutral.
@@ -362,8 +429,17 @@ impl VehicleDynamics {
             && self.speed_mps > 0.1
             && ((to.is_forward() && !self.moving_reverse)
                 || (to == GearSelector::Reverse && self.moving_reverse));
+        let reversing_direction = (to == GearSelector::Reverse && !self.is_reverse())
+            || (to.is_forward() && self.is_reverse());
+        if reversing_direction {
+            self.speed_mps = 0.0;
+            self.accel_mps2 = 0.0;
+            self.moving_reverse = false;
+        }
         self.inputs.gear_selector = to;
-        self.inputs.target_speed_kmh = if coasting_takeover {
+        self.inputs.target_speed_kmh = if reversing_direction {
+            0.0
+        } else if coasting_takeover {
             ((self.speed_mps * 3.6).round() as f32).clamp(0.0, to.max_speed_kmh())
         } else {
             self.inputs.target_speed_kmh.clamp(0.0, to.max_speed_kmh())
@@ -465,6 +541,7 @@ impl VehicleDynamics {
                 self.accel_mps2 = (self.speed_mps - prev_speed) / dt_s;
             }
         }
+        let step_reverse = self.is_reverse();
         if self.speed_mps <= 0.01 {
             self.moving_reverse = false;
         } else if self.inputs.gear_selector == GearSelector::Reverse {
@@ -485,6 +562,7 @@ impl VehicleDynamics {
             self.wheel_rl.advance(ds_m - delta, dpp);
             self.wheel_rr.advance(ds_m + delta, dpp);
             self.odometer_delta_m += ds_m;
+            self.pose.advance(ds_m, omega, dt_s, step_reverse);
         }
 
         self.stt_active = ignition_on
@@ -874,5 +952,268 @@ mod tests {
         assert_eq!(d.can_state(true, true).telemetry.range_km, 220);
         assert_eq!(d.can_state(false, true).telemetry.battery_voltage_dv, IGNITION_OFF_VOLTAGE_DV);
         assert_eq!(d.can_state(false, false).telemetry.battery_voltage_dv, 0);
+    }
+
+    #[test]
+    fn parked_gnss_fix_matches_fix_parked_and_set_origin_resets_pose() {
+        let mut d = VehicleDynamics::default();
+        assert_eq!(d.gnss_fix(), Fix::PARKED);
+        let mut imu = nac_gnss::motion::Motion::default();
+        assert_eq!(imu.update(0.0, &d.gnss_fix()), nac_gnss::motion::Inertia::AT_REST);
+
+        let munich =
+            Fix { latitude: 48.1351, longitude: 11.5820, altitude: 519.0, speed: 0.0, course: 0.0 };
+        d.set_origin(munich);
+        assert_eq!(d.gnss_fix(), munich);
+        // Invalid origin is ignored.
+        d.set_origin(Fix { latitude: 95.0, ..munich });
+        assert_eq!(d.gnss_fix(), munich);
+    }
+
+    #[test]
+    fn gnss_distance_wheel_ticks_and_imu_agree_across_straight_curve_and_reverse() {
+        use nac_gnss::motion::{Inertia, Motion};
+
+        let mut d = VehicleDynamics::default();
+        let munich =
+            Fix { latitude: 48.1351, longitude: 11.5820, altitude: 519.0, speed: 0.0, course: 0.0 };
+        d.set_origin(munich);
+        let dt = Duration::from_millis(100);
+
+        // 1. Straight drive north at 90 km/h: GNSS path matches rear wheel ticks.
+        d.shift(GearSelector::Drive).unwrap();
+        d.apply_command(DrivingCommand::TargetSpeed(90));
+        let mut prev_pos = Position::new(munich.latitude, munich.longitude);
+        let mut gnss_path_m = 0.0;
+        let mut total_rl: u64 = 0;
+        let mut total_rr: u64 = 0;
+        let mut prev_rl: u16 = 0;
+        let mut prev_rr: u16 = 0;
+        let mut imu = Motion::default();
+        let mut t_s = 0.0;
+        for step in 0..300 {
+            d.step(dt, true, true, true, 90.0);
+            t_s += 0.1;
+            let fix = d.gnss_fix();
+            let pos = Position::new(fix.latitude, fix.longitude);
+            gnss_path_m += prev_pos.distance_km(&pos) * 1000.0;
+            prev_pos = pos;
+            let t = d.can_state(true, true).telemetry;
+            total_rl += (u64::from(t.wheel_ticks_rl) + u64::from(WHEEL_TICK_MODULUS)
+                - u64::from(prev_rl))
+                % u64::from(WHEEL_TICK_MODULUS);
+            total_rr += (u64::from(t.wheel_ticks_rr) + u64::from(WHEEL_TICK_MODULUS)
+                - u64::from(prev_rr))
+                % u64::from(WHEEL_TICK_MODULUS);
+            prev_rl = t.wheel_ticks_rl;
+            prev_rr = t.wheel_ticks_rr;
+            if step % 10 == 0 {
+                imu.update(t_s, &fix);
+            }
+        }
+        let tick_dist_m =
+            0.5 * (total_rl + total_rr) as f64 * WheelGeometry::default().meters_per_tick();
+        assert!(
+            (gnss_path_m - tick_dist_m).abs() < 0.5,
+            "straight GNSS {gnss_path_m} vs ticks {tick_dist_m}"
+        );
+        let straight_end = d.gnss_fix();
+        assert!((straight_end.speed - 25.0).abs() < 0.05);
+        assert_eq!(straight_end.course, 0.0);
+        assert!(straight_end.latitude > munich.latitude);
+
+        // 2. Curved drive (72 km/h, 180 deg left): GNSS arc, wheel ticks, and 1 Hz IMU match.
+        d.apply_command(DrivingCommand::TargetSpeed(72));
+        d.apply_command(DrivingCommand::Steering(180));
+        let mut curve_gnss_m = 0.0;
+        let mut curve_rl: u64 = 0;
+        let mut curve_rr: u64 = 0;
+        let mut last_inertia = Inertia::AT_REST;
+        for step in 0..200 {
+            d.step(dt, true, true, true, 72.0);
+            t_s += 0.1;
+            let fix = d.gnss_fix();
+            let pos = Position::new(fix.latitude, fix.longitude);
+            curve_gnss_m += prev_pos.distance_km(&pos) * 1000.0;
+            prev_pos = pos;
+            let t = d.can_state(true, true).telemetry;
+            curve_rl += (u64::from(t.wheel_ticks_rl) + u64::from(WHEEL_TICK_MODULUS)
+                - u64::from(prev_rl))
+                % u64::from(WHEEL_TICK_MODULUS);
+            curve_rr += (u64::from(t.wheel_ticks_rr) + u64::from(WHEEL_TICK_MODULUS)
+                - u64::from(prev_rr))
+                % u64::from(WHEEL_TICK_MODULUS);
+            prev_rl = t.wheel_ticks_rl;
+            prev_rr = t.wheel_ticks_rr;
+            if step % 10 == 0 {
+                last_inertia = imu.update(t_s, &fix);
+            }
+        }
+        let curve_ticks_m =
+            0.5 * (curve_rl + curve_rr) as f64 * WheelGeometry::default().meters_per_tick();
+        assert!(
+            (curve_gnss_m - curve_ticks_m).abs() < 0.5,
+            "curved GNSS {curve_gnss_m} vs ticks {curve_ticks_m}"
+        );
+        let expected_yaw_dps = d.yaw_rate_rad_s().to_degrees();
+        assert!(
+            (last_inertia.rate[2] - expected_yaw_dps).abs() < 0.25,
+            "1 Hz IMU yaw {:.2} vs bicycle {:.2}",
+            last_inertia.rate[2],
+            expected_yaw_dps
+        );
+        assert!(
+            (last_inertia.acceleration[1] - d.lateral_accel_mps2()).abs() < 0.25
+                && last_inertia.acceleration[1].abs() <= MAX_LATERAL_ACCEL_MPS2 + 0.05,
+            "1 Hz IMU lat accel {:.2} vs bicycle {:.2}",
+            last_inertia.acceleration[1],
+            d.lateral_accel_mps2()
+        );
+
+        // 3. Continuous single-Motion D -> stop -> R transition: zero 180 deg gyro spike and
+        //    exact negative (CW) yaw rate when reversing with left lock.
+        d.apply_command(DrivingCommand::Stop);
+        for step in 0..60 {
+            d.step(dt, true, true, true, 0.0);
+            t_s += 0.1;
+            if step % 10 == 0 {
+                imu.update(t_s, &d.gnss_fix());
+            }
+        }
+        assert_eq!(d.gnss_fix().speed, 0.0);
+        d.shift(GearSelector::Reverse).unwrap();
+        d.apply_command(DrivingCommand::TargetSpeed(20));
+        d.apply_command(DrivingCommand::Steering(180));
+        let mut rev_inertia = Inertia::AT_REST;
+        for step in 1..=40 {
+            d.step(dt, true, true, true, 20.0);
+            t_s += 0.1;
+            if step % 10 == 0 {
+                rev_inertia = imu.update(t_s, &d.gnss_fix());
+                assert!(
+                    rev_inertia.rate[2].abs() < 45.0,
+                    "no 180 deg transition spike in reverse, got {:.2}",
+                    rev_inertia.rate[2]
+                );
+            }
+        }
+        assert!(rev_inertia.rate[2] < -5.0, "left lock in reverse produces CW (negative) yaw");
+        assert!(
+            (rev_inertia.rate[2] - d.yaw_rate_rad_s().to_degrees()).abs() < 0.5,
+            "reverse IMU yaw {:.2} vs bicycle {:.2}",
+            rev_inertia.rate[2],
+            d.yaw_rate_rad_s().to_degrees()
+        );
+
+        // 4. Low-speed (<= 5 km/h) R -> D reversal zeros both speed and target speed so the car
+        //    stays stopped and 1 Hz IMU sees zero 180 deg yaw spike.
+        d.apply_command(DrivingCommand::TargetSpeed(4));
+        for _ in 0..30 {
+            d.step(dt, true, true, true, 4.0);
+        }
+        assert!(d.speed_mps() > 0.5 && d.speed_mps() <= SHIFT_INTERLOCK_MPS);
+        d.shift(GearSelector::Drive).unwrap();
+        assert_eq!(d.speed_mps(), 0.0);
+        assert_eq!(d.inputs().target_speed_kmh, 0.0);
+        assert_eq!(d.gnss_fix().speed, 0.0);
+        for step in 1..=20 {
+            d.step(dt, true, true, true, d.inputs().target_speed_kmh);
+            t_s += 0.1;
+            if step % 10 == 0 {
+                let inertia = imu.update(t_s, &d.gnss_fix());
+                assert!(
+                    inertia.rate[2].abs() < 1.0,
+                    "low-speed R -> D must stay stopped with zero yaw spike, got {:.2}",
+                    inertia.rate[2]
+                );
+            }
+        }
+        assert_eq!(d.speed_mps(), 0.0);
+
+        // 5. Final stopping tick of a backward coast in Neutral still integrates backward.
+        d.shift(GearSelector::Reverse).unwrap();
+        d.apply_command(DrivingCommand::Steering(0));
+        d.apply_command(DrivingCommand::TargetSpeed(2));
+        for _ in 0..20 {
+            d.step(dt, true, true, true, 2.0);
+        }
+        d.shift(GearSelector::Neutral).unwrap();
+        let before_stop = d.gnss_fix();
+        d.step(Duration::from_secs(1), true, true, true, 0.0);
+        let after_stop = d.gnss_fix();
+        assert_eq!(after_stop.speed, 0.0);
+        let travel_bearing = Position::new(before_stop.latitude, before_stop.longitude)
+            .bearing_to(&Position::new(after_stop.latitude, after_stop.longitude));
+        let rev_bearing = wrap_degrees(d.pose.heading_deg + 180.0);
+        let diff = (travel_bearing - rev_bearing + 540.0).rem_euclid(360.0) - 180.0;
+        assert!(diff.abs() < 1.0, "final reverse coast tick must move backward, diff={diff:.2}");
+    }
+
+    #[test]
+    fn wrap_degrees_never_emits_360_or_negative_zero() {
+        for raw in [-1e-15, -1e-20, -0.0, 0.0, 360.0, -360.0, 720.0] {
+            let w = wrap_degrees(raw);
+            assert_eq!(w, 0.0);
+            assert!(!w.is_sign_negative());
+        }
+        assert!((wrap_degrees(-0.5) - 359.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn coded_car_wheel_geometry_matches_firmware_dpp_formula() {
+        use std::io::Write;
+
+        let table = serde_json::json!({"resources": {
+            "ERG_OVIP_ATT_DG_WHEEL_DIAMETER": {"permission": "RW", "max_size": "2"},
+            "ERG_OVIP_ATT_DG_TICKS_REVOLUTION": {"permission": "RW", "max_size": "1"},
+            "ERG_OVIP_ATT_DG_VHL_WIDTH": {"permission": "RW", "max_size": "2"},
+        }});
+        let factory = serde_json::json!({"resources": {
+            "ERG_OVIP_ATT_DG_WHEEL_DIAMETER": {"size": "2", "data": "0000"},
+            "ERG_OVIP_ATT_DG_TICKS_REVOLUTION": {"size": "1", "data": "00"},
+            "ERG_OVIP_ATT_DG_VHL_WIDTH": {"size": "2", "data": "0000"},
+        }});
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        {
+            let mut tar = tar::Builder::new(&mut gz);
+            let mut add = |path: &str, body: &[u8]| {
+                let mut hdr = tar::Header::new_gnu();
+                hdr.set_size(body.len() as u64);
+                hdr.set_mode(0o644);
+                hdr.set_cksum();
+                tar.append_data(&mut hdr, path, body).unwrap();
+            };
+            add(
+                "resource/public/installRules.json",
+                br#"{"public":"PersAdminCfgInstallRules_NewInstall"}"#,
+            );
+            add("resource/public/public/resourceconfiguration.json", table.to_string().as_bytes());
+            add(
+                "resource/public/public/key/factoryDefaultData.json",
+                factory.to_string().as_bytes(),
+            );
+            add("resource/public/public/key/configurableDefaultData.json", br#"{"resources":{}}"#);
+            tar.finish().unwrap();
+        }
+        gz.flush().unwrap();
+        let archive = gz.finish().unwrap();
+        let (_out, report) = nac_image::factory::vehicle_calibration(
+            archive.as_slice(),
+            &nac_image::factory::Coding::new(),
+        )
+        .unwrap();
+        assert!(report.ignored.is_empty());
+        let hex = |key: &str| report.catalogue[key].car.as_str();
+        let diameter = u16::from_str_radix(hex("ERG_OVIP_ATT_DG_WHEEL_DIAMETER"), 16).unwrap();
+        let ticks = u8::from_str_radix(hex("ERG_OVIP_ATT_DG_TICKS_REVOLUTION"), 16).unwrap();
+        let track = u16::from_str_radix(hex("ERG_OVIP_ATT_DG_VHL_WIDTH"), 16).unwrap();
+        let geom = WheelGeometry::from_coding(Some(diameter), Some(ticks), Some(track));
+        assert_eq!(geom, WheelGeometry::default());
+        assert_eq!((geom.diameter_mm, geom.ticks_per_rev, geom.track_mm), (413, 48, 1574));
+        // Firmware computes distance-per-pulse in mm/tick as `D * pi / TICKS_REVOLUTION`, which
+        // divided by millisecond intervals yields m/s; host meters_per_tick divides by 1000.
+        let firmware_dpp_mm =
+            (f64::from(geom.diameter_mm) * std::f64::consts::PI) / f64::from(geom.ticks_per_rev);
+        assert!((geom.meters_per_tick() * 1000.0 - firmware_dpp_mm).abs() < 1e-12);
     }
 }

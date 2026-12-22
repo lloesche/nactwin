@@ -33,6 +33,11 @@ impl Bsi {
         self.dynamics.set_geometry(geometry);
     }
 
+    /// Resets geographic pose to parked at `place` for a fresh boot.
+    pub fn set_origin(&mut self, place: crate::settings::Place) {
+        self.dynamics.set_origin(place.parked());
+    }
+
     /// Checks whether shifting to `to` is allowed right now (used by sidebar and cockpit lever).
     pub fn can_shift(&self, to: GearSelector) -> Result<(), ShiftRejected> {
         if !self.battery_connected {

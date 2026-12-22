@@ -70,6 +70,14 @@ impl fmt::Display for HostMessage {
                 write!(f, "time {} {}", since.as_secs(), since.subsec_millis())
             }
             HostMessage::Fix(Fix { latitude, longitude, altitude, speed, course }) => {
+                // `Fix::is_valid()` requires `0.0..360.0`; wrap values in `[359.995, 360.0)`
+                // that would otherwise format as `"360.00"` and be rejected on parse.
+                let course =
+                    if (0.0..360.0).contains(course) && (course * 100.0).round() >= 36_000.0 {
+                        0.0
+                    } else {
+                        *course
+                    };
                 write!(f, "fix {latitude:.7} {longitude:.7} {altitude:.2} {speed:.2} {course:.2}")
             }
             HostMessage::NoFix => f.write_str("nofix"),
@@ -176,6 +184,13 @@ mod tests {
         assert_eq!(
             HostMessage::Fix(Fix::PARKED).to_string(),
             "fix 53.5531000 9.9925000 8.00 0.00 0.00"
+        );
+        let near_north = Fix { course: 359.999, ..moving };
+        let line = HostMessage::Fix(near_north).line();
+        assert!(line.trim_end().ends_with(" 0.00"), "359.999 wraps to 0.00: {line:?}");
+        assert_eq!(
+            HostMessage::parse(line.trim_end()),
+            Ok(Some(HostMessage::Fix(Fix { course: 0.0, ..moving })))
         );
         for message in
             [GuestMessage::Hello { version: VERSION }, GuestMessage::Receiver(Power::BootLoader)]

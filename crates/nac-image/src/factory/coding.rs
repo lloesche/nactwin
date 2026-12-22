@@ -129,6 +129,13 @@ const CAR: &[DefaultValue] = &[
     flag("Navigation", "ERG_OVIP_BK6_BTEL_RADAR_000"),
     flag("Navigation", "ERG_OVIP_DT3_BTEL_DISPLAY_RISK_ALERT_000"),
     value("Navigation", "ERG_OVIP_BHC_BTEL_NB_SATELLITES_FLAG_000", "03"),
+    // Dead-reckoning wheel geometry matching the reference car: wheel diameter (413) and ticks per
+    // revolution (48) prevent a zero-division NaN in the wheel-speed service, while track width
+    // (1574 mm) follows the car (nothing in the firmware reads it). Mounting angles stay at 0000
+    // because the virtual inertial sensor is aligned with the vehicle frame.
+    value("Navigation", "ERG_OVIP_ATT_DG_WHEEL_DIAMETER", "019D"),
+    value("Navigation", "ERG_OVIP_ATT_DG_TICKS_REVOLUTION", "30"),
+    value("Navigation", "ERG_OVIP_ATT_DG_VHL_WIDTH", "0626"),
     // Connectivity: Bluetooth (`BT_CITROEN`), CarPlay, Android Auto, MirrorLink (`citroen`),
     // Wi-Fi, and voice recognition triggers (`SVR_*`).
     flag("Bluetooth", "ERG_OVIP_BTEL_BT"),
@@ -590,5 +597,20 @@ mod tests {
         assert!(report.catalogue[key].flag);
         assert_eq!(report.catalogue[key].factory, "00");
         assert_eq!(values[key], "01");
+    }
+
+    #[test]
+    fn car_coding_sets_dead_reckoning_wheel_geometry_and_leaves_mounting_angles_zero() {
+        let find = |key: &str| CAR.iter().find(|v| v.key == key);
+        let diam = find("ERG_OVIP_ATT_DG_WHEEL_DIAMETER").expect("wheel diameter key");
+        let ticks = find("ERG_OVIP_ATT_DG_TICKS_REVOLUTION").expect("ticks per rev key");
+        let width = find("ERG_OVIP_ATT_DG_VHL_WIDTH").expect("track width key");
+        assert!(!diam.flag && diam.data == "019D");
+        assert!(!ticks.flag && ticks.data == "30");
+        assert!(!width.flag && width.data == "0626");
+        for axis in ["X", "Y", "Z"] {
+            let key = format!("ERG_OVIP_ATT_DG_SYSTEM_MOUTING_ANGLE_{axis}");
+            assert!(find(&key).is_none(), "{key} must stay at firmware 0000 for aligned IMU");
+        }
     }
 }

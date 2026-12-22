@@ -106,6 +106,8 @@ pub struct NactwinApp {
     last_cluster_display: ClusterDisplayMode,
     /// Last coding catalogue revision synced into `vehicle` wheel geometry.
     last_coding_revision: Option<u64>,
+    /// Running boot whose starting GNSS place has already been loaded into `vehicle`.
+    last_boot_id: Option<u64>,
     /// The devices' activity: what reads it, and the lights it makes.
     activity: Monitor,
     lights: Board,
@@ -184,6 +186,7 @@ impl NactwinApp {
             vuc_sync: Arc::new(Mutex::new(Vec::new())),
             last_cluster_display: ClusterDisplayMode::default(),
             last_coding_revision: None,
+            last_boot_id: None,
             activity: {
                 let ctx = ctx.clone();
                 Monitor::spawn(move || ctx.request_repaint())
@@ -354,6 +357,24 @@ impl NactwinApp {
                 }
             }
             _ => {}
+        }
+        self.sync_car_position();
+    }
+
+    fn sync_car_origin(&mut self) {
+        let Some((boot_id, place)) = self.session.boot_origin() else {
+            self.last_boot_id = None;
+            return;
+        };
+        if self.last_boot_id != Some(boot_id) {
+            self.last_boot_id = Some(boot_id);
+            self.vehicle.set_origin(place);
+        }
+    }
+
+    fn sync_car_position(&mut self) {
+        if self.session.is_running() {
+            self.session.move_car(self.vehicle.dynamics().gnss_fix());
         }
     }
 
@@ -721,16 +742,18 @@ impl NactwinApp {
             self.update_qmp_services();
             return;
         }
-        self.release_lost_controls(ctx, now);
         if self.attach.is_none() && machine_stopped {
             self.drive_vehicle(now, |v| v.on_machine_stopped(now));
         }
+        self.sync_car_origin();
         self.sync_wheel_geometry();
+        self.release_lost_controls(ctx, now);
         // Tick the BSI ahead of `update_controls` so a new link greets the VUC with the car's
         // current state.
         self.drive_vehicle(now, |v| v.tick(now));
         self.update_temperature(now);
         self.update_controls(ctx, now);
+        self.sync_car_position();
         if let Some(clock) =
             self.vehicle.clock(now, || (SystemTime::now(), crate::os::local_utc_offset_secs()))
         {
@@ -2920,5 +2943,145 @@ mod tests {
         assert_eq!(control_rel.state().call, None);
         box_cut.stop();
         box_rel.stop();
+    }
+
+    #[test]
+    fn step_logic_resets_car_origin_on_fresh_boot_and_forwards_live_fixes() {
+        use crate::bsi::{DrivingCommand, GearSelector};
+        use crate::settings::Place;
+
+        struct MovingMachine {
+            endpoints: Endpoints,
+            place: Place,
+            moves: Arc<Mutex<Vec<nac_gnss::fix::Fix>>>,
+            done: Arc<AtomicBool>,
+        }
+        impl Machine for MovingMachine {
+            fn endpoints(&self) -> &Endpoints {
+                &self.endpoints
+            }
+            fn place(&self) -> Option<Place> {
+                Some(self.place)
+            }
+            fn move_car(&mut self, fix: nac_gnss::fix::Fix) {
+                self.moves.lock().unwrap().push(fix);
+            }
+            fn state(&mut self) -> MachineState {
+                if self.done.load(Ordering::SeqCst) {
+                    MachineState::Exited { reason: "stopped".into() }
+                } else {
+                    MachineState::Running
+                }
+            }
+            fn stop(&mut self) {
+                self.done.store(true, Ordering::SeqCst);
+            }
+        }
+        struct MovingLauncher {
+            place: Place,
+            moves: Arc<Mutex<Vec<nac_gnss::fix::Fix>>>,
+            done: Arc<AtomicBool>,
+        }
+        impl Launcher for MovingLauncher {
+            fn launch(
+                &self,
+                _image: &BootImage,
+                _settings: &EffectiveSettings,
+                _vuc_traffic: Arc<Traffic>,
+                _cancel: &Stop,
+            ) -> Result<Box<dyn Machine>, MachineError> {
+                self.done.store(false, Ordering::SeqCst);
+                Ok(Box::new(MovingMachine {
+                    endpoints: test_endpoints(),
+                    place: self.place,
+                    moves: Arc::clone(&self.moves),
+                    done: Arc::clone(&self.done),
+                }))
+            }
+        }
+
+        let munich = Place::new(48.1351, 11.5820, 519.0).unwrap();
+        let moves = Arc::new(Mutex::new(Vec::new()));
+        let done = Arc::new(AtomicBool::new(false));
+        let root =
+            std::env::temp_dir().join(format!("nactwin-app-gnss-sync-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let ctx = Context::default();
+        let session = Session::new(
+            Arc::new(TestFirmware),
+            Arc::new(MovingLauncher {
+                place: munich,
+                moves: Arc::clone(&moves),
+                done: Arc::clone(&done),
+            }),
+            root.join("cache"),
+            Record::new(root.join("machine")),
+            || {},
+        );
+        let config = Config {
+            files: vec![PathBuf::from("fw.tar")],
+            attach: None,
+            attach_console: None,
+            attach_touch: None,
+            attach_vuc: None,
+            enlarge_console: false,
+            telematics_box: false,
+            cluster_guidance: crate::dashboard::DEFAULT_CLUSTER_GUIDANCE,
+            start: true,
+            screenshot: None,
+            data_dir: root.join("data"),
+            machine_dir: root.join("machine"),
+            settings: UserSettings::default(),
+        };
+        let mut app = NactwinApp::new(&ctx, session, config);
+
+        // Wait for the fresh boot to become Running; first forwarded fix must be Munich (not Hamburg).
+        let mut now = Instant::now();
+        let deadline = now + FRAME_WAIT_TIMEOUT;
+        while !app.session.is_running() {
+            assert!(Instant::now() < deadline, "session did not reach Running");
+            now += Duration::from_millis(10);
+            app.step_logic(&ctx, now);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(app.vehicle.dynamics().gnss_fix(), munich.parked());
+        assert!(
+            moves.lock().unwrap().iter().all(|f| (f.latitude - munich.latitude()).abs() < 1e-6),
+            "stale Hamburg pose must never reach a Munich boot: {:?}",
+            moves.lock().unwrap()
+        );
+
+        // Driving forward streams moving fixes northward from Munich.
+        app.apply_sidebar_actions(
+            &ctx,
+            vec![
+                SidebarAction::Shift(GearSelector::Drive),
+                SidebarAction::Driving(DrivingCommand::TargetSpeed(72)),
+            ],
+            now,
+        );
+        for _ in 0..20 {
+            now += Duration::from_millis(100);
+            app.step_logic(&ctx, now);
+        }
+        let driven = *moves.lock().unwrap().last().expect("live fix forwarded");
+        assert!(driven.speed > 5.0 && driven.latitude > munich.latitude(), "{driven:?}");
+
+        // Stopping and rebooting at the same Place resets pose back to parked Munich.
+        done.store(true, Ordering::SeqCst);
+        now += Duration::from_millis(10);
+        app.step_logic(&ctx, now);
+        moves.lock().unwrap().clear();
+        app.session.power_on();
+        let deadline = Instant::now() + FRAME_WAIT_TIMEOUT;
+        while !app.session.is_running() {
+            assert!(Instant::now() < deadline, "reboot did not reach Running");
+            now += Duration::from_millis(10);
+            app.step_logic(&ctx, now);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(app.vehicle.dynamics().gnss_fix(), munich.parked());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

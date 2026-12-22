@@ -30,7 +30,7 @@ use std::time::{Instant, SystemTime};
 
 use guest_daemon::{HostEvent, HostPort, log, notify_ready};
 use nac_gnss::fix::Fix;
-use nac_gnss::motion::Motion;
+use nac_gnss::motion::{Inertia, Motion};
 use nac_gnss::osp::Deframer;
 use nac_gnss::protocol::{GuestMessage, HostMessage, VERSION};
 use nac_gnss::receiver::{Input, Power, Receiver};
@@ -156,7 +156,13 @@ fn run() -> io::Result<()> {
                     log!("no satellites in view; the car moves on as it did");
                 }
             }
-            Event::HostGone => log!("the host went away; the car stays where it was"),
+            Event::HostGone => {
+                fix.speed = 0.0;
+                motion = Motion::default();
+                inertia = Inertia::AT_REST;
+                sensors.feel(&inertia);
+                log!("the host went away; the car stays where it was");
+            }
             Event::Failed(err) => return Err(io::Error::other(err)),
         }
     }

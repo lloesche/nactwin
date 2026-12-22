@@ -31,16 +31,17 @@ impl Position {
         let dlambda = (other.longitude - self.longitude).to_radians();
         let a =
             (dphi / 2.0).sin().powi(2) + phi1.cos() * phi2.cos() * (dlambda / 2.0).sin().powi(2);
-        2.0 * EARTH_RADIUS_KM * a.sqrt().asin()
+        2.0 * EARTH_RADIUS_KM * a.clamp(0.0, 1.0).sqrt().asin()
     }
 
-    /// The direction to `other` (degrees clockwise from north, 0 to 360).
+    /// The direction to `other` (degrees clockwise from north, `[0, 360)`).
     pub fn bearing_to(&self, other: &Position) -> f64 {
         let (phi1, phi2) = (self.latitude.to_radians(), other.latitude.to_radians());
         let dlambda = (other.longitude - self.longitude).to_radians();
         let y = dlambda.sin() * phi2.cos();
         let x = phi1.cos() * phi2.sin() - phi1.sin() * phi2.cos() * dlambda.cos();
-        y.atan2(x).to_degrees().rem_euclid(360.0)
+        let deg = y.atan2(x).to_degrees().rem_euclid(360.0);
+        if deg == 0.0 || deg >= 360.0 { 0.0 } else { deg }
     }
 
     /// The place `km` away in direction `bearing` (degrees from north).
@@ -49,7 +50,9 @@ impl Position {
         let theta = bearing.to_radians();
         let phi1 = self.latitude.to_radians();
         let lambda1 = self.longitude.to_radians();
-        let phi2 = (phi1.sin() * delta.cos() + phi1.cos() * delta.sin() * theta.cos()).asin();
+        let phi2 = (phi1.sin() * delta.cos() + phi1.cos() * delta.sin() * theta.cos())
+            .clamp(-1.0, 1.0)
+            .asin();
         let lambda2 = lambda1
             + (theta.sin() * delta.sin() * phi1.cos()).atan2(delta.cos() - phi1.sin() * phi2.sin());
         Position::new(phi2.to_degrees(), (lambda2.to_degrees() + 540.0).rem_euclid(360.0) - 180.0)
@@ -93,6 +96,9 @@ mod tests {
         assert_eq!(HAMBURG.distance_km(&HAMBURG), 0.0);
         let there = HAMBURG.moved(bearing, km);
         assert!(there.distance_km(&FRANKFURT) < 0.01);
+        let pole = Position::new(90.0, 0.0);
+        assert!(pole.moved(0.0, 1.0).is_valid());
+        assert!(pole.distance_km(&Position::new(-90.0, 0.0)).is_finite());
     }
 
     #[test]

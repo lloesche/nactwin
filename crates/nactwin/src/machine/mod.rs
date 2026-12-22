@@ -166,6 +166,9 @@ pub trait Machine: Send {
         None
     }
 
+    /// Moves the running car's GNSS receiver and radio surroundings to `fix`.
+    fn move_car(&mut self, _fix: nac_gnss::fix::Fix) {}
+
     /// A locally prepared calibration supplies the editor's coding catalogue.
     fn take_coding(&mut self) -> Option<CodingReport> {
         None

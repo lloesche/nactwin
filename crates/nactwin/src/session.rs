@@ -104,6 +104,7 @@ struct Launch {
 
 /// The running machine, and what it installs until it has (see [`Machine::install_complete`]).
 struct Unit {
+    boot_id: u64,
     machine: Box<dyn Machine>,
     /// What every host connection to its VUC link carries (see [`Launcher::launch`]).
     vuc_traffic: Arc<Traffic>,
@@ -119,6 +120,7 @@ type Notify = Arc<dyn Fn() + Send + Sync>;
 pub struct Session {
     catalogue: Option<Catalogue>,
     coding_revision: u64,
+    next_boot_id: u64,
     themes: Option<ThemeTable>,
     firmware: Arc<dyn Firmware>,
     launcher: Arc<dyn Launcher>,
@@ -213,6 +215,7 @@ impl Session {
         let mut session = Session {
             catalogue: None,
             coding_revision: 0,
+            next_boot_id: 0,
             themes: None,
             firmware,
             launcher,
@@ -476,6 +479,24 @@ impl Session {
         self.unit.as_ref()?.machine.place()
     }
 
+    /// The running boot's monotonic id and starting GNSS place (absent while stopping/stopped).
+    pub(crate) fn boot_origin(&self) -> Option<(u64, crate::settings::Place)> {
+        if !self.is_running() {
+            return None;
+        }
+        let unit = self.unit.as_ref()?;
+        Some((unit.boot_id, unit.machine.place()?))
+    }
+
+    /// Moves the running local car's GNSS receiver and radio surroundings to `fix`.
+    pub(crate) fn move_car(&mut self, fix: nac_gnss::fix::Fix) {
+        if self.is_running()
+            && let Some(unit) = &mut self.unit
+        {
+            unit.machine.move_car(fix);
+        }
+    }
+
     /// The running machine's telematics box, where the car has one.
     pub fn telematics_box(&self) -> Option<nac_atb::Control> {
         self.unit.as_ref()?.machine.telematics_box()
@@ -658,7 +679,13 @@ impl Session {
                 if let Some(wifi) = machine.wifi() {
                     wifi.set(self.settings.wifi.clone());
                 }
-                self.unit = Some(Unit { machine, vuc_traffic, installing: Some(media) });
+                self.next_boot_id += 1;
+                self.unit = Some(Unit {
+                    boot_id: self.next_boot_id,
+                    machine,
+                    vuc_traffic,
+                    installing: Some(media),
+                });
                 Phase::Running { endpoints, version }
             }
             RunEvent::Prepared(Err(error)) => {
@@ -1623,5 +1650,108 @@ mod tests {
         assert!(s.is_powered());
         poll_until(&mut s, |s| matches!(s.phase(), Phase::Running { .. }));
         assert!(s.is_powered(), "queued reboot must stay powered into the restarted session");
+    }
+
+    #[test]
+    fn boot_origin_increments_each_boot_and_shutdown_gates_move_car() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        struct CarSpy {
+            exited: Arc<AtomicBool>,
+            moves: Arc<AtomicUsize>,
+        }
+        impl Machine for CarSpy {
+            fn endpoints(&self) -> &Endpoints {
+                static EP: std::sync::OnceLock<Endpoints> = std::sync::OnceLock::new();
+                EP.get_or_init(|| Endpoints {
+                    vnc: "127.0.0.1:1".parse().unwrap(),
+                    qmp: None,
+                    shell: None,
+                    serial: None,
+                    serial_log: None,
+                    vuc: None,
+                    touch: None,
+                    position: None,
+                })
+            }
+            fn take_console(&mut self) -> Option<std::net::TcpStream> {
+                None
+            }
+            fn take_notices(&mut self) -> Vec<String> {
+                Vec::new()
+            }
+            fn telematics_box(&self) -> Option<nac_atb::Control> {
+                None
+            }
+            fn place(&self) -> Option<crate::settings::Place> {
+                Some(crate::settings::Place::DEFAULT)
+            }
+            fn move_car(&mut self, _fix: nac_gnss::fix::Fix) {
+                self.moves.fetch_add(1, Ordering::SeqCst);
+            }
+            fn install_complete(&mut self) -> bool {
+                false
+            }
+            fn state(&mut self) -> MachineState {
+                if self.exited.load(Ordering::SeqCst) {
+                    MachineState::Exited { reason: "stopped".into() }
+                } else {
+                    MachineState::Running
+                }
+            }
+            fn shutdown(&mut self, _mode: ShutdownMode) {}
+            fn stop(&mut self) {
+                self.exited.store(true, Ordering::SeqCst);
+            }
+        }
+        struct SpyLauncher {
+            exited: Arc<AtomicBool>,
+            moves: Arc<AtomicUsize>,
+        }
+        impl Launcher for SpyLauncher {
+            fn launch(
+                &self,
+                _image: &BootImage,
+                _settings: &EffectiveSettings,
+                _vuc_traffic: Arc<Traffic>,
+                _cancel: &Stop,
+            ) -> Result<Box<dyn Machine>, MachineError> {
+                self.exited.store(false, Ordering::SeqCst);
+                Ok(Box::new(CarSpy {
+                    exited: Arc::clone(&self.exited),
+                    moves: Arc::clone(&self.moves),
+                }))
+            }
+        }
+
+        let exited = Arc::new(AtomicBool::new(false));
+        let moves = Arc::new(AtomicUsize::new(0));
+        let mut s = TestSession::new(SpyLauncher {
+            exited: Arc::clone(&exited),
+            moves: Arc::clone(&moves),
+        });
+        s.add_files(["fw.tar".into()]);
+        s.power_on();
+        poll_until(&mut s, |s| s.is_running());
+
+        let (boot1, place1) = s.boot_origin().expect("running boot 1 origin");
+        assert_eq!(place1, crate::settings::Place::DEFAULT);
+        s.move_car(nac_gnss::fix::Fix::PARKED);
+        assert_eq!(moves.load(Ordering::SeqCst), 1);
+
+        // Shutdown blocks further move_car calls while SwitchingOff.
+        s.shutdown(ShutdownMode::Normal);
+        assert_eq!(s.boot_origin(), None);
+        s.move_car(nac_gnss::fix::Fix::PARKED);
+        assert_eq!(moves.load(Ordering::SeqCst), 1);
+
+        // Reboot at the exact same Place yields a strictly newer boot_id so origin resets.
+        exited.store(true, Ordering::SeqCst);
+        poll_until(&mut s, |s| matches!(s.phase(), Phase::Stopped { .. }));
+        s.power_on();
+        poll_until(&mut s, |s| s.is_running());
+        let (boot2, place2) = s.boot_origin().expect("running boot 2 origin");
+        assert_eq!(place2, place1);
+        assert!(boot2 > boot1, "boot_id must increment across boots at the same place");
     }
 }
