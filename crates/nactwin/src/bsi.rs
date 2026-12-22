@@ -15,7 +15,8 @@ mod switches;
 use driving::DrivingClock;
 pub use dynamics::{
     DRIVING_TICK, DrivingCommand, DrivingInputs, GearSelector, MAX_STEERING_DEG, SHIFT_BRAKE_SECS,
-    SHIFT_INTERLOCK_KMH, ShiftRejected, Trip, VehicleDynamics, WheelGeometry,
+    SHIFT_INTERLOCK_KMH, STEERING_RATIO, ShiftRejected, Trip, VehicleDynamics, WHEELBASE_M,
+    WheelGeometry,
 };
 pub(crate) use regulation::{LIMIT_MIN_KMH, REGULATION_MAX_KMH};
 pub use regulation::{RegulationDisplay, RegulationMode, RegulationStatus, SpeedRegulation};

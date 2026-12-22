@@ -1,0 +1,52 @@
+//! Driving the simulated car along a list of points, the way a calm driver would.
+//!
+//! A [`Route`] is planned once: its points, corners and all, become a line a car can drive
+//! (`line`), and every place on it gets the speed at which its bends and the braking ahead are
+//! comfortable. A [`Follower`] then looks at the car's [`Pose`] ten times a second and answers
+//! with the steering wheel's angle and a target speed.
+//!
+//! All geometry happens in metres on a plane that touches the Earth at the route's first point
+//! (`plane`). Away from there it distorts east-west distances: at Hamburg's latitude by a good
+//! 2 % 100 km farther north or south, and more beyond. The route and the car on it are distorted
+//! alike, so the car still keeps to the line; bends and speeds are misjudged by about as much.
+
+mod follower;
+mod gpx;
+mod line;
+mod plane;
+#[cfg(test)]
+mod tests;
+
+pub use follower::{Drive, Follower, Pose};
+
+use line::Line;
+use plane::Plane;
+
+/// Why a GPX file is no route.
+#[derive(Debug, thiserror::Error)]
+pub enum RouteError {
+    #[error("not a GPX file")]
+    Xml(#[from] roxmltree::Error),
+    #[error("track point {0} has no valid position")]
+    InvalidPoint(usize),
+    #[error("the track has no length")]
+    NoLength,
+}
+
+/// A route, ready to be driven. One that ends where it starts is a loop, driven lap after lap.
+#[derive(Clone, Debug)]
+pub struct Route {
+    plane: Plane,
+    line: Line,
+}
+
+impl Route {
+    /// Reads the track points of a GPX document; waypoints and planned routes are ignored.
+    pub fn from_gpx(gpx: &str) -> Result<Self, RouteError> {
+        let positions = gpx::track_points(gpx)?;
+        let plane = Plane::at(*positions.first().ok_or(RouteError::NoLength)?);
+        let points: Vec<_> = positions.into_iter().map(|p| plane.project(p)).collect();
+        let line = Line::through(&points).ok_or(RouteError::NoLength)?;
+        Ok(Self { plane, line })
+    }
+}

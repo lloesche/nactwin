@@ -2037,6 +2037,7 @@ dependencies = [
  "nac-usb",
  "nac-vuc",
  "png",
+ "roxmltree",
  "serde",
  "serde_json",
  "tar",
