@@ -6,6 +6,7 @@
 //! - [`bsi`]: simulated vehicle body controller (ignition, doors, lock, power save, bus sleep).
 //! - [`car`]: the car around a running machine: its place and its radio's surroundings.
 //! - [`session`]: the way from dropped files to a running head unit.
+//! - [`route`]: driving the simulated car along a recorded route.
 //! - [`net`]: connections to the emulator's servers that keep themselves up.
 //! - [`os`]: host operating system calls (console attachment, opening folders).
 //! - [`vnc`]: the viewer for the emulator's display (both head-unit outputs).
@@ -41,6 +42,7 @@ pub mod logging;
 pub mod machine;
 pub mod net;
 pub mod os;
+pub mod route;
 pub mod screenshot;
 pub mod session;
 pub mod settings;
