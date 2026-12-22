@@ -36,7 +36,7 @@ pub fn has_voice() -> bool {
 
 /// Records the injected audio from `pcm.voice`.
 pub fn check_voice() -> io::Result<()> {
-    // Fails if another program records, which arecord would only tell in words.
+    // Fails if the stream is still held, which arecord would only tell in words.
     drop(Pcm::open(CARD, DEVICE, Direction::Capture)?);
     let injected = inject()?;
     let rate = RATE.to_string();
