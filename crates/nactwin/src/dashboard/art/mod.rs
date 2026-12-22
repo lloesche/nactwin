@@ -2,7 +2,7 @@
 //! system, the scene's 2688 × 1512 canvas, and the controls whose layers change with their
 //! state.
 //!
-//! Eleven files make it up. The scene draws the whole cockpit at rest. `gear-lever.json`
+//! The scene draws the whole cockpit at rest. `gear-lever.json`
 //! supplies the column selector poses and manual detent. The head unit's poses
 //! replace its START/STOP and volume-knob layers, the steering-wheel kit replaces its steering
 //! wheel (a base drawing plus one pose per control, drawn in the wheel's own coordinates and
@@ -30,8 +30,9 @@ use eframe::egui::{Color32, Pos2, Rect, Vec2, pos2};
 pub use self::format::{Cap, FillRule, Join, MotionRecipe, RegulationRecipe};
 pub(super) use self::format::{Detent, Positions};
 use self::geometry::{Affine, Outline, Path};
+use self::load::insert_layers;
 pub(super) use self::load::parse_hex_rgb;
-use self::load::{insert_layers, rect};
+pub(super) use self::load::rect;
 pub use self::regulation::RegulationArt;
 pub use self::text::TextField;
 use crate::dashboard::motion::timing::{BRICK_COLORS, Timing};
@@ -180,6 +181,8 @@ pub struct MotionStrips {
 pub struct Artwork {
     /// The canvas, in scene units.
     pub size: Vec2,
+    pub(super) lid: format::Lid,
+    pub(super) footwell: Rect,
     pub(super) lever: format::Drawing,
     layers: HashMap<String, Layer>,
     /// Slot-local layers from `personal-widgets.json`, kept in their own namespace because full-
@@ -565,6 +568,14 @@ mod tests {
 
     fn control(id: &str) -> &'static Control {
         artwork().controls.iter().find(|c| c.id == id).unwrap()
+    }
+
+    #[test]
+    fn the_laptop_split_must_leave_a_screen_and_a_deck() {
+        for index in [0, 17] {
+            let lid = EMBEDDED.lid.replace(r#""deckStart":9"#, &format!(r#""deckStart":{index}"#));
+            assert!(parse(Files { lid: &lid, ..EMBEDDED }).is_err());
+        }
     }
 
     #[test]

@@ -27,12 +27,27 @@ pub struct ConsoleView {
     scroll_remainder: f32,
 }
 
+fn console_font(font_size: f32) -> FontId {
+    // Whole half points keep the font atlas small.
+    FontId::monospace((font_size * 2.0).round().max(8.0) / 2.0)
+}
+
 impl ConsoleView {
+    /// Paints the existing terminal during lid travel without resizing it or accepting input.
+    pub(crate) fn preview(&self, painter: &egui::Painter, link: &SerialLink, font_size: f32) {
+        let font = console_font(font_size);
+        let cell = cell_size(painter.ctx(), &font);
+        let terminal = link.terminal();
+        let area = painter.clip_rect();
+        let grid = Grid { origin: area.min, cell, size: terminal.size(), font };
+        painter.rect_filled(area, 0.0, palette::BACKGROUND);
+        draw_screen(painter, &grid, &terminal, self.selection.as_ref(), false);
+    }
+
     /// Draws the terminal into `area` with its text at `font_size` points, and takes in its
     /// input: a click gives it the keyboard, a press anywhere else takes it away.
     pub fn show(&mut self, ui: &mut Ui, area: Rect, link: &SerialLink, font_size: f32) {
-        // Whole half points, so the font's glyphs are rendered for a few sizes only.
-        let font = FontId::monospace((font_size * 2.0).round().max(8.0) / 2.0);
+        let font = console_font(font_size);
         let screen_rect = area;
         let cell = cell_size(ui.ctx(), &font);
         let size = GridSize::new(

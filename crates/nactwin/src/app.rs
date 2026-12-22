@@ -151,6 +151,7 @@ impl NactwinApp {
         dashboard.cluster_guidance = config.cluster_guidance;
         let mut vehicle = Bsi::default();
         let saved = sidebar.settings().saved();
+        dashboard.laptop_closed = saved.laptop_closed;
         vehicle.restore_switches(saved.driving_aids, saved.vehicle_settings);
         vehicle.set_clock_offset(saved.clock_offset_minutes);
         vehicle.set_language(saved.language);
@@ -996,6 +997,7 @@ impl NactwinApp {
                 self.drive_vehicle(now, |v| v.shift(gear, now).unwrap_or_default());
                 ctx.request_repaint();
             }
+            self.sidebar.save_laptop_closed(self.dashboard.laptop_closed, &mut self.session);
             if open {
                 drop_overlay(ui);
             }

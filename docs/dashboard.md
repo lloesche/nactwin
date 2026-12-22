@@ -306,6 +306,10 @@ the keyboard (a frame marks it), a press elsewhere in the cockpit takes it away;
 wheel scrolls back, a drag selects for copying. The app's "Serial console" button
 enlarges it over the cockpit; `--console` does so as soon as the unit starts.
 
+Click the top bezel to fold the laptop down and reveal the pedals. Click the thin lower edge
+to open it again. The console keeps running with the lid closed. The app remembers the lid
+position in `settings.json` (`laptop_closed`). The pedals are shown at rest.
+
 ## Standalone app (`make dist`)
 
 `make dist` builds a single portable `nactwin.exe` (or `nactwin`) with the emulator's runtime

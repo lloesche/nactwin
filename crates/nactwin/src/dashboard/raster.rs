@@ -148,9 +148,9 @@ fn skia_transform(m: &Affine) -> Transform {
 }
 
 /// A rendered group of layers, on the GPU.
-struct Sprite {
-    texture: TextureHandle,
-    area: Rect,
+pub(super) struct Sprite {
+    pub(super) texture: TextureHandle,
+    pub(super) area: Rect,
 }
 
 /// The sprites at one pixel scale, rendered as they are first drawn.
@@ -262,6 +262,20 @@ impl<K: Clone + Eq + std::hash::Hash + std::fmt::Debug> Sprites<K> {
         canvas: Rect,
         shapes: impl FnOnce() -> Vec<S>,
     ) {
+        if let Some(sprite) = self.sprite(painter, key, canvas, shapes) {
+            let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            let dest = fit.rect(sprite.area.translate(offset));
+            painter.image(sprite.texture.id(), dest, uv, Color32::WHITE);
+        }
+    }
+
+    pub(super) fn sprite<S: Borrow<Shape>>(
+        &mut self,
+        painter: &Painter,
+        key: K,
+        canvas: Rect,
+        shapes: impl FnOnce() -> Vec<S>,
+    ) -> Option<&Sprite> {
         let scale = self.scale;
         let sprite = self.sprites.entry(key.clone()).or_insert_with(|| {
             let started = std::time::Instant::now();
@@ -277,11 +291,7 @@ impl<K: Clone + Eq + std::hash::Hash + std::fmt::Debug> Sprites<K> {
             );
             Some(Sprite { texture, area: raster.area })
         });
-        if let Some(sprite) = sprite {
-            let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-            let dest = fit.rect(sprite.area.translate(offset));
-            painter.image(sprite.texture.id(), dest, uv, Color32::WHITE);
-        }
+        sprite.as_ref()
     }
 }
 

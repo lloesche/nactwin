@@ -1,4 +1,4 @@
-//! Loads and cross-validates the cockpit's eleven JSON artwork files (`assets/cockpit`) into a
+//! Loads and cross-validates the cockpit's JSON artwork files (`assets/cockpit`) into a
 //! typed [`Artwork`] ready for rasterisation and hit testing.
 
 use std::collections::HashMap;
@@ -35,6 +35,8 @@ const METADATA_TOLERANCE: f32 = 1e-3;
 const MAX_STEPS_PER_TURN: u16 = 360;
 
 pub(super) struct Files<'a> {
+    pub(super) lid: &'a str,
+    pub(super) pedals: &'a str,
     pub(super) scene: &'a str,
     pub(super) head_unit: &'a str,
     pub(super) lever: &'a str,
@@ -49,6 +51,8 @@ pub(super) struct Files<'a> {
 }
 
 pub(super) const EMBEDDED: Files<'static> = Files {
+    lid: include_str!("../../../assets/cockpit/laptop-lid.json"),
+    pedals: include_str!("../../../assets/cockpit/pedals.json"),
     scene: SCENE,
     head_unit: HEAD_UNIT,
     lever: LEVER,
@@ -63,6 +67,8 @@ pub(super) const EMBEDDED: Files<'static> = Files {
 };
 
 pub(super) fn parse(files: Files<'_>) -> Result<Artwork, String> {
+    let laptop: format::LaptopFile = read("laptop-lid.json", files.lid)?;
+    let pedals: format::PedalsFile = read("pedals.json", files.pedals)?;
     let scene: format::SceneFile = read("cockpit.json", files.scene)?;
     let head_unit: format::PosesFile = read("head-unit.json", files.head_unit)?;
     let mut lever: format::Drawing = read("gear-lever.json", files.lever)?;
@@ -90,6 +96,7 @@ pub(super) fn parse(files: Files<'_>) -> Result<Artwork, String> {
         }
     }
     for (file, view_box) in [
+        ("laptop-lid.json", laptop.view_box),
         ("gear-lever.json", lever.view_box),
         ("head-unit.json", head_unit.view_box),
         ("pre-start.json", pre_start.view_box),
@@ -112,6 +119,7 @@ pub(super) fn parse(files: Files<'_>) -> Result<Artwork, String> {
     let in_scene = Affine::IDENTITY;
     let wheel_matrix = Affine::from_array(scene.wheel_matrix);
     for (file, defs, gradients, placement) in [
+        ("laptop-lid.json", &laptop.layers, &laptop.gradients, &in_scene),
         ("cockpit.json", &scene.layers, &scene.gradients, &in_scene),
         ("head-unit.json", &head_unit.layers, &head_unit.gradients, &in_scene),
         ("wheel.json", &wheel.layers, &wheel.gradients, &wheel_matrix),
@@ -122,6 +130,25 @@ pub(super) fn parse(files: Files<'_>) -> Result<Artwork, String> {
         ("key-fob.json", &key_fob.layers, &key_fob.gradients, &in_scene),
     ] {
         insert_layers(file, defs, gradients, placement, &mut layers)?;
+    }
+    let lid = laptop.lid;
+    let count = layers.get("laptop").map_or(0, Vec::len);
+    if !(1..count).contains(&lid.deck_start)
+        || !layers.contains_key("laptop-closed")
+        || lid.duration_ms <= 0.0
+    {
+        return Err("laptop-lid.json: invalid deck split, closed edge or duration".into());
+    }
+    let [x, y] = pedals.cockpit.origin;
+    let scale = pedals.cockpit.scale;
+    let offsets = pedals.cockpit.local_offset;
+    let footwell = Rect::from_min_size(pos2(x, y), rect(pedals.view_box).size() * scale);
+    for (name, [dx, dy]) in [("brake", offsets.brake), ("accelerator", offsets.accelerator)] {
+        let paths =
+            pedals.layers.get(name).ok_or_else(|| format!("pedals.json: missing {name}"))?;
+        let placement =
+            Affine::from_array([scale, 0.0, 0.0, scale, x + dx * scale, y + dy * scale]);
+        insert_layer("pedals.json", name, paths, &pedals.gradients, &placement, &mut layers)?;
     }
     for id in &mut lever.hit_exclusions {
         if id == STEERING_WHEEL {
@@ -213,6 +240,8 @@ pub(super) fn parse(files: Files<'_>) -> Result<Artwork, String> {
 
     let artwork = Artwork {
         size: vec2(scene.view_box[2], scene.view_box[3]),
+        lid,
+        footwell,
         lever,
         layers,
         personal_layers,
@@ -517,14 +546,26 @@ pub(super) fn insert_layers(
     target: &mut HashMap<String, Layer>,
 ) -> Result<(), String> {
     for (id, shapes) in defs {
-        let shapes = shapes
-            .iter()
-            .map(|def| shape(def, gradients, placement))
-            .collect::<Result<Layer, _>>()
-            .map_err(|e| format!("{file}: layer {id}: {e}"))?;
-        if target.insert(id.clone(), shapes).is_some() {
-            return Err(format!("{file}: layer {id} is defined twice"));
-        }
+        insert_layer(file, id, shapes, gradients, placement, target)?;
+    }
+    Ok(())
+}
+
+fn insert_layer(
+    file: &str,
+    id: &str,
+    shapes: &[ShapeDef],
+    gradients: &HashMap<String, GradientDef>,
+    placement: &Affine,
+    target: &mut HashMap<String, Layer>,
+) -> Result<(), String> {
+    let shapes = shapes
+        .iter()
+        .map(|def| shape(def, gradients, placement))
+        .collect::<Result<Layer, _>>()
+        .map_err(|e| format!("{file}: layer {id}: {e}"))?;
+    if target.insert(id.to_owned(), shapes).is_some() {
+        return Err(format!("{file}: layer {id} is defined twice"));
     }
     Ok(())
 }
@@ -553,7 +594,7 @@ fn read<'a, T: serde::Deserialize<'a>>(file: &str, json: &'a str) -> Result<T, S
     serde_json::from_str(json).map_err(|e| format!("{file}: {e}"))
 }
 
-pub(super) fn rect([x, y, w, h]: [f32; 4]) -> Rect {
+pub(in crate::dashboard) fn rect([x, y, w, h]: [f32; 4]) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w, h))
 }
 

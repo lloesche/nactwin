@@ -76,6 +76,52 @@ pub struct BoxDef {
     pub half_size: [f32; 2],
 }
 
+/// The lid, split from the stationary deck at the hinge.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaptopFile {
+    pub view_box: [f32; 4],
+    pub gradients: HashMap<String, GradientDef>,
+    pub layers: HashMap<String, Vec<ShapeDef>>,
+    #[serde(flatten)]
+    pub lid: Lid,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Lid {
+    pub open_hit: [f32; 4],
+    pub close_hit: [f32; 4],
+    pub duration_ms: f32,
+    pub hinge_y: f32,
+    pub drop: f32,
+    pub deck_start: usize,
+}
+
+/// The footwell has its own canvas, clipped under the steering column.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PedalsFile {
+    pub view_box: [f32; 4],
+    pub gradients: HashMap<String, GradientDef>,
+    pub layers: HashMap<String, Vec<ShapeDef>>,
+    pub cockpit: Footwell,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Footwell {
+    pub origin: [f32; 2],
+    pub scale: f32,
+    pub local_offset: PedalOffsets,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PedalOffsets {
+    pub brake: [f32; 2],
+    pub accelerator: [f32; 2],
+}
+
 /// The laptop's terminal area.
 #[derive(Debug, Deserialize)]
 pub struct UartDef {

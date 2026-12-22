@@ -5,6 +5,7 @@
 //!
 //! - `art`: the artwork, typed: layers of painted paths, and the controls' poses;
 //! - `hatch`: repeatable 45° diagonal tile hatching over static and moving cluster tiles;
+//! - `laptop`: the folding serial console and the footwell behind it;
 //! - `lever`: the column gear selector, its exposed grab area and the detent before manual mode;
 //! - `motion`: pure state machine, timing tables and display-list composer for the upper panel;
 //! - `upper`: thin executor that draws the upper panel's display list;
@@ -23,6 +24,7 @@ mod cluster_fonts;
 mod controls;
 mod fit;
 mod hatch;
+mod laptop;
 mod lever;
 mod motion;
 mod raster;
@@ -137,6 +139,7 @@ enum Step {
 /// group or recipe, the radio emblem, or the tachometer needle at one discrete step.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum SpriteKey {
+    LaptopScreen,
     Lever(GearSelector, u8),
     Plate(usize),
     Pose(&'static str),
@@ -185,6 +188,8 @@ pub struct Dashboard {
     lever: lever::Lever,
     sprites: Sprites<SpriteKey>,
     console: ConsoleView,
+    /// Whether the serial console laptop is folded down.
+    pub laptop_closed: bool,
     /// The serial console fills the cockpit's space instead of the laptop's screen.
     pub console_enlarged: bool,
 }
@@ -214,6 +219,7 @@ impl Dashboard {
             lever: lever::Lever::default(),
             sprites: Sprites::default(),
             console: ConsoleView::default(),
+            laptop_closed: false,
             console_enlarged: false,
         }
     }
@@ -249,7 +255,8 @@ impl Dashboard {
                     && !self.art.recipe(*recipe).iter().any(|id| theme::is_themed_layer(id))
             }
             SpriteKey::AnzeigenBackdrop => false,
-            SpriteKey::Lever(..)
+            SpriteKey::LaptopScreen
+            | SpriteKey::Lever(..)
             | SpriteKey::Plate(_)
             | SpriteKey::Pose(_)
             | SpriteKey::ControlCap(_, _)
@@ -342,6 +349,7 @@ impl Dashboard {
             self.cancel_capture(input);
             return None;
         }
+        let fold = self.laptop_fold(ui);
         let gear = vehicle.dynamics().inputs().gear_selector;
         let (hover, shift) =
             self.pointer(ui, &fit, displays.touchscreen.map(|video| video.size), input, gear, now);
@@ -440,10 +448,7 @@ impl Dashboard {
             let tint = if video.live { Color32::WHITE } else { STALE_TINT };
             painter.image(video.texture, fit.rect(art.touchscreen), uv, tint);
         }
-        if let Some(link) = console {
-            let font_size = CONSOLE_FONT * fit.scale();
-            self.console.show(ui, fit.rect(art.console), link, font_size);
-        }
+        self.show_laptop(ui, &fit, console, fold);
         if let Some(delay) = self.motion.next_change(now) {
             if delay.is_zero() {
                 ui.ctx().request_repaint();
@@ -583,6 +588,7 @@ fn steps(art: &'static Artwork, roof_panel: bool, layout: &Layout) -> Vec<Step> 
             Item::Control(index) => {
                 steps.push(Step::Control(&art.controls[*index], layout.binding(*index)));
             }
+            Item::Layer(id) if matches!(id.as_str(), "laptop" | "uart-console") => {}
             Item::Layer(id) if id == "gear-lever" => steps.push(Step::Lever),
             Item::Layer(id) if id == CLUSTER_HEADER => {
                 steps.push(Step::UpperPanel);
@@ -688,7 +694,7 @@ mod tests {
         assert!(position("hu-start") < position("key-fob"));
         assert!(position("key-fob") < position("driver"));
         assert!(position("pause") < position("volume-emboss"));
-        assert!(drawn.ends_with(&["laptop", "uart-console", "lvds-touch"]));
+        assert!(drawn.ends_with(&["volume-emboss", "lvds-touch"]));
     }
 
     #[test]
@@ -2155,6 +2161,79 @@ mod tests {
             "test_frame must drain textures_delta after rasterising cockpit sprites"
         );
         (rx.drain().collect(), out)
+    }
+
+    #[test]
+    fn clicking_the_bezel_reveals_the_pedals_and_the_edge_reopens_the_laptop() {
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(1344., 756.));
+        let fit = Fit::cockpit(screen, 1.);
+        let mut dashboard = Dashboard::new(&ctx, false);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let link = SerialLink::spawn(listener.local_addr().unwrap(), None, || {});
+        let (tx, rx) = crate::events::channel();
+        let vehicle = Bsi::default();
+        let displays = Displays { touchscreen: None, cluster_map: None };
+        let mut frame = |click: Option<Pos2>| {
+            let events = click
+                .map(|pos| {
+                    let p = fit.pos(pos);
+                    vec![Event::PointerMoved(p), primary_button(p, true), primary_button(p, false)]
+                })
+                .unwrap_or_default();
+            let raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let out = crate::ui::test_frame(&ctx, raw, |ui| {
+                dashboard.show(
+                    ui,
+                    screen,
+                    &displays,
+                    &vehicle,
+                    None,
+                    &tx,
+                    Some(&link),
+                    Instant::now(),
+                );
+            });
+            assert!(rx.drain().next().is_none());
+            let painted = |key| {
+                dashboard.sprites.texture_id(&key).and_then(|id| painted_mesh_rect(&out.shapes, id))
+            };
+            let index = |key| {
+                let id = dashboard.sprites.texture_id(&key)?;
+                out.shapes.iter().position(|shape| matches!(&shape.shape, egui::Shape::Mesh(mesh) if mesh.texture_id == id))
+            };
+            if let Some(frame) = index(SpriteKey::LaptopScreen) {
+                let art = dashboard.art;
+                let deck =
+                    SpriteKey::LayerSlice("laptop", art.lid.deck_start, art.layer("laptop").len());
+                assert!(frame < index(deck).unwrap());
+            }
+            (
+                dashboard.laptop_closed,
+                painted(SpriteKey::LaptopScreen),
+                painted(SpriteKey::Group(&["brake", "accelerator"])),
+            )
+        };
+        let (_, open, pedals) = frame(None);
+        assert!(pedals.is_none());
+        assert!(!frame(Some(pos2(480., 980.))).0);
+        link.terminal().feed(b"before ");
+        assert!(frame(Some(pos2(480., 850.))).0);
+        let mut folded = false;
+        for _ in 0..40 {
+            let (_, lid, _) = frame(None);
+            folded |= lid.is_some_and(|r| r.height() < open.unwrap().height());
+        }
+        assert!(folded);
+        let (closed, lid, pedals) = frame(None);
+        assert!(closed && lid.is_none() && pedals.is_some());
+        link.terminal().feed(b"during");
+        assert!(!frame(Some(pos2(480., 1495.))).0);
+        for _ in 0..40 {
+            frame(None);
+        }
+        assert_eq!(frame(None).1, open);
+        assert!(link.terminal().screen().contents().contains("before during"));
     }
 
     #[test]

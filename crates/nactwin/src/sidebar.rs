@@ -596,6 +596,12 @@ impl Sidebar {
         }
     }
 
+    pub(crate) fn save_laptop_closed(&mut self, closed: bool, session: &mut Session) {
+        if self.settings.set_laptop_closed(closed) {
+            report_save_result(self.settings.save(&self.data_dir), session);
+        }
+    }
+
     pub(crate) fn save_cluster_theme(&mut self, theme: ClusterTheme, session: &mut Session) {
         if self.settings.set_cluster_theme(theme) {
             report_save_result(self.settings.save(&self.data_dir), session);
