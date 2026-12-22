@@ -37,6 +37,7 @@ const MAX_STEPS_PER_TURN: u16 = 360;
 pub(super) struct Files<'a> {
     pub(super) lid: &'a str,
     pub(super) pedals: &'a str,
+    pub(super) paddles: &'a str,
     pub(super) scene: &'a str,
     pub(super) head_unit: &'a str,
     pub(super) lever: &'a str,
@@ -52,6 +53,7 @@ pub(super) struct Files<'a> {
 
 pub(super) const EMBEDDED: Files<'static> = Files {
     lid: include_str!("../../../assets/cockpit/laptop-lid.json"),
+    paddles: include_str!("../../../assets/cockpit/paddles.json"),
     pedals: include_str!("../../../assets/cockpit/pedals.json"),
     scene: SCENE,
     head_unit: HEAD_UNIT,
@@ -68,7 +70,8 @@ pub(super) const EMBEDDED: Files<'static> = Files {
 
 pub(super) fn parse(files: Files<'_>) -> Result<Artwork, String> {
     let laptop: format::LaptopFile = read("laptop-lid.json", files.lid)?;
-    let pedals: format::PedalsFile = read("pedals.json", files.pedals)?;
+    let paddles: format::PaddlesFile = read("paddles.json", files.paddles)?;
+    let mut pedals: format::PedalsFile = read("pedals.json", files.pedals)?;
     let scene: format::SceneFile = read("cockpit.json", files.scene)?;
     let head_unit: format::PosesFile = read("head-unit.json", files.head_unit)?;
     let mut lever: format::Drawing = read("gear-lever.json", files.lever)?;
@@ -143,12 +146,28 @@ pub(super) fn parse(files: Files<'_>) -> Result<Artwork, String> {
     let scale = pedals.cockpit.scale;
     let offsets = pedals.cockpit.local_offset;
     let footwell = Rect::from_min_size(pos2(x, y), rect(pedals.view_box).size() * scale);
-    for (name, [dx, dy]) in [("brake", offsets.brake), ("accelerator", offsets.accelerator)] {
+    for (name, [dx, dy], control) in [
+        ("brake", offsets.brake, &mut pedals.controls.brake),
+        ("accelerator", offsets.accelerator, &mut pedals.controls.accelerator),
+    ] {
         let paths =
             pedals.layers.get(name).ok_or_else(|| format!("pedals.json: missing {name}"))?;
         let placement =
             Affine::from_array([scale, 0.0, 0.0, scale, x + dx * scale, y + dy * scale]);
+        control.pivot = placement.apply(control.pivot.into()).into();
+        let [left, top, w, h] = control.hit;
+        let corner = placement.apply(pos2(left, top));
+        control.hit = [corner.x, corner.y, w * scale, h * scale];
+        control.travel *= scale;
         insert_layer("pedals.json", name, paths, &pedals.gradients, &placement, &mut layers)?;
+    }
+    for (name, pose) in
+        [("paddle-left", &paddles.controls.left), ("paddle-right", &paddles.controls.right)]
+    {
+        let lip = layers.get(name).and_then(|layer| layer.get(pose.chrome_start..pose.chrome_end));
+        if lip.is_none_or(|paths| paths.len() < 2) {
+            return Err(format!("paddles.json: missing chrome on {name}"));
+        }
     }
     lever.hit_exclusions.retain(|id| id != STEERING_WHEEL && id != super::VOLUME_EMBOSS);
     for id in &lever.hit_exclusions {
@@ -241,6 +260,8 @@ pub(super) fn parse(files: Files<'_>) -> Result<Artwork, String> {
         size: vec2(scene.view_box[2], scene.view_box[3]),
         lid,
         footwell,
+        pedals: pedals.controls,
+        paddles,
         lever,
         layers,
         personal_layers,

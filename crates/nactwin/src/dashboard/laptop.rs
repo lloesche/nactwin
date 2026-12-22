@@ -1,18 +1,16 @@
 //! The serial terminal folds down over the keyboard to uncover the footwell. Only the
 //! rendering moves. The terminal keeps its rows, scrollback and connection.
 
-use eframe::egui::{self, Color32, Mesh, Painter, Ui, pos2, vec2};
+use eframe::egui::{self, Painter, Ui, pos2, vec2};
 
 use super::{CONSOLE_FONT, Dashboard, Fit, SerialLink, SpriteKey, art};
 
 // Preview.html crossfades the deck over the final sixth and the lid over the final third.
 const DECK_FADE: f32 = 1.0 / 6.0;
 const LID_FADE: f32 = 1.0 / 3.0;
-// Fraction of the footwell hidden under the column in the pedal integration guide.
-const ARM_FADE: f32 = 0.15;
 
 pub(super) struct Fold {
-    openness: f32,
+    pub(super) openness: f32,
     hinge: f32,
     height: f32,
     drop: f32,
@@ -65,9 +63,6 @@ impl Dashboard {
         let art = self.art;
         let lid = &art.lid;
         let painter = ui.painter_at(fit.bounds());
-        if openness < 1.0 {
-            self.draw_pedals(&painter, fit);
-        }
         let deck = (openness / DECK_FADE).min(1.0);
         if deck < 1.0 {
             let mut edge = painter.clone();
@@ -143,34 +138,5 @@ impl Dashboard {
                 painter.with_clip_rect(clip).add(mesh);
             }
         }
-    }
-
-    fn draw_pedals(&mut self, painter: &Painter, fit: &Fit) {
-        let art = self.art;
-        let layers = &["brake", "accelerator"];
-        let Some(sprite) =
-            self.sprites.sprite(painter, SpriteKey::Group(layers), art.footwell, || {
-                layers.iter().flat_map(|id| art.layer(id)).collect()
-            })
-        else {
-            return;
-        };
-        // The arms disappear into the steering column across the top 15% of the canvas.
-        let mut mesh = Mesh::with_texture(sprite.texture.id());
-        let fade = art.footwell.height() * ARM_FADE / sprite.area.height();
-        for (v, color) in
-            [(0.0, Color32::TRANSPARENT), (fade, Color32::WHITE), (1.0, Color32::WHITE)]
-        {
-            for u in [0.0, 1.0] {
-                let uv = pos2(u, v);
-                mesh.vertices.push(egui::epaint::Vertex {
-                    pos: fit.pos(sprite.area.lerp_inside(uv.to_vec2())),
-                    uv,
-                    color,
-                });
-            }
-        }
-        mesh.indices.extend([0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4]);
-        painter.with_clip_rect(fit.rect(art.footwell)).add(mesh);
     }
 }

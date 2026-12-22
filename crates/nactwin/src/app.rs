@@ -995,7 +995,8 @@ impl NactwinApp {
         self.dashboard.set_theme_colors(theme_colors, upper, now);
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let rect = ui.max_rect();
-            if let Some(gear) = self.dashboard.show(
+            use crate::dashboard::Command;
+            let mut commands = self.dashboard.show(
                 ui,
                 rect,
                 &displays,
@@ -1004,21 +1005,23 @@ impl NactwinApp {
                 &self.input,
                 self.console.as_ref(),
                 now,
-            ) && open
-            {
-                self.drive_vehicle(now, |v| v.shift(gear, now).unwrap_or_default());
-                ctx.request_repaint();
-            }
+            );
             self.sidebar.save_laptop_closed(self.dashboard.laptop_closed, &mut self.session);
             if let Some(cmd) = self.dashboard.steer(
                 &ctx,
                 self.vehicle.dynamics().inputs().steering_deg,
                 self.sidebar.settings().saved().turn_steering_wheel,
-            ) && open
-            {
-                self.drive_vehicle(now, |v| v.apply_driving(cmd, now));
+            ) {
+                commands.push(Command::Drive(cmd));
             }
             if open {
+                for command in commands {
+                    self.drive_vehicle(now, |v| match command {
+                        Command::Shift(gear) => v.shift(gear, now).unwrap_or_default(),
+                        Command::Drive(cmd) => v.apply_driving(cmd, now),
+                    });
+                    ctx.request_repaint();
+                }
                 drop_overlay(ui);
             }
         });
@@ -1909,6 +1912,21 @@ mod tests {
             let newest = t.app.log.recent().next().map(|(_, event)| *event);
             let expected = if releases { KeyAction::Release } else { KeyAction::Press };
             assert_eq!(newest, Some(media(expected)));
+        }
+    }
+
+    #[test]
+    fn losing_the_window_keeps_manual_pressure_without_a_drawn_frame() {
+        let covered = ViewportInfo { occluded: Some(true), ..Default::default() };
+        for (info, focused, gas, brake) in
+            [(covered, true, 0., 40.), (ViewportInfo::default(), false, 60., 0.)]
+        {
+            let mut t = TestApp::new("lost-pedal", false);
+            let now = Instant::now();
+            t.app.vehicle.switch_ignition(true, now);
+            t.app.vehicle.apply_driving(DrivingCommand::Pedals { gas, brake }, now);
+            t.undrawn_tick(now, info, focused);
+            assert_eq!(t.app.vehicle.dynamics().user_pedals(), Some((gas, brake)));
         }
     }
 

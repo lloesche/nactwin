@@ -28,7 +28,7 @@ use std::sync::LazyLock;
 use eframe::egui::{Color32, Pos2, Rect, Vec2, pos2};
 
 pub use self::format::{Cap, FillRule, Join, MotionRecipe, RegulationRecipe};
-pub(super) use self::format::{Detent, Positions};
+pub(super) use self::format::{Detent, Paddle, Pedal, Positions};
 use self::geometry::{Affine, Outline, Path};
 use self::load::insert_layers;
 pub(super) use self::load::parse_hex_rgb;
@@ -181,6 +181,8 @@ pub struct Artwork {
     pub(super) lid: format::Lid,
     pub(super) footwell: Rect,
     pub(super) wheel_base: String,
+    pub(super) pedals: format::PedalControls,
+    pub(super) paddles: format::PaddlesFile,
     pub(super) lever: format::Drawing,
     layers: HashMap<String, Layer>,
     /// Slot-local layers from `personal-widgets.json`, kept in their own namespace because full-

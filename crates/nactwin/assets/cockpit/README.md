@@ -8,7 +8,8 @@ car; it is MIT licensed like the rest of the repository.
 |---|---|
 | `cockpit.json` | The whole 16∶9 scene on a 2688 × 1512 canvas: dashboard, instrument cluster, vents, centre console, steering wheel at rest, and a laptop on a serial cable. Layers in drawing order, the two LVDS screen areas, the laptop's console area, hit boxes of the panel keys, and the matrix that places the steering wheel. |
 | `laptop-lid.json` | Laptop hinge motion, clickable edges and closed lid. |
-| `pedals.json` | Resting brake and accelerator, with the local canvas placement in the footwell. |
+| `pedals.json` | Brake and accelerator, footwell placement, pressure curves and travel. |
+| `paddles.json` | Column paddle centers, moving chrome ranges and pull timing. |
 | `head-unit.json` | The START/STOP button (rest and inward-pressed into its dark socket, with `hs-roll` edge-shadow opacities and pre-scaled pressed lettering) and the volume knob (released and one-piece pushed, eight phases of its ridged grip each, plus `powerRotation` pivots and wrap angles for cumulative power-symbol rotation) in scene coordinates, replacing the scene's layers of the same name. |
 | `gear-lever.json` | Column selector poses, hit polygons and manual detent tuning for the matching lever layer in `cockpit.json`. |
 | `wheel.json` | The steering wheel in its own coordinates: a base drawing and the poses of its fourteen controls (rockers at rest or tilted either way, keys at rest or pressed, rollers released or pushed in eight phases), with their hit outlines. |

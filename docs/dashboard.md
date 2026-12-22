@@ -128,12 +128,10 @@ A refused shift leaves the lever at the car's gear.
 The car refuses `P` and direction changes above 5 km/h. Shifts briefly pulse the brake
 switch on CAN `0x3F0`.
 
-The sidebar's *Vehicle* section exposes transient driving controls (never saved to
-`settings.json`). These include a `0–210 km/h` target-speed slider (`0–30
-km/h` in `R`) with a `Stop` button, a `0–100 %` fuel-level
-slider, and a live telemetry readout. Active speed regulation (`CRUISE` / `LIMIT`) couples into the
-same motion model: cruise regulates only once already at or above 40 km/h in `D`/`M` (never
-launching from standstill) and the speed limiter caps manual target speed. Odometer, Trip 1/2
+The sidebar's *Vehicle* section has a fuel slider and live telemetry. The accelerator and
+brake control speed independently of steering. On a route the driver keeps steering while
+you use the pedals and takes back speed when both are released. Braking pauses cruise
+control. Accelerating overrides it until you release the pedal. Odometer, Trip 1/2
 (reset by the host BSI on CAN `0x1A9` pulses from `DriveApplication`), fuel level, and the slow
 autonomy average stay with the car across unit sleep, stop, or restart for the app's lifetime, while
 motion always returns to parked.
@@ -312,7 +310,13 @@ enlarges it over the cockpit; `--console` does so as soon as the unit starts.
 
 Click the top bezel to fold the laptop down and reveal the pedals. Click the thin lower edge
 to open it again. The console keeps running with the lid closed. The app remembers the lid
-position in `settings.json` (`laptop_closed`). The pedals are shown at rest.
+position in `settings.json` (`laptop_closed`). Press the accelerator or brake and drag up to increase pressure,
+down to ease off. Letting go holds the setting. Pressing the other pedal releases the first.
+Below 20% the brake eases into a soft stop at 8% for creeping. Pull farther down to release it.
+The left and right paddles request one downshift and upshift per pull. Only their exposed
+parts respond. The picture follows your foot even when the limiter reduces engine
+power. With both pedals released it shows automatic acceleration and braking. Covering the
+window or losing focus ends a drag and keeps the selected pressure.
 
 ## Standalone app (`make dist`)
 

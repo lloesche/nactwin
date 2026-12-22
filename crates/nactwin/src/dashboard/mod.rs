@@ -6,6 +6,7 @@
 //! - `art`: the artwork, typed: layers of painted paths, and the controls' poses;
 //! - `hatch`: repeatable 45° diagonal tile hatching over static and moving cluster tiles;
 //! - `laptop`: the folding serial console and the footwell behind it;
+//! - `pedals` and `paddles`: retained foot pressure and momentary column shifts;
 //! - `lever`: the column gear selector, its exposed grab area and the detent before manual mode;
 //! - `motion`: pure state machine, timing tables and display-list composer for the upper panel;
 //! - `upper`: thin executor that draws the upper panel's display list;
@@ -27,6 +28,8 @@ mod hatch;
 mod laptop;
 mod lever;
 mod motion;
+mod paddles;
+mod pedals;
 mod raster;
 mod steering;
 pub mod theme;
@@ -48,9 +51,10 @@ use self::cluster::{AccOverlayText, ClusterSlots, RadioArtwork};
 use self::controls::{Binding, Controls, Layout, Pointer, Target};
 pub use self::fit::Fit;
 use self::motion::{ClusterMotion, Scene, Telltales};
+use self::paddles::Blade;
 use self::raster::Sprites;
 use self::theme::{ClusterPalette, ThemeColors};
-use crate::bsi::{Bsi, GearSelector, RegulationDisplay};
+use crate::bsi::{Bsi, DrivingCommand, GearSelector, RegulationDisplay};
 use crate::console::{ConsoleView, SerialLink};
 use crate::events::{InputEvent, InputSender, Key, PanelKey};
 
@@ -126,6 +130,7 @@ enum Step {
     /// The column selector moves between the fixed driver layers.
     Lever,
     Wheel(&'static str),
+    Paddle(Blade),
     /// Static layers, rendered together into one sprite.
     Plate {
         index: usize,
@@ -146,6 +151,7 @@ enum Step {
 enum SpriteKey {
     LaptopScreen,
     Lever(GearSelector, u8),
+    Paddle(Blade, u8),
     Plate(usize),
     Pose(&'static str),
     ControlCap(&'static str, u16),
@@ -173,6 +179,15 @@ enum SpriteKey {
     RpmNeedle(u16),
 }
 
+/// The column selector, paddle clicks and pedal pressures requested by the driver.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Command {
+    /// The column selector requests a new position.
+    Shift(GearSelector),
+    /// The driver uses a pedal, paddle or steering wheel.
+    Drive(DrivingCommand),
+}
+
 /// The cockpit and its interaction state.
 pub struct Dashboard {
     /// Draw CAN turn-by-turn guidance in the cluster's map pane when no live LVDS2 picture is shown.
@@ -188,6 +203,8 @@ pub struct Dashboard {
     steps: Vec<Step>,
     layout: Layout,
     controls: Controls,
+    pedals: pedals::Pedals,
+    paddles: paddles::Paddles,
     gate: lever::Gate,
     lever: lever::Lever,
     sprites: Sprites<SpriteKey>,
@@ -219,6 +236,8 @@ impl Dashboard {
             steps: steps(art, roof_panel, &layout),
             layout,
             controls: Controls::default(),
+            pedals: Default::default(),
+            paddles: paddles::Paddles::new(art),
             gate: lever::Gate::new(art),
             lever: lever::Lever::default(),
             sprites: Sprites::default(),
@@ -260,6 +279,7 @@ impl Dashboard {
             }
             SpriteKey::AnzeigenBackdrop => false,
             SpriteKey::LaptopScreen
+            | SpriteKey::Paddle(..)
             | SpriteKey::Lever(..)
             | SpriteKey::Plate(_)
             | SpriteKey::Pose(_)
@@ -324,7 +344,7 @@ impl Dashboard {
     /// Draws the cockpit into `rect` at `now` and reports control input to `input`. The simulated
     /// `vehicle` BSI (CAN state, door state, and upper display phase) drives the instrument
     /// cluster; the `cluster` state (while the VUC link is up) supplies head-unit readings; the
-    /// serial `console`, while there is one, is on the laptop. Returns the requested gear.
+    /// serial `console`, while there is one, is on the laptop. Returns the driver’s requests.
     #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
@@ -336,7 +356,7 @@ impl Dashboard {
         input: &InputSender,
         console: Option<&SerialLink>,
         now: Instant,
-    ) -> Option<GearSelector> {
+    ) -> Vec<Command> {
         self.motion.observe(vehicle.upper_display(), now);
         self.motion.set_blackout(vehicle.can().black_panel, now);
         if self.console_enlarged
@@ -344,19 +364,20 @@ impl Dashboard {
         {
             self.cancel_capture(input);
             self.console.show(ui, rect, link, CONSOLE_FONT_ENLARGED);
-            return None;
+            return Vec::new();
         }
         let fit = Fit::cockpit(rect, ui.ctx().pixels_per_point());
         if !fit.scale().is_normal() {
             // No room (a minimised window): release any held control and draw nothing.
             self.cancel_capture(input);
-            return None;
+            return Vec::new();
         }
         let fold = self.laptop_fold(ui);
+        self.pedals.begin_frame(vehicle, fold.openness == 0.);
         self.layout.project_laptop(self.art, &fold);
         let driving = vehicle.dynamics().inputs();
         let gear = driving.gear_selector;
-        let (hover, shift) = self.pointer(
+        let (hover, requests) = self.pointer(
             ui,
             &fit,
             displays.touchscreen.map(|video| video.size),
@@ -417,6 +438,12 @@ impl Dashboard {
                         self.layout.steering.rotation(),
                         || art.layer(layer).iter().collect(),
                     );
+                }
+                Step::Paddle(blade) => {
+                    let frame = blade.frame(ui, art, self.paddles.held == Some(*blade), &requests);
+                    self.sprites.draw(&painter, &fit, SpriteKey::Paddle(*blade, frame), || {
+                        blade.shapes(art, frame)
+                    });
                 }
                 Step::Lever => {
                     let travel = self.lever.travel(gear);
@@ -479,6 +506,10 @@ impl Dashboard {
             let tint = if video.live { Color32::WHITE } else { STALE_TINT };
             painter.image(video.texture, fit.rect(art.touchscreen), uv, tint);
         }
+        if fold.openness < 1. {
+            let (gas, brake) = pedals::positions(vehicle);
+            self.draw_pedals(&painter, &fit, brake, gas);
+        }
         self.show_laptop(ui, &fit, console, fold);
         if let Some(delay) = self.motion.next_change(now) {
             if delay.is_zero() {
@@ -487,7 +518,7 @@ impl Dashboard {
                 ui.ctx().request_repaint_after(delay);
             }
         }
-        shift
+        requests
     }
 
     /// Advances the wheel after this frame's pointer events, including a released rim.
@@ -496,7 +527,7 @@ impl Dashboard {
         ctx: &egui::Context,
         car: f32,
         follow: bool,
-    ) -> Option<crate::bsi::DrivingCommand> {
+    ) -> Option<DrivingCommand> {
         let (command, repaint) =
             self.layout.steering.advance(car, follow, ctx.input(|i| i.stable_dt));
         if repaint {
@@ -508,6 +539,8 @@ impl Dashboard {
     /// Releases any active cockpit capture and forwards the resulting release/touch-up events.
     pub fn cancel_capture(&mut self, input: &InputSender) {
         let mut out = Vec::new();
+        self.pedals.release();
+        self.paddles.held = None;
         self.lever = lever::Lever::default();
         self.layout.steering.release();
         self.controls.handle(&self.layout, Pointer::Cancel, &mut out);
@@ -515,7 +548,7 @@ impl Dashboard {
     }
 
     /// Takes in this frame's pointer input over the cockpit and shows what the pointer is over;
-    /// returns the uncovered hover point in scene units and any requested gear change.
+    /// returns the uncovered hover point in scene units and the driver’s requests.
     fn pointer(
         &mut self,
         ui: &Ui,
@@ -524,22 +557,33 @@ impl Dashboard {
         input: &InputSender,
         driving: crate::bsi::DrivingInputs,
         now: Instant,
-    ) -> (Option<Pos2>, Option<GearSelector>) {
+    ) -> (Option<Pos2>, Vec<Command>) {
+        // A queued press must not undo release_lost_controls on a background frame.
+        if ui.input(|i| i.viewport().visible() == Some(false)) {
+            self.cancel_capture(input);
+            return (None, Vec::new());
+        }
         let gear = driving.gear_selector;
+        let mut commands = Vec::new();
         let ctx = ui.ctx();
         let gate = &self.gate;
         let mut shift = None;
-        let (events, hover) = ui.input(|i| (i.events.clone(), i.pointer.hover_pos()));
+        let (events, hover, focused) =
+            ui.input(|i| (i.events.clone(), i.pointer.hover_pos(), i.raw.focused));
         let area = ui.clip_rect().intersect(fit.bounds());
         // Only where nothing (a popup, the drop hint) lies over the cockpit.
         let ours = |pos: Pos2| area.contains(pos) && ctx.layer_id_at(pos) == Some(ui.layer_id());
         let mut out = Vec::new();
         self.controls.set_touchscreen(touch, &mut out);
+        // Preview.html leaves a margin for full release at the window edge.
+        const RELEASE_MARGIN: f32 = 12.;
+        let bottom =
+            fit.scene(ui.input(|i| i.viewport_rect().max) - egui::vec2(0., RELEASE_MARGIN)).y;
         for event in events {
             let pointer = match event {
                 Event::PointerButton {
                     pos, button: PointerButton::Primary, pressed: true, ..
-                } if ours(pos) => Pointer::Press(fit.scene(pos)),
+                } if focused && ours(pos) => Pointer::Press(fit.scene(pos)),
                 Event::PointerButton {
                     pos,
                     button: PointerButton::Primary,
@@ -576,11 +620,22 @@ impl Dashboard {
                 self.lever = lever::Lever::default();
                 continue;
             }
-            shift = self.lever.handle(gate, gear, pointer, now).or(shift);
+            if let Some(command) = self
+                .paddles
+                .handle(pointer)
+                .or_else(|| self.pedals.handle(self.art, pointer, bottom))
+            {
+                commands.push(Command::Drive(command));
+                continue;
+            }
+            // Keep the last stop crossed in this frame in order with pedal and paddle inputs.
+            if let Some(target) = self.lever.handle(gate, gear, pointer, now) {
+                shift = Some((commands.len(), target));
+            }
         }
         if let Some(delay) = self.lever.hold(gate, now) {
             if delay.is_zero() {
-                shift = Some(GearSelector::Manual);
+                shift = Some((commands.len(), GearSelector::Manual));
             } else {
                 ctx.request_repaint_after(delay);
             }
@@ -605,6 +660,19 @@ impl Dashboard {
             _ if self.lever.dragging() || self.layout.steering.held() => Some(CursorIcon::Grabbing),
             None if !self.controls.has_capture()
                 && hover.is_some_and(|p| {
+                    !self.layout.steering.covers(p) && self.paddles.hit(p).is_some()
+                }) =>
+            {
+                Some(CursorIcon::PointingHand)
+            }
+            None if !self.controls.has_capture()
+                && self.pedals.exposed
+                && hover.is_some_and(|p| pedals::Foot::hit(self.art, p).is_some()) =>
+            {
+                Some(CursorIcon::ResizeVertical)
+            }
+            None if !self.controls.has_capture()
+                && hover.is_some_and(|p| {
                     !self.layout.covered(p)
                         && (self.layout.steering.rim(p)
                             || (gate.hit(gear, p) && !self.layout.steering.covers(p)))
@@ -620,7 +688,10 @@ impl Dashboard {
         if let Some(cursor) = cursor {
             ctx.set_cursor_icon(cursor);
         }
-        (hover, shift.filter(|&target| target != gear))
+        if let Some((index, target)) = shift.filter(|&(_, target)| target != gear) {
+            commands.insert(index, Command::Shift(target));
+        }
+        (hover, commands)
     }
 
     /// A capacitive key's glow while it is touched or the pointer (`hover`, in the scene) is
@@ -656,6 +727,8 @@ fn steps(art: &'static Artwork, roof_panel: bool, layout: &Layout) -> Vec<Step> 
             Item::Layer(id) if id == &art.wheel_base || id == art::VOLUME_EMBOSS => {
                 steps.push(Step::Wheel(id))
             }
+            Item::Layer(id) if id == "paddle-left" => steps.push(Step::Paddle(Blade::Left)),
+            Item::Layer(id) if id == "paddle-right" => steps.push(Step::Paddle(Blade::Right)),
             Item::Layer(id) if id == "gear-lever" => steps.push(Step::Lever),
             Item::Layer(id) if id == CLUSTER_HEADER => {
                 steps.push(Step::UpperPanel);
@@ -739,6 +812,7 @@ mod tests {
             .filter_map(|s| match s {
                 Step::Plate { layers, .. } => Some(layers),
                 Step::Wheel(_)
+                | Step::Paddle(_)
                 | Step::Lever
                 | Step::UpperPanel
                 | Step::Control(..)
@@ -754,6 +828,7 @@ mod tests {
                 Step::Plate { layers, .. } => layers.contains(&wanted),
                 Step::Control(control, _) => control.id == wanted,
                 Step::Wheel(layer) => wanted == *layer,
+                Step::Paddle(blade) => wanted == blade.layer(),
                 Step::Lever => wanted == "gear-lever",
                 Step::UpperPanel => wanted == "<upper>",
                 Step::OverheadLights => wanted == "<overhead-lights>",
@@ -844,6 +919,7 @@ mod tests {
                 .flat_map(|step| match step {
                     Step::Plate { layers, .. } => layers.clone(),
                     Step::Wheel(layer) => vec![*layer],
+                    Step::Paddle(blade) => vec![blade.layer()],
                     Step::Lever => vec!["gear-lever"],
                     Step::UpperPanel => vec!["<upper>"],
                     Step::Control(control, _) => vec![control.id.as_str()],
@@ -865,6 +941,7 @@ mod tests {
             .filter_map(|s| match s {
                 Step::Plate { index, .. } => Some(*index),
                 Step::Wheel(_)
+                | Step::Paddle(_)
                 | Step::Lever
                 | Step::UpperPanel
                 | Step::Control(..)
@@ -2282,7 +2359,7 @@ mod tests {
             (
                 dashboard.laptop_closed,
                 painted(SpriteKey::LaptopScreen),
-                painted(SpriteKey::Group(&["brake", "accelerator"])),
+                painted(SpriteKey::Layer("brake")),
             )
         };
         let (_, open, pedals) = frame(None);
@@ -2320,7 +2397,14 @@ mod tests {
             let raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
             let mut shift = None;
             let out = crate::ui::test_frame(&ctx, raw, |ui| {
-                shift = dashboard.show(ui, screen, &displays, vehicle, None, &tx, None, now);
+                shift = match dashboard
+                    .show(ui, screen, &displays, vehicle, None, &tx, None, now)
+                    .as_slice()
+                {
+                    [Command::Shift(gear)] => Some(*gear),
+                    [] => None,
+                    other => panic!("unexpected inputs {other:?}"),
+                };
             });
             let gear = vehicle.dynamics().inputs().gear_selector;
             let texture = dashboard.sprites.texture_id(&SpriteKey::Lever(gear, 0)).unwrap();
@@ -2357,7 +2441,7 @@ mod tests {
         cockpit_frame(ctx, dashboard, screen, events, overlay).0
     }
 
-    fn primary_button(pos: Pos2, pressed: bool) -> Event {
+    pub(super) fn primary_button(pos: Pos2, pressed: bool) -> Event {
         Event::PointerButton {
             pos,
             button: PointerButton::Primary,
@@ -2413,6 +2497,34 @@ mod tests {
             InputEvent::Key { key: Key::Wheel(button), action: KeyAction::Press },
             InputEvent::Key { key: Key::Wheel(button), action: KeyAction::Release },
         ]
+    }
+
+    #[test]
+    fn a_visible_unfocused_window_still_takes_hover_and_scroll() {
+        let ctx = egui::Context::default();
+        let mut dashboard = Dashboard::new(&ctx, true);
+        let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(1344., 756.));
+        let fit = Fit::cockpit(screen, 1.);
+        let (_, expected, coords) = all_thumbwheels()[1];
+        let p = wheel_window_pos(&fit, coords);
+        let (tx, rx) = crate::events::channel();
+        let raw = egui::RawInput {
+            focused: false,
+            screen_rect: Some(screen),
+            events: vec![
+                Event::PointerMoved(p),
+                primary_button(p, true),
+                wheel_event(MouseWheelUnit::Line, 1.),
+            ],
+            ..Default::default()
+        };
+        crate::ui::test_frame(&ctx, raw, |ui| {
+            let (hover, _) =
+                dashboard.pointer(ui, &fit, None, &tx, Default::default(), Instant::now());
+            assert_eq!(hover, Some(fit.scene(p)));
+        });
+        assert!(!dashboard.controls.has_capture());
+        assert_eq!(rx.drain().collect::<Vec<_>>(), [expected]);
     }
 
     #[test]

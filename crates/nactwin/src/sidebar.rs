@@ -748,32 +748,11 @@ fn vehicle_section(ui: &mut Ui, vehicle: &Bsi, now: Instant, attached: bool) -> 
     out
 }
 
-/// Compact driving controls (target speed + Stop, fuel level)
-/// plus a one-line telemetry readout. Never persisted to `settings.json`.
+/// Transient fuel level and live driving telemetry.
 fn driving_controls(ui: &mut Ui, vehicle: &Bsi, out: &mut Vec<SidebarAction>) {
     let battery = vehicle.battery_connected();
-    let ign_on = battery && vehicle.can().is_ignition_on();
     let inputs = vehicle.dynamics().inputs();
-
     ui.add_space(4.0);
-    let max_speed = inputs.gear_selector.max_speed_kmh() as u16;
-    let mut target_speed = inputs.target_speed_kmh.round() as u16;
-    ui.horizontal(|ui| {
-        ui.label("Speed");
-        let slider = egui::Slider::new(&mut target_speed, 0..=max_speed.max(1)).suffix(" km/h");
-        if ui.add_enabled(ign_on && max_speed > 0, slider).changed() {
-            out.push(SidebarAction::Driving(DrivingCommand::TargetSpeed(target_speed)));
-        }
-        let moving = inputs.target_speed_kmh > 0.0 || vehicle.can().speed > 0;
-        if ui
-            .add_enabled(ign_on && moving, egui::Button::new("Stop"))
-            .on_hover_text("Brake to 0 km/h and pause cruise control")
-            .clicked()
-        {
-            out.push(SidebarAction::Driving(DrivingCommand::TargetSpeed(0)));
-        }
-    });
-
     let mut fuel = inputs.fuel_level_pct;
     ui.horizontal(|ui| {
         ui.label("Fuel");
@@ -934,7 +913,7 @@ mod tests {
     }
 
     #[test]
-    fn driving_controls_emit_stop() {
+    fn vehicle_shows_telemetry_without_duplicate_speed_controls() {
         let ctx = egui::Context::default();
         let now = Instant::now();
         let mut vehicle = Bsi::default();
@@ -948,25 +927,6 @@ mod tests {
                 _ => None,
             })
         };
-        let click = |pos| egui::RawInput {
-            events: vec![
-                egui::Event::PointerMoved(pos),
-                egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
-                },
-                egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-            ..Default::default()
-        };
-
         // Initial parked readout matches 875 rpm / 440 km / 14.2 V.
         let parked_next_id = crate::ui::next_id_after(|ui| {
             vehicle_section(ui, &vehicle, now, false);
@@ -979,7 +939,6 @@ mod tests {
             "parked telemetry readout must match idle defaults"
         );
 
-        let mut actions = Vec::new();
         vehicle.shift(crate::bsi::GearSelector::Drive, now).unwrap();
         vehicle.apply_driving(DrivingCommand::TargetSpeed(60), now);
 
@@ -998,13 +957,7 @@ mod tests {
             parked_next_id,
             "driving controls must keep sidebar widget numbering stable across parked and driving"
         );
-        let stop_pos = text_center(&frame.shapes, "Stop").unwrap();
-        let _ = crate::ui::test_frame(&ctx, click(stop_pos), |ui| {
-            actions = vehicle_section(ui, &vehicle, t, false);
-        });
-        assert!(matches!(
-            actions.as_slice(),
-            [SidebarAction::Driving(DrivingCommand::TargetSpeed(0))]
-        ));
+        assert!(text_center(&frame.shapes, "Stop").is_none());
+        assert!(text_center(&frame.shapes, "Speed").is_none());
     }
 }

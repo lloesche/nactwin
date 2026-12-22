@@ -106,6 +106,59 @@ pub struct PedalsFile {
     pub gradients: HashMap<String, GradientDef>,
     pub layers: HashMap<String, Vec<ShapeDef>>,
     pub cockpit: Footwell,
+    pub controls: PedalControls,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PedalControls {
+    pub brake: Pedal,
+    pub accelerator: Pedal,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pedal {
+    pub pivot: [f32; 2],
+    pub hit: [f32; 4],
+    pub travel: f32,
+    pub initial_press: f32,
+    pub minimum_held: f32,
+    pub full_range_height: f32,
+    pub scale_loss: [f32; 2],
+    #[serde(default)]
+    pub soft_range_height: f32,
+    #[serde(default)]
+    pub dead_zone_height: f32,
+    #[serde(default)]
+    pub creep_depth: f32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaddlesFile {
+    pub controls: PaddleControls,
+    pub reflection_shift: [f32; 2],
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PaddleControls {
+    #[serde(rename = "paddle-left")]
+    pub left: Paddle,
+    #[serde(rename = "paddle-right")]
+    pub right: Paddle,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Paddle {
+    pub center: [f32; 2],
+    pub chrome_start: usize,
+    pub chrome_end: usize,
+    pub scale: f32,
+    pub pull_ms: f32,
+    pub return_ms: f32,
+    pub highlight_width: f32,
+    pub highlight_opacity: f32,
 }
 
 #[derive(Debug, Deserialize)]
