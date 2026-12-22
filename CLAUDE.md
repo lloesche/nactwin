@@ -33,7 +33,7 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   `make guest` builds the libraries and the ARMv7 benchmark `nac-bench`
   (`armv7-unknown-linux-musleabi`). `make guest-native` builds the initramfs init `nac-init`,
   the daemons `nac-vucd` (vehicle controller), `nac-lvdsd` (LVDS back-channel), `nac-gnssd`
-  (GNSS receiver), `nac-diranad` (Dirana3) and `nac-csrd` (Bluetooth/Wi-Fi) with their shared
+  (GNSS receiver), `nac-diranad` (Dirana3), `nac-csrd` (Bluetooth/Wi-Fi) and `nac-mfid` (CarPlay chip) with their shared
   `guest-daemon`, and the tests `nac-vlow-test` and `nac-gpio-test` for
   `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl` (`GUEST_ARCH`).
 - `emu/` — the guest kernel for x86-64 and arm64 (`emu/kernel/`: `build.sh`, run by `make kernel`;

@@ -209,10 +209,10 @@ pub fn overlay(rootfs: &Path, install_language: bool) -> Result<Layout, Emulatio
         .file(WAYLAND_DROP_IN, without_gpu_wait(&pristine(WAYLAND_DROP_IN)?)?, file.clone())
         .file(COMPOSITOR_CONF, software_outputs(&pristine(COMPOSITOR_CONF)?)?, file.clone())
         // CarPlay's and Android Auto's picture: software decoding and Wayland-SHM presentation
-        // in the Cinemo media engine.
+        // in the Cinemo media engine. CarPlay signs what the authentication chip expects.
         .file(
             media::CINEMO_CLASSES,
-            media::software_video(&pristine(media::CINEMO_CLASSES)?)?,
+            media::sha256_carplay(&media::software_video(&pristine(media::CINEMO_CLASSES)?)?)?,
             file.clone(),
         )
         // Drop the ARM32 zone reserve ratio so x86-64 keeps the kernel's own defaults.
@@ -514,7 +514,7 @@ mod tests {
         let Some(Node::File(cinemo)) = node(&layout, media::CINEMO_CLASSES) else { panic!() };
         assert_eq!(
             String::from_utf8(cinemo).unwrap(),
-            media::software_video(media::SAMPLE_CLASSES).unwrap()
+            media::sha256_carplay(&media::software_video(media::SAMPLE_CLASSES).unwrap()).unwrap()
         );
         let Some(Node::File(sysctl)) = node(&layout, MEMORY_SYSCTL) else { panic!() };
         assert_eq!(

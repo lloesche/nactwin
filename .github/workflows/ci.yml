@@ -120,7 +120,7 @@ jobs:
           --locked -- -D warnings
       - name: Test the pixel and benchmark libraries on the host
         if: ${{ !cancelled() }}
-        run: cargo test -p blit -p nac-bench --locked --target host-tuple
+        run: cargo test -p blit -p carplay-hash -p nac-bench --locked --target host-tuple
       - name: Build it
         if: ${{ !cancelled() }}
         working-directory: .

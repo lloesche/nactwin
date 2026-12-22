@@ -71,7 +71,8 @@ The firmware asks for signatures in two places:
 - **MFi-SAP**, when the CarPlay session starts (`/auth-setup`, `libNmeCarPlay`): the library makes
   the challenge itself, always the SHA-1 digest of the two public keys of the key exchange, 20
   bytes. That is what the older generation signs. For the newer one the phone probably expects the
-  SHA-256 digest and refuses the signature (inferred, not tried with a phone).
+  SHA-256 digest and refuses the signature (inferred, not tried with a phone), so there the emulator
+  [deviates from the unit](#sha-256-in-mfi-sap-a-deviation-from-the-unit).
 
 ## In the emulator
 
@@ -93,6 +94,33 @@ doesn't look at them.
 
 `I2C_SLAVE` is one of the requests our `qemu-arm` patches pass on ([usermode.md](usermode.md)).
 
+### SHA-256 in MFi-SAP: a deviation from the unit
+
+With an EC identity, CarPlay in the emulator has the chip sign the SHA-256 digest of the two public
+keys (the unit's, then the phone's), 32 bytes. The unit's own software can't do that: it would send
+the SHA-1 digest to such a chip too.
+
+[`carplay-hash`](../guest/crates/carplay-hash) does it, a small library of ours,
+`/usr/lib/cinemo/libNmeCarPlaySha256.so`. The emulation overlay enters it for the class
+`CinemoCarPlay` in `/usr/lib/cinemo/cinemo_classes.xml`, in place of `NmeCarPlay`
+([`nac-image::emulation`](../crates/nac-image/src/emulation/media.rs)). When `conn_DigitalIPodOut`
+creates its first object of that class, the library loads the firmware's `libNmeCarPlay.so` and
+passes this and every later creation on to it. Before the first, it redirects one call in the
+process's memory, the one at 0x5a868 that has the digest signed (function 0x5a650). The file stays
+as it is.
+
+- **Only in the file it was made for:** `libNmeCarPlay.so` of firmware 21.08.90.52, recognised by the
+  file's SHA-256. The code in memory must also match the file. Otherwise it changes nothing and
+  logs that once.
+- **Only for the newer generation:** at each signature it reads the chip's versions. Unless the
+  protocol major is 3, the library's signing function gets what the firmware passed, so with an RSA
+  identity the result is the unit's. By then `ipod-player` is done with the chip (inferred from the
+  order of the two steps), so the two don't get in each other's way.
+- **In a buffer of its own:** the firmware's has 20 bytes, and the initialisation vector for the
+  encryption of the signature follows directly.
+
+It logs to the journal as `carplay-hash:`, under the name of the program.
+
 ## Checking it
 
 `nac-mfi <address> <key> <certificate>` connects a chip to an emulator started with `nac-boot`, which
@@ -108,3 +136,8 @@ printf 'asn1=SEQUENCE:rs\n[rs]\nr=INTEGER:0x%s\ns=INTEGER:0x%s\n' $r $s > signat
 openssl asn1parse -genconf signature.cnf -noout -out signature.der
 openssl pkeyutl -verify -pubin -inkey public.pem -in challenge-32.bin -sigfile signature.der
 ```
+
+With `journalctl | grep carplay-hash` the guest says what became of the signing step: when the
+CarPlay program makes its first CarPlay object, that the library was changed or left as it is, and at
+each signature with an EC identity, that the chip signs a SHA-256 digest. That a phone accepts it is
+untested.

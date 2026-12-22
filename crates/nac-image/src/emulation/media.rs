@@ -1,7 +1,8 @@
 //! The media engine's software video path: Cinemo NME's class registry
 //! (`/usr/lib/cinemo/cinemo_classes.xml`) edited from the pristine firmware file so the phone's
 //! picture in CarPlay and Android Auto decodes and renders in software without Vivante 2D, IPU, or
-//! VPU hardware.
+//! VPU hardware. CarPlay itself is also created through a shim of ours, for the authentication
+//! chip's newer generation.
 
 use std::ops::Range;
 
@@ -22,28 +23,11 @@ pub(super) fn software_video(xml: &str) -> Result<String, EmulationError> {
     let mut vpu_class = None;
     let mut has_sw_codec = false;
 
-    let text_range = |class: roxmltree::Node<'_, '_>, tag: &str, expected: &str| {
-        class
-            .children()
-            .find(|n| n.has_tag_name(tag))
-            .and_then(|n| n.first_child())
-            .filter(|n| n.is_text() && n.text().map(str::trim) == Some(expected))
-            .map(|n| n.range())
-    };
-
-    for class in doc.root_element().children().filter(|n| n.has_tag_name("class")) {
-        let Some(id) = class
-            .children()
-            .find(|n| n.has_tag_name("class_id"))
-            .and_then(|n| n.text())
-            .map(str::trim)
-        else {
-            continue;
-        };
+    for (id, class) in classes(&doc) {
         match id {
             "NmeDeviceVIV" => {
-                viv_create = text_range(class, "create", "NmeCreateDeviceVIV");
-                viv_dll = text_range(class, "create_dll", "NmeVideoDevice");
+                viv_create = entry(class, "create", "NmeCreateDeviceVIV");
+                viv_dll = entry(class, "create_dll", "NmeVideoDevice");
             }
             "NmeCodecVPU" => vpu_class = Some(line_span(xml, class.range())),
             "NmeCodecNvdecSW" => has_sw_codec = true,
@@ -71,6 +55,41 @@ pub(super) fn software_video(xml: &str) -> Result<String, EmulationError> {
     }
     edited.push_str(&xml[cursor..]);
     Ok(edited)
+}
+
+/// Rewrites the class registry `xml` to create `CinemoCarPlay` from our `NmeCarPlaySha256` shim
+/// (`guest/crates/carplay-hash`), which goes on to the firmware's `NmeCarPlay`: with an
+/// authentication chip of the newer generation, CarPlay signs SHA-256 digests (see
+/// `docs/carplay-chip.md`).
+pub(super) fn sha256_carplay(xml: &str) -> Result<String, EmulationError> {
+    let unexpected = |problem| EmulationError::Unexpected { path: CINEMO_CLASSES, problem };
+    let doc = roxmltree::Document::parse(xml).map_err(|_| unexpected("malformed XML"))?;
+    let library = classes(&doc)
+        .find(|(id, _)| *id == "CinemoCarPlay")
+        .filter(|(_, class)| entry(*class, "create", "NmeCreateCinemoCarPlay").is_some())
+        .and_then(|(_, class)| entry(class, "create_dll", "NmeCarPlay"))
+        .ok_or_else(|| unexpected("no CinemoCarPlay entry in NmeCarPlay"))?;
+    Ok([&xml[..library.start], "NmeCarPlaySha256", &xml[library.end..]].concat())
+}
+
+/// The registry's classes with their names.
+fn classes<'a, 'input>(
+    doc: &'a roxmltree::Document<'input>,
+) -> impl Iterator<Item = (&'a str, roxmltree::Node<'a, 'input>)> {
+    doc.root_element().children().filter(|n| n.has_tag_name("class")).filter_map(|class| {
+        let id = class.children().find(|n| n.has_tag_name("class_id"))?.text()?.trim();
+        Some((id, class))
+    })
+}
+
+/// Where the text of the entry `tag` of `class` is, if it is `expected`.
+fn entry(class: roxmltree::Node<'_, '_>, tag: &str, expected: &str) -> Option<Range<usize>> {
+    class
+        .children()
+        .find(|n| n.has_tag_name(tag))
+        .and_then(|n| n.first_child())
+        .filter(|n| n.is_text() && n.text().map(str::trim) == Some(expected))
+        .map(|n| n.range())
 }
 
 /// Extends `range` to cover leading line indentation and its trailing newline when it owns its line.
@@ -111,6 +130,14 @@ pub(super) const SAMPLE_CLASSES: &str = "\
 \t\t<create>NmeCreateCodecVPU</create>
 \t\t<create_dll>NmeVideoVPU</create_dll>
 \t</class>
+\t<class>
+\t\t<class_id>CinemoCarPlay</class_id>
+\t\t<interface_id>ICinemoCarPlay</interface_id>
+\t\t<create>NmeCreateCinemoCarPlay</create>
+\t\t<create_dll>NmeCarPlay</create_dll>
+\t\t<detect>NmeCreateCinemoCarPlay</detect>
+\t\t<detect_dll>NmeCarPlay</detect_dll>
+\t</class>
 </cinemo_classes>
 ";
 
@@ -137,6 +164,14 @@ mod tests {
 \t\t<create>NmeCreateCodecNvdecSW</create>
 \t\t<create_dll>NmeVideoSW</create_dll>
 \t</class>
+\t<class>
+\t\t<class_id>CinemoCarPlay</class_id>
+\t\t<interface_id>ICinemoCarPlay</interface_id>
+\t\t<create>NmeCreateCinemoCarPlay</create>
+\t\t<create_dll>NmeCarPlay</create_dll>
+\t\t<detect>NmeCreateCinemoCarPlay</detect>
+\t\t<detect_dll>NmeCarPlay</detect_dll>
+\t</class>
 </cinemo_classes>
 ";
         assert_eq!(edited, expected);
@@ -159,6 +194,28 @@ mod tests {
                 ),
                 "expected Unexpected for:\n{xml}"
             );
+        }
+    }
+
+    #[test]
+    fn carplay_is_created_by_our_shim() {
+        assert_eq!(
+            sha256_carplay(SAMPLE_CLASSES).unwrap(),
+            SAMPLE_CLASSES.replace(
+                "<create_dll>NmeCarPlay</create_dll>",
+                "<create_dll>NmeCarPlaySha256</create_dll>"
+            )
+        );
+        for xml in [
+            SAMPLE_CLASSES.replace("CinemoCarPlay</class_id>", "CinemoOther</class_id>"),
+            SAMPLE_CLASSES.replace("NmeCreateCinemoCarPlay", "NmeCreateOther"),
+            SAMPLE_CLASSES.replace("<create_dll>NmeCarPlay<", "<create_dll>NmeOther<"),
+            format!("{SAMPLE_CLASSES}<broken"),
+        ] {
+            assert!(matches!(
+                sha256_carplay(&xml),
+                Err(EmulationError::Unexpected { path: CINEMO_CLASSES, .. })
+            ));
         }
     }
 }

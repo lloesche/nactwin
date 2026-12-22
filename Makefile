@@ -149,6 +149,7 @@ endif
 FIRMWARE_LIBRARIES := $(if $(CODE_PART),$(CODE_PART)/armv7,$(TARGET_DIR)/armv7-unknown-linux-gnueabi/release)
 SW_OUTPUT := $(FIRMWARE_LIBRARIES)/libwlxs_sw_output.so
 SOFT_VIDEO := $(FIRMWARE_LIBRARIES)/libnme_video_soft_shm.so
+CARPLAY_HASH := $(FIRMWARE_LIBRARIES)/libnme_carplay_sha256.so
 
 # The emulated GPU (guest/crates/soft-gpu): its EGL library, and Mesa, built by make mesa
 # (guest/crates/soft-gpu/mesa/build.sh) into MESA (a tree of guest files). SOFT_GPU_PAYLOAD in
@@ -333,7 +334,7 @@ bench: fetch-bench
 
 test:
 	$(CARGO) test --release --workspace
-	cd guest && $(CARGO) test --release -p blit -p nac-bench -p soft-gpu -p soft-video --target host-tuple
+	cd guest && $(CARGO) test --release -p blit -p carplay-hash -p nac-bench -p soft-gpu -p soft-video --target host-tuple
 
 lint:
 	$(CARGO) fmt --all --check
@@ -344,7 +345,7 @@ lint:
 	cd guest && $(CARGO) clippy --release $(GUEST_LIBRARIES) -- -D warnings
 	cd guest && $(CARGO) clippy --release -p nac-bench --target $(GUEST_BENCH_TARGET) -- -D warnings
 	cd guest && $(CARGO) clippy --release $(GUEST_NATIVE) --target $(GUEST_NATIVE_TARGET) -- -D warnings
-	cd guest && $(CARGO) clippy --release -p blit -p nac-bench -p soft-gpu -p soft-video --all-targets --target host-tuple -- -D warnings
+	cd guest && $(CARGO) clippy --release -p blit -p carplay-hash -p nac-bench -p soft-gpu -p soft-video --all-targets --target host-tuple -- -D warnings
 
 check: lint test
 
@@ -383,6 +384,7 @@ NAC_COMMON_ARGS = --kernel $(NAC_KERNEL) --init $(GUEST_INIT) --qemu-arm $(NAC_Q
   --resources $(NAC_RESOURCES) \
   --payload /usr/lib/libwlxs-sw-output.so=$(SW_OUTPUT) \
   --payload /usr/lib/cinemo/libNmeVideoSoftShm.so=$(SOFT_VIDEO) \
+  --payload /usr/lib/cinemo/libNmeCarPlaySha256.so=$(CARPLAY_HASH) \
   --vucd $(VUCD) --lvdsd $(LVDSD) \
   --gnssd $(GNSSD) --diranad $(DIRANAD) --payload $(CSRD_GUEST)=$(CSRD) \
   --payload $(MFID_GUEST)=$(MFID) \
@@ -447,6 +449,7 @@ endif
 	cp "$(SW_OUTPUT)" "$(RUNTIME_DIR).staging/payload/usr/lib/libwlxs-sw-output.so"
 	mkdir -p "$(RUNTIME_DIR).staging/payload/usr/lib/cinemo"
 	cp "$(SOFT_VIDEO)" "$(RUNTIME_DIR).staging/payload/usr/lib/cinemo/libNmeVideoSoftShm.so"
+	cp "$(CARPLAY_HASH)" "$(RUNTIME_DIR).staging/payload/usr/lib/cinemo/libNmeCarPlaySha256.so"
 	cp "$(VUCD)" "$(RUNTIME_DIR).staging/nac-vucd"
 	cp "$(LVDSD)" "$(RUNTIME_DIR).staging/nac-lvdsd"
 	cp "$(GNSSD)" "$(RUNTIME_DIR).staging/nac-gnssd"

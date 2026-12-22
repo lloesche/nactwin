@@ -185,7 +185,8 @@ jobs:
               install -Dm 0755 "target/$arch-unknown-linux-musl/release/$program" "$part/$arch/$program"
             done
           done
-          for library in libegl.so libwlxs_sw_output.so libnme_video_soft_shm.so; do
+          for library in libegl.so libwlxs_sw_output.so libnme_video_soft_shm.so \
+              libnme_carplay_sha256.so; do
             install -Dm 0755 "target/armv7-unknown-linux-gnueabi/release/$library" "$part/armv7/$library"
           done
           mkdir "$part/armv7/soft-gpu"

@@ -8,6 +8,7 @@ f aarch64/nac-lvdsd
 f aarch64/nac-mfid
 f aarch64/nac-vucd
 f armv7/libegl.so
+f armv7/libnme_carplay_sha256.so
 f armv7/libnme_video_soft_shm.so
 f armv7/libwlxs_sw_output.so
 f armv7/soft-gpu/usr/lib/libGLESv1_CM.so.1

@@ -24,10 +24,11 @@ time from the update package the user supplies.
 | `payload/usr/lib/libEGL.so.1` | [`soft-gpu`](../guest/crates/soft-gpu), in place of Vivante's | MIT |
 | `payload/usr/lib/libwlxs-sw-output.so` | [`sw-output`](../guest/crates/sw-output) | MIT |
 | `payload/usr/lib/cinemo/libNmeVideoSoftShm.so` | [`soft-video`](../guest/crates/soft-video) | MIT |
+| `payload/usr/lib/cinemo/libNmeCarPlaySha256.so` | [`carplay-hash`](../guest/crates/carplay-hash), with Rust crates (MIT or Apache-2.0) | MIT |
 | `payload/lib/modules/3.10.17.…-rt12/extra/`: `csr_sdio_mmc.ko`, `hydra_core.ko`, `hydra_proxy.ko`, `hydra_sdio.ko`, `oska.ko`, `uart.ko`, `unifi_sdio.ko`; `…/kernel/drivers/btrecovery/btrecovery.ko` | our drivers of the emulated Bluetooth and Wi-Fi chip ([`emu/kernel/modules/csr`](../emu/kernel/modules/csr)), under the names and in the folder the firmware's scripts load Qualcomm's from. `hydra_core` and `unifi_sdio` relay to the emulated chip, `uart` takes the chip's serial line, the others only stand in for theirs | GPL-2.0-only |
 | `payload/usr/lib/nac-emu/nac_csr_link.ko` | their link to the host | GPL-2.0-only |
 
-The three libraries link against the firmware's libraries, by name only: the build has stand-ins
+The four libraries link against the firmware's libraries, by name only: the build has stand-ins
 made from lists of symbol names ([`firmware-stubs`](../guest/crates/firmware-stubs)).
 
 ## Built from other projects' sources

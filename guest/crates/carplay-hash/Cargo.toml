@@ -1,0 +1,18 @@
+[package]
+name = "carplay-hash"
+version = "0.1.0"
+description = "Cinemo CarPlay shim libNmeCarPlaySha256.so: SHA-256 challenges for authentication chips of the newer generation"
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+# Installed as /usr/lib/cinemo/libNmeCarPlaySha256.so.
+name = "nme_carplay_sha256"
+crate-type = ["cdylib"]
+
+[dependencies]
+sha2 = { version = "0.10", default-features = false }
+
+[target.'cfg(all(target_arch = "arm", target_os = "linux"))'.dependencies]
+firmware-stubs = { path = "../firmware-stubs" }
+guest-runtime = { path = "../guest-runtime" }
