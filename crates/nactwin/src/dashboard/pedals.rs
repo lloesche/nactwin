@@ -294,7 +294,7 @@ mod tests {
         let mut car = Bsi::default();
         let mut now = Instant::now();
         car.switch_ignition(true, now);
-        car.shift(crate::bsi::GearSelector::Drive, now).unwrap();
+        car.brake_and_shift(crate::bsi::GearSelector::Drive);
         car.apply(&InputEvent::LimitCruise(LimitCruise::Limit), now);
         car.apply(
             &InputEvent::Key {
@@ -303,7 +303,7 @@ mod tests {
             },
             now,
         );
-        car.apply_driving(DrivingCommand::Pedals { gas: 80., brake: 0. }, now);
+        car.apply_driving(DrivingCommand::Pedals { gas: 80., brake: 0. });
         for _ in 0..100 {
             now += crate::bsi::DRIVING_TICK;
             car.tick(now);
@@ -372,7 +372,7 @@ mod tests {
             pedals.handle(art, Pointer::Press(gas), 1500.),
             Some(DrivingCommand::Pedals { gas: 10., brake: 0. })
         );
-        car.apply_driving(DrivingCommand::Pedals { gas: 64., brake: 0. }, now);
+        car.apply_driving(DrivingCommand::Pedals { gas: 64., brake: 0. });
         car.reset_driving_motion();
         let mut fresh = Pedals::default();
         fresh.begin_frame(&car, true);

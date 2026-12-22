@@ -6,6 +6,7 @@
 //! press that starts on a physical control never becomes a touch on the screen.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{Pos2, Rect, Vec2};
 use nac_atb::Button as RoofButton;
@@ -117,6 +118,8 @@ const MAX_STEPS_PER_EVENT: i32 = 1024;
 /// `art::PHASES` = 8): `LIMIT` = phase 2 (up), `0` = phase 0 (centre), `CRUISE` = phase 6
 /// (`-2 mod 8`, down).
 const LATCH_POSE_STEP: i32 = 2;
+/// How long a clicked roller is drawn as pushed.
+const PUSH_SHOWN: Duration = Duration::from_millis(150);
 /// The scene layer that covers the controls below it.
 const LAPTOP: &str = "laptop";
 
@@ -299,12 +302,11 @@ enum Capture {
     Key(Key),
     /// Steering-wheel roller held down and not yet dragged vertically or scrolled. `drag_origin`
     /// is the press point while a vertical drag can still begin (cleared once the pointer leaves
-    /// sideways); `over` tracks whether the pointer is still on the roller for its pushed pose.
+    /// sideways).
     RollerPush {
         axis: WheelTarget,
         push: Key,
         drag_origin: Option<Pos2>,
-        over: bool,
     },
     /// Dragging vertically to turn a roller or the dashboard knob's rim; `y` is the last drag
     /// coordinate.
@@ -322,6 +324,8 @@ pub struct Controls {
     capture: Option<Capture>,
     rotaries: HashMap<Rotary, Turn>,
     limit_cruise: LatchState,
+    /// The roller drawn as pushed after a click, which is one only on release, and until when.
+    pushed: Option<(Key, Option<Instant>)>,
     /// The size of the touchscreen's picture while there is one: without it the screen takes
     /// no touches.
     touchscreen: Option<Vec2>,
@@ -354,6 +358,18 @@ impl Controls {
         }
     }
 
+    /// Lets a clicked roller come up again. Call every frame after the input; returns when to call
+    /// next.
+    pub fn settle(&mut self, now: Instant) -> Option<Duration> {
+        let (_, until) = self.pushed.as_mut()?;
+        let left = until.get_or_insert(now + PUSH_SHOWN).saturating_duration_since(now);
+        if left.is_zero() {
+            self.pushed = None;
+            return None;
+        }
+        Some(left)
+    }
+
     /// Whether a foreground control owns the current press.
     pub fn has_capture(&self) -> bool {
         self.capture.is_some()
@@ -374,7 +390,7 @@ impl Controls {
                         Some(Capture::Key(key))
                     }
                     Some(Target::Wheel { axis, push: Some(push) }) => {
-                        Some(Capture::RollerPush { axis, push, drag_origin: Some(p), over: true })
+                        Some(Capture::RollerPush { axis, push, drag_origin: Some(p) })
                     }
                     Some(Target::Wheel { axis, push: None }) => {
                         Some(Capture::WheelDrag { axis, y: p.y })
@@ -389,13 +405,12 @@ impl Controls {
                 };
             }
             Pointer::Move(p) => match &mut self.capture {
-                Some(Capture::RollerPush { axis, drag_origin, over, .. }) => {
+                Some(Capture::RollerPush { axis, drag_origin, .. }) => {
                     if !is_finite(p) {
                         return;
                     }
                     let axis = *axis;
                     let over_axis = layout.wheel_target_at(p) == Some(axis);
-                    *over = over_axis;
                     if let Some(origin) = *drag_origin {
                         let delta_x = (p.x - origin.x).abs();
                         let delta_y = (p.y - origin.y).abs();
@@ -431,6 +446,7 @@ impl Controls {
                     && at.is_some_and(|p| is_finite(p) && layout.wheel_target_at(p) == Some(axis))
                 {
                     self.capture = None;
+                    self.pushed = Some((push, None));
                     out.push(InputEvent::Key { key: push, action: KeyAction::Press });
                     out.push(InputEvent::Key { key: push, action: KeyAction::Release });
                 } else {
@@ -507,7 +523,7 @@ impl Controls {
     }
 
     fn is_roller_pushed(&self, key: Key) -> bool {
-        matches!(self.capture, Some(Capture::RollerPush { push, over: true, .. }) if push == key)
+        self.pushed.is_some_and(|(pushed, _)| pushed == key)
     }
 
     /// Whether a rotary or steering-wheel roller is being dragged.
@@ -791,20 +807,20 @@ mod tests {
     }
 
     #[test]
-    fn roller_click_pushes_while_scroll_drag_and_release_outside_cancel_push() {
+    fn a_roller_is_pushed_on_release_unless_it_was_turned_or_left() {
         let mut controls = Controls::default();
         let audio_pos = wheel(875.0, 562.0);
         let mode_pos = wheel(348.0, 747.0);
         let audio_binding = binding("media");
         let audio_ok = Key::Wheel(WheelButton::AudioOk);
 
-        // Press and small jitter under DRAG_THRESHOLD stays pushed and emits click only on release.
+        // Press and small jitter under DRAG_THRESHOLD neither shows nor sends a push before the release.
         assert!(run(&mut controls, &[Pointer::Press(audio_pos)], None).is_empty());
-        assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: true, phase: 0 });
+        assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: false, phase: 0 });
         assert!(!controls.is_dragging());
         let jitter = audio_pos + vec2(0.0, DRAG_THRESHOLD - 1.0);
         assert!(run(&mut controls, &[Pointer::Move(jitter)], None).is_empty());
-        assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: true, phase: 0 });
+        assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: false, phase: 0 });
         // Zero and non-finite wheel deltas do not cancel a pending push.
         assert!(
             run(
@@ -820,14 +836,18 @@ mod tests {
         // Scrolling a different thumbwheel does not cancel this thumbwheel's pending push.
         let got = run(&mut controls, &[Pointer::Wheel { at: mode_pos, steps: 1.0 }], None);
         assert_eq!(got, [InputEvent::Rotate { rotary: Rotary::Mode, steps: 1 }]);
-        assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: true, phase: 0 });
+        assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: false, phase: 0 });
         let got = run(&mut controls, &[Pointer::Release(Some(jitter))], None);
         assert_eq!(got, [key(audio_ok, KeyAction::Press), key(audio_ok, KeyAction::Release)]);
+        let now = Instant::now();
+        assert_eq!(controls.settle(now), Some(PUSH_SHOWN));
+        assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: true, phase: 0 });
+        assert_eq!(controls.settle(now + PUSH_SHOWN), None);
         assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: false, phase: 0 });
 
         // Scrolling over the held thumbwheel sends scroll steps immediately and cancels the push.
         assert!(run(&mut controls, &[Pointer::Press(audio_pos)], None).is_empty());
-        assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: true, phase: 0 });
+        assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: false, phase: 0 });
         let got = run(&mut controls, &[Pointer::Wheel { at: audio_pos, steps: 1.0 }], None);
         assert_eq!(got, [InputEvent::Rotate { rotary: Rotary::Audio, steps: 1 }]);
         assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: false, phase: 1 });
@@ -875,6 +895,8 @@ mod tests {
             run(&mut controls, &[Pointer::Press(audio_pos), Pointer::Move(outside)], None)
                 .is_empty()
         );
+        controls.settle(Instant::now());
+        controls.settle(Instant::now() + PUSH_SHOWN);
         assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: false, phase: 1 });
         assert!(
             run(
@@ -926,7 +948,7 @@ mod tests {
             ]
         );
         run(&mut controls, &[Pointer::Press(audio_pos)], None);
-        assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: true, phase: 1 });
+        assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: false, phase: 1 });
         assert!(run(&mut controls, &[Pointer::Cancel], None).is_empty());
         assert_eq!(controls.pose(audio_binding), Pose::Turned { pushed: false, phase: 1 });
 
@@ -978,11 +1000,12 @@ mod tests {
 
         // Clicking while latched in CRUISE shows push-6 and emits LimitCruisePush.
         assert!(run(&mut controls, &[Pointer::Press(cruise_pos)], None).is_empty());
-        assert_eq!(controls.pose(cruise_binding), Pose::Turned { pushed: true, phase: 6 });
         let got = run(&mut controls, &[Pointer::Release(Some(cruise_pos))], None);
         let push = Key::Wheel(WheelButton::LimitCruisePush);
         assert_eq!(got, [key(push, KeyAction::Press), key(push, KeyAction::Release)]);
-        assert_eq!(controls.pose(cruise_binding), Pose::Turned { pushed: false, phase: 6 });
+        assert_eq!(controls.pose(cruise_binding), Pose::Turned { pushed: true, phase: 6 });
+        controls.settle(Instant::now());
+        controls.settle(Instant::now() + PUSH_SHOWN);
 
         // Scrolling against the CRUISE end stop while held still cancels the push.
         let got = run(

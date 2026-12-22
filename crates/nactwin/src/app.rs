@@ -448,7 +448,7 @@ impl NactwinApp {
                     self.send_vuc(&[HostMessage::Microphone { enabled }]);
                 }
                 SidebarAction::Driving(cmd) => {
-                    self.drive_vehicle(now, |v| v.apply_driving(cmd, now));
+                    self.drive_vehicle(now, |v| v.apply_driving(cmd));
                 }
                 SidebarAction::Route(cmd) => {
                     self.apply_route_command(cmd, now);
@@ -553,7 +553,7 @@ impl NactwinApp {
         let (presses, trip_resets, settings) = self.controls.take_switch_changes();
         self.apply_switches(presses, settings);
         for trip in trip_resets {
-            self.drive_vehicle(now, |v| v.apply_driving(DrivingCommand::ResetTrip(trip), now));
+            self.drive_vehicle(now, |v| v.apply_driving(DrivingCommand::ResetTrip(trip)));
         }
         if let Some(request) = self.controls.take_clock_request()
             && let Some(offset) = self.vehicle.requested_offset(
@@ -793,7 +793,7 @@ impl NactwinApp {
         if ctx.input(|i| i.viewport().visible() == Some(false) || !i.raw.focused) {
             self.dashboard.cancel_capture(&self.input);
             self.handle_input(ctx, now);
-            self.drive_vehicle(now, |v| v.apply_driving(DrivingCommand::Steering(None), now));
+            self.drive_vehicle(now, |v| v.apply_driving(DrivingCommand::Steering(None)));
         }
     }
 
@@ -1017,8 +1017,8 @@ impl NactwinApp {
             if open {
                 for command in commands {
                     self.drive_vehicle(now, |v| match command {
-                        Command::Shift(gear) => v.shift(gear, now).unwrap_or_default(),
-                        Command::Drive(cmd) => v.apply_driving(cmd, now),
+                        Command::Shift(gear) => v.shift(gear).unwrap_or_default(),
+                        Command::Drive(cmd) => v.apply_driving(cmd),
                     });
                     ctx.request_repaint();
                 }
@@ -1924,7 +1924,7 @@ mod tests {
             let mut t = TestApp::new("lost-pedal", false);
             let now = Instant::now();
             t.app.vehicle.switch_ignition(true, now);
-            t.app.vehicle.apply_driving(DrivingCommand::Pedals { gas, brake }, now);
+            t.app.vehicle.apply_driving(DrivingCommand::Pedals { gas, brake });
             t.undrawn_tick(now, info, focused);
             assert_eq!(t.app.vehicle.dynamics().user_pedals(), Some((gas, brake)));
         }
@@ -3096,7 +3096,7 @@ mod tests {
         );
 
         // Driving forward streams moving fixes northward from Munich.
-        app.drive_vehicle(now, |v| v.shift(GearSelector::Drive, now).unwrap());
+        app.drive_vehicle(now, |v| v.brake_and_shift(GearSelector::Drive));
         app.apply_sidebar_actions(
             &ctx,
             vec![SidebarAction::Driving(DrivingCommand::Pedals { gas: 50.0, brake: 0.0 })],
@@ -3176,7 +3176,7 @@ mod tests {
 
         // Ignition on, lever to D, nothing else: car drives off by itself along the Hamburg loop.
         app.drive_vehicle(now, |v| v.switch_ignition(true, now));
-        app.drive_vehicle(now, |v| v.shift(GearSelector::Drive, now).unwrap());
+        app.drive_vehicle(now, |v| v.brake_and_shift(GearSelector::Drive));
 
         let start_pos = app.vehicle.dynamics().pose().position;
         let mut max_kmh = 0.0_f64;
@@ -3199,7 +3199,7 @@ mod tests {
 
         // Brake to a halt, then shift lever to P: car stops and stays stopped in P.
         app.drive_vehicle(now, |v| {
-            v.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 100.0 }, now)
+            v.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 100.0 })
         });
         for _ in 0..50 {
             now += Duration::from_millis(100);
@@ -3207,9 +3207,9 @@ mod tests {
         }
         assert_eq!(app.vehicle.dynamics().speed_mps(), 0.0);
         app.drive_vehicle(now, |v| {
-            v.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 0.0 }, now)
+            v.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 0.0 })
         });
-        app.drive_vehicle(now, |v| v.shift(GearSelector::Park, now).unwrap());
+        app.drive_vehicle(now, |v| v.brake_and_shift(GearSelector::Park));
         let parked_pos = app.vehicle.dynamics().pose().position;
         for _ in 0..20 {
             now += Duration::from_millis(100);
@@ -3227,10 +3227,10 @@ mod tests {
         let mut test = TestApp::new("lost-controls-driving", false);
         let now = Instant::now();
         test.app.drive_vehicle(now, |v| v.switch_ignition(true, now));
-        test.app.drive_vehicle(now, |v| v.shift(GearSelector::Drive, now).unwrap());
-        test.app.drive_vehicle(now, |v| v.apply_driving(DrivingCommand::Steering(Some(45)), now));
+        test.app.drive_vehicle(now, |v| v.brake_and_shift(GearSelector::Drive));
+        test.app.drive_vehicle(now, |v| v.apply_driving(DrivingCommand::Steering(Some(45))));
         test.app.drive_vehicle(now, |v| {
-            v.apply_driving(DrivingCommand::Pedals { gas: 30.0, brake: 0.0 }, now)
+            v.apply_driving(DrivingCommand::Pedals { gas: 30.0, brake: 0.0 })
         });
         assert!(test.app.vehicle().dynamics().steering_wheel_held());
         assert_eq!(test.app.vehicle().dynamics().user_pedals(), Some((30.0, 0.0)));
@@ -3359,7 +3359,7 @@ mod tests {
         assert_eq!(app.weather_place(), Some(expected_start));
 
         // Drive away from the start: weather place stays at the route's start, not live position.
-        app.drive_vehicle(now, |v| v.shift(GearSelector::Drive, now).unwrap());
+        app.drive_vehicle(now, |v| v.brake_and_shift(GearSelector::Drive));
         for _ in 0..80 {
             now += Duration::from_millis(100);
             app.drive_vehicle(now, |v| v.tick(now));

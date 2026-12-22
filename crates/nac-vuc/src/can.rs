@@ -526,8 +526,8 @@ pub struct Vehicle {
     /// Extended chassis, powertrain, OBC, and 12 V supply telemetry (`speed`, `gear`, `handbrake`,
     /// and `odometer` live above).
     pub driving: DrivingTelemetry,
-    /// Set once non-baseline driving telemetry has been applied; read only where CAN frames are
-    /// chosen so an untouched parked car stays byte-for-byte on its 16-frame baseline.
+    /// Set once the host has sent driving telemetry; until then the car stays on its 16 frames of
+    /// a parked one.
     pub has_been_driven: bool,
 }
 
@@ -908,17 +908,6 @@ impl Vehicle {
         }
     }
 
-    fn parked_baseline(&self) -> DrivingState {
-        let base = Vehicle::default();
-        DrivingState {
-            speed: 0,
-            gear: Gear::Park,
-            handbrake: true,
-            odometer: base.odometer,
-            telemetry: base.driving.parked_from(self.is_ignition_on()),
-        }
-    }
-
     /// Updates ignition state and adjusts parked idle RPM / 12 V supply voltage (returning any
     /// moving vehicle to parked when ignition is switched off).
     pub fn set_ignition(&mut self, ignition: Ignition) {
@@ -934,11 +923,9 @@ impl Vehicle {
     }
 
     /// Applies live driving telemetry received from the host, keeping canonical `Vehicle` fields
-    /// single-sourced. Untouched parked baseline states leave `has_been_driven` clear.
+    /// single-sourced.
     pub fn apply_driving(&mut self, state: DrivingState) {
-        if state != self.parked_baseline() {
-            self.has_been_driven = true;
-        }
+        self.has_been_driven = true;
         self.speed = state.speed;
         self.gear = state.gear;
         self.handbrake = state.handbrake;

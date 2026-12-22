@@ -1,12 +1,14 @@
 //! [`Bsi`]'s driving-loop orchestration: gear shifts, non-gear controls, cruise/limiter coupling,
 //! route following, and fixed-tick stepping of [`VehicleDynamics`].
 //!
-//! Only the fixed tick (`step_driving_if_due`) advances simulation time; commands (`shift` and
-//! `apply_driving`) only mutate inputs and schedule the clock in one place.
+//! Only the fixed tick (`step_driving_if_due`) advances simulation time and, while the ignition is
+//! on, reports the car's state, standing or not: the navigation's dead reckoning takes up its old
+//! place again when the wheel ticks pause and return.
 
 use std::sync::Arc;
 use std::time::Instant;
 
+use nac_vuc::can::DrivingState;
 use nac_vuc::protocol::HostMessage;
 
 use super::dynamics::{
@@ -16,15 +18,6 @@ use super::dynamics::{
 use super::regulation::CRUISE_MIN_KMH;
 use super::{Bsi, BsiUpdate, RegulationDisplay, RegulationMode, RegulationStatus};
 use crate::route::{Follower, Route};
-
-/// Coupled stepping clock so a stale timestamp without an active `next_tick` is unrepresentable.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct DrivingClock {
-    pub(super) next_tick: Instant,
-    /// A command updated driving state while the clock was already ticking; emit it on the next
-    /// tick instead of sending an out-of-band `HostMessage::Driving` with unchanged wheel ticks.
-    pub(super) pending_emit: bool,
-}
 
 /// Active route autopilot state owned by [`Bsi`].
 #[derive(Clone, Debug)]
@@ -51,31 +44,29 @@ impl Bsi {
         self.dynamics.set_geometry(geometry);
     }
 
-    /// Atomically parks the car, installs `route` at its start, and projects any active CAN
-    /// driving state so dynamics, cruise, driving clock, and VUC stay consistent.
+    /// Puts the car at the start of `route`. With the ignition on, the driver takes over right
+    /// away, in `D` and with the user's feet off the pedals; otherwise the car stands in `P`.
     pub fn set_route(&mut self, route: Arc<Route>) -> BsiUpdate {
-        let start_fix = route.start_fix();
-        self.reset_to_origin(start_fix, Some(route))
+        self.reset_to_origin(route.start_fix());
+        self.route_driver = Some(RouteDriver::new(route, self.dynamics.pose().position));
+        if self.runs() {
+            self.dynamics.shift(GearSelector::Drive);
+        }
+        self.project_driving()
     }
 
-    /// Atomically parks the car at `place`, clears any active route, and projects updated CAN
-    /// driving state for free driving.
+    /// Parks the car at `place` for free driving, without a route.
     pub fn set_free_driving_place(&mut self, place: crate::settings::Place) -> BsiUpdate {
-        self.reset_to_origin(place.parked(), None)
+        self.reset_to_origin(place.parked());
+        self.route_driver = None;
+        self.project_driving()
     }
 
-    fn reset_to_origin(
-        &mut self,
-        origin: nac_gnss::fix::Fix,
-        route: Option<Arc<Route>>,
-    ) -> BsiUpdate {
-        let was_moving = self.dynamics.speed_mps() > 0.0
-            || self.dynamics.inputs().gear_selector != GearSelector::Park;
+    /// Parks the car at `origin` with no foot on the pedals.
+    fn reset_to_origin(&mut self, origin: nac_gnss::fix::Fix) {
+        self.dynamics.apply_command(DrivingCommand::Pedals { gas: 0.0, brake: 0.0 });
         self.reset_driving_motion();
         self.dynamics.set_origin(origin);
-        self.route_driver = route.map(|r| RouteDriver::new(r, self.dynamics.pose().position));
-        let messages = if was_moving { self.flush_driving_to_can(true, false) } else { Vec::new() };
-        BsiUpdate { messages, demand: None }
     }
 
     /// Whether a route autopilot is currently loaded.
@@ -88,9 +79,9 @@ impl Bsi {
         self.route_driver.as_ref().is_some_and(|driver| driver.in_tunnel)
     }
 
-    /// Applies a gear change requested with the cockpit lever.
-    /// A refused or no-op shift changes nothing (and preserves untouched parked CAN state).
-    pub fn shift(&mut self, to: GearSelector, now: Instant) -> Result<BsiUpdate, ShiftRejected> {
+    /// Moves the lever as the driver asks. As in the car, it is locked while the car rolls and
+    /// until the brake is pressed; only between `D` and `M` it moves freely.
+    pub fn shift(&mut self, to: GearSelector) -> Result<BsiUpdate, ShiftRejected> {
         if !self.battery_connected {
             return Err(ShiftRejected::BatteryDisconnected);
         }
@@ -101,7 +92,15 @@ impl Bsi {
         if to == from {
             return Ok(BsiUpdate::default());
         }
-        self.dynamics.shift(to)?;
+        if !(from.is_forward() && to.is_forward()) {
+            if self.dynamics.speed_mps() > 0.0 {
+                return Err(ShiftRejected::Rolling);
+            }
+            if !self.dynamics.user_pedals().is_some_and(|(_, brake)| brake > 0.0) {
+                return Err(ShiftRejected::BrakeReleased);
+            }
+        }
+        self.dynamics.shift(to);
         if !to.is_forward() {
             self.regulation.pause_cruise();
         } else if !from.is_forward()
@@ -110,7 +109,17 @@ impl Bsi {
             // Entering D/M from P/R/N (not D <-> M) takes over from the wheel's present angle.
             driver.follower.take_over(f64::from(self.dynamics.inputs().steering_deg));
         }
-        Ok(BsiUpdate { messages: self.sync_driving_to_can(now), demand: None })
+        Ok(self.project_driving())
+    }
+
+    /// Shifts with a foot on the brake for just as long.
+    #[cfg(test)]
+    pub(crate) fn brake_and_shift(&mut self, to: GearSelector) -> BsiUpdate {
+        let (gas, brake) = self.dynamics.user_pedals().unwrap_or_default();
+        self.dynamics.apply_command(DrivingCommand::Pedals { gas: 0.0, brake: 20.0 });
+        let update = self.shift(to).unwrap();
+        self.dynamics.apply_command(DrivingCommand::Pedals { gas, brake });
+        update
     }
 
     /// Applies one non-gear driving control or CAN `0x1A9` trip reset at `now`.
@@ -118,7 +127,7 @@ impl Bsi {
     /// Control releases (`Steering(None)` and `Pedals { gas <= 0, brake <= 0 }`) are accepted
     /// regardless of battery or ignition state so a held control never stays stuck across
     /// power-off or battery disconnect.
-    pub fn apply_driving(&mut self, cmd: DrivingCommand, now: Instant) -> BsiUpdate {
+    pub fn apply_driving(&mut self, cmd: DrivingCommand) -> BsiUpdate {
         if !cmd.is_release() {
             if !self.battery_connected || (cmd.needs_ignition() && !self.can.is_ignition_on()) {
                 return BsiUpdate::default();
@@ -138,7 +147,7 @@ impl Bsi {
             // Letting go of the wheel takes over steering from the wheel's present angle.
             driver.follower.take_over(f64::from(self.dynamics.inputs().steering_deg));
         }
-        self.when_powered(|bsi| BsiUpdate { messages: bsi.sync_driving_to_can(now), demand: None })
+        self.when_powered(Self::project_driving)
     }
 
     /// Returns moving vehicle state cleanly to parked while preserving cumulative car counters
@@ -146,10 +155,8 @@ impl Bsi {
     pub fn reset_driving_motion(&mut self) {
         self.dynamics.reset_motion_to_parked();
         self.regulation.pause_cruise();
-        self.driving_clock = None;
-        self.can.apply_driving(
-            self.dynamics.can_state(self.can.is_ignition_on(), self.battery_connected),
-        );
+        self.driving_tick_at = None;
+        self.project_driving_state();
     }
 
     fn active_regulation(&self) -> (Option<f32>, Option<f32>) {
@@ -201,45 +208,27 @@ impl Bsi {
     fn route_driving(&self) -> bool {
         self.route_driver.is_some()
             && self.dynamics.inputs().gear_selector.is_forward()
-            && self.can.is_ignition_on()
-            && self.battery_connected
+            && self.runs()
     }
 
-    fn needs_driving_tick(&self) -> bool {
-        self.battery_connected
-            && self.can.is_ignition_on()
-            && (self.route_driving()
-                || self
-                    .dynamics
-                    .needs_tick(self.longitudinal_input(None), self.can.aids.stop_start))
-    }
-
-    /// Single owner of `self.driving_clock`: arms or preserves the clock while ticks are needed,
-    /// clears it otherwise.
-    pub(super) fn update_driving_clock(&mut self, now: Instant) {
-        if !self.needs_driving_tick() {
-            self.driving_clock = None;
-        } else if self.driving_clock.is_none() {
-            self.driving_clock =
-                Some(DrivingClock { next_tick: now + DRIVING_TICK, pending_emit: false });
-        }
+    /// Whether the car's electronics and engine run.
+    fn runs(&self) -> bool {
+        self.can.is_ignition_on() && self.battery_connected
     }
 
     /// Advances simulation in whole [`DRIVING_TICK`] sub-steps (carrying any fractional remainder
-    /// forward and capping total catch-up at [`MAX_STEP_SECS`]), emitting at most one
+    /// forward and capping total catch-up at [`MAX_STEP_SECS`]), emitting one
     /// [`HostMessage::Driving`] snapshot at the end.
     pub(super) fn step_driving_if_due(&mut self, now: Instant, out: &mut Vec<HostMessage>) {
-        if !self.battery_connected || !self.can.is_ignition_on() {
-            self.driving_clock = None;
+        if !self.runs() {
+            self.driving_tick_at = None;
             return;
         }
-        let Some(clock) = self.driving_clock else {
-            return;
-        };
-        if now < clock.next_tick {
+        let due = *self.driving_tick_at.get_or_insert(now + DRIVING_TICK);
+        if now < due {
             return;
         }
-        let overdue = now.saturating_duration_since(clock.next_tick);
+        let overdue = now.saturating_duration_since(due);
         let max_steps = ((MAX_STEP_SECS / DRIVING_TICK.as_secs_f64()).round() as u32).max(1);
         let steps =
             (overdue.as_nanos() / DRIVING_TICK.as_nanos() + 1).min(u128::from(max_steps)) as u32;
@@ -252,14 +241,9 @@ impl Bsi {
                 route_steering,
             );
         }
-        if !self.needs_driving_tick() {
-            self.driving_clock = None;
-        } else {
-            let advanced = clock.next_tick + DRIVING_TICK * steps;
-            let next_tick = if advanced > now { advanced } else { now + DRIVING_TICK };
-            self.driving_clock = Some(DrivingClock { next_tick, pending_emit: false });
-        }
-        out.extend(self.flush_driving_to_can(clock.pending_emit, false));
+        let next = due + DRIVING_TICK * steps;
+        self.driving_tick_at = Some(if next > now { next } else { now + DRIVING_TICK });
+        out.push(HostMessage::Driving(self.project_driving_state()));
     }
 
     /// Computes longitudinal demand and optional route-driver steering for one [`DRIVING_TICK`].
@@ -288,31 +272,23 @@ impl Bsi {
         (self.longitudinal_input(None), None)
     }
 
-    fn sync_driving_to_can(&mut self, now: Instant) -> Vec<HostMessage> {
-        let had_pending = self.driving_clock.is_some_and(|c| c.pending_emit);
-        let was_ticking = self.driving_clock.is_some();
-        self.update_driving_clock(now);
-        self.flush_driving_to_can(had_pending, was_ticking)
-    }
-
-    fn flush_driving_to_can(
-        &mut self,
-        pending_emit: bool,
-        defer_if_ticking: bool,
-    ) -> Vec<HostMessage> {
+    /// Shows the car's state on its bus.
+    fn project_driving_state(&mut self) -> DrivingState {
         let state = self.dynamics.can_state(self.can.is_ignition_on(), self.battery_connected);
         self.can.trip = self.dynamics.trip_tenths_km();
-        let changed = self.can.driving_state() != state;
         self.can.apply_driving(state);
-        if defer_if_ticking && let Some(clock) = &mut self.driving_clock {
-            clock.pending_emit |= changed;
-            return Vec::new();
-        }
-        if (pending_emit || changed) && self.can.life_phase.is_awake() {
-            vec![HostMessage::Driving(state)]
-        } else {
-            Vec::new()
-        }
+        state
+    }
+
+    /// Shows a control's effect on the bus. The VUC learns of it with the next tick, as wheel
+    /// ticks between two of them would look like a car changing its speed; without the ignition
+    /// there is none, so it is told at once.
+    fn project_driving(&mut self) -> BsiUpdate {
+        let before = self.can.driving_state();
+        let state = self.project_driving_state();
+        let tell = !self.runs() && state != before && self.can.life_phase.is_awake();
+        let messages = if tell { vec![HostMessage::Driving(state)] } else { Vec::new() };
+        BsiUpdate { messages, demand: None }
     }
 }
 
@@ -353,18 +329,78 @@ mod tests {
     }
 
     #[test]
+    fn the_lever_needs_the_brake_and_a_standing_car_except_between_d_and_m() {
+        use GearSelector::*;
+        let mut now = Instant::now();
+        let mut bsi = Bsi::default();
+        assert_eq!(bsi.shift(Drive), Err(ShiftRejected::IgnitionOff));
+        bsi.disconnect_battery();
+        assert_eq!(bsi.shift(Drive), Err(ShiftRejected::BatteryDisconnected));
+        bsi.reconnect_battery();
+        bsi.switch_ignition(true, now);
+
+        let brake = DrivingCommand::Pedals { gas: 0.0, brake: 20.0 };
+        for to in [Reverse, Neutral, Drive, Manual] {
+            assert_eq!(bsi.shift(to), Err(ShiftRejected::BrakeReleased));
+        }
+        bsi.apply_driving(brake);
+        for to in [Reverse, Neutral, Drive, Neutral, Reverse, Park, Drive] {
+            bsi.shift(to).unwrap();
+        }
+
+        bsi.apply_driving(DrivingCommand::Pedals { gas: 50.0, brake: 0.0 });
+        for _ in 0..40 {
+            now += DRIVING_TICK;
+            bsi.tick(now);
+        }
+        bsi.apply_driving(brake);
+        for to in [Park, Reverse, Neutral] {
+            assert_eq!(bsi.shift(to), Err(ShiftRejected::Rolling));
+        }
+        bsi.apply_driving(DrivingCommand::Pedals { gas: 50.0, brake: 0.0 });
+        bsi.shift(Manual).unwrap();
+        bsi.shift(Drive).unwrap();
+    }
+
+    #[test]
+    fn a_new_route_drives_off_even_if_the_brake_was_still_pressed() {
+        let mut now = Instant::now();
+        let mut bsi = Bsi::default();
+        bsi.set_route(Route::hamburg_loop());
+        assert_eq!(bsi.dynamics().inputs().gear_selector, GearSelector::Park, "ignition off");
+        bsi.switch_ignition(true, now);
+        bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 20.0 });
+        bsi.set_route(Route::hamburg_loop());
+        for _ in 0..50 {
+            now += DRIVING_TICK;
+            bsi.tick(now);
+        }
+        assert!(bsi.can().speed_kmh() > 20, "{} km/h", bsi.can().speed_kmh());
+    }
+
+    #[test]
+    fn a_standing_car_keeps_sending_its_wheel_ticks_while_the_ignition_is_on() {
+        let mut now = Instant::now();
+        let mut bsi = Bsi::default();
+        bsi.switch_ignition(true, now);
+        bsi.tick(now);
+        for _ in 0..20 {
+            now += DRIVING_TICK;
+            let messages = bsi.tick(now).messages;
+            assert!(matches!(messages[..], [HostMessage::Driving(state)] if state.speed == 0));
+        }
+        bsi.switch_ignition(false, now);
+        assert!(bsi.tick(now + DRIVING_TICK).messages.is_empty());
+    }
+
+    #[test]
     fn route_driver_keeps_speed_while_wheel_held_and_hands_back_steering_on_release() {
         let mut bsi = Bsi::default();
         let mut now = Instant::now();
         bsi.switch_ignition(true, now);
         let _ = bsi.set_route(short_tunnel_route());
 
-        // In Park, ticking does not move the car even with a route loaded.
-        let _ = bsi.tick(now + DRIVING_TICK);
-        assert_eq!(bsi.dynamics().speed_mps(), 0.0);
-
-        // Shift to Drive with no pedal input: car drives off by itself at 50 km/h.
-        bsi.shift(GearSelector::Drive, now).unwrap();
+        // The car drives off by itself at 50 km/h.
         for _ in 0..80 {
             now += DRIVING_TICK;
             let _ = bsi.tick(now);
@@ -373,7 +409,7 @@ mod tests {
         assert!(kmh > 30.0 && kmh <= 52.0, "expected ~50 km/h under road limit, got {kmh}");
 
         // Pressing a pedal takes ONLY speed; route driver keeps steering.
-        let _ = bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 60.0 }, now);
+        let _ = bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 60.0 });
         for _ in 0..15 {
             now += DRIVING_TICK;
             let _ = bsi.tick(now);
@@ -391,8 +427,8 @@ mod tests {
 
         // Releasing pedals while holding the steering wheel: user owns steering (5°), and the
         // route driver actively accelerates back toward the 50 km/h road limit (not coasting).
-        let _ = bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 0.0 }, now);
-        let _ = bsi.apply_driving(DrivingCommand::Steering(Some(5)), now);
+        let _ = bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 0.0 });
+        let _ = bsi.apply_driving(DrivingCommand::Steering(Some(5)));
         let mut saw_gas = false;
         for _ in 0..50 {
             now += DRIVING_TICK;
@@ -410,8 +446,8 @@ mod tests {
 
         // Holding a larger angle then releasing hands steering back smoothly (<= 45°/tick) and
         // actively steers back toward the route.
-        let _ = bsi.apply_driving(DrivingCommand::Steering(Some(60)), now);
-        let _ = bsi.apply_driving(DrivingCommand::Steering(None), now);
+        let _ = bsi.apply_driving(DrivingCommand::Steering(Some(60)));
+        let _ = bsi.apply_driving(DrivingCommand::Steering(None));
         now += DRIVING_TICK;
         let _ = bsi.tick(now);
         let after_release = bsi.dynamics().inputs().steering_deg.round() as i16;
@@ -431,7 +467,8 @@ mod tests {
         let update = bsi.set_free_driving_place(crate::settings::Place::DEFAULT);
         assert_eq!(bsi.dynamics().speed_mps(), 0.0);
         assert!(!bsi.has_route());
-        assert!(!update.messages.is_empty(), "must project parked CAN update to VUC");
+        assert!(update.messages.is_empty(), "the next tick tells the VUC");
+        assert_eq!(bsi.can().speed, 0);
     }
 
     #[test]
@@ -463,7 +500,7 @@ mod tests {
             .unwrap(),
         );
         let _ = bsi.set_route(route);
-        bsi.shift(GearSelector::Drive, now).unwrap();
+        bsi.brake_and_shift(GearSelector::Drive);
 
         // Accelerate past 40 km/h so cruise can engage, then engage cruise at current speed (~45-50 km/h).
         for _ in 0..70 {
@@ -505,17 +542,17 @@ mod tests {
         let mut bsi = Bsi::default();
         let now = Instant::now();
         bsi.switch_ignition(true, now);
-        bsi.shift(GearSelector::Drive, now).unwrap();
+        bsi.brake_and_shift(GearSelector::Drive);
 
         // Hold gas pedal and steering wheel, then switch ignition off and release both.
-        let _ = bsi.apply_driving(DrivingCommand::Pedals { gas: 40.0, brake: 0.0 }, now);
-        let _ = bsi.apply_driving(DrivingCommand::Steering(Some(30)), now);
+        let _ = bsi.apply_driving(DrivingCommand::Pedals { gas: 40.0, brake: 0.0 });
+        let _ = bsi.apply_driving(DrivingCommand::Steering(Some(30)));
         assert_eq!(bsi.dynamics().user_pedals(), Some((40.0, 0.0)));
         assert!(bsi.dynamics().steering_wheel_held());
 
         let _ = bsi.switch_ignition(false, now);
-        let _ = bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 0.0 }, now);
-        let _ = bsi.apply_driving(DrivingCommand::Steering(None), now);
+        let _ = bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 0.0 });
+        let _ = bsi.apply_driving(DrivingCommand::Steering(None));
         assert_eq!(
             bsi.dynamics().user_pedals(),
             None,
@@ -528,11 +565,11 @@ mod tests {
 
         // Repeat with 12 V battery disconnected.
         let _ = bsi.switch_ignition(true, now);
-        let _ = bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 50.0 }, now);
-        let _ = bsi.apply_driving(DrivingCommand::Steering(Some(-25)), now);
+        let _ = bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 50.0 });
+        let _ = bsi.apply_driving(DrivingCommand::Steering(Some(-25)));
         bsi.disconnect_battery();
-        let _ = bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 0.0 }, now);
-        let _ = bsi.apply_driving(DrivingCommand::Steering(None), now);
+        let _ = bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 0.0 });
+        let _ = bsi.apply_driving(DrivingCommand::Steering(None));
         assert_eq!(
             bsi.dynamics().user_pedals(),
             None,
@@ -545,11 +582,11 @@ mod tests {
     }
 
     #[test]
-    fn free_driving_in_d_creeps_from_start_and_d_to_n_rolls_without_braking() {
+    fn free_driving_in_d_creeps_from_start() {
         let mut bsi = Bsi::default();
         let mut now = Instant::now();
         bsi.switch_ignition(true, now);
-        bsi.shift(GearSelector::Drive, now).unwrap();
+        bsi.brake_and_shift(GearSelector::Drive);
 
         // Without a route, shifting to D creeps gently from the start instead of holding 25% brake.
         for _ in 0..40 {
@@ -561,28 +598,6 @@ mod tests {
         assert!(
             (4.0..=8.0).contains(&creep_kmh),
             "free driving in D must creep from the start, got {creep_kmh:.2} km/h"
-        );
-
-        // Accelerate with gas pedal, release, then shift D -> N: car rolls without service braking.
-        let _ = bsi.apply_driving(DrivingCommand::Pedals { gas: 60.0, brake: 0.0 }, now);
-        for _ in 0..70 {
-            now += DRIVING_TICK;
-            let _ = bsi.tick(now);
-        }
-        let _ = bsi.apply_driving(DrivingCommand::Pedals { gas: 0.0, brake: 0.0 }, now);
-        let speed_before_n = bsi.dynamics().speed_mps() * 3.6;
-        assert!(speed_before_n > 50.0, "expected > 50 km/h, got {speed_before_n}");
-
-        bsi.shift(GearSelector::Neutral, now).unwrap();
-        for _ in 0..20 {
-            now += DRIVING_TICK;
-            let _ = bsi.tick(now);
-            assert_eq!(bsi.dynamics().brake_pedal(), 0.0, "D -> N must coast without braking");
-        }
-        let rolling_kmh = bsi.dynamics().speed_mps() * 3.6;
-        assert!(
-            rolling_kmh > speed_before_n - 10.0,
-            "car should only lose drag in N: before {speed_before_n:.1}, after 2 s {rolling_kmh:.1}"
         );
     }
 }

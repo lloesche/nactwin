@@ -954,8 +954,8 @@ mod tests {
             "parked telemetry readout must match idle defaults"
         );
 
-        vehicle.shift(crate::bsi::GearSelector::Drive, now).unwrap();
-        vehicle.apply_driving(DrivingCommand::Pedals { gas: 50.0, brake: 0.0 }, now);
+        vehicle.brake_and_shift(crate::bsi::GearSelector::Drive);
+        vehicle.apply_driving(DrivingCommand::Pedals { gas: 50.0, brake: 0.0 });
 
         let mut t = now;
         for _ in 0..30 {

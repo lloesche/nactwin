@@ -29,7 +29,7 @@ struct Car {
 impl Car {
     fn at(position: Position, heading_deg: f64, route: &Route) -> Self {
         let mut dynamics = VehicleDynamics::default();
-        dynamics.shift(GearSelector::Drive).unwrap();
+        dynamics.shift(GearSelector::Drive);
         Self {
             dynamics,
             pose: Pose { position, heading_deg, speed_mps: 0.0 },

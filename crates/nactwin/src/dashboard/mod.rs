@@ -640,6 +640,9 @@ impl Dashboard {
                 ctx.request_repaint_after(delay);
             }
         }
+        if let Some(delay) = self.controls.settle(now) {
+            ctx.request_repaint_after(delay);
+        }
         out.into_iter().for_each(|event| input.send(event));
 
         let hover = hover.filter(|&pos| ours(pos)).map(|pos| fit.scene(pos));
@@ -2426,7 +2429,7 @@ mod tests {
             ],
         );
         assert_eq!(shift, Some(GearSelector::Reverse));
-        assert!(vehicle.shift(shift.unwrap(), now).is_err());
+        assert!(vehicle.shift(shift.unwrap()).is_err());
         assert_eq!(vehicle.dynamics().inputs().gear_selector, GearSelector::Park);
         assert_eq!(frame(&vehicle, vec![]), None);
     }

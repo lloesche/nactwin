@@ -125,8 +125,12 @@ Drag the exposed part of the gear lever behind the steering wheel clockwise thro
 `P / R / N / D / M` or back the other way. The lever resists just past `D`. To enter `M`,
 drag at least 88% of the way from `D` to `M` and hold for 320 ms, or pull farther past `M`.
 A refused shift leaves the lever at the car's gear.
-The car refuses `P` and direction changes above 5 km/h. Shifts briefly pulse the brake
-switch on CAN `0x3F0`.
+As in the car, the lever only moves while the car stands and the brake is pressed; between `D`
+and `M` it moves freely.
+
+*Go* and *Hamburg loop* in the sidebar put the car at the start of the route. With the ignition on,
+the driver takes over from there: both pedals are released, the lever goes to `D` and the car sets
+off.
 
 The sidebar's *Vehicle* section has a fuel slider and live telemetry. The accelerator and
 brake control speed independently of steering. On a route the driver keeps steering while
