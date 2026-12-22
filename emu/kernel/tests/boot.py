@@ -4,9 +4,10 @@
     boot.py [--arch <arch>] [--qemu <qemu-system-arch>] <kernel image> <nac-init>
 
 Needs neither firmware nor hardware virtualization, so any machine can check a kernel built for
-either architecture. The machine has no disks and its command line names no system to start:
-nac-init mounts its filesystems, says so and halts, which is where the check ends. It also has a
-master key for the CAAM driver, which complains if it can't read it.
+either architecture. The machine's command line names no system to start: nac-init mounts its
+filesystems, says so and halts. The machine has what a kernel can get wrong before that: a master
+key for the CAAM driver, which complains if it can't read it, and a blank card in the eMMC's
+controller, which can't reach all of the memory by DMA.
 """
 import argparse
 import platform
@@ -19,6 +20,9 @@ from pathlib import Path
 
 TIMEOUT_SECONDS = 180
 CPUS = 4
+# As the emulator's machines: more than 32-bit DMA reaches.
+MEMORY_MIB = 5120
+CARD_BYTES = 256 << 20
 
 # QEMU's options and the console of each architecture's board.
 BOARDS = {
@@ -29,9 +33,10 @@ BOARDS = {
 EXPECTED = [
     f"Total of {CPUS} processors activated",
     "Run /init as init process",
+    "mmcblk1: ",
     "nac-init: FATAL: the command line names no start",
 ]
-UNWANTED = ["Kernel panic", "caam_blob: no master key"]
+UNWANTED = ["Kernel panic", "WARNING: ", "swiotlb addr", "caam_blob: no master key"]
 
 
 def initramfs(init: bytes) -> bytes:
@@ -49,7 +54,8 @@ def initramfs(init: bytes) -> bytes:
 
 
 def boot(command: list[str]) -> list[str]:
-    """Runs QEMU until the last expected line, an unwanted one or the timeout; returns its output."""
+    """Runs QEMU until all expected lines, an unwanted one or the timeout; returns its output."""
+    awaited = set(EXPECTED)
     lines = []
     with subprocess.Popen(
         command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
@@ -61,7 +67,8 @@ def boot(command: list[str]) -> list[str]:
                 line = raw.decode(errors="replace").rstrip()
                 print(line, flush=True)
                 lines.append(line)
-                if any(end in line for end in [EXPECTED[-1], *UNWANTED]):
+                awaited -= {text for text in awaited if text in line}
+                if not awaited or any(text in line for text in UNWANTED):
                     break
         finally:
             timer.cancel()
@@ -86,10 +93,17 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as scratch:
         initrd = Path(scratch, "initramfs.cpio")
         initrd.write_bytes(initramfs(args.init.read_bytes()))
+        card = Path(scratch, "card.img")
+        with card.open("wb") as image:
+            image.truncate(CARD_BYTES)
         output = boot([
             str(Path(qemu).resolve()), *board, "-accel", "tcg", "-smp", str(CPUS),
-            "-m", "1024", "-nodefaults", "-display", "none", "-serial", "stdio", "-no-reboot",
+            "-m", str(MEMORY_MIB), "-nodefaults", "-display", "none", "-serial", "stdio", "-no-reboot",
             "-fw_cfg", f"name=opt/nactwin/caam-otpmk,string={'0' * 32}",
+            # In the second controller, as the unit's eMMC. Not QEMU's `emmc`, new in 9.1.
+            "-device", "sdhci-pci,id=mmc0", "-device", "sdhci-pci,id=mmc1",
+            "-drive", f"if=none,id=card,format=raw,file={card}",
+            "-device", "sd-card,drive=card,bus=pcie.0/mmc1/sd-bus",
             "-kernel", str(args.kernel), "-initrd", str(initrd), "-append", f"console={console}",
         ])
 
