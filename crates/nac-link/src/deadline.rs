@@ -247,8 +247,9 @@ impl<S: BorrowMut<TcpStream>> Write for DeadlineIo<S> {
 
 #[cfg(test)]
 mod tests {
-    use std::net::TcpListener;
+    use std::net::{Shutdown, TcpListener};
     use std::process::{Command, Stdio};
+    use std::sync::mpsc;
 
     use super::*;
     use crate::testing::accept;
@@ -436,6 +437,50 @@ mod tests {
         drop(server.join().unwrap());
     }
 
+    /// A peer that has closed its sending side only can still read, so a write waits for it.
+    #[test]
+    fn a_write_to_a_half_closed_stalled_peer_times_out() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let peer = accept(&listener);
+        peer.shutdown(Shutdown::Write).unwrap();
+        let (done, outcome) = mpsc::channel();
+        thread::spawn(move || {
+            let start = Instant::now();
+            let mut io = Deadline::after(Duration::from_millis(300)).io(&mut stream);
+            let err = loop {
+                if let Err(err) = io.write_all(&[b'w'; 64 * 1024]) {
+                    break err;
+                }
+            };
+            let _ = done.send((err.kind(), start.elapsed()));
+        });
+        // A write that hangs fails the test instead of holding it up.
+        let (kind, took) = outcome.recv_timeout(Duration::from_secs(10)).expect("the write ends");
+        assert_eq!(kind, io::ErrorKind::TimedOut);
+        assert!(took >= Duration::from_millis(250), "{took:?}");
+        assert!(took < Duration::from_secs(2), "{took:?}");
+        drop(peer);
+    }
+
+    #[test]
+    fn a_write_to_a_peer_that_is_gone_fails_at_once() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut peer = Some(accept(&listener));
+        let start = Instant::now();
+        let mut io = Deadline::after(Duration::from_secs(20)).io(&mut stream);
+        let err = loop {
+            if let Err(err) = io.write_all(&[b'w'; 64 * 1024]) {
+                break err;
+            }
+            // With data left unread, closing resets the connection.
+            peer.take();
+        };
+        assert_ne!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+    }
+
     #[test]
     fn a_hanging_child_times_out_and_stops_promptly() {
         let mut child = spawn_sleeper();
@@ -465,22 +510,21 @@ mod tests {
         trigger.join().unwrap();
     }
 
+    /// They lose data on Windows (see [`crate::socket`]), so they must not even be set for the time
+    /// of a read or write and put back afterwards.
     #[test]
     fn deadline_io_leaves_the_sockets_own_timeouts_alone() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let _peer = accept(&listener);
-        let sibling = stream.try_clone().unwrap();
+        let (read, write) = (Some(Duration::from_secs(7)), Some(Duration::from_secs(9)));
+        stream.set_read_timeout(read).unwrap();
+        stream.set_write_timeout(write).unwrap();
 
         let mut io = Deadline::after(Duration::from_millis(50)).io(&mut stream);
-        let (read, write) = (Some(Duration::from_secs(7)), Some(Duration::from_secs(9)));
-        sibling.set_read_timeout(read).unwrap();
-        sibling.set_write_timeout(write).unwrap();
         io.write_all(b"hi").unwrap();
         assert_eq!(io.read(&mut [0; 8]).unwrap_err().kind(), io::ErrorKind::TimedOut);
-        drop(io);
-
-        assert_eq!(sibling.read_timeout().unwrap(), read);
-        assert_eq!(sibling.write_timeout().unwrap(), write);
+        assert_eq!(io.stream.read_timeout().unwrap(), read);
+        assert_eq!(io.stream.write_timeout().unwrap(), write);
     }
 }

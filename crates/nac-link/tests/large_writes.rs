@@ -3,7 +3,7 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nac_link::Deadline;
 use nac_link::deadline::SLICE;
@@ -30,7 +30,16 @@ fn a_write_that_waits_for_several_slices_arrives_whole() {
             }
         }
     });
-    Deadline::after(Duration::from_secs(60)).io(&mut sending).write_all(&data).unwrap();
+    let mut io = Deadline::after(Duration::from_secs(60)).io(&mut sending);
+    let mut slowest = Duration::ZERO;
+    // In pieces, as Windows takes a write of any size at once if there is any room.
+    for piece in data.chunks(64 * 1024) {
+        let start = Instant::now();
+        io.write_all(piece).unwrap();
+        slowest = slowest.max(start.elapsed());
+    }
+    drop(io);
+    assert!(slowest > SLICE, "no write had to wait for longer than a slice");
     drop(sending);
     let received = reading.join().unwrap();
     assert_eq!(received.len(), data.len());

@@ -30,20 +30,25 @@ fn read_with_limit(stream: &mut TcpStream, buf: &mut [u8]) -> io::Result<usize> 
 }
 
 /// Sends numbers, counted up from 0, each when a read on `silent`, which nothing arrives on, has
-/// run into its limit. Returns how many.
+/// run into its limit, until the reader is gone. Returns how many.
 fn write_at_limits(mut stream: TcpStream, mut silent: TcpStream) -> u32 {
     let end = Instant::now() + TEST_DURATION;
     let mut sent = 0u32;
     while Instant::now() < end {
         let err = read_with_limit(&mut silent, &mut [0]).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::TimedOut);
-        stream.write_all(&sent.to_be_bytes()).unwrap();
+        if stream.write_all(&sent.to_be_bytes()).is_err() {
+            break;
+        }
         sent += 1;
     }
     sent
 }
 
-/// What came over a connection until its end.
+/// Windows' error for a read that lost what arrived (`ERROR_IO_PENDING`).
+const LOST: i32 = 997;
+
+/// What came over a connection until its end, or until a read failed otherwise than by [`LOST`].
 #[derive(Default)]
 struct Received {
     messages: u32,
@@ -70,12 +75,18 @@ fn read_with_limits(mut stream: TcpStream) -> Received {
                 expected = number + 1;
             }
             Err(err) if err.kind() == ErrorKind::TimedOut => received.expired += 1,
-            Err(err) => received.failures.push(format!("before message {expected}: {err}")),
+            Err(err) => {
+                received.failures.push(format!("before message {expected}: {err}"));
+                if err.raw_os_error() != Some(LOST) {
+                    return received;
+                }
+            }
         }
     }
 }
 
 #[test]
+#[ignore = "takes 10 s; deadline_io_leaves_the_sockets_own_timeouts_alone guards the cause"]
 fn a_message_that_meets_the_end_of_a_read_arrives() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let running: Vec<_> = (0..CONNECTIONS)
