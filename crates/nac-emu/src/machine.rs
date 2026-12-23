@@ -11,7 +11,8 @@
 //!   unit's name for its debug UART, ttymxc0), served on a TCP port and logged to a file; a root
 //!   shell for tools on a virtio console (hvc0); the VUC link, the touch link, the position
 //!   link and the radio link on virtio serial ports named [`VUC_PORT_NAME`],
-//!   [`LVDS_PORT_NAME`], [`POSITION_PORT_NAME`] and [`RADIO_PORT_NAME`]; the project folder as
+//!   [`LVDS_PORT_NAME`], [`POSITION_PORT_NAME`], [`RADIO_PORT_NAME`] and
+//!   [`USB_GADGET_PORT_NAME`]; the project folder as
 //!   a 9p share where available;
 //! - the SoC's master key as a fw_cfg item, created at random once per machine (see
 //!   [`crate::device_key`]);
@@ -34,7 +35,7 @@ use std::sync::LazyLock;
 use nac_image::boot::{
     LVDS_PORT_NAME, MFI_PORT_NAME, NAND_DISK_SERIAL, POSITION_PORT_NAME, RADIO_PORT_NAME,
     ROOTFS_DISK_SERIAL, SHARE_TAG, TSW_DISK_SERIAL, UPDATE_MEDIUM_DISK_SERIAL,
-    UPDATE_SYSTEM_DISK_SERIAL, VUC_PORT_NAME,
+    UPDATE_SYSTEM_DISK_SERIAL, USB_GADGET_PORT_NAME, VUC_PORT_NAME,
 };
 use nac_image::bootloader::{Boot, BootMode, RunReason};
 use nac_usb_hub::HubLinks;
@@ -135,11 +136,14 @@ pub struct Ports {
     /// The chip link: the Apple authentication chip, which the host connects here if the user has
     /// an identity for it (the `nac-mfi` crate's protocol). One client at a time.
     pub mfi: u16,
+    /// The gadget link: the unit's USB gadget while the unit is a USB device, for the gadget's
+    /// USB host (`nac_link::gadget_link`). One client at a time.
+    pub usb_gadget: u16,
 }
 
 impl Ports {
     /// Each port with what it serves, e.g. for error messages.
-    pub fn named(self) -> [(u16, &'static str); 9] {
+    pub fn named(self) -> [(u16, &'static str); 10] {
         [
             (self.shell, "shell"),
             (self.qmp, "QMP"),
@@ -150,6 +154,7 @@ impl Ports {
             (self.position, "position link"),
             (self.radio, "radio link"),
             (self.mfi, "authentication chip link"),
+            (self.usb_gadget, "USB gadget link"),
         ]
     }
 
@@ -178,6 +183,7 @@ impl Ports {
             position: take(0)?,
             radio: take(0)?,
             mfi: take(0)?,
+            usb_gadget: take(0)?,
         })
     }
 }
@@ -208,6 +214,10 @@ pub struct MachineConfig {
     /// The car's emulated GPS location reported by the telematics box on `atb/location`
     /// (defaults to [`nac_atb::Fix::PARKED`], matching `nac-gnss`).
     pub atb_location: nac_atb::Fix,
+    /// Whether the ports for the host's USB devices stand for the unit's OTG port, on which the
+    /// firmware has an iPhone switch USB roles for wired CarPlay. That needs a host that carries it
+    /// out ([`Ports::usb_gadget`], docs/usb.md); off by default.
+    pub usb_otg: bool,
     /// Optional host address forwarded to the rooted unit's SSH port from startup (over the
     /// telematics box's link; ignored when [`Self::atb`] is `false`). `None` by default so nothing
     /// is forwarded automatically at start; `nactwin` adds and removes forwards at runtime through
@@ -284,6 +294,7 @@ impl MachineConfig {
             nand,
             atb: true,
             atb_location: nac_atb::Fix::PARKED,
+            usb_otg: false,
             ssh_forward: None,
             update,
             vuc: VucConfig::default(),
@@ -319,6 +330,7 @@ impl MachineConfig {
             position: local(ports.position),
             radio: local(ports.radio),
             mfi: local(ports.mfi),
+            usb_gadget: local(ports.usb_gadget),
             ssh: self.atb.then_some(self.ssh_forward).flatten(),
         }
     }
@@ -382,6 +394,8 @@ pub struct Endpoints {
     pub radio: SocketAddr,
     /// The Apple authentication chip's link (see [`Ports::mfi`]).
     pub mfi: SocketAddr,
+    /// The gadget link (see [`Ports::usb_gadget`]).
+    pub usb_gadget: SocketAddr,
     /// The rooted unit's SSH/SFTP port forwarded from startup over the telematics box's link
     /// (`None` unless [`MachineConfig::ssh_forward`] was set and [`MachineConfig::atb`] is true).
     pub ssh: Option<SocketAddr>,
@@ -532,6 +546,14 @@ pub(crate) fn qemu_args(
             &format!("socket,id=mfi,host=127.0.0.1,port={},server=on,wait=off", ports.mfi),
             "-device",
             &format!("virtserialport,chardev=mfi,name={MFI_PORT_NAME}"),
+            // the gadget link: a named port for the unit's USB device role
+            "-chardev",
+            &format!(
+                "socket,id=usb-gadget,host=127.0.0.1,port={},server=on,wait=off",
+                ports.usb_gadget
+            ),
+            "-device",
+            &format!("virtserialport,chardev=usb-gadget,name={USB_GADGET_PORT_NAME}"),
         ]
         .map(str::to_owned),
     );
@@ -631,6 +653,7 @@ pub(crate) mod tests {
         position: 4549,
         radio: 4550,
         mfi: 4551,
+        usb_gadget: 4555,
     };
 
     pub(crate) fn config() -> MachineConfig {

@@ -4,9 +4,9 @@
 //! [`UsbBackend`] interface in `nac-usb`: listing host devices, running one-shot share/unshare,
 //! setup, or opt-in notice actions, hot-plugging attached `usb-redir` endpoints onto the running
 //! machine's `qemu-xhci` bus through QMP (`chardev-add` + `device_add`), watching attached
-//! endpoints for status changes or physical unplugs, and detaching everything cleanly when the
-//! machine stops or the app closes. The UI thread never blocks on subprocesses, TCP connections,
-//! or QMP calls.
+//! endpoints for status changes or physical unplugs, attaching an unplugged device again when it is
+//! back, and detaching everything cleanly when the machine stops or the app closes. The UI thread
+//! never blocks on subprocesses, TCP connections, or QMP calls.
 
 mod view;
 
@@ -22,7 +22,8 @@ use eframe::egui::Ui;
 use nac_emu::qmp::{Qmp, QmpError};
 use nac_link::Deadline;
 use nac_usb::{
-    ActionOutcome, AttachedEndpoint, BackendStatus, BridgeStatus, HostDevice, UsbBackend,
+    ActionOutcome, AttachedEndpoint, BackendStatus, BridgeStatus, CarPlay, HostDevice, ShareState,
+    UsbBackend,
 };
 
 use crate::net::lock;
@@ -34,6 +35,14 @@ const COMMAND_QUEUE_CAP: usize = 32;
 const REFRESH_INTERVAL: Duration = Duration::from_secs(3);
 /// How often attached endpoints are checked for status transitions and physical unplugs.
 const WATCH_TICK: Duration = Duration::from_millis(250);
+/// How often the host's devices are looked through while an attached one is unplugged.
+const RETURN_INTERVAL: Duration = Duration::from_secs(1);
+/// How often in a row an unplugged device is attached again: the host may still be busy with it, or
+/// it may leave each time.
+const RETURN_ATTEMPTS: u32 = 5;
+/// How long a device has to stay attached for its next unplugging to be one by the user, after which
+/// the attempts count anew.
+const SETTLED: Duration = Duration::from_secs(10);
 /// How long we retry connecting to QEMU's single-client QMP port when it is momentarily busy with
 /// the activity monitor.
 const QMP_RETRY_WINDOW: Duration = Duration::from_secs(3);
@@ -48,11 +57,37 @@ const QMP_RETRY_PAUSE: Duration = Duration::from_millis(100);
 /// socket and released the physical device.
 const QMP_DETACH_RETRY_WINDOW: Duration = Duration::from_millis(300);
 
+/// Where a running machine takes physical USB devices.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    /// QEMU's control protocol, which plugs the devices in.
+    pub qmp: SocketAddr,
+    /// What an iPhone needs besides for wired CarPlay.
+    pub carplay: Option<CarPlay>,
+}
+
+/// The user's attaching of a device: it lasts until the device is detached, also while the device is
+/// unplugged and when it comes back at another port.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AttachmentId(u64);
+
 /// Summary of one device currently attached by this app.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AttachedSummary {
+    pub id: AttachmentId,
     pub device: HostDevice,
     pub status: BridgeStatus,
+}
+
+impl AttachedSummary {
+    /// Whether `listed`, from the host's list, is this device.
+    fn is(&self, listed: &HostDevice) -> bool {
+        match self.status {
+            // Another device may be at its port now.
+            BridgeStatus::Unplugged(_) => self.device.identity == listed.identity,
+            _ => self.device.id == listed.id,
+        }
+    }
 }
 
 /// Feedback line shown in the USB sidebar section.
@@ -96,22 +131,47 @@ enum Command {
     Refresh,
     Action(BackendAction),
     Attach(HostDevice),
-    Detach(String),
 }
 
 struct AttachedSlot {
+    id: AttachmentId,
     qmp_id: String,
     device: HostDevice,
     endpoint: Box<dyn AttachedEndpoint>,
+    since: Instant,
+    /// How often in a row it had to be attached again.
+    attempts: u32,
+}
+
+/// A device the user attached that has been unplugged since: it goes back to the head unit when it
+/// is plugged in again, unless the user detaches it before.
+struct Unplugged {
+    id: AttachmentId,
+    device: HostDevice,
+    reason: String,
+    attempts: u32,
+}
+
+impl Unplugged {
+    /// The device, if the host has it again, ready to be attached.
+    fn returned(&self, status: &BackendStatus) -> Option<HostDevice> {
+        let BackendStatus::Ready { devices, .. } = status else { return None };
+        let found = devices.iter().find(|found| {
+            found.identity == self.device.identity
+                && matches!(found.share, ShareState::Shared { .. })
+        });
+        found.cloned()
+    }
 }
 
 /// Manages physical USB passthrough on a dedicated worker thread. Dropping it sets `shutdown`,
 /// immediately stops every attached endpoint so physical devices return to the host even if the
 /// worker is waiting on an external prompt or command, and joins its thread.
 pub struct UsbPassthrough {
-    desired_target: Arc<Mutex<Option<SocketAddr>>>,
+    desired_target: Arc<Mutex<Option<Target>>>,
     sidebar_visible: Arc<AtomicBool>,
     slots: Arc<Mutex<Vec<AttachedSlot>>>,
+    detachments: Arc<Mutex<Vec<AttachmentId>>>,
     tx: Option<SyncSender<Command>>,
     shutdown: Arc<AtomicBool>,
     snapshot: Arc<Mutex<Snapshot>>,
@@ -131,12 +191,14 @@ impl UsbPassthrough {
         let desired_target = Arc::new(Mutex::new(None));
         let sidebar_visible = Arc::new(AtomicBool::new(true));
         let slots = Arc::new(Mutex::new(Vec::new()));
+        let detachments = Arc::new(Mutex::new(Vec::new()));
         let shutdown = Arc::new(AtomicBool::new(false));
         let snapshot = Arc::new(Mutex::new(Snapshot::default()));
         let worker_ctx = WorkerContext {
             desired_target: Arc::clone(&desired_target),
             sidebar_visible: Arc::clone(&sidebar_visible),
             slots: Arc::clone(&slots),
+            detachments: Arc::clone(&detachments),
             shutdown: Arc::clone(&shutdown),
             snapshot: Arc::clone(&snapshot),
             backend,
@@ -154,12 +216,21 @@ impl UsbPassthrough {
                 None
             }
         };
-        Self { desired_target, sidebar_visible, slots, tx: Some(tx), shutdown, snapshot, worker }
+        Self {
+            desired_target,
+            sidebar_visible,
+            slots,
+            detachments,
+            tx: Some(tx),
+            shutdown,
+            snapshot,
+            worker,
+        }
     }
 
-    /// Updates the running machine's QMP address. Stored unconditionally in shared state so
+    /// Updates where the running machine takes devices. Stored unconditionally in shared state so
     /// clearing the target on machine stop can never be lost even if the command queue is full.
-    pub fn set_target(&self, target: Option<SocketAddr>) {
+    pub fn set_target(&self, target: Option<Target>) {
         let mut current = lock(&self.desired_target);
         if *current == target {
             return;
@@ -198,9 +269,11 @@ impl UsbPassthrough {
         self.send(Command::Attach(device.clone()));
     }
 
-    /// Requests detaching the device identified by `id`.
-    pub fn detach(&self, id: &str) {
-        self.send(Command::Detach(id.to_owned()));
+    /// Requests ending an attachment, wherever its device is by then. Kept in shared state so it
+    /// can't be lost even if the command queue is full.
+    pub fn detach(&self, id: AttachmentId) {
+        lock(&self.detachments).push(id);
+        self.send(Command::Wake);
     }
 
     /// Requests running the backend's one-time host setup step.
@@ -250,8 +323,10 @@ impl Drop for UsbPassthrough {
 struct WorkerState {
     backend: Arc<dyn UsbBackend>,
     slots: Arc<Mutex<Vec<AttachedSlot>>>,
-    target: Option<SocketAddr>,
-    next_slot_id: u64,
+    unplugged: Vec<Unplugged>,
+    target: Option<Target>,
+    /// The number of the next attachment, and of the next device in QEMU.
+    next_id: u64,
     status: BackendStatus,
     published_attached: Vec<AttachedSummary>,
     feedback: Option<Feedback>,
@@ -268,8 +343,9 @@ impl WorkerState {
         Self {
             backend,
             slots,
+            unplugged: Vec::new(),
             target: None,
-            next_slot_id: 1,
+            next_id: 1,
             status,
             published_attached: Vec::new(),
             feedback: None,
@@ -277,18 +353,27 @@ impl WorkerState {
         }
     }
 
+    fn qmp(&self) -> Option<SocketAddr> {
+        self.target.as_ref().map(|target| target.qmp)
+    }
+
     fn has_slots(&self) -> bool {
         !lock(&self.slots).is_empty()
     }
 
     fn attached_summaries(&self) -> Vec<AttachedSummary> {
-        lock(&self.slots)
-            .iter()
-            .map(|slot| AttachedSummary {
-                device: slot.device.clone(),
-                status: slot.endpoint.status(),
-            })
-            .collect()
+        let slots = lock(&self.slots);
+        let attached = slots.iter().map(|slot| AttachedSummary {
+            id: slot.id,
+            device: slot.device.clone(),
+            status: slot.endpoint.status(),
+        });
+        let unplugged = self.unplugged.iter().map(|unplugged| AttachedSummary {
+            id: unplugged.id,
+            device: unplugged.device.clone(),
+            status: BridgeStatus::Unplugged(unplugged.reason.clone()),
+        });
+        attached.chain(unplugged).collect()
     }
 
     fn publish(&mut self, snapshot: &Mutex<Snapshot>, busy: bool, wake: &dyn Fn()) {
@@ -321,6 +406,8 @@ impl WorkerState {
     fn next_timeout(&self, sidebar_visible: bool) -> Option<Duration> {
         if self.has_slots() {
             Some(WATCH_TICK)
+        } else if !self.unplugged.is_empty() {
+            Some(RETURN_INTERVAL.saturating_sub(self.last_refresh.elapsed()))
         } else if !sidebar_visible || self.polling_paused() {
             None
         } else {
@@ -340,12 +427,13 @@ impl WorkerState {
         self.status != before
     }
 
-    fn sync_target(&mut self, desired: Option<SocketAddr>, shutdown: &AtomicBool) -> bool {
+    fn sync_target(&mut self, desired: Option<Target>, shutdown: &AtomicBool) -> bool {
         if self.target == desired {
             return false;
         }
         let had_slots = self.has_slots();
         self.detach_all(true, shutdown);
+        self.unplugged.clear();
         self.target = desired;
         self.feedback = None;
         if had_slots {
@@ -357,7 +445,7 @@ impl WorkerState {
     /// Detaches every attached device. When `notify_qmp` is false (app shutdown), skips QMP so
     /// closing the app never waits on an already-exiting QEMU.
     fn detach_all(&mut self, notify_qmp: bool, shutdown: &AtomicBool) {
-        let qmp_addr = notify_qmp.then_some(self.target).flatten();
+        let qmp_addr = if notify_qmp { self.qmp() } else { None };
         let slots = std::mem::take(&mut *lock(&self.slots));
         for slot in slots {
             detach_slot(slot, qmp_addr, shutdown);
@@ -371,11 +459,11 @@ impl WorkerState {
             (BackendStatus::Ready { devices, .. }, BackendAction::Share(id)) => devices
                 .iter()
                 .find(|d| d.id == *id)
-                .is_some_and(|d| d.share != nac_usb::ShareState::NotShared),
+                .is_some_and(|d| d.share != ShareState::NotShared),
             (BackendStatus::Ready { devices, .. }, BackendAction::Unshare(id)) => devices
                 .iter()
                 .find(|d| d.id == *id)
-                .is_some_and(|d| !matches!(d.share, nac_usb::ShareState::Shared { .. })),
+                .is_some_and(|d| !matches!(d.share, ShareState::Shared { .. })),
             (BackendStatus::Ready { .. }, BackendAction::Install) => true,
             (BackendStatus::Ready { notice: None, .. }, BackendAction::ResolveNotice) => true,
             _ => false,
@@ -406,17 +494,39 @@ impl WorkerState {
         }
     }
 
-    fn attach(&mut self, device: HostDevice, shutdown: &AtomicBool) {
-        let Some(qmp_addr) = self.target else {
+    fn next_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    /// Attaches `device` for the user, in place of waiting for it.
+    fn attach_new(&mut self, device: HostDevice, shutdown: &AtomicBool) {
+        self.unplugged.retain(|unplugged| unplugged.device.identity != device.identity);
+        let id = AttachmentId(self.next_id());
+        self.attach(id, device, 0, shutdown);
+    }
+
+    /// Attaches `device`, for the `attempts`th time in a row again; if that fails, the feedback says
+    /// why. Returns whether it is attached.
+    fn attach(
+        &mut self,
+        id: AttachmentId,
+        device: HostDevice,
+        attempts: u32,
+        shutdown: &AtomicBool,
+    ) -> bool {
+        let Some(Target { qmp: qmp_addr, carplay }) = self.target.clone() else {
             self.feedback =
                 Some(Feedback::Error("Start the head unit before attaching a USB device.".into()));
-            return;
+            return false;
         };
         if lock(&self.slots).iter().any(|s| s.device.id == device.id) {
-            return;
+            return true;
         }
         self.feedback = None;
-        let endpoint = match self.backend.attach(&device.id, shutdown) {
+        let carplay = carplay.filter(|_| self.backend.keeps_carplay_mode());
+        let endpoint = match self.backend.attach(&device.id, carplay.as_ref(), shutdown) {
             Ok(endpoint) => endpoint,
             Err(err) => {
                 log::warn!("usb: attach {} failed: {err}", device.id);
@@ -424,11 +534,10 @@ impl WorkerState {
                     "Could not attach {} [{}]: {err}",
                     device.description, device.id
                 )));
-                return;
+                return false;
             }
         };
-        let qmp_id = format!("nac-usb-{}", self.next_slot_id);
-        self.next_slot_id = self.next_slot_id.wrapping_add(1);
+        let qmp_id = format!("nac-usb-{}", self.next_id());
         let listen_addr = endpoint.listen_addr();
         let attached = with_qmp_retry(qmp_addr, QMP_RETRY_WINDOW, shutdown, |qmp, deadline| {
             qmp.attach_usb_redir(&qmp_id, listen_addr, deadline)
@@ -440,7 +549,7 @@ impl WorkerState {
                 "QEMU refused USB device {}: {err}",
                 device.description
             )));
-            return;
+            return false;
         }
         log::info!(
             "usb: attached {} ({}) [{}] as {qmp_id}",
@@ -448,50 +557,105 @@ impl WorkerState {
             device.vid_pid(),
             device.id
         );
-        lock(&self.slots).push(AttachedSlot { qmp_id, device, endpoint });
+        let since = Instant::now();
+        lock(&self.slots).push(AttachedSlot { id, qmp_id, device, endpoint, since, attempts });
         self.refresh(shutdown);
+        true
     }
 
-    fn detach(&mut self, id: &str, shutdown: &AtomicBool) {
+    /// Ends an attachment: detaches the device, or stops waiting for one that is unplugged.
+    fn detach(&mut self, id: AttachmentId, shutdown: &AtomicBool) {
+        let waiting = self.unplugged.len();
+        self.unplugged.retain(|unplugged| unplugged.id != id);
+        if self.unplugged.len() < waiting {
+            self.feedback = None;
+            return;
+        }
         let slot = {
             let mut slots = lock(&self.slots);
-            let Some(pos) = slots.iter().position(|s| s.device.id == id) else { return };
+            let Some(pos) = slots.iter().position(|slot| slot.id == id) else { return };
             slots.remove(pos)
         };
-        detach_slot(slot, self.target, shutdown);
+        detach_slot(slot, self.qmp(), shutdown);
         self.feedback = None;
         self.refresh(shutdown);
     }
 
-    /// Removes any slot whose endpoint ended on its own (e.g. physical unplug), cleans up its QEMU
-    /// device, and reports whether any attached status changed (`Connecting -> Attached`).
+    /// Removes any slot whose endpoint ended on its own, cleans up its QEMU device, and reports
+    /// whether any attached status changed (`Connecting -> Attached`). A device that was unplugged
+    /// is waited for.
     fn watch_slots(&mut self, shutdown: &AtomicBool) -> bool {
-        let mut ended = Vec::new();
-        {
-            let mut slots = lock(&self.slots);
-            let mut i = 0;
-            while i < slots.len() {
-                if let BridgeStatus::Detached(reason) = slots[i].endpoint.status() {
-                    ended.push((slots.remove(i), reason));
-                } else {
-                    i += 1;
+        let ended: Vec<_> = lock(&self.slots)
+            .extract_if(.., |slot| has_ended(&slot.endpoint.status()))
+            .map(|slot| {
+                let status = slot.endpoint.status();
+                (slot, status)
+            })
+            .collect();
+        if ended.is_empty() {
+            return self.attached_summaries() != self.published_attached;
+        }
+        for (slot, status) in ended {
+            let (id, device) = (slot.id, slot.device.clone());
+            let attempts = if slot.since.elapsed() >= SETTLED { 0 } else { slot.attempts };
+            log::info!("usb: {} [{}] ended: {status:?}", device.description, device.id);
+            detach_slot(slot, self.qmp(), shutdown);
+            self.feedback = Some(match status {
+                BridgeStatus::Unplugged(reason) => {
+                    let note = format!(
+                        "{} is unplugged. It goes back to the head unit when it is plugged in \
+                         again.",
+                        device.description
+                    );
+                    self.unplugged.push(Unplugged { id, device, reason, attempts });
+                    Feedback::Note(note)
                 }
-            }
+                BridgeStatus::Detached(reason) => {
+                    Feedback::Error(format!("{} detached ({reason}).", device.description))
+                }
+                BridgeStatus::Connecting | BridgeStatus::Attached => unreachable!("it ended"),
+            });
         }
-        if !ended.is_empty() {
-            for (slot, reason) in ended {
-                log::info!("usb: {} [{}] ended: {reason}", slot.device.description, slot.device.id);
-                self.feedback = Some(Feedback::Error(format!(
-                    "{} detached ({reason}).",
-                    slot.device.description
-                )));
-                detach_slot(slot, self.target, shutdown);
-            }
-            self.refresh(shutdown);
-            return true;
-        }
-        self.attached_summaries() != self.published_attached
+        self.refresh(shutdown);
+        true
     }
+
+    /// Attaches the unplugged devices that are back; one that can't be, or leaves each time, is given
+    /// up in the end. Returns whether anything changed.
+    fn reattach_returned(&mut self, shutdown: &AtomicBool) -> bool {
+        if self.unplugged.is_empty() || self.last_refresh.elapsed() < RETURN_INTERVAL {
+            return false;
+        }
+        self.refresh(shutdown);
+        let mut changed = false;
+        for mut unplugged in std::mem::take(&mut self.unplugged) {
+            let Some(device) = unplugged.returned(&self.status) else {
+                self.unplugged.push(unplugged);
+                continue;
+            };
+            changed = true;
+            if unplugged.attempts >= RETURN_ATTEMPTS {
+                log::warn!("usb: {} [{}] doesn't stay attached", device.description, device.id);
+                self.feedback = Some(Feedback::Error(format!(
+                    "{} leaves the head unit each time it is attached.",
+                    device.description
+                )));
+                continue;
+            }
+            unplugged.attempts += 1;
+            if !self.attach(unplugged.id, device, unplugged.attempts, shutdown)
+                && unplugged.attempts < RETURN_ATTEMPTS
+            {
+                self.feedback = None;
+                self.unplugged.push(unplugged);
+            }
+        }
+        changed
+    }
+}
+
+fn has_ended(status: &BridgeStatus) -> bool {
+    matches!(status, BridgeStatus::Unplugged(_) | BridgeStatus::Detached(_))
 }
 
 fn detach_slot(mut slot: AttachedSlot, qmp_addr: Option<SocketAddr>, shutdown: &AtomicBool) {
@@ -534,9 +698,10 @@ fn with_qmp_retry<T>(
 }
 
 struct WorkerContext {
-    desired_target: Arc<Mutex<Option<SocketAddr>>>,
+    desired_target: Arc<Mutex<Option<Target>>>,
     sidebar_visible: Arc<AtomicBool>,
     slots: Arc<Mutex<Vec<AttachedSlot>>>,
+    detachments: Arc<Mutex<Vec<AttachmentId>>>,
     shutdown: Arc<AtomicBool>,
     snapshot: Arc<Mutex<Snapshot>>,
     backend: Arc<dyn UsbBackend>,
@@ -559,8 +724,16 @@ fn run_worker(rx: mpsc::Receiver<Command>, ctx: WorkerContext, wake: impl Fn() +
             break;
         }
 
-        let desired = *lock(&ctx.desired_target);
+        let desired = lock(&ctx.desired_target).clone();
         let target_changed = state.sync_target(desired, &ctx.shutdown);
+        let detachments = std::mem::take(&mut *lock(&ctx.detachments));
+        if !detachments.is_empty() {
+            state.publish(&ctx.snapshot, true, &wake);
+            for id in detachments {
+                state.detach(id, &ctx.shutdown);
+            }
+            state.publish(&ctx.snapshot, false, &wake);
+        }
 
         match event {
             Ok(Command::Refresh) => {
@@ -579,17 +752,15 @@ fn run_worker(rx: mpsc::Receiver<Command>, ctx: WorkerContext, wake: impl Fn() +
             }
             Ok(Command::Attach(device)) => {
                 state.publish(&ctx.snapshot, true, &wake);
-                state.attach(device, &ctx.shutdown);
-                state.publish(&ctx.snapshot, false, &wake);
-            }
-            Ok(Command::Detach(id)) => {
-                state.publish(&ctx.snapshot, true, &wake);
-                state.detach(&id, &ctx.shutdown);
+                state.attach_new(device, &ctx.shutdown);
                 state.publish(&ctx.snapshot, false, &wake);
             }
             Ok(Command::Wake) | Err(RecvTimeoutError::Timeout) => {
                 let mut changed = target_changed;
                 if state.has_slots() && state.watch_slots(&ctx.shutdown) {
+                    changed = true;
+                }
+                if state.reattach_returned(&ctx.shutdown) {
                     changed = true;
                 }
                 let visible = ctx.sidebar_visible.load(Ordering::SeqCst);
@@ -615,7 +786,7 @@ mod tests {
     use std::net::{Ipv4Addr, TcpListener};
 
     use nac_link::testing::accept_within;
-    use nac_usb::{SecurityNotice, SetupAction, ShareState, UnsupportedBackend};
+    use nac_usb::{DeviceIdentity, SecurityNotice, SetupAction, UnsupportedBackend};
 
     use super::*;
 
@@ -647,6 +818,12 @@ mod tests {
         install_outcome: ActionOutcome,
         resolve_outcome: ActionOutcome,
         last_stopped: Option<Arc<AtomicBool>>,
+        last_status: Option<Arc<Mutex<BridgeStatus>>>,
+        /// The devices leave as soon as they are attached.
+        leave_at_once: bool,
+        keeps_carplay_mode: bool,
+        /// Whether each attach came with what CarPlay needs.
+        carplay: Vec<bool>,
         actions: Vec<String>,
     }
 
@@ -664,6 +841,10 @@ mod tests {
                     install_outcome: ActionOutcome::Done,
                     resolve_outcome: ActionOutcome::Done,
                     last_stopped: None,
+                    last_status: None,
+                    leave_at_once: false,
+                    keeps_carplay_mode: false,
+                    carplay: Vec::new(),
                     actions: Vec::new(),
                 }),
             })
@@ -704,17 +885,30 @@ mod tests {
         fn attach(
             &self,
             id: &str,
+            carplay: Option<&CarPlay>,
             _shutdown: &AtomicBool,
         ) -> Result<Box<dyn AttachedEndpoint>, String> {
             let mut inner = lock(&self.inner);
             inner.actions.push(format!("attach:{id}"));
+            inner.carplay.push(carplay.is_some());
             let stopped = Arc::new(AtomicBool::new(false));
             inner.last_stopped = Some(Arc::clone(&stopped));
+            let status = if inner.leave_at_once {
+                BridgeStatus::Unplugged("device unplugged".into())
+            } else {
+                BridgeStatus::Attached
+            };
+            let status = Arc::new(Mutex::new(status));
+            inner.last_status = Some(Arc::clone(&status));
             Ok(Box::new(FakeEndpoint {
                 listen_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 42424)),
-                status: Arc::new(Mutex::new(BridgeStatus::Attached)),
+                status,
                 stopped,
             }))
+        }
+
+        fn keeps_carplay_mode(&self) -> bool {
+            lock(&self.inner).keeps_carplay_mode
         }
 
         fn install(&self, _shutdown: &AtomicBool) -> ActionOutcome {
@@ -740,11 +934,15 @@ mod tests {
         }
     }
 
-    fn spawn_fake_qmp(commands: Arc<Mutex<Vec<String>>>) -> (SocketAddr, JoinHandle<()>) {
+    /// Serves QMP for `sessions` connections.
+    fn spawn_fake_qmp(
+        sessions: usize,
+        commands: Arc<Mutex<Vec<String>>>,
+    ) -> (SocketAddr, JoinHandle<()>) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let addr = listener.local_addr().unwrap();
         let handle = thread::spawn(move || {
-            for _ in 0..2 {
+            for _ in 0..sessions {
                 let Some(mut stream) = accept_within(&listener, Duration::from_secs(5)) else {
                     break;
                 };
@@ -765,7 +963,15 @@ mod tests {
     }
 
     fn wait_for(usb: &UsbPassthrough, predicate: impl Fn(&Snapshot) -> bool) -> Snapshot {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        wait_long_for(usb, Duration::from_secs(3), predicate)
+    }
+
+    fn wait_long_for(
+        usb: &UsbPassthrough,
+        limit: Duration,
+        predicate: impl Fn(&Snapshot) -> bool,
+    ) -> Snapshot {
+        let deadline = Instant::now() + limit;
         loop {
             let snap = usb.snapshot();
             if predicate(&snap) {
@@ -779,6 +985,7 @@ mod tests {
     fn sample_device(share: ShareState) -> HostDevice {
         HostDevice {
             id: "1-2".into(),
+            identity: DeviceIdentity::new("the example"),
             vendor_id: 0x1209,
             product_id: 0x0001,
             description: "Example Flash Drive".into(),
@@ -806,7 +1013,11 @@ mod tests {
     fn a_click_stays_on_its_device_when_the_one_above_is_unplugged() {
         use eframe::egui::{self, Event, PointerButton, RawInput};
 
-        let kept = HostDevice { id: "1-3".into(), ..sample_device(ShareState::NotShared) };
+        let kept = HostDevice {
+            id: "1-3".into(),
+            identity: DeviceIdentity::new("another"),
+            ..sample_device(ShareState::NotShared)
+        };
         let ready = |devices| BackendStatus::Ready { devices, notice: None };
         let backend =
             FakeBackend::new(ready(vec![sample_device(ShareState::NotShared), kept.clone()]));
@@ -942,14 +1153,14 @@ mod tests {
     #[test]
     fn attach_hotplugs_via_qmp_and_machine_stop_detaches_cleanly() {
         let qmp_cmds = Arc::new(Mutex::new(Vec::new()));
-        let (qmp_addr, qmp_thread) = spawn_fake_qmp(Arc::clone(&qmp_cmds));
+        let (qmp_addr, qmp_thread) = spawn_fake_qmp(2, Arc::clone(&qmp_cmds));
 
         let dev = sample_device(ShareState::Shared { driver_replaced: false });
         let backend =
             FakeBackend::new(BackendStatus::Ready { devices: vec![dev.clone()], notice: None });
 
         let usb = UsbPassthrough::spawn_with(backend.clone(), || {});
-        usb.set_target(Some(qmp_addr));
+        usb.set_target(Some(Target { qmp: qmp_addr, carplay: None }));
         usb.attach(&dev);
 
         wait_for(&usb, |s| !s.busy && s.attached.len() == 1);
@@ -968,5 +1179,169 @@ mod tests {
         assert!(cmds.iter().any(|c| c.contains("chardev-add")));
         assert!(cmds.iter().any(|c| c.contains("device_add")));
         assert!(cmds.iter().any(|c| c.contains("device_del")));
+    }
+
+    /// Attaches the sample device to a machine, and pulls it out.
+    fn attach_and_unplug(backend: &Arc<FakeBackend>, qmp: SocketAddr) -> UsbPassthrough {
+        let usb = UsbPassthrough::spawn_with(backend.clone(), || {});
+        usb.set_target(Some(Target { qmp, carplay: None }));
+        usb.attach(&sample_device(ShareState::Shared { driver_replaced: false }));
+        wait_for(&usb, |s| !s.busy && s.attached.len() == 1);
+        let status = {
+            let mut inner = lock(&backend.inner);
+            inner.status = BackendStatus::Ready { devices: Vec::new(), notice: None };
+            inner.last_status.clone().unwrap()
+        };
+        *lock(&status) = BridgeStatus::Unplugged("device unplugged".into());
+        let is_unplugged = |s: &AttachedSummary| matches!(s.status, BridgeStatus::Unplugged(_));
+        let snap = wait_for(&usb, |s| s.attached.iter().any(is_unplugged));
+        assert!(matches!(snap.feedback, Some(Feedback::Note(_))));
+        usb
+    }
+
+    #[test]
+    fn an_unplugged_device_goes_back_to_the_unit_when_it_is_plugged_in_again() {
+        let dev = sample_device(ShareState::Shared { driver_replaced: false });
+        let ready = BackendStatus::Ready { devices: vec![dev], notice: None };
+        let backend = FakeBackend::new(ready.clone());
+        // Attached, detached and attached again.
+        let (qmp, qmp_thread) = spawn_fake_qmp(3, Arc::default());
+        let usb = attach_and_unplug(&backend, qmp);
+        // Also while nobody looks at the sidebar.
+        usb.set_sidebar_visible(false);
+
+        lock(&backend.inner).status = ready;
+        let snap = wait_for(&usb, |s| {
+            !s.busy && s.attached.iter().any(|a| a.status == BridgeStatus::Attached)
+        });
+        assert_eq!(snap.attached.len(), 1);
+        assert_eq!(snap.feedback, None);
+        assert_eq!(lock(&backend.inner).actions, ["attach:1-2", "attach:1-2"]);
+        drop(usb);
+        qmp_thread.join().unwrap();
+    }
+
+    #[test]
+    fn detach_ends_the_wait_for_an_unplugged_device() {
+        let dev = sample_device(ShareState::Shared { driver_replaced: false });
+        let ready = BackendStatus::Ready { devices: vec![dev], notice: None };
+        let backend = FakeBackend::new(ready.clone());
+        let (qmp, qmp_thread) = spawn_fake_qmp(2, Arc::default());
+        let usb = attach_and_unplug(&backend, qmp);
+
+        usb.detach(usb.snapshot().attached[0].id);
+        wait_for(&usb, |s| s.attached.is_empty());
+        lock(&backend.inner).status = ready;
+        // Longer than a device that is waited for takes to be attached.
+        thread::sleep(RETURN_INTERVAL + Duration::from_millis(500));
+        assert!(usb.snapshot().attached.is_empty());
+        assert_eq!(lock(&backend.inner).actions, ["attach:1-2"]);
+        drop(usb);
+        qmp_thread.join().unwrap();
+    }
+
+    /// The shared sample device, or one like it, at the port `id`.
+    fn shared_at(id: &str, identity: &str) -> HostDevice {
+        HostDevice {
+            id: id.into(),
+            identity: DeviceIdentity::new(identity),
+            ..sample_device(ShareState::Shared { driver_replaced: false })
+        }
+    }
+
+    #[test]
+    fn detach_reaches_a_device_that_came_back_at_another_port() {
+        let ready = |devices| BackendStatus::Ready { devices, notice: None };
+        let backend = FakeBackend::new(ready(vec![shared_at("1-2", "the example")]));
+        // Attached, detached, attached again and detached.
+        let (qmp, qmp_thread) = spawn_fake_qmp(4, Arc::default());
+        let usb = attach_and_unplug(&backend, qmp);
+        let attachment = usb.snapshot().attached[0].id;
+
+        // Its twin is at the old port now.
+        lock(&backend.inner).status =
+            ready(vec![shared_at("1-2", "its twin"), shared_at("1-3", "the example")]);
+        let snap = wait_for(&usb, |s| {
+            !s.busy && s.attached.iter().any(|a| a.status == BridgeStatus::Attached)
+        });
+        assert_eq!((snap.attached[0].id, &*snap.attached[0].device.id), (attachment, "1-3"));
+
+        usb.detach(attachment);
+        wait_for(&usb, |s| s.attached.is_empty());
+        assert_eq!(lock(&backend.inner).actions, ["attach:1-2", "attach:1-3"]);
+        drop(usb);
+        qmp_thread.join().unwrap();
+    }
+
+    #[test]
+    fn detach_isnt_lost_when_the_command_queue_is_full() {
+        let backend = FakeBackend::new(BackendStatus::Ready { devices: vec![], notice: None });
+        let mut usb = UsbPassthrough::spawn_with(backend, || {});
+        wait_for(&usb, |s| !s.busy);
+        // A queue nobody empties.
+        let (tx, _rx) = mpsc::sync_channel(0);
+        let worker_tx = usb.tx.replace(tx);
+        usb.detach(AttachmentId(7));
+        assert_eq!(*lock(&usb.detachments), [AttachmentId(7)]);
+        usb.tx = worker_tx;
+    }
+
+    #[test]
+    fn a_device_that_leaves_after_each_attach_is_given_up() {
+        let device = shared_at("1-2", "the example");
+        let ready = BackendStatus::Ready { devices: vec![device.clone()], notice: None };
+        let backend = FakeBackend::new(ready);
+        lock(&backend.inner).leave_at_once = true;
+        let attaches = 1 + RETURN_ATTEMPTS as usize;
+        let (qmp, qmp_thread) = spawn_fake_qmp(2 * attaches, Arc::default());
+        let usb = UsbPassthrough::spawn_with(backend.clone(), || {});
+        usb.set_target(Some(Target { qmp, carplay: None }));
+        usb.attach(&device);
+
+        let snap = wait_long_for(&usb, Duration::from_secs(30), |s| {
+            !s.busy && matches!(s.feedback, Some(Feedback::Error(_)))
+        });
+        assert!(snap.attached.is_empty());
+        thread::sleep(RETURN_INTERVAL + Duration::from_millis(500));
+        assert_eq!(lock(&backend.inner).actions.len(), attaches);
+        drop(usb);
+        qmp_thread.join().unwrap();
+    }
+
+    #[test]
+    fn only_a_backend_that_keeps_an_iphones_mode_gets_what_carplay_needs() {
+        for keeps in [false, true] {
+            let device = shared_at("1-2", "the example");
+            let ready = BackendStatus::Ready { devices: vec![device.clone()], notice: None };
+            let backend = FakeBackend::new(ready);
+            lock(&backend.inner).keeps_carplay_mode = keeps;
+            let (qmp, qmp_thread) = spawn_fake_qmp(1, Arc::default());
+            let usb = UsbPassthrough::spawn_with(backend.clone(), || {});
+            let carplay = CarPlay { gadget: qmp, pairings: "pairings".into() };
+            usb.set_target(Some(Target { qmp, carplay: Some(carplay) }));
+            usb.attach(&device);
+            wait_for(&usb, |s| !s.busy && s.attached.len() == 1);
+            assert_eq!(lock(&backend.inner).carplay, [keeps]);
+            drop(usb);
+            qmp_thread.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_device_is_known_at_another_port_but_not_taken_for_its_twin() {
+        let ready = |devices| BackendStatus::Ready { devices, notice: None };
+        let unplugged = Unplugged {
+            id: AttachmentId(1),
+            device: shared_at("1-2", "the example"),
+            reason: String::new(),
+            attempts: 0,
+        };
+        let returned = |devices| unplugged.returned(&ready(devices)).map(|device| device.id);
+        let twin = |id| shared_at(id, "its twin");
+        assert_eq!(returned(vec![twin("1-2"), twin("1-7")]), None);
+        let moved = shared_at("1-3", "the example");
+        assert_eq!(returned(vec![twin("1-2"), moved.clone()]).as_deref(), Some("1-3"));
+        let unshared = HostDevice { share: ShareState::NotShared, ..moved };
+        assert_eq!(returned(vec![unshared]), None);
     }
 }

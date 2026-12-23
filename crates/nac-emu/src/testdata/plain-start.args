@@ -63,6 +63,10 @@ virtserialport,chardev=radio,name=nac-radio
 socket,id=mfi,host=127.0.0.1,port=4551,server=on,wait=off
 -device
 virtserialport,chardev=mfi,name=nac-mfi
+-chardev
+socket,id=usb-gadget,host=127.0.0.1,port=4555,server=on,wait=off
+-device
+virtserialport,chardev=usb-gadget,name=nac-usb-gadget
 -drive
 if=none,id=rootfs,format=raw,readonly=on,file=/fw/rootfs,,1.fsn
 -device

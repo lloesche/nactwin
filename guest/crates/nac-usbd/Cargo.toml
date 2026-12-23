@@ -1,0 +1,16 @@
+[package]
+name = "nac-usbd"
+version = "0.1.0"
+description = "The emulated USB device role: joins the head unit's USB gadget to the host over the gadget link while the unit is a USB device"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# A static std binary for the machine's own architecture, like nac-vucd (see the Makefile's
+# `guest-native` target).
+
+[dependencies]
+guest-daemon = { path = "../guest-daemon" }
+libc = "0.2"
+nac-image = { path = "../../../crates/nac-image" }
+nac-link = { path = "../../../crates/nac-link" }

@@ -374,6 +374,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nac-usbd"
+version = "0.1.0"
+dependencies = [
+ "guest-daemon",
+ "libc",
+ "nac-image",
+ "nac-link",
+]
+
+[[package]]
 name = "nac-vlow-test"
 version = "0.1.0"
 dependencies = [

@@ -98,6 +98,15 @@ pub const CSR_LINK_MODULE_PATH: &str = "/usr/lib/nac-emu/nac_csr_link.ko";
 /// without it.
 pub const POWER_ON_DIR: &str = "/usr/lib/nac-emu/power-on";
 
+/// The name of the virtio serial port carrying the gadget link (the unit's USB gadget while the
+/// unit is a USB device, see `nac_link::gadget_link`) between the guest's virtual device
+/// controller, joined to the port by `nac-usbd`, and the gadget's USB host.
+pub const USB_GADGET_PORT_NAME: &str = "nac-usb-gadget";
+
+/// Where the payload installs the USB device role's daemon, `nac-usbd`, which the emulation
+/// overlay's `nac-emu-usb.service` runs.
+pub const USB_DAEMON_PATH: &str = "/usr/lib/nac-emu/usbd";
+
 /// The name of the virtio serial port carrying the radio link (the stations on air where the
 /// car is, and what the tuners are on, see the `nac-dirana` crate) to the emulated Dirana3 in
 /// the guest.

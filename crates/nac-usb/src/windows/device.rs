@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::backend::{HostDevice, ShareState};
+use crate::backend::{DeviceIdentity, HostDevice, ShareState};
 
 use super::process::run_command_capture;
 use super::resolve_usbipd_exe;
@@ -50,13 +50,17 @@ struct RawDevice {
     persisted_guid: Option<String>,
 }
 
+fn parse_state(json: &str) -> Result<RawState, serde_json::Error> {
+    serde_json::from_str(json.trim_start_matches('\u{feff}'))
+}
+
 /// Parses the JSON output of `usbipd state` into currently connected host USB devices.
 ///
 /// Persisted devices that are currently unplugged have a `null` `BusId` and are skipped. Entries
 /// with missing or unparseable VID/PID or invalid bus ids are ignored rather than failing the
 /// whole list.
 pub(super) fn parse_usbipd_state(json: &str) -> Result<Vec<HostDevice>, serde_json::Error> {
-    let raw: RawState = serde_json::from_str(json.trim_start_matches('\u{feff}'))?;
+    let raw = parse_state(json)?;
     let mut devices = Vec::new();
     for entry in raw.devices {
         let Some(id) = entry.bus_id.map(|s| s.trim().to_owned()).filter(|s| is_valid_bus_id(s))
@@ -80,7 +84,8 @@ pub(super) fn parse_usbipd_state(json: &str) -> Result<Vec<HostDevice>, serde_js
             (None, Some(_)) => ShareState::Shared { driver_replaced: entry.is_forced },
             (None, None) => ShareState::NotShared,
         };
-        devices.push(HostDevice { id, vendor_id, product_id, description, share });
+        let identity = identity(&instance_id, &id);
+        devices.push(HostDevice { id, identity, vendor_id, product_id, description, share });
     }
     devices.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(devices)
@@ -108,15 +113,52 @@ fn parse_vid_pid(instance_id: &str) -> Option<(u16, u16)> {
     Some((vid, pid))
 }
 
+/// The device's identity from its instance id, whose last part is the device's serial number, or for
+/// a device without one, a number Windows makes for the port, which contains `&`. Such a device is
+/// known at the same port only.
+fn identity(instance_id: &str, bus_id: &str) -> DeviceIdentity {
+    let id = instance_id.to_ascii_uppercase();
+    let (_, last) = id.rsplit_once('\\').unwrap_or_default();
+    if last.is_empty() || last.contains('&') {
+        DeviceIdentity::new(format!("{id} at {bus_id}"))
+    } else {
+        DeviceIdentity::new(id)
+    }
+}
+
 fn extract_hex4(haystack: &str, prefix: &str) -> Option<u16> {
     let start = haystack.find(prefix)? + prefix.len();
     let digits = haystack.get(start..start + 4)?;
     u16::from_str_radix(digits, 16).ok()
 }
 
-/// Queries `usbipd state` on the host, killing the subprocess promptly if `shutdown` is set or
-/// [`ENUMERATE_TIMEOUT`] elapses.
+/// The devices `usbipd state` lists now.
 pub(super) fn enumerate_usbipd(shutdown: &AtomicBool) -> Result<Vec<HostDevice>, EnumerateError> {
+    parse_usbipd_state(&read_state(shutdown)?).map_err(unreadable)
+}
+
+/// The Windows PnP instance id of the device now at `bus_id`. It may contain the serial number, so
+/// it doesn't belong in logs or messages.
+pub(super) fn instance_id(bus_id: &str, shutdown: &AtomicBool) -> Result<String, String> {
+    let state = read_state(shutdown).and_then(|json| parse_state(&json).map_err(unreadable));
+    let state = state.map_err(|err| match err {
+        EnumerateError::NotInstalled => "usbipd-win is not installed".to_owned(),
+        EnumerateError::Failed(message) => message,
+    })?;
+    let mut devices = state.devices.into_iter();
+    devices
+        .find(|device| device.bus_id.as_deref().map(str::trim) == Some(bus_id))
+        .and_then(|device| device.instance_id)
+        .ok_or_else(|| "it isn't plugged in any more".to_owned())
+}
+
+fn unreadable(err: serde_json::Error) -> EnumerateError {
+    EnumerateError::Failed(format!("unreadable usbipd state JSON: {err}"))
+}
+
+/// Runs `usbipd state` on the host, killing the subprocess promptly if `shutdown` is set or
+/// [`ENUMERATE_TIMEOUT`] elapses.
+fn read_state(shutdown: &AtomicBool) -> Result<String, EnumerateError> {
     let Some(exe) = resolve_usbipd_exe() else {
         return Err(EnumerateError::NotInstalled);
     };
@@ -127,8 +169,7 @@ pub(super) fn enumerate_usbipd(shutdown: &AtomicBool) -> Result<Vec<HostDevice>,
         MAX_STATE_OUTPUT,
         shutdown,
     ) {
-        Ok(output) => parse_usbipd_state(&output)
-            .map_err(|err| EnumerateError::Failed(format!("unreadable usbipd state JSON: {err}"))),
+        Ok(output) => Ok(output),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Err(EnumerateError::NotInstalled),
         Err(err) => Err(EnumerateError::Failed(err.to_string())),
     }
@@ -193,6 +234,19 @@ mod tests {
         assert_eq!(devices[2].id, "3-1");
         assert_eq!(devices[2].vid_pid(), "1209:0003");
         assert_eq!(devices[2].share, ShareState::NotShared);
+    }
+
+    #[test]
+    fn a_device_is_known_by_its_serial_number_or_else_by_its_port() {
+        let stick = r"USB\VID_1209&PID_0001\TESTSERIAL0001";
+        assert_eq!(identity(stick, "1-2"), identity(&stick.to_lowercase(), "2-4"));
+        assert_ne!(
+            identity(stick, "1-2"),
+            identity(r"USB\VID_1209&PID_0001\TESTSERIAL0002", "1-2")
+        );
+        let nameless = r"USB\VID_1209&PID_0001\5&1A2B3C4D&0&2";
+        assert_eq!(identity(nameless, "1-2"), identity(nameless, "1-2"));
+        assert_ne!(identity(nameless, "1-2"), identity(nameless, "1-3"));
     }
 
     #[test]

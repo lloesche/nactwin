@@ -6,17 +6,17 @@
 //! - [`elevated`]: thin `ShellExecuteExW` (`"runas"`) FFI for `usbipd bind`, `usbipd unbind`, and
 //!   the opt-in firewall restriction;
 //! - [`firewall`]: read-only inspection of the `usbipd` inbound Windows Firewall rule;
-//! - [`descriptor`], [`usbip`], [`state`], [`bridge`]: bridging a shared device over loopback
+//! - [`hub`]: refusing devices the driver of `usbipd-win` can't take safely;
+//! - [`state`], [`bridge`]: bridging a shared device over loopback
 //!   USB/IP v1.1.1 into a loopback `usb-redir` v0.7 TCP endpoint for QEMU.
 
 mod bridge;
-mod descriptor;
 mod device;
 mod elevated;
 mod firewall;
+mod hub;
 mod process;
 mod state;
-mod usbip;
 
 use std::ffi::OsStr;
 use std::io;
@@ -27,8 +27,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::backend::{
-    ActionOutcome, AttachedEndpoint, BackendStatus, BridgeStatus, SecurityNotice, SetupAction,
-    UsbBackend,
+    ActionOutcome, AttachedEndpoint, BackendStatus, BridgeStatus, CarPlay, SecurityNotice,
+    SetupAction, UsbBackend,
 };
 
 use self::bridge::UsbBridge;
@@ -52,6 +52,11 @@ const INSTALL_DIAGNOSTIC_CAP: usize = 64 * 1024;
 const ERROR_INSTALL_USEREXIT: i32 = 1602;
 /// `HRESULT_FROM_WIN32(ERROR_CANCELLED)` returned by `winget` when MSI UAC is declined.
 const HRESULT_CANCELLED: i32 = 0x8007_04C7u32 as i32;
+/// `true` turns wired CarPlay on, in the app and in its machines. It has to stay `false` with
+/// `usbipd-win`: that restarts the port of a device it attaches, with which an iPhone forgets its
+/// CarPlay mode, and one that kept it would have more configurations than its driver can take (see
+/// [`hub`]).
+const KEEPS_CARPLAY_MODE: bool = false;
 
 impl AttachedEndpoint for UsbBridge {
     fn listen_addr(&self) -> SocketAddr {
@@ -80,7 +85,7 @@ pub(crate) struct WindowsBackend {
 
 impl WindowsBackend {
     pub(crate) fn new() -> Self {
-        Self { usbip_addr: usbip::DEFAULT_ADDR, firewall_cache: Mutex::new(None) }
+        Self { usbip_addr: nac_link::usbip::DEFAULT_ADDR, firewall_cache: Mutex::new(None) }
     }
 
     fn invalidate_firewall_cache(&self) {
@@ -154,10 +159,21 @@ impl UsbBackend for WindowsBackend {
         )
     }
 
-    fn attach(&self, id: &str, shutdown: &AtomicBool) -> Result<Box<dyn AttachedEndpoint>, String> {
-        UsbBridge::start(self.usbip_addr, id, shutdown)
+    fn attach(
+        &self,
+        id: &str,
+        carplay: Option<&CarPlay>,
+        shutdown: &AtomicBool,
+    ) -> Result<Box<dyn AttachedEndpoint>, String> {
+        // Before anything claims the device, every time: a phone changes its configurations.
+        hub::check_configurations(&device::instance_id(id, shutdown)?)?;
+        UsbBridge::start(self.usbip_addr, id, carplay, shutdown)
             .map(|bridge| Box::new(bridge) as Box<dyn AttachedEndpoint>)
             .map_err(|err| err.to_string())
+    }
+
+    fn keeps_carplay_mode(&self) -> bool {
+        KEEPS_CARPLAY_MODE
     }
 
     fn install(&self, shutdown: &AtomicBool) -> ActionOutcome {

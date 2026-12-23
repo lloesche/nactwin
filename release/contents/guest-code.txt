@@ -6,6 +6,7 @@ f aarch64/nac-gnssd
 f aarch64/nac-init
 f aarch64/nac-lvdsd
 f aarch64/nac-mfid
+f aarch64/nac-usbd
 f aarch64/nac-vucd
 f armv7/libegl.so
 f armv7/libnme_carplay_sha256.so
@@ -22,4 +23,5 @@ f x86_64/nac-gnssd
 f x86_64/nac-init
 f x86_64/nac-lvdsd
 f x86_64/nac-mfid
+f x86_64/nac-usbd
 f x86_64/nac-vucd

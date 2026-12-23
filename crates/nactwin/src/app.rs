@@ -37,10 +37,11 @@ use crate::session::{Phase, Session};
 use crate::settings::{Place, UserSettings};
 use crate::sidebar::{DisplayInfo, RouteCommand, Sidebar, SidebarAction, SidebarView};
 use crate::ssh::{SshExecutor, SshForward};
-use crate::usb::UsbPassthrough;
+use crate::usb::{Target as UsbTarget, UsbPassthrough};
 use crate::vnc::{self, VncClient};
 use crate::vuc::{VucSession, VucStatus};
 
+use nac_usb::CarPlay;
 use nac_vuc::can::{ClusterDisplayMode, DriveButton, VehicleSettings};
 use nac_vuc::protocol::HostMessage;
 
@@ -114,6 +115,8 @@ pub struct NactwinApp {
     /// The devices' activity: what reads it, and the lights it makes.
     activity: Monitor,
     lights: Board,
+    /// The folder of the pairings with iPhones (`nac-iphone`).
+    pairings: PathBuf,
     /// Physical host USB devices bridged to the running machine.
     usb: UsbPassthrough,
     /// Runtime SSH port forwarding managed through QEMU's monitor (QMP).
@@ -149,6 +152,7 @@ impl NactwinApp {
         style(ctx);
         session.set_settings(config.settings.effective());
         session.add_files(config.files);
+        let pairings = config.data_dir.join("pairings");
         let sidebar = Sidebar::new(config.data_dir, config.machine_dir, config.settings);
         let mut dashboard = Dashboard::new(ctx, config.telematics_box);
         dashboard.cluster_guidance = config.cluster_guidance;
@@ -208,6 +212,7 @@ impl NactwinApp {
                 Monitor::spawn(move || ctx.request_repaint())
             },
             lights: Board::default(),
+            pairings,
             usb: {
                 let ctx = ctx.clone();
                 UsbPassthrough::spawn(move || ctx.request_repaint())
@@ -678,19 +683,22 @@ impl NactwinApp {
         telematics_box.button(button, down);
     }
 
-    /// The running machine's QMP endpoint for physical USB passthrough; cleared as soon as the
-    /// unit switches off or stops so attached devices return to the host at once.
-    fn usb_target(&self) -> Option<SocketAddr> {
-        match self.session.phase() {
-            Phase::Running { endpoints, .. } => endpoints.qmp,
-            _ => None,
-        }
+    /// Where the running machine takes physical USB devices; cleared as soon as the unit switches
+    /// off or stops so attached devices return to the host at once.
+    fn usb_target(&self) -> Option<UsbTarget> {
+        let Phase::Running { endpoints, .. } = self.session.phase() else { return None };
+        let carplay =
+            endpoints.usb_gadget.map(|gadget| CarPlay { gadget, pairings: self.pairings.clone() });
+        endpoints.qmp.map(|qmp| UsbTarget { qmp, carplay })
     }
 
     /// The running local machine's QMP endpoint for runtime SSH forwarding; `None` when stopped,
     /// switching off, attached externally, or running without a telematics box (`--no-atb`).
     fn ssh_target(&self) -> Option<SocketAddr> {
-        (self.telematics_box && self.attach.is_none()).then(|| self.usb_target()).flatten()
+        (self.telematics_box && self.attach.is_none())
+            .then(|| self.usb_target())
+            .flatten()
+            .map(|target| target.qmp)
     }
 
     fn update_qmp_services(&mut self) {
@@ -1231,6 +1239,7 @@ mod tests {
             vuc: None,
             touch: None,
             position: None,
+            usb_gadget: None,
         }
     }
 

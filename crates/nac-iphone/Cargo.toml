@@ -1,0 +1,24 @@
+[package]
+name = "nac-iphone"
+version = "0.1.0"
+description = "The USB bridge between an iPhone and the emulated head unit's wired CarPlay: the USB host of both, an iPhone left a device and the unit's gadget"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+log = "0.4"
+nac-emu = { path = "../nac-emu" }
+nac-link = { path = "../nac-link" }
+plist = { version = "1", default-features = false, features = ["serde"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+rsa = { version = "0.9", features = ["sha2"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+thiserror.workspace = true
+uuid = { version = "1", features = ["v4"] }
+x509-cert = { version = "0.2", features = ["builder"] }
+
+[features]
+# The simulated iPhone and the simulated unit's gadget, for the tests of crates built on this one.
+testing = ["nac-link/testing"]

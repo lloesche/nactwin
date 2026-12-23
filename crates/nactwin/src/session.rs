@@ -1084,6 +1084,7 @@ mod tests {
             vuc: None,
             touch: None,
             position: None,
+            usb_gadget: None,
         }
     }
 
@@ -1676,6 +1677,7 @@ mod tests {
                     vuc: None,
                     touch: None,
                     position: None,
+                    usb_gadget: None,
                 })
             }
             fn take_console(&mut self) -> Option<std::net::TcpStream> {
@@ -1773,6 +1775,7 @@ mod tests {
                     vuc: None,
                     touch: None,
                     position: None,
+                    usb_gadget: None,
                 })
             }
             fn take_console(&mut self) -> Option<std::net::TcpStream> {

@@ -181,7 +181,7 @@ jobs:
         run: |
           part=data/guest-code
           for arch in x86_64 aarch64; do
-            for program in nac-init nac-vucd nac-lvdsd nac-gnssd nac-diranad nac-csrd nac-mfid; do
+            for program in nac-init nac-vucd nac-lvdsd nac-gnssd nac-diranad nac-csrd nac-mfid nac-usbd; do
               install -Dm 0755 "target/$arch-unknown-linux-musl/release/$program" "$part/$arch/$program"
             done
           done

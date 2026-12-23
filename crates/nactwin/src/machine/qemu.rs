@@ -146,6 +146,8 @@ pub struct QemuLauncher {
     runtime: Runtime,
     machine_dir: PathBuf,
     telematics_box: bool,
+    /// The host's USB devices are on the unit's OTG port.
+    usb_otg: bool,
     /// The unit's sound plays on the PC (else nowhere).
     sound: bool,
     broadcast: Option<BroadcastSource>,
@@ -166,6 +168,7 @@ impl QemuLauncher {
             runtime,
             machine_dir: machine_dir.into(),
             telematics_box: true,
+            usb_otg: false,
             sound: true,
             broadcast,
             identity: None,
@@ -203,6 +206,12 @@ impl QemuLauncher {
         }
     }
 
+    /// Machines whose firmware may have an iPhone switch USB roles for wired CarPlay, for a USB
+    /// backend that can carry it out ([`nac_usb::UsbBackend::keeps_carplay_mode`]).
+    pub fn with_usb_otg(self, usb_otg: bool) -> Self {
+        Self { usb_otg, ..self }
+    }
+
     fn config(&self, image: &BootImage) -> Result<MachineConfig, MachineError> {
         let dir = &self.machine_dir;
         let update = Update {
@@ -222,6 +231,7 @@ impl QemuLauncher {
         );
         config.emmc.maps = image.maps.clone();
         config.atb = self.telematics_box;
+        config.usb_otg = self.usb_otg;
         // The unit's sound plays on the PC's default output device, unless quiet.
         config.sound = if self.sound { Sound::Host } else { Sound::Silent };
         config.payload = self
@@ -294,6 +304,7 @@ impl Launcher for QemuLauncher {
             vuc: Some(started.vuc),
             touch: Some(started.touch),
             position: Some(started.position),
+            usb_gadget: Some(started.usb_gadget),
         };
         log::info!("the car is parked at {:?}", settings.place);
         let car_settings = CarSettings {
@@ -943,6 +954,7 @@ mod tests {
             vuc,
             touch: None,
             position: None,
+            usb_gadget: None,
         }
     }
 

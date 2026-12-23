@@ -8,6 +8,7 @@ use std::io;
 use std::path::Path;
 
 use nac_image::boot::{PAYLOAD_DIR, VUC_CONFIG_PATH};
+use nac_image::emulation::usb::{OTG_LINK, OTG_UDEV_RULE};
 
 use crate::{Context, Error, MachineConfig, bootloader, cpio};
 
@@ -54,20 +55,29 @@ pub(crate) fn write(config: &MachineConfig, choice: &bootloader::Choice) -> Resu
     let init = fs::read(&config.init).context(|| format!("reading {}", config.init.display()))?;
     let qemu_arm =
         fs::read(&config.qemu_arm).context(|| format!("reading {}", config.qemu_arm.display()))?;
+    let payload = payload(config, choice.firmware_installed);
+    let initramfs =
+        build(&init, &qemu_arm, &payload).map_err(|err| Error::Config(err.to_string()))?;
+    let initramfs_path = config.initramfs_path();
+    fs::write(&initramfs_path, initramfs)
+        .context(|| format!("writing {}", initramfs_path.display()))
+}
+
+/// The guest files of this boot: the configured ones, and those that carry the machine's settings.
+fn payload(config: &MachineConfig, firmware_installed: bool) -> Vec<GuestFile> {
     let mut payload = config.payload.clone();
-    if choice.firmware_installed {
+    if firmware_installed {
         payload.push(GuestFile::new(
             nac_image::emulation::update_system::FIRMWARE_INSTALLED,
             [],
             0o644,
         ));
     }
+    if config.usb_otg {
+        payload.push(GuestFile::new(OTG_UDEV_RULE, OTG_LINK, 0o644));
+    }
     payload.push(GuestFile::new(VUC_CONFIG_PATH, config.vuc.text().into_bytes(), 0o644));
-    let initramfs =
-        build(&init, &qemu_arm, &payload).map_err(|err| Error::Config(err.to_string()))?;
-    let initramfs_path = config.initramfs_path();
-    fs::write(&initramfs_path, initramfs)
-        .context(|| format!("writing {}", initramfs_path.display()))
+    payload
 }
 
 /// Builds the initramfs image (an uncompressed newc cpio archive), embedding `init` at `/init`,
@@ -103,6 +113,17 @@ pub fn build(init: &[u8], qemu_arm: &[u8], payload: &[GuestFile]) -> io::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_otg_port_is_installed_only_where_the_machine_has_it() {
+        let mut config = crate::machine::tests::config();
+        let has_port = |config: &MachineConfig| {
+            payload(config, false).iter().any(|file| file.path == OTG_UDEV_RULE)
+        };
+        assert!(!has_port(&config), "it is off by default");
+        config.usb_otg = true;
+        assert!(has_port(&config));
+    }
 
     /// Names in archive order, from the raw bytes (the cpio tests check the format itself).
     fn names(archive: &[u8]) -> Vec<String> {

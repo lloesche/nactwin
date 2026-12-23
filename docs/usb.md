@@ -98,6 +98,12 @@ Guest Linux xhci-pci → udev / libusb → firmware usbmgr
 - **One-shot elevation:** sharing, stopping sharing, and the opt-in firewall restriction run single
   commands elevated through a thin Win32 `ShellExecuteExW` (`"runas"`) FFI layer inside the Windows
   backend so `nactwin` itself never runs as administrator.
+- **Attach check:** before every attach, the backend asks the hub the device is on for its device
+  descriptor, which claims nothing and needs no administrator privileges, and refuses a device with
+  more than four configurations, or one whose number of configurations can't be found out. The
+  driver `usbipd-win` puts on an attached device, `VBoxUSB`, copies all of them into a table of four
+  in kernel memory without checking their number. An iPhone has four; in its CarPlay mode it has
+  six until it is unplugged.
 - **Protocol bridge:** imports the chosen bus id via USB/IP `OP_REQ_IMPORT`, fetches the device's
   USB configuration descriptors, binds an ephemeral loopback TCP listener, and translates
   `usb-redir` packets (`Control`, `Bulk`, `Interrupt`, `Reset`, `SetConfiguration`,
@@ -159,6 +165,13 @@ step displays a Windows UAC prompt.
 4. **Attach and detach (no elevation):** with the head unit running, click **Attach** next to any
    shared device. Click **Detach** — or switch off the head unit / close `nactwin` — to return the
    device to Windows immediately.
+   An attached device that is unplugged stays in the list and goes back to the head unit by itself
+   when it is plugged in again, at the same port or another, until you click **Detach** or the head
+   unit is switched off. The same brings back a device that leaves the bus on its own, as a phone
+   does to change its configurations. The device is known by its serial number; one without comes
+   back at the same port only. One that leaves again and again, never staying for ten seconds, is
+   given up after five attempts. A failure of the connection to `usbipd-win` is no unplugging: the
+   device is detached. Nothing of this is saved: the app forgets it when it closes.
 5. **Stop sharing:** click **Stop sharing** next to any shared device to unbind it via elevated
    `usbipd unbind --busid <id>`.
 
@@ -198,12 +211,70 @@ You can also uninstall **usbipd-win** from Windows Settings → Installed apps a
   `StartIsoStream` and `StopIsoStream` requests are answered with `Invalid` cleanly so the guest
   does not wedge.
 
-## Open questions
+## Wired CarPlay: the USB role switch
 
-- **iPhone wired CarPlay USB role switch:** During wired CarPlay negotiation, an iPhone switches
-  its USB role/configuration and disconnects/re-enumerates on the bus. How `usbipd-win` and the
-  guest handle that disconnect and re-enumeration is untested and may break or prevent wired
-  CarPlay passthrough over USB/IP. Live testing with an iPhone is still open.
+For wired CarPlay the unit gives up being the USB host. `ipod-player` asks the iPhone whether it can
+do CarPlay (vendor request `0x53`), opens its gadget (FunctionFS at `/dev/ffs-conti`), asks the
+iPhone to become the host (`0x51`), waits up to two seconds for it to leave the bus, writes `1` to
+`/sys/bus/platform/devices/ci_hdrc.0/inputs/usbmode`, and gives its new host four seconds to
+configure the gadget: iAP2 on two bulk endpoints of a vendor interface (class `ff/f0`), and an NCM
+network function. None of the firmware's programs makes the unit a host again, so the controller has
+to do that when the cable is pulled.
+
+**It is off with `usbipd-win`**, which can't take an iPhone over in its CarPlay mode (see below).
+The backend says so (`UsbBackend::keeps_carplay_mode`), and everything follows from that: the
+machine gets no OTG port (`/dev/usbotg1`), so the firmware never asks an iPhone to switch roles, and
+the bridge neither answers the request nor sends `0x52`. An iPhone is a USB device like any other
+then.
+
+A PC's USB port is always the host, so an iPhone on it can't become one.
+[`nac-iphone`](../crates/nac-iphone) stands between the two. It leaves the iPhone a device, as other
+CarPlay receivers do, and is the host of both:
+
+```text
+unit's gadget ── usbip-vudc ── nac-usbd ── gadget link ── nac-iphone ── USB/IP server ── iPhone
+  iAP2 (FunctionFS)                                       iAP2 bytes      usbmux → lockdown → carkit
+  network (NCM)                                           Ethernet        network (NCM)
+```
+
+- **In the guest.** The kernel's `usbip-vudc` is the device controller the emulated board lacks.
+  `nac-usb-device.patch` adds the role input `ci_hdrc.0` and gives `g_ffs` the unit's
+  configuration, FunctionFS with NCM. While the role is "device" and a host is on the link,
+  [`nac-usbd`](../guest/crates/nac-usbd) connects the controller to the virtio serial port
+  `nac-usb-gadget` (`nac_link::gadget_link`), and it takes the role back when the cable is
+  pulled, or when no host has come within ten seconds. `mms-device-monitor` lets an iPhone switch
+  roles only on the unit's OTG port, which it knows by the link `/dev/usbotg1`: in a machine with
+  an OTG port (`MachineConfig::usb_otg`, `nac-boot --usb-otg present`), a udev rule gives it to the
+  devices on the primary USB controller other than hubs and the telematics box.
+- **Before the switch** the iPhone is passed through like any device. `nac-usb` answers the request
+  `0x51` itself, takes the iPhone off the unit's bus and hands over to `nac-iphone`. No other
+  device is treated differently.
+- **The iPhone's side.** The vendor request `0x52` (value 0, index 4) makes it leave the bus and
+  come back with two more configurations, 5 and 6, which have NCM functions besides the
+  multiplexor. iAP2 with a car is the service `com.apple.carkit.service`, which lockdown starts for
+  a paired host over TLS. The first time, the iPhone asks its user to trust the computer; it does
+  so again only if it has forgotten the pairing (`InvalidHostID`). While it is locked, the bridge
+  waits for up to two minutes. The pairing's keys are made at random for each iPhone and kept in the
+  app's data folder (`pairings/`), readable by their owner only where the platform has such
+  permissions. In TLS, the iPhone has to show the certificate the pairing made for it
+  (`DeviceCertificate`). That it does is untested on a real iPhone.
+- **What the bridge doesn't do.** It carries iAP2 and Ethernet frames without looking into them. The
+  CarPlay authentication is between the unit's software and the iPhone.
+
+**`usbipd-win` ends the iPhone's CarPlay mode.** It cycles the hub's port whenever it attaches or
+detaches a device, which is an unplugging to the device, and an iPhone then forgets the
+configurations `0x52` gave it. Measured with an iPhone and `usbipd-win` 5.3.0: after `0x52` it is
+back after about 1.5 s with six configurations, and the next attach finds it with four. If it kept
+all six, `VBoxUSB` would write beyond its table of four, and it can't select configuration 5 or 6
+anyway. So on Windows a real iPhone needs another way to be taken over after `0x52`; the rest of the
+bridge only needs a USB/IP server that leaves the port alone and takes all configurations.
+
+To run the firmware's own role switch with a simulated iPhone, start a machine with
+`nac-boot --usb-otg present --qmp-port <a> --usb-gadget-port <b>` and, once the unit is up:
+
+```sh
+NAC_QMP_PORT=<a> NAC_GADGET_PORT=<b> cargo test --release -p nac-usb booted_unit -- --ignored
+```
 
 ## Status
 
@@ -235,6 +306,18 @@ You can also uninstall **usbipd-win** from Windows Settings → Installed apps a
     (`0x0424:0x4604`) enumerates on Bus 3, device 2 (`/dev/bus/usb/003/002`), and its Hub Feature
     Controller (`0x0424:0x2530`) on Bus 3, device 3 (`/dev/bus/usb/003/003`); `/sys/class/net`
     contains only `lo` and `usb0`.
-- **Open:** live testing with an iPhone (wired CarPlay USB role switch) and other USB device
-  classes (e.g. Android Auto / MTP phones, HID input devices across unplug/replug), and Linux /
-  macOS backends.
+  - Wired CarPlay's USB side with a simulated iPhone: loopback tests of the whole bridge (role
+    switch, re-enumeration, usbmux, pairing, TLS, iAP2 bytes and Ethernet both ways, both ends'
+    leaving), and the same against the firmware on a booted unit: `ipod-player` asks for the role
+    switch, its gadget is configured by the bridge, its first iAP2 bytes reach the simulated
+    iPhone's carkit service, and pings pass over its NCM interface.
+  - With a real, locked iPhone through `usbipd-win`: the answer to `0x53` (CarPlay), the
+    configurations `0x52` brings, their loss at the next attach, and the opening of usbmux and of a
+    connection to lockdown. On a booted unit, the firmware asks it for the role switch and becomes a
+    USB device; the bridge then ends as described above.
+  - An unplugged device's return to the unit at another port, but not its twin's; Detach reaching it
+    there or ending the wait for it; giving up on a device that leaves after each attach; and the
+    refusal of a device with more than four configurations: unit tests with a simulated host.
+- **Open:** with a real iPhone, pairing, `com.apple.carkit.service` and everything after it; a way on
+  Windows to take an iPhone over in its CarPlay mode; other USB device classes (e.g. Android Auto /
+  MTP phones, HID input devices across unplug/replug); and Linux / macOS backends.

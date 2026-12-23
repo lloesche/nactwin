@@ -7,13 +7,16 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 
+use nac_iphone::is_role_switch;
 use nac_link::usbredir::{
     DeviceConnect, EndpointInfo, GuestPacket, HostPacket, InterfaceInfo, MAX_TRANSFER_DATA, Setup,
     Status,
 };
 
-use super::descriptor::{Configuration, control_endpoints};
-use super::usbip::{CmdSubmit, CmdUnlink, Direction, ImportedDevice, UsbIpReply, errno_to_status};
+use nac_link::usb_descriptor::{Configuration, control_endpoints};
+use nac_link::usbip::{
+    CmdSubmit, CmdUnlink, Direction, ImportedDevice, UsbIpReply, errno_to_status,
+};
 
 /// Upper bound on concurrent in-flight USB/IP submissions so a misbehaving guest cannot grow host
 /// memory without limit.
@@ -38,6 +41,8 @@ pub enum BridgeAction {
     Submit(CmdSubmit),
     /// Cancel a previously submitted URB on the USB/IP server.
     Unlink(CmdUnlink),
+    /// The unit asked the iPhone to become the USB host, and the iPhone has left the unit's bus.
+    SwitchRoles,
 }
 
 /// Wire parameters for a USB/IP submission before assigning `seqnum` and `devid`.
@@ -155,11 +160,13 @@ struct Pending {
 #[derive(Debug)]
 pub struct BridgeState {
     device: ImportedDevice,
+    /// Whether an iPhone's role switch is the bridge's to carry out rather than the iPhone's.
+    switches_roles: bool,
     configurations: BTreeMap<u8, Configuration>,
     active_config: u8,
     alt_settings: BTreeMap<u8, u8>,
     /// Monotonic counter shifted left by 1 so bit 0 encodes transfer direction (odd = IN, even =
-    /// OUT; see [`super::usbip::seqnum_is_in`]).
+    /// OUT; see [`nac_link::usbip::seqnum_is_in`]).
     next_seq_counter: u32,
     in_flight: HashMap<u32, Pending>,
     in_flight_bytes: usize,
@@ -186,6 +193,7 @@ impl BridgeState {
         };
         Self {
             device,
+            switches_roles: false,
             configurations: by_value,
             active_config,
             alt_settings: BTreeMap::new(),
@@ -196,6 +204,12 @@ impl BridgeState {
             unlinks: HashMap::new(),
             interrupt_streams: BTreeMap::new(),
         }
+    }
+
+    /// Has the request that an iPhone switch roles answered here ([`BridgeAction::SwitchRoles`]).
+    pub fn switch_roles(mut self) -> Self {
+        self.switches_roles = true;
+        self
     }
 
     /// Number of currently tracked in-flight submissions.
@@ -291,6 +305,16 @@ impl BridgeState {
             }
             GuestPacket::CancelDataPacket { id } => self.cancel_by_redir_id(id),
             GuestPacket::Control { id, endpoint, setup, data } => {
+                if self.switches_roles && is_role_switch(self.device.vendor_id, &setup) {
+                    let (status, data) = (Status::Success, Vec::new());
+                    let answer =
+                        HostPacket::Control { id, endpoint, setup, status, length: 0, data };
+                    return vec![
+                        BridgeAction::Qemu(answer),
+                        BridgeAction::Qemu(HostPacket::DeviceDisconnect),
+                        BridgeAction::SwitchRoles,
+                    ];
+                }
                 let kind = PendingKind::Control { id, endpoint, setup };
                 if !setup.is_in() && data.len() != usize::from(setup.length) {
                     return self.reject(&kind, Status::Invalid);
@@ -816,9 +840,9 @@ impl BridgeState {
 
 #[cfg(test)]
 mod tests {
-    use super::super::descriptor::parse_configuration;
-    use super::super::usbip::seqnum_is_in;
     use super::*;
+    use nac_link::usb_descriptor::parse_configuration;
+    use nac_link::usbip::seqnum_is_in;
     use nac_link::usbredir::{Capabilities, Speed};
 
     fn sample_device() -> (ImportedDevice, Vec<Configuration>) {

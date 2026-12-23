@@ -74,6 +74,8 @@ pub struct Endpoints {
     pub touch: Option<SocketAddr>,
     /// The position link: where the car is, for the emulated GNSS receiver (`nac-gnss`).
     pub position: Option<SocketAddr>,
+    /// The gadget link: the unit's USB gadget while the unit is a USB device (`nac-iphone`).
+    pub usb_gadget: Option<SocketAddr>,
 }
 
 /// The life of a machine.

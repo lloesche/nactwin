@@ -30,6 +30,7 @@ mod positioning;
 mod splash;
 mod ssh;
 pub mod update_system;
+pub mod usb;
 
 pub use language::{LANGUAGE_ARCHIVE, language_pending};
 
@@ -255,6 +256,8 @@ pub fn overlay(rootfs: &Path, install_language: bool) -> Result<Layout, Emulatio
     layout = mfi::overlay(layout, &pristine(mfi::MMS_CONF)?)?;
     // The Bluetooth and Wi-Fi chip's link to the host.
     layout = connectivity::overlay(layout);
+    // The cable of the unit's USB gadget.
+    layout = usb::overlay(layout);
     // Rooted SSH/SFTP daemon, persistent host key preparation, terminfo and ConnMan filter.
     layout = ssh::overlay(layout, rootfs)?;
     // The map image, where the machine has one.
@@ -403,6 +406,7 @@ mod tests {
                 "nac-emu-gnss.service",
                 "nac-emu-lvds.service",
                 "nac-emu-mfi.service",
+                "nac-emu-usb.service",
                 "nac-emu-vuc.service",
             ]
         );

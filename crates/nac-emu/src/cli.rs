@@ -28,6 +28,9 @@ pub const SHARED_FLAGS_HELP: &str = "\
                              (`nac-unpack maps`)
   --atb present|absent       whether the car has a telematics box (default present); its log
                              is atb.log in the run folder
+  --usb-otg present|absent   whether the host's USB devices are on the unit's OTG port, where the
+                             firmware has an iPhone switch USB roles for wired CarPlay; needs a
+                             host on the gadget port that carries it out (default absent)
   --run-reason <reason>      why the unit starts, by the bootloader's name (default
                              wakeup-can: woken by the car), e.g. restart-user
   --watchdog <reset|log>     what the emulated VUC does when the unit's lifesign stops: reset
@@ -62,6 +65,7 @@ pub struct MachineFlags {
     backend: Option<QemuBackend>,
     payload: Vec<GuestFile>,
     atb: Option<bool>,
+    usb_otg: bool,
     boot_mode: Option<BootMode>,
     run_reason: Option<RunReason>,
     vuc: VucConfig,
@@ -73,8 +77,9 @@ pub struct MachineFlags {
     ssh_port: Option<u16>,
     /// Whether the forwarded SSH port listens on `0.0.0.0` instead of `127.0.0.1` (`--ssh-lan`).
     ssh_lan: bool,
-    /// Fixed ports in the order: shell, QMP, VNC, serial, VUC, touch, position, radio, mfi.
-    fixed_ports: [Option<u16>; 9],
+    /// Fixed ports in the order: shell, QMP, VNC, serial, VUC, touch, position, radio, mfi,
+    /// USB gadget.
+    fixed_ports: [Option<u16>; 10],
 }
 
 impl MachineFlags {
@@ -100,6 +105,7 @@ impl MachineFlags {
                 | "--position-port"
                 | "--radio-port"
                 | "--mfi-port"
+                | "--usb-gadget-port"
                 | "--ssh-port"
                 | "--ssh-lan"
         )
@@ -140,13 +146,9 @@ impl MachineFlags {
             "--gnssd" => self.push_daemon(flag, GNSS_DAEMON_PATH, &next()?)?,
             "--diranad" => self.push_daemon(flag, DIRANA_DAEMON_PATH, &next()?)?,
             "--atb" => {
-                let value = next()?;
-                self.atb = Some(match value.as_str() {
-                    "present" => true,
-                    "absent" => false,
-                    _ => return Err(format!("--atb {value}: present or absent")),
-                });
+                self.atb = Some(presence(flag, &next()?)?);
             }
+            "--usb-otg" => self.usb_otg = presence(flag, &next()?)?,
             "--watchdog" => {
                 let value = next()?;
                 self.vuc.watchdog = Watchdog::from_name(&value)
@@ -205,6 +207,7 @@ impl MachineFlags {
             "--position-port" => self.fixed_ports[6] = Some(number(flag, &next()?)?),
             "--radio-port" => self.fixed_ports[7] = Some(number(flag, &next()?)?),
             "--mfi-port" => self.fixed_ports[8] = Some(number(flag, &next()?)?),
+            "--usb-gadget-port" => self.fixed_ports[9] = Some(number(flag, &next()?)?),
             "--ssh-port" => self.ssh_port = Some(number(flag, &next()?)?),
             "--ssh-lan" => self.ssh_lan = true,
             _ => return Ok(false),
@@ -276,6 +279,7 @@ impl MachineFlags {
         config.payload = self.payload;
         config.share = self.share;
         config.atb = self.atb.unwrap_or(config.atb);
+        config.usb_otg = self.usb_otg;
         config.boot_mode = self.boot_mode;
         config.run_reason = self.run_reason.unwrap_or(config.run_reason);
         config.device_key = self.device_key.unwrap_or(config.device_key);
@@ -290,7 +294,8 @@ impl MachineFlags {
         config.memory_mib = self.memory.unwrap_or(config.memory_mib);
         if self.fixed_ports.iter().any(Option::is_some) {
             let free = Ports::free().map_err(|err| format!("finding free ports: {err}"))?;
-            let [shell, qmp, vnc, serial, vuc, touch, position, radio, mfi] = self.fixed_ports;
+            let [shell, qmp, vnc, serial, vuc, touch, position, radio, mfi, usb_gadget] =
+                self.fixed_ports;
             config.ports = Some(Ports {
                 shell: shell.unwrap_or(free.shell),
                 qmp: qmp.unwrap_or(free.qmp),
@@ -301,6 +306,7 @@ impl MachineFlags {
                 position: position.unwrap_or(free.position),
                 radio: radio.unwrap_or(free.radio),
                 mfi: mfi.unwrap_or(free.mfi),
+                usb_gadget: usb_gadget.unwrap_or(free.usb_gadget),
             });
         }
         if self.ssh_port.is_some() || self.ssh_lan {
@@ -316,6 +322,15 @@ impl MachineFlags {
         }
         let backend = self.backend.unwrap_or_else(|| QemuBackend::new(QEMU_PROGRAM));
         Ok((config, backend))
+    }
+}
+
+/// Parses the value of a flag for a part the machine has or doesn't have.
+fn presence(flag: &str, value: &str) -> Result<bool, String> {
+    match value {
+        "present" => Ok(true),
+        "absent" => Ok(false),
+        _ => Err(format!("{flag} {value}: present or absent")),
     }
 }
 

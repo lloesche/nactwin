@@ -739,6 +739,7 @@ fn ssh_forwarding_starts_stops_respects_lan_toggle_and_clears_on_machine_stop() 
                     vuc: None,
                     touch: None,
                     position: None,
+                    usb_gadget: None,
                 },
                 stopped: Arc::clone(&self.stopped),
             }))

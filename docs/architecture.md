@@ -150,17 +150,17 @@ Source: [what-runs-where.mmd](diagrams/what-runs-where.mmd)
 
 | Execution zone | Ours (nactwin) | Firmware's (unchanged) |
 |---|---|---|
-| **Host PC** (Windows / Linux) | `nactwin` (cockpit UI, sidebar, BSI model, `nac-cluster`, car position owner), `nac-emu` (`nac-boot`), `nac-image`, `nac-firmware` (`nac-unpack`), `nac-broadcast`, `nac-csr`, `nac-atb`, `nac-usb-hub`, `nac-usb` (Windows), `nac-factory`, `nac-check`, bundled QEMU and ANGLE (Windows) | Decrypted update inputs on disk only (`rootfs.fsn`, `tsw.fsn`, update seed/medium, map image) |
-| **VM — x86-64 kernel** (Linux 6.6) | Kernel config (`nac-common.config`, `nac-x86_64.config`), all patches in `emu/kernel/series` (`nac-nand`, `nac-audio`, `nac-i2c`, `nac-gpio`, `nac-positioning`, `caam-blob`, `ecryptfs-blob-key`, `vlow_handler`, `nac-shm-access`, `nac-vuc-bus`, `nac-soc-thermal`, `conti_*`, `nac-ubi-sysfs`, `nac-wext`, `x86-dtb`, `qemu-setup-dtb`), CSR modules, and `cryptodev` | None (the unit's Linux 3.10 kernel and `.ko` binaries never run) |
-| **VM — Native x86-64 user space** | `nac-init`, patched static `qemu-arm`, the six static musl hardware daemons (`nac-vucd`, `nac-lvdsd`, `nac-diranad`, `nac-gnssd`, `nac-csrd`, `nac-mfid`), and x86-64 guest test tools (`nac-vlow-test`, `nac-gpio-test`, `nac-sound-test`, `nac-mfi-test`) | None |
+| **Host PC** (Windows / Linux) | `nactwin` (cockpit UI, sidebar, BSI model, `nac-cluster`, car position owner), `nac-emu` (`nac-boot`), `nac-image`, `nac-firmware` (`nac-unpack`), `nac-broadcast`, `nac-csr`, `nac-mfi`, `nac-iphone`, `nac-atb`, `nac-usb-hub`, `nac-usb` (Windows), `nac-factory`, `nac-check`, bundled QEMU and ANGLE (Windows) | Decrypted update inputs on disk only (`rootfs.fsn`, `tsw.fsn`, update seed/medium, map image) |
+| **VM — x86-64 kernel** (Linux 6.6) | Kernel config (`nac-common.config`, `nac-x86_64.config`), all patches in `emu/kernel/series` (`nac-nand`, `nac-audio`, `nac-i2c`, `nac-gpio`, `nac-positioning`, `caam-blob`, `ecryptfs-blob-key`, `nac-usb-device`, `vlow_handler`, `nac-shm-access`, `nac-vuc-bus`, `nac-soc-thermal`, `conti_*`, `nac-ubi-sysfs`, `nac-wext`, `x86-dtb`, `qemu-setup-dtb`), CSR modules, and `cryptodev` | None (the unit's Linux 3.10 kernel and `.ko` binaries never run) |
+| **VM — Native x86-64 user space** | `nac-init`, patched static `qemu-arm`, the seven static musl hardware daemons (`nac-vucd`, `nac-lvdsd`, `nac-diranad`, `nac-gnssd`, `nac-csrd`, `nac-mfid`, `nac-usbd`), and x86-64 guest test tools (`nac-vlow-test`, `nac-gpio-test`, `nac-sound-test`, `nac-mfi-test`) | None |
 | **VM — ARMv7 user space** (under `qemu-arm`) | Four ARMv7 replacement/shim shared libraries linked against the firmware's EGLIBC 2.11 (`sw-output` with `blit`/`fbdev`/`guest-runtime`, `soft-gpu` with `guest-runtime` + Mesa, `soft-video` and `carplay-hash` with `guest-runtime`), ARMv7 tools (`nac-bench`, `probe`), and the overlayfs emulation units/udev rules (`nac-image::emulation`) | Everything from `rootfs.fsn`, eMMC datastores, and the update system: `early-init`, systemd 204, D-Bus, GENIVI services, `winston`, Qt 5 HMI, TomTom navigation (`GenKit`, `NavKitApp`), Cinemo media engine, `brsCore`, `avDiranaBoot`, Synergy BT/Wi-Fi stacks, `usbmgr`, `TelematicBoxManagerSvc`, ConnMan, `ups-loader` |
 
 Two design rules explain why the boundary sits here:
 
-- **Why the four shared libraries are ARMv7 while the six daemons are x86-64:** `sw-output`,
+- **Why the four shared libraries are ARMv7 while the seven daemons are x86-64:** `sw-output`,
   `soft-gpu`, `soft-video` and `carplay-hash` are shared libraries loaded directly into ARMv7
   firmware processes (`winston`, Qt Quick, TomTom navigation, Cinemo), so they must match the
-  firmware's ARMv7 soft-float EGLIBC ABI. The six hardware daemons are independent processes talking
+  firmware's ARMv7 soft-float EGLIBC ABI. The seven hardware daemons are independent processes talking
   only to the kernel and virtio-serial ports, so running them as native x86-64 musl binaries avoids
   translation overhead completely.
 - **Why the firmware image stays untouched:** Every emulator unit, udev rule, replacement library,

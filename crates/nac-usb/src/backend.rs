@@ -7,6 +7,7 @@
 
 use std::fmt;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -17,7 +18,10 @@ pub enum BridgeStatus {
     Connecting,
     /// Actively bridging transfers between QEMU and the physical device.
     Attached,
-    /// Endpoint ended (device unplugged, QEMU closed, or detached).
+    /// Endpoint ended because the device left the host: it was unplugged, or re-enumerates. It can
+    /// be attached again when it is back.
+    Unplugged(String),
+    /// Endpoint ended for any other reason (QEMU closed, a failure, or detached).
     Detached(String),
 }
 
@@ -39,11 +43,32 @@ pub enum ShareState {
     Attached { by: String, driver_replaced: bool },
 }
 
+/// What tells a device from others of its kind, whichever port it is plugged into. It may contain
+/// the device's serial number, so it is only there to be compared: `Debug` doesn't show it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DeviceIdentity(String);
+
+impl DeviceIdentity {
+    /// The identity a backend knows as `text`: the same text for the same device only.
+    pub fn new(text: impl Into<String>) -> Self {
+        Self(text.into())
+    }
+}
+
+impl fmt::Debug for DeviceIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DeviceIdentity(..)")
+    }
+}
+
 /// A physical USB device currently plugged into the host computer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostDevice {
     /// Opaque platform backend identifier for this plugged-in device (e.g. bus address).
     pub id: String,
+    /// The device itself, wherever it is plugged in. A device without a serial number has another
+    /// one at each port.
+    pub identity: DeviceIdentity,
     /// USB vendor identifier.
     pub vendor_id: u16,
     /// USB product identifier.
@@ -124,6 +149,16 @@ pub trait AttachedEndpoint: Send {
     fn stop(&mut self);
 }
 
+/// What an iPhone needs besides being passed through when the unit asks it to switch USB roles for
+/// wired CarPlay (see `nac-iphone`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CarPlay {
+    /// The machine's gadget link, where the unit is a USB device then.
+    pub gadget: SocketAddr,
+    /// The folder of the pairings with iPhones.
+    pub pairings: PathBuf,
+}
+
 /// Platform backend for discovering, sharing, and attaching host physical USB devices.
 pub trait UsbBackend: Send + Sync {
     /// Lists currently plugged-in physical USB devices and any active host setup/security notice.
@@ -135,8 +170,22 @@ pub trait UsbBackend: Send + Sync {
     /// Stops sharing a device and restores its default host state (may prompt for elevation).
     fn unshare(&self, id: &str, shutdown: &AtomicBool) -> ActionOutcome;
 
-    /// Claims a shared device and opens a loopback `usb-redir` endpoint for QEMU.
-    fn attach(&self, id: &str, shutdown: &AtomicBool) -> Result<Box<dyn AttachedEndpoint>, String>;
+    /// Claims a shared device and opens a loopback `usb-redir` endpoint for QEMU. With `carplay`,
+    /// the endpoint of an iPhone goes on when the unit asks the iPhone to switch roles.
+    fn attach(
+        &self,
+        id: &str,
+        carplay: Option<&CarPlay>,
+        shutdown: &AtomicBool,
+    ) -> Result<Box<dyn AttachedEndpoint>, String>;
+
+    /// Whether an iPhone keeps the configurations of its CarPlay mode while the backend takes it
+    /// from the host again. Wired CarPlay needs that. Where it is `false`, the unit gets no OTG
+    /// port, so its software never asks an iPhone to switch USB roles, and [`Self::attach`] gets no
+    /// [`CarPlay`]: an iPhone is a USB device like any other.
+    fn keeps_carplay_mode(&self) -> bool {
+        false
+    }
 
     /// Runs the backend's one-time host setup step when [`BackendStatus::SetupRequired`] is shown.
     fn install(&self, shutdown: &AtomicBool) -> ActionOutcome;
@@ -167,6 +216,7 @@ impl UsbBackend for UnsupportedBackend {
     fn attach(
         &self,
         _id: &str,
+        _carplay: Option<&CarPlay>,
         _shutdown: &AtomicBool,
     ) -> Result<Box<dyn AttachedEndpoint>, String> {
         Err(UNSUPPORTED_MESSAGE.into())
@@ -201,6 +251,7 @@ mod tests {
     fn host_device_formats_vid_pid_and_display() {
         let dev = HostDevice {
             id: "1-4".into(),
+            identity: DeviceIdentity::new("SERIAL"),
             vendor_id: 0x1209,
             product_id: 0x0001,
             description: "Example Flash Drive".into(),
@@ -208,6 +259,7 @@ mod tests {
         };
         assert_eq!(dev.vid_pid(), "1209:0001");
         assert_eq!(dev.to_string(), "Example Flash Drive (1209:0001) [1-4]");
+        assert!(!format!("{dev:?}").contains("SERIAL"));
     }
 
     #[test]
@@ -228,6 +280,9 @@ mod tests {
             backend.resolve_notice(&shutdown),
             ActionOutcome::Failed(UNSUPPORTED_MESSAGE.into())
         );
-        assert_eq!(backend.attach("1-1", &shutdown).err().as_deref(), Some(UNSUPPORTED_MESSAGE));
+        assert_eq!(
+            backend.attach("1-1", None, &shutdown).err().as_deref(),
+            Some(UNSUPPORTED_MESSAGE)
+        );
     }
 }

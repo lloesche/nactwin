@@ -9,10 +9,16 @@
 //! inside `USBIP_CMD_SUBMIT` carries raw USB wire bytes (little-endian `wValue`, `wIndex`,
 //! `wLength`). Because USB/IP servers zero `direction` in `USBIP_RET_SUBMIT`, this client encodes
 //! transfer direction in bit 0 of the `seqnum` it chooses ([`seqnum_is_in`]: odd = IN, even = OUT).
+//!
+//! This module is the codec; [`import`] and [`read_reply`] use it on a connection.
+
+mod client;
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
-use nac_link::usbredir::{MAX_TRANSFER_DATA, Speed, Status};
+use crate::usbredir::{MAX_TRANSFER_DATA, Speed, Status};
+
+pub use client::{ClientError, import, read_reply};
 
 /// Default loopback endpoint of `usbipd-win`.
 pub const DEFAULT_ADDR: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 3240));

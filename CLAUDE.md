@@ -21,7 +21,8 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   `nac-atb` (the emulated telematics box: USB redirection, CDC Ethernet device, MQTT behaviour),
   `nac-gnss` (the emulated positioning: the SiRF receiver's behaviour and protocol, the inertial
   sensors' motion, the position link), `nac-usb` (physical host USB device passthrough behind a
-  cross-platform backend interface, with Windows `usbipd-win` + `usb-redir`), `nac-check` (the
+  cross-platform backend interface, with Windows `usbipd-win` + `usb-redir`), `nac-iphone` (the
+  USB bridge between an iPhone and the unit's gadget for wired CarPlay), `nac-check` (the
   automated headless end-to-end lifecycle check from a fresh unit through factory loading, update
   and HMI hold), `nac-fetch` (the build's downloads: every external file is pinned in its
   `manifest.json`, never fetched by a script) and `nactwin` (the dashboard app).
@@ -33,7 +34,8 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   `make guest` builds the libraries and the ARMv7 benchmark `nac-bench`
   (`armv7-unknown-linux-musleabi`). `make guest-native` builds the initramfs init `nac-init`,
   the daemons `nac-vucd` (vehicle controller), `nac-lvdsd` (LVDS back-channel), `nac-gnssd`
-  (GNSS receiver), `nac-diranad` (Dirana3), `nac-csrd` (Bluetooth/Wi-Fi) and `nac-mfid` (CarPlay chip) with their shared
+  (GNSS receiver), `nac-diranad` (Dirana3), `nac-csrd` (Bluetooth/Wi-Fi), `nac-mfid` (CarPlay chip)
+  and `nac-usbd` (USB device role) with their shared
   `guest-daemon`, and the tests `nac-vlow-test` and `nac-gpio-test` for
   `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl` (`GUEST_ARCH`).
 - `emu/` — the guest kernel for x86-64 and arm64 (`emu/kernel/`: `build.sh`, run by `make kernel`;

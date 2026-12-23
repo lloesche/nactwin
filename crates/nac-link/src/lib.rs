@@ -11,16 +11,22 @@
 //! instead, over a QEMU `stream` netdev: [`netdev`] frames them.
 //!
 //! Emulated or passed-through USB devices (`nac-atb`, `nac-usb`) attach to QEMU's `usb-redir`
-//! device over a loopback TCP stream: [`usbredir`] implements that wire protocol.
+//! device over a loopback TCP stream: [`usbredir`] implements that wire protocol. What is a USB
+//! device to the host speaks USB/IP ([`usbip`]): a physical device the host's USB/IP server
+//! shares, and the head unit itself in its device role, over the [`gadget_link`].
+//! [`usb_descriptor`] reads what either says it is.
 //!
 //! Blocking waits across the host crates share [`deadline::Stop`] and [`deadline::Deadline`] so
 //! every wait is bounded and ends promptly on shutdown.
 
 mod client;
 pub mod deadline;
+pub mod gadget_link;
 pub mod gate;
 pub mod netdev;
 pub mod traffic;
+pub mod usb_descriptor;
+pub mod usbip;
 pub mod usbredir;
 mod usbredir_link;
 

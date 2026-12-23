@@ -8,13 +8,19 @@ publish.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 log = "0.4"
+nac-iphone = { path = "../nac-iphone" }
 nac-link = { path = "../nac-link" }
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
 windows-sys = { version = "0.61", features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Usb",
     "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_IO",
     "Win32_System_JobObjects",
     "Win32_System_Registry",
     "Win32_System_Threading",
@@ -23,4 +29,6 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [target.'cfg(windows)'.dev-dependencies]
+nac-emu = { path = "../nac-emu" }
+nac-iphone = { path = "../nac-iphone", features = ["testing"] }
 nac-link = { path = "../nac-link", features = ["testing"] }

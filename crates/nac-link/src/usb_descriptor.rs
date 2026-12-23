@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use nac_link::usbredir::{Endpoint, EndpointInfo, EndpointType, InterfaceInfo, Speed};
+use crate::usbredir::{Endpoint, EndpointInfo, EndpointType, InterfaceInfo, Speed};
 
 /// Standard USB descriptor types (USB 2.0 / 3.0 Table 9-5).
 const DESC_CONFIGURATION: u8 = 0x02;
@@ -35,6 +35,26 @@ pub struct InterfaceAlt {
     pub subclass: u8,
     pub protocol: u8,
     pub endpoints: Vec<EndpointDesc>,
+}
+
+/// The addresses of the bulk endpoints an interface has for data in each direction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BulkPair {
+    pub endpoint_in: u8,
+    pub endpoint_out: u8,
+}
+
+impl InterfaceAlt {
+    /// The interface's first bulk endpoint in each direction, if it has both.
+    pub fn bulk_pair(&self) -> Option<BulkPair> {
+        let bulk = |direction| {
+            let mut endpoints = self.endpoints.iter();
+            endpoints
+                .find(|found| found.kind == EndpointType::Bulk && found.address & 0x80 == direction)
+                .map(|found| found.address)
+        };
+        Some(BulkPair { endpoint_in: bulk(0x80)?, endpoint_out: bulk(0)? })
+    }
 }
 
 /// One endpoint within an interface alternate setting.

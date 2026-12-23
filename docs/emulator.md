@@ -48,7 +48,8 @@ and handles touch, steering-wheel and panel input.
 | Debug console | UART1, `/dev/ttymxc0`: kernel console, and a login 20 s after boot (`ovip-sys-debug.timer` wants `serial-getty@ttymxc0.service`) | QEMU's 16550 serial port `ttyS0`, also named `/dev/ttymxc0` by a udev rule, so the firmware's own getty runs on it, logging root in without a password; served on a TCP port (see below) |
 
 The emulated parts' guest daemons (`nac-vucd`, `nac-lvdsd`, `nac-gnssd`, `nac-diranad`,
-`nac-csrd`, `nac-mfid`) are systemd services of the emulation overlay running in the root CPU control group
+`nac-csrd`, `nac-mfid`, `nac-usbd`) are systemd services of the emulation overlay running in the
+root CPU control group
 (`cpu:/`) at elevated priority (`Nice=-10`) so the firmware's boot cgroup policy cannot starve
 them behind the services waiting on them. One that fails exits with an error and systemd starts
 it again (`Restart=on-failure` a second later, or `Restart=always` for `nac-csrd`), as the part
@@ -137,8 +138,9 @@ The media device monitor (`mms-device-monitor`) also prepares USB device-mode Fu
 phone role-switching by loading `g_ffs` (using the unit's `carplay_ncm.conf` Ethernet parameters)
 and mounting `functionfs` on `/dev/ffs-conti`. The guest kernel
 ([`emu/kernel/nac-common.config`](../emu/kernel/nac-common.config)) provides `CONFIG_USB_GADGET`,
-`CONFIG_USB_FUNCTIONFS=m` and `CONFIG_USB_FUNCTIONFS_ETH=y` without a UDC or `dummy_hcd`, which
-lets `g_ffs` load and mount `/dev/ffs-conti` cleanly without introducing a loopback host bus.
+`CONFIG_USB_FUNCTIONFS=m` with NCM as on the unit, and `usbip-vudc` as the device controller,
+whose USB host is outside the machine; see
+[the USB role switch](usb.md#wired-carplay-the-usb-role-switch).
 
 ## Client graphics
 

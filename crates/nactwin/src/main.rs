@@ -151,6 +151,7 @@ fn launcher(
             vuc: options.vuc,
             touch: options.touch,
             position: None,
+            usb_gadget: None,
         };
         return (Arc::new(ExternalLauncher::new(endpoints)), None, None);
     }
@@ -162,8 +163,9 @@ fn launcher(
     match Runtime::locate(options.runtime.as_deref(), data_dir) {
         Ok(runtime) => {
             let (broadcast, notice) = BroadcastSource::load(data_dir);
-            let launcher =
-                QemuLauncher::new(runtime, machine_dir, Some(broadcast)).with_identity(identity);
+            let launcher = QemuLauncher::new(runtime, machine_dir, Some(broadcast))
+                .with_identity(identity)
+                .with_usb_otg(nac_usb::default_backend().keeps_carplay_mode());
             let launcher =
                 if options.telematics_box { launcher } else { launcher.without_telematics_box() };
             let launcher = if options.quiet { launcher.quiet() } else { launcher };

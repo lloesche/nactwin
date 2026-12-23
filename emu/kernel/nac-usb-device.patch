@@ -1,0 +1,297 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+usb: the USB device role of the emulated NAC head unit
+
+For wired CarPlay the Continental NAC head unit becomes a USB device: its firmware writes the
+role to the OTG controller's sysfs input and presents a FunctionFS gadget (g_ffs) with a CDC NCM
+network function. This adds the role input and g_ffs's configuration with NCM; the device
+controller is the kernel's own usbip-vudc. See docs/usb.md.
+
+--- a/drivers/usb/gadget/legacy/g_ffs.c
++++ b/drivers/usb/gadget/legacy/g_ffs.c
+@@ -10,7 +10,8 @@
+ 
+ #include <linux/module.h>
+ 
+-#if defined CONFIG_USB_FUNCTIONFS_ETH || defined CONFIG_USB_FUNCTIONFS_RNDIS
++#if defined CONFIG_USB_FUNCTIONFS_ETH || defined CONFIG_USB_FUNCTIONFS_RNDIS || \
++	defined CONFIG_USB_FUNCTIONFS_NCM
+ #include <linux/netdevice.h>
+ 
+ #  if defined USB_ETH_RNDIS
+@@ -22,6 +23,7 @@
+ 
+ #  include "u_ecm.h"
+ #  include "u_gether.h"
++#  include "u_ncm.h"
+ #  ifdef USB_ETH_RNDIS
+ #    include "u_rndis.h"
+ #    include "rndis.h"
+@@ -42,6 +44,11 @@
+ static struct usb_function_instance *fi_rndis;
+ static struct usb_function *f_rndis;
+ #  endif
++#  ifdef CONFIG_USB_FUNCTIONFS_NCM
++static int ncm_bind_config(struct usb_configuration *c);
++static struct usb_function_instance *fi_ncm;
++static struct usb_function *f_ncm;
++#  endif
+ #endif
+ 
+ #include "u_fs.h"
+@@ -97,6 +104,9 @@
+ #ifdef CONFIG_USB_FUNCTIONFS_ETH
+ 	{ .s = "FunctionFS + ECM" },
+ #endif
++#ifdef CONFIG_USB_FUNCTIONFS_NCM
++	{ .s = "FunctionFS + NCM" },
++#endif
+ #ifdef CONFIG_USB_FUNCTIONFS_GENERIC
+ 	{ .s = "FunctionFS" },
+ #endif
+@@ -130,6 +140,12 @@
+ 	},
+ #endif
+ 
++#ifdef CONFIG_USB_FUNCTIONFS_NCM
++	{
++		.eth		= ncm_bind_config,
++	},
++#endif
++
+ #ifdef CONFIG_USB_FUNCTIONFS_GENERIC
+ 	{
+ 	},
+@@ -167,6 +183,10 @@
+ 	NULL,
+ #endif
+ 
++#ifdef CONFIG_USB_FUNCTIONFS_NCM
++	NULL,
++#endif
++
+ #ifdef CONFIG_USB_FUNCTIONFS_GENERIC
+ 	NULL,
+ #endif
+@@ -307,7 +327,8 @@
+  */
+ static int gfs_bind(struct usb_composite_dev *cdev)
+ {
+-#if defined CONFIG_USB_FUNCTIONFS_ETH || defined CONFIG_USB_FUNCTIONFS_RNDIS
++#if defined CONFIG_USB_FUNCTIONFS_ETH || defined CONFIG_USB_FUNCTIONFS_RNDIS || \
++	defined CONFIG_USB_FUNCTIONFS_NCM
+ 	struct net_device *net;
+ #endif
+ 	int ret, i;
+@@ -349,7 +370,15 @@
+ 	}
+ #endif
+ 
+-#if defined CONFIG_USB_FUNCTIONFS_ETH || defined CONFIG_USB_FUNCTIONFS_RNDIS
++#ifdef CONFIG_USB_FUNCTIONFS_NCM
++	fi_ncm = usb_get_function_instance("ncm");
++	if (IS_ERR(fi_ncm))
++		return PTR_ERR(fi_ncm);
++	net = container_of(fi_ncm, struct f_ncm_opts, func_inst)->net;
++#endif
++
++#if defined CONFIG_USB_FUNCTIONFS_ETH || defined CONFIG_USB_FUNCTIONFS_RNDIS || \
++	defined CONFIG_USB_FUNCTIONFS_NCM
+ 	gether_set_qmult(net, qmult);
+ 	if (!gether_set_host_addr(net, host_addr))
+ 		pr_info("using host ethernet address: %s", host_addr);
+@@ -431,6 +460,9 @@
+ 	else
+ 		usb_put_function_instance(fi_geth);
+ #endif
++#ifdef CONFIG_USB_FUNCTIONFS_NCM
++	usb_put_function_instance(fi_ncm);
++#endif
+ 	return ret;
+ }
+ 
+@@ -455,6 +487,11 @@
+ 		usb_put_function_instance(fi_geth);
+ 	}
+ #endif
++
++#ifdef CONFIG_USB_FUNCTIONFS_NCM
++	usb_put_function(f_ncm);
++	usb_put_function_instance(fi_ncm);
++#endif
+ 	for (i = 0; i < N_CONF * func_num; ++i)
+ 		usb_put_function(*(f_ffs[0] + i));
+ 
+@@ -570,5 +607,24 @@
+ 
+ 	return status;
+ }
++
++#endif
++
++#ifdef CONFIG_USB_FUNCTIONFS_NCM
++
++static int ncm_bind_config(struct usb_configuration *c)
++{
++	int status;
++
++	f_ncm = usb_get_function(fi_ncm);
++	if (IS_ERR(f_ncm))
++		return PTR_ERR(f_ncm);
++
++	status = usb_add_function(c, f_ncm);
++	if (status < 0)
++		usb_put_function(f_ncm);
++
++	return status;
++}
+ 
+ #endif
+--- a/drivers/usb/gadget/legacy/Kconfig
++++ b/drivers/usb/gadget/legacy/Kconfig
+@@ -219,7 +219,7 @@
+ 	tristate "Function Filesystem"
+ 	select USB_LIBCOMPOSITE
+ 	select USB_F_FS
+-	select USB_FUNCTIONFS_GENERIC if !(USB_FUNCTIONFS_ETH || USB_FUNCTIONFS_RNDIS)
++	select USB_FUNCTIONFS_GENERIC if !(USB_FUNCTIONFS_ETH || USB_FUNCTIONFS_RNDIS || USB_FUNCTIONFS_NCM)
+ 	help
+ 	  The Function Filesystem (FunctionFS) lets one create USB
+ 	  composite functions in user space in the same way GadgetFS
+@@ -252,6 +252,17 @@
+ 	help
+ 	  Include a configuration with RNDIS function (Ethernet) and the Filesystem.
+ 
++config USB_FUNCTIONFS_NCM
++	bool "Include configuration with CDC NCM (Ethernet)"
++	depends on USB_FUNCTIONFS && NET
++	depends on !USB_FUNCTIONFS_ETH && !USB_FUNCTIONFS_RNDIS
++	select USB_U_ETHER
++	select USB_F_NCM
++	help
++	  Include a configuration with CDC NCM function (Ethernet) and the
++	  Function Filesystem, as the Continental NAC head unit's g_ffs has
++	  for wired CarPlay.
++
+ config USB_FUNCTIONFS_GENERIC
+ 	bool "Include 'pure' configuration"
+ 	depends on USB_FUNCTIONFS
+--- a/drivers/usb/misc/Kconfig
++++ b/drivers/usb/misc/Kconfig
+@@ -235,6 +235,17 @@
+ 
+ 	  Say N unless you run the NAC firmware.
+ 
++config USB_NAC_ROLE
++	bool "USB role switch of the emulated NAC head unit"
++	depends on SYSFS
++	help
++	  The platform device ci_hdrc.0 with the role input of the i.MX6's
++	  OTG controller, inputs/usbmode, where the firmware of the
++	  Continental NAC head unit makes the unit a USB device or a USB
++	  host again. The emulator's virtual device controller connects by it.
++
++	  Say N unless you run the NAC emulator.
++
+ config USB_ISIGHTFW
+ 	tristate "iSight firmware loading support"
+ 	select FW_LOADER
+--- a/drivers/usb/misc/Makefile
++++ b/drivers/usb/misc/Makefile
+@@ -15,6 +15,7 @@
+ obj-$(CONFIG_USB_IOWARRIOR)		+= iowarrior.o
+ obj-$(CONFIG_USB_ISIGHTFW)		+= isight_firmware.o
+ obj-$(CONFIG_USB_CONTIDIAG)		+= usbdiag.o
++obj-$(CONFIG_USB_NAC_ROLE)		+= nac-usb-role.o
+ obj-$(CONFIG_USB_LCD)			+= usblcd.o
+ obj-$(CONFIG_USB_LD)			+= ldusb.o
+ obj-$(CONFIG_USB_LEGOTOWER)		+= legousbtower.o
+--- /dev/null
++++ b/drivers/usb/misc/nac-usb-role.c
+@@ -0,0 +1,86 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * The USB role switch of the emulated NAC head unit.
++ *
++ * The i.MX6's OTG port is a USB host until the firmware makes it a device for an iPhone that has
++ * asked to be the host (wired CarPlay): it writes "1" to the input "usbmode" of the ChipIdea
++ * controller, /sys/bus/platform/devices/ci_hdrc.0/inputs/usbmode; "0" makes it the host again.
++ * The emulated machine's USB host controller can't change its role, so this file only keeps the
++ * role asked for. The emulator's guest daemon waits for it with poll(), connects the virtual
++ * device controller (usbip-vudc) while the role is "device", and takes the role back at the end.
++ */
++
++#include <linux/device.h>
++#include <linux/err.h>
++#include <linux/init.h>
++#include <linux/kstrtox.h>
++#include <linux/platform_device.h>
++#include <linux/sysfs.h>
++
++#define NAC_ROLE_NAME	"ci_hdrc"
++
++static bool device_role;
++
++static ssize_t usbmode_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	return sysfs_emit(buf, "%d\n", READ_ONCE(device_role));
++}
++
++static ssize_t usbmode_store(struct device *dev, struct device_attribute *attr, const char *buf,
++			     size_t count)
++{
++	bool role;
++	int ret = kstrtobool(buf, &role);
++
++	if (ret)
++		return ret;
++	WRITE_ONCE(device_role, role);
++	sysfs_notify(&dev->kobj, "inputs", "usbmode");
++	return count;
++}
++static DEVICE_ATTR_RW(usbmode);
++
++static struct attribute *nac_role_inputs[] = {
++	&dev_attr_usbmode.attr,
++	NULL,
++};
++
++static const struct attribute_group nac_role_group = {
++	.name = "inputs",
++	.attrs = nac_role_inputs,
++};
++
++static const struct attribute_group *nac_role_groups[] = {
++	&nac_role_group,
++	NULL,
++};
++
++static int nac_role_probe(struct platform_device *pdev)
++{
++	return 0;
++}
++
++/* The unit's udev rule gives the file its access rights by the driver's name. */
++static struct platform_driver nac_role_driver = {
++	.probe = nac_role_probe,
++	.driver = {
++		.name = NAC_ROLE_NAME,
++		.dev_groups = nac_role_groups,
++	},
++};
++
++static int __init nac_role_init(void)
++{
++	struct platform_device *pdev;
++	int ret = platform_driver_register(&nac_role_driver);
++
++	if (ret)
++		return ret;
++	pdev = platform_device_register_simple(NAC_ROLE_NAME, 0, NULL, 0);
++	if (IS_ERR(pdev)) {
++		platform_driver_unregister(&nac_role_driver);
++		return PTR_ERR(pdev);
++	}
++	return 0;
++}
++device_initcall(nac_role_init);

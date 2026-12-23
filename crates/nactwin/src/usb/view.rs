@@ -1,6 +1,6 @@
 //! Platform-neutral sidebar view for physical USB device passthrough.
 
-use eframe::egui::{self, Align, Color32, Layout, RichText, Ui, UiBuilder};
+use eframe::egui::{self, Align, AsIdSalt, Color32, Layout, RichText, Ui, UiBuilder};
 use nac_usb::{BackendStatus, BridgeStatus, HostDevice, SecurityNotice, ShareState};
 
 use super::{AttachedSummary, Feedback, Snapshot, UsbPassthrough};
@@ -30,7 +30,7 @@ pub(super) fn show_sidebar(usb: &UsbPassthrough, ui: &mut Ui, machine_running: b
 
     optional_row(ui, (!snap.attached.is_empty()).then_some(&snap.attached), |ui, attached| {
         for item in attached {
-            device_row(ui, &item.device, |ui| show_attached_row(usb, ui, item, snap.busy));
+            row(ui, item.id, |ui| show_attached_row(usb, ui, item, snap.busy));
         }
     });
 
@@ -38,10 +38,11 @@ pub(super) fn show_sidebar(usb: &UsbPassthrough, ui: &mut Ui, machine_running: b
     ui.scope(|ui| show_status(usb, ui, &snap, machine_running));
 }
 
-/// Draws a device's row under an id of the device's own: rows of other devices coming and going
-/// above it must not hand a click on its buttons to another device.
-fn device_row(ui: &mut Ui, device: &HostDevice, add: impl FnOnce(&mut Ui)) {
-    let id = ui.make_persistent_id(&device.id);
+/// Draws the row of a device or an attachment under an id of its own: other rows coming and going
+/// above it must not hand a click on its buttons to another one, and an attachment keeps its row
+/// when its device comes back at another port.
+fn row(ui: &mut Ui, of: impl AsIdSalt, add: impl FnOnce(&mut Ui)) {
+    let id = ui.make_persistent_id(of);
     ui.scope_builder(UiBuilder::new().scope_id(id), add);
 }
 
@@ -66,10 +67,8 @@ fn show_status(usb: &UsbPassthrough, ui: &mut Ui, snap: &Snapshot, machine_runni
                     || devices.iter().any(|device| !matches!(device.share, ShareState::NotShared));
                 show_security_notice(usb, ui, notice, snap.busy, sharing);
             });
-            let available: Vec<_> = devices
-                .iter()
-                .filter(|d| !snap.attached.iter().any(|a| a.device.id == d.id))
-                .collect();
+            let available: Vec<_> =
+                devices.iter().filter(|d| !snap.attached.iter().any(|a| a.is(d))).collect();
             if available.is_empty() {
                 if snap.attached.is_empty() {
                     ui.weak(if snap.busy {
@@ -82,7 +81,7 @@ fn show_status(usb: &UsbPassthrough, ui: &mut Ui, snap: &Snapshot, machine_runni
             }
             egui::ScrollArea::vertical().id_salt("usb").max_height(140.0).show(ui, |ui| {
                 for device in available {
-                    device_row(ui, device, |ui| {
+                    row(ui, &device.id, |ui| {
                         show_available_row(usb, ui, device, machine_running, snap.busy);
                     });
                 }
@@ -112,12 +111,12 @@ fn show_attached_row(usb: &UsbPassthrough, ui: &mut Ui, item: &AttachedSummary, 
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui.add_enabled(!busy, egui::Button::new("Detach").small()).clicked() {
-                usb.detach(&item.device.id);
+                usb.detach(item.id);
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 let mark = match item.status {
                     BridgeStatus::Attached => Mark::Done,
-                    BridgeStatus::Connecting => Mark::Info,
+                    BridgeStatus::Connecting | BridgeStatus::Unplugged(_) => Mark::Info,
                     BridgeStatus::Detached(_) => Mark::Error,
                 };
                 mark.show(ui);

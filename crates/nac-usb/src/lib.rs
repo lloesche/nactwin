@@ -18,6 +18,7 @@ mod backend;
 mod windows;
 
 pub use backend::{
-    ActionOutcome, AttachedEndpoint, BackendStatus, BridgeStatus, HostDevice, SecurityNotice,
-    SetupAction, ShareState, UnsupportedBackend, UsbBackend, default_backend,
+    ActionOutcome, AttachedEndpoint, BackendStatus, BridgeStatus, CarPlay, DeviceIdentity,
+    HostDevice, SecurityNotice, SetupAction, ShareState, UnsupportedBackend, UsbBackend,
+    default_backend,
 };

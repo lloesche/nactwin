@@ -11,9 +11,8 @@ f modules/lib/modules/3.10.17.e02e8700ebdf3c9a23baf2eca46c8be3a5e36ed7-rt12/extr
 f modules/lib/modules/3.10.17.e02e8700ebdf3c9a23baf2eca46c8be3a5e36ed7-rt12/kernel/drivers/btrecovery/btrecovery.ko
 f modules/lib/modules/6.6.165/extra/cryptodev.ko
 f modules/lib/modules/6.6.165/kernel/drivers/usb/gadget/function/u_ether.ko
-f modules/lib/modules/6.6.165/kernel/drivers/usb/gadget/function/usb_f_ecm.ko
-f modules/lib/modules/6.6.165/kernel/drivers/usb/gadget/function/usb_f_ecm_subset.ko
 f modules/lib/modules/6.6.165/kernel/drivers/usb/gadget/function/usb_f_fs.ko
+f modules/lib/modules/6.6.165/kernel/drivers/usb/gadget/function/usb_f_ncm.ko
 f modules/lib/modules/6.6.165/kernel/drivers/usb/gadget/legacy/g_ffs.ko
 f modules/lib/modules/6.6.165/kernel/drivers/usb/gadget/libcomposite.ko
 f modules/lib/modules/6.6.165/kernel/drivers/usb/mon/usbmon.ko

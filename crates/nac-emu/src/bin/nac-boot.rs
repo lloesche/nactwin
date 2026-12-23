@@ -43,7 +43,7 @@ update or the production system as the unit needs.
                              default output device
   --shell-port <port>, --qmp-port <port>, --vnc-port <port>, --serial-port <port>,
   --vuc-port <port>, --touch-port <port>, --position-port <port>, --radio-port <port>,
-  --mfi-port <port>
+  --mfi-port <port>, --usb-gadget-port <port>
                              fixed ports (default: free ones on 127.0.0.1, printed at the
                              start; the VNC port must be 5900 or above)
   --ssh-port <port>          forward the rooted unit's SSH port from startup on 127.0.0.1:<port>
@@ -64,7 +64,9 @@ nac-gnss crate), e.g. `fix 48.1374 11.5755 519 0 0`; without it the car is parke
 The radio port tells the emulated Dirana3 what is on air (a line protocol, see the nac-dirana
 crate); `nac-broadcast serve` feeds it and the position port from a place, and plays the
 station the radio is on. The mfi port is where `nac-mfi` connects an Apple authentication chip
-with your own key and certificate; without it the unit has none."
+with your own key and certificate; without it the unit has none. The gadget port is the USB host
+of the unit's gadget while the unit is a USB device, for wired CarPlay (--usb-otg present, see
+docs/usb.md)."
     )
 }
 
@@ -109,6 +111,7 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn Error>> {
     println!("  position {}", endpoints.position);
     println!("  radio   {}", endpoints.radio);
     println!("  mfi     {}", endpoints.mfi);
+    println!("  gadget  {}", endpoints.usb_gadget);
     if let Some(ssh) = endpoints.ssh {
         let lan = if ssh.ip().is_unspecified() { ", exposed on LAN" } else { "" };
         println!("  SSH     {ssh}  (ssh root@127.0.0.1 -p {}{lan})", ssh.port());
