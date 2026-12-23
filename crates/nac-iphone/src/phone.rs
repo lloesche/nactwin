@@ -1,25 +1,23 @@
 //! The iPhone's side of the bridge: a USB device that is told to be a CarPlay phone.
 //!
-//! An iPhone that remains a USB device offers what CarPlay needs, its multiplexor and a network
-//! function, in configurations it only has after a vendor request. The request makes it leave the
+//! An iPhone that remains a USB device offers what CarPlay needs, its multiplexor and network
+//! functions, in configurations it only has after a vendor request. The request makes it leave the
 //! bus and come back. It has them until its port is reset or it is unplugged, so whatever takes it
 //! over then has to leave the port alone.
 
+use std::fmt;
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::time::Duration;
 
-use nac_link::usbip::{self, ClientError, UsbIpError};
-use nac_link::usbredir::Setup;
+use nac_link::usbip::{self, ClientError, NO_DEVICE, UsbIpError};
 use nac_link::{Deadline, Stop};
 
 use crate::host::{UsbDevice, UsbError};
 use crate::ncm::NcmFunction;
+use crate::requests::CARPLAY_MODE;
 use crate::usbmux::MuxInterface;
 use crate::{Error, FOREVER};
 
-/// Asks for the configurations of a phone in a car (request `0x52`, mode 4); one byte comes back.
-const CARPLAY_CONFIGURATIONS: Setup =
-    Setup { request_type: 0xc0, request: 0x52, value: 0, index: 4, length: 1 };
 const IMPORT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the iPhone may take to come back, and the host to have it ready to be used.
 const RETURN_TIMEOUT: Duration = Duration::from_secs(20);
@@ -28,10 +26,17 @@ const LEAVE_TIMEOUT: Duration = Duration::from_secs(5);
 const INTERVAL: Duration = Duration::from_millis(200);
 
 /// Where an iPhone is found: on a USB/IP server, by its bus id there.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct PhoneAddress {
     pub server: SocketAddr,
+    /// May be a secret between the server and us.
     pub bus_id: String,
+}
+
+impl fmt::Debug for PhoneAddress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PhoneAddress").field("server", &self.server).finish_non_exhaustive()
+    }
 }
 
 /// An iPhone taken from the USB/IP server. Dropping it gives it back.
@@ -50,7 +55,8 @@ impl Drop for Phone {
 /// The CarPlay phone's functions.
 pub(crate) struct Functions {
     pub mux: MuxInterface,
-    pub network: NcmFunction,
+    /// At least one.
+    pub networks: Vec<NcmFunction>,
 }
 
 impl Phone {
@@ -60,7 +66,7 @@ impl Phone {
         if let Some(functions) = phone.configure()? {
             return Ok((phone, functions));
         }
-        match phone.device.control_in(CARPLAY_CONFIGURATIONS) {
+        match phone.device.control_in(CARPLAY_MODE) {
             // It may be gone before its answer is through.
             Ok(_) | Err(UsbError::Gone) => {}
             Err(UsbError::Stalled) => return Err(Error::NoCarPlay),
@@ -82,18 +88,19 @@ impl Phone {
     }
 
     /// Takes the iPhone as soon as the server has it to give: it may be on its way back to the
-    /// bus, or just given back. One the server doesn't have in time is unplugged.
+    /// bus, or just given back. One the server doesn't have in time is unplugged; any other
+    /// refusal is an error.
     fn import_when_free(address: &PhoneAddress, stop: &Stop) -> Result<Self, Error> {
         let deadline = Deadline::after(RETURN_TIMEOUT).with_stop(stop);
         loop {
             match Self::import(address, stop) {
                 Err(Error::Import(err)) => {
                     log::debug!("iPhone: not there yet: {err}");
-                    let refused =
-                        matches!(err, ClientError::Protocol(UsbIpError::ImportRefused(_)));
+                    let absent =
+                        matches!(err, ClientError::Protocol(UsbIpError::ImportRefused(NO_DEVICE)));
                     deadline
                         .sleep(INTERVAL)
-                        .map_err(|_| if refused { Error::PhoneGone } else { Error::Import(err) })?;
+                        .map_err(|_| if absent { Error::PhoneGone } else { Error::Import(err) })?;
                 }
                 phone => return phone,
             }
@@ -128,10 +135,12 @@ impl Phone {
 
     fn set_carplay_configuration(&self) -> Result<Option<Functions>, UsbError> {
         for configuration in self.device.configurations()?.into_iter().rev() {
-            let mux = MuxInterface::find(&configuration);
-            if let (Some(mux), Some(network)) = (mux, NcmFunction::find(&configuration)) {
+            let networks = NcmFunction::all(&configuration);
+            if let Some(mux) = MuxInterface::find(&configuration)
+                && !networks.is_empty()
+            {
                 self.device.set_configuration(configuration.value)?;
-                return Ok(Some(Functions { mux, network }));
+                return Ok(Some(Functions { mux, networks }));
             }
         }
         Ok(None)

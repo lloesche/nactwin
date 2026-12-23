@@ -152,6 +152,18 @@ impl Setup {
             length[1],
         ]
     }
+
+    /// Decodes the 8-byte standard USB setup packet.
+    pub fn from_wire(wire: [u8; 8]) -> Self {
+        let short = |at: usize| u16::from_le_bytes([wire[at], wire[at + 1]]);
+        Self {
+            request_type: wire[0],
+            request: wire[1],
+            value: short(2),
+            index: short(4),
+            length: short(6),
+        }
+    }
 }
 
 /// A packet from the usb-guest (QEMU).
@@ -737,6 +749,7 @@ mod tests {
         let setup =
             Setup { request_type: 0x80, request: 0x06, value: 0x0200, index: 0x0409, length: 9 };
         assert_eq!(setup.to_wire(), [0x80, 0x06, 0x00, 0x02, 0x09, 0x04, 0x09, 0x00]);
+        assert_eq!(Setup::from_wire(setup.to_wire()), setup);
     }
 
     #[test]

@@ -31,7 +31,7 @@ impl Running {
         };
         let stop = Stop::new();
         let stopped = stop.clone();
-        Self { stop, bridge: thread::spawn(move || run(&route, &stopped)), folder }
+        Self { stop, bridge: thread::spawn(move || run(&route, &stopped, || {})), folder }
     }
 
     fn wait_for(self, what: &str, mut done: impl FnMut() -> bool) -> Self {
@@ -67,16 +67,46 @@ fn carries_iap2_and_the_network_between_the_unit_and_the_iphone() {
     assert!(unit.received_iap() == sent);
     assert!(phone.received_iap() == sent);
 
+    let folder = bridge.folder.clone();
+    bridge.stop.stop();
+    assert!(bridge.end().is_ok());
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn the_units_frames_go_to_the_network_their_receiver_is_on() {
+    const UNIT: [u8; 6] = [0x22, 0x22, 0x22, 0x33, 0xd1, 0x70];
+    const STRANGER: [u8; 6] = [2, 0, 0, 0, 0, 9];
+    let (phone, unit) = (SimulatedPhone::plug_in().unwrap(), SimulatedUnit::start().unwrap());
+    let bridge = Running::start(&phone, &unit, "networks");
     // Who has 10.10.10.1? Tell 10.10.10.100.
-    let mut request = vec![0xff; 6];
-    request.extend([0x22, 0x22, 0x22, 0x33, 0xd1, 0x70, 8, 6, 0, 1, 8, 0, 6, 4, 0, 1]);
-    request.extend([0x22, 0x22, 0x22, 0x33, 0xd1, 0x70, 10, 10, 10, 100]);
-    request.extend([0, 0, 0, 0, 0, 0, 10, 10, 10, 1]);
+    let mut request = [[0xff; 6], UNIT].concat();
+    request.extend([8, 6, 0, 1, 8, 0, 6, 4, 0, 1]);
+    request.extend(UNIT);
+    request.extend([10, 10, 10, 100, 0, 0, 0, 0, 0, 0, 10, 10, 10, 1]);
     unit.send_frame(&request);
-    let bridge = bridge.wait_for("ARP answer", || !unit.received_frames().is_empty());
-    let answer = &unit.received_frames()[0];
-    assert_eq!(answer[..6], request[6..12]);
-    assert_eq!(answer[28..32], [10, 10, 10, 1]);
+    let bridge = bridge.wait_for("ARP answers", || unit.received_frames().len() == 2);
+    let mut senders = Vec::new();
+    for answer in unit.received_frames() {
+        assert_eq!(answer[..6], UNIT);
+        assert_eq!(answer[28..32], [10, 10, 10, 1]);
+        senders.push(answer[6..12].to_vec());
+    }
+    senders.sort();
+    assert_eq!(senders, SimulatedPhone::NEIGHBOURS);
+
+    // Of a kind nobody answers. The last goes to both, and frames don't overtake each other.
+    let [first, second, last] =
+        [SimulatedPhone::NEIGHBOURS[0], SimulatedPhone::NEIGHBOURS[1], STRANGER]
+            .map(|to| [&to[..], &UNIT, &[0x88, 0xb5, 1]].concat());
+    for frame in [&first, &second, &last] {
+        unit.send_frame(frame);
+    }
+    let bridge = bridge.wait_for("frame for a stranger", || {
+        (0..2).all(|network| phone.received_frames(network).last() == Some(&last))
+    });
+    assert_eq!(phone.received_frames(0), [request.clone(), first, last.clone()]);
+    assert_eq!(phone.received_frames(1), [request, second, last]);
 
     let folder = bridge.folder.clone();
     bridge.stop.stop();
@@ -173,6 +203,25 @@ fn an_iphone_unplugged_while_it_asks_for_trust_is_gone() {
 }
 
 #[test]
+fn only_an_iphone_the_server_doesnt_have_is_gone() {
+    for (fails, unplugged) in [(true, false), (false, true)] {
+        let (phone, unit) = (SimulatedPhone::plug_in().unwrap(), SimulatedUnit::start().unwrap());
+        if fails {
+            phone.fail();
+        }
+        if unplugged {
+            phone.unplug();
+        }
+        let end = Running::start(&phone, &unit, "refused").end();
+        let is_gone = matches!(end, Err(Error::PhoneGone));
+        assert!(
+            is_gone == unplugged && (is_gone || matches!(end, Err(Error::Import(_)))),
+            "{end:?}"
+        );
+    }
+}
+
+#[test]
 fn an_unplugged_iphone_is_gone_but_one_that_ends_its_service_is_not() {
     let phone = SimulatedPhone::plug_in().unwrap();
     let mut folder = PathBuf::new();
@@ -194,14 +243,6 @@ fn an_unplugged_iphone_is_gone_but_one_that_ends_its_service_is_not() {
         }
     }
     fs::remove_dir_all(folder).unwrap();
-}
-
-#[test]
-fn only_an_iphone_is_asked_to_switch_roles() {
-    let request = Setup { request_type: 0x40, request: 0x51, value: 1, index: 0, length: 0 };
-    assert!(is_role_switch(0x05ac, &request));
-    assert!(!is_role_switch(0x18d1, &request));
-    assert!(!is_role_switch(0x05ac, &Setup { request_type: 0xc0, request: 0x53, ..request }));
 }
 
 #[test]

@@ -146,8 +146,8 @@ pub struct QemuLauncher {
     runtime: Runtime,
     machine_dir: PathBuf,
     telematics_box: bool,
-    /// The host's USB devices are on the unit's OTG port.
-    usb_otg: bool,
+    /// Whether the host's USB devices are on the OTG port of a unit that starts now.
+    usb_otg: fn() -> bool,
     /// The unit's sound plays on the PC (else nowhere).
     sound: bool,
     broadcast: Option<BroadcastSource>,
@@ -168,7 +168,7 @@ impl QemuLauncher {
             runtime,
             machine_dir: machine_dir.into(),
             telematics_box: true,
-            usb_otg: false,
+            usb_otg: || false,
             sound: true,
             broadcast,
             identity: None,
@@ -206,9 +206,10 @@ impl QemuLauncher {
         }
     }
 
-    /// Machines whose firmware may have an iPhone switch USB roles for wired CarPlay, for a USB
-    /// backend that can carry it out ([`nac_usb::UsbBackend::keeps_carplay_mode`]).
-    pub fn with_usb_otg(self, usb_otg: bool) -> Self {
+    /// Machines whose firmware may have an iPhone switch USB roles for wired CarPlay if `usb_otg`
+    /// says so when they start: if the USB backend can carry it out by then
+    /// ([`nac_usb::UsbBackend::keeps_carplay_mode`]).
+    pub fn with_usb_otg(self, usb_otg: fn() -> bool) -> Self {
         Self { usb_otg, ..self }
     }
 
@@ -231,7 +232,7 @@ impl QemuLauncher {
         );
         config.emmc.maps = image.maps.clone();
         config.atb = self.telematics_box;
-        config.usb_otg = self.usb_otg;
+        config.usb_otg = (self.usb_otg)();
         // The unit's sound plays on the PC's default output device, unless quiet.
         config.sound = if self.sound { Sound::Host } else { Sound::Silent };
         config.payload = self
@@ -261,6 +262,9 @@ impl Launcher for QemuLauncher {
         let chip = self.authentication_chip();
         let mut notices = renew_unusable_nand(&config.nand)?;
         notices.extend(renew_unusable_emmc(&config.emmc)?);
+        if config.usb_otg {
+            log::info!("the unit has an OTG port: an iPhone is set up for CarPlay");
+        }
         log::info!("starting QEMU ({:?}) for {}", self.runtime.qemu, image.rootfs.display());
         let launch_error = |err: nac_emu::Error| match err {
             nac_emu::Error::MachineInUse { run_dir } => MachineError::AlreadyRunning { run_dir },
@@ -304,7 +308,7 @@ impl Launcher for QemuLauncher {
             vuc: Some(started.vuc),
             touch: Some(started.touch),
             position: Some(started.position),
-            usb_gadget: Some(started.usb_gadget),
+            usb_gadget: config.usb_otg.then_some(started.usb_gadget),
         };
         log::info!("the car is parked at {:?}", settings.place);
         let car_settings = CarSettings {

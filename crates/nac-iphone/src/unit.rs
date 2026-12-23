@@ -13,8 +13,9 @@ use nac_link::gadget_link::{Frame, Splitter};
 use nac_link::usb_descriptor::{BulkPair, Configuration};
 use nac_link::{Deadline, Stop};
 
+use crate::ethernet::Network;
 use crate::host::{UsbDevice, UsbError};
-use crate::ncm::{BlockRules, NcmFunction};
+use crate::ncm::NcmFunction;
 use crate::{Error, FOREVER};
 
 /// The class, subclass and protocol of the gadget's iAP2 interface.
@@ -28,8 +29,7 @@ pub(crate) struct Unit {
     pub device: UsbDevice,
     /// The bulk endpoints of the gadget's iAP2 interface.
     pub iap: BulkPair,
-    pub network: NcmFunction,
-    pub network_rules: BlockRules,
+    pub network: Network,
     connection: TcpStream,
 }
 
@@ -78,20 +78,19 @@ impl Unit {
             err
         };
         let functions = Self::configure(&device).map_err(|err| close(err.into()))?;
-        let Some((iap, network, network_rules)) = functions else {
+        let Some((iap, network)) = functions else {
             return Err(close(Error::OtherGadget));
         };
-        Ok(Self { device, iap, network, network_rules, connection })
+        Ok(Self { device, iap, network, connection })
     }
 
-    fn configure(
-        device: &UsbDevice,
-    ) -> Result<Option<(BulkPair, NcmFunction, BlockRules)>, UsbError> {
+    fn configure(device: &UsbDevice) -> Result<Option<(BulkPair, Network)>, UsbError> {
         for configuration in device.configurations()? {
             let iap = find_iap(&configuration);
-            if let (Some(iap), Some(network)) = (iap, NcmFunction::find(&configuration)) {
+            let network = NcmFunction::all(&configuration).into_iter().next();
+            if let (Some(iap), Some(network)) = (iap, network) {
                 device.set_configuration(configuration.value)?;
-                return Ok(Some((iap, network, network.start(device)?)));
+                return Ok(Some((iap, Network::start(device, network)?)));
             }
         }
         Ok(None)

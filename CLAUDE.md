@@ -21,7 +21,9 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   `nac-atb` (the emulated telematics box: USB redirection, CDC Ethernet device, MQTT behaviour),
   `nac-gnss` (the emulated positioning: the SiRF receiver's behaviour and protocol, the inertial
   sensors' motion, the position link), `nac-usb` (physical host USB device passthrough behind a
-  cross-platform backend interface, with Windows `usbipd-win` + `usb-redir`), `nac-iphone` (the
+  cross-platform backend interface: on Windows `usbipd-win` + `usb-redir`, and WinUSB for iPhones),
+  `nac-iphone` (wired CarPlay: the bridge between an iPhone and the unit's USB gadget), `nac-mfi`
+  (the unit's Apple authentication chip, in software), `nac-files` (writing files atomically), `nac-iphone` (the
   USB bridge between an iPhone and the unit's gadget for wired CarPlay), `nac-check` (the
   automated headless end-to-end lifecycle check from a fresh unit through factory loading, update
   and HMI hold), `nac-fetch` (the build's downloads: every external file is pinned in its

@@ -11,6 +11,7 @@ getrandom = "0.4"
 nac-atb = { path = "../nac-atb" }
 nac-csr = { path = "../nac-csr" }
 nac-factory = { path = "../nac-factory" }
+nac-files = { path = "../nac-files" }
 nac-iio = { path = "../nac-iio" }
 nac-image = { path = "../nac-image", features = ["calibration"] }
 nac-link = { path = "../nac-link" }

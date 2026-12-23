@@ -2,7 +2,7 @@
 //! USB/IP server, and a [`SimulatedUnit`] at a gadget link.
 
 mod lockdown;
-mod network;
+pub(crate) mod network;
 mod phone;
 mod unit;
 mod urbs;
@@ -10,20 +10,23 @@ mod urbs;
 pub use phone::SimulatedPhone;
 pub use unit::SimulatedUnit;
 
+/// The host's end of a USB/IP conversation, for tests that stand between a device and the bridge.
+pub use crate::host::{Transfer, UsbDevice};
+
 /// A standard descriptor: its length, type and content.
 fn descriptor(kind: u8, content: &[u8]) -> Vec<u8> {
     [&[content.len() as u8 + 2, kind], content].concat()
 }
 
 /// A configuration descriptor of `interfaces` interfaces and their descriptors.
-fn configuration(value: u8, interfaces: u8, descriptors: &[Vec<u8>]) -> Vec<u8> {
+pub(crate) fn configuration(value: u8, interfaces: u8, descriptors: &[Vec<u8>]) -> Vec<u8> {
     let descriptors = descriptors.concat();
     let [low, high] = (descriptors.len() as u16 + 9).to_le_bytes();
     [descriptor(2, &[low, high, interfaces, value, 0, 0xc0, 250]), descriptors].concat()
 }
 
 /// An interface's descriptor: number, alternate setting, endpoints, class, subclass, protocol.
-fn interface(number: u8, alternate: u8, endpoints: u8, class: [u8; 3]) -> Vec<u8> {
+pub(crate) fn interface(number: u8, alternate: u8, endpoints: u8, class: [u8; 3]) -> Vec<u8> {
     descriptor(4, &[&[number, alternate, endpoints][..], &class, &[0]].concat())
 }
 

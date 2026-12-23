@@ -7,7 +7,6 @@
 //! - [`KillOnExit`]: ties a child's life to this process, where the platform allows it;
 //! - [`background_command`]: starts a console program without a console window of its own;
 //! - [`make_sparse`]: has a new file take disk space only for what is written into it;
-//! - [`restrict_to_owner`]: limits a newly created secret file to owner-only access where supported;
 //! - [`check_host_gl_libraries`]: checks platform-specific host GL libraries for `egl-headless`;
 //! - [`NATIVE_AUDIO_DRIVER`]: QEMU's native audio driver for this host operating system;
 //! - [`probe_host_accel`]: checks whether host hardware virtualization (WHPX, KVM, HVF) is usable.
@@ -305,16 +304,6 @@ pub fn make_sparse(file: &std::fs::File) -> io::Result<()> {
 pub fn make_sparse(_file: &std::fs::File) -> io::Result<()> {
     Ok(())
 }
-
-/// Restricts a newly created file to owner-only read/write where the platform supports it.
-#[cfg(unix)]
-pub fn restrict_to_owner(options: &mut std::fs::OpenOptions) {
-    std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
-}
-
-/// Restricts a newly created file to owner-only read/write where the platform supports it.
-#[cfg(not(unix))]
-pub fn restrict_to_owner(_options: &mut std::fs::OpenOptions) {}
 
 /// ANGLE libraries required beside `qemu-system-x86_64.exe` (or on `PATH`) for
 /// `-display egl-headless` on Windows.

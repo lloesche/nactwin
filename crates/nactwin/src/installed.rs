@@ -194,7 +194,7 @@ impl Record {
         let stored = Stored { format: FORMAT, installed };
         let json = serde_json::to_vec_pretty(&stored)
             .map_err(|source| RecordError::Invalid { path: path.clone(), source })?;
-        crate::fsutil::write_atomically(&path, |file| file.write_all(&json))
+        nac_files::write_atomically(&path, |file| file.write_all(&json))
             .map_err(io_error(&path))?;
         self.prune_licenses(license.as_ref().map(|license| license.path.as_path()));
         Ok(stored.installed)
@@ -207,7 +207,7 @@ impl Record {
         if license.path != copy {
             fs::create_dir_all(&folder).map_err(io_error(&folder))?;
             let mut source = File::open(&license.path).map_err(io_error(&license.path))?;
-            crate::fsutil::write_atomically(&copy, |file| io::copy(&mut source, file).map(drop))
+            nac_files::write_atomically(&copy, |file| io::copy(&mut source, file).map(drop))
                 .map_err(io_error(&copy))?;
         }
         Ok(MediaFile { path: copy, ..license })

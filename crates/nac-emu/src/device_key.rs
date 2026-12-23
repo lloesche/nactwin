@@ -8,13 +8,11 @@
 //! kernel's emulated CAAM reads it at boot; the firmware never does, as it never reads the fuses
 //! on the unit (root could, through `/dev/mem`).
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use nac_image::boot::{DEVICE_KEY_FW_CFG_NAME, DEVICE_KEY_SIZE};
-
-use crate::os;
 
 /// Creates the master key at `path` unless one exists: [`DEVICE_KEY_SIZE`] random bytes,
 /// readable by the owner only where the platform has such permissions.
@@ -32,12 +30,13 @@ pub(crate) fn create(path: &Path) -> io::Result<()> {
     let mut key = [0; DEVICE_KEY_SIZE];
     getrandom::fill(&mut key).map_err(io::Error::other)?;
     let partial = partial_path(path)?;
-    let created =
-        write_private(&partial, &key).and_then(|()| match fs::hard_link(&partial, path) {
+    let created = nac_files::create_private(&partial, &key).and_then(|()| {
+        match fs::hard_link(&partial, path) {
             // Another start created it first: that key is the machine's.
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(()),
             linked => linked,
-        });
+        }
+    });
     let removed = fs::remove_file(&partial);
     created.and(removed.or_else(|err| match err.kind() {
         io::ErrorKind::NotFound => Ok(()),
@@ -52,17 +51,6 @@ fn partial_path(path: &Path) -> io::Result<PathBuf> {
     let mut name = path.as_os_str().to_owned();
     name.push(format!(".partial-{:016x}", u64::from_ne_bytes(tag)));
     Ok(name.into())
-}
-
-/// Writes `bytes` to a new file at `path` that only its owner may read, where the platform
-/// has file permissions of that kind.
-fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    os::restrict_to_owner(&mut options);
-    let mut file = options.open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
 }
 
 /// The QEMU arguments giving the guest the master key at `path`.

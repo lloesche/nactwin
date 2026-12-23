@@ -1,7 +1,7 @@
 //! Platform-neutral sidebar view for physical USB device passthrough.
 
 use eframe::egui::{self, Align, AsIdSalt, Color32, Layout, RichText, Ui, UiBuilder};
-use nac_usb::{BackendStatus, BridgeStatus, HostDevice, SecurityNotice, ShareState};
+use nac_usb::{BackendStatus, BridgeStatus, DeviceSetup, HostDevice, SecurityNotice, ShareState};
 
 use super::{AttachedSummary, Feedback, Snapshot, UsbPassthrough};
 use crate::ui::{ERROR_TEXT, Mark, optional_row};
@@ -51,41 +51,72 @@ fn show_status(usb: &UsbPassthrough, ui: &mut Ui, snap: &Snapshot, machine_runni
         BackendStatus::Unsupported => {
             ui.label(RichText::new("No USB backend on this platform yet.").weak());
         }
-        BackendStatus::SetupRequired(setup) => {
-            ui.label(RichText::new(&setup.message).weak().small());
-            if ui.add_enabled(!snap.busy, egui::Button::new(&setup.button_label).small()).clicked()
+        BackendStatus::SetupRequired { action, devices } => {
+            ui.label(RichText::new(&action.message).weak().small());
+            if ui.add_enabled(!snap.busy, egui::Button::new(&action.button_label).small()).clicked()
             {
                 usb.install();
             }
+            show_available(usb, ui, devices, snap, machine_running);
         }
-        BackendStatus::Error(err) => {
-            ui.label(RichText::new(err).color(ERROR_TEXT).small());
+        BackendStatus::Error { message, devices } => {
+            ui.label(RichText::new(message).color(ERROR_TEXT).small());
+            show_available(usb, ui, devices, snap, machine_running);
         }
         BackendStatus::Ready { devices, notice } => {
             optional_row(ui, notice.as_ref(), |ui, notice| {
                 let sharing = !snap.attached.is_empty()
-                    || devices.iter().any(|device| !matches!(device.share, ShareState::NotShared));
+                    || devices.iter().any(|device| device.share.is_shared());
                 show_security_notice(usb, ui, notice, snap.busy, sharing);
             });
-            let available: Vec<_> =
-                devices.iter().filter(|d| !snap.attached.iter().any(|a| a.is(d))).collect();
-            if available.is_empty() {
-                if snap.attached.is_empty() {
-                    ui.weak(if snap.busy {
-                        "Checking USB devices…"
-                    } else {
-                        "No physical USB devices found."
-                    });
-                }
-                return;
+            let has_any = show_available(usb, ui, devices, snap, machine_running);
+            if !has_any && snap.attached.is_empty() {
+                ui.weak(if snap.busy {
+                    "Checking USB devices…"
+                } else {
+                    "No physical USB devices found."
+                });
             }
-            egui::ScrollArea::vertical().id_salt("usb").max_height(140.0).show(ui, |ui| {
-                for device in available {
-                    row(ui, &device.id, |ui| {
-                        show_available_row(usb, ui, device, machine_running, snap.busy);
-                    });
-                }
+        }
+    }
+}
+
+/// The rows of the devices that aren't attached; whether there are any.
+fn show_available(
+    usb: &UsbPassthrough,
+    ui: &mut Ui,
+    devices: &[HostDevice],
+    snap: &Snapshot,
+    machine_running: bool,
+) -> bool {
+    let available: Vec<_> =
+        devices.iter().filter(|d| !snap.attached.iter().any(|a| a.is(d))).collect();
+    if available.is_empty() {
+        return false;
+    }
+    egui::ScrollArea::vertical().id_salt("usb").max_height(140.0).show(ui, |ui| {
+        for device in available {
+            row(ui, &device.id, |ui| {
+                show_available_row(usb, ui, device, machine_running, snap.busy);
+                optional_row(ui, device.setup.as_ref(), |ui, setup| {
+                    show_device_setup(usb, ui, &device.id, setup, snap.busy);
+                });
             });
+        }
+    });
+    true
+}
+
+/// What a device's setup changes, or its undoing, and the button that starts it.
+fn show_device_setup(usb: &UsbPassthrough, ui: &mut Ui, id: &str, setup: &DeviceSetup, busy: bool) {
+    let (DeviceSetup::Offered(action) | DeviceSetup::Done(action)) = setup;
+    ui.label(RichText::new(&action.message).weak().small());
+    let button = egui::Button::new(&action.button_label).small();
+    let hint = "Prompts once for permission. The device disconnects a few times.";
+    if ui.add_enabled(!busy, button).on_hover_text(hint).clicked() {
+        match setup {
+            DeviceSetup::Offered(_) => usb.set_up(id),
+            DeviceSetup::Done(_) => usb.undo_setup(id),
         }
     }
 }
@@ -140,7 +171,6 @@ fn show_available_row(
     machine_running: bool,
     busy: bool,
 ) {
-    let can_attach = machine_running && !busy;
     let driver_replaced = matches!(
         device.share,
         ShareState::Shared { driver_replaced: true }
@@ -160,45 +190,40 @@ fn show_available_row(
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             match &device.share {
-                ShareState::Shared { .. } => {
-                    if ui
-                    .add_enabled(!busy, egui::Button::new("Stop sharing").small())
-                    .on_hover_text(
-                        "Stop sharing this device for passthrough (prompts once for permission).",
-                    )
-                    .clicked()
-                {
-                    usb.unshare(&device.id);
-                }
-                    let disabled_hint = if !machine_running {
-                        "Start the head unit to attach a USB device."
-                    } else {
-                        "USB operation in progress."
-                    };
-                    if ui
-                        .add_enabled(can_attach, egui::Button::new("Attach").small())
-                        .on_disabled_hover_text(disabled_hint)
-                        .clicked()
-                    {
-                        usb.attach(device);
+                ShareState::NotApplicable => {}
+                ShareState::NotShared => {
+                    let hint = "Share this device once so it can be attached on demand (prompts \
+                                once for permission; keeps working normally on this PC while \
+                                detached).";
+                    let button = egui::Button::new("Share").small();
+                    if ui.add_enabled(!busy, button).on_hover_text(hint).clicked() {
+                        usb.share(&device.id);
                     }
                 }
-                ShareState::NotShared => {
-                    if ui
-                    .add_enabled(!busy, egui::Button::new("Share").small())
-                    .on_hover_text(
-                        "Share this device once so it can be attached on demand (prompts once for \
-                         permission; keeps working normally on this PC while detached).",
-                    )
-                    .clicked()
-                {
-                    usb.share(&device.id);
-                }
+                ShareState::Shared { .. } => {
+                    let hint = "Stop sharing this device for passthrough (prompts once for \
+                                permission).";
+                    let button = egui::Button::new("Stop sharing").small();
+                    if ui.add_enabled(!busy, button).on_hover_text(hint).clicked() {
+                        usb.unshare(&device.id);
+                    }
                 }
                 ShareState::Attached { by, .. } => {
                     let text =
                         if by.is_empty() { "in use".into() } else { format!("in use ({by})") };
                     ui.label(RichText::new(text).weak().small());
+                }
+            }
+            if device.can_attach {
+                let hint = if !machine_running {
+                    "Start the head unit to attach a USB device."
+                } else {
+                    "USB operation in progress."
+                };
+                let button = egui::Button::new("Attach").small();
+                let button = ui.add_enabled(machine_running && !busy, button);
+                if button.on_disabled_hover_text(hint).clicked() {
+                    usb.attach(device);
                 }
             }
             if driver_replaced {

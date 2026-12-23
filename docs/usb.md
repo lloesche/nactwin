@@ -68,9 +68,9 @@ Linux USB stack and firmware USB manager (`usbmgr`) see them on the emulated USB
 ### Architecture and platform backends
 
 The host crate [`nac-usb`](../crates/nac-usb) exposes a small platform-neutral interface —
-`UsbBackend` and `AttachedEndpoint` — for listing host USB devices (not shared / shared /
-attached), sharing or unsharing a device, running optional setup or firewall actions, and opening
-an attached device as a loopback `usb-redir` TCP endpoint for QEMU. The `usb-redir` wire codec in
+`UsbBackend` and `AttachedEndpoint` — for listing host USB devices and what can be done with each
+(attaching, sharing, a setup), sharing or unsharing a device, running optional setup or firewall
+actions, and opening an attached device as a loopback `usb-redir` TCP endpoint for QEMU. The `usb-redir` wire codec in
 `nac-link`, the QMP hot-plug calls in `nac-emu`, and `nactwin`'s sidebar worker and view talk only
 to this interface. Today Windows is the only implemented backend (bridging `usbipd-win` into
 `usb-redir`); other platforms compile and run with `UnsupportedBackend`, displaying `"No USB
@@ -97,13 +97,17 @@ Guest Linux xhci-pci → udev / libusb → firmware usbmgr
   physical USB devices with their bus id, vendor and product ids, description, and sharing state.
 - **One-shot elevation:** sharing, stopping sharing, and the opt-in firewall restriction run single
   commands elevated through a thin Win32 `ShellExecuteExW` (`"runas"`) FFI layer inside the Windows
-  backend so `nactwin` itself never runs as administrator.
-- **Attach check:** before every attach, the backend asks the hub the device is on for its device
-  descriptor, which claims nothing and needs no administrator privileges, and refuses a device with
-  more than four configurations, or one whose number of configurations can't be found out. The
-  driver `usbipd-win` puts on an attached device, `VBoxUSB`, copies all of them into a table of four
-  in kernel memory without checking their number. An iPhone has four; in its CarPlay mode it has
-  six until it is unplugged.
+  backend, so the app the user works with has no administrator rights. An iPhone's setup and its
+  undoing are `nactwin` itself, started once more as administrator for that step alone
+  ([what that means](#the-elevated-part)).
+- **iPhones that are set up for CarPlay** don't go through `usbipd-win` but through Windows' own
+  WinUSB driver ([below](#an-iphone-on-windows)). They can be used without it being installed.
+- **Attach check:** before every attach through `usbipd-win`, the backend asks the hub the device is
+  on for its device descriptor, which claims nothing and needs no administrator privileges, and
+  refuses a device with more than four configurations, or one whose number of configurations can't
+  be found out. The driver `usbipd-win` puts on an attached device, `VBoxUSB`, copies all of them
+  into a table of four in kernel memory without checking their number. An iPhone has four; in its
+  CarPlay mode it has six until it is unplugged.
 - **Protocol bridge:** imports the chosen bus id via USB/IP `OP_REQ_IMPORT`, fetches the device's
   USB configuration descriptors, binds an ephemeral loopback TCP listener, and translates
   `usb-redir` packets (`Control`, `Bulk`, `Interrupt`, `Reset`, `SetConfiguration`,
@@ -135,8 +139,8 @@ Windows rather than `UsbDk`.
 ### Using USB passthrough in `nactwin`
 
 All setup and day-to-day actions happen in the **USB** section of the sidebar — no terminal
-commands are required, and `nactwin` itself never runs as administrator. Only the single privileged
-step displays a Windows UAC prompt.
+commands are required, and the app itself runs without administrator rights. Only the single
+privileged step displays a Windows UAC prompt.
 
 1. **Install `usbipd-win` (one-time):** if `usbipd-win` is not installed, the USB section explains
    that it is required and shows **Install usbipd-win**. Clicking it runs:
@@ -170,9 +174,15 @@ step displays a Windows UAC prompt.
    unit is switched off. The same brings back a device that leaves the bus on its own, as a phone
    does to change its configurations. The device is known by its serial number; one without comes
    back at the same port only. One that leaves again and again, never staying for ten seconds, is
-   given up after five attempts. A failure of the connection to `usbipd-win` is no unplugging: the
+   given up after five attempts; the time an iPhone and the unit take to be connected for CarPlay
+   doesn't count as staying. A failure of the connection to `usbipd-win` is no unplugging: the
    device is detached. Nothing of this is saved: the app forgets it when it closes.
-5. **Stop sharing:** click **Stop sharing** next to any shared device to unbind it via elevated
+5. **Set an iPhone up for CarPlay (one-time per iPhone):** the row of an iPhone says what the setup
+   changes and has **Set up for CarPlay**, and once that is done, **Undo CarPlay setup**
+   ([below](#an-iphone-on-windows)). Each prompts once for UAC. Both are there without
+   `usbipd-win`, and when it fails. An iPhone that is set up can be attached without being shared;
+   one that isn't can be shared and attached like any other device, without CarPlay.
+6. **Stop sharing:** click **Stop sharing** next to any shared device to unbind it via elevated
    `usbipd unbind --busid <id>`.
 
 ### Manual fallback and uninstall
@@ -221,11 +231,14 @@ configure the gadget: iAP2 on two bulk endpoints of a vendor interface (class `f
 network function. None of the firmware's programs makes the unit a host again, so the controller has
 to do that when the cable is pulled.
 
-**It is off with `usbipd-win`**, which can't take an iPhone over in its CarPlay mode (see below).
-The backend says so (`UsbBackend::keeps_carplay_mode`), and everything follows from that: the
-machine gets no OTG port (`/dev/usbotg1`), so the firmware never asks an iPhone to switch roles, and
-the bridge neither answers the request nor sends `0x52`. An iPhone is a USB device like any other
-then.
+**It is on when an iPhone is set up for it** (see [below](#an-iphone-on-windows)). The backend says
+so (`UsbBackend::keeps_carplay_mode`) whenever a machine starts, and only then the machine gets an
+OTG port (`/dev/usbotg1`). Without the port, the firmware never asks an iPhone to switch roles: an
+iPhone is a USB device like any other. In a machine that has the port, an iPhone that isn't set up is
+still attached through `usbipd-win`, which can't take it over in its CarPlay mode; `nac-usb` refuses
+the request `0x53` then, as an iPhone without CarPlay does. The request `0x52`, which brings that
+mode about, `nac-usb` refuses for every iPhone `usbipd-win` has, with or without the port: the
+iPhone would come back with more configurations than `usbipd-win`'s driver can take.
 
 A PC's USB port is always the host, so an iPhone on it can't become one.
 [`nac-iphone`](../crates/nac-iphone) stands between the two. It leaves the iPhone a device, as other
@@ -234,8 +247,13 @@ CarPlay receivers do, and is the host of both:
 ```text
 unit's gadget ── usbip-vudc ── nac-usbd ── gadget link ── nac-iphone ── USB/IP server ── iPhone
   iAP2 (FunctionFS)                                       iAP2 bytes      usbmux → lockdown → carkit
-  network (NCM)                                           Ethernet        network (NCM)
+  network (NCM)                                           Ethernet        two networks (NCM)
 ```
+
+The USB/IP server is the backend's own on Windows; it hands over one iPhone and never touches its
+port. Any program on the PC can connect to its loopback port, so it gives the iPhone only to a client
+that names a random token in place of the bus id. A client that stops reading is given up after two
+seconds.
 
 - **In the guest.** The kernel's `usbip-vudc` is the device controller the emulated board lacks.
   `nac-usb-device.patch` adds the role input `ci_hdrc.0` and gives `g_ffs` the unit's
@@ -246,9 +264,18 @@ unit's gadget ── usbip-vudc ── nac-usbd ── gadget link ── nac-ip
   roles only on the unit's OTG port, which it knows by the link `/dev/usbotg1`: in a machine with
   an OTG port (`MachineConfig::usb_otg`, `nac-boot --usb-otg present`), a udev rule gives it to the
   devices on the primary USB controller other than hubs and the telematics box.
-- **Before the switch** the iPhone is passed through like any device. `nac-usb` answers the request
-  `0x51` itself, takes the iPhone off the unit's bus and hands over to `nac-iphone`. No other
-  device is treated differently.
+- **The gadget's network.** The firmware's udev rule for the OTG port brings the NCM interface up
+  (`usb1` beside the telematics box's `usb0`) when it appears below a device named `gadget`, the
+  gadget's name in the unit's kernel. Later kernels number gadgets, so `nac-usb-device.patch` gives
+  the first one the old name. `ipod-player` runs `carplay_ncm.sh` only to take the interface down
+  and up again around a suspend, on `SIGHUP` and `SIGUSR2`. Once the interface has its link-local
+  IPv6 address, the CarPlay library (`libNmeCarPlay.so`) announces `_airplay._tcp`, port 5000, on it
+  by mDNS; it needs two calls QEMU didn't know ([usermode.md](usermode.md#status)). IPv6 is closed
+  by the firewall until the CarPlay service opens it for `usb+` (`Dipo.rules`).
+- **Before the switch** the unit sees the iPhone as a USB device with the descriptors its hub has
+  and the answers it gives itself, such as that to `0x53`; its functions stay Windows'. `nac-usb`
+  answers the request `0x51` itself, takes the iPhone off the unit's bus and hands over to
+  `nac-iphone`. No other device is treated differently.
 - **The iPhone's side.** The vendor request `0x52` (value 0, index 4) makes it leave the bus and
   come back with two more configurations, 5 and 6, which have NCM functions besides the
   multiplexor. iAP2 with a car is the service `com.apple.carkit.service`, which lockdown starts for
@@ -258,16 +285,114 @@ unit's gadget ── usbip-vudc ── nac-usbd ── gadget link ── nac-ip
   app's data folder (`pairings/`), readable by their owner only where the platform has such
   permissions. In TLS, the iPhone has to show the certificate the pairing made for it
   (`DeviceCertificate`). That it does is untested on a real iPhone.
-- **What the bridge doesn't do.** It carries iAP2 and Ethernet frames without looking into them. The
-  CarPlay authentication is between the unit's software and the iPhone.
+- **The iPhone's two networks.** Each of the configurations 5 and 6 has two NCM functions, and which
+  of them CarPlay uses isn't known. The bridge starts both and passes on what comes from either. It
+  remembers on which one a sender's Ethernet address was last seen and sends the unit's frames for
+  that address there; frames for a group or an unknown address go to both. The log names the
+  interfaces of a network when it first carries data (`the iPhone's network 5/6 carries data`).
+- **What the bridge doesn't do.** It carries iAP2 and Ethernet frames without looking into them, but for
+  the frames' addresses. The CarPlay authentication is between the unit's software and the iPhone.
+
+### An iPhone on Windows
 
 **`usbipd-win` ends the iPhone's CarPlay mode.** It cycles the hub's port whenever it attaches or
 detaches a device, which is an unplugging to the device, and an iPhone then forgets the
 configurations `0x52` gave it. Measured with an iPhone and `usbipd-win` 5.3.0: after `0x52` it is
 back after about 1.5 s with six configurations, and the next attach finds it with four. If it kept
 all six, `VBoxUSB` would write beyond its table of four, and it can't select configuration 5 or 6
-anyway. So on Windows a real iPhone needs another way to be taken over after `0x52`; the rest of the
-bridge only needs a USB/IP server that leaves the port alone and takes all configurations.
+anyway. An iPhone in its CarPlay mode is therefore never taken by it.
+
+Instead, Windows' own drivers keep the iPhone, and `nac-usb` uses the interfaces CarPlay needs
+through WinUSB, the driver Windows has for programs that speak to a USB device themselves
+([`windows/iphone`](../crates/nac-usb/src/windows/iphone)). No driver is added to Windows.
+
+What Windows has to be told for that is the **setup**, once for each iPhone, with administrator
+rights ([the elevated part](#the-elevated-part)).
+
+| Setting | Before (with Apple's driver package) | Set up |
+|---|---|---|
+| Lower filter of the iPhone's device | `AppleLowerFilter`, which selects configurations itself | taken off; others stay |
+| `OriginalConfigurationValue` in its `Device Parameters`: the index (from 0) of the configuration `usbccgp`, Windows' driver for devices with several functions, selects | 0: photos only | 2: the first with the multiplexor |
+| `AltConfigurationValue`: the index if that fails | none | 0 |
+| Access to that key | users read | whoever is logged on may set its values, not those of the keys below it |
+| Driver of the interfaces 1 (multiplexor) and 3 to 6 (the control and data interfaces of two networks) | Apple's, Windows' `UsbNcm` or none | WinUSB (`winusb.inf`), with an interface class of nactwin's own in `DeviceInterfaceGUIDs` |
+
+The interfaces 3 to 6 exist only in configuration 6, so the setup puts the iPhone into its CarPlay
+mode once; it disconnects a few times meanwhile. What was there before is saved below the iPhone's
+`Device Parameters`, in the key `nactwin`, before anything changes. A setup that fails is undone at
+once. **Undo CarPlay setup** puts back those settings that differ from the saved ones, checks them by
+reading them again, has Windows forget the choice of the five drivers so that it chooses by itself
+again, deletes the key and restarts the iPhone's port. If a part of that fails, the others are done
+all the same, the port is restarted too, and the key stays: unplug the iPhone, plug it in again and
+press **Undo CarPlay setup** again. Of the access list, only the setup's own entry has to be gone,
+as Windows doesn't always give a list back the way it was written.
+
+While an iPhone is set up, Apple's own apps on the PC will probably not find it: they look for the
+multiplexor under Apple's own interface class. Photos can still be copied in Explorer.
+
+**The switch.** `usbccgp` reads the index when the iPhone comes to the bus. The app sets it to 5
+(configuration 6) right before it sends `0x52`, and back to 2 as soon as the iPhone is back and has
+its configuration, before anything else is done with it; also if the iPhone doesn't come back within
+15 seconds, or the app stops or detaches it. The switch has worked once Windows has selected
+configuration 6: having six configurations isn't enough, as an iPhone keeps them when Windows takes
+it back and selects the first. An error of the hub says neither that the iPhone has left nor that the switch has failed; the
+app asks again. The index must not stay at 5: Windows can't start an iPhone that has only four
+configurations then, and reports problem 10 until the index is changed and the iPhone plugged in
+again. After a crash in these seconds the app puts it back at its next start.
+
+`0x52` goes through WinUSB on the multiplexor's interface, as a request to the device; Windows passes
+such requests on from any of a device's interfaces. The iPhone stays in its CarPlay mode until it is
+unplugged, and is taken up as it is when it is attached again.
+
+#### The elevated part
+
+After the UAC prompt, `nactwin` runs a second time, as administrator, for the setup or its undoing
+alone, and ends with it. It reports to the app over a loopback connection, and the app's log has what
+it did.
+
+- **Which iPhone:** it gets the port and a digest of the iPhone's instance id, and leaves an iPhone
+  alone that doesn't match both. The id itself, which contains the serial number, isn't on its
+  command line.
+- **One at a time:** while it runs, no other one starts, in any user's session, and no app attaches
+  an iPhone or puts Windows' choice of its configuration back.
+- **Its end:** the app waits for about as long as all its steps may take together, a quarter of an
+  hour at most. Closing the app doesn't wait for it, and doesn't end it. If it ends without saying
+  how, or is still running, the app says so and reads the iPhone's settings again. An installation
+  of a driver that hangs can't be interrupted; restarting the PC ends it, and what was saved is
+  still there.
+- **DLLs** it loads by name while it runs come from Windows' `System32` folder only.
+
+**A risk remains.** `nactwin.exe` is a single file without an installer, usually in a folder its user
+can write to. Any program that runs as that user can replace it, or put a DLL beside it that Windows
+loads at its start, before the program can say anything about that; approving the prompt then gives
+that program administrator rights. The prompt gives no sign of it, as `nactwin.exe` has no signature
+that would be missing then. To rule it out, keep `nactwin.exe` in a folder only administrators can
+write to, such as one below `C:\Program Files`, while you set an iPhone up or undo it.
+
+#### Undoing the setup without the app
+
+**Untested:** the steps follow from what the setup changes, and nobody has undone one this way yet.
+Everything it changes belongs to Windows' entries for the iPhone and its interfaces. Without them,
+Windows should treat the iPhone as one it has never seen, and find its drivers by itself. In an
+elevated PowerShell, with the iPhone unplugged:
+
+```powershell
+# What Windows knows of iPhones: each iPhone and its interfaces (this only lists them)
+Get-PnpDevice -InstanceId 'USB\VID_05AC&PID_12A8*'
+
+# Has Windows forget them all, also those of other iPhones; no driver is uninstalled
+Get-PnpDevice -InstanceId 'USB\VID_05AC&PID_12A8*' |
+  ForEach-Object { pnputil /remove-device $_.InstanceId }
+```
+
+Then restart the PC and plug the iPhone in. The same can be done in Device Manager (**View** → **Show
+hidden devices**, then **Uninstall device** for each, without removing the driver).
+
+If Windows only reports problem 10 for the iPhone, one value should be enough: in Registry Editor, as
+administrator, open the key `Device Parameters` below the one with the iPhone's serial number in
+`HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Enum\USB\VID_05AC&PID_12A8`, set
+`OriginalConfigurationValue` to `0`, and plug the iPhone in again. The key `nactwin` in there has
+what was saved before the setup; leave it, so that the app can still undo the rest.
 
 To run the firmware's own role switch with a simulated iPhone, start a machine with
 `nac-boot --usb-otg present --qmp-port <a> --usb-gadget-port <b>` and, once the unit is up:
@@ -311,13 +436,33 @@ NAC_QMP_PORT=<a> NAC_GADGET_PORT=<b> cargo test --release -p nac-usb booted_unit
     leaving), and the same against the firmware on a booted unit: `ipod-player` asks for the role
     switch, its gadget is configured by the bridge, its first iAP2 bytes reach the simulated
     iPhone's carkit service, and pings pass over its NCM interface.
+  - The gadget's network on the same unit: the firmware brings `usb1` up by itself and its CarPlay
+    library claims its host name there. With the rules of `Dipo.rules` entered by hand, a neighbour
+    on the simulated iPhone's network finds `_airplay._tcp` by mDNS, connects to port 5000 over
+    IPv6 and gets an answer to `GET /info`; `/auth-setup` waits for the iAP2 authentication, which
+    the simulated iPhone doesn't have.
   - With a real, locked iPhone through `usbipd-win`: the answer to `0x53` (CarPlay), the
     configurations `0x52` brings, their loss at the next attach, and the opening of usbmux and of a
     connection to lockdown. On a booted unit, the firmware asks it for the role switch and becomes a
     USB device; the bridge then ends as described above.
+  - The path through WinUSB, except WinUSB itself, with the simulated iPhone on a pretended PC whose
+    settings are in a scratch registry key: the setup and its undoing, a failure and a panic at each
+    step of the setup, an access list that can't be written or comes back in another form, an undoing
+    that fails and is repeated, the recovery after a crash, the switch, an iPhone that doesn't
+    switch, that is unplugged or detached on its way; and the same iPhone with the firmware on a
+    booted unit (role switch, iAP2, pings). With a real iPhone, read only: its place,
+    configurations and interfaces as the setup needs them.
+  - By trial on a real iPhone, with programs of their own: `usbccgp` selects configuration 6 by the
+    index; WinUSB starts on the interfaces 3 to 6; a user without administrator rights opens them,
+    reads the NCM parameters and receives Ethernet frames, in 12 seconds from the second network
+    (interfaces 5 and 6) only.
   - An unplugged device's return to the unit at another port, but not its twin's; Detach reaching it
     there or ending the wait for it; giving up on a device that leaves after each attach; and the
     refusal of a device with more than four configurations: unit tests with a simulated host.
-- **Open:** with a real iPhone, pairing, `com.apple.carkit.service` and everything after it; a way on
-  Windows to take an iPhone over in its CarPlay mode; other USB device classes (e.g. Android Auto /
-  MTP phones, HID input devices across unplug/replug); and Linux / macOS backends.
+  - Without administrator rights: one elevated part at a time, and the end of the app's wait for one
+    that hangs, says nothing or is still running, with stand-ins for its process.
+- **Open:** with a real iPhone, the setup as a whole, its undoing (by the app and by hand), the
+  elevated part as an administrator's process, WinUSB on the multiplexor and `0x52` through it,
+  pairing, `com.apple.carkit.service` and everything after it; which of the two networks CarPlay
+  uses, and the bridge's use of both at once; other USB device classes (e.g. Android Auto / MTP
+  phones, HID input devices across unplug/replug); and Linux / macOS backends.

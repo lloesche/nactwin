@@ -102,7 +102,6 @@ use nac_image::factory::{CodingReport, vehicle_calibration};
 use nac_image::update::System;
 use nac_link::deadline::{Deadline, SLICE, Stop, stopped};
 pub use nac_vuc::config::{VucConfig, Watchdog};
-pub use os::restrict_to_owner;
 use qmp::{Qmp, QmpError};
 pub use sound::{AudioDriver, Sound};
 use start::{Outcome, Setup, Start};

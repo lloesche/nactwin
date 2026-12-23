@@ -11,18 +11,20 @@
 //! ```text
 //! head unit (guest)                          nac-iphone                      iPhone
 //! gadget: iAP2, bulk endpoints  ── gadget ──  iAP2 bytes  ── USB/IP ──  usbmux → lockdown → carkit
-//!         network (NCM)             link      Ethernet                  network (NCM)
+//!         network (NCM)             link      Ethernet                  two networks (NCM)
 //! ```
 //!
 //! It starts where the unit has asked for the role switch: until then the iPhone is passed through
 //! to the unit like any USB device ([`is_role_switch`] tells when). It neither reads nor answers
 //! iAP2 or CarPlay itself: the unit's own software does, with the unit's own authentication.
 
+mod ethernet;
 mod host;
 mod lockdown;
 mod ncm;
 mod pairing;
 mod phone;
+mod requests;
 #[cfg(any(test, feature = "testing"))]
 pub mod sim;
 mod tls;
@@ -39,10 +41,9 @@ use std::time::Duration;
 use nac_link::Stop;
 use nac_link::usb_descriptor::BulkPair;
 use nac_link::usbip::ClientError;
-use nac_link::usbredir::Setup;
 
+use crate::ethernet::{Ethernet, Network};
 use crate::host::{Transfer, UsbDevice, lock};
-use crate::ncm::{BlockRules, NcmFunction, unpack};
 use crate::phone::Phone;
 use crate::unit::Unit;
 use crate::usbmux::Mux;
@@ -51,9 +52,11 @@ pub use host::UsbError;
 pub use lockdown::LockdownError;
 pub use pairing::PairingStore;
 pub use phone::PhoneAddress;
-
-const APPLE: u16 = 0x05ac;
-const ROLE_SWITCH: u8 = 0x51;
+pub use requests::{
+    CAPABILITIES, CARPLAY_MODE, ROLE_SWITCH, asks_for_carplay, changes_configurations,
+    is_role_switch,
+};
+pub use usbmux::MUX_INTERFACE;
 
 /// A deadline for what lasts as long as the bridge.
 const FOREVER: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
@@ -63,15 +66,6 @@ const POLL: Duration = Duration::from_millis(200);
 const BULK_PACKET: usize = 512;
 /// The reads under way at once on an endpoint, so that the next data finds one.
 const READS: usize = 8;
-/// The frames under way to a device at once. While it takes none (an iPhone before CarPlay
-/// starts), further ones are dropped, as a network does.
-const FRAMES: usize = 64;
-
-/// Whether `setup`, a control request to a device of `vendor`, asks an iPhone to become the USB
-/// host.
-pub fn is_role_switch(vendor: u16, setup: &Setup) -> bool {
-    vendor == APPLE && setup.request_type == 0x40 && setup.request == ROLE_SWITCH
-}
 
 /// Why the bridge ended.
 #[derive(Debug, thiserror::Error)]
@@ -80,7 +74,7 @@ pub enum Error {
     Import(ClientError),
     #[error("the iPhone doesn't offer CarPlay over USB")]
     NoCarPlay,
-    #[error("the iPhone came back without CarPlay: the PC restarted its USB port")]
+    #[error("the iPhone came back without its CarPlay mode; unplug it and plug it in again")]
     ModeLost,
     #[error("the head unit didn't become a USB device: {0}")]
     NoGadget(io::Error),
@@ -110,12 +104,16 @@ pub struct Route {
 }
 
 /// Runs the bridge, from the unit's request for the role switch until `stop` is set, which is no
-/// error, or one end is gone. The iPhone is given back when it returns.
-pub fn run(route: &Route, stop: &Stop) -> Result<(), Error> {
+/// error, or one end is gone. `on_connected` is called once both ends are in use. The iPhone is
+/// given back when it returns.
+pub fn run(route: &Route, stop: &Stop, on_connected: impl FnOnce()) -> Result<(), Error> {
     // Ends both devices' connections with the bridge, however it ends.
     let _ended = StopOnDrop(stop.clone());
     match connect(route, stop) {
-        Ok((unit, phone)) => pump_all(&unit, &phone, stop),
+        Ok((unit, phone)) => {
+            on_connected();
+            pump_all(&unit, &phone, stop)
+        }
         Err(_) if stop.is_stopped() => Ok(()),
         Err(err) => Err(err),
     }
@@ -133,8 +131,7 @@ impl Drop for StopOnDrop {
 struct ConnectedPhone {
     phone: Phone,
     carkit: lockdown::CarKit,
-    network: NcmFunction,
-    network_rules: BlockRules,
+    networks: Vec<Network>,
 }
 
 fn connect(route: &Route, stop: &Stop) -> Result<(Unit, ConnectedPhone), Error> {
@@ -158,23 +155,21 @@ fn connect(route: &Route, stop: &Stop) -> Result<(Unit, ConnectedPhone), Error> 
 fn connect_phone(route: &Route, stop: &Stop) -> Result<ConnectedPhone, Error> {
     let (phone, functions) = Phone::for_carplay(&route.phone, stop)?;
     let use_services = || -> Result<_, Error> {
-        let network_rules = functions.network.start(&phone.device)?;
+        let start = |function| Network::start(&phone.device, function);
+        let networks = functions.networks.into_iter().map(start).collect::<Result<_, _>>()?;
         let mux = Mux::open(&phone.device, functions.mux)?;
         let carkit = lockdown::CarKit::open(&mux, &phone.serial, &route.pairings, stop)?;
-        Ok((network_rules, carkit))
+        Ok((networks, carkit))
     };
-    let (network_rules, carkit) = use_services().map_err(|err| phone.reason(err))?;
+    let (networks, carkit) = use_services().map_err(|err| phone.reason(err))?;
     log::info!("iPhone: connected as a CarPlay phone");
-    Ok(ConnectedPhone { phone, carkit, network: functions.network, network_rules })
+    Ok(ConnectedPhone { phone, carkit, networks })
 }
 
-/// Carries the data of both functions both ways until one of the four ends.
+/// Carries the data of both functions both ways until one of the pumps ends.
 fn pump_all(unit: &Unit, connected: &ConnectedPhone, stop: &Stop) -> Result<(), Error> {
-    let ConnectedPhone { phone, carkit, network, network_rules } = connected;
-    let unit_network =
-        Network { device: &unit.device, function: unit.network, rules: unit.network_rules };
-    let phone_network =
-        Network { device: &phone.device, function: *network, rules: *network_rules };
+    let ConnectedPhone { phone, carkit, networks } = connected;
+    let ethernet = Ethernet::new(&unit.network, networks);
     let first = Mutex::new(None);
     // The first to end ends the others; what they say then is a consequence.
     let run = |pump: &dyn Fn() -> Result<(), Error>| {
@@ -193,8 +188,11 @@ fn pump_all(unit: &Unit, connected: &ConnectedPhone, stop: &Stop) -> Result<(), 
     thread::scope(|scope| {
         scope.spawn(|| run(&|| iap_to_phone(&unit.device, unit.iap, carkit, stop)));
         scope.spawn(|| run(&|| iap_to_unit(carkit, &unit.device, unit.iap, stop)));
-        scope.spawn(|| run(&|| frames(unit_network, phone_network, stop).map_err(unit_error)));
-        scope.spawn(|| run(&|| Ok(frames(phone_network, unit_network, stop)?)));
+        scope.spawn(|| run(&|| ethernet.carry_to_phone(stop).map_err(unit_error)));
+        for network in 0..networks.len() {
+            let (run, ethernet) = (&run, &ethernet);
+            scope.spawn(move || run(&|| Ok(ethernet.carry_to_unit(network, stop)?)));
+        }
     });
     first.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner()).unwrap_or(Ok(()))
 }
@@ -255,44 +253,6 @@ fn ending_transfers(data: &[u8]) -> impl Iterator<Item = &[u8]> {
     let ends = data.len() - usize::from(data.len().is_multiple_of(BULK_PACKET) && !data.is_empty());
     let (most, last) = data.split_at(ends);
     [most, last].into_iter().filter(|transfer| !transfer.is_empty())
-}
-
-/// A device's network function, running.
-#[derive(Clone, Copy)]
-struct Network<'a> {
-    device: &'a UsbDevice,
-    function: NcmFunction,
-    rules: BlockRules,
-}
-
-/// Carries the Ethernet frames of `from` to `to`.
-fn frames(from: Network, to: Network, stop: &Stop) -> Result<(), UsbError> {
-    let mut reads = Reads::new(from.device, from.function.bulk.endpoint_in, from.rules.max_in);
-    let mut under_way: VecDeque<Transfer> = VecDeque::new();
-    let mut sequence = 0u16;
-    while !stop.is_stopped() {
-        let Some(block) = reads.next()? else { continue };
-        let frames = unpack(&block).unwrap_or_else(|err| {
-            // A read that ended with nothing in it is no block at all.
-            if !block.is_empty() {
-                log::warn!("iPhone: {err} of {} bytes", block.len());
-            }
-            Vec::new()
-        });
-        for frame in frames {
-            while under_way.front().is_some_and(|oldest| !oldest.is_pending()) {
-                under_way.pop_front();
-            }
-            if under_way.len() >= FRAMES {
-                break;
-            }
-            if let Some(block) = to.rules.pack(frame, sequence) {
-                sequence = sequence.wrapping_add(1);
-                under_way.push_back(to.device.write(to.function.bulk.endpoint_out, block));
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Several reads of an endpoint at once, completing in order.

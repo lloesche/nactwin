@@ -324,6 +324,11 @@ It goes on without the ones it doesn't get, so its timeouts for them never come.
 [A patch](../emu/qemu-arm/nac-timers.patch) sizes the table for every timer ID, which leaves the
 kernel's limit.
 
+The firmware's CarPlay library uses two calls that QEMU doesn't know, and
+[a patch](../emu/qemu-arm/nac-carplay.patch) passes them on: the socket option `IPV6_MULTICAST_IF`,
+without which it has no mDNS socket on the iPhone's network, and `remap_file_pages`, with which it
+maps its ring buffers twice in a row.
+
 The ARM ioctl patches translate the observed PCM and control requests, watchdog, standard
 framebuffer operations, virtio GPU, input, I2C, flash, cryptodev, autofs and network setup,
 plus the unit commands. The record patch converts evdev and uinput events and timestamped

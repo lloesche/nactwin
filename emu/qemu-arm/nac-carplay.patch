@@ -1,0 +1,59 @@
+SPDX-License-Identifier: GPL-2.0-or-later
+
+linux-user: the calls of the firmware's CarPlay library that QEMU doesn't know
+
+IPV6_MULTICAST_IF: the library announces the unit by mDNS on the iPhone's network. It
+selects the interface for each multicast socket and gives the socket up when that fails,
+which it did with ENOPROTOOPT. The option takes an interface's number, an int.
+
+remap_file_pages: its ring buffers are mapped twice in a row, so that what runs over the
+end continues at the start. It gets the second mapping by remap_file_pages() on shared
+anonymous memory, and has no buffer when that fails (ENOSYS). Linux still has the call,
+made of mmap() of the same file. It keeps the pages' protection, so QEMU's own flags of
+these pages stay valid, but not code translated from them.
+
+--- a/linux-user/syscall.c
++++ b/linux-user/syscall.c
+@@ -2248,6 +2248,7 @@
+         case IPV6_V6ONLY:
+         case IPV6_RECVPKTINFO:
+         case IPV6_UNICAST_HOPS:
++        case IPV6_MULTICAST_IF:
+         case IPV6_MULTICAST_HOPS:
+         case IPV6_MULTICAST_LOOP:
+         case IPV6_RECVERR:
+@@ -2960,6 +2961,7 @@
+         case IPV6_V6ONLY:
+         case IPV6_RECVPKTINFO:
+         case IPV6_UNICAST_HOPS:
++        case IPV6_MULTICAST_IF:
+         case IPV6_MULTICAST_HOPS:
+         case IPV6_MULTICAST_LOOP:
+         case IPV6_RECVERR:
+@@ -11306,6 +11308,26 @@
+         /* mremap new_addr (arg5) is always untagged */
+         return get_errno(target_mremap(arg1, arg2, arg3, arg4, arg5));
+ #endif
++#ifdef TARGET_NR_remap_file_pages
++    case TARGET_NR_remap_file_pages:
++    {
++        /* Linux rounds both down. */
++        abi_ulong start = arg1 & TARGET_PAGE_MASK;
++        abi_ulong len = arg2 & TARGET_PAGE_MASK;
++
++        if (!len || !guest_range_valid_untagged(start, len)) {
++            return -TARGET_EINVAL;
++        }
++        mmap_lock();
++        ret = get_errno(remap_file_pages(g2h_untagged(start), len, arg3,
++                                         (abi_ulong)arg4, arg5));
++        if (!is_error(ret)) {
++            tb_invalidate_phys_range(cpu, start, start + len - 1);
++        }
++        mmap_unlock();
++        return ret;
++    }
++#endif
+         /* ??? msync/mlock/munlock are broken for softmmu.  */
+ #ifdef TARGET_NR_msync
+     case TARGET_NR_msync:

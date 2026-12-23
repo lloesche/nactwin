@@ -1,10 +1,10 @@
 //! The device's side of a USB/IP conversation: requests in, completions out.
 
 use std::collections::{HashMap, VecDeque};
+use std::io;
 
-use nac_link::usbip::{
-    URB_HEADER_LEN, USBIP_CMD_SUBMIT, USBIP_CMD_UNLINK, USBIP_RET_SUBMIT, USBIP_RET_UNLINK,
-};
+use nac_link::usbip::server::{Command, encode_ret_submit, encode_ret_unlink, read_command};
+use nac_link::usbip::{Direction, URB_HEADER_LEN};
 use nac_link::usbredir::Setup;
 
 const STALL: i32 = -32;
@@ -33,47 +33,39 @@ impl Urbs {
     pub fn feed(&mut self, device: &mut impl Device, bytes: &[u8]) -> Vec<u8> {
         self.received.extend_from_slice(bytes);
         let mut replies = Vec::new();
-        while self.received.len() >= URB_HEADER_LEN {
-            let word = |at: usize| {
-                u32::from_be_bytes(self.received[at..at + 4].try_into().expect("four bytes"))
+        loop {
+            let mut rest = &self.received[..];
+            let command = match read_command(&mut rest) {
+                Ok(command) => command,
+                // What isn't there whole yet stays for the next time.
+                Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => break,
+                Err(err) => panic!("the host's request: {err}"),
             };
-            let (command, sequence) = (word(0), word(4));
-            if command == USBIP_CMD_UNLINK {
-                replies.extend(self.unlink(sequence, word(20)));
-                self.received.drain(..URB_HEADER_LEN);
-                continue;
-            }
-            assert_eq!(command, USBIP_CMD_SUBMIT);
-            let (is_in, endpoint, length) = (word(12) == 1, word(16) as u8, word(24) as usize);
-            let end = URB_HEADER_LEN + if is_in { 0 } else { length };
-            if self.received.len() < end {
-                break;
-            }
-            let request: Vec<_> = self.received.drain(..end).collect();
-            let data = &request[URB_HEADER_LEN..];
-            if endpoint == 0 {
-                let wire = &request[40..48];
-                let short = |at: usize| u16::from_le_bytes([wire[at], wire[at + 1]]);
-                let setup = Setup {
-                    request_type: wire[0],
-                    request: wire[1],
-                    value: short(2),
-                    index: short(4),
-                    length: short(6),
-                };
-                replies.extend(match device.control(setup, data) {
-                    Some(mut answer) if is_in => {
+            let used = self.received.len() - rest.len();
+            self.received.drain(..used);
+            let request = match command {
+                Command::Submit(request) => request,
+                Command::Unlink(unlink) => {
+                    replies.extend(self.unlink(unlink.seqnum, unlink.unlink_seqnum));
+                    continue;
+                }
+            };
+            let (sequence, length) = (request.seqnum, request.transfer_buffer_length as usize);
+            if request.endpoint == 0 {
+                let setup = Setup::from_wire(request.setup);
+                replies.extend(match device.control(setup, &request.data) {
+                    Some(mut answer) if request.direction == Direction::In => {
                         answer.truncate(length);
-                        completion(sequence, 0, answer.len(), &answer)
+                        encode_ret_submit(sequence, 0, answer.len(), &answer)
                     }
-                    Some(_) => completion(sequence, 0, length, &[]),
-                    None => completion(sequence, STALL, 0, &[]),
+                    Some(_) => encode_ret_submit(sequence, 0, length, &[]),
+                    None => encode_ret_submit(sequence, STALL, 0, &[]),
                 });
-            } else if is_in {
-                self.reads.entry(endpoint).or_default().push_back((sequence, length));
+            } else if request.direction == Direction::In {
+                self.reads.entry(request.endpoint).or_default().push_back((sequence, length));
             } else {
-                device.receive(endpoint, data.to_vec());
-                replies.extend(completion(sequence, 0, length, &[]));
+                device.receive(request.endpoint, request.data);
+                replies.extend(encode_ret_submit(sequence, 0, length, &[]));
             }
         }
         replies.extend(self.poll(device));
@@ -88,7 +80,7 @@ impl Urbs {
                 && let Some(data) = device.send(endpoint)
             {
                 assert!(data.len() <= length, "a transfer larger than the host's read");
-                replies.extend(completion(sequence, 0, data.len(), &data));
+                replies.extend(encode_ret_submit(sequence, 0, data.len(), &data));
                 reads.pop_front();
             }
         }
@@ -96,7 +88,7 @@ impl Urbs {
     }
 
     /// Cancels a read; status 0 says that there was none left to cancel.
-    fn unlink(&mut self, sequence: u32, target: u32) -> Vec<u8> {
+    fn unlink(&mut self, sequence: u32, target: u32) -> [u8; URB_HEADER_LEN] {
         let mut status = 0;
         for reads in self.reads.values_mut() {
             let before = reads.len();
@@ -105,19 +97,6 @@ impl Urbs {
                 status = CANCELLED;
             }
         }
-        reply(USBIP_RET_UNLINK, sequence, status, 0)
+        encode_ret_unlink(sequence, status)
     }
-}
-
-fn completion(sequence: u32, status: i32, length: usize, data: &[u8]) -> Vec<u8> {
-    [&reply(USBIP_RET_SUBMIT, sequence, status, length), data].concat()
-}
-
-fn reply(command: u32, sequence: u32, status: i32, length: usize) -> Vec<u8> {
-    let mut reply = vec![0; URB_HEADER_LEN];
-    reply[..4].copy_from_slice(&command.to_be_bytes());
-    reply[4..8].copy_from_slice(&sequence.to_be_bytes());
-    reply[20..24].copy_from_slice(&status.to_be_bytes());
-    reply[24..28].copy_from_slice(&(length as u32).to_be_bytes());
-    reply
 }

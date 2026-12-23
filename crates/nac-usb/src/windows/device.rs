@@ -85,7 +85,16 @@ pub(super) fn parse_usbipd_state(json: &str) -> Result<Vec<HostDevice>, serde_js
             (None, None) => ShareState::NotShared,
         };
         let identity = identity(&instance_id, &id);
-        devices.push(HostDevice { id, identity, vendor_id, product_id, description, share });
+        devices.push(HostDevice {
+            id,
+            identity,
+            vendor_id,
+            product_id,
+            description,
+            can_attach: matches!(share, ShareState::Shared { .. }),
+            share,
+            setup: None,
+        });
     }
     devices.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(devices)
@@ -116,7 +125,7 @@ fn parse_vid_pid(instance_id: &str) -> Option<(u16, u16)> {
 /// The device's identity from its instance id, whose last part is the device's serial number, or for
 /// a device without one, a number Windows makes for the port, which contains `&`. Such a device is
 /// known at the same port only.
-fn identity(instance_id: &str, bus_id: &str) -> DeviceIdentity {
+pub(super) fn identity(instance_id: &str, bus_id: &str) -> DeviceIdentity {
     let id = instance_id.to_ascii_uppercase();
     let (_, last) = id.rsplit_once('\\').unwrap_or_default();
     if last.is_empty() || last.contains('&') {
@@ -234,6 +243,7 @@ mod tests {
         assert_eq!(devices[2].id, "3-1");
         assert_eq!(devices[2].vid_pid(), "1209:0003");
         assert_eq!(devices[2].share, ShareState::NotShared);
+        assert_eq!([0, 1, 2].map(|at| devices[at].can_attach), [false, true, false]);
     }
 
     #[test]

@@ -20,6 +20,9 @@ use nactwin::session::Session;
 use nactwin::settings::UserSettings;
 
 fn main() -> ExitCode {
+    if let Some(code) = nac_usb::elevated_main(std::env::args_os().skip(1)) {
+        return code;
+    }
     nactwin::os::attach_parent_console();
 
     let options = match cli::parse(std::env::args_os().skip(1)) {
@@ -165,7 +168,7 @@ fn launcher(
             let (broadcast, notice) = BroadcastSource::load(data_dir);
             let launcher = QemuLauncher::new(runtime, machine_dir, Some(broadcast))
                 .with_identity(identity)
-                .with_usb_otg(nac_usb::default_backend().keeps_carplay_mode());
+                .with_usb_otg(|| nac_usb::default_backend().keeps_carplay_mode());
             let launcher =
                 if options.telematics_box { launcher } else { launcher.without_telematics_box() };
             let launcher = if options.quiet { launcher.quiet() } else { launcher };

@@ -17,8 +17,8 @@ use nac_link::usb_descriptor::{BulkPair, Configuration};
 
 use crate::host::{Transfer, UsbDevice, UsbError, lock};
 
-/// The multiplexor interface's class, subclass and protocol.
-const INTERFACE: (u8, u8, u8) = (0xff, 0xfe, 0x02);
+/// The class of an iPhone's multiplexor interface: class, subclass and protocol.
+pub const MUX_INTERFACE: (u8, u8, u8) = (0xff, 0xfe, 0x02);
 
 const PROTOCOL_VERSION: u32 = 0;
 const PROTOCOL_SETUP: u32 = 2;
@@ -55,7 +55,7 @@ impl MuxInterface {
     pub fn find(configuration: &Configuration) -> Option<Self> {
         let mut interfaces = configuration.interfaces.values();
         interfaces
-            .find(|found| (found.class, found.subclass, found.protocol) == INTERFACE)?
+            .find(|found| (found.class, found.subclass, found.protocol) == MUX_INTERFACE)?
             .bulk_pair()
             .map(Self)
     }

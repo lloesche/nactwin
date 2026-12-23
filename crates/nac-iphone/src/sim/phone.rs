@@ -2,8 +2,8 @@
 //!
 //! It is what the firmware first sees (an iPod-like device whose capabilities include CarPlay)
 //! until the vendor request that gives it a car's configurations. Then it leaves the bus for a
-//! moment and returns with a multiplexor and a network function. Behind the multiplexor is
-//! lockdown, which has to be paired with, and a carkit service that echoes. On the network a
+//! moment and returns with a multiplexor and two network functions. Behind the multiplexor is
+//! lockdown, which has to be paired with, and a carkit service that echoes. On each network a
 //! neighbour answers pings.
 
 use std::collections::{HashMap, VecDeque};
@@ -13,13 +13,16 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use nac_link::usbip::{OP_REP_IMPORT, USBIP_DEVICE_LEN, USBIP_VERSION};
-use nac_link::usbredir::Setup;
+use nac_link::usbip::server::{encode_import, encode_refusal, read_import};
+use nac_link::usbip::{DEVICE_ERROR, ImportedDevice, NO_DEVICE};
+use nac_link::usbredir::{Setup, Speed};
 
 use super::lockdown::{Service, Trust};
+use super::network::{self, Network};
 use super::urbs::{Device, Urbs};
-use super::{Descriptors, bulk, configuration, descriptor, interface, network};
+use super::{Descriptors, bulk, configuration, descriptor, interface};
 use crate::host::lock;
+use crate::requests::{CAPABILITIES, CARPLAY_MODE, ROLE_SWITCH};
 
 /// How long it is away while it changes its configurations.
 const AWAY: Duration = Duration::from_millis(500);
@@ -28,8 +31,10 @@ const SERIAL: &str = "SIMULATEDPHONE0001";
 const CARPLAY: u8 = 6;
 const MUX_IN: u8 = 5;
 const MUX_OUT: u8 = 4;
-const NETWORK_IN: u8 = 6;
-const NETWORK_OUT: u8 = 5;
+/// The IN and OUT endpoints of the networks in the configuration without network sharing, and in
+/// [`CARPLAY`].
+const NETWORKS_WITHOUT_SHARING: [(u8, u8); 2] = [(7, 5), (8, 6)];
+const NETWORKS: [(u8, u8); 2] = [(8, 6), (9, 7)];
 
 /// A simulated iPhone, plugged in for as long as the program runs.
 pub struct SimulatedPhone {
@@ -45,16 +50,26 @@ struct State {
     configured: u8,
     role_switches: u32,
     iap: Vec<u8>,
+    /// The Ethernet frames that have come to each network.
+    frames: [Vec<Vec<u8>>; 2],
     trust: Trust,
     /// Whether carkit closes its connection when it is sent something.
     ends_service: bool,
     /// The host's connection, while there is one.
     connection: Option<TcpStream>,
     unplugged: bool,
+    /// Whether its server has it but can't hand it over.
+    fails: bool,
+    /// Whether it comes back as it was when it is asked for CarPlay's configurations.
+    stays: bool,
+    /// How often it has come to the bus.
+    arrivals: u32,
 }
 
 impl SimulatedPhone {
     pub const BUS_ID: &str = "1-1";
+    /// The Ethernet addresses of the neighbours on its two networks.
+    pub const NEIGHBOURS: [[u8; 6]; 2] = [[2, 0, 0, 0, 0, 1], [2, 0, 0, 0, 0, 2]];
 
     pub fn plug_in() -> io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
@@ -66,10 +81,14 @@ impl SimulatedPhone {
             configured: 0,
             role_switches: 0,
             iap: Vec::new(),
+            frames: Default::default(),
             trust: Trust::new(),
             ends_service: false,
             connection: None,
             unplugged: false,
+            fails: false,
+            stays: false,
+            arrivals: 1,
         }));
         let served = Arc::clone(&state);
         thread::spawn(move || {
@@ -115,8 +134,42 @@ impl SimulatedPhone {
         }
     }
 
+    /// Makes its server refuse it from now on, though it is there.
+    pub fn fail(&self) {
+        lock(&self.state).fails = true;
+    }
+
     pub fn server(&self) -> SocketAddr {
         self.server
+    }
+
+    /// A descriptor as the PC's hub has it, without a connection; `None` while it isn't there.
+    pub fn descriptor(&self, value: u16) -> Option<Vec<u8>> {
+        let carplay = {
+            let state = lock(&self.state);
+            if state.unplugged || Instant::now() < state.back_at {
+                return None;
+            }
+            state.carplay
+        };
+        Phone::descriptors(carplay).get(value)
+    }
+
+    /// How often it has come to the bus, the time it is on its way included.
+    pub fn arrivals(&self) -> u32 {
+        lock(&self.state).arrivals
+    }
+
+    /// Makes it ignore the request for CarPlay's configurations.
+    pub fn ignore_carplay_mode(&self) {
+        lock(&self.state).stays = true;
+    }
+
+    /// Plugs it in again, in its ordinary mode.
+    pub fn replug(&self) {
+        let mut state = lock(&self.state);
+        (state.carplay, state.unplugged) = (false, false);
+        state.arrivals += 1;
     }
 
     /// How often it was asked to become the USB host, which it can't on a PC's port.
@@ -128,41 +181,43 @@ impl SimulatedPhone {
     pub fn received_iap(&self) -> Vec<u8> {
         lock(&self.state).iap.clone()
     }
+
+    /// The Ethernet frames that have come to its first or second network.
+    pub fn received_frames(&self, network: usize) -> Vec<Vec<u8>> {
+        lock(&self.state).frames[network].clone()
+    }
 }
 
 /// Serves one import of the iPhone until its host closes the connection.
 fn serve(mut connection: TcpStream, state: &Mutex<State>) -> io::Result<()> {
     connection.set_nodelay(true)?;
-    let mut request = [0; 40];
-    connection.read_exact(&mut request)?;
-    let known = request[8..].starts_with(SimulatedPhone::BUS_ID.as_bytes());
-    let refused = {
-        let mut state = lock(state);
-        let refused = !known || state.unplugged || Instant::now() < state.back_at;
-        if !refused {
-            state.connection = Some(connection.try_clone()?);
-        }
-        refused
-    };
-    let mut reply = [USBIP_VERSION.to_be_bytes(), OP_REP_IMPORT.to_be_bytes()].concat();
-    reply.extend(u32::from(refused).to_be_bytes());
-    if refused {
-        return connection.write_all(&reply);
-    }
+    let known = read_import(&mut connection)? == SimulatedPhone::BUS_ID;
     {
         let mut state = lock(state);
+        if !known || state.unplugged || Instant::now() < state.back_at {
+            return connection.write_all(&encode_refusal(NO_DEVICE));
+        }
+        if state.fails {
+            return connection.write_all(&encode_refusal(DEVICE_ERROR));
+        }
+        state.connection = Some(connection.try_clone()?);
         state.carplay &= !state.restarts_port;
     }
     let mut phone = Phone::new(state);
-    let mut device = [0; USBIP_DEVICE_LEN];
-    device[256..256 + SimulatedPhone::BUS_ID.len()]
-        .copy_from_slice(SimulatedPhone::BUS_ID.as_bytes());
-    // Bus 1, device 1, at high speed.
-    device[288..300].copy_from_slice(&[0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 3]);
-    device[300..306].copy_from_slice(&[0x05, 0xac, 0x12, 0xa8, 0x01, 0x00]);
-    device[309..311].copy_from_slice(&[1, phone.descriptors.configurations.len() as u8]);
-    reply.extend(device);
-    connection.write_all(&reply)?;
+    connection.write_all(&encode_import(&ImportedDevice {
+        bus_id: SimulatedPhone::BUS_ID.to_owned(),
+        busnum: 1,
+        devnum: 1,
+        speed: Speed::High,
+        vendor_id: 0x05ac,
+        product_id: 0x12a8,
+        device_version: 0x0100,
+        class: 0,
+        subclass: 0,
+        protocol: 0,
+        configuration: 1,
+        num_configurations: phone.descriptors.configurations.len() as u8,
+    }))?;
     let mut urbs = Urbs::default();
     let mut buffer = vec![0; 64 * 1024];
     while !phone.leaving {
@@ -181,38 +236,51 @@ struct Phone<'a> {
     descriptors: Descriptors,
     leaving: bool,
     mux: Mux,
-    network: VecDeque<Vec<u8>>,
+    networks: [Network; 2],
 }
 
 impl<'a> Phone<'a> {
-    fn new(state: &'a Mutex<State>) -> Self {
+    /// As an iPhone has them.
+    fn descriptors(carplay: bool) -> Descriptors {
         // The interface of an iPod's controls, which the firmware looks for.
         let controls = [
             interface(0, 0, 1, [3, 0, 0]),
             descriptor(0x21, &[0x11, 1, 0, 1, 0x22, 4, 0]),
             descriptor(5, &[0x83, 3, 64, 0, 4]),
         ];
+        let photos = interface(0, 0, 0, [6, 1, 1]);
+        let mux = interface(1, 0, 2, [0xff, 0xfe, 2]);
+        let with_mux = [photos.clone(), mux, bulk(MUX_OUT), bulk(0x80 | MUX_IN)];
+        let sharing = [&with_mux[..], &[interface(2, 0, 0, [0xff, 0xfd, 1])]].concat();
         let mut configurations = vec![
-            configuration(1, 1, &[interface(0, 0, 0, [6, 1, 1])]),
+            configuration(1, 1, &[photos]),
             configuration(2, 1, &controls),
+            configuration(3, 2, &with_mux),
+            configuration(4, 3, &sharing),
         ];
-        if lock(state).carplay {
-            // As an iPhone has them: one configuration without its network sharing, one with it.
-            for (value, sharing) in [(CARPLAY - 1, None), (CARPLAY, Some([0xff, 0xfd, 1]))] {
-                let mux = interface(0, 0, 2, [0xff, 0xfe, 2]);
-                let mut functions = vec![mux, bulk(MUX_OUT), bulk(0x80 | MUX_IN)];
-                functions.extend(sharing.map(|class| interface(1, 0, 0, class)));
-                let first = 1 + u8::from(sharing.is_some());
-                functions.extend(network::interfaces(first, 0x80 | NETWORK_IN, NETWORK_OUT));
-                configurations.push(configuration(value, first + 2, &functions));
+        if carplay {
+            // Without its network sharing, and with it.
+            for (value, first, mut functions, networks) in [
+                (CARPLAY - 1, 2, with_mux.to_vec(), NETWORKS_WITHOUT_SHARING),
+                (CARPLAY, 3, sharing.clone(), NETWORKS),
+            ] {
+                for (number, (endpoint_in, endpoint_out)) in (first..).step_by(2).zip(networks) {
+                    functions.extend(network::interfaces(number, 0x80 | endpoint_in, endpoint_out));
+                }
+                configurations.push(configuration(value, first + 4, &functions));
             }
         }
+        Descriptors::new(0x05ac, 0x12a8, configurations, SERIAL)
+    }
+
+    fn new(state: &'a Mutex<State>) -> Self {
+        let carplay = lock(state).carplay;
         Self {
             state,
-            descriptors: Descriptors::new(0x05ac, 0x12a8, configurations, SERIAL),
+            descriptors: Self::descriptors(carplay),
             leaving: false,
             mux: Mux::default(),
-            network: VecDeque::new(),
+            networks: SimulatedPhone::NEIGHBOURS.map(Network::new),
         }
     }
 }
@@ -232,14 +300,15 @@ impl Device for Phone<'_> {
             // The reset of its port, and an interface's alternate setting.
             (0x23, 0x03) | (0x01, 0x0b) => Some(Vec::new()),
             // Its capabilities: CarPlay.
-            (0xc0, 0x53) => Some(vec![1, 0, 0, 0]),
-            (0x40, 0x51) => {
+            (0xc0, CAPABILITIES) => Some(vec![1, 0, 0, 0]),
+            (0x40, ROLE_SWITCH) => {
                 state.role_switches += 1;
                 Some(Vec::new())
             }
-            (0xc0, 0x52) if (setup.value, setup.index) == (0, 4) => {
-                state.carplay = true;
+            _ if setup == CARPLAY_MODE => {
+                state.carplay = !state.stays;
                 state.back_at = Instant::now() + AWAY;
+                state.arrivals += 1;
                 self.leaving = true;
                 Some(vec![0])
             }
@@ -253,16 +322,21 @@ impl Device for Phone<'_> {
         assert_eq!(state.configured, CARPLAY);
         match endpoint {
             MUX_OUT => self.mux.receive(&data, &mut state),
-            NETWORK_OUT => network::answer(&data, &mut self.network),
-            endpoint => panic!("data for endpoint {endpoint}"),
+            endpoint => {
+                let network = NETWORKS.iter().position(|&(_, out)| out == endpoint);
+                let network = network.unwrap_or_else(|| panic!("data for endpoint {endpoint}"));
+                state.frames[network].extend(self.networks[network].receive(&data));
+            }
         }
     }
 
     fn send(&mut self, endpoint: u8) -> Option<Vec<u8>> {
         match endpoint {
             MUX_IN => self.mux.packets.pop_front(),
-            NETWORK_IN => self.network.pop_front(),
-            _ => None,
+            endpoint => {
+                let network = NETWORKS.iter().position(|&(network, _)| network == endpoint)?;
+                self.networks[network].send()
+            }
         }
     }
 }

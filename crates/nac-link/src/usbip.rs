@@ -10,10 +10,13 @@
 //! `wLength`). Because USB/IP servers zero `direction` in `USBIP_RET_SUBMIT`, this client encodes
 //! transfer direction in bit 0 of the `seqnum` it chooses ([`seqnum_is_in`]: odd = IN, even = OUT).
 //!
-//! This module is the codec; [`import`] and [`read_reply`] use it on a connection.
+//! This module is the client's codec; [`import`] and [`read_reply`] use it on a connection. The
+//! other end is in [`server`].
 
 mod client;
+pub mod server;
 
+use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
 use crate::usbredir::{MAX_TRANSFER_DATA, Speed, Status};
@@ -25,6 +28,11 @@ pub const DEFAULT_ADDR: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::
 
 /// USB/IP protocol version 1.1.1.
 pub const USBIP_VERSION: u16 = 0x0111;
+
+/// The status of an import that is refused because there is no such device.
+pub const NO_DEVICE: u32 = 4;
+/// The status of one that is refused because the device can't be used.
+pub const DEVICE_ERROR: u32 = 3;
 
 /// Wire opcodes (Linux `Documentation/usb/usbip_protocol.rst`).
 pub const OP_REQ_IMPORT: u16 = 0x8003;
@@ -69,9 +77,21 @@ fn decode_speed(raw: u32) -> Speed {
     }
 }
 
+/// [`decode_speed`]'s counterpart.
+fn encode_speed(speed: Speed) -> u32 {
+    match speed {
+        Speed::Unknown => 0,
+        Speed::Low => 1,
+        Speed::Full => 2,
+        Speed::High => 3,
+        Speed::Super => 5,
+    }
+}
+
 /// Metadata returned by `OP_REP_IMPORT` when a device is imported.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ImportedDevice {
+    /// What a server gives its device under, which may be a secret.
     pub bus_id: String,
     pub busnum: u32,
     pub devnum: u32,
@@ -84,6 +104,17 @@ pub struct ImportedDevice {
     pub protocol: u8,
     pub configuration: u8,
     pub num_configurations: u8,
+}
+
+impl fmt::Debug for ImportedDevice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ImportedDevice")
+            .field("vendor_id", &self.vendor_id)
+            .field("product_id", &self.product_id)
+            .field("configuration", &self.configuration)
+            .field("num_configurations", &self.num_configurations)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ImportedDevice {

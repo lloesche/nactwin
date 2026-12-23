@@ -14,7 +14,7 @@ use nac_mfi::software::{Certificate, Identity, IdentityError, IdentityFile, Priv
 use thiserror::Error;
 use zeroize::Zeroizing;
 
-use crate::fsutil::write_private_atomically;
+use nac_files::write_private_atomically;
 
 /// The folder of the two files in the data folder, and their names there.
 const DIR: &str = "carplay";

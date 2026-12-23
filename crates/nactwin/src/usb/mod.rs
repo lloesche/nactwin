@@ -22,8 +22,8 @@ use eframe::egui::Ui;
 use nac_emu::qmp::{Qmp, QmpError};
 use nac_link::Deadline;
 use nac_usb::{
-    ActionOutcome, AttachedEndpoint, BackendStatus, BridgeStatus, CarPlay, HostDevice, ShareState,
-    UsbBackend,
+    ActionOutcome, AttachedEndpoint, BackendStatus, BridgeStatus, CarPlay, DeviceSetup, HostDevice,
+    ShareState, UsbBackend,
 };
 
 use crate::net::lock;
@@ -40,8 +40,8 @@ const RETURN_INTERVAL: Duration = Duration::from_secs(1);
 /// How often in a row an unplugged device is attached again: the host may still be busy with it, or
 /// it may leave each time.
 const RETURN_ATTEMPTS: u32 = 5;
-/// How long a device has to stay attached for its next unplugging to be one by the user, after which
-/// the attempts count anew.
+/// How long a device has to be in use for its next unplugging to be one by the user, after which the
+/// attempts count anew.
 const SETTLED: Duration = Duration::from_secs(10);
 /// How long we retry connecting to QEMU's single-client QMP port when it is momentarily busy with
 /// the activity monitor.
@@ -62,7 +62,7 @@ const QMP_DETACH_RETRY_WINDOW: Duration = Duration::from_millis(300);
 pub struct Target {
     /// QEMU's control protocol, which plugs the devices in.
     pub qmp: SocketAddr,
-    /// What an iPhone needs besides for wired CarPlay.
+    /// What an iPhone needs besides for wired CarPlay, if the unit has an OTG port.
     pub carplay: Option<CarPlay>,
 }
 
@@ -124,6 +124,8 @@ enum BackendAction {
     Unshare(String),
     Install,
     ResolveNotice,
+    SetUp(String),
+    UndoSetup(String),
 }
 
 enum Command {
@@ -138,7 +140,9 @@ struct AttachedSlot {
     qmp_id: String,
     device: HostDevice,
     endpoint: Box<dyn AttachedEndpoint>,
-    since: Instant,
+    /// Since when it has been in use without a break. It isn't while it is being connected, which can
+    /// take long and fail each time.
+    in_use_since: Option<Instant>,
     /// How often in a row it had to be attached again.
     attempts: u32,
 }
@@ -152,14 +156,31 @@ struct Unplugged {
     attempts: u32,
 }
 
+impl AttachedSlot {
+    /// Follows the endpoint's status, as long as it hasn't ended.
+    fn watch(&mut self) {
+        match self.endpoint.status() {
+            BridgeStatus::Attached => {
+                self.in_use_since = self.in_use_since.or(Some(Instant::now()))
+            }
+            BridgeStatus::Connecting => self.in_use_since = None,
+            BridgeStatus::Unplugged(_) | BridgeStatus::Detached(_) => {}
+        }
+    }
+
+    /// How many attempts to count when it has ended: none if it was in use for long enough.
+    fn attempts_left_behind(&self) -> u32 {
+        let settled = self.in_use_since.is_some_and(|since| since.elapsed() >= SETTLED);
+        if settled { 0 } else { self.attempts }
+    }
+}
+
 impl Unplugged {
     /// The device, if the host has it again, ready to be attached.
     fn returned(&self, status: &BackendStatus) -> Option<HostDevice> {
-        let BackendStatus::Ready { devices, .. } = status else { return None };
-        let found = devices.iter().find(|found| {
-            found.identity == self.device.identity
-                && matches!(found.share, ShareState::Shared { .. })
-        });
+        let mut devices = status.devices().iter();
+        let found =
+            devices.find(|found| found.identity == self.device.identity && found.can_attach);
         found.cloned()
     }
 }
@@ -212,7 +233,10 @@ impl UsbPassthrough {
                 log::warn!("usb: failed to spawn passthrough worker: {err}");
                 let mut snap = lock(&snapshot);
                 snap.busy = false;
-                snap.status = BackendStatus::Error(format!("worker thread unavailable: {err}"));
+                snap.status = BackendStatus::Error {
+                    message: format!("worker thread unavailable: {err}"),
+                    devices: Vec::new(),
+                };
                 None
             }
         };
@@ -262,6 +286,16 @@ impl UsbPassthrough {
     /// Requests stopping passthrough sharing for the device identified by `id`.
     pub fn unshare(&self, id: &str) {
         self.send(Command::Action(BackendAction::Unshare(id.to_owned())));
+    }
+
+    /// Requests carrying out the setup the device identified by `id` offers.
+    pub fn set_up(&self, id: &str) {
+        self.send(Command::Action(BackendAction::SetUp(id.to_owned())));
+    }
+
+    /// Requests undoing the setup of the device identified by `id`.
+    pub fn undo_setup(&self, id: &str) {
+        self.send(Command::Action(BackendAction::UndoSetup(id.to_owned())));
     }
 
     /// Requests attaching `device` to the running machine.
@@ -339,6 +373,7 @@ impl WorkerState {
         slots: Arc<Mutex<Vec<AttachedSlot>>>,
         shutdown: &AtomicBool,
     ) -> Self {
+        backend.recover();
         let status = backend.list(shutdown);
         Self {
             backend,
@@ -400,7 +435,7 @@ impl WorkerState {
     }
 
     fn polling_paused(&self) -> bool {
-        matches!(self.status, BackendStatus::SetupRequired(_) | BackendStatus::Unsupported)
+        self.status == BackendStatus::Unsupported
     }
 
     fn next_timeout(&self, sidebar_visible: bool) -> Option<Duration> {
@@ -456,14 +491,24 @@ impl WorkerState {
     /// preventing duplicate UAC or installer prompts if the user double-clicks before `busy` draws.
     fn action_is_redundant(&self, action: &BackendAction) -> bool {
         match (&self.status, action) {
-            (BackendStatus::Ready { devices, .. }, BackendAction::Share(id)) => devices
+            (status, BackendAction::Share(id)) => status
+                .devices()
                 .iter()
                 .find(|d| d.id == *id)
                 .is_some_and(|d| d.share != ShareState::NotShared),
-            (BackendStatus::Ready { devices, .. }, BackendAction::Unshare(id)) => devices
+            (status, BackendAction::Unshare(id)) => status
+                .devices()
                 .iter()
                 .find(|d| d.id == *id)
                 .is_some_and(|d| !matches!(d.share, ShareState::Shared { .. })),
+            (status, BackendAction::SetUp(id)) => !status
+                .devices()
+                .iter()
+                .any(|d| d.id == *id && matches!(d.setup, Some(DeviceSetup::Offered(_)))),
+            (status, BackendAction::UndoSetup(id)) => !status
+                .devices()
+                .iter()
+                .any(|d| d.id == *id && matches!(d.setup, Some(DeviceSetup::Done(_)))),
             (BackendStatus::Ready { .. }, BackendAction::Install) => true,
             (BackendStatus::Ready { notice: None, .. }, BackendAction::ResolveNotice) => true,
             _ => false,
@@ -479,10 +524,16 @@ impl WorkerState {
             BackendAction::Unshare(id) => self.backend.unshare(&id, shutdown),
             BackendAction::Install => self.backend.install(shutdown),
             BackendAction::ResolveNotice => self.backend.resolve_notice(shutdown),
+            BackendAction::SetUp(id) => self.backend.set_up(&id, shutdown),
+            BackendAction::UndoSetup(id) => self.backend.undo_setup(&id, shutdown),
         };
         match outcome {
             ActionOutcome::Done => {
                 self.feedback = None;
+                self.refresh(shutdown);
+            }
+            ActionOutcome::DoneWithNote(message) => {
+                self.feedback = Some(Feedback::Note(message));
                 self.refresh(shutdown);
             }
             ActionOutcome::Cancelled(message) => {
@@ -490,6 +541,7 @@ impl WorkerState {
             }
             ActionOutcome::Failed(message) => {
                 self.feedback = Some(Feedback::Error(message));
+                self.refresh(shutdown);
             }
         }
     }
@@ -525,7 +577,6 @@ impl WorkerState {
             return true;
         }
         self.feedback = None;
-        let carplay = carplay.filter(|_| self.backend.keeps_carplay_mode());
         let endpoint = match self.backend.attach(&device.id, carplay.as_ref(), shutdown) {
             Ok(endpoint) => endpoint,
             Err(err) => {
@@ -557,8 +608,9 @@ impl WorkerState {
             device.vid_pid(),
             device.id
         );
-        let since = Instant::now();
-        lock(&self.slots).push(AttachedSlot { id, qmp_id, device, endpoint, since, attempts });
+        let in_use_since = None;
+        let slot = AttachedSlot { id, qmp_id, device, endpoint, in_use_since, attempts };
+        lock(&self.slots).push(slot);
         self.refresh(shutdown);
         true
     }
@@ -585,6 +637,7 @@ impl WorkerState {
     /// whether any attached status changed (`Connecting -> Attached`). A device that was unplugged
     /// is waited for.
     fn watch_slots(&mut self, shutdown: &AtomicBool) -> bool {
+        lock(&self.slots).iter_mut().for_each(AttachedSlot::watch);
         let ended: Vec<_> = lock(&self.slots)
             .extract_if(.., |slot| has_ended(&slot.endpoint.status()))
             .map(|slot| {
@@ -597,7 +650,7 @@ impl WorkerState {
         }
         for (slot, status) in ended {
             let (id, device) = (slot.id, slot.device.clone());
-            let attempts = if slot.since.elapsed() >= SETTLED { 0 } else { slot.attempts };
+            let attempts = slot.attempts_left_behind();
             log::info!("usb: {} [{}] ended: {status:?}", device.description, device.id);
             detach_slot(slot, self.qmp(), shutdown);
             self.feedback = Some(match status {
@@ -821,7 +874,7 @@ mod tests {
         last_status: Option<Arc<Mutex<BridgeStatus>>>,
         /// The devices leave as soon as they are attached.
         leave_at_once: bool,
-        keeps_carplay_mode: bool,
+        recovered: bool,
         /// Whether each attach came with what CarPlay needs.
         carplay: Vec<bool>,
         actions: Vec<String>,
@@ -843,7 +896,7 @@ mod tests {
                     last_stopped: None,
                     last_status: None,
                     leave_at_once: false,
-                    keeps_carplay_mode: false,
+                    recovered: false,
                     carplay: Vec::new(),
                     actions: Vec::new(),
                 }),
@@ -851,9 +904,36 @@ mod tests {
         }
     }
 
+    fn action(message: &str, button_label: &str) -> SetupAction {
+        SetupAction { message: message.into(), button_label: button_label.into() }
+    }
+
+    impl FakeBackend {
+        fn change_setup(
+            &self,
+            name: &str,
+            id: &str,
+            setup: fn(SetupAction) -> DeviceSetup,
+        ) -> ActionOutcome {
+            let mut inner = lock(&self.inner);
+            inner.actions.push(format!("{name}:{id}"));
+            let (BackendStatus::Ready { devices, .. }
+            | BackendStatus::SetupRequired { devices, .. }
+            | BackendStatus::Error { devices, .. }) = &mut inner.status
+            else {
+                return ActionOutcome::Failed("no devices".into());
+            };
+            let device = devices.iter_mut().find(|d| d.id == id).unwrap();
+            device.setup = Some(setup(action("What changes.", "Change it")));
+            ActionOutcome::DoneWithNote("Plug it in again.".into())
+        }
+    }
+
     impl UsbBackend for FakeBackend {
         fn list(&self, _shutdown: &AtomicBool) -> BackendStatus {
-            lock(&self.inner).status.clone()
+            let inner = lock(&self.inner);
+            assert!(inner.recovered, "what a crash has left comes first");
+            inner.status.clone()
         }
 
         fn share(&self, id: &str, _shutdown: &AtomicBool) -> ActionOutcome {
@@ -865,6 +945,7 @@ mod tests {
                 && let Some(dev) = devices.iter_mut().find(|d| d.id == id)
             {
                 dev.share = ShareState::Shared { driver_replaced: false };
+                dev.can_attach = true;
             }
             outcome
         }
@@ -878,6 +959,7 @@ mod tests {
                 && let Some(dev) = devices.iter_mut().find(|d| d.id == id)
             {
                 dev.share = ShareState::NotShared;
+                dev.can_attach = false;
             }
             outcome
         }
@@ -907,8 +989,16 @@ mod tests {
             }))
         }
 
-        fn keeps_carplay_mode(&self) -> bool {
-            lock(&self.inner).keeps_carplay_mode
+        fn set_up(&self, id: &str, _shutdown: &AtomicBool) -> ActionOutcome {
+            self.change_setup("set_up", id, DeviceSetup::Done)
+        }
+
+        fn undo_setup(&self, id: &str, _shutdown: &AtomicBool) -> ActionOutcome {
+            self.change_setup("undo_setup", id, DeviceSetup::Offered)
+        }
+
+        fn recover(&self) {
+            lock(&self.inner).recovered = true;
         }
 
         fn install(&self, _shutdown: &AtomicBool) -> ActionOutcome {
@@ -989,7 +1079,9 @@ mod tests {
             vendor_id: 0x1209,
             product_id: 0x0001,
             description: "Example Flash Drive".into(),
+            can_attach: matches!(share, ShareState::Shared { .. }),
             share,
+            setup: None,
         }
     }
 
@@ -1139,12 +1231,12 @@ mod tests {
 
     #[test]
     fn install_transitions_setup_required_to_ready() {
-        let backend = FakeBackend::new(BackendStatus::SetupRequired(SetupAction {
-            message: "Host USB helper is missing.".into(),
-            button_label: "Install helper".into(),
-        }));
+        let backend = FakeBackend::new(BackendStatus::SetupRequired {
+            action: action("Host USB helper is missing.", "Install helper"),
+            devices: Vec::new(),
+        });
         let usb = UsbPassthrough::spawn_with(backend, || {});
-        wait_for(&usb, |s| !s.busy && matches!(s.status, BackendStatus::SetupRequired(_)));
+        wait_for(&usb, |s| !s.busy && matches!(s.status, BackendStatus::SetupRequired { .. }));
 
         usb.install();
         wait_for(&usb, |s| !s.busy && matches!(s.status, BackendStatus::Ready { .. }));
@@ -1309,22 +1401,125 @@ mod tests {
     }
 
     #[test]
-    fn only_a_backend_that_keeps_an_iphones_mode_gets_what_carplay_needs() {
-        for keeps in [false, true] {
+    fn the_backend_gets_what_carplay_needs_from_a_unit_that_asks_for_it() {
+        for asks in [false, true] {
             let device = shared_at("1-2", "the example");
             let ready = BackendStatus::Ready { devices: vec![device.clone()], notice: None };
             let backend = FakeBackend::new(ready);
-            lock(&backend.inner).keeps_carplay_mode = keeps;
             let (qmp, qmp_thread) = spawn_fake_qmp(1, Arc::default());
             let usb = UsbPassthrough::spawn_with(backend.clone(), || {});
             let carplay = CarPlay { gadget: qmp, pairings: "pairings".into() };
-            usb.set_target(Some(Target { qmp, carplay: Some(carplay) }));
+            usb.set_target(Some(Target { qmp, carplay: asks.then_some(carplay) }));
             usb.attach(&device);
             wait_for(&usb, |s| !s.busy && s.attached.len() == 1);
-            assert_eq!(lock(&backend.inner).carplay, [keeps]);
+            assert_eq!(lock(&backend.inner).carplay, [asks]);
             drop(usb);
             qmp_thread.join().unwrap();
         }
+    }
+
+    #[test]
+    fn a_devices_setup_and_its_undoing_run_once_a_click_and_leave_their_note() {
+        let device = HostDevice {
+            setup: Some(DeviceSetup::Offered(action("What changes.", "Change it"))),
+            ..sample_device(ShareState::NotShared)
+        };
+        // Also while the backend itself isn't installed.
+        let backend = FakeBackend::new(BackendStatus::SetupRequired {
+            action: action("Host USB helper is missing.", "Install helper"),
+            devices: vec![device],
+        });
+        let usb = UsbPassthrough::spawn_with(backend.clone(), || {});
+        let is_done = |s: &Snapshot| {
+            matches!(s.status.devices(), [HostDevice { setup: Some(DeviceSetup::Done(_)), .. }])
+        };
+        wait_for(&usb, |s| !s.busy);
+        usb.undo_setup("1-2");
+        usb.set_up("1-2");
+        usb.set_up("1-2");
+        let snap = wait_for(&usb, |s| !s.busy && is_done(s));
+        assert_eq!(snap.feedback, Some(Feedback::Note("Plug it in again.".into())));
+        usb.undo_setup("1-2");
+        wait_for(&usb, |s| !s.busy && !is_done(s));
+        assert_eq!(lock(&backend.inner).actions, ["set_up:1-2", "undo_setup:1-2"]);
+    }
+
+    #[test]
+    fn a_devices_row_says_what_its_setup_changes_and_has_the_buttons_that_apply() {
+        use eframe::egui;
+
+        let action = |label| action("What changes.", label);
+        let missing = || action("Install helper");
+        let offered = || DeviceSetup::Offered(action("Change it"));
+        let done = || DeviceSetup::Done(action("Change it"));
+        let ready = |devices| BackendStatus::Ready { devices, notice: None };
+        let failed = |devices| BackendStatus::Error { message: "It failed.".into(), devices };
+        let shown =
+            |share, can_attach, setup, status: &dyn Fn(Vec<HostDevice>) -> BackendStatus| {
+                let device = HostDevice { can_attach, setup: Some(setup), ..sample_device(share) };
+                let backend = FakeBackend::new(status(vec![device]));
+                let usb = UsbPassthrough::spawn_with(backend, || {});
+                wait_for(&usb, |s| !s.busy);
+                let ctx = egui::Context::default();
+                let frame = || {
+                    crate::ui::test_frame(&ctx, Default::default(), |ui| {
+                        ui.set_width(280.0);
+                        usb.show_sidebar(ui, true);
+                    })
+                };
+                // The list's scroll area takes a frame to find its size.
+                let _ = frame();
+                let texts = frame().shapes.into_iter().filter_map(|s| match s.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                });
+                let texts: Vec<_> = texts.collect();
+                assert!(texts.iter().any(|text| text == "What changes."), "{texts:?}");
+                let buttons = ["Change it", "Attach", "Share", "Stop sharing"];
+                buttons.map(|button| texts.iter().any(|text| text == button))
+            };
+        let required = |devices| BackendStatus::SetupRequired { action: missing(), devices };
+        let shared = || ShareState::Shared { driver_replaced: false };
+        let (not_shared, no_sharing) = (ShareState::NotShared, ShareState::NotApplicable);
+        assert_eq!(shown(not_shared, false, offered(), &ready), [true, false, true, false]);
+        assert_eq!(shown(shared(), true, offered(), &ready), [true, true, false, true]);
+        assert_eq!(shown(shared(), true, done(), &ready), [true, true, false, true]);
+        // What does without the backend's service is there without it, and when it fails.
+        let statuses: [&dyn Fn(Vec<HostDevice>) -> BackendStatus; 3] = [&ready, &required, &failed];
+        for status in statuses {
+            let buttons = shown(no_sharing.clone(), true, done(), status);
+            assert_eq!(buttons, [true, true, false, false]);
+            let buttons = shown(no_sharing.clone(), false, offered(), status);
+            assert_eq!(buttons, [true, false, false, false]);
+        }
+    }
+
+    #[test]
+    fn only_time_in_use_makes_an_unplugging_the_users() {
+        let status = Arc::new(Mutex::new(BridgeStatus::Attached));
+        let mut slot = AttachedSlot {
+            id: AttachmentId(1),
+            qmp_id: String::new(),
+            device: shared_at("1-2", "the example"),
+            endpoint: Box::new(FakeEndpoint {
+                listen_addr: SocketAddr::from((Ipv4Addr::LOCALHOST, 42424)),
+                status: Arc::clone(&status),
+                stopped: Arc::default(),
+            }),
+            in_use_since: Instant::now().checked_sub(SETTLED),
+            attempts: 3,
+        };
+        slot.watch();
+        assert_eq!(slot.attempts_left_behind(), 0);
+        // An iPhone on its way to CarPlay, however long that takes.
+        *lock(&status) = BridgeStatus::Connecting;
+        slot.watch();
+        assert_eq!(slot.attempts_left_behind(), 3);
+        *lock(&status) = BridgeStatus::Attached;
+        slot.watch();
+        *lock(&status) = BridgeStatus::Unplugged("gone".into());
+        slot.watch();
+        assert_eq!(slot.attempts_left_behind(), 3);
     }
 
     #[test]
@@ -1341,7 +1536,7 @@ mod tests {
         assert_eq!(returned(vec![twin("1-2"), twin("1-7")]), None);
         let moved = shared_at("1-3", "the example");
         assert_eq!(returned(vec![twin("1-2"), moved.clone()]).as_deref(), Some("1-3"));
-        let unshared = HostDevice { share: ShareState::NotShared, ..moved };
-        assert_eq!(returned(vec![unshared]), None);
+        let busy = HostDevice { can_attach: false, ..moved };
+        assert_eq!(returned(vec![busy]), None);
     }
 }

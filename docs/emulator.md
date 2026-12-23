@@ -132,7 +132,8 @@ the sensor framework's USB plug-in passes the vehicle's state the other way. The
 
 Physical host USB devices on Windows are bridged onto `usb.0` through [`nac-usb`](../crates/nac-usb)
 using `usbipd-win` and QMP hot-plug (`usb-redir`), selectable from the `nactwin` sidebar without
-replacing Windows device drivers; see [usb.md](usb.md).
+replacing Windows device drivers; iPhones that are set up for CarPlay go through Windows' own
+WinUSB driver instead. See [usb.md](usb.md).
 
 The media device monitor (`mms-device-monitor`) also prepares USB device-mode FunctionFS for
 phone role-switching by loading `g_ffs` (using the unit's `carplay_ncm.conf` Ethernet parameters)

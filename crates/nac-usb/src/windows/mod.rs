@@ -1,20 +1,25 @@
-//! Windows physical USB passthrough backend (`usbipd-win` + USB/IP→`usb-redir` bridge).
+//! Windows physical USB passthrough backend: `usbipd-win`, and Windows' own drivers for iPhones,
+//! with a USB/IP→`usb-redir` bridge.
 //!
 //! Uses `usbipd-win` so physical devices keep their normal Windows drivers while detached:
 //! - [`device`]: enumerating connected devices via `usbipd state` (unprivileged);
 //! - [`process`]: non-elevated console subprocess execution with kill-on-close Win32 Job Objects;
-//! - [`elevated`]: thin `ShellExecuteExW` (`"runas"`) FFI for `usbipd bind`, `usbipd unbind`, and
-//!   the opt-in firewall restriction;
+//! - [`elevated`]: thin `ShellExecuteExW` (`"runas"`) FFI for `usbipd bind`, `usbipd unbind`,
+//!   the opt-in firewall restriction and the setup of iPhones;
 //! - [`firewall`]: read-only inspection of the `usbipd` inbound Windows Firewall rule;
 //! - [`hub`]: refusing devices the driver of `usbipd-win` can't take safely;
 //! - [`state`], [`bridge`]: bridging a shared device over loopback
-//!   USB/IP v1.1.1 into a loopback `usb-redir` v0.7 TCP endpoint for QEMU.
+//!   USB/IP v1.1.1 into a loopback `usb-redir` v0.7 TCP endpoint for QEMU;
+//! - [`iphone`]: iPhones that are set up for CarPlay, without `usbipd-win`;
+//! - [`devnode`]: what Windows' configuration manager knows of devices.
 
 mod bridge;
 mod device;
+mod devnode;
 mod elevated;
 mod firewall;
 mod hub;
+pub(crate) mod iphone;
 mod process;
 mod state;
 
@@ -27,11 +32,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::backend::{
-    ActionOutcome, AttachedEndpoint, BackendStatus, BridgeStatus, CarPlay, SecurityNotice,
-    SetupAction, UsbBackend,
+    ActionOutcome, AttachedEndpoint, BackendStatus, BridgeStatus, CarPlay, DeviceSetup, HostDevice,
+    SecurityNotice, SetupAction, ShareState, UsbBackend,
 };
 
-use self::bridge::UsbBridge;
+use self::bridge::{IphoneRole, UsbBridge};
 use self::elevated::{
     ELEVATED_TIMEOUT, ERROR_CANCELLED, ElevatedOutcome, RESTRICT_FIREWALL_PARAMETERS, Usbipd,
     run_elevated, usbipd_parameters,
@@ -52,11 +57,6 @@ const INSTALL_DIAGNOSTIC_CAP: usize = 64 * 1024;
 const ERROR_INSTALL_USEREXIT: i32 = 1602;
 /// `HRESULT_FROM_WIN32(ERROR_CANCELLED)` returned by `winget` when MSI UAC is declined.
 const HRESULT_CANCELLED: i32 = 0x8007_04C7u32 as i32;
-/// `true` turns wired CarPlay on, in the app and in its machines. It has to stay `false` with
-/// `usbipd-win`: that restarts the port of a device it attaches, with which an iPhone forgets its
-/// CarPlay mode, and one that kept it would have more configurations than its driver can take (see
-/// [`hub`]).
-const KEEPS_CARPLAY_MODE: bool = false;
 
 impl AttachedEndpoint for UsbBridge {
     fn listen_addr(&self) -> SocketAddr {
@@ -122,20 +122,24 @@ impl UsbBackend for WindowsBackend {
     fn list(&self, shutdown: &AtomicBool) -> BackendStatus {
         match device::enumerate_usbipd(shutdown) {
             Ok(devices) => {
+                let devices = with_iphones(devices, iphone::list());
                 let notice = self.firewall_notice(shutdown);
                 BackendStatus::Ready { devices, notice }
             }
             Err(device::EnumerateError::NotInstalled) => {
                 self.invalidate_firewall_cache();
-                BackendStatus::SetupRequired(SetupAction {
+                let action = SetupAction {
                     message: "usbipd-win is required to pass physical USB devices to the head \
                               unit without replacing Windows drivers (installing accepts the \
                               winget package and source agreements)."
                         .into(),
                     button_label: "Install usbipd-win".into(),
-                })
+                };
+                BackendStatus::SetupRequired { action, devices: iphone::list() }
             }
-            Err(device::EnumerateError::Failed(msg)) => BackendStatus::Error(msg),
+            Err(device::EnumerateError::Failed(message)) => {
+                BackendStatus::Error { message, devices: iphone::list() }
+            }
         }
     }
 
@@ -165,15 +169,33 @@ impl UsbBackend for WindowsBackend {
         carplay: Option<&CarPlay>,
         shutdown: &AtomicBool,
     ) -> Result<Box<dyn AttachedEndpoint>, String> {
+        if let Some(endpoint) = iphone::attach(id, carplay, shutdown)? {
+            return Ok(endpoint);
+        }
         // Before anything claims the device, every time: a phone changes its configurations.
         hub::check_configurations(&device::instance_id(id, shutdown)?)?;
-        UsbBridge::start(self.usbip_addr, id, carplay, shutdown)
+        // `usbipd-win` restarts the port of a device it attaches, with which an iPhone forgets its
+        // CarPlay mode.
+        let role = carplay.map_or(IphoneRole::Device, |_| IphoneRole::WithoutCarPlay);
+        UsbBridge::start(self.usbip_addr, id, role, shutdown)
             .map(|bridge| Box::new(bridge) as Box<dyn AttachedEndpoint>)
             .map_err(|err| err.to_string())
     }
 
     fn keeps_carplay_mode(&self) -> bool {
-        KEEPS_CARPLAY_MODE
+        iphone::any_is_set_up()
+    }
+
+    fn set_up(&self, id: &str, shutdown: &AtomicBool) -> ActionOutcome {
+        iphone::set_up(id, shutdown)
+    }
+
+    fn undo_setup(&self, id: &str, shutdown: &AtomicBool) -> ActionOutcome {
+        iphone::undo(id, shutdown)
+    }
+
+    fn recover(&self) {
+        iphone::recover();
     }
 
     fn install(&self, shutdown: &AtomicBool) -> ActionOutcome {
@@ -249,6 +271,31 @@ impl UsbBackend for WindowsBackend {
     }
 }
 
+/// The devices of `usbipd-win` with what is known of the iPhones among them. One that is set up can
+/// be attached without being shared, unless somebody has it attached there. If it is shared all the
+/// same, that can still be ended.
+fn with_iphones(mut devices: Vec<HostDevice>, iphones: Vec<HostDevice>) -> Vec<HostDevice> {
+    for iphone in iphones {
+        let Some(device) = devices.iter_mut().find(|device| device.identity == iphone.identity)
+        else {
+            devices.push(iphone);
+            continue;
+        };
+        let is_in_use = matches!(device.share, ShareState::Attached { .. });
+        if iphone.can_attach && !is_in_use {
+            device.can_attach = true;
+            if device.share == ShareState::NotShared {
+                device.share = ShareState::NotApplicable;
+            }
+        }
+        // The way back is always there.
+        if !is_in_use || matches!(iphone.setup, Some(DeviceSetup::Done(_))) {
+            device.setup = iphone.setup;
+        }
+    }
+    devices
+}
+
 fn run_usbipd_elevated(
     verb: Usbipd,
     id: &str,
@@ -281,6 +328,10 @@ fn map_elevated(
         }
         ElevatedOutcome::Cancelled => ActionOutcome::Cancelled(cancelled_note.into()),
         ElevatedOutcome::Failed(err) => ActionOutcome::Failed(err),
+        ElevatedOutcome::Unknown(reason) => {
+            log::warn!("usb: {log_label}: {reason}");
+            ActionOutcome::Failed(format!("{fail_prefix}: {reason}"))
+        }
     }
 }
 
@@ -323,4 +374,48 @@ pub(super) fn resolve_powershell_exe() -> Option<PathBuf> {
 fn first_non_empty<'a>(a: &'a str, b: &'a str) -> &'a str {
     let a = a.trim();
     if !a.is_empty() { a } else { b.trim() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::DeviceIdentity;
+
+    fn iphone(share: ShareState, setup: Option<fn(SetupAction) -> DeviceSetup>) -> HostDevice {
+        let action = SetupAction { message: String::new(), button_label: String::new() };
+        HostDevice {
+            id: "6-3".into(),
+            identity: DeviceIdentity::new("the iPhone"),
+            vendor_id: 0x05ac,
+            product_id: 0x12a8,
+            description: "iPhone".into(),
+            can_attach: matches!(share, ShareState::Shared { .. }),
+            share,
+            setup: setup.map(|setup| setup(action)),
+        }
+    }
+
+    #[test]
+    fn an_iphone_that_is_set_up_can_be_attached_shared_or_not_and_always_undone() {
+        let shared = ShareState::Shared { driver_replaced: false };
+        let attached = ShareState::Attached { by: "127.0.0.1".into(), driver_replaced: false };
+        let merged = |share: &ShareState, is_set_up| {
+            let setup = if is_set_up { DeviceSetup::Done } else { DeviceSetup::Offered };
+            let known = iphone(ShareState::NotApplicable, Some(setup));
+            let known = HostDevice { can_attach: is_set_up, ..known };
+            let [device] = with_iphones(vec![iphone(share.clone(), None)], vec![known])
+                .try_into()
+                .expect("one device");
+            (device.share, device.can_attach, device.setup.is_some())
+        };
+        let not_shared = ShareState::NotShared;
+        assert_eq!(merged(&not_shared, true), (ShareState::NotApplicable, true, true));
+        assert_eq!(merged(&not_shared, false), (not_shared, false, true));
+        for is_set_up in [true, false] {
+            assert_eq!(merged(&shared, is_set_up), (shared.clone(), true, true));
+            assert_eq!(merged(&attached, is_set_up), (attached.clone(), false, is_set_up));
+        }
+        // Without usbipd-win, or if it fails.
+        assert_eq!(with_iphones(Vec::new(), vec![iphone(shared.clone(), None)]).len(), 1);
+    }
 }

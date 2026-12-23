@@ -14,7 +14,8 @@ use std::sync::atomic::AtomicBool;
 /// Current state of an attached host USB device endpoint.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BridgeStatus {
-    /// Device claimed from the host; waiting for QEMU's `usb-redir` chardev to connect.
+    /// Device claimed from the host, but not in use yet: waiting for QEMU's `usb-redir` chardev to
+    /// connect, or for an iPhone and the unit to be connected for CarPlay.
     Connecting,
     /// Actively bridging transfers between QEMU and the physical device.
     Attached,
@@ -25,9 +26,13 @@ pub enum BridgeStatus {
     Detached(String),
 }
 
-/// Whether a host USB device is ready to be attached to the emulated head unit.
+/// How a host USB device stands with the service that shares devices for passthrough, and so what
+/// the user can do about it. Whether it can be attached is [`HostDevice::can_attach`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShareState {
+    /// There is nothing to share: the device can be attached without it, or can't be shared as long
+    /// as the service isn't there.
+    NotApplicable,
     /// Not yet shared for passthrough; requires a one-time Share step.
     NotShared,
     /// Shared and idle on the host, ready to attach without elevation.
@@ -41,6 +46,13 @@ pub enum ShareState {
     /// `by` and `driver_replaced` are optional backend-specific details and may be empty or
     /// `false` on backends that do not report them.
     Attached { by: String, driver_replaced: bool },
+}
+
+impl ShareState {
+    /// Whether other programs can reach the device through the service.
+    pub fn is_shared(&self) -> bool {
+        matches!(self, Self::Shared { .. } | Self::Attached { .. })
+    }
 }
 
 /// What tells a device from others of its kind, whichever port it is plugged into. It may contain
@@ -75,8 +87,12 @@ pub struct HostDevice {
     pub product_id: u16,
     /// Human-readable device name reported by the host OS.
     pub description: String,
-    /// Current sharing and attachment state.
+    /// Whether it is shared, and can be.
     pub share: ShareState,
+    /// Whether [`UsbBackend::attach`] takes it as it is now.
+    pub can_attach: bool,
+    /// The one-time setup the backend has for a device of this kind.
+    pub setup: Option<DeviceSetup>,
 }
 
 impl HostDevice {
@@ -92,13 +108,23 @@ impl fmt::Display for HostDevice {
     }
 }
 
-/// One-time host setup required before USB devices can be listed or shared.
+/// A one-time setup step on the host, or its undoing, that the user can have done.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SetupAction {
-    /// Plain explanation of what is missing.
+    /// Plain explanation of what is missing, or what changes.
     pub message: String,
     /// Label for the in-app setup button.
     pub button_label: String,
+}
+
+/// A one-time setup of a single device, which changes what the host does with it, and its undoing.
+/// The message says what changes; it is shown before the action's permission prompt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeviceSetup {
+    /// It can be done, with [`UsbBackend::set_up`].
+    Offered(SetupAction),
+    /// It has been done, at least in part, and can be undone with [`UsbBackend::undo_setup`].
+    Done(SetupAction),
 }
 
 /// Optional security or configuration notice surfaced alongside the device list.
@@ -115,19 +141,34 @@ pub struct SecurityNotice {
 pub enum BackendStatus {
     /// The backend is installed and reported the currently connected devices.
     Ready { devices: Vec<HostDevice>, notice: Option<SecurityNotice> },
-    /// A host prerequisite is missing and can be installed through [`UsbBackend::install`].
-    SetupRequired(SetupAction),
+    /// A host prerequisite is missing and can be installed through [`UsbBackend::install`]. Until
+    /// then, there are only the `devices` that do without it.
+    SetupRequired { action: SetupAction, devices: Vec<HostDevice> },
     /// No USB passthrough backend is implemented on this operating system yet.
     Unsupported,
-    /// Querying the backend failed.
-    Error(String),
+    /// Querying the backend failed. The `devices` are those that do without what failed.
+    Error { message: String, devices: Vec<HostDevice> },
 }
 
-/// Outcome of a user-triggered backend action (`share`, `unshare`, `install`, `resolve_notice`).
+impl BackendStatus {
+    /// The devices listed.
+    pub fn devices(&self) -> &[HostDevice] {
+        match self {
+            Self::Ready { devices, .. }
+            | Self::SetupRequired { devices, .. }
+            | Self::Error { devices, .. } => devices,
+            Self::Unsupported => &[],
+        }
+    }
+}
+
+/// Outcome of a user-triggered backend action (such as `share` or `install`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ActionOutcome {
     /// The action completed successfully.
     Done,
+    /// The same, and the note says what is left for the user to do.
+    DoneWithNote(String),
     /// The user declined or cancelled a permission prompt (a quiet status note, not an error).
     Cancelled(String),
     /// The action failed.
@@ -170,8 +211,9 @@ pub trait UsbBackend: Send + Sync {
     /// Stops sharing a device and restores its default host state (may prompt for elevation).
     fn unshare(&self, id: &str, shutdown: &AtomicBool) -> ActionOutcome;
 
-    /// Claims a shared device and opens a loopback `usb-redir` endpoint for QEMU. With `carplay`,
-    /// the endpoint of an iPhone goes on when the unit asks the iPhone to switch roles.
+    /// Claims a device that [can be attached](HostDevice::can_attach) and opens a loopback `usb-redir` endpoint for QEMU. With `carplay`,
+    /// for a machine with an OTG port, the endpoint of an iPhone that can be taken in its CarPlay
+    /// mode goes on when the unit asks the iPhone to switch roles.
     fn attach(
         &self,
         id: &str,
@@ -179,13 +221,27 @@ pub trait UsbBackend: Send + Sync {
         shutdown: &AtomicBool,
     ) -> Result<Box<dyn AttachedEndpoint>, String>;
 
-    /// Whether an iPhone keeps the configurations of its CarPlay mode while the backend takes it
-    /// from the host again. Wired CarPlay needs that. Where it is `false`, the unit gets no OTG
-    /// port, so its software never asks an iPhone to switch USB roles, and [`Self::attach`] gets no
-    /// [`CarPlay`]: an iPhone is a USB device like any other.
+    /// Whether there is an iPhone the backend can take from the host in its CarPlay mode, which
+    /// wired CarPlay needs. While it is `false`, a machine that starts gets no OTG port, so its
+    /// software never asks an iPhone to switch USB roles, and [`Self::attach`] gets no [`CarPlay`]:
+    /// an iPhone is a USB device like any other.
     fn keeps_carplay_mode(&self) -> bool {
         false
     }
+
+    /// Carries out the setup a device offers ([`DeviceSetup::Offered`]). Never called without a
+    /// user click.
+    fn set_up(&self, _id: &str, _shutdown: &AtomicBool) -> ActionOutcome {
+        ActionOutcome::Failed(NO_SETUP_MESSAGE.into())
+    }
+
+    /// Undoes a device's setup ([`DeviceSetup::Done`]). Never called without a user click.
+    fn undo_setup(&self, _id: &str, _shutdown: &AtomicBool) -> ActionOutcome {
+        ActionOutcome::Failed(NO_SETUP_MESSAGE.into())
+    }
+
+    /// Puts right what a crash of the app may have left on the host. Called once, at its start.
+    fn recover(&self) {}
 
     /// Runs the backend's one-time host setup step when [`BackendStatus::SetupRequired`] is shown.
     fn install(&self, shutdown: &AtomicBool) -> ActionOutcome;
@@ -193,6 +249,8 @@ pub trait UsbBackend: Send + Sync {
     /// Applies the opt-in fix advertised by [`SecurityNotice`]. Never called without a user click.
     fn resolve_notice(&self, shutdown: &AtomicBool) -> ActionOutcome;
 }
+
+const NO_SETUP_MESSAGE: &str = "this device has no setup";
 
 /// Fallback backend used on platforms without a USB passthrough implementation yet.
 #[derive(Clone, Copy, Debug, Default)]
@@ -256,6 +314,8 @@ mod tests {
             product_id: 0x0001,
             description: "Example Flash Drive".into(),
             share: ShareState::NotShared,
+            can_attach: false,
+            setup: None,
         };
         assert_eq!(dev.vid_pid(), "1209:0001");
         assert_eq!(dev.to_string(), "Example Flash Drive (1209:0001) [1-4]");

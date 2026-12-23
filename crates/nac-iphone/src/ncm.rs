@@ -5,6 +5,8 @@
 //! is the host of both: it takes each one's blocks apart and packs the frames for the other to
 //! the other's rules. Blocks have the 16-bit format, which every device has to take.
 
+use std::fmt;
+
 use nac_link::usb_descriptor::{BulkPair, Configuration};
 use nac_link::usbredir::Setup;
 
@@ -39,24 +41,30 @@ pub struct NcmFunction {
 }
 
 impl NcmFunction {
-    /// The network function of `configuration`, if it has one.
-    pub fn find(configuration: &Configuration) -> Option<Self> {
+    /// The network functions of `configuration`, in the order of their interfaces.
+    pub fn all(configuration: &Configuration) -> Vec<Self> {
         let interfaces = || configuration.interfaces.values();
-        let control = interfaces()
-            .find(|found| (found.class, found.subclass) == (COMMUNICATIONS_CLASS, NCM_SUBCLASS))?
-            .number;
-        // The data interface follows its control interface; only one of its alternate settings
-        // has the endpoints.
-        interfaces().filter(|found| found.class == DATA_CLASS && found.number > control).find_map(
-            |found| {
-                Some(Self {
-                    control,
-                    data: found.number,
-                    data_alternate: found.alternate,
-                    bulk: found.bulk_pair()?,
+        let mut controls: Vec<_> = interfaces()
+            .filter(|found| (found.class, found.subclass) == (COMMUNICATIONS_CLASS, NCM_SUBCLASS))
+            .map(|found| found.number)
+            .collect();
+        controls.dedup();
+        // A control interface's data interface follows it, before the next function's; only one of
+        // its alternate settings has the endpoints.
+        let ends = controls.iter().skip(1).copied().chain([u8::MAX]);
+        let functions = controls.iter().zip(ends).filter_map(|(&control, end)| {
+            interfaces()
+                .filter(|found| found.class == DATA_CLASS && (control..end).contains(&found.number))
+                .find_map(|found| {
+                    Some(Self {
+                        control,
+                        data: found.number,
+                        data_alternate: found.alternate,
+                        bulk: found.bulk_pair()?,
+                    })
                 })
-            },
-        )
+        });
+        functions.collect()
     }
 
     /// Brings the device's network up; its configuration has to be set.
@@ -72,6 +80,13 @@ impl NcmFunction {
             .ok_or_else(|| UsbError::Descriptors("unusable NCM parameters".into()))?;
         device.set_interface(self.data, self.data_alternate)?;
         Ok(rules)
+    }
+}
+
+/// Its control and data interface.
+impl fmt::Display for NcmFunction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.control, self.data)
     }
 }
 
@@ -177,7 +192,25 @@ pub fn unpack(block: &[u8]) -> Result<Vec<&[u8]>, BlockError> {
 
 #[cfg(test)]
 mod tests {
+    use nac_link::usb_descriptor::parse_configuration;
+
     use super::*;
+    use crate::sim;
+
+    #[test]
+    fn each_control_interface_has_the_data_interface_after_it() {
+        let network = |first, endpoint_in, endpoint_out| {
+            sim::network::interfaces(first, endpoint_in, endpoint_out).concat()
+        };
+        // The second has no data interface.
+        let lone = sim::interface(5, 0, 0, [COMMUNICATIONS_CLASS, NCM_SUBCLASS, 0]);
+        let descriptors = [network(3, 0x88, 6), lone, network(6, 0x89, 7)];
+        let configuration = sim::configuration(6, 5, &descriptors);
+        let functions = NcmFunction::all(&parse_configuration(&configuration).unwrap());
+        let found: Vec<_> = functions.iter().map(|it| (it.to_string(), it.bulk)).collect();
+        let bulk = |endpoint_in, endpoint_out| BulkPair { endpoint_in, endpoint_out };
+        assert_eq!(found, [("3/4".into(), bulk(0x88, 6)), ("6/7".into(), bulk(0x89, 7))]);
+    }
 
     const RULES: BlockRules =
         BlockRules { max_in: 16384, max_out: 2048, divisor: 32, remainder: 18 };

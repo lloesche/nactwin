@@ -2000,6 +2000,7 @@ dependencies = [
  "nac-atb",
  "nac-csr",
  "nac-factory",
+ "nac-files",
  "nac-iio",
  "nac-image",
  "nac-link",
@@ -2029,6 +2030,10 @@ dependencies = [
  "tar",
  "ureq",
 ]
+
+[[package]]
+name = "nac-files"
+version = "0.1.0"
 
 [[package]]
 name = "nac-firmware"
@@ -2097,7 +2102,7 @@ name = "nac-iphone"
 version = "0.1.0"
 dependencies = [
  "log",
- "nac-emu",
+ "nac-files",
  "nac-link",
  "plist",
  "rand_core",
@@ -2148,12 +2153,14 @@ dependencies = [
 name = "nac-usb"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.4.4",
  "log",
  "nac-emu",
  "nac-iphone",
  "nac-link",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
 ]
@@ -2192,6 +2199,7 @@ dependencies = [
  "nac-cluster",
  "nac-csr",
  "nac-emu",
+ "nac-files",
  "nac-firmware",
  "nac-gnss",
  "nac-image",

@@ -7,7 +7,7 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 
-use nac_iphone::is_role_switch;
+use nac_iphone::{asks_for_carplay, changes_configurations, is_role_switch};
 use nac_link::usbredir::{
     DeviceConnect, EndpointInfo, GuestPacket, HostPacket, InterfaceInfo, MAX_TRANSFER_DATA, Setup,
     Status,
@@ -156,12 +156,27 @@ struct Pending {
     cancelled: bool,
 }
 
+/// What becomes of the unit's requests to an iPhone that are about CarPlay.
+///
+/// Only a [`Self::Bridged`] iPhone gets the request that changes its configurations. Any other is
+/// held by `usbipd-win`, whose driver writes past a table in kernel memory when a device comes back
+/// with more than four (see `docs/usb.md`): the request is refused whatever else is passed on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CarPlayRequests {
+    /// The iPhone gets the others, as it gets those that aren't about CarPlay.
+    PassedOn,
+    /// The question whether it can do CarPlay is refused, as by an iPhone that can't. For a unit
+    /// that would have it switch roles, when that can't be carried out.
+    Refused,
+    /// The role switch is the bridge's to carry out ([`BridgeAction::SwitchRoles`]).
+    Bridged,
+}
+
 /// Pure protocol state for one attached physical USB device.
 #[derive(Debug)]
 pub struct BridgeState {
     device: ImportedDevice,
-    /// Whether an iPhone's role switch is the bridge's to carry out rather than the iPhone's.
-    switches_roles: bool,
+    carplay: CarPlayRequests,
     configurations: BTreeMap<u8, Configuration>,
     active_config: u8,
     alt_settings: BTreeMap<u8, u8>,
@@ -193,7 +208,7 @@ impl BridgeState {
         };
         Self {
             device,
-            switches_roles: false,
+            carplay: CarPlayRequests::PassedOn,
             configurations: by_value,
             active_config,
             alt_settings: BTreeMap::new(),
@@ -206,10 +221,9 @@ impl BridgeState {
         }
     }
 
-    /// Has the request that an iPhone switch roles answered here ([`BridgeAction::SwitchRoles`]).
-    pub fn switch_roles(mut self) -> Self {
-        self.switches_roles = true;
-        self
+    /// The same with an iPhone's requests about CarPlay treated as `carplay` says.
+    pub fn with_carplay(self, carplay: CarPlayRequests) -> Self {
+        Self { carplay, ..self }
     }
 
     /// Number of currently tracked in-flight submissions.
@@ -305,7 +319,19 @@ impl BridgeState {
             }
             GuestPacket::CancelDataPacket { id } => self.cancel_by_redir_id(id),
             GuestPacket::Control { id, endpoint, setup, data } => {
-                if self.switches_roles && is_role_switch(self.device.vendor_id, &setup) {
+                let vendor = self.device.vendor_id;
+                let is_refused = match self.carplay {
+                    CarPlayRequests::PassedOn => changes_configurations(vendor, &setup),
+                    CarPlayRequests::Refused => {
+                        changes_configurations(vendor, &setup) || asks_for_carplay(vendor, &setup)
+                    }
+                    CarPlayRequests::Bridged => false,
+                };
+                if is_refused {
+                    let kind = PendingKind::Control { id, endpoint, setup };
+                    return self.reject(&kind, Status::Stall);
+                }
+                if self.carplay == CarPlayRequests::Bridged && is_role_switch(vendor, &setup) {
                     let (status, data) = (Status::Success, Vec::new());
                     let answer =
                         HostPacket::Control { id, endpoint, setup, status, length: 0, data };
@@ -841,6 +867,7 @@ impl BridgeState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nac_iphone::{CAPABILITIES, CARPLAY_MODE};
     use nac_link::usb_descriptor::parse_configuration;
     use nac_link::usbip::seqnum_is_in;
     use nac_link::usbredir::{Capabilities, Speed};
@@ -886,6 +913,43 @@ mod tests {
             BridgeAction::Qemu(HostPacket::DeviceConnect(dc))
             if dc.vendor_id == 0x1209 && dc.product_id == 0x0001
         ));
+    }
+
+    #[test]
+    fn an_iphones_requests_for_carplay_are_refused_where_they_have_to_be() {
+        use CarPlayRequests::{Bridged, PassedOn, Refused};
+
+        const IPHONE: u16 = 0x05ac;
+        const OTHER: u16 = 0x1209;
+        let question = Setup { request: CAPABILITIES, index: 0, length: 4, ..CARPLAY_MODE };
+        let other_mode = Setup { request_type: 0x40, value: 1, length: 0, ..CARPLAY_MODE };
+        for (vendor, setup, carplay, is_refused) in [
+            (IPHONE, question, Refused, true),
+            (IPHONE, question, PassedOn, false),
+            (IPHONE, question, Bridged, false),
+            (OTHER, question, Refused, false),
+            (IPHONE, CARPLAY_MODE, Refused, true),
+            (IPHONE, CARPLAY_MODE, PassedOn, true),
+            (IPHONE, CARPLAY_MODE, Bridged, false),
+            (OTHER, CARPLAY_MODE, PassedOn, false),
+            (IPHONE, other_mode, Refused, true),
+            (IPHONE, other_mode, PassedOn, true),
+        ] {
+            let (device, configurations) = sample_device();
+            let device = ImportedDevice { vendor_id: vendor, ..device };
+            let mut state = BridgeState::new(device, configurations).with_carplay(carplay);
+            let endpoint = if setup.is_in() { 0x80 } else { 0 };
+            let request = GuestPacket::Control { id: 1, endpoint, setup, data: Vec::new() };
+            let actions = state.on_guest_packet(request);
+            let context = format!("{vendor:#x}, {setup:?}, {carplay:?}");
+            if is_refused {
+                let (status, data) = (Status::Stall, Vec::new());
+                let stall = HostPacket::Control { id: 1, endpoint, setup, status, length: 0, data };
+                assert_eq!(actions, [BridgeAction::Qemu(stall)], "{context}");
+            } else {
+                assert!(matches!(actions[..], [BridgeAction::Submit(_)]), "{context}");
+            }
+        }
     }
 
     #[test]

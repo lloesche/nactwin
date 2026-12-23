@@ -7,6 +7,9 @@ role to the OTG controller's sysfs input and presents a FunctionFS gadget (g_ffs
 network function. This adds the role input and g_ffs's configuration with NCM; the device
 controller is the kernel's own usbip-vudc. See docs/usb.md.
 
+The gadget's device is named "gadget" as in the unit's kernel; later kernels number it. The
+firmware's udev rule that starts the NCM interface finds it by this parent's name.
+
 --- a/drivers/usb/gadget/legacy/g_ffs.c
 +++ b/drivers/usb/gadget/legacy/g_ffs.c
 @@ -10,7 +10,8 @@
@@ -176,6 +179,21 @@ controller is the kernel's own usbip-vudc. See docs/usb.md.
  config USB_FUNCTIONFS_GENERIC
  	bool "Include 'pure' configuration"
  	depends on USB_FUNCTIONFS
+--- a/drivers/usb/gadget/udc/core.c
++++ b/drivers/usb/gadget/udc/core.c
+@@ -1455,7 +1455,11 @@
+ 	if (ret < 0)
+ 		goto err_del_udc;
+ 	gadget->id_number = ret;
+-	dev_set_name(&gadget->dev, "gadget.%d", ret);
++	/* The first one's name is the one it had before Linux numbered them. */
++	if (ret == 0)
++		dev_set_name(&gadget->dev, "gadget");
++	else
++		dev_set_name(&gadget->dev, "gadget.%d", ret);
+ 
+ 	ret = device_add(&gadget->dev);
+ 	if (ret)
 --- a/drivers/usb/misc/Kconfig
 +++ b/drivers/usb/misc/Kconfig
 @@ -235,6 +235,17 @@

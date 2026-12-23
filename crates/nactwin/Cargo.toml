@@ -18,6 +18,7 @@ nac-atb = { path = "../nac-atb" }
 nac-broadcast = { path = "../nac-broadcast", default-features = false }
 nac-cluster = { path = "../nac-cluster" }
 nac-csr = { path = "../nac-csr" }
+nac-files = { path = "../nac-files" }
 nac-firmware = { path = "../nac-firmware" }
 nac-gnss = { path = "../nac-gnss" }
 nac-image = { path = "../nac-image", features = ["calibration", "themes"] }

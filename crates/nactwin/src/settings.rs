@@ -67,7 +67,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-use crate::{error_chain, fsutil};
+use crate::error_chain;
 
 /// The settings file in the data folder.
 pub const FILE: &str = "settings.json";
@@ -740,7 +740,7 @@ impl Settings {
         json.push('\n');
         fs::create_dir_all(data_dir)
             .map_err(|source| SettingsError::Io { path: data_dir.to_owned(), source })?;
-        fsutil::write_atomically(&path, |file| file.write_all(json.as_bytes()))
+        nac_files::write_atomically(&path, |file| file.write_all(json.as_bytes()))
             .map_err(|source| SettingsError::Io { path, source })
     }
 }

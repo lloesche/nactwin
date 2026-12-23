@@ -6,7 +6,7 @@
 //! keys are made here, at random, and mean nothing to anyone but this iPhone. They have nothing to
 //! do with the accessory authentication of CarPlay, which the bridge only passes through.
 
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -114,18 +114,9 @@ impl PairingStore {
     /// permissions of that kind.
     pub fn save(&self, serial: &str, pairing: &Pairing) -> io::Result<()> {
         fs::create_dir_all(&self.0)?;
-        let path = self.path(serial);
-        let new = path.with_extension("new");
-        // One left by a save that was cut short would keep its own permissions.
-        match fs::remove_file(&new) {
-            Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
-            _ => {}
-        }
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        nac_emu::restrict_to_owner(&mut options);
-        plist::to_writer_xml(options.open(&new)?, pairing).map_err(io::Error::other)?;
-        fs::rename(new, path)
+        let mut file = Vec::new();
+        plist::to_writer_xml(&mut file, pairing).map_err(io::Error::other)?;
+        nac_files::write_private_atomically(&self.path(serial), &file)
     }
 
     /// The file is named by a digest, so neither folder listings nor logs tell the serial number.

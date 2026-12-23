@@ -14,3 +14,4 @@ nac-syscalls.patch
 nac-netfilter.patch
 nac-proc-statm.patch
 nac-timers.patch
+nac-carplay.patch

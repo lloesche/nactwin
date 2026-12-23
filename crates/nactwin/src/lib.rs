@@ -35,7 +35,6 @@ pub mod dashboard;
 pub(crate) mod display;
 pub mod events;
 pub mod firmware;
-pub(crate) mod fsutil;
 mod http;
 mod hvac;
 pub mod installed;

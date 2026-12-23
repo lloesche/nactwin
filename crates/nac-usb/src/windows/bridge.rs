@@ -1,9 +1,10 @@
-//! Threaded TCP bridge between a USB/IP server (`usbipd-win`) and QEMU's `usb-redir` chardev.
+//! Threaded TCP bridge between a USB/IP server (`usbipd-win`, or our own for an iPhone) and QEMU's
+//! `usb-redir` chardev.
 //!
 //! Architecture (single-owner actor):
 //! 1. [`UsbBridge::start`] connects to the USB/IP server, imports `bus_id`, fetches the device's
 //!    configuration descriptors synchronously, binds an ephemeral loopback listener for QEMU, and
-//!    spawns the actor thread (`usb-bridge-<bus_id>`).
+//!    spawns the actor thread (`usb-bridge`).
 //! 2. The caller hot-plugs QEMU onto [`UsbBridge::listen_addr`] via QMP `chardev-add` +
 //!    `device_add`.
 //! 3. Once QEMU connects, the actor spawns two thin reader threads (`usb-qemu-in`, `usb-ip-in`)
@@ -33,11 +34,11 @@ use nac_link::usbredir::{Codec, GuestPacket, HostPacket, MAX_PACKET, Setup};
 
 use crate::backend::{BridgeStatus, CarPlay};
 
-use super::state::{BridgeAction, BridgeState};
+use super::state::{BridgeAction, BridgeState, CarPlayRequests};
 
 /// Version string announced in our `usb-redir` `hello`.
 const REDIR_VERSION: &str = "nactwin-usb 1";
-/// Timeout when connecting to `usbipd-win`.
+/// Timeout when connecting to the USB/IP server.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Timeout for the `OP_REQ_IMPORT` handshake, initial descriptor reads, and socket writes.
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -55,6 +56,18 @@ const MAX_READ_BUFFER: usize = (MAX_PACKET as usize) * 2;
 const EVENT_QUEUE_MAX_ITEMS: usize = 64;
 /// Upper bound on queued payload bytes between reader threads and the actor loop (4 MiB).
 const EVENT_QUEUE_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+/// What the unit gets of an iPhone's CarPlay. Of no importance for other devices.
+#[derive(Clone, Copy, Debug)]
+pub enum IphoneRole<'a> {
+    /// The unit doesn't ask for it: the iPhone is a device like any other.
+    Device,
+    /// The unit would ask for it, but the server can't take the iPhone in its CarPlay mode: to the
+    /// unit, it is an iPhone that can't do CarPlay.
+    WithoutCarPlay,
+    /// The bridge goes on when the unit asks the iPhone to switch roles.
+    Bridged(&'a CarPlay),
+}
 
 /// Failure while starting a [`UsbBridge`].
 #[derive(Debug, thiserror::Error)]
@@ -217,7 +230,7 @@ impl UsbBridge {
     pub fn start(
         usbip_addr: SocketAddr,
         bus_id: &str,
-        carplay: Option<&CarPlay>,
+        role: IphoneRole<'_>,
         shutdown: &AtomicBool,
     ) -> Result<Self, BridgeError> {
         let usbip = connect_interruptible(usbip_addr, CONNECT_TIMEOUT, shutdown)?;
@@ -261,19 +274,22 @@ impl UsbBridge {
             qemu_shutdown: Mutex::new(None),
         });
 
-        let mut state = BridgeState::new(device.clone(), configurations);
-        let iphone = carplay.map(|carplay| Route {
-            phone: PhoneAddress { server: usbip_addr, bus_id: bus_id.to_owned() },
-            unit: carplay.gadget,
-            pairings: PairingStore::new(&carplay.pairings),
-        });
-        if iphone.is_some() {
-            state = state.switch_roles();
-        }
+        let (requests, iphone) = match role {
+            IphoneRole::Device => (CarPlayRequests::PassedOn, None),
+            IphoneRole::WithoutCarPlay => (CarPlayRequests::Refused, None),
+            IphoneRole::Bridged(carplay) => {
+                let route = Route {
+                    phone: PhoneAddress { server: usbip_addr, bus_id: bus_id.to_owned() },
+                    unit: carplay.gadget,
+                    pairings: PairingStore::new(&carplay.pairings),
+                };
+                (CarPlayRequests::Bridged, Some(route))
+            }
+        };
+        let state = BridgeState::new(device.clone(), configurations).with_carplay(requests);
         let worker_shared = Arc::clone(&shared);
-        let thread_name = format!("usb-bridge-{bus_id}");
         let worker = thread::Builder::new()
-            .name(thread_name)
+            .name("usb-bridge".into())
             .spawn(move || run_bridge(worker_shared, listener, state, usbip, usbip_reader, iphone))
             .map_err(|source| BridgeError::Io { what: "spawning bridge thread", source })?;
 
@@ -291,7 +307,7 @@ impl UsbBridge {
         self.listen_addr
     }
 
-    /// Metadata reported by `usbipd-win` when the device was imported.
+    /// Metadata reported by the server when the device was imported.
     #[cfg(test)]
     pub fn device(&self) -> &ImportedDevice {
         &self.device
@@ -559,7 +575,7 @@ fn run_bridge(
             (End::RolesSwitched, Some(route)) => {
                 // The iPhone is taken again, by its own bridge.
                 let _ = usbip_writer.shutdown(Shutdown::Both);
-                bridge_iphone(&shared, |stop| nac_iphone::run(&route, stop))
+                bridge_iphone(&shared, |stop, connected| nac_iphone::run(&route, stop, connected))
             }
             (End::RolesSwitched, None) => unreachable!("only an iPhone's bridge switches roles"),
         })
@@ -605,15 +621,17 @@ impl Drop for CloseOnDrop<'_> {
 }
 
 /// Bridges the iPhone to the unit's own gadget with `run`, until either is gone or the endpoint is
-/// stopped, and says how it ended. QEMU's end stays open, with no device on it.
+/// stopped, and says how it ended. The endpoint is attached again once `run` calls the function it
+/// is given. QEMU's end stays open, with no device on it.
 fn bridge_iphone(
     shared: &Shared,
-    run: impl FnOnce(&Stop) -> Result<(), nac_iphone::Error> + Send,
+    run: impl FnOnce(&Stop, &dyn Fn()) -> Result<(), nac_iphone::Error> + Send,
 ) -> BridgeStatus {
+    *lock(&shared.status) = BridgeStatus::Connecting;
     thread::scope(|scope| {
         let bridge = scope.spawn(|| {
             let _ended = CloseOnDrop(&shared.queue);
-            run(&shared.stop_iphone)
+            run(&shared.stop_iphone, &|| *lock(&shared.status) = BridgeStatus::Attached)
         });
         while let Some(event) = shared.queue.pop() {
             if let BridgeEvent::QemuClosed(_) = event {
@@ -810,6 +828,63 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// QEMU's end of an endpoint, for tests.
+#[cfg(test)]
+pub(super) mod testing {
+    use super::*;
+
+    pub fn read_redir_packet(stream: &mut TcpStream, header_len: usize) -> (u32, u64, Vec<u8>) {
+        let mut head = vec![0u8; header_len];
+        stream.read_exact(&mut head).unwrap();
+        let kind = u32::from_le_bytes(head[0..4].try_into().unwrap());
+        let len = u32::from_le_bytes(head[4..8].try_into().unwrap()) as usize;
+        let id = if header_len == 16 {
+            u64::from_le_bytes(head[8..16].try_into().unwrap())
+        } else {
+            u64::from(u32::from_le_bytes(head[8..12].try_into().unwrap()))
+        };
+        let mut body = vec![0u8; len];
+        stream.read_exact(&mut body).unwrap();
+        (kind, id, body)
+    }
+
+    pub fn send_qemu_hello(qemu: &mut TcpStream) {
+        let mut hello_body = vec![0u8; 64];
+        hello_body[..9].copy_from_slice(b"qemu 11.2");
+        hello_body.extend_from_slice(&0b1111_0110u32.to_le_bytes());
+        let mut hello = Vec::new();
+        hello.extend_from_slice(&0u32.to_le_bytes());
+        hello.extend_from_slice(&(hello_body.len() as u32).to_le_bytes());
+        hello.extend_from_slice(&0u32.to_le_bytes());
+        hello.extend_from_slice(&hello_body);
+        qemu.write_all(&hello).unwrap();
+    }
+
+    /// Has the unit ask an iPhone to be the host: the answer comes, and the iPhone is gone.
+    pub fn switch_roles(qemu: &mut TcpStream) {
+        let mut request = Vec::new();
+        request.extend_from_slice(&100u32.to_le_bytes());
+        request.extend_from_slice(&10u32.to_le_bytes());
+        request.extend_from_slice(&9u64.to_le_bytes());
+        request.extend_from_slice(&[0, nac_iphone::ROLE_SWITCH, 0x40, 0, 1, 0, 0, 0, 0, 0]);
+        qemu.write_all(&request).unwrap();
+        let (kind, id, body) = read_redir_packet(qemu, 16);
+        assert_eq!((kind, id, body[3]), (100, 9, 0));
+        assert_eq!(read_redir_packet(qemu, 16).0, 2);
+    }
+
+    /// Connects to an endpoint as QEMU does, until the device is announced.
+    pub fn connect_qemu(endpoint: SocketAddr) -> TcpStream {
+        let mut qemu = TcpStream::connect(endpoint).unwrap();
+        qemu.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        assert_eq!(read_redir_packet(&mut qemu, 12).0, 0);
+        send_qemu_hello(&mut qemu);
+        let kinds: Vec<u32> = (0..3).map(|_| read_redir_packet(&mut qemu, 16).0).collect();
+        assert_eq!(kinds, [5, 4, 1]);
+        qemu
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use nac_iphone::sim::{SimulatedPhone, SimulatedUnit};
@@ -819,6 +894,7 @@ mod tests {
         USBIP_VERSION,
     };
 
+    use super::testing::{connect_qemu, read_redir_packet, switch_roles};
     use super::*;
 
     /// What the fake server does once it has answered a bulk transfer.
@@ -896,48 +972,15 @@ mod tests {
         (addr, handle)
     }
 
-    fn read_redir_packet(stream: &mut TcpStream, header_len: usize) -> (u32, u64, Vec<u8>) {
-        let mut head = vec![0u8; header_len];
-        stream.read_exact(&mut head).unwrap();
-        let kind = u32::from_le_bytes(head[0..4].try_into().unwrap());
-        let len = u32::from_le_bytes(head[4..8].try_into().unwrap()) as usize;
-        let id = if header_len == 16 {
-            u64::from_le_bytes(head[8..16].try_into().unwrap())
-        } else {
-            u64::from(u32::from_le_bytes(head[8..12].try_into().unwrap()))
-        };
-        let mut body = vec![0u8; len];
-        stream.read_exact(&mut body).unwrap();
-        (kind, id, body)
-    }
-
-    fn send_qemu_hello(qemu: &mut TcpStream) {
-        let mut hello_body = vec![0u8; 64];
-        hello_body[..9].copy_from_slice(b"qemu 11.2");
-        hello_body.extend_from_slice(&0b1111_0110u32.to_le_bytes());
-        let mut hello = Vec::new();
-        hello.extend_from_slice(&0u32.to_le_bytes());
-        hello.extend_from_slice(&(hello_body.len() as u32).to_le_bytes());
-        hello.extend_from_slice(&0u32.to_le_bytes());
-        hello.extend_from_slice(&hello_body);
-        qemu.write_all(&hello).unwrap();
-    }
-
     #[test]
     fn bridges_usbip_device_to_fake_qemu_and_stops_cleanly() {
         let (usbip_addr, server) = spawn_fake_usbip_server(AfterBulk::GoOn);
         let shutdown = AtomicBool::new(false);
-        let mut bridge = UsbBridge::start(usbip_addr, "1-4", None, &shutdown).unwrap();
+        let mut bridge =
+            UsbBridge::start(usbip_addr, "1-4", IphoneRole::Device, &shutdown).unwrap();
         assert_eq!(bridge.device().vendor_id, 0x1209);
 
-        let mut qemu = TcpStream::connect(bridge.listen_addr()).unwrap();
-        qemu.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-
-        assert_eq!(read_redir_packet(&mut qemu, 12).0, 0);
-        send_qemu_hello(&mut qemu);
-
-        let kinds: Vec<u32> = (0..3).map(|_| read_redir_packet(&mut qemu, 16).0).collect();
-        assert_eq!(kinds, [5, 4, 1]);
+        let mut qemu = connect_qemu(bridge.listen_addr());
         assert_eq!(bridge.status(), BridgeStatus::Attached);
 
         // Send a Bulk IN request on endpoint 0x81 (id 77).
@@ -979,27 +1022,11 @@ mod tests {
         let (phone, unit) = (SimulatedPhone::plug_in().unwrap(), SimulatedUnit::start().unwrap());
         let pairings = std::env::temp_dir().join(format!("nac-usb-roles-{}", std::process::id()));
         let carplay = CarPlay { gadget: unit.link(), pairings: pairings.clone() };
-        let shutdown = AtomicBool::new(false);
+        let (role, shutdown) = (IphoneRole::Bridged(&carplay), AtomicBool::new(false));
         let bridge =
-            UsbBridge::start(phone.server(), SimulatedPhone::BUS_ID, Some(&carplay), &shutdown)
-                .unwrap();
-        let mut qemu = TcpStream::connect(bridge.listen_addr()).unwrap();
-        qemu.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        assert_eq!(read_redir_packet(&mut qemu, 12).0, 0);
-        send_qemu_hello(&mut qemu);
-        let kinds: Vec<u32> = (0..3).map(|_| read_redir_packet(&mut qemu, 16).0).collect();
-        assert_eq!(kinds, [5, 4, 1]);
-
-        // The unit asks the iPhone to be the host: the answer comes, and the iPhone is gone.
-        let mut request = Vec::new();
-        request.extend_from_slice(&100u32.to_le_bytes());
-        request.extend_from_slice(&10u32.to_le_bytes());
-        request.extend_from_slice(&9u64.to_le_bytes());
-        request.extend_from_slice(&[0, 0x51, 0x40, 0, 1, 0, 0, 0, 0, 0]);
-        qemu.write_all(&request).unwrap();
-        let (kind, id, body) = read_redir_packet(&mut qemu, 16);
-        assert_eq!((kind, id, body[3]), (100, 9, 0));
-        assert_eq!(read_redir_packet(&mut qemu, 16).0, 2);
+            UsbBridge::start(phone.server(), SimulatedPhone::BUS_ID, role, &shutdown).unwrap();
+        let mut qemu = connect_qemu(bridge.listen_addr());
+        switch_roles(&mut qemu);
 
         unit.send_iap(b"hello");
         wait_for(&bridge, "iAP2 answer", || unit.received_iap() == b"hello");
@@ -1013,50 +1040,13 @@ mod tests {
         std::fs::remove_dir_all(pairings).unwrap();
     }
 
-    /// The same with the firmware's own software: run it against a booted machine, its QMP and
-    /// gadget ports in `NAC_QMP_PORT` and `NAC_GADGET_PORT` (see docs/usb.md).
-    #[test]
-    #[ignore = "needs a booted machine"]
-    fn a_booted_unit_switches_roles_with_an_iphone() {
-        let port = |name: &str| {
-            let port = std::env::var(name).unwrap_or_else(|_| panic!("{name} isn't set"));
-            SocketAddr::from((Ipv4Addr::LOCALHOST, port.parse().unwrap()))
-        };
-        let phone = SimulatedPhone::plug_in().unwrap();
-        let pairings = std::env::temp_dir().join(format!("nac-usb-booted-{}", std::process::id()));
-        let carplay = CarPlay { gadget: port("NAC_GADGET_PORT"), pairings: pairings.clone() };
-        let shutdown = AtomicBool::new(false);
-        let mut bridge =
-            UsbBridge::start(phone.server(), SimulatedPhone::BUS_ID, Some(&carplay), &shutdown)
-                .unwrap();
-        let limit = || nac_link::Deadline::after(Duration::from_secs(10));
-        let mut qmp = nac_emu::qmp::Qmp::connect(port("NAC_QMP_PORT"), limit()).unwrap();
-        qmp.attach_usb_redir("simulated-iphone", bridge.listen_addr(), limit()).unwrap();
-        // The firmware's first iAP2 bytes are the last step: they pass its gadget, the bridge and
-        // the iPhone's usbmux.
-        wait_for(&bridge, "iAP2 of the firmware", || !phone.received_iap().is_empty());
-        assert_eq!(phone.received_iap()[..2], [0xff, 0x55]);
-        // Left on for a look at the machine.
-        let look = std::env::var("NAC_LOOK_SECONDS").ok().and_then(|text| text.parse().ok());
-        thread::sleep(Duration::from_secs(look.unwrap_or(0)));
-        bridge.stop();
-        qmp.detach_usb_redir("simulated-iphone", limit()).unwrap();
-        std::fs::remove_dir_all(pairings).unwrap();
-    }
-
     /// How a bridge ends whose server does `after_bulk`. QEMU sees the device leave.
     fn end_after_a_bulk_transfer(after_bulk: AfterBulk) -> BridgeStatus {
         let (usbip_addr, server) = spawn_fake_usbip_server(after_bulk);
         let shutdown = AtomicBool::new(false);
-        let bridge = UsbBridge::start(usbip_addr, "1-4", None, &shutdown).unwrap();
+        let bridge = UsbBridge::start(usbip_addr, "1-4", IphoneRole::Device, &shutdown).unwrap();
 
-        let mut qemu = TcpStream::connect(bridge.listen_addr()).unwrap();
-        qemu.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        assert_eq!(read_redir_packet(&mut qemu, 12).0, 0);
-        send_qemu_hello(&mut qemu);
-        for _ in 0..3 {
-            let _ = read_redir_packet(&mut qemu, 16);
-        }
+        let mut qemu = connect_qemu(bridge.listen_addr());
 
         let bulk_body = [0x81u8, 0, 64, 0, 0, 0, 0, 0, 0, 0];
         let mut bulk = Vec::new();
@@ -1108,7 +1098,7 @@ mod tests {
             usbip_shutdown: TcpStream::connect(listener.local_addr().unwrap()).unwrap(),
             qemu_shutdown: Mutex::new(None),
         };
-        let end = bridge_iphone(&shared, |_| panic!("a bug"));
+        let end = bridge_iphone(&shared, |_, _| panic!("a bug"));
         assert_eq!(end, BridgeStatus::Detached("CarPlay over USB failed".into()));
     }
 
@@ -1129,7 +1119,7 @@ mod tests {
         });
 
         let started = Instant::now();
-        let err = match UsbBridge::start(addr, "1-4", None, &shutdown) {
+        let err = match UsbBridge::start(addr, "1-4", IphoneRole::Device, &shutdown) {
             Ok(_) => panic!("expected Cancelled"),
             Err(err) => err,
         };
