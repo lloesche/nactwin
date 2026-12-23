@@ -77,7 +77,7 @@ fn receive(
     terminal: &Mutex<Terminal>,
     traffic: &Traffic,
 ) -> io::Result<()> {
-    let mut reader = context.reader(stream)?;
+    let mut reader = context.reader(stream);
     context.connected(reader.stream())?;
     let mut buffer = vec![0; 1 << 16];
     loop {

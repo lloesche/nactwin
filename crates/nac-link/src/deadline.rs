@@ -17,6 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::socket::{read_within, write_within};
+
 /// How long a single blocking slice lasts before checking [`Stop`] again.
 pub const SLICE: Duration = Duration::from_millis(200);
 
@@ -161,18 +163,12 @@ impl<'a> Deadline<'a> {
     }
 
     /// Wraps a borrowed (`&mut TcpStream`) or owned (`TcpStream`) stream in a [`Read`] + [`Write`]
-    /// adapter bounded by this deadline. Restores only the timeout direction(s) this adapter
-    /// actually changed on drop, so standard adapters like [`io::BufReader`] and
-    /// [`crate::traffic::Counter::write_all`] work directly without leaking slice timeouts or
-    /// clobbering a `try_clone()`d sibling's timeout in the other direction.
+    /// adapter bounded by this deadline, so standard adapters like [`io::BufReader`] and
+    /// [`crate::traffic::Counter::write_all`] work directly. The socket's own timeouts are neither
+    /// used nor changed, and nothing is lost when a read runs into the deadline: the stream, and
+    /// any `try_clone()` of it, can be used on (see [`crate::socket`]).
     pub fn io<S: BorrowMut<TcpStream>>(&self, stream: S) -> DeadlineIo<S> {
-        DeadlineIo {
-            stream,
-            at: self.at,
-            stop: self.stop.cloned(),
-            prev_read: None,
-            prev_write: None,
-        }
+        DeadlineIo { stream, at: self.at, stop: self.stop.cloned() }
     }
 
     /// Waits for `child` to exit before this deadline, polling and checking [`Stop`] between
@@ -191,14 +187,12 @@ impl<'a> Deadline<'a> {
 }
 
 /// A [`Read`] + [`Write`] adapter returned by [`Deadline::io`] that slices socket operations under
-/// one overall deadline and restores each socket timeout direction it modified on drop.
+/// one overall deadline.
 #[derive(Debug)]
 pub struct DeadlineIo<S: BorrowMut<TcpStream>> {
     stream: S,
     at: Instant,
     stop: Option<Stop>,
-    prev_read: Option<Option<Duration>>,
-    prev_write: Option<Option<Duration>>,
 }
 
 impl<S: BorrowMut<TcpStream>> DeadlineIo<S> {
@@ -219,21 +213,10 @@ impl<S: BorrowMut<TcpStream>> Read for DeadlineIo<S> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         loop {
             let slice = self.deadline().slice()?;
-            let stream = self.stream.borrow_mut();
-            if self.prev_read.is_none() {
-                self.prev_read = Some(stream.read_timeout()?);
-            }
-            stream.set_read_timeout(Some(slice))?;
-            match stream.read(buf) {
+            match read_within(self.stream.borrow(), buf, slice) {
+                Ok(None) => {}
                 Ok(_) if self.deadline().is_stopped() => return Err(stopped_error()),
-                Ok(read) => return Ok(read),
-                Err(err)
-                    if matches!(
-                        err.kind(),
-                        io::ErrorKind::WouldBlock
-                            | io::ErrorKind::TimedOut
-                            | io::ErrorKind::Interrupted
-                    ) => {}
+                Ok(Some(read)) => return Ok(read),
                 Err(_) if self.deadline().is_stopped() => return Err(stopped_error()),
                 Err(err) => return Err(err),
             }
@@ -248,20 +231,9 @@ impl<S: BorrowMut<TcpStream>> Write for DeadlineIo<S> {
         }
         loop {
             let slice = self.deadline().slice()?;
-            let stream = self.stream.borrow_mut();
-            if self.prev_write.is_none() {
-                self.prev_write = Some(stream.write_timeout()?);
-            }
-            stream.set_write_timeout(Some(slice))?;
-            match stream.write(buf) {
-                Ok(written) => return Ok(written),
-                Err(err)
-                    if matches!(
-                        err.kind(),
-                        io::ErrorKind::WouldBlock
-                            | io::ErrorKind::TimedOut
-                            | io::ErrorKind::Interrupted
-                    ) => {}
+            match write_within(self.stream.borrow(), buf, slice) {
+                Ok(None) => {}
+                Ok(Some(written)) => return Ok(written),
                 Err(_) if self.deadline().is_stopped() => return Err(stopped_error()),
                 Err(err) => return Err(err),
             }
@@ -270,18 +242,6 @@ impl<S: BorrowMut<TcpStream>> Write for DeadlineIo<S> {
 
     fn flush(&mut self) -> io::Result<()> {
         self.stream.borrow_mut().flush()
-    }
-}
-
-impl<S: BorrowMut<TcpStream>> Drop for DeadlineIo<S> {
-    fn drop(&mut self) {
-        let stream = self.stream.borrow_mut();
-        if let Some(prev) = self.prev_read {
-            let _ = stream.set_read_timeout(prev);
-        }
-        if let Some(prev) = self.prev_write {
-            let _ = stream.set_write_timeout(prev);
-        }
     }
 }
 
@@ -453,7 +413,7 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
         assert!(!stopped(&err));
         assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
-        assert_eq!(stream.write_timeout().unwrap(), None, "write timeout restored on drop");
+        assert_eq!(stream.write_timeout().unwrap(), None);
 
         // 2. Stopping from another thread cuts a long stalled write short within a slice.
         let stop = Stop::new();
@@ -506,45 +466,21 @@ mod tests {
     }
 
     #[test]
-    fn deadline_io_restores_only_the_timeout_direction_it_changed() {
+    fn deadline_io_leaves_the_sockets_own_timeouts_alone() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = thread::spawn(move || accept(&listener));
+        let mut stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let _peer = accept(&listener);
+        let sibling = stream.try_clone().unwrap();
 
-        let mut writer = Deadline::after(Duration::from_secs(5)).connect(addr).unwrap();
-        let sibling = writer.try_clone().unwrap();
-        let original_write = Some(Duration::from_secs(7));
-        writer.set_write_timeout(original_write).unwrap();
-
-        // Construct a write-only adapter while read_timeout is still None, then let a sibling
-        // set read_timeout before the write finishes and drops the adapter.
-        let mut io = Deadline::after(Duration::from_secs(5)).io(&mut writer);
-        let sibling_read = Some(Duration::from_millis(100));
-        sibling.set_read_timeout(sibling_read).unwrap();
+        let mut io = Deadline::after(Duration::from_millis(50)).io(&mut stream);
+        let (read, write) = (Some(Duration::from_secs(7)), Some(Duration::from_secs(9)));
+        sibling.set_read_timeout(read).unwrap();
+        sibling.set_write_timeout(write).unwrap();
         io.write_all(b"hi").unwrap();
+        assert_eq!(io.read(&mut [0; 8]).unwrap_err().kind(), io::ErrorKind::TimedOut);
         drop(io);
 
-        assert_eq!(
-            sibling.read_timeout().unwrap(),
-            sibling_read,
-            "write-only DeadlineIo must not clobber a sibling's read_timeout"
-        );
-        assert_eq!(writer.write_timeout().unwrap(), original_write);
-
-        // Symmetric check: a read-only adapter must not clobber a sibling's write_timeout.
-        let mut reader = sibling;
-        let mut io = Deadline::after(Duration::from_millis(50)).io(&mut reader);
-        let sibling_write = Some(Duration::from_secs(9));
-        writer.set_write_timeout(sibling_write).unwrap();
-        let _ = io.read(&mut [0; 8]);
-        drop(io);
-
-        assert_eq!(
-            writer.write_timeout().unwrap(),
-            sibling_write,
-            "read-only DeadlineIo must not clobber a sibling's write_timeout"
-        );
-        assert_eq!(reader.read_timeout().unwrap(), sibling_read);
-        drop(server.join().unwrap());
+        assert_eq!(sibling.read_timeout().unwrap(), read);
+        assert_eq!(sibling.write_timeout().unwrap(), write);
     }
 }

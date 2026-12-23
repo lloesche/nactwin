@@ -9,6 +9,15 @@ publish.workspace = true
 [dependencies]
 thiserror.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+nac-link = { path = ".", features = ["testing"] }
+
 [features]
 # Helpers for the tests of crates built on this one.
 testing = []

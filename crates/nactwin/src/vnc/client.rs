@@ -65,7 +65,7 @@ fn session(
     stream.write_all(&client::update_request(false, 0, 0, init.width, init.height))?;
 
     net::lock(framebuffer).resize(init.width, init.height);
-    let reader = context.reader(stream)?;
+    let reader = context.reader(stream);
     context.connected(reader.stream())?;
     let mut reader = BufReader::with_capacity(1 << 18, reader);
     loop {

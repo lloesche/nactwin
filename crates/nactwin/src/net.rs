@@ -17,6 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use nac_link::deadline::{Deadline, Stop};
+use nac_link::socket::read_within;
 use nac_link::traffic::Counter;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -113,10 +114,8 @@ pub struct Context<'a> {
 
 impl Context<'_> {
     /// Reads `stream` until the line is closed or a write fails, ending the input (`Ok(0)`).
-    /// Replaces any previous read timeout.
-    pub fn reader(&self, stream: TcpStream) -> io::Result<Reader<'_>> {
-        stream.set_read_timeout(Some(READ_POLL))?;
-        Ok(Reader { stream, shared: self.shared })
+    pub fn reader(&self, stream: TcpStream) -> Reader<'_> {
+        Reader { stream, shared: self.shared }
     }
 
     /// Declares the session's protocol up: `stream` becomes the line's writer (for
@@ -152,7 +151,7 @@ pub struct Reader<'a> {
 }
 
 impl Reader<'_> {
-    /// The underlying socket, e.g. to publish to [`Context::connected`] after read timeouts are set.
+    /// The underlying socket, e.g. to publish to [`Context::connected`].
     pub fn stream(&self) -> &TcpStream {
         &self.stream
     }
@@ -164,9 +163,8 @@ impl Read for Reader<'_> {
             if self.shared.stopped() || self.shared.write_failed.load(Ordering::Acquire) {
                 return Ok(0);
             }
-            match self.stream.read(buf) {
-                Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
-                result => return result,
+            if let Some(read) = read_within(&self.stream, buf, READ_POLL)? {
+                return Ok(read);
             }
         }
     }
@@ -337,7 +335,7 @@ mod tests {
 
     /// A session body that echoes back what it reads, upper-cased.
     fn shouting(context: &Context<'_>, stream: TcpStream) -> io::Result<()> {
-        let mut reader = context.reader(stream)?;
+        let mut reader = context.reader(stream);
         context.connected(reader.stream())?;
         let mut buffer = [0; 64];
         loop {
@@ -444,7 +442,7 @@ mod tests {
         let (rx, notify) = notifier();
         let line =
             Line::spawn("test", addr, None, notify, move |context, stream| -> io::Result<()> {
-                let mut reader = context.reader(stream)?;
+                let mut reader = context.reader(stream);
                 let mut gate = [0];
                 reader.read_exact(&mut gate)?;
                 context.connected(reader.stream())?;

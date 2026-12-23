@@ -17,13 +17,15 @@
 //! [`usb_descriptor`] reads what either says it is.
 //!
 //! Blocking waits across the host crates share [`deadline::Stop`] and [`deadline::Deadline`] so
-//! every wait is bounded and ends promptly on shutdown.
+//! every wait is bounded and ends promptly on shutdown. Reads that wait only so long and then go on
+//! with the same connection use [`socket`], not the socket's receive timeout.
 
 mod client;
 pub mod deadline;
 pub mod gadget_link;
 pub mod gate;
 pub mod netdev;
+pub mod socket;
 pub mod traffic;
 pub mod usb_descriptor;
 pub mod usbip;

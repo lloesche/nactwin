@@ -26,6 +26,7 @@ use nac_gnss::fix::Fix;
 use nac_link::Traffic;
 use nac_link::deadline::{Deadline, Stop, stopped};
 use nac_link::netdev::{FrameBuffer, stream_frame};
+use nac_link::socket::read_within;
 use nac_link::usbredir::{
     GuestPacket, HostPacket, UsbRedirDevice, UsbRedirHandle, UsbRedirLink, UsbRedirObserver,
 };
@@ -320,13 +321,12 @@ fn serve_network(shared: &Shared, addr: SocketAddr) {
 }
 
 fn run_network(shared: &Shared, stream: TcpStream) -> io::Result<()> {
-    let mut reader = stream.try_clone()?;
-    reader.set_read_timeout(Some(POLL))?;
+    let reader = stream.try_clone()?;
     *lock(&shared.network) = Some(stream);
     let mut frames = FrameBuffer::default();
     let mut chunk = vec![0; 64 * 1024];
     while !shared.stopped() {
-        let Some(read) = read_some(&mut reader, &mut chunk)? else { continue };
+        let Some(read) = read_within(&reader, &mut chunk, POLL)? else { continue };
         if read == 0 {
             return Ok(());
         }
@@ -430,7 +430,6 @@ fn handshake(shared: &Shared, addr: SocketAddr) -> io::Result<Option<Broker>> {
         Err(err) => return Err(err),
     };
     stream.set_nodelay(true)?;
-    stream.set_read_timeout(Some(POLL))?;
     stream.set_write_timeout(Some(POLL))?;
     let counted = &shared.traffic.mqtt;
     counted.sent.write_all(&mut stream, &mqtt::connect(CLIENT_ID, KEEP_ALIVE.as_secs() as u16))?;
@@ -501,7 +500,7 @@ impl Broker {
                 counted.sent.write_all(&mut stream, &mqtt::ping())?;
                 last_ping = Instant::now();
             }
-            match read_some(&mut stream, &mut chunk)? {
+            match read_within(&stream, &mut chunk, POLL)? {
                 Some(0) => {
                     return Err(io::Error::new(
                         io::ErrorKind::UnexpectedEof,
@@ -530,17 +529,6 @@ fn record(shared: &Shared, telematics: &Telematics, event: Option<Event>) {
         state.data_channel = telematics.data_channel();
         state.call = telematics.call();
     });
-}
-
-/// Reads what has arrived within the stream's read timeout: `None` if nothing did, 0 at its end.
-fn read_some(stream: &mut TcpStream, buffer: &mut [u8]) -> io::Result<Option<usize>> {
-    match stream.read(buffer) {
-        Ok(read) => Ok(Some(read)),
-        Err(err) if matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
-            Ok(None)
-        }
-        Err(err) => Err(err),
-    }
 }
 
 /// The box's log: lines with the seconds since its start.

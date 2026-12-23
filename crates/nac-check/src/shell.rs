@@ -4,10 +4,12 @@
 //! Every network read and write is bounded by an overall deadline, a hard output cap, and an
 //! external stop flag so a wedged guest or Ctrl-C can never hang the check.
 
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+
+use nac_link::socket::read_within;
 
 /// Maximum bytes accepted while preparing or running a single guest shell command.
 const MAX_SHELL_BYTES: usize = 512 * 1024;
@@ -66,7 +68,6 @@ pub fn run_command(
             ShellError::Io(err)
         }
     })?;
-    stream.set_read_timeout(Some(READ_SLICE))?;
 
     prepare(&mut stream, deadline, stop)?;
     execute(&mut stream, command, deadline, stop)
@@ -159,21 +160,19 @@ fn execute(
     }
 }
 
-fn read_chunk(stream: &mut TcpStream, buf: &mut Vec<u8>) -> Result<usize, ShellError> {
+/// Adds what arrives within [`READ_SLICE`] to `buf`; returns how much that was.
+fn read_chunk(stream: &TcpStream, buf: &mut Vec<u8>) -> Result<usize, ShellError> {
     let mut chunk = [0u8; 4096];
-    match stream.read(&mut chunk) {
-        Ok(0) => Err(ShellError::Closed),
-        Ok(read) => {
+    match read_within(stream, &mut chunk, READ_SLICE)? {
+        None => Ok(0),
+        Some(0) => Err(ShellError::Closed),
+        Some(read) => {
             if buf.len() + read > MAX_SHELL_BYTES {
                 return Err(ShellError::OutputTooLarge);
             }
             buf.extend_from_slice(&chunk[..read]);
             Ok(read)
         }
-        Err(err) if matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
-            Ok(0)
-        }
-        Err(err) => Err(ShellError::Io(err)),
     }
 }
 
@@ -227,7 +226,7 @@ fn extract_marked_output(buf: &[u8], begin: &str, end: &str) -> Option<ShellOutp
 
 #[cfg(test)]
 mod tests {
-    use std::io::BufRead;
+    use std::io::{BufRead, Read};
     use std::net::TcpListener;
     use std::thread;
 
