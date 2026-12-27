@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use crate::Traffic;
 use crate::deadline::{Deadline, SLICE, Stop, stopped};
+use crate::socket::read_within;
 use crate::usbredir::{Codec, GuestPacket, HostPacket, MAX_PACKET};
 
 /// Upper bound on buffered unread bytes from the peer (matches `nac-usb`'s two-packet cap so a
@@ -142,7 +143,6 @@ impl<D: UsbRedirDevice> UsbRedirLink<D> {
     ) -> io::Result<Self> {
         let _ = stream.set_nodelay(true);
         let reader = stream.try_clone()?;
-        reader.set_read_timeout(Some(SLICE))?;
 
         let observer: Arc<dyn UsbRedirObserver> = Arc::new(observer);
         let mut codec = Codec::default();
@@ -165,7 +165,7 @@ impl<D: UsbRedirDevice> UsbRedirLink<D> {
         let handle = UsbRedirHandle { stop, session, observer };
         let thread_handle = handle.clone();
         let thread = match thread::Builder::new().name(thread_name.into()).spawn(move || {
-            serve_established(reader, rx, &thread_handle);
+            serve_established(&reader, rx, &thread_handle);
         }) {
             Ok(thread) => thread,
             Err(err) => {
@@ -326,11 +326,11 @@ fn handshake<D: UsbRedirDevice>(
 }
 
 fn serve_established<D: UsbRedirDevice>(
-    mut reader: TcpStream,
+    reader: &TcpStream,
     mut rx: Vec<u8>,
     handle: &UsbRedirHandle<D>,
 ) {
-    let result = serve_loop(&mut reader, &mut rx, handle);
+    let result = serve_loop(reader, &mut rx, handle);
     let _ = reader.shutdown(Shutdown::Both);
     if let Some(active) = lock(&handle.session).take() {
         let _ = active.stream.shutdown(Shutdown::Both);
@@ -345,7 +345,7 @@ fn serve_established<D: UsbRedirDevice>(
 }
 
 fn serve_loop<D: UsbRedirDevice>(
-    reader: &mut TcpStream,
+    reader: &TcpStream,
     rx: &mut Vec<u8>,
     handle: &UsbRedirHandle<D>,
 ) -> io::Result<()> {
@@ -355,9 +355,10 @@ fn serve_loop<D: UsbRedirDevice>(
 
     let mut chunk = vec![0u8; READ_CHUNK];
     while !handle.stop.is_stopped() && lock(&handle.session).is_some() {
-        match reader.read(&mut chunk) {
-            Ok(0) => return Ok(()),
-            Ok(n) => {
+        match read_within(reader, &mut chunk, SLICE)? {
+            None => {}
+            Some(0) => return Ok(()),
+            Some(n) => {
                 let total = rx.len().saturating_add(n);
                 if total > MAX_RX_BUFFER {
                     return Err(io::Error::new(
@@ -371,14 +372,6 @@ fn serve_loop<D: UsbRedirDevice>(
                 }
                 drain_packets(rx, handle)?;
             }
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    io::ErrorKind::WouldBlock
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::Interrupted
-                ) => {}
-            Err(err) => return Err(err),
         }
     }
     Ok(())

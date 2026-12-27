@@ -178,8 +178,7 @@ fn run(
     stop: &AtomicBool,
 ) -> io::Result<()> {
     let Some(stream) = connect(address, stop)? else { return Ok(()) };
-    stream.set_read_timeout(Some(TICK))?;
-    let mut link = StreamLink::new(stream);
+    let mut link = StreamLink::new(stream, TICK);
     let started = StdInstant::now();
     let now = || Instant::from_millis(started.elapsed().as_millis() as i64);
 
@@ -333,9 +332,7 @@ mod tests {
         let mut station =
             Station::start(link, Files::for_update("rct.tar.gz", rct.clone()), io::sink());
         let stream = accept(&qemu);
-        stream.set_read_timeout(Some(TICK)).unwrap();
-
-        let mut link = StreamLink::new(stream);
+        let mut link = StreamLink::new(stream, TICK);
         let mac = EthernetAddress([0x02, 0, 0, 0, 0, 4]);
         let mut iface = Interface::new(Config::new(mac.into()), &mut link, Instant::ZERO);
         iface.update_ip_addrs(|addrs| {

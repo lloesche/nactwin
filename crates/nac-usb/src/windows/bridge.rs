@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use nac_iphone::{PairingStore, PhoneAddress, Route};
 use nac_link::Stop;
+use nac_link::socket::read_within;
 use nac_link::usb_descriptor::{Configuration, configuration_total_length, parse_configuration};
 use nac_link::usbip::{
     self, ClientError, CmdSubmit, Direction, ImportedDevice, UsbIpError, UsbIpReply,
@@ -236,9 +237,6 @@ impl UsbBridge {
         let usbip = connect_interruptible(usbip_addr, CONNECT_TIMEOUT, shutdown)?;
         let _ = usbip.set_nodelay(true);
         usbip
-            .set_read_timeout(Some(POLL_TIMEOUT))
-            .map_err(|source| BridgeError::Io { what: "setting USB/IP read timeout", source })?;
-        usbip
             .set_write_timeout(Some(IO_TIMEOUT))
             .map_err(|source| BridgeError::Io { what: "setting USB/IP write timeout", source })?;
 
@@ -258,9 +256,6 @@ impl UsbBridge {
         let usbip_reader = usbip
             .try_clone()
             .map_err(|source| BridgeError::Io { what: "cloning USB/IP reader socket", source })?;
-        usbip_reader
-            .set_read_timeout(Some(POLL_TIMEOUT))
-            .map_err(|source| BridgeError::Io { what: "setting USB/IP poll timeout", source })?;
         let usbip_shutdown = usbip
             .try_clone()
             .map_err(|source| BridgeError::Io { what: "cloning USB/IP shutdown handle", source })?;
@@ -377,7 +372,7 @@ fn start_error(what: &'static str, shutdown: &AtomicBool, source: ClientError) -
 }
 
 /// The connection to the USB/IP server, whose reads end with an error once `is_stopped` says so or
-/// `deadline` has passed. The stream's read timeout is how often it looks.
+/// `deadline` has passed. It looks every [`POLL_TIMEOUT`].
 struct ServerStream<'a, F> {
     stream: &'a TcpStream,
     deadline: Option<Instant>,
@@ -394,7 +389,7 @@ impl<F: Fn() -> bool> Read for ServerStream<'_, F> {
             if self.deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 return Err(io::ErrorKind::TimedOut.into());
             }
-            if let Some(read) = read_some(self.stream, buf)? {
+            if let Some(read) = read_within(self.stream, buf, POLL_TIMEOUT)? {
                 return Ok(read);
             }
         }
@@ -533,9 +528,6 @@ fn open_qemu_link(
     if !shared.register_qemu(qemu_shutdown) {
         return Err("detached".to_owned());
     }
-    qemu_reader
-        .set_read_timeout(Some(POLL_TIMEOUT))
-        .map_err(|err| format!("configuring QEMU socket: {err}"))?;
     let hello = Codec::default().encode(&HostPacket::Hello { version: REDIR_VERSION });
     qemu_writer.write_all(&hello).map_err(|err| format!("sending usbredir hello: {err}"))?;
     Ok((qemu_writer, qemu_reader))
@@ -738,7 +730,7 @@ fn read_qemu_loop(shared: &Shared, reader: TcpStream) {
     let mut chunk = vec![0u8; 64 * 1024];
     let result = (|| -> io::Result<()> {
         while !shared.is_stopped() {
-            let Some(n) = read_some(&reader, &mut chunk)? else { continue };
+            let Some(n) = read_within(&reader, &mut chunk, POLL_TIMEOUT)? else { continue };
             if n == 0 {
                 return Ok(());
             }
@@ -807,21 +799,6 @@ fn dispatch(
         }
     }
     Ok(())
-}
-
-fn read_some(mut stream: &TcpStream, buf: &mut [u8]) -> io::Result<Option<usize>> {
-    match stream.read(buf) {
-        Ok(n) => Ok(Some(n)),
-        Err(err)
-            if matches!(
-                err.kind(),
-                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
-            ) =>
-        {
-            Ok(None)
-        }
-        Err(err) => Err(err),
-    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

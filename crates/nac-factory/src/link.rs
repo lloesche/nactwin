@@ -2,10 +2,12 @@
 //! one end of the factory link (the station's, or a test's unit) sends and receives through.
 
 use std::collections::VecDeque;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::net::TcpStream;
+use std::time::Duration;
 
 use nac_link::netdev::{FrameBuffer, stream_frame};
+use nac_link::socket::read_within;
 use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
 use smoltcp::time::Instant;
 
@@ -13,32 +15,33 @@ use smoltcp::time::Instant;
 /// sent that wait to be written.
 pub(crate) struct StreamLink {
     stream: TcpStream,
+    read_limit: Duration,
     incoming: FrameBuffer,
     received: VecDeque<Vec<u8>>,
     to_send: Vec<Vec<u8>>,
 }
 
 impl StreamLink {
-    /// The link on `stream`, whose read timeout says how long [`read_stream`](Self::read_stream)
-    /// waits.
-    pub fn new(stream: TcpStream) -> Self {
+    /// The link on `stream`, of which [`read_stream`](Self::read_stream) waits at most
+    /// `read_limit` for data.
+    pub fn new(stream: TcpStream, read_limit: Duration) -> Self {
         Self {
             stream,
+            read_limit,
             incoming: FrameBuffer::default(),
             received: VecDeque::new(),
             to_send: Vec::new(),
         }
     }
 
-    /// Reads what the stream has, waiting at most its read timeout, for the stack to receive.
+    /// Reads what the stream has, waiting at most the read limit, for the stack to receive.
     /// False once the other end has closed the stream, or gone (QEMU ended).
     pub fn read_stream(&mut self) -> io::Result<bool> {
         let mut buffer = [0; 1 << 16];
-        match self.stream.read(&mut buffer) {
-            Ok(0) => return Ok(false),
-            Ok(read) => self.incoming.extend(&buffer[..read]),
-            Err(err)
-                if matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+        match read_within(&self.stream, &mut buffer, self.read_limit) {
+            Ok(None) => {}
+            Ok(Some(0)) => return Ok(false),
+            Ok(Some(read)) => self.incoming.extend(&buffer[..read]),
             Err(err) if gone(&err) => return Ok(false),
             Err(err) => return Err(err),
         }
