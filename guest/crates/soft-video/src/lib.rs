@@ -9,8 +9,13 @@
 //! the phone's picture black.
 //!
 //! The emulation overlay points `NmeDeviceVIV` in `/usr/lib/cinemo/cinemo_classes.xml` here. We
-//! append `swap-chain=Wayland-SHM` when absent, forward synchronously to `libNmeVideoDevice.so`'s
-//! `NmeCreateDeviceSoftVideo`, and restore the caller's URL pointer before returning.
+//! append `swap-chain=Wayland-SHM` when absent and forward synchronously to `libNmeVideoDevice.so`'s
+//! `NmeCreateDeviceSoftVideo`.
+//!
+//! The new device puts its own URL into `NmeClassAttributes::url`, and Cinemo registers it under
+//! that name. It has to stay there: it is how a phone's session finds the window that was opened when
+//! the service started. Under any other name the session opens a second window, which the HMI never
+//! shows.
 
 #![cfg_attr(all(not(test), target_arch = "arm", target_os = "linux"), no_std)]
 
@@ -64,8 +69,8 @@ pub fn with_shm_swap_chain(url: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Calls `create(out, attr)` with `swap-chain=Wayland-SHM` appended to `attr.url` when absent,
-/// restoring `attr.url` before returning.
+/// Calls `create(out, attr)` with `swap-chain=Wayland-SHM` appended to `attr.url` when absent.
+/// `attr.url` is then the URL `create` has put there, or the caller's if it left ours.
 ///
 /// # Safety
 ///
@@ -99,12 +104,15 @@ pub unsafe fn forward_with_shm_url(
         return unsafe { create(out, attr) };
     };
 
+    let ours: *const c_char = rewritten.as_ptr().cast();
     // SAFETY: `rewritten` is NUL-terminated and stays live across the synchronous `create` call;
-    // `(*attr).url` is writable and always restored before `rewritten` drops.
+    // `(*attr).url` is writable and never points to `rewritten` once that drops.
     unsafe {
-        (*attr).url = rewritten.as_ptr().cast();
+        (*attr).url = ours;
         let status = create(out, attr);
-        (*attr).url = original;
+        if (*attr).url == ours {
+            (*attr).url = original;
+        }
         status
     }
 }
@@ -292,6 +300,28 @@ mod tests {
         let status = unsafe { forward_with_shm_url(&mut out, &mut attr, mock_create) };
         assert_eq!(status, 12);
         assert_eq!(attr.url, orig.as_ptr());
+    }
+
+    /// The URL a device registers under, as Cinemo's own `create` leaves it.
+    const DEVICE_URL: &CStr = c"CinemoVideo?swap-chain=Wayland-SHM&surface=00138040";
+
+    unsafe extern "C" fn create_with_own_url(
+        _: *mut *mut c_void,
+        attr: *mut NmeClassAttributes,
+    ) -> c_int {
+        // SAFETY: test passes valid `attr`.
+        unsafe { (*attr).url = DEVICE_URL.as_ptr() };
+        0
+    }
+
+    #[test]
+    fn forward_keeps_the_url_of_the_new_device() {
+        let mut attr = NmeClassAttributes { url: c"CinemoVideo".as_ptr() };
+        let mut out = core::ptr::null_mut();
+        // SAFETY: valid stack `out` and `attr`.
+        let status = unsafe { forward_with_shm_url(&mut out, &mut attr, create_with_own_url) };
+        assert_eq!(status, 0);
+        assert_eq!(attr.url, DEVICE_URL.as_ptr());
     }
 
     #[test]
