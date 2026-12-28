@@ -1,0 +1,9 @@
+# The agent is a static program for the unit: ARMv7 with software floating point, linked with
+# Rust's own musl and rust-lld, so that building it takes nothing but Rust and its target.
+[target.armv7-unknown-linux-musleabi]
+linker = "rust-lld"
+rustflags = ["-C", "linker-flavor=ld.lld", "-C", "link-self-contained=yes"]
+
+# The repository's target/, next to the emulator's builds.
+[build]
+target-dir = "../target"

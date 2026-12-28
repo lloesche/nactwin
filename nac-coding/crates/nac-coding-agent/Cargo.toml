@@ -1,0 +1,16 @@
+[package]
+name = "nac-coding-agent"
+description = "Runs on a NAC unit for nac-coding: reads and changes the car's coding through the unit's own services"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# A static program for armv7-unknown-linux-musleabi that needs none of the firmware's libraries.
+# All but the unit's files, socket and signals is in the library, which is tested on the PC.
+
+[dependencies]
+nac-coding-link = { path = "../nac-coding-link" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

@@ -46,6 +46,12 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   `series`), static musl OpenSSH (`emu/openssh/`: `build.sh`, run by `make openssh`), the host's
   QEMU with only what the machine uses (`emu/qemu/`: `build.sh`, run by `make qemu`),
   guest shell (`nacsh.py`), screenshots.
+- `nac-coding/` — a tool for real units, not part of the emulator: changes the coding over SSH. A
+  Cargo workspace of its own with its own Makefile and `README.md`: `nac-coding` (PC: TUI, CLI,
+  backup, safeguards), `nac-coding-agent` (static ARMv7 program that runs on the unit) and
+  `nac-coding-link` (what they share). It takes the settings' names from `nac-image`. Every setting
+  that is open without `--dangerous` is on the reviewed list in `review.rs`; when in doubt, it stays
+  off it.
 
 ## Build and checks
 - `make` builds the runnable app (`target/dist/nactwin`, the emulator runtime embedded: kernel,
@@ -71,6 +77,8 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   published them for the sources at hand (`release/`); `PREBUILT=no` builds everything.
   Machine settings (rootfs, NAND, QEMU, overrides) go in an untracked `local.mk` that the
   Makefile includes.
+- In `nac-coding/`, `make` builds the complete tool, `make test` runs its tests and `make check` is its
+  gate; the main Makefile has none of it.
 - Release builds only. Checks scale with the change: small edits get their touched tests plus
   fmt/clippy; the full suite for substantial work.
 - Emulator dev loop: the repository is shared live into the guest at `/mnt/host` (QEMU with 9p);

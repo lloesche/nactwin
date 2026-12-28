@@ -1,0 +1,19 @@
+# nac-coding and its agent on the unit: a workspace of its own, beside the emulator's.
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# The agent travels to the unit over its slow Wi-Fi each time.
+[profile.release.package.nac-coding-agent]
+opt-level = "s"
+codegen-units = 1
+
+[profile.release]
+lto = true
+strip = true

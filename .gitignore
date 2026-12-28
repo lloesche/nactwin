@@ -5,6 +5,9 @@
 /local.mk
 /CLAUDE.local.md
 
+# backups of real units, made by nac-coding
+nac-coding-backups/
+
 # third-party firmware, keys and everything derived from them — never commit
 /firmware_and_maps/
 /data/

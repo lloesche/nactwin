@@ -1,12 +1,14 @@
 name: CI
 
-# Every push and pull request checks both workspaces:
+# Every push and pull request checks all workspaces:
 #
 # - the host workspace (crates/): formatting, lints and tests on Linux (x64 and arm64), macOS
 #   (Apple silicon) and Windows (GNU toolchain with MSYS2 UCRT64, the project's Windows setup);
 # - the guest workspace (guest/), code that runs inside the head unit: formatting and lints for
 #   its ARM targets, the host-testable pixel library's tests, and the build. What runs in the
-#   firmware's processes links against stand-ins for its libraries (guest/crates/firmware-stubs).
+#   firmware's processes links against stand-ins for its libraries (guest/crates/firmware-stubs);
+# - nac-coding, the tool for real units with a workspace of its own: its make check, and the
+#   complete program, on Linux, macOS and Windows (as the host workspace).
 #
 # Every check runs whether the one before passed or not, so a run shows every failure at once.
 on:
@@ -128,3 +130,55 @@ jobs:
       - name: Check what the output plugin imports
         if: ${{ !cancelled() }}
         run: sh check-imports.sh ../target/armv7-unknown-linux-gnueabi/release/libwlxs_sw_output.so
+
+  nac-coding:
+    name: nac-coding ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, runner: ubuntu-24.04 }
+          - { name: macos-arm64, runner: macos-15 }
+    defaults:
+      run:
+        working-directory: nac-coding
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Rust
+        run: |
+          toolchain=$(cat ../rust-version)
+          rustup toolchain install "$toolchain" --no-self-update --profile minimal --component rustfmt,clippy \
+            --target armv7-unknown-linux-musleabi
+          echo "RUSTUP_TOOLCHAIN=$toolchain" >>"$GITHUB_ENV"
+      - name: Check formatting, lints and tests
+        run: make check
+      - name: Build it
+        if: ${{ !cancelled() }}
+        run: make
+
+  nac-coding-windows:
+    name: nac-coding windows-x64
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: msys2 {0}
+        working-directory: nac-coding
+    steps:
+      - uses: actions/checkout@v6
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          path-type: inherit
+          install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-make
+      - name: Install Rust
+        run: |
+          toolchain=$(cat ../rust-version)-x86_64-pc-windows-gnu
+          rustup toolchain install "$toolchain" --no-self-update --profile minimal --component rustfmt,clippy \
+            --target armv7-unknown-linux-musleabi
+          echo "RUSTUP_TOOLCHAIN=$toolchain" >>"$(cygpath -u "$GITHUB_ENV")"
+      - name: Check formatting, lints and tests
+        run: mingw32-make check
+      - name: Build it
+        if: ${{ !cancelled() }}
+        run: mingw32-make
