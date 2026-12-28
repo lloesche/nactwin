@@ -210,7 +210,7 @@ build_libraries
 # QEMU opens a `stream` network's port in the background and marks it as unconnected only after that.
 # A packet for it that comes earlier, as when somebody connects to a forwarded port meanwhile, would
 # go to a connection that isn't there, and crash QEMU. So it is unconnected from the start.
-sed -i.orig '/^    d->listen_ioc = QIO_CHANNEL(listen_sioc);/i\    d->nc.link_down = true;' \
+sed -i.orig 's/^    d->listen_ioc = QIO_CHANNEL(listen_sioc);/    d->nc.link_down = true;&/' \
     "$SRC/qemu/net/stream.c"
 [ "$(grep -c 'nc.link_down = true;' "$SRC/qemu/net/stream.c")" = 3 ] ||
     fail "net/stream.c has changed; does it still need this?"
