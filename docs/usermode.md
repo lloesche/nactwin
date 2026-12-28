@@ -115,8 +115,8 @@ before calling the kernel.
 |---|---|---|
 | Block devices, terminals, sockets' interface queries, `tun`, `FIEMAP`, USB file system, DRM version, ALSA timer setup | `BLK*`, `TC*`, `TIOC*`, `SIOCGIF*`, `TUNSET*`, `USBDEVFS_*`, … (about 10,800) | upstream (USB and DRM need QEMU built with their headers) |
 | ALSA PCM position and state | `SYNC_PTR` (585,093), `STATUS` (17,110) | raw |
-| ALSA PCM and control, fixed layouts | `INFO`, `PVERSION`, `TTSTAMP`, `PREPARE`, `START`, `DROP`, `HW_FREE`; the control device's card, device and PCM info | raw |
-| ALSA PCM, layouts with `long` fields | `DELAY` (17,110), `HW_REFINE`, `HW_PARAMS`, `SW_PARAMS`, `CHANNEL_INFO` | patch |
+| ALSA PCM and control, fixed layouts | `INFO`, `PVERSION`, `TTSTAMP`, `PREPARE`, `START`, `DROP`, `HW_FREE`, `DRAIN`, `RESET`, `RESUME`, `PAUSE`, `HWSYNC`; the control device's card, device and PCM info | raw |
+| ALSA PCM, layouts with `long` fields | `DELAY` (17,110), `HW_REFINE`, `HW_PARAMS`, `SW_PARAMS`, `CHANNEL_INFO`; `WRITEI_FRAMES` and `READI_FRAMES`, by which CarPlay, MirrorLink, the voice prompts and Bluetooth music hand over frames in a buffer of their own | patch |
 | ALSA timer records | `TREAD`, then the records it reads | raw; the records patched |
 | Watchdog | `WDIOC_KEEPALIVE` (46,293), `SETTIMEOUT`, `SETOPTIONS`, `GETSUPPORT` | raw |
 | I2C | `I2C_RDWR` (22,418): messages with buffer pointers; `I2C_SLAVE` (the Apple authentication chip's library): a plain value | patch |
@@ -133,7 +133,7 @@ before calling the kernel.
 | Network configuration | `SIOCSIFNAME`, `SIOCETHTOOL`, `SIOCSIFVLAN` | patch |
 | Others | `RNDADDENTROPY`, `CDROM_GET_CAPABILITY`, `TIOCVHANGUP` | raw |
 
-The converters are about a dozen: five ALSA requests, I2C, MTD's two out-of-band requests,
+The converters are about a dozen: six ALSA requests, I2C, MTD's two out-of-band requests,
 cryptodev, the network requests and the two kinds of records. The census covers what those runs
 did; menus they didn't visit and peripherals they didn't have may add requests.
 

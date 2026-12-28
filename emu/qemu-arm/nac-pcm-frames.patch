@@ -1,0 +1,98 @@
+SPDX-License-Identifier: GPL-2.0-or-later
+
+linux-user: sound written and read through a program's own buffer
+
+Most of the firmware's programs share the sound card's buffer with the kernel (mmap).
+CarPlay, MirrorLink, the voice prompts and Bluetooth music hand their frames over in a
+buffer of their own (snd_pcm_writei(), snd_pcm_readi()), and got ENOTTY for it. The
+request has a pointer and two longs, so it is another one for a 32-bit program, with
+another number.
+
+They also pause, drain, reset and resume a stream and ask for its position, which needs
+no conversion.
+
+--- a/linux-user/nac-ioctl.c.inc
++++ b/linux-user/nac-ioctl.c.inc
+@@ -41,11 +41,18 @@
+     uint32_t first, step;
+ };
+ 
++struct arm_transfer {
++    int32_t result;
++    uint32_t buffer, frames;
++};
++
+ #define ARM_HW_REFINE _IOWR('A', 0x10, struct arm_hw_params)
+ #define ARM_HW_PARAMS _IOWR('A', 0x11, struct arm_hw_params)
+ #define ARM_SW_PARAMS _IOWR('A', 0x13, struct arm_sw_params)
+ #define ARM_DELAY _IOR('A', 0x21, int32_t)
+ #define ARM_CHANNEL_INFO _IOR('A', 0x32, struct arm_channel_info)
++#define ARM_WRITEI_FRAMES _IOW('A', 0x50, struct arm_transfer)
++#define ARM_READI_FRAMES _IOR('A', 0x51, struct arm_transfer)
+ 
+ /* Linux 6.6 handles these two time32 records even on its native ioctl path. */
+ #define ARM_STATUS _IOR('A', 0x20, uint8_t[108])
+@@ -225,6 +232,40 @@
+ #include "nac-records.c.inc"
+ #include "nac-services.c.inc"
+ 
++/* Interleaved frames, written or read through a buffer of the program's. */
++static abi_long arm_transfer_frames(int fd, const ArmIoctl *row, abi_ulong addr)
++{
++    bool reads = row->native == SNDRV_PCM_IOCTL_READI_FRAMES;
++    struct snd_pcm_channel_info channel = { 0 };
++    struct snd_xferi transfer;
++    struct arm_transfer arm;
++    uint64_t size;
++    abi_long ret;
++
++    if (!arm_inout(&arm, addr, sizeof(arm))) {
++        return -TARGET_EFAULT;
++    }
++    /* The request counts frames, the buffer has bytes. In interleaved frames, a channel's samples
++     * are one frame apart. */
++    ret = get_errno(safe_ioctl(fd, SNDRV_PCM_IOCTL_CHANNEL_INFO, &channel));
++    if (ret < 0) {
++        return ret;
++    }
++    size = (uint64_t)arm.frames * (channel.step / 8);
++    if (size > UINT32_MAX) {
++        return -TARGET_EFAULT;
++    }
++    transfer.result = 0;
++    transfer.buf = arm_buffer(arm.buffer, size, reads ? VERIFY_WRITE : VERIFY_READ);
++    transfer.frames = arm.frames;
++    if (!transfer.buf && size) {
++        return -TARGET_EFAULT;
++    }
++    ret = get_errno(safe_ioctl(fd, row->native, &transfer));
++    arm.result = transfer.result;
++    return arm_result(ret, addr, &arm, sizeof(arm));
++}
++
+ #define HANDLE(c, fn) { (c), ARM_HANDLER, .handler = (fn) }
+ #define BUFFER(c) { (c), ARM_BUFFER, _IOC_SIZE(c), \
+                     (_IOC_DIR(c) & _IOC_READ) ? VERIFY_WRITE : VERIFY_READ }
+@@ -244,6 +285,10 @@
+     HANDLE(ARM_SW_PARAMS, arm_sw_params),
+     HANDLE(ARM_DELAY, arm_delay),
+     HANDLE(ARM_CHANNEL_INFO, arm_channel_info),
++    { ARM_WRITEI_FRAMES, ARM_HANDLER, .native = SNDRV_PCM_IOCTL_WRITEI_FRAMES,
++      .handler = arm_transfer_frames },
++    { ARM_READI_FRAMES, ARM_HANDLER, .native = SNDRV_PCM_IOCTL_READI_FRAMES,
++      .handler = arm_transfer_frames },
+     HANDLE(I2C_RDWR, arm_i2c),
+     { I2C_SLAVE, ARM_VALUE },
+     { ARM_WRITEOOB, ARM_HANDLER, .access = VERIFY_READ,
+@@ -274,6 +319,11 @@
+     { SNDRV_PCM_IOCTL_PREPARE, ARM_NONE },
+     { SNDRV_PCM_IOCTL_START, ARM_NONE },
+     { SNDRV_PCM_IOCTL_DROP, ARM_NONE },
++    { SNDRV_PCM_IOCTL_DRAIN, ARM_NONE },
++    { SNDRV_PCM_IOCTL_RESET, ARM_NONE },
++    { SNDRV_PCM_IOCTL_RESUME, ARM_NONE },
++    { SNDRV_PCM_IOCTL_HWSYNC, ARM_NONE },
++    { SNDRV_PCM_IOCTL_PAUSE, ARM_VALUE },
+     HANDLE(UI_DEV_CREATE, arm_input_create),
+     HANDLE(SNDRV_TIMER_IOCTL_TREAD_OLD, arm_timer_mode),
+     { WDIOC_KEEPALIVE, ARM_NONE }, /* Linux ignores the nominal output pointer. */

@@ -293,12 +293,33 @@ static int device(unsigned cmd, void *p)
     }
     case SNDRV_PCM_IOCTL_CHANNEL_INFO: {
         struct snd_pcm_channel_info *channel = p;
-        assert(channel->channel == 1);
+        assert(channel->channel <= 1);
         channel->offset = 4096;
         channel->first = 16;
         channel->step = 32;
         break;
     }
+    case SNDRV_PCM_IOCTL_WRITEI_FRAMES:
+    case SNDRV_PCM_IOCTL_READI_FRAMES: {
+        struct snd_xferi *transfer = p;
+
+        /* 4 bytes per frame, by the step above. */
+        assert(transfer->frames == 256 && transfer->buf == page + 3072);
+        if (cmd == SNDRV_PCM_IOCTL_READI_FRAMES) {
+            memset(transfer->buf, 7, 1024);
+        }
+        transfer->result = 200;
+        break;
+    }
+    case SNDRV_PCM_IOCTL_PAUSE:
+        assert((uintptr_t)p == 1);
+        break;
+    case SNDRV_PCM_IOCTL_DRAIN:
+    case SNDRV_PCM_IOCTL_RESET:
+    case SNDRV_PCM_IOCTL_RESUME:
+    case SNDRV_PCM_IOCTL_HWSYNC:
+        assert(!p);
+        break;
     case SNDRV_PCM_IOCTL_DELAY:
         *(long *)p = delay;
         break;
@@ -589,6 +610,34 @@ static void test_pcm(void)
     assert(nac_ioctl(0, 0x80044121, 8189) == -EFAULT);
     memcpy(words, page + 4092, 4);
     assert((int32_t)words[0] == -32);
+}
+
+static void test_pcm_frames(void)
+{
+    static const unsigned plain[] = { 0x4122, 0x4141, 0x4144, 0x4147 };
+    static const unsigned transfers[] = { 0x400c4150, 0x800c4151 };
+
+    path = "/dev/snd/pcmC0D0p";
+    for (unsigned i = 0; i < ARRAY_SIZE(plain); i++) {
+        assert(nac_ioctl(0, plain[i], 0) == 0);
+    }
+    assert(nac_ioctl(0, 0x40044145, 1) == 0);
+    for (unsigned i = 0; i < ARRAY_SIZE(transfers); i++) {
+        /* The last 256 frames of the page, and one more. */
+        uint32_t words[] = { 0, 4096 + 3072, 256 };
+
+        memcpy(page, words, sizeof(words));
+        assert(nac_ioctl(0, transfers[i], 4096) == 0);
+        memcpy(words, page, sizeof(words));
+        assert(words[0] == 200 && words[1] == 4096 + 3072 && words[2] == 256);
+        words[2]++;
+        memcpy(page, words, sizeof(words));
+        assert(nac_ioctl(0, transfers[i], 4096) == -EFAULT);
+        words[2] = UINT32_MAX;
+        memcpy(page, words, sizeof(words));
+        assert(nac_ioctl(0, transfers[i], 4096) == -EFAULT);
+    }
+    assert(page[3072] == 7 && page[4095] == 7);
 }
 
 /* The socket double returns a rule, then checks the same bytes on replace. */
@@ -958,6 +1007,7 @@ static void test_netfilter(void)
 int main(void)
 {
     test_pcm();
+    test_pcm_frames();
     test_i2c();
     test_oob();
     test_gpu();
