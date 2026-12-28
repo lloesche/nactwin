@@ -12,14 +12,24 @@ medium's resource archive during preparation.
 
 - **Car + sidebar**: present in the reference vehicle's secured container and editable through the
   dashboard sidebar's **Vehicle coding** panel.
-- **Car only**: present in the secured container as an application-private record (for example,
-  tuner coding or unit-specific credentials) and not editable via the public resource archive.
+- **Car only**: present in the secured container and not editable in the sidebar: an
+  application-private record (for example, tuner coding or unit-specific credentials), or what
+  follows from other settings (see below).
 - **Sidebar only**: exposed as a read-write resource in firmware 21.08.90.52's public persistence
   table, but absent from the reference vehicle's secured container (the unit uses its firmware
   default unless overridden in the sidebar).
 
 Unit-unique values (serial numbers, MAC addresses, device identifiers, and cryptographic keys) and
 binary calibration tables are omitted from this repository.
+
+## Zones
+
+The unit keeps the coding twice. Its programs read the single settings; diagnostic tools read and
+write zones (`ERG_OVIP_SSW_TELECODING_FCT_*`), each of which packs several settings into a few
+bytes. The unit's coding service keeps both in step, and so does the emulator: it works out the 46
+zones the service has from their 279 settings (`crates/nac-image/src/factory/zones.rs`). Four
+settings have the same bits in their zone as another one, such as the iPod host mode and CarPlay;
+they always get that one's value, also after a reset to the firmware's defaults.
 
 ## Provenance tags
 
@@ -43,13 +53,13 @@ test.
 
 <!-- BEGIN GENERATED CODING REFERENCE -->
 
-Catalog summary: **767** keys (586 present in the reference car's secured coding container, 752 exposed as editable resources in the sidebar).
+Catalog summary: **767** keys (586 present in the reference car's secured coding container, 703 exposed as editable resources in the sidebar).
 
 ### Vehicle identity (19)
 
 | ID | PSA | Resource | Name | Summary | Values | Scope | Source |
 |---|---|---|---|---|---|---|---|
-| `0x808F` | - | `ERG_OVIP_SSW_TELECODING_FCT_BTEL` | Vehicle & Head Unit Telecoding Block | Packed telecoding block storing vehicle brand, carline, powertrain, door layout, and core head-unit feature flags. | Binary block | Car + sidebar | Firmware |
+| `0x808F` | - | `ERG_OVIP_SSW_TELECODING_FCT_BTEL` | Vehicle & Head Unit Telecoding Block | Packed telecoding block storing vehicle brand, carline, powertrain, door layout, and core head-unit feature flags. | Binary block | Car only | Firmware |
 | `0x8880` | `AD4` | `ERG_OVIP_AD4_BTEL_T_EXT_000` | External Temperature Display | Controls whether the outside ambient temperature is shown on the head-unit status bar. | `00` Off, `01` On | Car + sidebar | Firmware |
 | `0x889A` | `D32` | `ERG_OVIP_D32_BTEL_TYPE_ENERGIE_000` | Vehicle Powertrain Energy Type | Selects the vehicle's fuel or powertrain type used by vehicle status, navigation, and consumption screens. | `00` Petrol; `01` Petrol / LPG; `02` Petrol / CNG; `03` Diesel; `04` Petrol hybrid; `05` Petrol / Ethanol (FlexFuel); `06` Diesel hybrid; `07` Electric (battery); `08` Hydrogen | Car + sidebar | Firmware |
 | `0x889C` | `BSZ` | `ERG_OVIP_BSZ_BTEL_ATT_DG_JDA_000` | Alert Log Collection | Enables recording and display of the vehicle alert log for connected vehicle services. | `00` Off, `01` On | Car + sidebar | Firmware |
@@ -73,12 +83,12 @@ Catalog summary: **767** keys (586 present in the reference car's secured coding
 
 | ID | PSA | Resource | Name | Summary | Values | Scope | Source |
 |---|---|---|---|---|---|---|---|
-| `0x8084` | - | `ERG_OVIP_SSW_TELECODING_FCT_HDC` | Steering-Wheel Controls Telecoding Block | Packed telecoding block holding the steering-wheel control layout selector. | Raw hex | Car + sidebar | Firmware |
-| `0x8088` | - | `ERG_OVIP_SSW_TELECODING_FCT_HY` | Hybrid System Telecoding Block | Packed telecoding block combining hybrid display switches, hysteresis steps, and battery bargraph thresholds. | Binary block | Car + sidebar | Firmware |
+| `0x8084` | - | `ERG_OVIP_SSW_TELECODING_FCT_HDC` | Steering-Wheel Controls Telecoding Block | Packed telecoding block holding the steering-wheel control layout selector. | Raw hex | Car only | Firmware |
+| `0x8088` | - | `ERG_OVIP_SSW_TELECODING_FCT_HY` | Hybrid System Telecoding Block | Packed telecoding block combining hybrid display switches, hysteresis steps, and battery bargraph thresholds. | Binary block | Car only | Firmware |
 | `0x809C` | - | `ERG_OVIP_SSW_TELECODING_FCT_ADML` | Keyless Entry & Start Telecoding Block | Packed telecoding block carrying the keyless entry and start presence configuration. | Raw hex | Sidebar only | Firmware |
-| `0x80A1` | - | `ERG_OVIP_SSW_TELECODING_FCT_ALARM` | Vehicle Alerts Telecoding Block | Packed telecoding block controlling on-board vehicle alert notifications and alert history display. | Raw hex | Car + sidebar | Firmware |
-| `0x80A6` | - | `ERG_OVIP_SSW_TELECODING_FCT_CPUSH` | Central Pushbutton Panel Telecoding Block | Packed telecoding byte configuring dedicated dashboard pushbuttons such as black panel, cluster color (bit 5, DR8), check (bit 4, DR9), and dome light. | Raw hex | Car + sidebar | Firmware |
-| `0x80A7` | - | `ERG_OVIP_SSW_TELECODING_FCT_IHM` | Vehicle Settings & Themes Telecoding Block | Packed telecoding block defining the four vehicle-settings menu categories, up to forty item slots, and ambiance theme toggles. | Binary block | Car + sidebar | Firmware |
+| `0x80A1` | - | `ERG_OVIP_SSW_TELECODING_FCT_ALARM` | Vehicle Alerts Telecoding Block | Packed telecoding block controlling on-board vehicle alert notifications and alert history display. | Raw hex | Car only | Firmware |
+| `0x80A6` | - | `ERG_OVIP_SSW_TELECODING_FCT_CPUSH` | Central Pushbutton Panel Telecoding Block | Packed telecoding byte configuring dedicated dashboard pushbuttons such as black panel, cluster color (bit 5, DR8), check (bit 4, DR9), and dome light. | Raw hex | Car only | Firmware |
+| `0x80A7` | - | `ERG_OVIP_SSW_TELECODING_FCT_IHM` | Vehicle Settings & Themes Telecoding Block | Packed telecoding block defining the four vehicle-settings menu categories, up to forty item slots, and ambiance theme toggles. | Binary block | Car only | Firmware |
 | `0x88A7` | `DSF` | `ERG_OVIP_DSF_BTEL_VEHICLE_000` | Vehicle Settings Menu | Controls whether the head unit manages and displays the vehicle settings menu. | `00` Off, `01` On | Car + sidebar | Firmware |
 | `0x9180` | `DVB` | `ERG_OVIP_DVB_BTEL_CMD_TYP_000` | Steering-Wheel Control Layout | Selects the steering-wheel button and scroll-wheel hardware mapping used to decode vehicle control inputs. | `00` Absent; `01` C4 I (AEE2004); `02` 508 I; `03` 208/308; `04` Expert/Jumpy; `09` DS5; `0A` C4 Shijia; `0B` Opel; `0C` Transversal (AEE2010); `0D` DS3; `0E` AEE2010 variant; `0F` C4 II/DS4 4-pad type 3 | Car + sidebar | Firmware |
 | `0x9280` | `DT2` | `ERG_OVIP_DT2_BTEL_HY_HISTO_PRESENT_000` | Hybrid Consumption History Page | Controls whether the hybrid fuel-consumption history chart is shown in the hybrid display. | `00` Off, `01` On | Car + sidebar | Firmware |
@@ -156,24 +166,24 @@ Catalog summary: **767** keys (586 present in the reference car's secured coding
 
 | ID | PSA | Resource | Name | Summary | Values | Scope | Source |
 |---|---|---|---|---|---|---|---|
-| `0x8080` | - | `ERG_OVIP_SSW_TELECODING_FCT_AAS` | Parking Assistance Telecoding Zone (Packed) | Packed two-byte diagnostic zone combining the parking assistance sensor coverage, touchscreen button visibility, grid position, and dashboard button flags. | Binary block | Car + sidebar | Firmware |
-| `0x808A` | - | `ERG_OVIP_SSW_TELECODING_FCT_AFIL` | Lane Departure Warning (AFIL) Telecoding Zone (Packed) | Packed one-byte diagnostic zone storing the Lane Departure Warning (AFIL) touchscreen button visibility, grid position, and dashboard button flags. | Raw hex | Car + sidebar | Firmware |
-| `0x808C` | - | `ERG_OVIP_SSW_TELECODING_FCT_ARTIV` | Distance Alert (ARTIV) Telecoding Zone (Packed) | Packed two-byte diagnostic zone combining the Distance Alert (ARTIV) feature presence, cruise-type selector, touchscreen button visibility, position, and dashboard button flags. | Binary block | Car + sidebar | Firmware |
-| `0x808D` | - | `ERG_OVIP_SSW_TELECODING_FCT_AVP` | Panoramic Camera / Visiopark (AVP) Telecoding Zone (Packed) | Packed two-byte diagnostic zone storing the panoramic camera presence, camera architecture type, legal notice, menu, touchscreen button, position, and dashboard button flags. | Binary block | Car + sidebar | Firmware |
-| `0x808E` | - | `ERG_OVIP_SSW_TELECODING_FCT_AVR` | Reversing Camera (AVR) Telecoding Zone (Packed) | Packed one-byte diagnostic zone storing the standard reversing camera presence, legal disclaimer, and guideline/brand overlay flags. | Raw hex | Car + sidebar | Firmware |
-| `0x8091` | - | `ERG_OVIP_SSW_TELECODING_FCT_CHECK` | Vehicle Diagnostics Check Button Telecoding Zone (Packed) | Packed one-byte diagnostic zone storing the visibility flag for the Vehicle Diagnostics (Check) tile in the Driving Functions menu. | Raw hex | Car + sidebar | Firmware |
-| `0x8092` | - | `ERG_OVIP_SSW_TELECODING_FCT_CITYPARK` | Park Assist (CityPark) Telecoding Zone (Packed) | Packed two-byte diagnostic zone combining the semi-automatic Park Assist capability, touchscreen button, position, dashboard button, and proximity obstacle detection flags. | Binary block | Car + sidebar | Firmware |
-| `0x8094` | - | `ERG_OVIP_SSW_TELECODING_FCT_DSG` | Tire Under-Inflation Reset (DSGi) Telecoding Zone (Packed) | Packed one-byte diagnostic zone storing the indirect tire under-inflation reset button visibility, grid position, and dashboard button flags. | Raw hex | Car + sidebar | Firmware |
-| `0x8097` | - | `ERG_OVIP_SSW_TELECODING_FCT_MPD` | Parking Space Measurement (MPD) Telecoding Zone (Packed) | Packed one-byte diagnostic zone storing the parking space measurement touchscreen button visibility, grid position, and dashboard button flags. | Raw hex | Car + sidebar | Firmware |
-| `0x8098` | - | `ERG_OVIP_SSW_TELECODING_FCT_SAM` | Blind Spot Monitoring (SAM) Telecoding Zone (Packed) | Packed one-byte diagnostic zone storing the Blind Spot Monitoring touchscreen button visibility, grid position, and dashboard button flags. | Raw hex | Car + sidebar | Firmware |
-| `0x8099` | - | `ERG_OVIP_SSW_TELECODING_FCT_STT` | Stop and Start (STT) Telecoding Zone (Packed) | Packed one-byte diagnostic zone storing the Stop and Start touchscreen button visibility, grid position, and dashboard button flags. | Raw hex | Car + sidebar | Firmware |
-| `0x809A` | - | `ERG_OVIP_SSW_TELECODING_FCT_XVV` | Cruise Control & Speed Limiter (XVV) Telecoding Zone (Packed) | Packed eight-byte diagnostic zone combining all cruise control, speed limiter, adaptive cruise control, memorized-speed settings, speed bounds, and ACC button flags. | Binary block | Car + sidebar | Firmware |
-| `0x809B` | - | `ERG_OVIP_SSW_TELECODING_FCT_ASR` | Traction Control (ASR / ASR+) Telecoding Zone (Packed) | Packed one-byte diagnostic zone storing the Grip Control (ASR+) display flag and Traction Control touchscreen button visibility, grid position, and dashboard button flags. | Raw hex | Car + sidebar | Firmware |
-| `0x809E` | - | `ERG_OVIP_SSW_TELECODING_FCT_LKA` | Lane Keeping Assist (LKA) Telecoding Zone (Packed) | Packed one-byte diagnostic zone storing the Lane Keeping Assist touchscreen button visibility, grid position, and dashboard button flags. | Raw hex | Car + sidebar | Firmware |
-| `0x809F` | - | `ERG_OVIP_SSW_TELECODING_FCT_ACV` | Lane Change Assistance Telecoding Block | Packed diagnostic data block storing touch button, physical switch, and menu slot settings for Lane Change Assistance. | Raw hex | Car + sidebar | Firmware |
-| `0x80AC` | - | `ERG_OVIP_SSW_TELECODING_FCT_VISOPARK` | Visiopark Geometry Telecoding Zone (Packed) | Packed 41-byte diagnostic zone containing Visiopark rear-camera mounting coordinates, orientation angles, vehicle dimensions, guideline widths, and image zoom factors. | Binary block | Car + sidebar | Firmware |
-| `0x80AF` | - | `ERG_OVIP_SSW_TELECODING_FCT_IDVR` | Packed Integrated Dashcam Telecoding Zone | Packed diagnostic zone storing the activation bit for the integrated windshield dashcam feature. | Raw hex | Car + sidebar | Firmware |
-| `0x80B4` | - | `ERG_OVIP_SSW_TELECODING_FCT_IDVR_HMI` | Packed Dashcam ADAS Controls Telecoding Zone | Packed diagnostic zone storing button presence and layout positions for dashcam-based forward collision and lane departure warnings. | Binary block | Car + sidebar | Firmware |
+| `0x8080` | - | `ERG_OVIP_SSW_TELECODING_FCT_AAS` | Parking Assistance Telecoding Zone (Packed) | Packed two-byte diagnostic zone combining the parking assistance sensor coverage, touchscreen button visibility, grid position, and dashboard button flags. | Binary block | Car only | Firmware |
+| `0x808A` | - | `ERG_OVIP_SSW_TELECODING_FCT_AFIL` | Lane Departure Warning (AFIL) Telecoding Zone (Packed) | Packed one-byte diagnostic zone storing the Lane Departure Warning (AFIL) touchscreen button visibility, grid position, and dashboard button flags. | Raw hex | Car only | Firmware |
+| `0x808C` | - | `ERG_OVIP_SSW_TELECODING_FCT_ARTIV` | Distance Alert (ARTIV) Telecoding Zone (Packed) | Packed two-byte diagnostic zone combining the Distance Alert (ARTIV) feature presence, cruise-type selector, touchscreen button visibility, position, and dashboard button flags. | Binary block | Car only | Firmware |
+| `0x808D` | - | `ERG_OVIP_SSW_TELECODING_FCT_AVP` | Panoramic Camera / Visiopark (AVP) Telecoding Zone (Packed) | Packed two-byte diagnostic zone storing the panoramic camera presence, camera architecture type, legal notice, menu, touchscreen button, position, and dashboard button flags. | Binary block | Car only | Firmware |
+| `0x808E` | - | `ERG_OVIP_SSW_TELECODING_FCT_AVR` | Reversing Camera (AVR) Telecoding Zone (Packed) | Packed one-byte diagnostic zone storing the standard reversing camera presence, legal disclaimer, and guideline/brand overlay flags. | Raw hex | Car only | Firmware |
+| `0x8091` | - | `ERG_OVIP_SSW_TELECODING_FCT_CHECK` | Vehicle Diagnostics Check Button Telecoding Zone (Packed) | Packed one-byte diagnostic zone storing the visibility flag for the Vehicle Diagnostics (Check) tile in the Driving Functions menu. | Raw hex | Car only | Firmware |
+| `0x8092` | - | `ERG_OVIP_SSW_TELECODING_FCT_CITYPARK` | Park Assist (CityPark) Telecoding Zone (Packed) | Packed two-byte diagnostic zone combining the semi-automatic Park Assist capability, touchscreen button, position, dashboard button, and proximity obstacle detection flags. | Binary block | Car only | Firmware |
+| `0x8094` | - | `ERG_OVIP_SSW_TELECODING_FCT_DSG` | Tire Under-Inflation Reset (DSGi) Telecoding Zone (Packed) | Packed one-byte diagnostic zone storing the indirect tire under-inflation reset button visibility, grid position, and dashboard button flags. | Raw hex | Car only | Firmware |
+| `0x8097` | - | `ERG_OVIP_SSW_TELECODING_FCT_MPD` | Parking Space Measurement (MPD) Telecoding Zone (Packed) | Packed one-byte diagnostic zone storing the parking space measurement touchscreen button visibility, grid position, and dashboard button flags. | Raw hex | Car only | Firmware |
+| `0x8098` | - | `ERG_OVIP_SSW_TELECODING_FCT_SAM` | Blind Spot Monitoring (SAM) Telecoding Zone (Packed) | Packed one-byte diagnostic zone storing the Blind Spot Monitoring touchscreen button visibility, grid position, and dashboard button flags. | Raw hex | Car only | Firmware |
+| `0x8099` | - | `ERG_OVIP_SSW_TELECODING_FCT_STT` | Stop and Start (STT) Telecoding Zone (Packed) | Packed one-byte diagnostic zone storing the Stop and Start touchscreen button visibility, grid position, and dashboard button flags. | Raw hex | Car only | Firmware |
+| `0x809A` | - | `ERG_OVIP_SSW_TELECODING_FCT_XVV` | Cruise Control & Speed Limiter (XVV) Telecoding Zone (Packed) | Packed eight-byte diagnostic zone combining all cruise control, speed limiter, adaptive cruise control, memorized-speed settings, speed bounds, and ACC button flags. | Binary block | Car only | Firmware |
+| `0x809B` | - | `ERG_OVIP_SSW_TELECODING_FCT_ASR` | Traction Control (ASR / ASR+) Telecoding Zone (Packed) | Packed one-byte diagnostic zone storing the Grip Control (ASR+) display flag and Traction Control touchscreen button visibility, grid position, and dashboard button flags. | Raw hex | Car only | Firmware |
+| `0x809E` | - | `ERG_OVIP_SSW_TELECODING_FCT_LKA` | Lane Keeping Assist (LKA) Telecoding Zone (Packed) | Packed one-byte diagnostic zone storing the Lane Keeping Assist touchscreen button visibility, grid position, and dashboard button flags. | Raw hex | Car only | Firmware |
+| `0x809F` | - | `ERG_OVIP_SSW_TELECODING_FCT_ACV` | Lane Change Assistance Telecoding Block | Packed diagnostic data block storing touch button, physical switch, and menu slot settings for Lane Change Assistance. | Raw hex | Car only | Firmware |
+| `0x80AC` | - | `ERG_OVIP_SSW_TELECODING_FCT_VISOPARK` | Visiopark Geometry Telecoding Zone (Packed) | Packed 41-byte diagnostic zone containing Visiopark rear-camera mounting coordinates, orientation angles, vehicle dimensions, guideline widths, and image zoom factors. | Binary block | Car only | Firmware |
+| `0x80AF` | - | `ERG_OVIP_SSW_TELECODING_FCT_IDVR` | Packed Integrated Dashcam Telecoding Zone | Packed diagnostic zone storing the activation bit for the integrated windshield dashcam feature. | Raw hex | Car only | Firmware |
+| `0x80B4` | - | `ERG_OVIP_SSW_TELECODING_FCT_IDVR_HMI` | Packed Dashcam ADAS Controls Telecoding Zone | Packed diagnostic zone storing button presence and layout positions for dashcam-based forward collision and lane departure warnings. | Binary block | Car only | Firmware |
 | `0x8180` | `D8R` | `ERG_OVIP_D8R_BTEL_ATT_DG_AAS_PUSH_000` | Parking Sensors Legacy Push Button Flag | Legacy parking-assistance button flag unpacked from bit 7 of the AAS telecoding zone; unused by the head unit, which reads the dedicated touch-button and panel keys instead. | `00` Off, `01` On | Car + sidebar | Firmware |
 | `0x8181` | `DMX` | `ERG_OVIP_DMX_BTEL_DG_AAS_PUSH_PANEL_000` | Parking Sensors Physical Dashboard Button | Indicates whether a physical dashboard button controls the parking sensors, moving the touchscreen tile from the primary Driving Functions list to the secondary list when set. | `00` Absent (Primary touchscreen list); `01` Present (Secondary list / physical button) | Car + sidebar | Tested |
 | `0x8182` | `DMM` | `ERG_OVIP_DMM_BTEL_DG_AAS_PUSH_POS_000` | Parking Sensors Touch Button Position | Sets the 1-based display slot position of the Parking Sensors toggle tile in the Driving Functions menu. | Unsigned | Car + sidebar | Tested |
@@ -230,9 +240,9 @@ Catalog summary: **767** keys (586 present in the reference car's secured coding
 | `0x9C81` | - | `ERG_OVIP_BTEL_ASR_PUSH_LED_PANEL_000` | Traction Control (ASR) Physical Dashboard Button | Indicates whether a physical dashboard button toggles Traction Control (ASR/ESP), moving the touchscreen tile to the secondary list when set (runtime key mirrored by 0x9C85). | `00` Absent (Primary touchscreen list); `01` Present (Secondary list / physical button) | Car + sidebar | Firmware |
 | `0x9C82` | - | `ERG_OVIP_BTEL_ASR_PUSH_LED_POS_000` | Traction Control (ASR) Touch Button Position | Sets the 1-based display slot position of the Traction Control (ASR) toggle tile in the Driving Functions menu (runtime key mirrored by 0x9C86). | Unsigned | Car + sidebar | Tested |
 | `0x9C83` | - | `ERG_OVIP_BTEL_ASR_PUSH_LED_000` | Traction Control (ASR) Touch Button | Enables the Traction Control (ASR/ESP) on/off toggle tile in the Driving Functions menu (runtime key mirrored by 0x9C84). | `00` Off, `01` On | Car + sidebar | Tested |
-| `0x9C84` | `E7Z` | `ERG_OVIP_E7Z_BTEL_ASR_PUSH_LED_000` | Traction Control (ASR) Touch Button (Alias) | PSA-coded alias for the Traction Control (ASR) touchscreen button visibility bit, unpacked from the same telecoding bit as 0x9C83. | `00` Off, `01` On | Car + sidebar | Firmware |
-| `0x9C85` | `E7X` | `ERG_OVIP_E7X_BTEL_ASR_PUSH_LED_PANEL_000` | Traction Control (ASR) Physical Dashboard Button (Alias) | PSA-coded alias for the Traction Control (ASR) physical dashboard button flag, unpacked from the same telecoding bit as 0x9C81. | `00` Absent (Primary touchscreen list); `01` Present (Secondary list / physical button) | Car + sidebar | Firmware |
-| `0x9C86` | `E7Y` | `ERG_OVIP_E7Y_BTEL_ASR_PUSH_LED_POS_000` | Traction Control (ASR) Touch Button Position (Alias) | PSA-coded alias for the Traction Control (ASR) touchscreen button grid position, unpacked from the same telecoding bits as 0x9C82. | Unsigned | Car + sidebar | Firmware |
+| `0x9C84` | `E7Z` | `ERG_OVIP_E7Z_BTEL_ASR_PUSH_LED_000` | Traction Control (ASR) Touch Button (Alias) | PSA-coded alias for the Traction Control (ASR) touchscreen button visibility bit, unpacked from the same telecoding bit as 0x9C83. | `00` Off, `01` On | Car only | Firmware |
+| `0x9C85` | `E7X` | `ERG_OVIP_E7X_BTEL_ASR_PUSH_LED_PANEL_000` | Traction Control (ASR) Physical Dashboard Button (Alias) | PSA-coded alias for the Traction Control (ASR) physical dashboard button flag, unpacked from the same telecoding bit as 0x9C81. | `00` Absent (Primary touchscreen list); `01` Present (Secondary list / physical button) | Car only | Firmware |
+| `0x9C86` | `E7Y` | `ERG_OVIP_E7Y_BTEL_ASR_PUSH_LED_POS_000` | Traction Control (ASR) Touch Button Position (Alias) | PSA-coded alias for the Traction Control (ASR) touchscreen button grid position, unpacked from the same telecoding bits as 0x9C82. | Unsigned | Car only | Firmware |
 | `0x9F80` | `DM9` | `ERG_DM9_BTEL_DAT_DG_LKA_PUSH_LED_000` | Lane Keeping Assist (LKA) Touch Button | Enables the active Lane Keeping Assist on/off toggle tile in the Driving Functions menu. | `00` Off, `01` On | Car + sidebar | Tested |
 | `0x9F81` | `DMW` | `ERG_DMW_BTEL_DG_LKA_PUSH_PANEL_000` | Lane Keeping Assist (LKA) Physical Dashboard Button | Indicates whether a physical dashboard button controls Lane Keeping Assist, moving the touchscreen tile to the secondary list when set. | `00` Absent (Primary touchscreen list); `01` Present (Secondary list / physical button) | Car + sidebar | Firmware |
 | `0x9F82` | `DML` | `ERG_DML_BTEL_DG_LKA_PUSH_POS_000` | Lane Keeping Assist (LKA) Touch Button Position | Sets the 1-based display slot position of the Lane Keeping Assist toggle tile in the Driving Functions menu. | Unsigned | Car + sidebar | Tested |
@@ -284,7 +294,7 @@ Catalog summary: **767** keys (586 present in the reference car's secured coding
 
 | ID | PSA | Resource | Name | Summary | Values | Scope | Source |
 |---|---|---|---|---|---|---|---|
-| `0x8090` | - | `ERG_OVIP_SSW_TELECODING_FCT_CAFR` | Automatic High-Beam Assist Telecoding Block | Packed telecoding byte bundling automatic high-beam assist touch button, physical switch (bit 6, DMZ), and menu position settings. | Raw hex | Car + sidebar | Firmware |
+| `0x8090` | - | `ERG_OVIP_SSW_TELECODING_FCT_CAFR` | Automatic High-Beam Assist Telecoding Block | Packed telecoding byte bundling automatic high-beam assist touch button, physical switch (bit 6, DMZ), and menu position settings. | Raw hex | Car only | Firmware |
 | `0x8980` | `D8L` | `ERG_OVIP_D8L_BTEL_ATT_DG_CAFR_PUSH_000` | Auto High-Beam Touch Button | Controls whether the automatic high-beam assistant toggle button appears in the driving-aids menu. | `00` Off, `01` On | Car + sidebar | Firmware |
 | `0x8981` | `DMZ` | `ERG_OVIP_DMZ_BTEL_DG_CAFR_PUSH_PANEL_000` | Auto High-Beam Physical Button | Indicates whether the vehicle is fitted with a dedicated hardware button for the automatic high-beam assistant. | `00` Off, `01` On | Car + sidebar | Firmware |
 | `0x8982` | `DMO` | `ERG_OVIP_DMO_BTEL_DG_CAFR_PUSH_POS_000` | Auto High-Beam Touch Button Position | Sets the grid slot index of the automatic high-beam assistant button inside the driving-aids screen. | Unsigned | Car + sidebar | Firmware |
@@ -304,9 +314,9 @@ Catalog summary: **767** keys (586 present in the reference car's secured coding
 
 | ID | PSA | Resource | Name | Summary | Values | Scope | Source |
 |---|---|---|---|---|---|---|---|
-| `0x8093` | - | `ERG_OVIP_SSW_TELECODING_FCT_CLIM` | Climate Telecoding Packed Block | Packed diagnostic data block bundling all cabin climate-control feature switches and zoning options. | Binary block | Car + sidebar | Firmware |
-| `0x80AD` | - | `ERG_OVIP_SSW_TELECODING_FCT_ION` | Air Quality & Fragrance Telecoding Block | Packed diagnostic data block combining air ionizer, cabin fragrance diffuser, and climate status bar toggles. | Raw hex | Car + sidebar | Firmware |
-| `0x80AE` | - | `ERG_OVIP_SSW_TELECODING_FCT_PPS` | Polysensorial Ambiance Telecoding Block | Packed diagnostic data block storing activation flags for the Polysensorial Pack ambiance, massage seats, and dynamic mode. | Raw hex | Car + sidebar | Firmware |
+| `0x8093` | - | `ERG_OVIP_SSW_TELECODING_FCT_CLIM` | Climate Telecoding Packed Block | Packed diagnostic data block bundling all cabin climate-control feature switches and zoning options. | Binary block | Car only | Firmware |
+| `0x80AD` | - | `ERG_OVIP_SSW_TELECODING_FCT_ION` | Air Quality & Fragrance Telecoding Block | Packed diagnostic data block combining air ionizer, cabin fragrance diffuser, and climate status bar toggles. | Raw hex | Car only | Firmware |
+| `0x80AE` | - | `ERG_OVIP_SSW_TELECODING_FCT_PPS` | Polysensorial Ambiance Telecoding Block | Packed diagnostic data block storing activation flags for the Polysensorial Pack ambiance, massage seats, and dynamic mode. | Raw hex | Car only | Firmware |
 | `0x8D80` | `DG5` | `ERG_OVIP_DG5_BTEL_CLIM_ACTIVATION_000` | Climate Menu Activation | Enables or disables the touchscreen climate-control application and vehicle HVAC integration. | `00` Off, `01` On | Car + sidebar | Tested |
 | `0x8D81` | `D8V` | `ERG_OVIP_BTEL_ATT_DG_TYPE_MIX_000` | Temperature Mixing Zones | Selects whether cabin temperature mixing is single-zone or independent left and right dual-zone. | `00` Single-zone (Monozone); `01` Dual-zone (Bi-zone) | Car + sidebar | Tested |
 | `0x8D82` | `D90` | `ERG_OVIP_D90_BTEL_ATT_DG_PRES_AQS_000` | Air Quality Sensor (AQS) | Indicates whether the vehicle is equipped with an automatic cabin air quality sensor for automatic recirculation. | `00` Off, `01` On | Car + sidebar | Firmware |
@@ -437,7 +447,7 @@ Catalog summary: **767** keys (586 present in the reference car's secured coding
 
 | ID | PSA | Resource | Name | Summary | Values | Scope | Source |
 |---|---|---|---|---|---|---|---|
-| `0x80A2` | - | `ERG_OVIP_SSW_TELECODING_FCT_OBC` | Packed On-Board Computer & Clock Telecoding Zone | Packs all 18 on-board computer, maintenance, date, time, and time-zone telecoding flags into a 5-byte diagnostic block. | Binary block | Car + sidebar | Firmware |
+| `0x80A2` | - | `ERG_OVIP_SSW_TELECODING_FCT_OBC` | Packed On-Board Computer & Clock Telecoding Zone | Packs all 18 on-board computer, maintenance, date, time, and time-zone telecoding flags into a 5-byte diagnostic block. | Binary block | Car only | Firmware |
 | `0xA480` | `DNF` | `ERG_DNF_BTEL_DAT_DG_TYRES_PRES_000` | On-Board Computer Tire Pressure Display | Enables display of tire pressure status information within the on-board computer screens. | `00` Off, `01` On | Car + sidebar | Firmware |
 | `0xA481` | `DNE` | `ERG_DNE_BTEL_DAT_DG_UREA_000` | AdBlue / Urea Level Display | Enables reporting of the diesel exhaust fluid level in the vehicle status and on-board computer menus. | `00` Off, `01` On | Car + sidebar | Reference |
 | `0xA482` | `DUD` | `ERG_DUD_BTEL_OBC_PERMANENTPAGE_000` | Permanent On-Board Computer Page | Allows the on-board computer trip page to remain permanently displayed on the touchscreen rather than timing out. | `00` Off, `01` On | Car + sidebar | Firmware |
@@ -475,7 +485,7 @@ Catalog summary: **767** keys (586 present in the reference car's secured coding
 
 | ID | PSA | Resource | Name | Summary | Values | Scope | Source |
 |---|---|---|---|---|---|---|---|
-| `0x809D` | - | `ERG_OVIP_SSW_TELECODING_FCT_LANG` | Packed Language Telecoding Zone | Packs the default interface language and the language-and-units menu visibility flag (bit 1, DRJ) into a single diagnostic telecoding byte. | Raw hex | Car + sidebar | Firmware |
+| `0x809D` | - | `ERG_OVIP_SSW_TELECODING_FCT_LANG` | Packed Language Telecoding Zone | Packs the default interface language and the language-and-units menu visibility flag (bit 1, DRJ) into a single diagnostic telecoding byte. | Raw hex | Car only | Firmware |
 | `0x9E83` | `DNJ` | `ERG_OVIP_DNJ_BTEL_DAT_DNN_BTEL_DAT_DG_LANGUAGE_0000` | Default System Language | Selects the fallback interface language applied on initial startup or after a factory reset. | `00` French; `01` English; `02` German; `03` Spanish; `04` Italian; `05` Portuguese; `06` Dutch; `07` Greek; `08` Brazilian Portuguese; `09` Polish; `0A` Trad. Chinese; `0B` Simp. Chinese; `0C` Turkish; `0D` Japanese; `0E` Russian; `0F` Czech | Car + sidebar | Firmware |
 | `0x9E85` | `DRJ` | `ERG_OVIP_DRJ_BTEL_UNITS_LANGUAGE_000` | Language and Units Menu Availability | Controls whether the user can view and change display languages and measurement units in the system settings. | `00` Off, `01` On | Car + sidebar | Tested |
 | `0xB880` | - | `ERG_OVIP_DAT_DG_ARAB` | Language Available: Arabic | Makes Arabic selectable in the head unit's system language list. | `00` Off, `01` On | Car + sidebar | Tested |
@@ -516,7 +526,7 @@ Catalog summary: **767** keys (586 present in the reference car's secured coding
 
 | ID | PSA | Resource | Name | Summary | Values | Scope | Source |
 |---|---|---|---|---|---|---|---|
-| `0x8089` | - | `ERG_OVIP_SSW_TELECODING_FCT_NAV` | Navigation Telecoding Block (Packed) | Packed diagnostic container combining navigation guidance export, speed-limit, risk-area, satellite threshold, and map-region telecoding settings. | Binary block | Car + sidebar | Firmware |
+| `0x8089` | - | `ERG_OVIP_SSW_TELECODING_FCT_NAV` | Navigation Telecoding Block (Packed) | Packed diagnostic container combining navigation guidance export, speed-limit, risk-area, satellite threshold, and map-region telecoding settings. | Binary block | Car only | Firmware |
 | `0x9580` | `BT5` | `ERG_OVIP_BT5_BTEL_ATT_DG_VITESSE_LIMIT_000` | Navigation Speed-Limit Export | Enables exporting map-database speed-limit data from the navigation system to the instrument cluster. | `00` Off, `01` On | Car + sidebar | Tested |
 | `0x9581` | `D9G` | `ERG_OVIP_D9G_BTEL_ATT_DG_EXP_NAV_CSR_000` | Cluster Turn-by-Turn Export (Icons Only) | Enables basic turn-by-turn navigation arrow export over CAN to the instrument cluster without street names. | `00` Off, `01` On | Car + sidebar | Tested |
 | `0x9582` | `D9H` | `ERG_OVIP_D9H_BTEL_ATT_DG_EXP_NAV_CAR_000` | Cluster Turn-by-Turn Export (With Street Names) | Enables turn-by-turn navigation guidance export over CAN to the instrument cluster including street names. | `00` Off, `01` On | Car + sidebar | Tested |
@@ -584,11 +594,11 @@ Catalog summary: **767** keys (586 present in the reference car's secured coding
 | `0x8007` | - | `ERG_OVIP_ENGINE_SOUND_DATA` | Engine Sound Enhancement Calibration | Stores the acoustic synthesis and filtering calibration data used for in-cabin engine sound enhancement. | Binary block | Car + sidebar | Firmware |
 | `0x8008` | - | `ERG_OVIP_AUDIO_FUNCTIONAL_EQUALIZER` | Audio Equalizer Calibration Table | Stores vehicle-specific equalizer filter coefficients applied to audio playback in the digital signal processor. | Binary block | Car + sidebar | Firmware |
 | `0x8009` | - | `ERG_OVIP_SOUND_EPICS_DATA` | Secondary Audio DSP Calibration | Stores end-of-line acoustic filter and sound distribution calibration data for the secondary audio signal processing core. | Binary block | Car + sidebar | Firmware |
-| `0x8081` | - | `ERG_OVIP_SSW_TELECODING_FCT_AUDIO` | Packed Audio Telecoding Zone | Packed diagnostic zone aggregating amplifier type, fader, microphones, automatic volume control, engine sound enhancement, and media export settings. | Binary block | Car + sidebar | Firmware |
-| `0x8083` | - | `ERG_OVIP_SSW_TELECODING_FCT_CHANGER_CD` | Packed CD Changer Telecoding Zone | Packed diagnostic zone storing the external CD changer presence coding bit. | Raw hex | Car + sidebar | Firmware |
-| `0x8086` | - | `ERG_OVIP_SSW_TELECODING_FCT_RADIO` | Packed Analog Radio Telecoding Zone | Packed diagnostic zone aggregating radio geographic region, AM band, antenna configuration, analog reception threshold, TMC service ID, and tuner export settings. | Binary block | Car + sidebar | Firmware |
-| `0x8087` | - | `ERG_OVIP_SSW_TELECODING_FCT_RADIO_NUM` | Packed Digital Radio Telecoding Zone | Packed diagnostic zone aggregating DAB digital radio waveband activation and reception threshold settings. | Binary block | Car + sidebar | Firmware |
-| `0x80B0` | - | `ERG_OVIP_SSW_TELECODING_FCT_AUDIO2` | Packed Extended Audio Telecoding Zone | Packed diagnostic zone aggregating auxiliary audio input, Mood Grid, and Live audio preset enable flags. | Raw hex | Car + sidebar | Firmware |
+| `0x8081` | - | `ERG_OVIP_SSW_TELECODING_FCT_AUDIO` | Packed Audio Telecoding Zone | Packed diagnostic zone aggregating amplifier type, fader, microphones, automatic volume control, engine sound enhancement, and media export settings. | Binary block | Car only | Firmware |
+| `0x8083` | - | `ERG_OVIP_SSW_TELECODING_FCT_CHANGER_CD` | Packed CD Changer Telecoding Zone | Packed diagnostic zone storing the external CD changer presence coding bit. | Raw hex | Car only | Firmware |
+| `0x8086` | - | `ERG_OVIP_SSW_TELECODING_FCT_RADIO` | Packed Analog Radio Telecoding Zone | Packed diagnostic zone aggregating radio geographic region, AM band, antenna configuration, analog reception threshold, TMC service ID, and tuner export settings. | Binary block | Car only | Firmware |
+| `0x8087` | - | `ERG_OVIP_SSW_TELECODING_FCT_RADIO_NUM` | Packed Digital Radio Telecoding Zone | Packed diagnostic zone aggregating DAB digital radio waveband activation and reception threshold settings. | Binary block | Car only | Firmware |
+| `0x80B0` | - | `ERG_OVIP_SSW_TELECODING_FCT_AUDIO2` | Packed Extended Audio Telecoding Zone | Packed diagnostic zone aggregating auxiliary audio input, Mood Grid, and Live audio preset enable flags. | Raw hex | Car only | Firmware |
 | `0x8480` | `BT6` | `ERG_OVIP_BT6_BTEL_ATT_DG_HIFI_000` | Hi-Fi Amplifier & Audio Architecture | Selects the installed speaker amplification architecture, including built-in outputs, Arkamys processing, or external CAN-controlled Hi-Fi amplifiers. | `00` No external amp; `01` Standard analog amp; `02` Multiplexed CAN amp; `03` Arkamys DSP; `04` Multiplexed amp (Gen 1 CN); `05` Multiplexed amp (Gen 2); `06` Multiplexed amp (Gen 3) | Car + sidebar | Firmware |
 | `0x8483` | `B8J` | `ERG_OVIP_B8J_BTEL_FADER_000` | Front/Rear Audio Fader Control | Enables or disables the front-to-rear speaker fader adjustment in the audio settings. | `00` Disabled (front speakers only); `01` Enabled | Car + sidebar | Firmware |
 | `0x8484` | `DSE` | `ERG_OVIP_DSE_BTEL_SOUNDHARMONY_000` | Sound Harmony Setting Availability | Enables display and selection of vehicle acoustic chime themes (Sound Harmony) in the system interface. | `00` Off, `01` On | Car + sidebar | Firmware |
@@ -638,11 +648,11 @@ Catalog summary: **767** keys (586 present in the reference car's secured coding
 | ID | PSA | Resource | Name | Summary | Values | Scope | Source |
 |---|---|---|---|---|---|---|---|
 | `0x1701` | - | `ERG_OIP_MMS_IPOD_USE_HOST_MODE` | Apple iPod/iPhone USB Host Mode | Allows the head unit to switch compatible Apple devices into USB host mode over iAP2 rather than staying in standard USB device mode. | `00` Disabled (USB device mode only); `01` Enabled (use USB host mode when supported) | Car only | Firmware |
-| `0x8082` | - | `ERG_OVIP_SSW_TELECODING_FCT_BT` | Packed Bluetooth Telecoding Zone | Packed diagnostic zone aggregating Bluetooth hardware presence and Bluetooth feature activation flags. | Raw hex | Car + sidebar | Firmware |
-| `0x8085` | - | `ERG_OVIP_SSW_TELECODING_FCT_INTERNET` | Packed Internet & Web Portal Telecoding Zone | Packed diagnostic zone aggregating embedded web browser, internet/intranet mode, and web portal configuration flags. | Binary block | Car + sidebar | Firmware |
-| `0x80A5` | - | `ERG_OVIP_SSW_TELECODING_FCT_WIFI` | Packed Wi-Fi Telecoding Zone | Packed diagnostic zone aggregating Wi-Fi module presence, feature activation, client mode, and access-point hotspot flags. | Raw hex | Car + sidebar | Firmware |
-| `0x80B1` | - | `ERG_OVIP_SSW_TELECODING_FCT_BTA` | Packed Telematics Box (BTA) Telecoding Zone | Packed diagnostic zone aggregating assistance-call speaker routing, information-call speaker routing, and remote vehicle management flags for the telematics box. | Raw hex | Car + sidebar | Firmware |
-| `0x80B2` | - | `ERG_OVIP_SSW_TELECODING_FCT_ANDROID` | Packed Android Auto Telecoding Zone | Packed diagnostic zone storing the Android Auto smartphone projection enable bit. | Raw hex | Car + sidebar | Firmware |
+| `0x8082` | - | `ERG_OVIP_SSW_TELECODING_FCT_BT` | Packed Bluetooth Telecoding Zone | Packed diagnostic zone aggregating Bluetooth hardware presence and Bluetooth feature activation flags. | Raw hex | Car only | Firmware |
+| `0x8085` | - | `ERG_OVIP_SSW_TELECODING_FCT_INTERNET` | Packed Internet & Web Portal Telecoding Zone | Packed diagnostic zone aggregating embedded web browser, internet/intranet mode, and web portal configuration flags. | Binary block | Car only | Firmware |
+| `0x80A5` | - | `ERG_OVIP_SSW_TELECODING_FCT_WIFI` | Packed Wi-Fi Telecoding Zone | Packed diagnostic zone aggregating Wi-Fi module presence, feature activation, client mode, and access-point hotspot flags. | Raw hex | Car only | Firmware |
+| `0x80B1` | - | `ERG_OVIP_SSW_TELECODING_FCT_BTA` | Packed Telematics Box (BTA) Telecoding Zone | Packed diagnostic zone aggregating assistance-call speaker routing, information-call speaker routing, and remote vehicle management flags for the telematics box. | Raw hex | Car only | Firmware |
+| `0x80B2` | - | `ERG_OVIP_SSW_TELECODING_FCT_ANDROID` | Packed Android Auto Telecoding Zone | Packed diagnostic zone storing the Android Auto smartphone projection enable bit. | Raw hex | Car only | Firmware |
 | `0x8780` | - | `ERG_OVIP_BTEL_BT` | Bluetooth Hardware Module Presence | Indicates that the head unit is fitted with Bluetooth radio hardware, gating Bluetooth availability alongside the Bluetooth feature toggle. | `00` Off, `01` On | Car + sidebar | Firmware |
 | `0x8781` | `APW` | `ERG_OVIP_APW_BTEL_OPTION_BLUETOOTH_000` | Bluetooth Feature Enabled | Enables or disables user-facing Bluetooth hands-free phone and audio streaming functionality. | `00` Off, `01` On | Car + sidebar | Firmware |
 | `0x88AA` | `DUZ` | `ERG_DUZ_BTEL_DIAG_ML_ON_OFF_000` | MirrorLink Smartphone Projection | Enables or disables MirrorLink smartphone screen projection over USB. | `00` Off, `01` On | Car + sidebar | Firmware |
@@ -700,10 +710,10 @@ Catalog summary: **767** keys (586 present in the reference car's secured coding
 |---|---|---|---|---|---|---|---|
 | `0x4004` | - | `ERG_OVIP_LOADING_SETUP_HWCONFIG` | Hardware Capability Mask | Declares the head unit hardware type, capability schema version, and fitted hardware interfaces including secondary video output. | Binary block | Sidebar only | Tested |
 | `0x8002` | - | `ERG_OVIP_COLOR_CORRECTION` | Display Color Correction Profile | Stores the semicolon-delimited color correction calibration profile applied to the primary display output. | ASCII text | Car + sidebar | Firmware |
-| `0x8095` | - | `ERG_OVIP_SSW_TELECODING_FCT_ECRAN_PRINCIPAL` | Primary Display Telecoding Block (Packed) | Packed diagnostic container holding the primary touchscreen panel selection byte. | Raw hex | Car + sidebar | Firmware |
-| `0x8096` | - | `ERG_OVIP_SSW_TELECODING_FCT_ECRAN_SECONDAIRE` | Secondary Display Telecoding Block (Packed) | Packed diagnostic container holding the secondary instrument-cluster display presence setting. | Unsigned | Car + sidebar | Firmware |
-| `0x80A3` | - | `ERG_OVIP_SSW_TELECODING_FCT_LUM` | Brightness Telecoding Block (Packed) | Packed diagnostic container holding the display brightness management mode flag. | Raw hex | Car + sidebar | Firmware |
-| `0x80AB` | - | `ERG_OVIP_SSW_TELECODING_FCT_LVDS` | LVDS Link Telecoding Block (Packed) | Packed diagnostic container combining LVDS speed, bus width, and video resolution coding flags for both display outputs. | Binary block | Car + sidebar | Firmware |
+| `0x8095` | - | `ERG_OVIP_SSW_TELECODING_FCT_ECRAN_PRINCIPAL` | Primary Display Telecoding Block (Packed) | Packed diagnostic container holding the primary touchscreen panel selection byte. | Raw hex | Car only | Firmware |
+| `0x8096` | - | `ERG_OVIP_SSW_TELECODING_FCT_ECRAN_SECONDAIRE` | Secondary Display Telecoding Block (Packed) | Packed diagnostic container holding the secondary instrument-cluster display presence setting. | Unsigned | Car only | Firmware |
+| `0x80A3` | - | `ERG_OVIP_SSW_TELECODING_FCT_LUM` | Brightness Telecoding Block (Packed) | Packed diagnostic container holding the display brightness management mode flag. | Raw hex | Car only | Firmware |
+| `0x80AB` | - | `ERG_OVIP_SSW_TELECODING_FCT_LVDS` | LVDS Link Telecoding Block (Packed) | Packed diagnostic container combining LVDS speed, bus width, and video resolution coding flags for both display outputs. | Binary block | Car only | Firmware |
 | `0x88B6` | `EIO` | `ERG_OVIP_EIO_BTEL_PERSO_CFG_000` | Instrument Cluster Personalization Menu | Enables the settings screen that lets the driver choose which widgets appear in the digital instrument cluster's Personal view. | `00` Off, `01` On | Car + sidebar | Tested |
 | `0x8F81` | `DBM` | `ERG_OVIP_DBM_BTEL_ATT_DG_CHX_CAL_ECRAN_000` | Primary Touchscreen Panel Type | Selects the primary dashboard touchscreen hardware variant and its corresponding LVDS panel timing preset. | `00` Default 7-inch (DGT7, 18-bit); `01` DG4TP / DGT4 (18-bit); `02` DGT8C 8-inch (24-bit); `03` DGT7CFF / DGT7V (18-bit); `04` DGT7C 7-inch capacitive (18-bit) | Car + sidebar | Firmware |
 | `0x9080` | `DBZ` | `ERG_OVIP_DBZ_BTEL_ATT_DG_ECRAN_SECOND_000` | Secondary Cluster Display Present | Enables secondary LVDS video output and cluster display integration for vehicles equipped with a digital panoramic instrument cluster. | `00` Off, `01` On | Car + sidebar | Tested |
@@ -789,7 +799,7 @@ Catalog summary: **767** keys (586 present in the reference car's secured coding
 | ID | PSA | Resource | Name | Summary | Values | Scope | Source |
 |---|---|---|---|---|---|---|---|
 | `0x0100` | - | `ERG_OIP_SECURITY_CRYPTOKEY` | Encrypted Storage Security Key | Stores the hardware-sealed cryptographic key blob used to unlock the head unit's encrypted storage partition at boot. | Binary block | Car only | Tested |
-| `0x80A8` | - | `ERG_OVIP_SSW_TELECODING_FCT_SPY` | Packed Diagnostic Spy & Expert Mode Telecoding Zone | Packs the engineering and expert menu activation bit for diagnostic logging and spy capture into a 1-byte telecoding block. | Raw hex | Car + sidebar | Firmware |
+| `0x80A8` | - | `ERG_OVIP_SSW_TELECODING_FCT_SPY` | Packed Diagnostic Spy & Expert Mode Telecoding Zone | Packs the engineering and expert menu activation bit for diagnostic logging and spy capture into a 1-byte telecoding block. | Raw hex | Car only | Firmware |
 | `0x80B6` | - | `ERG_OVIP_SSW_TELECODING_FCT_WAVE3` | Packed Wave 3 Features Telecoding Zone | Packs 33 newer-generation infotainment, driver-assistance, privacy, and video-link configuration flags into a 7-byte diagnostic block. | Binary block | Sidebar only | Firmware |
 | `0x80B8` | - | `ERG_OVIP_SSW_TELECODING_FCT_AIO` | Packed All-In-One Telecoding Zone | Packs the interface clock visibility flag and autonomous telematic box presence bit into a single auxiliary telecoding byte. | Raw hex | Sidebar only | Firmware |
 | `0xA780` | `DTS` | `ERG_OVIP_DTS_BTEL_SPY_CREATION_000` | Diagnostic Spy Log Creation | Controls whether diagnostic spy log bundles (crash reports, traces, and screenshots) may be captured via diagnostic routines. | `00` Disallowed; `01` Allowed | Sidebar only | Firmware |

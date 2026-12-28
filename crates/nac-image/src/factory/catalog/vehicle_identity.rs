@@ -13,7 +13,7 @@ pub(super) const ENTRIES: &[CodingKeyInfo] = &[
         ValueKind::Blob,
         CodingGroup::VehicleIdentity,
         EvidenceSource::Firmware,
-        KeyScope::CarAndSidebar,
+        KeyScope::CarOnly,
     ),
     entry(
         0x8880,

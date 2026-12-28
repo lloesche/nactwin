@@ -145,7 +145,8 @@ impl EvidenceSource {
 pub enum KeyScope {
     /// Present in the reference car's secured coding container and editable in the sidebar.
     CarAndSidebar,
-    /// Present in the reference car's secured container only (application-private record).
+    /// Present in the reference car's secured container only: an application's private record, or
+    /// what follows from other settings: a zone, or a copy.
     CarOnly,
     /// Exposed as an editable firmware resource in the sidebar, absent from the car's container.
     SidebarOnly,
@@ -455,7 +456,7 @@ mod tests {
         }
         assert_eq!(count, 767, "expected all 767 catalog keys");
         assert_eq!(in_car, 586, "expected all 586 real-car secured keys");
-        assert_eq!(in_sidebar, 752, "expected all 752 sidebar-exposed keys");
+        assert_eq!(in_sidebar, 703, "expected all 703 sidebar-exposed keys");
     }
 
     #[test]

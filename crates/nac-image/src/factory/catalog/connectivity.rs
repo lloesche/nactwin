@@ -31,7 +31,7 @@ pub(super) const ENTRIES: &[CodingKeyInfo] = &[
         ValueKind::Raw,
         CodingGroup::Connectivity,
         EvidenceSource::Firmware,
-        KeyScope::CarAndSidebar,
+        KeyScope::CarOnly,
     ),
     entry(
         0x8085,
@@ -43,7 +43,7 @@ pub(super) const ENTRIES: &[CodingKeyInfo] = &[
         ValueKind::Blob,
         CodingGroup::Connectivity,
         EvidenceSource::Firmware,
-        KeyScope::CarAndSidebar,
+        KeyScope::CarOnly,
     ),
     entry(
         0x80A5,
@@ -55,7 +55,7 @@ pub(super) const ENTRIES: &[CodingKeyInfo] = &[
         ValueKind::Raw,
         CodingGroup::Connectivity,
         EvidenceSource::Firmware,
-        KeyScope::CarAndSidebar,
+        KeyScope::CarOnly,
     ),
     entry(
         0x80B1,
@@ -67,7 +67,7 @@ pub(super) const ENTRIES: &[CodingKeyInfo] = &[
         ValueKind::Raw,
         CodingGroup::Connectivity,
         EvidenceSource::Firmware,
-        KeyScope::CarAndSidebar,
+        KeyScope::CarOnly,
     ),
     entry(
         0x80B2,
@@ -79,7 +79,7 @@ pub(super) const ENTRIES: &[CodingKeyInfo] = &[
         ValueKind::Raw,
         CodingGroup::Connectivity,
         EvidenceSource::Firmware,
-        KeyScope::CarAndSidebar,
+        KeyScope::CarOnly,
     ),
     entry(
         0x8780,

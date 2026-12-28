@@ -41,7 +41,7 @@ pub(super) const ENTRIES: &[CodingKeyInfo] = &[
         ValueKind::Raw,
         CodingGroup::DisplayBrightness,
         EvidenceSource::Firmware,
-        KeyScope::CarAndSidebar,
+        KeyScope::CarOnly,
     ),
     entry(
         0x8096,
@@ -53,7 +53,7 @@ pub(super) const ENTRIES: &[CodingKeyInfo] = &[
         ValueKind::Unsigned(""),
         CodingGroup::DisplayBrightness,
         EvidenceSource::Firmware,
-        KeyScope::CarAndSidebar,
+        KeyScope::CarOnly,
     ),
     entry(
         0x80A3,
@@ -65,7 +65,7 @@ pub(super) const ENTRIES: &[CodingKeyInfo] = &[
         ValueKind::Raw,
         CodingGroup::DisplayBrightness,
         EvidenceSource::Firmware,
-        KeyScope::CarAndSidebar,
+        KeyScope::CarOnly,
     ),
     entry(
         0x80AB,
@@ -77,7 +77,7 @@ pub(super) const ENTRIES: &[CodingKeyInfo] = &[
         ValueKind::Blob,
         CodingGroup::DisplayBrightness,
         EvidenceSource::Firmware,
-        KeyScope::CarAndSidebar,
+        KeyScope::CarOnly,
     ),
     entry(
         0x88B6,

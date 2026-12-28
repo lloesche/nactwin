@@ -5,6 +5,8 @@ use std::io;
 use nac_vuc::can::Language;
 use serde_json::Value;
 
+use super::zones;
+
 /// Hex bytes by public key. Settings contain just the differences from the car.
 pub type Coding = BTreeMap<String, String>;
 /// Editable resources in stable name order.
@@ -77,6 +79,8 @@ const CAR: &[DefaultValue] = &[
     // power source (`03` = Diesel), welcome screen, ice warning (+3 °C), front/rear ODS,
     // driver restriction while moving, and expert engineering menu.
     value("Vehicle", "ERG_OVIP_E3W_BTEL_DAT_DG_CARLINE_002", "07"),
+    // Citroën, as in the flash (`factory::secured`), where the unit looks first.
+    value("Vehicle", "ERG_OVIP_DME_BTEL_DAT_DG_BRAND_CFG_000", "01"),
     value("Vehicle", "ERG_OVIP_D32_BTEL_TYPE_ENERGIE_000", "03"),
     flag("Vehicle", "ERG_OVIP_DMD_BTEL_DAT_DG_WELCOMEPAGE_C_000"),
     value("Vehicle", "ERG_OVIP_HMI_DAT_DG_ICE_WARNING_TEMP", "56"),
@@ -186,8 +190,6 @@ const CAR: &[DefaultValue] = &[
     value("Driving aids", "ERG_DMG_BTEL_DG_SAM_PUSH_POS_000", "08"),
     flag("Driving aids", "ERG_OVIP_BTEL_ASR_PUSH_LED_000"),
     value("Driving aids", "ERG_OVIP_BTEL_ASR_PUSH_LED_POS_000", "09"),
-    flag("Driving aids", "ERG_OVIP_E7Z_BTEL_ASR_PUSH_LED_000"),
-    value("Driving aids", "ERG_OVIP_E7Y_BTEL_ASR_PUSH_LED_POS_000", "09"),
     value("Driving aids", "ERG_OVIP_DRG_BTEL_INIT_DSGI_001", "01"),
     value("Driving aids", "ERG_OVIP_DMI_BTEL_DG_DGSI_PUSH_POS_000", "0A"),
     // Cruise control (40–180 km/h), speed limiter (30–180 km/h), adaptive cruise and ARTIV.
@@ -237,6 +239,9 @@ const CAR: &[DefaultValue] = &[
     flag("Audio", "ERG_OVIP_BTEL_ATT_DG_AVC_000"),
     value("Audio", "ERG_OVIP_DER_BTEL_SPEED_SVR", "FE"),
     flag("Audio", "ERG_OVIP_BTEL_ICALL_VHL_SPEAKER_000"),
+    // Both firmware defaults (`0B..` and `04`) are too large for their bits in the coding's zones.
+    value("Web portal", "ERG_OVIP_D2E_BTEL_ATT_DG_CONF_INTERNET_001", "0001"),
+    value("Audio", "ERG_OVIP_BTEL_LOI_DX_000", "01"),
     flag("Wi-Fi", "ERG_DTU_BTEL_CONNECT_WIFI_CLI_000"),
     flag("Wi-Fi", "ERG_DTW_BTEL_CONNECT_WIFI_AP_000"),
     flag("Wi-Fi", "ERG_DUU_BTEL_HW_WIFI_000"),
@@ -306,8 +311,9 @@ fn hardware_variants(descriptor: &Value, data: &str) -> Option<String> {
 pub(super) struct Resources {
     /// The switches and calibration values the user can change.
     pub editable: Catalogue,
-    /// What is fitted to the emulated unit regardless of user settings.
-    pub hardware: Coding,
+    /// What the user can't change: what is fitted to the emulated unit, and what follows from the
+    /// editable settings ([`zones::derive`]).
+    pub fixed: Coding,
 }
 
 pub(super) fn catalogue(table: &str, factory: &str, defaults: &str) -> io::Result<Resources> {
@@ -316,7 +322,7 @@ pub(super) fn catalogue(table: &str, factory: &str, defaults: &str) -> io::Resul
     let defaults: Value = serde_json::from_str(defaults)?;
     let car: BTreeMap<_, _> = car().map(|item| (item.key, item)).collect();
     let mut editable = Catalogue::new();
-    let mut hardware = Coding::new();
+    let mut fixed = Coding::new();
     for (key, descriptor) in table["resources"].as_object().ok_or_else(|| invalid("resources"))? {
         // The package can provide a configurable default on top of the factory value.
         let source = defaults["resources"].get(key).unwrap_or(&factory["resources"][key]);
@@ -331,8 +337,12 @@ pub(super) fn catalogue(table: &str, factory: &str, defaults: &str) -> io::Resul
         }
         if key == VARIANTS {
             if let Some(variants) = hardware_variants(descriptor, data) {
-                hardware.insert(key.clone(), variants);
+                fixed.insert(key.clone(), variants);
             }
+            continue;
+        }
+        if zones::is_derived(key) {
+            fixed.insert(key.clone(), data.to_ascii_uppercase());
             continue;
         }
         let preset = car.get(key.as_str()).copied();
@@ -363,7 +373,7 @@ pub(super) fn catalogue(table: &str, factory: &str, defaults: &str) -> io::Resul
             },
         );
     }
-    Ok(Resources { editable, hardware })
+    Ok(Resources { editable, fixed })
 }
 
 /// What the editor can show for the package built at startup.
@@ -371,23 +381,25 @@ pub(super) fn catalogue(table: &str, factory: &str, defaults: &str) -> io::Resul
 pub struct CodingReport {
     /// Factory and car values before applying any saved changes.
     pub catalogue: Catalogue,
-    /// Saved keys absent from the firmware or with values it cannot use.
+    /// Saved keys absent from the firmware or with values it cannot use. Without those that follow
+    /// from others: they were editable once.
     pub ignored: Vec<String>,
 }
 
 pub(super) fn effective(resources: Resources, changes: &Coding) -> (Coding, CodingReport) {
-    let Resources { editable: catalogue, hardware } = resources;
+    let Resources { editable: catalogue, fixed } = resources;
     let mut values: Coding =
         catalogue.iter().map(|(key, entry)| (key.clone(), entry.car.clone())).collect();
-    values.extend(hardware);
+    values.extend(fixed);
     let mut ignored = Vec::new();
     for (key, data) in changes {
         if catalogue.get(key).is_some_and(|entry| entry.accepts(data)) {
             values.insert(key.clone(), data.to_ascii_uppercase());
-        } else {
+        } else if !zones::is_derived(key) {
             ignored.push(key.clone());
         }
     }
+    zones::derive(&mut values);
     (values, CodingReport { catalogue, ignored })
 }
 
@@ -445,7 +457,7 @@ mod tests {
                 "size":size.to_string(),"data":"00".repeat(size)
             }}});
             let resources = catalogue(&table.to_string(), &factory.to_string(), "{}").unwrap();
-            assert!(resources.hardware.is_empty());
+            assert!(resources.fixed.is_empty());
             assert!(resources.editable.is_empty());
         }
     }
@@ -463,7 +475,7 @@ mod tests {
         }}});
         let resources =
             catalogue(&table.to_string(), &factory.to_string(), &defaults.to_string()).unwrap();
-        assert_eq!(resources.hardware[VARIANTS], "AFCFFF11223344556677");
+        assert_eq!(resources.fixed[VARIANTS], "AFCFFF11223344556677");
     }
 
     #[test]
@@ -487,6 +499,36 @@ mod tests {
             assert!(!entries.contains_key(clock));
             assert_eq!(entries["GOOD_BTEL_KEY"].car, "01");
         }
+    }
+
+    #[test]
+    fn zones_and_copies_follow_the_editable_settings() {
+        let zone = "ERG_OVIP_SSW_TELECODING_FCT_ASR";
+        let button = "ERG_OVIP_BTEL_ASR_PUSH_LED_000";
+        let copy = "ERG_OVIP_E7Z_BTEL_ASR_PUSH_LED_000";
+        let keys = [zone, button, copy];
+        let table: serde_json::Map<_, _> = keys
+            .map(|key| (key.to_owned(), serde_json::json!({"permission":"RW","max_size":"1"})))
+            .into_iter()
+            .collect();
+        let factory: serde_json::Map<_, _> = keys
+            .map(|key| (key.to_owned(), serde_json::json!({"size":"1","data":"00"})))
+            .into_iter()
+            .collect();
+        let [table, factory] =
+            [table, factory].map(|map| serde_json::json!({"resources": map}).to_string());
+        let values = |changes: &[(&str, &str)]| {
+            let changes =
+                changes.iter().map(|(key, value)| ((*key).into(), (*value).into())).collect();
+            let (values, report) = effective(catalogue(&table, &factory, "{}").unwrap(), &changes);
+            assert_eq!(report.catalogue.keys().collect::<Vec<_>>(), [button]);
+            assert!(report.ignored.is_empty());
+            keys.map(|key| values[key].clone())
+        };
+        assert_eq!(values(&[]), ["01", "01", "01"]);
+        // Saved when zones and copies were still editable.
+        assert_eq!(values(&[(copy, "00"), (zone, "FF")]), ["01", "01", "01"]);
+        assert_eq!(values(&[(button, "00"), (copy, "01")]), ["00", "00", "00"]);
     }
 
     #[test]

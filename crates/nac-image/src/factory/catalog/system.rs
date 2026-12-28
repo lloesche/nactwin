@@ -28,7 +28,7 @@ pub(super) const ENTRIES: &[CodingKeyInfo] = &[
         ValueKind::Raw,
         CodingGroup::Languages,
         EvidenceSource::Firmware,
-        KeyScope::CarAndSidebar,
+        KeyScope::CarOnly,
     ),
     entry(
         0x80A2,
@@ -40,7 +40,7 @@ pub(super) const ENTRIES: &[CodingKeyInfo] = &[
         ValueKind::Blob,
         CodingGroup::ClockUnits,
         EvidenceSource::Firmware,
-        KeyScope::CarAndSidebar,
+        KeyScope::CarOnly,
     ),
     entry(
         0x80A8,
@@ -52,7 +52,7 @@ pub(super) const ENTRIES: &[CodingKeyInfo] = &[
         ValueKind::Raw,
         CodingGroup::DiagnosticsExpert,
         EvidenceSource::Firmware,
-        KeyScope::CarAndSidebar,
+        KeyScope::CarOnly,
     ),
     entry(
         0x80B6,

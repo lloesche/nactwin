@@ -210,7 +210,7 @@ pub(super) const ENTRIES: &[CodingKeyInfo] = &[
         ValueKind::Blob,
         CodingGroup::AudioRadio,
         EvidenceSource::Firmware,
-        KeyScope::CarAndSidebar,
+        KeyScope::CarOnly,
     ),
     entry(
         0x8083,
@@ -222,7 +222,7 @@ pub(super) const ENTRIES: &[CodingKeyInfo] = &[
         ValueKind::Raw,
         CodingGroup::AudioRadio,
         EvidenceSource::Firmware,
-        KeyScope::CarAndSidebar,
+        KeyScope::CarOnly,
     ),
     entry(
         0x8086,
@@ -234,7 +234,7 @@ pub(super) const ENTRIES: &[CodingKeyInfo] = &[
         ValueKind::Blob,
         CodingGroup::AudioRadio,
         EvidenceSource::Firmware,
-        KeyScope::CarAndSidebar,
+        KeyScope::CarOnly,
     ),
     entry(
         0x8087,
@@ -246,7 +246,7 @@ pub(super) const ENTRIES: &[CodingKeyInfo] = &[
         ValueKind::Blob,
         CodingGroup::AudioRadio,
         EvidenceSource::Firmware,
-        KeyScope::CarAndSidebar,
+        KeyScope::CarOnly,
     ),
     entry(
         0x80B0,
@@ -258,7 +258,7 @@ pub(super) const ENTRIES: &[CodingKeyInfo] = &[
         ValueKind::Raw,
         CodingGroup::AudioRadio,
         EvidenceSource::Firmware,
-        KeyScope::CarAndSidebar,
+        KeyScope::CarOnly,
     ),
     entry(
         0x8480,

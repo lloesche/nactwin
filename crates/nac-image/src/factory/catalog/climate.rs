@@ -18,7 +18,7 @@ pub(super) const ENTRIES: &[CodingKeyInfo] = &[
         ValueKind::Blob,
         CodingGroup::Climate,
         EvidenceSource::Firmware,
-        KeyScope::CarAndSidebar,
+        KeyScope::CarOnly,
     ),
     entry(
         0x80AD,
@@ -30,7 +30,7 @@ pub(super) const ENTRIES: &[CodingKeyInfo] = &[
         ValueKind::Raw,
         CodingGroup::Climate,
         EvidenceSource::Firmware,
-        KeyScope::CarAndSidebar,
+        KeyScope::CarOnly,
     ),
     entry(
         0x80AE,
@@ -42,7 +42,7 @@ pub(super) const ENTRIES: &[CodingKeyInfo] = &[
         ValueKind::Raw,
         CodingGroup::Climate,
         EvidenceSource::Firmware,
-        KeyScope::CarAndSidebar,
+        KeyScope::CarOnly,
     ),
     entry(
         0x8D80,
