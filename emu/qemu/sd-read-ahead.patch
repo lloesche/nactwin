@@ -1,0 +1,119 @@
+SPDX-License-Identifier: GPL-2.0-or-later
+
+hw/sd: read multiple blocks at once
+
+The machine stands still while the card is read: the transfer runs on the CPU that started it, under
+the lock every other one needs for its devices. A read of many blocks went to the file 512 bytes at
+a time and to the controller byte by byte. One that the unit makes every few seconds to keep its
+eMMC healthy took tens of milliseconds. That is audible: the hands-free service has 40 ms of sound
+in store.
+
+So read 64 KiB at a time from the file, until something is written, and hand over whole blocks.
+
+--- a/hw/sd/sd.c
++++ b/hw/sd/sd.c
+@@ -140,6 +140,9 @@
+ QEMU_BUILD_BUG_MSG(sizeof(RPMBDataFrame) != 512,
+                    "invalid RPMBDataFrame size");
+ 
++/* How much is read from the file at a time. The machine stands still for each read. */
++#define SD_READ_AHEAD (64 * KiB)
++
+ struct SDState {
+     DeviceState parent_obj;
+ 
+@@ -196,6 +199,10 @@
+     uint32_t data_offset;
+     size_t data_size;
+     uint8_t data[512];
++    /* What was last read from the file, from offset ahead_start on. */
++    uint8_t ahead[SD_READ_AHEAD];
++    uint64_t ahead_start;
++    uint32_t ahead_len;
+     struct {
+         uint32_t write_counter;
+         uint8_t key[RPMB_KEY_MAC_LEN];
+@@ -932,6 +939,7 @@
+     sect = sd_addr_to_wpnum(size) + 1;
+ 
+     sd->state = sd_idle_state;
++    sd->ahead_len = 0;
+ 
+     /* card registers */
+     sd->rca = sd_is_emmc(sd) ? 0x0001 : 0x0000;
+@@ -1133,15 +1141,27 @@
+ {
+     trace_sdcard_read_block(addr, len);
+     addr += sd_part_offset(sd);
+-    if (!sd->blk || blk_pread(sd->blk, addr, len, sd->data, 0) < 0) {
+-        fprintf(stderr, "sd_blk_read: read error on host side\n");
++    if (addr < sd->ahead_start ||
++        addr + len > sd->ahead_start + sd->ahead_len) {
++        int64_t size = sd->blk ? blk_getlength(sd->blk) : 0;
++        uint32_t want = size > (int64_t)addr ? MIN(size - addr, SD_READ_AHEAD) : 0;
++
++        sd->ahead_len = 0;
++        if (want < len || blk_pread(sd->blk, addr, want, sd->ahead, 0) < 0) {
++            fprintf(stderr, "sd_blk_read: read error on host side\n");
++            return;
++        }
++        sd->ahead_start = addr;
++        sd->ahead_len = want;
+     }
++    memcpy(sd->data, sd->ahead + (addr - sd->ahead_start), len);
+ }
+ 
+ static void sd_blk_write(SDState *sd, uint64_t addr, uint32_t len)
+ {
+     trace_sdcard_write_block(addr, len);
+     addr += sd_part_offset(sd);
++    sd->ahead_len = 0;
+     if (!sd->blk || blk_pwrite(sd->blk, addr, len, sd->data, 0) < 0) {
+         fprintf(stderr, "sd_blk_write: write error on host side\n");
+     }
+@@ -1308,6 +1328,7 @@
+         }
+         sd->rpmb.result.address = frame->address;
+         addr = lduw_be_p(&frame->address) * RPMB_DATA_LEN + sd_part_offset(sd);
++        sd->ahead_len = 0;
+         if (blk_pwrite(sd->blk, addr, RPMB_DATA_LEN, frame->data, 0) < 0) {
+             error_report("sd_blk_write: write error on host side");
+             stw_be_p(&sd->rpmb.result.result, RPMB_RESULT_WRITE_FAILURE);
+@@ -2840,7 +2861,6 @@
+     const uint8_t dummy_byte = 0x00;
+     unsigned int partition_access;
+     uint32_t blk_len;
+-    uint8_t *value = buf;
+ 
+     if (!sd->blk || !blk_is_inserted(sd->blk)) {
+         memset(buf, dummy_byte, length);
+@@ -2881,15 +2901,15 @@
+ 
+     case 18:  /* CMD18:  READ_MULTIPLE_BLOCK */
+         /*
+-         * We will only read one byte at a time. We will be called again with
+-         * the remaining buffer.
++         * We will read to the end of the block at most. We will be called again
++         * with the remaining buffer.
+          */
+-        length = 1;
++        length = MIN(length, blk_len - sd->data_offset);
+ 
+         if (sd->data_offset == 0) {
+             if (!address_in_range(sd, "READ_MULTIPLE_BLOCK",
+                                   sd->data_start, blk_len)) {
+-                *value = dummy_byte;
++                memset(buf, dummy_byte, length);
+                 return length;
+             }
+             partition_access = sd->ext_csd[EXT_CSD_PART_CONFIG]
+@@ -2900,7 +2920,8 @@
+                 sd_blk_read(sd, sd->data_start, blk_len);
+             }
+         }
+-        *value = sd->data[sd->data_offset++];
++        memcpy(buf, sd->data + sd->data_offset, length);
++        sd->data_offset += length;
+ 
+         if (sd->data_offset >= blk_len) {
+             sd->data_start += blk_len;

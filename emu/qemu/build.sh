@@ -215,6 +215,11 @@ sed -i.orig 's/^    d->listen_ioc = QIO_CHANNEL(listen_sioc);/    d->nc.link_dow
 [ "$(grep -c 'nc.link_down = true;' "$SRC/qemu/net/stream.c")" = 3 ] ||
     fail "net/stream.c has changed; does it still need this?"
 
+# It reads the card in larger pieces (the patch says why). The ceiling keeps git from taking a
+# repository around the work dir for this tree's own.
+(cd "$SRC/qemu" && GIT_CEILING_DIRECTORIES="$SRC" git apply "$HERE/sd-read-ahead.patch") ||
+    fail "sd-read-ahead.patch doesn't apply"
+
 # QEMU has to link what the static libraries need as well.
 printf '#!/bin/sh\nexec "%s" --static "$@"\n' "$PKG_CONFIG" >"$TOOLS/bin/pkgconf-static"
 chmod +x "$TOOLS/bin/pkgconf-static"

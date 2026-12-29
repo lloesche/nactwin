@@ -95,6 +95,7 @@ for build do
             # The compiler and everything else comes from the vendor folder.
             tool binutils objdump
             tool make make
+            tool git git
             tool tar tar
             tool xz xz
             tool gzip gzip

@@ -49,7 +49,7 @@ In the Windows executable, in `qemu/`: QEMU 11.2.0 with only the parts the machi
 
 | File in `qemu/` | Source | Licence |
 |---|---|---|
-| `qemu-system-x86_64.exe` | QEMU 11.2.0 | GPL-2.0-only |
+| `qemu-system-x86_64.exe` | QEMU 11.2.0 with the changes of [`emu/qemu`](../emu/qemu) | GPL-2.0-only |
 | linked into it | GLib 2.90.3, usbredir 0.15.0 (its parser) | LGPL-2.1-or-later |
 | | proxy-libintl 0.5 | LGPL-2.0-or-later |
 | | libslirp 4.9.8, PCRE2 10.50 | BSD-3-Clause |

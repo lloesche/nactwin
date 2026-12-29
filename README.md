@@ -222,6 +222,7 @@ the update. Both ask for confirmation and keep the unit's data and profiles. See
 
 - the Linux kernel patches in `emu/kernel/*.patch`, which are GPL-2.0-only like the kernel they
   change;
+- the QEMU patches in `emu/qemu-arm/*.patch` and `emu/qemu/*.patch`, which are GPL-2.0-or-later;
 - the bundled cluster fonts in `crates/nactwin/assets/fonts/` (`Cluster260-Regular.ttf` from
   Science Gothic and `Questrial-Regular.ttf`), which are licensed under the SIL Open Font
   License 1.1 (see their `OFL.txt` files);
