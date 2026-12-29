@@ -20,6 +20,7 @@
 //! Everything but the runner's I/O is pure logic, tested on the host. See
 //! `docs/bluetooth-wifi-chip.md` for what is known of the chip and how the firmware brings it up.
 
+pub mod accmd;
 pub mod bccmd;
 pub mod bcsp;
 pub mod bluetooth;

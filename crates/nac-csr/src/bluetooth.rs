@@ -1,5 +1,5 @@
 //! The chip's Bluetooth subsystem as its host sees it: a BlueCore behind a BCSP link, answering
-//! BCCMD on channel 2 and HCI on channel 5.
+//! BCCMD on channel 2, HQ indications on channel 3, and HCI on channel 5.
 //!
 //! [`Bluetooth`] is powered on when the host enables its service; from then on it takes the
 //! host's bytes ([`receive`](Bluetooth::receive)) and gives its own ([`take_output`](Bluetooth::take_output)).
@@ -69,6 +69,7 @@ impl Bluetooth {
     /// Stops the core; everything in flight is lost.
     pub fn power_off(&mut self) {
         self.link = None;
+        self.controller.reset();
     }
 
     /// The controller (for its state).
@@ -106,6 +107,18 @@ impl Bluetooth {
                 notices.push(Notice::Bccmd(bccmd::Describe(&packet.payload).to_string()));
                 match self.bccmd.request(&packet.payload) {
                     bccmd::Outcome::Answer(answer) => link.send(channel::BCCMD, answer, now),
+                    bccmd::Outcome::RelayEnable { answer, enabled } => {
+                        if !enabled {
+                            self.controller.reset_audio();
+                        }
+                        link.send(channel::BCCMD, answer, now);
+                        let hq = bccmd::hq_indication(
+                            0,
+                            bccmd::varid::HQ_RELAY_ENABLE_READY,
+                            &[u16::from(enabled)],
+                        );
+                        link.send(channel::HQ, hq, now);
+                    }
                     bccmd::Outcome::Reset => {
                         notices.push(Notice::Reset);
                         link.restart(now);
@@ -114,6 +127,8 @@ impl Bluetooth {
                     bccmd::Outcome::Ignored => {}
                 }
             }
+            // Host answers to chip-initiated HQ indications.
+            channel::HQ => {}
             channel::HCI => {
                 if let Some(command) = Command::parse(&packet.payload) {
                     notices.push(Notice::Command(command.to_string()));
@@ -243,5 +258,80 @@ pub(crate) mod tests {
         assert!(bluetooth.receive(&[0xC0, 1, 2, 0xC0], Instant::now()).is_empty());
         assert!(bluetooth.take_output().is_empty());
         assert_eq!(bluetooth.deadline(), None);
+    }
+
+    #[test]
+    fn accmd_relay_enable_sends_hq_indication_and_serves_audio_commands() {
+        let start = Instant::now();
+        let (mut bluetooth, mut host) = established(start);
+
+        // Host enables the ACCMD relay via BCCMD SETREQ 0x487E with payload [1].
+        let enable: Vec<u8> =
+            [2u16, 9, 1, 0x487E, 0, 1, 0, 0, 0].iter().flat_map(|w| w.to_le_bytes()).collect();
+        bluetooth.receive(&host.packet(true, channel::BCCMD, &enable), start);
+        let replies = host.decode(&bluetooth.take_output());
+        assert_eq!(replies.len(), 2);
+        assert_eq!(replies[0].0.channel, channel::BCCMD);
+        let bccmd_status = u16::from_le_bytes([replies[0].1[8], replies[0].1[9]]);
+        assert_eq!(bccmd_status, 0);
+        assert_eq!(replies[1].0.channel, channel::HQ);
+        let hq_words: Vec<u16> =
+            replies[1].1.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+        assert_eq!(hq_words, [0x0000, 6, 0, bccmd::varid::HQ_RELAY_ENABLE_READY, 0, 1]);
+
+        // Host answers the HQ indication on channel 3: accepted with no dropped notice.
+        let hq_resp: Vec<u8> = [0x0001u16, 6, 0, bccmd::varid::HQ_RELAY_ENABLE_READY, 0, 1]
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
+        assert!(bluetooth.receive(&host.packet(true, channel::HQ, &hq_resp), start).is_empty());
+
+        // Host sends ACCMD STREAM_GET_SOURCE (0x0001), STREAM_GET_SINK (0x0002), STREAM_CONNECT (0x0007).
+        let hci_accmd = |opid: u16, seq: u16, args: &[u16]| -> Vec<u8> {
+            let body_bytes = (args.len() * 2) as u16;
+            let mut params = vec![0xC0 | 21];
+            params.extend_from_slice(&opid.to_le_bytes());
+            params.extend_from_slice(&body_bytes.to_le_bytes());
+            params.extend_from_slice(&seq.to_le_bytes());
+            for a in args {
+                params.extend_from_slice(&a.to_le_bytes());
+            }
+            let mut pkt = vec![0x00, 0xFC, params.len() as u8];
+            pkt.extend_from_slice(&params);
+            pkt
+        };
+
+        bluetooth
+            .receive(&host.packet(true, channel::HCI, &hci_accmd(0x0001, 1, &[2, 0, 0])), start);
+        let ev1 = host.decode(&bluetooth.take_output());
+        let src = u16::from_le_bytes([ev1[0].1[11], ev1[0].1[12]]);
+        bluetooth
+            .receive(&host.packet(true, channel::HCI, &hci_accmd(0x0002, 2, &[2, 0, 0])), start);
+        let ev2 = host.decode(&bluetooth.take_output());
+        let snk = u16::from_le_bytes([ev2[0].1[11], ev2[0].1[12]]);
+
+        let notices = bluetooth
+            .receive(&host.packet(true, channel::HCI, &hci_accmd(0x0007, 3, &[src, snk])), start);
+        assert!(
+            notices
+                .iter()
+                .any(|n| matches!(n, Notice::Command(s) if s.contains("carries no audio"))),
+            "{notices:?}"
+        );
+        host.decode(&bluetooth.take_output());
+
+        // Disabling the relay resets open handles and sends HQ ready = 0.
+        let disable: Vec<u8> =
+            [2u16, 9, 2, 0x487E, 0, 0, 0, 0, 0].iter().flat_map(|w| w.to_le_bytes()).collect();
+        bluetooth.receive(&host.packet(true, channel::BCCMD, &disable), start);
+        let replies = host.decode(&bluetooth.take_output());
+        assert_eq!(replies[1].0.channel, channel::HQ);
+        let hq_ready = u16::from_le_bytes([replies[1].1[10], replies[1].1[11]]);
+        assert_eq!(hq_ready, 0);
+
+        bluetooth.receive(&host.packet(true, channel::HCI, &hci_accmd(0x0003, 4, &[src])), start);
+        let ev_closed = host.decode(&bluetooth.take_output());
+        let status = u16::from_le_bytes([ev_closed[0].1[9], ev_closed[0].1[10]]);
+        assert_eq!(status, 1, "handle was cleared when relay was disabled");
     }
 }

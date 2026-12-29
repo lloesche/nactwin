@@ -59,6 +59,13 @@ Who uses what (`/etc/asound.conf`, `.asoundrc`, the services' configurations):
   waiting-message generator plays on `hw:soundbluetooth,0` at 8 kHz.
 - **Telephony** (`hfc`) uses `soundbluetooth` for the phone's up- and downlink; speech and voice
   recognition use `soundtexttospee` and the microphone (`hw:soundsoundgener,1`).
+  `hfc` also serves Siri and calls in CarPlay: it opens the microphone and the loudspeakers
+  (`soundbluetooth`), and exchanges the sound with CarPlay's service over the ALSA plug-in devices
+  `synchroloop-0` (from the phone) and `synchroloop-1` (to it).
+  Before it starts them, it has the Bluetooth chip run the clock of that interface, and gives up if
+  the chip doesn't confirm it. The emulated chip answers that audio control plane
+  ([`bluetooth-wifi-chip.md`](bluetooth-wifi-chip.md#the-emulated-audio-control-plane-accmd)),
+  so `hfc` opens the microphone and `synchroloop` paths for CarPlay Siri and calls.
 - The **AudioManager** (`media-audiomanager.service`, GENIVI) routes the sources through two
   plug-ins: PulseAudio's, and the DSP's (`libavPluginRoutingDirana.so`), which talks to the
   Dirana3 over I²C (bus described by the device tree's `i2c-config` node) once `avDiranaBoot.exe`
@@ -108,6 +115,11 @@ What the firmware plays leaves the machine through a **virtio sound device** (QE
   deterministic test audio into the same capture stream (immediately pausing host capture while
   queued and restoring it when drained); reading `/dev/nac_mic` reports live capture state
   transitions (`'1'`/`'0'`) to `nac-vucd` so the app can display a live microphone indicator;
+- **the ASRC's clock settings**, `capture_inclk` and `capture_outclk` in
+  `/sys/devices/soc0/soc.1/2000000.aips-bus/2000000.spba-bus/asrc_p2p.4`, take a number and give it
+  back. `hfc` chooses the recording clocks there before it opens the microphone, and opens no sound
+  device if it can't; speech recognition and Android Auto know the files too. Nothing is converted,
+  so the values have no effect;
 - other capture streams (the DSP's returns, Bluetooth) and the ASRC front end's playback run on a
   timer in the driver: capture delivers silence.
 

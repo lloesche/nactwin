@@ -78,8 +78,10 @@ Qualcomm's service driver library, linked in:
   the service, creates one queue pair (connection `0x1000`) and keeps fifty 256-byte buffers
   queued for the chip's data;
 - through that queue runs BCSP, the BlueCore serial protocol (SLIP framing, reliable channels),
-  with the transport's usual channels: BCCMD (2), HCI commands and events (5), ACL (6), SCO (7);
-- on top, Synergy bootstraps the core with BCCMD and then drives it with HCI.
+  with the transport's usual channels: BCCMD (2), HQ (3), HCI commands and events (5), ACL (6),
+  SCO (7);
+- on top, Synergy bootstraps the core with BCCMD, drives Bluetooth with HCI, and controls the
+  audio subsystem's DSP manager (DSPM) with ACCMD over HCI vendor-specific commands and events.
 
 The packet tap's requests and messages, as the library speaks them, are in
 [`ptap.rs`](../crates/nac-csr/src/ptap.rs). The Bluetooth service also owns the D-Bus name
@@ -251,6 +253,60 @@ The services' stores, `wifimgr`'s hotspot configuration (`/Data/mnt-wt/wifi/defa
 its node folder are the firmware update's, as on a unit: the update installs every
 application's resource table and default data.
 
+## The emulated audio control plane (ACCMD)
+
+The chip's audio subsystem (Kalimba / DSPM) is controlled over the existing Bluetooth BCSP link
+([`accmd.rs`](../crates/nac-csr/src/accmd.rs)); `btsvc_main_9300` does not open a separate Hydra
+service for it.
+
+1. **Relay enable:** At startup `btsvc_main_9300` sends `BCCMD SETREQ` for varid `0x487E`
+   (`ACCMD_RELAY_ENABLE`, payload `[1]` to enable or `[0]` to disable) on BCSP channel 2. The
+   chip replies with `GETRESP` (`status = 0`) on channel 2 and sends a chip-initiated HQ
+   indication (`GETREQ`, varid `0x0804`, payload `[ready]`) on BCSP channel 3. The host answers
+   the HQ indication on channel 3 (accepted silently) and then considers the audio control path
+   active.
+2. **ACCMD framing:** Requests travel on BCSP channel 5 as HCI vendor-specific commands (`0xFC00`)
+   whose first parameter byte carries vendor channel 21 and fragment flags (`0x40 | 21` first,
+   `21` middle, `0x80 | 21` last, or `0xC0 | 21` for a single-fragment message), followed by
+   three little-endian 16-bit header words (`opid`, `payload_len_bytes`, `seq_no`) and 16-bit
+   argument words. Fragments are reassembled until the last fragment arrives; no HCI Command
+   Complete is sent, and every complete message receives exactly one HCI Vendor-Specific Event
+   (`0xFF`) carrying `0xC0 | 21`, response `opid`, `payload_len_bytes`, echoed `seq_no`, `status`
+   (`0` for OK, `1` for failed), and any result words. A malformed complete message is answered
+   with `0x4003 [1]`. The service also understands a chip-initiated indication (`0x0010`, an
+   unsolicited message from an operator), which our emulator never sends.
+3. **Handles and state:** Stream source IDs carry bit `0x2000`, stream sink IDs carry `0xA000`,
+   and operator IDs are `0x4000 | (slot << 6)` so the service's operator-terminal arithmetic
+   (`opid + terminal + 0x2000` for outputs, `+ 0xA000` for inputs) stays disjoint from stream
+   endpoints. Open handles are tracked until closed or reset; any request naming a closed or
+   unknown handle fails with `status = 1`.
+4. **Control plane only:** No audio samples pass through the emulated chip. For CarPlay voice
+   (Siri / calls), the actual audio travels over the i.MX6's ALSA and `synchroloop` paths once
+   the chip confirms the PCM interface clock. Streams that would carry audio through the chip
+   itself (Bluetooth music streaming, Bluetooth HFP calls) are accepted on the control plane but
+   carry no audio; each `STREAM_CONNECT` is logged to `csr.log` with a note that it carries no
+   audio.
+
+Operations supported by `btsvc_main_9300`'s DSPM layer (source of truth: the service's request
+builders and response parsers):
+
+| Request (`opid`) | Request words | Reply (`opid`, words) | Used by |
+|---|---|---|---|
+| `0x0001` `STREAM_GET_SOURCE` | `[type, instance, channel]` | `0x4001 [status, cpid]` | Opening an audio source endpoint (e.g. PCM for CarPlay voice, SCO/L2CAP for BT audio) |
+| `0x0002` `STREAM_GET_SINK` | `[type, instance, channel]` | `0x4002 [status, cpid]` | Opening an audio sink endpoint |
+| `0x0003` `STREAM_CLOSE_SOURCE` | `[cpid]` | `0x4003 [status]` | Closing a source endpoint (`cpid & 0xA000 == 0x2000`) |
+| `0x0004` `STREAM_CLOSE_SINK` | `[cpid]` | `0x4003 [status]` | Closing a sink endpoint (`cpid & 0xA000 == 0xA000`) |
+| `0x0005` `STREAM_CONFIGURE` | `[cpid, key, val_lo, val_hi]` | `0x4003 [status]` | Configuring endpoint parameters (sample rate, master clock, slot format) |
+| `0x0006` `STREAM_SYNC` | `[cpid1, cpid2]` | `0x4003 [status]` | Synchronising two endpoints (`cpid2 = 0` unsynchronises) |
+| `0x0007` `STREAM_CONNECT` | `[src_id, dst_id]` | `0x4004 [status, cid]` | Connecting a source (or operator output terminal) to a sink (or operator input terminal) |
+| `0x0008` `STREAM_DISCONNECT` | `[cid]` | `0x4003 [status]` | Disconnecting an active stream connection |
+| `0x000A` `OPERATOR_CREATE` | `[capability_id]` | `0x4006 [status, opid]` | Creating a DSP operator (called at startup with capability `0`) |
+| `0x000B` `OPERATOR_DESTROY` | `[count, opid_1, …]` | `0x4007 [status]` | Destroying one or more operators |
+| `0x000C` `OPERATOR_MESSAGE` | `[opid, msg_words…]` | `0x4008 [status, skipped_word, response_words…]` (a bare `[status]` is safe; the emulator returns `[0]`) | Sending a control message to an operator |
+| `0x000D` `OPERATOR_START` | `[count, opid_1, …]` | `0x4009 [status]` | Starting one or more operators |
+| `0x000E` `OPERATOR_STOP` | `[count, opid_1, …]` | `0x400A [status]` | Stopping one or more operators |
+| `0x000F` `OPERATOR_RESET` | `[count, opid_1, …]` | `0x400B [status]` | Resetting one or more operators |
+
 ## Open
 
 - **Wi-Fi configuration layers**: the real driver passes the SME the MIB files of the Wi-Fi
@@ -261,4 +317,6 @@ application's resource table and default data.
 - **Bluetooth address**: the firmware writes one into the subsystem's configuration layer, which
   the real chip reads through the driver's file server; the emulated chip takes the hardware
   info's instead.
-- **Audio**: the chip's audio subsystem (calls, music streaming) is not modelled.
+- **Audio data plane**: the audio subsystem's control plane (ACCMD) is emulated so CarPlay voice
+  (Siri / calls) opens the microphone and `synchroloop` paths, but no audio samples pass through
+  the chip itself (Bluetooth music streaming and Bluetooth calls carry no sound).

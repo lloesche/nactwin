@@ -35,6 +35,10 @@ pub mod varid {
     pub const ANALOGUE_VERSION: u16 = 0x2836;
     pub const PS_SIZE: u16 = 0x3006;
     pub const PS_CLEAR: u16 = 0x4818;
+    /// Enables or disables the ACCMD audio-subsystem relay; the chip confirms readiness via HQ.
+    pub const ACCMD_RELAY_ENABLE: u16 = 0x487E;
+    /// HQ indication sent on BCSP channel 3 once `ACCMD_RELAY_ENABLE` has taken effect.
+    pub const HQ_RELAY_ENABLE_READY: u16 = 0x0804;
     /// A persistent store key: key, length in words, stores, value.
     pub const PS: u16 = 0x7003;
 }
@@ -54,6 +58,8 @@ pub struct Identity {
 pub enum Outcome {
     /// Send this answer (a GETRESP).
     Answer(Vec<u8>),
+    /// Send this answer (a GETRESP) and notify the host of the ACCMD relay state via HQ.
+    RelayEnable { answer: Vec<u8>, enabled: bool },
     /// The core resets (no answer).
     Reset,
     /// Not a BCCMD request: dropped.
@@ -84,6 +90,7 @@ impl Bccmd {
             return Outcome::Reset;
         }
         let value = &mut words[HEADER_WORDS..];
+        let mut relay_enable = None;
         let status = match (kind, varid) {
             (GETREQ, varid::BUILD_ID) => fill(value, &[self.identity.build_id]),
             (GETREQ, varid::CHIP_VERSION) => fill(value, &[self.identity.chip_version]),
@@ -102,11 +109,22 @@ impl Bccmd {
                 }
                 None => status::BAD_REQUEST,
             },
+            (SETREQ, varid::ACCMD_RELAY_ENABLE) => match value.first() {
+                Some(&flag) => {
+                    relay_enable = Some(flag != 0);
+                    status::OK
+                }
+                None => status::BAD_REQUEST,
+            },
             _ => status::NO_SUCH_VARID,
         };
         words[0] = GETRESP;
         words[4] = status;
-        Outcome::Answer(words.iter().flat_map(|word| word.to_le_bytes()).collect())
+        let answer = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        match relay_enable {
+            Some(enabled) => Outcome::RelayEnable { answer, enabled },
+            None => Outcome::Answer(answer),
+        }
     }
 
     /// A PS request's value is key, length, stores, data: a set keeps the data, a get returns
@@ -132,6 +150,18 @@ fn fill(words: &mut [u16], value: &[u16]) -> u16 {
     }
     words[..value.len()].copy_from_slice(value);
     status::OK
+}
+
+/// Encodes a chip-initiated HQ indication (BCSP channel 3), which uses the same 16-bit
+/// little-endian word header as BCCMD: type (`GETREQ`), word length, sequence number, varid,
+/// status (`0`), followed by `payload`.
+pub fn hq_indication(seq: u16, varid: u16, payload: &[u16]) -> Vec<u8> {
+    let length = (HEADER_WORDS + payload.len()) as u16;
+    [GETREQ, length, seq, varid, status::OK]
+        .into_iter()
+        .chain(payload.iter().copied())
+        .flat_map(u16::to_le_bytes)
+        .collect()
 }
 
 fn words(message: &[u8]) -> Option<Vec<u16>> {
@@ -219,5 +249,25 @@ mod tests {
     fn messages_are_described() {
         let text = Describe(&message(&[GETREQ, 9, 4, varid::CHIP_VERSION, 0])).to_string();
         assert_eq!(text, "BCCMD GETREQ #4 varid 0x281a status 0");
+    }
+
+    #[test]
+    fn relay_enable_and_hq_indication_are_encoded() {
+        let mut bccmd = Bccmd::new(IDENTITY);
+        assert_eq!(
+            bccmd.request(&message(&[SETREQ, 6, 3, varid::ACCMD_RELAY_ENABLE, 0, 1])),
+            Outcome::RelayEnable {
+                answer: message(&[GETRESP, 6, 3, varid::ACCMD_RELAY_ENABLE, status::OK, 1]),
+                enabled: true,
+            }
+        );
+        assert_eq!(
+            answer(&mut bccmd, &[SETREQ, 5, 4, varid::ACCMD_RELAY_ENABLE, 0])[4],
+            status::BAD_REQUEST
+        );
+        assert_eq!(
+            words(&hq_indication(7, 0x0804, &[1])).unwrap(),
+            [GETREQ, 6, 7, 0x0804, status::OK, 1]
+        );
     }
 }

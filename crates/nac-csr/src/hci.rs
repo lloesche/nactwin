@@ -12,6 +12,8 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
+use crate::accmd::{self, Accmd};
+
 /// Event codes.
 mod event {
     pub const INQUIRY_COMPLETE: u8 = 0x01;
@@ -109,6 +111,7 @@ pub struct Controller {
     address: [u8; 6],
     version: Version,
     settings: Settings,
+    accmd: Accmd,
     /// Events due later, in the order they were scheduled.
     scheduled: Vec<(Instant, Vec<u8>)>,
 }
@@ -143,7 +146,13 @@ impl Controller {
     /// A controller with the public device address `address` (as written, most significant
     /// byte first).
     pub fn new(address: [u8; 6], version: Version) -> Self {
-        Self { address, version, settings: Settings::default(), scheduled: Vec::new() }
+        Self {
+            address,
+            version,
+            settings: Settings::default(),
+            accmd: Accmd::new(),
+            scheduled: Vec::new(),
+        }
     }
 
     /// Whether other devices find the controller (inquiry scan) and can connect (page scan).
@@ -159,12 +168,21 @@ impl Controller {
     /// Forgets the host's settings and what was under way, as a reset of the core does.
     pub fn reset(&mut self) {
         self.settings = Settings::default();
+        self.accmd.reset();
         self.scheduled.clear();
+    }
+
+    /// Resets the audio subsystem's ACCMD state (when its relay is disabled).
+    pub fn reset_audio(&mut self) {
+        self.accmd.reset();
     }
 
     /// Handles a command; returns the events to send now.
     pub fn command(&mut self, packet: &[u8], now: Instant) -> Vec<Vec<u8>> {
         let Some(command) = Command::parse(packet) else { return Vec::new() };
+        if command.opcode == accmd::HCI_VENDOR_COMMAND && Accmd::is_channel(command.parameters) {
+            return self.accmd.command(command.parameters).into_iter().collect();
+        }
         match self.answer(&command, now) {
             Answer::Complete(parameters) => vec![complete(command.opcode, &parameters)],
             Answer::Status(status) => vec![command_status(command.opcode, status)],
@@ -439,6 +457,9 @@ impl<'a> Command<'a> {
 
 impl fmt::Display for Command<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.opcode == accmd::HCI_VENDOR_COMMAND && Accmd::is_channel(self.parameters) {
+            return write!(f, "{}", accmd::Describe(self.parameters));
+        }
         write!(
             f,
             "HCI command {:#06x} (OGF {:#04x}, OCF {:#05x})",
@@ -551,6 +572,11 @@ mod tests {
             [vec![event::COMMAND_STATUS, 4, error::UNKNOWN_CONNECTION, 1, 0x06, 0x04]]
         );
         assert_eq!(returned(&mut controller, 0xFC00, &[]), [error::UNKNOWN_COMMAND]);
+        let accmd = controller.command(
+            &command(accmd::HCI_VENDOR_COMMAND, &[0xD5, 0x99, 0x00, 0x00, 0x00, 0x03, 0x00]),
+            Instant::now(),
+        );
+        assert_eq!(accmd, [vec![0xFF, 9, 0xD5, 0x03, 0x40, 2, 0, 3, 0, 1, 0]]);
         assert_eq!(
             returned(&mut controller, 0x0C01, &[0xFF; 8]),
             [0],

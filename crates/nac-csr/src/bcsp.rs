@@ -41,6 +41,8 @@ pub mod channel {
     pub const LINK: u8 = 1;
     /// BlueCore commands (BCCMD).
     pub const BCCMD: u8 = 2;
+    /// Host Query (HQ): chip-initiated indications and their host responses.
+    pub const HQ: u8 = 3;
     /// HCI commands (host to chip) and events (chip to host).
     pub const HCI: u8 = 5;
     /// HCI ACL data.
