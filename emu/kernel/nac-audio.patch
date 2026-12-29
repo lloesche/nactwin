@@ -50,7 +50,7 @@ diff --git a/sound/nac-audio/nac-audio.h b/sound/nac-audio/nac-audio.h
 new file mode 100644
 --- /dev/null
 +++ b/sound/nac-audio/nac-audio.h
-@@ -0,0 +1,174 @@
+@@ -0,0 +1,183 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +#ifndef _NAC_AUDIO_H
 +#define _NAC_AUDIO_H
@@ -87,8 +87,8 @@ new file mode 100644
 + */
 +#define NAC_TX_RESERVED		(NAC_HOST_PLAYBACK_STREAMS * NAC_TX_WINDOW_MIN)
 +#define NAC_NUM_CARDS			4
-+/* Deterministic PCM injection buffer for /dev/nac_mic (8 s at 16 kHz mono S16_LE). */
-+#define NAC_MIC_INJECT_BYTES	(256 * 1024)
++/* The microphone's queues: 8 s at 16 kHz. */
++#define NAC_MIC_QUEUE_SAMPLES	(128 * 1024)
 +
 +/* What carries a stream. */
 +enum nac_backend {
@@ -117,7 +117,7 @@ new file mode 100644
 +	struct virtio_snd_pcm_xfer hdr;
 +	struct virtio_snd_pcm_status status;
 +	struct nac_host_stream *hs;
-+	unsigned int period;		/* DMA ring period index owned by this transfer */
++	void *data;
 +	bool busy;			/* in the host's hands */
 +};
 +
@@ -136,6 +136,11 @@ new file mode 100644
 +	wait_queue_head_t idle;		/* woken when in_flight drops to 0 */
 +	bool prepared;			/* the host holds parameters (process context only) */
 +	bool host_started;		/* VIRTIO_SND_R_PCM_START succeeded (process context only) */
++	/* The ring the transfers go through, set while none is in flight. */
++	void *area;
++	size_t period_bytes;
++	unsigned int periods;
++	unsigned int window;		/* how many of them the host holds at a time */
 +
 +	/* Under audio->tx_lock. */
 +	bool running;			/* report periods and hand the host more */
@@ -157,6 +162,13 @@ new file mode 100644
 +	struct completion done;
 +};
 +
++/* Mono samples in a ring. Under audio->tx_lock. */
++struct nac_queue {
++	__le16 *samples;		/* NAC_MIC_QUEUE_SAMPLES of them */
++	unsigned int tail;		/* the oldest */
++	unsigned int len;
++};
++
 +/*
 + * State for the microphone capture stream (hw:soundsoundgener,1) and /dev/nac_mic.
 + * Lock order: mic.lock -> ctl_lock, mic.lock -> tx_lock.
@@ -166,23 +178,19 @@ new file mode 100644
 +	bool enabled;			/* host mic forwarding allowed (default false) */
 +	bool capturing;			/* host stream 5 currently open & running on QEMU */
 +	bool started;			/* ALSA capture stream currently triggered START */
-+	bool using_host;		/* active backend is virtio RX stream 5 (else timer) */
-+	struct hrtimer timer;
-+	struct work_struct sync_work;	/* re-syncs backend when inject_buf drains */
++	struct hrtimer timer;		/* the stream's clock, whatever its sound comes from */
++	struct work_struct sync_work;	/* re-syncs the host stream when the test PCM drains */
 +	ktime_t period;
 +	wait_queue_head_t state_wq;	/* wakes /dev/nac_mic readers when capturing flips */
++	void *host_area;		/* where the host's transfers arrive */
 +
 +	/* Under audio->tx_lock. */
 +	bool removing;			/* device is being removed: wake /dev/nac_mic readers */
 +	u64 state_seq;			/* incremented on each capturing transition */
-+	u64 base_frames;		/* frames accumulated across host <-> timer switches */
-+	bool timer_running;
-+	unsigned int timer_periods;	/* periods completed in current timer segment */
-+	u64 timer_frames;		/* frames completed in current timer segment */
-+	u8 *inject_buf;			/* ring buffer of 16 kHz mono S16_LE test PCM */
-+	size_t inject_head;
-+	size_t inject_tail;
-+	size_t inject_len;
++	unsigned int periods;		/* delivered since prepare, modulo the buffer's */
++	struct nac_queue test;		/* test PCM written to /dev/nac_mic */
++	struct nac_queue host;		/* the host's sound, on its way to the stream */
++	bool host_ready;		/* the host's queue has its reserve */
 +};
 +
 +struct nac_audio {
@@ -210,15 +218,16 @@ new file mode 100644
 +
 +int nac_rate_code(unsigned int rate);
 +int nac_ctl_stream(struct nac_audio *audio, u32 code, u32 stream);
-+int nac_ctl_set_params(struct nac_audio *audio, u32 stream, struct snd_pcm_substream *substream);
++/* The parameters of a stream: S16_LE at `rate`, through its ring. */
++int nac_ctl_set_params(struct nac_host_stream *hs, unsigned int rate, unsigned int channels);
 +void nac_vq_fill(struct nac_host_stream *hs);
 +bool nac_host_idle(struct nac_host_stream *hs);
 +int nac_host_release(struct nac_host_stream *hs);
 +
 +extern const struct snd_pcm_ops nac_mic_ops;
-+/* Averages L and R onto channel 0 and silences the other channels; mono stays as it is. */
-+void nac_mic_downmix(void *buf, size_t bytes, unsigned int channels);
-+void nac_mic_init(struct nac_audio *audio);
++/* Takes sound from the host's capture stream. Under tx_lock. */
++void nac_mic_receive(struct nac_audio *audio, const void *data, size_t bytes);
++int nac_mic_init(struct nac_audio *audio);
 +void nac_mic_cleanup(struct nac_audio *audio);
 +
 +int nac_asrc_init(struct nac_audio *audio);
@@ -229,7 +238,7 @@ diff --git a/sound/nac-audio/nac-audio.c b/sound/nac-audio/nac-audio.c
 new file mode 100644
 --- /dev/null
 +++ b/sound/nac-audio/nac-audio.c
-@@ -0,0 +1,928 @@
+@@ -0,0 +1,921 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * nac-audio: the head unit's sound cards, for the emulator.
@@ -501,24 +510,24 @@ new file mode 100644
 +	return -EINVAL;
 +}
 +
-+int nac_ctl_set_params(struct nac_audio *audio, u32 stream, struct snd_pcm_substream *substream)
++int nac_ctl_set_params(struct nac_host_stream *hs, unsigned int rate, unsigned int channels)
 +{
-+	struct snd_pcm_runtime *runtime = substream->runtime;
++	struct nac_audio *audio = hs->audio;
 +	struct virtio_snd_pcm_set_params *req = &audio->ctl->req.params;
-+	int rate = nac_rate_code(runtime->rate);
++	int code = nac_rate_code(rate);
 +	int rc;
 +
-+	if (rate < 0 || runtime->format != SNDRV_PCM_FORMAT_S16_LE)
-+		return -EINVAL;
++	if (code < 0)
++		return code;
 +	mutex_lock(&audio->ctl_lock);
 +	memset(req, 0, sizeof(*req));
 +	req->hdr.hdr.code = cpu_to_le32(VIRTIO_SND_R_PCM_SET_PARAMS);
-+	req->hdr.stream_id = cpu_to_le32(stream);
-+	req->buffer_bytes = cpu_to_le32(snd_pcm_lib_buffer_bytes(substream));
-+	req->period_bytes = cpu_to_le32(snd_pcm_lib_period_bytes(substream));
-+	req->channels = runtime->channels;
++	req->hdr.stream_id = cpu_to_le32(hs->id);
++	req->buffer_bytes = cpu_to_le32(hs->periods * hs->period_bytes);
++	req->period_bytes = cpu_to_le32(hs->period_bytes);
++	req->channels = channels;
 +	req->format = VIRTIO_SND_PCM_FMT_S16;
-+	req->rate = rate;
++	req->rate = code;
 +	rc = nac_ctl_send(audio, sizeof(*req), NULL, 0);
 +	mutex_unlock(&audio->ctl_lock);
 +	return rc;
@@ -585,17 +594,13 @@ new file mode 100644
 +/* Hands the host the periods that follow those it holds. Under tx_lock. */
 +void nac_vq_fill(struct nac_host_stream *hs)
 +{
-+	struct snd_pcm_runtime *runtime = hs->substream->runtime;
-+	size_t period_bytes = snd_pcm_lib_period_bytes(hs->substream);
-+	unsigned int window = nac_tx_window(runtime);
 +	struct virtqueue *vq = hs->capture ? hs->audio->rx_vq : hs->audio->tx_vq;
 +	unsigned int out_sgs = hs->capture ? 1 : 2;
 +	unsigned int in_sgs = hs->capture ? 2 : 1;
 +	bool added = false;
 +
-+	while (hs->running && hs->in_flight < window) {
++	while (hs->running && hs->in_flight < hs->window) {
 +		struct nac_xfer *xfer = NULL;
-+		unsigned int period = hs->queued % runtime->periods;
 +		struct scatterlist hdr, data, status;
 +		struct scatterlist *sgs[] = { &hdr, &data, &status };
 +		unsigned int i;
@@ -607,10 +612,10 @@ new file mode 100644
 +				xfer = &hs->xfers[i];
 +		if (!xfer)
 +			break;
-+		xfer->period = period;
++		xfer->data = hs->area + hs->queued % hs->periods * hs->period_bytes;
 +		xfer->status.status = 0;
 +		sg_init_one(&hdr, &xfer->hdr, sizeof(xfer->hdr));
-+		sg_init_one(&data, runtime->dma_area + period * period_bytes, period_bytes);
++		sg_init_one(&data, xfer->data, hs->period_bytes);
 +		sg_init_one(&status, &xfer->status, sizeof(xfer->status));
 +		if (virtqueue_add_sgs(vq, sgs, out_sgs, in_sgs, xfer, GFP_ATOMIC)) {
 +			dev_err_ratelimited(&hs->audio->vdev->dev, "%s queue full\n",
@@ -639,25 +644,16 @@ new file mode 100644
 +		virtqueue_disable_cb(vq);
 +		while ((xfer = virtqueue_get_buf(vq, &len))) {
 +			struct nac_host_stream *hs = xfer->hs;
-+			struct snd_pcm_substream *substream = hs->substream;
 +
 +			xfer->busy = false;
 +			hs->in_flight--;
-+			if (hs->running && substream && substream->runtime) {
-+				if (hs->capture) {
-+					size_t period_bytes = snd_pcm_lib_period_bytes(substream);
-+					void *dst = substream->runtime->dma_area +
-+						    xfer->period * period_bytes;
-+
-+					if (le32_to_cpu(xfer->status.status) == VIRTIO_SND_S_OK)
-+						nac_mic_downmix(dst, period_bytes,
-+								substream->runtime->channels);
-+					else
-+						memset(dst, 0, period_bytes);
-+				}
++			if (hs->running) {
++				if (!hs->capture)
++					schedule_work(&hs->elapsed);
++				else if (le32_to_cpu(xfer->status.status) == VIRTIO_SND_S_OK)
++					nac_mic_receive(audio, xfer->data, hs->period_bytes);
 +				hs->completed++;
 +				hs->last_return = ktime_get();
-+				schedule_work(&hs->elapsed);
 +				nac_vq_fill(hs);
 +			}
 +			if (!hs->in_flight)
@@ -757,7 +753,11 @@ new file mode 100644
 +		return rc;
 +	if (!nac_host_idle(hs))		/* an earlier release timed out */
 +		return -EBUSY;
-+	rc = nac_ctl_set_params(hs->audio, hs->id, substream);
++	hs->area = substream->runtime->dma_area;
++	hs->period_bytes = snd_pcm_lib_period_bytes(substream);
++	hs->periods = substream->runtime->periods;
++	hs->window = nac_tx_window(substream->runtime);
++	rc = nac_ctl_set_params(hs, substream->runtime->rate, substream->runtime->channels);
 +	if (!rc)
 +		rc = nac_ctl_stream(hs->audio, VIRTIO_SND_R_PCM_PREPARE, hs->id);
 +	if (rc)
@@ -1085,7 +1085,9 @@ new file mode 100644
 +	spin_lock_init(&audio->tx_lock);
 +	init_completion(&audio->ctl->done);
 +	nac_init_hosts(audio);
-+	nac_mic_init(audio);
++	rc = nac_mic_init(audio);
++	if (rc)
++		return rc;
 +	vdev->priv = audio;
 +
 +	rc = virtio_find_vqs(vdev, VIRTIO_SND_VQ_MAX, vqs, callbacks, names, NULL);
@@ -1162,45 +1164,70 @@ diff --git a/sound/nac-audio/nac-mic.c b/sound/nac-audio/nac-mic.c
 new file mode 100644
 --- /dev/null
 +++ b/sound/nac-audio/nac-mic.c
-@@ -0,0 +1,660 @@
+@@ -0,0 +1,621 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * nac-mic: microphone capture stream (hw:soundsoundgener,1) and /dev/nac_mic.
 + *
 + * Speech recognition opens pcm.voice (/etc/asound.conf), which takes channel 0 of
 + * hw:soundsoundgener,1 capture at 100% (the ttable's 16, in the firmware's integer-only ALSA
-+ * library), so the level passes through here unchanged. When enabled via
-+ * /sys/class/misc/nac_mic/enabled, this module forwards QEMU virtio-sound capture stream 5
-+ * (L and R averaged onto channel 0) only while ALSA has the stream triggered START, and stops
-+ * and releases stream 5 immediately on stop, close, or mute so the host microphone never stays
-+ * open while idle. Deterministic 16 kHz mono S16_LE PCM may be written to /dev/nac_mic for tests.
++ * library), so the level passes through here unchanged.
++ *
++ * The stream runs on a timer, as steadily as the unit's: the hands-free service (hfc) takes the
++ * microphone as its clock and has only 40 ms of sound in the loudspeakers' buffer. The host's
++ * sound arrives in bursts (30 ms at a time from DirectSound), so it goes through a queue with a
++ * small reserve. When enabled via /sys/class/misc/nac_mic/enabled, QEMU's virtio-sound capture
++ * stream 5 fills that queue, but only while ALSA has the stream triggered START: it is stopped and
++ * released immediately on stop, close, or mute, so the host microphone never stays open while
++ * idle. Deterministic 16 kHz mono S16_LE PCM may be written to /dev/nac_mic for tests.
 + */
 +
 +#include <linux/fs.h>
 +#include <linux/slab.h>
 +#include <linux/uaccess.h>
-+#include <linux/vmalloc.h>
 +
 +#include "nac-audio.h"
 +
-+/*
-+ * pcm.voice reads channel 0 only, so a stereo capture's average goes there and the other channels
-+ * are silent. The average of two samples always fits a sample; their sum needs the s32.
-+ */
-+void nac_mic_downmix(void *buf, size_t bytes, unsigned int channels)
++/* The host's stream: stereo in transfers of 10 ms, of which the host always holds some. */
++#define NAC_MIC_HOST_CHANNELS	2
++#define NAC_MIC_HOST_TRANSFERS	10
++#define NAC_MIC_HOST_BYTES(rate) ((rate) / 100 * NAC_MIC_HOST_CHANNELS * sizeof(__le16))
++#define NAC_MIC_RATE_MAX	48000
++/* How much of the host's sound is kept back, so that a burst may come late by as much. */
++#define NAC_MIC_RESERVE_MS	40
++
++static void nac_queue_clear(struct nac_queue *queue)
 +{
-+	__le16 *p = buf;
-+	size_t samples = bytes / sizeof(__le16);
++	queue->tail = 0;
++	queue->len = 0;
++}
++
++static void nac_queue_drop(struct nac_queue *queue, unsigned int count)
++{
++	queue->tail = (queue->tail + count) % NAC_MIC_QUEUE_SAMPLES;
++	queue->len -= count;
++}
++
++/* Returns whether there was room. */
++static bool nac_queue_push(struct nac_queue *queue, __le16 sample)
++{
++	if (queue->len == NAC_MIC_QUEUE_SAMPLES)
++		return false;
++	queue->samples[(queue->tail + queue->len++) % NAC_MIC_QUEUE_SAMPLES] = sample;
++	return true;
++}
++
++/* The average of two samples always fits a sample; their sum needs the s32. */
++void nac_mic_receive(struct nac_audio *audio, const void *data, size_t bytes)
++{
++	const __le16 *samples = data;
 +	size_t i;
 +
-+	if (channels < 2)
-+		return;
-+	for (i = 0; i + channels <= samples; i += channels) {
-+		s32 l = (s16)le16_to_cpu(p[i]);
-+		s32 r = (s16)le16_to_cpu(p[i + 1]);
++	lockdep_assert_held(&audio->tx_lock);
++	for (i = 0; i < bytes / sizeof(__le16); i += NAC_MIC_HOST_CHANNELS) {
++		s32 sum = (s16)le16_to_cpu(samples[i]) + (s16)le16_to_cpu(samples[i + 1]);
 +
-+		memset(&p[i], 0, channels * sizeof(__le16));
-+		p[i] = cpu_to_le16((u16)((l + r) / 2));
++		nac_queue_push(&audio->mic.host, cpu_to_le16((u16)(sum / 2)));
 +	}
 +}
 +
@@ -1219,41 +1246,60 @@ new file mode 100644
 +	wake_up_interruptible(&mic->state_wq);
 +}
 +
-+static bool nac_mic_has_injected(struct nac_audio *audio)
++static bool nac_mic_has_test_pcm(struct nac_audio *audio)
 +{
 +	unsigned long flags;
 +	bool has;
 +
 +	spin_lock_irqsave(&audio->tx_lock, flags);
-+	has = audio->mic.inject_len >= sizeof(__le16);
++	has = audio->mic.test.len;
 +	spin_unlock_irqrestore(&audio->tx_lock, flags);
 +	return has;
 +}
 +
-+/* Fills one DMA period from the injection ring buffer or with silence. */
-+static void nac_mic_fill_timer_period(struct nac_audio *audio, struct snd_pcm_substream *substream,
-+				      unsigned int period_idx)
++/*
++ * The queue the next period comes from: the test PCM, or else the host's, once that has the period
++ * and its reserve. After running dry it collects the reserve again. The host's clock differs a
++ * little from ours: if it is faster, the queue grows, and what is far beyond the reserve is dropped,
++ * so that the delay stays small; if it is slower, the queue runs dry once in many minutes.
++ */
++static struct nac_queue *nac_mic_source(struct nac_mic *mic, const struct snd_pcm_runtime *runtime)
++{
++	unsigned int reserve = runtime->rate * NAC_MIC_RESERVE_MS / MSEC_PER_SEC;
++	unsigned int wanted = runtime->period_size + reserve;
++
++	if (mic->test.len)
++		return &mic->test;
++	if (mic->host.len > wanted + 2 * reserve)
++		nac_queue_drop(&mic->host, mic->host.len - wanted);
++	if (mic->host.len >= wanted)
++		mic->host_ready = true;
++	else if (mic->host.len < runtime->period_size)
++		mic->host_ready = false;
++	return mic->host_ready ? &mic->host : NULL;
++}
++
++/* Fills the next period of the stream: channel 0 with the microphone, the others with silence. */
++static void nac_mic_deliver(struct nac_audio *audio, struct snd_pcm_substream *substream)
 +{
 +	struct nac_mic *mic = &audio->mic;
 +	struct snd_pcm_runtime *runtime = substream->runtime;
 +	size_t period_bytes = snd_pcm_lib_period_bytes(substream);
-+	__le16 *dst = (__le16 *)(runtime->dma_area + period_idx * period_bytes);
-+	unsigned int channels = runtime->channels;
-+	snd_pcm_uframes_t frame;
++	__le16 *dst = (__le16 *)(runtime->dma_area + mic->periods * period_bytes);
++	struct nac_queue *queue;
++	unsigned int count, i;
 +
 +	lockdep_assert_held(&audio->tx_lock);
 +	memset(dst, 0, period_bytes);
-+	if (!mic->inject_buf || mic->inject_len < sizeof(__le16))
-+		return;
-+
-+	for (frame = 0; frame < runtime->period_size && mic->inject_len >= sizeof(__le16); frame++) {
-+		u8 lo = mic->inject_buf[mic->inject_tail];
-+		u8 hi = mic->inject_buf[(mic->inject_tail + 1) % NAC_MIC_INJECT_BYTES];
-+
-+		mic->inject_tail = (mic->inject_tail + 2) % NAC_MIC_INJECT_BYTES;
-+		mic->inject_len -= 2;
-+		dst[frame * channels] = cpu_to_le16((u16)lo | ((u16)hi << 8));
++	queue = nac_mic_source(mic, runtime);
++	if (queue) {
++		count = min_t(unsigned int, queue->len, runtime->period_size);
++		for (i = 0; i < count; i++)
++			dst[i * runtime->channels] =
++				queue->samples[(queue->tail + i) % NAC_MIC_QUEUE_SAMPLES];
++		nac_queue_drop(queue, count);
 +	}
++	mic->periods = (mic->periods + 1) % runtime->periods;
 +}
 +
 +static enum hrtimer_restart nac_mic_timer_tick(struct hrtimer *timer)
@@ -1262,102 +1308,58 @@ new file mode 100644
 +	struct nac_audio *audio = container_of(mic, struct nac_audio, mic);
 +	struct nac_host_stream *hs = &audio->hosts[NAC_HOST_MIC_STREAM];
 +	unsigned long flags;
-+	bool had_injected, drained;
++	bool had_test_pcm;
++	u64 due;
 +
 +	spin_lock_irqsave(&audio->tx_lock, flags);
-+	if (!mic->timer_running || !hs->substream || !hs->substream->runtime) {
-+		spin_unlock_irqrestore(&audio->tx_lock, flags);
-+		return HRTIMER_NORESTART;
-+	}
-+	had_injected = mic->inject_len >= sizeof(__le16);
-+	nac_mic_fill_timer_period(audio, hs->substream,
-+				  mic->timer_periods % hs->substream->runtime->periods);
-+	drained = had_injected && mic->inject_len < sizeof(__le16);
-+	mic->timer_periods++;
-+	mic->timer_frames += hs->substream->runtime->period_size;
++	had_test_pcm = mic->test.len;
++	/* More than one if the timer is late, but not a whole buffer: that would look like none. */
++	due = hrtimer_forward_now(timer, mic->period);
++	due = min_t(u64, due, hs->substream->runtime->periods - 1);
++	while (due--)
++		nac_mic_deliver(audio, hs->substream);
 +	schedule_work(&hs->elapsed);
-+	if (drained && !mic->removing)
++	if (had_test_pcm && !mic->test.len && !mic->removing)
 +		schedule_work(&mic->sync_work);
 +	spin_unlock_irqrestore(&audio->tx_lock, flags);
-+	hrtimer_forward_now(timer, mic->period);
 +	return HRTIMER_RESTART;
-+}
-+
-+static void nac_mic_start_timer(struct nac_audio *audio, struct snd_pcm_substream *substream)
-+{
-+	struct nac_mic *mic = &audio->mic;
-+	struct snd_pcm_runtime *runtime = substream->runtime;
-+	unsigned long flags;
-+	unsigned int next_period;
-+
-+	lockdep_assert_held(&mic->lock);
-+	spin_lock_irqsave(&audio->tx_lock, flags);
-+	next_period = div_u64(mic->base_frames, runtime->period_size) % runtime->periods;
-+	mic->timer_periods = next_period;
-+	mic->timer_frames = 0;
-+	mic->timer_running = true;
-+	mic->using_host = false;
-+	spin_unlock_irqrestore(&audio->tx_lock, flags);
-+	hrtimer_start(&mic->timer, mic->period, HRTIMER_MODE_REL);
-+}
-+
-+static void nac_mic_stop_timer(struct nac_audio *audio)
-+{
-+	struct nac_mic *mic = &audio->mic;
-+	unsigned long flags;
-+
-+	lockdep_assert_held(&mic->lock);
-+	spin_lock_irqsave(&audio->tx_lock, flags);
-+	if (mic->timer_running) {
-+		mic->base_frames += mic->timer_frames;
-+		mic->timer_frames = 0;
-+		mic->timer_running = false;
-+	}
-+	spin_unlock_irqrestore(&audio->tx_lock, flags);
-+	hrtimer_cancel(&mic->timer);
 +}
 +
 +/* Stops (if started) and releases QEMU stream 5 so the host microphone closes at once. */
 +static void nac_mic_stop_host(struct nac_audio *audio)
 +{
 +	struct nac_host_stream *hs = &audio->hosts[NAC_HOST_MIC_STREAM];
-+	struct nac_mic *mic = &audio->mic;
 +	unsigned long flags;
 +
-+	lockdep_assert_held(&mic->lock);
-+	if (!mic->using_host && !hs->prepared)
++	lockdep_assert_held(&audio->mic.lock);
++	if (!hs->prepared)
 +		return;
 +	spin_lock_irqsave(&audio->tx_lock, flags);
-+	if (hs->running && hs->substream && hs->substream->runtime)
-+		mic->base_frames += (u64)hs->completed * hs->substream->runtime->period_size;
 +	hs->running = false;
-+	hs->completed = 0;
-+	hs->queued = 0;
-+	mic->using_host = false;
++	nac_queue_clear(&audio->mic.host);
 +	spin_unlock_irqrestore(&audio->tx_lock, flags);
 +
-+	if (hs->host_started) {
++	if (hs->host_started)
 +		nac_ctl_stream(audio, VIRTIO_SND_R_PCM_STOP, hs->id);
-+		hs->host_started = false;
-+	}
-+	if (hs->prepared)
-+		nac_host_release(hs);
++	nac_host_release(hs);
 +	nac_mic_set_capturing(audio, false);
 +}
 +
-+static int nac_mic_start_host(struct nac_audio *audio, struct snd_pcm_substream *substream)
++static int nac_mic_start_host(struct nac_audio *audio, unsigned int rate)
 +{
 +	struct nac_host_stream *hs = &audio->hosts[NAC_HOST_MIC_STREAM];
 +	struct nac_mic *mic = &audio->mic;
-+	struct snd_pcm_runtime *runtime = substream->runtime;
 +	unsigned long flags;
-+	unsigned int next_period;
 +	int rc;
 +
 +	lockdep_assert_held(&mic->lock);
 +	if (!nac_host_idle(hs))
 +		return -EBUSY;
-+	rc = nac_ctl_set_params(audio, hs->id, substream);
++	hs->area = mic->host_area;
++	hs->period_bytes = NAC_MIC_HOST_BYTES(rate);
++	hs->periods = NAC_MIC_HOST_TRANSFERS;
++	hs->window = NAC_MIC_HOST_TRANSFERS;
++	rc = nac_ctl_set_params(hs, rate, NAC_MIC_HOST_CHANNELS);
 +	if (!rc)
 +		rc = nac_ctl_stream(audio, VIRTIO_SND_R_PCM_PREPARE, hs->id);
 +	if (rc)
@@ -1365,12 +1367,10 @@ new file mode 100644
 +	hs->prepared = true;
 +
 +	spin_lock_irqsave(&audio->tx_lock, flags);
-+	next_period = div_u64(mic->base_frames, runtime->period_size) % runtime->periods;
++	mic->host_ready = false;
 +	hs->completed = 0;
-+	hs->queued = next_period;
++	hs->queued = 0;
 +	hs->running = true;
-+	hs->last_return = ktime_get();
-+	mic->using_host = true;
 +	nac_vq_fill(hs);
 +	spin_unlock_irqrestore(&audio->tx_lock, flags);
 +
@@ -1385,41 +1385,31 @@ new file mode 100644
 +}
 +
 +/*
-+ * Single reconciler for microphone capture state: keeps the host virtio stream open if and only
-+ * if ALSA is triggered START, host forwarding is enabled, and no test PCM is queued.
++ * Single reconciler for microphone capture state: the timer runs while ALSA is triggered START,
++ * and the host virtio stream is open only if, besides, host forwarding is enabled and no test PCM
++ * is queued. Without it, the stream has silence. Opening the host's microphone takes a while, so
++ * the clock starts only after that.
 + */
 +static void nac_mic_sync(struct nac_audio *audio)
 +{
 +	struct nac_host_stream *hs = &audio->hosts[NAC_HOST_MIC_STREAM];
 +	struct nac_mic *mic = &audio->mic;
-+	struct snd_pcm_substream *substream = hs->substream;
-+	bool want_host;
 +	int rc;
 +
 +	lockdep_assert_held(&mic->lock);
-+	if (!mic->started || !substream) {
-+		nac_mic_stop_timer(audio);
++	if (!mic->started)
++		hrtimer_cancel(&mic->timer);
++	if (!mic->started || !mic->enabled || nac_mic_has_test_pcm(audio)) {
 +		nac_mic_stop_host(audio);
-+		return;
-+	}
-+	want_host = mic->enabled && !nac_mic_has_injected(audio);
-+	if (want_host) {
-+		if (mic->using_host)
-+			return;
-+		nac_mic_stop_timer(audio);
-+		rc = nac_mic_start_host(audio, substream);
-+		if (rc) {
++	} else if (!hs->prepared) {
++		rc = nac_mic_start_host(audio, hs->substream->runtime->rate);
++		if (rc)
 +			dev_warn_ratelimited(&audio->vdev->dev,
 +					     "host mic capture unavailable (%d); feeding silence\n",
 +					     rc);
-+			nac_mic_start_timer(audio, substream);
-+		}
-+	} else {
-+		if (mic->using_host)
-+			nac_mic_stop_host(audio);
-+		if (!mic->timer_running)
-+			nac_mic_start_timer(audio, substream);
 +	}
++	if (mic->started && !hrtimer_active(&mic->timer))
++		hrtimer_start(&mic->timer, mic->period, HRTIMER_MODE_REL);
 +}
 +
 +static void nac_mic_resync(struct nac_audio *audio)
@@ -1447,8 +1437,6 @@ new file mode 100644
 +	struct nac_host_stream *hs = &audio->hosts[NAC_HOST_MIC_STREAM];
 +	int rc;
 +
-+	if (!nac_host_idle(hs))
-+		return -EBUSY;
 +	substream->runtime->private_data = hs;
 +	substream->runtime->hw = *desc->dir[substream->stream].hw;
 +	/* 1 when it changes the constraint: a success too, as for the ALSA core. */
@@ -1500,7 +1488,7 @@ new file mode 100644
 +	struct snd_pcm_runtime *runtime = substream->runtime;
 +	unsigned long flags;
 +
-+	if (nac_rate_code(runtime->rate) < 0 || runtime->format != SNDRV_PCM_FORMAT_S16_LE)
++	if (nac_rate_code(runtime->rate) < 0)
 +		return -EINVAL;
 +
 +	mutex_lock(&audio->mic.lock);
@@ -1509,9 +1497,7 @@ new file mode 100644
 +	audio->mic.period =
 +		ns_to_ktime(div_u64((u64)runtime->period_size * NSEC_PER_SEC, runtime->rate));
 +	spin_lock_irqsave(&audio->tx_lock, flags);
-+	audio->mic.base_frames = 0;
-+	audio->mic.timer_frames = 0;
-+	audio->mic.timer_periods = 0;
++	audio->mic.periods = 0;
 +	spin_unlock_irqrestore(&audio->tx_lock, flags);
 +	mutex_unlock(&audio->mic.lock);
 +
@@ -1546,28 +1532,16 @@ new file mode 100644
 +	}
 +}
 +
-+/*
-+ * Capture position advances strictly on completed, downmixed periods so ALSA never reads an
-+ * in-flight QEMU buffer before nac_vq_done finishes downmixing it, and switching backends on
-+ * mute never moves hw_ptr backwards.
-+ */
 +static snd_pcm_uframes_t nac_mic_pointer(struct snd_pcm_substream *substream)
 +{
-+	struct nac_host_stream *hs = nac_host_of(substream);
-+	struct nac_audio *audio = hs->audio;
-+	struct nac_mic *mic = &audio->mic;
-+	struct snd_pcm_runtime *runtime = substream->runtime;
++	struct nac_audio *audio = nac_host_of(substream)->audio;
 +	unsigned long flags;
-+	u64 frames;
++	unsigned int periods;
 +
 +	spin_lock_irqsave(&audio->tx_lock, flags);
-+	frames = mic->base_frames;
-+	if (mic->using_host)
-+		frames += (u64)hs->completed * runtime->period_size;
-+	else if (mic->timer_running)
-+		frames += mic->timer_frames;
++	periods = audio->mic.periods;
 +	spin_unlock_irqrestore(&audio->tx_lock, flags);
-+	return do_div(frames, runtime->buffer_size);
++	return periods * substream->runtime->period_size;
 +}
 +
 +const struct snd_pcm_ops nac_mic_ops = {
@@ -1607,10 +1581,8 @@ new file mode 100644
 +	/* If already capturing when opened, emit '1' immediately; if idle, wait for next change. */
 +	fd->seq = audio->mic.capturing ? 0 : audio->mic.state_seq;
 +	if (file->f_flags & O_TRUNC) {
-+		cleared = audio->mic.inject_len >= sizeof(__le16);
-+		audio->mic.inject_head = 0;
-+		audio->mic.inject_tail = 0;
-+		audio->mic.inject_len = 0;
++		cleared = audio->mic.test.len;
++		nac_queue_clear(&audio->mic.test);
 +	}
 +	spin_unlock_irqrestore(&audio->tx_lock, flags);
 +	if (cleared)
@@ -1661,50 +1633,37 @@ new file mode 100644
 +	struct nac_audio *audio = fd->audio;
 +	struct nac_mic *mic = &audio->mic;
 +	unsigned long flags;
-+	u8 *tmp;
-+	size_t chunk, space, first, copied = 0;
++	__le16 *tmp;
++	size_t chunk, copied = 0;
 +	int err = 0;
 +
 +	if (!count)
 +		return 0;
-+	if (count & 1)
++	if (count % sizeof(*tmp))
 +		return -EINVAL;
-+	chunk = min_t(size_t, count, PAGE_SIZE) & ~1UL;
++	chunk = min_t(size_t, count, PAGE_SIZE);
 +	tmp = kmalloc(chunk, GFP_KERNEL);
 +	if (!tmp)
 +		return -ENOMEM;
 +
 +	while (copied < count) {
-+		size_t n = min_t(size_t, count - copied, chunk);
++		size_t n = min_t(size_t, count - copied, chunk) / sizeof(*tmp);
++		size_t pushed = 0;
 +
-+		if (copy_from_user(tmp, buf + copied, n)) {
++		if (copy_from_user(tmp, buf + copied, n * sizeof(*tmp))) {
 +			err = -EFAULT;
 +			break;
 +		}
 +		spin_lock_irqsave(&audio->tx_lock, flags);
-+		if (mic->removing) {
++		if (mic->removing)
 +			err = -ENODEV;
-+			n = 0;
-+		} else if (!mic->inject_buf) {
-+			err = -ENOMEM;
-+			n = 0;
-+		} else {
-+			space = (NAC_MIC_INJECT_BYTES - mic->inject_len) & ~1UL;
-+			if (n > space)
-+				n = space;
-+			if (n) {
-+				first = min_t(size_t, n, NAC_MIC_INJECT_BYTES - mic->inject_head);
-+				memcpy(mic->inject_buf + mic->inject_head, tmp, first);
-+				if (n > first)
-+					memcpy(mic->inject_buf, tmp + first, n - first);
-+				mic->inject_head = (mic->inject_head + n) % NAC_MIC_INJECT_BYTES;
-+				mic->inject_len += n;
-+			}
-+		}
++		else
++			while (pushed < n && nac_queue_push(&mic->test, tmp[pushed]))
++				pushed++;
 +		spin_unlock_irqrestore(&audio->tx_lock, flags);
-+		if (!n)
++		copied += pushed * sizeof(*tmp);
++		if (pushed < n)
 +			break;
-+		copied += n;
 +	}
 +	kfree(tmp);
 +	if (copied) {
@@ -1782,35 +1741,40 @@ new file mode 100644
 +};
 +ATTRIBUTE_GROUPS(nac_mic);
 +
-+void nac_mic_init(struct nac_audio *audio)
++int nac_mic_init(struct nac_audio *audio)
 +{
 +	struct nac_mic *mic = &audio->mic;
++	struct device *dev = &audio->vdev->dev;
 +
 +	mutex_init(&mic->lock);
 +	init_waitqueue_head(&mic->state_wq);
 +	hrtimer_init(&mic->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 +	mic->timer.function = nac_mic_timer_tick;
 +	INIT_WORK(&mic->sync_work, nac_mic_sync_work);
-+	mic->inject_buf = vzalloc(NAC_MIC_INJECT_BYTES);
++	/* The device's, as the host may hold its area until the device is reset. */
++	mic->host_area = devm_kcalloc(dev, NAC_MIC_HOST_TRANSFERS,
++				      NAC_MIC_HOST_BYTES(NAC_MIC_RATE_MAX), GFP_KERNEL);
++	mic->host.samples = devm_kcalloc(dev, NAC_MIC_QUEUE_SAMPLES, sizeof(__le16), GFP_KERNEL);
++	mic->test.samples = devm_kcalloc(dev, NAC_MIC_QUEUE_SAMPLES, sizeof(__le16), GFP_KERNEL);
++	if (!mic->host_area || !mic->host.samples || !mic->test.samples)
++		return -ENOMEM;
 +
 +	audio->mic_misc.minor = MISC_DYNAMIC_MINOR;
 +	audio->mic_misc.name = "nac_mic";
 +	audio->mic_misc.fops = &nac_mic_fops;
 +	audio->mic_misc.groups = nac_mic_groups;
 +	audio->mic_misc.mode = 0600;
++	return 0;
 +}
 +
 +void nac_mic_cleanup(struct nac_audio *audio)
 +{
 +	unsigned long flags;
-+	u8 *buf;
 +
 +	/* Serialize with nac_mic_resync (mic.lock -> tx_lock) so no sync survives removal. */
 +	mutex_lock(&audio->mic.lock);
 +	spin_lock_irqsave(&audio->tx_lock, flags);
 +	WRITE_ONCE(audio->mic.removing, true);
-+	buf = audio->mic.inject_buf;
-+	audio->mic.inject_buf = NULL;
 +	spin_unlock_irqrestore(&audio->tx_lock, flags);
 +	mutex_unlock(&audio->mic.lock);
 +	wake_up_all(&audio->mic.state_wq);
@@ -1821,7 +1785,6 @@ new file mode 100644
 +	}
 +	hrtimer_cancel(&audio->mic.timer);
 +	cancel_work_sync(&audio->mic.sync_work);
-+	vfree(buf);
 +}
 diff --git a/sound/nac-audio/nac-asrc.c b/sound/nac-audio/nac-asrc.c
 new file mode 100644

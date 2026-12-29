@@ -102,19 +102,25 @@ What the firmware plays leaves the machine through a **virtio sound device** (QE
   interface's frame clock, whether the sound reaches speakers or not;
 - QEMU mixes the streams into one output, the part of the DSP's job that matters for listening;
 - **the microphone** (`hw:soundsoundgener,1` capture, opened by speech recognition via
-  `/etc/asound.conf`'s `pcm.voice` route plugin) uses the virtio sound device's first capture
-  stream (stream 5) when enabled via `/sys/class/misc/nac_mic/enabled`. For host privacy, stream 5
-  is configured and started only while the guest capture stream is actively running and enabled,
-  and is stopped and released immediately when capture stops, closes, or is muted—so the host's
-  microphone stays closed while the unit is idle or muted. `pcm.voice` reads channel 0 at its
-  recorded level: the firmware's ALSA library is built without floating point and counts route
-  gains in sixteenths, so the `16` of `ttable { 0.0 16 }` is 100 %, not a 16-fold gain. The driver
-  therefore passes the level through: it averages a stereo host capture onto channel 0 and
-  silences the other channels. When muted, the stream runs on a kernel timer delivering
-  silence. Writing raw 16 kHz mono `S16_LE` PCM to `/dev/nac_mic` feeds
-  deterministic test audio into the same capture stream (immediately pausing host capture while
-  queued and restoring it when drained); reading `/dev/nac_mic` reports live capture state
-  transitions (`'1'`/`'0'`) to `nac-vucd` so the app can display a live microphone indicator;
+  `/etc/asound.conf`'s `pcm.voice` route plugin, and by `hfc`) runs on a timer at exactly the
+  stream's rate. `hfc` takes it as its clock: with each 10 ms from the microphone it passes on the
+  next 10 ms for the loudspeakers, whose buffer has only 40 ms. The host's sound comes from the
+  virtio sound device's first capture stream (stream 5), in bursts (30 ms at a time from
+  DirectSound), so the driver queues it with a reserve of 40 ms, which delays it by about as much
+  as that and a period. If the host falls behind by more, the stream has silence until the reserve
+  is there again; what the host has recorded too much is dropped;
+- **whose microphone it is**: the host's is used when enabled via
+  `/sys/class/misc/nac_mic/enabled`, and only while the guest capture stream is actively running:
+  stream 5 is stopped and released immediately when capture stops, closes, or is muted, so the
+  host's microphone stays closed while the unit is idle or muted. When muted, the stream has
+  silence. `pcm.voice` reads channel 0 at its recorded level: the firmware's ALSA library is built
+  without floating point and counts route gains in sixteenths, so the `16` of
+  `ttable { 0.0 16 }` is 100 %, not a 16-fold gain. The driver therefore passes the level through:
+  it averages the host's stereo capture onto channel 0 and silences the other channels. Writing raw
+  16 kHz mono `S16_LE` PCM to `/dev/nac_mic` feeds deterministic test audio into the same capture
+  stream (immediately pausing host capture while queued and restoring it when drained); reading
+  `/dev/nac_mic` reports live capture state transitions (`'1'`/`'0'`) to `nac-vucd` so the app can
+  display a live microphone indicator;
 - **the ASRC's clock settings**, `capture_inclk` and `capture_outclk` in
   `/sys/devices/soc0/soc.1/2000000.aips-bus/2000000.spba-bus/asrc_p2p.4`, take a number and give it
   back. `hfc` chooses the recording clocks there before it opens the microphone, and opens no sound
