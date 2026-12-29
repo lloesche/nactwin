@@ -67,8 +67,9 @@ const CAR_VARIANTS: [u8; 10] = [0x04, 0x03, 0x1d, 0, 0, 0, 0, 0, 0, 0];
 /// Tier 3 hardware-specific items are intentionally omitted until their subsystems are emulated:
 /// - `ERG_OVIP_BT6_BTEL_ATT_DG_HIFI_000` (multiplexed external CAN amplifier, `02` in the car)
 ///   stays `00` because enabling it switches the audio stack to `SINK_MAIN_EXTERN`;
-/// - 360° panoramic camera (`ERG_OVIP_PANORAMIC_VC`, `PVC_PUSH`, `PVC_PUSH_POS = 03`) and
-///   semi-automatic CityPark (`D7L = 02`) wait until their controllers are emulated;
+/// - 360° panoramic camera (`ERG_OVIP_PANORAMIC_VC`, `PVC_PUSH`, `PVC_PUSH_POS = 03`), the reversing
+///   camera's display options (`DUB`, `DUC`) and semi-automatic CityPark (`D7L = 02`, `DMH = 01`)
+///   wait until their controllers are emulated;
 /// - binary DSP/radio/camera calibration blobs and unit-unique identifiers are never included.
 const CAR: &[DefaultValue] = &[
     // Hardware capability descriptor (`0x4004` in HWINFO): byte 1 is capability schema version
@@ -91,6 +92,18 @@ const CAR: &[DefaultValue] = &[
     // (`ovip-core-ssw-semdaemon.service`) create `/tmp/.startSEMApplication` at boot, which
     // satisfies `ConditionPathExists` and triggers `ovip-sys-spy-semapplication.service`.
     flag("Vehicle", "ERG_OVIP_DTR_BTEL_ENGINEERING_MODE_000"),
+    // The hybrid battery's gauge, coded in the car though it has no such battery.
+    value("Vehicle", "ERG_OVIP_DOA_BTEL_DG_HY_BAT_HYST_DOWN_000", "02"),
+    value("Vehicle", "ERG_OVIP_DO9_BTEL_DG_HY_BAT_HYST_UP_001", "02"),
+    value("Vehicle", "ERG_OVIP_DO7_BTEL_DAT_DG_HY_BAT_LEVEL1_000", "05"),
+    value("Vehicle", "ERG_OVIP_DO6_BTEL_DAT_DG_HY_BAT_LEVEL2_000", "12"),
+    value("Vehicle", "ERG_OVIP_DO5_BTEL_DAT_DG_HY_BAT_LEVEL3_000", "1F"),
+    value("Vehicle", "ERG_OVIP_DO4_BTEL_DAT_DG_HY_BAT_LEVEL4_000", "2C"),
+    value("Vehicle", "ERG_OVIP_DO3_BTEL_DAT_DG_HY_BAT_LEVEL5_000", "39"),
+    value("Vehicle", "ERG_OVIP_DO2_BTEL_DAT_DG_HY_BAT_LEVEL6_000", "46"),
+    value("Vehicle", "ERG_OVIP_DO1_BTEL_DAT_DG_HY_BAT_LEVEL7_000", "53"),
+    value("Vehicle", "ERG_OVIP_DO0_BTEL_DAT_DG_HY_BAT_LEVEL8_000", "5F"),
+    value("Vehicle", "ERG_OVIP_DNZ_BTEL_DAT_DG_HY_BAT_LEVEL9_000", "64"),
     // Clock: cluster alone shows the clock; settings menu, GPS sync and Berlin timezone (UTC+1).
     flag_off("Clock", "ERG_DSN_BTEL_DATE_TIME_DISP_000"),
     flag("Clock", "ERG_DSO_BTEL_DATE_TIME_MENU_000"),
@@ -102,6 +115,7 @@ const CAR: &[DefaultValue] = &[
     // `768×400` Full-screen, 3D buildings, reticle heights), display luminance curve, and media
     // / CAN navigation export (`D9I`, `DLD`, `DM4`; `BT5`/`D9G`/`D9H` are off in the car).
     flag("Display", "ERG_OVIP_DBZ_BTEL_ATT_DG_ECRAN_SECOND_000"),
+    value("Display", "ERG_OVIP_DBM_BTEL_ATT_DG_CHX_CAL_ECRAN_000", "04"),
     value("Display", "ERG_OVIP_EG6_BTEL_VIDEO_CODING_2_000", "01"),
     value("Display", "ERG_OVIP_EXPORT_NAV_VIDEO_POPUP_HEIGHT", "0190"),
     value("Display", "ERG_OVIP_EXPORT_NAV_VIDEO_POPUP_WIDTH", "0180"),
@@ -200,10 +214,13 @@ const CAR: &[DefaultValue] = &[
     value("Driving aids", "ERG_DSK_BTEL_RVV_MAX_000", "B4"),
     value("Driving aids", "ERG_DSL_BTEL_RVV_MIN_000", "28"),
     flag("Driving aids", "ERG_DSV_BTEL_CONF_RVVI_000"),
+    value("Driving aids", "ERG_OVIP_E4J_BTEL_RVV_RVVI_PUSH_LED_PO_000", "04"),
     value("Driving aids", "ERG_DSX_BTEL_RLVV_SELECTION_000", "00"),
     flag_off("Driving aids", "ERG_E03_BTEL_XVV_STOPADJUST_000"),
     value("Driving aids", "ERG_OVIP_DMU_BTEL_DG_ARTIV_PUSH_PANEL_000", "01"),
     flag("Driving aids", "ERG_OVIP_DNH_BTEL_DAT_DG_DRIVE_IVTRA_000"),
+    flag("Driving aids", "ERG_OVIP_DN0_BTEL_DG_MPD_PUSH_PANEL_000"),
+    flag("Driving aids", "ERG_DOB_BTEL_DG_ACV_PUSH_PANEL_000"),
     // Without DSF the category tiles still appear, but the unit ignores the BSI's rows.
     flag("Vehicle settings", "ERG_OVIP_DSF_BTEL_VEHICLE_000"),
     // The Drive application enumerates categories and the items in each category
@@ -233,15 +250,22 @@ const CAR: &[DefaultValue] = &[
     value("Radio", "ERG_BFO_BTEL_ANTENNE_1_000", "01"),
     value("Radio", "ERG_BFP_BTEL_ANTENNE_2_000", "01"),
     value("Radio", "ERG_BT9_BTEL_ATT_DG_SID_000", "3A"),
+    value("Radio", "ERG_BTEL_ATT_DG_RAD_NUM_SEUIL_000", "11"),
     value("Audio", "ERG_OVIP_AWG_BTEL_ENT_AUDIO_000", "01"),
     flag("Audio", "ERG_OVIP_ED3_BTEL_MOOD_GRID_000"),
     flag("Audio", "ERG_OVIP_EGQ_BTEL_AUDIO_PRESET_LIVE_000"),
     flag("Audio", "ERG_OVIP_BTEL_ATT_DG_AVC_000"),
     value("Audio", "ERG_OVIP_DER_BTEL_SPEED_SVR", "FE"),
     flag("Audio", "ERG_OVIP_BTEL_ICALL_VHL_SPEAKER_000"),
-    // Both firmware defaults (`0B..` and `04`) are too large for their bits in the coding's zones.
-    value("Web portal", "ERG_OVIP_D2E_BTEL_ATT_DG_CONF_INTERNET_001", "0001"),
+    // The firmware's default (`04`) is too large for its bits in the coding's zones.
     value("Audio", "ERG_OVIP_BTEL_LOI_DX_000", "01"),
+    value("Audio", "ERG_OVIP_BTEL_PARAM_EFF_COLOR_MOTE_000", "01"),
+    // The web portal's icon needs both flags. The reference car has the browser (`BZ3`) off, which
+    // greys the icon out: the one intended difference.
+    flag("Web portal", "ERG_OVIP_BZ3_BTEL_ATT_DG_INTERNET_000"),
+    flag("Web portal", "ERG_OVIP_EHT_BTEL_CONF_WEB_PORTAL_001"),
+    value("Web portal", "ERG_OVIP_D2E_BTEL_ATT_DG_CONF_INTERNET_001", "0001"),
+    value("Web portal", "ERG_OVIP_BZ8_BTEL_VERR_INTERNET_000", "00"),
     flag("Wi-Fi", "ERG_DTU_BTEL_CONNECT_WIFI_CLI_000"),
     flag("Wi-Fi", "ERG_DTW_BTEL_CONNECT_WIFI_AP_000"),
     flag("Wi-Fi", "ERG_DUU_BTEL_HW_WIFI_000"),
