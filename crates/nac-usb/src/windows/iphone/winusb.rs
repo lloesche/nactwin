@@ -4,31 +4,31 @@
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::ptr::{null, null_mut};
+use std::os::windows::io::AsRawHandle;
+use std::ptr::null_mut;
+use std::time::Duration;
 
-use nac_link::Stop;
 use nac_link::usbredir::Setup;
+use nac_link::{Deadline, Stop};
 use windows_sys::Win32::Devices::Usb::{
-    WINUSB_INTERFACE_HANDLE, WINUSB_SETUP_PACKET, WinUsb_AbortPipe, WinUsb_ControlTransfer,
-    WinUsb_Free, WinUsb_GetOverlappedResult, WinUsb_Initialize, WinUsb_ReadPipe,
-    WinUsb_SetCurrentAlternateSetting, WinUsb_WritePipe,
+    WINUSB_INTERFACE_HANDLE, WINUSB_SETUP_PACKET, WinUsb_ControlTransfer, WinUsb_Free,
+    WinUsb_Initialize, WinUsb_ReadPipe, WinUsb_SetCurrentAlternateSetting, WinUsb_WritePipe,
 };
-use windows_sys::Win32::Foundation::{ERROR_IO_PENDING, WAIT_OBJECT_0};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
 use windows_sys::Win32::System::IO::OVERLAPPED;
-use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
-/// How often a transfer under way looks whether it is still wanted.
-const WAIT_SLICE_MS: u32 = 100;
+use super::super::overlapped;
+
+/// For transfers that end when they are stopped.
+const FOREVER: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
 
 /// An open interface.
 pub(super) struct Interface {
     handle: WINUSB_INTERFACE_HANDLE,
     /// Closed after `handle`.
-    _file: File,
+    file: File,
 }
 
 // SAFETY: WinUSB's handles may be used by any thread, and by several at once.
@@ -38,8 +38,9 @@ unsafe impl Sync for Interface {}
 
 impl Drop for Interface {
     fn drop(&mut self) {
-        // SAFETY: the handle is ours and freed only here; no transfer is under way, as each borrows
-        // the interface until it is over.
+        // SAFETY: the handle is ours and freed only here, and no call uses it any more, as each
+        // borrows the interface. A request the driver hasn't given back has memory of its own that
+        // is never freed.
         unsafe { WinUsb_Free(self.handle) };
     }
 }
@@ -61,11 +62,17 @@ impl Interface {
         // SAFETY: the file is open, for overlapped use as WinUSB wants it, and `handle` valid for
         // the write.
         check(unsafe { WinUsb_Initialize(file.as_raw_handle(), &mut handle) })?;
-        Ok(Self { handle, _file: file })
+        Ok(Self { handle, file })
     }
 
-    /// A control request: `data` is what it sends. Returns what comes back.
-    pub fn control(&self, setup: Setup, data: &[u8]) -> io::Result<Vec<u8>> {
+    /// A control request: `data` is what it sends. Returns what comes back. A device that doesn't
+    /// answer by `deadline` is an error of kind `TimedOut`.
+    pub fn control(
+        &self,
+        setup: Setup,
+        data: &[u8],
+        deadline: Deadline<'_>,
+    ) -> io::Result<Vec<u8>> {
         let mut buffer = data.to_vec();
         buffer.resize(setup.length.into(), 0);
         let packet = WINUSB_SETUP_PACKET {
@@ -75,23 +82,16 @@ impl Interface {
             Index: setup.index,
             Length: setup.length,
         };
-        let mut length = 0;
-        // SAFETY: the handle is valid, `buffer` valid for reads and writes of the length given, and
-        // `length` for the write; without an overlapped structure the call waits for the end.
-        check(unsafe {
-            WinUsb_ControlTransfer(
-                self.handle,
-                packet,
-                buffer.as_mut_ptr(),
-                setup.length.into(),
-                &mut length,
-                null(),
-            )
+        let (handle, length) = (self.handle, setup.length.into());
+        let answer = self.request(buffer, deadline, |data, overlapped| {
+            // SAFETY: the handle is valid, and `data` valid for reads and writes of the length given.
+            unsafe { WinUsb_ControlTransfer(handle, packet, data, length, null_mut(), overlapped) }
         })?;
-        buffer.truncate(if setup.is_in() { length as usize } else { 0 });
-        Ok(buffer)
+        Ok(if setup.is_in() { answer } else { Vec::new() })
     }
 
+    /// Selects an alternate setting. The call waits for the device, and Windows documents no limit
+    /// for that and has no way to cancel it.
     pub fn set_alternate(&self, alternate: u8) -> io::Result<()> {
         // SAFETY: the handle is valid.
         check(unsafe { WinUsb_SetCurrentAlternateSetting(self.handle, alternate) })
@@ -100,63 +100,34 @@ impl Interface {
     /// One transfer of at most `length` bytes from an IN endpoint, whenever it comes, unless `stop`
     /// is set first.
     pub fn read(&self, endpoint: u8, length: usize, stop: &Stop) -> io::Result<Vec<u8>> {
-        let mut buffer = vec![0; length];
-        let (data, size) = (buffer.as_mut_ptr(), length as u32);
-        // SAFETY: the handle is valid; `buffer` is valid for writes of `size` bytes and isn't
-        // touched before `transfer` returns, which is after the end of the transfer.
-        let start = |overlapped: *const OVERLAPPED| unsafe {
-            WinUsb_ReadPipe(self.handle, endpoint, data, size, null_mut(), overlapped)
-        };
-        let received = self.transfer(endpoint, stop, start)?;
-        buffer.truncate(received);
-        Ok(buffer)
+        let (handle, size) = (self.handle, length as u32);
+        let deadline = Deadline::after(FOREVER).with_stop(stop);
+        self.request(vec![0; length], deadline, |data, overlapped| {
+            // SAFETY: the handle is valid, and `data` valid for writes of `size` bytes.
+            unsafe { WinUsb_ReadPipe(handle, endpoint, data, size, null_mut(), overlapped) }
+        })
     }
 
     /// Sends `data` to an OUT endpoint as one transfer, unless `stop` is set before it is through.
     pub fn write(&self, endpoint: u8, data: &[u8], stop: &Stop) -> io::Result<()> {
-        // SAFETY: the handle is valid, and `data` valid for reads of its length until `transfer`
-        // returns, which is after the end of the transfer.
-        let start = |overlapped: *const OVERLAPPED| unsafe {
-            let length = data.len() as u32;
-            WinUsb_WritePipe(self.handle, endpoint, data.as_ptr(), length, null_mut(), overlapped)
-        };
-        self.transfer(endpoint, stop, start).map(drop)
+        let (handle, size) = (self.handle, data.len() as u32);
+        let deadline = Deadline::after(FOREVER).with_stop(stop);
+        let sent = self.request(data.to_vec(), deadline, |data, overlapped| {
+            // SAFETY: the handle is valid, and `data` valid for reads of `size` bytes.
+            unsafe { WinUsb_WritePipe(handle, endpoint, data, size, null_mut(), overlapped) }
+        });
+        sent.map(drop)
     }
 
-    /// Starts a transfer and waits for its end, which `stop` brings about by cancelling it. Returns
-    /// the number of bytes transferred.
-    fn transfer(
+    /// Makes the request `start` starts, which uses only what it is given.
+    fn request(
         &self,
-        endpoint: u8,
-        stop: &Stop,
-        start: impl FnOnce(*const OVERLAPPED) -> i32,
-    ) -> io::Result<usize> {
-        // SAFETY: no name and no security attributes; an event that is reset by hand.
-        let event = unsafe { CreateEventW(null(), 1, 0, null()) };
-        if event.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: the event was just created and is owned by nothing else.
-        let event = unsafe { OwnedHandle::from_raw_handle(event) };
-        let overlapped = OVERLAPPED { hEvent: event.as_raw_handle(), ..Default::default() };
-        if let Err(err) = check(start(&overlapped))
-            && err.raw_os_error() != Some(ERROR_IO_PENDING as i32)
-        {
-            return Err(err);
-        }
-        // SAFETY: the event is valid.
-        while unsafe { WaitForSingleObject(event.as_raw_handle(), WAIT_SLICE_MS) } != WAIT_OBJECT_0
-        {
-            if stop.is_stopped() {
-                // Again each time, in case it came before the transfer had reached the driver.
-                // SAFETY: the handle is valid.
-                unsafe { WinUsb_AbortPipe(self.handle, endpoint) };
-            }
-        }
-        let mut length = 0;
-        // SAFETY: `overlapped` is that of the transfer, which is over; `length` is valid for the
-        // write.
-        check(unsafe { WinUsb_GetOverlappedResult(self.handle, &overlapped, &mut length, 1) })?;
-        Ok(length as usize)
+        buffer: Vec<u8>,
+        deadline: Deadline<'_>,
+        start: impl FnOnce(*mut u8, *mut OVERLAPPED) -> i32,
+    ) -> io::Result<Vec<u8>> {
+        // SAFETY: the file is open for overlapped use, WinUSB's requests are the file's, and `start`
+        // is one of the three above.
+        unsafe { overlapped::request(&self.file, buffer, deadline, start) }
     }
 }

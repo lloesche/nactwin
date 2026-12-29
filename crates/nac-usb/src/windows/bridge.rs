@@ -11,7 +11,10 @@
 //!    feeding a bounded [`BridgeEvent`] channel. The actor exclusively owns [`BridgeState`], the
 //!    outbound `usb-redir` [`Codec`], and both TCP write halves, so `USBIP_CMD_UNLINK` can never
 //!    overtake `USBIP_CMD_SUBMIT` and multi-packet QEMU batches never interleave.
-//! 4. Dropping [`UsbBridge`] (or calling [`UsbBridge::stop`]) shuts down both sockets immediately
+//! 4. An iPhone for CarPlay is only passed through until the unit has it switch roles; then
+//!    [`nac_iphone`] takes over. What fails on the way there, or takes too long, ends the bridge as
+//!    [`BridgeStatus::Interrupted`], for its owner to start afresh: nothing is repeated here.
+//! 5. Dropping [`UsbBridge`] (or calling [`UsbBridge::stop`]) shuts down both sockets immediately
 //!    via unlocked shutdown handles (unblocking even stalled writes) and joins all threads,
 //!    returning the physical USB device to Windows at once.
 
@@ -23,7 +26,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use nac_iphone::{PairingStore, PhoneAddress, Route};
+use nac_iphone::{PairingStore, PhoneAddress, Progress, Route};
 use nac_link::Stop;
 use nac_link::socket::read_within;
 use nac_link::usb_descriptor::{Configuration, configuration_total_length, parse_configuration};
@@ -45,6 +48,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 /// Timeout waiting for QEMU's `usb-redir` chardev to connect after QMP hot-plug.
 const ACCEPT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the unit may take to have an iPhone switch roles, from the moment it gets it. It takes a
+/// real one a few seconds; one that is still starting, resets the iPhone again and again, or has given
+/// it up without a word, gets it anew.
+pub(super) const ROLE_SWITCH_LIMIT: Duration = Duration::from_secs(45);
 /// Poll slice so blocking reads and connects notice shutdown promptly.
 const POLL_TIMEOUT: Duration = Duration::from_millis(200);
 /// Maximum number of USB configurations fetched at attach time.
@@ -66,8 +73,9 @@ pub enum IphoneRole<'a> {
     /// The unit would ask for it, but the server can't take the iPhone in its CarPlay mode: to the
     /// unit, it is an iPhone that can't do CarPlay.
     WithoutCarPlay,
-    /// The bridge goes on when the unit asks the iPhone to switch roles.
-    Bridged(&'a CarPlay),
+    /// The bridge goes on when the unit asks the iPhone to switch roles, which may take so long:
+    /// [`ROLE_SWITCH_LIMIT`], but for tests.
+    Bridged(&'a CarPlay, Duration),
 }
 
 /// Failure while starting a [`UsbBridge`].
@@ -108,6 +116,10 @@ impl BridgeEvent {
         }
     }
 }
+
+/// Nothing came in time.
+#[derive(Debug)]
+struct Expired;
 
 struct QueueInner {
     items: VecDeque<(BridgeEvent, usize)>,
@@ -152,15 +164,30 @@ impl EventQueue {
         Ok(())
     }
 
+    /// The next event; `None` once the queue is closed.
     fn pop(&self) -> Option<BridgeEvent> {
+        self.pop_until(None).ok().flatten()
+    }
+
+    /// The same, unless `until` comes first.
+    fn pop_until(&self, until: Option<Instant>) -> Result<Option<BridgeEvent>, Expired> {
         let mut inner = lock(&self.inner);
         while inner.items.is_empty() && !inner.closed {
-            inner = self.not_empty.wait(inner).unwrap_or_else(PoisonError::into_inner);
+            let Some(until) = until else {
+                inner = self.not_empty.wait(inner).unwrap_or_else(PoisonError::into_inner);
+                continue;
+            };
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(Expired);
+            }
+            let waited = self.not_empty.wait_timeout(inner, left);
+            inner = waited.unwrap_or_else(PoisonError::into_inner).0;
         }
-        let (event, cost) = inner.items.pop_front()?;
+        let Some((event, cost)) = inner.items.pop_front() else { return Ok(None) };
         inner.bytes = inner.bytes.saturating_sub(cost);
         self.not_full.notify_all();
-        Some(event)
+        Ok(Some(event))
     }
 
     fn close(&self) {
@@ -272,13 +299,13 @@ impl UsbBridge {
         let (requests, iphone) = match role {
             IphoneRole::Device => (CarPlayRequests::PassedOn, None),
             IphoneRole::WithoutCarPlay => (CarPlayRequests::Refused, None),
-            IphoneRole::Bridged(carplay) => {
+            IphoneRole::Bridged(carplay, limit) => {
                 let route = Route {
                     phone: PhoneAddress { server: usbip_addr, bus_id: bus_id.to_owned() },
                     unit: carplay.gadget,
                     pairings: PairingStore::new(&carplay.pairings),
                 };
-                (CarPlayRequests::Bridged, Some(route))
+                (CarPlayRequests::Bridged, Some(Iphone { route, limit }))
             }
         };
         let state = BridgeState::new(device.clone(), configurations).with_carplay(requests);
@@ -533,14 +560,24 @@ fn open_qemu_link(
     Ok((qemu_writer, qemu_reader))
 }
 
+/// What an iPhone's bridge needs to go on with CarPlay.
+struct Iphone {
+    route: Route,
+    /// How long the unit may take to have it switch roles.
+    limit: Duration,
+}
+
 fn run_bridge(
     shared: Arc<Shared>,
     listener: TcpListener,
     mut state: BridgeState,
     mut usbip_writer: TcpStream,
     usbip_reader: TcpStream,
-    iphone: Option<Route>,
+    iphone: Option<Iphone>,
 ) {
+    // An iPhone comes to the unit again and again until CarPlay runs.
+    let failed: fn(String) -> BridgeStatus =
+        if iphone.is_some() { BridgeStatus::Interrupted } else { BridgeStatus::Detached };
     let mut readers = Vec::with_capacity(2);
     let ended = (|| -> Result<BridgeStatus, String> {
         let (mut qemu_writer, qemu_reader) = open_qemu_link(&shared, &listener)?;
@@ -559,20 +596,26 @@ fn run_bridge(
                 .map_err(|err| format!("spawning USB/IP reader: {err}"))?,
         );
         let mut encode_codec = Codec::default();
-        let end =
-            actor_loop(&shared, &mut state, &mut encode_codec, &mut qemu_writer, &mut usbip_writer);
+        let end = actor_loop(
+            &shared,
+            &mut state,
+            &mut encode_codec,
+            &mut qemu_writer,
+            &mut usbip_writer,
+            iphone.as_ref().map(|iphone| iphone.limit),
+        );
         Ok(match (end, iphone) {
             (End::Unplugged(reason), _) => BridgeStatus::Unplugged(reason),
-            (End::Detached(reason), _) => BridgeStatus::Detached(reason),
-            (End::RolesSwitched, Some(route)) => {
+            (End::Detached(reason), _) => failed(reason),
+            (End::RolesSwitched, Some(Iphone { route, .. })) => {
                 // The iPhone is taken again, by its own bridge.
                 let _ = usbip_writer.shutdown(Shutdown::Both);
-                bridge_iphone(&shared, |stop, connected| nac_iphone::run(&route, stop, connected))
+                bridge_iphone(&shared, |stop, tell| nac_iphone::run(&route, stop, tell))
             }
             (End::RolesSwitched, None) => unreachable!("only an iPhone's bridge switches roles"),
         })
     })()
-    .unwrap_or_else(BridgeStatus::Detached);
+    .unwrap_or_else(failed);
 
     // Close the event queue and sockets BEFORE joining so any reader blocked in `queue.push` or
     // `stream.read` unblocks immediately.
@@ -613,17 +656,23 @@ impl Drop for CloseOnDrop<'_> {
 }
 
 /// Bridges the iPhone to the unit's own gadget with `run`, until either is gone or the endpoint is
-/// stopped, and says how it ended. The endpoint is attached again once `run` calls the function it
-/// is given. QEMU's end stays open, with no device on it.
+/// stopped, and says how it ended. The endpoint's status follows the progress `run` tells. QEMU's end
+/// stays open, with no device on it.
 fn bridge_iphone(
     shared: &Shared,
-    run: impl FnOnce(&Stop, &dyn Fn()) -> Result<(), nac_iphone::Error> + Send,
+    run: impl FnOnce(&Stop, &(dyn Fn(Progress) + Sync)) -> Result<(), nac_iphone::Error> + Send,
 ) -> BridgeStatus {
     *lock(&shared.status) = BridgeStatus::Connecting;
     thread::scope(|scope| {
         let bridge = scope.spawn(|| {
             let _ended = CloseOnDrop(&shared.queue);
-            run(&shared.stop_iphone, &|| *lock(&shared.status) = BridgeStatus::Attached)
+            run(&shared.stop_iphone, &|progress| {
+                *lock(&shared.status) = match progress {
+                    Progress::Connecting => BridgeStatus::Connecting,
+                    Progress::WaitsForUser(what) => BridgeStatus::WaitingForUser(what.to_owned()),
+                    Progress::Connected => BridgeStatus::Attached,
+                }
+            })
         });
         while let Some(event) = shared.queue.pop() {
             if let BridgeEvent::QemuClosed(_) = event {
@@ -631,35 +680,51 @@ fn bridge_iphone(
             }
         }
         match bridge.join() {
-            Ok(Ok(())) => BridgeStatus::Detached("detached".to_owned()),
+            // Stopped, or QEMU's end is closed.
+            Ok(Ok(())) => BridgeStatus::Interrupted("QEMU link ended".to_owned()),
             Ok(Err(err)) => {
                 log::warn!("usb: CarPlay over USB ended: {err}");
                 match err {
                     nac_iphone::Error::PhoneGone => BridgeStatus::Unplugged(err.to_string()),
-                    err => BridgeStatus::Detached(err.to_string()),
+                    err if err.is_final() => BridgeStatus::Detached(err.to_string()),
+                    err => BridgeStatus::Interrupted(err.to_string()),
                 }
             }
             Err(_) => {
                 log::error!("usb: CarPlay over USB failed: its bridge panicked");
-                BridgeStatus::Detached("CarPlay over USB failed".to_owned())
+                BridgeStatus::Interrupted("CarPlay over USB failed".to_owned())
             }
         }
     })
 }
 
+/// Passes the device through until it ends. An iPhone for CarPlay comes with the `limit` for the role
+/// switch, and isn't attached before CarPlay is.
 fn actor_loop(
     shared: &Shared,
     state: &mut BridgeState,
     codec: &mut Codec,
     qemu_writer: &mut TcpStream,
     usbip_writer: &mut TcpStream,
+    limit: Option<Duration>,
 ) -> End {
-    while let Some(event) = shared.queue.pop() {
+    let until = limit.map(|limit| Instant::now() + limit);
+    loop {
+        let event = match shared.queue.pop_until(until) {
+            Ok(Some(event)) => event,
+            Ok(None) => return End::Detached("detached".to_owned()),
+            Err(Expired) => {
+                let reason = "the head unit didn't ask the iPhone to switch roles for CarPlay";
+                return End::Detached(reason.to_owned());
+            }
+        };
         match event {
             BridgeEvent::Guest(packet) => {
                 if let GuestPacket::Hello { capabilities, .. } = &packet {
                     codec.accept_peer(*capabilities);
-                    *lock(&shared.status) = BridgeStatus::Attached;
+                    if limit.is_none() {
+                        *lock(&shared.status) = BridgeStatus::Attached;
+                    }
                 }
                 let actions = state.on_guest_packet(packet);
                 let switches_roles = actions.contains(&BridgeAction::SwitchRoles);
@@ -693,7 +758,6 @@ fn actor_loop(
             }
         }
     }
-    End::Detached("detached".to_owned())
 }
 
 /// Waits for QEMU's `usb-redir` chardev to connect. Uses non-blocking `accept` with a short sleep
@@ -839,15 +903,30 @@ pub(super) mod testing {
 
     /// Has the unit ask an iPhone to be the host: the answer comes, and the iPhone is gone.
     pub fn switch_roles(qemu: &mut TcpStream) {
-        let mut request = Vec::new();
-        request.extend_from_slice(&100u32.to_le_bytes());
-        request.extend_from_slice(&10u32.to_le_bytes());
-        request.extend_from_slice(&9u64.to_le_bytes());
-        request.extend_from_slice(&[0, nac_iphone::ROLE_SWITCH, 0x40, 0, 1, 0, 0, 0, 0, 0]);
-        qemu.write_all(&request).unwrap();
+        send_control(qemu, 9, &[0, nac_iphone::ROLE_SWITCH, 0x40, 0, 1, 0, 0, 0, 0, 0]);
         let (kind, id, body) = read_redir_packet(qemu, 16);
         assert_eq!((kind, id, body[3]), (100, 9, 0));
         assert_eq!(read_redir_packet(qemu, 16).0, 2);
+    }
+
+    /// Has the unit send an iPhone a vendor request that returns four bytes; the packet's id.
+    pub fn ask_iphone(qemu: &mut TcpStream, request: u8) -> u64 {
+        const ID: u64 = 8;
+        send_control(qemu, ID, &[0x80, request, 0xc0, 0, 0, 0, 0, 0, 4, 0]);
+        ID
+    }
+
+    /// Has the unit reset the device.
+    pub fn reset_device(qemu: &mut TcpStream) {
+        qemu.write_all(&[3u32, 0, 0, 0].map(u32::to_le_bytes).concat()).unwrap();
+    }
+
+    /// Sends a control packet: endpoint, request, its type, status, value, index and length.
+    fn send_control(qemu: &mut TcpStream, id: u64, request: &[u8; 10]) {
+        let mut packet = [100u32, request.len() as u32].map(u32::to_le_bytes).concat();
+        packet.extend_from_slice(&id.to_le_bytes());
+        packet.extend_from_slice(request);
+        qemu.write_all(&packet).unwrap();
     }
 
     /// Connects to an endpoint as QEMU does, until the device is announced.
@@ -984,11 +1063,8 @@ mod tests {
     fn wait_for(bridge: &UsbBridge, what: &str, mut done: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(60);
         while !done() {
-            if let BridgeStatus::Unplugged(reason) | BridgeStatus::Detached(reason) =
-                bridge.status()
-            {
-                panic!("the bridge ended before the {what}: {reason}");
-            }
+            let status = bridge.status();
+            assert!(!status.has_ended(), "the bridge ended before the {what}: {status:?}");
             assert!(Instant::now() < deadline, "no {what}");
             thread::sleep(Duration::from_millis(10));
         }
@@ -999,18 +1075,19 @@ mod tests {
         let (phone, unit) = (SimulatedPhone::plug_in().unwrap(), SimulatedUnit::start().unwrap());
         let pairings = std::env::temp_dir().join(format!("nac-usb-roles-{}", std::process::id()));
         let carplay = CarPlay { gadget: unit.link(), pairings: pairings.clone() };
-        let (role, shutdown) = (IphoneRole::Bridged(&carplay), AtomicBool::new(false));
+        let (role, shutdown) =
+            (IphoneRole::Bridged(&carplay, ROLE_SWITCH_LIMIT), AtomicBool::new(false));
         let bridge =
             UsbBridge::start(phone.server(), SimulatedPhone::BUS_ID, role, &shutdown).unwrap();
         let mut qemu = connect_qemu(bridge.listen_addr());
         switch_roles(&mut qemu);
 
-        unit.send_iap(b"hello");
-        wait_for(&bridge, "iAP2 answer", || unit.received_iap() == b"hello");
+        unit.identify();
+        wait_for(&bridge, "unit's login", || bridge.status() == BridgeStatus::Attached);
         assert_eq!(phone.role_switches(), 0);
         unit.become_host();
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !matches!(bridge.status(), BridgeStatus::Detached(_)) {
+        while !matches!(bridge.status(), BridgeStatus::Interrupted(_)) {
             assert!(Instant::now() < deadline, "the bridge goes on without the unit");
             thread::sleep(Duration::from_millis(10));
         }
@@ -1040,9 +1117,9 @@ mod tests {
 
         let deadline = Instant::now() + Duration::from_secs(3);
         let end = loop {
-            match bridge.status() {
-                BridgeStatus::Connecting | BridgeStatus::Attached => {}
-                end => break end,
+            let status = bridge.status();
+            if status.has_ended() {
+                break status;
             }
             assert!(Instant::now() < deadline, "the bridge never ended");
             thread::sleep(Duration::from_millis(20));
@@ -1076,7 +1153,7 @@ mod tests {
             qemu_shutdown: Mutex::new(None),
         };
         let end = bridge_iphone(&shared, |_, _| panic!("a bug"));
-        assert_eq!(end, BridgeStatus::Detached("CarPlay over USB failed".into()));
+        assert_eq!(end, BridgeStatus::Interrupted("CarPlay over USB failed".into()));
     }
 
     #[test]

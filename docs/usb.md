@@ -173,10 +173,13 @@ privileged step displays a Windows UAC prompt.
    when it is plugged in again, at the same port or another, until you click **Detach** or the head
    unit is switched off. The same brings back a device that leaves the bus on its own, as a phone
    does to change its configurations. The device is known by its serial number; one without comes
-   back at the same port only. One that leaves again and again, never staying for ten seconds, is
-   given up after five attempts; the time an iPhone and the unit take to be connected for CarPlay
-   doesn't count as staying. A failure of the connection to `usbipd-win` is no unplugging: the
-   device is detached. Nothing of this is saved: the app forgets it when it closes.
+   back at the same port only. One that doesn't stay for ten seconds is attached again after a pause,
+   of one second at first and 15 at most, which starts anew once it has stayed that long. One that was
+   away from the PC is attached as soon as it is back, whatever its pause. The same goes for a
+   device that isn't ready to be attached, and for an iPhone on its way to CarPlay
+   ([below](#when-something-goes-wrong-on-the-way-to-carplay)); its row says why. For any other
+   device, a failure of the connection to `usbipd-win` is no unplugging: the device is detached.
+   Nothing of this is saved: the app forgets it when it closes.
 5. **Set an iPhone up for CarPlay (one-time per iPhone):** the row of an iPhone says what the setup
    changes and has **Set up for CarPlay**, and once that is done, **Undo CarPlay setup**
    ([below](#an-iphone-on-windows)). Each prompts once for UAC. Both are there without
@@ -247,7 +250,7 @@ CarPlay receivers do, and is the host of both:
 ```text
 unit's gadget ── usbip-vudc ── nac-usbd ── gadget link ── nac-iphone ── USB/IP server ── iPhone
   iAP2 (FunctionFS)                                       iAP2 bytes      usbmux → lockdown → carkit
-  network (NCM)                                           Ethernet        two networks (NCM)
+  network (NCM)                                           Ethernet        network (NCM)
 ```
 
 The USB/IP server is the backend's own on Windows; it hands over one iPhone and never touches its
@@ -280,18 +283,102 @@ seconds.
   come back with two more configurations, 5 and 6, which have NCM functions besides the
   multiplexor. iAP2 with a car is the service `com.apple.carkit.service`, which lockdown starts for
   a paired host over TLS. The first time, the iPhone asks its user to trust the computer; it does
-  so again only if it has forgotten the pairing (`InvalidHostID`). While it is locked, the bridge
-  waits for up to two minutes. The pairing's keys are made at random for each iPhone and kept in the
-  app's data folder (`pairings/`), readable by their owner only where the platform has such
-  permissions. In TLS, the iPhone has to show the certificate the pairing made for it
-  (`DeviceCertificate`). That it does is untested on a real iPhone.
-- **The iPhone's two networks.** Each of the configurations 5 and 6 has two NCM functions, and which
-  of them CarPlay uses isn't known. The bridge starts both and passes on what comes from either. It
-  remembers on which one a sender's Ethernet address was last seen and sends the unit's frames for
-  that address there; frames for a group or an unknown address go to both. The log names the
-  interfaces of a network when it first carries data (`the iPhone's network 5/6 carries data`).
-- **What the bridge doesn't do.** It carries iAP2 and Ethernet frames without looking into them, but for
-  the frames' addresses. The CarPlay authentication is between the unit's software and the iPhone.
+  so again only if it has forgotten the pairing (`InvalidHostID`, `InvalidPairRecord`). While it is
+  locked or hasn't been answered, the bridge waits, and the USB section says what to do. The
+  pairing's keys are made at random for each iPhone and kept in the app's data folder (`pairings/`),
+  readable by their owner only where the platform has such permissions. In TLS, the iPhone has to
+  show the certificate the pairing made for it (`DeviceCertificate`).
+- **The iPhone's network.** Each of the configurations 5 and 6 has two NCM functions. CarPlay runs on
+  the first, the only one the bridge starts. The second is the iPhone's network for computers;
+  starting it makes the iPhone a personal hotspot. An iPhone takes no frames before its host reads
+  the notifications of the function's control interface (an interrupt endpoint), as every NCM driver
+  does. The bridge keeps reads pending on it from the moment the function is started, before the
+  login. Until the iPhone has taken a frame, one is under way to it and the newest 16 wait; older ones
+  are dropped.
+- **Is it in CarPlay mode?** Since iOS 17 an iPhone offers usbmux and NCM outside that mode too: the
+  login works there, but CarPlay never starts. Only in the mode it has an interface of the class
+  `ff/fd/01`. The bridge prefers a configuration that has it, and warns if none does.
+- **iAP2.** The bridge ends the iAP2 link on both sides, so that it can change whole messages
+  ([`carplay/relay.rs`](../crates/nac-iphone/src/carplay/relay.rs)). The negotiation passes
+  unchanged, so each side knows what the other one takes. A side that doesn't acknowledge what it
+  gets, or lets more than 1 MB wait, ends the attempt; so does a new negotiation after the login.
+- **The interface's number.** In iAP2's identification (message `0x1d01`) the unit names the USB
+  interface CarPlay is to run on: parameter 16, the USB host transport, sub-parameter 3. `libiap.so`
+  sends what `ipod-player` gives it, always `1`, an interface of the unit's own gadget. The bridge puts
+  the control interface of the iPhone's first NCM function in its place (`3` in configuration 6).
+  Nothing else in the identification is changed.
+- **CarPlay starts by itself**, as with an iPhone that is the USB host. The iPhone asks for
+  `_airplay._tcp` by mDNS from the moment that network is up, connects to the unit's port 5000 once
+  the service is announced, and starts with `/auth-setup`, which the unit's own software answers. The
+  first attempt after the switch is an exception that isn't understood yet (see the open points below).
+  iAP2 also has messages by which a car asks an iPhone to start CarPlay, `CarPlayAvailability`
+  (`0x4300`) and `CarPlayStartSession` (`0x4301`). The unit doesn't know them, and the bridge doesn't
+  add them: an iPhone that was sent `0x4301` wanted to pair first (`/pair-setup`), which this unit
+  can't, and one that found the messages declared and got no request didn't connect.
+- **The unit's network starts after the login.** The unit's firewall opens for the iPhone's network only
+  then, and the unit announces its service one to two seconds after the network has got its carrier. A
+  network that starts earlier has its announcement refused, and the next one comes after more than a
+  minute. So the bridge starts the unit's network when the iPhone has accepted the unit's
+  identification and authentication, and the unit has acknowledged that. The login itself passes
+  unchanged but for the interface's number.
+- **Neighbour discovery** is between the unit's kernel and the iPhone. `Dipo.rules` lets ICMPv6
+  through together with UDP and TCP, so it works by the time the service is announced.
+- **What the bridge doesn't do.** It carries Ethernet frames unchanged, and all of iAP2 but for the
+  interface's number. The CarPlay authentication is between the unit's software and the iPhone.
+
+### When something goes wrong on the way to CarPlay
+
+The iPhone and the unit are both software with a will of its own: either may restart, not answer, or
+stop halfway. There is one way back for all of it. An attempt that fails, or is stuck for too long,
+ends as `BridgeStatus::Interrupted`, with everything it had in use given back; `nactwin` then
+attaches the iPhone anew, which to the unit is an iPhone just plugged in. It does so until CarPlay
+runs or the user clicks **Detach**, with the pauses above. Below that level nothing is repeated.
+**Don't Trust**, an iPhone that doesn't accept the unit's authentication, and what the user has to do
+first end it.
+
+The device's row has the reason, also while the next attempt runs. When the pauses have reached 15
+seconds, it says besides to plug the device in again, and to restart the head unit if that doesn't
+help. If both ends fail, the iPhone's reason counts if it is final or its user can do something about
+it, else the unit's, as the iPhone is of no use without it.
+
+Until both ends are in use, each request to them has a limit. From then on the attempt goes through
+steps, and one deadline, which starts anew with each step, ends it with the step's reason
+([`carplay/attempt.rs`](../crates/nac-iphone/src/carplay/attempt.rs)).
+
+| Step | Limit |
+|---|---|
+| The unit asks for the role switch (`0x51`), from when it gets the iPhone | 45 s |
+| The iPhone answers a request | 3 s |
+| The iPhone leaves for its CarPlay mode, and is back in it | 10 s, 20 s in all |
+| The iPhone's configuration, networks, multiplexor and lockdown | 3 to 10 s for each request |
+| Its user unlocks it and taps **Trust**; the USB section says so | none |
+| The unit is a USB device, configured | 15 s, then 5 s for each request |
+| Step: the unit and the iPhone agree on an iAP2 link | 20 s |
+| Step: the iPhone accepts what the unit says it is and its authentication, and the unit knows | 20 s, 40 s once the unit has said what it is |
+| Step: the unit announces its CarPlay service | 20 s |
+| Step: the iPhone connects to the service and uses it | 40 s |
+
+The iPhone refusing the unit ends the attempt at once. An iPhone may ask its user whether to allow
+CarPlay, and doesn't say so. Another attempt would take the question away, so the steps in which it may
+be asking have the 40 seconds, and after 8 seconds the USB section says to look at the iPhone.
+
+**CarPlay that ends leads to a new attempt**, whichever side has ended its connection. When the unit's
+CarPlay program had crashed and restarted, an iPhone was seen to connect to it again by itself, on the
+same iAP2 link. That session looked complete, but the iPhone answered none of the unit's requests for
+the screen in it, and opened no stream, for as long as it was watched (100 seconds).
+
+**Each attempt asks for the CarPlay mode anew** (`0x52`), also if the iPhone is in it: after a session
+that the host has ended, an iPhone was seen to take a new one, login included, and not to start
+CarPlay until it reset its USB by itself, 30 to 150 seconds later. An iPhone that doesn't react to the
+request is used in the mode it is in, if that is CarPlay's. One that refuses it is probably locked:
+the USB section says to unlock it, or to update its iOS, and the next attempt asks again.
+
+A request the iPhone doesn't answer is cancelled in Windows' driver
+([`overlapped`](../crates/nac-usb/src/windows/overlapped.rs)). It holds up neither the server's
+other answers nor its end. Windows has no documented limit for the choice of an interface's
+alternate setting, and no way to cancel it: **Detach** and the app's end wait two seconds for it at
+most, and leave it to end by itself. Until it has, the iPhone can't be opened, and its row says to
+plug it in again.
 
 ### An iPhone on Windows
 
@@ -333,16 +420,17 @@ multiplexor under Apple's own interface class. Photos can still be copied in Exp
 **The switch.** `usbccgp` reads the index when the iPhone comes to the bus. The app sets it to 5
 (configuration 6) right before it sends `0x52`, and back to 2 as soon as the iPhone is back and has
 its configuration, before anything else is done with it; also if the iPhone doesn't come back within
-15 seconds, or the app stops or detaches it. The switch has worked once Windows has selected
+20 seconds, or the app stops or detaches it. The switch has worked once Windows has selected
 configuration 6: having six configurations isn't enough, as an iPhone keeps them when Windows takes
-it back and selects the first. An error of the hub says neither that the iPhone has left nor that the switch has failed; the
-app asks again. The index must not stay at 5: Windows can't start an iPhone that has only four
-configurations then, and reports problem 10 until the index is changed and the iPhone plugged in
-again. After a crash in these seconds the app puts it back at its next start.
+it back and selects the first. An error of the hub says neither that the iPhone has left nor that
+the switch has failed; the app asks again. The index must not stay at 5: Windows can't start an
+iPhone that has only four configurations then, and reports problem 10 until the index is changed and
+the iPhone plugged in again. The app puts it back even if the hub still keeps Windows waiting when it
+stops; after a crash in these seconds, at its next start.
 
 `0x52` goes through WinUSB on the multiplexor's interface, as a request to the device; Windows passes
 such requests on from any of a device's interfaces. The iPhone stays in its CarPlay mode until it is
-unplugged, and is taken up as it is when it is attached again.
+unplugged or asked for it again.
 
 #### The elevated part
 
@@ -436,6 +524,12 @@ NAC_QMP_PORT=<a> NAC_GADGET_PORT=<b> cargo test --release -p nac-usb booted_unit
     leaving), and the same against the firmware on a booted unit: `ipod-player` asks for the role
     switch, its gadget is configured by the bridge, its first iAP2 bytes reach the simulated
     iPhone's carkit service, and pings pass over its NCM interface.
+  - The way from the attach to CarPlay with a simulated iPhone and a simulated unit: the
+    changed identification, the login, the unit's announcement and the iPhone's connection; either end
+    silent, refusing or gone at each step, an iPhone that is stuck in its last session's mode, and the
+    attempt after the iPhone's failures, after one in which it never connects, and after a session's
+    end; the link on both sides with messages lengthened, cut at every place, with resends in both
+    directions.
   - The gadget's network on the same unit: the firmware brings `usb1` up by itself and its CarPlay
     library claims its host name there. With the rules of `Dipo.rules` entered by hand, a neighbour
     on the simulated iPhone's network finds `_airplay._tcp` by mDNS, connects to port 5000 over
@@ -456,13 +550,22 @@ NAC_QMP_PORT=<a> NAC_GADGET_PORT=<b> cargo test --release -p nac-usb booted_unit
     index; WinUSB starts on the interfaces 3 to 6; a user without administrator rights opens them,
     reads the NCM parameters and receives Ethernet frames, in 12 seconds from the second network
     (interfaces 5 and 6) only.
+  - With a real iPhone through WinUSB, on a booted unit: the setup and its undoing by the app, the
+    switch, pairing, `com.apple.carkit.service`, the iAP2 login (identification accepted,
+    authentication successful), and the start of CarPlay with only the interface's number changed:
+    `/auth-setup`, `SETUP`, `GET /info` and `RECORD`. The first attempt after the switch doesn't get
+    there (see the open points).
   - An unplugged device's return to the unit at another port, but not its twin's; Detach reaching it
-    there or ending the wait for it; giving up on a device that leaves after each attach; and the
+    there, ending the wait for it, or ending the attempts with one that never stays; and the
     refusal of a device with more than four configurations: unit tests with a simulated host.
   - Without administrator rights: one elevated part at a time, and the end of the app's wait for one
     that hangs, says nothing or is still running, with stand-ins for its process.
-- **Open:** with a real iPhone, the setup as a whole, its undoing (by the app and by hand), the
-  elevated part as an administrator's process, WinUSB on the multiplexor and `0x52` through it,
-  pairing, `com.apple.carkit.service` and everything after it; which of the two networks CarPlay
-  uses, and the bridge's use of both at once; other USB device classes (e.g. Android Auto / MTP
-  phones, HID input devices across unplug/replug); and Linux / macOS backends.
+- **Open: the first attempt after the switch fails**, with a real iPhone, and the cause isn't known.
+  The next one, which the app starts by itself about 40 seconds later, worked in every run (4 of 4):
+  the iPhone asks for the service from the moment its network is up, and connects once it is
+  announced. In a first attempt it was seen once to ask for it, but the unit announced it too late.
+  Having the iPhone accept the unit only after the announcement was no remedy: in 4 of 4 runs it then
+  never asked for the service.
+- **Open:** with a real iPhone, undoing the setup by hand, and whether a new attempt after a
+  session's end brings a working one; other USB device classes (e.g. Android Auto / MTP phones, HID
+  input devices across unplug/replug); and Linux / macOS backends.

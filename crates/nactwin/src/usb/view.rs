@@ -6,7 +6,8 @@ use nac_usb::{BackendStatus, BridgeStatus, DeviceSetup, HostDevice, SecurityNoti
 use super::{AttachedSummary, Feedback, Snapshot, UsbPassthrough};
 use crate::ui::{ERROR_TEXT, Mark, optional_row};
 
-/// Warning amber for security notices or devices whose host driver was forcefully replaced.
+/// Warning amber for security notices, what the user has to do, why a device isn't attached yet, or
+/// devices whose host driver was forcefully replaced.
 const WARN_TEXT: Color32 = Color32::from_rgb(240, 175, 70);
 
 pub(super) fn show_sidebar(usb: &UsbPassthrough, ui: &mut Ui, machine_running: bool) {
@@ -30,7 +31,12 @@ pub(super) fn show_sidebar(usb: &UsbPassthrough, ui: &mut Ui, machine_running: b
 
     optional_row(ui, (!snap.attached.is_empty()).then_some(&snap.attached), |ui, attached| {
         for item in attached {
-            row(ui, item.id, |ui| show_attached_row(usb, ui, item, snap.busy));
+            row(ui, item.id, |ui| {
+                show_attached_row(usb, ui, item);
+                optional_row(ui, item.hint.as_ref(), |ui, hint| {
+                    ui.label(RichText::new(hint).color(WARN_TEXT).small())
+                });
+            });
         }
     });
 
@@ -136,18 +142,22 @@ fn show_security_notice(
     ui.add_space(4.0);
 }
 
-fn show_attached_row(usb: &UsbPassthrough, ui: &mut Ui, item: &AttachedSummary, busy: bool) {
+fn show_attached_row(usb: &UsbPassthrough, ui: &mut Ui, item: &AttachedSummary) {
     // Place the right-aligned action button first so long device names never push it off the
     // sidebar edge.
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.add_enabled(!busy, egui::Button::new("Detach").small()).clicked() {
+            // Also while something else is going on: it is never lost.
+            if ui.small_button("Detach").clicked() {
                 usb.detach(item.id);
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 let mark = match item.status {
                     BridgeStatus::Attached => Mark::Done,
-                    BridgeStatus::Connecting | BridgeStatus::Unplugged(_) => Mark::Info,
+                    BridgeStatus::Connecting
+                    | BridgeStatus::WaitingForUser(_)
+                    | BridgeStatus::Unplugged(_)
+                    | BridgeStatus::Interrupted(_) => Mark::Info,
                     BridgeStatus::Detached(_) => Mark::Error,
                 };
                 mark.show(ui);

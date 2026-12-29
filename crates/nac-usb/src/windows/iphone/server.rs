@@ -13,6 +13,10 @@
 //! - **The request for CarPlay mode** is sent while Windows is set to select the configuration with
 //!   CarPlay's functions when the iPhone comes back ([`Switch`]).
 //! - **In CarPlay mode**, all of that configuration's functions CarPlay needs are the client's.
+//!
+//! What the iPhone has to answer has a time limit. An iPhone that lets it pass isn't in a state to go
+//! on from: the conversation ends, with the reason in [`PhoneServer::failure`], and the next one
+//! starts afresh.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
@@ -22,7 +26,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle, Scope};
 use std::time::{Duration, Instant};
 
-use nac_iphone::{CARPLAY_MODE, ROLE_SWITCH};
+use nac_iphone::{CARPLAY_MODE, Error, ROLE_SWITCH};
 use nac_link::usbip::server::{
     Command, encode_import, encode_refusal, encode_ret_submit, encode_ret_unlink, read_command,
     read_import,
@@ -38,12 +42,18 @@ use super::settings::CARPLAY_CONFIGURATION;
 pub(super) const ORDINARY_CONFIGURATIONS: u8 = 4;
 
 const GET_DESCRIPTOR: u8 = 0x06;
+/// The type and number of the request for an alternate setting.
+const SET_INTERFACE: (u8, u8) = (0x01, 0x0b);
 const DEVICE_DESCRIPTOR: u16 = 0x0100;
 const CONFIGURATION_DESCRIPTOR: u8 = 0x02;
 
-/// How long the iPhone may take to leave after the request, and to be back with a configuration.
-const LEAVE_TIMEOUT: Duration = Duration::from_secs(5);
-const RETURN_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long the iPhone may take to answer a request. Less than its clients wait.
+const ANSWER_LIMIT: Duration = Duration::from_secs(3);
+/// How long the iPhone may take to leave after the request (usually a second, but six were seen), one
+/// that has refused it, and to be back with a configuration.
+const LEAVE_TIMEOUT: Duration = Duration::from_secs(10);
+const REFUSED_TIMEOUT: Duration = Duration::from_secs(1);
+const RETURN_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a client may take to say which device it wants.
 const REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
 /// How long a client may leave a reply unread, once no more fits into the connection.
@@ -53,12 +63,16 @@ const ACCEPT_INTERVAL: Duration = Duration::from_millis(25);
 /// without having been seen in between.
 const WATCH_INTERVAL: Duration = Duration::from_millis(100);
 const WATCH_MISSES: u32 = 2;
+/// How long the end of the server waits for what is under way. That ends as soon as it is told to, but
+/// for a call of Windows' that waits for the iPhone.
+const STOP_LIMIT: Duration = Duration::from_secs(2);
 const FOREVER: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
 
 const STALLED: i32 = -32;
 const GONE: i32 = -19;
 const CANCELLED: i32 = -104;
 const FAILED: i32 = -71;
+const NOT_ANSWERED: i32 = -110;
 
 /// Why the iPhone didn't do what it was asked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +81,8 @@ pub(super) enum Failure {
     Stalled,
     /// It has left the bus.
     Gone,
+    /// It didn't answer in time, or before the request was cancelled.
+    NoAnswer,
     Other,
 }
 
@@ -76,6 +92,7 @@ impl Failure {
         match self {
             Self::Stalled => STALLED,
             Self::Gone => GONE,
+            Self::NoAnswer => NOT_ANSWERED,
             Self::Other => FAILED,
         }
     }
@@ -86,6 +103,9 @@ pub(super) type Armed = Box<dyn Send>;
 
 /// An iPhone on one of the PC's ports.
 pub(super) trait Handset: Send + Sync {
+    /// What tells it from other iPhones. It may contain the serial number, so it is only there to be
+    /// compared.
+    fn identity(&self) -> String;
     /// The iPhone as it is on the bus now, `None` if it isn't there. An error is its hub's, which
     /// may be busy for a moment, and says nothing about the iPhone.
     fn on_bus(&self) -> io::Result<Option<Device>>;
@@ -93,17 +113,27 @@ pub(super) trait Handset: Send + Sync {
     fn device(&self) -> Option<Device> {
         self.on_bus().ok().flatten()
     }
-    /// A descriptor, as `GET_DESCRIPTOR` has it.
+    /// A descriptor, as `GET_DESCRIPTOR` has it. An error of kind `TimedOut` says that the iPhone
+    /// doesn't answer.
     fn descriptor(&self, value: u16, index: u16, length: u16) -> io::Result<Vec<u8>>;
     /// Opens the functions Windows' present configuration has for us, or says why it can't.
     fn open(&self) -> Result<Box<dyn Functions>, String>;
     /// Has Windows select CarPlay's configuration when the iPhone comes back.
     fn arm(&self) -> io::Result<Armed>;
+    /// Has Windows select its ordinary configuration, if it is armed. The guard may still be there.
+    fn disarm(&self) -> io::Result<()>;
 }
 
 /// The iPhone's functions, open. The transfers end when `stop` is set.
 pub(super) trait Functions: Send + Sync {
-    fn control(&self, setup: Setup, data: &[u8]) -> Result<Vec<u8>, Failure>;
+    /// Ends at `deadline` at the latest.
+    fn control(
+        &self,
+        setup: Setup,
+        data: &[u8],
+        deadline: Deadline<'_>,
+    ) -> Result<Vec<u8>, Failure>;
+    /// Has no limit of its own: see [`PhoneServer::stop`].
     fn set_interface(&self, interface: u8, alternate: u8) -> Result<(), Failure>;
     fn read(&self, endpoint: u8, length: usize, stop: &Stop) -> Result<Vec<u8>, Failure>;
     fn write(&self, endpoint: u8, data: &[u8], stop: &Stop) -> Result<(), Failure>;
@@ -114,11 +144,11 @@ pub(super) trait Functions: Send + Sync {
 pub(super) struct Switch {
     _armed: Armed,
     since: Instant,
-    /// How many configurations it had when it was asked.
-    before: u8,
+    /// The iPhone when it was asked.
+    before: Device,
+    /// Whether it refused the request.
+    is_refused: bool,
     has_left: bool,
-    /// What the last look found, for the log: configurations and the selected one.
-    seen: Option<(u8, u8)>,
 }
 
 /// Whether Windows has CarPlay's configuration selected. That the iPhone has it isn't enough: it
@@ -128,59 +158,60 @@ fn is_in_carplay_mode(device: &Device) -> bool {
 }
 
 impl Switch {
-    /// Sends the request. Returns its answer besides.
-    pub fn request(phone: &dyn Handset, functions: &dyn Functions) -> io::Result<(Self, Vec<u8>)> {
-        // It is asked because it isn't in that mode.
-        let before =
-            phone.device().map_or(ORDINARY_CONFIGURATIONS, |device| device.configurations());
-        let armed = phone.arm()?;
-        let answer = functions.control(CARPLAY_MODE, &[]);
+    /// Sends the request to the iPhone, which is as `before`. `stop` ends the wait for its answer.
+    pub fn request(
+        phone: &dyn Handset,
+        functions: &dyn Functions,
+        before: Device,
+        stop: &Stop,
+    ) -> io::Result<Self> {
+        let _armed = phone.arm()?;
+        let since = Instant::now();
+        let deadline = Deadline::after(LEAVE_TIMEOUT).with_stop(stop);
+        let answer = functions.control(CARPLAY_MODE, &[], deadline);
         log::info!("iPhone: asked for its CarPlay mode, its answer: {answer:?}");
-        let switch =
-            Self { _armed: armed, since: Instant::now(), before, has_left: false, seen: None };
         // It may be gone before its answer is through, which can look like a refusal: whether it
         // leaves is what counts.
-        Ok((switch, answer.unwrap_or_else(|_| vec![0])))
+        let is_refused = answer == Err(Failure::Stalled);
+        Ok(Self { _armed, since, before, is_refused, has_left: false })
+    }
+
+    /// Waits until the iPhone has left, or `stop` is set. The error is that it stays.
+    fn wait_until_left(&mut self, phone: &dyn Handset, stop: &Stop) -> Result<(), Failure> {
+        while !self.has_left && !stop.is_stopped() {
+            if let Some(Err(_)) = self.outcome(phone) {
+                return Err(if self.is_refused { Failure::Stalled } else { Failure::NoAnswer });
+            }
+            thread::sleep(ACCEPT_INTERVAL);
+        }
+        Ok(())
     }
 
     /// `None` while the iPhone is on its way.
     pub fn outcome(&mut self, phone: &dyn Handset) -> Option<Result<(), String>> {
         let failure = |text: &str| Some(Err(text.to_owned()));
-        let look = phone.on_bus();
-        if let Ok(device) = &look {
-            let seen =
-                device.as_ref().map(|device| (device.configurations(), device.configuration));
-            if seen != self.seen {
-                self.seen = seen;
-                let after = self.since.elapsed().as_millis();
-                match seen {
-                    Some((count, selected)) => log::info!(
-                        "iPhone: after {after} ms on the bus with {count} configurations, \
-                         {selected} selected"
-                    ),
-                    None => log::info!("iPhone: after {after} ms off the bus"),
-                }
-            }
-        }
-        match look {
+        match phone.on_bus() {
             Ok(Some(device)) => {
                 let count = device.configurations();
                 // Without that, its number of configurations doesn't change; it may have been away
                 // between two looks.
-                self.has_left |= count != self.before;
-                if is_in_carplay_mode(&device) {
+                let is_ready = is_in_carplay_mode(&device);
+                self.has_left |= count != self.before.configurations()
+                    || is_ready && !is_in_carplay_mode(&self.before);
+                if is_ready && self.has_left {
                     log::info!(
-                        "iPhone: in its CarPlay mode after {} ms, with {count} configurations",
+                        "iPhone: in its CarPlay mode after {} ms",
                         self.since.elapsed().as_millis()
                     );
                     return Some(Ok(()));
                 }
                 // Back without that mode may only be a moment on its way: the time decides.
-                if !self.has_left && self.since.elapsed() >= LEAVE_TIMEOUT {
-                    return failure(
-                        "the iPhone didn't react to the request for CarPlay mode; unplug it and \
-                         plug it in again",
-                    );
+                let elapsed = self.since.elapsed();
+                if !self.has_left && self.is_refused && elapsed >= REFUSED_TIMEOUT {
+                    return failure(&Error::ModeRefused.to_string());
+                }
+                if !self.has_left && elapsed >= LEAVE_TIMEOUT {
+                    return failure("the iPhone didn't react to the request for CarPlay mode");
                 }
             }
             Ok(None) => self.has_left = true,
@@ -190,13 +221,18 @@ impl Switch {
         if self.since.elapsed() < RETURN_TIMEOUT {
             return None;
         }
-        failure("the iPhone didn't come back in CarPlay mode; unplug it and plug it in again")
+        failure("the iPhone didn't come back in CarPlay mode")
     }
 }
+
+/// The servers that were left to end by themselves ([`PhoneServer::stop`]), with their iPhones'
+/// identities.
+static LEFT_BEHIND: Mutex<Vec<(String, JoinHandle<()>)>> = Mutex::new(Vec::new());
 
 /// The server, on a loopback port of its own. Dropping it ends its client's conversation, and puts
 /// Windows' choice of the configuration back if the iPhone is on its way.
 pub(super) struct PhoneServer {
+    phone: Arc<dyn Handset>,
     address: SocketAddr,
     token: String,
     stop: Stop,
@@ -205,15 +241,25 @@ pub(super) struct PhoneServer {
 }
 
 impl PhoneServer {
-    /// Serves `phone` under a token made for this server.
+    /// Serves `phone` under a token made for this server. Windows doesn't open an iPhone that an
+    /// earlier server still waits for.
     pub fn start(phone: Arc<dyn Handset>) -> io::Result<Self> {
+        let identity = phone.identity();
+        let mut left_behind = LEFT_BEHIND.lock().unwrap_or_else(PoisonError::into_inner);
+        left_behind.retain(|(_, worker)| !worker.is_finished());
+        if left_behind.iter().any(|(held, _)| *held == identity) {
+            return Err(io::Error::other(
+                "the iPhone keeps Windows waiting: unplug it and plug it in again",
+            ));
+        }
+        drop(left_behind);
         let token = random_token()?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
         let (stop, failure) = (Stop::new(), Arc::default());
         let worker = Worker {
-            phone,
+            phone: Arc::clone(&phone),
             token: token.clone(),
             stop: stop.clone(),
             failure: Arc::clone(&failure),
@@ -221,7 +267,7 @@ impl PhoneServer {
         let worker = thread::Builder::new()
             .name("iphone-server".into())
             .spawn(move || worker.run(&listener))?;
-        Ok(Self { address, token, stop, failure, worker: Some(worker) })
+        Ok(Self { phone, address, token, stop, failure, worker: Some(worker) })
     }
 
     pub fn address(&self) -> SocketAddr {
@@ -238,11 +284,24 @@ impl PhoneServer {
         self.failure.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
+    /// Ends the server. If the iPhone keeps Windows from finishing a call, the server's threads are
+    /// left to end when it does: neither a Detach nor the app's end waits for an iPhone. Windows'
+    /// choice of the configuration is put back here then, as the app may end before they do.
     pub fn stop(&mut self) {
         self.stop.stop();
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+        let Some(worker) = self.worker.take() else { return };
+        let deadline = Deadline::after(STOP_LIMIT);
+        while !worker.is_finished() {
+            if deadline.sleep(ACCEPT_INTERVAL).is_err() {
+                log::warn!("iPhone: Windows still waits for it, its server ends later");
+                if let Err(err) = self.phone.disarm() {
+                    log::error!("iPhone: Windows' choice of its configuration: {err}");
+                }
+                let mut left_behind = LEFT_BEHIND.lock().unwrap_or_else(PoisonError::into_inner);
+                return left_behind.push((self.phone.identity(), worker));
+            }
         }
+        let _ = worker.join();
     }
 }
 
@@ -269,6 +328,7 @@ struct Worker {
 impl Worker {
     fn run(&self, listener: &TcpListener) {
         let mut switch: Option<Switch> = None;
+        let mut has_failed = false;
         while !self.stop.is_stopped() {
             if let Some(outcome) = switch.as_mut().and_then(|switch| switch.outcome(&*self.phone)) {
                 // Before anything else can fail.
@@ -281,10 +341,14 @@ impl Worker {
                     Ok(started) => switch = started,
                     Err(err) => log::debug!("iPhone: its client's conversation: {err}"),
                 },
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                Err(err) => {
+                    let fails = err.kind() != io::ErrorKind::WouldBlock;
+                    // Once, not for each try.
+                    if !std::mem::replace(&mut has_failed, fails) && fails {
+                        log::warn!("iPhone: accepting a client: {err}");
+                    }
                     thread::sleep(ACCEPT_INTERVAL);
                 }
-                Err(err) => log::warn!("iPhone: accepting a client: {err}"),
             }
         }
     }
@@ -331,11 +395,13 @@ impl Worker {
             functions,
             device,
             closing: Stop::new(),
+            connection: &connection,
             writer: Mutex::new(connection.try_clone()?),
+            give_up: &|reason| self.set_failure(Some(reason)),
         };
         let imported = conversation.import(&self.token);
-        connection.write_all(&encode_import(&imported))?;
-        let switch = conversation.run(&connection, &self.stop);
+        conversation.send(&encode_import(&imported))?;
+        let switch = conversation.run(&self.stop);
         match switch {
             Ok(switch) => Ok(switch),
             Err(Ended::Connection(err)) => Err(err),
@@ -368,22 +434,30 @@ struct Conversation<'a> {
     functions: Box<dyn Functions>,
     /// The iPhone as it was taken. It has to leave to become another.
     device: Device,
-    /// Ends the transfers under way.
+    /// Ends the requests and transfers under way.
     closing: Stop,
+    connection: &'a TcpStream,
     writer: Mutex<TcpStream>,
+    /// Takes why the iPhone is no use any more, before the client learns that it is gone.
+    give_up: &'a (dyn Fn(String) + Sync),
 }
 
-/// Ends the conversation at the end of its scope, however that comes.
-struct Close<'a>(&'a Stop, &'a TcpStream);
+/// Closes the conversation at the end of its scope, however that comes.
+struct CloseOnDrop<'a>(&'a Conversation<'a>);
 
-impl Drop for Close<'_> {
+impl Drop for CloseOnDrop<'_> {
     fn drop(&mut self) {
-        self.0.stop();
-        let _ = self.1.shutdown(Shutdown::Both);
+        self.0.close();
     }
 }
 
 impl Conversation<'_> {
+    /// Ends it, with whatever is under way.
+    fn close(&self) {
+        self.closing.stop();
+        let _ = self.connection.shutdown(Shutdown::Both);
+    }
+
     fn in_carplay_mode(&self) -> bool {
         is_in_carplay_mode(&self.device)
     }
@@ -414,12 +488,12 @@ impl Conversation<'_> {
         }
     }
 
-    fn run(&self, connection: &TcpStream, stop: &Stop) -> Result<Option<Switch>, Ended> {
+    fn run(&self, stop: &Stop) -> Result<Option<Switch>, Ended> {
         thread::scope(|scope| {
-            let _close = Close(&self.closing, connection);
-            scope.spawn(|| self.watch(connection, stop));
+            let _close = CloseOnDrop(self);
+            scope.spawn(|| self.watch(stop));
             let always = Deadline::after(FOREVER).with_stop(stop);
-            let mut reader = always.io(connection.try_clone()?);
+            let mut reader = always.io(self.connection.try_clone()?);
             let mut client = Client {
                 configuration: self.device.configuration,
                 waiting: HashSet::new(),
@@ -429,7 +503,7 @@ impl Conversation<'_> {
                 let request = match read_command(&mut reader)? {
                     Command::Submit(request) => request,
                     Command::Unlink(unlink) => {
-                        // A transfer that is under way with the iPhone ends by itself.
+                        // What an endpoint has under way ends by itself.
                         let waited = client.waiting.remove(&unlink.unlink_seqnum);
                         let status = if waited { CANCELLED } else { 0 };
                         self.send(&encode_ret_unlink(unlink.seqnum, status))?;
@@ -442,20 +516,30 @@ impl Conversation<'_> {
                 }
                 let setup = Setup::from_wire(request.setup);
                 if setup == CARPLAY_MODE {
-                    let (switch, answer) = Switch::request(self.phone, &*self.functions)
-                        .map_err(Ended::NotSwitched)?;
+                    let mut switch =
+                        Switch::request(self.phone, &*self.functions, self.device, &self.closing)
+                            .map_err(Ended::NotSwitched)?;
+                    let left = switch.wait_until_left(self.phone, &self.closing);
+                    if let Err(stays) = left {
+                        // The client goes on with it as it is, or gives it up.
+                        drop(switch);
+                        self.answer(&request, Err(stays))?;
+                        continue;
+                    }
                     // The client may be gone; the iPhone is on its way all the same.
-                    let _ = self.answer(&request, Ok(answer));
+                    let _ = self.answer(&request, Ok(vec![0]));
                     return Ok(Some(switch));
                 }
-                let answer = self.control(&mut client, setup, &request.data);
-                self.answer(&request, answer)?;
+                match self.answer_for_iphone(&mut client, setup) {
+                    Some(answer) => self.answer(&request, answer)?,
+                    None => self.queue(scope, &mut client, 0, request)?,
+                }
             }
         })
     }
 
     /// Closes the connection when the iPhone leaves the bus or the server is stopped.
-    fn watch(&self, connection: &TcpStream, stop: &Stop) {
+    fn watch(&self, stop: &Stop) {
         let mut missed = 0;
         while !self.closing.is_stopped() {
             missed = match self.phone.on_bus() {
@@ -464,8 +548,7 @@ impl Conversation<'_> {
                 Err(_) => missed,
             };
             if stop.is_stopped() || missed >= WATCH_MISSES {
-                let _close = Close(&self.closing, connection);
-                return;
+                return self.close();
             }
             thread::sleep(WATCH_INTERVAL);
         }
@@ -476,7 +559,7 @@ impl Conversation<'_> {
         let sent = writer.write_all(reply);
         if sent.is_err() {
             // A part of the reply may be through, so nothing can follow it.
-            drop(Close(&self.closing, &writer));
+            self.close();
         }
         sent
     }
@@ -499,10 +582,14 @@ impl Conversation<'_> {
         self.in_carplay_mode() && client.configuration == CARPLAY_CONFIGURATION
     }
 
-    fn control(&self, client: &mut Client, setup: Setup, data: &[u8]) -> Result<Vec<u8>, Failure> {
-        let interface = setup.index.to_le_bytes()[0];
-        match (setup.request_type, setup.request) {
-            (0x80, GET_DESCRIPTOR) => self.descriptor(setup),
+    /// The answer to a control request that isn't put to the iPhone; `None` for one that is.
+    fn answer_for_iphone(
+        &self,
+        client: &mut Client,
+        setup: Setup,
+    ) -> Option<Result<Vec<u8>, Failure>> {
+        Some(match (setup.request_type, setup.request) {
+            (0x80, GET_DESCRIPTOR) => return self.known_descriptor(setup),
             // The status of the device, an interface or an endpoint: nothing special.
             (0x80..=0x82, 0x00) => Ok(vec![0, 0]),
             (0x80, 0x08) => Ok(vec![client.configuration]),
@@ -510,45 +597,58 @@ impl Conversation<'_> {
                 client.configuration = setup.value.to_le_bytes()[0];
                 Ok(Vec::new())
             }
-            (0x01, 0x0b) if self.is_live(client) => {
-                let alternate = setup.value.to_le_bytes()[0];
-                self.functions.set_interface(interface, alternate).map(|()| Vec::new())
-            }
+            SET_INTERFACE if self.is_live(client) => return None,
             // A reset of the port, which would cost the iPhone its CarPlay mode, and an alternate
             // setting of an interface that is Windows'.
-            (0x23, 0x03) | (0x01, 0x0b) => Ok(Vec::new()),
+            (0x23, 0x03) | SET_INTERFACE => Ok(Vec::new()),
             (0x81, 0x0a) => Ok(vec![0]),
             // To the iPhone itself.
-            (0xc0 | 0x40, request) if request != ROLE_SWITCH => self.functions.control(setup, data),
+            (0xc0 | 0x40, request) if request != ROLE_SWITCH => return None,
             // To one of its interfaces.
-            (0xa1 | 0x21 | 0xc1 | 0x41, _) if self.is_live(client) => {
-                self.functions.control(setup, data)
-            }
+            (0xa1 | 0x21 | 0xc1 | 0x41, _) if self.is_live(client) => return None,
             // What a driver asks an iPod's controls when it starts: an empty report descriptor, and
             // settings that change nothing.
             (0x81, GET_DESCRIPTOR) => Ok(vec![0; 4]),
             (0x21, _) => Ok(Vec::new()),
             _ => Err(Failure::Stalled),
-        }
+        })
     }
 
-    fn descriptor(&self, setup: Setup) -> Result<Vec<u8>, Failure> {
+    /// The answer to a request for a descriptor, if the iPhone needn't be asked.
+    fn known_descriptor(&self, setup: Setup) -> Option<Result<Vec<u8>, Failure>> {
         let [index, kind] = setup.value.to_le_bytes();
         if setup.value == DEVICE_DESCRIPTOR {
             let mut descriptor = self.device.descriptor.to_vec();
             descriptor[17] = self.offered();
             descriptor.truncate(setup.length.into());
-            return Ok(descriptor);
+            return Some(Ok(descriptor));
         }
-        if kind == CONFIGURATION_DESCRIPTOR && index >= self.offered() {
-            return Err(Failure::Stalled);
-        }
-        let descriptor = self.phone.descriptor(setup.value, setup.index, setup.length);
-        descriptor.map_err(|_| Failure::Stalled)
+        let is_hidden = kind == CONFIGURATION_DESCRIPTOR && index >= self.offered();
+        is_hidden.then_some(Err(Failure::Stalled))
     }
 
-    /// Takes a transfer with an endpoint. Those of an endpoint are carried out in order, by a thread
-    /// of its own.
+    /// Puts a control request to the iPhone.
+    fn ask(&self, setup: Setup, data: &[u8]) -> Result<Vec<u8>, Failure> {
+        match (setup.request_type, setup.request) {
+            (0x80, GET_DESCRIPTOR) => {
+                let descriptor = self.phone.descriptor(setup.value, setup.index, setup.length);
+                descriptor.map_err(|err| match err.kind() {
+                    io::ErrorKind::TimedOut => Failure::NoAnswer,
+                    _ => Failure::Stalled,
+                })
+            }
+            SET_INTERFACE => {
+                let [interface, alternate] = [setup.index, setup.value].map(|word| word as u8);
+                self.functions.set_interface(interface, alternate).map(|()| Vec::new())
+            }
+            _ => {
+                let deadline = Deadline::after(ANSWER_LIMIT).with_stop(&self.closing);
+                self.functions.control(setup, data, deadline)
+            }
+        }
+    }
+
+    /// Takes a transfer with an endpoint.
     fn transfer<'scope>(
         &'scope self,
         scope: &'scope Scope<'scope, '_>,
@@ -564,6 +664,18 @@ impl Conversation<'_> {
             return Ok(());
         }
         let endpoint = request.endpoint | if request.direction == Direction::In { 0x80 } else { 0 };
+        self.queue(scope, client, endpoint, request)
+    }
+
+    /// Has a request carried out after the earlier ones of its endpoint, by a thread of the
+    /// endpoint's own: whoever takes the client's requests in never waits for the iPhone.
+    fn queue<'scope>(
+        &'scope self,
+        scope: &'scope Scope<'scope, '_>,
+        client: &mut Client,
+        endpoint: u8,
+        request: CmdSubmit,
+    ) -> io::Result<()> {
         let requests = client.endpoints.entry(endpoint).or_insert_with(|| {
             let (sender, requests) = mpsc::channel();
             scope.spawn(move || self.carry_out(endpoint, &requests));
@@ -579,12 +691,26 @@ impl Conversation<'_> {
                 return;
             }
             let length = request.transfer_buffer_length as usize;
-            let answer = if endpoint & 0x80 != 0 {
-                self.functions.read(endpoint, length, &self.closing)
-            } else {
-                self.functions.write(endpoint, &request.data, &self.closing).map(|()| Vec::new())
+            let setup = Setup::from_wire(request.setup);
+            let answer = match endpoint {
+                0 => self.ask(setup, &request.data),
+                0x80.. => self.functions.read(endpoint, length, &self.closing),
+                _ => self
+                    .functions
+                    .write(endpoint, &request.data, &self.closing)
+                    .map(|()| Vec::new()),
             };
-            if self.closing.is_stopped() || self.answer(&request, answer).is_err() {
+            if self.closing.is_stopped() {
+                return;
+            }
+            if answer == Err(Failure::NoAnswer) {
+                let (kind, number) = (setup.request_type, setup.request);
+                (self.give_up)(format!(
+                    "the iPhone didn't answer the request {kind:#04x}/{number:#04x}"
+                ));
+                return self.close();
+            }
+            if self.answer(&request, answer).is_err() {
                 return;
             }
         }
@@ -612,6 +738,10 @@ mod tests {
     struct Scripted(Mutex<VecDeque<io::Result<Option<Device>>>>);
 
     impl Handset for Scripted {
+        fn identity(&self) -> String {
+            unreachable!()
+        }
+
         fn on_bus(&self) -> io::Result<Option<Device>> {
             self.0.lock().unwrap().pop_front().expect("no further look")
         }
@@ -627,13 +757,17 @@ mod tests {
         fn arm(&self) -> io::Result<Armed> {
             Ok(Box::new(()))
         }
+
+        fn disarm(&self) -> io::Result<()> {
+            unreachable!()
+        }
     }
 
     /// Takes the request.
     struct Willing;
 
     impl Functions for Willing {
-        fn control(&self, setup: Setup, _: &[u8]) -> Result<Vec<u8>, Failure> {
+        fn control(&self, setup: Setup, _: &[u8], _: Deadline<'_>) -> Result<Vec<u8>, Failure> {
             assert_eq!(setup, CARPLAY_MODE);
             Ok(vec![0])
         }
@@ -672,7 +806,8 @@ mod tests {
         age: Duration,
     ) -> Vec<Option<Result<(), String>>> {
         let phone = Scripted(Mutex::new(looks.into_iter().collect()));
-        let (mut switch, _) = Switch::request(&phone, &Willing).unwrap();
+        let before = phone.device().unwrap();
+        let mut switch = Switch::request(&phone, &Willing, before, &Stop::new()).unwrap();
         switch.since -= age;
         let looks = phone.0.lock().unwrap().len();
         (0..looks).map(|_| switch.outcome(&phone)).collect()
@@ -686,8 +821,9 @@ mod tests {
         assert_eq!(outcomes([there(4, 3), there(6, 6)], Duration::ZERO), [Some(Ok(()))]);
         // So it was with as many configurations as before.
         assert_eq!(outcomes([there(6, 1), there(6, 6)], Duration::ZERO), [Some(Ok(()))]);
-        // It was in that mode already.
-        assert_eq!(outcomes([there(6, 6), there(6, 6)], Duration::ZERO), [Some(Ok(()))]);
+        // It was in that mode already, and has to come back all the same.
+        let looks = [there(6, 6), there(6, 6), away(), there(6, 6)];
+        assert_eq!(outcomes(looks, Duration::ZERO), [None, None, Some(Ok(()))]);
     }
 
     #[test]
@@ -708,8 +844,6 @@ mod tests {
         assert_eq!(outcomes(looks, Duration::ZERO), [None, None, None, None, Some(Ok(()))]);
         // Nor that it doesn't react.
         assert_eq!(outcomes([there(4, 3), busy()], LEAVE_TIMEOUT), [None]);
-        // Asked at the request itself.
-        assert_eq!(outcomes([busy(), away(), there(6, 6)], Duration::ZERO), [None, Some(Ok(()))]);
         // It looks like before for a moment on its way.
         let looks = [there(4, 3), away(), there(4, 0), away(), there(6, 0), there(6, 6)];
         assert_eq!(outcomes(looks, Duration::ZERO), [None, None, None, None, Some(Ok(()))]);

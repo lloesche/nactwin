@@ -7,37 +7,37 @@
 use std::io;
 use std::time::{Duration, Instant};
 
-use nac_link::{Deadline, Stop};
+use nac_link::Deadline;
 use plist::{Dictionary, Value};
 
 use crate::pairing::{Pairing, PairingStore};
 use crate::tls::TlsStream;
 use crate::usbmux::{Mux, MuxStream};
+use crate::{FOREVER, Progress, User};
 
 const PORT: u16 = 62078;
 const CARKIT: &str = "com.apple.carkit.service";
 const LABEL: &str = "nactwin";
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long the iPhone's user may take to unlock it and agree to trust this computer.
-const TRUST_TIMEOUT: Duration = Duration::from_secs(120);
+/// How often the iPhone is asked whether its user has unlocked it and agreed to trust this computer.
 const TRUST_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_MESSAGE: usize = 1 << 20;
 
-/// What lockdown answers when it doesn't know the host: the iPhone has forgotten the pairing.
-const UNKNOWN_HOST: &str = "InvalidHostID";
+/// What lockdown answers when it doesn't know the host or its keys: the iPhone has forgotten the
+/// pairing.
+const UNKNOWN_HOST: [&str; 2] = ["InvalidHostID", "InvalidPairRecord"];
 /// It wants to be unlocked first.
 const LOCKED: &str = "PasswordProtected";
 /// Its user hasn't answered whether to trust this computer.
 const NOT_ANSWERED: &str = "PairingDialogResponsePending";
 const NOT_TRUSTED: &str = "UserDeniedPairing";
+const UNLOCK: &str = "Unlock the iPhone to use it with the head unit.";
 
 /// What the iPhone reported instead of doing what it was asked.
 #[derive(Debug, thiserror::Error)]
 pub enum LockdownError {
     #[error("the iPhone's owner chose not to trust this computer")]
     Denied,
-    #[error("nobody unlocked the iPhone and tapped Trust in time")]
-    NotTrusted,
     #[error("the iPhone refused {request}: {error}")]
     Refused { request: &'static str, error: String },
     #[error("the iPhone's answer to {0} makes no sense")]
@@ -60,24 +60,24 @@ impl CarKit {
         mux: &Mux,
         serial: &str,
         pairings: &PairingStore,
-        stop: &Stop,
+        user: User<'_>,
     ) -> Result<Self, LockdownError> {
         if let Some(pairing) = pairings.load(serial) {
-            match Self::start(mux, &pairing, stop) {
-                Err(LockdownError::Refused { error, .. }) if error == UNKNOWN_HOST => {
+            match Self::start(mux, &pairing, user) {
+                Err(LockdownError::Refused { error, .. }) if UNKNOWN_HOST.contains(&&*error) => {
                     log::info!("iPhone: it doesn't know this computer any more, pairing again");
                 }
                 carkit => return carkit,
             }
         }
-        let pairing = pair(mux, stop)?;
+        let pairing = pair(mux, user)?;
         pairings.save(serial, &pairing)?;
-        Self::start(mux, &pairing, stop)
+        Self::start(mux, &pairing, user)
     }
 
     /// Has the iPhone start the service for the host of `pairing`, once it is unlocked.
-    fn start(mux: &Mux, pairing: &Pairing, stop: &Stop) -> Result<Self, LockdownError> {
-        wait_for_user(&[LOCKED], "unlock it to use it with the head unit", stop, || {
+    fn start(mux: &Mux, pairing: &Pairing, user: User<'_>) -> Result<Self, LockdownError> {
+        wait_for_user(&[LOCKED], UNLOCK, user, || {
             let mut session = Session::start(mux, pairing)?;
             let service = session.start_service(mux, CARKIT, pairing)?;
             Ok(Self { service, _session: session })
@@ -218,10 +218,13 @@ impl Session {
 }
 
 /// Pairs with the iPhone: its user has to unlock it and agree.
-fn pair(mux: &Mux, stop: &Stop) -> Result<Pairing, LockdownError> {
+fn pair(mux: &Mux, user: User<'_>) -> Result<Pairing, LockdownError> {
     const REQUEST: &str = "Pair";
-    let mut session = Session::connect(mux)?;
-    let answer = session.ask("GetValue", [("Key", "DevicePublicKey")])?;
+    let (mut session, answer) = wait_for_user(&[LOCKED], UNLOCK, user, || {
+        let mut session = Session::connect(mux)?;
+        let answer = session.ask("GetValue", [("Key", "DevicePublicKey")])?;
+        Ok((session, answer))
+    })?;
     let key = answer.get("Value").and_then(Value::as_data);
     let pairing = Pairing::new(key.ok_or(LockdownError::Answer("GetValue"))?)?;
     // The iPhone names the host it asks its user about by this; older ones don't know it.
@@ -240,8 +243,8 @@ fn pair(mux: &Mux, stop: &Stop) -> Result<Pairing, LockdownError> {
     ]);
     let options = Dictionary::from_iter([("ExtendedPairingErrors", true)]);
     let mut session = Some(session);
-    let what = "unlock it and tap Trust to use it with the head unit";
-    let answer = wait_for_user(&[NOT_ANSWERED, LOCKED], what, stop, || {
+    let what = "Unlock the iPhone and tap Trust to use it with the head unit.";
+    let answer = wait_for_user(&[NOT_ANSWERED, LOCKED], what, user, || {
         // The iPhone may close the conversation that asked.
         let mut session = session.take().map_or_else(|| Session::connect(mux), Ok)?;
         session.ask(
@@ -263,25 +266,32 @@ fn pair(mux: &Mux, stop: &Stop) -> Result<Pairing, LockdownError> {
 }
 
 /// Repeats `attempt` while the iPhone refuses it for one of the `pending` reasons, which are its
-/// user's to settle by doing `what`.
+/// user's to settle by doing `what`, however long that takes.
 fn wait_for_user<T>(
     pending: &[&str],
-    what: &str,
-    stop: &Stop,
+    what: &'static str,
+    user: User<'_>,
     mut attempt: impl FnMut() -> Result<T, LockdownError>,
 ) -> Result<T, LockdownError> {
-    let deadline = Deadline::after(TRUST_TIMEOUT).with_stop(stop);
+    let User { stop, tell } = user;
+    let deadline = Deadline::after(FOREVER).with_stop(stop);
     let mut asked = false;
     loop {
         match attempt() {
             Err(LockdownError::Refused { error, .. }) if pending.contains(&&*error) => {}
-            result => return result,
+            result => {
+                if asked {
+                    tell(Progress::Connecting);
+                }
+                return result;
+            }
         }
         if !asked {
-            log::info!("iPhone: {what}");
+            log::info!("iPhone: waiting for its user: {what}");
+            tell(Progress::WaitsForUser(what));
             asked = true;
         }
-        deadline.sleep(TRUST_INTERVAL).map_err(|_| LockdownError::NotTrusted)?;
+        deadline.sleep(TRUST_INTERVAL)?;
     }
 }
 

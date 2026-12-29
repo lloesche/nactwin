@@ -1,9 +1,8 @@
-//! The services behind a simulated iPhone's multiplexor: lockdown, and carkit, which sends back
-//! what it is sent.
+//! The services behind a simulated iPhone's multiplexor: lockdown, and the way to carkit.
 
 use std::collections::VecDeque;
 use std::io::{Read, Write};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use plist::{Dictionary, Value};
 use rand_core::OsRng;
@@ -19,6 +18,8 @@ use rustls::{
     DigitallySignedStruct, DistinguishedName, ServerConfig, ServerConnection, SignatureScheme,
 };
 
+use crate::pairing::Pairing;
+
 const LOCKDOWN_PORT: u16 = 62078;
 const CARKIT_PORT: u16 = 50001;
 
@@ -28,7 +29,9 @@ pub(super) struct Trust {
     /// How often it still has to be asked until its user has tapped Trust.
     pub asks: u32,
     host: Option<Host>,
-    /// The errors with which the next requests for a session are refused.
+    /// Whether its user has tapped Don't Trust.
+    pub is_denied: bool,
+    /// The errors with which the next requests for its key or a session are refused.
     pub refusals: VecDeque<&'static str>,
 }
 
@@ -38,10 +41,37 @@ struct Host {
     device: CertificateDer<'static>,
 }
 
+impl Host {
+    /// Its certificates are in PEM.
+    fn new(id: &str, root: &[u8], device: &[u8]) -> Self {
+        let certificate = |pem| CertificateDer::from_pem_slice(pem).expect("a certificate in PEM");
+        Self { id: id.to_owned(), root: certificate(root), device: certificate(device) }
+    }
+}
+
 impl Trust {
+    /// All simulated iPhones have the same key: making one takes long.
     pub fn new() -> Self {
-        let key = RsaPrivateKey::new(&mut OsRng, 2048).expect("a key");
-        Self { key, asks: 1, host: None, refusals: VecDeque::new() }
+        static KEY: OnceLock<RsaPrivateKey> = OnceLock::new();
+        let key = KEY.get_or_init(|| RsaPrivateKey::new(&mut OsRng, 2048).expect("a key")).clone();
+        Self { key, asks: 1, host: None, is_denied: false, refusals: VecDeque::new() }
+    }
+
+    /// Pairs with a host without asking anybody; it is the same one each time.
+    pub fn pair(&mut self) -> &'static Pairing {
+        static PAIRING: OnceLock<Pairing> = OnceLock::new();
+        let pairing =
+            PAIRING.get_or_init(|| Pairing::new(&self.public_key()).expect("the host's keys"));
+        self.host = Some(Host::new(
+            &pairing.host_id,
+            pairing.root_certificate.as_ref(),
+            pairing.device_certificate.as_ref(),
+        ));
+        pairing
+    }
+
+    fn public_key(&self) -> Vec<u8> {
+        self.key.to_public_key().to_pkcs1_pem(LineEnding::LF).expect("a key").into_bytes()
     }
 
     /// The iPhone's end of TLS with its host, which has to show the root certificate it paired
@@ -65,14 +95,14 @@ impl Trust {
         let text = |name: &str| request.get(name).and_then(Value::as_string).unwrap_or_default();
         let error = |error: &str| Dictionary::from_iter([("Error", error)]);
         match text("Request") {
-            "StartSession" if !self.refusals.is_empty() => {
+            "GetValue" | "StartSession" if !self.refusals.is_empty() => {
                 error(self.refusals.pop_front().expect("a refusal"))
             }
             "GetValue" if text("Key") == "DevicePublicKey" => {
-                let key = self.key.to_public_key().to_pkcs1_pem(LineEnding::LF).expect("a key");
-                Dictionary::from_iter([("Value", Value::Data(key.into_bytes()))])
+                Dictionary::from_iter([("Value", Value::Data(self.public_key()))])
             }
             "SetValue" if text("Key") == "UntrustedHostBUID" => Dictionary::new(),
+            "Pair" if self.is_denied => error("UserDeniedPairing"),
             "Pair" if self.asks > 0 => {
                 self.asks -= 1;
                 error("PairingDialogResponsePending")
@@ -82,16 +112,14 @@ impl Trust {
                     .get("PairRecord")
                     .and_then(Value::as_dictionary)
                     .expect("a pair record");
-                let certificate = |name: &str| {
-                    let pem = record.get(name).and_then(Value::as_data).expect("a certificate");
-                    CertificateDer::from_pem_slice(pem).expect("a certificate in PEM")
-                };
+                let certificate =
+                    |name: &str| record.get(name).and_then(Value::as_data).expect("a certificate");
                 let id = record.get("HostID").and_then(Value::as_string).expect("a host");
-                self.host = Some(Host {
-                    id: id.to_owned(),
-                    root: certificate("RootCertificate"),
-                    device: certificate("DeviceCertificate"),
-                });
+                self.host = Some(Host::new(
+                    id,
+                    certificate("RootCertificate"),
+                    certificate("DeviceCertificate"),
+                ));
                 Dictionary::new()
             }
             "StartSession" if self.host.as_ref().is_some_and(|host| host.id == text("HostID")) => {
@@ -126,9 +154,14 @@ impl Service {
         Some(Self { tls: is_carkit.then(|| trust.server()), received: Vec::new(), is_carkit })
     }
 
-    /// Takes what the host sent; returns what the service sends. What carkit is sent is added to
-    /// `iap`.
-    pub fn feed(&mut self, mut bytes: &[u8], trust: &mut Trust, iap: &mut Vec<u8>) -> Vec<u8> {
+    /// Takes what the host sent; returns what the service sends. What carkit is sent, `answer`
+    /// answers.
+    pub fn feed(
+        &mut self,
+        mut bytes: &[u8],
+        trust: &mut Trust,
+        answer: impl FnOnce(&[u8]) -> Vec<u8>,
+    ) -> Vec<u8> {
         let mut replies = Vec::new();
         match &mut self.tls {
             None => self.received.extend_from_slice(bytes),
@@ -144,8 +177,7 @@ impl Service {
         }
         if self.is_carkit {
             let data = std::mem::take(&mut self.received);
-            iap.extend_from_slice(&data);
-            self.send(&data, &mut replies);
+            self.send(&answer(&data), &mut replies);
         } else {
             // Also what TLS itself has to say.
             self.send(&[], &mut replies);

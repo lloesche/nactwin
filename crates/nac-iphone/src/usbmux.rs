@@ -21,6 +21,7 @@ use crate::host::{Transfer, UsbDevice, UsbError, lock};
 pub const MUX_INTERFACE: (u8, u8, u8) = (0xff, 0xfe, 0x02);
 
 const PROTOCOL_VERSION: u32 = 0;
+const PROTOCOL_TEXT: u32 = 1;
 const PROTOCOL_SETUP: u32 = 2;
 const PROTOCOL_TCP: u32 = 6;
 const VERSION: u32 = 2;
@@ -30,6 +31,8 @@ const SHORT_HEADER: usize = 8;
 const HEADER: usize = 16;
 const TCP_HEADER: usize = 20;
 const MAX_PACKET: usize = 64 * 1024;
+/// Some versions of iOS send that many bytes more after a packet.
+const EXTRA: usize = 4;
 
 const FIN: u8 = 0x01;
 const SYN: u8 = 0x02;
@@ -46,6 +49,8 @@ const READ_LENGTH: u32 = 16 * 1024;
 const BULK_PACKET: usize = 512;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(200);
+/// How long the iPhone may leave a connection's window full.
+const WINDOW_LIMIT: Duration = Duration::from_secs(10);
 
 /// An iPhone's multiplexor interface in a configuration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,21 +180,26 @@ pub struct MuxStream {
 }
 
 impl MuxStream {
-    /// Sends `bytes`, waiting while the iPhone's window is full.
+    /// Sends `bytes`, waiting while the iPhone's window is full, but not for good.
     pub fn send(&self, bytes: &[u8]) -> io::Result<()> {
         let mut rest = bytes;
         while !rest.is_empty() {
             let mut state = lock(&self.mux.state);
+            let deadline = Instant::now() + WINDOW_LIMIT;
             let room = loop {
                 let connection = state.connection(self.port)?;
                 let under_way = connection.sent.wrapping_sub(connection.taken);
                 match connection.window.saturating_sub(under_way) as usize {
                     0 => {
-                        state = self
-                            .mux
-                            .window
-                            .wait(state)
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        let left = deadline.saturating_duration_since(Instant::now());
+                        if left.is_zero() {
+                            return Err(io::Error::new(
+                                io::ErrorKind::TimedOut,
+                                "the iPhone doesn't take any more data",
+                            ));
+                        }
+                        let waited = self.mux.window.wait_timeout(state, left);
+                        state = waited.unwrap_or_else(|poisoned| poisoned.into_inner()).0;
                     }
                     room => break room,
                 }
@@ -348,14 +358,11 @@ impl Packets {
     /// The next packet, whole, or an error of kind `TimedOut` at `deadline`.
     fn next(&mut self, deadline: Instant) -> io::Result<Vec<u8>> {
         loop {
-            if self.buffer.len() >= SHORT_HEADER {
-                let length = word(&self.buffer, 4) as usize;
-                if !(SHORT_HEADER..=MAX_PACKET).contains(&length) {
-                    return Err(io::Error::other("the iPhone's usbmux packets can't be followed"));
-                }
-                if self.buffer.len() >= length {
-                    return Ok(self.buffer.drain(..length).collect());
-                }
+            if let Some((start, length)) = next_packet(&self.buffer)?
+                && self.buffer.len() >= start + length
+            {
+                self.buffer.drain(..start);
+                return Ok(self.buffer.drain(..length).collect());
             }
             let left = deadline.saturating_duration_since(Instant::now());
             let data = self.transfer.wait(left).map_err(gone)?;
@@ -363,6 +370,28 @@ impl Packets {
             self.transfer = self.device.read(self.endpoint, READ_LENGTH);
         }
     }
+}
+
+/// Where in `bytes`, which follow a packet, the next one starts, and its length; `None` if they are
+/// too few to tell.
+fn next_packet(bytes: &[u8]) -> io::Result<Option<(usize, usize)>> {
+    let length_at = |start: usize| {
+        let header = bytes.get(start..start + SHORT_HEADER)?;
+        let length = word(header, 4) as usize;
+        let is_known = matches!(
+            word(header, 0),
+            PROTOCOL_VERSION | PROTOCOL_TEXT | PROTOCOL_SETUP | PROTOCOL_TCP
+        );
+        Some((is_known && (SHORT_HEADER..=MAX_PACKET).contains(&length)).then_some(length))
+    };
+    for start in [0, EXTRA] {
+        match length_at(start) {
+            None => return Ok(None),
+            Some(Some(length)) => return Ok(Some((start, length))),
+            Some(None) => {}
+        }
+    }
+    Err(io::Error::other("the iPhone's usbmux packets can't be followed"))
 }
 
 fn gone(err: UsbError) -> io::Error {
@@ -376,4 +405,24 @@ fn words(words: &[u32]) -> Vec<u8> {
 /// The word at `at`, which the caller knows to be there.
 fn word(bytes: &[u8], at: usize) -> u32 {
     u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn four_extra_bytes_are_skipped_only_before_a_packet() {
+        let packet = words(&[PROTOCOL_TCP, 40, MAGIC]);
+        let after = |extra: &[u8]| [extra, &packet].concat();
+        assert_eq!(next_packet(&packet).unwrap(), Some((0, 40)));
+        for extra in [[0; 4], [0xff; 4], [0, 0, 0, 6]] {
+            assert_eq!(next_packet(&after(&extra)).unwrap(), Some((4, 40)));
+            // The rest is still to come.
+            assert_eq!(next_packet(&after(&extra)[..11]).unwrap(), None);
+        }
+        for broken in [after(&[0; 5]), after(&[0; 8]), words(&[9, 40, 40])] {
+            assert!(next_packet(&broken).is_err(), "{broken:?}");
+        }
+    }
 }

@@ -28,13 +28,12 @@ use std::io;
 use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use crate::backend::{
-    ActionOutcome, AttachedEndpoint, BridgeStatus, CarPlay, DeviceSetup, HostDevice, SetupAction,
-    ShareState,
+    ActionOutcome, AttachError, AttachedEndpoint, BridgeStatus, CarPlay, DeviceSetup, HostDevice,
+    SetupAction, ShareState,
 };
 
 use self::elevation::{Outcome, Task};
@@ -42,12 +41,8 @@ use self::phone::Iphone;
 use self::server::{Handset, PhoneServer};
 use self::settings::State;
 use self::setup::{Completion, UNDO_LABEL, way_back};
-use super::bridge::{IphoneRole, UsbBridge};
+use super::bridge::{IphoneRole, ROLE_SWITCH_LIMIT, UsbBridge};
 use super::device;
-
-/// How long Windows may take to have an iPhone ready that was just plugged in.
-const READY_TIMEOUT: Duration = Duration::from_secs(10);
-const POLL: Duration = Duration::from_millis(100);
 
 /// Runs the elevated part of the setup if the program was started for that.
 pub(crate) fn elevated_main(arguments: &[String]) -> Option<ExitCode> {
@@ -201,34 +196,28 @@ pub(super) fn attach(
     bus_id: &str,
     carplay: Option<&CarPlay>,
     shutdown: &AtomicBool,
-) -> Result<Option<Box<dyn AttachedEndpoint>>, String> {
-    let asked = |err: io::Error| format!("Windows doesn't tell whether it is set up: {err}");
+) -> Result<Option<Box<dyn AttachedEndpoint>>, AttachError> {
+    let asked = |err: io::Error| {
+        AttachError::NotReady(format!("Windows doesn't tell whether it is set up: {err}"))
+    };
     let Some(iphone) = Iphone::at(bus_id).map_err(asked)? else { return Ok(None) };
     if elevation::is_running() {
-        return Err("a CarPlay setup or its undoing is still running".into());
+        return Err(AttachError::NotReady(
+            "a CarPlay setup or its undoing is still running".into(),
+        ));
     }
     if iphone.settings().state().map_err(asked)? != State::Ready {
         return Ok(None);
     }
     // What the app's start couldn't put back.
     iphone.settings().disarm().map_err(asked)?;
-    let carplay = carplay.ok_or("switch the head unit off and on again to use CarPlay")?;
-    wait_until_ready(&iphone, shutdown)?;
-    let endpoint = IphoneEndpoint::start(Arc::new(iphone), carplay, shutdown)?;
+    let carplay = carplay.ok_or_else(|| {
+        AttachError::Refused("switch the head unit off and on again to use CarPlay".into())
+    })?;
+    // Windows may still be busy with an iPhone that was just plugged in. That isn't waited for here.
+    let endpoint = IphoneEndpoint::start(Arc::new(iphone), carplay, ROLE_SWITCH_LIMIT, shutdown)
+        .map_err(AttachError::NotReady)?;
     Ok(Some(Box::new(endpoint)))
-}
-
-fn wait_until_ready(iphone: &Iphone, shutdown: &AtomicBool) -> Result<(), String> {
-    let deadline = Instant::now() + READY_TIMEOUT;
-    loop {
-        match iphone.open() {
-            Ok(_) => return Ok(()),
-            Err(reason) if Instant::now() >= deadline || shutdown.load(Ordering::SeqCst) => {
-                return Err(format!("{reason}. Unplug it and plug it in again"));
-            }
-            Err(_) => thread::sleep(POLL),
-        }
-    }
 }
 
 /// An attached iPhone: the bridge, and the server it has the iPhone from.
@@ -241,10 +230,11 @@ impl IphoneEndpoint {
     fn start(
         phone: Arc<dyn Handset>,
         carplay: &CarPlay,
+        limit: Duration,
         shutdown: &AtomicBool,
     ) -> Result<Self, String> {
         let server = PhoneServer::start(phone).map_err(|err| err.to_string())?;
-        let role = IphoneRole::Bridged(carplay);
+        let role = IphoneRole::Bridged(carplay, limit);
         match UsbBridge::start(server.address(), server.token(), role, shutdown) {
             Ok(bridge) => Ok(Self { bridge, server }),
             Err(err) => Err(server.failure().unwrap_or_else(|| err.to_string())),
@@ -259,10 +249,14 @@ impl AttachedEndpoint for IphoneEndpoint {
 
     fn status(&self) -> BridgeStatus {
         match self.bridge.status() {
-            // The server knows more than that it didn't give the iPhone.
-            BridgeStatus::Detached(reason) => {
-                BridgeStatus::Detached(self.server.failure().unwrap_or(reason))
+            // The server knows more than that it didn't give the iPhone, or gave it up.
+            BridgeStatus::Interrupted(reason) => {
+                BridgeStatus::Interrupted(self.server.failure().unwrap_or(reason))
             }
+            BridgeStatus::Unplugged(reason) => match self.server.failure() {
+                Some(failure) => BridgeStatus::Interrupted(failure),
+                None => BridgeStatus::Unplugged(reason),
+            },
             status => status,
         }
     }

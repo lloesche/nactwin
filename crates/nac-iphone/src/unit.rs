@@ -13,7 +13,6 @@ use nac_link::gadget_link::{Frame, Splitter};
 use nac_link::usb_descriptor::{BulkPair, Configuration};
 use nac_link::{Deadline, Stop};
 
-use crate::ethernet::Network;
 use crate::host::{UsbDevice, UsbError};
 use crate::ncm::NcmFunction;
 use crate::{Error, FOREVER};
@@ -29,7 +28,8 @@ pub(crate) struct Unit {
     pub device: UsbDevice,
     /// The bulk endpoints of the gadget's iAP2 interface.
     pub iap: BulkPair,
-    pub network: Network,
+    /// Not started: the unit announces its CarPlay service as soon as its network is up.
+    pub network: NcmFunction,
     connection: TcpStream,
 }
 
@@ -47,7 +47,7 @@ fn find_iap(configuration: &Configuration) -> Option<BulkPair> {
 }
 
 impl Unit {
-    /// Waits for the unit to become a USB device and brings its gadget up, as the iPhone would.
+    /// Waits for the unit to become a USB device and configures its gadget, as the iPhone would.
     pub fn connect(link: SocketAddr, stop: &Stop) -> Result<Self, Error> {
         let deadline = Deadline::after(CONNECT_TIMEOUT).with_stop(stop);
         let (device, connection) = deadline
@@ -84,13 +84,13 @@ impl Unit {
         Ok(Self { device, iap, network, connection })
     }
 
-    fn configure(device: &UsbDevice) -> Result<Option<(BulkPair, Network)>, UsbError> {
+    fn configure(device: &UsbDevice) -> Result<Option<(BulkPair, NcmFunction)>, UsbError> {
         for configuration in device.configurations()? {
             let iap = find_iap(&configuration);
             let network = NcmFunction::all(&configuration).into_iter().next();
             if let (Some(iap), Some(network)) = (iap, network) {
                 device.set_configuration(configuration.value)?;
-                return Ok(Some((iap, Network::start(device, network)?)));
+                return Ok(Some((iap, network)));
             }
         }
         Ok(None)

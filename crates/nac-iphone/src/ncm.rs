@@ -5,10 +5,8 @@
 //! is the host of both: it takes each one's blocks apart and packs the frames for the other to
 //! the other's rules. Blocks have the 16-bit format, which every device has to take.
 
-use std::fmt;
-
-use nac_link::usb_descriptor::{BulkPair, Configuration};
-use nac_link::usbredir::Setup;
+use nac_link::usb_descriptor::{BulkPair, Configuration, EndpointDesc};
+use nac_link::usbredir::{EndpointType, Setup};
 
 use crate::host::{UsbDevice, UsbError};
 
@@ -34,10 +32,21 @@ const BULK_PACKET: usize = 512;
 /// A device's network function: its interfaces, endpoints and the blocks it takes and sends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NcmFunction {
-    control: u8,
+    /// The number of its control interface.
+    pub control: u8,
     data: u8,
     data_alternate: u8,
     pub bulk: BulkPair,
+    /// Where its control interface sends notifications.
+    pub status: Option<StatusEndpoint>,
+}
+
+/// An interrupt endpoint for notifications.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StatusEndpoint {
+    pub address: u8,
+    /// The size of its packets.
+    pub packet: u16,
 }
 
 impl NcmFunction {
@@ -61,6 +70,7 @@ impl NcmFunction {
                         data: found.number,
                         data_alternate: found.alternate,
                         bulk: found.bulk_pair()?,
+                        status: status_endpoint(configuration, control),
                     })
                 })
         });
@@ -83,11 +93,15 @@ impl NcmFunction {
     }
 }
 
-/// Its control and data interface.
-impl fmt::Display for NcmFunction {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/{}", self.control, self.data)
-    }
+fn status_endpoint(configuration: &Configuration, control: u8) -> Option<StatusEndpoint> {
+    let endpoints = &configuration.interfaces.get(&(control, 0))?.endpoints;
+    let is_status =
+        |found: &&EndpointDesc| found.kind == EndpointType::Interrupt && found.address & 0x80 != 0;
+    let found = endpoints.iter().find(is_status)?;
+    Some(StatusEndpoint {
+        address: found.address,
+        packet: found.effective_max_packet_size().max(1),
+    })
 }
 
 /// How a device wants the blocks it is sent, and how large its own are.
@@ -200,16 +214,18 @@ mod tests {
     #[test]
     fn each_control_interface_has_the_data_interface_after_it() {
         let network = |first, endpoint_in, endpoint_out| {
-            sim::network::interfaces(first, endpoint_in, endpoint_out).concat()
+            sim::network::interfaces(first, 0x86, endpoint_in, endpoint_out).concat()
         };
         // The second has no data interface.
         let lone = sim::interface(5, 0, 0, [COMMUNICATIONS_CLASS, NCM_SUBCLASS, 0]);
         let descriptors = [network(3, 0x88, 6), lone, network(6, 0x89, 7)];
         let configuration = sim::configuration(6, 5, &descriptors);
         let functions = NcmFunction::all(&parse_configuration(&configuration).unwrap());
-        let found: Vec<_> = functions.iter().map(|it| (it.to_string(), it.bulk)).collect();
+        let found: Vec<_> = functions.iter().map(|it| (it.control, it.data, it.bulk)).collect();
         let bulk = |endpoint_in, endpoint_out| BulkPair { endpoint_in, endpoint_out };
-        assert_eq!(found, [("3/4".into(), bulk(0x88, 6)), ("6/7".into(), bulk(0x89, 7))]);
+        assert_eq!(found, [(3, 4, bulk(0x88, 6)), (6, 7, bulk(0x89, 7))]);
+        let status = StatusEndpoint { address: 0x86, packet: sim::network::STATUS_PACKET };
+        assert!(functions.iter().all(|function| function.status == Some(status)));
     }
 
     const RULES: BlockRules =

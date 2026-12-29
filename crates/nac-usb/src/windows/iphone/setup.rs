@@ -7,6 +7,8 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use nac_link::Stop;
+
 use super::phone::{MUX, NETWORKS};
 use super::server::{Handset, Switch};
 use super::settings::{Settings, State};
@@ -92,7 +94,8 @@ fn attempt(bench: &dyn Workbench) -> Result<(), String> {
 fn enter_carplay_mode(bench: &dyn Workbench) -> Result<(), String> {
     let phone = bench.phone();
     let functions = phone.open()?;
-    let (mut switch, _) = Switch::request(phone, &*functions)
+    let before = phone.device().ok_or("the iPhone isn't there")?;
+    let mut switch = Switch::request(phone, &*functions, before, &Stop::new())
         .map_err(|err| format!("its settings can't be changed: {err}"))?;
     drop(functions);
     loop {
@@ -100,7 +103,7 @@ fn enter_carplay_mode(bench: &dyn Workbench) -> Result<(), String> {
             // Windows' choice goes back before it is waited for.
             drop(switch);
             bench.settle();
-            return outcome;
+            return outcome.map_err(|reason| format!("{reason}; unplug it and plug it in again"));
         }
         bench.pause();
     }

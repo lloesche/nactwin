@@ -24,9 +24,9 @@ mod backend;
 mod windows;
 
 pub use backend::{
-    ActionOutcome, AttachedEndpoint, BackendStatus, BridgeStatus, CarPlay, DeviceIdentity,
-    DeviceSetup, HostDevice, SecurityNotice, SetupAction, ShareState, UnsupportedBackend,
-    UsbBackend, default_backend,
+    ActionOutcome, AttachError, AttachedEndpoint, BackendStatus, BridgeStatus, CarPlay,
+    DeviceIdentity, DeviceSetup, HostDevice, SecurityNotice, SetupAction, ShareState,
+    UnsupportedBackend, UsbBackend, default_backend,
 };
 
 /// Does what the program was started for if its `arguments` are those of a setup step that the

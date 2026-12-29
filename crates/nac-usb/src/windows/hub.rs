@@ -11,18 +11,24 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
-use std::ptr;
+use std::time::Duration;
 
+use nac_link::Deadline;
 use nac_link::usbredir::Speed;
 use windows_sys::Win32::Devices::Usb::{
     GUID_DEVINTERFACE_USB_HUB, IOCTL_USB_GET_DESCRIPTOR_FROM_NODE_CONNECTION,
     IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX, IOCTL_USB_HUB_CYCLE_PORT,
 };
 use windows_sys::Win32::Foundation::GENERIC_WRITE;
-use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE,
+};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
+use crate::backend::AttachError;
+
 use super::devnode::{DevNode, interface};
+use super::overlapped;
 
 /// How many configurations `VBoxUSB` has room for.
 const MAX_CONFIGURATIONS: u8 = 4;
@@ -39,26 +45,33 @@ const DEVICE_CONNECTED: u32 = 1;
 /// The structure with the pipes that may follow it, as many as a device can have.
 const INFORMATION_LEN: usize = 35 + 32 * 11;
 
+/// How long the hub may take to answer, for which it may have to ask the device.
+const ANSWER_LIMIT: Duration = Duration::from_secs(3);
+/// How long it may take to restart a port.
+const CYCLE_LIMIT: Duration = Duration::from_secs(30);
+
 /// `USB_DESCRIPTOR_REQUEST` without its data: the port's number and a setup packet.
 const DESCRIPTOR_REQUEST_LEN: usize = 12;
 
 /// Refuses the device with this PnP instance id if it has more configurations than `usbipd-win`
 /// can take, or if that can't be found out.
-pub(super) fn check_configurations(instance_id: &str) -> Result<(), String> {
-    let device = Port::of(instance_id)
-        .and_then(|port| port.device())
-        .map_err(|err| format!("Windows doesn't tell its number of configurations: {err}"))?;
+pub(super) fn check_configurations(instance_id: &str) -> Result<(), AttachError> {
+    let device = Port::of(instance_id).and_then(|port| port.device()).map_err(|err| {
+        let reason = format!("Windows doesn't tell its number of configurations: {err}");
+        AttachError::NotReady(reason)
+    })?;
     check_device(device.as_ref())
 }
 
 /// The same for what the hub says of the device's port.
-fn check_device(device: Option<&Device>) -> Result<(), String> {
-    let count = device.ok_or("it isn't plugged in any more")?.configurations();
+fn check_device(device: Option<&Device>) -> Result<(), AttachError> {
+    let is_gone = || AttachError::NotReady("it isn't plugged in any more".into());
+    let count = device.ok_or_else(is_gone)?.configurations();
     if count > MAX_CONFIGURATIONS {
-        return Err(format!(
+        return Err(AttachError::Refused(format!(
             "it has {count} USB configurations, and usbipd-win can't take more than \
              {MAX_CONFIGURATIONS} safely. If it is a phone, unplug it and plug it in again"
-        ));
+        )));
     }
     Ok(())
 }
@@ -121,6 +134,7 @@ impl Port {
         let hub = OpenOptions::new()
             .access_mode(GENERIC_WRITE)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_OVERLAPPED)
             .open(path)?;
         Ok(Self { hub, number: device.port()? })
     }
@@ -130,16 +144,21 @@ impl Port {
     pub fn device(&self) -> io::Result<Option<Device>> {
         let mut information = [0; INFORMATION_LEN];
         information[..DESCRIPTOR_AT].copy_from_slice(&self.number.to_le_bytes());
-        let returned =
-            self.control(IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX, &mut information)?;
-        if returned < STATUS_AT + 4 {
+        let answer = self.control(
+            IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX,
+            information.to_vec(),
+            ANSWER_LIMIT,
+        )?;
+        if answer.len() < STATUS_AT + 4 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
+        information[..answer.len()].copy_from_slice(&answer);
         Device::parse(&information).map(Device::known).transpose()
     }
 
     /// A descriptor of the device, as `GET_DESCRIPTOR` has it: `value` is its type and index,
-    /// `index` the language of a string.
+    /// `index` the language of a string. An error of kind `TimedOut` says that the device doesn't
+    /// answer.
     pub fn descriptor(&self, value: u16, index: u16, length: u16) -> io::Result<Vec<u8>> {
         let mut request = vec![0; DESCRIPTOR_REQUEST_LEN + usize::from(length)];
         request[..4].copy_from_slice(&self.number.to_le_bytes());
@@ -147,40 +166,31 @@ impl Port {
         request[6..8].copy_from_slice(&value.to_le_bytes());
         request[8..10].copy_from_slice(&index.to_le_bytes());
         request[10..12].copy_from_slice(&length.to_le_bytes());
-        let returned = self.control(IOCTL_USB_GET_DESCRIPTOR_FROM_NODE_CONNECTION, &mut request)?;
-        request.truncate(returned);
-        Ok(request.split_off(DESCRIPTOR_REQUEST_LEN.min(returned)))
+        let mut answer =
+            self.control(IOCTL_USB_GET_DESCRIPTOR_FROM_NODE_CONNECTION, request, ANSWER_LIMIT)?;
+        Ok(answer.split_off(DESCRIPTOR_REQUEST_LEN.min(answer.len())))
     }
 
     /// Takes the device's power away for a moment, as if it were plugged in again. Needs an
     /// administrator.
     pub fn cycle(&self) -> io::Result<()> {
         // `USB_CYCLE_PORT_PARAMS`: the port's number, and room for a status.
-        let mut parameters = [0; 8];
+        let mut parameters = vec![0; 8];
         parameters[..4].copy_from_slice(&self.number.to_le_bytes());
-        self.control(IOCTL_USB_HUB_CYCLE_PORT, &mut parameters).map(drop)
+        self.control(IOCTL_USB_HUB_CYCLE_PORT, parameters, CYCLE_LIMIT).map(drop)
     }
 
-    /// A request to the hub's driver whose answer takes the place of its input; the answer's length.
-    fn control(&self, code: u32, buffer: &mut [u8]) -> io::Result<usize> {
-        let (data, length) = (buffer.as_mut_ptr().cast(), buffer.len() as u32);
-        let mut returned = 0;
-        // SAFETY: the handle is open for the call, which is synchronous as the file isn't opened
-        // overlapped; `data` is valid for reads and writes of `length` bytes for both directions,
-        // which these requests allow to be the same memory; `returned` is valid for the write.
-        let done = unsafe {
-            DeviceIoControl(
-                self.hub.as_raw_handle(),
-                code,
-                data,
-                length,
-                data,
-                length,
-                &mut returned,
-                ptr::null_mut(),
-            )
+    /// A request to the hub's driver, and its answer, which takes the place of the request.
+    fn control(&self, code: u32, request: Vec<u8>, limit: Duration) -> io::Result<Vec<u8>> {
+        let (hub, length) = (self.hub.as_raw_handle(), request.len() as u32);
+        let start = |data: *mut u8, overlapped| {
+            let (data, returned) = (data.cast(), std::ptr::null_mut());
+            // SAFETY: the hub is open; `data` is valid for reads and writes of `length` bytes for
+            // both directions, which these requests allow to be the same memory.
+            unsafe { DeviceIoControl(hub, code, data, length, data, length, returned, overlapped) }
         };
-        if done == 0 { Err(io::Error::last_os_error()) } else { Ok(returned as usize) }
+        // SAFETY: the hub is open for overlapped use, and `start` starts one request.
+        unsafe { overlapped::request(&self.hub, request, Deadline::after(limit), start) }
     }
 }
 
@@ -205,7 +215,8 @@ mod tests {
             assert_eq!(check_device(Device::parse(&port_with(count)).as_ref()), Ok(()));
         }
         for count in [5, 6, 255] {
-            let refusal = check_device(Device::parse(&port_with(count)).as_ref()).unwrap_err();
+            let refusal = check_device(Device::parse(&port_with(count)).as_ref());
+            let Err(AttachError::Refused(refusal)) = refusal else { panic!("{refusal:?}") };
             assert!(refusal.contains(&format!("{count} USB configurations")), "{refusal}");
             assert!(refusal.contains("plug it in again"), "{refusal}");
         }

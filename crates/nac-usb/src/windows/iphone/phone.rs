@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::io;
 
-use nac_link::Stop;
 use nac_link::usb_descriptor::{Configuration, configuration_total_length, parse_configuration};
 use nac_link::usbredir::Setup;
+use nac_link::{Deadline, Stop, deadline};
 use windows_sys::Win32::Foundation::{
     ERROR_BAD_COMMAND, ERROR_DEVICE_NOT_CONNECTED, ERROR_FILE_NOT_FOUND, ERROR_GEN_FAILURE,
     ERROR_NO_SUCH_DEVICE,
@@ -185,6 +185,10 @@ impl Filters for DeviceFilters {
 }
 
 impl Handset for Iphone {
+    fn identity(&self) -> String {
+        self.instance_id.clone()
+    }
+
     fn on_bus(&self) -> io::Result<Option<Device>> {
         match DevNode::present(&self.instance_id) {
             // Windows has taken it off its list.
@@ -224,6 +228,10 @@ impl Handset for Iphone {
     fn arm(&self) -> io::Result<Armed> {
         Ok(Box::new(self.settings().arm()?))
     }
+
+    fn disarm(&self) -> io::Result<()> {
+        self.settings().disarm().map(drop)
+    }
 }
 
 /// The iPhone's interfaces that are ours.
@@ -246,6 +254,9 @@ impl OpenIphone {
 fn failure(what: &'static str) -> impl Fn(io::Error) -> Failure {
     move |err| {
         log::debug!("iPhone: {what}: {err}");
+        if err.kind() == io::ErrorKind::TimedOut || deadline::stopped(&err) {
+            return Failure::NoAnswer;
+        }
         match err.raw_os_error().map(|code| code as u32) {
             // What WinUSB says when the device stalls.
             Some(ERROR_GEN_FAILURE) => Failure::Stalled,
@@ -261,11 +272,17 @@ fn failure(what: &'static str) -> impl Fn(io::Error) -> Failure {
 }
 
 impl Functions for OpenIphone {
-    fn control(&self, setup: Setup, data: &[u8]) -> Result<Vec<u8>, Failure> {
+    fn control(
+        &self,
+        setup: Setup,
+        data: &[u8],
+        deadline: Deadline<'_>,
+    ) -> Result<Vec<u8>, Failure> {
         // A request to the iPhone itself passes through any of its interfaces.
         let is_to_interface = setup.request_type & 0x1f == 1;
         let number = if is_to_interface { setup.index.to_le_bytes()[0] } else { MUX };
-        self.interface(number)?.control(setup, data).map_err(failure("a control request"))
+        let interface = self.interface(number)?;
+        interface.control(setup, data, deadline).map_err(failure("a control request"))
     }
 
     fn set_interface(&self, interface: u8, alternate: u8) -> Result<(), Failure> {

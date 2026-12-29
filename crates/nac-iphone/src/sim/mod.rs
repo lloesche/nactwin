@@ -1,14 +1,15 @@
 //! Stand-ins for the devices at both ends of the bridge, for tests: a [`SimulatedPhone`] on a
 //! USB/IP server, and a [`SimulatedUnit`] at a gadget link.
 
+pub(crate) mod iap2;
 mod lockdown;
 pub(crate) mod network;
 mod phone;
 mod unit;
 mod urbs;
 
-pub use phone::SimulatedPhone;
-pub use unit::SimulatedUnit;
+pub use phone::{Fault, SimulatedPhone};
+pub use unit::{SimulatedUnit, UnitFault};
 
 /// The host's end of a USB/IP conversation, for tests that stand between a device and the bridge.
 pub use crate::host::{Transfer, UsbDevice};
@@ -33,6 +34,12 @@ pub(crate) fn interface(number: u8, alternate: u8, endpoints: u8, class: [u8; 3]
 /// A high-speed bulk endpoint's descriptor.
 fn bulk(address: u8) -> Vec<u8> {
     descriptor(5, &[address, 2, 0, 2, 0])
+}
+
+/// An interrupt endpoint's descriptor.
+fn interrupt(address: u8, packet: u16) -> Vec<u8> {
+    let [low, high] = packet.to_le_bytes();
+    descriptor(5, &[address, 3, low, high, 9])
 }
 
 fn string(text: &str) -> Vec<u8> {

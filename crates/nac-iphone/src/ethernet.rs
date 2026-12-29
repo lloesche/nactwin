@@ -1,67 +1,69 @@
-//! Ethernet between the head unit's network and the iPhone's.
-//!
-//! In its CarPlay mode the iPhone has two network functions, the unit's gadget one. The iPhone
-//! doesn't say which of its two CarPlay uses, so the bridge follows both, as an Ethernet switch
-//! does: it remembers on which network a sender of the iPhone's is and sends the unit's frames for
-//! it there. Frames for a group or for somebody unknown go to both.
+//! Ethernet between the head unit's network and the iPhone's for CarPlay.
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
+use std::collections::VecDeque;
+use std::io;
+use std::sync::{Arc, OnceLock};
+use std::thread;
+use std::time::Duration;
 
 use nac_link::Stop;
 
 use crate::Reads;
-use crate::host::{Transfer, UsbDevice, UsbError, lock};
-use crate::ncm::{BlockRules, NcmFunction, unpack};
+use crate::host::{Transfer, UsbDevice, UsbError};
+use crate::ncm::{BlockRules, NcmFunction, StatusEndpoint, unpack};
 
-/// The frames under way to a device at once. While it takes none (an iPhone before CarPlay
-/// starts), further ones are dropped, as a network does.
+/// The frames under way to a device at once.
 const FRAMES: usize = 64;
-/// How many senders are remembered. Frames for further ones go to both networks.
-const MAX_SENDERS: usize = 256;
-
-type Address = [u8; 6];
+/// The frames that wait for room. The oldest are dropped, as by the time a device takes frames
+/// (an iPhone's network opens late), only the newest are of use.
+const WAITING_FRAMES: usize = 16;
 
 /// A device's network function, running.
 pub(crate) struct Network {
     device: UsbDevice,
     function: NcmFunction,
     rules: BlockRules,
+    /// Why its notifications can't be read any more.
+    status_ended: Arc<OnceLock<UsbError>>,
 }
 
 impl Network {
     /// Brings up `function` of `device`, whose configuration has to be set.
     pub fn start(device: &UsbDevice, function: NcmFunction) -> Result<Self, UsbError> {
         let rules = function.start(device)?;
-        Ok(Self { device: device.clone(), function, rules })
+        Ok(Self { device: device.clone(), function, rules, status_ended: Arc::default() })
     }
 
-    /// Passes the frames that come from it, the `owner`'s, to `take` until `stop` is set.
-    fn receive(
-        &self,
-        owner: &str,
-        stop: &Stop,
-        mut take: impl FnMut(&[u8]),
-    ) -> Result<(), UsbError> {
-        let endpoint = self.function.bulk.endpoint_in;
-        let mut reads = Reads::new(&self.device, endpoint, self.rules.max_in);
-        let mut has_sent = false;
-        while !stop.is_stopped() {
-            let Some(block) = reads.next()? else { continue };
-            let frames = unpack(&block).unwrap_or_else(|err| {
-                // A read that ended with nothing in it is no block at all.
-                if !block.is_empty() {
-                    log::warn!("iPhone: {err} of {} bytes", block.len());
-                }
-                Vec::new()
-            });
-            if !frames.is_empty() && !std::mem::replace(&mut has_sent, true) {
-                let interfaces = self.function;
-                log::info!("iPhone: the {owner}'s network {interfaces} carries data");
-            }
-            frames.into_iter().for_each(&mut take);
+    /// Reads the device's notifications from now on until it is gone, as a host's driver does. An
+    /// iPhone takes no frames before somebody reads them. [`carry`] fails once that has.
+    pub fn follow_status(&self) -> io::Result<()> {
+        let Some(status) = self.function.status else {
+            log::warn!("iPhone: its network has no notifications to read");
+            return Ok(());
+        };
+        let (device, ended) = (self.device.clone(), Arc::clone(&self.status_ended));
+        let read = move || {
+            let _ = ended.set(follow_status(&device, status));
+        };
+        thread::Builder::new().name("ncm-status".into()).spawn(read).map(drop)
+    }
+
+    /// The number of its control interface.
+    pub fn control_interface(&self) -> u8 {
+        self.function.control
+    }
+}
+
+/// Reads the notifications and drops them. Returns why it can't go on.
+fn follow_status(
+    device: &UsbDevice,
+    StatusEndpoint { address, packet }: StatusEndpoint,
+) -> UsbError {
+    let mut reads = Reads::new(device, address, packet.into());
+    loop {
+        if let Err(err) = reads.next() {
+            return err;
         }
-        Ok(())
     }
 }
 
@@ -69,133 +71,98 @@ impl Network {
 struct Sender<'a> {
     network: &'a Network,
     under_way: VecDeque<Transfer>,
+    waiting: VecDeque<Vec<u8>>,
+    /// Whether the device has ever taken one.
+    is_open: bool,
     sequence: u16,
 }
 
 impl<'a> Sender<'a> {
     fn new(network: &'a Network) -> Self {
-        Self { network, under_way: VecDeque::new(), sequence: 0 }
+        Self {
+            network,
+            under_way: VecDeque::new(),
+            waiting: VecDeque::new(),
+            is_open: false,
+            sequence: 0,
+        }
     }
 
-    /// Sends `frame`, or drops it if the device doesn't take any.
-    fn send(&mut self, frame: &[u8]) {
-        while self.under_way.front().is_some_and(|oldest| !oldest.is_pending()) {
+    /// Clears away the transfers that are over, and sends what waits. Returns whether the device has
+    /// taken one. If it refuses one, it takes no others either.
+    fn settle(&mut self) -> Result<bool, UsbError> {
+        let mut has_taken = false;
+        while let Some(oldest) = self.under_way.front() {
+            match oldest.wait(Duration::ZERO) {
+                Ok(None) => break,
+                Ok(Some(_)) => has_taken = true,
+                // Its reader finds that out, and is the one to tell which device it is.
+                Err(UsbError::Gone) => {}
+                Err(err) => return Err(err),
+            }
             self.under_way.pop_front();
         }
-        if self.under_way.len() >= FRAMES {
-            return;
+        self.is_open |= has_taken;
+        self.send_waiting();
+        Ok(has_taken)
+    }
+
+    /// Sends `frame` as soon as there is room for it, unless newer ones take its place.
+    fn send(&mut self, frame: &[u8]) {
+        if self.waiting.len() == WAITING_FRAMES {
+            self.waiting.pop_front();
         }
-        let Network { device, function, rules } = self.network;
-        if let Some(block) = rules.pack(frame, self.sequence) {
-            self.sequence = self.sequence.wrapping_add(1);
-            self.under_way.push_back(device.write(function.bulk.endpoint_out, block));
-        }
-    }
-}
-
-/// On which of the iPhone's networks its senders are, by their Ethernet addresses.
-#[derive(Default)]
-struct Senders(HashMap<Address, usize>);
-
-impl Senders {
-    /// Remembers that `frame` came from `network`.
-    fn learn(&mut self, frame: &[u8], network: usize) {
-        let Some(source) = address(frame, 6) else { return };
-        // A group sends nothing.
-        let is_group = source[0] & 1 != 0;
-        if !is_group && (self.0.len() < MAX_SENDERS || self.0.contains_key(&source)) {
-            self.0.insert(source, network);
-        }
+        self.waiting.push_back(frame.to_vec());
+        self.send_waiting();
     }
 
-    /// The network of the one `frame` is for; `None` if that is a group or unknown.
-    fn network_for(&self, frame: &[u8]) -> Option<usize> {
-        self.0.get(&address(frame, 0)?).copied()
-    }
-}
-
-fn address(frame: &[u8], at: usize) -> Option<Address> {
-    frame.get(at..at + 6)?.try_into().ok()
-}
-
-/// The unit's network and the iPhone's, connected.
-pub(crate) struct Ethernet<'a> {
-    unit: &'a Network,
-    phone: &'a [Network],
-    senders: Mutex<Senders>,
-    /// Shared by the iPhone's networks, as the unit's blocks are numbered.
-    to_unit: Mutex<Sender<'a>>,
-}
-
-impl<'a> Ethernet<'a> {
-    pub fn new(unit: &'a Network, phone: &'a [Network]) -> Self {
-        Self { unit, phone, senders: Mutex::default(), to_unit: Mutex::new(Sender::new(unit)) }
-    }
-
-    /// Carries the unit's frames to the iPhone until `stop` is set.
-    pub fn carry_to_phone(&self, stop: &Stop) -> Result<(), UsbError> {
-        let mut networks: Vec<_> = self.phone.iter().map(Sender::new).collect();
-        self.unit.receive("head unit", stop, |frame| {
-            let network = lock(&self.senders).network_for(frame);
-            match network {
-                Some(network) => networks[network].send(frame),
-                None => networks.iter_mut().for_each(|network| network.send(frame)),
+    fn send_waiting(&mut self) {
+        let Network { device, function, rules, .. } = self.network;
+        // What is under way can't be taken back, so a closed network gets one frame to find out when
+        // it opens.
+        let room = if self.is_open { FRAMES } else { 1 };
+        while self.under_way.len() < room
+            && let Some(frame) = self.waiting.pop_front()
+        {
+            if let Some(block) = rules.pack(&frame, self.sequence) {
+                self.sequence = self.sequence.wrapping_add(1);
+                self.under_way.push_back(device.write(function.bulk.endpoint_out, block));
             }
-        })
-    }
-
-    /// Carries the frames of the iPhone's `network`, by its place, to the unit until `stop` is set.
-    pub fn carry_to_unit(&self, network: usize, stop: &Stop) -> Result<(), UsbError> {
-        self.phone[network].receive("iPhone", stop, |frame| {
-            lock(&self.senders).learn(frame, network);
-            lock(&self.to_unit).send(frame);
-        })
+        }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const UNIT: Address = [2, 0, 0, 0, 0, 0x10];
-
-    fn frame(to: Address, from: Address) -> Vec<u8> {
-        [to, from].concat()
-    }
-
-    #[test]
-    fn a_frame_goes_to_the_network_its_receiver_was_last_seen_on() {
-        let mut senders = Senders::default();
-        let (one, other) = ([2, 0, 0, 0, 0, 1], [2, 0, 0, 0, 0, 2]);
-        senders.learn(&frame(UNIT, one), 0);
-        senders.learn(&frame(UNIT, other), 1);
-        assert_eq!(senders.network_for(&frame(one, UNIT)), Some(0));
-        assert_eq!(senders.network_for(&frame(other, UNIT)), Some(1));
-        senders.learn(&frame(UNIT, one), 1);
-        assert_eq!(senders.network_for(&frame(one, UNIT)), Some(1));
-    }
-
-    #[test]
-    fn a_group_and_a_stranger_are_on_no_network() {
-        let mut senders = Senders::default();
-        let group = [0x33, 0x33, 0, 0, 0, 1];
-        senders.learn(&frame(UNIT, group), 1);
-        assert_eq!(senders.network_for(&frame(group, UNIT)), None);
-        assert_eq!(senders.network_for(&frame([2, 0, 0, 0, 0, 3], UNIT)), None);
-        senders.learn(&[0; 11], 1);
-        assert_eq!(senders.network_for(&[0; 5]), None);
-    }
-
-    #[test]
-    fn only_so_many_senders_are_remembered() {
-        let mut senders = Senders::default();
-        let sender = |number: usize| [2, 0, 0, 0, (number >> 8) as u8, number as u8];
-        for number in 0..=MAX_SENDERS {
-            senders.learn(&frame(UNIT, sender(number)), 1);
+/// Carries the frames that come from a network to the other one until `stop` is set.
+/// Each is shown to `watch` first; `taken` is called when the other one has taken some.
+pub(crate) fn carry(
+    from: &Network,
+    to: &Network,
+    stop: &Stop,
+    watch: impl Fn(&[u8]),
+    taken: impl Fn(),
+) -> Result<(), UsbError> {
+    let mut reads = Reads::new(&from.device, from.function.bulk.endpoint_in, from.rules.max_in);
+    let mut sender = Sender::new(to);
+    while !stop.is_stopped() {
+        let block = reads.next()?;
+        if let Some(err) = from.status_ended.get() {
+            return Err(err.clone());
         }
-        assert_eq!(senders.network_for(&frame(sender(MAX_SENDERS), UNIT)), None);
-        // One that is known can still move.
-        senders.learn(&frame(UNIT, sender(0)), 0);
-        assert_eq!(senders.network_for(&frame(sender(0), UNIT)), Some(0));
+        if sender.settle()? {
+            taken();
+        }
+        let Some(block) = block else { continue };
+        let frames = unpack(&block).unwrap_or_else(|err| {
+            // A read that ended with nothing in it is no block at all.
+            if !block.is_empty() {
+                log::warn!("iPhone: {err} of {} bytes", block.len());
+            }
+            Vec::new()
+        });
+        for frame in frames {
+            watch(frame);
+            sender.send(frame);
+        }
     }
+    Ok(())
 }

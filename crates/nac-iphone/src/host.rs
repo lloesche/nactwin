@@ -66,11 +66,6 @@ impl Transfer {
             Err(RecvTimeoutError::Disconnected) => Err(UsbError::Gone),
         }
     }
-
-    /// Whether the request is still under way.
-    pub fn is_pending(&self) -> bool {
-        matches!(self.0.try_recv(), Err(mpsc::TryRecvError::Empty))
-    }
 }
 
 /// The requests under way, by sequence number. `None` once the device is gone.
@@ -157,12 +152,14 @@ impl UsbDevice {
         self.control(setup, data).map(drop)
     }
 
-    fn control(&self, setup: Setup, data: Vec<u8>) -> Result<Vec<u8>, UsbError> {
+    /// A control request in either direction, to wait for: `data` is what it sends.
+    pub fn start_control(&self, setup: Setup, data: Vec<u8>) -> Transfer {
         let endpoint = if setup.is_in() { 0x80 } else { 0 };
-        self.0
-            .submit(endpoint, setup.length.into(), data, setup.to_wire())
-            .wait(CONTROL_TIMEOUT)?
-            .ok_or(UsbError::TimedOut)
+        self.0.submit(endpoint, setup.length.into(), data, setup.to_wire())
+    }
+
+    fn control(&self, setup: Setup, data: Vec<u8>) -> Result<Vec<u8>, UsbError> {
+        self.start_control(setup, data).wait(CONTROL_TIMEOUT)?.ok_or(UsbError::TimedOut)
     }
 
     fn descriptor(&self, value: u16, index: u16, length: u16) -> Result<Vec<u8>, UsbError> {

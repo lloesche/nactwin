@@ -5,8 +5,8 @@ over a challenge with the certificate's private key. On the unit both are in an 
 coprocessor from Apple. The emulator has such a chip in software, for a user who has a key and a
 certificate of their own.
 
-CarPlay itself does not run in the emulator yet: an iPhone can't be connected to it as the unit
-needs. The chip is the part of it described here.
+With such a chip, the unit's own CarPlay runs in the emulator with an iPhone on a Windows PC
+([usb.md](usb.md)). The chip is the part of it described here.
 
 From the root filesystem of firmware 21.08.90.52 (`libiap.so`, `ipod-player`,
 `conn_DigitalIPodOut`, `libNmeCarPlay.so`) and its traffic with the emulated chip. What is only

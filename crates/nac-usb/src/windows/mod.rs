@@ -11,6 +11,7 @@
 //! - [`state`], [`bridge`]: bridging a shared device over loopback
 //!   USB/IP v1.1.1 into a loopback `usb-redir` v0.7 TCP endpoint for QEMU;
 //! - [`iphone`]: iPhones that are set up for CarPlay, without `usbipd-win`;
+//! - [`overlapped`]: requests to Windows' drivers that end when they have to;
 //! - [`devnode`]: what Windows' configuration manager knows of devices.
 
 mod bridge;
@@ -20,6 +21,7 @@ mod elevated;
 mod firewall;
 mod hub;
 pub(crate) mod iphone;
+mod overlapped;
 mod process;
 mod state;
 
@@ -32,8 +34,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::backend::{
-    ActionOutcome, AttachedEndpoint, BackendStatus, BridgeStatus, CarPlay, DeviceSetup, HostDevice,
-    SecurityNotice, SetupAction, ShareState, UsbBackend,
+    ActionOutcome, AttachError, AttachedEndpoint, BackendStatus, BridgeStatus, CarPlay,
+    DeviceSetup, HostDevice, SecurityNotice, SetupAction, ShareState, UsbBackend,
 };
 
 use self::bridge::{IphoneRole, UsbBridge};
@@ -168,18 +170,19 @@ impl UsbBackend for WindowsBackend {
         id: &str,
         carplay: Option<&CarPlay>,
         shutdown: &AtomicBool,
-    ) -> Result<Box<dyn AttachedEndpoint>, String> {
+    ) -> Result<Box<dyn AttachedEndpoint>, AttachError> {
         if let Some(endpoint) = iphone::attach(id, carplay, shutdown)? {
             return Ok(endpoint);
         }
         // Before anything claims the device, every time: a phone changes its configurations.
-        hub::check_configurations(&device::instance_id(id, shutdown)?)?;
+        let instance_id = device::instance_id(id, shutdown).map_err(AttachError::NotReady)?;
+        hub::check_configurations(&instance_id)?;
         // `usbipd-win` restarts the port of a device it attaches, with which an iPhone forgets its
         // CarPlay mode.
         let role = carplay.map_or(IphoneRole::Device, |_| IphoneRole::WithoutCarPlay);
         UsbBridge::start(self.usbip_addr, id, role, shutdown)
             .map(|bridge| Box::new(bridge) as Box<dyn AttachedEndpoint>)
-            .map_err(|err| err.to_string())
+            .map_err(|err| AttachError::NotReady(err.to_string()))
     }
 
     fn keeps_carplay_mode(&self) -> bool {

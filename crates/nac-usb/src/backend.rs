@@ -17,13 +17,42 @@ pub enum BridgeStatus {
     /// Device claimed from the host, but not in use yet: waiting for QEMU's `usb-redir` chardev to
     /// connect, or for an iPhone and the unit to be connected for CarPlay.
     Connecting,
-    /// Actively bridging transfers between QEMU and the physical device.
+    /// The same, and it can't go on until the device's user has done this, or probably so.
+    WaitingForUser(String),
+    /// Actively bridging transfers between QEMU and the physical device, or an iPhone and the unit
+    /// are connected for CarPlay.
     Attached,
     /// Endpoint ended because the device left the host: it was unplugged, or re-enumerates. It can
     /// be attached again when it is back.
     Unplugged(String),
+    /// Endpoint ended because something didn't work or took too long. The device is there, as far as
+    /// is known, and attaching it again may help.
+    Interrupted(String),
     /// Endpoint ended for any other reason (QEMU closed, a failure, or detached).
     Detached(String),
+}
+
+impl BridgeStatus {
+    /// Whether the endpoint has ended, for whatever reason.
+    pub fn has_ended(&self) -> bool {
+        matches!(self, Self::Unplugged(_) | Self::Interrupted(_) | Self::Detached(_))
+    }
+}
+
+/// Why a device can't be attached.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AttachError {
+    /// The host or the device isn't ready, or didn't answer: another attempt may help.
+    NotReady(String),
+    /// Something has to be done first.
+    Refused(String),
+}
+
+impl fmt::Display for AttachError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (Self::NotReady(reason) | Self::Refused(reason)) = self;
+        f.write_str(reason)
+    }
 }
 
 /// How a host USB device stands with the service that shares devices for passthrough, and so what
@@ -211,15 +240,16 @@ pub trait UsbBackend: Send + Sync {
     /// Stops sharing a device and restores its default host state (may prompt for elevation).
     fn unshare(&self, id: &str, shutdown: &AtomicBool) -> ActionOutcome;
 
-    /// Claims a device that [can be attached](HostDevice::can_attach) and opens a loopback `usb-redir` endpoint for QEMU. With `carplay`,
-    /// for a machine with an OTG port, the endpoint of an iPhone that can be taken in its CarPlay
-    /// mode goes on when the unit asks the iPhone to switch roles.
+    /// Claims a device that [can be attached](HostDevice::can_attach) and opens a loopback
+    /// `usb-redir` endpoint for QEMU. With `carplay`, for a machine with an OTG port, the endpoint of
+    /// an iPhone that can be taken in its CarPlay mode goes on when the unit asks the iPhone to
+    /// switch roles.
     fn attach(
         &self,
         id: &str,
         carplay: Option<&CarPlay>,
         shutdown: &AtomicBool,
-    ) -> Result<Box<dyn AttachedEndpoint>, String>;
+    ) -> Result<Box<dyn AttachedEndpoint>, AttachError>;
 
     /// Whether there is an iPhone the backend can take from the host in its CarPlay mode, which
     /// wired CarPlay needs. While it is `false`, a machine that starts gets no OTG port, so its
@@ -276,8 +306,8 @@ impl UsbBackend for UnsupportedBackend {
         _id: &str,
         _carplay: Option<&CarPlay>,
         _shutdown: &AtomicBool,
-    ) -> Result<Box<dyn AttachedEndpoint>, String> {
-        Err(UNSUPPORTED_MESSAGE.into())
+    ) -> Result<Box<dyn AttachedEndpoint>, AttachError> {
+        Err(AttachError::Refused(UNSUPPORTED_MESSAGE.into()))
     }
 
     fn install(&self, _shutdown: &AtomicBool) -> ActionOutcome {
@@ -341,8 +371,8 @@ mod tests {
             ActionOutcome::Failed(UNSUPPORTED_MESSAGE.into())
         );
         assert_eq!(
-            backend.attach("1-1", None, &shutdown).err().as_deref(),
-            Some(UNSUPPORTED_MESSAGE)
+            backend.attach("1-1", None, &shutdown).err(),
+            Some(AttachError::Refused(UNSUPPORTED_MESSAGE.into()))
         );
     }
 }

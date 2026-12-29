@@ -22,8 +22,8 @@ use eframe::egui::Ui;
 use nac_emu::qmp::{Qmp, QmpError};
 use nac_link::Deadline;
 use nac_usb::{
-    ActionOutcome, AttachedEndpoint, BackendStatus, BridgeStatus, CarPlay, DeviceSetup, HostDevice,
-    ShareState, UsbBackend,
+    ActionOutcome, AttachError, AttachedEndpoint, BackendStatus, BridgeStatus, CarPlay,
+    DeviceSetup, HostDevice, ShareState, UsbBackend,
 };
 
 use crate::net::lock;
@@ -37,11 +37,11 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(3);
 const WATCH_TICK: Duration = Duration::from_millis(250);
 /// How often the host's devices are looked through while an attached one is unplugged.
 const RETURN_INTERVAL: Duration = Duration::from_secs(1);
-/// How often in a row an unplugged device is attached again: the host may still be busy with it, or
-/// it may leave each time.
-const RETURN_ATTEMPTS: u32 = 5;
-/// How long a device has to be in use for its next unplugging to be one by the user, after which the
-/// attempts count anew.
+/// How long to wait before a device that is there is attached again: at first, and at most. The pause
+/// doubles each time, until the device is in use for long enough. One that comes back doesn't wait.
+const FIRST_PAUSE: Duration = Duration::from_secs(1);
+const LONGEST_PAUSE: Duration = Duration::from_secs(15);
+/// How long a device has to be in use for that.
 const SETTLED: Duration = Duration::from_secs(10);
 /// How long we retry connecting to QEMU's single-client QMP port when it is momentarily busy with
 /// the activity monitor.
@@ -77,6 +77,8 @@ pub struct AttachedSummary {
     pub id: AttachmentId,
     pub device: HostDevice,
     pub status: BridgeStatus,
+    /// What the user has to do, or why the device isn't attached yet.
+    pub hint: Option<String>,
 }
 
 impl AttachedSummary {
@@ -84,7 +86,9 @@ impl AttachedSummary {
     fn is(&self, listed: &HostDevice) -> bool {
         match self.status {
             // Another device may be at its port now.
-            BridgeStatus::Unplugged(_) => self.device.identity == listed.identity,
+            BridgeStatus::Unplugged(_) | BridgeStatus::Interrupted(_) => {
+                self.device.identity == listed.identity
+            }
             _ => self.device.id == listed.id,
         }
     }
@@ -143,17 +147,26 @@ struct AttachedSlot {
     /// Since when it has been in use without a break. It isn't while it is being connected, which can
     /// take long and fail each time.
     in_use_since: Option<Instant>,
-    /// How often in a row it had to be attached again.
-    attempts: u32,
+    /// How long to wait before it is attached again if this doesn't last.
+    pause: Duration,
+    /// Why it was interrupted before, until it is in use.
+    reason: Option<String>,
 }
 
-/// A device the user attached that has been unplugged since: it goes back to the head unit when it
-/// is plugged in again, unless the user detaches it before.
-struct Unplugged {
+/// A device the user attached that isn't with the head unit any more: it was unplugged, or something
+/// didn't work. It goes back when the host has it, however often that takes, until the user detaches
+/// it. That is the one way in which any failure is recovered from.
+struct Absent {
     id: AttachmentId,
     device: HostDevice,
-    reason: String,
-    attempts: u32,
+    /// [`BridgeStatus::Unplugged`] or [`BridgeStatus::Interrupted`].
+    status: BridgeStatus,
+    /// Why it is absent, if the user should know: not of a device that was simply unplugged.
+    reason: Option<String>,
+    /// How long it waits after it has ended, unless it `was_gone` from the host since.
+    pause: Duration,
+    since: Instant,
+    was_gone: bool,
 }
 
 impl AttachedSlot {
@@ -161,27 +174,89 @@ impl AttachedSlot {
     fn watch(&mut self) {
         match self.endpoint.status() {
             BridgeStatus::Attached => {
-                self.in_use_since = self.in_use_since.or(Some(Instant::now()))
+                self.in_use_since = self.in_use_since.or(Some(Instant::now()));
+                self.reason = None;
             }
-            BridgeStatus::Connecting => self.in_use_since = None,
-            BridgeStatus::Unplugged(_) | BridgeStatus::Detached(_) => {}
+            BridgeStatus::Connecting | BridgeStatus::WaitingForUser(_) => self.in_use_since = None,
+            BridgeStatus::Unplugged(_)
+            | BridgeStatus::Interrupted(_)
+            | BridgeStatus::Detached(_) => {}
         }
     }
 
-    /// How many attempts to count when it has ended: none if it was in use for long enough.
-    fn attempts_left_behind(&self) -> u32 {
+    /// How long to wait before it is attached again when it has ended.
+    fn pause(&self) -> Duration {
         let settled = self.in_use_since.is_some_and(|since| since.elapsed() >= SETTLED);
-        if settled { 0 } else { self.attempts }
+        if settled { FIRST_PAUSE } else { self.pause }
+    }
+
+    fn summary(&self) -> AttachedSummary {
+        let status = self.endpoint.status();
+        let hint = match &status {
+            BridgeStatus::WaitingForUser(what) => Some(what.clone()),
+            BridgeStatus::Connecting => {
+                self.reason.as_ref().map(|reason| interruption(reason, self.pause))
+            }
+            _ => None,
+        };
+        AttachedSummary { id: self.id, device: self.device.clone(), status, hint }
     }
 }
 
-impl Unplugged {
-    /// The device, if the host has it again, ready to be attached.
+/// What the user is told of an interruption with this pause before the next attempt. If the attempts
+/// haven't helped by then, the user may.
+fn interruption(reason: &str, pause: Duration) -> String {
+    if pause < LONGEST_PAUSE {
+        return reason.to_owned();
+    }
+    format!(
+        "{reason}. Unplug the device and plug it in again; if that doesn't help, switch the head \
+         unit off and on again."
+    )
+}
+
+impl Absent {
+    fn new(id: AttachmentId, device: HostDevice, status: BridgeStatus, pause: Duration) -> Self {
+        let reason = match &status {
+            BridgeStatus::Interrupted(reason) => Some(reason.clone()),
+            // One that leaves each time isn't unplugged by the user.
+            BridgeStatus::Unplugged(reason) if pause == LONGEST_PAUSE => Some(reason.clone()),
+            _ => None,
+        };
+        Self { id, device, status, reason, pause, since: Instant::now(), was_gone: false }
+    }
+
+    /// The host doesn't have it now, whatever didn't work before. When it comes back, it doesn't
+    /// wait; but it may have left by itself, so the pauses go on growing.
+    fn is_gone(&mut self) {
+        if let BridgeStatus::Interrupted(reason) = &self.status {
+            self.status = BridgeStatus::Unplugged(reason.clone());
+        }
+        self.was_gone = true;
+    }
+
+    fn is_due(&self) -> bool {
+        self.was_gone || self.since.elapsed() >= self.pause
+    }
+
+    /// The pause after the next attempt, if that doesn't last either.
+    fn next_pause(&self) -> Duration {
+        (self.pause * 2).clamp(FIRST_PAUSE, LONGEST_PAUSE)
+    }
+
+    /// The device, if the host has it again. It may not be ready to be attached.
     fn returned(&self, status: &BackendStatus) -> Option<HostDevice> {
         let mut devices = status.devices().iter();
-        let found =
-            devices.find(|found| found.identity == self.device.identity && found.can_attach);
-        found.cloned()
+        devices.find(|found| found.identity == self.device.identity).cloned()
+    }
+
+    fn summary(&self) -> AttachedSummary {
+        AttachedSummary {
+            id: self.id,
+            device: self.device.clone(),
+            status: self.status.clone(),
+            hint: self.reason.as_ref().map(|reason| interruption(reason, self.pause)),
+        }
     }
 }
 
@@ -357,7 +432,7 @@ impl Drop for UsbPassthrough {
 struct WorkerState {
     backend: Arc<dyn UsbBackend>,
     slots: Arc<Mutex<Vec<AttachedSlot>>>,
-    unplugged: Vec<Unplugged>,
+    absent: Vec<Absent>,
     target: Option<Target>,
     /// The number of the next attachment, and of the next device in QEMU.
     next_id: u64,
@@ -378,7 +453,7 @@ impl WorkerState {
         Self {
             backend,
             slots,
-            unplugged: Vec::new(),
+            absent: Vec::new(),
             target: None,
             next_id: 1,
             status,
@@ -398,17 +473,11 @@ impl WorkerState {
 
     fn attached_summaries(&self) -> Vec<AttachedSummary> {
         let slots = lock(&self.slots);
-        let attached = slots.iter().map(|slot| AttachedSummary {
-            id: slot.id,
-            device: slot.device.clone(),
-            status: slot.endpoint.status(),
-        });
-        let unplugged = self.unplugged.iter().map(|unplugged| AttachedSummary {
-            id: unplugged.id,
-            device: unplugged.device.clone(),
-            status: BridgeStatus::Unplugged(unplugged.reason.clone()),
-        });
-        attached.chain(unplugged).collect()
+        slots
+            .iter()
+            .map(AttachedSlot::summary)
+            .chain(self.absent.iter().map(Absent::summary))
+            .collect()
     }
 
     fn publish(&mut self, snapshot: &Mutex<Snapshot>, busy: bool, wake: &dyn Fn()) {
@@ -441,7 +510,7 @@ impl WorkerState {
     fn next_timeout(&self, sidebar_visible: bool) -> Option<Duration> {
         if self.has_slots() {
             Some(WATCH_TICK)
-        } else if !self.unplugged.is_empty() {
+        } else if !self.absent.is_empty() {
             Some(RETURN_INTERVAL.saturating_sub(self.last_refresh.elapsed()))
         } else if !sidebar_visible || self.polling_paused() {
             None
@@ -468,7 +537,7 @@ impl WorkerState {
         }
         let had_slots = self.has_slots();
         self.detach_all(true, shutdown);
-        self.unplugged.clear();
+        self.absent.clear();
         self.target = desired;
         self.feedback = None;
         if had_slots {
@@ -552,74 +621,92 @@ impl WorkerState {
         id
     }
 
-    /// Attaches `device` for the user, in place of waiting for it.
-    fn attach_new(&mut self, device: HostDevice, shutdown: &AtomicBool) {
-        self.unplugged.retain(|unplugged| unplugged.device.identity != device.identity);
-        let id = AttachmentId(self.next_id());
-        self.attach(id, device, 0, shutdown);
+    /// Whether a device is attached at the port `device` is at.
+    fn has_slot_for(&self, device: &HostDevice) -> bool {
+        lock(&self.slots).iter().any(|slot| slot.device.id == device.id)
     }
 
-    /// Attaches `device`, for the `attempts`th time in a row again; if that fails, the feedback says
-    /// why. Returns whether it is attached.
+    /// Attaches `device` for the user, in place of waiting for it.
+    fn attach_new(&mut self, device: HostDevice, shutdown: &AtomicBool) {
+        if self.has_slot_for(&device) {
+            return;
+        }
+        self.absent.retain(|absent| absent.device.identity != device.identity);
+        let id = AttachmentId(self.next_id());
+        self.attach(id, device, FIRST_PAUSE, None, shutdown);
+    }
+
+    /// Attaches `device`, which was interrupted for `reason` before. If something isn't ready for
+    /// that, it is tried again after `pause`; if the user has to do something first, the feedback says
+    /// what.
     fn attach(
         &mut self,
         id: AttachmentId,
         device: HostDevice,
-        attempts: u32,
+        pause: Duration,
+        reason: Option<String>,
         shutdown: &AtomicBool,
-    ) -> bool {
-        let Some(Target { qmp: qmp_addr, carplay }) = self.target.clone() else {
-            self.feedback =
-                Some(Feedback::Error("Start the head unit before attaching a USB device.".into()));
-            return false;
-        };
-        if lock(&self.slots).iter().any(|s| s.device.id == device.id) {
-            return true;
-        }
+    ) {
         self.feedback = None;
-        let endpoint = match self.backend.attach(&device.id, carplay.as_ref(), shutdown) {
-            Ok(endpoint) => endpoint,
+        match self.try_to_attach(&device, shutdown) {
+            Ok((qmp_id, endpoint)) => {
+                log::info!(
+                    "usb: attached {} ({}) [{}] as {qmp_id}",
+                    device.description,
+                    device.vid_pid(),
+                    device.id
+                );
+                let in_use_since = None;
+                let slot =
+                    AttachedSlot { id, qmp_id, device, endpoint, in_use_since, pause, reason };
+                lock(&self.slots).push(slot);
+                self.refresh(shutdown);
+            }
             Err(err) => {
                 log::warn!("usb: attach {} failed: {err}", device.id);
-                self.feedback = Some(Feedback::Error(format!(
-                    "Could not attach {} [{}]: {err}",
-                    device.description, device.id
-                )));
-                return false;
+                match err {
+                    AttachError::NotReady(reason) => {
+                        let status = BridgeStatus::Interrupted(reason);
+                        self.absent.push(Absent::new(id, device, status, pause));
+                    }
+                    AttachError::Refused(reason) => {
+                        self.feedback = Some(Feedback::Error(format!(
+                            "Could not attach {} [{}]: {reason}",
+                            device.description, device.id
+                        )));
+                    }
+                }
             }
-        };
-        let qmp_id = format!("nac-usb-{}", self.next_id());
-        let listen_addr = endpoint.listen_addr();
-        let attached = with_qmp_retry(qmp_addr, QMP_RETRY_WINDOW, shutdown, |qmp, deadline| {
-            qmp.attach_usb_redir(&qmp_id, listen_addr, deadline)
-        });
-        if let Err(err) = attached {
-            drop(endpoint);
-            log::warn!("usb: QMP attach {qmp_id} failed: {err}");
-            self.feedback = Some(Feedback::Error(format!(
-                "QEMU refused USB device {}: {err}",
-                device.description
-            )));
-            return false;
         }
-        log::info!(
-            "usb: attached {} ({}) [{}] as {qmp_id}",
-            device.description,
-            device.vid_pid(),
-            device.id
-        );
-        let in_use_since = None;
-        let slot = AttachedSlot { id, qmp_id, device, endpoint, in_use_since, attempts };
-        lock(&self.slots).push(slot);
-        self.refresh(shutdown);
-        true
     }
 
-    /// Ends an attachment: detaches the device, or stops waiting for one that is unplugged.
+    /// Has the backend claim `device` and QEMU plug it in, under the id returned.
+    fn try_to_attach(
+        &mut self,
+        device: &HostDevice,
+        shutdown: &AtomicBool,
+    ) -> Result<(String, Box<dyn AttachedEndpoint>), AttachError> {
+        let Some(Target { qmp: qmp_addr, carplay }) = self.target.clone() else {
+            return Err(AttachError::Refused("the head unit isn't running".into()));
+        };
+        let endpoint = self.backend.attach(&device.id, carplay.as_ref(), shutdown)?;
+        let qmp_id = format!("nac-usb-{}", self.next_id());
+        let listen_addr = endpoint.listen_addr();
+        with_qmp_retry(qmp_addr, QMP_RETRY_WINDOW, shutdown, |qmp, deadline| {
+            qmp.attach_usb_redir(&qmp_id, listen_addr, deadline)
+        })
+        .map_err(|err| match err {
+            QmpError::Command { .. } => AttachError::Refused(err.to_string()),
+            err => AttachError::NotReady(err.to_string()),
+        })?;
+        Ok((qmp_id, endpoint))
+    }
+
+    /// Ends an attachment: detaches the device, or stops waiting for one that is absent.
     fn detach(&mut self, id: AttachmentId, shutdown: &AtomicBool) {
-        let waiting = self.unplugged.len();
-        self.unplugged.retain(|unplugged| unplugged.id != id);
-        if self.unplugged.len() < waiting {
+        let waiting = self.absent.len();
+        self.absent.retain(|absent| absent.id != id);
+        if self.absent.len() < waiting {
             self.feedback = None;
             return;
         }
@@ -635,11 +722,11 @@ impl WorkerState {
 
     /// Removes any slot whose endpoint ended on its own, cleans up its QEMU device, and reports
     /// whether any attached status changed (`Connecting -> Attached`). A device that was unplugged
-    /// is waited for.
+    /// is waited for, and one whose endpoint was interrupted is attached again.
     fn watch_slots(&mut self, shutdown: &AtomicBool) -> bool {
         lock(&self.slots).iter_mut().for_each(AttachedSlot::watch);
         let ended: Vec<_> = lock(&self.slots)
-            .extract_if(.., |slot| has_ended(&slot.endpoint.status()))
+            .extract_if(.., |slot| slot.endpoint.status().has_ended())
             .map(|slot| {
                 let status = slot.endpoint.status();
                 (slot, status)
@@ -650,65 +737,60 @@ impl WorkerState {
         }
         for (slot, status) in ended {
             let (id, device) = (slot.id, slot.device.clone());
-            let attempts = slot.attempts_left_behind();
+            let pause = slot.pause();
             log::info!("usb: {} [{}] ended: {status:?}", device.description, device.id);
             detach_slot(slot, self.qmp(), shutdown);
-            self.feedback = Some(match status {
-                BridgeStatus::Unplugged(reason) => {
-                    let note = format!(
+            match status {
+                BridgeStatus::Unplugged(_) => {
+                    self.feedback = Some(Feedback::Note(format!(
                         "{} is unplugged. It goes back to the head unit when it is plugged in \
                          again.",
                         device.description
-                    );
-                    self.unplugged.push(Unplugged { id, device, reason, attempts });
-                    Feedback::Note(note)
+                    )));
+                    self.absent.push(Absent::new(id, device, status, pause));
+                }
+                BridgeStatus::Interrupted(_) => {
+                    self.absent.push(Absent::new(id, device, status, pause));
                 }
                 BridgeStatus::Detached(reason) => {
-                    Feedback::Error(format!("{} detached ({reason}).", device.description))
+                    let text = format!("{} detached ({reason}).", device.description);
+                    self.feedback = Some(Feedback::Error(text));
                 }
-                BridgeStatus::Connecting | BridgeStatus::Attached => unreachable!("it ended"),
-            });
+                BridgeStatus::Connecting
+                | BridgeStatus::WaitingForUser(_)
+                | BridgeStatus::Attached => unreachable!("it ended"),
+            }
         }
         self.refresh(shutdown);
         true
     }
 
-    /// Attaches the unplugged devices that are back; one that can't be, or leaves each time, is given
-    /// up in the end. Returns whether anything changed.
-    fn reattach_returned(&mut self, shutdown: &AtomicBool) -> bool {
-        if self.unplugged.is_empty() || self.last_refresh.elapsed() < RETURN_INTERVAL {
+    /// Attaches the absent devices that the host has, once their pause is over. Returns whether
+    /// anything changed.
+    fn reattach_absent(&mut self, shutdown: &AtomicBool) -> bool {
+        if self.absent.is_empty() || self.last_refresh.elapsed() < RETURN_INTERVAL {
             return false;
         }
+        let before = self.status.clone();
         self.refresh(shutdown);
-        let mut changed = false;
-        for mut unplugged in std::mem::take(&mut self.unplugged) {
-            let Some(device) = unplugged.returned(&self.status) else {
-                self.unplugged.push(unplugged);
-                continue;
-            };
-            changed = true;
-            if unplugged.attempts >= RETURN_ATTEMPTS {
-                log::warn!("usb: {} [{}] doesn't stay attached", device.description, device.id);
-                self.feedback = Some(Feedback::Error(format!(
-                    "{} leaves the head unit each time it is attached.",
-                    device.description
-                )));
-                continue;
-            }
-            unplugged.attempts += 1;
-            if !self.attach(unplugged.id, device, unplugged.attempts, shutdown)
-                && unplugged.attempts < RETURN_ATTEMPTS
-            {
-                self.feedback = None;
-                self.unplugged.push(unplugged);
+        for mut absent in std::mem::take(&mut self.absent) {
+            match absent.returned(&self.status) {
+                Some(device)
+                    if device.can_attach && absent.is_due() && !self.has_slot_for(&device) =>
+                {
+                    log::info!("usb: attaching {} [{}] again", device.description, device.id);
+                    let pause = absent.next_pause();
+                    self.attach(absent.id, device, pause, absent.reason, shutdown);
+                }
+                Some(_) => self.absent.push(absent),
+                None => {
+                    absent.is_gone();
+                    self.absent.push(absent);
+                }
             }
         }
-        changed
+        self.status != before || self.attached_summaries() != self.published_attached
     }
-}
-
-fn has_ended(status: &BridgeStatus) -> bool {
-    matches!(status, BridgeStatus::Unplugged(_) | BridgeStatus::Detached(_))
 }
 
 fn detach_slot(mut slot: AttachedSlot, qmp_addr: Option<SocketAddr>, shutdown: &AtomicBool) {
@@ -813,7 +895,7 @@ fn run_worker(rx: mpsc::Receiver<Command>, ctx: WorkerContext, wake: impl Fn() +
                 if state.has_slots() && state.watch_slots(&ctx.shutdown) {
                     changed = true;
                 }
-                if state.reattach_returned(&ctx.shutdown) {
+                if state.reattach_absent(&ctx.shutdown) {
                     changed = true;
                 }
                 let visible = ctx.sidebar_visible.load(Ordering::SeqCst);
@@ -872,8 +954,10 @@ mod tests {
         resolve_outcome: ActionOutcome,
         last_stopped: Option<Arc<AtomicBool>>,
         last_status: Option<Arc<Mutex<BridgeStatus>>>,
-        /// The devices leave as soon as they are attached.
-        leave_at_once: bool,
+        /// How the devices end as soon as they are attached.
+        ends_at_once: Option<BridgeStatus>,
+        /// Why the next attach fails.
+        attach_error: Option<AttachError>,
         recovered: bool,
         /// Whether each attach came with what CarPlay needs.
         carplay: Vec<bool>,
@@ -895,7 +979,8 @@ mod tests {
                     resolve_outcome: ActionOutcome::Done,
                     last_stopped: None,
                     last_status: None,
-                    leave_at_once: false,
+                    ends_at_once: None,
+                    attach_error: None,
                     recovered: false,
                     carplay: Vec::new(),
                     actions: Vec::new(),
@@ -969,17 +1054,16 @@ mod tests {
             id: &str,
             carplay: Option<&CarPlay>,
             _shutdown: &AtomicBool,
-        ) -> Result<Box<dyn AttachedEndpoint>, String> {
+        ) -> Result<Box<dyn AttachedEndpoint>, AttachError> {
             let mut inner = lock(&self.inner);
             inner.actions.push(format!("attach:{id}"));
             inner.carplay.push(carplay.is_some());
+            if let Some(err) = inner.attach_error.take() {
+                return Err(err);
+            }
             let stopped = Arc::new(AtomicBool::new(false));
             inner.last_stopped = Some(Arc::clone(&stopped));
-            let status = if inner.leave_at_once {
-                BridgeStatus::Unplugged("device unplugged".into())
-            } else {
-                BridgeStatus::Attached
-            };
+            let status = inner.ends_at_once.clone().unwrap_or(BridgeStatus::Attached);
             let status = Arc::new(Mutex::new(status));
             inner.last_status = Some(Arc::clone(&status));
             Ok(Box::new(FakeEndpoint {
@@ -1379,25 +1463,126 @@ mod tests {
     }
 
     #[test]
-    fn a_device_that_leaves_after_each_attach_is_given_up() {
+    fn a_device_that_never_stays_is_attached_again_until_the_user_detaches_it() {
+        let device = shared_at("1-2", "the example");
+        let ready = BackendStatus::Ready { devices: vec![device.clone()], notice: None };
+        let ends = [
+            BridgeStatus::Unplugged("device unplugged".into()),
+            BridgeStatus::Interrupted("no answer".into()),
+        ];
+        for end in ends {
+            let backend = FakeBackend::new(ready.clone());
+            lock(&backend.inner).ends_at_once = Some(end);
+            // Each time attached and detached.
+            let (qmp, qmp_thread) = spawn_fake_qmp(6, Arc::default());
+            let usb = UsbPassthrough::spawn_with(backend.clone(), || {});
+            usb.set_target(Some(Target { qmp, carplay: None }));
+            usb.attach(&device);
+            let attaches = || lock(&backend.inner).actions.len();
+            let snap = wait_long_for(&usb, Duration::from_secs(20), |_| attaches() == 3);
+            assert_eq!(snap.attached.len(), 1);
+
+            usb.detach(snap.attached[0].id);
+            wait_for(&usb, |s| s.attached.is_empty());
+            // Longer than its next pause.
+            thread::sleep(FIRST_PAUSE * 4 + RETURN_INTERVAL + Duration::from_millis(500));
+            assert_eq!(attaches(), 3);
+            drop(usb);
+            qmp_thread.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn only_what_isnt_ready_is_tried_again_also_later_on() {
         let device = shared_at("1-2", "the example");
         let ready = BackendStatus::Ready { devices: vec![device.clone()], notice: None };
         let backend = FakeBackend::new(ready);
-        lock(&backend.inner).leave_at_once = true;
-        let attaches = 1 + RETURN_ATTEMPTS as usize;
-        let (qmp, qmp_thread) = spawn_fake_qmp(2 * attaches, Arc::default());
+        lock(&backend.inner).attach_error = Some(AttachError::NotReady("it sleeps".into()));
+        // Attached and detached.
+        let (qmp, qmp_thread) = spawn_fake_qmp(2, Arc::default());
         let usb = UsbPassthrough::spawn_with(backend.clone(), || {});
         usb.set_target(Some(Target { qmp, carplay: None }));
         usb.attach(&device);
+        let limit = Duration::from_secs(20);
+        let has = |s: &Snapshot, status: &BridgeStatus| {
+            s.attached.first().is_some_and(|device| device.status == *status)
+        };
+        let interrupted = BridgeStatus::Interrupted("it sleeps".into());
+        let id = wait_for(&usb, |s| has(s, &interrupted)).attached[0].id;
+        let snap = wait_long_for(&usb, limit, |s| has(s, &BridgeStatus::Attached));
+        assert_eq!(snap.attached[0].id, id, "still the same attachment");
 
-        let snap = wait_long_for(&usb, Duration::from_secs(30), |s| {
-            !s.busy && matches!(s.feedback, Some(Feedback::Error(_)))
-        });
-        assert!(snap.attached.is_empty());
-        thread::sleep(RETURN_INTERVAL + Duration::from_millis(500));
-        assert_eq!(lock(&backend.inner).actions.len(), attaches);
+        let status = {
+            let mut inner = lock(&backend.inner);
+            inner.attach_error = Some(AttachError::Refused("set it up first".into()));
+            inner.last_status.take().unwrap()
+        };
+        *lock(&status) = BridgeStatus::Interrupted("no answer".into());
+        let snap = wait_long_for(&usb, limit, |s| s.attached.is_empty());
+        assert!(matches!(snap.feedback, Some(Feedback::Error(why)) if why.contains("set it up")));
         drop(usb);
         qmp_thread.join().unwrap();
+        assert_eq!(lock(&backend.inner).actions.len(), 3);
+    }
+
+    #[test]
+    fn the_pause_grows_and_a_device_that_comes_back_doesnt_wait() {
+        let absent = |pause| {
+            let device = shared_at("1-2", "the example");
+            let status = BridgeStatus::Interrupted("no answer".into());
+            Absent::new(AttachmentId(1), device, status, pause)
+        };
+        let next = |&pause: &Duration| Some(absent(pause).next_pause());
+        let pauses: Vec<_> = std::iter::successors(Some(FIRST_PAUSE), next).take(6).collect();
+        assert_eq!(pauses, [1, 2, 4, 8, 15, 15].map(Duration::from_secs));
+
+        let mut absent = absent(LONGEST_PAUSE);
+        assert!(!absent.is_due());
+        absent.is_gone();
+        assert_eq!(absent.status, BridgeStatus::Unplugged("no answer".into()));
+        assert!(absent.is_due());
+        assert_eq!(absent.next_pause(), LONGEST_PAUSE);
+    }
+
+    #[test]
+    fn a_device_that_leaves_after_every_attempt_has_growing_pauses_and_the_hint() {
+        let device = shared_at("1-2", "the example");
+        let listed = |devices| BackendStatus::Ready { devices, notice: None };
+        let ends = [
+            BridgeStatus::Unplugged("it left".into()),
+            BridgeStatus::Interrupted("it left".into()),
+        ];
+        for end in ends {
+            let backend = FakeBackend::new(listed(Vec::new()));
+            lock(&backend.inner).recovered = true;
+            lock(&backend.inner).ends_at_once = Some(end.clone());
+            let (qmp, qmp_thread) = spawn_fake_qmp(10, Arc::default());
+            let running = AtomicBool::new(false);
+            let mut state = WorkerState::new(backend.clone(), Arc::default(), &running);
+            state.target = Some(Target { qmp, carplay: None });
+            state.absent.push(Absent::new(AttachmentId(1), device.clone(), end, FIRST_PAUSE));
+            let mut look = |devices| {
+                lock(&backend.inner).status = listed(devices);
+                state.last_refresh = Instant::now().checked_sub(RETURN_INTERVAL).unwrap();
+                state.reattach_absent(&running);
+                state.watch_slots(&running);
+                let summary = state.absent[0].summary();
+                (state.absent[0].pause.as_secs(), summary.hint.unwrap_or_default())
+            };
+            let mut pauses = Vec::new();
+            for attempt in 1..=5 {
+                look(Vec::new());
+                pauses.push(look(vec![device.clone()]).0);
+                assert_eq!(lock(&backend.inner).actions.len(), attempt, "it doesn't wait");
+            }
+            assert_eq!(pauses, [2, 4, 8, 15, 15]);
+            // Also while it is away.
+            for devices in [vec![device.clone()], Vec::new()] {
+                let (_, hint) = look(devices);
+                assert!(hint.starts_with("it left. Unplug the device"), "{hint}");
+            }
+            qmp_thread.join().unwrap();
+        }
     }
 
     #[test]
@@ -1507,36 +1692,88 @@ mod tests {
                 stopped: Arc::default(),
             }),
             in_use_since: Instant::now().checked_sub(SETTLED),
-            attempts: 3,
+            pause: LONGEST_PAUSE,
+            reason: None,
         };
         slot.watch();
-        assert_eq!(slot.attempts_left_behind(), 0);
+        assert_eq!(slot.pause(), FIRST_PAUSE);
         // An iPhone on its way to CarPlay, however long that takes.
         *lock(&status) = BridgeStatus::Connecting;
         slot.watch();
-        assert_eq!(slot.attempts_left_behind(), 3);
+        assert_eq!(slot.pause(), LONGEST_PAUSE);
         *lock(&status) = BridgeStatus::Attached;
         slot.watch();
         *lock(&status) = BridgeStatus::Unplugged("gone".into());
         slot.watch();
-        assert_eq!(slot.attempts_left_behind(), 3);
+        assert_eq!(slot.pause(), LONGEST_PAUSE);
     }
 
     #[test]
     fn a_device_is_known_at_another_port_but_not_taken_for_its_twin() {
         let ready = |devices| BackendStatus::Ready { devices, notice: None };
-        let unplugged = Unplugged {
-            id: AttachmentId(1),
-            device: shared_at("1-2", "the example"),
-            reason: String::new(),
-            attempts: 0,
-        };
+        let device = shared_at("1-2", "the example");
+        let status = BridgeStatus::Unplugged(String::new());
+        let unplugged = Absent::new(AttachmentId(1), device, status, FIRST_PAUSE);
         let returned = |devices| unplugged.returned(&ready(devices)).map(|device| device.id);
         let twin = |id| shared_at(id, "its twin");
         assert_eq!(returned(vec![twin("1-2"), twin("1-7")]), None);
         let moved = shared_at("1-3", "the example");
         assert_eq!(returned(vec![twin("1-2"), moved.clone()]).as_deref(), Some("1-3"));
-        let busy = HostDevice { can_attach: false, ..moved };
-        assert_eq!(returned(vec![busy]), None);
+    }
+
+    #[test]
+    fn the_reason_stays_until_the_device_is_in_use_and_in_the_end_says_what_may_help() {
+        let device = shared_at("1-2", "the example");
+        let ready = BackendStatus::Ready { devices: vec![device.clone()], notice: None };
+        let backend = FakeBackend::new(ready);
+        lock(&backend.inner).attach_error = Some(AttachError::NotReady("it sleeps".into()));
+        lock(&backend.inner).ends_at_once = Some(BridgeStatus::Connecting);
+        let (qmp, qmp_thread) = spawn_fake_qmp(1, Arc::default());
+        let usb = UsbPassthrough::spawn_with(backend.clone(), || {});
+        usb.set_target(Some(Target { qmp, carplay: None }));
+        usb.attach(&device);
+        let is = |status: BridgeStatus| {
+            move |s: &Snapshot| s.attached.first().is_some_and(|it| it.status == status)
+        };
+        let hint = |snap: Snapshot| snap.attached[0].hint.clone();
+        let interrupted = wait_for(&usb, is(BridgeStatus::Interrupted("it sleeps".into())));
+        assert_eq!(hint(interrupted).as_deref(), Some("it sleeps"));
+        // The next attempt is under way.
+        let connecting = wait_for(&usb, is(BridgeStatus::Connecting));
+        assert_eq!(hint(connecting).as_deref(), Some("it sleeps"));
+        let status = lock(&backend.inner).last_status.clone().unwrap();
+        for next in [BridgeStatus::Attached, BridgeStatus::Connecting] {
+            *lock(&status) = next.clone();
+            assert_eq!(hint(wait_for(&usb, is(next))), None);
+        }
+        drop(usb);
+        qmp_thread.join().unwrap();
+
+        assert_eq!(interruption("it sleeps", LONGEST_PAUSE / 2), "it sleeps");
+        let last = interruption("it sleeps", LONGEST_PAUSE);
+        assert!(last.starts_with("it sleeps. Unplug the device"), "{last}");
+    }
+
+    #[test]
+    fn a_device_that_is_there_but_cant_be_attached_isnt_unplugged() {
+        let device = shared_at("1-2", "the example");
+        let ready = |can_attach| BackendStatus::Ready {
+            devices: vec![HostDevice { can_attach, ..device.clone() }],
+            notice: None,
+        };
+        let backend = FakeBackend::new(ready(false));
+        lock(&backend.inner).recovered = true;
+        let mut state = WorkerState::new(backend.clone(), Arc::default(), &AtomicBool::new(false));
+        let status = BridgeStatus::Interrupted("no answer".into());
+        state.absent.push(Absent::new(
+            AttachmentId(1),
+            device.clone(),
+            status.clone(),
+            FIRST_PAUSE,
+        ));
+        thread::sleep(RETURN_INTERVAL);
+        state.reattach_absent(&AtomicBool::new(false));
+        assert_eq!(state.absent[0].status, status);
+        assert!(lock(&backend.inner).actions.is_empty());
     }
 }

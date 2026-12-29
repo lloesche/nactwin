@@ -1,18 +1,22 @@
 //! Setup, switch and bridge with a simulated iPhone on a pretended PC, whose settings for the iPhone
 //! are in a scratch key of the user's.
 
+mod recovery;
+
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::net::{Ipv4Addr, Shutdown, TcpStream};
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
-use std::{env, fs, process};
+use std::time::Instant;
+use std::{env, fs, process, thread};
 
-use nac_iphone::sim::{SimulatedPhone, SimulatedUnit, Transfer, UsbDevice};
-use nac_link::Stop;
+use nac_iphone::PairingStore;
+use nac_iphone::sim::{Fault as PhoneFault, SimulatedPhone, SimulatedUnit, Transfer, UsbDevice};
 use nac_link::usb_descriptor::{Configuration, parse_configuration};
 use nac_link::usbip;
 use nac_link::usbredir::{Setup, Speed};
+use nac_link::{Deadline, Stop};
 
 use super::super::bridge::testing::{connect_qemu, switch_roles};
 use super::super::hub::{DESCRIPTOR_LEN, Device};
@@ -46,6 +50,10 @@ struct Pc {
     steps: AtomicUsize,
     /// The step that fails, counted from 1.
     fault: Option<(usize, Fault)>,
+    /// Its hub gets no descriptor from the iPhone.
+    hub_is_silent: AtomicBool,
+    /// Its hub answers nothing while Windows is set to select CarPlay's configuration.
+    hub_hangs_in_switch: AtomicBool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -63,6 +71,8 @@ impl Pc {
             ours: Mutex::default(),
             steps: AtomicUsize::new(0),
             fault: None,
+            hub_is_silent: AtomicBool::new(false),
+            hub_hangs_in_switch: AtomicBool::new(false),
         }
     }
 
@@ -84,16 +94,24 @@ impl Pc {
     fn configuration(&self) -> Option<Configuration> {
         let value = self.device()?.configuration;
         let index = u16::from(value.checked_sub(1)?);
-        Some(parse_configuration(&self.phone.descriptor(0x0200 | index)?).unwrap())
+        Some(parse_configuration(&self.phone.descriptor(0x0200 | index)?.0).unwrap())
     }
 }
 
 impl Handset for Pc {
+    fn identity(&self) -> String {
+        self.phone.server().to_string()
+    }
+
     fn on_bus(&self) -> io::Result<Option<Device>> {
-        let Some(descriptor) = self.phone.descriptor(0x0100) else { return Ok(None) };
+        while self.hub_hangs_in_switch.load(Ordering::SeqCst)
+            && self.scratch.index() != Some(MUX_INDEX)
+        {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let Some((descriptor, arrival)) = self.phone.descriptor(0x0100) else { return Ok(None) };
         let descriptor: [u8; DESCRIPTOR_LEN] = descriptor.try_into().expect("a device descriptor");
         let mut selected = lock(&self.selected);
-        let arrival = self.phone.arrivals();
         if selected.0 != arrival {
             let index = self.scratch.index().unwrap_or(0) as u8;
             let has_it = index < descriptor[DESCRIPTOR_LEN - 1];
@@ -103,7 +121,10 @@ impl Handset for Pc {
     }
 
     fn descriptor(&self, value: u16, _: u16, length: u16) -> io::Result<Vec<u8>> {
-        let mut descriptor = self.phone.descriptor(value).ok_or(io::ErrorKind::NotFound)?;
+        if self.hub_is_silent.load(Ordering::SeqCst) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let (mut descriptor, _) = self.phone.descriptor(value).ok_or(io::ErrorKind::NotFound)?;
         descriptor.truncate(length.into());
         Ok(descriptor)
     }
@@ -123,14 +144,20 @@ impl Handset for Pc {
                 .map_err(io::Error::other)?
                 .devid();
             let device = UsbDevice::new(connection.try_clone()?, connection.try_clone()?, id)?;
-            device.set_configuration(configuration.value).map_err(io::Error::other)?;
-            Ok::<_, io::Error>(OpenPhone { device, connection })
+            // Closes the connection if the next step fails.
+            let phone = OpenPhone { device, connection };
+            phone.device.set_configuration(configuration.value).map_err(io::Error::other)?;
+            Ok::<_, io::Error>(phone)
         };
         Ok(Box::new(connect().map_err(|err| err.to_string())?))
     }
 
     fn arm(&self) -> io::Result<Armed> {
         Ok(Box::new(self.settings.arm()?))
+    }
+
+    fn disarm(&self) -> io::Result<()> {
+        self.settings.disarm().map(drop)
     }
 }
 
@@ -205,16 +232,27 @@ fn wait(transfer: &Transfer, stop: &Stop) -> Result<Vec<u8>, Failure> {
 }
 
 impl Functions for OpenPhone {
-    fn control(&self, setup: Setup, data: &[u8]) -> Result<Vec<u8>, Failure> {
-        if setup.is_in() {
-            self.device.control_in(setup).map_err(failure)
-        } else {
-            self.device.control_out(setup, data.to_vec()).map(|()| Vec::new()).map_err(failure)
+    fn control(
+        &self,
+        setup: Setup,
+        data: &[u8],
+        deadline: Deadline<'_>,
+    ) -> Result<Vec<u8>, Failure> {
+        let answer = self.device.start_control(setup, data.to_vec());
+        while deadline.check().is_ok() {
+            if let Some(data) = answer.wait(Duration::from_millis(20)).map_err(failure)? {
+                return Ok(data);
+            }
         }
+        Err(Failure::NoAnswer)
     }
 
     fn set_interface(&self, interface: u8, alternate: u8) -> Result<(), Failure> {
-        self.device.set_interface(interface, alternate).map_err(failure)
+        // As Windows' call, which ends when the iPhone answers or is gone.
+        let (value, index) = (alternate.into(), interface.into());
+        let setup = Setup { request_type: 1, request: 0x0b, value, index, length: 0 };
+        let answer = self.device.start_control(setup, Vec::new());
+        answer.wait(LIMIT).map_err(failure)?.map(drop).ok_or(Failure::Other)
     }
 
     fn read(&self, endpoint: u8, length: usize, stop: &Stop) -> Result<Vec<u8>, Failure> {
@@ -309,7 +347,7 @@ fn a_setup_that_was_killed_can_be_undone() {
 #[test]
 fn an_iphone_that_doesnt_switch_leaves_windows_choice_as_it_was() {
     let pc = Pc::new();
-    pc.phone.ignore_carplay_mode();
+    pc.phone.set_fault(Some(PhoneFault::Mode));
     let before = pc.scratch.content();
     let refusal = setup::set_up(&pc).unwrap_err();
     assert!(refusal.contains("in CarPlay mode"), "{refusal}");
@@ -337,10 +375,8 @@ fn without_a_result_the_settings_tell_how_it_ended() {
 fn wait_for(endpoint: &IphoneEndpoint, what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + LIMIT;
     while !done() {
-        if let BridgeStatus::Unplugged(reason) | BridgeStatus::Detached(reason) = endpoint.status()
-        {
-            panic!("the endpoint ended before the {what}: {reason}");
-        }
+        let status = endpoint.status();
+        assert!(!status.has_ended(), "the endpoint ended before the {what}: {status:?}");
         assert!(Instant::now() < deadline, "no {what}");
         thread::sleep(Duration::from_millis(10));
     }
@@ -350,9 +386,9 @@ fn wait_for(endpoint: &IphoneEndpoint, what: &str, mut done: impl FnMut() -> boo
 fn end_of(endpoint: &IphoneEndpoint) -> BridgeStatus {
     let deadline = Instant::now() + LIMIT;
     loop {
-        match endpoint.status() {
-            BridgeStatus::Connecting | BridgeStatus::Attached => {}
-            end => return end,
+        let status = endpoint.status();
+        if status.has_ended() {
+            return status;
         }
         assert!(Instant::now() < deadline, "the endpoint goes on");
         thread::sleep(Duration::from_millis(10));
@@ -366,6 +402,13 @@ impl Pairings {
     fn new(name: &str) -> Self {
         Self(env::temp_dir().join(format!("nac-usb-{name}-{}", process::id())))
     }
+
+    /// The same with a pairing with `phone`, whose keys all tests share: making them takes long.
+    fn with(phone: &SimulatedPhone, name: &str) -> Self {
+        let pairings = Self::new(name);
+        phone.pair(&PairingStore::new(&pairings.0)).unwrap();
+        pairings
+    }
 }
 
 impl Drop for Pairings {
@@ -377,24 +420,24 @@ impl Drop for Pairings {
 fn start(pc: &Arc<Pc>, gadget: SocketAddr, pairings: &Pairings) -> IphoneEndpoint {
     let carplay = CarPlay { gadget, pairings: pairings.0.clone() };
     let phone: Arc<dyn Handset> = Arc::clone(pc) as _;
-    IphoneEndpoint::start(phone, &carplay, &AtomicBool::new(false)).unwrap()
+    IphoneEndpoint::start(phone, &carplay, ROLE_SWITCH_LIMIT, &AtomicBool::new(false)).unwrap()
 }
 
 #[test]
 fn an_iphone_that_is_set_up_is_bridged_to_the_unit() {
-    let (pc, pairings) = (Arc::new(Pc::set_up()), Pairings::new("bridged"));
+    let pc = Arc::new(Pc::set_up());
+    let pairings = Pairings::with(&pc.phone, "bridged");
     let arrivals = pc.phone.arrivals();
-    // The second time it still is in CarPlay mode.
-    for _ in 0..2 {
+    // Each time it is asked for its CarPlay mode, the second time while it still is in it.
+    for attach in 1..=2 {
         let unit = SimulatedUnit::start().unwrap();
         let mut endpoint = start(&pc, unit.link(), &pairings);
         let mut qemu = connect_qemu(endpoint.listen_addr());
         switch_roles(&mut qemu);
-        unit.send_iap(b"hello");
-        wait_for(&endpoint, "iAP2 answer", || unit.received_iap() == b"hello");
-        assert_eq!(endpoint.status(), BridgeStatus::Attached);
+        unit.identify();
+        wait_for(&endpoint, "connection", || endpoint.status() == BridgeStatus::Attached);
         assert_eq!(pc.scratch.index(), Some(MUX_INDEX), "put back as soon as it was used");
-        assert_eq!(pc.phone.arrivals(), arrivals + 1);
+        assert_eq!(pc.phone.arrivals(), arrivals + attach);
         endpoint.stop();
     }
     assert_eq!(pc.phone.role_switches(), 0);
@@ -402,7 +445,8 @@ fn an_iphone_that_is_set_up_is_bridged_to_the_unit() {
 
 #[test]
 fn an_unplugged_iphone_is_reported_as_that() {
-    let (pc, pairings) = (Arc::new(Pc::set_up()), Pairings::new("unplugged"));
+    let pc = Arc::new(Pc::set_up());
+    let pairings = Pairings::with(&pc.phone, "unplugged");
     let unit = SimulatedUnit::start().unwrap();
     let endpoint = start(&pc, unit.link(), &pairings);
     let mut qemu = connect_qemu(endpoint.listen_addr());
@@ -417,15 +461,16 @@ fn an_unplugged_iphone_is_reported_as_that() {
         connect_qemu(endpoint.listen_addr())
     };
     switch_roles(&mut qemu);
-    unit.send_iap(b"hello");
-    wait_for(&endpoint, "iAP2 answer", || unit.received_iap() == b"hello");
+    unit.identify();
+    wait_for(&endpoint, "connection", || endpoint.status() == BridgeStatus::Attached);
     pc.phone.unplug();
     assert!(matches!(end_of(&endpoint), BridgeStatus::Unplugged(_)));
 }
 
 #[test]
 fn detaching_an_iphone_on_its_way_puts_windows_choice_back() {
-    let (pc, pairings) = (Arc::new(Pc::set_up()), Pairings::new("detached"));
+    let pc = Arc::new(Pc::set_up());
+    let pairings = Pairings::with(&pc.phone, "detached");
     let unit = SimulatedUnit::start().unwrap();
     let mut endpoint = start(&pc, unit.link(), &pairings);
     let mut qemu = connect_qemu(endpoint.listen_addr());
@@ -437,14 +482,29 @@ fn detaching_an_iphone_on_its_way_puts_windows_choice_back() {
 }
 
 #[test]
+fn a_hub_that_hangs_during_the_switch_doesnt_keep_windows_choice_from_being_put_back() {
+    let pc = Arc::new(Pc::set_up());
+    let pairings = Pairings::with(&pc.phone, "hub-hangs");
+    pc.hub_hangs_in_switch.store(true, Ordering::SeqCst);
+    let unit = SimulatedUnit::start().unwrap();
+    let mut endpoint = start(&pc, unit.link(), &pairings);
+    let mut qemu = connect_qemu(endpoint.listen_addr());
+    switch_roles(&mut qemu);
+    wait_for(&endpoint, "switch", || pc.scratch.index() != Some(MUX_INDEX));
+    endpoint.stop();
+    assert_eq!(pc.scratch.index(), Some(MUX_INDEX));
+}
+
+#[test]
 fn why_an_iphone_doesnt_get_into_carplay_mode_reaches_the_user() {
-    let (pc, pairings) = (Arc::new(Pc::set_up()), Pairings::new("refused"));
-    pc.phone.ignore_carplay_mode();
+    let pc = Arc::new(Pc::set_up());
+    let pairings = Pairings::with(&pc.phone, "refused");
+    pc.phone.set_fault(Some(PhoneFault::Mode));
     let unit = SimulatedUnit::start().unwrap();
     let endpoint = start(&pc, unit.link(), &pairings);
     let mut qemu = connect_qemu(endpoint.listen_addr());
     switch_roles(&mut qemu);
-    let BridgeStatus::Detached(reason) = end_of(&endpoint) else { panic!("it isn't unplugged") };
+    let BridgeStatus::Interrupted(reason) = end_of(&endpoint) else { panic!("it isn't unplugged") };
     assert!(reason.contains("in CarPlay mode"), "{reason}");
     assert_eq!(pc.scratch.index(), Some(MUX_INDEX));
 }
