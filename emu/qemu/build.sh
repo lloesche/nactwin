@@ -230,8 +230,8 @@ qemu() (
         PKG_CONFIG="$TOOLS/bin/pkgconf-static" "$SRC/qemu/configure" --python="$PY" \
             --prefix=/qemu --bindir=/qemu --datadir=/qemu --libdir=/qemu --with-suffix=share \
             --without-default-features --disable-download --disable-docs --disable-debug-info \
-            --disable-werror --enable-fdt=internal --enable-pixman --enable-png --enable-slirp \
-            --enable-tcg --enable-usb-redir --enable-vnc $QEMU_OPTIONS &&
+            --disable-werror --enable-fdt=internal --enable-hmp --enable-pixman --enable-png \
+            --enable-slirp --enable-tcg --enable-usb-redir --enable-vnc $QEMU_OPTIONS &&
         ninja -j"$JOBS"
 )
 step qemu qemu
@@ -268,6 +268,8 @@ offers() { # option name...
     done
 }
 finish
+# The app's SSH switch needs it. It is there only with --enable-hmp.
+grep -q -a -F human-monitor-command "$NEW/$PROGRAM" || fail "QEMU has no human-monitor-command"
 
 printf '%s\n' "$inputs" >"$NEW/$STAMP"
 rm -rf "${OUT:?}"
