@@ -4,14 +4,16 @@
 //! On the unit the first tuner's audio goes into the Dirana3's DSP, which mixes it to the
 //! outputs as the firmware set it (source, volume, mute); none of it passes the i.MX. The
 //! emulated DSP is a register model, so the host stands in for that path: the [`Player`] plays
-//! the stream of the station the first tuner receives ([`decode`]), conditioned by the
-//! reception ([`condition`]) and the unit's volume, on the PC's output or into a recording
-//! ([`sink`]), beside what QEMU plays of the i.MX's sound cards. A change of station stops one
-//! stream and starts the next. Between FM stations the tuner still hisses.
+//! the stream of the station the first tuner receives ([`decode`]), as loud as every other
+//! ([`loudness`]), conditioned by the reception ([`condition`]) and the unit's volume, on the
+//! PC's output or into a recording ([`sink`]), beside what QEMU plays of the i.MX's sound cards.
+//! A change of station stops one stream and starts the next. Between FM stations the tuner still
+//! hisses.
 
 pub mod condition;
 pub mod decode;
 pub mod icy;
+pub mod loudness;
 pub mod resample;
 pub mod sink;
 
@@ -25,6 +27,7 @@ use nac_dirana::stations::Band;
 pub use condition::Reception;
 
 use self::condition::Conditioner;
+use self::loudness::Leveller;
 use self::resample::Resampler;
 use self::sink::{Recorder, Sink, Speakers};
 use crate::http::{self, Timeouts};
@@ -250,8 +253,10 @@ impl Radio {
     /// Keeps the stream playing while its programme is tuned.
     fn station(&mut self, shared: &Arc<Shared>, generation: u64, programme: &str) {
         let mut retry = Retry::default();
+        // Kept when the stream is fetched again: the station is as loud as before.
+        let mut leveller = Leveller::new(self.sink.rate());
         while shared.wants(generation) {
-            match self.play(shared, generation, programme) {
+            match self.play(shared, generation, programme, &mut leveller) {
                 // it ended or stalled after playing: try again soon
                 Outcome::Played => retry = Retry::default(),
                 Outcome::Failed => {
@@ -296,7 +301,13 @@ impl Radio {
     }
 
     /// Plays `programme`'s stream while it is wanted (tuned as `generation`).
-    fn play(&mut self, shared: &Arc<Shared>, generation: u64, programme: &str) -> Outcome {
+    fn play(
+        &mut self,
+        shared: &Arc<Shared>,
+        generation: u64,
+        programme: &str,
+        leveller: &mut Leveller,
+    ) -> Outcome {
         let stream = match self.directory.stream(programme) {
             Ok(Some(stream)) => stream,
             Ok(None) => {
@@ -326,6 +337,7 @@ impl Radio {
             };
             frames.clear();
             resampler.process(stereo, &mut frames);
+            leveller.apply(&mut frames);
             conditioner.apply(&mut frames, reception, gain);
             match sink.play(&frames) {
                 Ok(()) => {

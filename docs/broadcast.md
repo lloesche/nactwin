@@ -204,6 +204,14 @@ emulated DSP is a register model, so the host stands in for that path:
   and 0.0630 at maximum (30). The host models the car's amplifier with a fixed gain of about
   24 dB so that maximum volume reaches full scale. At 15 the result is about 25 dB below
   full scale. The DSP registers and radio link carry the unamplified values.
+- **The loudness.** Broadcasting rules limit how loud a station may be on air, but not on the web:
+  the streams lie up to 10 dB apart, and the loud ones drown the unit's other sources at the
+  same volume. The host therefore measures each stream as it plays (ITU-R BS.1770) and brings
+  it to −16 LUFS, an emulator choice near the level of music streaming: how loud the real
+  tuner's sound is at the DSP isn't known. A new station is close to its level within seconds,
+  then the gain follows a running mean with a time constant of half a minute, so the programme
+  keeps its dynamics. The hiss of a weak station comes after it and isn't levelled
+  ([`audio::loudness`](../crates/nac-broadcast/src/audio/loudness.rs)).
 - **The reception.** Below 30 dB SNR the sound blends to mono (fully by 20 dB) and hiss rises.
   From 12 to 3 dB SNR the soft mute fades the programme to silence. The hiss remains
   audible on FM. The emulator uses 20 dB maximum attenuation for the hiss, the default of the
