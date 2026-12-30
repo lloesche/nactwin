@@ -28,6 +28,8 @@ Lifecycle check options:
   --output <dir>             report directory (report.md, logs/, screenshots/)
   --work-dir <dir>           parent folder for the temporary machine directory (deleted on exit;
                              default: inside --output)
+  --keep-machine <dir>       keep the prepared machine in <dir> (with run/.lock) instead of
+                             deleting it on exit
   --budget <duration>        total time budget, e.g. 45m, 1h, 1800s (default 45m)
   --hold <duration>          how long the HMI must stay up to pass (default 15m)
   --checkpoints <list>       comma-separated screenshot offsets in production starts
@@ -84,6 +86,7 @@ fn parse_args(args: Vec<String>) -> Result<CheckConfig, Box<dyn Error>> {
     let mut machine_flags = MachineFlags::default();
     let mut output_dir = None;
     let mut work_dir = None;
+    let mut keep_machine = None;
     let (mut budget, mut hold, mut checkpoints) = (None, None, None);
 
     while let Some(flag) = iter.next() {
@@ -104,6 +107,7 @@ fn parse_args(args: Vec<String>) -> Result<CheckConfig, Box<dyn Error>> {
         match flag.as_str() {
             "--output" => output_dir = Some(PathBuf::from(next()?)),
             "--work-dir" => work_dir = Some(PathBuf::from(next()?)),
+            "--keep-machine" => keep_machine = Some(PathBuf::from(next()?)),
             "--budget" => {
                 budget = Some(parse_duration(&next()?).map_err(|e| format!("--budget: {e}"))?);
             }
@@ -125,6 +129,7 @@ fn parse_args(args: Vec<String>) -> Result<CheckConfig, Box<dyn Error>> {
         machine_flags.into_config_unplaced().map_err(|err| format!("{err}\n{}", usage()))?;
     let mut config = CheckConfig::new(machine, backend, output_dir);
     config.work_dir = work_dir;
+    config.keep_machine = keep_machine;
     if let Some(b) = budget {
         config.budget = b;
     }

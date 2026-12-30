@@ -7,7 +7,10 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use nac_image::boot::{PAYLOAD_DIR, VUC_CONFIG_PATH};
+use nac_image::boot::{
+    DIRANA_DAEMON_PATH, GNSS_DAEMON_PATH, LVDS_DAEMON_PATH, PAYLOAD_DIR, VUC_CONFIG_PATH,
+    VUC_DAEMON_PATH,
+};
 use nac_image::emulation::usb::{OTG_LINK, OTG_UDEV_RULE};
 
 use crate::{Context, Error, MachineConfig, bootloader, cpio};
@@ -78,6 +81,44 @@ fn payload(config: &MachineConfig, firmware_installed: bool) -> Vec<GuestFile> {
     }
     payload.push(GuestFile::new(VUC_CONFIG_PATH, config.vuc.text().into_bytes(), 0o644));
     payload
+}
+
+/// Collects guest payload files from a runtime folder: everything under `runtime_dir/payload/`
+/// (mapped to `/<relative>`) plus any present guest daemons (`nac-vucd`, `nac-lvdsd`, `nac-gnssd`,
+/// `nac-diranad`), all installed with mode `0755`.
+pub fn collect_runtime_payload(runtime_dir: &Path) -> io::Result<Vec<GuestFile>> {
+    let mut files = Vec::new();
+    let root = runtime_dir.join("payload");
+    if root.is_dir() {
+        collect_dir(&root, &root, &mut files)?;
+    }
+    for (daemon, guest) in [
+        ("nac-vucd", VUC_DAEMON_PATH),
+        ("nac-lvdsd", LVDS_DAEMON_PATH),
+        ("nac-gnssd", GNSS_DAEMON_PATH),
+        ("nac-diranad", DIRANA_DAEMON_PATH),
+    ] {
+        let host = runtime_dir.join(daemon);
+        if host.is_file() {
+            files.push(GuestFile::from_host(guest, &host, 0o755)?);
+        }
+    }
+    Ok(files)
+}
+
+fn collect_dir(root: &Path, dir: &Path, files: &mut Vec<GuestFile>) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            collect_dir(root, &path, files)?;
+        } else {
+            let relative = path.strip_prefix(root).expect("below the payload root");
+            let guest: Vec<_> =
+                relative.components().map(|c| c.as_os_str().to_string_lossy()).collect();
+            files.push(GuestFile::from_host(format!("/{}", guest.join("/")), &path, 0o755)?);
+        }
+    }
+    Ok(())
 }
 
 /// Builds the initramfs image (an uncompressed newc cpio archive), embedding `init` at `/init`,

@@ -28,7 +28,6 @@ nac-emu = { path = "../nac-emu" }
 nac-image = { path = "../nac-image" }
 nac-link = { path = "../nac-link" }
 nac-vuc = { path = "../nac-vuc" }
-png = { version = "0.18", default-features = false }
 thiserror.workspace = true
 
 [dev-dependencies]

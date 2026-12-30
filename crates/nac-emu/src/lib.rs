@@ -71,8 +71,10 @@ pub mod initramfs;
 pub mod machine;
 pub mod nand;
 mod os;
+pub mod qcow2;
 pub mod qmp;
-mod shell;
+pub mod screenshot;
+pub mod shell;
 pub mod sound;
 mod start;
 pub mod usb;
@@ -343,20 +345,39 @@ impl Machine {
         let settle = if ended_stale { Duration::from_secs(5) } else { Duration::ZERO };
         let ports = choose_ports(config.ports, ssh_port, settle, cancel)?;
 
-        if !config.nand.exists() {
-            // A new NAND holds no firmware.
-            bootloader::forget_installed(config).context(|| "forgetting the old NAND".into())?;
+        if let Some(base) = &config.nand_base {
+            if let Some(err) = nand::unusable(base)
+                .context(|| format!("checking the base NAND image {}", base.display()))?
+            {
+                return Err(Error::Io {
+                    what: format!("checking the base NAND image {}", base.display()),
+                    source: io::Error::new(io::ErrorKind::InvalidData, err),
+                });
+            }
+            qcow2::create_overlay(&config.nand, base)
+                .context(|| format!("creating the NAND overlay {}", config.nand.display()))?;
+        } else {
+            if !config.nand.exists() {
+                // A new NAND holds no firmware.
+                bootloader::forget_installed(config)
+                    .context(|| "forgetting the old NAND".into())?;
+            }
+            nand::prepare(&config.nand)
+                .context(|| format!("preparing the NAND image {}", config.nand.display()))?;
         }
-        nand::prepare(&config.nand)
-            .context(|| format!("preparing the NAND image {}", config.nand.display()))?;
         device_key::create(&config.device_key)
             .context(|| format!("creating the SoC's master key {}", config.device_key.display()))?;
         let emmc = &config.emmc;
-        emmc::create_image(&emmc.image)
-            .context(|| format!("creating the eMMC image {}", emmc.image.display()))?;
         let unusable = emmc.unusable().context(|| format!("reading {}", emmc.image.display()))?;
         if let Some(reason) = unusable {
             return Err(Error::UnusableEmmc { image: emmc.image.clone(), reason });
+        }
+        if let Some(base) = &emmc.base {
+            qcow2::create_overlay(&emmc.image, base)
+                .context(|| format!("creating the eMMC overlay {}", emmc.image.display()))?;
+        } else {
+            emmc::create_image(&emmc.image)
+                .context(|| format!("creating the eMMC image {}", emmc.image.display()))?;
         }
 
         let atb_ports =
@@ -788,6 +809,12 @@ fn lock_run_dir(run_dir: &Path) -> Result<RunDirLock, Error> {
         Err(TryLockError::WouldBlock) => Err(Error::MachineInUse { run_dir: run_dir.to_owned() }),
         Err(TryLockError::Error(err)) => Err(err).context(|| format!("locking {}", path.display())),
     }
+}
+
+/// Ends any stale QEMU left running from an earlier crashed host process in `run_dir` (via its
+/// `qemu.pid` file). Callers must already hold an exclusive lock on the directory.
+pub fn end_stale_qemu_in_run_dir(run_dir: &Path) -> Result<bool, Error> {
+    end_stale_qemu(&run_dir.join("qemu.pid"))
 }
 
 /// Ends the QEMU that wrote `pid_file`, if it still runs, and removes the file. Returns whether

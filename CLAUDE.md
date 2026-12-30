@@ -27,8 +27,10 @@ Machine- and person-specific instructions live in `CLAUDE.local.md` (not tracked
   `nac-ssh` (OpenSSH transport for PC tools talking to a unit), `nac-iphone` (the
   USB bridge between an iPhone and the unit's gadget for wired CarPlay), `nac-check` (the
   automated headless end-to-end lifecycle check from a fresh unit through factory loading, update
-  and HMI hold), `nac-fetch` (the build's downloads: every external file is pinned in its
-  `manifest.json`, never fetched by a script) and `nactwin` (the dashboard app).
+  and HMI hold), `nac-testbed` (headless test library booting throwaway QCOW2 overlays of a
+  prepared read-only unit for fault and power-loss tests), `nac-fetch` (the build's downloads: every
+  external file is pinned in its `manifest.json`, never fetched by a script) and `nactwin` (the
+  dashboard app).
 - `guest/` — Rust that runs inside the head unit: `no_std` shared libraries for ARMv7 soft-float
   EABI for the firmware's own EGLIBC 2.11 (`guest/.cargo/config.toml`,
   `guest/link/eglibc-2.11.ld` explains a loader quirk), linked with rust-lld against stand-ins for

@@ -24,6 +24,8 @@
 #   make qemu     build the QEMU that runs the machine (on Windows in WSL)
 #   make run             boot the emulator (settings below, see docs/emulator.md)
 #   make check-lifecycle headless end-to-end check from factory loading through HMI hold
+#   make test-machine    prepare a dedicated read-only base machine for nac-testbed
+#                        (TEST_MACHINE_DIR, default data/test-machine)
 #   make runtime         assemble the folder the nactwin app starts machines from; its parts are
 #                        fetched prebuilt where they are published for these sources
 #                        (PREBUILT=no builds everything)
@@ -302,7 +304,7 @@ DIAGRAMS_CACHE ?= data/mermaid-cache
 
 .PHONY: all code build guest guest-native bench test lint check
 .PHONY: download $(FETCH_TARGETS) kernel kernel-test qemu-arm qemu-arm-test openssh mesa qemu soft-gpu
-.PHONY: run check-lifecycle preflight runtime runtime-files dist release
+.PHONY: run check-lifecycle test-machine preflight runtime runtime-files dist release
 .PHONY: radio-data diagrams clean
 
 all: dist
@@ -404,8 +406,8 @@ prebuilt:
 	@$(MAKE) preflight PREBUILT=no
 	@$(MAKE) machine-builds $(RUNTIME_QEMU) PREBUILT=no
 
-.PHONY: run-now check-lifecycle-now
-run check-lifecycle:
+.PHONY: run-now check-lifecycle-now test-machine-now
+run check-lifecycle test-machine:
 	@$(call find_parts,$(BUILDING)) && $(MAKE) machine-builds PARTS="$$parts" && \
 	  $(MAKE) $@-now PARTS="$$parts"
 
@@ -416,6 +418,28 @@ check-lifecycle-now: build $(call qemu_if_ours,$(NAC_QEMU))
 	$(TARGET_DIR)/release/nac-check $(NAC_COMMON_ARGS) \
 	  --output $(NAC_CHECK_OUT) --budget $(NAC_CHECK_BUDGET) --hold $(NAC_CHECK_HOLD) \
 	  $(NAC_CHECK_ARGS)
+
+TEST_MACHINE_DIR ?= data/test-machine
+
+# Prepares a dedicated read-only base machine for nac-testbed (NACTWIN_TEST_MACHINE): assembles the
+# runtime and copies the firmware (and optional maps) under fixed names into $(TEST_MACHINE_DIR),
+# then runs nac-check --keep-machine through factory loading, firmware update and a clean stop.
+test-machine-now: build $(call qemu_if_ours,$(NAC_QEMU))
+	$(MAKE) runtime-files RUNTIME_DIR="$(TEST_MACHINE_DIR)/runtime" PARTS="$(PARTS)"
+	mkdir -p "$(TEST_MACHINE_DIR)/firmware"
+	cp "$(NAC_ROOTFS)" "$(TEST_MACHINE_DIR)/firmware/rootfs.fsn"
+	cp "$(NAC_TSW)" "$(TEST_MACHINE_DIR)/firmware/tsw.fsn"
+	cp "$(NAC_UPDATE_SYSTEM)" "$(TEST_MACHINE_DIR)/firmware/update-system.tar"
+	cp "$(NAC_MEDIUM)" "$(TEST_MACHINE_DIR)/firmware/medium.img"
+	cp "$(NAC_RESOURCES)" "$(TEST_MACHINE_DIR)/firmware/ResourceInstallation.tar.gz"
+ifneq ($(NAC_MAPS),)
+	mkdir -p "$(TEST_MACHINE_DIR)/maps"
+	cp "$(NAC_MAPS)" "$(TEST_MACHINE_DIR)/maps/maps.img"
+endif
+	rm -f "$(TEST_MACHINE_DIR)/nand.img" "$(TEST_MACHINE_DIR)/emmc.img" "$(TEST_MACHINE_DIR)/factory-loaded" "$(TEST_MACHINE_DIR)/installed-firmware.stamp"
+	$(TARGET_DIR)/release/nac-check $(NAC_COMMON_ARGS) --keep-machine $(TEST_MACHINE_DIR) --output $(TEST_MACHINE_DIR)/prepare-report --hold 1m --watchdog log $(NAC_CHECK_ARGS)
+	rm -rf "$(TEST_MACHINE_DIR)/prepare-report"
+	@echo "test machine ready: set NACTWIN_TEST_MACHINE=$(abspath $(TEST_MACHINE_DIR))"
 
 # The preflight comes first, alone, so that nothing is built when something is missing: at once
 # with what every build needs, and again if parts have to be built.

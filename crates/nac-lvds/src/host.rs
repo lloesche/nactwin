@@ -69,6 +69,11 @@ impl TouchLink {
         self.link.traffic()
     }
 
+    /// Whether the touch link has completed its greeting with `nac-lvdsd`.
+    pub fn is_ready(&self) -> bool {
+        self.link.is_ready()
+    }
+
     /// Whether LVDS1 has switched the touchscreen panel on (`Some(true)`), off (`Some(false)`),
     /// or has not yet set a mode / is disconnected (`None`; caller decides fallback).
     pub fn display_on(&self) -> Option<bool> {

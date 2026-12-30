@@ -17,14 +17,14 @@ use crate::hold::{HmiHoldTracker, HoldUpdate, ScreenMetrics};
 use crate::host_load::HostLoadSampler;
 use crate::parse::{guest_probe_command, parse_guest_probe};
 use crate::report::render_markdown;
-use crate::screenshot::{measure_touchscreen_png, split_display_png};
-use crate::shell;
 use crate::verdict::{
     HostLoad, LifecycleReport, ScreenshotCapture, StartEnding, StartKind, StartRecord,
     classify_machine_end, classify_transition_ending, evaluate_verdict,
 };
 use crate::vuc_watch::VucWatch;
 use crate::{CheckConfig, CheckOutcome, Error};
+use nac_emu::screenshot::{measure_touchscreen_png, split_display_png};
+use nac_emu::shell;
 
 /// Main loop polling cadence.
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
@@ -45,9 +45,11 @@ const MAX_SAVED_QEMU_BYTES: u64 = 256 * 1024;
 
 static WORK_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// RAII guard that deletes the temporary fresh machine directory once [`Machine`] has stopped.
+/// Owns the machine directory for a check run: deletes a temporary directory on drop, or leaves a
+/// caller-chosen `--keep-machine` directory in place after QEMU stops.
 struct MachineDirGuard {
     path: PathBuf,
+    keep: bool,
 }
 
 impl MachineDirGuard {
@@ -62,7 +64,7 @@ impl MachineDirGuard {
             let seq = WORK_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
             let path = parent.join(format!(".nac-check-machine-{}-{seq}", std::process::id()));
             match fs::create_dir(&path) {
-                Ok(()) => return Ok(Self { path }),
+                Ok(()) => return Ok(Self { path, keep: false }),
                 Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(source) => {
                     return Err(Error::Io { what: format!("creating {}", path.display()), source });
@@ -75,6 +77,13 @@ impl MachineDirGuard {
         )))
     }
 
+    /// Prepares `dir` (and `dir/run`) for a kept machine directory that is not deleted on drop.
+    fn keep(dir: &Path) -> Result<Self, Error> {
+        fs::create_dir_all(dir.join("run"))
+            .map_err(|source| Error::Io { what: format!("creating {}", dir.display()), source })?;
+        Ok(Self { path: dir.to_owned(), keep: true })
+    }
+
     fn path(&self) -> &Path {
         &self.path
     }
@@ -82,6 +91,9 @@ impl MachineDirGuard {
 
 impl Drop for MachineDirGuard {
     fn drop(&mut self) {
+        if self.keep {
+            return;
+        }
         // On Windows, QEMU or lock handles can take a moment to disappear after process exit.
         for attempt in 0..10 {
             match fs::remove_dir_all(&self.path) {
@@ -419,12 +431,20 @@ pub fn run_check(config: &CheckConfig, stop: &AtomicBool) -> Result<CheckOutcome
         source,
     })?;
 
-    let work_parent = config.work_dir.as_deref().unwrap_or(&config.output_dir);
     // Declared BEFORE `machine` so `machine` drops (stopping QEMU and releasing locks) first.
-    let work_guard = MachineDirGuard::create(work_parent)?;
+    let work_guard = match &config.keep_machine {
+        Some(dir) => MachineDirGuard::keep(dir)?,
+        None => {
+            let work_parent = config.work_dir.as_deref().unwrap_or(&config.output_dir);
+            MachineDirGuard::create(work_parent)?
+        }
+    };
 
     let mut host = HostTracker::new();
-    let machine_config = relocate_machine_config(&config.machine, work_guard.path());
+    let mut machine_config = relocate_machine_config(&config.machine, work_guard.path());
+    if config.keep_machine.is_some() {
+        machine_config.run_dir = work_guard.path().join("run");
+    }
     let run_started = Instant::now();
 
     log::info!(

@@ -200,8 +200,11 @@ pub struct MachineConfig {
     /// The firmware's decrypted production root filesystem image (`rootfs.fsn`), used read-only.
     pub rootfs: PathBuf,
     /// The emulated NAND's image: the unit's chip, created as erased flash if missing (see
-    /// [`nac_image::nand`]).
+    /// [`nac_image::nand`]), or a QCOW2 overlay when [`nand_base`](Self::nand_base) is set.
     pub nand: PathBuf,
+    /// When set, [`nand`](Self::nand) is a QCOW2 copy-on-write overlay backed read-only by this
+    /// raw NAND image.
+    pub nand_base: Option<PathBuf>,
     /// The SoC's master key, which seals the unit's keys (see [`crate::device_key`]); created at
     /// random if missing, and kept.
     pub device_key: PathBuf,
@@ -292,6 +295,7 @@ impl MachineConfig {
             device_key: nand.with_file_name("device-key.bin"),
             emmc: Emmc::new(nand.with_file_name("emmc.img")),
             nand,
+            nand_base: None,
             atb: true,
             atb_location: nac_atb::Fix::PARKED,
             usb_otg: false,
@@ -558,11 +562,19 @@ pub(crate) fn qemu_args(
         .map(str::to_owned),
     );
     // disks
+    let nand_drive = if config.nand_base.is_some() {
+        format!(
+            "if=none,id=nand,format=qcow2,cache=writethrough,file={}",
+            escape_path(&config.nand)
+        )
+    } else {
+        format!("if=none,id=nand,format=raw,file={}", escape_path(&config.nand))
+    };
     args.extend(read_only_disk("rootfs", &config.rootfs, ROOTFS_DISK_SERIAL));
     args.extend(
         [
             "-drive",
-            &format!("if=none,id=nand,format=raw,file={}", escape_path(&config.nand)),
+            &nand_drive,
             "-device",
             &format!("virtio-blk-pci,drive=nand,serial={NAND_DISK_SERIAL}"),
             // entropy. No Ethernet: the unit's isn't connected in the car, and a user-mode network

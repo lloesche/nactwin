@@ -2,51 +2,23 @@
 
 use std::collections::HashSet;
 
-use nac_vuc::can::{DriveButton, DrivingAids, VehicleSettings, trip_reset_levels};
+use nac_vuc::can::{ButtonInput as VucButtonInput, DriveButton, DrivingAids, VehicleSettings};
 use nac_vuc::protocol::HostMessage;
 
 use super::{Bsi, Trip};
 
-/// A pulse can end before the next UI tick. Retain the parity of rising edges
-/// per toggle button, bounded by the number of switches even when the UI stalls.
-/// Momentary trip-reset commands latch once per press without cancelling on repeats.
+/// Wraps [`nac_vuc::can::ButtonInput`], mapping trip-reset flags to [`Trip`].
 #[derive(Default)]
-pub(crate) struct ButtonInput {
-    held: HashSet<DriveButton>,
-    pending: HashSet<DriveButton>,
-    trip_reset_held: [bool; 2],
-    trip_reset_pending: [bool; 2],
-}
+pub(crate) struct ButtonInput(VucButtonInput);
 
 impl ButtonInput {
     /// Returns true on a new press, including a toggle press that cancels a pending one.
     pub(crate) fn update(&mut self, id: u16, data: &[u8]) -> bool {
-        let mut changed = false;
-        for (button, down) in DriveButton::levels(id, data) {
-            if !down {
-                self.held.remove(&button);
-            } else if self.held.insert(button) {
-                if !self.pending.insert(button) {
-                    self.pending.remove(&button);
-                }
-                changed = true;
-            }
-        }
-        if let Some((t1, t2)) = trip_reset_levels(id, data) {
-            for (idx, down) in [t1, t2].into_iter().enumerate() {
-                if down && !self.trip_reset_held[idx] {
-                    self.trip_reset_pending[idx] = true;
-                    changed = true;
-                }
-                self.trip_reset_held[idx] = down;
-            }
-        }
-        changed
+        self.0.update(id, data)
     }
 
     pub(crate) fn take(&mut self) -> (HashSet<DriveButton>, Vec<Trip>) {
-        let toggles = std::mem::take(&mut self.pending);
-        let resets = std::mem::take(&mut self.trip_reset_pending);
+        let (toggles, resets) = self.0.take();
         let mut trips = Vec::new();
         if resets[0] {
             trips.push(Trip::One);

@@ -23,8 +23,11 @@ use crate::machine::{escape_path, read_only_disk};
 /// A machine's eMMC.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Emmc {
-    /// The disk image, created blank of the unit's size ([`emmc::UNIT_SIZE`]) if missing.
+    /// The disk image, created blank of the unit's size ([`emmc::UNIT_SIZE`]) if missing (or
+    /// created as a QCOW2 overlay when [`base`](Self::base) is set).
     pub image: PathBuf,
+    /// When set, `image` is a QCOW2 copy-on-write overlay backed read-only by this raw eMMC image.
+    pub base: Option<PathBuf>,
     /// The map image, if the unit has maps: its navigation folder with a map update installed.
     pub maps: Option<PathBuf>,
 }
@@ -32,13 +35,15 @@ pub struct Emmc {
 impl Emmc {
     /// An eMMC of the unit's size ([`emmc::UNIT_SIZE`]), without maps.
     pub fn new(image: impl Into<PathBuf>) -> Self {
-        Self { image: image.into(), maps: None }
+        Self { image: image.into(), base: None, maps: None }
     }
 
     /// Why the existing image can't be used, if it can't. `None` for an image of the unit's
-    /// size, and where there is no image yet.
+    /// size (or an overlay whose [`base`](Self::base) is of the unit's size), and where there is
+    /// no image yet.
     pub fn unusable(&self) -> io::Result<Option<EmmcError>> {
-        match fs::metadata(&self.image) {
+        let target = self.base.as_deref().unwrap_or(&self.image);
+        match fs::metadata(target) {
             Ok(image) => Ok(emmc::check_size(image.len()).err()),
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(err) => Err(err),
@@ -57,13 +62,21 @@ impl Emmc {
     /// The QEMU arguments attaching the eMMC image and the map image. The eMMC goes on the second
     /// SD host controller; the first is the unit's SD card slot, empty.
     pub(crate) fn qemu_args(&self) -> Vec<String> {
+        let drive = if self.base.is_some() {
+            format!(
+                "if=none,id=emmc,format=qcow2,cache=writethrough,file={}",
+                escape_path(&self.image)
+            )
+        } else {
+            format!("if=none,id=emmc,format=raw,file={}", escape_path(&self.image))
+        };
         let mut args: Vec<String> = [
             "-device",
             "sdhci-pci,id=mmc0",
             "-device",
             "sdhci-pci,id=mmc1",
             "-drive",
-            &format!("if=none,id=emmc,format=raw,file={}", escape_path(&self.image)),
+            &drive,
             "-device",
             "emmc,drive=emmc,bus=pcie.0/mmc1/sd-bus",
         ]

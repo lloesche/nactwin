@@ -892,6 +892,12 @@ from it, and `nac-unpack maps` builds the map image of a map update.
    [Performance](#performance)), its production duration verifies fresh-unit lifecycle stability
    rather than warm-boot startup speed.
 
+7. **Automated fault and power-loss tests.** [`nac-testbed`](../crates/nac-testbed) is a headless
+   Rust library crate that boots throwaway QCOW2 overlays of a dedicated read-only base machine
+   (prepared once via `make test-machine` and selected via `NACTWIN_TEST_MACHINE`) so tests in
+   other repositories can run guest commands, inject car states and driving-aid faults, tap the
+   screen, capture screenshots, and cut power cleanly without modifying the base images.
+
 Each start needs only QEMU and host hardware virtualization (WHPX on Windows, KVM on Linux); no
 root rights, image tools or Linux host. The shared folder
 (`--share`, at `/mnt/host` in the guest) needs a QEMU with 9p support, which QEMU doesn't have on

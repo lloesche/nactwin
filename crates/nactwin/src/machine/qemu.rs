@@ -14,7 +14,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use nac_emu::{GuestFile, MachineConfig, QEMU_PROGRAM, QemuBackend, Sound, Update};
-use nac_image::boot::{DIRANA_DAEMON_PATH, GNSS_DAEMON_PATH, LVDS_DAEMON_PATH, VUC_DAEMON_PATH};
 use nac_link::{Deadline, Stop, Traffic};
 use nac_mfi::host::{Chip, ChipLink};
 use nac_mfi::software::SoftwareChip;
@@ -105,39 +104,8 @@ impl Runtime {
 
     /// The guest files: those below `payload/` and the daemons, all installed with mode 0755.
     fn payload(&self) -> std::io::Result<Vec<GuestFile>> {
-        let mut files = Vec::new();
-        let root = self.dir.join("payload");
-        if root.is_dir() {
-            collect(&root, &root, &mut files)?;
-        }
-        for (daemon, guest) in [
-            ("nac-vucd", VUC_DAEMON_PATH),
-            ("nac-lvdsd", LVDS_DAEMON_PATH),
-            ("nac-gnssd", GNSS_DAEMON_PATH),
-            ("nac-diranad", DIRANA_DAEMON_PATH),
-        ] {
-            let host = self.dir.join(daemon);
-            if host.is_file() {
-                files.push(GuestFile::from_host(guest, host, 0o755)?);
-            }
-        }
-        Ok(files)
+        nac_emu::initramfs::collect_runtime_payload(&self.dir)
     }
-}
-
-fn collect(root: &Path, dir: &Path, files: &mut Vec<GuestFile>) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.is_dir() {
-            collect(root, &path, files)?;
-        } else {
-            let relative = path.strip_prefix(root).expect("below the payload root");
-            let guest: Vec<_> =
-                relative.components().map(|c| c.as_os_str().to_string_lossy()).collect();
-            files.push(GuestFile::from_host(format!("/{}", guest.join("/")), &path, 0o755)?);
-        }
-    }
-    Ok(())
 }
 
 /// Starts machines with QEMU, each serving free loopback ports.

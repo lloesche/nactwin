@@ -30,7 +30,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use nac_image::bootloader::BootMode;
+pub use nac_image::bootloader::BootMode;
 use nac_image::emmc::SECTOR;
 use nac_image::stamp::Stamp;
 
@@ -125,7 +125,8 @@ impl Installed {
     /// The previous inventory only describes this machine if both disks and the
     /// firmware are still present. An unrecognised record cannot certify an install.
     fn installed_maps(&self, config: &MachineConfig) -> io::Result<Option<Maps>> {
-        if !config.nand.try_exists()? || !holds_gpt(&config.emmc.image)? {
+        let emmc_raw = config.emmc.base.as_deref().unwrap_or(&config.emmc.image);
+        if !config.nand.try_exists()? || !holds_gpt(emmc_raw)? {
             return Ok(None);
         }
         let text = match fs::read_to_string(installed_record(config)) {

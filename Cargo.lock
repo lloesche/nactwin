@@ -1954,7 +1954,6 @@ dependencies = [
  "nac-image",
  "nac-link",
  "nac-vuc",
- "png",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
 ]
@@ -2006,6 +2005,7 @@ dependencies = [
  "nac-link",
  "nac-usb-hub",
  "nac-vuc",
+ "png",
  "serde_json",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
@@ -2155,6 +2155,18 @@ dependencies = [
 [[package]]
 name = "nac-ssh"
 version = "0.1.0"
+
+[[package]]
+name = "nac-testbed"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "nac-emu",
+ "nac-link",
+ "nac-lvds",
+ "nac-vuc",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "nac-usb"

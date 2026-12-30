@@ -6,50 +6,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
+pub use nac_emu::screenshot::{MIN_HMI_LIT_PERCENT, ScreenMetrics};
+
 use crate::parse::{ParsedProbe, REQUIRED_HMI_UNITS};
 
 /// Consecutive failed guest shell probes before an in-progress HMI hold is invalidated.
 pub const MAX_CONSECUTIVE_PROBE_FAILURES: u32 = 2;
 /// How often the touchscreen frame is re-checked while holding the HMI up.
 pub const SCREEN_RECHECK_INTERVAL: Duration = Duration::from_secs(60);
-/// Minimum percentage (`0.0..=100.0`) of non-black touchscreen pixels required to treat the HMI
-/// as rendered rather than dark or showing only an early boot splash / status bar.
-///
-/// Observed on the emulated unit: the early touchscreen boot splash / status bar lights under ~5%
-/// of the 800×480 framebuffer (and the welcome logo alone ~11%), whereas the rendered HMI screens
-/// paint over 80%. Requiring 25% rejects both dark screens and boot splashes while leaving wide
-/// headroom for dark-themed HMI menus.
-pub const MIN_HMI_LIT_PERCENT: f64 = 25.0;
-
-/// Pixel metrics for one 800×480 display output.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ScreenMetrics {
-    pub width: u32,
-    pub height: u32,
-    pub non_black_pixels: u64,
-    pub total_pixels: u64,
-}
-
-impl ScreenMetrics {
-    /// Fraction of pixels that are not pure black (`0.0..=100.0`).
-    pub fn lit_percent(self) -> f64 {
-        if self.total_pixels == 0 {
-            0.0
-        } else {
-            ((self.non_black_pixels as f64 / self.total_pixels as f64) * 100.0).clamp(0.0, 100.0)
-        }
-    }
-
-    /// Whether any pixel on the screen is non-black.
-    pub fn is_painted(self) -> bool {
-        self.non_black_pixels > 0
-    }
-
-    /// Whether the touchscreen passes the [`MIN_HMI_LIT_PERCENT`] threshold for a rendered HMI.
-    pub fn is_hmi_lit(self) -> bool {
-        self.lit_percent() >= MIN_HMI_LIT_PERCENT
-    }
-}
 
 /// Whether all [`REQUIRED_HMI_UNITS`] reported `active` in `probe`.
 pub fn hmi_units_active(probe: &ParsedProbe) -> bool {

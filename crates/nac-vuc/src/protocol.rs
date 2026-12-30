@@ -17,6 +17,7 @@
 //! | `language <name>` | the BSI's display language |
 //! | `climate <hex> on/off` | front climate frame and rear climate switch |
 //! | `aids <beam> <lane> <parking> <blind-spot> <traction> <stop-start>` | driving aid states (on or off) |
+//! | `aid-faults <lane> <parking> <blind-spot> <traction> <stop-start>` | driving aid fault lamps (on or off) |
 //! | `driving <speed> <gear> <handbrake> <odometer> <rpm> <accel> <brake> <steering> <rl> <rr> <fuel> <instant> <range> <t1-dist> <t1-spd> <t1-conso> <t2-dist> <t2-spd> <t2-conso> <stt> <vbat>` | live driving, wheel ticks, steering, OBC, STT timer, and 12 V supply voltage |
 //! | `settings <hex>` | vehicle settings fields of 0x260, without units or language |
 //! | `clock <hex>` | the BSI clock broadcast (`0x276`, eight bytes) |
@@ -58,7 +59,7 @@ use std::fmt;
 
 use crate::can::climate::Climate;
 use crate::can::{
-    ClusterDisplayMode, ClusterTheme, DrivingAids, DrivingState, DrivingTelemetry,
+    AidFaults, ClusterDisplayMode, ClusterTheme, DrivingAids, DrivingState, DrivingTelemetry,
     ElectricalNetwork, Gear, Ignition, Language, LifePhase, MAX_ACCEL_PEDAL, MAX_CAN_ID,
     MAX_CONSO_TENTHS, MAX_ODOMETER_TENTHS, MAX_RANGE_KM, MAX_RPM, MAX_STT_SECS,
     MAX_TRIP_DISTANCE_KM, MAX_TRIP_SPEED_KMH, TripReading, WHEEL_TICK_MODULUS,
@@ -94,6 +95,8 @@ pub enum HostMessage {
     Climate(Climate),
     /// Driving aids confirmed by the BSI.
     Aids(DrivingAids),
+    /// Per-aid fault indicator flags for the 2-bit CAN lamp fields.
+    AidFaults(AidFaults),
     /// Live driving, chassis, trip-computer, and 12 V battery voltage telemetry.
     Driving(DrivingState),
     /// Atomic BSI comfort-CAN snapshot sent on initial VUC link synchronization.
@@ -219,6 +222,15 @@ impl fmt::Display for HostMessage {
                 on_off(aids.traction),
                 on_off(aids.stop_start)
             ),
+            HostMessage::AidFaults(faults) => write!(
+                f,
+                "aid-faults {} {} {} {} {}",
+                on_off(faults.lane_keeping),
+                on_off(faults.parking),
+                on_off(faults.blind_spot),
+                on_off(faults.traction),
+                on_off(faults.stop_start)
+            ),
             HostMessage::Driving(d) => {
                 let t = d.telemetry;
                 write!(
@@ -311,13 +323,14 @@ impl fmt::Display for GuestMessage {
     }
 }
 
-const HOST_KEYWORDS: [&str; 24] = [
+const HOST_KEYWORDS: [&str; 25] = [
     "hello",
     "outside-temperature",
     "language",
     "cluster-display",
     "cluster-theme",
     "aids",
+    "aid-faults",
     "driving",
     "climate",
     "settings",
@@ -373,6 +386,9 @@ impl HostMessage {
             ["language", name] => Language::from_name(name).map(HostMessage::Language),
             ["aids", beam, lane, park, blind, traction, stop] => {
                 parse_aids([beam, lane, park, blind, traction, stop])
+            }
+            ["aid-faults", lane, park, blind, traction, stop] => {
+                parse_aid_faults([lane, park, blind, traction, stop])
             }
             ["driving", ref rest @ ..] => rest.try_into().ok().and_then(parse_driving),
             ["climate", data, rear] => parse_frame(data)
@@ -592,6 +608,16 @@ fn parse_aids([beam, lane, park, blind, traction, stop]: [&str; 6]) -> Option<Ho
     }))
 }
 
+fn parse_aid_faults([lane, park, blind, traction, stop]: [&str; 5]) -> Option<HostMessage> {
+    Some(HostMessage::AidFaults(AidFaults {
+        lane_keeping: parse_on_off(lane)?,
+        parking: parse_on_off(park)?,
+        blind_spot: parse_on_off(blind)?,
+        traction: parse_on_off(traction)?,
+        stop_start: parse_on_off(stop)?,
+    }))
+}
+
 fn parse_frame(data: &str) -> Option<[u8; 8]> {
     if data.len() != 16 {
         return None;
@@ -627,6 +653,7 @@ mod tests {
             HostMessage::Language(Language::English),
             HostMessage::Climate(Climate::default()),
             HostMessage::Aids(DrivingAids { stop_start: false, ..Default::default() }),
+            HostMessage::AidFaults(AidFaults { stop_start: true, ..Default::default() }),
             HostMessage::Driving(DrivingState {
                 speed: 7_550,
                 gear: Gear::Drive(crate::can::ForwardGear::Fourth),

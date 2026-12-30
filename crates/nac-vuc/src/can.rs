@@ -474,7 +474,7 @@ mod settings;
 pub(crate) fn is_switch_command(id: u16) -> bool {
     matches!(id, CLUSTER_COMMAND | drive::ASSISTANCE_COMMAND | SETTINGS_REQUEST | climate::COMMAND)
 }
-pub use drive::{DriveButton, DrivingAids};
+pub use drive::{AidFaults, ButtonInput, DriveButton, DrivingAids};
 pub use driving::{
     DEFAULT_FUEL_PCT, DEFAULT_RANGE_KM, DrivingState, DrivingTelemetry, ForwardGear,
     IGNITION_OFF_VOLTAGE_DV, MAX_ACCEL_PEDAL, MAX_CONSO_TENTHS, MAX_ODOMETER_TENTHS, MAX_RANGE_KM,
@@ -503,6 +503,8 @@ pub struct Vehicle {
     pub language: Language,
     /// Current driving aid settings.
     pub aids: DrivingAids,
+    /// Per-aid fault indicator flags for the 2-bit CAN lamp fields (`0x227` / `0x268`).
+    pub aid_faults: AidFaults,
     /// Front and rear climate feedback. Only the VUC updates this field.
     /// The dashboard keeps climate state in its HVAC controller, separate from the BSI.
     pub climate: climate::Climate,
@@ -543,6 +545,7 @@ impl Default for Vehicle {
             electrical_network: ElectricalNetwork::Normal,
             language: Language::default(),
             aids: DrivingAids::default(),
+            aid_faults: AidFaults::default(),
             climate: Default::default(),
             settings: VehicleSettings::default(),
             cluster_display: ClusterDisplayMode::default(),
@@ -1037,8 +1040,8 @@ impl Vehicle {
             (CLUSTER_DISPLAY, self.display_frame(false)),
             (climate::FRONT, self.climate.front()),
             (climate::REAR, self.climate.rear_frame()),
-            (drive::AID_LAMPS, self.aids.lamps()),
-            (drive::TRACTION_LAMP, self.aids.traction_lamp()),
+            (drive::AID_LAMPS, self.aids.lamps(self.aid_faults)),
+            (drive::TRACTION_LAMP, self.aids.traction_lamp(self.aid_faults)),
             (WHEEL_TICKS, wheel_ticks),
             (ENGINE, engine),
         ]

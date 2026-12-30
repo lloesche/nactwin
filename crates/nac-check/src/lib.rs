@@ -15,8 +15,6 @@ mod host_load;
 pub mod parse;
 pub mod report;
 pub mod runner;
-pub mod screenshot;
-pub mod shell;
 pub mod verdict;
 mod vuc_watch;
 
@@ -62,6 +60,9 @@ pub struct CheckConfig {
     pub output_dir: PathBuf,
     /// Optional parent folder for the temporary fresh machine directory (deleted on exit).
     pub work_dir: Option<PathBuf>,
+    /// When set, runs the fresh machine directly inside this folder (with `run/` beneath it) and
+    /// keeps it on exit instead of deleting it (used by `make test-machine` for `nac-testbed`).
+    pub keep_machine: Option<PathBuf>,
     /// Total wall-clock time budget for the whole run.
     pub budget: Duration,
     /// Continuous duration the HMI must stay up in a production start to pass.
@@ -83,6 +84,7 @@ impl CheckConfig {
             backend,
             output_dir: output_dir.into(),
             work_dir: None,
+            keep_machine: None,
             budget: DEFAULT_BUDGET,
             hold: DEFAULT_HOLD,
             checkpoints: DEFAULT_CHECKPOINTS.to_vec(),

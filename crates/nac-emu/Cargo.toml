@@ -17,6 +17,7 @@ nac-image = { path = "../nac-image", features = ["calibration"] }
 nac-link = { path = "../nac-link" }
 nac-usb-hub = { path = "../nac-usb-hub" }
 nac-vuc = { path = "../nac-vuc" }
+png = { version = "0.18", default-features = false }
 serde_json.workspace = true
 thiserror.workspace = true
 

@@ -236,6 +236,10 @@ impl Vuc {
                 self.vehicle.aids = aids;
                 self.vehicle_frames(now)
             }
+            HostMessage::AidFaults(faults) => {
+                self.vehicle.aid_faults = faults;
+                self.vehicle_frames(now)
+            }
             HostMessage::Driving(driving) => {
                 self.vehicle.apply_driving(driving);
                 self.driving_frames(now)
