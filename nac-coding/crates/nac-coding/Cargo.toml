@@ -12,6 +12,8 @@ nac-coding-link = { path = "../nac-coding-link" }
 nac-iio = { path = "../../../crates/nac-iio" }
 # The names and values of the unit's settings.
 nac-image = { path = "../../../crates/nac-image", features = ["calibration"] }
+# OpenSSH transport shared with the launcher installer.
+nac-ssh = { path = "../../../crates/nac-ssh" }
 ratatui = { version = "0.30", default-features = false, features = [
     "crossterm",
     # How many lines a text takes once it is wrapped.

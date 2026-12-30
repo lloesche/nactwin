@@ -8,7 +8,9 @@ use nac_image::factory::CodingGroup;
 use ratatui::crossterm::event::KeyCode;
 
 use super::worker::{News, Request};
-use crate::cli::{HOTSPOT, Options};
+use nac_ssh::HOTSPOT;
+
+use crate::cli::Options;
 use crate::layout::Layout;
 use crate::plan::Plan;
 use crate::session::Permissions;

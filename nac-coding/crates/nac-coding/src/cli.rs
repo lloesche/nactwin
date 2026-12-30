@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use nac_ssh::HOTSPOT;
+
 use crate::session::Permissions;
 use crate::ssh::Address;
 
@@ -29,9 +31,6 @@ Options:
   --no-backup        change something without keeping a backup
   --yes              change something without asking
   --help, --version";
-
-/// The unit's address on its own hotspot, from its firmware.
-pub const HOTSPOT: &str = "172.31.254.1";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -123,10 +122,7 @@ pub fn parse(
 
 /// `ssh` would take a name that starts with a dash as an option.
 fn host(host: String) -> std::result::Result<String, String> {
-    let is_good = !host.is_empty()
-        && !host.starts_with('-')
-        && host.chars().all(|c| c.is_ascii_alphanumeric() || ".-_:%".contains(c));
-    if is_good { Ok(host) } else { Err(format!("\"{host}\" isn't an address")) }
+    nac_ssh::check_host(&host).map(|()| host)
 }
 
 fn command(words: &[String]) -> std::result::Result<Command, String> {

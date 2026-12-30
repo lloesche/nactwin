@@ -2153,6 +2153,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "nac-ssh"
+version = "0.1.0"
+
+[[package]]
 name = "nac-usb"
 version = "0.1.0"
 dependencies = [

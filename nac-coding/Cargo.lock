@@ -445,6 +445,7 @@ dependencies = [
  "nac-coding-link",
  "nac-iio",
  "nac-image",
+ "nac-ssh",
  "ratatui",
  "roxmltree",
  "sha2",
@@ -499,6 +500,10 @@ dependencies = [
  "thiserror",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "nac-ssh"
+version = "0.1.0"
 
 [[package]]
 name = "nac-vuc"
