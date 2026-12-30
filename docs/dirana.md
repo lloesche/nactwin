@@ -80,7 +80,7 @@ One component, `nac-dirana`, replaceable as a whole:
 | board | [`nac_dirana::board`](../crates/nac-dirana/src/board.rs) | bus 2, address `0x1c`; the chip's lines, the board's `dirana-ready` and `dirana-reset` ([`nac-gpio`](../crates/nac-gpio)) |
 | chip | [`nac_dirana::chip`](../crates/nac-dirana/src/chip.rs) | an [`nac_i2c::Device`](../crates/nac-i2c/src/bus.rs) with the address map above: identification and firmware versions as the firmware expects them (ARM 5.2, audio DSPs 0.7), registers and memories (24-bit X and 16-bit Y words) read back as written at any address, busy after each control message, no answer while held in reset and a fresh start after it |
 | tuners | [`nac_dirana::radio`](../crates/nac-dirana/src/radio.rs), [`rds`](../crates/nac-dirana/src/rds.rs), [`stations`](../crates/nac-dirana/src/stations.rs) | reception at the tuned frequency from the stations on air, each with its level at the antenna: the strongest within the capture range wins, the others and the noise floor interfere; quality, stereo and RDS follow its signal-to-noise ratio; RDS groups (programme service name and alternative frequencies 0A, radio text 2A, traffic information 3A and 8A) at the station rate, 11.4 a second ([broadcast.md](broadcast.md) has the model) |
-| DSP | [`nac_dirana::dsp`](../crates/nac-dirana/src/dsp.rs) | the primary channel's mute and volume, read from the memories the audio driver writes |
+| DSP | [`nac_dirana::dsp`](../crates/nac-dirana/src/dsp.rs) | input routing, mute, and volume of all five DSP channels (primary, secondary 1, secondary 2, navigation, phone), read from the audio registers and memories the audio driver writes |
 | radio link | [`nac_dirana::link`](../crates/nac-dirana/src/link.rs), the virtio serial port `nac-radio` | the host puts the stations on air where the car is; the chip reports its tuners and the primary channel |
 | daemon | `nac-diranad` ([`guest/crates/nac-diranad`](../guest/crates/nac-diranad)), `nac-emu-dirana.service` ([`nac-image::emulation`](../crates/nac-image/src/emulation/dirana.rs)) | hosts I2C bus 2 (`/dev/nac-i2c-2` of the guest kernel's `nac-i2c`, [i2c.md](i2c.md)) with the chip on it, follows the SoC's reset line, and drives GPIO4 on the GPIO wire ([gpio.md](gpio.md)) as the chip model says, under one lock with the model's state: high from power-on (a power-on program), low as each control message's transfer returns and high right after, low while the SoC holds the reset line low |
 
@@ -151,9 +151,11 @@ decodes for that PI.
 - The [factory image](imageio.md) supplies the radio's hardware description
   (`DIRANA_HERO_CONFIG`). On a provisioned unit the AM/FM core writes the tuner's mute
   in the DSP's memory on a seek.
-- Audio: the chip has no audio path of its own; what plays of the sound cards goes to QEMU
-  ([sound.md](sound.md)), the first tuner's station from its live stream on the host, as the
-  tuner's mute and the primary channel's source, mute and volume say ([broadcast.md](broadcast.md)).
+- Audio: the chip has no audio path of its own; `nac-diranad` forwards the per-stream gains
+  derived from the DSP's channels to the sound driver, which scales each playback stream before
+  QEMU mixes it ([sound.md](sound.md)). The first tuner's station plays from its live stream on
+  the host, as the tuner's mute and the primary channel's source, mute and volume say
+  ([broadcast.md](broadcast.md)).
 - `nac-diranad` runs in the root CPU cgroup (`ControlGroup=cpu:/`, `Nice=-10`; see
   [emulator.md](emulator.md)) so the firmware's LUC boot cgroup policy cannot starve the I2C bus
   host behind `brsCore`, and defers tuner logging and host-link reports until after each I2C

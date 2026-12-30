@@ -28,7 +28,7 @@ use std::time::Duration;
 use guest_daemon::{GpioWire, HostEvent, HostPort, I2cHost, context, log, notify_ready};
 use nac_dirana::board;
 use nac_dirana::chip::{ChipEvent, Dirana};
-use nac_dirana::dsp::Primary;
+use nac_dirana::dsp::{self, Primary};
 use nac_dirana::link::{GuestMessage, HostMessage, Reception, TunerState, VERSION};
 use nac_dirana::radio::Channel;
 use nac_dirana::stations::{self, Band, Station};
@@ -42,6 +42,8 @@ const STATIONS: &str = "/etc/nac-emu-radio-stations";
 const WIRE_WAIT: Duration = Duration::from_secs(60);
 /// How much a tuner's SNR changes before the host is told again (dB).
 const SNR_REPORT_STEP: f32 = 1.0;
+/// Sysfs parameter through which `nac-audio` takes per-stream Q15 playback gains.
+const AUDIO_GAIN: &str = "/sys/module/snd_imxesai_sdmamux/parameters/gain";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -78,10 +80,16 @@ fn run() -> io::Result<()> {
         link: None,
         reported: [None; 2],
         primary: None,
+        stream_gains: None,
+        audio_gain_warned: false,
         stations_from_host: false,
     };
     let chip = Chip(Arc::new(Mutex::new(state)));
-    chip.lock().sync_ready()?;
+    {
+        let mut state = chip.lock();
+        state.sync_ready()?;
+        state.sync_audio_gains();
+    }
     let link = open_link(&chip)?;
     {
         let mut state = chip.lock();
@@ -191,6 +199,10 @@ struct State {
     /// What the host was last told of each tuner, and of the primary channel.
     reported: [Option<TunerState>; 2],
     primary: Option<Primary>,
+    /// The last per-stream Q15 playback gains written to `nac-audio`.
+    stream_gains: Option<[u16; dsp::STREAMS.len()]>,
+    /// Logged once if the kernel driver's `gain` parameter is unavailable.
+    audio_gain_warned: bool,
     /// The host has put stations on air since it last greeted.
     stations_from_host: bool,
 }
@@ -206,16 +218,35 @@ impl State {
         Ok(())
     }
 
-    /// Drives the handshake line, tells the host of primary and tuner changes, and returns the
-    /// chip events so the caller can log tuner changes outside the lock.
+    /// Drives the handshake line, tells the host of primary and tuner changes, updates `nac-audio`
+    /// playback gains, and returns the chip events so the caller can log tuner changes outside the
+    /// lock.
     fn report(&mut self) -> io::Result<Vec<ChipEvent>> {
         self.sync_ready()?;
         self.tell_primary();
+        self.sync_audio_gains();
         let events = self.dirana.take_events();
         if events.iter().any(|event| matches!(event, ChipEvent::Tuned { .. })) {
             self.tell_tuners();
         }
         Ok(events)
+    }
+
+    /// Writes the five calibrated playback gains to `nac-audio` whenever they changed.
+    fn sync_audio_gains(&mut self) {
+        let gains = self.dirana.stream_gains().map(dsp::to_q15);
+        if self.stream_gains == Some(gains) {
+            return;
+        }
+        let line = format!("{} {} {} {} {}\n", gains[0], gains[1], gains[2], gains[3], gains[4]);
+        match std::fs::write(AUDIO_GAIN, line) {
+            Ok(()) => self.stream_gains = Some(gains),
+            Err(err) if !self.audio_gain_warned => {
+                self.audio_gain_warned = true;
+                log!("audio gains ({AUDIO_GAIN}): {err}");
+            }
+            Err(_) => {}
+        }
     }
 
     /// The host's stations go on air; returns their count the first time after a greeting so the

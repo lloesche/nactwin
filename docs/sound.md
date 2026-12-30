@@ -142,10 +142,30 @@ The **audio DSP** is the Dirana3, emulated with its AM/FM tuners as a component 
 ([dirana.md](dirana.md)): `avDiranaBoot` boots it (reset and handshake GPIOs, RAM patches and
 configuration tables over I²C, its firmware version read back) and reports it on
 `/dev/dirana_boot.pipe`, and the AudioManager's Dirana plugin configures it. The emulated DSP
-takes its configuration and reads it back; it doesn't process sound: what plays goes from the
-sound cards to QEMU as above. The radio, whose sound reaches the DSP straight from the tuner on
-the unit, plays on the host: the live stream of the station the first tuner receives, as the
-DSP's primary channel's mute and volume say ([broadcast.md](broadcast.md)).
+follows volume, mute, and input routing for all five DSP channels (primary, secondary 1,
+secondary 2, navigation, and phone; [`nac_dirana::dsp`](../crates/nac-dirana/src/dsp.rs)):
+
+- `nac-diranad` computes a calibrated Q15 gain (`0`–`32768`) for each of the five `nac-audio`
+  playback streams from whichever DSP channel(s) currently select that stream's input (`0` when
+  no channel selects it, `1.0` at the unit's maximum volume, calibrated to match the radio's
+  `1 / 0.0630` reference on main/secondary channels and `1 / 0.2559` on navigation/phone) and
+  writes them to `/sys/module/snd_imxesai_sdmamux/parameters/gain`.
+- `nac-audio` defaults all five gains to unity (`32768`) so tests and units run without
+  `nac-diranad` play at full scale; once `nac-diranad` starts, it writes the chip's reset state
+  (silent) until the firmware configures the DSP.
+- Each playback stream owns a shadow ring allocated once at its maximum buffer size; virtio
+  transfers point into the shadow ring instead of the mapped ALSA ring. ALSA's `.ack` callback
+  scales newly written frames from the ALSA ring into the shadow ring (covering both `writei`
+  and `mmap` + `SYNC_PTR` via `SNDRV_PCM_INFO_EXPLICIT_SYNC`), and a gain change starts a 10 ms
+  linear ramp after a ~10 ms safety margin (counting the period now playing, so with periods
+  longer than 10 ms the margin is what is left of that period and a mute can take up to one
+  period to start) and rescales the rest of the shadow ring without clicking or adding playback
+  latency. Silence written directly by the ALSA core, and data from programs that never move
+  `appl_ptr`, reach the shadow ring only when their period is next returned: up to one buffer
+  late.
+- Tone, balance, fader, loudness, and ducking are not modelled yet. The radio, whose sound
+  reaches the DSP straight from the tuner on the unit, plays on the host at the primary
+  channel's mute and volume ([broadcast.md](broadcast.md)).
 
 ## Checking it
 

@@ -32,8 +32,8 @@ use crate::traffic::Roads;
 use crate::transmitter::Catalogue;
 
 /// Emulator choice: the car's amplifier, calibrated so the unit's maximum volume (30,
-/// a DSP gain of 0.0630 on FM) reaches full scale on the PC.
-const AMPLIFIER_GAIN: f32 = 1.0 / 0.0630;
+/// a DSP gain of `MAIN_REFERENCE` on FM) reaches full scale on the PC.
+const AMPLIFIER_GAIN: f32 = 1.0 / nac_dirana::dsp::MAIN_REFERENCE;
 
 /// How often the simulated traffic is looked at.
 const TRAFFIC_TICK: Duration = Duration::from_secs(5);

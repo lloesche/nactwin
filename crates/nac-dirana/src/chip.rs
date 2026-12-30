@@ -24,7 +24,7 @@ use std::time::Instant;
 
 use nac_i2c::{Device, Nack};
 
-use crate::dsp::Primary;
+use crate::dsp::{self, Primary};
 use crate::radio::{self, Channel, STATUS_SIZE, Tuner};
 use crate::stations::Station;
 
@@ -204,11 +204,26 @@ impl Dirana {
     /// What the audio DSP does with the primary channel, the first tuner's way to the
     /// speakers, as the firmware set it.
     pub fn primary(&self) -> Primary {
-        let register = |at: u8| self.audio.0.get(&u32::from(at))?.first().copied();
-        Primary::read(register, |at| match self.memory.0.get(&at)?.as_slice() {
+        Primary::read(|at| self.audio_byte(at), |at| self.y_word(at))
+    }
+
+    /// Calibrated linear gain (`0.0..=1.0`) for each of the five `nac-audio` playback streams.
+    pub fn stream_gains(&self) -> [f32; dsp::STREAMS.len()] {
+        if self.held {
+            return [0.0; dsp::STREAMS.len()];
+        }
+        dsp::stream_gains(|dest| self.audio_byte(dest), |at| self.y_word(at))
+    }
+
+    fn audio_byte(&self, at: u8) -> Option<u8> {
+        self.audio.0.get(&u32::from(at))?.first().copied()
+    }
+
+    fn y_word(&self, at: u32) -> Option<i16> {
+        match self.memory.0.get(&at)?.as_slice() {
             &[high, low] => Some(i16::from_be_bytes([high, low])),
             _ => None,
-        })
+        }
     }
 
     /// The stations on air from now on (the car moved, or the host told what is on air): the
@@ -288,7 +303,14 @@ impl Dirana {
                     self.events.push(ChipEvent::Tuned { tuner, channel, station });
                 }
             }
-            Address::Audio(register) => self.audio.write(register.into(), 1, data),
+            Address::Audio(register) => {
+                if register == dsp::SELECT_SOURCE
+                    && let &[dest, input, ..] = data
+                {
+                    self.audio.write(dest.into(), 1, &[input]);
+                }
+                self.audio.write(register.into(), 1, data);
+            }
             Address::Memory(at) => self.memory.write(at, word_size(at), data),
             // A control message: the chip is busy until it has carried it out.
             Address::Chip(_) if !data.is_empty() => {
@@ -542,5 +564,43 @@ mod tests {
         let full = read(&mut chip, &[0x00], 19);
         assert_eq!(u16::from_be_bytes([full[8], full[9]]), 0xf201);
         assert_eq!(read(&mut chip, &[0x00], 1)[0] & 0x10, 0, "taken");
+    }
+
+    #[test]
+    fn nav_and_phone_sources_on_0xac_do_not_overwrite_each_other_and_clear_on_reset() {
+        let mut chip = chip();
+        // Connect Nav (sub 0) -> TTS (16) and Phone (sub 1) -> Bluetooth (24), both via 0xAC.
+        write(&mut chip, &[0xac, 0x00, 16]);
+        write(&mut chip, &[0xac, 0x01, 24]);
+        // Set both Nav (0xf440bd) and Phone (0xf440c2) to 524/2048 (~0.2559 -> 1.0 calibrated),
+        // and Primary (0x20) -> ESAI (17) at half max.
+        write(&mut chip, &[0x20, 17]);
+        write(&mut chip, &[0xf4, 0x40, 0x84, 0x02, 0x00]); // 512
+        write(&mut chip, &[0xf4, 0x40, 0x85, 0x01, 0x02]); // 258
+        write(&mut chip, &[0xf4, 0x40, 0xbd, 0x02, 0x0c]); // 524
+        write(&mut chip, &[0xf4, 0x40, 0xc2, 0x02, 0x0c]); // 524
+        let gains = chip.stream_gains();
+        assert!((gains[0] - 0.5).abs() < 0.01, "imxesai,0: {}", gains[0]);
+        assert!((gains[1] - 0.5).abs() < 0.01, "imxesai,1: {}", gains[1]);
+        assert!((gains[2] - 1.0).abs() < 0.01, "soundbluetooth,0: {}", gains[2]);
+        assert!((gains[3] - 1.0).abs() < 0.01, "soundtexttospee,0: {}", gains[3]);
+        assert_eq!(gains[4], 0.0, "soundsoundgener,0 not connected");
+
+        // `0xAC <dest> <id> <slot>` also updates primary/secondary channels (TDM inputs).
+        write(&mut chip, &[0xac, 0x20, 0, 3]);
+        assert_eq!(chip.primary().source, Some(0));
+        assert_eq!(chip.stream_gains()[0], 0.0, "primary switched away from ESAI");
+
+        // A multi-byte audio register write running over 0x28 updates Secondary 1's source too.
+        write(&mut chip, &[0x20, 0, 0, 0, 0, 0, 0, 0, 0, 29]); // 0x20=0, ..., 0x28=29 (sound gen)
+        write(&mut chip, &[0xf4, 0x40, 0xb6, 0x02, 0x00]); // 512
+        write(&mut chip, &[0xf4, 0x40, 0xb7, 0x02, 0x04]); // 516 -> ~0.0630 -> 1.0 calibrated
+        assert!((chip.stream_gains()[4] - 1.0).abs() < 0.01, "soundsoundgener via 0x28");
+
+        // Holding reset already silences stream gains, before release clears the registers.
+        chip.hold_reset(true);
+        assert_eq!(chip.stream_gains(), [0.0; 5]);
+        chip.hold_reset(false);
+        assert_eq!(chip.stream_gains(), [0.0; 5]);
     }
 }

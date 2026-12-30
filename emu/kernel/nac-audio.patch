@@ -45,12 +45,12 @@ new file mode 100644
 @@ -0,0 +1,3 @@
 +# SPDX-License-Identifier: GPL-2.0
 +obj-$(CONFIG_SND_NAC_AUDIO) += snd-imxesai-sdmamux.o
-+snd-imxesai-sdmamux-y := nac-audio.o nac-mic.o nac-asrc.o
++snd-imxesai-sdmamux-y := nac-audio.o nac-gain.o nac-mic.o nac-asrc.o
 diff --git a/sound/nac-audio/nac-audio.h b/sound/nac-audio/nac-audio.h
 new file mode 100644
 --- /dev/null
 +++ b/sound/nac-audio/nac-audio.h
-@@ -0,0 +1,183 @@
+@@ -0,0 +1,209 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +#ifndef _NAC_AUDIO_H
 +#define _NAC_AUDIO_H
@@ -81,6 +81,11 @@ new file mode 100644
 +#define NAC_HOST_PLAYBACK_STREAMS	5
 +#define NAC_HOST_MIC_STREAM		5
 +#define NAC_HOST_STREAMS		6
++/* Q15 unity gain (1.0) for playback stream scaling. */
++#define NAC_GAIN_UNITY			32768U
++/* Maximum ring buffer sizes for ESAI (streams 0..1) and SSI (streams 2..4). */
++#define NAC_ESAI_BUFFER_BYTES		(256 * 1024)
++#define NAC_SSI_BUFFER_BYTES		(64 * 1024)
 +/*
 + * The playback streams share a queue of 64 transfers. What each needs at least stays free: a
 + * stream that finds no room has nothing in flight whose return would fill it again.
@@ -136,16 +141,27 @@ new file mode 100644
 +	wait_queue_head_t idle;		/* woken when in_flight drops to 0 */
 +	bool prepared;			/* the host holds parameters (process context only) */
 +	bool host_started;		/* VIRTIO_SND_R_PCM_START succeeded (process context only) */
-+	/* The ring the transfers go through, set while none is in flight. */
++	/* The ring the transfers go through: shadow ring for playback, host_area for capture. */
 +	void *area;
++	void *source;			/* playback ALSA dma_area, set while none is in flight */
 +	size_t period_bytes;
 +	unsigned int periods;
++	unsigned int channels;
++	unsigned int rate;
++	snd_pcm_uframes_t period_size;
++	snd_pcm_uframes_t buffer_size;
++	snd_pcm_uframes_t boundary;
 +	unsigned int window;		/* how many of them the host holds at a time */
 +
 +	/* Under audio->tx_lock. */
++	bool active;			/* playback source & shadow ring are live for .ack / gain */
 +	bool running;			/* report periods and hand the host more */
-+	unsigned int completed;		/* periods the host returned since the prepare/start */
-+	unsigned int queued;		/* periods handed to the host since the prepare/start */
++	u64 completed;			/* periods the host returned since the prepare/start */
++	snd_pcm_uframes_t appl_ptr;	/* last ALSA appl_ptr (mod boundary) scaled into area */
++	u64 ramp_start;			/* monotonic frame where the current ramp starts */
++	u32 ramp_from;			/* Q15 gain before ramp_start */
++	u32 ramp_to;			/* Q15 gain reached after the 10 ms ramp */
++	u64 queued;			/* periods handed to the host since the prepare/start */
 +	unsigned int in_flight;
 +	ktime_t last_return;		/* when the host last returned a period, or the start */
 +	struct nac_xfer xfers[NAC_TX_WINDOW_MAX];
@@ -224,6 +240,16 @@ new file mode 100644
 +bool nac_host_idle(struct nac_host_stream *hs);
 +int nac_host_release(struct nac_host_stream *hs);
 +
++int nac_gain_init(struct nac_audio *audio);
++void nac_gain_cleanup(struct nac_audio *audio);
++void nac_gain_register(struct nac_audio *audio);
++void nac_gain_unregister(void);
++/* Resets position & ramp state for a prepared playback stream. Under tx_lock. */
++void nac_gain_prepare(struct nac_host_stream *hs);
++/* Rescales a returned playback period for its next lap. Under tx_lock. */
++void nac_gain_retire(struct nac_host_stream *hs);
++void nac_gain_ack(struct nac_host_stream *hs, snd_pcm_uframes_t new_appl);
++
 +extern const struct snd_pcm_ops nac_mic_ops;
 +/* Takes sound from the host's capture stream. Under tx_lock. */
 +void nac_mic_receive(struct nac_audio *audio, const void *data, size_t bytes);
@@ -238,7 +264,7 @@ diff --git a/sound/nac-audio/nac-audio.c b/sound/nac-audio/nac-audio.c
 new file mode 100644
 --- /dev/null
 +++ b/sound/nac-audio/nac-audio.c
-@@ -0,0 +1,921 @@
+@@ -0,0 +1,954 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * nac-audio: the head unit's sound cards, for the emulator.
@@ -296,7 +322,7 @@ new file mode 100644
 +			     SNDRV_PCM_RATE_22050 | SNDRV_PCM_RATE_32000 | SNDRV_PCM_RATE_44100 | \
 +			     SNDRV_PCM_RATE_48000)
 +/* ESAI: 256 KiB buffers, periods of at least 192 bytes (48 stereo frames, 96 mono). */
-+#define ESAI_BUFFER_BYTES	(256 * 1024)
++#define ESAI_BUFFER_BYTES	NAC_ESAI_BUFFER_BYTES
 +#define ESAI_PERIOD_BYTES_MIN	(48 * 2 * 2)
 +
 +/*
@@ -352,7 +378,7 @@ new file mode 100644
 +
 +/* The SSI cards: ASoC cards of an SSI and a codec that is only a description of the DSP's
 + * port, with the i.MX PCM DMA's buffer limits. */
-+#define SSI_BUFFER_BYTES	(64 * 1024)
++#define SSI_BUFFER_BYTES	NAC_SSI_BUFFER_BYTES
 +#define SSI_HW(rates_, min_, max_) {						\
 +	.info = SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_MMAP_VALID |		\
 +		SNDRV_PCM_INFO_INTERLEAVED | SNDRV_PCM_INFO_BLOCK_TRANSFER |	\
@@ -603,16 +629,17 @@ new file mode 100644
 +		struct nac_xfer *xfer = NULL;
 +		struct scatterlist hdr, data, status;
 +		struct scatterlist *sgs[] = { &hdr, &data, &status };
++		u64 slot = hs->queued;
 +		unsigned int i;
 +
 +		if (hs->in_flight >= NAC_TX_WINDOW_MIN && vq->num_free <= NAC_TX_RESERVED)
 +			break;
-+		for (i = 0; i < NAC_TX_WINDOW_MAX && !xfer; i++)
++		for (i = 0; i < hs->window && !xfer; i++)
 +			if (!hs->xfers[i].busy)
 +				xfer = &hs->xfers[i];
 +		if (!xfer)
 +			break;
-+		xfer->data = hs->area + hs->queued % hs->periods * hs->period_bytes;
++		xfer->data = hs->area + do_div(slot, hs->periods) * hs->period_bytes;
 +		xfer->status.status = 0;
 +		sg_init_one(&hdr, &xfer->hdr, sizeof(xfer->hdr));
 +		sg_init_one(&data, xfer->data, hs->period_bytes);
@@ -647,6 +674,8 @@ new file mode 100644
 +
 +			xfer->busy = false;
 +			hs->in_flight--;
++			if (!hs->capture)
++				nac_gain_retire(hs);
 +			if (hs->running) {
 +				if (!hs->capture)
 +					schedule_work(&hs->elapsed);
@@ -680,8 +709,12 @@ new file mode 100644
 + */
 +int nac_host_release(struct nac_host_stream *hs)
 +{
++	unsigned long flags;
 +	int rc;
 +
++	spin_lock_irqsave(&hs->audio->tx_lock, flags);
++	hs->active = false;
++	spin_unlock_irqrestore(&hs->audio->tx_lock, flags);
 +	if (!hs->prepared)
 +		return 0;
 +	/* Releasing makes the host return the periods it still holds. */
@@ -745,6 +778,7 @@ new file mode 100644
 +static int nac_host_prepare(struct snd_pcm_substream *substream)
 +{
 +	struct nac_host_stream *hs = nac_host_of(substream);
++	struct snd_pcm_runtime *runtime = substream->runtime;
 +	unsigned long flags;
 +	int rc;
 +
@@ -753,11 +787,17 @@ new file mode 100644
 +		return rc;
 +	if (!nac_host_idle(hs))		/* an earlier release timed out */
 +		return -EBUSY;
-+	hs->area = substream->runtime->dma_area;
++	hs->source = runtime->dma_area;
 +	hs->period_bytes = snd_pcm_lib_period_bytes(substream);
-+	hs->periods = substream->runtime->periods;
-+	hs->window = nac_tx_window(substream->runtime);
-+	rc = nac_ctl_set_params(hs, substream->runtime->rate, substream->runtime->channels);
++	hs->periods = runtime->periods;
++	hs->channels = runtime->channels;
++	hs->rate = runtime->rate;
++	hs->period_size = runtime->period_size;
++	hs->buffer_size = runtime->buffer_size;
++	hs->boundary = runtime->boundary;
++	hs->window = nac_tx_window(runtime);
++	memset(hs->area, 0, hs->periods * hs->period_bytes);
++	rc = nac_ctl_set_params(hs, runtime->rate, runtime->channels);
 +	if (!rc)
 +		rc = nac_ctl_stream(hs->audio, VIRTIO_SND_R_PCM_PREPARE, hs->id);
 +	if (rc)
@@ -766,6 +806,7 @@ new file mode 100644
 +	spin_lock_irqsave(&hs->audio->tx_lock, flags);
 +	hs->completed = 0;
 +	hs->queued = 0;
++	nac_gain_prepare(hs);
 +	spin_unlock_irqrestore(&hs->audio->tx_lock, flags);
 +	return 0;
 +}
@@ -817,18 +858,24 @@ new file mode 100644
 +	struct nac_host_stream *hs = nac_host_of(substream);
 +	struct snd_pcm_runtime *runtime = substream->runtime;
 +	unsigned long flags;
-+	unsigned int period;
++	u64 completed;
 +	u64 within = 0;
 +
 +	spin_lock_irqsave(&hs->audio->tx_lock, flags);
-+	period = hs->completed % runtime->periods;
++	completed = hs->completed;
 +	if (hs->running && hs->in_flight) {
 +		within = div_u64((u64)ktime_to_ns(ktime_sub(ktime_get(), hs->last_return)) *
 +				 runtime->rate, NSEC_PER_SEC);
 +		within = min_t(u64, within, runtime->period_size - 1);
 +	}
 +	spin_unlock_irqrestore(&hs->audio->tx_lock, flags);
-+	return period * runtime->period_size + within;
++	return do_div(completed, runtime->periods) * runtime->period_size + within;
++}
++
++static int nac_host_ack(struct snd_pcm_substream *substream)
++{
++	nac_gain_ack(nac_host_of(substream), substream->runtime->control->appl_ptr);
++	return 0;
 +}
 +
 +static const struct snd_pcm_ops nac_host_ops = {
@@ -838,6 +885,7 @@ new file mode 100644
 +	.prepare = nac_host_prepare,
 +	.trigger = nac_host_trigger,
 +	.pointer = nac_host_pointer,
++	.ack = nac_host_ack,
 +};
 +
 +/* --- timer streams ------------------------------------------------------------------------- */
@@ -1085,9 +1133,14 @@ new file mode 100644
 +	spin_lock_init(&audio->tx_lock);
 +	init_completion(&audio->ctl->done);
 +	nac_init_hosts(audio);
-+	rc = nac_mic_init(audio);
++	rc = nac_gain_init(audio);
 +	if (rc)
 +		return rc;
++	rc = nac_mic_init(audio);
++	if (rc) {
++		nac_gain_cleanup(audio);
++		return rc;
++	}
 +	vdev->priv = audio;
 +
 +	rc = virtio_find_vqs(vdev, VIRTIO_SND_VQ_MAX, vqs, callbacks, names, NULL);
@@ -1111,6 +1164,7 @@ new file mode 100644
 +	rc = nac_asrc_init(audio);
 +	if (rc)
 +		dev_warn(&vdev->dev, "ASRC clock settings: %d\n", rc);
++	nac_gain_register(audio);
 +	for (i = 0; i < ARRAY_SIZE(nac_cards); i++) {
 +		rc = nac_new_card(audio, &nac_cards[i], &audio->cards[i]);
 +		if (rc) {
@@ -1120,14 +1174,17 @@ new file mode 100644
 +	}
 +	return 0;
 +fail:
++	nac_gain_unregister();
 +	nac_free_cards(audio);
 +	nac_asrc_cleanup(audio);
 +	nac_mic_cleanup(audio);
 +	virtio_reset_device(vdev);
 +	vdev->config->del_vqs(vdev);
++	nac_gain_cleanup(audio);
 +	return rc;
 +fail_vqs:
 +	nac_mic_cleanup(audio);
++	nac_gain_cleanup(audio);
 +	return rc;
 +}
 +
@@ -1135,11 +1192,13 @@ new file mode 100644
 +{
 +	struct nac_audio *audio = vdev->priv;
 +
++	nac_gain_unregister();
 +	nac_free_cards(audio);
 +	nac_asrc_cleanup(audio);
 +	nac_mic_cleanup(audio);
 +	virtio_reset_device(vdev);
 +	vdev->config->del_vqs(vdev);
++	nac_gain_cleanup(audio);
 +}
 +
 +static const struct virtio_device_id nac_id_table[] = {
@@ -1160,6 +1219,271 @@ new file mode 100644
 +MODULE_DEVICE_TABLE(virtio, nac_id_table);
 +MODULE_DESCRIPTION("The NAC head unit's sound cards over a virtio sound device");
 +MODULE_LICENSE("GPL");
+diff --git a/sound/nac-audio/nac-gain.c b/sound/nac-audio/nac-gain.c
+new file mode 100644
+--- /dev/null
++++ b/sound/nac-audio/nac-gain.c
+@@ -0,0 +1,260 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * nac-gain: per-stream playback volume and mute scaling into driver-owned shadow rings.
++ *
++ * Target gains in Q15 (0..NAC_GAIN_UNITY) arrive via /sys/module/snd_imxesai_sdmamux/parameters/gain
++ * from nac-diranad (defaulting to unity when no daemon runs). Newly written frames are scaled on
++ * ALSA's .ack callback from hs->source (dma_area) into hs->area (shadow ring) at the frame when
++ * each ring slot is next played. Gain changes start a 10 ms linear ramp after a ~10 ms safety
++ * margin (periods at start are normally already queued in tx_vq and we rely on QEMU copying them
++ * late), rescale the rest of the shadow ring immediately, and every returned playback period is
++ * rescaled for its next lap so underruns and post-underrun writes never replay old gain.
++ */
++
++#include <linux/math64.h>
++#include <linux/module.h>
++#include <linux/slab.h>
++
++#include "nac-audio.h"
++
++#define NAC_GAIN_RAMP_MS	10
++#define NAC_GAIN_MARGIN_MS	10
++
++/* Protected by nac_dev_lock, and also tx_lock while nac_audio_dev is registered. */
++static u32 nac_stream_gain[NAC_HOST_PLAYBACK_STREAMS] = {
++	NAC_GAIN_UNITY,
++	NAC_GAIN_UNITY,
++	NAC_GAIN_UNITY,
++	NAC_GAIN_UNITY,
++	NAC_GAIN_UNITY,
++};
++/* Protects nac_audio_dev and nac_stream_gain. Lock order: nac_dev_lock -> tx_lock. */
++static DEFINE_SPINLOCK(nac_dev_lock);
++static struct nac_audio *nac_audio_dev;
++
++static unsigned int nac_gain_ramp_frames(const struct nac_host_stream *hs)
++{
++	return max_t(unsigned int, hs->rate * NAC_GAIN_RAMP_MS / MSEC_PER_SEC, 1);
++}
++
++/* Q15 gain at monotonic stream frame `pos`. Under tx_lock. */
++static u32 nac_gain_at(const struct nac_host_stream *hs, u64 pos)
++{
++	unsigned int ramp_len = nac_gain_ramp_frames(hs);
++	s64 delta;
++	u64 step;
++
++	if (hs->ramp_from == hs->ramp_to || pos >= hs->ramp_start + ramp_len)
++		return hs->ramp_to;
++	if (pos < hs->ramp_start)
++		return hs->ramp_from;
++	step = pos - hs->ramp_start + 1;
++	delta = (s64)hs->ramp_to - (s64)hs->ramp_from;
++	return (u32)((s64)hs->ramp_from + div_s64(delta * (s64)step, ramp_len));
++}
++
++static void nac_scale_chunk(__le16 *dst, const __le16 *src, unsigned int frames,
++			    unsigned int channels, const struct nac_host_stream *hs, u64 pos)
++{
++	unsigned int f, ch;
++
++	for (f = 0; f < frames; f++) {
++		s32 g = (s32)nac_gain_at(hs, pos + f);
++
++		for (ch = 0; ch < channels; ch++) {
++			s32 s = (s16)le16_to_cpu(*src++);
++
++			*dst++ = cpu_to_le16((s16)((s * g) >> 15));
++		}
++	}
++}
++
++/*
++ * Scales `frames` S16_LE frames starting at monotonic stream frame `pos` from hs->source into
++ * hs->area (wrapping at hs->buffer_size). Under tx_lock.
++ */
++static void nac_scale_range(struct nac_host_stream *hs, u64 pos, snd_pcm_uframes_t frames)
++{
++	unsigned int frame_bytes = hs->channels * sizeof(__le16);
++	u64 rem = pos;
++	snd_pcm_uframes_t offset = do_div(rem, hs->buffer_size);
++
++	while (frames) {
++		unsigned int chunk = min_t(snd_pcm_uframes_t, frames, hs->buffer_size - offset);
++		size_t byte_off = offset * frame_bytes;
++
++		nac_scale_chunk(hs->area + byte_off, hs->source + byte_off,
++				chunk, hs->channels, hs, pos);
++		pos += chunk;
++		frames -= chunk;
++		offset += chunk;
++		if (offset == hs->buffer_size)
++			offset = 0;
++	}
++}
++
++/*
++ * The frame at which ring position `appl` is next played. What was already played of the period
++ * now playing counts as this lap: nac_gain_retire rescales it for the next one, so every returned
++ * period needs it. Under tx_lock.
++ */
++static u64 nac_gain_next_play(const struct nac_host_stream *hs, snd_pcm_uframes_t appl)
++{
++	u64 played = (hs->queued - hs->in_flight) * hs->period_size;
++	u64 rem = played;
++	u32 at = do_div(rem, hs->buffer_size);
++	u32 off = appl % hs->buffer_size;
++
++	return played + (off >= at ? off - at : off + hs->buffer_size - at);
++}
++
++/* Starts a 10 ms ramp on an active stream after a ~10 ms margin. Under tx_lock. */
++static void nac_gain_apply(struct nac_host_stream *hs, u32 gain)
++{
++	unsigned int margin = DIV_ROUND_UP(hs->rate * NAC_GAIN_MARGIN_MS,
++					   hs->period_size * MSEC_PER_SEC);
++	unsigned int skip = hs->in_flight
++			    ? min_t(unsigned int, hs->in_flight,
++				    min_t(unsigned int, margin, hs->periods - 1))
++			    : 0;
++	u64 start = (hs->queued - hs->in_flight + skip) * hs->period_size;
++	snd_pcm_uframes_t ring_left = hs->buffer_size - skip * hs->period_size;
++
++	hs->ramp_from = start ? nac_gain_at(hs, start - 1) : gain;
++	hs->ramp_start = start;
++	hs->ramp_to = gain;
++	nac_scale_range(hs, start, ring_left);
++}
++
++static int nac_gain_set(const char *val, const struct kernel_param *kp)
++{
++	unsigned int g[NAC_HOST_PLAYBACK_STREAMS];
++	unsigned long flags;
++	unsigned int i;
++
++	if (sscanf(val, "%u %u %u %u %u", &g[0], &g[1], &g[2], &g[3], &g[4]) !=
++	    NAC_HOST_PLAYBACK_STREAMS)
++		return -EINVAL;
++	for (i = 0; i < NAC_HOST_PLAYBACK_STREAMS; i++)
++		if (g[i] > NAC_GAIN_UNITY)
++			return -EINVAL;
++	spin_lock_irqsave(&nac_dev_lock, flags);
++	for (i = 0; i < NAC_HOST_PLAYBACK_STREAMS; i++) {
++		if (nac_audio_dev) {
++			struct nac_host_stream *hs = &nac_audio_dev->hosts[i];
++
++			spin_lock(&nac_audio_dev->tx_lock);
++			if (nac_stream_gain[i] != g[i]) {
++				nac_stream_gain[i] = g[i];
++				if (hs->active)
++					nac_gain_apply(hs, g[i]);
++			}
++			spin_unlock(&nac_audio_dev->tx_lock);
++		} else {
++			nac_stream_gain[i] = g[i];
++		}
++	}
++	spin_unlock_irqrestore(&nac_dev_lock, flags);
++	return 0;
++}
++
++static int nac_gain_get(char *buf, const struct kernel_param *kp)
++{
++	u32 g[NAC_HOST_PLAYBACK_STREAMS];
++	unsigned long flags;
++
++	spin_lock_irqsave(&nac_dev_lock, flags);
++	memcpy(g, nac_stream_gain, sizeof(g));
++	spin_unlock_irqrestore(&nac_dev_lock, flags);
++	return sysfs_emit(buf, "%u %u %u %u %u\n", g[0], g[1], g[2], g[3], g[4]);
++}
++
++static const struct kernel_param_ops nac_gain_ops = {
++	.set = nac_gain_set,
++	.get = nac_gain_get,
++};
++module_param_cb(gain, &nac_gain_ops, NULL, 0644);
++MODULE_PARM_DESC(gain, "Per-stream Q15 playback gains (0..32768) for streams 0..4");
++
++void nac_gain_prepare(struct nac_host_stream *hs)
++{
++	u32 target = nac_stream_gain[hs->id];
++
++	lockdep_assert_held(&hs->audio->tx_lock);
++	hs->appl_ptr = 0;
++	hs->ramp_start = 0;
++	hs->ramp_from = target;
++	hs->ramp_to = target;
++	hs->active = true;
++}
++
++void nac_gain_retire(struct nac_host_stream *hs)
++{
++	lockdep_assert_held(&hs->audio->tx_lock);
++	if (hs->active) {
++		u64 next_lap = (hs->queued - hs->in_flight - 1 + hs->periods) * hs->period_size;
++
++		nac_scale_range(hs, next_lap, hs->period_size);
++	}
++}
++
++void nac_gain_ack(struct nac_host_stream *hs, snd_pcm_uframes_t new_appl)
++{
++	snd_pcm_uframes_t diff;
++	unsigned long flags;
++
++	spin_lock_irqsave(&hs->audio->tx_lock, flags);
++	if (hs->active) {
++		diff = new_appl >= hs->appl_ptr ? new_appl - hs->appl_ptr
++						: hs->boundary - hs->appl_ptr + new_appl;
++		if (diff > 0 && diff < hs->boundary / 2)
++			nac_scale_range(hs, nac_gain_next_play(hs, hs->appl_ptr),
++					min(diff, hs->buffer_size));
++		hs->appl_ptr = new_appl;
++	}
++	spin_unlock_irqrestore(&hs->audio->tx_lock, flags);
++}
++
++int nac_gain_init(struct nac_audio *audio)
++{
++	unsigned int i;
++
++	for (i = 0; i < NAC_HOST_PLAYBACK_STREAMS; i++) {
++		size_t size = i < 2 ? NAC_ESAI_BUFFER_BYTES : NAC_SSI_BUFFER_BYTES;
++
++		audio->hosts[i].area = kmalloc(size, GFP_KERNEL);
++		if (!audio->hosts[i].area) {
++			nac_gain_cleanup(audio);
++			return -ENOMEM;
++		}
++	}
++	return 0;
++}
++
++void nac_gain_cleanup(struct nac_audio *audio)
++{
++	unsigned int i;
++
++	for (i = 0; i < NAC_HOST_PLAYBACK_STREAMS; i++) {
++		kfree(audio->hosts[i].area);
++		audio->hosts[i].area = NULL;
++	}
++}
++
++void nac_gain_register(struct nac_audio *audio)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&nac_dev_lock, flags);
++	nac_audio_dev = audio;
++	spin_unlock_irqrestore(&nac_dev_lock, flags);
++}
++
++void nac_gain_unregister(void)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&nac_dev_lock, flags);
++	nac_audio_dev = NULL;
++	spin_unlock_irqrestore(&nac_dev_lock, flags);
++}
 diff --git a/sound/nac-audio/nac-mic.c b/sound/nac-audio/nac-mic.c
 new file mode 100644
 --- /dev/null
