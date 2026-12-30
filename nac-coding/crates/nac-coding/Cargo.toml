@@ -12,6 +12,10 @@ nac-coding-link = { path = "../nac-coding-link" }
 nac-iio = { path = "../../../crates/nac-iio" }
 # The names and values of the unit's settings.
 nac-image = { path = "../../../crates/nac-image", features = ["calibration"] }
-ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
+ratatui = { version = "0.30", default-features = false, features = [
+    "crossterm",
+    # How many lines a text takes once it is wrapped.
+    "unstable-rendered-line-info",
+] }
 roxmltree = "0.21"
 sha2 = { version = "0.10", default-features = false }

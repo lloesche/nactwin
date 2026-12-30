@@ -18,7 +18,7 @@ const MOST_CHOICES: usize = 8;
 pub struct Console<'a> {
     pub input: &'a mut dyn BufRead,
     pub output: &'a mut dyn Write,
-    /// Whether a person is there to answer.
+    /// Whether a person is there to read the question and to answer it.
     pub interactive: bool,
 }
 
@@ -154,6 +154,9 @@ fn change<U: Unit>(
         writeln!(console.output, "Nothing to change: the unit has these values already.")?;
         return Ok(());
     }
+    if !options.yes && !console.interactive {
+        return Err(Message::new("nobody is here to confirm it; add --yes. Nothing was changed"));
+    }
     let prepared =
         session.prepare(plan, &mut |progress| show_progress(console.output, &progress))?;
     writeln!(
@@ -189,9 +192,6 @@ fn change<U: Unit>(
 }
 
 fn confirm(console: &mut Console) -> Result<()> {
-    if !console.interactive {
-        return Err(Message::new("nobody is here to confirm it; add --yes. Nothing was changed"));
-    }
     write!(console.output, "\nType {} to go on: ", text::CONFIRMATION)?;
     console.output.flush()?;
     let mut answer = String::new();
@@ -277,7 +277,6 @@ mod tests {
             );
             assert!(page.contains("a backup goes into"));
         }
-        assert!(run_typing(&mut unit, backups.path(), &["set", "BZ3=on"], None).1.is_err());
         unit.flash_reads = 0;
         assert!(unit.written.is_empty() && backups.entries().is_empty());
 
@@ -287,6 +286,16 @@ mod tests {
         assert_eq!((&unit.written[..], unit.flash_reads), (&[0x2114][..], 1));
         let folder = backups.entries().remove(0);
         assert!(page.contains(&format!("The backup is in {}", folder.display())), "{page}");
+    }
+
+    #[test]
+    fn without_anybody_to_ask_it_ends_before_the_flash_is_read() {
+        let backups = TestFolder::new();
+        let mut unit = FakeUnit::default();
+        let (page, result) = run_typing(&mut unit, backups.path(), &["set", "BZ3=on"], None);
+        assert!(result.unwrap_err().to_string().contains("add --yes. Nothing was changed"));
+        assert_eq!(page, "");
+        assert_eq!((unit.flash_reads, unit.write_requests), (0, 0));
     }
 
     #[test]

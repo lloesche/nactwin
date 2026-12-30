@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use nac_coding_link::Zones;
 
 use crate::layout::Layout;
-use crate::message::Result;
+use crate::message::{Message, Result};
 use crate::plan::Plan;
 use crate::session::{Changed, Outcome, Permissions, Prepared, Progress, Session};
 use crate::ssh::{self, Address, Connection};
@@ -65,6 +65,7 @@ pub fn run(
         let percent = percent.and_then(|percent| u16::try_from(percent).ok());
         let _ = news.send(News::Progress { text: text::progress(&progress), percent });
     };
+    let unprepared = || Message::new("nothing was prepared, so nothing was changed");
     let mut session: Option<Session<Connection>> = None;
     let mut prepared: Option<Prepared> = None;
     for request in requests {
@@ -88,15 +89,16 @@ pub fn run(
                 })
             }
             (Request::Apply, Some(session)) => {
-                let Some(change) = prepared.take() else { continue };
-                session.apply(change, &mut report).map(|outcome| match outcome {
+                let change = prepared.take().ok_or_else(unprepared);
+                let outcome = change.and_then(|change| session.apply(change, &mut report));
+                outcome.map(|outcome| match outcome {
                     Outcome::Changed(changed) => {
                         News::Changed { zones: session.zones().clone(), changed }
                     }
                     Outcome::Unknown(problem) => News::Unknown { problem: problem.to_string() },
                 })
             }
-            (Request::Prepare(_) | Request::Apply, None) => continue,
+            (Request::Prepare(_) | Request::Apply, None) => Err(unprepared()),
         };
         let news_of_it = result.unwrap_or_else(|problem| {
             let zones = session.as_mut().and_then(|session| {
@@ -117,4 +119,28 @@ fn open<'a>(
     backups: &'a Path,
 ) -> Result<Session<'a, Connection>> {
     Session::open(ssh::connect(address)?, permissions, backups)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    #[test]
+    fn requests_without_a_unit_are_answered() {
+        let (requests, from_app) = mpsc::channel();
+        let (to_app, news) = mpsc::channel();
+        requests.send(Request::Prepare(Plan::default())).unwrap();
+        requests.send(Request::Apply).unwrap();
+        drop(requests);
+        run(&from_app, &to_app, Permissions { dangerous: false, no_backup: false }, "".as_ref());
+        drop(to_app);
+        let news: Vec<_> = news.iter().collect();
+        assert_eq!(news.len(), 2);
+        for news in news {
+            let News::Failed { problem, zones: None } = news else { panic!("{news:?}") };
+            assert!(problem.contains("nothing was changed"), "{problem}");
+        }
+    }
 }

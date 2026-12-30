@@ -80,10 +80,12 @@ and leave it until the screens have been dark for some minutes. The web portal's
   [`review.rs`](crates/nac-coding/src/review.rs).
 - **Known units only.** The unit's own tables must describe the coding as the program knows it.
 - **Changes are finished on the unit.** A small program is copied into the unit's memory and
-  removed at the end. It gets the whole change at once and finishes it even if the connection
-  breaks: it writes through the firmware's own coding service, only if all old values are still the
-  expected ones, and reads the new ones back. This check asks the coding service; whether both
-  stored copies agree is seen only before the next change.
+  removed at the end. Only if the connection fails after copying it and before starting it, it stays
+  in the unit's `/tmp`, unused, until the unit's next real start. It gets the whole change at once
+  and finishes it even if the connection breaks: it writes through the firmware's own coding
+  service, only if all old values are still the expected ones, and reads the new ones back. This
+  check asks the coding service; whether both stored copies agree is seen only before the next
+  change.
 - **No diagnosis mode left on.** The unit takes changes only in its diagnosis mode. If that is on
   already, a diagnostic tool is connected or a change was cut off, and nothing is written. The
   program switches it off after every change, and tells you what to do if that doesn't work. The

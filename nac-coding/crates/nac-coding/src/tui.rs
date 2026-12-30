@@ -56,7 +56,9 @@ fn interact(
     news: &Receiver<News>,
 ) -> Result<()> {
     loop {
-        terminal.draw(|frame| view::draw(frame, app))?;
+        let mut end = None;
+        terminal.draw(|frame| end = view::draw(frame, app))?;
+        app.shown(end);
         match news.try_recv() {
             Ok(news) => {
                 app.receive(news);
@@ -67,7 +69,12 @@ fn interact(
                 return Err(Message::new("the connection's thread ended unexpectedly"));
             }
         }
-        match next_key()?.and_then(|key| app.press(key)) {
+        let action = match next_key()? {
+            Some(key) if is_interrupt(&key) => app.leave(),
+            Some(key) => app.press(key.code),
+            None => None,
+        };
+        match action {
             Some(Action::Quit) => return Ok(()),
             Some(Action::Ask(request)) => {
                 // It fails only without the worker, which is noticed above.
@@ -92,26 +99,25 @@ fn finish(app: &mut App, news: &Receiver<News>, output: &mut dyn Write) {
         };
         app.receive(news);
     }
-    if let Page::Result { title, text } = &app.page {
+    if let Page::Result { title, text, .. } = &app.page {
         let _ = writeln!(output, "{title}\n{text}");
     }
 }
 
-/// The next key that is pressed, if one is in time. Ctrl+C counts as `q`.
-fn next_key() -> io::Result<Option<KeyCode>> {
+/// The next key that is pressed, if one is in time.
+fn next_key() -> io::Result<Option<KeyEvent>> {
     if !event::poll(PAUSE)? {
         return Ok(None);
     }
     Ok(match event::read()? {
-        Event::Key(KeyEvent { kind: KeyEventKind::Release, .. }) => None,
-        Event::Key(KeyEvent { code: KeyCode::Char('c'), modifiers, .. })
-            if modifiers.contains(KeyModifiers::CONTROL) =>
-        {
-            Some(app::QUIT)
-        }
-        Event::Key(key) => Some(key.code),
+        Event::Key(key) if key.kind != KeyEventKind::Release => Some(key),
         _ => None,
     })
+}
+
+/// Whether it is Ctrl+C.
+fn is_interrupt(key: &KeyEvent) -> bool {
+    key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL)
 }
 
 #[cfg(test)]
@@ -140,6 +146,14 @@ mod tests {
 
     fn progress() -> News {
         News::Progress { text: "Changing".to_owned(), percent: None }
+    }
+
+    #[test]
+    fn only_ctrl_c_is_an_interrupt() {
+        let key = |code, modifiers| KeyEvent::new(KeyCode::Char(code), modifiers);
+        assert!(is_interrupt(&key('c', KeyModifiers::CONTROL)));
+        assert!(!is_interrupt(&key('c', KeyModifiers::NONE)));
+        assert!(!is_interrupt(&key('q', KeyModifiers::CONTROL)));
     }
 
     #[test]

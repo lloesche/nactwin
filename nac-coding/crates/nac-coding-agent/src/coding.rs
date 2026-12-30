@@ -17,17 +17,19 @@ pub enum Error {
     /// The unit's node state manager refused something about the diagnosis mode, with the reason's
     /// number.
     Session(i32),
-    /// The unit was in its diagnosis mode before the change, so nothing was written.
+    /// The unit was in its diagnosis mode before the change.
     SessionActive,
     /// The diagnosis mode may still be on, as switching it off didn't work.
     SessionLeftOpen(Box<Error>),
     /// The coding service has no such zone, or one of another length.
     NoSuchZone(u16),
-    /// A zone's content before the change isn't the expected one, so nothing was written.
+    /// A zone's content before the change isn't the expected one.
     Unexpected {
         zone: u16,
         found: Vec<u8>,
     },
+    /// A change failed before the writing began.
+    NothingWritten(Box<Error>),
     /// Something went wrong after the writing began.
     Incomplete {
         /// What did; nothing if the unit took everything but reports other contents.
@@ -79,7 +81,7 @@ impl fmt::Display for Error {
                 "the unit is in diagnosis mode already: a diagnostic tool is connected, or an \
                  earlier change left the mode on. Disconnect the tool. If there is none, switch \
                  the ignition off and lock the car until the screen has been dark for five \
-                 minutes. Then try again; nothing was written",
+                 minutes. Then try again",
             ),
             Self::SessionLeftOpen(err) => write!(
                 f,
@@ -89,10 +91,10 @@ impl fmt::Display for Error {
             Self::NoSuchZone(zone) => write!(f, "the unit has no such coding zone ({zone:04X})"),
             Self::Unexpected { zone, found } => write!(
                 f,
-                "the coding was changed by something else meanwhile (zone {zone:04X} has {} now); \
-                 nothing was written",
+                "the coding was changed by something else meanwhile (zone {zone:04X} has {} now)",
                 hex(found)
             ),
+            Self::NothingWritten(err) => write!(f, "nothing was written: {err}"),
             Self::Incomplete { problems, zones } => {
                 if problems.is_empty() {
                     f.write_str("the unit doesn't report the new values")?;
@@ -172,18 +174,7 @@ impl<S: Read + Write, C: FnMut() -> Result<Bus<S>, dbus::Error>> Coding<S, C> {
     /// ends. There is no output in here, which could fail when the connection to the user breaks;
     /// the caller holds back signals. So nothing leaves the unit in its diagnosis mode.
     pub fn change(&mut self, changes: &[ZoneChange]) -> Result<(), Error> {
-        let zones = changes.iter().map(zone_of).collect::<Result<Vec<_>, _>>()?;
-        for (zone, change) in zones.iter().zip(changes) {
-            let found = self.read(*zone)?;
-            if found != change.old {
-                return Err(Error::Unexpected { zone: zone.id, found });
-            }
-        }
-        if self.is_in_diagnosis_mode()? {
-            return Err(Error::SessionActive);
-        }
-
-        self.enter_diagnosis_mode()?;
+        let zones = self.begin(changes).map_err(|err| Error::NothingWritten(Box::new(err)))?;
         let mut targets = zones.iter().zip(changes);
         let written = targets.try_for_each(|(zone, change)| self.write(*zone, &change.new));
         let left = self.leave_diagnosis_mode();
@@ -199,6 +190,23 @@ impl<S: Read + Write, C: FnMut() -> Result<Bus<S>, dbus::Error>> Coding<S, C> {
         } else {
             Err(Error::Incomplete { problems, zones })
         }
+    }
+
+    /// Checks that all changes can be made, enters the diagnosis mode, and returns the zones.
+    fn begin(&mut self, changes: &[ZoneChange]) -> Result<Vec<Zone>, Error> {
+        let zones = changes.iter().map(zone_of).collect::<Result<Vec<_>, _>>()?;
+        for (zone, change) in zones.iter().zip(changes) {
+            let found = self.read(*zone)?;
+            if found != change.old {
+                return Err(Error::Unexpected { zone: zone.id, found });
+            }
+        }
+        if self.is_in_diagnosis_mode()? {
+            return Err(Error::SessionActive);
+        }
+
+        self.enter_diagnosis_mode()?;
+        Ok(zones)
     }
 
     /// Writes a zone, for which the unit must be in its diagnosis mode.
@@ -372,6 +380,14 @@ mod tests {
         (result, unit.into_inner())
     }
 
+    /// Why a change wasn't begun, which has to be said.
+    fn not_begun(result: Result<(), Error>) -> Error {
+        let Err(err @ Error::NothingWritten(_)) = result else { panic!("{result:?}") };
+        assert!(err.to_string().starts_with("nothing was written: "), "{err}");
+        let Error::NothingWritten(why) = err else { unreachable!() };
+        *why
+    }
+
     fn read(answer: &[u8]) -> Result<Vec<u8>, Error> {
         let connect = || {
             Ok(FakeBus::connect(|member, body| {
@@ -410,7 +426,7 @@ mod tests {
         unit.zones.insert(54, vec![0x40]);
         let (result, unit) = change(unit, |_, _, _| None);
         assert!(
-            matches!(result, Err(Error::Unexpected { zone: 0x2131, found }) if found == [0x40])
+            matches!(not_begun(result), Error::Unexpected { zone: 0x2131, found } if found == [0x40])
         );
         assert_eq!(unit.asked, READS_BACK, "only read");
     }
@@ -420,7 +436,7 @@ mod tests {
         let unit = FakeUnit { in_diagnosis_mode: true, ..FakeUnit::new() };
         let (result, unit) = change(unit, |_, _, _| None);
         assert!(result.as_ref().unwrap_err().to_string().contains("diagnostic tool"));
-        assert!(matches!(result, Err(Error::SessionActive)));
+        assert!(matches!(not_begun(result), Error::SessionActive));
         assert_eq!(unit.asked, CHECKS);
         assert!(unit.in_diagnosis_mode);
     }
@@ -430,7 +446,7 @@ mod tests {
         for answer in [|| Answer::TwoInt32s(INACTIVE, 3), || Answer::Error, || Answer::Silence] {
             let (result, unit) =
                 change(FakeUnit::new(), |_, _, request| (request == "state").then(answer));
-            assert!(matches!(result, Err(Error::Session(3) | Error::Bus(_))));
+            assert!(matches!(not_begun(result), Error::Session(3) | Error::Bus(_)));
             assert_eq!(unit.asked, CHECKS);
         }
     }
@@ -439,7 +455,7 @@ mod tests {
     fn nothing_is_written_without_diagnosis_mode() {
         let (result, unit) =
             change(FakeUnit::new(), |_, _, request| (request == "on").then_some(Answer::Int32(5)));
-        assert!(matches!(result, Err(Error::Session(5))));
+        assert!(matches!(not_begun(result), Error::Session(5)));
         assert_eq!(unit.asked, [&CHECKS[..], &["on"]].concat());
     }
 
@@ -454,7 +470,7 @@ mod tests {
     #[test]
     fn a_session_whose_beginning_was_not_answered_is_ended() {
         let (result, unit) = change(FakeUnit::new(), |unit, _, request| lose_on(unit, request));
-        assert!(matches!(result, Err(Error::Bus(_))));
+        assert!(matches!(not_begun(result), Error::Bus(_)));
         assert_eq!(unit.asked, [&CHECKS[..], &["on", "off"]].concat());
         assert!(!unit.in_diagnosis_mode);
     }
@@ -470,8 +486,11 @@ mod tests {
                 let is_dead = connection == 1 && [dead_from, "off"].contains(&request);
                 is_dead.then(|| lose_on(unit, request).unwrap_or(Answer::Silence))
             });
-            assert_eq!(result.is_ok(), dead_from == "off", "{result:?}");
-            assert!(!matches!(result, Err(Error::SessionLeftOpen(_))));
+            if dead_from == "off" {
+                result.unwrap();
+            } else {
+                assert!(matches!(not_begun(result), Error::Bus(_)));
+            }
             assert_eq!(unit.asked, asked);
             assert_eq!(unit.connections, 2);
             assert!(!unit.in_diagnosis_mode);
@@ -485,7 +504,7 @@ mod tests {
             let (result, unit) = change(FakeUnit::new(), |unit, _, request| {
                 lose_on(unit, request).or_else(|| (request == "off").then(answer))
             });
-            assert!(matches!(result, Err(Error::SessionLeftOpen(_))), "{result:?}");
+            assert!(matches!(not_begun(result), Error::SessionLeftOpen(_)));
             assert_eq!(unit.connections, 2);
 
             // All was written.
@@ -542,7 +561,7 @@ mod tests {
             let connect = || Ok(FakeBus::connect(|_, _| panic!("asked")));
             let change = ZoneChange { zone, old: vec![0; len], new: vec![1; len] };
             let result = Coding::connect(connect).unwrap().change(&[both()[0].clone(), change]);
-            assert!(matches!(result, Err(Error::NoSuchZone(_))));
+            assert!(matches!(not_begun(result), Error::NoSuchZone(_)));
         }
     }
 }

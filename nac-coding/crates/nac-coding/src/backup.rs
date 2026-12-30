@@ -127,19 +127,24 @@ fn parse_zone(line: &str) -> Option<(Zone, Vec<u8>)> {
     Some((zone, bytes))
 }
 
-/// Adds a line to the log in `folder`, and has it on the disk before returning.
-pub fn log(folder: &Path, line: &str) -> Result<()> {
+/// Adds lines to the log in `folder`, all or none, and has them on the disk before returning.
+pub fn log(folder: &Path, lines: &[String]) -> Result<()> {
     let path = folder.join(LOG_FILE);
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .and_then(|mut file| {
-            let line = line.replace(['\r', '\n'], " ");
-            writeln!(file, "{} {line}", timestamp(SystemTime::now()))?;
-            file.sync_all()
-        })
-        .map_err(Message::at(&path))
+    let time = timestamp(SystemTime::now());
+    let text: String =
+        lines.iter().map(|line| format!("{time} {}\n", line.replace(['\r', '\n'], " "))).collect();
+    let add = || {
+        let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+        let before = file.metadata()?.len();
+        let added = file.write_all(text.as_bytes()).and_then(|()| file.sync_all());
+        if added.is_err() {
+            // A file that is open for appending can't be shortened on Windows.
+            let _ =
+                OpenOptions::new().write(true).open(&path).and_then(|file| file.set_len(before));
+        }
+        added
+    };
+    add().map_err(Message::at(&path))
 }
 
 /// The time in UTC, fit for a file name, e.g. `2026-12-28_19-07-42Z`.

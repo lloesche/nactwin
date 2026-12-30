@@ -37,6 +37,12 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            // A socket's time limit ends a read or write with the first of these on Linux.
+            Self::Io(err)
+                if matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) =>
+            {
+                f.write_str("the unit's service didn't answer in time")
+            }
             Self::Io(err) => write!(f, "{err}"),
             Self::Service(message) => f.write_str(message),
             Self::Unexpected(what) => write!(f, "unexpected answer: {what}"),
@@ -532,7 +538,8 @@ mod tests {
     fn a_call_without_an_answer_ends_and_the_next_one_works() {
         let mut answers = [Answer::Silence, Answer::TwoInt32s(4, -5)].into_iter();
         let mut bus = FakeBus::connect(move |_, _| answers.next().unwrap());
-        assert!(matches!(bus.call(METHOD, Arguments::default()), Err(Error::Io(_))));
+        let err = bus.call(METHOD, Arguments::default()).unwrap_err();
+        assert_eq!(err.to_string(), "the unit's service didn't answer in time");
         let reply = bus.call(METHOD, Arguments::default()).unwrap();
         assert_eq!(reply.int32s().unwrap(), [4, -5]);
         assert!(reply.int32s::<1>().is_err());

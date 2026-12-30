@@ -99,13 +99,12 @@ impl<'a, U: Unit> Session<'a, U> {
 
     /// Makes a backup and returns its folder.
     pub fn back_up(&mut self, progress: &mut dyn FnMut(Progress)) -> Result<PathBuf> {
-        let flash = self.read_all(progress)?;
+        self.refresh()?;
+        let flash = self.read_flash(progress)?;
         self.store_backup(&flash, progress)
     }
 
-    /// Reads the coding again, and the flash, which is returned.
-    fn read_all(&mut self, progress: &mut dyn FnMut(Progress)) -> Result<Vec<u8>> {
-        self.refresh()?;
+    fn read_flash(&mut self, progress: &mut dyn FnMut(Progress)) -> Result<Vec<u8>> {
         let mut flash = Vec::with_capacity(FLASH_LEN as usize);
         let mut reported = None;
         self.unit.read_flash(&mut |piece| {
@@ -140,12 +139,24 @@ impl<'a, U: Unit> Session<'a, U> {
         Err(Message::new(format!("this needs the option --dangerous:{dangers}")))
     }
 
-    /// Reads the flash to find out whether `plan` changes nothing else, and what is dangerous about
-    /// it. Fails if the user's options don't allow that. Nothing is changed yet.
+    /// Reads the coding again to find out whether `plan` still fits, and the flash to find out
+    /// whether it changes nothing else, and what is dangerous about it. Fails if the user's options
+    /// don't allow that. Nothing is changed yet.
     pub fn prepare(&mut self, plan: Plan, progress: &mut dyn FnMut(Progress)) -> Result<Prepared> {
         let mut dangers = plan.dangers(&self.layout);
         self.permit(&dangers)?;
-        let flash = self.read_all(progress)?;
+        self.refresh()?;
+        if let Some(change) =
+            plan.zones.iter().find(|change| self.zones[&change.zone] != change.old)
+        {
+            return Err(Message::new(format!(
+                "the coding was changed by something else meanwhile (zone {:04X} has {} now); \
+                 nothing was changed. Look at the settings again",
+                change.zone,
+                hex(&self.zones[&change.zone])
+            )));
+        }
+        let flash = self.read_flash(progress)?;
         let stored = StoredCoding::parse(&flash)?.check(&self.layout, &self.zones, &plan.zones)?;
         self.permit(&stored)?;
         dangers.extend(stored);
@@ -159,36 +170,21 @@ impl<'a, U: Unit> Session<'a, U> {
         change: Prepared,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<Outcome> {
-        let Prepared { plan, dangers, flash } = change;
-        let folder = match &self.folder {
-            Some(folder) => folder.clone(),
-            None if self.permissions.no_backup => backup::create_log_only(self.backups)?,
-            None => self.store_backup(&flash, progress)?,
-        };
-        self.folder = Some(folder.clone());
-
-        for danger in &dangers {
-            backup::log(&folder, &format!("DANGEROUS {danger}"))?;
-        }
-        for change in &plan.zones {
-            let what = format!(
-                "zone {:04X} from {} to {}{}",
-                change.zone,
-                hex(&change.old),
-                hex(&change.new),
-                self.describe(&plan, change.zone)
-            );
-            backup::log(&folder, &format!("changing {what}"))?;
-        }
+        let folder = self.keep_records(&change, progress).map_err(|problem| {
+            Message::new(format!(
+                "nothing was changed, as the backup or the log couldn't be written: {problem}"
+            ))
+        })?;
+        let plan = change.plan;
         progress(Progress::Writing { zones: plan.zones.len() });
         let result = self.unit.write_zones(&plan.zones);
         let logged = backup::log(
             &folder,
-            &match &result {
+            &[match &result {
                 Ok(()) => "changed all of it".to_owned(),
                 Err(Error::Connection(err)) => format!("RESULT UNKNOWN, connection lost: {err}"),
                 Err(err) => format!("FAILED: {err}"),
-            },
+            }],
         );
         let log = match &logged {
             Ok(()) => format!("The log is in {}", folder.display()),
@@ -205,9 +201,38 @@ impl<'a, U: Unit> Session<'a, U> {
                 text::RESULT_UNKNOWN
             )))),
             Err(err) => Err(Message::new(format!(
-                "the change failed: {err}\nLook at the settings again before you go on. {log}"
+                "the change failed. Look at the settings again before you go on. {log}\n{err}"
             ))),
         }
+    }
+
+    /// Makes the backup if this is the session's first change, and logs what will be changed.
+    /// Returns the folder with both.
+    fn keep_records(
+        &mut self,
+        change: &Prepared,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<PathBuf> {
+        let Prepared { plan, dangers, flash } = change;
+        let folder = match &self.folder {
+            Some(folder) => folder.clone(),
+            None if self.permissions.no_backup => backup::create_log_only(self.backups)?,
+            None => self.store_backup(flash, progress)?,
+        };
+        self.folder = Some(folder.clone());
+
+        let dangers = dangers.iter().map(|danger| format!("DANGEROUS {danger}"));
+        let changes = plan.zones.iter().map(|change| {
+            format!(
+                "changing zone {:04X} from {} to {}{}",
+                change.zone,
+                hex(&change.old),
+                hex(&change.new),
+                self.describe(plan, change.zone)
+            )
+        });
+        backup::log(&folder, &dangers.chain(changes).collect::<Vec<_>>())?;
+        Ok(folder)
     }
 
     /// Reads the coding again.
@@ -304,6 +329,53 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_before_the_write_says_that_nothing_was_changed() {
+        let folder = TestFolder::new();
+        // A file where the backups' folder would be.
+        let backups = folder.path().join("file");
+        fs::write(&backups, "").unwrap();
+        let mut unit = FakeUnit::default();
+        let mut session = Session::open(&mut unit, NORMAL, &backups).unwrap();
+        let on = plan(&session, &[("BZ3", 1)]);
+        let problem = change(&mut session, &on, &mut |_| {}).unwrap_err().to_string();
+        assert!(problem.starts_with("nothing was changed"), "{problem}");
+        assert_eq!(unit.write_requests, 0);
+
+        // The backup works, but the log doesn't any more.
+        let backups = TestFolder::new();
+        let mut session = Session::open(&mut unit, NORMAL, backups.path()).unwrap();
+        let log = change(&mut session, &on, &mut |_| {}).unwrap().join("changes.log");
+        let before = fs::read_to_string(&log).unwrap();
+        let set_read_only = |read_only| {
+            let mut permissions = fs::metadata(&log).unwrap().permissions();
+            permissions.set_readonly(read_only);
+            fs::set_permissions(&log, permissions).unwrap();
+        };
+        set_read_only(true);
+        let more = plan(&session, &[("DZR", 1), ("DUP", 1)]);
+        let result = change(&mut session, &more, &mut |_| {});
+        set_read_only(false);
+        let problem = result.unwrap_err().to_string();
+        assert!(problem.starts_with("nothing was changed"), "{problem}");
+        assert_eq!(fs::read_to_string(&log).unwrap(), before);
+        assert_eq!(unit.write_requests, 1);
+    }
+
+    #[test]
+    fn a_plan_for_another_coding_is_refused_before_the_flash_is_read() {
+        let backups = TestFolder::new();
+        let mut unit = FakeUnit::default();
+        let mut session = Session::open(&mut unit, NORMAL, backups.path()).unwrap();
+        let on = plan(&session, &[("BZ3", 1)]);
+        session.unit.zones.insert(0x2114, vec![0x30, 0]);
+        let problem = session.prepare(on, &mut |_| {}).unwrap_err().to_string();
+        assert!(problem.contains("zone 2114 has 3000 now"), "{problem}");
+        assert!(problem.contains("nothing was changed"), "{problem}");
+        assert_eq!(session.zones()[&0x2114], [0x30, 0], "what was read is known");
+        assert_eq!((unit.flash_reads, unit.write_requests), (0, 0));
+    }
+
+    #[test]
     fn the_backup_is_left_out_only_if_the_user_says_so_and_the_log_never() {
         let backups = TestFolder::new();
         let mut unit = FakeUnit::default();
@@ -381,6 +453,7 @@ mod tests {
         let changes = plan(&session, &[("BZ3", 1), ("DZR", 1), ("DUP", 1)]);
         let problem = change(&mut session, &changes, &mut |_| {}).unwrap_err().to_string();
         assert!(problem.contains("refused zone 2114"), "{problem}");
+        assert!(problem.find("Look at the settings") < problem.find("refused"), "advice first");
         session.refresh().unwrap();
         assert_eq!(session.zones()[&0x2108][6], 0x20, "what was changed is known");
         assert_eq!((unit.write_requests, &unit.written[..]), (1, &[0x2108][..]));

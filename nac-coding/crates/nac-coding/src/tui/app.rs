@@ -30,6 +30,29 @@ pub enum Action {
     Ask(Request),
 }
 
+/// How far a text is scrolled that may be longer than its place on the screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Scroll {
+    /// The first line that is shown.
+    pub line: usize,
+    /// What `line` is at the text's end, as it was drawn last.
+    end: usize,
+    /// Whether the text's end has been on the screen.
+    end_seen: bool,
+}
+
+impl Scroll {
+    fn press(&mut self, key: KeyCode) {
+        self.line = moved(self.line, self.end + 1, key);
+    }
+
+    fn shown(&mut self, end: usize) {
+        self.end = end;
+        self.line = self.line.min(end);
+        self.end_seen |= self.line == end;
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Page {
     /// The disclaimer and the choice of the unit's address, by its number.
@@ -40,10 +63,16 @@ pub enum Page {
     Settings { in_groups: bool },
     /// The values of the chosen setting, one of them chosen.
     Values { value: usize },
-    /// All changes and their dangers, scrolled by some lines, and what is typed of the confirmation.
-    Review { dangers: Vec<String>, scroll: usize, typed: String },
+    /// All changes and their dangers, and what is typed of the confirmation.
+    Review { dangers: Vec<String>, scroll: Scroll, typed: String },
     /// What came of it, or why it can't be done.
-    Result { title: &'static str, text: String },
+    Result { title: &'static str, text: String, scroll: Scroll },
+}
+
+impl Page {
+    fn result(title: &'static str, text: String) -> Self {
+        Self::Result { title, text, scroll: Scroll::default() }
+    }
 }
 
 /// What was read from the unit.
@@ -149,16 +178,31 @@ impl App {
         matches!(self.page, Page::Busy { changing: true, .. })
     }
 
+    /// Takes in that the page was drawn, and where the end of its text is, if it has one that can
+    /// be scrolled.
+    pub fn shown(&mut self, end: Option<usize>) {
+        if let (Page::Review { scroll, .. } | Page::Result { scroll, .. }, Some(end)) =
+            (&mut self.page, end)
+        {
+            scroll.shown(end);
+        }
+    }
+
+    /// Quits, unless the unit is being changed.
+    pub fn leave(&mut self) -> Option<Action> {
+        if self.is_changing() {
+            self.notice = Some("The unit is being worked on; please wait.".to_owned());
+            return None;
+        }
+        Some(Action::Quit)
+    }
+
     /// Handles a pressed key.
     pub fn press(&mut self, key: KeyCode) -> Option<Action> {
         self.notice = None;
         let typing = matches!(self.page, Page::Review { .. });
         if key == QUIT && !typing {
-            if self.is_changing() {
-                self.notice = Some("The unit is being worked on; please wait.".to_owned());
-                return None;
-            }
-            return Some(Action::Quit);
+            return self.leave();
         }
         match &mut self.page {
             Page::Start { address } => {
@@ -180,13 +224,13 @@ impl App {
                 self.press_in_values(value, key);
             }
             Page::Review { .. } => return self.press_in_review(key),
-            Page::Result { .. } => {
-                if matches!(key, KeyCode::Enter | KeyCode::Esc) {
-                    self.page = if self.coding.is_some() {
-                        Page::Settings { in_groups: false }
-                    } else {
-                        Page::Start { address: 0 }
-                    };
+            Page::Result { scroll, .. } => {
+                if !matches!(key, KeyCode::Enter | KeyCode::Esc) {
+                    scroll.press(key);
+                } else if self.coding.is_some() {
+                    self.page = Page::Settings { in_groups: false };
+                } else {
+                    self.page = Page::Start { address: 0 };
                 }
             }
         }
@@ -226,7 +270,7 @@ impl App {
         let Some((index, setting)) = self.selected() else { return };
         if let Some(why) = self.locked(setting) {
             let text = format!("{} {why}.", setting.title());
-            self.page = Page::Result { title: "This setting is locked", text };
+            self.page = Page::result("This setting is locked", text);
             return;
         }
         let chosen = self.edits.get(&index).cloned().unwrap_or_else(|| self.current(setting));
@@ -254,7 +298,6 @@ impl App {
     }
 
     fn press_in_review(&mut self, key: KeyCode) -> Option<Action> {
-        let lines = self.changes().len();
         let Page::Review { scroll, typed, .. } = &mut self.page else { return None };
         match key {
             KeyCode::Esc => self.page = Page::Settings { in_groups: false },
@@ -262,6 +305,9 @@ impl App {
                 typed.pop();
             }
             KeyCode::Char(c) if typed.len() < text::CONFIRMATION.len() => typed.push(c),
+            KeyCode::Enter if !scroll.end_seen => {
+                self.notice = Some("Scroll to the end of the changes first.".to_owned());
+            }
             KeyCode::Enter if typed.eq_ignore_ascii_case(text::CONFIRMATION) => {
                 let text = "Starting".to_owned();
                 self.page = Page::Busy { text, percent: None, changing: true };
@@ -271,7 +317,7 @@ impl App {
                 self.notice =
                     Some(format!("Type {} first, or Esc to go back.", text::CONFIRMATION));
             }
-            _ => *scroll = moved(*scroll, lines, key),
+            _ => scroll.press(key),
         }
         None
     }
@@ -303,29 +349,35 @@ impl App {
                 }
             }
             News::Prepared { dangers } => {
-                self.page = Page::Review { dangers, scroll: 0, typed: String::new() };
+                self.page =
+                    Page::Review { dangers, scroll: Scroll::default(), typed: String::new() };
             }
             News::Changed { zones, changed } => {
                 self.edits.clear();
                 self.set_zones(Some(zones));
                 let text = format!("{}\n\n{}", text::log_notice(&changed), text::AFTERWARDS);
-                self.page = Page::Result { title: "Done", text };
+                self.page = Page::result("Done", text);
             }
             News::Unknown { problem } => {
                 self.set_zones(None);
-                self.page = Page::Result { title: "The result isn't known", text: problem };
+                self.page = Page::result("The result isn't known", problem);
             }
             News::Failed { problem, zones } => {
                 self.set_zones(zones);
-                self.page = Page::Result { title: "That didn't work", text: problem };
+                self.page = Page::result("That didn't work", problem);
             }
         }
     }
 
-    /// Without the coding, the unit has to be connected again.
+    /// Takes in the coding that was just read; edits that it has already are done. Without it, the
+    /// unit has to be connected again.
     fn set_zones(&mut self, zones: Option<Zones>) {
         match (zones, &mut self.coding) {
-            (Some(zones), Some(coding)) => coding.zones = zones,
+            (Some(zones), Some(Coding { layout, zones: known, .. })) => {
+                self.edits
+                    .retain(|index, value| layout.settings[*index].field.get(&zones) != *value);
+                *known = zones;
+            }
             (Some(_), None) => {}
             (None, _) => {
                 self.coding = None;
@@ -432,6 +484,7 @@ pub mod tests {
         let plan = review(&mut app, &[]);
         assert_eq!(plan.zones.len(), 1);
         assert_eq!(plan.zones[0].new, [0x90, 0]);
+        app.shown(Some(0));
         press(&mut app, &[KeyCode::Enter]);
         assert!(matches!(app.page, Page::Review { .. }), "not without the confirmation");
         type_in(&mut app, "yes");
@@ -479,7 +532,7 @@ pub mod tests {
     /// What the page says about a locked setting.
     fn locked_because(app: &App) -> &str {
         match &app.page {
-            Page::Result { title: "This setting is locked", text } => text,
+            Page::Result { title: "This setting is locked", text, .. } => text,
             page => panic!("{page:?}"),
         }
     }
@@ -519,6 +572,41 @@ pub mod tests {
         app.receive(News::Failed { problem: "refused".into(), zones: Some(testing::zones()) });
         press(&mut app, &[KeyCode::Enter]);
         assert_eq!(app.page, Page::Settings { in_groups: false });
+    }
+
+    #[test]
+    fn after_a_partly_failed_change_only_the_missing_edits_stay() {
+        let mut app = connected(false);
+        for name in ["BZ3", "DZR"] {
+            go_to(&mut app, name);
+            press(&mut app, &[KeyCode::Enter, KeyCode::Down, KeyCode::Enter]);
+        }
+        assert_eq!(app.edits.len(), 2);
+        let mut zones = testing::zones();
+        zones.insert(0x2114, vec![0x90, 0]);
+        app.receive(News::Failed { problem: "refused".into(), zones: Some(zones) });
+        let missing = app.coding.as_ref().unwrap().layout.find("DZR").unwrap();
+        assert_eq!(app.edits, BTreeMap::from([(missing, vec![1])]));
+    }
+
+    #[test]
+    fn ctrl_c_leaves_every_page_except_during_a_change() {
+        let mut app = connected(false);
+        let busy = |changing| Page::Busy { text: String::new(), percent: None, changing };
+        for page in [
+            Page::Start { address: 0 },
+            busy(false),
+            Page::Settings { in_groups: false },
+            Page::Values { value: 0 },
+            Page::Review { dangers: Vec::new(), scroll: Scroll::default(), typed: String::new() },
+            Page::result("Done", String::new()),
+        ] {
+            app.page = page;
+            assert_eq!(app.leave(), Some(Action::Quit), "{:?}", app.page);
+        }
+        app.page = busy(true);
+        assert_eq!(app.leave(), None);
+        assert!(app.notice.is_some());
     }
 
     #[test]

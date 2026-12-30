@@ -54,11 +54,11 @@ fn main() -> ExitCode {
         }
         Command::Tui => tui::run(&options, backups),
         Command::Unit(command) => {
-            let stdin = io::stdin();
+            let (stdin, stdout) = (io::stdin(), io::stdout());
             let mut console = Console {
-                interactive: stdin.is_terminal(),
+                interactive: stdin.is_terminal() && stdout.is_terminal(),
                 input: &mut stdin.lock(),
-                output: &mut io::stdout().lock(),
+                output: &mut stdout.lock(),
             };
             let connect = || ssh::connect(&options.address());
             commands::run(command, &options, connect, backups, &mut console)

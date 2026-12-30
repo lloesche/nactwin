@@ -6,7 +6,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Gauge, List, ListItem, ListState, Paragraph, Wrap};
 
-use super::app::{App, Coding, Page};
+use super::app::{App, Coding, Page, Scroll};
 use crate::setting::Setting;
 use crate::{review, text};
 
@@ -17,7 +17,8 @@ const CHANGED: Style = Style::new().fg(Color::Green).add_modifier(Modifier::BOLD
 const WARNING: Style = Style::new().fg(Color::Yellow);
 const DANGER: Style = Style::new().fg(Color::Red).add_modifier(Modifier::BOLD);
 
-pub fn draw(frame: &mut Frame, app: &App) {
+/// Draws the page. If it has a text that can be scrolled, returns how far that is at its end.
+pub fn draw(frame: &mut Frame, app: &App) -> Option<usize> {
     let [header, body, footer] =
         Layout::vertical([Constraint::Length(1), Constraint::Fill(1), Constraint::Length(1)])
             .areas(frame.area());
@@ -31,16 +32,42 @@ pub fn draw(frame: &mut Frame, app: &App) {
             draw_settings(frame, body, app, false);
             draw_values(frame, body, app, *value);
         }
-        Page::Review { scroll, typed, .. } => draw_review(frame, body, app, *scroll, typed),
-        Page::Result { title, text } => {
-            let block = Block::bordered().title(*title);
-            frame.render_widget(paragraph(text.as_str()).block(block), body);
+        Page::Review { scroll, typed, .. } => return draw_review(frame, body, app, scroll, typed),
+        Page::Result { title, text, scroll } => {
+            return draw_scrolled(frame, body, title, paragraph(text.as_str()), scroll);
         }
     }
+    None
 }
 
 fn paragraph<'a>(text: impl Into<ratatui::text::Text<'a>>) -> Paragraph<'a> {
     Paragraph::new(text).wrap(Wrap { trim: false })
+}
+
+/// Draws a text that may be longer than its place, and says so if there is more below. Returns how
+/// far it is scrolled at its end, unless there is no place for any of it.
+fn draw_scrolled(
+    frame: &mut Frame,
+    area: Rect,
+    title: &str,
+    text: Paragraph,
+    scroll: &Scroll,
+) -> Option<usize> {
+    let mut block = Block::bordered().title(title);
+    let inner = block.inner(area);
+    if inner.is_empty() {
+        frame.render_widget(block, area);
+        return None;
+    }
+    let end = text.line_count(inner.width).saturating_sub(inner.height.into());
+    let line = scroll.line.min(end);
+    if line < end {
+        let more = format!("{} more line(s) below", end - line);
+        block = block.title_bottom(Line::styled(more, WARNING));
+    }
+    let line = u16::try_from(line).unwrap_or(u16::MAX);
+    frame.render_widget(text.block(block).scroll((line, 0)), area);
+    Some(end)
 }
 
 fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
@@ -69,7 +96,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         )),
         (None, Page::Values { .. }) => Line::raw("Up/Down choose  Enter take it  Esc back"),
         (None, Page::Review { .. }) => Line::raw("Up/Down scroll  Enter go on  Esc back"),
-        (None, Page::Result { .. }) => Line::raw("Enter go on  q quit"),
+        (None, Page::Result { .. }) => Line::raw("Up/Down scroll  Enter go on  q quit"),
     };
     frame.render_widget(line, area);
 }
@@ -179,7 +206,13 @@ fn draw_values(frame: &mut Frame, area: Rect, app: &App, chosen: usize) {
     draw_list(frame, area, setting.title(), items, chosen, true);
 }
 
-fn draw_review(frame: &mut Frame, area: Rect, app: &App, scroll: usize, typed: &str) {
+fn draw_review(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    scroll: &Scroll,
+    typed: &str,
+) -> Option<usize> {
     let backup = text::backup_notice(app.permissions.no_backup, &app.backups);
     let notes = paragraph(vec![
         Line::styled(text::DISCLAIMER, WARNING),
@@ -190,14 +223,14 @@ fn draw_review(frame: &mut Frame, area: Rect, app: &App, scroll: usize, typed: &
     let [changes, below, last] =
         Layout::vertical([Constraint::Fill(1), Constraint::Length(10), Constraint::Length(1)])
             .areas(area);
-    let lines = app.changes().into_iter().skip(scroll).map(|line| {
+    let lines = app.changes().into_iter().map(|line| {
         let style = if line.starts_with("DANGEROUS") { DANGER } else { Style::new() };
         Line::styled(line, style)
     });
-    let block = Block::bordered().title("These settings will be changed");
-    frame.render_widget(paragraph(lines.collect::<Vec<_>>()).block(block), changes);
+    let title = format!("{} setting(s) will be changed", app.plan().settings.len());
     frame.render_widget(notes, below);
     frame.render_widget(Line::styled(confirmation, TITLE), last);
+    draw_scrolled(frame, changes, &title, paragraph(lines.collect::<Vec<_>>()), scroll)
 }
 
 #[cfg(test)]
@@ -207,15 +240,25 @@ mod tests {
     use ratatui::buffer::Buffer;
     use ratatui::crossterm::event::KeyCode;
 
+    use super::super::app::Action;
     use super::super::app::tests::{connected, go_to, press, review, type_in};
-    use super::super::worker::News;
+    use super::super::worker::{News, Request};
     use super::*;
     use crate::cli::Options;
 
     fn render(app: &App) -> Buffer {
         let mut terminal = Terminal::new(TestBackend::new(100, 34)).unwrap();
-        terminal.draw(|frame| draw(frame, app)).unwrap();
+        terminal.draw(|frame| _ = draw(frame, app)).unwrap();
         terminal.backend().buffer().clone()
+    }
+
+    /// Draws the page and lets the app know, as the program does.
+    fn show(app: &mut App) -> String {
+        let mut end = None;
+        let mut terminal = Terminal::new(TestBackend::new(100, 34)).unwrap();
+        terminal.draw(|frame| end = draw(frame, app)).unwrap();
+        app.shown(end);
+        screen(app)
     }
 
     /// The screen as text, with lines that were wrapped joined again.
@@ -349,6 +392,57 @@ mod tests {
     }
 
     #[test]
+    fn a_long_review_says_so_and_is_confirmed_only_after_its_end() {
+        let mut app = connected(true);
+        for (index, setting) in app.coding.as_ref().unwrap().layout.settings.iter().enumerate() {
+            if let Some(new) =
+                setting.choices().into_iter().find(|new| *new != app.current(setting))
+            {
+                app.edits.insert(index, new);
+            }
+        }
+        let count = app.edits.len();
+        review(&mut app, &[]);
+        let text = show(&mut app);
+        assert!(text.contains(&format!("{count} setting(s) will be changed")), "{text}");
+        assert!(text.contains("more line(s) below"), "{text}");
+        type_in(&mut app, "yes");
+        press(&mut app, &[KeyCode::Enter]);
+        assert!(app.notice.as_ref().unwrap().contains("Scroll to the end"));
+
+        press(&mut app, &[KeyCode::End]);
+        press(&mut app, &[KeyCode::Enter]);
+        assert!(app.notice.is_some(), "the end isn't on the screen yet");
+        let text = show(&mut app);
+        assert!(!text.contains("more line(s) below"), "{text}");
+        assert!(text.contains(app.changes().last().unwrap().trim()), "{text}");
+        assert_eq!(app.press(KeyCode::Enter), Some(Action::Ask(Request::Apply)));
+    }
+
+    #[test]
+    fn a_review_without_room_for_the_changes_shows_no_end() {
+        let mut app = connected(false);
+        go_to(&mut app, "BZ3");
+        press(&mut app, &[KeyCode::Enter, KeyCode::Down, KeyCode::Enter]);
+        review(&mut app, &[]);
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        terminal.draw(|frame| assert_eq!(draw(frame, &app), None)).unwrap();
+    }
+
+    #[test]
+    fn a_long_result_scrolls() {
+        let mut app = connected(false);
+        let problem: String = (0..50).map(|line| format!("line {line};\n")).collect();
+        app.receive(News::Failed { problem, zones: None });
+        let text = show(&mut app);
+        assert!(text.contains("line 0;") && !text.contains("line 49;"), "{text}");
+        assert!(text.contains("more line(s) below"), "{text}");
+        press(&mut app, &[KeyCode::End]);
+        let text = show(&mut app);
+        assert!(!text.contains("line 0;") && text.contains("line 49;"), "{text}");
+    }
+
+    #[test]
     fn progress_and_result_are_shown() {
         let mut app = connected(false);
         app.page = Page::Busy { text: String::new(), percent: None, changing: true };
@@ -366,13 +460,13 @@ mod tests {
         for page in [
             app.page.clone(),
             Page::Values { value: 200 },
-            Page::Review { dangers: Vec::new(), scroll: 0, typed: String::new() },
+            Page::Review { dangers: Vec::new(), scroll: Scroll::default(), typed: String::new() },
             Page::Start { address: 1 },
         ] {
             app.page = page;
             for size in [(1, 1), (20, 5), (80, 24)] {
                 let mut terminal = Terminal::new(TestBackend::new(size.0, size.1)).unwrap();
-                terminal.draw(|frame| draw(frame, &app)).unwrap();
+                terminal.draw(|frame| _ = draw(frame, &app)).unwrap();
             }
         }
     }

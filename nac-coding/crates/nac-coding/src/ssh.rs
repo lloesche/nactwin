@@ -34,13 +34,16 @@ impl fmt::Display for Address {
 /// `ssh` with the arguments that run `command` on the unit.
 ///
 /// The unit's root has no password. Keys aren't offered: it refuses a login after a few wrong ones.
-/// `ssh` never asks anything, since it would do so in the middle of the text interface.
+/// `ssh` never asks anything, since it would do so in the middle of the text interface. It shares no
+/// connection: the process it would leave behind for that keeps its error output open.
 fn arguments(address: &Address, command: &str) -> Vec<String> {
     let port = address.port.to_string();
     let mut arguments = vec!["-T", "-p", &port, "-l", "root"];
     for option in [
         "PubkeyAuthentication=no",
         "BatchMode=yes",
+        "ControlMaster=no",
+        "ControlPath=none",
         "StrictHostKeyChecking=accept-new",
         "ConnectTimeout=10",
         "ServerAliveInterval=5",
@@ -117,7 +120,8 @@ pub struct Connection {
 }
 
 /// Copies the agent to the unit's `/tmp`, which is in its memory, and starts it. The unit deletes
-/// it when it ends, also if that is because the connection broke.
+/// it when it ends, also if that is because the connection broke. Only if it can't be started
+/// because the second login fails does it stay there.
 pub fn connect(address: &Address) -> Result<Connection> {
     let agent = AGENT.ok_or_else(|| {
         Message::new(
@@ -135,8 +139,17 @@ pub fn connect(address: &Address) -> Result<Connection> {
     Ok(Connection { client: Some(Client::new(input, output)), ssh })
 }
 
+/// The command that stores its input, `len` bytes, as the program `path`. If the connection breaks,
+/// the input just ends, so only the length tells that something is missing.
+fn copy_command(path: &str, len: usize) -> String {
+    format!(
+        "cat >{path} && [ $(wc -c <{path}) -eq {len} ] && chmod 700 {path} || \
+         {{ rm -f {path}; exit 1; }}"
+    )
+}
+
 fn copy(address: &Address, agent: &[u8], path: &str) -> Result<()> {
-    let mut ssh = Ssh::start(address, &format!("cat >{path} && chmod 700 {path}"))?;
+    let mut ssh = Ssh::start(address, &copy_command(path, agent.len()))?;
     let mut input = ssh.child.stdin.take().expect("piped");
     let sent = input.write_all(agent);
     drop(input);
@@ -212,6 +225,7 @@ mod tests {
         let arguments = arguments(&address, "true").join(" ");
         assert!(arguments.starts_with("-T -p 2222 -l root -o PubkeyAuthentication=no "));
         assert!(arguments.contains("-o BatchMode=yes"));
+        assert!(arguments.contains("-o ControlMaster=no -o ControlPath=none"));
         assert!(arguments.ends_with(" 127.0.0.1 true"));
     }
 
