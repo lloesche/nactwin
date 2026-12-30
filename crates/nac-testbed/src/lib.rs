@@ -38,6 +38,7 @@
 
 mod base;
 mod car;
+mod picture;
 mod slots;
 mod unit;
 
@@ -51,9 +52,10 @@ pub use car::{AidResponse, Car};
 pub use nac_emu::Watchdog;
 pub use nac_emu::shell::{ShellError, ShellOutput};
 pub use nac_vuc::can::{
-    AidFaults, DriveButton, DrivingAids, DrivingState, DrivingTelemetry, ForwardGear, Gear,
-    Ignition, LifePhase,
+    AidFaults, ClusterDisplayMode, DriveButton, DrivingAids, DrivingState, DrivingTelemetry,
+    ForwardGear, Gear, Ignition, LifePhase,
 };
+pub use picture::Picture;
 pub use slots::{DEFAULT_MAX_UNITS, MAX_UNITS_ENV};
 pub use unit::{DEFAULT_BOOT_TIMEOUT, DEFAULT_SLOT_TIMEOUT, Options, Screen, TestUnit};
 

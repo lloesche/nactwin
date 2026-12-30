@@ -12,10 +12,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use nac_gnss::fix::Fix;
+use nac_gnss::host::PositionLink;
 use nac_link::Traffic;
 use nac_vuc::can::{
-    AidFaults, ButtonInput, DriveButton, DrivingAids, DrivingState, Gear, Ignition, LifePhase,
-    Vehicle,
+    AidFaults, ButtonInput, ClusterDisplayMode, DriveButton, DrivingAids, DrivingState, Gear,
+    Ignition, LifePhase, Vehicle,
 };
 use nac_vuc::controls::{ControlLink, Event};
 use nac_vuc::protocol::HostMessage;
@@ -41,6 +43,7 @@ pub enum AidResponse {
 #[derive(Debug)]
 pub struct Car<'a> {
     vehicle: &'a mut Vehicle,
+    acceleration: &'a mut (f32, f32),
 }
 
 impl Car<'_> {
@@ -121,6 +124,21 @@ impl Car<'_> {
     pub fn set_aid_faults(&mut self, faults: AidFaults) {
         self.vehicle.aid_faults = faults;
     }
+
+    /// Sets the instrument cluster's LVDS2 display mode request (CAN `0x2D7`).
+    pub fn set_cluster_display(&mut self, mode: ClusterDisplayMode) {
+        self.vehicle.cluster_display = mode;
+    }
+
+    /// Sets longitudinal and lateral acceleration in standard gravities (`g`) fed to the emulated
+    /// onboard accelerometer (`/dev/i2c-0` `0x18`): positive `forward_g` accelerates forward,
+    /// negative brakes; positive `sideways_g` turns left, negative turns right.
+    ///
+    /// Non-finite values are treated as `0.0`; magnitudes are clamped to `±4.0 g`.
+    pub fn set_acceleration(&mut self, forward_g: f32, sideways_g: f32) {
+        let clamp_g = |v: f32| if v.is_finite() { v.clamp(-4.0, 4.0) } else { 0.0 };
+        *self.acceleration = (clamp_g(forward_g), clamp_g(sideways_g));
+    }
 }
 
 /// Queued driving-aid response action delivered by the aid-response thread once `when` is reached.
@@ -136,6 +154,7 @@ struct PendingAid {
 #[derive(Debug, Default)]
 pub(crate) struct SharedCar {
     pub vehicle: Vehicle,
+    pub acceleration: (f32, f32),
     pub responses: HashMap<DriveButton, AidResponse>,
     pub buttons: ButtonInput,
     pending_aids: Vec<PendingAid>,
@@ -194,10 +213,16 @@ impl CarSession {
     /// updates cannot reorder on the wire.
     pub(crate) fn set_car(&self, mutate: impl FnOnce(&mut Car<'_>)) {
         let mut guard = self.shared.0.lock().unwrap_or_else(|e| e.into_inner());
-        let mut car = Car { vehicle: &mut guard.vehicle };
+        let prev_accel = guard.acceleration;
+        let SharedCar { vehicle, acceleration, .. } = &mut *guard;
+        let mut car = Car { vehicle, acceleration };
         mutate(&mut car);
+        let accel_changed = guard.acceleration != prev_accel;
         for msg in snapshot_messages(&guard.vehicle) {
             self.link.send(&msg);
+        }
+        if accel_changed {
+            self.shared.1.notify_all();
         }
     }
 
@@ -261,6 +286,7 @@ fn snapshot_messages(vehicle: &Vehicle) -> Vec<HostMessage> {
         HostMessage::Language(vehicle.language),
         HostMessage::Aids(vehicle.aids),
         HostMessage::AidFaults(vehicle.aid_faults),
+        HostMessage::ClusterDisplay(vehicle.cluster_display),
     ];
     if vehicle.has_been_driven {
         out.push(HostMessage::Driving(DrivingState {
@@ -361,6 +387,141 @@ fn run_aid_sender(shared: Arc<(Mutex<SharedCar>, Condvar)>, link: Arc<ControlLin
     }
 }
 
+/// Standard gravity in m/s² (matching `nac_gnss::motion`).
+const G: f64 = 9.806_65;
+
+/// Step interval for feeding synthetic GNSS fixes that produce the requested acceleration in
+/// `nac-gnssd`'s `Motion::update` (must stay well above `nac_gnss::motion::MIN_DT_SECS`).
+const POSITION_TICK: Duration = Duration::from_millis(200);
+
+/// Pure kinematic integrator turning requested `(forward_g, sideways_g)` into a sequence of
+/// valid [`Fix`] updates whose finite differences yield those exact accelerations in
+/// `nac_gnss::motion::Motion`.
+#[derive(Clone, Copy, Debug)]
+struct AccelMotion {
+    fix: Fix,
+}
+
+impl Default for AccelMotion {
+    fn default() -> Self {
+        Self { fix: Fix::PARKED }
+    }
+}
+
+impl AccelMotion {
+    /// Advances `self.fix` over `dt_secs` to produce `(forward_g, sideways_g)` in `Motion::update`.
+    fn step(&mut self, dt_secs: f64, forward_g: f32, sideways_g: f32) -> Fix {
+        if forward_g == 0.0 && sideways_g == 0.0 {
+            return self.fix;
+        }
+        let dt = dt_secs.max(0.05);
+        let forward_ms2 = f64::from(forward_g) * G;
+        let lateral_ms2 = f64::from(sideways_g) * G;
+
+        // Keep speed above `MIN_TURNING_SPEED` when lateral acceleration is requested so yaw rate
+        // is always well-defined, and within `[0, 90] m/s` so `Fix::is_valid()` holds.
+        let base_speed = if sideways_g != 0.0 && self.fix.speed < 10.0 {
+            15.0
+        } else if forward_g < 0.0 && self.fix.speed < 5.0 {
+            45.0
+        } else {
+            self.fix.speed
+        };
+        let next_speed = (base_speed + forward_ms2 * dt).clamp(0.0, 90.0);
+
+        let yaw_rad_s = if next_speed >= 1.0 { lateral_ms2 / next_speed } else { 0.0 };
+        let next_course = (self.fix.course - yaw_rad_s.to_degrees() * dt).rem_euclid(360.0);
+
+        // Advance lat/lon modestly along the heading so fixes remain geographically consistent.
+        let rad = next_course.to_radians();
+        let d_lat = (next_speed * dt * rad.cos()) / 111_320.0;
+        let cos_lat = self.fix.latitude.to_radians().cos().abs().max(0.1);
+        let d_lon = (next_speed * dt * rad.sin()) / (111_320.0 * cos_lat);
+
+        self.fix = Fix {
+            latitude: self.fix.latitude + d_lat,
+            longitude: self.fix.longitude + d_lon,
+            altitude: self.fix.altitude,
+            speed: next_speed,
+            course: next_course,
+        };
+        self.fix
+    }
+}
+
+/// Drives [`PositionLink`] from [`SharedCar::acceleration`] so tests can apply car g-forces
+/// without managing GNSS fixes directly.
+pub(crate) struct PositionFeeder {
+    shared: Arc<(Mutex<SharedCar>, Condvar)>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl PositionFeeder {
+    pub(crate) fn spawn(
+        addr: SocketAddr,
+        shared: Arc<(Mutex<SharedCar>, Condvar)>,
+    ) -> io::Result<Self> {
+        let state = Arc::clone(&shared);
+        let thread = thread::Builder::new()
+            .name("nac-testbed-pos".into())
+            .spawn(move || run_position_feeder(addr, state))?;
+        Ok(Self { shared, thread: Some(thread) })
+    }
+
+    pub(crate) fn stop(&mut self) {
+        {
+            let mut guard = self.shared.0.lock().unwrap_or_else(|e| e.into_inner());
+            guard.stop_timers = true;
+            self.shared.1.notify_all();
+        }
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for PositionFeeder {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn run_position_feeder(addr: SocketAddr, shared: Arc<(Mutex<SharedCar>, Condvar)>) {
+    let pos = PositionLink::spawn(addr, Fix::PARKED);
+    let mut motion = AccelMotion::default();
+    let mut last_tick = Instant::now();
+    let mut was_moving = false;
+    let (lock, cv) = &*shared;
+
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        if guard.stop_timers {
+            return;
+        }
+        let (fg, sg) = guard.acceleration;
+        let moving = fg != 0.0 || sg != 0.0;
+        if moving || was_moving {
+            let now = Instant::now();
+            let dt = now.saturating_duration_since(last_tick).as_secs_f64();
+            last_tick = now;
+            let fix = motion.step(dt, fg, sg);
+            was_moving = moving;
+            drop(guard);
+            pos.move_to(fix, true);
+            guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.stop_timers {
+                return;
+            }
+            let (next, _) =
+                cv.wait_timeout(guard, POSITION_TICK).unwrap_or_else(|e| e.into_inner());
+            guard = next;
+        } else {
+            last_tick = Instant::now();
+            guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::{BufRead, BufReader, Write};
@@ -374,18 +535,61 @@ mod tests {
     fn ignition_on_resets_stop_start_only_on_off_to_on_edge() {
         let mut vehicle = Vehicle::default();
         vehicle.aids.stop_start = false;
+        let mut accel = (0.0, 0.0);
         {
-            let mut car = Car { vehicle: &mut vehicle };
+            let mut car = Car { vehicle: &mut vehicle, acceleration: &mut accel };
             car.set_ignition(Ignition::On);
         }
         assert!(!vehicle.aids.stop_start);
 
         {
-            let mut car = Car { vehicle: &mut vehicle };
+            let mut car = Car { vehicle: &mut vehicle, acceleration: &mut accel };
             car.set_ignition(Ignition::Off);
             car.set_ignition(Ignition::On);
         }
         assert!(vehicle.aids.stop_start);
+    }
+
+    #[test]
+    fn accel_motion_produces_requested_forward_and_lateral_g_in_gnss_motion() {
+        use nac_gnss::motion::Motion;
+
+        let mut integ = AccelMotion::default();
+        let mut motion = Motion::default();
+        let mut t = 0.0;
+
+        // Seed at rest.
+        let rest = motion.update(t, &integ.step(0.2, 0.0, 0.0));
+        assert!(rest.acceleration[0].abs() < 1e-6);
+        assert!(rest.acceleration[1].abs() < 1e-6);
+
+        // Accelerate forward at 0.35 g and turn left at 0.45 g: after one warm-up step to establish
+        // turning speed, steady steps must reproduce both axes accurately.
+        for _ in 0..3 {
+            t += 0.2;
+            let fix = integ.step(0.2, 0.35, 0.45);
+            assert!(fix.is_valid(), "generated fix must be valid: {fix:?}");
+            let _ = motion.update(t, &fix);
+        }
+        t += 0.2;
+        let fix = integ.step(0.2, 0.35, 0.45);
+        let inertia = motion.update(t, &fix);
+        assert!(
+            (inertia.acceleration[0] / G - 0.35).abs() < 0.02,
+            "got {:?}",
+            inertia.acceleration
+        );
+        assert!(
+            (inertia.acceleration[1] / G - 0.45).abs() < 0.02,
+            "got {:?}",
+            inertia.acceleration
+        );
+
+        // Returning to (0, 0) yields zero acceleration immediately without a braking spike.
+        t += 0.2;
+        let calm = motion.update(t, &integ.step(0.2, 0.0, 0.0));
+        assert!(calm.acceleration[0].abs() < 1e-6);
+        assert!(calm.acceleration[1].abs() < 1e-6);
     }
 
     #[test]
@@ -402,7 +606,7 @@ mod tests {
             assert_eq!(line.trim(), "hello 1");
             stream.write_all(b"hello 1\noperational\n").unwrap();
 
-            for _ in 0..5 {
+            for _ in 0..6 {
                 line.clear();
                 reader.read_line(&mut line).unwrap();
             }

@@ -2162,9 +2162,11 @@ version = "0.1.0"
 dependencies = [
  "log",
  "nac-emu",
+ "nac-gnss",
  "nac-link",
  "nac-lvds",
  "nac-vuc",
+ "png",
  "thiserror 2.0.21",
 ]
 

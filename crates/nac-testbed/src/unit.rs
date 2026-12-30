@@ -19,7 +19,8 @@ use nac_vuc::can::DriveButton;
 
 use crate::Error;
 use crate::base::{BaseLock, PreparedBase, resolve_base_dir};
-use crate::car::{AidResponse, Car, CarSession, SharedCar};
+use crate::car::{AidResponse, Car, CarSession, PositionFeeder, SharedCar};
+use crate::picture::Picture;
 use crate::slots::{UnitSlot, configured_max_units, slot_root_beside};
 
 /// Default time allowed for a prepared unit to boot to `operational` and answer on `hvc0`.
@@ -32,6 +33,8 @@ const TAP_HOLD: Duration = Duration::from_millis(80);
 const TOUCH_READY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Timeout for a QMP `screendump` command.
 const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Polling interval for [`TestUnit::wait_for_picture`].
+const PICTURE_POLL_INTERVAL: Duration = Duration::from_millis(400);
 /// Polling interval for the background [`Machine`] lifecycle thread.
 const MACHINE_POLL_INTERVAL: Duration = Duration::from_millis(200);
 /// Maximum number of trailing lines included from `serial.log` / `qemu.log` on failure.
@@ -138,6 +141,7 @@ struct Running {
     endpoints: Endpoints,
     poller: PollerGuard,
     car: CarSession,
+    position: PositionFeeder,
     touch: TouchLink,
 }
 
@@ -154,9 +158,12 @@ impl Running {
         let poller = PollerGuard::spawn(machine)?;
         let car = CarSession::spawn(endpoints.vuc, Arc::clone(shared_car))
             .map_err(|source| Error::Io { what: "spawning VUC worker thread".into(), source })?;
+        let position = PositionFeeder::spawn(endpoints.position, Arc::clone(shared_car)).map_err(
+            |source| Error::Io { what: "spawning position feeder thread".into(), source },
+        )?;
         let touch = TouchLink::spawn(endpoints.touch, || {});
 
-        Ok(Self { endpoints, poller, car, touch })
+        Ok(Self { endpoints, poller, car, position, touch })
     }
 
     /// Abruptly kills QEMU immediately (before tearing down host links so the guest has zero
@@ -164,6 +171,7 @@ impl Running {
     fn kill(mut self) {
         self.poller.kill_now();
         self.car.stop();
+        self.position.stop();
         drop(self.touch);
     }
 }
@@ -480,6 +488,21 @@ impl TestUnit {
             }
             Err(err) => Err(err),
         }
+    }
+
+    /// Polls `screen` via [`TestUnit::screenshot`] until `predicate` returns `true` for the
+    /// decoded [`Picture`], or `timeout` elapses.
+    pub fn wait_for_picture(
+        &self,
+        screen: Screen,
+        timeout: Duration,
+        mut predicate: impl FnMut(&Picture) -> bool,
+    ) -> Result<Picture, Error> {
+        self.wait_until(timeout, PICTURE_POLL_INTERVAL, |unit| {
+            let png = unit.screenshot(screen)?;
+            let picture = Picture::from_png(png).map_err(Error::Screenshot)?;
+            Ok(predicate(&picture).then_some(picture))
+        })
     }
 
     /// Cuts the unit's 12 V power immediately: kills QEMU without syncing guest filesystems or

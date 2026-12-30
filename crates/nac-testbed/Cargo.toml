@@ -9,9 +9,11 @@ publish.workspace = true
 [dependencies]
 log = "0.4"
 nac-emu = { path = "../nac-emu" }
+nac-gnss = { path = "../nac-gnss" }
 nac-link = { path = "../nac-link" }
 nac-lvds = { path = "../nac-lvds" }
 nac-vuc = { path = "../nac-vuc" }
+png = { version = "0.18", default-features = false }
 thiserror.workspace = true
 
 [dev-dependencies]
