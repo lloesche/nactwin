@@ -17,7 +17,7 @@ and handles touch, steering-wheel and panel input.
 | Init | systemd 204 via `early-init` | unchanged, started by `nac-init` |
 | GPIOs | the i.MX6's seven banks, used by kernel drivers and through sysfs | the same lines at the same numbers, their other end for the emulated peripherals at `/dev/nac-gpio` ([gpio.md](gpio.md)) |
 | NAND | raw NAND, 1 GiB (4 KiB pages with 224 bytes OOB, 256 KiB eraseblocks): `mtd0` the raw partition of the firmware's block manager NBA, `mtd1` oops records, `mtd2` UBI | a disk image of the same chip, data and OOB, presented by the guest kernel's `nac-nand` driver with the unit's partitions and device tree node, written through like flash ([nand.md](nand.md)) |
-| Root filesystem | read-only UBIFS on NAND | the update's `rootfs.fsn` copied unchanged into a UBI volume, under an overlayfs whose writable layer holds the emulation overlay ([`nac-image::emulation`](../crates/nac-image/src/emulation.rs)) |
+| Root filesystem | read-only UBIFS on NAND | the update's `rootfs.fsn` copied unchanged into a UBI volume, under an overlayfs whose writable layer holds the emulation overlay ([`nac-image::emulation`](../crates/nac-image/src/emulation.rs)), remounted read-only before handover so `/` starts read-only while `remount,rw` and `remount,ro` work afterwards |
 | Writable state | UBI volumes `ubi0_17` (persistence) and `ubi0_60` (`/var`, `/opt`) | the same volumes, initial contents from [`nac-image`](../crates/nac-image) |
 | eMMC | `mmcblk1`: raw storage for the image I/O service (p1), the read-only datastore (p2: HMI resources, radio logos, speech, maps) and a read-write one (p3), ext4, mounted by the firmware's `early-init-emmc.sh` | the update partitions and formats the blank image as on the unit. Synchronous SD host probing keeps it at `mmcblk1`; see [eMMC](#emmc) |
 | Maps | installed by the navigation from a map update into the datastore's navigation folder (`/media/datastore/nav`) | an ext2 image of that folder with the map update installed, built on the host and mounted over it read-only; see [Maps](#maps) |
@@ -267,14 +267,16 @@ at every boot:
    [Overlay manifest](#overlay-manifest)), mounts the production root filesystem read-only under
    an overlayfs (`xino=off`, so 64-bit inode numbers do not overflow EGLIBC 2.11), applies the
    emulation overlay and the payload (both idempotent: unchanged files aren't rewritten), shortens
-   the kernel's writeback delay so file changes reach the NAND within seconds, registers
-   `/qemu-arm` in `binfmt_misc` (`FPC`, keeping the interpreter open across the root switch with
-   preserved `argv[0]` and set-user-ID credentials; see [usermode.md](usermode.md#boot)), and
-   switches into the new root as the unit's kernel initramfs does: its tmpfs on `/tmp`, `/run` and
-   `/dev/shm` move along (the firmware's `early-init` starts D-Bus in them before systemd), the
-   emulated hardware powers on, the DSP's boot `avDiranaBoot` starts, and `init=` (`/sbin/init`,
-   the firmware's `early-init`) replaces `nac-init` as PID 1 (see
-   [boot.md](boot.md#in-the-emulator)).
+   the kernel's writeback delay so file changes reach the NAND within seconds, remounts the
+   overlay read-only before handover (so `/` is read-only when the firmware starts, matching the
+   unit's read-only UBIFS root, while `mount -o remount,rw /` and `remount,ro /` work afterwards),
+   registers `/qemu-arm` in `binfmt_misc` (`FPC`, keeping the interpreter open across the root
+   switch with preserved `argv[0]` and set-user-ID credentials; see
+   [usermode.md](usermode.md#boot)), and switches into the new root as the unit's kernel initramfs
+   does: its tmpfs on `/tmp`, `/run` and `/dev/shm` move along (the firmware's `early-init` starts
+   D-Bus in them before systemd), the emulated hardware powers on, the DSP's boot `avDiranaBoot`
+   starts, and `init=` (`/sbin/init`, the firmware's `early-init`) replaces `nac-init` as PID 1
+   (see [boot.md](boot.md#in-the-emulator)).
 
 It announces the system it starts on the console (`nac-init: booting the production system`,
 `… the update system`), where the `nactwin` app reads it.

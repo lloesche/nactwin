@@ -11,7 +11,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-pub use libc::{MS_MOVE, MS_RDONLY};
+pub use libc::{MS_MOVE, MS_RDONLY, MS_REMOUNT};
 
 fn cstr(text: impl AsRef<[u8]>) -> io::Result<CString> {
     CString::new(text.as_ref()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))

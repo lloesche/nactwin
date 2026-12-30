@@ -24,9 +24,10 @@
 //!    from the overlay's writable layer what an earlier boot's emulation overlay and payload
 //!    installed and this boot's no longer declare (see [`nac_image::manifest`]), mount the
 //!    production root filesystem read-only under an overlayfs, apply the emulation overlay and
-//!    the host's payload into it, switch into it, power on the emulated hardware, start the
-//!    DSP's boot and run the firmware's init, as the unit's kernel initramfs does (see
-//!    [`handover`]).
+//!    the host's payload into it, remount the overlay read-only (matching the real unit's
+//!    read-only UBIFS root while allowing `remount,rw` and `remount,ro` afterwards), switch into
+//!    it, power on the emulated hardware, start the DSP's boot and run the firmware's init, as the
+//!    unit's kernel initramfs does (see [`handover`]).
 //!
 //! Progress goes to the console, where the system each start boots is announced; a fatal error
 //! stops the boot with a message instead of letting the kernel panic and reboot.
@@ -268,6 +269,11 @@ fn prepare_production(
     fs::write("/proc/sys/vm/dirty_expire_centisecs", "300")
         .and_then(|()| fs::write("/proc/sys/vm/dirty_writeback_centisecs", "100"))
         .context("shortening the writeback delay")?;
+    // Match the real unit, which mounts `/` as read-only UBIFS: remount the overlay read-only
+    // before handover while nothing holds files open on it, keeping the writable upper layer
+    // attached so `mount -o remount,rw /` and `remount,ro /` work afterwards.
+    sys::mount("", root, None, sys::MS_REMOUNT | sys::MS_RDONLY, None)
+        .context("remounting the overlay root read-only")?;
     Ok(())
 }
 

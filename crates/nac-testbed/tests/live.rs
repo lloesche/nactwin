@@ -80,15 +80,17 @@ fn cut_power_keeps_flushed_data_and_loses_unflushed_data_on_emmc_and_nand() {
 
     let emmc_synced = "/mnt/mmc_ovip_rw/nac-testbed-synced.txt";
     let emmc_unsynced = "/mnt/mmc_ovip_rw/nac-testbed-unsynced.txt";
-    // `/etc` is backed by the writable UBIFS overlay on NAND (where drop-ins and coding live).
-    let nand_synced = "/etc/nac-testbed-nand-synced.txt";
-    let nand_unsynced = "/etc/nac-testbed-nand-unsynced.txt";
+    // `/mnt/oip_rw_data` is the writable UBIFS volume (`ubi0_60`) on NAND.
+    let nand_synced = "/mnt/oip_rw_data/nac-testbed-nand-synced.txt";
+    let nand_unsynced = "/mnt/oip_rw_data/nac-testbed-nand-unsynced.txt";
 
     // Confirm eMMC read-write datastore and NAND UBIFS are mounted before writing.
     let mp_emmc =
         unit.exec("grep -q ' /mnt/mmc_ovip_rw ' /proc/mounts", Duration::from_secs(10)).unwrap();
     assert_eq!(mp_emmc.exit_code, 0, "eMMC not mounted: {}", mp_emmc.stdout);
-    let mp_nand = unit.exec("grep -q ' ubifs ' /proc/mounts", Duration::from_secs(10)).unwrap();
+    let mp_nand = unit
+        .exec("grep -q ' /mnt/oip_rw_data ubifs ' /proc/mounts", Duration::from_secs(10))
+        .unwrap();
     assert_eq!(mp_nand.exit_code, 0, "NAND UBIFS not mounted: {}", mp_nand.stdout);
 
     // Write and explicitly sync one file on eMMC and one on NAND UBIFS.
@@ -150,6 +152,67 @@ fn cut_power_keeps_flushed_data_and_loses_unflushed_data_on_emmc_and_nand() {
     assert_ne!(
         lost_nand.stdout, "nand-unflushed\n",
         "unflushed NAND data must not survive an immediate power cut"
+    );
+}
+
+#[test]
+#[ignore = "requires a prepared read-only test machine (set NACTWIN_TEST_MACHINE)"]
+fn root_starts_read_only_and_remount_rw_write_remount_ro_persists_across_power_cut() {
+    let mut unit = TestUnit::start().expect("start test unit");
+    let marker = "/etc/nac-testbed-root-ro.txt";
+
+    // `/` starts read-only, matching the real unit's read-only UBIFS root.
+    assert_root_mount_option(&unit, "ro", "at initial boot");
+    let ro_write = unit
+        .exec(&format!("printf 'blocked\\n' > {marker}"), Duration::from_secs(10))
+        .expect("probe read-only write");
+    assert_ne!(ro_write.exit_code, 0, "writing to read-only / must fail: {}", ro_write.stdout);
+
+    // Remount writable, write and sync a file, then remount read-only again (no EBUSY).
+    let remount_rw = unit.exec("mount -o remount,rw / 2>&1", Duration::from_secs(10)).unwrap();
+    assert_eq!(remount_rw.exit_code, 0, "remount,rw failed: {}", remount_rw.stdout);
+    assert_root_mount_option(&unit, "rw", "after remount,rw");
+
+    let write = unit
+        .exec(&format!("printf 'persisted-root-ro\\n' > {marker} && sync"), Duration::from_secs(15))
+        .expect("write marker on rw /");
+    assert_eq!(write.exit_code, 0, "write on rw / failed: {}", write.stdout);
+
+    let remount_ro = unit.exec("mount -o remount,ro / 2>&1", Duration::from_secs(10)).unwrap();
+    assert_eq!(remount_ro.exit_code, 0, "remount,ro failed: {}", remount_ro.stdout);
+    assert_root_mount_option(&unit, "ro", "after remount,ro");
+
+    let ro_write_after = unit
+        .exec(&format!("printf 'blocked-again\\n' > {marker}"), Duration::from_secs(10))
+        .expect("probe read-only write after remount,ro");
+    assert_ne!(
+        ro_write_after.exit_code, 0,
+        "writing to / after remount,ro must fail: {}",
+        ro_write_after.stdout
+    );
+
+    // Cut 12 V power and reboot on the same overlay: `/` is read-only again and the file persists.
+    unit.cut_power().expect("cut power");
+    unit.reboot().expect("reboot on same overlay");
+
+    assert_root_mount_option(&unit, "ro", "after reboot");
+    let persisted = unit.exec(&format!("cat {marker}"), Duration::from_secs(20)).unwrap();
+    assert_eq!(persisted.exit_code, 0, "marker file must persist across power cut");
+    assert_eq!(persisted.stdout, "persisted-root-ro\n");
+}
+
+fn assert_root_mount_option(unit: &TestUnit, expected: &str, when: &str) {
+    let out = unit
+        .exec(
+            "awk '$2 == \"/\" { opts=$4 } END { print opts }' /proc/mounts",
+            Duration::from_secs(10),
+        )
+        .expect("read /proc/mounts");
+    assert_eq!(out.exit_code, 0, "awk /proc/mounts failed: {}", out.stdout);
+    let opts = out.stdout.trim();
+    assert!(
+        opts.split(',').any(|opt| opt == expected),
+        "expected `/` to have mount option `{expected}` {when}, got `{opts}`"
     );
 }
 
