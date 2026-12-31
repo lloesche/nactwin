@@ -51,32 +51,33 @@ static unsigned record[1024] __attribute__((aligned(8)));
 static int run(void)
 {
     static const unsigned commands[] = {
-        /* PCM, timer and control, failures 1..20. */
+        /* PCM, timer and control, failures 1..22. */
         0x00004112, 0x00004140, 0x00004142, 0x00004143, 0x40044103,
-        0x40045402, 0x40045532, 0x80044100, 0x80044121, 0x80045500,
-        0x80045530, 0x80104132, 0x806c4120, 0x81204101, 0x81785501,
-        0xc0684113, 0xc0844123, 0xc1205531, 0xc25c4110, 0xc25c4111,
-        /* Input and uinput, failures 21..39. */
+        0x40044146, 0x40044149, 0x40045402, 0x40045532, 0x80044100,
+        0x80044121, 0x80045500, 0x80045530, 0x80104132, 0x806c4120,
+        0x81204101, 0x81785501, 0xc0684113, 0xc0844123, 0xc1205531,
+        0xc25c4110, 0xc25c4111,
+        /* Input and uinput, failures 23..41. */
         0x00005501, 0x40045564, 0x40045565, 0x40045567, 0x4004556e,
         0x401c5504, 0x405c5503, 0x80084523, 0x80184540, 0x80184541,
         0x80184558, 0x8018456f, 0x80184575, 0x80184576, 0x80184579,
         0x80204520, 0x80614521, 0x8084450a, 0x81004506,
-        /* Flash and UBI, failures 40..48. */
+        /* Flash and UBI, failures 42..50. */
         0x00004d13, 0x40084d02, 0x40084d0b, 0x40084f00, 0x40186f40,
         0x40986f00, 0x80104d12, 0x80204d01, 0xc0184d16,
-        /* Graphics, failures 49..58. */
+        /* Graphics, failures 51..60. */
         0x00004602, 0x00004611, 0x40086409, 0xc0086448, 0xc010640c,
         0xc0106441, 0xc010644b, 0xc0186449, 0xc0386444, 0xc0406442,
-        /* Watchdog, failures 59..62. */
+        /* Watchdog, failures 61..64. */
         0x80045704, 0x80045705, 0x80285700, 0xc0045706,
-        /* Autofs, failures 63..69. */
+        /* Autofs, failures 65..71. */
         0xc0189371, 0xc0189372, 0xc0189373, 0xc0189374, 0xc0189376,
         0xc0189377, 0xc018937a,
-        /* Cryptodev, failures 70..74. */
+        /* Cryptodev, failures 72..76. */
         0x40046367, 0x8004636a, 0xc01c6366, 0xc01c6368, 0xc10c636b,
-        /* Miscellaneous services, failures 75..79. */
+        /* Miscellaneous services, failures 77..81. */
         0x00005331, 0x00005437, 0x00008923, 0x00008983, 0x40085203,
-        /* Watchdog and shared memory, failures 80..83. */
+        /* Watchdog and shared memory, failures 82..85. */
         0x80045701, 0x80045702, 0x80045707, 0x5f01,
     };
 

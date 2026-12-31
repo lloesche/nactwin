@@ -299,6 +299,22 @@ static int device(unsigned cmd, void *p)
         channel->step = 32;
         break;
     }
+    case SNDRV_PCM_IOCTL_REWIND:
+    case SNDRV_PCM_IOCTL_FORWARD: {
+        snd_pcm_uframes_t *frames = p;
+
+        if (*frames == 0xdeadbeefU) {
+            *frames = (snd_pcm_uframes_t)-EPIPE;
+            return -EPIPE;
+        }
+        if (*frames == 0xfeedfaceU) {
+            *frames = (snd_pcm_uframes_t)1UL << 32;
+            break;
+        }
+        assert(*frames == 4642);
+        *frames = cmd == SNDRV_PCM_IOCTL_REWIND ? 4600 : 4601;
+        break;
+    }
     case SNDRV_PCM_IOCTL_WRITEI_FRAMES:
     case SNDRV_PCM_IOCTL_READI_FRAMES: {
         struct snd_xferi *transfer = p;
@@ -615,6 +631,7 @@ static void test_pcm(void)
 static void test_pcm_frames(void)
 {
     static const unsigned plain[] = { 0x4122, 0x4141, 0x4144, 0x4147 };
+    static const unsigned moves[] = { 0x40044146, 0x40044149 };
     static const unsigned transfers[] = { 0x400c4150, 0x800c4151 };
 
     path = "/dev/snd/pcmC0D0p";
@@ -622,6 +639,34 @@ static void test_pcm_frames(void)
         assert(nac_ioctl(0, plain[i], 0) == 0);
     }
     assert(nac_ioctl(0, 0x40044145, 1) == 0);
+    for (unsigned i = 0; i < ARRAY_SIZE(moves); i++) {
+        uint32_t count = 4642;
+
+        memcpy(page, &count, sizeof(count));
+        assert(nac_ioctl(0, moves[i], 4096) == 0);
+        memcpy(&count, page, sizeof(count));
+        assert(count == 4600 + i);
+
+        /* Kernel error leaves the guest's count untouched. */
+        count = 0xdeadbeefU;
+        memcpy(page, &count, sizeof(count));
+        assert(nac_ioctl(0, moves[i], 4096) == -EPIPE);
+        memcpy(&count, page, sizeof(count));
+        assert(count == 0xdeadbeefU);
+
+        /* Returned count above 32 bits reports EOVERFLOW without clobbering guest memory. */
+        count = 0xfeedfaceU;
+        memcpy(page, &count, sizeof(count));
+        assert(nac_ioctl(0, moves[i], 4096) == -EOVERFLOW);
+        memcpy(&count, page, sizeof(count));
+        assert(count == 0xfeedfaceU);
+
+        /* Unmapped or read-only guest pointer fails with EFAULT before reaching the kernel. */
+        assert(nac_ioctl(0, moves[i], 8189) == -EFAULT);
+        read_only = true;
+        assert(nac_ioctl(0, moves[i], 4096) == -EFAULT);
+        read_only = false;
+    }
     for (unsigned i = 0; i < ARRAY_SIZE(transfers); i++) {
         /* The last 256 frames of the page, and one more. */
         uint32_t words[] = { 0, 4096 + 3072, 256 };
