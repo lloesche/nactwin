@@ -170,11 +170,14 @@ secondary 2, navigation, and phone; [`nac_dirana::dsp`](../crates/nac-dirana/src
   latency. Silence written directly by the ALSA core, and data from programs that never move
   `appl_ptr`, reach the shadow ring only when their period is next returned: up to one buffer
   late.
-- Tone, balance, fader, loudness, and ducking are not modelled yet (for CarPlay alternate audio,
-  reading the firmware shows the Dirana routing plugin attenuates the main mix by writing `40`
-  instead of `800` to Dirana3 Y-memory words `0x00f4_4088` and `0x00f4_4089`; not measured on
-  hardware). The radio, whose sound reaches the DSP straight from the tuner on the unit, plays on
-  the host at the primary channel's mute and volume ([broadcast.md](broadcast.md)).
+- Primary-channel attenuation for CarPlay spoken directions is modelled via Dirana3 Y-memory
+  words `0x00f4_4088` and `0x00f4_4089` (`Vol_ChanGainPFL`/`PFR`, averaged relative to their
+  `636` boot value, since both `nac-audio` and `nac-broadcast` apply one scalar gain per stream),
+  so radio and main media duck during directions while `imxspdif,0` stays at its own volume. The
+  values are what the firmware writes in the emulator; the loudness in a car was not measured. Tone,
+  balance, fader, loudness, and other ducking paths are not modelled yet. The radio, whose sound
+  reaches the DSP straight from the tuner on the unit, plays on the host at the primary channel's
+  mute, volume, and attenuation ([broadcast.md](broadcast.md)).
 
 ## Checking it
 

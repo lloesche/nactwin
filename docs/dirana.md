@@ -152,9 +152,10 @@ decodes for that PI.
   (`DIRANA_HERO_CONFIG`). On a provisioned unit the AM/FM core writes the tuner's mute
   in the DSP's memory on a seek.
 - Audio: the chip has no audio path of its own; `nac-diranad` forwards the per-stream gains
-  derived from the DSP's channels to the sound driver, which scales each playback stream before
-  QEMU mixes it ([sound.md](sound.md)). The first tuner's station plays from its live stream on
-  the host, as the tuner's mute and the primary channel's source, mute and volume say
+  derived from the DSP's channels (including primary-channel front gain attenuation during
+  CarPlay spoken directions) to the sound driver, which scales each playback stream before QEMU
+  mixes it ([sound.md](sound.md)). The first tuner's station plays from its live stream on the
+  host, as the tuner's mute and the primary channel's source, mute, volume, and attenuation say
   ([broadcast.md](broadcast.md)).
 - `nac-diranad` runs in the root CPU cgroup (`ControlGroup=cpu:/`, `Nice=-10`; see
   [emulator.md](emulator.md)) so the firmware's LUC boot cgroup policy cannot starve the I2C bus

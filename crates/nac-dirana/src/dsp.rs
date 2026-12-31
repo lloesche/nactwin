@@ -22,6 +22,11 @@ pub const MUTE: u32 = 0x00f4_409b;
 const TUNER_MUTE: u32 = 0x00f4_40e2;
 /// Primary channel's two volume gain stages.
 pub const VOLUME: [u32; 2] = [0x00f4_4084, 0x00f4_4085];
+/// Primary channel's front-left and front-right output gain words (`Vol_ChanGainPFL`,
+/// `Vol_ChanGainPFR`), lowered during CarPlay spoken directions.
+pub const CHANNEL_GAIN: [u32; 2] = [0x00f4_4088, 0x00f4_4089];
+/// What the firmware writes to `CHANNEL_GAIN` at boot: 0 dB, read back in the emulated unit.
+const CHANNEL_GAIN_BOOT: f32 = 636.0;
 
 /// Linear gain at the unit's maximum volume (30, `+2 dB`) for `CVolumeMain` channels (26.00 dB
 /// headroom, shared with `nac-broadcast`'s radio amplifier calibration).
@@ -42,6 +47,10 @@ pub struct ChannelSpec {
     pub mute: u32,
     /// Optional `(input_id, mute_word)` for an input's own mute (GP1 tuner mute).
     pub input_mute: Option<(u8, u32)>,
+    /// Optional front-left/right Y-memory channel gain words, averaged and divided by
+    /// `CHANNEL_GAIN_BOOT` (both `nac-audio` and `nac-broadcast` apply one scalar gain per
+    /// stream, not separate L/R gains; unwritten words default to 1.0, no upper clamp).
+    pub channel_gain: Option<[u32; 2]>,
     /// Linear DSP gain that maps to full scale (1.0) on the host.
     pub reference: f32,
 }
@@ -54,6 +63,7 @@ pub const CHANNELS: [ChannelSpec; 5] = [
         volume: &VOLUME,
         mute: MUTE,
         input_mute: Some((TUNER, TUNER_MUTE)),
+        channel_gain: Some(CHANNEL_GAIN),
         reference: MAIN_REFERENCE,
     },
     // Secondary 1 (`CSecChannel`)
@@ -62,6 +72,7 @@ pub const CHANNELS: [ChannelSpec; 5] = [
         volume: &[0x00f4_40b6, 0x00f4_40b7],
         mute: 0x00f4_40b8,
         input_mute: None,
+        channel_gain: None,
         reference: MAIN_REFERENCE,
     },
     // Secondary 2 (`CSecChannel2`)
@@ -70,6 +81,7 @@ pub const CHANNELS: [ChannelSpec; 5] = [
         volume: &[0x00f4_40d7, 0x00f4_40d8],
         mute: 0x00f4_40d9,
         input_mute: None,
+        channel_gain: None,
         reference: MAIN_REFERENCE,
     },
     // Navigation (`CNavChannel`, `0xAC` dest `0x00`)
@@ -78,6 +90,7 @@ pub const CHANNELS: [ChannelSpec; 5] = [
         volume: &[0x00f4_40bd],
         mute: 0x00f4_40c1,
         input_mute: None,
+        channel_gain: None,
         reference: NAV_PHO_REFERENCE,
     },
     // Phone (`CPhoChannel`, `0xAC` dest `0x01`)
@@ -86,6 +99,7 @@ pub const CHANNELS: [ChannelSpec; 5] = [
         volume: &[0x00f4_40c2],
         mute: 0x00f4_40c6,
         input_mute: None,
+        channel_gain: None,
         reference: NAV_PHO_REFERENCE,
     },
 ];
@@ -175,7 +189,11 @@ fn read_channel(
         .input_mute
         .is_some_and(|(id, mute_word)| selected == Some(id) && word(mute_word) == Some(0));
     let muted = word(spec.mute) == Some(0) || input_muted;
-    let gain = spec.volume.iter().map(|&at| word(at).map_or(0.0, fraction)).product::<f32>();
+    let att = spec.channel_gain.map_or(1.0, |words| {
+        let factor = |at| word(at).map_or(1.0, |v| (f32::from(v) / CHANNEL_GAIN_BOOT).max(0.0));
+        0.5 * (factor(words[0]) + factor(words[1]))
+    });
+    let gain = spec.volume.iter().map(|&at| word(at).map_or(0.0, fraction)).product::<f32>() * att;
     Channel { source: selected, muted, gain: gain.clamp(0.0, 1.0) }
 }
 
@@ -344,5 +362,77 @@ mod tests {
         assert_eq!(to_q15(0.5), 16384);
         assert_eq!(to_q15(1.0), 32768);
         assert_eq!(to_q15(1.5), 32768);
+    }
+
+    #[test]
+    fn primary_channel_gain_ducks_radio_and_main_streams_without_touching_secondary() {
+        let primary_with = |fl: Option<i16>, fr: Option<i16>| {
+            Primary::read(
+                |reg| (reg == SOURCE).then_some(TUNER),
+                move |at| match at {
+                    0x00f4_4084 => Some(512),
+                    0x00f4_4085 => Some(258), // product = 0.03149 (~half max)
+                    MUTE => Some(0x07ff),
+                    a if a == CHANNEL_GAIN[0] => fl,
+                    a if a == CHANNEL_GAIN[1] => fr,
+                    _ => None,
+                },
+            )
+        };
+        let base = primary_with(None, None).radio_level();
+        let boot = primary_with(Some(636), Some(636)).radio_level();
+        assert!((boot - base).abs() < 1e-6, "boot 636 is unity: {boot} vs {base}");
+
+        let ducked = primary_with(Some(40), Some(40)).radio_level();
+        assert!((ducked / base - 40.0 / 636.0).abs() < 1e-4, "duck 40/636: {}", ducked / base);
+
+        let mid_write = primary_with(Some(40), Some(636)).radio_level();
+        let expected_mid = 0.5 * (40.0 / 636.0 + 1.0);
+        assert!(
+            (mid_write / base - expected_mid).abs() < 1e-4,
+            "partial write averages L/R: {}",
+            mid_write / base
+        );
+
+        let restored = primary_with(Some(800), Some(800)).radio_level();
+        assert!(
+            (restored / base - 800.0 / 636.0).abs() < 1e-4,
+            "restore 800/636 (+2 dB, no upper clamp): {}",
+            restored / base
+        );
+
+        assert_eq!(primary_with(Some(0), Some(0)).radio_level(), 0.0);
+        assert_eq!(primary_with(Some(-40), Some(-40)).radio_level(), 0.0);
+
+        // Stream gains: Primary ducks on imxesai,0/1 while Secondary 1 (imxspdif,0) stays full,
+        // and full volume (vol 30) with restored 800 clamps cleanly to 1.0 (no clipping).
+        let sources = |dest| match dest {
+            0x20 => Some(17),
+            0x28 => Some(21),
+            _ => None,
+        };
+        let ducked_streams = stream_gains(sources, |at| match at {
+            0x00f4_4084 => Some(512),
+            0x00f4_4085 => Some(258),
+            MUTE => Some(0x07ff),
+            a if a == CHANNEL_GAIN[0] || a == CHANNEL_GAIN[1] => Some(40),
+            0x00f4_40b6 => Some(512),
+            0x00f4_40b7 => Some(258),
+            0x00f4_40b8 => Some(0x07ff),
+            _ => None,
+        });
+        assert!((ducked_streams[0] - 0.5 * (40.0 / 636.0)).abs() < 0.002);
+        assert!((ducked_streams[1] - 0.5 * (40.0 / 636.0)).abs() < 0.002);
+        assert!((ducked_streams[5] - 0.5).abs() < 0.01, "imxspdif,0 must not duck");
+
+        let full_restored = stream_gains(sources, |at| match at {
+            0x00f4_4084 => Some(512),
+            0x00f4_4085 => Some(516), // vol 30: product = 0.0630
+            MUTE => Some(0x07ff),
+            a if a == CHANNEL_GAIN[0] || a == CHANNEL_GAIN[1] => Some(800),
+            _ => None,
+        });
+        assert_eq!(full_restored[0], 1.0);
+        assert_eq!(to_q15(full_restored[0]), 32768);
     }
 }
