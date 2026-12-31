@@ -57,7 +57,7 @@ EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
 # guest, test and check need none.
 VENDOR_DIR ?= vendor
 FETCH := $(CARGO) run --release -p nac-fetch -- "$(VENDOR_DIR)"
-FETCH_TARGETS := $(addprefix fetch-,kernel qemu-arm openssh mesa bench qemu)
+FETCH_TARGETS := $(addprefix fetch-,kernel qemu-arm openssh mesa bench qemu soft-vpu)
 
 # Bundled radio data (crates/nac-broadcast/data/): CC BY-SA 4.0 transmitter catalogue + attribution,
 # and prefetched factual stream URLs from radio-browser.info (public domain).
@@ -130,7 +130,7 @@ GUEST_NATIVE_TARGET := $(GUEST_ARCH)-unknown-linux-musl
 GUEST_NATIVE_CRATES := nac-init nac-vucd nac-lvdsd nac-gnssd nac-diranad nac-csrd nac-mfid \
   nac-usbd guest-daemon nac-vlow-test nac-gpio-test nac-sound-test nac-mfi-test
 GUEST_NATIVE := $(addprefix -p ,$(GUEST_NATIVE_CRATES))
-GUEST_LIBRARIES := --workspace --exclude nac-bench $(addprefix --exclude ,$(GUEST_NATIVE_CRATES))
+GUEST_LIBRARIES := --workspace --exclude nac-bench --exclude soft-vpu $(addprefix --exclude ,$(GUEST_NATIVE_CRATES))
 GUEST_PROGRAMS := $(if $(CODE_PART),$(CODE_PART)/$(GUEST_ARCH),$(TARGET_DIR)/$(GUEST_NATIVE_TARGET)/release)
 GUEST_INIT := $(GUEST_PROGRAMS)/nac-init
 VUCD := $(GUEST_PROGRAMS)/nac-vucd
@@ -160,6 +160,10 @@ CARPLAY_HASH := $(FIRMWARE_LIBRARIES)/libnme_carplay_sha256.so
 # (guest/crates/soft-gpu/mesa/build.sh) into MESA (a tree of guest files). SOFT_GPU_PAYLOAD in
 # local.mk names another such tree to use instead. make run installs both only together: without
 # Mesa, the firmware keeps Vivante's EGL.
+# Opt-in software VPU decoder (guest/crates/soft-vpu) for test machines only: off by default,
+# never built by `make guest`/`make runtime`/`make release` or included in CI artifacts.
+SOFT_VPU_OPENH264_DIR ?= data/soft-vpu
+SOFT_VPU_LIB := $(TARGET_DIR)/armv7-unknown-linux-gnueabi/release/libvpu.so
 SOFT_GPU := $(FIRMWARE_LIBRARIES)/libegl.so
 MESA := data/soft-gpu/payload
 SOFT_GPU_PAYLOAD ?= $(if $(CODE_PART),$(CODE_PART)/armv7/soft-gpu,$(MESA))
@@ -205,6 +209,9 @@ OPENSSH_BUILD = $(WSL) --cd '~' --exec sh $(call wsl_path,emu/openssh/build.sh) 
   $(call wsl_path,$(VENDOR_DIR)) "$(OPENSSH_WORK)" $(call wsl_path,$(OPENSSH_DIR))
 MESA_BUILD = $(WSL) --cd '~' --exec sh $(call wsl_path,guest/crates/soft-gpu/mesa/build.sh) \
   $(call wsl_path,$(VENDOR_DIR)) "$(MESA_WORK)" $(call wsl_path,$(MESA))
+SOFT_VPU_OPENH264_WORK ?= nactwin/openh264-build
+SOFT_VPU_OPENH264_BUILD = $(WSL) --cd '~' --exec sh $(call wsl_path,guest/crates/soft-vpu/openh264/build.sh) \
+  $(call wsl_path,$(VENDOR_DIR)) "$(SOFT_VPU_OPENH264_WORK)" $(call wsl_path,$(SOFT_VPU_OPENH264_DIR))
 QEMU_BUILD = $(WSL) --cd '~' --exec sh $(call wsl_path,emu/qemu/build.sh) $(QEMU_SYSTEM) \
   $(call wsl_path,$(VENDOR_DIR)) "$(QEMU_WORK)/$(QEMU_SYSTEM)" $(call wsl_path,$(QEMU))
 else
@@ -218,6 +225,9 @@ QEMU_ARM_TEST = sh emu/qemu-arm/tests/check.sh "$(QEMU_ARM_WORK)/qemu" "$(QEMU_A
   "$(KERNEL_HEADERS)"
 OPENSSH_BUILD = sh emu/openssh/build.sh "$(VENDOR_DIR)" "$(OPENSSH_WORK)" "$(OPENSSH_DIR)"
 MESA_BUILD = sh guest/crates/soft-gpu/mesa/build.sh "$(VENDOR_DIR)" "$(MESA_WORK)" "$(MESA)"
+SOFT_VPU_OPENH264_WORK ?= data/openh264-build
+SOFT_VPU_OPENH264_BUILD = sh guest/crates/soft-vpu/openh264/build.sh "$(VENDOR_DIR)" \
+  "$(SOFT_VPU_OPENH264_WORK)" "$(SOFT_VPU_OPENH264_DIR)"
 QEMU_BUILD = sh emu/qemu/build.sh $(QEMU_SYSTEM) "$(VENDOR_DIR)" "$(QEMU_WORK)/$(QEMU_SYSTEM)" \
   "$(QEMU)"
 endif
@@ -303,7 +313,7 @@ DIAGRAMS_CONFIG := $(DIAGRAMS_DIR)/mermaid.json
 DIAGRAMS_CACHE ?= data/mermaid-cache
 
 .PHONY: all code build guest guest-native bench test lint check
-.PHONY: download $(FETCH_TARGETS) kernel kernel-test qemu-arm qemu-arm-test openssh mesa qemu soft-gpu
+.PHONY: download $(FETCH_TARGETS) kernel kernel-test qemu-arm qemu-arm-test openssh mesa qemu soft-gpu soft-vpu
 .PHONY: run check-lifecycle test-machine preflight runtime runtime-files dist release
 .PHONY: radio-data diagrams clean
 
@@ -339,7 +349,7 @@ bench: fetch-bench
 
 test:
 	$(CARGO) test --release --workspace
-	cd guest && $(CARGO) test --release -p blit -p carplay-hash -p nac-bench -p soft-gpu -p soft-video --target host-tuple
+	cd guest && $(CARGO) test --release -p blit -p carplay-hash -p nac-bench -p soft-gpu -p soft-video -p soft-vpu --target host-tuple
 
 lint:
 	$(CARGO) fmt --all --check
@@ -348,9 +358,10 @@ lint:
 	$(CARGO) clippy --release -p nactwin -- -D warnings
 	cd guest && $(CARGO) fmt --all --check
 	cd guest && $(CARGO) clippy --release $(GUEST_LIBRARIES) -- -D warnings
+	cd guest && $(CARGO) clippy --release -p soft-vpu -- -D warnings
 	cd guest && $(CARGO) clippy --release -p nac-bench --target $(GUEST_BENCH_TARGET) -- -D warnings
 	cd guest && $(CARGO) clippy --release $(GUEST_NATIVE) --target $(GUEST_NATIVE_TARGET) -- -D warnings
-	cd guest && $(CARGO) clippy --release -p blit -p carplay-hash -p nac-bench -p soft-gpu -p soft-video --all-targets --target host-tuple -- -D warnings
+	cd guest && $(CARGO) clippy --release -p blit -p carplay-hash -p nac-bench -p soft-gpu -p soft-video -p soft-vpu --all-targets --target host-tuple -- -D warnings
 
 check: lint test
 
@@ -380,6 +391,14 @@ qemu: $(addprefix fetch-,$(QEMU_GROUPS))
 # there, so that it needs no Mesa.
 soft-gpu: guest $(filter mesa,$(RUNTIME_BUILDS))
 	cd guest && $(CARGO) build --release -p soft-gpu
+
+# Opt-in software libvpu.so.4 backed by OpenH264 for test machines only (never in releases).
+soft-vpu: export SOFT_VPU_OPENH264_DIR := $(abspath $(SOFT_VPU_OPENH264_DIR))
+soft-vpu: fetch-soft-vpu fetch-mesa
+	$(SOFT_VPU_OPENH264_BUILD)
+	cd guest && $(CARGO) build --release -p soft-vpu --features openh264
+	cp "$(SOFT_VPU_OPENH264_DIR)/LICENSE" "$(dir $(SOFT_VPU_LIB))libvpu.LICENSE"
+	@echo $(SOFT_VPU_LIB)
 
 # Shared firmware, daemon, payload, kernel module and QEMU flags passed to nac-boot and nac-check.
 NAC_COMMON_ARGS = --kernel $(NAC_KERNEL) --init $(GUEST_INIT) --qemu-arm $(NAC_QEMU_ARM) \
@@ -500,6 +519,17 @@ ifneq ($(NAC_QEMU_DIR),)
 	cp -r "$(NAC_QEMU_DIR)" "$(RUNTIME_DIR).staging/qemu"
 	cd "$(RUNTIME_DIR).staging/qemu" && rm -f .built INPUTS LICENSES.txt
 endif
+	@set -e; \
+	files="$$(find "$(RUNTIME_DIR).staging" -type f)"; \
+	test -n "$$files" || { echo "runtime: staging directory is empty" >&2; exit 1; }; \
+	rc=0; printf '%s\n' "$$files" | grep -iqE 'libvpu|openh264' || rc=$$?; \
+	if [ "$$rc" -ne 1 ]; then \
+	  echo "runtime: forbidden libvpu/openh264 file or grep error (rc=$$rc) in release staging" >&2; exit 1; \
+	fi; \
+	rc=0; LC_ALL=C grep -rla 'vpu_DecOpen' "$(RUNTIME_DIR).staging" >/dev/null || rc=$$?; \
+	if [ "$$rc" -ne 1 ]; then \
+	  echo "runtime: forbidden vpu_DecOpen symbol or grep error (rc=$$rc) in release staging" >&2; exit 1; \
+	fi
 	rm -rf "$(RUNTIME_DIR)"
 	mv "$(RUNTIME_DIR).staging" "$(RUNTIME_DIR)"
 

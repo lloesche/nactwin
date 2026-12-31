@@ -28,14 +28,6 @@ pub struct PollFd {
     pub revents: i16,
 }
 
-/// `pthread_mutex_t` on 32-bit ARM glibc: 24 bytes, all zero when statically initialised.
-#[repr(C, align(4))]
-pub struct PthreadMutex([u8; 24]);
-
-impl PthreadMutex {
-    pub const INIT: PthreadMutex = PthreadMutex([0; 24]);
-}
-
 pub type PthreadKey = c_uint;
 
 #[link(name = "c")]
@@ -118,8 +110,6 @@ unsafe extern "C" {
 
 #[link(name = "pthread")]
 unsafe extern "C" {
-    pub fn pthread_mutex_lock(mutex: *mut PthreadMutex) -> c_int;
-    pub fn pthread_mutex_unlock(mutex: *mut PthreadMutex) -> c_int;
     pub fn pthread_key_create(
         key: *mut PthreadKey,
         destructor: Option<unsafe extern "C" fn(*mut c_void)>,

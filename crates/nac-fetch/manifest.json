@@ -323,5 +323,14 @@
     "sha256": "83145c1d5dcfe5416f8662a9d33a64214b279afa8eb3dd81db16b689368b4e86",
     "group": "bench",
     "path": "coremark.tar.gz"
+  },
+  {
+    "name": "openh264",
+    "version": "2.7.0",
+    "licence": "BSD-2-Clause",
+    "url": "https://github.com/cisco/openh264/archive/refs/tags/v2.7.0.tar.gz",
+    "sha256": "5178775c8b440073e70920e97d195efff721c0e56d0a78cc82c919e95d54924d",
+    "group": "soft-vpu",
+    "path": "openh264.tar.gz"
   }
 ]

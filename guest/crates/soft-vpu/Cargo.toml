@@ -1,0 +1,21 @@
+[package]
+name = "soft-vpu"
+version = "0.1.0"
+description = "Software libvpu.so.4 for test machines: OpenH264 H.264 decoder with strict i.MX6 ABI checks"
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+# Installed as /usr/lib/libvpu.so.4 on test machines only (opt-in via `make soft-vpu`).
+name = "vpu"
+crate-type = ["cdylib"]
+
+[features]
+default = []
+# Opt-in: links the fetched OpenH264 decoder static archive (built by openh264/build.sh).
+# Never enabled in default builds, `make runtime`, `make release`, or CI artifacts.
+openh264 = []
+
+[target.'cfg(all(target_arch = "arm", target_os = "linux"))'.dependencies]
+firmware-stubs = { path = "../firmware-stubs" }
+guest-runtime = { path = "../guest-runtime" }

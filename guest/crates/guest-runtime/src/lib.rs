@@ -3,6 +3,8 @@
 
 #![no_std]
 
+pub mod sync;
+
 use core::alloc::{GlobalAlloc, Layout};
 use core::ffi::c_void;
 
