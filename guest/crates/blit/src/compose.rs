@@ -115,6 +115,33 @@ pub fn stretch_blit(
     let Some(area) = clip.intersect(&dst_rect).and_then(|r| r.intersect(&dst.bounds())) else {
         return;
     };
+    // A 1:1 blit (same size, in-bounds source) is identical to `blit`:
+    // `(2 * (d - d0) + 1) * len / (2 * len) == d - d0` for every `d >= d0`.
+    if dst_rect.width() == src_rect.width()
+        && dst_rect.height() == src_rect.height()
+        && src.bounds().contains(&src_rect)
+    {
+        let src_area = Rect::new(
+            src_rect.x1 + (area.x1 - dst_rect.x1),
+            src_rect.y1 + (area.y1 - dst_rect.y1),
+            area.width(),
+            area.height(),
+        );
+        blit(dst, (area.x1, area.y1), src, src_area, op);
+        return;
+    }
+    stretch_blit_scaled(dst, area, dst_rect, src, src_rect, op);
+}
+
+/// Nearest-neighbour scaling of `src_rect` to `dst_rect`, composited inside `area`.
+fn stretch_blit_scaled(
+    dst: &mut Image,
+    area: Rect,
+    dst_rect: Rect,
+    src: &Image,
+    src_rect: Rect,
+    op: Op,
+) {
     // Maps a destination coordinate to the nearest source coordinate along one axis.
     let sample = |d: i32, d0: i32, dlen: i32, s0: i32, slen: i32, max: usize| {
         let offset = (2 * i64::from(d - d0) + 1) * i64::from(slen) / (2 * i64::from(dlen));
@@ -436,6 +463,65 @@ mod tests {
                             "{format:?} {op:?} rand[{i}] d={d:#010x} s={s:#010x}"
                         );
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stretch_blit_one_to_one_matches_reference() {
+        let mut rng = 0x1234_5678_9abc_def0u64;
+        let mut next = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng as u32
+        };
+        let src_px: Vec<u32> = (0..6 * 5)
+            .map(|i| match i % 5 {
+                0 => 0x0000_0000,
+                1 => 0xff00_0000 | (next() & 0x00ff_ffff),
+                2 => 0x0012_3456,
+                _ => next(),
+            })
+            .collect();
+        let dst_px: Vec<u32> = (0..8 * 7).map(|_| next()).collect();
+
+        let cases = [
+            // Full 1:1 with translation (like winston's 800x425 at y=55).
+            (Rect::new(0, 0, 8, 7), Rect::new(1, 2, 6, 5), Rect::new(0, 0, 6, 5)),
+            // Sub-rect with clip tighter than dst_rect.
+            (Rect::new(2, 2, 3, 2), Rect::new(1, 1, 4, 3), Rect::new(1, 1, 4, 3)),
+            // Distinct non-zero src_rect, dst_rect, and clip origins simultaneously.
+            (Rect::new(3, 2, 3, 2), Rect::new(1, 1, 4, 3), Rect::new(2, 1, 4, 3)),
+            // Negative dst_rect origin clipped to dst bounds.
+            (Rect::new(0, 0, 8, 7), Rect::new(-2, -1, 6, 5), Rect::new(0, 0, 6, 5)),
+            // Single-axis 1:1 (same width, different height) must stay on the scaled path.
+            (Rect::new(0, 0, 8, 7), Rect::new(0, 0, 6, 4), Rect::new(0, 0, 6, 5)),
+            // Out-of-bounds src_rect: must still clamp like the scaled path, not clip like blit.
+            (Rect::new(0, 0, 8, 7), Rect::new(0, 0, 6, 5), Rect::new(-1, 1, 6, 5)),
+            (Rect::new(0, 0, 8, 7), Rect::new(0, 0, 6, 5), Rect::new(2, 2, 6, 5)),
+        ];
+        let ops =
+            [Op::Copy, Op::Over { alpha: 0 }, Op::Over { alpha: 128 }, Op::Over { alpha: 255 }];
+
+        for format in [XRGB, ARGB, PREMUL] {
+            let src = image(6, 5, format, &src_px);
+            for (clip, dst_rect, src_rect) in cases {
+                for op in ops {
+                    let mut got = image(8, 7, ARGB, &dst_px);
+                    let mut exp = image(8, 7, ARGB, &dst_px);
+                    stretch_blit(&mut got, clip, dst_rect, &src, src_rect, op);
+                    if let Some(area) =
+                        clip.intersect(&dst_rect).and_then(|r| r.intersect(&exp.bounds()))
+                    {
+                        stretch_blit_scaled(&mut exp, area, dst_rect, &src, src_rect, op);
+                    }
+                    assert_eq!(
+                        pixels(&got),
+                        pixels(&exp),
+                        "{format:?} {op:?} clip={clip:?} dst={dst_rect:?} src={src_rect:?}"
+                    );
                 }
             }
         }
