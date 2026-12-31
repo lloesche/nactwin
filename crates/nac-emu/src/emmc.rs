@@ -61,10 +61,18 @@ impl Emmc {
 
     /// The QEMU arguments attaching the eMMC image and the map image. The eMMC goes on the second
     /// SD host controller; the first is the unit's SD card slot, empty.
+    ///
+    /// What the guest was told is written has to survive a power cut, which here is QEMU being
+    /// killed. QEMU's eMMC has no cache the guest could flush, so each write has to be with the
+    /// host's system when it ends. In a raw image it is. Of an overlay, QEMU keeps the tables of
+    /// newly written clusters to itself until a flush; `writethrough` makes it flush after each
+    /// write. Waiting for the host's disk as well would stop the machine for tenths of a second
+    /// and only help if the host lost power, so the file under the overlay ignores flushes. (On
+    /// the overlay itself, `no-flush` would undo `writethrough`.)
     pub(crate) fn qemu_args(&self) -> Vec<String> {
         let drive = if self.base.is_some() {
             format!(
-                "if=none,id=emmc,format=qcow2,cache=writethrough,file={}",
+                "if=none,id=emmc,format=qcow2,cache=writethrough,file.cache.no-flush=on,file={}",
                 escape_path(&self.image)
             )
         } else {
@@ -161,5 +169,12 @@ mod tests {
         let args = emmc.qemu_args();
         assert_eq!(args[9], "if=none,id=maps,format=raw,readonly=on,file=/maps/maps,,1.img");
         assert_eq!(args[11], "virtio-blk-pci,drive=maps,serial=nac-maps");
+
+        emmc.base = Some("/base/emmc.img".into());
+        assert_eq!(
+            emmc.qemu_args()[5],
+            "if=none,id=emmc,format=qcow2,cache=writethrough,file.cache.no-flush=on,\
+             file=/m/emmc,,1.img"
+        );
     }
 }

@@ -155,6 +155,53 @@ fn cut_power_keeps_flushed_data_and_loses_unflushed_data_on_emmc_and_nand() {
     );
 }
 
+/// Each write to the eMMC stops the whole machine, and programs of the unit crash by their
+/// watchdogs if that takes long. So the pieces it is written in have to be quick, and still in the
+/// image before the guest is told that they are written.
+#[test]
+#[ignore = "requires a prepared read-only test machine (set NACTWIN_TEST_MACHINE)"]
+fn large_emmc_write_never_freezes_the_unit_and_survives_a_power_cut() {
+    const SOURCE: &str = "/tmp/nac-testbed-12mb.bin";
+    const COPY: &str = "/mnt/mmc_ovip_rw/nac-testbed-12mb.bin";
+    const BEAT: Duration = Duration::from_millis(200);
+    /// Far more than a beat on a busy host, far less than the unit's watchdogs allow.
+    const LONGEST_GAP: Duration = Duration::from_secs(1);
+
+    let mut unit = TestUnit::start().expect("start test unit");
+    let run = |unit: &TestUnit, command: &str| {
+        let out = unit.exec(command, Duration::from_secs(180)).expect(command);
+        assert_eq!(out.exit_code, 0, "{command}: {}", out.stdout);
+        out.stdout
+    };
+
+    run(&unit, &format!("dd if=/dev/urandom of={SOURCE} bs=1M count=12 2>&1"));
+    let written = run(&unit, &format!("sha256sum < {SOURCE}"));
+
+    // A heartbeat logs the uptime from before the write until after it.
+    run(
+        &unit,
+        &format!(
+            "(while [ ! -e /tmp/beat-stop ]; do cat /proc/uptime; usleep {}; done) \
+             > /tmp/beat 2>&1 < /dev/null &",
+            BEAT.as_micros()
+        ),
+    );
+    let write = Instant::now();
+    run(&unit, &format!("sleep 1; cp {SOURCE} {COPY} && sync && sleep 1"));
+    let write = write.elapsed() - Duration::from_secs(2);
+    let beats: Vec<f64> = run(&unit, "touch /tmp/beat-stop; cat /tmp/beat")
+        .lines()
+        .filter_map(|line| line.split_whitespace().next()?.parse().ok())
+        .collect();
+    assert!(beats.len() > 5, "the heartbeat didn't run: {beats:?}");
+    let longest = beats.windows(2).map(|pair| pair[1] - pair[0]).fold(0.0, f64::max);
+    eprintln!("nac-testbed: 12 MiB to the eMMC took {write:.2?}, longest gap {longest:.2}s");
+    assert!(longest < LONGEST_GAP.as_secs_f64(), "the unit stood still for {longest:.2}s");
+
+    unit.reboot().expect("cut power and reboot on same overlay");
+    assert_eq!(run(&unit, &format!("sha256sum < {COPY}")), written, "synced data was lost");
+}
+
 #[test]
 #[ignore = "requires a prepared read-only test machine (set NACTWIN_TEST_MACHINE)"]
 fn root_starts_read_only_and_remount_rw_write_remount_ro_persists_across_power_cut() {

@@ -1,0 +1,164 @@
+SPDX-License-Identifier: GPL-2.0-or-later
+
+hw/sd: write multiple blocks at once
+
+As with reads (sd-read-ahead.patch, which goes first), the machine stands still while the card is
+written. A write of many blocks came from the controller byte by byte and went to the file 512 bytes
+at a time: 12 MB stopped the machine for seconds, and for half a minute or more where each write
+waited for the host's disk. The unit's watchdogs ended its programs.
+
+So take over whole blocks, collect them, and write them to the file in pieces of 64 KiB. What the
+guest was told is written is still in the file: the rest goes there with the last block of a preset
+count, and otherwise before the card looks at the next command, whichever it is. That is CMD12 for a
+transfer without a count, and for one that failed. Until then no read can ask for these blocks, and
+the partition they are for can't change. RPMB frames aren't collected. A reset in the middle of a
+transfer loses up to one piece, which the guest hasn't been told is written.
+
+A snapshot or migration in the middle of a transfer would lose it too. The machine uses neither.
+
+--- a/hw/sd/sd.c
++++ b/hw/sd/sd.c
+@@ -142,6 +142,8 @@
+ 
+ /* How much is read from the file at a time. The machine stands still for each read. */
+ #define SD_READ_AHEAD (64 * KiB)
++/* How much is written to the file at a time, for the same reason. */
++#define SD_WRITE_PIECE (64 * KiB)
+ 
+ struct SDState {
+     DeviceState parent_obj;
+@@ -203,6 +205,14 @@
+     uint8_t ahead[SD_READ_AHEAD];
+     uint64_t ahead_start;
+     uint32_t ahead_len;
++    /*
++     * Written blocks that aren't in the file yet, from offset pending_start on.
++     * There are some only while CMD25 receives data: the next command, whatever
++     * it is, and the last block of a preset count write them out.
++     */
++    uint8_t pending[SD_WRITE_PIECE];
++    uint64_t pending_start;
++    uint32_t pending_len;
+     struct {
+         uint32_t write_counter;
+         uint8_t key[RPMB_KEY_MAC_LEN];
+@@ -940,6 +950,8 @@
+ 
+     sd->state = sd_idle_state;
+     sd->ahead_len = 0;
++    /* Of a transfer that was cut off, or for a medium that is gone. */
++    sd->pending_len = 0;
+ 
+     /* card registers */
+     sd->rca = sd_is_emmc(sd) ? 0x0001 : 0x0000;
+@@ -1157,13 +1169,42 @@
+     memcpy(sd->data, sd->ahead + (addr - sd->ahead_start), len);
+ }
+ 
++/* Writes the pending blocks to the file. */
++static void sd_blk_write_out(SDState *sd)
++{
++    if (sd->pending_len &&
++        blk_pwrite(sd->blk, sd->pending_start, sd->pending_len,
++                   sd->pending, 0) < 0) {
++        fprintf(stderr, "sd_blk_write_out: write error on host side\n");
++    }
++    sd->pending_len = 0;
++}
++
++/*
++ * Adds a block to the pending ones. The caller writes them out before the guest
++ * is told that they are written.
++ */
+ static void sd_blk_write(SDState *sd, uint64_t addr, uint32_t len)
+ {
+     trace_sdcard_write_block(addr, len);
+     addr += sd_part_offset(sd);
+     sd->ahead_len = 0;
+-    if (!sd->blk || blk_pwrite(sd->blk, addr, len, sd->data, 0) < 0) {
+-        fprintf(stderr, "sd_blk_write: write error on host side\n");
++    if (addr != sd->pending_start + sd->pending_len) {
++        sd_blk_write_out(sd);
++    }
++    if (!sd->pending_len) {
++        sd->pending_start = addr;
++    }
++    memcpy(sd->pending + sd->pending_len, sd->data, len);
++    sd->pending_len += len;
++
++    /*
++     * Pieces end where the file's clusters do, so that an image that allocates
++     * them does so once for each. The other limit leaves room for a block.
++     */
++    if (QEMU_IS_ALIGNED(addr + len, SD_WRITE_PIECE) ||
++        sd->pending_len > SD_WRITE_PIECE - sizeof(sd->data)) {
++        sd_blk_write_out(sd);
+     }
+ }
+ 
+@@ -1403,6 +1444,7 @@
+         }
+         sd_blk_write(sd, erase_addr, erase_len);
+     }
++    sd_blk_write_out(sd);
+ }
+ 
+ static uint32_t sd_wpbits(SDState *sd, uint64_t addr)
+@@ -2539,6 +2581,9 @@
+         return 0;
+     }
+ 
++    /* Any command ends a transfer, or asks how far it is. */
++    sd_blk_write_out(sd);
++
+     if (sd->state == sd_inactive_state) {
+         rtype = sd_illegal;
+         goto send_response;
+@@ -2710,7 +2755,6 @@
+     unsigned int partition_access;
+     uint32_t blk_len;
+     int i;
+-    const uint8_t *value = buf;
+ 
+     if (!sd->blk || !blk_is_inserted(sd->blk)) {
+         return length;
+@@ -2735,6 +2779,7 @@
+             /* TODO: Check CRC before committing */
+             sd->state = sd_programming_state;
+             sd_blk_write(sd, sd->data_start, sd->data_offset);
++            sd_blk_write_out(sd);
+             sd->blk_written ++;
+             sd->csd[14] |= 0x40;
+             /* Bzzzzzzztt .... Operation complete.  */
+@@ -2744,10 +2789,10 @@
+ 
+     case 25:  /* CMD25:  WRITE_MULTIPLE_BLOCK */
+         /*
+-         * Only read one byte at a time. We will be called again with the
+-         * remaining.
++         * Only take the bytes to the end of the block at most. We will be
++         * called again with the remaining.
+          */
+-        length = 1;
++        length = MIN(length, blk_len - sd->data_offset);
+ 
+         if (sd->data_offset == 0) {
+             /* Start of the block - let's check the address is valid */
+@@ -2762,7 +2807,8 @@
+                 }
+             }
+         }
+-        sd->data[sd->data_offset++] = value[0];
++        memcpy(sd->data + sd->data_offset, buf, length);
++        sd->data_offset += length;
+         if (sd->data_offset >= blk_len) {
+             /* TODO: Check CRC before committing */
+             sd->state = sd_programming_state;
+@@ -2782,6 +2828,7 @@
+             if (sd->multi_blk_cnt != 0) {
+                 if (--sd->multi_blk_cnt == 0) {
+                     /* Stop! */
++                    sd_blk_write_out(sd);
+                     sd->state = sd_transfer_state;
+                     break;
+                 }
