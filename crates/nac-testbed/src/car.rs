@@ -526,6 +526,7 @@ fn run_position_feeder(addr: SocketAddr, shared: Arc<(Mutex<SharedCar>, Condvar)
 mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
+    use std::sync::mpsc;
 
     use nac_link::testing::accept;
 
@@ -597,6 +598,9 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let shared = Arc::new((Mutex::new(SharedCar::default()), Condvar::new()));
+        // The unit's side reports the first answer, then waits for the new policy.
+        let (answered, first_answer) = mpsc::channel();
+        let (policy_set, new_policy) = mpsc::channel();
 
         let server = thread::spawn(move || {
             let mut stream = accept(&listener);
@@ -623,7 +627,8 @@ mod tests {
             assert_eq!(got[1], "aid-faults off off off off off");
 
             // 2. Fault policy -> StopStart fault lamp set.
-            thread::sleep(Duration::from_millis(120));
+            answered.send(()).unwrap();
+            new_policy.recv_timeout(Duration::from_secs(30)).unwrap();
             stream.write_all(b"can 1a9 0000000000008000\ncan 1a9 0000000000000000\n").unwrap();
             let mut saw_fault = false;
             for _ in 0..10 {
@@ -643,8 +648,9 @@ mod tests {
         let exited = AtomicBool::new(false);
         assert!(session.wait_ready(Instant::now() + Duration::from_secs(5), &exited));
 
-        thread::sleep(Duration::from_millis(80));
+        first_answer.recv_timeout(Duration::from_secs(30)).unwrap();
         session.answer(DriveButton::StopStart, AidResponse::Fault);
+        policy_set.send(()).unwrap();
 
         server.join().unwrap();
         session.stop();
