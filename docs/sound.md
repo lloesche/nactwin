@@ -7,7 +7,7 @@ audio services' units and configuration files.
 
 ## On the unit
 
-The i.MX6 has four digital audio interfaces in use. All of them lead to the **Dirana3**, an
+The i.MX6 has five digital audio interfaces in use. All of them lead to the **Dirana3**, an
 audio DSP on I²C (address `0x1c`), which mixes the sources, applies volume and sound settings and
 drives the amplifier; the AM/FM tuner feeds it directly. Linux sees each interface as an ALSA
 card:
@@ -66,6 +66,10 @@ Who uses what (`/etc/asound.conf`, `.asoundrc`, the services' configurations):
   the chip doesn't confirm it. The emulated chip answers that audio control plane
   ([`bluetooth-wifi-chip.md`](bluetooth-wifi-chip.md#the-emulated-audio-control-plane-accmd)),
   so `hfc` opens the microphone and `synchroloop` paths for CarPlay Siri and calls.
+- **CarPlay and Android Auto alternate audio** (`libCarPlayAL` / `conn_DigitalIPodOut` and
+  `libAndroidAutoAppLogic.so`) plays navigation prompts and alerts (`AltAudio`, `SRC_DIPO_ALT`)
+  on `hw:imxspdif,0` (`S/PDIF PCM Playback dit-hifi-0`, stereo `S16_LE`, routed to Dirana3 S/PDIF
+  input 21).
 - The **AudioManager** (`media-audiomanager.service`, GENIVI) routes the sources through two
   plug-ins: PulseAudio's, and the DSP's (`libavPluginRoutingDirana.so`), which talks to the
   Dirana3 over I²C (bus described by the device tree's `i2c-config` node) once `avDiranaBoot.exe`
@@ -75,24 +79,27 @@ Who uses what (`/etc/asound.conf`, `.asoundrc`, the services' configurations):
 
 The **sound cards** are a guest kernel driver of ours, `nac-audio`, built into the guest kernel
 ([`nac-audio.patch`](../emu/kernel/nac-audio.patch) adds it to the kernel's sound drivers; `make
-kernel` builds it, see [emulator.md](emulator.md)). It presents the `imxesai`, `soundbluetooth`, `soundtexttospee`
-and `soundsoundgener` cards with the names, devices and stream capabilities listed above, so
-the firmware's configuration finds them unchanged. The S/PDIF card, which nothing in the
-firmware opens (its alias `cpalt` is used nowhere), is left out.
+kernel` builds it, see [emulator.md](emulator.md)). It presents the `imxesai`, `soundbluetooth`,
+`soundtexttospee`, `soundsoundgener`, and `imxspdif` cards with the names, devices and stream
+capabilities listed above, so the firmware's configuration finds them unchanged (`imxspdif`
+exposes stereo `S16_LE` at the standard 8–48 kHz rates and the i.MX PCM DMA buffer limits; the
+unit's `fsl-spdif` driver also lists 12 and 24 kHz and 20/24-bit formats).
 
 The driver is built in under the unit's ESAI card's module name, `snd-imxesai-sdmamux`. It
 presents every card itself, without the separate ASoC modules the firmware also requests.
 
 The loopback card is the guest kernel's own `snd-aloop`, a module as on the unit, which the
-firmware loads the same way; it comes after the emulated cards, as card 4 (the firmware's
+firmware loads the same way; it comes after the emulated cards, as card 5 (the firmware's
 configuration names cards by their ids, never by number).
 
-What the firmware plays leaves the machine through a **virtio sound device** (QEMU's
-`virtio-sound-pci`), which the driver uses like the unit's audio DMA:
+What the firmware plays leaves the machine through **virtio sound devices** (QEMU's
+`virtio-sound-pci`, sharing one `audiodev`), which the driver uses like the unit's audio DMA:
 
-- each playback interface is a stream of the device: `imxesai` 0 and 1, the Bluetooth, speech
-  and sound generator outputs are its streams 0 to 4 ([`nac_emu::sound`](../crates/nac-emu/src/sound.rs)
-  gives the device nine streams; QEMU makes the first five playback streams);
+- upstream QEMU caps a single `virtio-sound-pci` device at 10 streams (at most 5 playback), so
+  [`nac_emu::sound`](../crates/nac-emu/src/sound.rs) attaches two devices: a primary 9-stream
+  device carrying `imxesai` 0 and 1, Bluetooth, speech, and sound generator playback on streams
+  0 to 4 plus microphone capture on stream 5, and a secondary 1-stream device carrying S/PDIF
+  (`hw:imxspdif,0`) playback on its stream 0 (gain index 5);
 - the driver hands the device the periods of about the next 40 ms (4 to 32 of them, and no more than
   the stream's buffer has), as QEMU looks for sound every 10 ms and the speech output's periods are
   only 1.5 ms long; QEMU completes each as its audio system plays it, which advances the stream by
@@ -145,12 +152,12 @@ configuration tables over I²C, its firmware version read back) and reports it o
 follows volume, mute, and input routing for all five DSP channels (primary, secondary 1,
 secondary 2, navigation, and phone; [`nac_dirana::dsp`](../crates/nac-dirana/src/dsp.rs)):
 
-- `nac-diranad` computes a calibrated Q15 gain (`0`–`32768`) for each of the five `nac-audio`
+- `nac-diranad` computes a calibrated Q15 gain (`0`–`32768`) for each of the six `nac-audio`
   playback streams from whichever DSP channel(s) currently select that stream's input (`0` when
   no channel selects it, `1.0` at the unit's maximum volume, calibrated to match the radio's
   `1 / 0.0630` reference on main/secondary channels and `1 / 0.2559` on navigation/phone) and
   writes them to `/sys/module/snd_imxesai_sdmamux/parameters/gain`.
-- `nac-audio` defaults all five gains to unity (`32768`) so tests and units run without
+- `nac-audio` defaults all six gains to unity (`32768`) so tests and units run without
   `nac-diranad` play at full scale; once `nac-diranad` starts, it writes the chip's reset state
   (silent) until the firmware configures the DSP.
 - Each playback stream owns a shadow ring allocated once at its maximum buffer size; virtio
@@ -163,9 +170,11 @@ secondary 2, navigation, and phone; [`nac_dirana::dsp`](../crates/nac-dirana/src
   latency. Silence written directly by the ALSA core, and data from programs that never move
   `appl_ptr`, reach the shadow ring only when their period is next returned: up to one buffer
   late.
-- Tone, balance, fader, loudness, and ducking are not modelled yet. The radio, whose sound
-  reaches the DSP straight from the tuner on the unit, plays on the host at the primary
-  channel's mute and volume ([broadcast.md](broadcast.md)).
+- Tone, balance, fader, loudness, and ducking are not modelled yet (for CarPlay alternate audio,
+  reading the firmware shows the Dirana routing plugin attenuates the main mix by writing `40`
+  instead of `800` to Dirana3 Y-memory words `0x00f4_4088` and `0x00f4_4089`; not measured on
+  hardware). The radio, whose sound reaches the DSP straight from the tuner on the unit, plays on
+  the host at the primary channel's mute and volume ([broadcast.md](broadcast.md)).
 
 ## Checking it
 

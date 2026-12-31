@@ -15,7 +15,7 @@ pub enum Direction {
     Capture,
 }
 
-/// Every stream here is mono `S16_LE`.
+/// Samples are `S16_LE`, interleaved when more than one channel is used.
 pub type Sample = i16;
 
 /// `struct snd_interval`: a parameter's range.
@@ -107,13 +107,14 @@ impl Pcm {
         Ok(Self { file, direction })
     }
 
-    /// Plays, or records, a second at `rate`: several times the stream's buffer, so it only ends if
-    /// the stream runs. The stream works in periods of `period` samples. Fails if it makes no
-    /// progress for `stalled`, or takes much less or more than the second. Returns what it
-    /// recorded, or the silence it played.
+    /// Plays, or records, a second at `rate` with `channels` channels: several times the stream's
+    /// buffer, so it only ends if the stream runs. The stream works in periods of `period` frames.
+    /// Fails if it makes no progress for `stalled`, or takes much less or more than the second.
+    /// Returns what it recorded, or the silence it played.
     pub fn run_for_a_second(
         &self,
         rate: u32,
+        channels: u32,
         period: u32,
         stalled: Duration,
     ) -> io::Result<Vec<Sample>> {
@@ -122,11 +123,12 @@ impl Pcm {
         /// The buffer holds a sixth of a second: four of the long periods.
         const BUFFERS_PER_SECOND: u32 = 6;
         let periods = rate / BUFFERS_PER_SECOND / period;
-        self.set_parameters(rate, period, periods)?;
+        let ch = channels as usize;
+        self.set_parameters(rate, channels, period, periods)?;
         self.control(PREPARE)?;
         match self.direction {
             Direction::Playback => {
-                self.transfer(&mut vec![0; (periods * period) as usize], stalled)?;
+                self.transfer(&mut vec![0; (periods * period) as usize * ch], channels, stalled)?;
                 // The write above may have started it (the default start threshold).
                 match self.control(START) {
                     Err(err) if err.raw_os_error() == Some(libc::EBADFD) => {}
@@ -136,21 +138,27 @@ impl Pcm {
             Direction::Capture => self.control(START)?,
         }
         let started = Instant::now();
-        let mut second = vec![0; rate as usize];
-        for samples in second.chunks_mut(period as usize) {
-            self.transfer(samples, stalled)?;
+        let mut second = vec![0; rate as usize * ch];
+        for samples in second.chunks_mut(period as usize * ch) {
+            self.transfer(samples, channels, stalled)?;
         }
         let took = started.elapsed();
         if !PACE.contains(&took) {
-            let problem = format!("a second took {took:.1?} in periods of {period} samples");
+            let problem = format!("a second took {took:.1?} in periods of {period} frames");
             return Err(io::Error::other(problem));
         }
         Ok(second)
     }
 
-    fn set_parameters(&self, rate: u32, period: u32, periods: u32) -> io::Result<()> {
+    fn set_parameters(
+        &self,
+        rate: u32,
+        channels: u32,
+        period: u32,
+        periods: u32,
+    ) -> io::Result<()> {
         let mut intervals = [Interval::ANY; 12];
-        intervals[CHANNELS] = Interval::exactly(1);
+        intervals[CHANNELS] = Interval::exactly(channels);
         intervals[RATE] = Interval::exactly(rate);
         intervals[PERIOD_SIZE] = Interval::exactly(period);
         intervals[PERIODS] = Interval::exactly(periods);
@@ -173,15 +181,17 @@ impl Pcm {
     }
 
     /// Writes or reads all of `samples`, waiting up to `stalled` whenever the stream isn't ready.
-    fn transfer(&self, samples: &mut [Sample], stalled: Duration) -> io::Result<()> {
+    fn transfer(&self, samples: &mut [Sample], channels: u32, stalled: Duration) -> io::Result<()> {
         let request = match self.direction {
             Direction::Playback => WRITEI_FRAMES,
             Direction::Capture => READI_FRAMES,
         };
+        let ch = channels as usize;
+        let total = samples.len() / ch;
         let mut done = 0;
-        while done < samples.len() {
-            let rest = &mut samples[done..];
-            let frames = rest.len() as c_ulong;
+        while done < total {
+            let rest = &mut samples[done * ch..];
+            let frames = (total - done) as c_ulong;
             let mut transfer = Transfer { result: 0, buffer: rest.as_mut_ptr(), frames };
             match self.ioctl(request, &mut transfer) {
                 Ok(()) => done += transfer.result as usize,

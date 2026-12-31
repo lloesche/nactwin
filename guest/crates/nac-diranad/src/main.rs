@@ -232,13 +232,14 @@ impl State {
         Ok(events)
     }
 
-    /// Writes the five calibrated playback gains to `nac-audio` whenever they changed.
+    /// Writes the calibrated playback gains to `nac-audio` whenever they changed.
     fn sync_audio_gains(&mut self) {
         let gains = self.dirana.stream_gains().map(dsp::to_q15);
         if self.stream_gains == Some(gains) {
             return;
         }
-        let line = format!("{} {} {} {} {}\n", gains[0], gains[1], gains[2], gains[3], gains[4]);
+        let mut line = gains.map(|g| g.to_string()).join(" ");
+        line.push('\n');
         match std::fs::write(AUDIO_GAIN, line) {
             Ok(()) => self.stream_gains = Some(gains),
             Err(err) if !self.audio_gain_warned => {

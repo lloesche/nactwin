@@ -865,6 +865,9 @@ pub(crate) mod tests {
         assert!(
             values(&args, "-device").contains(&"virtio-sound-pci,audiodev=nac-sound,streams=9")
         );
+        assert!(
+            values(&args, "-device").contains(&"virtio-sound-pci,audiodev=nac-sound,streams=1")
+        );
     }
 
     #[test]

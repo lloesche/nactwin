@@ -90,10 +90,10 @@ pub const CHANNELS: [ChannelSpec; 5] = [
     },
 ];
 
-/// The five `nac-audio` playback streams, in virtio-sound stream order (0..4), each listing the
+/// The six `nac-audio` playback streams, in virtio-sound stream order (0..5), each listing the
 /// Dirana3 input IDs routed from that ALSA interface (from `libprodDiranaDomainCfg` +
 /// `CConnection::getInputId`).
-pub const STREAMS: [&[u8]; 5] = [
+pub const STREAMS: [&[u8]; 6] = [
     // 0: imxesai,0 (PulseAudio gateway: USB/BT music, web media, ringtone, voice note, ATB)
     &[17],
     // 1: imxesai,1 (CarPlay / Android Auto media, ringtone, AA VR)
@@ -104,6 +104,8 @@ pub const STREAMS: [&[u8]; 5] = [
     &[16],
     // 4: soundsoundgener,0 (SoundGenerator / AvSoundGen chimes & beeps)
     &[29],
+    // 5: imxspdif,0 (CarPlay and Android Auto alternate audio: SRC_DIPO_ALT on S/PDIF)
+    &[21],
 ];
 
 /// State of any DSP channel read from its source selector and Y-memory words.
@@ -177,7 +179,7 @@ fn read_channel(
     Channel { source: selected, muted, gain: gain.clamp(0.0, 1.0) }
 }
 
-/// Calibrated linear gain (`0.0..=1.0`) for each of the five `nac-audio` playback streams.
+/// Calibrated linear gain (`0.0..=1.0`) for each of the six `nac-audio` playback streams.
 ///
 /// Each stream takes the highest calibrated level among the DSP channels currently selecting one
 /// of its inputs (`0.0` when no channel selects it).
@@ -299,9 +301,11 @@ mod tests {
         // Secondary 2 -> SoundGen (29) at max (0.0630 = 1.0 calibrated)
         // Nav -> TTS (16) at max (0.2559 = 1.0 calibrated)
         // Phone -> Bluetooth (24) muted
+        // Secondary 1 -> S/PDIF (21) at half max (~0.0315 = 0.5 calibrated)
         let gains = stream_gains(
             |dest| match dest {
                 0x20 => Some(17),
+                0x28 => Some(21),
                 0x40 => Some(29),
                 0x00 => Some(16),
                 0x01 => Some(24),
@@ -312,6 +316,10 @@ mod tests {
                 0x00f4_4084 => Some(512),
                 0x00f4_4085 => Some(258),
                 0x00f4_409b => Some(0x07ff),
+                // Secondary 1: (512/2048) * (258/2048) = 0.0315 -> 0.5 calibrated
+                0x00f4_40b6 => Some(512),
+                0x00f4_40b7 => Some(258),
+                0x00f4_40b8 => Some(0x07ff),
                 // Secondary 2: (512/2048) * (516/2048) = 0.0630 -> 1.0 calibrated
                 0x00f4_40d7 => Some(512),
                 0x00f4_40d8 => Some(516),
@@ -330,6 +338,7 @@ mod tests {
         assert_eq!(gains[2], 0.0, "soundbluetooth,0 muted");
         assert!((gains[3] - 1.0).abs() < 0.01, "soundtexttospee,0: {}", gains[3]);
         assert!((gains[4] - 1.0).abs() < 0.01, "soundsoundgener,0: {}", gains[4]);
+        assert!((gains[5] - 0.5).abs() < 0.01, "imxspdif,0: {}", gains[5]);
 
         assert_eq!(to_q15(0.0), 0);
         assert_eq!(to_q15(0.5), 16384);

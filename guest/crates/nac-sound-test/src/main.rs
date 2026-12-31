@@ -20,16 +20,17 @@ use std::time::Duration;
 
 use pcm::{Direction, Pcm};
 
-/// The streams the unit's firmware uses besides the microphone, by card id, device and direction,
-/// with a rate they take.
-const STREAMS: [(&str, u32, Direction, u32); 7] = [
-    ("imxesai", 0, Direction::Playback, 48_000),
-    ("imxesai", 1, Direction::Playback, 48_000),
-    ("soundbluetooth", 0, Direction::Playback, 8_000),
-    ("soundtexttospee", 0, Direction::Playback, 48_000),
-    ("soundsoundgener", 0, Direction::Playback, 48_000),
-    ("imxesai", 2, Direction::Capture, 48_000),
-    ("soundbluetooth", 0, Direction::Capture, 8_000),
+/// The streams the unit's firmware uses besides the microphone, by card id, device, direction,
+/// sample rate, and channel count.
+const STREAMS: [(&str, u32, Direction, u32, u32); 8] = [
+    ("imxesai", 0, Direction::Playback, 48_000, 1),
+    ("imxesai", 1, Direction::Playback, 48_000, 1),
+    ("soundbluetooth", 0, Direction::Playback, 8_000, 1),
+    ("soundtexttospee", 0, Direction::Playback, 48_000, 1),
+    ("soundsoundgener", 0, Direction::Playback, 48_000, 1),
+    ("imxspdif", 0, Direction::Playback, 48_000, 2),
+    ("imxesai", 2, Direction::Capture, 48_000, 1),
+    ("soundbluetooth", 0, Direction::Capture, 8_000, 1),
 ];
 /// How long a running stream may take to have room, or data, for the next period.
 const STALLED: Duration = Duration::from_secs(2);
@@ -47,11 +48,11 @@ fn main() -> ExitCode {
         };
         println!("{check}: {verdict}");
     };
-    for (card, device, direction, rate) in STREAMS {
+    for (card, device, direction, rate, channels) in STREAMS {
         let check = format!("{card},{device} {direction:?}");
-        report(&check, check_stream(card, device, direction, rate));
+        report(&check, check_stream(card, device, direction, rate, channels));
     }
-    let microphone = check_stream(mic::CARD, mic::DEVICE, Direction::Capture, mic::RATE);
+    let microphone = check_stream(mic::CARD, mic::DEVICE, Direction::Capture, mic::RATE, 1);
     let in_use = matches!(microphone, Ok(Outcome::Skipped(_)));
     report("microphone", microphone);
     // Its level can't be checked while another program records.
@@ -74,7 +75,13 @@ enum Outcome {
 
 /// Skips the stream only if its very first open is busy. Any later `EBUSY` is a failure: the
 /// driver returns it when an earlier release got stuck.
-fn check_stream(card: &str, device: u32, direction: Direction, rate: u32) -> io::Result<Outcome> {
+fn check_stream(
+    card: &str,
+    device: u32,
+    direction: Direction,
+    rate: u32,
+    channels: u32,
+) -> io::Result<Outcome> {
     let open = || Pcm::open(card, device, direction);
     // Twice: a closed stream has to work for the next program too. With long periods, and with
     // about the shortest the cards take.
@@ -91,7 +98,7 @@ fn check_stream(card: &str, device: u32, direction: Direction, rate: u32) -> io:
             Err(err) => return Err(err),
             Ok(_) => return Err(io::Error::other("a second program could open it")),
         }
-        first.run_for_a_second(rate, period, STALLED)?;
+        first.run_for_a_second(rate, channels, period, STALLED)?;
     }
     Ok(Outcome::Passed)
 }

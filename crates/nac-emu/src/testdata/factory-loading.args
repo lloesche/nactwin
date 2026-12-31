@@ -81,6 +81,8 @@ virtio-rng-pci
 dsound,id=nac-sound
 -device
 virtio-sound-pci,audiodev=nac-sound,streams=9
+-device
+virtio-sound-pci,audiodev=nac-sound,streams=1
 -fw_cfg
 name=opt/nactwin/caam-otpmk,file=/m/device-key,,1.bin
 -device

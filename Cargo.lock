@@ -1998,6 +1998,7 @@ dependencies = [
  "libc",
  "nac-atb",
  "nac-csr",
+ "nac-dirana",
  "nac-factory",
  "nac-files",
  "nac-iio",

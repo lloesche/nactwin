@@ -22,6 +22,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+nac-dirana = { path = "../nac-dirana" }
 nac-link = { path = "../nac-link", features = ["testing"] }
 
 [target.'cfg(windows)'.dependencies]

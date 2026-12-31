@@ -50,7 +50,7 @@ diff --git a/sound/nac-audio/nac-audio.h b/sound/nac-audio/nac-audio.h
 new file mode 100644
 --- /dev/null
 +++ b/sound/nac-audio/nac-audio.h
-@@ -0,0 +1,209 @@
+@@ -0,0 +1,215 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +#ifndef _NAC_AUDIO_H
 +#define _NAC_AUDIO_H
@@ -77,21 +77,24 @@ new file mode 100644
 +/* The least and the most periods that makes, where the stream's buffer has as many. */
 +#define NAC_TX_WINDOW_MIN	4
 +#define NAC_TX_WINDOW_MAX	32
-+/* The virtio sound device streams: 0..4 playback, 5 microphone capture. */
++/*
++ * QEMU caps a single virtio-sound-pci device at 10 streams (at most 5 playback), so the emulator
++ * attaches two devices sharing one audiodev:
++ *   - primary (streams=9): playback streams 0..4 (ESAI + SSI1..3) and capture stream 5 (mic)
++ *   - secondary (streams=1): playback stream 0 (imx-spdif, global gain index 5)
++ */
 +#define NAC_HOST_PLAYBACK_STREAMS	5
++#define NAC_EXTRA_PLAYBACK_STREAMS	1
++#define NAC_TOTAL_PLAYBACK_STREAMS	(NAC_HOST_PLAYBACK_STREAMS + NAC_EXTRA_PLAYBACK_STREAMS)
 +#define NAC_HOST_MIC_STREAM		5
 +#define NAC_HOST_STREAMS		6
 +/* Q15 unity gain (1.0) for playback stream scaling. */
 +#define NAC_GAIN_UNITY			32768U
-+/* Maximum ring buffer sizes for ESAI (streams 0..1) and SSI (streams 2..4). */
++/* Maximum ring buffer sizes for ESAI (streams 0..1) and SSI / S/PDIF (streams 2..5). */
 +#define NAC_ESAI_BUFFER_BYTES		(256 * 1024)
 +#define NAC_SSI_BUFFER_BYTES		(64 * 1024)
-+/*
-+ * The playback streams share a queue of 64 transfers. What each needs at least stays free: a
-+ * stream that finds no room has nothing in flight whose return would fill it again.
-+ */
-+#define NAC_TX_RESERVED		(NAC_HOST_PLAYBACK_STREAMS * NAC_TX_WINDOW_MIN)
-+#define NAC_NUM_CARDS			4
++#define NAC_PRIMARY_CARDS		4
++#define NAC_NUM_CARDS			5
 +/* The microphone's queues: 8 s at 16 kHz. */
 +#define NAC_MIC_QUEUE_SAMPLES	(128 * 1024)
 +
@@ -135,7 +138,7 @@ new file mode 100644
 +struct nac_host_stream {
 +	struct nac_audio *audio;
 +	u32 id;
-+	bool capture;			/* true for RX capture stream 5 */
++	bool capture;			/* true for RX capture stream 5 on the primary device */
 +	struct snd_pcm_substream *substream;	/* while open */
 +	struct work_struct elapsed;
 +	wait_queue_head_t idle;		/* woken when in_flight drops to 0 */
@@ -218,6 +221,9 @@ new file mode 100644
 +	struct nac_ctl_msg *ctl;
 +	bool broken;			/* the host failed to answer: its buffer may still be in use */
 +	spinlock_t tx_lock;		/* tx_vq, rx_vq, host stream transfer state, mic ring */
++	unsigned int stream_base;	/* first index in nac-gain's 6-stream table (0 or 5) */
++	unsigned int num_playback;	/* playback streams on this virtio device (5 or 1) */
++	bool has_mic;			/* true on the primary device (owns mic and ASRC sysfs) */
 +	struct nac_host_stream hosts[NAC_HOST_STREAMS];
 +	struct nac_mic mic;
 +	struct miscdevice mic_misc;
@@ -242,8 +248,8 @@ new file mode 100644
 +
 +int nac_gain_init(struct nac_audio *audio);
 +void nac_gain_cleanup(struct nac_audio *audio);
-+void nac_gain_register(struct nac_audio *audio);
-+void nac_gain_unregister(void);
++int nac_gain_register(struct nac_audio *audio);
++void nac_gain_unregister(struct nac_audio *audio);
 +/* Resets position & ramp state for a prepared playback stream. Under tx_lock. */
 +void nac_gain_prepare(struct nac_host_stream *hs);
 +/* Rescales a returned playback period for its next lap. Under tx_lock. */
@@ -264,7 +270,7 @@ diff --git a/sound/nac-audio/nac-audio.c b/sound/nac-audio/nac-audio.c
 new file mode 100644
 --- /dev/null
 +++ b/sound/nac-audio/nac-audio.c
-@@ -0,0 +1,954 @@
+@@ -0,0 +1,1028 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * nac-audio: the head unit's sound cards, for the emulator.
@@ -280,18 +286,21 @@ new file mode 100644
 + *                    SSI2, speech output
 + *   sound_soundgenerator_microphone
 + *                    SSI3 with the ASRC: chimes and beeps out, the microphone in
++ *   imx-spdif        S/PDIF transmitter: CarPlay and Android Auto alternate audio (alerts and
++ *                    navigation prompts)
 + *
 + * This driver presents the same cards, with the names, devices and stream capabilities the
 + * firmware sees on the unit (docs/sound.md lists them and where each value comes from). What
-+ * the firmware plays leaves the machine through a virtio sound device: each playback stream
-+ * listed in the card tables is a stream of that device, played by the host (QEMU mixes them,
-+ * as the DSP does). The device's transfers are completed as the host plays them, so they clock
-+ * the streams the way the interfaces' DMA does on the unit.
++ * the firmware plays leaves the machine through virtio sound devices: each playback stream
++ * listed in the card tables is a stream of one of those devices, played by the host (QEMU mixes
++ * them, as the DSP does). The devices' transfers are completed as the host plays them, so they
++ * clock the streams the way the interfaces' DMA does on the unit.
 + *
 + * The microphone (hw:soundsoundgener,1 capture, opened as pcm.voice by speech recognition) is
-+ * handled in nac-mic.c over virtio capture stream 5, gated by /sys/class/misc/nac_mic/enabled
-+ * and /dev/nac_mic so the host microphone stays closed whenever the guest is idle or muted.
-+ * Other capture streams (the DSP's returns, Bluetooth) run on a timer delivering silence.
++ * handled in nac-mic.c over virtio capture stream 5 on the primary device, gated by
++ * /sys/class/misc/nac_mic/enabled and /dev/nac_mic so the host microphone stays closed whenever
++ * the guest is idle or muted. Other capture streams (the DSP's returns, Bluetooth) run on a
++ * timer delivering silence.
 + *
 + * The cards exist only where the machine has the virtio sound device, as the unit has them
 + * only with its audio hardware.
@@ -376,10 +385,9 @@ new file mode 100644
 +	{ "imxesai PCM", { [SNDRV_PCM_STREAM_CAPTURE] = ESAI_IN } },
 +};
 +
-+/* The SSI cards: ASoC cards of an SSI and a codec that is only a description of the DSP's
-+ * port, with the i.MX PCM DMA's buffer limits. */
++/* The SSI and S/PDIF cards: ASoC cards with the i.MX PCM DMA's buffer limits. */
 +#define SSI_BUFFER_BYTES	NAC_SSI_BUFFER_BYTES
-+#define SSI_HW(rates_, min_, max_) {						\
++#define IMX_DMA_HW(rates_, min_, max_, ch_min_) {				\
 +	.info = SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_MMAP_VALID |		\
 +		SNDRV_PCM_INFO_INTERLEAVED | SNDRV_PCM_INFO_BLOCK_TRANSFER |	\
 +		SNDRV_PCM_INFO_PAUSE | SNDRV_PCM_INFO_RESUME |			\
@@ -388,7 +396,7 @@ new file mode 100644
 +	.rates = (rates_),							\
 +	.rate_min = (min_),							\
 +	.rate_max = (max_),							\
-+	.channels_min = 1,							\
++	.channels_min = (ch_min_),						\
 +	.channels_max = 2,							\
 +	.buffer_bytes_max = SSI_BUFFER_BYTES,					\
 +	.period_bytes_min = 128,						\
@@ -397,11 +405,11 @@ new file mode 100644
 +	.periods_max = 255,							\
 +}
 +
-+static const struct snd_pcm_hardware ssi_voice = SSI_HW(SNDRV_PCM_RATE_8000 | SNDRV_PCM_RATE_16000,
-+							8000, 16000);
-+static const struct snd_pcm_hardware ssi_48k = SSI_HW(SNDRV_PCM_RATE_48000, 48000, 48000);
++static const struct snd_pcm_hardware ssi_voice =
++	IMX_DMA_HW(SNDRV_PCM_RATE_8000 | SNDRV_PCM_RATE_16000, 8000, 16000, 1);
++static const struct snd_pcm_hardware ssi_48k = IMX_DMA_HW(SNDRV_PCM_RATE_48000, 48000, 48000, 1);
 +/* The ASRC front end converts any standard rate to the SSI's. */
-+static const struct snd_pcm_hardware asrc_fe = SSI_HW(ESAI_PLAYBACK_RATES, 8000, 48000);
++static const struct snd_pcm_hardware asrc_fe = IMX_DMA_HW(ESAI_PLAYBACK_RATES, 8000, 48000, 1);
 +
 +static const struct nac_pcm_desc bluetooth_pcms[] = {
 +	{ "sound_bluetooth bluetooth-0", {
@@ -433,6 +441,24 @@ new file mode 100644
 +	} },
 +};
 +
++/*
++ * S/PDIF transmitter (fsl_spdif_dai + dit_stub_dai + imx_pcm_dma_init): stereo only, 8..48 kHz
++ * standard rates (the hardware driver's spdif_tx_rates also lists 12 and 24 kHz and S24_LE /
++ * S20_3LE; virtio-snd carries S16_LE at the standard rates), and the i.MX PCM DMA buffer limits.
++ */
++static const struct snd_pcm_hardware spdif_playback =
++	IMX_DMA_HW(ESAI_PLAYBACK_RATES, 8000, 48000, 2);
++
++static const struct nac_pcm_desc spdif_pcms[] = {
++	{ "S/PDIF PCM Playback dit-hifi-0", {
++		[SNDRV_PCM_STREAM_PLAYBACK] = {
++			.backend = NAC_HOST,
++			.host_stream = 0,
++			.hw = &spdif_playback,
++		},
++	} },
++};
++
 +/* In the order the unit registers them. */
 +static const struct nac_card_desc nac_cards[NAC_NUM_CARDS] = {
 +	/* The ESAI driver adds the interface number to the long name. */
@@ -446,6 +472,9 @@ new file mode 100644
 +	{ "soundsoundgener", "sound_soundgene", "sound_soundgenerator_microphone",
 +	  "sound_soundgenerator_microphone",
 +	  ARRAY_SIZE(soundgenerator_pcms), soundgenerator_pcms, SSI_BUFFER_BYTES },
++	/* ASoC imx-spdif card (device tree model "imx-spdif", ALSA strips '-' for the id). */
++	{ "imxspdif", "imx-spdif", "imx-spdif", "imx-spdif",
++	  ARRAY_SIZE(spdif_pcms), spdif_pcms, SSI_BUFFER_BYTES },
 +};
 +
 +/* --- control requests ---------------------------------------------------------------------- */
@@ -573,7 +602,7 @@ new file mode 100644
 +	       (le64_to_cpu(info[id].rates) & BIT_ULL(VIRTIO_SND_PCM_RATE_16000));
 +}
 +
-+/* Checks that streams 0..4 are playback and stream 5 is capture. */
++/* Checks that the device's playback streams (and capture stream on primary) match. */
 +static int nac_check_host_streams(struct nac_audio *audio, u32 streams)
 +{
 +	struct virtio_snd_query_info *query = &audio->ctl->req.query;
@@ -591,13 +620,13 @@ new file mode 100644
 +	query->size = cpu_to_le32(sizeof(*info));
 +	rc = nac_ctl_send(audio, sizeof(*query), info, streams * sizeof(*info));
 +	mutex_unlock(&audio->ctl_lock);
-+	for (id = 0; !rc && id < NAC_HOST_PLAYBACK_STREAMS; id++) {
++	for (id = 0; !rc && id < audio->num_playback; id++) {
 +		if (!nac_host_playback(info, streams, id)) {
 +			dev_err(&audio->vdev->dev, "stream %u is no playback stream\n", id);
 +			rc = -ENODEV;
 +		}
 +	}
-+	if (!rc && !nac_host_capture(info, streams, NAC_HOST_MIC_STREAM)) {
++	if (!rc && audio->has_mic && !nac_host_capture(info, streams, NAC_HOST_MIC_STREAM)) {
 +		dev_err(&audio->vdev->dev, "stream %u is no capture stream\n", NAC_HOST_MIC_STREAM);
 +		rc = -ENODEV;
 +	}
@@ -623,6 +652,12 @@ new file mode 100644
 +	struct virtqueue *vq = hs->capture ? hs->audio->rx_vq : hs->audio->tx_vq;
 +	unsigned int out_sgs = hs->capture ? 1 : 2;
 +	unsigned int in_sgs = hs->capture ? 2 : 1;
++	/*
++	 * Keep num_playback * NAC_TX_WINDOW_MIN slots free on this device's 64-transfer queue so
++	 * every active stream can keep at least NAC_TX_WINDOW_MIN periods in flight (primary:
++	 * 5 * 4 = 20 reserved, 44 shared; 1.5 ms speech 27 + 4 * 4 = 43 <= 64; secondary: 4).
++	 */
++	unsigned int reserved = hs->audio->num_playback * NAC_TX_WINDOW_MIN;
 +	bool added = false;
 +
 +	while (hs->running && hs->in_flight < hs->window) {
@@ -632,7 +667,7 @@ new file mode 100644
 +		u64 slot = hs->queued;
 +		unsigned int i;
 +
-+		if (hs->in_flight >= NAC_TX_WINDOW_MIN && vq->num_free <= NAC_TX_RESERVED)
++		if (hs->in_flight >= NAC_TX_WINDOW_MIN && vq->num_free <= reserved)
 +			break;
 +		for (i = 0; i < hs->window && !xfer; i++)
 +			if (!hs->xfers[i].busy)
@@ -1086,14 +1121,14 @@ new file mode 100644
 +
 +static void nac_init_hosts(struct nac_audio *audio)
 +{
-+	unsigned int i, j;
++	unsigned int i, j, count = audio->has_mic ? NAC_HOST_STREAMS : audio->num_playback;
 +
-+	for (i = 0; i < NAC_HOST_STREAMS; i++) {
++	for (i = 0; i < count; i++) {
 +		struct nac_host_stream *hs = &audio->hosts[i];
 +
 +		hs->audio = audio;
 +		hs->id = i;
-+		hs->capture = (i == NAC_HOST_MIC_STREAM);
++		hs->capture = audio->has_mic && i == NAC_HOST_MIC_STREAM;
 +		INIT_WORK(&hs->elapsed, nac_host_elapsed);
 +		init_waitqueue_head(&hs->idle);
 +		for (j = 0; j < NAC_TX_WINDOW_MAX; j++) {
@@ -1101,6 +1136,46 @@ new file mode 100644
 +			hs->xfers[j].hs = hs;
 +		}
 +	}
++}
++
++struct nac_dev_role {
++	u32 min_streams;
++	unsigned int stream_base;
++	unsigned int num_playback;
++	unsigned int card_first;
++	unsigned int card_end;
++	bool has_mic;
++};
++
++static const struct nac_dev_role nac_roles[] = {
++	{ NAC_HOST_STREAMS, 0, NAC_HOST_PLAYBACK_STREAMS, 0, NAC_PRIMARY_CARDS, true },
++	{ NAC_EXTRA_PLAYBACK_STREAMS, NAC_HOST_PLAYBACK_STREAMS, NAC_EXTRA_PLAYBACK_STREAMS,
++	  NAC_PRIMARY_CARDS, NAC_NUM_CARDS, false },
++};
++
++static const struct nac_dev_role *nac_role_for(u32 streams)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(nac_roles); i++)
++		if (streams >= nac_roles[i].min_streams)
++			return &nac_roles[i];
++	return NULL;
++}
++
++static void nac_teardown(struct virtio_device *vdev)
++{
++	struct nac_audio *audio = vdev->priv;
++
++	nac_gain_unregister(audio);
++	nac_free_cards(audio);
++	if (audio->has_mic) {
++		nac_asrc_cleanup(audio);
++		nac_mic_cleanup(audio);
++	}
++	virtio_reset_device(vdev);
++	vdev->config->del_vqs(vdev);
++	nac_gain_cleanup(audio);
 +}
 +
 +static int nac_probe(struct virtio_device *vdev)
@@ -1117,11 +1192,18 @@ new file mode 100644
 +		[VIRTIO_SND_VQ_RX] = "nac-audio-rx",
 +	};
 +	struct virtqueue *vqs[VIRTIO_SND_VQ_MAX];
++	const struct nac_dev_role *role;
 +	struct nac_audio *audio;
 +	unsigned int i;
 +	u32 streams;
 +	int rc;
 +
++	virtio_cread(vdev, struct virtio_snd_config, streams, &streams);
++	role = nac_role_for(streams);
++	if (!role) {
++		dev_err(&vdev->dev, "too few virtio-snd streams: %u\n", streams);
++		return -ENODEV;
++	}
 +	audio = devm_kzalloc(&vdev->dev, sizeof(*audio), GFP_KERNEL);
 +	if (!audio)
 +		return -ENOMEM;
@@ -1129,6 +1211,9 @@ new file mode 100644
 +	if (!audio->ctl)
 +		return -ENOMEM;
 +	audio->vdev = vdev;
++	audio->stream_base = role->stream_base;
++	audio->num_playback = role->num_playback;
++	audio->has_mic = role->has_mic;
 +	mutex_init(&audio->ctl_lock);
 +	spin_lock_init(&audio->tx_lock);
 +	init_completion(&audio->ctl->done);
@@ -1136,10 +1221,12 @@ new file mode 100644
 +	rc = nac_gain_init(audio);
 +	if (rc)
 +		return rc;
-+	rc = nac_mic_init(audio);
-+	if (rc) {
-+		nac_gain_cleanup(audio);
-+		return rc;
++	if (audio->has_mic) {
++		rc = nac_mic_init(audio);
++		if (rc) {
++			nac_gain_cleanup(audio);
++			return rc;
++		}
 +	}
 +	vdev->priv = audio;
 +
@@ -1151,21 +1238,27 @@ new file mode 100644
 +	audio->rx_vq = vqs[VIRTIO_SND_VQ_RX];
 +	virtio_device_ready(vdev);
 +
-+	virtio_cread(vdev, struct virtio_snd_config, streams, &streams);
 +	rc = nac_check_host_streams(audio, streams);
 +	if (rc)
 +		goto fail;
-+	rc = misc_register(&audio->mic_misc);
++	rc = nac_gain_register(audio);
 +	if (rc) {
-+		dev_err(&vdev->dev, "misc nac_mic: %d\n", rc);
++		dev_err(&vdev->dev, "gain slots %u..%u already claimed\n",
++			audio->stream_base, audio->stream_base + audio->num_playback - 1);
 +		goto fail;
 +	}
-+	audio->mic_misc_registered = true;
-+	rc = nac_asrc_init(audio);
-+	if (rc)
-+		dev_warn(&vdev->dev, "ASRC clock settings: %d\n", rc);
-+	nac_gain_register(audio);
-+	for (i = 0; i < ARRAY_SIZE(nac_cards); i++) {
++	if (audio->has_mic) {
++		rc = misc_register(&audio->mic_misc);
++		if (rc) {
++			dev_err(&vdev->dev, "misc nac_mic: %d\n", rc);
++			goto fail;
++		}
++		audio->mic_misc_registered = true;
++		rc = nac_asrc_init(audio);
++		if (rc)
++			dev_warn(&vdev->dev, "ASRC clock settings: %d\n", rc);
++	}
++	for (i = role->card_first; i < role->card_end; i++) {
 +		rc = nac_new_card(audio, &nac_cards[i], &audio->cards[i]);
 +		if (rc) {
 +			dev_err(&vdev->dev, "card %s: %d\n", nac_cards[i].id, rc);
@@ -1174,31 +1267,18 @@ new file mode 100644
 +	}
 +	return 0;
 +fail:
-+	nac_gain_unregister();
-+	nac_free_cards(audio);
-+	nac_asrc_cleanup(audio);
-+	nac_mic_cleanup(audio);
-+	virtio_reset_device(vdev);
-+	vdev->config->del_vqs(vdev);
-+	nac_gain_cleanup(audio);
++	nac_teardown(vdev);
 +	return rc;
 +fail_vqs:
-+	nac_mic_cleanup(audio);
++	if (audio->has_mic)
++		nac_mic_cleanup(audio);
 +	nac_gain_cleanup(audio);
 +	return rc;
 +}
 +
 +static void nac_remove(struct virtio_device *vdev)
 +{
-+	struct nac_audio *audio = vdev->priv;
-+
-+	nac_gain_unregister();
-+	nac_free_cards(audio);
-+	nac_asrc_cleanup(audio);
-+	nac_mic_cleanup(audio);
-+	virtio_reset_device(vdev);
-+	vdev->config->del_vqs(vdev);
-+	nac_gain_cleanup(audio);
++	nac_teardown(vdev);
 +}
 +
 +static const struct virtio_device_id nac_id_table[] = {
@@ -1223,7 +1303,7 @@ diff --git a/sound/nac-audio/nac-gain.c b/sound/nac-audio/nac-gain.c
 new file mode 100644
 --- /dev/null
 +++ b/sound/nac-audio/nac-gain.c
-@@ -0,0 +1,260 @@
+@@ -0,0 +1,278 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * nac-gain: per-stream playback volume and mute scaling into driver-owned shadow rings.
@@ -1246,17 +1326,18 @@ new file mode 100644
 +#define NAC_GAIN_RAMP_MS	10
 +#define NAC_GAIN_MARGIN_MS	10
 +
-+/* Protected by nac_dev_lock, and also tx_lock while nac_audio_dev is registered. */
-+static u32 nac_stream_gain[NAC_HOST_PLAYBACK_STREAMS] = {
++/* Protected by nac_dev_lock, and also hs->audio->tx_lock while registered. */
++static u32 nac_stream_gain[NAC_TOTAL_PLAYBACK_STREAMS] = {
++	NAC_GAIN_UNITY,
 +	NAC_GAIN_UNITY,
 +	NAC_GAIN_UNITY,
 +	NAC_GAIN_UNITY,
 +	NAC_GAIN_UNITY,
 +	NAC_GAIN_UNITY,
 +};
-+/* Protects nac_audio_dev and nac_stream_gain. Lock order: nac_dev_lock -> tx_lock. */
++/* Protects nac_gain_streams and nac_stream_gain. Lock order: nac_dev_lock -> tx_lock. */
 +static DEFINE_SPINLOCK(nac_dev_lock);
-+static struct nac_audio *nac_audio_dev;
++static struct nac_host_stream *nac_gain_streams[NAC_TOTAL_PLAYBACK_STREAMS];
 +
 +static unsigned int nac_gain_ramp_frames(const struct nac_host_stream *hs)
 +{
@@ -1354,28 +1435,29 @@ new file mode 100644
 +
 +static int nac_gain_set(const char *val, const struct kernel_param *kp)
 +{
-+	unsigned int g[NAC_HOST_PLAYBACK_STREAMS];
++	unsigned int g[NAC_TOTAL_PLAYBACK_STREAMS];
 +	unsigned long flags;
 +	unsigned int i;
 +
-+	if (sscanf(val, "%u %u %u %u %u", &g[0], &g[1], &g[2], &g[3], &g[4]) !=
-+	    NAC_HOST_PLAYBACK_STREAMS)
++	BUILD_BUG_ON(NAC_TOTAL_PLAYBACK_STREAMS != 6);
++	if (sscanf(val, "%u %u %u %u %u %u", &g[0], &g[1], &g[2], &g[3], &g[4], &g[5]) !=
++	    NAC_TOTAL_PLAYBACK_STREAMS)
 +		return -EINVAL;
-+	for (i = 0; i < NAC_HOST_PLAYBACK_STREAMS; i++)
++	for (i = 0; i < NAC_TOTAL_PLAYBACK_STREAMS; i++)
 +		if (g[i] > NAC_GAIN_UNITY)
 +			return -EINVAL;
 +	spin_lock_irqsave(&nac_dev_lock, flags);
-+	for (i = 0; i < NAC_HOST_PLAYBACK_STREAMS; i++) {
-+		if (nac_audio_dev) {
-+			struct nac_host_stream *hs = &nac_audio_dev->hosts[i];
++	for (i = 0; i < NAC_TOTAL_PLAYBACK_STREAMS; i++) {
++		struct nac_host_stream *hs = nac_gain_streams[i];
 +
-+			spin_lock(&nac_audio_dev->tx_lock);
++		if (hs) {
++			spin_lock(&hs->audio->tx_lock);
 +			if (nac_stream_gain[i] != g[i]) {
 +				nac_stream_gain[i] = g[i];
 +				if (hs->active)
 +					nac_gain_apply(hs, g[i]);
 +			}
-+			spin_unlock(&nac_audio_dev->tx_lock);
++			spin_unlock(&hs->audio->tx_lock);
 +		} else {
 +			nac_stream_gain[i] = g[i];
 +		}
@@ -1386,13 +1468,13 @@ new file mode 100644
 +
 +static int nac_gain_get(char *buf, const struct kernel_param *kp)
 +{
-+	u32 g[NAC_HOST_PLAYBACK_STREAMS];
++	u32 g[NAC_TOTAL_PLAYBACK_STREAMS];
 +	unsigned long flags;
 +
 +	spin_lock_irqsave(&nac_dev_lock, flags);
 +	memcpy(g, nac_stream_gain, sizeof(g));
 +	spin_unlock_irqrestore(&nac_dev_lock, flags);
-+	return sysfs_emit(buf, "%u %u %u %u %u\n", g[0], g[1], g[2], g[3], g[4]);
++	return sysfs_emit(buf, "%u %u %u %u %u %u\n", g[0], g[1], g[2], g[3], g[4], g[5]);
 +}
 +
 +static const struct kernel_param_ops nac_gain_ops = {
@@ -1400,11 +1482,11 @@ new file mode 100644
 +	.get = nac_gain_get,
 +};
 +module_param_cb(gain, &nac_gain_ops, NULL, 0644);
-+MODULE_PARM_DESC(gain, "Per-stream Q15 playback gains (0..32768) for streams 0..4");
++MODULE_PARM_DESC(gain, "Per-stream Q15 playback gains (0..32768) for streams 0..5");
 +
 +void nac_gain_prepare(struct nac_host_stream *hs)
 +{
-+	u32 target = nac_stream_gain[hs->id];
++	u32 target = nac_stream_gain[hs->audio->stream_base + hs->id];
 +
 +	lockdep_assert_held(&hs->audio->tx_lock);
 +	hs->appl_ptr = 0;
@@ -1445,8 +1527,9 @@ new file mode 100644
 +{
 +	unsigned int i;
 +
-+	for (i = 0; i < NAC_HOST_PLAYBACK_STREAMS; i++) {
-+		size_t size = i < 2 ? NAC_ESAI_BUFFER_BYTES : NAC_SSI_BUFFER_BYTES;
++	for (i = 0; i < audio->num_playback; i++) {
++		size_t size = (audio->stream_base + i) < 2 ? NAC_ESAI_BUFFER_BYTES
++							   : NAC_SSI_BUFFER_BYTES;
 +
 +		audio->hosts[i].area = kmalloc(size, GFP_KERNEL);
 +		if (!audio->hosts[i].area) {
@@ -1461,27 +1544,42 @@ new file mode 100644
 +{
 +	unsigned int i;
 +
-+	for (i = 0; i < NAC_HOST_PLAYBACK_STREAMS; i++) {
++	for (i = 0; i < audio->num_playback; i++) {
 +		kfree(audio->hosts[i].area);
 +		audio->hosts[i].area = NULL;
 +	}
 +}
 +
-+void nac_gain_register(struct nac_audio *audio)
++int nac_gain_register(struct nac_audio *audio)
 +{
 +	unsigned long flags;
++	unsigned int i;
 +
 +	spin_lock_irqsave(&nac_dev_lock, flags);
-+	nac_audio_dev = audio;
++	for (i = 0; i < audio->num_playback; i++) {
++		if (nac_gain_streams[audio->stream_base + i]) {
++			spin_unlock_irqrestore(&nac_dev_lock, flags);
++			return -EBUSY;
++		}
++	}
++	for (i = 0; i < audio->num_playback; i++)
++		nac_gain_streams[audio->stream_base + i] = &audio->hosts[i];
 +	spin_unlock_irqrestore(&nac_dev_lock, flags);
++	return 0;
 +}
 +
-+void nac_gain_unregister(void)
++void nac_gain_unregister(struct nac_audio *audio)
 +{
 +	unsigned long flags;
++	unsigned int i;
 +
 +	spin_lock_irqsave(&nac_dev_lock, flags);
-+	nac_audio_dev = NULL;
++	for (i = 0; i < audio->num_playback; i++) {
++		unsigned int idx = audio->stream_base + i;
++
++		if (nac_gain_streams[idx] == &audio->hosts[i])
++			nac_gain_streams[idx] = NULL;
++	}
 +	spin_unlock_irqrestore(&nac_dev_lock, flags);
 +}
 diff --git a/sound/nac-audio/nac-mic.c b/sound/nac-audio/nac-mic.c

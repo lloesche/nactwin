@@ -207,7 +207,7 @@ impl Dirana {
         Primary::read(|at| self.audio_byte(at), |at| self.y_word(at))
     }
 
-    /// Calibrated linear gain (`0.0..=1.0`) for each of the five `nac-audio` playback streams.
+    /// Calibrated linear gain (`0.0..=1.0`) for each of the six `nac-audio` playback streams.
     pub fn stream_gains(&self) -> [f32; dsp::STREAMS.len()] {
         if self.held {
             return [0.0; dsp::STREAMS.len()];
@@ -599,8 +599,8 @@ mod tests {
 
         // Holding reset already silences stream gains, before release clears the registers.
         chip.hold_reset(true);
-        assert_eq!(chip.stream_gains(), [0.0; 5]);
+        assert_eq!(chip.stream_gains(), [0.0; dsp::STREAMS.len()]);
         chip.hold_reset(false);
-        assert_eq!(chip.stream_gains(), [0.0; 5]);
+        assert_eq!(chip.stream_gains(), [0.0; dsp::STREAMS.len()]);
     }
 }
