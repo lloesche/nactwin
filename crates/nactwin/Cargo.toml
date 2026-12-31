@@ -1,6 +1,6 @@
 [package]
 name = "nactwin"
-version = "0.2.2"
+version = "0.2.3"
 description = "Virtual cockpit for the emulated Continental NAC head unit"
 edition.workspace = true
 license.workspace = true
