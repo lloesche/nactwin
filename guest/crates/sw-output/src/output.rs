@@ -23,6 +23,7 @@ use blit::{Image, PixelFormat, Rect, Region, tile};
 use crate::config::OutputConfig;
 use crate::draw;
 use crate::fbdev::Framebuffer;
+use crate::ffi::libc;
 use crate::ffi::log;
 use crate::ffi::text::Lossy;
 use crate::ffi::wayland::{self, EventLoop, Idle, Timer, WlResource, wl_output};
@@ -243,6 +244,7 @@ impl Output {
     /// output's cells is held across the calls into winston.
     fn repaint(&self) {
         debug_assert_eq!(self.state.get(), RepaintState::Scheduled);
+        let start = libc::monotonic_ms();
         self.base.frame_update();
         if !self.damage.borrow().is_empty() {
             self.paint_background();
@@ -253,7 +255,9 @@ impl Output {
         self.base.post_frames();
         self.state.set(RepaintState::WaitForFrame);
         if let Some(timer) = &self.frame_timer {
-            timer.arm(self.frame_interval_ms);
+            let elapsed =
+                u32::try_from(libc::monotonic_ms().saturating_sub(start)).unwrap_or(u32::MAX);
+            timer.arm(self.frame_interval_ms.saturating_sub(elapsed).max(1));
         }
     }
 

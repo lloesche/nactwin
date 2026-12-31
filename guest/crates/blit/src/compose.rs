@@ -68,8 +68,31 @@ pub fn blit(dst: &mut Image, (x, y): (i32, i32), src: &Image, src_rect: Rect, op
         let src_row = src.row((src_rect.y1 + row) as usize).expect("clipped");
         let src_row = &src_row[src_rect.x1 as usize..][..width];
         let dst_row = dst.row_mut((y + row) as usize).expect("clipped");
-        for (d, &s) in dst_row[x as usize..][..width].iter_mut().zip(src_row) {
-            *d = op.apply(format, *d, s);
+        let dst_row = &mut dst_row[x as usize..][..width];
+        match op {
+            Op::Copy if format.has_alpha => dst_row.copy_from_slice(src_row),
+            Op::Over { alpha: 255 } if format.has_alpha && format.premultiplied => {
+                for (d, &s) in dst_row.iter_mut().zip(src_row) {
+                    // Premultiplied a == 0 with non-zero RGB is additive; skip only all-zero.
+                    if s == 0 {
+                        continue;
+                    }
+                    *d = if s >= 0xff00_0000 { s } else { op.apply(format, *d, s) };
+                }
+            }
+            Op::Over { alpha: 255 } if format.has_alpha => {
+                for (d, &s) in dst_row.iter_mut().zip(src_row) {
+                    if s < 0x0100_0000 {
+                        continue;
+                    }
+                    *d = if s >= 0xff00_0000 { s } else { op.apply(format, *d, s) };
+                }
+            }
+            _ => {
+                for (d, &s) in dst_row.iter_mut().zip(src_row) {
+                    *d = op.apply(format, *d, s);
+                }
+            }
         }
     }
 }
@@ -343,5 +366,78 @@ mod tests {
         let mut dst = image(2, 1, ARGB, &[0, 0]);
         tile(&mut dst, Rect::new(1, 0, 1, 1), &src, (0, 0));
         assert_eq!(pixels(&dst), [0, 0xff12_3456]);
+    }
+
+    #[test]
+    fn blit_fast_paths_match_op_apply_for_all_formats_alphas_and_edges() {
+        let edge_dsts: [u32; 8] = [
+            0x0000_0000,
+            0x0012_3456,
+            0x01ff_8040,
+            0x7f80_4020,
+            0x8000_ff7f,
+            0xfe01_0203,
+            0xff00_0000,
+            0xffff_ffff,
+        ];
+        let edge_colors: [u32; 6] =
+            [0x00_0000, 0x01_0101, 0x7f_80ff, 0x80_4020, 0xfe_fdfc, 0xff_ffff];
+
+        // Every format x all 256 pixel alphas x edge colors and edge destinations.
+        let mut src_edges = Vec::with_capacity(256 * edge_colors.len());
+        let mut dst_edges = Vec::with_capacity(256 * edge_colors.len());
+        for a in 0u32..=255 {
+            for (i, &rgb) in edge_colors.iter().enumerate() {
+                src_edges.push((a << 24) | rgb);
+                dst_edges.push(edge_dsts[(a as usize + i + 1) % edge_dsts.len()]);
+            }
+        }
+
+        // Plus deterministic pseudo-random rows covering arbitrary combinations.
+        let mut rng = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next_u32 = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng as u32
+        };
+        let src_rand: Vec<u32> = (0..512).map(|_| next_u32()).collect();
+        let dst_rand: Vec<u32> = (0..512).map(|_| next_u32()).collect();
+
+        let ops: Vec<Op> =
+            core::iter::once(Op::Copy).chain((0u8..=255).map(|alpha| Op::Over { alpha })).collect();
+
+        for format in [XRGB, ARGB, PREMUL] {
+            let src_img = image(src_edges.len(), 1, format, &src_edges);
+            let rand_src_img = image(src_rand.len(), 1, format, &src_rand);
+
+            // Check every op (Copy + all 256 Over alphas) against edge pixels & random rows.
+            for &op in &ops {
+                let mut dst_img = image(dst_edges.len(), 1, ARGB, &dst_edges);
+                blit(&mut dst_img, (0, 0), &src_img, src_img.bounds(), op);
+                let got = pixels(&dst_img);
+                for (i, (&g, (&d, &s))) in
+                    got.iter().zip(dst_edges.iter().zip(&src_edges)).enumerate()
+                {
+                    let expected = op.apply(format, d, s);
+                    assert_eq!(g, expected, "{format:?} {op:?} edge[{i}] d={d:#010x} s={s:#010x}");
+                }
+
+                if matches!(op, Op::Copy | Op::Over { alpha: 0 | 1 | 128 | 254 | 255 }) {
+                    let mut dst_r = image(dst_rand.len(), 1, ARGB, &dst_rand);
+                    blit(&mut dst_r, (0, 0), &rand_src_img, rand_src_img.bounds(), op);
+                    let got_r = pixels(&dst_r);
+                    for (i, (&g, (&d, &s))) in
+                        got_r.iter().zip(dst_rand.iter().zip(&src_rand)).enumerate()
+                    {
+                        let expected = op.apply(format, d, s);
+                        assert_eq!(
+                            g, expected,
+                            "{format:?} {op:?} rand[{i}] d={d:#010x} s={s:#010x}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
