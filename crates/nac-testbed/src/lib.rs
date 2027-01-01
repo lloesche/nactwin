@@ -49,8 +49,8 @@ use std::time::Duration;
 
 pub use base::TEST_MACHINE_ENV;
 pub use car::{AidResponse, Car};
-pub use nac_emu::Watchdog;
 pub use nac_emu::shell::{ShellError, ShellOutput};
+pub use nac_emu::{Gpu, Watchdog};
 pub use nac_vuc::can::{
     AidFaults, ClusterDisplayMode, DriveButton, DrivingAids, DrivingState, DrivingTelemetry,
     ForwardGear, Gear, Ignition, LifePhase,

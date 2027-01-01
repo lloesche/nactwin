@@ -158,6 +158,7 @@ impl PreparedBase {
         &self,
         slot_dir: &Path,
         watchdog: Watchdog,
+        gpu: Gpu,
     ) -> Result<MachineConfig, Error> {
         let nand_overlay = slot_dir.join("nand.qcow2");
         let emmc_overlay = slot_dir.join("emmc.qcow2");
@@ -197,7 +198,7 @@ impl PreparedBase {
         config.emmc =
             Emmc { image: emmc_overlay, base: Some(self.emmc.clone()), maps: self.maps.clone() };
         config.sound = Sound::Silent;
-        config.gpu = Gpu::Software;
+        config.gpu = gpu;
         config.ports = None;
         config.share = None;
         config.paused = false;
@@ -373,7 +374,7 @@ mod tests {
         let (base, lock) = PreparedBase::load(&dir, None, None).unwrap();
         let slot = dir.join("slot-1");
         fs::create_dir_all(&slot).unwrap();
-        let cfg = base.stage(&slot, Watchdog::Log).unwrap();
+        let cfg = base.stage(&slot, Watchdog::Log, Gpu::Software).unwrap();
         assert_eq!(cfg.nand_base.as_deref(), Some(base.nand.as_path()));
         assert_eq!(cfg.emmc.base.as_deref(), Some(base.emmc.as_path()));
         assert_eq!(cfg.sound, Sound::Silent);
@@ -383,7 +384,7 @@ mod tests {
         let mut f = File::options().append(true).open(dir.join("firmware/rootfs.fsn")).unwrap();
         f.write_all(b"changed").unwrap();
         drop(f);
-        let err = base.stage(&dir.join("slot-2"), Watchdog::Log).unwrap_err();
+        let err = base.stage(&dir.join("slot-2"), Watchdog::Log, Gpu::Software).unwrap_err();
         assert!(matches!(err, Error::Config(_)), "expected mismatch error, got {err:?}");
 
         drop(lock);

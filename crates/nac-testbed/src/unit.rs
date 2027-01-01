@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use nac_emu::qmp::Qmp;
 use nac_emu::screenshot::split_display_png;
 use nac_emu::shell::{ShellError, ShellOutput, put_file, run_command};
-use nac_emu::{Endpoints, Machine, MachineConfig, QemuBackend, Watchdog};
+use nac_emu::{Endpoints, Gpu, Machine, MachineConfig, QemuBackend, Watchdog};
 use nac_link::deadline::{Deadline, Stop};
 use nac_lvds::host::TouchLink;
 use nac_lvds::panel::{Finger, OUTPUT_HEIGHT, OUTPUT_WIDTH};
@@ -63,6 +63,10 @@ pub struct Options {
     /// VUC watchdog mode (defaults to [`Watchdog::Log`] so host load during parallel tests does
     /// not trigger spurious resets).
     pub watchdog: Watchdog,
+    /// How the unit draws (defaults to [`Gpu::Software`], which works on every computer). Films and
+    /// animations need the computer's graphics card: in software they reach about one picture a
+    /// second.
+    pub gpu: Gpu,
     /// Maximum time to wait for boot readiness on start and reboot.
     pub boot_timeout: Duration,
     /// Maximum time to wait for a free concurrency slot.
@@ -76,6 +80,7 @@ impl Default for Options {
             firmware_dir: None,
             runtime_dir: None,
             watchdog: Watchdog::Log,
+            gpu: Gpu::Software,
             boot_timeout: DEFAULT_BOOT_TIMEOUT,
             slot_timeout: DEFAULT_SLOT_TIMEOUT,
         }
@@ -244,7 +249,7 @@ impl TestUnit {
         let max_units = configured_max_units()?;
         let slot_root = slot_root_beside(&base.base_dir);
         let slot = UnitSlot::acquire(&slot_root, max_units, options.slot_timeout)?;
-        let config = base.stage(slot.dir(), options.watchdog)?;
+        let config = base.stage(slot.dir(), options.watchdog, options.gpu)?;
         let shared_car = Arc::new((Mutex::new(SharedCar::default()), Condvar::new()));
 
         let mut unit = Self {
